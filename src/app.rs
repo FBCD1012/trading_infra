@@ -1859,6 +1859,8 @@ struct HighConfidenceWaitResult {
     diagnostics: LiquidityReadinessDiagnostics,
 }
 
+const LIQUIDITY_FETCH_TIMEOUT: Duration = Duration::from_millis(800);
+
 async fn wait_for_high_confidence_snapshot<F, Fut>(
     config: &Config,
     health: DataHealth,
@@ -1878,7 +1880,46 @@ where
     let mut poll_count = 0_u32;
     let mut last_snapshot = None;
     loop {
-        if let Some(snapshot) = fetch().await? {
+        let elapsed = started.elapsed();
+        if elapsed >= max_wait {
+            let diagnostics = liquidity_readiness_diagnostics(
+                config,
+                health,
+                elapsed,
+                poll_count,
+                last_snapshot.as_ref(),
+                None,
+            );
+            return Ok(HighConfidenceWaitResult {
+                snapshot: None,
+                last_snapshot,
+                diagnostics,
+            });
+        }
+
+        let fetch_timeout = LIQUIDITY_FETCH_TIMEOUT.min(max_wait.saturating_sub(elapsed));
+        let fetch_result = timeout(fetch_timeout, fetch()).await;
+        let maybe_snapshot = match fetch_result {
+            Ok(result) => result?,
+            Err(_) => {
+                let waited = started.elapsed();
+                let diagnostics = liquidity_readiness_diagnostics(
+                    config,
+                    health,
+                    waited,
+                    poll_count,
+                    last_snapshot.as_ref(),
+                    Some(format!("liquidity_fetch_timeout:{}ms", fetch_timeout.as_millis())),
+                );
+                return Ok(HighConfidenceWaitResult {
+                    snapshot: None,
+                    last_snapshot,
+                    diagnostics,
+                });
+            }
+        };
+
+        if let Some(snapshot) = maybe_snapshot {
             poll_count = poll_count.saturating_add(1);
             if high_confidence_liquidity_ready(config, &snapshot) {
                 let diagnostics = liquidity_readiness_diagnostics(
@@ -4362,7 +4403,7 @@ mod tests {
         let result = wait_for_high_confidence_snapshot(
             &config,
             DataHealth::Ready,
-            Duration::ZERO,
+            Duration::from_millis(1),
             Duration::from_millis(1),
             || std::future::ready(Ok(snapshots.pop_front())),
         )
@@ -4424,6 +4465,35 @@ mod tests {
         assert!(context.entry_zone.is_some());
         assert!(context.invalidation_level.is_some());
         assert!(context.first_target.is_some());
+    }
+
+    #[tokio::test]
+    async fn waiting_for_high_confidence_times_out_stuck_fetch() {
+        let config = Config::default();
+        let started = std::time::Instant::now();
+
+        let result = wait_for_high_confidence_snapshot(
+            &config,
+            DataHealth::Ready,
+            Duration::from_millis(5),
+            Duration::from_millis(1),
+            || async {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                Ok(None)
+            },
+        )
+        .await
+        .expect("stuck fetch should be treated as not ready");
+
+        assert!(result.snapshot.is_none());
+        assert!(started.elapsed() < Duration::from_millis(250));
+        assert!(
+            result
+                .diagnostics
+                .blockers
+                .iter()
+                .any(|blocker| blocker.contains("liquidity_fetch_timeout"))
+        );
     }
 
     #[test]

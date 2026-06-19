@@ -1,4 +1,7 @@
 use crate::liquidity::service::contracts::LiquidityApiSnapshotV1;
+use std::time::Duration;
+
+const DEFAULT_LIQUIDITY_LINK_TIMEOUT: Duration = Duration::from_millis(800);
 
 #[derive(Clone)]
 pub struct StrategyLiquidityLink {
@@ -10,14 +13,14 @@ impl StrategyLiquidityLink {
     pub fn disabled() -> Self {
         Self {
             endpoint: None,
-            client: reqwest::Client::new(),
+            client: liquidity_link_client(),
         }
     }
 
     pub fn http(endpoint: impl Into<String>) -> Self {
         Self {
             endpoint: Some(endpoint.into()),
-            client: reqwest::Client::new(),
+            client: liquidity_link_client(),
         }
     }
 
@@ -39,4 +42,11 @@ impl StrategyLiquidityLink {
             .await?;
         Ok(Some(snapshot))
     }
+}
+
+fn liquidity_link_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(DEFAULT_LIQUIDITY_LINK_TIMEOUT)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
 }
