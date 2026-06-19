@@ -1,0 +1,266 @@
+# BTC Event Contract Trading System
+
+BTCUSDT 事件合约实时 Alpha 研究与纸面验证系统。
+
+这个项目的目标不是直接自动开仓，而是把 **K 线结构、实时盘口、Alpha 规则、10 分钟事件结算** 串起来，持续记录策略在实盘行情里的纸面胜率，方便后续迭代和筛选真正有价值的交易规则。
+
+## 当前状态
+
+- 交易对：`BTCUSDT`
+- 默认模式：`dry-run` / 观察模式
+- 当前主线：实时 Alpha 策略 + 10m 纸面结算
+- 盘口服务：本地 HTTP 服务，默认 `127.0.0.1:8787`
+- 结算文件：`logs/alpha_paper_settlements.csv`
+- 默认不写大体积实时 JSONL 日志，避免磁盘和内存压力
+
+## 核心模块
+
+```text
+src/
+  alpha.rs                 实时 Alpha 规则与候选选择
+  app.rs                   策略主循环、纸面登记与 10m 结算
+  features/engine.rs       K线结构、Supertrend、EMA、回踩、fakeout 等特征
+  liquidity/               盘口工程：depth / aggTrade / bookTicker / 墙体质量
+  trade_sim.rs             TP/SL 规则回测与网格搜索
+  ruleset.rs               规则集验证
+  backtest.rs              K线方向类回测
+  optimization.rs          分层优化与候选挖掘
+scripts/
+  start_alpha_paper_fast.sh    网络探测 + 实时 Alpha 纸面测试
+  start_alpha_paper_test.sh    低落盘纸面测试入口
+  start_services.sh            同时启动盘口服务和策略服务
+  tail_strategy_analysis.sh    监控历史 decisions.jsonl 的分析工具
+docs/
+  research/                    Alpha 研究记录
+  plans/                       策略升级计划
+```
+
+## 快速启动
+
+推荐使用网络探测版启动脚本：
+
+```bash
+cd /Users/dongqing/trading_system
+./scripts/start_alpha_paper_fast.sh
+```
+
+它会先探测 Binance REST / WebSocket 端点，再启动：
+
+1. 本地盘口服务：`127.0.0.1:8787`
+2. 策略服务：实时 Alpha 分析
+3. 10 分钟纸面结算记录
+
+停止方式：
+
+```text
+Ctrl-C
+```
+
+## 纸面测试怎么结算
+
+当实时 Alpha 命中并显示时，系统会登记一条纸面样本：
+
+```text
+[纸面登记] R2S-HQ 偏空 | 入场=xxxxx.xx | 结算=10分钟后
+```
+
+登记后等待 10 分钟，用当时最新价格做事件合约式结算：
+
+- 多头：结算价 > 入场价，记为 `WIN`
+- 空头：结算价 < 入场价，记为 `WIN`
+- 相等：记为 `FLAT`
+
+结果写入：
+
+```text
+logs/alpha_paper_settlements.csv
+```
+
+查看最近结算：
+
+```bash
+tail -n 20 logs/alpha_paper_settlements.csv
+```
+
+持续观察结算：
+
+```bash
+while true; do
+  date '+%H:%M:%S'
+  if [ -f logs/alpha_paper_settlements.csv ]; then
+    tail -n 5 logs/alpha_paper_settlements.csv
+  else
+    echo "暂无结算CSV"
+  fi
+  sleep 60
+done
+```
+
+## 低落盘模式
+
+`start_alpha_paper_test.sh` 和 `start_alpha_paper_fast.sh` 默认启用低落盘：
+
+```text
+NO_DISPLAY_LOG=1
+DISABLE_DECISION_LOG=1
+DISABLE_LIQUIDITY_READINESS_LOG=1
+DISABLE_ALPHA_SHADOW_LOG=1
+ALPHA_PAPER_COMPACT_CSV=1
+```
+
+默认只保留核心结算 CSV，不写：
+
+- `logs/strategy_display_*.log`
+- `logs/decisions.jsonl`
+- `logs/liquidity_readiness.jsonl`
+- `logs/alpha_shadow.jsonl`
+
+如果需要详细审计，可以临时打开：
+
+```bash
+cd /Users/dongqing/trading_system
+NO_DISPLAY_LOG=0 \
+DISABLE_DECISION_LOG=0 \
+DISABLE_LIQUIDITY_READINESS_LOG=0 \
+DISABLE_ALPHA_SHADOW_LOG=0 \
+ALPHA_PAPER_COMPACT_CSV=0 \
+./scripts/start_alpha_paper_fast.sh
+```
+
+## 盘口健康检查
+
+策略依赖三路实时盘口：
+
+- `depth`
+- `aggTrade`
+- `bookTicker`
+
+查看盘口健康：
+
+```bash
+curl -sS http://127.0.0.1:8787/v1/liquidity/health
+```
+
+关键字段：
+
+```text
+high_confidence_ready      是否高可信盘口就绪
+feeds_connected           已连接数据流
+latest_data_confidence    High / Medium / Low
+latest_execution_grade    是否达到执行级延迟
+max_total_latency_ms      三路 feed 最大延迟
+missing_feeds             缺失的数据流
+```
+
+查看盘口快照：
+
+```bash
+curl -sS http://127.0.0.1:8787/v1/liquidity/snapshot
+```
+
+## 回测与研究命令
+
+方向类小回测：
+
+```bash
+cargo run --release -- backtest \
+  --limit 10000 \
+  --horizons 1,3,5,10 \
+  --entry-mode structure-entry
+```
+
+赔率 `0.8R` 的 TP/SL 模拟：
+
+```bash
+cargo run --release -- trade-sim \
+  --limit 200000 \
+  --risk-bps 10 \
+  --max-hold 10 \
+  --payout-r 0.8 \
+  --min-samples 100 \
+  --min-win-rate 0.65
+```
+
+网格搜索：
+
+```bash
+cargo run --release -- trade-sim-grid \
+  --limit 500000 \
+  --risk-bps 7,8,10,12,13 \
+  --max-hold 5,8,10,15,20,30 \
+  --payout-r 0.8 \
+  --min-samples 100 \
+  --min-win-rate 0.65
+```
+
+规则集切分验证：
+
+```bash
+cargo run --release -- ruleset validate \
+  --mode trade-sim-grid \
+  --limit 500000 \
+  --risk-bps 12,13 \
+  --max-hold 20,30 \
+  --payout-r 0.8 \
+  --split-halves \
+  --min-samples 100 \
+  --min-win-rate 0.65
+```
+
+## 当前 Alpha 方向
+
+当前研究重点围绕：
+
+- `R2S-HQ`：偏空高质量 Alpha
+- `R2L-ST-FAR`：多头 Supertrend 距离类候选
+- `R2L-PB-DEEP`：多头深回踩候选
+- `R2L-HQ-PB-DEEP`：多头高质量深回踩候选
+
+详细研究记录见：
+
+- `docs/research/r2s-hq-short-alpha.md`
+- `docs/research/long-alpha-exploration.md`
+- `docs/research/alpha-ruleset-implementation-plan.md`
+
+## 配置
+
+主配置文件：
+
+```text
+config.yaml
+```
+
+常用配置区域：
+
+```text
+lookback            REST 启动种子长度
+kline_structure    35K 结构参数
+liquidity           盘口延迟、feed、墙体质量参数
+event_window        10m 事件窗口参数
+alert               CSV / JSONL 输出路径
+```
+
+默认策略不会真实下单。`dry_run: true` 是当前推荐状态。
+
+## 测试
+
+运行全部测试：
+
+```bash
+cargo test
+```
+
+格式化：
+
+```bash
+cargo fmt
+```
+
+## 注意事项
+
+- 这是研究和纸面验证系统，不是生产自动交易机器人。
+- 当前不包含手续费、滑点、真实撮合、历史盘口回放。
+- 实时盘口高可信不等于一定可开仓，还需要 Alpha、方向、盘口确认、阻力/支撑墙质量共同通过。
+- `logs/`、`.cache/`、`target/` 默认不上传 GitHub。
+- 如果 Binance 连接抖动，可以优先使用 `start_alpha_paper_fast.sh`，必要时再配置本地代理。
+
