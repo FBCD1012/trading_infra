@@ -1,0 +1,87 @@
+futures_pair: BTCUSDT
+futures_contract_type: PERPETUAL
+spot_symbol: BTCUSDT
+dry_run: true
+scan_minutes: [0, 3, 5, 8]
+lookback:
+  kline_1m: 300
+  kline_5m: 100
+  kline_15m: 50
+  spot_1m: 300
+  oi_5m: 300
+candle_quality:
+  window: 20
+  body_good: 0.55
+  body_bad: 0.35
+  wick_good: 0.45
+  wick_bad: 0.75
+fakeout:
+  range_window: 20
+  confirm_bars: 3
+  count_window: 60
+  rate_good: 0.2
+  rate_bad: 0.5
+ema:
+  fast: 20
+  slow: 60
+  slope_window: 5
+atr:
+  period: 14
+  spike_window: 60
+  warning: 1.5
+  danger: 2.0
+oi:
+  change_window: 1
+  accel_window: 2
+  stale_after_secs: 120
+  refresh_interval_secs: 60
+  refresh_timeout_ms: 2000
+  refresh_retry_delays_ms: [200, 800]
+event_window:
+  length: 10
+  no_trade_after_minute: 9
+kline_structure:
+  window: 35
+  probe_bars: 3
+  swing_left_right: 2
+  min_sweep_bps: 3.0
+  min_quality_for_b: 55
+  min_quality_for_a: 70
+liquidity:
+  depth_speed: 100ms
+  max_signal_latency_ms: 2000
+  max_orderbook_age_ms: 5000
+  enable_book_ticker: true
+  depth_ws_idle_timeout_ms: 30000
+  book_ticker_ws_idle_timeout_ms: 30000
+  agg_trade_ws_idle_timeout_ms: 30000
+  agg_trade_rest_fallback_timeout_ms: 3000
+  book_ticker_rest_fallback_timeout_ms: 3000
+  event_driven_signals: false
+  observation_latch_secs: 0
+  observation_poll_interval_ms: 500
+  range_window_1m: 20
+  swing_left_right: 2
+  equal_level_tolerance_bps: 5
+  orderbook_bucket_usdt: 10
+  wall_search_bps: 50
+  wall_median_multiplier: 4.0
+  min_wall_notional_usdt: 5000000
+  top_n_levels: 8
+  profile_band_bps: [3.0, 5.0, 10.0]
+  profile_top_n: 8
+  wall_state_path: logs/liquidity_wall_state.json
+  wall_persistence_reset_gap_secs: 30
+  spoof_short_lived_secs: 10
+  confirmed_wall_secs: 30
+  absorption_trade_window_secs: 30
+  wall_refill_ratio_threshold: 0.6
+  wall_near_touch_bps: 5.0
+  wall_quality_min_trade_qty_btc: 5.0
+health:
+  spot_stale_after_secs: 90
+  futures_stale_after_secs: 90
+alert:
+  decision_log_path: logs/decisions.jsonl
+  liquidity_readiness_log_path: logs/liquidity_readiness.jsonl
+  alpha_paper_settlement_csv_path: logs/alpha_paper_settlements.csv

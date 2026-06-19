@@ -1,0 +1,33 @@
+pub use crate::liquidity::engine::{LiquidityEngineSnapshot, PinnedHighSignal};
+pub use crate::liquidity::service::contracts::{
+    BookTickerSnapshot, FeedLatencySnapshot, HighSignalDisplayMode, HighSignalSnapshot,
+    LiquidityApiEventPayloadV1, LiquidityApiEventV1, LiquidityApiSnapshotV1, LiquidityEventKind,
+    LiquidityLatencySnapshot, LiquiditySnapshotPayloadV1, MarketClockSnapshot,
+    PinnedHighSignalSnapshot,
+};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::liquidity::domain::types::{DataConfidence, OrderBookStatus};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LiquidityServiceHealthV1 {
+    pub symbol: String,
+    pub refresh_ms: u64,
+    pub engine_started_at: DateTime<Utc>,
+    pub feeds_connected: Vec<String>,
+    pub high_confidence_ready: bool,
+    pub missing_feeds: Vec<String>,
+    pub latest_orderbook_status: OrderBookStatus,
+    pub latest_data_confidence: DataConfidence,
+    pub latest_execution_grade: bool,
+    pub max_total_latency_ms: Option<i64>,
+    pub max_orderbook_age_ms: Option<i64>,
+    pub last_depth_age_ms: Option<i64>,
+    pub last_agg_trade_age_ms: Option<i64>,
+    pub last_book_ticker_age_ms: Option<i64>,
+    pub trade_flow_ready: bool,
+    pub depth_pressure_ready: bool,
+    pub book_ticker_ready: bool,
+}

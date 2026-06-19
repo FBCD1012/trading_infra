@@ -1,0 +1,846 @@
+use anyhow::Context;
+use clap::{Parser, Subcommand, ValueEnum};
+use std::{net::SocketAddr, path::PathBuf};
+use tracing_subscriber::{EnvFilter, fmt::format::FmtSpan};
+use trading_system::{
+    app,
+    backtest::{self, BacktestEntryMode},
+    config::Config,
+    liquidity::runtime,
+    optimization, ruleset,
+    strategy::liquidity_link::StrategyLiquidityLink,
+    trade_sim,
+};
+
+#[derive(Debug, Parser)]
+#[command(name = "trading_system")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    Run {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, alias = "liquidity-url")]
+        liquidity_snapshot_url: Option<String>,
+        #[arg(long)]
+        quiet_startup: bool,
+    },
+    Liquidity {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        watch: bool,
+        #[arg(long, value_enum, default_value_t = LiquidityOutputMode::Text)]
+        output: LiquidityOutputMode,
+        #[arg(long)]
+        interval_secs: Option<u64>,
+        #[arg(long, default_value_t = 500)]
+        interval_ms: u64,
+    },
+    LiquidityServe {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        bind: SocketAddr,
+        #[arg(long, default_value_t = 500)]
+        interval_ms: u64,
+    },
+    Backtest {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long, default_value_t = 1000)]
+        limit: usize,
+        #[arg(long, value_delimiter = ',', default_value = "1,3,5,10")]
+        horizons: Vec<usize>,
+        #[arg(long, value_enum, default_value_t = EntryModeArg::ScanClose)]
+        entry_mode: EntryModeArg,
+    },
+    Optimize {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long, default_value_t = 1000)]
+        limit: usize,
+        #[arg(long, default_value_t = 10)]
+        horizon: usize,
+        #[arg(long, default_value_t = 0.8)]
+        payout_odds: f64,
+        #[arg(long, default_value_t = 10)]
+        min_samples: usize,
+        #[arg(long, default_value_t = 0.56)]
+        min_win_rate: f64,
+        #[arg(long, value_enum, default_value_t = EntryModeArg::ScanClose)]
+        entry_mode: EntryModeArg,
+    },
+    Ruleset {
+        #[command(subcommand)]
+        command: RulesetCommand,
+    },
+    TradeSim {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long, default_value_t = 1000)]
+        limit: usize,
+        #[arg(long, default_value_t = 5)]
+        max_hold: usize,
+        #[arg(long, default_value_t = 10.0)]
+        risk_bps: f64,
+        #[arg(long, default_value_t = 0.8)]
+        payout_r: f64,
+        #[arg(long, default_value_t = 50)]
+        min_samples: usize,
+        #[arg(long, default_value_t = 0.65)]
+        min_win_rate: f64,
+        #[arg(long, default_value = ".cache/backtest")]
+        cache_dir: PathBuf,
+        #[arg(long)]
+        refresh_cache: bool,
+    },
+    TradeSimGrid {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long, default_value_t = 1000)]
+        limit: usize,
+        #[arg(long, value_delimiter = ',', default_value = "4,6,8,10,12,15")]
+        risk_bps: Vec<f64>,
+        #[arg(long, value_delimiter = ',', default_value = "3,5,8,10")]
+        max_hold: Vec<usize>,
+        #[arg(long, default_value_t = 0.8)]
+        payout_r: f64,
+        #[arg(long, default_value_t = 50)]
+        min_samples: usize,
+        #[arg(long, default_value_t = 0.65)]
+        min_win_rate: f64,
+        #[arg(long)]
+        candidate_jsonl: Option<PathBuf>,
+        #[arg(long, default_value = ".cache/backtest")]
+        cache_dir: PathBuf,
+        #[arg(long)]
+        refresh_cache: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RulesetCommand {
+    Validate {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long, value_enum, default_value_t = RulesetValidationMode::Direction)]
+        mode: RulesetValidationMode,
+        #[arg(long, default_value_t = 1000)]
+        limit: usize,
+        #[arg(long, value_delimiter = ',', default_value = "5,8,10")]
+        horizons: Vec<usize>,
+        #[arg(long, default_value_t = 0.8)]
+        payout_odds: f64,
+        #[arg(long, value_delimiter = ',', default_value = "30")]
+        max_hold: Vec<usize>,
+        #[arg(long, value_delimiter = ',', default_value = "13")]
+        risk_bps: Vec<f64>,
+        #[arg(long, default_value_t = 0.8)]
+        payout_r: f64,
+        #[arg(long)]
+        split_halves: bool,
+        #[arg(long, default_value_t = 50)]
+        min_samples: usize,
+        #[arg(long, default_value_t = 0.65)]
+        min_win_rate: f64,
+        #[arg(long, default_value = ".cache/backtest")]
+        cache_dir: PathBuf,
+        #[arg(long)]
+        refresh_cache: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
+enum RulesetValidationMode {
+    Direction,
+    TradeSim,
+    TradeSimGrid,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
+enum LiquidityOutputMode {
+    Text,
+    Json,
+    JsonStream,
+    LatencyJsonStream,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
+enum EntryModeArg {
+    ScanClose,
+    StructureEntry,
+}
+
+impl From<EntryModeArg> for BacktestEntryMode {
+    fn from(value: EntryModeArg) -> Self {
+        match value {
+            EntryModeArg::ScanClose => BacktestEntryMode::ScanClose,
+            EntryModeArg::StructureEntry => BacktestEntryMode::StructureEntry,
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .with_span_events(FmtSpan::CLOSE)
+        .init();
+
+    let cli = Cli::parse();
+    match cli.command {
+        Command::Run {
+            config,
+            dry_run,
+            liquidity_snapshot_url,
+            quiet_startup,
+        } => {
+            let mut config = Config::load(&config).unwrap_or_default();
+            if dry_run {
+                config.dry_run = true;
+            }
+            let liquidity_link = liquidity_snapshot_url
+                .map(StrategyLiquidityLink::http)
+                .unwrap_or_else(StrategyLiquidityLink::disabled);
+            app::run(config, liquidity_link, quiet_startup).await?;
+        }
+        Command::Liquidity {
+            config,
+            watch,
+            output,
+            interval_secs,
+            interval_ms,
+        } => {
+            validate_liquidity_output_mode(watch, output)?;
+            let config = Config::load(&config).unwrap_or_default();
+            if watch {
+                let refresh_interval_ms = interval_secs
+                    .map(|secs| secs.saturating_mul(1_000))
+                    .unwrap_or(interval_ms);
+                match output {
+                    LiquidityOutputMode::Text => {
+                        runtime::watch_liquidity(config, refresh_interval_ms).await?
+                    }
+                    LiquidityOutputMode::JsonStream => {
+                        runtime::watch_liquidity_json_stream(config, refresh_interval_ms).await?
+                    }
+                    LiquidityOutputMode::LatencyJsonStream => {
+                        runtime::watch_liquidity_latency_json_stream(config, refresh_interval_ms)
+                            .await?
+                    }
+                    LiquidityOutputMode::Json => unreachable!("validated above"),
+                }
+            } else {
+                match output {
+                    LiquidityOutputMode::Text => runtime::print_liquidity_once(config).await?,
+                    LiquidityOutputMode::Json => runtime::print_liquidity_json_once(config).await?,
+                    LiquidityOutputMode::JsonStream => {
+                        anyhow::bail!("`--output json-stream` 只能与 `--watch` 一起使用")
+                    }
+                    LiquidityOutputMode::LatencyJsonStream => {
+                        anyhow::bail!("`--output latency-json-stream` 只能与 `--watch` 一起使用")
+                    }
+                }
+            }
+        }
+        Command::LiquidityServe {
+            config,
+            bind,
+            interval_ms,
+        } => {
+            let config = Config::load(&config).unwrap_or_default();
+            runtime::serve_liquidity(config, bind, interval_ms).await?;
+        }
+        Command::Backtest {
+            config,
+            limit,
+            horizons,
+            entry_mode,
+        } => {
+            let config = Config::load(&config).unwrap_or_default();
+            let report = backtest::run_recent_binance_backtest_with_entry_mode(
+                &config,
+                limit,
+                horizons,
+                entry_mode.into(),
+            )
+            .await?;
+            println!("{}", backtest::format_backtest_report(&report));
+        }
+        Command::Optimize {
+            config,
+            limit,
+            horizon,
+            payout_odds,
+            min_samples,
+            min_win_rate,
+            entry_mode,
+        } => {
+            let config = Config::load(&config).unwrap_or_default();
+            let backtest_report = backtest::run_recent_binance_backtest_with_entry_mode(
+                &config,
+                limit,
+                vec![horizon],
+                entry_mode.into(),
+            )
+            .await?;
+            println!("{}", backtest::format_backtest_report(&backtest_report));
+            let optimization_config = optimization::OptimizationConfig {
+                horizon_minutes: horizon,
+                payout_odds,
+                min_samples,
+                min_net_win_rate: min_win_rate,
+                min_payout_expectancy: 0.0,
+            };
+            let optimization_report =
+                optimization::optimize_report(&backtest_report, optimization_config);
+            println!(
+                "{}",
+                optimization::format_optimization_report(&optimization_report, optimization_config)
+            );
+        }
+        Command::Ruleset { command } => match command {
+            RulesetCommand::Validate {
+                config,
+                mode,
+                limit,
+                horizons,
+                payout_odds,
+                max_hold,
+                risk_bps,
+                payout_r,
+                split_halves,
+                min_samples,
+                min_win_rate,
+                cache_dir,
+                refresh_cache,
+            } => {
+                let config = Config::load(&config).unwrap_or_default();
+                let max_trade_sim_hold = max_hold.iter().copied().max().unwrap_or(30);
+                let backtest_horizons = match mode {
+                    RulesetValidationMode::Direction => horizons.clone(),
+                    RulesetValidationMode::TradeSim | RulesetValidationMode::TradeSimGrid => {
+                        vec![max_trade_sim_hold]
+                    }
+                };
+                let backtest_report =
+                    backtest::run_recent_binance_backtest_with_entry_mode_and_cache(
+                        &config,
+                        limit,
+                        backtest_horizons,
+                        BacktestEntryMode::StructureEntry,
+                        Some(backtest::BacktestCacheOptions {
+                            cache_dir: cache_dir.clone(),
+                            refresh: refresh_cache,
+                        }),
+                    )
+                    .await?;
+                println!("{}", backtest::format_backtest_report(&backtest_report));
+                match mode {
+                    RulesetValidationMode::Direction => {
+                        let ruleset_config = ruleset::RulesetConfig {
+                            horizons_minutes: horizons,
+                            payout_odds,
+                            min_samples,
+                            min_win_rate,
+                            min_payout_expectancy: 0.0,
+                        };
+                        let ruleset_report =
+                            ruleset::validate_rulesets(&backtest_report, ruleset_config.clone());
+                        println!(
+                            "{}",
+                            ruleset::format_ruleset_report(&ruleset_report, &ruleset_config)
+                        );
+                    }
+                    RulesetValidationMode::TradeSim => {
+                        let plan = backtest::planned_recent_backtest_fetches(
+                            &config,
+                            limit,
+                            &[max_trade_sim_hold],
+                        );
+                        let cache = backtest::BacktestSeriesCache::new(&cache_dir);
+                        let key = backtest::BacktestCacheKey::new(
+                            "futures",
+                            &config.futures_pair,
+                            Some(&config.futures_contract_type),
+                            "1m",
+                        );
+                        let futures_1m = cache
+                            .load_recent_candles(&key, plan.futures_1m_limit)?
+                            .ok_or_else(|| anyhow::anyhow!("missing futures 1m backtest cache"))?;
+                        let trade_sim_config = trade_sim::TradeSimConfig {
+                            max_hold_minutes: max_trade_sim_hold,
+                            risk_bps: risk_bps.first().copied().unwrap_or(13.0),
+                            payout_r,
+                            min_samples,
+                            min_win_rate,
+                        };
+                        let sim = trade_sim::simulate_trades(
+                            &backtest_report,
+                            &futures_1m,
+                            trade_sim_config,
+                        );
+                        let validation = trade_sim::validate_trade_sim_rulesets(
+                            &sim,
+                            trade_sim::TradeSimRulesetValidationConfig {
+                                rule_ids: Vec::new(),
+                                split_halves,
+                                min_samples,
+                                min_win_rate,
+                            },
+                        );
+                        println!(
+                            "{}",
+                            trade_sim::format_trade_sim_ruleset_validation_report(&validation)
+                        );
+                    }
+                    RulesetValidationMode::TradeSimGrid => {
+                        let plan = backtest::planned_recent_backtest_fetches(
+                            &config,
+                            limit,
+                            &[max_trade_sim_hold],
+                        );
+                        let cache = backtest::BacktestSeriesCache::new(&cache_dir);
+                        let key = backtest::BacktestCacheKey::new(
+                            "futures",
+                            &config.futures_pair,
+                            Some(&config.futures_contract_type),
+                            "1m",
+                        );
+                        let futures_1m = cache
+                            .load_recent_candles(&key, plan.futures_1m_limit)?
+                            .ok_or_else(|| anyhow::anyhow!("missing futures 1m backtest cache"))?;
+                        let validation = trade_sim::validate_trade_sim_ruleset_grid(
+                            &backtest_report,
+                            &futures_1m,
+                            trade_sim::TradeSimRulesetGridValidationConfig {
+                                risk_bps_values: risk_bps,
+                                max_hold_values: max_hold,
+                                payout_r,
+                                rule_ids: Vec::new(),
+                                split_halves,
+                                min_samples,
+                                min_win_rate,
+                            },
+                        );
+                        println!(
+                            "{}",
+                            trade_sim::format_trade_sim_ruleset_grid_validation_report(&validation)
+                        );
+                    }
+                }
+            }
+        },
+        Command::TradeSim {
+            config,
+            limit,
+            max_hold,
+            risk_bps,
+            payout_r,
+            min_samples,
+            min_win_rate,
+            cache_dir,
+            refresh_cache,
+        } => {
+            let config = Config::load(&config).unwrap_or_default();
+            let cache_options = backtest::BacktestCacheOptions {
+                cache_dir: cache_dir.clone(),
+                refresh: refresh_cache,
+            };
+            let backtest_report = backtest::run_recent_binance_backtest_with_entry_mode_and_cache(
+                &config,
+                limit,
+                vec![max_hold],
+                BacktestEntryMode::StructureEntry,
+                Some(cache_options),
+            )
+            .await?;
+            println!("{}", backtest::format_backtest_report(&backtest_report));
+            let plan = backtest::planned_recent_backtest_fetches(&config, limit, &[max_hold]);
+            let cache = backtest::BacktestSeriesCache::new(&cache_dir);
+            let key = backtest::BacktestCacheKey::new(
+                "futures",
+                &config.futures_pair,
+                Some(&config.futures_contract_type),
+                "1m",
+            );
+            let futures_1m = cache
+                .load_recent_candles(&key, plan.futures_1m_limit)?
+                .ok_or_else(|| anyhow::anyhow!("missing futures 1m backtest cache"))?;
+            let trade_sim_config = trade_sim::TradeSimConfig {
+                max_hold_minutes: max_hold,
+                risk_bps,
+                payout_r,
+                min_samples,
+                min_win_rate,
+            };
+            let sim = trade_sim::simulate_trades(&backtest_report, &futures_1m, trade_sim_config);
+            println!(
+                "{}",
+                trade_sim::format_trade_sim_report(&sim, trade_sim_config)
+            );
+        }
+        Command::TradeSimGrid {
+            config,
+            limit,
+            risk_bps,
+            max_hold,
+            payout_r,
+            min_samples,
+            min_win_rate,
+            candidate_jsonl,
+            cache_dir,
+            refresh_cache,
+        } => {
+            let config = Config::load(&config).unwrap_or_default();
+            let max_horizon = max_hold.iter().copied().max().unwrap_or(5);
+            let cache_options = backtest::BacktestCacheOptions {
+                cache_dir: cache_dir.clone(),
+                refresh: refresh_cache,
+            };
+            let backtest_report = backtest::run_recent_binance_backtest_with_entry_mode_and_cache(
+                &config,
+                limit,
+                vec![max_horizon],
+                BacktestEntryMode::StructureEntry,
+                Some(cache_options),
+            )
+            .await?;
+            println!("{}", backtest::format_backtest_report(&backtest_report));
+            let plan = backtest::planned_recent_backtest_fetches(&config, limit, &[max_horizon]);
+            let cache = backtest::BacktestSeriesCache::new(&cache_dir);
+            let key = backtest::BacktestCacheKey::new(
+                "futures",
+                &config.futures_pair,
+                Some(&config.futures_contract_type),
+                "1m",
+            );
+            let futures_1m = cache
+                .load_recent_candles(&key, plan.futures_1m_limit)?
+                .ok_or_else(|| anyhow::anyhow!("missing futures 1m backtest cache"))?;
+            let grid = trade_sim::simulate_trade_grid(
+                &backtest_report,
+                &futures_1m,
+                trade_sim::TradeSimGridConfig {
+                    risk_bps_values: risk_bps,
+                    max_hold_values: max_hold,
+                    payout_r,
+                    min_samples,
+                    min_win_rate,
+                },
+            );
+            println!("{}", trade_sim::format_trade_sim_grid_report(&grid));
+            if let Some(path) = candidate_jsonl {
+                let jsonl = trade_sim::format_trade_sim_grid_candidate_jsonl(&grid);
+                std::fs::write(&path, jsonl).with_context(|| {
+                    format!("failed to write candidate jsonl to {}", path.display())
+                })?;
+                eprintln!(
+                    "[trade-sim-grid] candidate jsonl written to {}",
+                    path.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_liquidity_output_mode(watch: bool, output: LiquidityOutputMode) -> anyhow::Result<()> {
+    if watch && output == LiquidityOutputMode::Json {
+        anyhow::bail!("`liquidity --watch` 不能搭配 `--output json`，请使用 `--output json-stream`")
+    }
+    if !watch && output == LiquidityOutputMode::JsonStream {
+        anyhow::bail!("`--output json-stream` 只能与 `--watch` 一起使用")
+    }
+    if !watch && output == LiquidityOutputMode::LatencyJsonStream {
+        anyhow::bail!("`--output latency-json-stream` 只能与 `--watch` 一起使用")
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+    use std::path::PathBuf;
+
+    use super::{
+        Cli, Command, EntryModeArg, LiquidityOutputMode, RulesetCommand, RulesetValidationMode,
+        validate_liquidity_output_mode,
+    };
+
+    #[test]
+    fn rejects_watch_with_plain_json_output() {
+        let err = validate_liquidity_output_mode(true, LiquidityOutputMode::Json)
+            .expect_err("watch+json should be rejected");
+        assert!(err.to_string().contains("json-stream"));
+    }
+
+    #[test]
+    fn rejects_non_watch_json_stream() {
+        let err = validate_liquidity_output_mode(false, LiquidityOutputMode::JsonStream)
+            .expect_err("json-stream without watch should be rejected");
+        assert!(err.to_string().contains("--watch"));
+    }
+
+    #[test]
+    fn run_accepts_quiet_startup_flag() {
+        let cli = Cli::try_parse_from(["trading_system", "run", "--quiet-startup"])
+            .expect("run should accept --quiet-startup");
+
+        assert!(matches!(cli.command, Command::Run { .. }));
+    }
+
+    #[test]
+    fn backtest_accepts_comma_delimited_horizons() {
+        let cli = Cli::try_parse_from([
+            "trading_system",
+            "backtest",
+            "--limit",
+            "500",
+            "--horizons",
+            "1,5,10",
+        ])
+        .expect("backtest should accept horizons");
+
+        assert!(matches!(
+            cli.command,
+            Command::Backtest {
+                limit: 500,
+                horizons,
+                ..
+            } if horizons == vec![1, 5, 10]
+        ));
+    }
+
+    #[test]
+    fn backtest_accepts_structure_entry_mode() {
+        let cli = Cli::try_parse_from([
+            "trading_system",
+            "backtest",
+            "--entry-mode",
+            "structure-entry",
+        ])
+        .expect("backtest should accept structure entry mode");
+
+        assert!(matches!(
+            cli.command,
+            Command::Backtest {
+                entry_mode: EntryModeArg::StructureEntry,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn optimize_accepts_payout_and_quality_thresholds() {
+        let cli = Cli::try_parse_from([
+            "trading_system",
+            "optimize",
+            "--limit",
+            "500",
+            "--horizon",
+            "10",
+            "--payout-odds",
+            "0.8",
+            "--min-samples",
+            "12",
+            "--min-win-rate",
+            "0.58",
+        ])
+        .expect("optimize should accept tuning thresholds");
+
+        assert!(matches!(
+            cli.command,
+            Command::Optimize {
+                limit: 500,
+                horizon: 10,
+                payout_odds,
+                min_samples: 12,
+                min_win_rate,
+                entry_mode: EntryModeArg::ScanClose,
+                ..
+            } if payout_odds == 0.8 && min_win_rate == 0.58
+        ));
+    }
+
+    #[test]
+    fn ruleset_validate_accepts_research_options() {
+        let cli = Cli::try_parse_from([
+            "trading_system",
+            "ruleset",
+            "validate",
+            "--limit",
+            "100000",
+            "--horizons",
+            "5,8,10",
+            "--payout-odds",
+            "0.8",
+            "--min-samples",
+            "50",
+            "--min-win-rate",
+            "0.65",
+        ])
+        .expect("ruleset validate should accept research options");
+
+        assert!(matches!(
+            cli.command,
+            Command::Ruleset {
+                command: RulesetCommand::Validate {
+                    limit: 100000,
+                    horizons,
+                    payout_odds,
+                    min_samples: 50,
+                    min_win_rate,
+                    ..
+                }
+            } if horizons == vec![5, 8, 10] && payout_odds == 0.8 && min_win_rate == 0.65
+        ));
+    }
+
+    #[test]
+    fn ruleset_validate_accepts_trade_sim_mode_and_split_options() {
+        let cli = Cli::try_parse_from([
+            "trading_system",
+            "ruleset",
+            "validate",
+            "--mode",
+            "trade-sim",
+            "--limit",
+            "100000",
+            "--risk-bps",
+            "13",
+            "--payout-r",
+            "0.8",
+            "--max-hold",
+            "30",
+            "--split-halves",
+        ])
+        .expect("ruleset validate should accept TP/SL mode options");
+
+        assert!(matches!(
+            cli.command,
+            Command::Ruleset {
+                command: RulesetCommand::Validate {
+                    mode: RulesetValidationMode::TradeSim,
+                    limit: 100000,
+                    risk_bps,
+                    payout_r,
+                    max_hold,
+                    split_halves: true,
+                    ..
+                }
+            } if risk_bps == vec![13.0] && payout_r == 0.8 && max_hold == vec![30]
+        ));
+    }
+
+    #[test]
+    fn ruleset_validate_accepts_trade_sim_grid_mode() {
+        let cli = Cli::try_parse_from([
+            "trading_system",
+            "ruleset",
+            "validate",
+            "--mode",
+            "trade-sim-grid",
+            "--limit",
+            "100000",
+            "--risk-bps",
+            "12,13",
+            "--max-hold",
+            "20,30",
+            "--payout-r",
+            "0.8",
+            "--split-halves",
+        ])
+        .expect("ruleset validate should accept named TP/SL grid options");
+
+        assert!(matches!(
+            cli.command,
+            Command::Ruleset {
+                command: RulesetCommand::Validate {
+                    mode: RulesetValidationMode::TradeSimGrid,
+                    risk_bps,
+                    max_hold,
+                    split_halves: true,
+                    ..
+                }
+            } if risk_bps == vec![12.0, 13.0] && max_hold == vec![20, 30]
+        ));
+    }
+
+    #[test]
+    fn trade_sim_accepts_tp_sl_research_options() {
+        let cli = Cli::try_parse_from([
+            "trading_system",
+            "trade-sim",
+            "--limit",
+            "200000",
+            "--max-hold",
+            "5",
+            "--risk-bps",
+            "10",
+            "--payout-r",
+            "0.8",
+            "--min-samples",
+            "100",
+            "--min-win-rate",
+            "0.65",
+        ])
+        .expect("trade-sim should accept TP/SL research options");
+
+        assert!(matches!(
+            cli.command,
+            Command::TradeSim {
+                limit: 200000,
+                max_hold: 5,
+                risk_bps,
+                payout_r,
+                min_samples: 100,
+                min_win_rate,
+                ..
+            } if risk_bps == 10.0 && payout_r == 0.8 && min_win_rate == 0.65
+        ));
+    }
+
+    #[test]
+    fn trade_sim_grid_accepts_risk_and_hold_lists() {
+        let cli = Cli::try_parse_from([
+            "trading_system",
+            "trade-sim-grid",
+            "--limit",
+            "200000",
+            "--risk-bps",
+            "6,8,10",
+            "--max-hold",
+            "3,5",
+            "--payout-r",
+            "0.8",
+            "--candidate-jsonl",
+            "logs/candidates.jsonl",
+        ])
+        .expect("trade-sim-grid should accept grid options");
+
+        assert!(matches!(
+            cli.command,
+            Command::TradeSimGrid {
+                limit: 200000,
+                risk_bps,
+                max_hold,
+                payout_r,
+                candidate_jsonl,
+                ..
+            } if risk_bps == vec![6.0, 8.0, 10.0]
+                && max_hold == vec![3, 5]
+                && payout_r == 0.8
+                && candidate_jsonl == Some(PathBuf::from("logs/candidates.jsonl"))
+        ));
+    }
+}

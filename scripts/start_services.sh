@@ -1,0 +1,308 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONFIG_PATH="config.yaml"
+BIND_ADDR="127.0.0.1:8787"
+INTERVAL_MS="500"
+STARTUP_TIMEOUT_SECS="${STARTUP_TIMEOUT_SECS:-30}"
+WAIT_FOR_HEALTH="1"
+RELEASE="0"
+DRY_RUN="1"
+VERBOSE="0"
+
+usage() {
+  cat <<'USAGE'
+Usage:
+  scripts/start_services.sh [options]
+
+Options:
+  --config PATH       Config file path. Default: config.yaml
+  --bind ADDR        Liquidity service bind address. Default: 127.0.0.1:8787
+  --interval-ms MS   Liquidity service refresh interval. Default: 500
+  --release          Run cargo with --release
+  --live             Run strategy without --dry-run
+  --verbose          Show startup internals, tick logs and Rust warnings
+  --no-wait          Do not wait for liquidity /health before starting strategy
+  -h, --help         Show this help
+
+Environment:
+  RUST_LOG                 Default: error; --verbose uses warn
+  STARTUP_TIMEOUT_SECS     Default: 30
+USAGE
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --config)
+      CONFIG_PATH="${2:?missing value for --config}"
+      shift 2
+      ;;
+    --bind)
+      BIND_ADDR="${2:?missing value for --bind}"
+      shift 2
+      ;;
+    --interval-ms)
+      INTERVAL_MS="${2:?missing value for --interval-ms}"
+      shift 2
+      ;;
+    --release)
+      RELEASE="1"
+      shift
+      ;;
+    --live)
+      DRY_RUN="0"
+      shift
+      ;;
+    --verbose)
+      VERBOSE="1"
+      shift
+      ;;
+    --no-wait)
+      WAIT_FOR_HEALTH="0"
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ "$VERBOSE" == "1" ]]; then
+  RUST_LOG="${RUST_LOG:-warn}"
+  QUIET_TICKS="${QUIET_TICKS:-0}"
+else
+  RUST_LOG="${RUST_LOG:-error}"
+  QUIET_TICKS="${QUIET_TICKS:-1}"
+fi
+HEALTH_URL="http://${BIND_ADDR}/v1/liquidity/health"
+LIQUIDITY_SNAPSHOT_URL="http://${BIND_ADDR}/v1/liquidity/snapshot"
+MODULE_HEALTH_CACHE="logs/current_liquidity_health.json"
+MODULE_SNAPSHOT_CACHE="logs/current_liquidity_snapshot.json"
+
+CARGO_RELEASE_FLAG=""
+BUILD_QUIET_FLAG="-q"
+TARGET_DIR="debug"
+if [[ "$RELEASE" == "1" ]]; then
+  CARGO_RELEASE_FLAG="--release"
+  TARGET_DIR="release"
+fi
+if [[ "$VERBOSE" == "1" ]]; then
+  BUILD_QUIET_FLAG=""
+fi
+BIN_PATH="target/${TARGET_DIR}/trading_system"
+
+LIQUIDITY_PID=""
+STRATEGY_PID=""
+
+is_running() {
+  local pid="$1"
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+}
+
+cleanup() {
+  local status=$?
+  trap - EXIT INT TERM
+
+  if is_running "$STRATEGY_PID"; then
+    echo "[停止] 策略服务 pid=${STRATEGY_PID}"
+    kill "$STRATEGY_PID" 2>/dev/null || true
+  fi
+  if is_running "$LIQUIDITY_PID"; then
+    echo "[停止] 盘口服务 pid=${LIQUIDITY_PID}"
+    kill "$LIQUIDITY_PID" 2>/dev/null || true
+  fi
+
+  if [[ -n "$STRATEGY_PID" ]]; then
+    wait "$STRATEGY_PID" 2>/dev/null || true
+  fi
+  if [[ -n "$LIQUIDITY_PID" ]]; then
+    wait "$LIQUIDITY_PID" 2>/dev/null || true
+  fi
+
+  exit "$status"
+}
+
+trap cleanup EXIT INT TERM
+
+wait_for_health() {
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "[等待] 未找到 curl，跳过健康检查"
+    return 0
+  fi
+
+  local started_at now elapsed
+  started_at="$(date +%s)"
+  echo "[等待] 盘口服务健康检查：${HEALTH_URL}"
+
+  while true; do
+    if curl -fsS "$HEALTH_URL" >/dev/null 2>&1; then
+      echo "[等待] 盘口服务已就绪"
+      return 0
+    fi
+
+    if ! is_running "$LIQUIDITY_PID"; then
+      echo "[错误] 盘口服务在就绪前退出" >&2
+      return 1
+    fi
+
+    now="$(date +%s)"
+    elapsed=$((now - started_at))
+    if [[ "$elapsed" -ge "$STARTUP_TIMEOUT_SECS" ]]; then
+      echo "[错误] 等待盘口服务超过 ${STARTUP_TIMEOUT_SECS}s" >&2
+      return 1
+    fi
+
+    sleep 1
+  done
+}
+
+paper_settlement_csv_path() {
+  local configured
+  configured="$(awk '
+    /^[[:space:]]*alpha_paper_settlement_csv_path:/ {
+      print $2
+      exit
+    }
+  ' "$CONFIG_PATH" 2>/dev/null || true)"
+  if [[ -n "$configured" ]]; then
+    echo "$configured"
+  else
+    echo "logs/alpha_paper_settlements.csv"
+  fi
+}
+
+print_existing_module_data() {
+  local paper_csv
+  paper_csv="$(paper_settlement_csv_path)"
+  mkdir -p logs
+
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "[模块] 未找到 curl，跳过盘口模块快照抓取"
+    echo "[模块] 纸面结算CSV：${paper_csv}"
+    return 0
+  fi
+
+  echo "[模块] 抓取当前盘口模块数据"
+  if curl -fsS "$HEALTH_URL" -o "$MODULE_HEALTH_CACHE" 2>/dev/null; then
+    echo "[模块] health=${MODULE_HEALTH_CACHE}"
+  else
+    echo "[模块] health抓取失败：${HEALTH_URL}"
+  fi
+
+  if curl -fsS "$LIQUIDITY_SNAPSHOT_URL" -o "$MODULE_SNAPSHOT_CACHE" 2>/dev/null; then
+    echo "[模块] snapshot=${MODULE_SNAPSHOT_CACHE}"
+  else
+    echo "[模块] snapshot抓取失败：${LIQUIDITY_SNAPSHOT_URL}"
+  fi
+
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$MODULE_HEALTH_CACHE" "$MODULE_SNAPSHOT_CACHE" <<'PY' || true
+import json
+import sys
+from pathlib import Path
+
+health_path = Path(sys.argv[1])
+snapshot_path = Path(sys.argv[2])
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except Exception:
+        return None
+
+health = read_json(health_path)
+snapshot = read_json(snapshot_path)
+
+if isinstance(health, dict):
+    print(
+        "[模块] health摘要="
+        f"status={health.get('status', '-')}; "
+        f"high_confidence_ready={health.get('high_confidence_ready', '-')}; "
+        f"missing_feeds={health.get('missing_feeds', [])}; "
+        f"max_total_latency_ms={health.get('max_total_latency_ms', '-')}; "
+        f"max_orderbook_age_ms={health.get('max_orderbook_age_ms', '-')}"
+    )
+
+if isinstance(snapshot, dict):
+    payload = snapshot.get("snapshot") or {}
+    liquidity_map = payload.get("liquidity_map") or {}
+    latency = payload.get("latency") or {}
+    print(
+        "[模块] snapshot摘要="
+        f"generated_at={snapshot.get('generated_at', '-')}; "
+        f"price={liquidity_map.get('current_price', '-')}; "
+        f"confidence={payload.get('data_confidence', '-')}; "
+        f"execution={payload.get('is_execution_grade', '-')}; "
+        f"latency_exec={latency.get('is_execution_grade', '-')}; "
+        f"max_latency={latency.get('max_total_latency_ms', '-')}; "
+        f"orderbook_age={latency.get('max_orderbook_age_ms', '-')}"
+    )
+PY
+  fi
+
+  echo "[模块] 纸面结算CSV：${paper_csv}"
+  if [[ -s "$paper_csv" ]]; then
+    echo "[模块] 最近纸面结算："
+    tail -n 5 "$paper_csv"
+  else
+    echo "[模块] 纸面结算暂无记录；Alpha登记后满10分钟才会写入"
+  fi
+}
+
+exit_with_process_status() {
+  local pid="$1"
+  set +e
+  wait "$pid"
+  local status=$?
+  exit "$status"
+}
+
+echo "[构建] cargo build ${CARGO_RELEASE_FLAG}"
+cargo build ${BUILD_QUIET_FLAG:+$BUILD_QUIET_FLAG} ${CARGO_RELEASE_FLAG:+$CARGO_RELEASE_FLAG}
+
+echo "[启动] 盘口服务：${BIND_ADDR}，刷新=${INTERVAL_MS}ms，配置=${CONFIG_PATH}"
+RUST_LOG="$RUST_LOG" "$BIN_PATH" \
+  liquidity-serve \
+  --config "$CONFIG_PATH" \
+  --bind "$BIND_ADDR" \
+  --interval-ms "$INTERVAL_MS" &
+LIQUIDITY_PID=$!
+
+if [[ "$WAIT_FOR_HEALTH" == "1" ]]; then
+  wait_for_health
+fi
+
+print_existing_module_data
+
+STRATEGY_ARGS=(run --config "$CONFIG_PATH" --liquidity-snapshot-url "$LIQUIDITY_SNAPSHOT_URL")
+if [[ "$DRY_RUN" == "1" ]]; then
+  STRATEGY_ARGS+=(--dry-run)
+fi
+if [[ "$VERBOSE" != "1" ]]; then
+  STRATEGY_ARGS+=(--quiet-startup)
+fi
+
+echo "[启动] 策略服务：盘口快照=${LIQUIDITY_SNAPSHOT_URL}，dry_run=${DRY_RUN}"
+RUST_LOG="$RUST_LOG" QUIET_TICKS="$QUIET_TICKS" "$BIN_PATH" "${STRATEGY_ARGS[@]}" &
+STRATEGY_PID=$!
+
+echo "[就绪] 盘口 pid=${LIQUIDITY_PID}；策略 pid=${STRATEGY_PID}"
+echo "[就绪] 按 Ctrl-C 同时停止两个服务"
+
+while true; do
+  if ! is_running "$LIQUIDITY_PID"; then
+    echo "[退出] 盘口服务已退出"
+    exit_with_process_status "$LIQUIDITY_PID"
+  fi
+  if ! is_running "$STRATEGY_PID"; then
+    echo "[退出] 策略服务已退出"
+    exit_with_process_status "$STRATEGY_PID"
+  fi
+  sleep 1
+done

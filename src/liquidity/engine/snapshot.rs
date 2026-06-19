@@ -1,0 +1,413 @@
+use chrono::{DateTime, Utc};
+use tracing::warn;
+
+use crate::{
+    buffer::rolling::RollingBuffer,
+    config::Config,
+    exchange::binance_ws::BookTickerEvent,
+    liquidity::{
+        domain::types::{CurrentPriceSource, LiquidityMap, OrderBookSummary},
+        levels::build_liquidity_map,
+        monitor::{AggTradeSample, build_monitor_snapshot, sample_depth},
+        orderbook::OrderBook,
+        service::contracts::{
+            BookTickerSnapshot, FeedLatencySnapshot, LiquidityLatencySnapshot, MarketClockSnapshot,
+        },
+    },
+    types::Candle,
+};
+
+use super::{
+    FeedTiming, LiquidityEngineSnapshot, state::LiquidityEngineState, update_pinned_signal,
+};
+
+pub fn build_engine_snapshot(
+    config: &Config,
+    refresh_ms: u64,
+    state: &mut LiquidityEngineState,
+) -> LiquidityEngineSnapshot {
+    let mut map = current_liquidity_map(
+        config,
+        &state.futures_1m,
+        state.live_candle.as_ref(),
+        state.orderbook.as_ref(),
+        latest_trade_price(&state.trade_buffer),
+    );
+    apply_book_ticker_to_map(&mut map, state.latest_book_ticker.as_ref());
+    let now = Utc::now();
+    if let Some(depth_sample) = sample_depth(state.orderbook.as_ref(), map.current_price, now) {
+        state.depth_history.push(depth_sample);
+    }
+    state.wall_state.apply_watch(
+        config,
+        &config.futures_pair,
+        &mut map.structure_profiles,
+        now,
+    );
+    map.monitor = Some(build_monitor_snapshot(
+        config,
+        &map,
+        state.orderbook.as_ref(),
+        &state.trade_buffer,
+        &state.depth_history,
+        now,
+    ));
+    let emitted_at = Utc::now();
+    let latency = build_latency_snapshot(
+        config,
+        state.orderbook.as_ref(),
+        state.trade_buffer.last(),
+        state.latest_book_ticker.as_ref(),
+        now,
+        emitted_at,
+    );
+    update_pinned_signal(config, &mut state.pinned_signal, &map, &latency, now);
+    if let Err(err) = state.wall_state.save(&config.liquidity.wall_state_path) {
+        warn!("failed to save wall state: {err:#}");
+    }
+    let signal_age_ms = state.pinned_signal.as_ref().and_then(|signal| {
+        signal
+            .api_snapshot
+            .signal_age_ms
+            .or_else(|| Some((emitted_at - signal.api_snapshot.captured_at).num_milliseconds()))
+    });
+
+    LiquidityEngineSnapshot {
+        generated_at: emitted_at,
+        symbol: config.futures_pair.clone(),
+        refresh_ms,
+        map,
+        high_signal: latency
+            .is_execution_grade
+            .then(|| {
+                state
+                    .pinned_signal
+                    .as_ref()
+                    .map(|signal| signal.api_snapshot.clone())
+            })
+            .flatten(),
+        pinned_high_signal: state.pinned_signal.clone(),
+        market_clock: build_market_clock(&latency, now, emitted_at),
+        signal_age_ms,
+        is_execution_grade: latency.is_execution_grade,
+        book_ticker: state
+            .latest_book_ticker
+            .as_ref()
+            .and_then(book_ticker_snapshot_from_event),
+        latency,
+    }
+}
+
+pub fn latest_trade_price(trade_buffer: &RollingBuffer<AggTradeSample>) -> Option<f64> {
+    trade_buffer.last().map(|trade| trade.price)
+}
+
+pub fn current_liquidity_map(
+    config: &Config,
+    futures_1m: &RollingBuffer<Candle>,
+    live_candle: Option<&Candle>,
+    orderbook: Option<&OrderBook>,
+    latest_trade_price: Option<f64>,
+) -> LiquidityMap {
+    let (current_price, current_price_source) =
+        if let Some(price) = latest_trade_price.filter(|price| *price > 0.0) {
+            (price, CurrentPriceSource::AggTradeLast)
+        } else if let Some(price) = live_candle
+            .map(|candle| candle.close)
+            .filter(|price| *price > 0.0)
+        {
+            (price, CurrentPriceSource::ContinuousKlineLiveClose)
+        } else if let Some(price) = futures_1m
+            .last()
+            .map(|candle| candle.close)
+            .filter(|price| *price > 0.0)
+        {
+            (price, CurrentPriceSource::ContinuousKlineClosedClose)
+        } else {
+            (0.0, CurrentPriceSource::Unavailable)
+        };
+    let window_open = find_window_open(config, futures_1m, live_candle).unwrap_or(current_price);
+    let (window_high, window_low) = find_window_extremes(config, futures_1m, live_candle)
+        .unwrap_or((current_price, current_price));
+
+    build_liquidity_map(
+        config,
+        futures_1m,
+        orderbook,
+        current_price,
+        current_price_source,
+        window_open,
+        window_high,
+        window_low,
+    )
+}
+
+pub fn apply_book_ticker_to_map(map: &mut LiquidityMap, book_ticker: Option<&BookTickerEvent>) {
+    let Some(snapshot) = book_ticker.and_then(book_ticker_snapshot_from_event) else {
+        return;
+    };
+
+    match map.orderbook_summary.as_mut() {
+        Some(summary) => {
+            summary.best_bid = Some(snapshot.bid_price);
+            summary.best_ask = Some(snapshot.ask_price);
+            summary.spread = Some(snapshot.spread);
+            summary.spread_bps = Some(snapshot.spread_bps);
+        }
+        None => {
+            map.orderbook_summary = Some(OrderBookSummary {
+                best_bid: Some(snapshot.bid_price),
+                best_ask: Some(snapshot.ask_price),
+                spread: Some(snapshot.spread),
+                spread_bps: Some(snapshot.spread_bps),
+                visible_bid_notional_usdt: 0.0,
+                visible_ask_notional_usdt: 0.0,
+                visible_bid_quantity: 0.0,
+                visible_ask_quantity: 0.0,
+                visible_bid_levels: 0,
+                visible_ask_levels: 0,
+                top_bids: Vec::new(),
+                top_asks: Vec::new(),
+            });
+        }
+    }
+}
+
+pub fn book_ticker_snapshot_from_event(event: &BookTickerEvent) -> Option<BookTickerSnapshot> {
+    let bid_price: f64 = event.bid_price.parse().ok()?;
+    let bid_qty: f64 = event.bid_qty.parse().ok()?;
+    let ask_price: f64 = event.ask_price.parse().ok()?;
+    let ask_qty: f64 = event.ask_qty.parse().ok()?;
+    if bid_price <= 0.0 || ask_price <= 0.0 {
+        return None;
+    }
+    let mid = (bid_price + ask_price) / 2.0;
+    let spread = ask_price - bid_price;
+    Some(BookTickerSnapshot {
+        update_id: event.update_id,
+        symbol: event.symbol.clone(),
+        bid_price,
+        bid_qty,
+        ask_price,
+        ask_qty,
+        spread,
+        spread_bps: if mid > 0.0 {
+            (spread / mid) * 10_000.0
+        } else {
+            0.0
+        },
+    })
+}
+
+pub fn build_latency_snapshot(
+    config: &Config,
+    orderbook: Option<&OrderBook>,
+    latest_trade: Option<&AggTradeSample>,
+    latest_book_ticker: Option<&BookTickerEvent>,
+    engine_processed_at: DateTime<Utc>,
+    emitted_at: DateTime<Utc>,
+) -> LiquidityLatencySnapshot {
+    let depth = orderbook.map(|book| {
+        feed_latency_snapshot(
+            FeedTiming {
+                feed: crate::liquidity::service::contracts::LiquidityFeedKind::Depth,
+                exchange_event_time: book.exchange_event_time(),
+                transaction_time: book.transaction_time(),
+                local_received_at: book.local_received_at(),
+            },
+            engine_processed_at,
+            emitted_at,
+        )
+    });
+    let agg_trade = latest_trade.map(|trade| {
+        feed_latency_snapshot(
+            FeedTiming {
+                feed: crate::liquidity::service::contracts::LiquidityFeedKind::AggTrade,
+                exchange_event_time: trade.exchange_event_time,
+                transaction_time: trade.transaction_time,
+                local_received_at: Some(trade.local_received_at),
+            },
+            engine_processed_at,
+            emitted_at,
+        )
+    });
+    let book_ticker = latest_book_ticker.map(|event| {
+        feed_latency_snapshot(
+            FeedTiming {
+                feed: crate::liquidity::service::contracts::LiquidityFeedKind::BookTicker,
+                exchange_event_time: chrono::DateTime::<Utc>::from_timestamp_millis(
+                    event.event_time,
+                ),
+                transaction_time: chrono::DateTime::<Utc>::from_timestamp_millis(
+                    event.transaction_time,
+                ),
+                local_received_at: Some(event.local_received_at),
+            },
+            engine_processed_at,
+            emitted_at,
+        )
+    });
+
+    let freshest = [&depth, &agg_trade, &book_ticker]
+        .into_iter()
+        .flatten()
+        .filter(|latency| latency.total_latency_ms.is_some())
+        .min_by_key(|latency| latency.total_latency_ms)
+        .cloned();
+    let max_total_latency_ms = [&depth, &agg_trade, &book_ticker]
+        .into_iter()
+        .flatten()
+        .filter_map(|latency| latency.total_latency_ms)
+        .max();
+    let max_orderbook_age_ms = orderbook.map(|book| {
+        (engine_processed_at - book.updated_at())
+            .num_milliseconds()
+            .max(0)
+    });
+    let latency_ok = [&depth, &agg_trade, &book_ticker].into_iter().all(|feed| {
+        feed.as_ref()
+            .and_then(|feed| feed.total_latency_ms)
+            .is_some_and(|value| value <= config.liquidity.max_signal_latency_ms)
+    });
+    let orderbook_ok = max_orderbook_age_ms
+        .map(|value| value <= config.liquidity.max_orderbook_age_ms)
+        .unwrap_or(false);
+
+    LiquidityLatencySnapshot {
+        depth,
+        agg_trade,
+        book_ticker,
+        freshest,
+        max_total_latency_ms,
+        max_orderbook_age_ms,
+        is_execution_grade: latency_ok && orderbook_ok,
+    }
+}
+
+pub fn feed_latency_snapshot(
+    timing: FeedTiming,
+    engine_processed_at: DateTime<Utc>,
+    emitted_at: DateTime<Utc>,
+) -> FeedLatencySnapshot {
+    let feed_latency_ms = match (timing.local_received_at, timing.exchange_event_time) {
+        (Some(local_received_at), Some(exchange_event_time)) => Some(
+            (local_received_at - exchange_event_time)
+                .num_milliseconds()
+                .max(0),
+        ),
+        _ => None,
+    };
+    let engine_latency_ms = timing.local_received_at.map(|local_received_at| {
+        (engine_processed_at - local_received_at)
+            .num_milliseconds()
+            .max(0)
+    });
+    let total_latency_ms = timing
+        .exchange_event_time
+        .map(|exchange_event_time| (emitted_at - exchange_event_time).num_milliseconds().max(0));
+
+    FeedLatencySnapshot {
+        feed: timing.feed,
+        exchange_event_time: timing.exchange_event_time,
+        transaction_time: timing.transaction_time,
+        local_received_at: timing.local_received_at,
+        engine_processed_at,
+        emitted_at,
+        feed_latency_ms,
+        engine_latency_ms,
+        total_latency_ms,
+    }
+}
+
+pub fn build_market_clock(
+    latency: &LiquidityLatencySnapshot,
+    engine_processed_at: DateTime<Utc>,
+    emitted_at: DateTime<Utc>,
+) -> MarketClockSnapshot {
+    let feeds = [
+        latency.depth.as_ref(),
+        latency.agg_trade.as_ref(),
+        latency.book_ticker.as_ref(),
+    ];
+    MarketClockSnapshot {
+        latest_exchange_event_time: feeds
+            .iter()
+            .flatten()
+            .filter_map(|feed| feed.exchange_event_time)
+            .max(),
+        latest_transaction_time: feeds
+            .iter()
+            .flatten()
+            .filter_map(|feed| feed.transaction_time)
+            .max(),
+        latest_local_received_at: feeds
+            .iter()
+            .flatten()
+            .filter_map(|feed| feed.local_received_at)
+            .max(),
+        engine_processed_at,
+        emitted_at,
+    }
+}
+
+fn find_window_open(
+    config: &Config,
+    futures_1m: &RollingBuffer<Candle>,
+    live_candle: Option<&Candle>,
+) -> Option<f64> {
+    if let Some(candle) = live_candle {
+        if is_window_anchor(config, candle.open_time) {
+            return Some(candle.open);
+        }
+    }
+
+    futures_1m
+        .iter()
+        .rev()
+        .find(|c| is_window_anchor(config, c.open_time))
+        .map(|c| c.open)
+        .or_else(|| live_candle.map(|c| c.open))
+        .or_else(|| futures_1m.last().map(|c| c.open))
+}
+
+fn find_window_extremes(
+    config: &Config,
+    futures_1m: &RollingBuffer<Candle>,
+    live_candle: Option<&Candle>,
+) -> Option<(f64, f64)> {
+    let reference_open_time = live_candle
+        .map(|candle| candle.open_time)
+        .or_else(|| futures_1m.last().map(|candle| candle.open_time))?;
+    let current_window = window_index(config, reference_open_time);
+
+    let mut high = f64::MIN;
+    let mut low = f64::MAX;
+    let mut found = false;
+
+    if let Some(candle) =
+        live_candle.filter(|candle| window_index(config, candle.open_time) == current_window)
+    {
+        high = high.max(candle.high);
+        low = low.min(candle.low);
+        found = true;
+    }
+
+    for candle in futures_1m.iter().rev() {
+        if window_index(config, candle.open_time) != current_window {
+            break;
+        }
+        high = high.max(candle.high);
+        low = low.min(candle.low);
+        found = true;
+    }
+
+    found.then_some((high, low))
+}
+
+fn is_window_anchor(config: &Config, open_time: i64) -> bool {
+    ((open_time / 60_000) % config.event_window.length as i64) == 0
+}
+
+fn window_index(config: &Config, open_time: i64) -> i64 {
+    open_time / 60_000 / config.event_window.length as i64
+}

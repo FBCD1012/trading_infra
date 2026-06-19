@@ -1,0 +1,42 @@
+use crate::liquidity::service::contracts::LiquidityApiSnapshotV1;
+
+#[derive(Clone)]
+pub struct StrategyLiquidityLink {
+    endpoint: Option<String>,
+    client: reqwest::Client,
+}
+
+impl StrategyLiquidityLink {
+    pub fn disabled() -> Self {
+        Self {
+            endpoint: None,
+            client: reqwest::Client::new(),
+        }
+    }
+
+    pub fn http(endpoint: impl Into<String>) -> Self {
+        Self {
+            endpoint: Some(endpoint.into()),
+            client: reqwest::Client::new(),
+        }
+    }
+
+    pub fn endpoint(&self) -> Option<&str> {
+        self.endpoint.as_deref()
+    }
+
+    pub async fn latest_snapshot(&self) -> anyhow::Result<Option<LiquidityApiSnapshotV1>> {
+        let Some(endpoint) = &self.endpoint else {
+            return Ok(None);
+        };
+        let snapshot = self
+            .client
+            .get(endpoint)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<LiquidityApiSnapshotV1>()
+            .await?;
+        Ok(Some(snapshot))
+    }
+}

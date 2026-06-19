@@ -1,0 +1,464 @@
+use chrono::Utc;
+use trading_system::{
+    alpha::{
+        AlphaCandidate, AlphaExpectancyGrade, AlphaRuleId, confirm_alpha_liquidity,
+        evaluate_alpha_candidates, evaluate_alpha_signal, select_best_alpha_decision,
+    },
+    liquidity::domain::types::{
+        AbsorptionSignal, CurrentPriceSource, CvdTrend, DataConfidence, DepthPressure,
+        LiquidityMap, LiquiditySide, LiquidityStatus, MonitorSnapshot, OrderBookStatus, SpoofRisk,
+        TradeFlowSummary, TradeWindowFlow, WallEventSummary, WallQuality,
+    },
+    liquidity::service::contracts::{
+        HighSignalDisplayMode, LiquidityApiSnapshotV1, LiquidityLatencySnapshot,
+        LiquiditySnapshotPayloadV1, MarketClockSnapshot,
+    },
+    types::{
+        FeatureSnapshot, KlineStructureBias, KlineStructureSetup, KlineStructureSnapshot,
+        MarketDirection, PullbackSnapshot, SupertrendSnapshot,
+    },
+};
+
+fn base_features() -> FeatureSnapshot {
+    FeatureSnapshot {
+        minute_in_window: 5,
+        fakeout_rate: 0.7,
+        wick_noise: 0.3,
+        kline_structure: KlineStructureSnapshot {
+            ready: true,
+            bias: KlineStructureBias::Long,
+            setup: KlineStructureSetup::LongContinuation,
+            quality_score: 80,
+            ..KlineStructureSnapshot::default()
+        },
+        supertrend_1m: SupertrendSnapshot {
+            ready: true,
+            direction: MarketDirection::Long,
+            distance_bps: Some(32.0),
+            ..SupertrendSnapshot::default()
+        },
+        supertrend_5m: SupertrendSnapshot {
+            ready: true,
+            direction: MarketDirection::Long,
+            distance_bps: Some(38.0),
+            ..SupertrendSnapshot::default()
+        },
+        pullback: PullbackSnapshot {
+            ready: true,
+            ema_stack_direction: MarketDirection::Long,
+            depth_bps: Some(48.0),
+            touched_ema25: true,
+            touched_supertrend: true,
+            reclaimed_ema7: true,
+            ..PullbackSnapshot::default()
+        },
+        ..FeatureSnapshot::default()
+    }
+}
+
+#[test]
+fn evaluates_all_alpha_rules_instead_of_short_circuiting_on_first_match() {
+    let candidates = evaluate_alpha_candidates(&base_features());
+
+    assert_eq!(candidates.len(), 4);
+    assert_eq!(
+        candidates
+            .iter()
+            .map(|candidate| candidate.rule_id)
+            .collect::<Vec<_>>(),
+        vec![
+            AlphaRuleId::R2lHqPbDeep,
+            AlphaRuleId::R2lPbDeep,
+            AlphaRuleId::R2lStFar,
+            AlphaRuleId::R2sHq,
+        ]
+    );
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.rule_id == AlphaRuleId::R2lHqPbDeep && candidate.matched)
+    );
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.rule_id == AlphaRuleId::R2lPbDeep && candidate.matched)
+    );
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.rule_id == AlphaRuleId::R2sHq && !candidate.matched)
+    );
+}
+
+#[test]
+fn selected_alpha_signal_uses_highest_ranked_matched_candidate() {
+    let signal = evaluate_alpha_signal(&base_features()).expect("alpha should match");
+
+    assert_eq!(signal.rule_id, AlphaRuleId::R2lHqPbDeep);
+}
+
+#[test]
+fn unmatched_alpha_candidates_do_not_report_positive_realtime_expectancy() {
+    let mut features = base_features();
+    features.kline_structure.bias = KlineStructureBias::Short;
+    features.kline_structure.setup = KlineStructureSetup::ShortContinuation;
+    features.supertrend_1m.direction = MarketDirection::Short;
+    features.supertrend_5m.direction = MarketDirection::Long;
+    features.pullback = PullbackSnapshot::default();
+
+    let candidates = evaluate_alpha_candidates(&features);
+
+    assert!(candidates.iter().all(|candidate| !candidate.matched));
+    assert!(candidates.iter().all(|candidate| candidate.score == 0));
+    assert!(
+        candidates
+            .iter()
+            .all(|candidate| candidate.expectancy_grade == AlphaExpectancyGrade::D)
+    );
+    assert!(
+        candidates
+            .iter()
+            .all(|candidate| candidate.expectancy_r == 0.0)
+    );
+    assert!(candidates.iter().all(|candidate| candidate.win_rate == 0.0));
+}
+
+#[test]
+fn final_alpha_selection_prefers_liquidity_confirmed_candidate_over_higher_raw_score() {
+    let candidates = vec![
+        AlphaCandidate {
+            rule_id: AlphaRuleId::R2lHqPbDeep,
+            rule_label: AlphaRuleId::R2lHqPbDeep.label().to_string(),
+            direction: MarketDirection::Long,
+            matched: true,
+            score: 92,
+            expectancy_grade: AlphaExpectancyGrade::S,
+            win_rate: 0.714,
+            expectancy_r: 0.297,
+            risk_bps: 13.0,
+            payout_r: 0.8,
+            max_hold_minutes: 10,
+            reasons: vec!["long candidate".to_string()],
+            blockers: Vec::new(),
+        },
+        AlphaCandidate {
+            rule_id: AlphaRuleId::R2sHq,
+            rule_label: AlphaRuleId::R2sHq.label().to_string(),
+            direction: MarketDirection::Short,
+            matched: true,
+            score: 95,
+            expectancy_grade: AlphaExpectancyGrade::S,
+            win_rate: 0.760,
+            expectancy_r: 0.408,
+            risk_bps: 12.0,
+            payout_r: 0.8,
+            max_hold_minutes: 10,
+            reasons: vec!["short candidate".to_string()],
+            blockers: Vec::new(),
+        },
+    ];
+    let mut snapshot = liquidity_snapshot(
+        DataConfidence::High,
+        true,
+        DepthPressure::SellStrengthening,
+        CvdTrend::Down,
+        WallQuality::Absorbing,
+    );
+    snapshot
+        .snapshot
+        .liquidity_map
+        .monitor
+        .as_mut()
+        .expect("monitor")
+        .wall_events[0]
+        .side = LiquiditySide::Above;
+
+    let decision = select_best_alpha_decision(&candidates, &snapshot, 100.0, true)
+        .expect("best alpha should be selected");
+
+    assert_eq!(decision.signal.rule_id, AlphaRuleId::R2sHq);
+    assert!(decision.liquidity.as_ref().expect("liquidity").confirmed);
+    assert!(decision.plan.is_some());
+}
+
+#[test]
+fn matches_primary_long_alpha_from_feature_snapshot() {
+    let signal = evaluate_alpha_signal(&base_features()).expect("primary long alpha should match");
+
+    assert_eq!(signal.rule_id, AlphaRuleId::R2lHqPbDeep);
+    assert_eq!(signal.direction, MarketDirection::Long);
+    assert_eq!(signal.risk_bps, 13.0);
+    assert_eq!(signal.max_hold_minutes, 10);
+    assert!(signal.matched);
+}
+
+#[test]
+fn matches_alpha_without_fixed_scan_minute_gate() {
+    let mut features = base_features();
+    features.minute_in_window = 2;
+
+    let signal = evaluate_alpha_signal(&features).expect("realtime alpha should match");
+
+    assert_eq!(signal.rule_id, AlphaRuleId::R2lHqPbDeep);
+    assert!(
+        signal
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("realtime"))
+    );
+}
+
+#[test]
+fn falls_back_to_secondary_pullback_alpha_without_high_quality_filter() {
+    let mut features = base_features();
+    features.fakeout_rate = 0.3;
+
+    let signal = evaluate_alpha_signal(&features).expect("secondary pullback alpha should match");
+
+    assert_eq!(signal.rule_id, AlphaRuleId::R2lPbDeep);
+    assert_eq!(signal.risk_bps, 12.0);
+}
+
+#[test]
+fn matches_supertrend_far_alpha_when_pullback_is_absent() {
+    let mut features = base_features();
+    features.pullback = PullbackSnapshot::default();
+
+    let signal = evaluate_alpha_signal(&features).expect("supertrend alpha should match");
+
+    assert_eq!(signal.rule_id, AlphaRuleId::R2lStFar);
+    assert_eq!(signal.direction, MarketDirection::Long);
+}
+
+#[test]
+fn matches_short_high_quality_alpha() {
+    let mut features = base_features();
+    features.kline_structure.bias = KlineStructureBias::Short;
+    features.kline_structure.setup = KlineStructureSetup::ShortContinuation;
+    features.supertrend_1m.direction = MarketDirection::Short;
+    features.supertrend_5m.direction = MarketDirection::Short;
+    features.pullback = PullbackSnapshot {
+        ready: true,
+        ema_stack_direction: MarketDirection::Short,
+        confirmation_bars_after_touch: 1,
+        ..PullbackSnapshot::default()
+    };
+
+    let signal = evaluate_alpha_signal(&features).expect("short alpha should match");
+
+    assert_eq!(signal.rule_id, AlphaRuleId::R2sHq);
+    assert_eq!(signal.direction, MarketDirection::Short);
+    assert_eq!(signal.risk_bps, 12.0);
+    assert_eq!(signal.max_hold_minutes, 10);
+}
+
+#[test]
+fn blocks_short_hq_alpha_without_first_pullback_confirmation() {
+    let mut features = base_features();
+    features.kline_structure.bias = KlineStructureBias::Short;
+    features.kline_structure.setup = KlineStructureSetup::ShortContinuation;
+    features.supertrend_1m.direction = MarketDirection::Short;
+    features.supertrend_5m.direction = MarketDirection::Short;
+    features.pullback = PullbackSnapshot {
+        ready: true,
+        ema_stack_direction: MarketDirection::Short,
+        confirmation_bars_after_touch: 3,
+        ..PullbackSnapshot::default()
+    };
+
+    let candidates = evaluate_alpha_candidates(&features);
+    let short_candidate = candidates
+        .iter()
+        .find(|candidate| candidate.rule_id == AlphaRuleId::R2sHq)
+        .expect("short candidate");
+
+    assert!(!short_candidate.matched);
+    assert!(
+        short_candidate
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("short pullback confirmation first"))
+    );
+}
+
+fn liquidity_snapshot(
+    data_confidence: DataConfidence,
+    execution_grade: bool,
+    depth_pressure: DepthPressure,
+    cvd_trend: CvdTrend,
+    wall_quality: WallQuality,
+) -> LiquidityApiSnapshotV1 {
+    let now = Utc::now();
+    LiquidityApiSnapshotV1 {
+        schema_version: "1".to_string(),
+        generated_at: now,
+        symbol: "BTCUSDT".to_string(),
+        refresh_ms: 500,
+        snapshot: LiquiditySnapshotPayloadV1 {
+            liquidity_map: LiquidityMap {
+                status: LiquidityStatus::Ready,
+                orderbook_status: OrderBookStatus::Ready,
+                current_price: 100.0,
+                current_price_source: CurrentPriceSource::AggTradeLast,
+                range_high: Some(101.0),
+                range_low: Some(99.0),
+                window_open: 100.0,
+                window_high: Some(101.0),
+                window_low: Some(99.0),
+                orderbook_summary: None,
+                above: Vec::new(),
+                below: Vec::new(),
+                structure_profiles: Vec::new(),
+                monitor: Some(MonitorSnapshot {
+                    data_confidence,
+                    orderbook_age_ms: Some(50),
+                    trade_flow: Some(TradeFlowSummary {
+                        price_change_10s_bps: Some(1.0),
+                        price_change_60s_bps: Some(3.0),
+                        window_10s: TradeWindowFlow {
+                            aggressive_buy_qty: 10.0,
+                            aggressive_sell_qty: 6.0,
+                            net_qty: 4.0,
+                        },
+                        window_60s: TradeWindowFlow {
+                            aggressive_buy_qty: 20.0,
+                            aggressive_sell_qty: 12.0,
+                            net_qty: 8.0,
+                        },
+                        cvd_delta_10s: 4.0,
+                        cvd_delta_60s: 8.0,
+                        cvd_trend,
+                        price_volume_relation: trading_system::liquidity::domain::types::PriceVolumeRelation::Consistent,
+                    }),
+                    depth_bands: Vec::new(),
+                    depth_pressure,
+                    wall_events: vec![WallEventSummary {
+                        price: 99.8,
+                        side: LiquiditySide::Below,
+                        notional_usdt: 2_000_000.0,
+                        persistence_secs: 120,
+                        reliable: true,
+                        quality: wall_quality,
+                        spoof_risk: SpoofRisk::Low,
+                        absorption_signal: AbsorptionSignal::Strong,
+                        spoof_score: 0,
+                        absorption_score: 5,
+                        trade_confirmation_qty: 20.0,
+                        refill_ratio: 1.2,
+                        reasons: Vec::new(),
+                    }],
+                }),
+            },
+            monitor: None,
+            high_signal: None,
+            pinned_high_signal: None,
+            high_signal_display_mode: HighSignalDisplayMode::None,
+            orderbook_status: OrderBookStatus::Ready,
+            data_confidence,
+            latency: LiquidityLatencySnapshot {
+                depth: None,
+                agg_trade: None,
+                book_ticker: None,
+                freshest: None,
+                max_total_latency_ms: Some(100),
+                max_orderbook_age_ms: Some(50),
+                is_execution_grade: execution_grade,
+            },
+            market_clock: MarketClockSnapshot {
+                latest_exchange_event_time: Some(now),
+                latest_transaction_time: Some(now),
+                latest_local_received_at: Some(now),
+                engine_processed_at: now,
+                emitted_at: now,
+            },
+            signal_age_ms: Some(100),
+            is_execution_grade: execution_grade,
+        },
+    }
+}
+
+#[test]
+fn confirms_long_alpha_when_liquidity_is_high_quality_and_not_counterflow() {
+    let signal = evaluate_alpha_signal(&base_features()).expect("alpha should match");
+    let snapshot = liquidity_snapshot(
+        DataConfidence::High,
+        true,
+        DepthPressure::BuyStrengthening,
+        CvdTrend::Up,
+        WallQuality::Absorbing,
+    );
+
+    let confirmation = confirm_alpha_liquidity(&signal, &snapshot);
+
+    assert!(confirmation.confirmed);
+    assert!(confirmation.blockers.is_empty());
+}
+
+#[test]
+fn blocks_long_alpha_when_liquidity_counterflow_or_spoofed() {
+    let signal = evaluate_alpha_signal(&base_features()).expect("alpha should match");
+    let snapshot = liquidity_snapshot(
+        DataConfidence::High,
+        true,
+        DepthPressure::SellStrengthening,
+        CvdTrend::Down,
+        WallQuality::SuspectSpoof,
+    );
+
+    let confirmation = confirm_alpha_liquidity(&signal, &snapshot);
+
+    assert!(!confirmation.confirmed);
+    assert!(
+        confirmation
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("CVD"))
+    );
+    assert!(
+        confirmation
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("depth pressure"))
+    );
+    assert!(
+        confirmation
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("spoof"))
+    );
+}
+
+#[test]
+fn blocks_alpha_when_required_liquidity_metrics_are_missing() {
+    let signal = evaluate_alpha_signal(&base_features()).expect("alpha should match");
+    let mut snapshot = liquidity_snapshot(
+        DataConfidence::High,
+        true,
+        DepthPressure::Unavailable,
+        CvdTrend::Up,
+        WallQuality::Absorbing,
+    );
+    let monitor = snapshot
+        .snapshot
+        .liquidity_map
+        .monitor
+        .as_mut()
+        .expect("monitor");
+    monitor.trade_flow = None;
+
+    let confirmation = confirm_alpha_liquidity(&signal, &snapshot);
+
+    assert!(!confirmation.confirmed);
+    assert!(
+        confirmation
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("CVD trade flow unavailable"))
+    );
+    assert!(
+        confirmation
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("depth pressure unavailable"))
+    );
+}

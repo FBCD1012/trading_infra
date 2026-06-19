@@ -1,0 +1,352 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Candle {
+    pub open_time: i64,
+    pub close_time: i64,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+    pub is_closed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct OiPoint {
+    pub ts: i64,
+    pub open_interest: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FundingPoint {
+    pub ts: i64,
+    pub funding_rate: f64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DataHealth {
+    Ready,
+    WarmingUp,
+    Degraded,
+    Stale,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MarketGrade {
+    #[serde(rename = "A+")]
+    APlus,
+    A,
+    #[serde(rename = "A-")]
+    AMinus,
+    B,
+    C,
+    D,
+}
+
+impl MarketGrade {
+    pub fn label(self) -> &'static str {
+        match self {
+            MarketGrade::APlus => "A+",
+            MarketGrade::A => "A",
+            MarketGrade::AMinus => "A-",
+            MarketGrade::B => "B",
+            MarketGrade::C => "C",
+            MarketGrade::D => "D",
+        }
+    }
+
+    pub fn is_a_tier(self) -> bool {
+        self <= MarketGrade::AMinus
+    }
+
+    pub fn shows_key_levels(self) -> bool {
+        self <= MarketGrade::B
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum MarketState {
+    TrendUp,
+    TrendDown,
+    Chop,
+    LiquiditySweep,
+    ExtremeVol,
+    NoTrade,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum MarketDirection {
+    Long,
+    Short,
+    Range,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum KlineStructureBias {
+    Long,
+    Short,
+    Range,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum KlineStructureSetup {
+    None,
+    LongSweepReclaim,
+    ShortSweepRejection,
+    LongContinuation,
+    ShortContinuation,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct KlineStructureSnapshot {
+    pub ready: bool,
+    pub bias: KlineStructureBias,
+    pub setup: KlineStructureSetup,
+    pub range_high_35: Option<f64>,
+    pub range_low_35: Option<f64>,
+    pub mid_35: Option<f64>,
+    pub position_in_range: Option<f64>,
+    pub quality_score: u32,
+    pub sweep_reclaim: bool,
+}
+
+impl Default for KlineStructureSnapshot {
+    fn default() -> Self {
+        Self {
+            ready: false,
+            bias: KlineStructureBias::Range,
+            setup: KlineStructureSetup::None,
+            range_high_35: None,
+            range_low_35: None,
+            mid_35: None,
+            position_in_range: None,
+            quality_score: 0,
+            sweep_reclaim: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SupertrendSnapshot {
+    pub ready: bool,
+    pub direction: MarketDirection,
+    pub line: Option<f64>,
+    pub flip_age: Option<usize>,
+    pub distance_bps: Option<f64>,
+}
+
+impl Default for SupertrendSnapshot {
+    fn default() -> Self {
+        Self {
+            ready: false,
+            direction: MarketDirection::Range,
+            line: None,
+            flip_age: None,
+            distance_bps: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PullbackSnapshot {
+    pub ready: bool,
+    pub ema_stack_direction: MarketDirection,
+    pub depth_bps: Option<f64>,
+    pub touched_ema25: bool,
+    pub touched_supertrend: bool,
+    pub reclaimed_ema7: bool,
+    pub confirmation_bars_after_touch: usize,
+}
+
+impl Default for PullbackSnapshot {
+    fn default() -> Self {
+        Self {
+            ready: false,
+            ema_stack_direction: MarketDirection::Range,
+            depth_bps: None,
+            touched_ema25: false,
+            touched_supertrend: false,
+            reclaimed_ema7: false,
+            confirmation_bars_after_touch: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum MarketAdvice {
+    AllowTrade,
+    SmallSize,
+    NoTrade,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum AlertSeverity {
+    Info,
+    Warning,
+    Danger,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum OiState {
+    Healthy,
+    CrowdedLong,
+    CrowdedShort,
+    ShortCovering,
+    LongUnwind,
+    Unknown,
+}
+
+pub use crate::liquidity::domain::types::*;
+pub use crate::liquidity::service::contracts::*;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FeatureSnapshot {
+    pub ts: i64,
+    pub minute_in_window: u32,
+    pub body_ratio_avg: f64,
+    pub wick_noise: f64,
+    pub fakeout_rate: f64,
+    pub ema7: f64,
+    pub ema25: f64,
+    pub ema99: f64,
+    pub ema7_slope: f64,
+    pub ema25_slope: f64,
+    pub ema20: f64,
+    pub ema60: f64,
+    pub ema20_slope: f64,
+    pub ema60_slope: f64,
+    pub ema20_5m: f64,
+    pub ema60_5m: f64,
+    pub ema20_slope_5m: f64,
+    pub ema60_slope_5m: f64,
+    pub atr: f64,
+    pub atr_spike: f64,
+    pub futures_ret_5m: f64,
+    pub spot_ret_5m: f64,
+    pub futures_spot_spread: f64,
+    pub rsi6: f64,
+    pub williams_r14: f64,
+    pub oi_change_5m: f64,
+    pub oi_accel: f64,
+    pub window_ret: f64,
+    pub window_cross_count: usize,
+    pub futures_volume_ratio: f64,
+    pub spot_volume_ratio: f64,
+    pub kline_structure: KlineStructureSnapshot,
+    pub supertrend_1m: SupertrendSnapshot,
+    pub supertrend_5m: SupertrendSnapshot,
+    pub pullback: PullbackSnapshot,
+}
+
+impl Default for FeatureSnapshot {
+    fn default() -> Self {
+        Self {
+            ts: 0,
+            minute_in_window: 0,
+            body_ratio_avg: 0.0,
+            wick_noise: 0.0,
+            fakeout_rate: 0.0,
+            ema7: 0.0,
+            ema25: 0.0,
+            ema99: 0.0,
+            ema7_slope: 0.0,
+            ema25_slope: 0.0,
+            ema20: 0.0,
+            ema60: 0.0,
+            ema20_slope: 0.0,
+            ema60_slope: 0.0,
+            ema20_5m: 0.0,
+            ema60_5m: 0.0,
+            ema20_slope_5m: 0.0,
+            ema60_slope_5m: 0.0,
+            atr: 0.0,
+            atr_spike: 0.0,
+            futures_ret_5m: 0.0,
+            spot_ret_5m: 0.0,
+            futures_spot_spread: 0.0,
+            rsi6: 0.0,
+            williams_r14: 0.0,
+            oi_change_5m: 0.0,
+            oi_accel: 0.0,
+            window_ret: 0.0,
+            window_cross_count: 0,
+            futures_volume_ratio: 0.0,
+            spot_volume_ratio: 0.0,
+            kline_structure: KlineStructureSnapshot::default(),
+            supertrend_1m: SupertrendSnapshot::default(),
+            supertrend_5m: SupertrendSnapshot::default(),
+            pullback: PullbackSnapshot::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MarketDecision {
+    pub ts: i64,
+    pub window_start: i64,
+    pub scan_minute: u32,
+    pub data_health: DataHealth,
+    pub grade: MarketGrade,
+    pub state: MarketState,
+    pub direction: MarketDirection,
+    pub advice: MarketAdvice,
+    pub severity: AlertSeverity,
+    pub score: u32,
+    pub oi_state: OiState,
+    pub reasons: Vec<String>,
+    pub alpha_decision: Option<crate::alpha::AlphaDecision>,
+    #[serde(default)]
+    pub alpha_candidates: Vec<crate::alpha::AlphaCandidate>,
+    pub market_structure_context: Option<crate::market_structure::MarketStructureContext>,
+    pub liquidity_context: Option<LiquidityApiSnapshotV1>,
+    pub features: FeatureSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LiquidityReadinessDiagnostics {
+    pub checked_at: DateTime<Utc>,
+    pub high_confidence_ready: bool,
+    pub waited_ms: u64,
+    pub poll_count: u32,
+    pub scan_minute: Option<u32>,
+    pub grade: Option<MarketGrade>,
+    pub market_state: Option<MarketState>,
+    pub direction: Option<MarketDirection>,
+    pub advice: Option<MarketAdvice>,
+    pub score: Option<u32>,
+    pub decision_reasons: Vec<String>,
+    pub snapshot_seen: bool,
+    pub blockers: Vec<String>,
+    pub data_health: DataHealth,
+    pub data_confidence: Option<DataConfidence>,
+    pub orderbook_status: Option<OrderBookStatus>,
+    pub snapshot_execution_grade: Option<bool>,
+    pub latency_execution_grade: Option<bool>,
+    pub missing_feeds: Vec<String>,
+    pub max_total_latency_ms: Option<i64>,
+    pub max_orderbook_age_ms: Option<i64>,
+    pub max_signal_latency_ms: i64,
+    pub max_allowed_orderbook_age_ms: i64,
+    pub depth_total_latency_ms: Option<i64>,
+    pub agg_trade_total_latency_ms: Option<i64>,
+    pub book_ticker_total_latency_ms: Option<i64>,
+    pub snapshot_generated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LiveWindowState {
+    pub window_open: f64,
+    pub current_price: f64,
+    pub window_ret: f64,
+    pub window_cross_count: usize,
+    pub minute_in_window: u32,
+    pub last_update: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Timestamped<T> {
+    pub value: T,
+    pub updated_at: DateTime<Utc>,
+}

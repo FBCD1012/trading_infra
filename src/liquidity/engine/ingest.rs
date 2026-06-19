@@ -1,0 +1,211 @@
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use tokio::{sync::mpsc, time};
+use tracing::debug;
+
+use crate::{
+    buffer::rolling::RollingBuffer,
+    exchange::binance_ws::{
+        AggTradeEvent, BookTickerEvent, FUTURES_MARKET_STREAM_IDLE_TIMEOUT, MarketStreamMessage,
+        candle_from_kline, subscribe_agg_trade_stream, subscribe_book_ticker_stream,
+        subscribe_market_stream,
+    },
+    liquidity::monitor::AggTradeSample,
+    types::Candle,
+};
+
+pub async fn run_futures_stream(url: String, sender: mpsc::Sender<MarketStreamMessage>) {
+    let mut backoff = ReconnectBackoff::new();
+    loop {
+        let connected_for = Instant::now();
+        if let Err(err) = subscribe_market_stream(
+            url.clone(),
+            sender.clone(),
+            true,
+            FUTURES_MARKET_STREAM_IDLE_TIMEOUT,
+        )
+        .await
+        {
+            let delay = backoff.record_failure(connected_for.elapsed());
+            if backoff.should_log_warning() {
+                debug!(
+                    "liquidity futures websocket reconnecting in {}s after error: {err:#}",
+                    delay.as_secs()
+                );
+            }
+            time::sleep(delay).await;
+        }
+    }
+}
+
+pub async fn run_depth_stream(
+    url: String,
+    sender: mpsc::Sender<crate::liquidity::orderbook::DepthUpdate>,
+    idle_timeout: Duration,
+) {
+    let mut backoff = ReconnectBackoff::new();
+    loop {
+        let connected_for = Instant::now();
+        if let Err(err) = crate::exchange::binance_depth::subscribe_depth_stream(
+            url.clone(),
+            sender.clone(),
+            idle_timeout,
+        )
+        .await
+        {
+            let delay = backoff.record_failure(connected_for.elapsed());
+            if backoff.should_log_warning() {
+                debug!(
+                    "liquidity depth websocket reconnecting in {}s after error: {err:#}",
+                    delay.as_secs()
+                );
+            }
+            time::sleep(delay).await;
+        }
+    }
+}
+
+pub async fn run_agg_trade_stream(
+    url: String,
+    sender: mpsc::Sender<AggTradeEvent>,
+    idle_timeout: Duration,
+) {
+    let mut backoff = ReconnectBackoff::new();
+    loop {
+        let connected_for = Instant::now();
+        if let Err(err) =
+            subscribe_agg_trade_stream(url.clone(), sender.clone(), idle_timeout).await
+        {
+            let delay = backoff.record_failure(connected_for.elapsed());
+            if backoff.should_log_warning() {
+                debug!(
+                    "liquidity agg trade websocket reconnecting in {}s after error: {err:#}",
+                    delay.as_secs()
+                );
+            }
+            time::sleep(delay).await;
+        }
+    }
+}
+
+pub async fn run_book_ticker_stream(
+    url: String,
+    sender: mpsc::Sender<BookTickerEvent>,
+    idle_timeout: Duration,
+) {
+    let mut backoff = ReconnectBackoff::new();
+    loop {
+        let connected_for = Instant::now();
+        if let Err(err) =
+            subscribe_book_ticker_stream(url.clone(), sender.clone(), idle_timeout).await
+        {
+            let delay = backoff.record_failure(connected_for.elapsed());
+            if backoff.should_log_warning() {
+                debug!(
+                    "liquidity book ticker websocket reconnecting in {}s after error: {err:#}",
+                    delay.as_secs()
+                );
+            }
+            time::sleep(delay).await;
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ReconnectBackoff {
+    failures: u32,
+}
+
+impl ReconnectBackoff {
+    fn new() -> Self {
+        Self { failures: 0 }
+    }
+
+    fn record_failure(&mut self, connected_for: Duration) -> Duration {
+        if connected_for >= Duration::from_secs(30) {
+            self.failures = 0;
+        }
+        self.failures = self.failures.saturating_add(1);
+        reconnect_delay_for_attempt(self.failures)
+    }
+
+    fn should_log_warning(&self) -> bool {
+        self.failures <= 3 || self.failures.is_multiple_of(5)
+    }
+}
+
+pub(crate) fn reconnect_delay_for_attempt(attempt: u32) -> Duration {
+    let capped = attempt.saturating_sub(1).min(5);
+    Duration::from_secs(2_u64.saturating_pow(capped).clamp(1, 30))
+}
+
+pub fn push_closed_candle(buffer: &mut RollingBuffer<Candle>, candle: Candle) {
+    if buffer
+        .last()
+        .is_some_and(|last| last.close_time == candle.close_time)
+    {
+        return;
+    }
+    buffer.push(candle);
+}
+
+pub fn apply_futures_message(
+    buffer: &mut RollingBuffer<Candle>,
+    live_candle: &mut Option<Candle>,
+    message: MarketStreamMessage,
+) -> anyhow::Result<bool> {
+    if let MarketStreamMessage::Futures(event) = message {
+        let candle = candle_from_kline(&event.kline)?;
+        if candle.is_closed {
+            push_closed_candle(buffer, candle.clone());
+        }
+        *live_candle = Some(candle);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub fn agg_trade_sample_from_event(event: &AggTradeEvent) -> Option<AggTradeSample> {
+    Some(AggTradeSample {
+        ts: chrono::DateTime::<Utc>::from_timestamp_millis(event.trade_time)?,
+        price: event.price.parse().ok()?,
+        quantity: event.quantity.parse().ok()?,
+        aggressive_buy: !event.is_buyer_maker,
+        exchange_event_time: chrono::DateTime::<Utc>::from_timestamp_millis(event.event_time),
+        transaction_time: chrono::DateTime::<Utc>::from_timestamp_millis(event.trade_time),
+        local_received_at: event.local_received_at,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ReconnectBackoff, reconnect_delay_for_attempt};
+    use std::time::Duration;
+
+    #[test]
+    fn websocket_reconnect_delay_uses_capped_exponential_backoff() {
+        assert_eq!(reconnect_delay_for_attempt(1), Duration::from_secs(1));
+        assert_eq!(reconnect_delay_for_attempt(2), Duration::from_secs(2));
+        assert_eq!(reconnect_delay_for_attempt(3), Duration::from_secs(4));
+        assert_eq!(reconnect_delay_for_attempt(6), Duration::from_secs(30));
+        assert_eq!(reconnect_delay_for_attempt(20), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn websocket_backoff_resets_after_stable_connection() {
+        let mut backoff = ReconnectBackoff::new();
+        assert_eq!(
+            backoff.record_failure(Duration::from_secs(0)),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            backoff.record_failure(Duration::from_secs(0)),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            backoff.record_failure(Duration::from_secs(31)),
+            Duration::from_secs(1)
+        );
+    }
+}
