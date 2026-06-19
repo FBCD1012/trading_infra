@@ -6,8 +6,9 @@ use trading_system::{
     },
     liquidity::domain::types::{
         AbsorptionSignal, CurrentPriceSource, CvdTrend, DataConfidence, DepthPressure,
-        LiquidityMap, LiquiditySide, LiquidityStatus, MonitorSnapshot, OrderBookStatus, SpoofRisk,
-        TradeFlowSummary, TradeWindowFlow, WallEventSummary, WallQuality,
+        LiquidityMap, LiquiditySide, LiquidityStatus, MonitorSnapshot, NeighborhoodBandProfile,
+        OrderBookStatus, SpoofRisk, StructureLiquidityProfile, TradeFlowSummary, TradeWindowFlow,
+        WallEventSummary, WallPersistenceState, WallQuality,
     },
     liquidity::service::contracts::{
         HighSignalDisplayMode, LiquidityApiSnapshotV1, LiquidityLatencySnapshot,
@@ -375,6 +376,135 @@ fn liquidity_snapshot(
             is_execution_grade: execution_grade,
         },
     }
+}
+
+fn short_features() -> FeatureSnapshot {
+    let mut features = base_features();
+    features.kline_structure.bias = KlineStructureBias::Short;
+    features.kline_structure.setup = KlineStructureSetup::ShortContinuation;
+    features.supertrend_1m.direction = MarketDirection::Short;
+    features.supertrend_5m.direction = MarketDirection::Short;
+    features.pullback = PullbackSnapshot {
+        ready: true,
+        ema_stack_direction: MarketDirection::Short,
+        confirmation_bars_after_touch: 1,
+        ..PullbackSnapshot::default()
+    };
+    features
+}
+
+fn clear_wall_events(snapshot: &mut LiquidityApiSnapshotV1) {
+    let monitor = snapshot
+        .snapshot
+        .liquidity_map
+        .monitor
+        .as_mut()
+        .expect("monitor");
+    monitor.wall_events.clear();
+}
+
+fn set_regional_liquidity(
+    snapshot: &mut LiquidityApiSnapshotV1,
+    side: LiquiditySide,
+    bid_notional: f64,
+    ask_notional: f64,
+) {
+    snapshot.snapshot.liquidity_map.structure_profiles = vec![StructureLiquidityProfile {
+        level_price: if side == LiquiditySide::Above {
+            101.0
+        } else {
+            99.0
+        },
+        level_side: side,
+        level_sources: Vec::new(),
+        level_strength: 80,
+        level_distance_bps: 5.0,
+        bands: vec![NeighborhoodBandProfile {
+            band_bps: 5.0,
+            visible_bid_qty: bid_notional / 100.0,
+            visible_ask_qty: ask_notional / 100.0,
+            visible_bid_notional_usdt: bid_notional,
+            visible_ask_notional_usdt: ask_notional,
+            largest_bid_wall: None,
+            largest_ask_wall: None,
+        }],
+        wall_persistence_secs: 0,
+        wall_persistence_state: WallPersistenceState::Absent,
+        sweep_risk: trading_system::liquidity::domain::types::SweepRisk::Medium,
+        sweep_risk_reasons: Vec::new(),
+        wall_disappear_count: 0,
+        wall_reappear_count: 0,
+        wall_current_notional_usdt: 0.0,
+        wall_min_notional_usdt: 0.0,
+        wall_max_notional_usdt: 0.0,
+        wall_refill_ratio: 0.0,
+        wall_recently_disappeared_after_short_life: false,
+    }];
+}
+
+#[test]
+fn confirms_short_alpha_from_regional_liquidity_without_visible_wall() {
+    let signal = evaluate_alpha_signal(&short_features()).expect("short alpha should match");
+    let mut snapshot = liquidity_snapshot(
+        DataConfidence::High,
+        true,
+        DepthPressure::SellStrengthening,
+        CvdTrend::Down,
+        WallQuality::Weak,
+    );
+    clear_wall_events(&mut snapshot);
+    set_regional_liquidity(
+        &mut snapshot,
+        LiquiditySide::Above,
+        2_000_000.0,
+        16_000_000.0,
+    );
+
+    let confirmation = confirm_alpha_liquidity(&signal, &snapshot);
+
+    assert!(confirmation.confirmed);
+    assert!(confirmation.score >= 70);
+    assert!(
+        confirmation
+            .notes
+            .iter()
+            .any(|note| note.contains("supportive wall missing"))
+    );
+    assert!(
+        !confirmation
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("supportive wall confirmation missing"))
+    );
+}
+
+#[test]
+fn keeps_execution_grade_as_hard_liquidity_requirement() {
+    let signal = evaluate_alpha_signal(&short_features()).expect("short alpha should match");
+    let mut snapshot = liquidity_snapshot(
+        DataConfidence::High,
+        false,
+        DepthPressure::SellStrengthening,
+        CvdTrend::Down,
+        WallQuality::Weak,
+    );
+    clear_wall_events(&mut snapshot);
+    set_regional_liquidity(
+        &mut snapshot,
+        LiquiditySide::Above,
+        2_000_000.0,
+        16_000_000.0,
+    );
+
+    let confirmation = confirm_alpha_liquidity(&signal, &snapshot);
+
+    assert!(!confirmation.confirmed);
+    assert!(
+        confirmation
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("execution grade"))
+    );
 }
 
 #[test]

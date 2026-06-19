@@ -1521,6 +1521,15 @@ fn alpha_entry_reason(
             join_text(&alpha.signal.reasons)
         ));
     }
+    if let Some(liquidity) = alpha.liquidity.as_ref() {
+        parts.push(format!(
+            "liquidity_score={}; liquidity_confirmed={}",
+            liquidity.score, liquidity.confirmed
+        ));
+        if !liquidity.notes.is_empty() {
+            parts.push(format!("liquidity_notes={}", join_text(&liquidity.notes)));
+        }
+    }
     if decision_reasons != "-" {
         parts.push(format!("decision_reasons={decision_reasons}"));
     }
@@ -2432,10 +2441,22 @@ fn format_alpha_scan_decision_cn(
         .liquidity
         .as_ref()
         .map(|liquidity| {
-            if liquidity.confirmed {
-                "通过".to_string()
+            let notes = if liquidity.notes.is_empty() {
+                String::new()
             } else {
-                format!("未通过：{}", liquidity.blockers.join("；"))
+                format!("；备注={}", liquidity.notes.join("；"))
+            };
+            if liquidity.confirmed {
+                format!("通过(score={}){}", liquidity.score, notes)
+            } else if liquidity.blockers.is_empty() {
+                format!("未通过(score={})：流动性评分不足{}", liquidity.score, notes)
+            } else {
+                format!(
+                    "未通过(score={})：{}{}",
+                    liquidity.score,
+                    liquidity.blockers.join("；"),
+                    notes
+                )
             }
         })
         .unwrap_or_else(|| "等待盘口确认".to_string());
