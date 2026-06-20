@@ -8,6 +8,30 @@ Use this document to continue reviewing long-side candidates before any implemen
 
 ## Current Conclusion
 
+2026-06-20 update: the 500k public-kline retest shifted the usable research set toward short
+10m-style holds. The current candidates are:
+
+```text
+Primary long research rule:
+R2L-HQ-PB-DEEP
+  best 10m-style result: risk=8bps hold=10m n=63 win=68.3% expectancy=+0.244R
+  split check: risk=8bps hold=10m first_half=67.7%, second_half=68.8%
+
+Exploratory long precision rule:
+R2L-HQ-PB-DEEP-CONFIRM
+  best observed: risk=8bps hold=8-12m n=37 win=73.0% expectancy=+0.314R
+  status: promising but under-sampled; do not live-enable yet.
+
+Primary short research rule:
+R2S-ST-FAR
+  best stable result: risk=8bps hold=8m n=113 win=67.3% expectancy=+0.228R
+  meaning: A+ short continuation with 1m/5m Supertrend short and far distance.
+```
+
+Do not promote `R2L-HQ-PB-DEEP-CONFIRM` as a live rule until more sample is found. It now means
+the deep pullback retest has at least one confirmation bar after the EMA/Supertrend touch; requiring
+three bars was too slow for the 10m event-contract window and produced no usable 500k samples.
+
 Update: the latest 500k TP/SL trade-sim run promoted three long-side candidates into named
 research rules in `src/ruleset.rs`:
 
@@ -392,4 +416,330 @@ R2L-HQ + deep EMA/Supertrend retest is the best long research lead, but still un
 R2L-HQ + deep retest + first confirmation is cleaner, but still much smaller than n>=100.
 R3 countertrend reclaim crossed 65% at 30m hold, but it is not a normal trend-following long and needs separate review.
 R3-HQ is not acceptable.
+```
+
+## 2026-06-20 Follow-up: R2L-HQ-ST-UPPER
+
+After pulling the local backtest cache to 200k futures/spot 1m candles, the long side was re-tested
+under the fixed event-contract payout model:
+
+```text
+TP=+0.8R
+SL=-1.0R
+entry_mode=StructureEntry
+sample=200000 1m candles
+```
+
+The strongest long-side research candidate is no longer the old broad long rule. It is:
+
+```text
+R2L-HQ-ST-UPPER
+```
+
+Definition:
+
+```text
+direction = Long
+quality = fakeout_rate >= 0.50 and wick_noise <= 0.45
+35K bias = LongContinuation or LongSweepReclaim
+Supertrend = 1m Long and 5m Long
+35K position = upper quarter, position_in_range >= 0.75
+```
+
+Interpretation:
+
+```text
+This is not a dip-buy rule.
+It is a high-quality bullish continuation rule after price has already reached the upper part of
+the 35K range.
+```
+
+Best 200k grid result:
+
+```text
+risk=15bps hold=15m
+R2L-HQ-ST-UPPER n=57 TP=39 SL=9 timeout=9
+win=68.4%
+expectancy=+0.389R
+```
+
+Nearby configurations:
+
+```text
+risk=15bps hold=20m n=57 win=70.2% expectancy=+0.368R
+risk=13bps hold=15m n=57 win=70.2% expectancy=+0.333R
+risk=12bps hold=15m n=57 win=68.4% expectancy=+0.284R
+```
+
+Split validation:
+
+```text
+risk=15bps hold=15m
+all         n=53 win=67.9% expectancy=+0.374R
+first_half  n=26 win=65.4% expectancy=+0.369R
+second_half n=27 win=70.4% expectancy=+0.378R
+
+risk=13bps hold=15m
+all         n=53 win=69.8% expectancy=+0.313R
+first_half  n=26 win=69.2% expectancy=+0.285R
+second_half n=27 win=70.4% expectancy=+0.341R
+```
+
+Decision:
+
+```text
+Promote to research rule.
+Do not enable in live/default alpha.enabled yet.
+Require more samples or overnight paper validation before live use.
+```
+
+Current implementation status:
+
+```text
+R2L-HQ-ST-UPPER is implemented as a pluggable AlphaRule.
+It can be enabled explicitly through config alpha.enabled for research.
+Default live config still only enables R2S-HQ.
+```
+
+## 2026-06-20 Follow-up: 10m Event-Contract Focus
+
+The long-side research was re-run on the complete local 200k candle cache with a tighter event-contract
+grid around 10 minutes:
+
+```text
+sample=200000 1m candles
+TP=+0.8R
+SL=-1.0R
+risk_bps=8,10,11,12,13,14,15,16,18,20
+hold=8m,10m,12m,15m
+candidate_jsonl=logs/long_alpha_candidates_200k_10m_focus.jsonl
+```
+
+Core result for the current best long research rule:
+
+```text
+R2L-HQ-ST-UPPER
+
+risk=15bps hold=10m n=49 TP=32 SL=7 timeout=10
+win=65.3%
+expectancy=+0.380R
+split:
+  first_half  n=24 win=62.5% expectancy=+0.375R
+  second_half n=25 win=68.0% expectancy=+0.384R
+```
+
+The cleaner split result is slightly longer than the strict 10m hold:
+
+```text
+risk=13bps hold=12m n=49 TP=35 SL=11 timeout=3
+win=71.4%
+expectancy=+0.347R
+split:
+  first_half  n=24 win=70.8% expectancy=+0.317R
+  second_half n=25 win=72.0% expectancy=+0.376R
+```
+
+Interpretation:
+
+```text
+For strict 10m event settlement, R2L-HQ-ST-UPPER is viable but still sample-thin.
+The 12m version is more stable, but it no longer maps perfectly to a fixed 10m settlement.
+Do not live-enable the long side yet.
+Use paper validation first, especially for the strict 10m variant.
+```
+
+Current long-side promotion status:
+
+```text
+Research rule: yes
+Live default: no
+Paper-test candidate: yes, preferably risk=15bps hold=10m for strict 10m testing
+Robust research candidate: risk=13bps hold=12m
+Minimum next bar: collect more live/paper samples or extend clean historical cache beyond 200k
+```
+
+## 2026-06-20 Follow-up: Micro Tuning
+
+The 10m-focused grid was micro-tuned around the current best long candidate:
+
+```text
+sample=200000 1m candles
+risk_bps=12,12.5,13,13.5,14,14.5,15,15.5,16
+hold=9m,10m,11m,12m,13m
+candidate_jsonl=logs/long_alpha_candidates_200k_micro_10m.jsonl
+```
+
+Strict 10m settlement:
+
+```text
+R2L-HQ-ST-UPPER
+
+risk=14.5bps hold=10m n=47 TP=31 SL=7 timeout=9
+win=66.0%
+expectancy=+0.379R
+split:
+  first_half  n=23 win=60.9% expectancy=+0.357R
+  second_half n=24 win=70.8% expectancy=+0.400R
+
+risk=15.0bps hold=10m and risk=15.5bps hold=10m produced the same result.
+```
+
+More balanced slightly-longer event hold:
+
+```text
+risk=13bps hold=12m n=47 TP=33 SL=11 timeout=3
+win=70.2%
+expectancy=+0.328R
+split:
+  first_half  n=23 win=69.6% expectancy=+0.296R
+  second_half n=24 win=70.8% expectancy=+0.358R
+
+risk=13bps hold=13m produced the same TP/SL/timeout result.
+```
+
+Additional filters discovered:
+
+```text
+session=us can lift the long result to 85.7%, but only n=21.
+st_dist=far can lift the long result to around 79.2%, but only n=24.
+deep EMA/Supertrend retest remains very strong, but only n=22-23.
+```
+
+Micro-tuning decision:
+
+```text
+Do not add session=us or st_dist=far as live filters yet; sample is too small.
+For strict 10m paper testing, prefer risk=15bps hold=10m.
+For research scoring, risk=13bps hold=12m is the cleaner balanced reference.
+Long side still remains paper/research only until larger sample or live paper evidence confirms it.
+```
+
+## 2026-06-20 Follow-up: 250k Sample Expansion
+
+The historical cache was expanded from a complete 200k sample to a complete 250k sample:
+
+```text
+futures_1m=250000
+spot_1m=250000
+futures_5m=50110
+candidate_jsonl=logs/long_alpha_candidates_250k_micro_try.jsonl
+```
+
+Attempting 300k hit Binance rate limiting:
+
+```text
+HTTP 418 I'm a teapot on fapi continuousKlines
+```
+
+Because of this, 250k is the current clean local research limit.
+
+Expanded-sample result:
+
+```text
+R2L-HQ-ST-UPPER core weakened after more data.
+
+risk=13bps hold=12m n=59 TP=37 SL=15 timeout=7
+win=62.7%
+expectancy=+0.247R
+```
+
+This means the earlier 200k result was likely optimistic for the broad `R2L-HQ-ST-UPPER` core rule.
+
+The tested small filters behaved as follows:
+
+```text
+session=us
+  n=33
+  win=69.7%
+  expectancy=+0.315R
+
+st_dist=far
+  n=36
+  win=69.4%
+  expectancy=+0.333R at risk=14.5-15.5bps hold=13m
+  n=31
+  win=74.2%
+  expectancy=+0.432R for R2L-HQ-ST-UPPER + st_dist=far
+
+deep EMA/Supertrend retest
+  n=33
+  win=75.8%
+  expectancy=+0.394R at risk=13bps hold=10m
+```
+
+Decision update:
+
+```text
+Do not live-enable the broad R2L-HQ-ST-UPPER core rule.
+Do not live-enable session=us alone.
+Do not live-enable st_dist=far alone.
+The strongest long research lead is now the deep EMA/Supertrend retest family, not the broad upper-range continuation rule.
+Next step should test a dedicated long rule around:
+  Long continuation
+  1m/5m Supertrend long
+  deep EMA/Supertrend pullback
+  reclaim/confirmation
+  optional st_dist=far or US session as secondary scoring, not hard live filters
+```
+
+## 2026-06-20 Follow-up: 500k Public-Data Recheck
+
+The local cache was expanded from Binance public kline archives instead of REST pagination:
+
+```text
+source=https://data.binance.vision
+futures 1m=500000 candles
+futures 5m=100200 candles
+spot 1m=500000 candles
+candidate_jsonl=logs/long_alpha_candidates_500k_public.jsonl
+```
+
+Cache ranges:
+
+```text
+futures 1m: 2025-07-06 18:40 .. 2026-06-18 23:59 UTC
+futures 5m: 2025-07-06 02:00 .. 2026-06-18 23:55 UTC
+spot 1m:    2025-07-07 18:40 .. 2026-06-19 23:59 UTC
+```
+
+Important reversal:
+
+```text
+The 200k R2L-HQ-ST-UPPER result did not survive the 500k recheck.
+At risk=15bps hold=10m:
+  R2L-HQ-ST-UPPER n=118 win=48.3% expectancy=+0.124R
+
+This rule must not be promoted into live execution.
+```
+
+Best long-side 500k candidates:
+
+```text
+R2L-HQ-PB-DEEP
+  risk=13bps hold=10m n=63 win=66.7% expectancy=+0.279R
+  risk=13bps hold=12m n=63 win=66.7% expectancy=+0.263R
+  risk=14bps hold=10m n=63 win=65.1% expectancy=+0.267R
+
+R2L-ST-FAR
+  risk=13bps hold=10m n=72 win=62.5% expectancy=+0.181R
+
+R2L-PB-DEEP
+  risk=13bps hold=10m n=77 win=62.3% expectancy=+0.187R
+```
+
+Interpretation:
+
+```text
+The long side is weaker than the 200k test suggested.
+The continuation-at-upper-range rule was a sample artifact.
+The only long rule near the target is the deep EMA/Supertrend pullback reclaim rule.
+It has n=63 and can cross 65% in a few configurations, but it is still not broad enough for live.
+```
+
+Updated decision:
+
+```text
+Do not live-enable R2L-HQ-ST-UPPER.
+Keep researching R2L-HQ-PB-DEEP as the main long candidate.
+Require split validation and paper/live evidence before enabling any long strategy.
 ```

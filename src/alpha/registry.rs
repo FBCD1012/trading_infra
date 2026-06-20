@@ -1,0 +1,182 @@
+use std::{collections::HashMap, str::FromStr};
+
+use tracing::warn;
+
+use crate::{
+    config::Config,
+    types::{FeatureSnapshot, LiquidityApiSnapshotV1},
+};
+
+use super::{
+    liquidity::confirm_alpha_liquidity,
+    rule::{AlphaContext, AlphaRule, AlphaRuleConfig, apply_liquidity_expectancy},
+    rules::{
+        R2lHqPbDeepConfirmRule, R2lHqPbDeepRule, R2lHqStUpperRule, R2lPbDeepRule, R2lStFarRule,
+        R2sHqRule, R2sStFarRule,
+    },
+    types::{AlphaCandidate, AlphaDecision, AlphaRuleId, AlphaSignal},
+};
+
+pub struct AlphaRegistry {
+    rules: Vec<Box<dyn AlphaRule>>,
+}
+
+impl AlphaRegistry {
+    pub fn new(rules: Vec<Box<dyn AlphaRule>>) -> Self {
+        Self { rules }
+    }
+
+    pub fn default_rules() -> Self {
+        Self::new(vec![Box::<R2sHqRule>::default()])
+    }
+
+    pub fn from_config(config: &Config) -> Self {
+        let overrides = config.alpha.rule_overrides_by_id();
+        let mut rules: Vec<Box<dyn AlphaRule>> = Vec::new();
+        for raw_id in config.alpha.active_enabled() {
+            let Ok(rule_id) = AlphaRuleId::from_str(raw_id.as_str()) else {
+                warn!("unknown alpha rule id in config: {raw_id}; skipping");
+                continue;
+            };
+            let rule_config = default_rule_config(rule_id).with_overrides(
+                overrides.get(&rule_id).and_then(|config| config.risk_bps),
+                overrides
+                    .get(&rule_id)
+                    .and_then(|config| config.max_hold_minutes),
+                overrides
+                    .get(&rule_id)
+                    .and_then(|config| config.min_liquidity_score),
+            );
+            if let Some(rule) = build_rule(rule_id, rule_config) {
+                rules.push(rule);
+            }
+        }
+        Self::new(rules)
+    }
+
+    pub fn rule_ids(&self) -> Vec<AlphaRuleId> {
+        self.rules.iter().map(|rule| rule.id()).collect()
+    }
+
+    pub fn evaluate_candidates(&self, features: &FeatureSnapshot) -> Vec<AlphaCandidate> {
+        let context = AlphaContext { features };
+        self.rules
+            .iter()
+            .map(|rule| rule.evaluate(&context))
+            .collect()
+    }
+
+    pub fn evaluate_signal(&self, features: &FeatureSnapshot) -> Option<AlphaSignal> {
+        select_alpha_signal(self.evaluate_candidates(features))
+    }
+}
+
+impl Default for AlphaRegistry {
+    fn default() -> Self {
+        Self::default_rules()
+    }
+}
+
+pub fn evaluate_alpha_signal(features: &FeatureSnapshot) -> Option<AlphaSignal> {
+    AlphaRegistry::default().evaluate_signal(features)
+}
+
+pub fn evaluate_alpha_signal_with_config(
+    config: &Config,
+    features: &FeatureSnapshot,
+) -> Option<AlphaSignal> {
+    AlphaRegistry::from_config(config).evaluate_signal(features)
+}
+
+pub fn evaluate_alpha_candidates(features: &FeatureSnapshot) -> Vec<AlphaCandidate> {
+    AlphaRegistry::default().evaluate_candidates(features)
+}
+
+pub fn evaluate_alpha_candidates_with_config(
+    config: &Config,
+    features: &FeatureSnapshot,
+) -> Vec<AlphaCandidate> {
+    AlphaRegistry::from_config(config).evaluate_candidates(features)
+}
+
+pub fn select_best_alpha_decision(
+    candidates: &[AlphaCandidate],
+    snapshot: &LiquidityApiSnapshotV1,
+    current_price: f64,
+    strategy_ready: bool,
+) -> Option<AlphaDecision> {
+    candidates
+        .iter()
+        .filter(|candidate| candidate.matched)
+        .filter_map(|candidate| {
+            let probe_signal = candidate.clone().into_signal()?;
+            let confirmation = confirm_alpha_liquidity(&probe_signal, snapshot);
+            let candidate = apply_liquidity_expectancy(candidate, &confirmation);
+            let signal = candidate.clone().into_signal()?;
+            let mut decision =
+                AlphaDecision::from_signal(signal).with_liquidity(confirmation, current_price);
+            if !strategy_ready {
+                decision
+                    .blockers
+                    .push("strategy data health is not ready".to_string());
+            }
+            Some((alpha_decision_rank(candidate.score, &decision), decision))
+        })
+        .max_by_key(|(rank, _)| *rank)
+        .map(|(_, decision)| decision)
+}
+
+fn alpha_decision_rank(base_score: u32, decision: &AlphaDecision) -> u32 {
+    let liquidity_bonus = decision.liquidity.as_ref().is_some_and(|liquidity| {
+        liquidity.confirmed && liquidity.score >= decision.signal.min_liquidity_score
+    }) as u32
+        * 1_000;
+    liquidity_bonus + base_score
+}
+
+fn select_alpha_signal(candidates: Vec<AlphaCandidate>) -> Option<AlphaSignal> {
+    candidates
+        .into_iter()
+        .filter(|candidate| candidate.matched)
+        .max_by_key(|candidate| candidate.score)
+        .and_then(AlphaCandidate::into_signal)
+}
+
+fn build_rule(rule_id: AlphaRuleId, config: AlphaRuleConfig) -> Option<Box<dyn AlphaRule>> {
+    let rule: Box<dyn AlphaRule> = match rule_id {
+        AlphaRuleId::R2lHqPbDeep => Box::new(R2lHqPbDeepRule::new(config)),
+        AlphaRuleId::R2lHqPbDeepConfirm => Box::new(R2lHqPbDeepConfirmRule::new(config)),
+        AlphaRuleId::R2lHqStUpper => Box::new(R2lHqStUpperRule::new(config)),
+        AlphaRuleId::R2lPbDeep => Box::new(R2lPbDeepRule::new(config)),
+        AlphaRuleId::R2lStFar => Box::new(R2lStFarRule::new(config)),
+        AlphaRuleId::R2sHq => Box::new(R2sHqRule::new(config)),
+        AlphaRuleId::R2sStFar => Box::new(R2sStFarRule::new(config)),
+    };
+    Some(rule)
+}
+
+fn default_rule_config(rule_id: AlphaRuleId) -> AlphaRuleConfig {
+    match rule_id {
+        AlphaRuleId::R2lHqPbDeep => AlphaRuleConfig::new(13.0, 10),
+        AlphaRuleId::R2lHqPbDeepConfirm => AlphaRuleConfig::new(13.0, 10),
+        AlphaRuleId::R2lHqStUpper => AlphaRuleConfig::new(13.0, 15),
+        AlphaRuleId::R2lPbDeep => AlphaRuleConfig::new(12.0, 10),
+        AlphaRuleId::R2lStFar => AlphaRuleConfig::new(13.0, 10),
+        AlphaRuleId::R2sHq => AlphaRuleConfig::new(12.0, 10),
+        AlphaRuleId::R2sStFar => AlphaRuleConfig::new(8.0, 10),
+    }
+}
+
+pub fn default_alpha_rule_labels() -> Vec<&'static str> {
+    AlphaRuleId::default_order()
+        .into_iter()
+        .map(AlphaRuleId::label)
+        .collect()
+}
+
+pub fn alpha_rule_id_lookup() -> HashMap<&'static str, AlphaRuleId> {
+    AlphaRuleId::default_order()
+        .into_iter()
+        .map(|rule_id| (rule_id.label(), rule_id))
+        .collect()
+}

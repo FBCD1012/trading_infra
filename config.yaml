@@ -47,6 +47,30 @@ kline_structure:
   min_sweep_bps: 3.0
   min_quality_for_b: 55
   min_quality_for_a: 70
+alpha:
+  live:
+    - R2L-HQ-PB-DEEP
+    - R2S-HQ
+    - R2S-ST-FAR
+  paper:
+    - R2L-HQ-PB-DEEP-CONFIRM
+  research:
+    - R2L-ST-FAR
+    - R2L-PB-DEEP
+    - R2L-HQ-ST-UPPER
+  rules:
+    R2L-HQ-PB-DEEP:
+      risk_bps: 8
+      max_hold_minutes: 10
+      min_liquidity_score: 60
+    R2S-HQ:
+      risk_bps: 12
+      max_hold_minutes: 10
+      min_liquidity_score: 60
+    R2S-ST-FAR:
+      risk_bps: 8
+      max_hold_minutes: 8
+      min_liquidity_score: 60
 liquidity:
   depth_speed: 100ms
   max_signal_latency_ms: 2000

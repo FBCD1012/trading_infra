@@ -12,54 +12,61 @@ use serde_json::json;
 use crate::types::{LiquidityReadinessDiagnostics, MarketDecision};
 
 pub fn format_alert(decision: &MarketDecision) -> String {
-    let reasons = if decision.reasons.is_empty() {
-        "none".to_string()
-    } else {
-        decision.reasons.join(" / ")
-    };
-    let structure = decision
-        .market_structure_context
-        .as_ref()
-        .map(|context| {
-            format!(
-                "\n\n结构阶段: {:?}\n结构模板: {:?}\n安全垫: {:?}\n执行允许: {}\n触发位: {}\n确认位: {}\n开仓区: {}\n失效位: {}\n第一目标: {}\n流动性原因: {}",
-                context.phase,
-                context.setup_type,
-                context.safety_buffer_grade,
-                context.execution_allowed,
-                optional_price(context.trigger_level),
-                optional_price(context.confirmation_level),
-                optional_zone(context.entry_zone),
-                optional_price(context.invalidation_level),
-                optional_price(context.first_target),
-                context.liquidity_reason
-            )
-        })
-        .unwrap_or_default();
+    if let Some(alpha) = decision.alpha_decision.as_ref() {
+        let liquidity = alpha
+            .liquidity
+            .as_ref()
+            .map(|liquidity| {
+                if liquidity.confirmed {
+                    format!("通过(score={})", liquidity.score)
+                } else if liquidity.blockers.is_empty() {
+                    format!("未通过(score={})", liquidity.score)
+                } else {
+                    format!(
+                        "未通过(score={})：{}",
+                        liquidity.score,
+                        liquidity.blockers.join("；")
+                    )
+                }
+            })
+            .unwrap_or_else(|| "等待盘口确认".to_string());
+        let plan = alpha
+            .plan
+            .as_ref()
+            .map(|plan| {
+                format!(
+                    "\n入场: {:.2}\n开仓区: {:.2}-{:.2}\n止损: {:.2}\n目标: {:.2}\n持有: {}m",
+                    plan.entry_price,
+                    plan.entry_zone_low,
+                    plan.entry_zone_high,
+                    plan.stop_loss,
+                    plan.take_profit,
+                    plan.max_hold_minutes
+                )
+            })
+            .unwrap_or_default();
+        let blockers = if alpha.blockers.is_empty() {
+            "观察模式".to_string()
+        } else {
+            alpha.blockers.join("；")
+        };
+        return format!(
+            "BTCUSDT Alpha\n\n方向: {:?}\n规则: {}\n质量: {}({}/100)\n期望: {:+.3}R\n数据健康: {:?}\n盘口确认: {}\n执行: false\n卡点: {}{}",
+            alpha.signal.direction,
+            alpha.signal.rule_label,
+            alpha.signal.expectancy_grade.label(),
+            alpha.signal.score,
+            alpha.signal.expectancy_r,
+            decision.data_health,
+            liquidity,
+            blockers,
+            plan
+        );
+    }
     format!(
-        "BTCUSDT 10m Market Filter\n\n等级: {}\n状态: {:?}\n方向: {:?}\n建议: {:?}\n严重度: {:?}\n分数: {}/100\n数据健康: {:?}\n原因: {}{}",
-        decision.grade.label(),
-        decision.state,
-        decision.direction,
-        decision.advice,
-        decision.severity,
-        decision.score,
-        decision.data_health,
-        reasons,
-        structure
+        "BTCUSDT Alpha\n\nAlpha未命中\n行情噪音存在，持续过滤中\n数据健康: {:?}\n执行: false",
+        decision.data_health
     )
-}
-
-fn optional_price(value: Option<f64>) -> String {
-    value
-        .map(|price| format!("{price:.2}"))
-        .unwrap_or_else(|| "-".to_string())
-}
-
-fn optional_zone(value: Option<crate::market_structure::PriceZone>) -> String {
-    value
-        .map(|zone| format!("{:.2}-{:.2}", zone.low, zone.high))
-        .unwrap_or_else(|| "-".to_string())
 }
 
 pub async fn send_telegram_message(token: &str, chat_id: &str, text: &str) -> anyhow::Result<()> {
@@ -140,9 +147,12 @@ mod tests {
             liquidity_context: None,
             features: FeatureSnapshot::default(),
         });
-        assert!(text.contains("等级: C"));
-        assert!(text.contains("建议: NoTrade"));
-        assert!(text.contains("原因: fakeout rate is high"));
+        assert!(text.contains("BTCUSDT Alpha"));
+        assert!(text.contains("Alpha未命中"));
+        assert!(text.contains("行情噪音存在，持续过滤中"));
+        assert!(text.contains("执行: false"));
+        assert!(!text.contains("等级: C"));
+        assert!(!text.contains("建议: NoTrade"));
     }
 
     #[test]
@@ -181,10 +191,12 @@ mod tests {
             features: FeatureSnapshot::default(),
         });
 
-        assert!(text.contains("结构阶段: EntryWindowOpen"));
-        assert!(text.contains("安全垫: A"));
-        assert!(text.contains("执行允许: true"));
-        assert!(text.contains("触发位: 99000.00"));
+        assert!(text.contains("BTCUSDT Alpha"));
+        assert!(text.contains("Alpha未命中"));
+        assert!(!text.contains("结构阶段: EntryWindowOpen"));
+        assert!(!text.contains("安全垫: A"));
+        assert!(!text.contains("执行允许: true"));
+        assert!(!text.contains("触发位: 99000.00"));
     }
 
     #[test]

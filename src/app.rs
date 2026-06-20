@@ -31,21 +31,35 @@ use crate::{
         },
     },
     features::engine::build_feature_snapshot,
-    liquidity::domain::types::{DataConfidence, OrderBookStatus},
-    market_structure::evaluate_market_structure,
+    liquidity::{
+        domain::types::{CurrentPriceSource, DataConfidence, OrderBookStatus},
+        service::contracts::{LiquidityApiEventPayloadV1, LiquidityApiEventV1},
+    },
     state::classifier::{HealthStatus, HysteresisState, data_health, evaluate_market},
     strategy::liquidity_link::StrategyLiquidityLink,
     types::{
         AlertSeverity, Candle, DataHealth, FundingPoint, LiquidityReadinessDiagnostics,
-        LiveWindowState, MarketAdvice, MarketDecision, MarketDirection, MarketState, OiPoint,
+        LiveWindowState, MarketAdvice, MarketDecision, MarketDirection, OiPoint,
     },
 };
+
+#[cfg(test)]
+use crate::market_structure::evaluate_market_structure;
 
 const DEFAULT_FUTURES_WS_BASES: &[&str] = &["wss://fstream.binance.com/market"];
 const DEFAULT_SPOT_WS_BASES: &[&str] = &[
     "wss://stream.binance.com:443",
     "wss://data-stream.binance.vision",
 ];
+const MAX_ALPHA_PRICE_AGE: Duration = Duration::from_secs(2);
+const MAX_ALPHA_LIQUIDITY_AGE: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone)]
+struct RealtimeLiquidityUpdate {
+    price: f64,
+    price_source: CurrentPriceSource,
+    generated_at: DateTime<Utc>,
+}
 
 pub async fn run(
     config: Config,
@@ -431,6 +445,11 @@ impl App {
         });
 
         let (oi_refresh_tx, mut oi_refresh_rx) = mpsc::channel::<OiRefreshOutcome>(8);
+        let (liquidity_event_tx, mut liquidity_event_rx) =
+            mpsc::channel::<RealtimeLiquidityUpdate>(256);
+        if let Some(events_endpoint) = self.liquidity_link.events_endpoint() {
+            spawn_liquidity_event_stream(events_endpoint, liquidity_event_tx, self.quiet_startup);
+        }
         let mut oi_refresh_in_flight = false;
         let mut oi_interval = interval(Duration::from_secs(self.config.oi.refresh_interval_secs));
         let mut scan_interval =
@@ -445,6 +464,10 @@ impl App {
                 Some(outcome) = oi_refresh_rx.recv() => {
                     oi_refresh_in_flight = false;
                     self.handle_open_interest_refresh_outcome(outcome);
+                }
+                Some(update) = liquidity_event_rx.recv() => {
+                    self.apply_realtime_price_update(update);
+                    self.settle_due_alpha_paper_samples()?;
                 }
                 _ = oi_interval.tick() => {
                     if oi_refresh_in_flight {
@@ -473,7 +496,7 @@ impl App {
     fn print_startup_summary(&self) {
         if self.quiet_startup {
             println!(
-                "策略模式：实时 Alpha；当前仍保留10分钟窗口特征作背景；窗口第{}分钟",
+                "策略模式：实时 Alpha；窗口第{}分钟",
                 self.live_window.minute_in_window
             );
             println!(
@@ -580,6 +603,12 @@ impl App {
         self.live_window.current_price = candle.close;
         self.live_window.minute_in_window = minute_in_window;
         self.live_window.last_update = ts;
+        self.live_window.price_last_update = ts;
+        self.live_window.price_source = if candle.is_closed {
+            CurrentPriceSource::ContinuousKlineClosedClose
+        } else {
+            CurrentPriceSource::ContinuousKlineLiveClose
+        };
         self.live_window.window_ret = if self.live_window.window_open.abs() <= f64::EPSILON {
             0.0
         } else {
@@ -592,6 +621,22 @@ impl App {
         {
             self.live_window.window_cross_count += 1;
         }
+    }
+
+    fn apply_realtime_price_from_liquidity(
+        &mut self,
+        snapshot: &crate::liquidity::service::contracts::LiquidityApiSnapshotV1,
+    ) {
+        update_live_window_realtime_price(&mut self.live_window, snapshot);
+    }
+
+    fn apply_realtime_price_update(&mut self, update: RealtimeLiquidityUpdate) {
+        update_live_window_realtime_price_from_parts(
+            &mut self.live_window,
+            update.price,
+            update.price_source,
+            update.generated_at,
+        );
     }
 
     fn register_alpha_paper_sample(&mut self, decision: &MarketDecision) {
@@ -607,8 +652,23 @@ impl App {
             warn!("skip alpha paper sample because entry price is invalid: {entry_price}");
             return;
         }
+        let registration_blockers = alpha_paper_registration_blockers(decision, &self.live_window);
+        if !registration_blockers.is_empty() {
+            let blockers = registration_blockers.join("；");
+            if self.quiet_startup {
+                println!(
+                    "[纸面跳过] {} {} | {}",
+                    alpha.signal.rule_label,
+                    cn_direction(alpha.signal.direction),
+                    blockers
+                );
+            } else {
+                warn!("skip alpha paper sample because freshness gate failed: {blockers}");
+            }
+            return;
+        }
 
-        let signal_ts = self.live_window.last_update.timestamp_millis();
+        let signal_ts = self.live_window.price_last_update.timestamp_millis();
         let max_hold_minutes = 10;
         let signal_id = format!(
             "{}:{}:{}",
@@ -724,7 +784,7 @@ impl App {
         if self.pending_alpha_paper_settlements.is_empty() {
             return Ok(());
         }
-        let now_ts = self.live_window.last_update.timestamp_millis();
+        let now_ts = self.live_window.price_last_update.timestamp_millis();
         let settle_price = self.live_window.current_price;
         if settle_price <= 0.0 {
             return Ok(());
@@ -754,7 +814,7 @@ impl App {
             };
             let row = AlphaPaperSettlementCsvRow {
                 signal_time: format_local_time_ms(sample.signal_ts),
-                settle_time: format_local_time(self.live_window.last_update),
+                settle_time: format_local_time(self.live_window.price_last_update),
                 alpha: sample.alpha_label.clone(),
                 direction: cn_direction(sample.direction).to_string(),
                 grade: sample.grade.label().to_string(),
@@ -826,6 +886,8 @@ impl App {
         let now = self.live_window.last_update;
         let scan_minute = self.live_window.minute_in_window;
         let Some(key) = due_scan_key(&self.config, self.last_scan_key, now, scan_minute) else {
+            self.refresh_realtime_price_from_liquidity().await;
+            self.settle_due_alpha_paper_samples()?;
             if self.quiet_startup {
                 println!(
                     "{}",
@@ -894,11 +956,28 @@ impl App {
         Ok(())
     }
 
+    async fn refresh_realtime_price_from_liquidity(&mut self) {
+        match self.liquidity_link.latest_snapshot().await {
+            Ok(Some(snapshot)) => self.apply_realtime_price_from_liquidity(&snapshot),
+            Ok(None) => {}
+            Err(err) => debug!("failed to refresh realtime price from liquidity snapshot: {err:#}"),
+        }
+    }
+
     async fn attach_market_structure_context(
         &mut self,
         decision: &mut crate::types::MarketDecision,
         health: DataHealth,
     ) {
+        if decision
+            .alpha_candidates
+            .iter()
+            .all(|candidate| !candidate.matched)
+        {
+            decision.market_structure_context = None;
+            decision.liquidity_context = None;
+            return;
+        }
         let wait_result = match wait_for_high_confidence_snapshot(
             &self.config,
             health,
@@ -962,6 +1041,7 @@ impl App {
                 return;
             }
         };
+        self.apply_realtime_price_from_liquidity(&liquidity_snapshot);
         apply_liquidity_snapshot_to_decision(
             &self.config,
             &self.live_window,
@@ -978,6 +1058,142 @@ impl App {
     fn current_warmup_status(&self) -> WarmupStatus {
         WarmupStatus::from_lengths(&self.config, self.futures_1m.len(), self.spot_1m.len())
     }
+}
+
+fn spawn_liquidity_event_stream(
+    endpoint: String,
+    sender: mpsc::Sender<RealtimeLiquidityUpdate>,
+    quiet_startup: bool,
+) {
+    tokio::spawn(async move {
+        loop {
+            if let Err(err) = run_liquidity_event_stream_once(&endpoint, &sender).await {
+                if quiet_startup {
+                    println!("[盘口事件] 事件流中断：{err:#}；1秒后重连");
+                } else {
+                    warn!("liquidity event stream disconnected: {err:#}; reconnecting in 1s");
+                }
+                sleep(Duration::from_secs(1)).await;
+            }
+        }
+    });
+}
+
+async fn run_liquidity_event_stream_once(
+    endpoint: &str,
+    sender: &mpsc::Sender<RealtimeLiquidityUpdate>,
+) -> anyhow::Result<()> {
+    let client = reqwest::Client::new();
+    let mut response = client.get(endpoint).send().await?.error_for_status()?;
+    let mut buffer = String::new();
+    while let Some(chunk) = response.chunk().await? {
+        let text = std::str::from_utf8(&chunk).context("invalid liquidity event utf8")?;
+        buffer.push_str(text);
+        while let Some(newline_index) = buffer.find('\n') {
+            let line: String = buffer.drain(..=newline_index).collect();
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let event: LiquidityApiEventV1 = serde_json::from_str(line)
+                .with_context(|| "failed to parse liquidity event line")?;
+            if let Some(update) = realtime_update_from_liquidity_event(event) {
+                if sender.send(update).await.is_err() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn realtime_update_from_liquidity_event(
+    event: LiquidityApiEventV1,
+) -> Option<RealtimeLiquidityUpdate> {
+    let LiquidityApiEventPayloadV1::SnapshotUpdated { snapshot } = event.payload else {
+        return None;
+    };
+    Some(RealtimeLiquidityUpdate {
+        price: snapshot.liquidity_map.current_price,
+        price_source: snapshot.liquidity_map.current_price_source,
+        generated_at: event.generated_at,
+    })
+}
+
+fn push_unique(items: &mut Vec<String>, value: String) {
+    if !items.iter().any(|item| item == &value) {
+        items.push(value);
+    }
+}
+
+fn stale_liquidity_confirmation_blocker(generated_at: DateTime<Utc>) -> Option<String> {
+    let age_ms = (Utc::now() - generated_at).num_milliseconds().max(0);
+    if age_ms > MAX_ALPHA_LIQUIDITY_AGE.as_millis() as i64 {
+        Some(format!(
+            "盘口age={} > 2s，禁止盘口确认",
+            format_age_ms(age_ms)
+        ))
+    } else {
+        None
+    }
+}
+
+fn alpha_registration_freshness_blockers(live_window: &LiveWindowState) -> Vec<String> {
+    let now = Utc::now();
+    let mut blockers = Vec::new();
+    let price_age_ms = (now - live_window.price_last_update)
+        .num_milliseconds()
+        .max(0);
+    if price_age_ms > MAX_ALPHA_PRICE_AGE.as_millis() as i64 {
+        blockers.push(format!(
+            "价格age={} > 2s，跳过Alpha登记",
+            format_age_ms(price_age_ms)
+        ));
+    }
+    match live_window.liquidity_last_update {
+        Some(updated_at) => {
+            let liquidity_age_ms = (now - updated_at).num_milliseconds().max(0);
+            if liquidity_age_ms > MAX_ALPHA_LIQUIDITY_AGE.as_millis() as i64 {
+                blockers.push(format!(
+                    "盘口age={} > 2s，跳过Alpha登记",
+                    format_age_ms(liquidity_age_ms)
+                ));
+            }
+        }
+        None => blockers.push("盘口age=无，跳过Alpha登记".to_string()),
+    }
+    blockers
+}
+
+fn alpha_paper_registration_blockers(
+    decision: &MarketDecision,
+    live_window: &LiveWindowState,
+) -> Vec<String> {
+    let mut blockers = alpha_registration_freshness_blockers(live_window);
+    let Some(alpha) = decision.alpha_decision.as_ref() else {
+        blockers.push("Alpha未命中，跳过纸面登记".to_string());
+        return blockers;
+    };
+    let liquidity_confirmed = alpha
+        .liquidity
+        .as_ref()
+        .map(|liquidity| liquidity.confirmed)
+        .unwrap_or(false);
+    if !liquidity_confirmed {
+        blockers.push("盘口确认未通过，跳过纸面登记".to_string());
+    }
+    if let Some(position) = decision.features.kline_structure.position_in_range {
+        match alpha.signal.direction {
+            MarketDirection::Long if position > 1.0 => blockers.push(format!(
+                "多头已在35K区间上沿外(position={position:.2})，禁止追高登记"
+            )),
+            MarketDirection::Short if position < 0.0 => blockers.push(format!(
+                "空头已在35K区间下沿外(position={position:.2})，禁止追空登记"
+            )),
+            _ => {}
+        }
+    }
+    blockers
 }
 
 fn spawn_open_interest_refresh(
@@ -1061,6 +1277,47 @@ fn format_oi_age(last_update: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Stri
         .unwrap_or_else(|| "unknown".to_string())
 }
 
+fn update_live_window_realtime_price(
+    live_window: &mut LiveWindowState,
+    snapshot: &crate::liquidity::service::contracts::LiquidityApiSnapshotV1,
+) {
+    let price = snapshot.snapshot.liquidity_map.current_price;
+    let price_source = snapshot.snapshot.liquidity_map.current_price_source;
+    update_live_window_realtime_price_from_parts(
+        live_window,
+        price,
+        price_source,
+        snapshot.generated_at,
+    );
+}
+
+fn update_live_window_realtime_price_from_parts(
+    live_window: &mut LiveWindowState,
+    price: f64,
+    price_source: CurrentPriceSource,
+    generated_at: DateTime<Utc>,
+) {
+    if price <= 0.0 {
+        live_window.liquidity_last_update = Some(generated_at);
+        return;
+    }
+    let previous_price = live_window.current_price;
+    live_window.current_price = price;
+    live_window.price_last_update = generated_at;
+    live_window.price_source = price_source;
+    live_window.liquidity_last_update = Some(generated_at);
+    live_window.window_ret = if live_window.window_open.abs() <= f64::EPSILON {
+        0.0
+    } else {
+        price / live_window.window_open - 1.0
+    };
+    if (previous_price < live_window.window_open && price >= live_window.window_open)
+        || (previous_price > live_window.window_open && price <= live_window.window_open)
+    {
+        live_window.window_cross_count += 1;
+    }
+}
+
 fn apply_realtime_fallback_snapshot_to_decision(
     config: &Config,
     live_window: &LiveWindowState,
@@ -1071,19 +1328,7 @@ fn apply_realtime_fallback_snapshot_to_decision(
     let Some(snapshot) = snapshot else {
         return false;
     };
-    if apply_alpha_snapshot_to_decision(config, live_window, decision, health, snapshot.clone()) {
-        return true;
-    }
-    if apply_candidate_liquidity_snapshot_to_decision(
-        config,
-        live_window,
-        decision,
-        health,
-        snapshot,
-    ) {
-        return true;
-    }
-    false
+    apply_alpha_snapshot_to_decision(config, live_window, decision, health, snapshot)
 }
 
 fn apply_liquidity_snapshot_to_decision(
@@ -1102,60 +1347,7 @@ fn apply_liquidity_snapshot_to_decision(
     ) {
         return;
     }
-
-    if !decision.grade.shows_key_levels() {
-        mark_waiting_for_high_confidence(decision);
-        append_missing_data_reason(config, health, decision, Some(&liquidity_snapshot));
-        decision.liquidity_context = Some(liquidity_snapshot);
-        return;
-    }
-
-    if !high_confidence_liquidity_ready(config, &liquidity_snapshot) {
-        if apply_candidate_liquidity_snapshot_to_decision(
-            config,
-            live_window,
-            decision,
-            health,
-            liquidity_snapshot.clone(),
-        ) {
-            return;
-        }
-        mark_waiting_for_high_confidence(decision);
-        append_missing_data_reason(config, health, decision, Some(&liquidity_snapshot));
-        decision.liquidity_context = Some(liquidity_snapshot);
-        return;
-    }
-    if !high_confidence_snapshot_can_feed_strategy(config, &liquidity_snapshot, health) {
-        if apply_candidate_liquidity_snapshot_to_decision(
-            config,
-            live_window,
-            decision,
-            health,
-            liquidity_snapshot.clone(),
-        ) {
-            return;
-        }
-        mark_waiting_for_strategy_data(decision, health);
-        append_missing_data_reason(config, health, decision, Some(&liquidity_snapshot));
-        decision.liquidity_context = Some(liquidity_snapshot);
-        return;
-    }
-    let mut context = evaluate_market_structure(
-        config,
-        &decision.features,
-        &liquidity_snapshot,
-        live_window,
-        health,
-        decision.direction,
-    );
-    enforce_grade_and_kline_execution_gates(decision, &mut context);
-    if !context.execution_allowed {
-        decision.advice = MarketAdvice::NoTrade;
-        if matches!(decision.severity, AlertSeverity::Info) {
-            decision.severity = AlertSeverity::Warning;
-        }
-    }
-    decision.market_structure_context = Some(context);
+    decision.market_structure_context = None;
     decision.liquidity_context = Some(liquidity_snapshot);
 }
 
@@ -1187,6 +1379,15 @@ fn apply_alpha_snapshot_to_decision(
     ) else {
         return false;
     };
+    let mut alpha = alpha;
+    if let Some(reason) = stale_liquidity_confirmation_blocker(liquidity_snapshot.generated_at) {
+        alpha.execution_allowed = false;
+        push_unique(&mut alpha.blockers, reason.clone());
+        if let Some(liquidity) = alpha.liquidity.as_mut() {
+            liquidity.confirmed = false;
+            push_unique(&mut liquidity.blockers, reason);
+        }
+    }
     decision.alpha_decision = Some(alpha);
     decision.liquidity_context = Some(liquidity_snapshot);
     decision.market_structure_context = None;
@@ -1608,6 +1809,8 @@ fn optional_i64_label(value: Option<i64>) -> String {
         .unwrap_or_else(|| "-".to_string())
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 fn apply_candidate_liquidity_snapshot_to_decision(
     config: &Config,
     live_window: &LiveWindowState,
@@ -1671,6 +1874,8 @@ fn apply_candidate_liquidity_snapshot_to_decision(
     true
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 fn enforce_grade_and_kline_execution_gates(
     decision: &mut MarketDecision,
     context: &mut crate::market_structure::MarketStructureContext,
@@ -1706,6 +1911,8 @@ fn enforce_grade_and_kline_execution_gates(
     }
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 fn market_structure_conflicts_with_35k(
     decision: &MarketDecision,
     setup_type: crate::market_structure::SetupType,
@@ -1731,6 +1938,8 @@ fn market_structure_conflicts_with_35k(
     )
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 fn append_missing_data_reason(
     config: &Config,
     health: DataHealth,
@@ -1811,6 +2020,8 @@ fn append_warmup_progress_reason(decision: &mut MarketDecision, warmup: Option<&
     ));
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 fn push_missing_data_reason(decision: &mut MarketDecision, mut gaps: Vec<String>) {
     gaps.sort();
     gaps.dedup();
@@ -1825,6 +2036,8 @@ fn push_missing_data_reason(decision: &mut MarketDecision, mut gaps: Vec<String>
         .push(format!("缺失数据：{}", gaps.join("；")));
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 fn display_feed_list(feeds: &[String]) -> String {
     feeds
         .iter()
@@ -1909,7 +2122,10 @@ where
                     waited,
                     poll_count,
                     last_snapshot.as_ref(),
-                    Some(format!("liquidity_fetch_timeout:{}ms", fetch_timeout.as_millis())),
+                    Some(format!(
+                        "liquidity_fetch_timeout:{}ms",
+                        fetch_timeout.as_millis()
+                    )),
                 );
                 return Ok(HighConfidenceWaitResult {
                     snapshot: None,
@@ -2109,6 +2325,8 @@ fn feed_latency_is_fresh(
         .is_some_and(|value| value <= config.liquidity.max_signal_latency_ms)
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 fn high_confidence_snapshot_can_feed_strategy(
     config: &Config,
     liquidity_snapshot: &crate::liquidity::service::contracts::LiquidityApiSnapshotV1,
@@ -2165,6 +2383,8 @@ fn is_liquidity_execution_wait_reason(reason: &str) -> bool {
     reason.contains("高可信盘口未就绪") || reason.contains("高可信执行确认未就绪")
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 fn mark_waiting_for_strategy_data(decision: &mut MarketDecision, health: DataHealth) {
     decision.advice = MarketAdvice::NoTrade;
     if matches!(decision.severity, AlertSeverity::Info) {
@@ -2300,6 +2520,8 @@ fn en_reconnect_delay(delay: Duration) -> String {
     }
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 fn liquidity_snapshot_can_feed_strategy(
     data_confidence: DataConfidence,
     orderbook_status: OrderBookStatus,
@@ -2320,7 +2542,14 @@ fn format_strategy_heartbeat_cn(
     warmup: Option<&WarmupStatus>,
 ) -> String {
     let data_health = data_health(config, health, now);
-    let feed_age_secs = (now - live_window.last_update).num_seconds().max(0);
+    let kline_age_secs = (now - live_window.last_update).num_seconds().max(0);
+    let price_age_ms = (now - live_window.price_last_update)
+        .num_milliseconds()
+        .max(0);
+    let liquidity_age = live_window
+        .liquidity_last_update
+        .map(|updated_at| format_age_ms((now - updated_at).num_milliseconds().max(0)))
+        .unwrap_or_else(|| "无".to_string());
     let warmup_detail = if warmup.is_some_and(|warmup| !warmup.is_complete()) {
         warmup
             .map(|warmup| format!(" | 样本={};不阻断", warmup.progress_label()))
@@ -2329,13 +2558,16 @@ fn format_strategy_heartbeat_cn(
         String::new()
     };
     format!(
-        "[保活] {} | 策略运行中 | 实时Alpha | 窗口第{}分钟 | 当前价={:.2} | 数据={}{} | 行情age={}s",
+        "[保活] {} | 策略运行中 | 实时Alpha | 窗口第{}分钟 | 当前价={:.2} | 价格源={} | 数据={}{} | K线age={}s | 价格age={} | 盘口age={}",
         now.with_timezone(&chrono::Local).format("%H:%M:%S"),
         live_window.minute_in_window,
         live_window.current_price,
+        format_price_source_compact(live_window.price_source),
         cn_data_health(data_health),
         warmup_detail,
-        feed_age_secs
+        kline_age_secs,
+        format_age_ms(price_age_ms),
+        liquidity_age
     )
 }
 
@@ -2350,7 +2582,7 @@ fn format_scan_decision_cn(decision: &MarketDecision) -> String {
 
 fn format_alpha_idle_decision_cn(decision: &MarketDecision) -> String {
     format!(
-        "[实时观察] 第{}分钟 | 10分钟结论=过滤中 | Alpha未命中 | 行情噪音存在，持续过滤中 | 数据={} | 执行=false",
+        "[实时观察] 第{}分钟 | Alpha未命中 | 行情噪音存在，持续过滤中 | 数据={} | 执行=false",
         decision.scan_minute,
         cn_data_health(decision.data_health)
     )
@@ -2378,6 +2610,7 @@ fn should_emit_realtime_display(
 }
 
 #[allow(dead_code)]
+#[cfg(test)]
 fn format_legacy_scan_decision_cn(decision: &MarketDecision, reasons: &str) -> String {
     let show_key_levels = decision.grade.shows_key_levels();
     let liquidity_diagnostics = format_liquidity_diagnostics_cn(decision);
@@ -2552,11 +2785,12 @@ fn format_alpha_time_sync_cn(decision: &MarketDecision) -> String {
     let snapshot_time = snapshot.generated_at;
     let age_ms = (conclusion_time - snapshot_time).num_milliseconds().max(0);
     format!(
-        "时间\n  结论={} | K线={} | 盘口={}前({})",
+        "时间\n  结论={} | K线={} | 盘口={}前({}) | 价格源={}",
         format_local_time(conclusion_time),
         kline_time,
         format_age_ms(age_ms),
-        format_local_time(snapshot_time)
+        format_local_time(snapshot_time),
+        format_price_source_compact(snapshot.snapshot.liquidity_map.current_price_source)
     )
 }
 
@@ -2576,6 +2810,15 @@ fn format_age_ms(age_ms: i64) -> String {
         format!("{age_ms}ms")
     } else {
         format!("{:.1}s", age_ms as f64 / 1_000.0)
+    }
+}
+
+fn format_price_source_compact(source: CurrentPriceSource) -> &'static str {
+    match source {
+        CurrentPriceSource::AggTradeLast => "aggTrade",
+        CurrentPriceSource::ContinuousKlineLiveClose => "K线实时close",
+        CurrentPriceSource::ContinuousKlineClosedClose => "K线已收close",
+        CurrentPriceSource::Unavailable => "不可用",
     }
 }
 
@@ -2646,6 +2889,7 @@ fn format_scan_reasons(decision: &MarketDecision, show_key_levels: bool) -> Stri
     }
 }
 
+#[cfg(test)]
 fn cn_execution_blocker(context: &crate::market_structure::MarketStructureContext) -> &'static str {
     if context.execution_allowed {
         return "无";
@@ -2690,6 +2934,7 @@ fn cn_execution_blocker(context: &crate::market_structure::MarketStructureContex
     }
 }
 
+#[cfg(test)]
 fn decision_waiting_for_high_confidence(decision: &MarketDecision) -> bool {
     decision
         .reasons
@@ -2697,6 +2942,7 @@ fn decision_waiting_for_high_confidence(decision: &MarketDecision) -> bool {
         .any(|reason| reason.contains("高可信盘口未就绪"))
 }
 
+#[cfg(test)]
 fn decision_waiting_for_strategy_data(decision: &MarketDecision) -> bool {
     decision
         .reasons
@@ -2704,6 +2950,7 @@ fn decision_waiting_for_strategy_data(decision: &MarketDecision) -> bool {
         .any(|reason| is_strategy_data_wait_reason(reason))
 }
 
+#[cfg(test)]
 fn is_strategy_data_wait_reason(reason: &str) -> bool {
     reason.contains("策略数据未就绪")
         || reason.contains("策略仍在预热")
@@ -2720,6 +2967,7 @@ fn cn_data_health(health: DataHealth) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn cn_market_structure_phase(phase: crate::market_structure::MarketStructurePhase) -> &'static str {
     match phase {
         crate::market_structure::MarketStructurePhase::NoTradeMiddle => "区间中部不交易",
@@ -2731,6 +2979,7 @@ fn cn_market_structure_phase(phase: crate::market_structure::MarketStructurePhas
     }
 }
 
+#[cfg(test)]
 fn cn_setup_type(setup_type: crate::market_structure::SetupType) -> &'static str {
     match setup_type {
         crate::market_structure::SetupType::None => "无",
@@ -2741,12 +2990,14 @@ fn cn_setup_type(setup_type: crate::market_structure::SetupType) -> &'static str
     }
 }
 
+#[cfg(test)]
 fn optional_price_label(value: Option<f64>, missing_label: &str) -> String {
     value
         .map(|price| format!("{price:.2}"))
         .unwrap_or_else(|| missing_label.to_string())
 }
 
+#[cfg(test)]
 fn optional_zone_label(
     value: Option<crate::market_structure::PriceZone>,
     missing_label: &str,
@@ -2777,14 +3028,15 @@ fn sanitize_error_message(message: &str) -> String {
         .to_string()
 }
 
-fn cn_market_state(state: MarketState) -> &'static str {
+#[cfg(test)]
+fn cn_market_state(state: crate::types::MarketState) -> &'static str {
     match state {
-        MarketState::TrendUp => "上行趋势",
-        MarketState::TrendDown => "下行趋势",
-        MarketState::Chop => "震荡",
-        MarketState::LiquiditySweep => "扫流动性",
-        MarketState::ExtremeVol => "极端波动",
-        MarketState::NoTrade => "不交易",
+        crate::types::MarketState::TrendUp => "上行趋势",
+        crate::types::MarketState::TrendDown => "下行趋势",
+        crate::types::MarketState::Chop => "震荡",
+        crate::types::MarketState::LiquiditySweep => "扫流动性",
+        crate::types::MarketState::ExtremeVol => "极端波动",
+        crate::types::MarketState::NoTrade => "不交易",
     }
 }
 
@@ -2796,6 +3048,7 @@ fn cn_direction(direction: MarketDirection) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn cn_advice(advice: MarketAdvice) -> &'static str {
     match advice {
         MarketAdvice::AllowTrade => "允许观察执行",
@@ -2851,6 +3104,9 @@ fn initialize_live_window(
                 window_cross_count: 0,
                 minute_in_window: now.minute() % config.event_window.length,
                 last_update: now,
+                price_last_update: now,
+                price_source: Default::default(),
+                liquidity_last_update: None,
             },
             false,
         )
@@ -2863,6 +3119,9 @@ fn initialize_live_window(
                 window_cross_count: 0,
                 minute_in_window: now.minute() % config.event_window.length,
                 last_update: now,
+                price_last_update: now,
+                price_source: Default::default(),
+                liquidity_last_update: None,
             },
             true,
         )
@@ -2893,7 +3152,7 @@ mod tests {
         liquidity_snapshot_can_feed_strategy, mark_waiting_for_high_confidence,
         market_stream_reconnect_delay_for_attempt, market_stream_urls, push_closed_candle,
         quiet_ticks_enabled, should_emit_realtime_display, spot_1m_warmup_required,
-        wait_for_high_confidence_snapshot,
+        update_live_window_realtime_price, wait_for_high_confidence_snapshot,
     };
     use crate::{
         buffer::rolling::RollingBuffer,
@@ -3174,13 +3433,64 @@ mod tests {
     }
 
     fn live_window_at(price: f64) -> LiveWindowState {
+        let now = Utc::now();
         LiveWindowState {
             window_open: price,
             current_price: price,
             window_ret: 0.0,
             window_cross_count: 0,
             minute_in_window: 3,
-            last_update: Utc::now(),
+            last_update: now,
+            price_last_update: now,
+            price_source: Default::default(),
+            liquidity_last_update: None,
+        }
+    }
+
+    fn test_alpha_decision(
+        direction: MarketDirection,
+        liquidity_confirmed: bool,
+        liquidity_blockers: Vec<String>,
+    ) -> crate::alpha::AlphaDecision {
+        crate::alpha::AlphaDecision {
+            signal: crate::alpha::AlphaSignal {
+                rule_id: if direction == MarketDirection::Short {
+                    crate::alpha::AlphaRuleId::R2sHq
+                } else {
+                    crate::alpha::AlphaRuleId::R2lHqPbDeep
+                },
+                rule_label: if direction == MarketDirection::Short {
+                    crate::alpha::AlphaRuleId::R2sHq.label().to_string()
+                } else {
+                    crate::alpha::AlphaRuleId::R2lHqPbDeep.label().to_string()
+                },
+                direction,
+                score: 92,
+                expectancy_grade: crate::alpha::AlphaExpectancyGrade::S,
+                win_rate: 0.71,
+                expectancy_r: 0.30,
+                risk_bps: 13.0,
+                payout_r: 0.8,
+                max_hold_minutes: 10,
+                min_liquidity_score: 60,
+                matched: true,
+                reasons: vec!["test alpha".to_string()],
+            },
+            liquidity: Some(crate::alpha::AlphaLiquidityConfirmation {
+                confirmed: liquidity_confirmed,
+                score: if liquidity_confirmed { 90 } else { 55 },
+                data_confidence: DataConfidence::High,
+                execution_grade: true,
+                cvd_trend: None,
+                depth_pressure: None,
+                supportive_wall_quality: None,
+                blockers: liquidity_blockers.clone(),
+                notes: Vec::new(),
+            }),
+            plan: None,
+            shadow_only: true,
+            execution_allowed: false,
+            blockers: liquidity_blockers,
         }
     }
 
@@ -3562,6 +3872,9 @@ mod tests {
             window_cross_count: 1,
             minute_in_window: 2,
             last_update: now,
+            price_last_update: now,
+            price_source: Default::default(),
+            liquidity_last_update: None,
         };
         let health = HealthStatus {
             futures_last_update: now,
@@ -3579,6 +3892,11 @@ mod tests {
         assert!(text.contains("当前价=63700.00"));
         assert!(text.contains("数据=就绪"));
         assert!(text.contains("实时Alpha"));
+        assert!(text.contains("价格源=不可用"));
+        assert!(text.contains("K线age=0s"));
+        assert!(text.contains("价格age=0ms"));
+        assert!(text.contains("盘口age=无"));
+        assert!(!text.contains("行情age="));
         assert!(!text.contains("旧扫描点"));
         assert!(!text.contains("老扫描点"));
         assert!(!text.contains("下个"));
@@ -3598,6 +3916,9 @@ mod tests {
             window_cross_count: 1,
             minute_in_window: 2,
             last_update: now,
+            price_last_update: now,
+            price_source: Default::default(),
+            liquidity_last_update: None,
         };
         let health = HealthStatus {
             futures_last_update: now,
@@ -3617,6 +3938,120 @@ mod tests {
 
         assert!(text.contains("数据=就绪"));
         assert!(text.contains("样本=合约1m 20/99, 现货1m 40/60, 预计约79分钟;不阻断"));
+    }
+
+    #[test]
+    fn realtime_price_updates_from_liquidity_snapshot_independently_of_kline_clock() {
+        let kline_time = Utc
+            .timestamp_millis_opt(12 * 60_000)
+            .single()
+            .expect("valid ts");
+        let mut live_window = LiveWindowState {
+            window_open: 62_000.0,
+            current_price: 62_100.0,
+            window_ret: 62_100.0 / 62_000.0 - 1.0,
+            window_cross_count: 0,
+            minute_in_window: 2,
+            last_update: kline_time,
+            price_last_update: kline_time,
+            price_source: Default::default(),
+            liquidity_last_update: None,
+        };
+        let mut snapshot = high_confidence_liquidity_snapshot_with_entry_at(62_468.9);
+        let snapshot_time = kline_time + chrono::Duration::seconds(60);
+        snapshot.generated_at = snapshot_time;
+
+        update_live_window_realtime_price(&mut live_window, &snapshot);
+
+        assert_eq!(live_window.last_update, kline_time);
+        assert_eq!(live_window.price_last_update, snapshot_time);
+        assert_eq!(live_window.price_source, CurrentPriceSource::AggTradeLast);
+        assert_eq!(live_window.liquidity_last_update, Some(snapshot_time));
+        assert_eq!(live_window.current_price, 62_468.9);
+    }
+
+    #[test]
+    fn alpha_registration_freshness_blocks_stale_price_or_liquidity() {
+        let now = Utc::now();
+        let fresh = LiveWindowState {
+            window_open: 62_000.0,
+            current_price: 62_100.0,
+            window_ret: 0.0,
+            window_cross_count: 0,
+            minute_in_window: 2,
+            last_update: now - chrono::Duration::seconds(30),
+            price_last_update: now,
+            price_source: CurrentPriceSource::AggTradeLast,
+            liquidity_last_update: Some(now),
+        };
+        assert!(super::alpha_registration_freshness_blockers(&fresh).is_empty());
+
+        let stale_price = LiveWindowState {
+            price_last_update: now - chrono::Duration::seconds(3),
+            ..fresh.clone()
+        };
+        assert!(
+            super::alpha_registration_freshness_blockers(&stale_price)
+                .iter()
+                .any(|reason| reason.contains("价格age="))
+        );
+
+        let stale_liquidity = LiveWindowState {
+            liquidity_last_update: Some(now - chrono::Duration::seconds(3)),
+            ..fresh
+        };
+        assert!(
+            super::alpha_registration_freshness_blockers(&stale_liquidity)
+                .iter()
+                .any(|reason| reason.contains("盘口age="))
+        );
+    }
+
+    #[test]
+    fn alpha_paper_registration_requires_confirmed_liquidity_and_blocks_long_chase() {
+        let now = Utc::now();
+        let mut live_window = LiveWindowState {
+            window_open: 62_000.0,
+            current_price: 62_100.0,
+            window_ret: 0.0,
+            window_cross_count: 0,
+            minute_in_window: 2,
+            last_update: now,
+            price_last_update: now,
+            price_source: CurrentPriceSource::AggTradeLast,
+            liquidity_last_update: Some(now),
+        };
+        let mut decision = b_grade_decision();
+        decision.features.kline_structure.position_in_range = Some(1.20);
+        decision.alpha_decision =
+            Some(test_alpha_decision(MarketDirection::Long, true, Vec::new()));
+
+        let blockers = super::alpha_paper_registration_blockers(&decision, &live_window);
+        assert!(
+            blockers
+                .iter()
+                .any(|reason| reason.contains("禁止追高登记"))
+        );
+
+        decision.features.kline_structure.position_in_range = Some(0.55);
+        decision.alpha_decision = Some(test_alpha_decision(
+            MarketDirection::Long,
+            false,
+            vec!["CVD is counter to long alpha".to_string()],
+        ));
+        live_window.liquidity_last_update = Some(now);
+
+        let blockers = super::alpha_paper_registration_blockers(&decision, &live_window);
+        assert!(
+            blockers
+                .iter()
+                .any(|reason| reason.contains("盘口确认未通过"))
+        );
+
+        decision.alpha_decision =
+            Some(test_alpha_decision(MarketDirection::Long, true, Vec::new()));
+
+        assert!(super::alpha_paper_registration_blockers(&decision, &live_window).is_empty());
     }
 
     #[test]
@@ -3712,6 +4147,7 @@ mod tests {
                 risk_bps: 13.0,
                 payout_r: 0.8,
                 max_hold_minutes: 10,
+                min_liquidity_score: 60,
                 matched: true,
                 reasons: vec!["test alpha hit".to_string()],
             },
@@ -3730,6 +4166,7 @@ mod tests {
                 risk_bps: 12.0,
                 payout_r: 0.8,
                 max_hold_minutes: 10,
+                min_liquidity_score: 60,
                 matched: true,
                 reasons: vec!["test b alpha".to_string()],
             },
@@ -3774,6 +4211,40 @@ mod tests {
     }
 
     #[test]
+    fn realtime_alpha_path_does_not_generate_legacy_structure_without_alpha_match() {
+        let config = Config::default();
+        let mut decision = b_grade_decision();
+        decision.alpha_candidates.clear();
+        let live_window = LiveWindowState {
+            window_open: 64_500.0,
+            current_price: 64_520.0,
+            window_ret: 0.0003,
+            window_cross_count: 1,
+            minute_in_window: 2,
+            last_update: Utc::now(),
+            price_last_update: Utc::now(),
+            price_source: Default::default(),
+            liquidity_last_update: None,
+        };
+
+        apply_liquidity_snapshot_to_decision(
+            &config,
+            &live_window,
+            &mut decision,
+            DataHealth::Ready,
+            high_confidence_liquidity_snapshot_with_entry(),
+        );
+
+        assert!(decision.alpha_decision.is_none());
+        assert!(decision.market_structure_context.is_none());
+        let text = format_scan_decision_cn(&decision);
+        assert!(text.contains("Alpha未命中"));
+        assert!(!text.contains("[扫描结果]"));
+        assert!(!text.contains("候选位置"));
+        assert!(!text.contains("交易模板"));
+    }
+
+    #[test]
     fn scan_decision_cn_is_visible_without_tracing_logs() {
         let text = format_scan_decision_cn(&MarketDecision {
             ts: 1,
@@ -3796,10 +4267,10 @@ mod tests {
         });
 
         assert!(text.contains("[实时观察] 第3分钟"));
-        assert!(text.contains("10分钟结论=过滤中"));
         assert!(text.contains("Alpha未命中"));
         assert!(text.contains("行情噪音存在，持续过滤中"));
         assert!(text.contains("执行=false"));
+        assert!(!text.contains("10分钟结论"));
         assert!(!text.contains("主策略="));
         assert!(!text.contains("原因："));
         assert!(!text.contains("盘口低可信，只允许观察"));
@@ -3867,10 +4338,10 @@ mod tests {
         let text = format_scan_decision_cn(&decision);
 
         assert!(text.contains("[实时观察]"));
-        assert!(text.contains("10分钟结论=过滤中"));
         assert!(text.contains("Alpha未命中"));
         assert!(text.contains("行情噪音存在，持续过滤中"));
         assert!(text.contains("执行=false"));
+        assert!(!text.contains("10分钟结论"));
         assert!(!text.contains("结构观察："));
         assert!(!text.contains("交易位置："));
         assert!(!text.contains("候选位置："));
@@ -4082,7 +4553,7 @@ mod tests {
     }
 
     #[test]
-    fn b_grade_non_execution_liquidity_generates_candidate_position_without_execution() {
+    fn b_grade_non_execution_liquidity_no_longer_generates_legacy_candidate_position() {
         let config = Config::default();
         let mut decision = b_grade_decision();
         let snapshot = liquidity_snapshot(
@@ -4100,35 +4571,14 @@ mod tests {
             snapshot,
         );
 
-        let context = decision
-            .market_structure_context
-            .as_ref()
-            .expect("B grade should form candidate levels from usable non-execution liquidity");
-        assert!(!context.execution_allowed);
-        assert!(context.trigger_level.is_some());
-        assert!(context.confirmation_level.is_some());
-        assert!(context.entry_zone.is_some());
-        assert!(context.invalidation_level.is_some());
-        assert!(context.first_target.is_some());
-        assert!(context.liquidity_reason.contains("候选位置"));
-        assert!(
-            decision
-                .reasons
-                .iter()
-                .any(|reason| reason.contains("候选位置已生成"))
-        );
-        assert!(
-            decision
-                .reasons
-                .iter()
-                .any(|reason| reason.contains("缺失数据：盘口可信度=Medium"))
-        );
+        assert!(decision.alpha_decision.is_none());
+        assert!(decision.market_structure_context.is_none());
+        assert_eq!(decision.advice, MarketAdvice::SmallSize);
 
-        let text = format_legacy_decision_cn_for_test(&decision);
-        assert!(text.contains("候选位置：触发位="));
-        assert!(text.contains("执行=false"));
-        assert!(text.contains("缺失数据：盘口可信度=Medium"));
-        assert!(!text.contains("关键位点=等待高可信盘口"));
+        let text = format_scan_decision_cn(&decision);
+        assert!(text.contains("Alpha未命中"));
+        assert!(!text.contains("候选位置：触发位="));
+        assert!(!text.contains("[扫描结果]"));
     }
 
     #[test]
@@ -4176,7 +4626,7 @@ mod tests {
     }
 
     #[test]
-    fn b_grade_low_confidence_liquidity_generates_candidate_without_execution() {
+    fn b_grade_low_confidence_liquidity_does_not_generate_legacy_candidate() {
         let config = Config::default();
         let mut decision = b_grade_decision();
         let live_window = live_window_at(63_577.0);
@@ -4191,30 +4641,18 @@ mod tests {
             liquidity_snapshot,
         );
 
-        let text = format_legacy_decision_cn_for_test(&decision);
+        let text = format_scan_decision_cn(&decision);
 
-        assert_eq!(decision.advice, MarketAdvice::NoTrade);
-        let context = decision
-            .market_structure_context
-            .as_ref()
-            .expect("low-confidence liquidity can still form a non-executable candidate");
-        assert!(!context.execution_allowed);
-        assert!(context.confirmation_level.is_some());
-        assert!(context.entry_zone.is_some());
-        assert!(context.invalidation_level.is_some());
-        assert!(context.first_target.is_some());
-        assert!(text.contains("结构阶段=观察触发位"));
-        assert!(text.contains("候选位置：触发位="));
-        assert!(text.contains("执行=false"));
-        assert!(text.contains("候选位置已生成"));
-        assert!(text.contains("策略缺盘口数据"));
-        assert!(text.contains("盘口缺depth/aggTrade/bookTicker"));
-        assert!(!text.contains("关键位点=等待高可信盘口"));
-        assert!(!text.contains("高可信盘口未就绪，跳过执行级分析"));
+        assert_eq!(decision.advice, MarketAdvice::SmallSize);
+        assert!(decision.alpha_decision.is_none());
+        assert!(decision.market_structure_context.is_none());
+        assert!(text.contains("Alpha未命中"));
+        assert!(!text.contains("候选位置：触发位="));
+        assert!(!text.contains("盘口缺depth/aggTrade/bookTicker"));
     }
 
     #[test]
-    fn high_confidence_liquidity_with_warming_data_outputs_candidate_reference_position() {
+    fn high_confidence_liquidity_with_warming_data_does_not_output_legacy_candidate_position() {
         let config = Config::default();
         let mut decision = b_grade_decision();
         decision.data_health = DataHealth::WarmingUp;
@@ -4229,25 +4667,14 @@ mod tests {
             liquidity_snapshot,
         );
 
-        let text = format_legacy_decision_cn_for_test(&decision);
+        let text = format_scan_decision_cn(&decision);
 
-        assert_eq!(decision.advice, MarketAdvice::NoTrade);
-        let context = decision
-            .market_structure_context
-            .as_ref()
-            .expect("warming strategy data should still output non-executable candidate levels");
-        assert!(!context.execution_allowed);
-        assert!(context.confirmation_level.is_some());
-        assert!(context.entry_zone.is_some());
-        assert!(context.invalidation_level.is_some());
-        assert!(context.first_target.is_some());
-        assert!(text.contains("结构阶段=区间中部不交易"));
-        assert!(text.contains("卡点=策略数据未就绪；候选位置已生成"));
-        assert!(text.contains("候选位置：触发位="));
-        assert!(text.contains("缺失数据：策略K线/现货确认预热"));
-        assert!(!text.contains("结构阶段=等待高可信盘口"));
-        assert!(!text.contains("结构阶段=等待策略数据就绪"));
-        assert!(!text.contains("高可信盘口未就绪，跳过执行级分析"));
+        assert_eq!(decision.advice, MarketAdvice::SmallSize);
+        assert!(decision.alpha_decision.is_none());
+        assert!(decision.market_structure_context.is_none());
+        assert!(text.contains("Alpha未命中"));
+        assert!(!text.contains("候选位置：触发位="));
+        assert!(!text.contains("缺失数据：策略K线/现货确认预热"));
     }
 
     #[test]
@@ -4266,15 +4693,13 @@ mod tests {
             liquidity_snapshot,
         );
 
-        let text = format_legacy_decision_cn_for_test(&decision);
+        let text = format_scan_decision_cn(&decision);
 
-        assert_eq!(decision.advice, MarketAdvice::NoTrade);
+        assert_eq!(decision.advice, MarketAdvice::SmallSize);
         assert!(decision.market_structure_context.is_none());
-        assert!(text.contains("结构阶段=等待策略数据就绪"));
-        assert!(text.contains("盘口已高可信，但策略行情过期，跳过执行级分析"));
-        assert!(text.contains("缺失数据：策略行情过期"));
-        assert!(!text.contains("策略仍在预热"));
-        assert!(!text.contains("高可信盘口未就绪，跳过执行级分析"));
+        assert!(text.contains("Alpha未命中"));
+        assert!(!text.contains("结构阶段=等待策略数据就绪"));
+        assert!(!text.contains("缺失数据：策略行情过期"));
     }
 
     #[test]
@@ -4284,14 +4709,14 @@ mod tests {
     }
 
     #[test]
-    fn realtime_fallback_snapshot_generates_candidate_without_latched_cache() {
+    fn realtime_fallback_snapshot_does_not_generate_legacy_candidate_without_alpha() {
         let config = Config::default();
         let mut decision = b_grade_decision();
         let live_window = live_window_at(63_577.0);
         let current_snapshot =
             liquidity_snapshot(63_577.0, DataConfidence::Low, OrderBookStatus::Ready, false);
 
-        assert!(apply_realtime_fallback_snapshot_to_decision(
+        assert!(!apply_realtime_fallback_snapshot_to_decision(
             &config,
             &live_window,
             &mut decision,
@@ -4299,30 +4724,12 @@ mod tests {
             Some(current_snapshot),
         ));
 
-        let context = decision
-            .market_structure_context
-            .as_ref()
-            .expect("current realtime snapshot should build candidate context");
-        assert!(context.trigger_level.is_some());
-        assert!(!context.execution_allowed);
-        assert!(context.confirmation_level.is_some());
-        assert!(context.entry_zone.is_some());
-        assert!(context.invalidation_level.is_some());
-        assert!(context.first_target.is_some());
-        assert!(context.liquidity_reason.contains("候选位置"));
-        assert!(!context.liquidity_reason.contains("秒前高可信盘口"));
-
-        let text = format_legacy_decision_cn_for_test(&decision);
-        assert!(text.contains("结构阶段=观察触发位"));
-        assert!(text.contains("卡点=盘口未执行级；候选位置已生成"));
-        assert!(text.contains("候选位置：触发位="));
-        assert!(text.contains("确认位="));
-        assert!(text.contains("开仓区="));
-        assert!(text.contains("失效位="));
-        assert!(text.contains("第一目标="));
-        assert!(text.contains("执行=false"));
-        assert!(!text.contains("关键位点=等待高可信盘口"));
-        assert!(!text.contains("高可信盘口未就绪，跳过执行级分析"));
+        assert!(decision.alpha_decision.is_none());
+        assert!(decision.market_structure_context.is_none());
+        let text = format_scan_decision_cn(&decision);
+        assert!(text.contains("Alpha未命中"));
+        assert!(!text.contains("候选位置：触发位="));
+        assert!(!text.contains("第一目标="));
     }
 
     #[test]
@@ -4457,14 +4864,8 @@ mod tests {
             snapshot,
         );
 
-        let context = decision
-            .market_structure_context
-            .as_ref()
-            .expect("high-confidence snapshot should build structure");
-        assert!(context.confirmation_level.is_some());
-        assert!(context.entry_zone.is_some());
-        assert!(context.invalidation_level.is_some());
-        assert!(context.first_target.is_some());
+        assert!(decision.alpha_decision.is_none());
+        assert!(decision.market_structure_context.is_none());
     }
 
     #[tokio::test]
@@ -4497,7 +4898,7 @@ mod tests {
     }
 
     #[test]
-    fn b_grade_high_confidence_entry_stays_candidate_without_execution() {
+    fn b_grade_high_confidence_entry_no_longer_uses_legacy_candidate_execution() {
         let config = Config::default();
         let mut decision = b_grade_decision();
         decision.features.kline_structure = KlineStructureSnapshot {
@@ -4520,24 +4921,17 @@ mod tests {
             high_confidence_liquidity_snapshot_with_entry_at(99_030.0),
         );
 
-        let context = decision
-            .market_structure_context
-            .as_ref()
-            .expect("B grade should still show candidate levels");
-        assert!(!context.execution_allowed);
-        assert!(context.confirmation_level.is_some());
-        assert!(context.entry_zone.is_some());
-        assert!(context.invalidation_level.is_some());
-        assert!(context.first_target.is_some());
+        assert!(decision.alpha_decision.is_none());
+        assert!(decision.market_structure_context.is_none());
         assert!(
-            decision
+            !decision
                 .reasons
                 .iter()
                 .any(|reason| reason.contains("B级仅候选"))
         );
-        let text = format_legacy_decision_cn_for_test(&decision);
-        assert!(text.contains("候选位置：触发位="));
-        assert!(text.contains("执行=false"));
+        let text = format_scan_decision_cn(&decision);
+        assert!(text.contains("Alpha未命中"));
+        assert!(!text.contains("候选位置：触发位="));
     }
 
     #[test]
@@ -4553,19 +4947,13 @@ mod tests {
             high_confidence_liquidity_snapshot_with_entry_at(99_030.0),
         );
 
-        let context = decision
-            .market_structure_context
-            .as_ref()
-            .expect("A- should build executable structure");
-        assert!(
-            context.execution_allowed,
-            "expected executable A- context, got {context:?}; reasons={:?}",
-            decision.reasons
-        );
+        assert!(decision.alpha_decision.is_none());
+        assert!(decision.market_structure_context.is_none());
         assert_eq!(decision.advice, MarketAdvice::SmallSize);
-        let text = format_legacy_decision_cn_for_test(&decision);
-        assert!(text.contains("执行结论=可执行"));
-        assert!(text.contains("交易位置：触发位="));
+        let text = format_scan_decision_cn(&decision);
+        assert!(text.contains("Alpha未命中"));
+        assert!(!text.contains("执行结论=可执行"));
+        assert!(!text.contains("交易位置：触发位="));
     }
 
     #[test]
@@ -4584,16 +4972,13 @@ mod tests {
             high_confidence_liquidity_snapshot_with_entry(),
         );
 
-        let context = decision
-            .market_structure_context
-            .as_ref()
-            .expect("conflicting A- should still show levels");
-        assert!(!context.execution_allowed);
-        assert!(context.liquidity_reason.contains("35K结构冲突"));
-        assert_eq!(decision.advice, MarketAdvice::NoTrade);
-        let text = format_legacy_decision_cn_for_test(&decision);
-        assert!(text.contains("35K结构冲突"));
-        assert!(text.contains("候选位置：触发位="));
+        assert!(decision.alpha_decision.is_none());
+        assert!(decision.market_structure_context.is_none());
+        assert_eq!(decision.advice, MarketAdvice::SmallSize);
+        let text = format_scan_decision_cn(&decision);
+        assert!(text.contains("Alpha未命中"));
+        assert!(!text.contains("35K结构冲突"));
+        assert!(!text.contains("候选位置：触发位="));
     }
 
     #[test]
@@ -4609,20 +4994,11 @@ mod tests {
             high_confidence_liquidity_snapshot_with_entry(),
         );
 
-        let context = decision
-            .market_structure_context
-            .as_ref()
-            .expect("short A- should still build candidate levels");
-        assert_eq!(
-            context.setup_type,
-            crate::market_structure::SetupType::UpperSweepFailureShort
-        );
-        assert!(
-            context.first_target.is_some_and(|target| target < 99_120.0),
-            "short target must be below current price, got {:?}",
-            context.first_target
-        );
-        assert!(!context.liquidity_reason.contains("35K结构冲突"));
+        assert!(decision.alpha_decision.is_none());
+        assert!(decision.market_structure_context.is_none());
+        let text = format_scan_decision_cn(&decision);
+        assert!(text.contains("Alpha未命中"));
+        assert!(!text.contains("第一目标="));
     }
 
     #[test]

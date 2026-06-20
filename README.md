@@ -207,14 +207,39 @@ cargo run --release -- ruleset validate \
   --min-win-rate 0.65
 ```
 
-## 当前 Alpha 方向
+## 当前实时 Alpha
 
-当前研究重点围绕：
+当前实时策略启用：
 
+- `R2L-HQ-PB-DEEP`：偏多高质量深回踩 Alpha，500k 研究里 10m 口径更稳
 - `R2S-HQ`：偏空高质量 Alpha
-- `R2L-ST-FAR`：多头 Supertrend 距离类候选
-- `R2L-PB-DEEP`：多头深回踩候选
-- `R2L-HQ-PB-DEEP`：多头高质量深回踩候选
+- `R2S-ST-FAR`：偏空 Supertrend 同向远离 Alpha，500k 样本量更足
+
+`R2L-HQ-PB-DEEP-CONFIRM` 仍然只做研究观察：它胜率更高但样本不足，暂不进入
+`alpha.live`。`R2L-ST-FAR`、`R2L-PB-DEEP`、`R2L-HQ-ST-UPPER` 也继续只做研究候选。
+
+`config.yaml` 里按三层管理 Alpha：
+
+```yaml
+alpha:
+  live:      # 实时策略只评估这里，纸面结算也按这里登记
+  paper:     # 样本不足但值得旁路记录的候选
+  research:  # 只做回测/挖掘，不参与实时结论
+```
+
+旧的 `alpha.enabled` 仍兼容；如果没有配置 `live`，系统会回退读取 `enabled`。
+
+实时策略通过 `src/alpha/registry.rs` 的 `AlphaRegistry` 统一注册。老的
+10m 窗口评分、35K 结构、fakeout、trend alignment 继续作为特征工程和解释层，
+不再作为新增 Alpha 的硬编码入口。
+
+新增 Alpha 策略的步骤：
+
+1. 在 `src/alpha/rules/` 新增一个规则文件，实现 `AlphaRule`。
+2. 在 `src/alpha/rules/mod.rs` 导出规则类型。
+3. 在 `src/alpha/registry.rs` 的 `build_rule` 和默认配置里注册规则。
+4. 在 `config.yaml` 的 `alpha.live` 中启用，并按需覆盖 `risk_bps`、
+   `max_hold_minutes`、`min_liquidity_score`。
 
 详细研究记录见：
 
@@ -235,6 +260,7 @@ config.yaml
 ```text
 lookback            REST 启动种子长度
 kline_structure    35K 结构参数
+alpha              实时 Alpha 启用列表和规则参数
 liquidity           盘口延迟、feed、墙体质量参数
 event_window        10m 事件窗口参数
 alert               CSV / JSONL 输出路径
@@ -263,4 +289,3 @@ cargo fmt
 - 实时盘口高可信不等于一定可开仓，还需要 Alpha、方向、盘口确认、阻力/支撑墙质量共同通过。
 - `logs/`、`.cache/`、`target/` 默认不上传 GitHub。
 - 如果 Binance 连接抖动，可以优先使用 `start_alpha_paper_fast.sh`，必要时再配置本地代理。
-

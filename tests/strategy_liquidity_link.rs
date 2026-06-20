@@ -20,4 +20,8 @@ fn http_liquidity_link_exposes_configured_endpoint() {
         link.endpoint(),
         Some("http://127.0.0.1:8787/v1/liquidity/snapshot")
     );
+    assert_eq!(
+        link.events_endpoint().as_deref(),
+        Some("http://127.0.0.1:8787/v1/liquidity/events")
+    );
 }

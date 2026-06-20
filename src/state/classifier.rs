@@ -1,7 +1,9 @@
 use chrono::{DateTime, Utc};
 
 use crate::{
-    alpha::{AlphaDecision, evaluate_alpha_candidates, evaluate_alpha_signal},
+    alpha::{
+        AlphaDecision, evaluate_alpha_candidates_with_config, evaluate_alpha_signal_with_config,
+    },
     config::Config,
     types::{
         AlertSeverity, DataHealth, FeatureSnapshot, KlineStructureBias, KlineStructureSetup,
@@ -443,8 +445,9 @@ pub fn evaluate_market(
     let mut advice;
     let mut severity = AlertSeverity::Info;
     let direction = event_window_direction(&snapshot);
-    let alpha_candidates = evaluate_alpha_candidates(&snapshot);
-    let alpha_decision = evaluate_alpha_signal(&snapshot).map(AlphaDecision::from_signal);
+    let alpha_candidates = evaluate_alpha_candidates_with_config(config, &snapshot);
+    let alpha_decision =
+        evaluate_alpha_signal_with_config(config, &snapshot).map(AlphaDecision::from_signal);
     let one_min_direction = one_minute_signal_direction(&snapshot);
     let direction_5m = direction_5m(&snapshot);
     let (score, score_reasons, oi_state) = score(&snapshot, config);
@@ -617,13 +620,17 @@ mod tests {
     };
 
     fn live(minute: u32) -> LiveWindowState {
+        let now = Utc::now();
         LiveWindowState {
             window_open: 100.0,
             current_price: 101.0,
             window_ret: 0.01,
             window_cross_count: 1,
             minute_in_window: minute,
-            last_update: Utc::now(),
+            last_update: now,
+            price_last_update: now,
+            price_source: Default::default(),
+            liquidity_last_update: None,
         }
     }
 
@@ -956,7 +963,19 @@ mod tests {
                 .reasons
                 .contains(&"35K lower sweep reclaimed".to_string())
         );
-        assert_eq!(decision.alpha_candidates.len(), 4);
+        assert_eq!(decision.alpha_candidates.len(), 3);
+        assert!(decision.alpha_candidates.iter().any(|candidate| {
+            candidate.rule_id == crate::alpha::AlphaRuleId::R2lHqPbDeep
+                && candidate.direction == MarketDirection::Long
+        }));
+        assert!(decision.alpha_candidates.iter().any(|candidate| {
+            candidate.rule_id == crate::alpha::AlphaRuleId::R2sHq
+                && candidate.direction == MarketDirection::Short
+        }));
+        assert!(decision.alpha_candidates.iter().any(|candidate| {
+            candidate.rule_id == crate::alpha::AlphaRuleId::R2sStFar
+                && candidate.direction == MarketDirection::Short
+        }));
     }
 
     #[test]

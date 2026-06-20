@@ -1,9 +1,12 @@
 use chrono::Utc;
+use std::collections::BTreeMap;
 use trading_system::{
     alpha::{
-        AlphaCandidate, AlphaExpectancyGrade, AlphaRuleId, confirm_alpha_liquidity,
-        evaluate_alpha_candidates, evaluate_alpha_signal, select_best_alpha_decision,
+        AlphaCandidate, AlphaExpectancyGrade, AlphaRegistry, AlphaRuleId, confirm_alpha_liquidity,
+        evaluate_alpha_candidates, evaluate_alpha_candidates_with_config, evaluate_alpha_signal,
+        select_best_alpha_decision,
     },
+    config::{AlphaConfig, AlphaRuleOverrideConfig, Config},
     liquidity::domain::types::{
         AbsorptionSignal, CurrentPriceSource, CvdTrend, DataConfidence, DepthPressure,
         LiquidityMap, LiquiditySide, LiquidityStatus, MonitorSnapshot, NeighborhoodBandProfile,
@@ -57,11 +60,25 @@ fn base_features() -> FeatureSnapshot {
     }
 }
 
+fn research_alpha_registry() -> AlphaRegistry {
+    let mut config = Config::default();
+    config.alpha.live = vec![
+        AlphaRuleId::R2lHqPbDeep.label().to_string(),
+        AlphaRuleId::R2lHqPbDeepConfirm.label().to_string(),
+        AlphaRuleId::R2lHqStUpper.label().to_string(),
+        AlphaRuleId::R2lPbDeep.label().to_string(),
+        AlphaRuleId::R2lStFar.label().to_string(),
+        AlphaRuleId::R2sHq.label().to_string(),
+        AlphaRuleId::R2sStFar.label().to_string(),
+    ];
+    AlphaRegistry::from_config(&config)
+}
+
 #[test]
 fn evaluates_all_alpha_rules_instead_of_short_circuiting_on_first_match() {
-    let candidates = evaluate_alpha_candidates(&base_features());
+    let candidates = research_alpha_registry().evaluate_candidates(&base_features());
 
-    assert_eq!(candidates.len(), 4);
+    assert_eq!(candidates.len(), 7);
     assert_eq!(
         candidates
             .iter()
@@ -69,9 +86,12 @@ fn evaluates_all_alpha_rules_instead_of_short_circuiting_on_first_match() {
             .collect::<Vec<_>>(),
         vec![
             AlphaRuleId::R2lHqPbDeep,
+            AlphaRuleId::R2lHqPbDeepConfirm,
+            AlphaRuleId::R2lHqStUpper,
             AlphaRuleId::R2lPbDeep,
             AlphaRuleId::R2lStFar,
             AlphaRuleId::R2sHq,
+            AlphaRuleId::R2sStFar,
         ]
     );
     assert!(
@@ -79,6 +99,9 @@ fn evaluates_all_alpha_rules_instead_of_short_circuiting_on_first_match() {
             .iter()
             .any(|candidate| candidate.rule_id == AlphaRuleId::R2lHqPbDeep && candidate.matched)
     );
+    assert!(candidates.iter().any(|candidate| candidate.rule_id
+        == AlphaRuleId::R2lHqPbDeepConfirm
+        && !candidate.matched));
     assert!(
         candidates
             .iter()
@@ -92,8 +115,105 @@ fn evaluates_all_alpha_rules_instead_of_short_circuiting_on_first_match() {
 }
 
 #[test]
+fn researched_long_deep_pullback_confirm_rule_accepts_first_confirmation_bar() {
+    let mut features = base_features();
+    features.pullback.confirmation_bars_after_touch = 1;
+
+    let candidates = research_alpha_registry().evaluate_candidates(&features);
+
+    assert!(candidates.iter().any(|candidate| candidate.rule_id
+        == AlphaRuleId::R2lHqPbDeepConfirm
+        && candidate.matched));
+}
+
+#[test]
+fn researched_short_supertrend_far_rule_matches_short_continuation_distance() {
+    let mut features = base_features();
+    features.kline_structure.bias = KlineStructureBias::Short;
+    features.kline_structure.setup = KlineStructureSetup::ShortContinuation;
+    features.kline_structure.position_in_range = Some(0.2);
+    features.supertrend_1m.direction = MarketDirection::Short;
+    features.supertrend_1m.distance_bps = Some(34.0);
+    features.supertrend_5m.direction = MarketDirection::Short;
+    features.supertrend_5m.distance_bps = Some(42.0);
+    features.pullback = PullbackSnapshot {
+        ready: true,
+        ema_stack_direction: MarketDirection::Short,
+        ..PullbackSnapshot::default()
+    };
+
+    let candidates = research_alpha_registry().evaluate_candidates(&features);
+
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.rule_id == AlphaRuleId::R2sStFar && candidate.matched)
+    );
+}
+
+#[test]
+fn default_alpha_registry_registers_live_short_rule_only() {
+    let registry = AlphaRegistry::default();
+
+    assert_eq!(registry.rule_ids(), vec![AlphaRuleId::R2sHq]);
+}
+
+#[test]
+fn config_can_enable_single_alpha_rule_and_override_parameters() {
+    let mut config = Config::default();
+    config.alpha.live = vec!["R2S-HQ".to_string()];
+    config.alpha.rules = BTreeMap::from([(
+        "R2S-HQ".to_string(),
+        AlphaRuleOverrideConfig {
+            risk_bps: Some(9.0),
+            max_hold_minutes: Some(7),
+            min_liquidity_score: Some(72),
+        },
+    )]);
+    let mut features = base_features();
+    features.kline_structure.bias = KlineStructureBias::Short;
+    features.kline_structure.setup = KlineStructureSetup::ShortContinuation;
+    features.supertrend_1m.direction = MarketDirection::Short;
+    features.supertrend_5m.direction = MarketDirection::Short;
+    features.pullback = PullbackSnapshot {
+        ready: true,
+        ema_stack_direction: MarketDirection::Short,
+        confirmation_bars_after_touch: 1,
+        ..PullbackSnapshot::default()
+    };
+
+    let candidates = evaluate_alpha_candidates_with_config(&config, &features);
+
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].rule_id, AlphaRuleId::R2sHq);
+    assert!(candidates[0].matched);
+    assert_eq!(candidates[0].risk_bps, 9.0);
+    assert_eq!(candidates[0].max_hold_minutes, 7);
+    assert_eq!(candidates[0].min_liquidity_score, 72);
+}
+
+#[test]
+fn unknown_configured_alpha_rule_is_skipped_without_panicking() {
+    let mut config = Config::default();
+    config.alpha = AlphaConfig {
+        enabled: vec!["NO-SUCH-RULE".to_string(), "R2L-PB-DEEP".to_string()],
+        live: Vec::new(),
+        paper: Vec::new(),
+        research: Vec::new(),
+        rules: BTreeMap::new(),
+    };
+
+    let candidates = evaluate_alpha_candidates_with_config(&config, &base_features());
+
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].rule_id, AlphaRuleId::R2lPbDeep);
+}
+
+#[test]
 fn selected_alpha_signal_uses_highest_ranked_matched_candidate() {
-    let signal = evaluate_alpha_signal(&base_features()).expect("alpha should match");
+    let signal = research_alpha_registry()
+        .evaluate_signal(&base_features())
+        .expect("alpha should match");
 
     assert_eq!(signal.rule_id, AlphaRuleId::R2lHqPbDeep);
 }
@@ -107,7 +227,7 @@ fn unmatched_alpha_candidates_do_not_report_positive_realtime_expectancy() {
     features.supertrend_5m.direction = MarketDirection::Long;
     features.pullback = PullbackSnapshot::default();
 
-    let candidates = evaluate_alpha_candidates(&features);
+    let candidates = research_alpha_registry().evaluate_candidates(&features);
 
     assert!(candidates.iter().all(|candidate| !candidate.matched));
     assert!(candidates.iter().all(|candidate| candidate.score == 0));
@@ -139,6 +259,7 @@ fn final_alpha_selection_prefers_liquidity_confirmed_candidate_over_higher_raw_s
             risk_bps: 13.0,
             payout_r: 0.8,
             max_hold_minutes: 10,
+            min_liquidity_score: 60,
             reasons: vec!["long candidate".to_string()],
             blockers: Vec::new(),
         },
@@ -154,6 +275,7 @@ fn final_alpha_selection_prefers_liquidity_confirmed_candidate_over_higher_raw_s
             risk_bps: 12.0,
             payout_r: 0.8,
             max_hold_minutes: 10,
+            min_liquidity_score: 60,
             reasons: vec!["short candidate".to_string()],
             blockers: Vec::new(),
         },
@@ -184,7 +306,9 @@ fn final_alpha_selection_prefers_liquidity_confirmed_candidate_over_higher_raw_s
 
 #[test]
 fn matches_primary_long_alpha_from_feature_snapshot() {
-    let signal = evaluate_alpha_signal(&base_features()).expect("primary long alpha should match");
+    let signal = research_alpha_registry()
+        .evaluate_signal(&base_features())
+        .expect("primary long alpha should match");
 
     assert_eq!(signal.rule_id, AlphaRuleId::R2lHqPbDeep);
     assert_eq!(signal.direction, MarketDirection::Long);
@@ -198,7 +322,9 @@ fn matches_alpha_without_fixed_scan_minute_gate() {
     let mut features = base_features();
     features.minute_in_window = 2;
 
-    let signal = evaluate_alpha_signal(&features).expect("realtime alpha should match");
+    let signal = research_alpha_registry()
+        .evaluate_signal(&features)
+        .expect("realtime alpha should match");
 
     assert_eq!(signal.rule_id, AlphaRuleId::R2lHqPbDeep);
     assert!(
@@ -214,7 +340,9 @@ fn falls_back_to_secondary_pullback_alpha_without_high_quality_filter() {
     let mut features = base_features();
     features.fakeout_rate = 0.3;
 
-    let signal = evaluate_alpha_signal(&features).expect("secondary pullback alpha should match");
+    let signal = research_alpha_registry()
+        .evaluate_signal(&features)
+        .expect("secondary pullback alpha should match");
 
     assert_eq!(signal.rule_id, AlphaRuleId::R2lPbDeep);
     assert_eq!(signal.risk_bps, 12.0);
@@ -225,10 +353,29 @@ fn matches_supertrend_far_alpha_when_pullback_is_absent() {
     let mut features = base_features();
     features.pullback = PullbackSnapshot::default();
 
-    let signal = evaluate_alpha_signal(&features).expect("supertrend alpha should match");
+    let signal = research_alpha_registry()
+        .evaluate_signal(&features)
+        .expect("supertrend alpha should match");
 
     assert_eq!(signal.rule_id, AlphaRuleId::R2lStFar);
     assert_eq!(signal.direction, MarketDirection::Long);
+}
+
+#[test]
+fn matches_researched_long_supertrend_upper_alpha() {
+    let mut features = base_features();
+    features.kline_structure.position_in_range = Some(0.82);
+
+    let candidates = research_alpha_registry().evaluate_candidates(&features);
+    let candidate = candidates
+        .iter()
+        .find(|candidate| candidate.rule_id == AlphaRuleId::R2lHqStUpper)
+        .expect("new long research candidate should be present");
+
+    assert!(candidate.matched);
+    assert_eq!(candidate.direction, MarketDirection::Long);
+    assert_eq!(candidate.risk_bps, 13.0);
+    assert_eq!(candidate.max_hold_minutes, 15);
 }
 
 #[test]
@@ -509,7 +656,9 @@ fn keeps_execution_grade_as_hard_liquidity_requirement() {
 
 #[test]
 fn confirms_long_alpha_when_liquidity_is_high_quality_and_not_counterflow() {
-    let signal = evaluate_alpha_signal(&base_features()).expect("alpha should match");
+    let signal = research_alpha_registry()
+        .evaluate_signal(&base_features())
+        .expect("alpha should match");
     let snapshot = liquidity_snapshot(
         DataConfidence::High,
         true,
@@ -526,7 +675,9 @@ fn confirms_long_alpha_when_liquidity_is_high_quality_and_not_counterflow() {
 
 #[test]
 fn blocks_long_alpha_when_liquidity_counterflow_or_spoofed() {
-    let signal = evaluate_alpha_signal(&base_features()).expect("alpha should match");
+    let signal = research_alpha_registry()
+        .evaluate_signal(&base_features())
+        .expect("alpha should match");
     let snapshot = liquidity_snapshot(
         DataConfidence::High,
         true,
@@ -560,7 +711,9 @@ fn blocks_long_alpha_when_liquidity_counterflow_or_spoofed() {
 
 #[test]
 fn blocks_alpha_when_required_liquidity_metrics_are_missing() {
-    let signal = evaluate_alpha_signal(&base_features()).expect("alpha should match");
+    let signal = research_alpha_registry()
+        .evaluate_signal(&base_features())
+        .expect("alpha should match");
     let mut snapshot = liquidity_snapshot(
         DataConfidence::High,
         true,

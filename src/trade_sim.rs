@@ -4,6 +4,7 @@ use std::fmt::Write;
 use serde::Serialize;
 
 use crate::{
+    alpha::AlphaRuleId,
     backtest::{BacktestReport, BacktestSignalResult},
     types::{Candle, KlineStructureSetup, MarketDirection, MarketGrade},
 };
@@ -79,9 +80,10 @@ impl Default for TradeSimRulesetValidationConfig {
     fn default() -> Self {
         Self {
             rule_ids: vec![
-                "R2L-ST-FAR".to_string(),
-                "R2L-PB-DEEP".to_string(),
-                "R2L-HQ-PB-DEEP".to_string(),
+                AlphaRuleId::R2lHqStUpper.label().to_string(),
+                AlphaRuleId::R2lStFar.label().to_string(),
+                AlphaRuleId::R2lPbDeep.label().to_string(),
+                AlphaRuleId::R2lHqPbDeep.label().to_string(),
             ],
             split_halves: true,
             min_samples: 50,
@@ -241,12 +243,13 @@ pub fn simulate_trades(
         "R1",
         "R2",
         "R2S",
-        "R2S-HQ",
+        AlphaRuleId::R2sHq.label(),
         "R2L",
         "R2L-HQ",
-        "R2L-ST-FAR",
-        "R2L-PB-DEEP",
-        "R2L-HQ-PB-DEEP",
+        AlphaRuleId::R2lHqStUpper.label(),
+        AlphaRuleId::R2lStFar.label(),
+        AlphaRuleId::R2lPbDeep.label(),
+        AlphaRuleId::R2lHqPbDeep.label(),
         "R3",
         "R3-HQ",
     ] {
@@ -530,7 +533,7 @@ pub fn format_trade_sim_grid_report(report: &TradeSimGridReport) -> String {
                     && (summary.label.starts_with("R2L") || summary.label.starts_with("R3"))
                     && summary.label.contains("|pb_confirm=")
             })
-            .take(3)
+            .take(5)
         {
             let _ = writeln!(
                 output,
@@ -553,7 +556,7 @@ pub fn format_trade_sim_grid_report(report: &TradeSimGridReport) -> String {
                     && summary.label.contains("|pb=")
                     && !summary.label.contains("|pb_confirm=")
             })
-            .take(3)
+            .take(5)
         {
             let _ = writeln!(
                 output,
@@ -577,7 +580,7 @@ pub fn format_trade_sim_grid_report(report: &TradeSimGridReport) -> String {
                     && !summary.label.contains("|pb=")
                     && !summary.label.contains("|pb_confirm=")
             })
-            .take(3)
+            .take(5)
         {
             let _ = writeln!(
                 output,
@@ -599,7 +602,7 @@ pub fn format_trade_sim_grid_report(report: &TradeSimGridReport) -> String {
                     && (summary.label.starts_with("R2L") || summary.label.starts_with("R3"))
                     && !summary.label.contains("|st=")
             })
-            .take(3)
+            .take(5)
         {
             let _ = writeln!(
                 output,
@@ -1042,18 +1045,34 @@ fn rule_ids_for_signal(signal: &BacktestSignalResult) -> Vec<String> {
         if signal.direction == MarketDirection::Short {
             ids.push("R2S".to_string());
             if signal.fakeout_rate >= 0.5 && signal.wick_noise <= 0.45 {
-                ids.push("R2S-HQ".to_string());
+                ids.push(AlphaRuleId::R2sHq.label().to_string());
+            }
+            if signal.supertrend_1m_direction == MarketDirection::Short
+                && signal.supertrend_5m_direction == MarketDirection::Short
+                && min_supertrend_distance_bps(signal).is_some_and(|distance| distance > 25.0)
+            {
+                ids.push(AlphaRuleId::R2sStFar.label().to_string());
             }
         } else if signal.direction == MarketDirection::Long {
             ids.push("R2L".to_string());
             if signal.fakeout_rate >= 0.5 && signal.wick_noise <= 0.45 {
                 ids.push("R2L-HQ".to_string());
             }
+            if signal.fakeout_rate >= 0.5
+                && signal.wick_noise <= 0.45
+                && signal.supertrend_1m_direction == MarketDirection::Long
+                && signal.supertrend_5m_direction == MarketDirection::Long
+                && signal
+                    .position_in_range
+                    .is_some_and(|position| position >= 0.75)
+            {
+                ids.push(AlphaRuleId::R2lHqStUpper.label().to_string());
+            }
             if signal.supertrend_1m_direction == MarketDirection::Long
                 && signal.supertrend_5m_direction == MarketDirection::Long
                 && min_supertrend_distance_bps(signal).is_some_and(|distance| distance > 25.0)
             {
-                ids.push("R2L-ST-FAR".to_string());
+                ids.push(AlphaRuleId::R2lStFar.label().to_string());
             }
             if signal.ema_stack_direction == MarketDirection::Long
                 && signal.pullback_depth_bps.is_some_and(|depth| depth > 35.0)
@@ -1061,9 +1080,12 @@ fn rule_ids_for_signal(signal: &BacktestSignalResult) -> Vec<String> {
                 && signal.pullback_touch_supertrend_1m
                 && signal.pullback_reclaim_ema7
             {
-                ids.push("R2L-PB-DEEP".to_string());
+                ids.push(AlphaRuleId::R2lPbDeep.label().to_string());
                 if signal.fakeout_rate >= 0.5 && signal.wick_noise <= 0.45 {
-                    ids.push("R2L-HQ-PB-DEEP".to_string());
+                    ids.push(AlphaRuleId::R2lHqPbDeep.label().to_string());
+                    if signal.pullback_confirmation_bars >= 1 {
+                        ids.push(AlphaRuleId::R2lHqPbDeepConfirm.label().to_string());
+                    }
                 }
             }
         }

@@ -133,6 +133,7 @@ fn trade_sim_reports_long_research_rules_independently() {
     let mut r2_long = signal(MarketDirection::Long, 0, 100.0);
     r2_long.fakeout_rate = 0.7;
     r2_long.wick_noise = 0.3;
+    r2_long.position_in_range = Some(0.82);
     r2_long.supertrend_1m_distance_bps = Some(32.0);
     r2_long.supertrend_5m_distance_bps = Some(38.0);
     r2_long.ema_stack_direction = MarketDirection::Long;
@@ -168,6 +169,11 @@ fn trade_sim_reports_long_research_rules_independently() {
         sim.by_rule
             .iter()
             .any(|summary| summary.label == "R2L-HQ" && summary.wins == 1)
+    );
+    assert!(
+        sim.by_rule
+            .iter()
+            .any(|summary| summary.label == "R2L-HQ-ST-UPPER" && summary.wins == 1)
     );
     assert!(
         sim.by_rule
@@ -403,21 +409,22 @@ fn trade_grid_report_displays_long_context_filters() {
             long
         })
         .collect::<Vec<_>>();
-    let grid = simulate_trade_grid(
-        &report(signals),
-        &candles,
-        TradeSimGridConfig {
-            risk_bps_values: vec![10.0],
-            max_hold_values: vec![1],
-            payout_r: 0.8,
-            min_samples: 1,
-            min_win_rate: 0.65,
-        },
+    let config = TradeSimConfig {
+        max_hold_minutes: 1,
+        risk_bps: 10.0,
+        payout_r: 0.8,
+        min_samples: 1,
+        min_win_rate: 0.65,
+    };
+    let sim = simulate_trades(&report(signals), &candles, config);
+
+    let contexts = mine_trade_contexts(&sim, &config);
+
+    assert!(
+        contexts
+            .iter()
+            .any(|summary| summary.label == "R2L-HQ|confirm=confirmed_2")
     );
-
-    let output = format_trade_sim_grid_report(&grid);
-
-    assert!(output.contains("long-filter R2L-HQ|confirm=confirmed_2"));
 }
 
 #[test]
@@ -440,21 +447,22 @@ fn trade_grid_report_displays_supertrend_long_filters() {
             long
         })
         .collect::<Vec<_>>();
-    let grid = simulate_trade_grid(
-        &report(signals),
-        &candles,
-        TradeSimGridConfig {
-            risk_bps_values: vec![10.0],
-            max_hold_values: vec![1],
-            payout_r: 0.8,
-            min_samples: 1,
-            min_win_rate: 0.65,
-        },
+    let config = TradeSimConfig {
+        max_hold_minutes: 1,
+        risk_bps: 10.0,
+        payout_r: 0.8,
+        min_samples: 1,
+        min_win_rate: 0.65,
+    };
+    let sim = simulate_trades(&report(signals), &candles, config);
+
+    let contexts = mine_trade_contexts(&sim, &config);
+
+    assert!(
+        contexts
+            .iter()
+            .any(|summary| summary.label == "R2L-HQ|st=1m_long|5m_long")
     );
-
-    let output = format_trade_sim_grid_report(&grid);
-
-    assert!(output.contains("long-filter R2L-HQ|st=1m_long|5m_long"));
 }
 
 #[test]
@@ -476,25 +484,29 @@ fn trade_grid_report_displays_pullback_retest_long_filters() {
             long
         })
         .collect::<Vec<_>>();
-    let grid = simulate_trade_grid(
-        &report(signals),
-        &candles,
-        TradeSimGridConfig {
-            risk_bps_values: vec![10.0],
-            max_hold_values: vec![1],
-            payout_r: 0.8,
-            min_samples: 1,
-            min_win_rate: 0.65,
-        },
+    let config = TradeSimConfig {
+        max_hold_minutes: 1,
+        risk_bps: 10.0,
+        payout_r: 0.8,
+        min_samples: 1,
+        min_win_rate: 0.65,
+    };
+    let sim = simulate_trades(&report(signals), &candles, config);
+
+    let contexts = mine_trade_contexts(&sim, &config);
+
+    assert!(contexts.iter().any(|summary| {
+        summary.label == "R2L-HQ|pb=ema_long|depth=mid|touch=ema25+st|reclaim=yes"
+    }));
+    assert!(contexts.iter().any(|summary| {
+        summary.label
+            == "R2L-HQ|pb=ema_long|depth=mid|touch=ema25+st|reclaim=yes|confirm=confirmed_3plus"
+    }));
+    assert!(
+        contexts
+            .iter()
+            .any(|summary| summary.label == "R2L-HQ|pb_confirm=second")
     );
-
-    let output = format_trade_sim_grid_report(&grid);
-
-    assert!(output.contains("long-filter R2L-HQ|pb=ema_long|depth=mid|touch=ema25+st|reclaim=yes"));
-    assert!(output.contains(
-        "long-filter R2L-HQ|pb=ema_long|depth=mid|touch=ema25+st|reclaim=yes|confirm=confirmed_3plus"
-    ));
-    assert!(output.contains("long-filter R2L-HQ|pb_confirm=second"));
 }
 
 #[test]

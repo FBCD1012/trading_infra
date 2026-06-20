@@ -2,7 +2,7 @@ use trading_system::{
     backtest::{
         BacktestCacheKey, BacktestEntryMode, BacktestInput, BacktestSeriesCache,
         planned_recent_backtest_fetches, resolve_backtest_oi_history, run_backtest_on_candles,
-        run_backtest_on_candles_with_entry_mode,
+        run_backtest_on_candles_with_entry_mode, should_fetch_backtest_oi_history,
     },
     config::Config,
     types::{Candle, MarketDirection, MarketGrade, OiPoint},
@@ -226,6 +226,20 @@ fn resolve_backtest_oi_history_prefers_cached_points_after_fetch_failure() {
     let note = note.expect("fallback note");
     assert!(note.contains("回退到缓存OI序列"));
     assert!(note.contains("connection closed before message completed"));
+}
+
+#[test]
+fn cached_oi_history_skips_network_fetch_when_not_refreshing() {
+    let cached = flat_oi(500);
+
+    assert!(!should_fetch_backtest_oi_history(Some(&cached), false, 500));
+    assert!(should_fetch_backtest_oi_history(Some(&cached), true, 500));
+    assert!(should_fetch_backtest_oi_history(
+        Some(&cached[..499]),
+        false,
+        500
+    ));
+    assert!(should_fetch_backtest_oi_history(None, false, 500));
 }
 
 #[test]

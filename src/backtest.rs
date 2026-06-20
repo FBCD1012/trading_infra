@@ -559,12 +559,20 @@ pub async fn run_recent_binance_backtest_with_entry_mode_and_cache(
                 .transpose()
         })
         .transpose()?;
-    let (oi_points, oi_note) = resolve_backtest_oi_history(
-        client
-            .fetch_open_interest_hist(&config.futures_pair, "5m", fetch_plan.oi_5m_limit)
-            .await,
-        cached_oi_points,
-    );
+    let (oi_points, oi_note) = if should_fetch_backtest_oi_history(
+        cached_oi_points.as_deref(),
+        refresh_cache,
+        fetch_plan.oi_5m_limit,
+    ) {
+        resolve_backtest_oi_history(
+            client
+                .fetch_open_interest_hist(&config.futures_pair, "5m", fetch_plan.oi_5m_limit)
+                .await,
+            cached_oi_points,
+        )
+    } else {
+        (cached_oi_points.unwrap_or_default(), None)
+    };
     if !oi_points.is_empty() {
         if let Some(cache) = cache.as_ref() {
             cache.store_recent_oi_points(&oi_key, &oi_points, fetch_plan.oi_5m_limit)?;
@@ -679,6 +687,14 @@ pub fn resolve_backtest_oi_history(
             }
         }
     }
+}
+
+pub fn should_fetch_backtest_oi_history(
+    cached_points: Option<&[OiPoint]>,
+    refresh_cache: bool,
+    required_points: usize,
+) -> bool {
+    refresh_cache || cached_points.is_none_or(|points| points.len() < required_points)
 }
 
 fn sanitize_cache_part(value: &str) -> String {
@@ -912,6 +928,9 @@ fn live_window_for(
         window_cross_count: window_cross_count(config, futures_1m, candle, window_open),
         minute_in_window,
         last_update: now,
+        price_last_update: now,
+        price_source: Default::default(),
+        liquidity_last_update: None,
     })
 }
 

@@ -187,6 +187,8 @@ fn write_section(
 }
 
 fn candidate_rules() -> Vec<CandidateRule> {
+    // Legacy research layer: these historical mining labels are kept for
+    // reports. Live Alpha execution now uses alpha::AlphaRegistry.
     vec![
         CandidateRule {
             id: "R1",
@@ -207,6 +209,11 @@ fn candidate_rules() -> Vec<CandidateRule> {
             id: "R2S-HQ",
             name: "A+窗口中段高质量做空",
             matches: rule_a_plus_mid_window_high_quality_short,
+        },
+        CandidateRule {
+            id: "R2S-ST-FAR",
+            name: "A+窗口中段Supertrend同向远距做空",
+            matches: rule_a_plus_mid_window_short_supertrend_far,
         },
         CandidateRule {
             id: "R2L",
@@ -232,6 +239,11 @@ fn candidate_rules() -> Vec<CandidateRule> {
             id: "R2L-HQ-PB-DEEP",
             name: "A+窗口中段高质量深回踩收回做多",
             matches: rule_a_plus_mid_window_high_quality_long_deep_pullback_reclaim,
+        },
+        CandidateRule {
+            id: "R2L-HQ-PB-DEEP-CONFIRM",
+            name: "A+窗口中段高质量深回踩确认做多",
+            matches: rule_a_plus_mid_window_high_quality_long_deep_pullback_confirmed_reclaim,
         },
         CandidateRule {
             id: "R3",
@@ -267,6 +279,13 @@ fn rule_a_plus_mid_window_high_quality_short(signal: &BacktestSignalResult) -> b
     rule_a_plus_mid_window_short(signal) && signal.fakeout_rate >= 0.5 && signal.wick_noise <= 0.45
 }
 
+fn rule_a_plus_mid_window_short_supertrend_far(signal: &BacktestSignalResult) -> bool {
+    rule_a_plus_mid_window_short(signal)
+        && signal.supertrend_1m_direction == MarketDirection::Short
+        && signal.supertrend_5m_direction == MarketDirection::Short
+        && min_supertrend_distance_bps(signal).is_some_and(|distance| distance > 25.0)
+}
+
 fn rule_a_plus_mid_window_long(signal: &BacktestSignalResult) -> bool {
     rule_a_plus_mid_window_continuation(signal) && signal.direction == MarketDirection::Long
 }
@@ -296,6 +315,13 @@ fn rule_a_plus_mid_window_high_quality_long_deep_pullback_reclaim(
 ) -> bool {
     rule_a_plus_mid_window_high_quality_long(signal)
         && rule_a_plus_mid_window_long_deep_pullback_reclaim(signal)
+}
+
+fn rule_a_plus_mid_window_high_quality_long_deep_pullback_confirmed_reclaim(
+    signal: &BacktestSignalResult,
+) -> bool {
+    rule_a_plus_mid_window_high_quality_long_deep_pullback_reclaim(signal)
+        && signal.pullback_confirmation_bars >= 3
 }
 
 fn min_supertrend_distance_bps(signal: &BacktestSignalResult) -> Option<f64> {

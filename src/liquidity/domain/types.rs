@@ -109,6 +109,12 @@ pub enum CurrentPriceSource {
     Unavailable,
 }
 
+impl Default for CurrentPriceSource {
+    fn default() -> Self {
+        Self::Unavailable
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LiquidityLevel {
     pub price: f64,

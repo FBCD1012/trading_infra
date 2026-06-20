@@ -343,6 +343,12 @@ pub struct LiveWindowState {
     pub window_cross_count: usize,
     pub minute_in_window: u32,
     pub last_update: DateTime<Utc>,
+    #[serde(default = "Utc::now")]
+    pub price_last_update: DateTime<Utc>,
+    #[serde(default)]
+    pub price_source: crate::liquidity::domain::types::CurrentPriceSource,
+    #[serde(default)]
+    pub liquidity_last_update: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

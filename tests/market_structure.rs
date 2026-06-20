@@ -19,13 +19,17 @@ use trading_system::{
 };
 
 fn live_window(minute: u32, current_price: f64) -> LiveWindowState {
+    let now = Utc::now();
     LiveWindowState {
         window_open: 100_000.0,
         current_price,
         window_ret: current_price / 100_000.0 - 1.0,
         window_cross_count: 4,
         minute_in_window: minute,
-        last_update: Utc::now(),
+        last_update: now,
+        price_last_update: now,
+        price_source: Default::default(),
+        liquidity_last_update: None,
     }
 }
 

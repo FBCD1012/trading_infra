@@ -868,13 +868,17 @@ mod tests {
                 open_interest: 1_000_000.0 + idx as f64 * 1000.0,
             });
         }
+        let now = Utc::now();
         let live = LiveWindowState {
             window_open: 200.0,
             current_price: 205.0,
             window_ret: 0.025,
             window_cross_count: 1,
             minute_in_window: 5,
-            last_update: Utc::now(),
+            last_update: now,
+            price_last_update: now,
+            price_source: Default::default(),
+            liquidity_last_update: None,
         };
         let snapshot = build_feature_snapshot(&config, &futures, &futures_5m, &spot, &oi, &live);
         assert_eq!(snapshot.minute_in_window, 5);

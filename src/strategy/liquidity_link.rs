@@ -28,6 +28,16 @@ impl StrategyLiquidityLink {
         self.endpoint.as_deref()
     }
 
+    pub fn events_endpoint(&self) -> Option<String> {
+        self.endpoint.as_ref().map(|endpoint| {
+            if endpoint.ends_with("/snapshot") {
+                endpoint.trim_end_matches("/snapshot").to_string() + "/events"
+            } else {
+                endpoint.to_string()
+            }
+        })
+    }
+
     pub async fn latest_snapshot(&self) -> anyhow::Result<Option<LiquidityApiSnapshotV1>> {
         let Some(endpoint) = &self.endpoint else {
             return Ok(None);

@@ -1,0 +1,77 @@
+use crate::types::MarketDirection;
+
+use super::super::{
+    rule::{
+        AlphaContext, AlphaRule, AlphaRuleConfig, alpha_candidate, high_quality,
+        matches_high_quality_short, short_bias, short_pullback_confirmation_first,
+        unmatched_blockers,
+    },
+    types::{AlphaCandidate, AlphaRuleId},
+};
+
+pub struct R2sHqRule {
+    config: AlphaRuleConfig,
+}
+
+impl R2sHqRule {
+    pub fn new(config: AlphaRuleConfig) -> Self {
+        Self { config }
+    }
+}
+
+impl Default for R2sHqRule {
+    fn default() -> Self {
+        Self::new(AlphaRuleConfig::new(12.0, 10))
+    }
+}
+
+impl AlphaRule for R2sHqRule {
+    fn id(&self) -> AlphaRuleId {
+        AlphaRuleId::R2sHq
+    }
+
+    fn direction(&self) -> MarketDirection {
+        MarketDirection::Short
+    }
+
+    fn config(&self) -> AlphaRuleConfig {
+        self.config
+    }
+
+    fn evaluate(&self, context: &AlphaContext<'_>) -> AlphaCandidate {
+        let features = context.features;
+        alpha_candidate(
+            self.id(),
+            self.direction(),
+            self.config(),
+            features,
+            matches_high_quality_short(features),
+            vec![
+                "realtime high-quality short alpha".into(),
+                "short pullback first confirmation".into(),
+            ],
+            unmatched_blockers(
+                features,
+                &[
+                    (
+                        "high quality: fakeout>=0.50 and wick<=0.45",
+                        high_quality(features),
+                    ),
+                    ("short 35K bias", short_bias(features)),
+                    (
+                        "1m Supertrend short",
+                        features.supertrend_1m.direction == MarketDirection::Short,
+                    ),
+                    (
+                        "5m Supertrend short",
+                        features.supertrend_5m.direction == MarketDirection::Short,
+                    ),
+                    (
+                        "short pullback confirmation first",
+                        short_pullback_confirmation_first(features),
+                    ),
+                ],
+            ),
+        )
+    }
+}

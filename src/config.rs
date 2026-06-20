@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path, str::FromStr};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -18,9 +18,69 @@ pub struct Config {
     pub oi: OiConfig,
     pub event_window: EventWindowConfig,
     pub kline_structure: KlineStructureConfig,
+    #[serde(default)]
+    pub alpha: AlphaConfig,
     pub liquidity: LiquidityConfig,
     pub health: HealthConfig,
     pub alert: AlertConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlphaConfig {
+    #[serde(default)]
+    pub enabled: Vec<String>,
+    #[serde(default)]
+    pub live: Vec<String>,
+    #[serde(default = "default_alpha_paper")]
+    pub paper: Vec<String>,
+    #[serde(default = "default_alpha_research")]
+    pub research: Vec<String>,
+    #[serde(default)]
+    pub rules: BTreeMap<String, AlphaRuleOverrideConfig>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AlphaRuleOverrideConfig {
+    pub risk_bps: Option<f64>,
+    pub max_hold_minutes: Option<usize>,
+    pub min_liquidity_score: Option<u32>,
+}
+
+impl AlphaConfig {
+    pub fn active_enabled(&self) -> Vec<String> {
+        if !self.live.is_empty() {
+            self.live.clone()
+        } else if !self.enabled.is_empty() {
+            self.enabled.clone()
+        } else {
+            default_alpha_live()
+        }
+    }
+
+    pub fn rule_overrides_by_id(
+        &self,
+    ) -> BTreeMap<crate::alpha::AlphaRuleId, AlphaRuleOverrideConfig> {
+        self.rules
+            .iter()
+            .filter_map(|(label, config)| {
+                crate::alpha::AlphaRuleId::from_str(label)
+                    .ok()
+                    .map(|rule_id| (rule_id, config.clone()))
+            })
+            .collect()
+    }
+}
+
+impl Default for AlphaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: Vec::new(),
+            live: default_alpha_live(),
+            paper: default_alpha_paper(),
+            research: default_alpha_research(),
+            rules: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -164,6 +224,30 @@ fn default_alpha_paper_settlement_csv_path() -> String {
     "logs/alpha_paper_settlements.csv".into()
 }
 
+fn default_alpha_live() -> Vec<String> {
+    vec![
+        crate::alpha::AlphaRuleId::R2lHqPbDeep.label().to_string(),
+        crate::alpha::AlphaRuleId::R2sHq.label().to_string(),
+        crate::alpha::AlphaRuleId::R2sStFar.label().to_string(),
+    ]
+}
+
+fn default_alpha_paper() -> Vec<String> {
+    vec![
+        crate::alpha::AlphaRuleId::R2lHqPbDeepConfirm
+            .label()
+            .to_string(),
+    ]
+}
+
+fn default_alpha_research() -> Vec<String> {
+    vec![
+        crate::alpha::AlphaRuleId::R2lStFar.label().to_string(),
+        crate::alpha::AlphaRuleId::R2lPbDeep.label().to_string(),
+        crate::alpha::AlphaRuleId::R2lHqStUpper.label().to_string(),
+    ]
+}
+
 fn default_observation_latch_secs() -> i64 {
     0
 }
@@ -275,6 +359,7 @@ impl Default for Config {
                 min_quality_for_b: 55,
                 min_quality_for_a: 70,
             },
+            alpha: AlphaConfig::default(),
             liquidity: LiquidityConfig {
                 depth_speed: "100ms".into(),
                 max_signal_latency_ms: 2_000,
@@ -446,5 +531,39 @@ mod tests {
         assert_eq!(sample_config.kline_structure.min_sweep_bps, 3.0);
         assert_eq!(sample_config.kline_structure.min_quality_for_b, 55);
         assert_eq!(sample_config.kline_structure.min_quality_for_a, 70);
+    }
+
+    #[test]
+    fn default_alpha_config_enables_promoted_research_rules_only() {
+        let live = vec![
+            "R2L-HQ-PB-DEEP".to_string(),
+            "R2S-HQ".to_string(),
+            "R2S-ST-FAR".to_string(),
+        ];
+        let paper = vec!["R2L-HQ-PB-DEEP-CONFIRM".to_string()];
+        let research = vec![
+            "R2L-ST-FAR".to_string(),
+            "R2L-PB-DEEP".to_string(),
+            "R2L-HQ-ST-UPPER".to_string(),
+        ];
+        let default_config = Config::default();
+        assert_eq!(default_config.alpha.live, live);
+        assert_eq!(default_config.alpha.paper, paper);
+        assert_eq!(default_config.alpha.research, research);
+        assert_eq!(default_config.alpha.active_enabled(), live);
+
+        let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+        assert_eq!(sample_config.alpha.live, live);
+        assert_eq!(sample_config.alpha.paper, paper);
+        assert_eq!(sample_config.alpha.research, research);
+        assert_eq!(sample_config.alpha.active_enabled(), live);
+        let short = sample_config
+            .alpha
+            .rules
+            .get("R2S-HQ")
+            .expect("R2S-HQ override");
+        assert_eq!(short.risk_bps, Some(12.0));
+        assert_eq!(short.max_hold_minutes, Some(10));
+        assert_eq!(short.min_liquidity_score, Some(60));
     }
 }
