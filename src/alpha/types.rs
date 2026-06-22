@@ -6,6 +6,10 @@ use crate::types::{CvdTrend, DataConfidence, DepthPressure, MarketDirection, Wal
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AlphaRuleId {
+    E3rLong,
+    E3rLongPbConfirm,
+    E3rShort,
+    E3rShortPbConfirm,
     R2lHqPbDeep,
     R2lHqPbDeepConfirm,
     R2lHqStUpper,
@@ -18,6 +22,10 @@ pub enum AlphaRuleId {
 impl AlphaRuleId {
     pub fn label(self) -> &'static str {
         match self {
+            AlphaRuleId::E3rLong => "E3R-LONG",
+            AlphaRuleId::E3rLongPbConfirm => "E3R-LONG-PB-CONFIRM",
+            AlphaRuleId::E3rShort => "E3R-SHORT",
+            AlphaRuleId::E3rShortPbConfirm => "E3R-SHORT-PB-CONFIRM",
             AlphaRuleId::R2lHqPbDeep => "R2L-HQ-PB-DEEP",
             AlphaRuleId::R2lHqPbDeepConfirm => "R2L-HQ-PB-DEEP-CONFIRM",
             AlphaRuleId::R2lHqStUpper => "R2L-HQ-ST-UPPER",
@@ -28,8 +36,12 @@ impl AlphaRuleId {
         }
     }
 
-    pub fn default_order() -> [Self; 7] {
+    pub fn default_order() -> [Self; 11] {
         [
+            AlphaRuleId::E3rLong,
+            AlphaRuleId::E3rLongPbConfirm,
+            AlphaRuleId::E3rShort,
+            AlphaRuleId::E3rShortPbConfirm,
             AlphaRuleId::R2lHqPbDeep,
             AlphaRuleId::R2lHqPbDeepConfirm,
             AlphaRuleId::R2lHqStUpper,
@@ -53,6 +65,10 @@ impl FromStr for AlphaRuleId {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let normalized = value.trim().to_ascii_uppercase();
         match normalized.as_str() {
+            "E3R-LONG" | "E3R_LONG" => Ok(AlphaRuleId::E3rLong),
+            "E3R-LONG-PB-CONFIRM" | "E3R_LONG_PB_CONFIRM" => Ok(AlphaRuleId::E3rLongPbConfirm),
+            "E3R-SHORT" | "E3R_SHORT" => Ok(AlphaRuleId::E3rShort),
+            "E3R-SHORT-PB-CONFIRM" | "E3R_SHORT_PB_CONFIRM" => Ok(AlphaRuleId::E3rShortPbConfirm),
             "R2L-HQ-PB-DEEP" | "R2L_HQ_PB_DEEP" => Ok(AlphaRuleId::R2lHqPbDeep),
             "R2L-HQ-PB-DEEP-CONFIRM" | "R2L_HQ_PB_DEEP_CONFIRM" => {
                 Ok(AlphaRuleId::R2lHqPbDeepConfirm)

@@ -9,9 +9,9 @@ use crate::{
     exchange::binance_ws::{
         AggTradeEvent, BookTickerEvent, FUTURES_MARKET_STREAM_IDLE_TIMEOUT, MarketStreamMessage,
         candle_from_kline, subscribe_agg_trade_stream, subscribe_book_ticker_stream,
-        subscribe_market_stream,
+        subscribe_liquidation_order_stream, subscribe_market_stream,
     },
-    liquidity::monitor::AggTradeSample,
+    liquidity::monitor::{AggTradeSample, LiquidationSample},
     types::Candle,
 };
 
@@ -112,6 +112,29 @@ pub async fn run_book_ticker_stream(
     }
 }
 
+pub async fn run_liquidation_order_stream(
+    url: String,
+    sender: mpsc::Sender<crate::exchange::binance_ws::LiquidationOrderEvent>,
+    idle_timeout: Duration,
+) {
+    let mut backoff = ReconnectBackoff::new();
+    loop {
+        let connected_for = Instant::now();
+        if let Err(err) =
+            subscribe_liquidation_order_stream(url.clone(), sender.clone(), idle_timeout).await
+        {
+            let delay = backoff.record_failure(connected_for.elapsed());
+            if backoff.should_log_warning() {
+                debug!(
+                    "liquidity liquidation websocket reconnecting in {}s after error: {err:#}",
+                    delay.as_secs()
+                );
+            }
+            time::sleep(delay).await;
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ReconnectBackoff {
     failures: u32,
@@ -178,9 +201,30 @@ pub fn agg_trade_sample_from_event(event: &AggTradeEvent) -> Option<AggTradeSamp
     })
 }
 
+pub fn liquidation_sample_from_event(
+    event: &crate::exchange::binance_ws::LiquidationOrderEvent,
+) -> Option<LiquidationSample> {
+    let quantity = event.quantity_f64()?;
+    let avg_price = event.avg_price_f64()?;
+    Some(LiquidationSample {
+        ts: chrono::DateTime::<Utc>::from_timestamp_millis(event.order.trade_time)?,
+        symbol: event.symbol().to_string(),
+        side: event.side().to_string(),
+        quantity,
+        avg_price,
+        notional_usdt: quantity * avg_price,
+        is_long_liquidation: event.is_long_liquidation(),
+        exchange_event_time: chrono::DateTime::<Utc>::from_timestamp_millis(event.event_time),
+        transaction_time: chrono::DateTime::<Utc>::from_timestamp_millis(event.order.trade_time),
+        local_received_at: event.local_received_at,
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ReconnectBackoff, reconnect_delay_for_attempt};
+    use super::{ReconnectBackoff, liquidation_sample_from_event, reconnect_delay_for_attempt};
+    use crate::exchange::binance_ws::{LiquidationOrderEvent, LiquidationOrderPayload};
+    use chrono::Utc;
     use std::time::Duration;
 
     #[test]
@@ -207,5 +251,38 @@ mod tests {
             backoff.record_failure(Duration::from_secs(31)),
             Duration::from_secs(1)
         );
+    }
+
+    #[test]
+    fn liquidation_sample_from_force_order_event_marks_long_and_short_liquidations() {
+        let now = Utc::now();
+        let sell_event = LiquidationOrderEvent {
+            event_type: "forceOrder".to_string(),
+            event_time: 1_710_000_000_000,
+            order: LiquidationOrderPayload {
+                symbol: "BTCUSDT".to_string(),
+                side: "SELL".to_string(),
+                quantity: "0.50".to_string(),
+                price: "64000.0".to_string(),
+                avg_price: "63950.0".to_string(),
+                trade_time: 1_710_000_000_100,
+            },
+            local_received_at: now,
+        };
+        let buy_event = LiquidationOrderEvent {
+            order: LiquidationOrderPayload {
+                side: "BUY".to_string(),
+                ..sell_event.order.clone()
+            },
+            ..sell_event.clone()
+        };
+
+        let sell = liquidation_sample_from_event(&sell_event).expect("SELL should parse");
+        let buy = liquidation_sample_from_event(&buy_event).expect("BUY should parse");
+
+        assert!(sell.is_long_liquidation);
+        assert!(!buy.is_long_liquidation);
+        assert_eq!(sell.notional_usdt, 31_975.0);
+        assert_eq!(buy.notional_usdt, 31_975.0);
     }
 }

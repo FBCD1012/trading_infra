@@ -148,14 +148,14 @@ fn large_recent_backtest_plan_does_not_clamp_to_single_request_limit() {
 }
 
 #[test]
-fn large_recent_backtest_plan_supports_half_million_samples() {
+fn large_recent_backtest_plan_supports_two_million_samples() {
     let config = Config::default();
 
-    let plan = planned_recent_backtest_fetches(&config, 500_000, &[5, 8, 10]);
+    let plan = planned_recent_backtest_fetches(&config, 2_000_000, &[5, 8, 10]);
 
-    assert_eq!(plan.futures_1m_limit, 500_000);
-    assert_eq!(plan.spot_1m_limit, 500_000);
-    assert!(plan.futures_5m_limit >= 100_000);
+    assert_eq!(plan.futures_1m_limit, 2_000_000);
+    assert_eq!(plan.spot_1m_limit, 2_000_000);
+    assert!(plan.futures_5m_limit >= 400_000);
 }
 
 #[test]

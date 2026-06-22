@@ -1,4 +1,4 @@
-use chrono::Utc;
+use chrono::{TimeZone, Utc};
 use std::collections::BTreeMap;
 use trading_system::{
     alpha::{
@@ -9,9 +9,11 @@ use trading_system::{
     config::{AlphaConfig, AlphaRuleOverrideConfig, Config},
     liquidity::domain::types::{
         AbsorptionSignal, CurrentPriceSource, CvdTrend, DataConfidence, DepthPressure,
-        LiquidityMap, LiquiditySide, LiquidityStatus, MonitorSnapshot, NeighborhoodBandProfile,
-        OrderBookStatus, SpoofRisk, StructureLiquidityProfile, TradeFlowSummary, TradeWindowFlow,
-        WallEventSummary, WallPersistenceState, WallQuality,
+        LiquidationFlowSummary, LiquidationWindowFlow, LiquidityMap, LiquiditySide,
+        LiquidityStatus, MonitorSnapshot, NeighborhoodBandProfile, OrderBookStatus, SpoofRisk,
+        StructureLiquidityProfile, TickVolumeProfileSnapshot, TradeFlowSummary, TradeWindowFlow,
+        VolumeProfileNode, VolumeProfilePosition, WallEventSummary, WallPersistenceState,
+        WallQuality,
     },
     liquidity::service::contracts::{
         HighSignalDisplayMode, LiquidityApiSnapshotV1, LiquidityLatencySnapshot,
@@ -19,7 +21,7 @@ use trading_system::{
     },
     types::{
         FeatureSnapshot, KlineStructureBias, KlineStructureSetup, KlineStructureSnapshot,
-        MarketDirection, PullbackSnapshot, SupertrendSnapshot,
+        MarketDirection, PullbackSnapshot, SupertrendSnapshot, WavePattern, WaveStructureSnapshot,
     },
 };
 
@@ -63,6 +65,10 @@ fn base_features() -> FeatureSnapshot {
 fn research_alpha_registry() -> AlphaRegistry {
     let mut config = Config::default();
     config.alpha.live = vec![
+        AlphaRuleId::E3rLong.label().to_string(),
+        AlphaRuleId::E3rLongPbConfirm.label().to_string(),
+        AlphaRuleId::E3rShort.label().to_string(),
+        AlphaRuleId::E3rShortPbConfirm.label().to_string(),
         AlphaRuleId::R2lHqPbDeep.label().to_string(),
         AlphaRuleId::R2lHqPbDeepConfirm.label().to_string(),
         AlphaRuleId::R2lHqStUpper.label().to_string(),
@@ -78,13 +84,17 @@ fn research_alpha_registry() -> AlphaRegistry {
 fn evaluates_all_alpha_rules_instead_of_short_circuiting_on_first_match() {
     let candidates = research_alpha_registry().evaluate_candidates(&base_features());
 
-    assert_eq!(candidates.len(), 7);
+    assert_eq!(candidates.len(), 11);
     assert_eq!(
         candidates
             .iter()
             .map(|candidate| candidate.rule_id)
             .collect::<Vec<_>>(),
         vec![
+            AlphaRuleId::E3rLong,
+            AlphaRuleId::E3rLongPbConfirm,
+            AlphaRuleId::E3rShort,
+            AlphaRuleId::E3rShortPbConfirm,
             AlphaRuleId::R2lHqPbDeep,
             AlphaRuleId::R2lHqPbDeepConfirm,
             AlphaRuleId::R2lHqStUpper,
@@ -152,6 +162,124 @@ fn researched_short_supertrend_far_rule_matches_short_continuation_distance() {
 }
 
 #[test]
+fn researched_e3r_long_rule_matches_three_push_pullback_sentiment() {
+    let mut features = base_features();
+    features.wave_structure = WaveStructureSnapshot {
+        ready: true,
+        pattern: WavePattern::ThreePushPullbackLong,
+        direction: MarketDirection::Long,
+        impulse_bps: 90.0,
+        pullback_bps: 25.0,
+        pullback_retrace: Some(0.28),
+        sentiment_score: 70,
+    };
+
+    let candidates = research_alpha_registry().evaluate_candidates(&features);
+
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.rule_id == AlphaRuleId::E3rLong && candidate.matched)
+    );
+}
+
+#[test]
+fn researched_e3r_long_pullback_confirm_matches_strong_subfilter() {
+    let mut features = base_features();
+    features.ts = Utc
+        .with_ymd_and_hms(2026, 6, 22, 2, 0, 0)
+        .unwrap()
+        .timestamp_millis();
+    features.ema7 = 100.0;
+    features.atr = 0.10;
+    features.wave_structure = WaveStructureSnapshot {
+        ready: true,
+        pattern: WavePattern::ThreePushPullbackLong,
+        direction: MarketDirection::Long,
+        impulse_bps: 90.0,
+        pullback_bps: 25.0,
+        pullback_retrace: Some(0.28),
+        sentiment_score: 70,
+    };
+    features.pullback = PullbackSnapshot {
+        ready: true,
+        ema_stack_direction: MarketDirection::Long,
+        depth_bps: Some(24.0),
+        touched_ema25: true,
+        touched_supertrend: false,
+        reclaimed_ema7: true,
+        confirmation_bars_after_touch: 3,
+    };
+
+    let candidates = research_alpha_registry().evaluate_candidates(&features);
+
+    assert!(
+        candidates.iter().any(
+            |candidate| candidate.rule_id == AlphaRuleId::E3rLongPbConfirm && candidate.matched
+        )
+    );
+}
+
+#[test]
+fn researched_e3r_short_rule_matches_three_push_pullback_sentiment() {
+    let mut features = short_features();
+    features.wave_structure = WaveStructureSnapshot {
+        ready: true,
+        pattern: WavePattern::ThreePushPullbackShort,
+        direction: MarketDirection::Short,
+        impulse_bps: 90.0,
+        pullback_bps: 25.0,
+        pullback_retrace: Some(0.28),
+        sentiment_score: 70,
+    };
+
+    let candidates = research_alpha_registry().evaluate_candidates(&features);
+
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.rule_id == AlphaRuleId::E3rShort && candidate.matched)
+    );
+}
+
+#[test]
+fn researched_e3r_short_pullback_confirm_matches_strong_subfilter() {
+    let mut features = short_features();
+    features.ts = Utc
+        .with_ymd_and_hms(2026, 6, 22, 15, 0, 0)
+        .unwrap()
+        .timestamp_millis();
+    features.ema7 = 100.0;
+    features.atr = 0.10;
+    features.wave_structure = WaveStructureSnapshot {
+        ready: true,
+        pattern: WavePattern::ThreePushPullbackShort,
+        direction: MarketDirection::Short,
+        impulse_bps: 90.0,
+        pullback_bps: 25.0,
+        pullback_retrace: Some(0.28),
+        sentiment_score: 70,
+    };
+    features.pullback = PullbackSnapshot {
+        ready: true,
+        ema_stack_direction: MarketDirection::Short,
+        depth_bps: Some(24.0),
+        touched_ema25: true,
+        touched_supertrend: false,
+        reclaimed_ema7: true,
+        confirmation_bars_after_touch: 3,
+    };
+
+    let candidates = research_alpha_registry().evaluate_candidates(&features);
+
+    assert!(
+        candidates.iter().any(
+            |candidate| candidate.rule_id == AlphaRuleId::E3rShortPbConfirm && candidate.matched
+        )
+    );
+}
+
+#[test]
 fn default_alpha_registry_registers_live_short_rule_only() {
     let registry = AlphaRegistry::default();
 
@@ -159,9 +287,25 @@ fn default_alpha_registry_registers_live_short_rule_only() {
 }
 
 #[test]
+fn default_config_registry_evaluates_live_rules_and_paper_e3r_basics() {
+    let config = Config::default();
+    let registry = AlphaRegistry::from_config(&config);
+
+    assert_eq!(
+        registry.rule_ids(),
+        vec![
+            AlphaRuleId::R2sHq,
+            AlphaRuleId::R2sStFar,
+            AlphaRuleId::E3rLong,
+            AlphaRuleId::E3rShort
+        ]
+    );
+}
+
+#[test]
 fn config_can_enable_single_alpha_rule_and_override_parameters() {
     let mut config = Config::default();
-    config.alpha.live = vec!["R2S-HQ".to_string()];
+    config.alpha.enabled = vec!["R2S-HQ".to_string()];
     config.alpha.rules = BTreeMap::from([(
         "R2S-HQ".to_string(),
         AlphaRuleOverrideConfig {
@@ -478,6 +622,9 @@ fn liquidity_snapshot(
                         cvd_trend,
                         price_volume_relation: trading_system::liquidity::domain::types::PriceVolumeRelation::Consistent,
                     }),
+                    tick_volume_profile: None,
+                    volume_profiles: Vec::new(),
+                    liquidation_flow: None,
                     depth_bands: Vec::new(),
                     depth_pressure,
                     wall_events: vec![WallEventSummary {
@@ -589,13 +736,136 @@ fn set_regional_liquidity(
     }];
 }
 
+fn set_liquidation_flow(
+    snapshot: &mut LiquidityApiSnapshotV1,
+    long_1m: f64,
+    short_1m: f64,
+    long_5m: f64,
+    short_5m: f64,
+    last_side: &str,
+) {
+    let monitor = snapshot
+        .snapshot
+        .liquidity_map
+        .monitor
+        .as_mut()
+        .expect("monitor");
+    monitor.liquidation_flow = Some(LiquidationFlowSummary {
+        window_1m: LiquidationWindowFlow {
+            long_liq_usdt: long_1m,
+            short_liq_usdt: short_1m,
+            net_long_minus_short_usdt: long_1m - short_1m,
+            event_count: 2,
+        },
+        window_5m: LiquidationWindowFlow {
+            long_liq_usdt: long_5m,
+            short_liq_usdt: short_5m,
+            net_long_minus_short_usdt: long_5m - short_5m,
+            event_count: 4,
+        },
+        largest_liq_usdt_5m: long_5m.max(short_5m),
+        last_side: Some(last_side.to_string()),
+        last_notional_usdt: Some(long_1m.max(short_1m)),
+        last_age_ms: Some(1_000),
+    });
+}
+
+fn set_tick_volume_profile_delta(snapshot: &mut LiquidityApiSnapshotV1, delta_volume: f64) {
+    let monitor = snapshot
+        .snapshot
+        .liquidity_map
+        .monitor
+        .as_mut()
+        .expect("monitor");
+    let profile = TickVolumeProfileSnapshot {
+        ready: true,
+        window_secs: 600,
+        coverage_secs: 600,
+        bucket_size: 32.0,
+        trade_count: 1_000,
+        total_volume: 1_000.0,
+        buy_volume: if delta_volume > 0.0 { 600.0 } else { 400.0 },
+        sell_volume: if delta_volume > 0.0 { 400.0 } else { 600.0 },
+        delta_volume,
+        poc_price: Some(64_000.0),
+        value_area_high: Some(64_100.0),
+        value_area_low: Some(63_900.0),
+        nearest_upper_hvn: None,
+        nearest_lower_hvn: None,
+        nearest_upper_lvn: None,
+        nearest_lower_lvn: None,
+        buy_poc_price: Some(64_000.0),
+        sell_poc_price: Some(64_000.0),
+        delta_poc_price: Some(64_000.0),
+        current_position: VolumeProfilePosition::InsideValueArea,
+    };
+    monitor.tick_volume_profile = Some(profile.clone());
+    monitor.volume_profiles = vec![profile];
+}
+
+fn volume_profile_node(price: f64) -> VolumeProfileNode {
+    VolumeProfileNode {
+        price,
+        volume: 10.0,
+        buy_volume: 5.0,
+        sell_volume: 5.0,
+        delta_volume: 0.0,
+        distance_bps: ((price - 100.0_f64).abs() / 100.0) * 10_000.0,
+    }
+}
+
+fn volume_profile(
+    window_secs: u64,
+    current_position: VolumeProfilePosition,
+    delta_volume: f64,
+    nearest_lower_lvn: Option<f64>,
+    nearest_upper_lvn: Option<f64>,
+) -> TickVolumeProfileSnapshot {
+    TickVolumeProfileSnapshot {
+        ready: true,
+        window_secs,
+        coverage_secs: window_secs,
+        bucket_size: 5.0,
+        trade_count: 1_000,
+        total_volume: 1_000.0,
+        buy_volume: if delta_volume > 0.0 { 600.0 } else { 400.0 },
+        sell_volume: if delta_volume > 0.0 { 400.0 } else { 600.0 },
+        delta_volume,
+        poc_price: Some(100.0),
+        value_area_high: Some(101.0),
+        value_area_low: Some(99.0),
+        nearest_upper_hvn: None,
+        nearest_lower_hvn: None,
+        nearest_upper_lvn: nearest_upper_lvn.map(volume_profile_node),
+        nearest_lower_lvn: nearest_lower_lvn.map(volume_profile_node),
+        buy_poc_price: Some(100.0),
+        sell_poc_price: Some(100.0),
+        delta_poc_price: Some(100.0),
+        current_position,
+    }
+}
+
+fn set_volume_profiles(
+    snapshot: &mut LiquidityApiSnapshotV1,
+    profiles: Vec<TickVolumeProfileSnapshot>,
+) {
+    let monitor = snapshot
+        .snapshot
+        .liquidity_map
+        .monitor
+        .as_mut()
+        .expect("monitor");
+    monitor.tick_volume_profile = profiles.first().cloned();
+    monitor.volume_profiles = profiles;
+}
+
 #[test]
 fn confirms_short_alpha_from_regional_liquidity_without_visible_wall() {
     let signal = evaluate_alpha_signal(&short_features()).expect("short alpha should match");
     let mut snapshot = liquidity_snapshot(
         DataConfidence::High,
         true,
-        DepthPressure::SellStrengthening,
+        DepthPressure::Mixed,
         CvdTrend::Down,
         WallQuality::Weak,
     );
@@ -622,6 +892,275 @@ fn confirms_short_alpha_from_regional_liquidity_without_visible_wall() {
             .blockers
             .iter()
             .any(|blocker| blocker.contains("supportive wall confirmation missing"))
+    );
+}
+
+#[test]
+fn long_liquidation_flow_boosts_short_alpha_liquidity_score() {
+    let signal = evaluate_alpha_signal(&short_features()).expect("short alpha should match");
+    let mut baseline = liquidity_snapshot(
+        DataConfidence::High,
+        true,
+        DepthPressure::Mixed,
+        CvdTrend::Down,
+        WallQuality::Weak,
+    );
+    clear_wall_events(&mut baseline);
+    set_regional_liquidity(
+        &mut baseline,
+        LiquiditySide::Above,
+        2_000_000.0,
+        2_000_000.0,
+    );
+    let mut with_liquidations = baseline.clone();
+    set_liquidation_flow(
+        &mut with_liquidations,
+        160_000.0,
+        5_000.0,
+        780_000.0,
+        30_000.0,
+        "SELL",
+    );
+
+    let baseline_confirmation = confirm_alpha_liquidity(&signal, &baseline);
+    let confirmation = confirm_alpha_liquidity(&signal, &with_liquidations);
+
+    assert!(confirmation.confirmed);
+    assert!(confirmation.score > baseline_confirmation.score);
+    assert!(
+        confirmation
+            .notes
+            .iter()
+            .any(|note| note.contains("long liquidation supports short alpha"))
+    );
+}
+
+#[test]
+fn short_liquidation_flow_blocks_chasing_short_alpha() {
+    let signal = evaluate_alpha_signal(&short_features()).expect("short alpha should match");
+    let mut snapshot = liquidity_snapshot(
+        DataConfidence::High,
+        true,
+        DepthPressure::SellStrengthening,
+        CvdTrend::Down,
+        WallQuality::Weak,
+    );
+    clear_wall_events(&mut snapshot);
+    set_regional_liquidity(
+        &mut snapshot,
+        LiquiditySide::Above,
+        2_000_000.0,
+        16_000_000.0,
+    );
+    set_liquidation_flow(
+        &mut snapshot,
+        5_000.0,
+        180_000.0,
+        20_000.0,
+        650_000.0,
+        "BUY",
+    );
+
+    let confirmation = confirm_alpha_liquidity(&signal, &snapshot);
+
+    assert!(!confirmation.confirmed);
+    assert!(
+        confirmation
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("short liquidation flow counters short alpha"))
+    );
+}
+
+#[test]
+fn volume_profiles_boost_short_alpha_when_value_area_and_lvn_space_support() {
+    let signal = research_alpha_registry()
+        .evaluate_candidates(&short_features())
+        .into_iter()
+        .find(|candidate| candidate.rule_id == AlphaRuleId::R2sStFar)
+        .and_then(AlphaCandidate::into_signal)
+        .expect("R2S-ST-FAR should match short features");
+    let mut snapshot = liquidity_snapshot(
+        DataConfidence::High,
+        true,
+        DepthPressure::Mixed,
+        CvdTrend::Down,
+        WallQuality::Weak,
+    );
+    clear_wall_events(&mut snapshot);
+    set_regional_liquidity(
+        &mut snapshot,
+        LiquiditySide::Above,
+        2_000_000.0,
+        16_000_000.0,
+    );
+    set_volume_profiles(
+        &mut snapshot,
+        vec![
+            volume_profile(
+                600,
+                VolumeProfilePosition::AboveValueArea,
+                -140.0,
+                Some(98.0),
+                None,
+            ),
+            volume_profile(
+                3_600,
+                VolumeProfilePosition::InsideValueArea,
+                -90.0,
+                Some(97.5),
+                None,
+            ),
+        ],
+    );
+
+    let confirmation = confirm_alpha_liquidity(&signal, &snapshot);
+
+    assert!(confirmation.confirmed);
+    assert!(
+        confirmation
+            .notes
+            .iter()
+            .any(|note| note.contains("volume profile supports short alpha"))
+    );
+    assert!(
+        confirmation
+            .notes
+            .iter()
+            .any(|note| note.contains("R2S-ST-FAR secondary short flow confirmations"))
+    );
+}
+
+#[test]
+fn volume_profiles_block_short_alpha_when_price_is_below_value_with_buy_delta() {
+    let signal = evaluate_alpha_signal(&short_features()).expect("short alpha should match");
+    let mut snapshot = liquidity_snapshot(
+        DataConfidence::High,
+        true,
+        DepthPressure::SellStrengthening,
+        CvdTrend::Down,
+        WallQuality::Weak,
+    );
+    clear_wall_events(&mut snapshot);
+    set_regional_liquidity(
+        &mut snapshot,
+        LiquiditySide::Above,
+        2_000_000.0,
+        16_000_000.0,
+    );
+    set_volume_profiles(
+        &mut snapshot,
+        vec![
+            volume_profile(
+                600,
+                VolumeProfilePosition::BelowValueArea,
+                180.0,
+                Some(98.0),
+                None,
+            ),
+            volume_profile(
+                3_600,
+                VolumeProfilePosition::BelowValueArea,
+                120.0,
+                Some(97.5),
+                None,
+            ),
+        ],
+    );
+
+    let confirmation = confirm_alpha_liquidity(&signal, &snapshot);
+
+    assert!(!confirmation.confirmed);
+    assert!(
+        confirmation
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("volume profile counters short alpha"))
+    );
+}
+
+#[test]
+fn volume_profiles_boost_long_alpha_when_value_area_and_lvn_space_support() {
+    let signal = research_alpha_registry()
+        .evaluate_signal(&base_features())
+        .expect("long alpha should match");
+    let mut snapshot = liquidity_snapshot(
+        DataConfidence::High,
+        true,
+        DepthPressure::Mixed,
+        CvdTrend::Up,
+        WallQuality::Weak,
+    );
+    clear_wall_events(&mut snapshot);
+    set_regional_liquidity(
+        &mut snapshot,
+        LiquiditySide::Below,
+        16_000_000.0,
+        2_000_000.0,
+    );
+    set_volume_profiles(
+        &mut snapshot,
+        vec![
+            volume_profile(
+                600,
+                VolumeProfilePosition::BelowValueArea,
+                140.0,
+                None,
+                Some(102.0),
+            ),
+            volume_profile(
+                3_600,
+                VolumeProfilePosition::InsideValueArea,
+                90.0,
+                None,
+                Some(102.5),
+            ),
+        ],
+    );
+
+    let confirmation = confirm_alpha_liquidity(&signal, &snapshot);
+
+    assert!(confirmation.confirmed);
+    assert!(
+        confirmation
+            .notes
+            .iter()
+            .any(|note| note.contains("volume profile supports long alpha"))
+    );
+}
+
+#[test]
+fn r2s_st_far_requires_secondary_short_flow_confirmation() {
+    let signal = research_alpha_registry()
+        .evaluate_candidates(&short_features())
+        .into_iter()
+        .find(|candidate| candidate.rule_id == AlphaRuleId::R2sStFar)
+        .and_then(AlphaCandidate::into_signal)
+        .expect("R2S-ST-FAR should match short features");
+    let mut snapshot = liquidity_snapshot(
+        DataConfidence::High,
+        true,
+        DepthPressure::Mixed,
+        CvdTrend::Down,
+        WallQuality::Weak,
+    );
+    clear_wall_events(&mut snapshot);
+    set_regional_liquidity(
+        &mut snapshot,
+        LiquiditySide::Above,
+        2_000_000.0,
+        16_000_000.0,
+    );
+    set_tick_volume_profile_delta(&mut snapshot, 300.0);
+
+    let confirmation = confirm_alpha_liquidity(&signal, &snapshot);
+
+    assert!(!confirmation.confirmed);
+    assert!(
+        confirmation
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("R2S-ST-FAR needs secondary short flow confirmation"))
     );
 }
 
@@ -703,6 +1242,49 @@ fn blocks_long_alpha_when_liquidity_counterflow_or_spoofed() {
     );
     assert!(
         confirmation
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("spoof"))
+    );
+}
+
+#[test]
+fn confirms_high_score_regional_liquidity_even_when_wall_is_suspect_spoof() {
+    let signal = research_alpha_registry()
+        .evaluate_signal(&base_features())
+        .expect("alpha should match");
+    let mut snapshot = liquidity_snapshot(
+        DataConfidence::High,
+        true,
+        DepthPressure::Mixed,
+        CvdTrend::Up,
+        WallQuality::SuspectSpoof,
+    );
+    set_regional_liquidity(
+        &mut snapshot,
+        LiquiditySide::Below,
+        16_000_000.0,
+        2_000_000.0,
+    );
+
+    let confirmation = confirm_alpha_liquidity(&signal, &snapshot);
+
+    assert!(confirmation.confirmed);
+    assert!(confirmation.score >= signal.min_liquidity_score);
+    assert!(
+        confirmation
+            .notes
+            .iter()
+            .any(|note| note.contains("regional liquidity supports alpha"))
+    );
+    assert!(
+        confirmation
+            .notes
+            .iter()
+            .any(|note| note.contains("suspect spoof"))
+    );
+    assert!(
+        !confirmation
             .blockers
             .iter()
             .any(|blocker| blocker.contains("spoof"))

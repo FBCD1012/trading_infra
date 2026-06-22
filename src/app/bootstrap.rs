@@ -1,0 +1,172 @@
+use chrono::{TimeZone, Utc};
+use tracing::warn;
+
+use super::{App, market_data::initialize_live_window, warmup::closed_recent_seed};
+use crate::{
+    buffer::rolling::RollingBuffer,
+    config::Config,
+    exchange::binance_rest::BinanceRestClient,
+    state::classifier::{HealthStatus, HysteresisState},
+    strategy::liquidity_link::StrategyLiquidityLink,
+};
+
+impl App {
+    pub(super) async fn bootstrap(
+        config: Config,
+        liquidity_link: StrategyLiquidityLink,
+        quiet_startup: bool,
+    ) -> anyhow::Result<Self> {
+        let rest = BinanceRestClient::new();
+        if !quiet_startup {
+            println!("[bootstrap] fetching futures 1m seed...");
+        }
+        let seed_now = Utc::now();
+        let futures_seed = match rest
+            .fetch_continuous_klines(
+                &config.futures_pair,
+                &config.futures_contract_type,
+                "1m",
+                config.lookback.kline_1m.saturating_add(1),
+            )
+            .await
+        {
+            Ok(candles) => closed_recent_seed(candles, config.lookback.kline_1m, seed_now),
+            Err(err) => {
+                warn!("failed to seed futures 1m candles: {err:#}");
+                if !quiet_startup {
+                    println!(
+                        "[bootstrap] futures 1m seed unavailable; continuing in warming-up mode"
+                    );
+                }
+                Vec::new()
+            }
+        };
+        let (futures_seed_5m, futures_seed_15m, spot_seed, oi_seed, funding_points) =
+            if futures_seed.is_empty() {
+                if !quiet_startup {
+                    println!(
+                        "[bootstrap] skipping remaining REST seeds because primary futures seed failed"
+                    );
+                }
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
+            } else {
+                if !quiet_startup {
+                    println!("[bootstrap] fetching futures 5m seed...");
+                }
+                let futures_seed_5m = rest
+                    .fetch_continuous_klines(
+                        &config.futures_pair,
+                        &config.futures_contract_type,
+                        "5m",
+                        config.lookback.kline_5m.saturating_add(1),
+                    )
+                    .await
+                    .map(|candles| closed_recent_seed(candles, config.lookback.kline_5m, seed_now))
+                    .unwrap_or_default();
+                if !quiet_startup {
+                    println!("[bootstrap] fetching futures 15m seed...");
+                }
+                let futures_seed_15m = rest
+                    .fetch_continuous_klines(
+                        &config.futures_pair,
+                        &config.futures_contract_type,
+                        "15m",
+                        config.lookback.kline_15m.saturating_add(1),
+                    )
+                    .await
+                    .map(|candles| closed_recent_seed(candles, config.lookback.kline_15m, seed_now))
+                    .unwrap_or_default();
+                if !quiet_startup {
+                    println!("[bootstrap] fetching spot 1m seed...");
+                }
+                let spot_seed = rest
+                    .fetch_spot_klines(
+                        &config.spot_symbol,
+                        "1m",
+                        config.lookback.spot_1m.saturating_add(1),
+                    )
+                    .await
+                    .map(|candles| closed_recent_seed(candles, config.lookback.spot_1m, seed_now))
+                    .unwrap_or_default();
+                if !quiet_startup {
+                    println!("[bootstrap] fetching OI history...");
+                }
+                let oi_seed = rest
+                    .fetch_open_interest_hist(&config.futures_pair, "5m", config.lookback.oi_5m)
+                    .await
+                    .unwrap_or_default();
+                if !quiet_startup {
+                    println!("[bootstrap] fetching funding history...");
+                }
+                let funding_points = rest
+                    .fetch_funding_rate(&config.futures_pair, 21)
+                    .await
+                    .unwrap_or_default();
+                (
+                    futures_seed_5m,
+                    futures_seed_15m,
+                    spot_seed,
+                    oi_seed,
+                    funding_points,
+                )
+            };
+
+        let mut futures_1m = RollingBuffer::new(config.lookback.kline_1m);
+        for candle in futures_seed {
+            futures_1m.push(candle);
+        }
+        let mut futures_5m = RollingBuffer::new(config.lookback.kline_5m);
+        for candle in futures_seed_5m {
+            futures_5m.push(candle);
+        }
+        let mut futures_15m = RollingBuffer::new(config.lookback.kline_15m);
+        for candle in futures_seed_15m {
+            futures_15m.push(candle);
+        }
+        let mut spot_1m = RollingBuffer::new(config.lookback.spot_1m);
+        for candle in spot_seed {
+            spot_1m.push(candle);
+        }
+        let mut oi_points = RollingBuffer::new(config.lookback.oi_5m);
+        for point in oi_seed {
+            oi_points.push(point);
+        }
+
+        let current_time = futures_1m
+            .last()
+            .and_then(|c| Utc.timestamp_millis_opt(c.close_time).single())
+            .unwrap_or_else(Utc::now);
+        let oi_last_update = oi_points
+            .last()
+            .and_then(|p| Utc.timestamp_millis_opt(p.ts).single());
+        let (live_window, force_warming_up) =
+            initialize_live_window(&config, &futures_1m, current_time);
+
+        Ok(Self {
+            config,
+            rest,
+            futures_1m,
+            futures_5m,
+            futures_15m,
+            spot_1m,
+            oi_points,
+            _funding_points: funding_points,
+            liquidity_link,
+            live_window,
+            health: HealthStatus {
+                futures_last_update: current_time,
+                spot_last_update: current_time,
+                oi_last_update,
+                warming_up: force_warming_up,
+                ws_reconnecting: false,
+            },
+            hysteresis: HysteresisState::new(),
+            last_scan_key: None,
+            last_idle_display_minute: None,
+            pending_alpha_paper_settlements: Vec::new(),
+            alpha_paper_settled: 0,
+            alpha_paper_wins: 0,
+            quiet_startup,
+        })
+    }
+}

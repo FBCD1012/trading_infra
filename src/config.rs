@@ -48,12 +48,16 @@ pub struct AlphaRuleOverrideConfig {
 
 impl AlphaConfig {
     pub fn active_enabled(&self) -> Vec<String> {
-        if !self.live.is_empty() {
-            self.live.clone()
-        } else if !self.enabled.is_empty() {
+        if !self.enabled.is_empty() {
             self.enabled.clone()
         } else {
-            default_alpha_live()
+            let mut active = if self.live.is_empty() {
+                default_alpha_live()
+            } else {
+                self.live.clone()
+            };
+            active.extend(self.paper.iter().cloned());
+            dedup_alpha_labels(active)
         }
     }
 
@@ -226,7 +230,6 @@ fn default_alpha_paper_settlement_csv_path() -> String {
 
 fn default_alpha_live() -> Vec<String> {
     vec![
-        crate::alpha::AlphaRuleId::R2lHqPbDeep.label().to_string(),
         crate::alpha::AlphaRuleId::R2sHq.label().to_string(),
         crate::alpha::AlphaRuleId::R2sStFar.label().to_string(),
     ]
@@ -234,18 +237,37 @@ fn default_alpha_live() -> Vec<String> {
 
 fn default_alpha_paper() -> Vec<String> {
     vec![
-        crate::alpha::AlphaRuleId::R2lHqPbDeepConfirm
-            .label()
-            .to_string(),
+        crate::alpha::AlphaRuleId::E3rLong.label().to_string(),
+        crate::alpha::AlphaRuleId::E3rShort.label().to_string(),
     ]
 }
 
 fn default_alpha_research() -> Vec<String> {
     vec![
+        crate::alpha::AlphaRuleId::E3rLongPbConfirm
+            .label()
+            .to_string(),
+        crate::alpha::AlphaRuleId::E3rShortPbConfirm
+            .label()
+            .to_string(),
+        crate::alpha::AlphaRuleId::R2lHqPbDeep.label().to_string(),
+        crate::alpha::AlphaRuleId::R2lHqPbDeepConfirm
+            .label()
+            .to_string(),
         crate::alpha::AlphaRuleId::R2lStFar.label().to_string(),
         crate::alpha::AlphaRuleId::R2lPbDeep.label().to_string(),
         crate::alpha::AlphaRuleId::R2lHqStUpper.label().to_string(),
     ]
+}
+
+fn dedup_alpha_labels(labels: Vec<String>) -> Vec<String> {
+    let mut deduped = Vec::new();
+    for label in labels {
+        if !deduped.iter().any(|existing| existing == &label) {
+            deduped.push(label);
+        }
+    }
+    deduped
 }
 
 fn default_observation_latch_secs() -> i64 {
@@ -535,13 +557,13 @@ mod tests {
 
     #[test]
     fn default_alpha_config_enables_promoted_research_rules_only() {
-        let live = vec![
-            "R2L-HQ-PB-DEEP".to_string(),
-            "R2S-HQ".to_string(),
-            "R2S-ST-FAR".to_string(),
-        ];
-        let paper = vec!["R2L-HQ-PB-DEEP-CONFIRM".to_string()];
+        let live = vec!["R2S-HQ".to_string(), "R2S-ST-FAR".to_string()];
+        let paper = vec!["E3R-LONG".to_string(), "E3R-SHORT".to_string()];
         let research = vec![
+            "E3R-LONG-PB-CONFIRM".to_string(),
+            "E3R-SHORT-PB-CONFIRM".to_string(),
+            "R2L-HQ-PB-DEEP".to_string(),
+            "R2L-HQ-PB-DEEP-CONFIRM".to_string(),
             "R2L-ST-FAR".to_string(),
             "R2L-PB-DEEP".to_string(),
             "R2L-HQ-ST-UPPER".to_string(),
@@ -550,13 +572,24 @@ mod tests {
         assert_eq!(default_config.alpha.live, live);
         assert_eq!(default_config.alpha.paper, paper);
         assert_eq!(default_config.alpha.research, research);
-        assert_eq!(default_config.alpha.active_enabled(), live);
+        assert_eq!(
+            default_config.alpha.active_enabled(),
+            vec![
+                "R2S-HQ".to_string(),
+                "R2S-ST-FAR".to_string(),
+                "E3R-LONG".to_string(),
+                "E3R-SHORT".to_string()
+            ]
+        );
 
         let sample_config = Config::load("config.yaml").expect("config.yaml should load");
         assert_eq!(sample_config.alpha.live, live);
         assert_eq!(sample_config.alpha.paper, paper);
         assert_eq!(sample_config.alpha.research, research);
-        assert_eq!(sample_config.alpha.active_enabled(), live);
+        assert_eq!(
+            sample_config.alpha.active_enabled(),
+            default_config.alpha.active_enabled()
+        );
         let short = sample_config
             .alpha
             .rules

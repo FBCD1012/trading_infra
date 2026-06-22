@@ -49,6 +49,7 @@ pub fn build_engine_snapshot(
         &map,
         state.orderbook.as_ref(),
         &state.trade_buffer,
+        &state.liquidation_buffer,
         &state.depth_history,
         now,
     ));

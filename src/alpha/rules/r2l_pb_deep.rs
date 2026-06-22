@@ -1,6 +1,7 @@
 use crate::types::MarketDirection;
 
 use super::super::{
+    metadata::default_rule_config,
     rule::{
         AlphaContext, AlphaRule, AlphaRuleConfig, alpha_candidate, deep_pullback_reclaim,
         long_bias, matches_deep_pullback_long, unmatched_blockers,
@@ -20,7 +21,7 @@ impl R2lPbDeepRule {
 
 impl Default for R2lPbDeepRule {
     fn default() -> Self {
-        Self::new(AlphaRuleConfig::new(12.0, 10))
+        Self::new(default_rule_config(AlphaRuleId::R2lPbDeep))
     }
 }
 

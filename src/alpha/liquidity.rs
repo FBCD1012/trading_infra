@@ -1,3 +1,6 @@
+use crate::liquidity::domain::types::{
+    MonitorSnapshot, TickVolumeProfileSnapshot, VolumeProfilePosition,
+};
 use crate::{
     liquidity::service::contracts::LiquiditySnapshotPayloadV1,
     types::{
@@ -6,7 +9,7 @@ use crate::{
     },
 };
 
-use super::types::{AlphaLiquidityConfirmation, AlphaSignal};
+use super::types::{AlphaLiquidityConfirmation, AlphaRuleId, AlphaSignal};
 
 pub fn confirm_alpha_liquidity(
     signal: &AlphaSignal,
@@ -36,6 +39,8 @@ pub fn confirm_alpha_liquidity(
     let mut blockers = Vec::new();
     let mut notes = Vec::new();
     let mut score: i32 = 50;
+    let mut has_counter_cvd = false;
+    let mut has_counter_depth = false;
 
     if payload.data_confidence != DataConfidence::High {
         blockers.push(format!(
@@ -59,12 +64,14 @@ pub fn confirm_alpha_liquidity(
     match signal.direction {
         MarketDirection::Long => {
             if cvd_trend == Some(CvdTrend::Down) {
+                has_counter_cvd = true;
                 blockers.push("CVD is counter to long alpha".to_string());
                 score -= 18;
             } else if cvd_trend == Some(CvdTrend::Up) {
                 score += 10;
             }
             if depth_pressure == Some(DepthPressure::SellStrengthening) {
+                has_counter_depth = true;
                 blockers.push("depth pressure is sell strengthening".to_string());
                 score -= 15;
             } else if depth_pressure == Some(DepthPressure::BuyStrengthening) {
@@ -73,12 +80,14 @@ pub fn confirm_alpha_liquidity(
         }
         MarketDirection::Short => {
             if cvd_trend == Some(CvdTrend::Up) {
+                has_counter_cvd = true;
                 blockers.push("CVD is counter to short alpha".to_string());
                 score -= 18;
             } else if cvd_trend == Some(CvdTrend::Down) {
                 score += 10;
             }
             if depth_pressure == Some(DepthPressure::BuyStrengthening) {
+                has_counter_depth = true;
                 blockers.push("depth pressure is buy strengthening".to_string());
                 score -= 15;
             } else if depth_pressure == Some(DepthPressure::SellStrengthening) {
@@ -101,9 +110,48 @@ pub fn confirm_alpha_liquidity(
     } else {
         notes.push("regional liquidity neutral".to_string());
     }
+    let liquidation_score = liquidation_flow_support_score(
+        signal.direction,
+        monitor.and_then(|m| m.liquidation_flow.as_ref()),
+    );
+    if liquidation_score > 0 {
+        score += liquidation_score;
+        notes.push(format!(
+            "long liquidation supports short alpha +{liquidation_score}"
+        ));
+    } else if liquidation_score < 0 {
+        score += liquidation_score;
+        blockers.push("short liquidation flow counters short alpha".to_string());
+    }
+    let volume_profile_confirmation =
+        volume_profile_alpha_confirmation(signal.direction, effective_volume_profiles(monitor));
+    score += volume_profile_confirmation.score;
+    blockers.extend(volume_profile_confirmation.blockers);
+    notes.extend(volume_profile_confirmation.notes);
+    if signal.rule_id == AlphaRuleId::R2sStFar {
+        let secondary_short_flow_confirmations = r2s_st_far_secondary_short_flow_confirmations(
+            depth_pressure,
+            effective_volume_profiles(monitor),
+            liquidation_score,
+        );
+        if secondary_short_flow_confirmations == 0 {
+            blockers.push("R2S-ST-FAR needs secondary short flow confirmation".to_string());
+        } else {
+            notes.push(format!(
+                "R2S-ST-FAR secondary short flow confirmations={secondary_short_flow_confirmations}"
+            ));
+        }
+    }
     if supportive_wall_quality == Some(WallQuality::SuspectSpoof) {
-        blockers.push("supportive wall is suspect spoof".to_string());
         score -= 20;
+        if regional_support > 0 && !has_counter_cvd && !has_counter_depth {
+            notes.push(
+                "supportive wall is suspect spoof; downgraded but regional liquidity still valid"
+                    .to_string(),
+            );
+        } else {
+            blockers.push("supportive wall is suspect spoof".to_string());
+        }
     } else if matches!(
         supportive_wall_quality,
         Some(WallQuality::Confirmed | WallQuality::Absorbing | WallQuality::PossibleIceberg)
@@ -126,6 +174,192 @@ pub fn confirm_alpha_liquidity(
         blockers,
         notes,
     }
+}
+
+fn r2s_st_far_secondary_short_flow_confirmations(
+    depth_pressure: Option<DepthPressure>,
+    profiles: Vec<&TickVolumeProfileSnapshot>,
+    liquidation_score: i32,
+) -> u32 {
+    let mut confirmations = 0;
+    if depth_pressure == Some(DepthPressure::SellStrengthening) {
+        confirmations += 1;
+    }
+    if profiles
+        .iter()
+        .any(|profile| short_volume_profile_supports_continuation(profile))
+    {
+        confirmations += 1;
+    }
+    if liquidation_score > 0 {
+        confirmations += 1;
+    }
+    confirmations
+}
+
+fn short_volume_profile_supports_continuation(profile: &TickVolumeProfileSnapshot) -> bool {
+    if !profile.ready || profile.total_volume <= 0.0 {
+        return false;
+    }
+    volume_profile_supports_short(profile)
+}
+
+#[derive(Default)]
+struct VolumeProfileAlphaConfirmation {
+    score: i32,
+    blockers: Vec<String>,
+    notes: Vec<String>,
+}
+
+fn effective_volume_profiles(monitor: Option<&MonitorSnapshot>) -> Vec<&TickVolumeProfileSnapshot> {
+    let Some(monitor) = monitor else {
+        return Vec::new();
+    };
+    if !monitor.volume_profiles.is_empty() {
+        return monitor.volume_profiles.iter().collect();
+    }
+    monitor.tick_volume_profile.as_ref().into_iter().collect()
+}
+
+fn volume_profile_alpha_confirmation(
+    direction: MarketDirection,
+    profiles: Vec<&TickVolumeProfileSnapshot>,
+) -> VolumeProfileAlphaConfirmation {
+    if profiles.is_empty() || direction == MarketDirection::Range {
+        return VolumeProfileAlphaConfirmation::default();
+    }
+
+    let mut support_count = 0;
+    let mut counter_count = 0;
+    for profile in profiles
+        .into_iter()
+        .filter(|profile| volume_profile_usable_for_alpha(profile))
+        .filter(|profile| matches!(profile.window_secs, 600 | 3_600))
+    {
+        match direction {
+            MarketDirection::Short => {
+                if volume_profile_supports_short(profile) {
+                    support_count += 1;
+                }
+                if volume_profile_counters_short(profile) {
+                    counter_count += 1;
+                }
+            }
+            MarketDirection::Long => {
+                if volume_profile_supports_long(profile) {
+                    support_count += 1;
+                }
+                if volume_profile_counters_long(profile) {
+                    counter_count += 1;
+                }
+            }
+            MarketDirection::Range => {}
+        }
+    }
+
+    let mut confirmation = VolumeProfileAlphaConfirmation::default();
+    if counter_count > 0 && support_count == 0 {
+        confirmation.score -= 18;
+        confirmation.blockers.push(format!(
+            "volume profile counters {} alpha",
+            direction_label(direction)
+        ));
+        return confirmation;
+    }
+    if support_count > 0 {
+        let score = if support_count >= 2 { 12 } else { 8 };
+        confirmation.score += score;
+        confirmation.notes.push(format!(
+            "volume profile supports {} alpha +{score}",
+            direction_label(direction)
+        ));
+    }
+    confirmation
+}
+
+fn volume_profile_usable_for_alpha(profile: &TickVolumeProfileSnapshot) -> bool {
+    profile.ready
+        && profile.total_volume > 0.0
+        && profile.trade_count >= 100
+        && profile.coverage_secs >= profile.window_secs.min(600) / 2
+}
+
+fn volume_profile_supports_short(profile: &TickVolumeProfileSnapshot) -> bool {
+    let sell_delta = profile.delta_volume <= -(profile.total_volume * 0.03);
+    let has_lower_lvn_space = profile.nearest_lower_lvn.is_some();
+    let value_area_setup = matches!(
+        profile.current_position,
+        VolumeProfilePosition::AboveValueArea | VolumeProfilePosition::InsideValueArea
+    );
+    sell_delta && has_lower_lvn_space && value_area_setup
+}
+
+fn volume_profile_counters_short(profile: &TickVolumeProfileSnapshot) -> bool {
+    let buy_delta = profile.delta_volume >= profile.total_volume * 0.03;
+    buy_delta && profile.current_position == VolumeProfilePosition::BelowValueArea
+}
+
+fn volume_profile_supports_long(profile: &TickVolumeProfileSnapshot) -> bool {
+    let buy_delta = profile.delta_volume >= profile.total_volume * 0.03;
+    let has_upper_lvn_space = profile.nearest_upper_lvn.is_some();
+    let value_area_setup = matches!(
+        profile.current_position,
+        VolumeProfilePosition::BelowValueArea | VolumeProfilePosition::InsideValueArea
+    );
+    buy_delta && has_upper_lvn_space && value_area_setup
+}
+
+fn volume_profile_counters_long(profile: &TickVolumeProfileSnapshot) -> bool {
+    let sell_delta = profile.delta_volume <= -(profile.total_volume * 0.03);
+    sell_delta && profile.current_position == VolumeProfilePosition::AboveValueArea
+}
+
+fn direction_label(direction: MarketDirection) -> &'static str {
+    match direction {
+        MarketDirection::Long => "long",
+        MarketDirection::Short => "short",
+        MarketDirection::Range => "range",
+    }
+}
+
+fn liquidation_flow_support_score(
+    direction: MarketDirection,
+    flow: Option<&crate::liquidity::domain::types::LiquidationFlowSummary>,
+) -> i32 {
+    if direction != MarketDirection::Short {
+        return 0;
+    }
+    let Some(flow) = flow else {
+        return 0;
+    };
+    let one_minute_short_squeeze = flow.window_1m.short_liq_usdt >= 75_000.0
+        && flow.window_1m.net_long_minus_short_usdt <= -35_000.0;
+    let five_minute_short_squeeze = flow.window_5m.short_liq_usdt >= 350_000.0
+        && flow.window_5m.net_long_minus_short_usdt <= -75_000.0;
+    if one_minute_short_squeeze || five_minute_short_squeeze {
+        return -25;
+    }
+
+    let mut score = 0;
+    if flow.window_1m.long_liq_usdt >= 100_000.0
+        && flow.window_1m.net_long_minus_short_usdt >= 50_000.0
+    {
+        score += 8;
+    } else if flow.window_1m.long_liq_usdt >= 25_000.0
+        && flow.window_1m.net_long_minus_short_usdt >= 15_000.0
+    {
+        score += 4;
+    }
+    if flow.window_5m.long_liq_usdt >= 500_000.0
+        && flow.window_5m.net_long_minus_short_usdt >= 100_000.0
+    {
+        score += 7;
+    } else if flow.window_5m.long_liq_usdt >= 120_000.0
+        && flow.window_5m.net_long_minus_short_usdt >= 50_000.0
+    {
+        score += 5;
+    }
+    score
 }
 
 fn regional_liquidity_support_score(

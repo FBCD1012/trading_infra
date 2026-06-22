@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Duration, Utc};
 
 use crate::{
@@ -6,8 +8,10 @@ use crate::{
     liquidity::{
         domain::types::{
             AbsorptionSignal, CvdTrend, DataConfidence, DepthBandTrend, DepthPressure,
-            LiquidityMap, LiquiditySide, MonitorSnapshot, OrderBookStatus, PriceVolumeRelation,
-            SpoofRisk, TradeFlowSummary, TradeWindowFlow, WallEventSummary, WallQuality,
+            LiquidationFlowSummary, LiquidationWindowFlow, LiquidityMap, LiquiditySide,
+            MonitorSnapshot, OrderBookStatus, PriceVolumeRelation, SpoofRisk,
+            TickVolumeProfileSnapshot, TradeFlowSummary, TradeWindowFlow, VolumeProfileNode,
+            VolumeProfilePosition, WallEventSummary, WallQuality,
         },
         orderbook::OrderBook,
     },
@@ -33,11 +37,26 @@ pub struct DepthSample {
     pub ask_10_notional: f64,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiquidationSample {
+    pub ts: DateTime<Utc>,
+    pub symbol: String,
+    pub side: String,
+    pub quantity: f64,
+    pub avg_price: f64,
+    pub notional_usdt: f64,
+    pub is_long_liquidation: bool,
+    pub exchange_event_time: Option<DateTime<Utc>>,
+    pub transaction_time: Option<DateTime<Utc>>,
+    pub local_received_at: DateTime<Utc>,
+}
+
 pub fn build_monitor_snapshot(
     config: &Config,
     map: &LiquidityMap,
     orderbook: Option<&OrderBook>,
     trade_buffer: &RollingBuffer<AggTradeSample>,
+    liquidation_buffer: &RollingBuffer<LiquidationSample>,
     depth_history: &RollingBuffer<DepthSample>,
     now: DateTime<Utc>,
 ) -> MonitorSnapshot {
@@ -48,6 +67,9 @@ pub fn build_monitor_snapshot(
         now,
         Duration::milliseconds(config.liquidity.agg_trade_ws_idle_timeout_ms as i64),
     );
+    let liquidation_flow = build_liquidation_flow_summary(liquidation_buffer, now);
+    let volume_profiles = build_tick_volume_profiles(trade_buffer, now, map.current_price);
+    let tick_volume_profile = volume_profiles.first().cloned();
     let depth_bands = build_depth_band_trends(depth_history, now);
     let depth_pressure = classify_depth_pressure(&depth_bands);
     let wall_events = build_wall_events(config, map, trade_buffer, now);
@@ -57,9 +79,242 @@ pub fn build_monitor_snapshot(
         data_confidence,
         orderbook_age_ms,
         trade_flow,
+        tick_volume_profile,
+        volume_profiles,
+        liquidation_flow,
         depth_bands,
         depth_pressure,
         wall_events,
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct VolumeBucket {
+    volume: f64,
+    buy_volume: f64,
+    sell_volume: f64,
+}
+
+pub fn build_tick_volume_profiles(
+    trades: &RollingBuffer<AggTradeSample>,
+    now: DateTime<Utc>,
+    current_price: f64,
+) -> Vec<TickVolumeProfileSnapshot> {
+    [600, 3_600, 14_400, 86_400]
+        .into_iter()
+        .filter_map(|window_secs| {
+            build_tick_volume_profile(trades, now, current_price, window_secs, 5.0, 0.70, 5)
+        })
+        .collect()
+}
+
+pub fn build_tick_volume_profile(
+    trades: &RollingBuffer<AggTradeSample>,
+    now: DateTime<Utc>,
+    current_price: f64,
+    window_secs: u64,
+    bucket_bps: f64,
+    value_area_pct: f64,
+    top_nodes: usize,
+) -> Option<TickVolumeProfileSnapshot> {
+    if trades.is_empty()
+        || current_price <= 0.0
+        || bucket_bps <= 0.0
+        || window_secs == 0
+        || top_nodes == 0
+    {
+        return None;
+    }
+    let bucket_size = current_price * bucket_bps / 10_000.0;
+    if bucket_size <= f64::EPSILON || !bucket_size.is_finite() {
+        return None;
+    }
+
+    let cutoff = now - Duration::seconds(window_secs as i64);
+    let mut buckets: BTreeMap<i64, VolumeBucket> = BTreeMap::new();
+    let mut trade_count = 0usize;
+    let mut oldest_included_trade = None;
+    for trade in trades.iter().rev() {
+        if trade.ts < cutoff {
+            break;
+        }
+        if trade.price <= 0.0 || trade.quantity <= 0.0 {
+            continue;
+        }
+        trade_count += 1;
+        oldest_included_trade = Some(trade.ts);
+        let bucket_key = (trade.price / bucket_size).floor() as i64;
+        let bucket = buckets.entry(bucket_key).or_default();
+        bucket.volume += trade.quantity;
+        if trade.aggressive_buy {
+            bucket.buy_volume += trade.quantity;
+        } else {
+            bucket.sell_volume += trade.quantity;
+        }
+    }
+    if buckets.is_empty() {
+        return None;
+    }
+
+    let mut nodes: Vec<VolumeProfileNode> = buckets
+        .iter()
+        .map(|(bucket, volume)| volume_profile_node(*bucket, *volume, bucket_size, current_price))
+        .collect();
+    nodes.sort_by(|a, b| b.volume.total_cmp(&a.volume));
+    let poc_price = nodes.first().map(|node| node.price);
+    let total_volume = nodes.iter().map(|node| node.volume).sum::<f64>();
+    let buy_volume = nodes.iter().map(|node| node.buy_volume).sum::<f64>();
+    let sell_volume = nodes.iter().map(|node| node.sell_volume).sum::<f64>();
+    let delta_volume = buy_volume - sell_volume;
+    let (value_area_low, value_area_high) =
+        value_area_bounds(&nodes, total_volume, value_area_pct.clamp(0.0, 1.0));
+
+    let mut by_price = nodes.clone();
+    by_price.sort_by(|a, b| a.price.total_cmp(&b.price));
+    let nearest_upper_hvn = nearest_node(&nodes, current_price, true);
+    let nearest_lower_hvn = nearest_node(&nodes, current_price, false);
+    let nearest_upper_lvn = nearest_low_volume_node(&by_price, current_price, true, top_nodes);
+    let nearest_lower_lvn = nearest_low_volume_node(&by_price, current_price, false, top_nodes);
+
+    let buy_poc_price = nodes
+        .iter()
+        .max_by(|a, b| a.buy_volume.total_cmp(&b.buy_volume))
+        .map(|node| node.price);
+    let sell_poc_price = nodes
+        .iter()
+        .max_by(|a, b| a.sell_volume.total_cmp(&b.sell_volume))
+        .map(|node| node.price);
+    let delta_poc_price = nodes
+        .iter()
+        .max_by(|a, b| a.delta_volume.abs().total_cmp(&b.delta_volume.abs()))
+        .map(|node| node.price);
+
+    Some(TickVolumeProfileSnapshot {
+        ready: trade_count > 0,
+        window_secs,
+        coverage_secs: oldest_included_trade
+            .map(|oldest| (now - oldest).num_seconds().max(0) as u64)
+            .unwrap_or(0),
+        bucket_size,
+        trade_count,
+        total_volume,
+        buy_volume,
+        sell_volume,
+        delta_volume,
+        poc_price,
+        value_area_high,
+        value_area_low,
+        nearest_upper_hvn,
+        nearest_lower_hvn,
+        nearest_upper_lvn,
+        nearest_lower_lvn,
+        buy_poc_price,
+        sell_poc_price,
+        delta_poc_price,
+        current_position: classify_volume_profile_position(
+            current_price,
+            value_area_low,
+            value_area_high,
+        ),
+    })
+}
+
+fn volume_profile_node(
+    bucket: i64,
+    volume: VolumeBucket,
+    bucket_size: f64,
+    current_price: f64,
+) -> VolumeProfileNode {
+    let price = bucket as f64 * bucket_size;
+    VolumeProfileNode {
+        price,
+        volume: volume.volume,
+        buy_volume: volume.buy_volume,
+        sell_volume: volume.sell_volume,
+        delta_volume: volume.buy_volume - volume.sell_volume,
+        distance_bps: distance_bps(price, current_price),
+    }
+}
+
+fn value_area_bounds(
+    nodes_by_volume_desc: &[VolumeProfileNode],
+    total_volume: f64,
+    value_area_pct: f64,
+) -> (Option<f64>, Option<f64>) {
+    if nodes_by_volume_desc.is_empty() || total_volume <= 0.0 {
+        return (None, None);
+    }
+    let target = total_volume * value_area_pct;
+    let mut covered = 0.0;
+    let mut low = f64::MAX;
+    let mut high = f64::MIN;
+    for node in nodes_by_volume_desc {
+        covered += node.volume;
+        low = low.min(node.price);
+        high = high.max(node.price);
+        if covered >= target {
+            break;
+        }
+    }
+    (Some(low), Some(high))
+}
+
+fn nearest_node(
+    nodes_by_volume_desc: &[VolumeProfileNode],
+    current_price: f64,
+    above_or_equal: bool,
+) -> Option<VolumeProfileNode> {
+    nodes_by_volume_desc
+        .iter()
+        .filter(|node| {
+            if above_or_equal {
+                node.price >= current_price
+            } else {
+                node.price < current_price
+            }
+        })
+        .min_by(|a, b| a.distance_bps.total_cmp(&b.distance_bps))
+        .cloned()
+}
+
+fn nearest_low_volume_node(
+    nodes_by_price: &[VolumeProfileNode],
+    current_price: f64,
+    above_or_equal: bool,
+    limit: usize,
+) -> Option<VolumeProfileNode> {
+    let mut candidates: Vec<_> = nodes_by_price
+        .iter()
+        .filter(|node| {
+            if above_or_equal {
+                node.price >= current_price
+            } else {
+                node.price < current_price
+            }
+        })
+        .cloned()
+        .collect();
+    candidates.sort_by(|a, b| a.distance_bps.total_cmp(&b.distance_bps));
+    candidates
+        .into_iter()
+        .take(limit)
+        .min_by(|a, b| a.volume.total_cmp(&b.volume))
+}
+
+fn classify_volume_profile_position(
+    current_price: f64,
+    value_area_low: Option<f64>,
+    value_area_high: Option<f64>,
+) -> VolumeProfilePosition {
+    let (Some(low), Some(high)) = (value_area_low, value_area_high) else {
+        return VolumeProfilePosition::Unknown;
+    };
+    if current_price < low {
+        VolumeProfilePosition::BelowValueArea
+    } else if current_price > high {
+        VolumeProfilePosition::AboveValueArea
+    } else {
+        VolumeProfilePosition::InsideValueArea
     }
 }
 
@@ -162,6 +417,69 @@ fn price_change_bps(
         return None;
     }
     Some((latest.price / base.price - 1.0) * 10_000.0)
+}
+
+pub fn build_liquidation_flow_summary(
+    liquidations: &RollingBuffer<LiquidationSample>,
+    now: DateTime<Utc>,
+) -> Option<LiquidationFlowSummary> {
+    let latest = liquidations
+        .iter()
+        .max_by_key(|liquidation| liquidation.local_received_at)?;
+    let window_1m = summarize_liquidation_window(liquidations, now, 60);
+    let window_5m = summarize_liquidation_window(liquidations, now, 300);
+    let largest_liq_usdt_5m = largest_liquidation_notional(liquidations, now, 300);
+
+    Some(LiquidationFlowSummary {
+        window_1m,
+        window_5m,
+        largest_liq_usdt_5m,
+        last_side: Some(latest.side.clone()),
+        last_notional_usdt: Some(latest.notional_usdt),
+        last_age_ms: Some((now - latest.local_received_at).num_milliseconds().max(0)),
+    })
+}
+
+fn summarize_liquidation_window(
+    liquidations: &RollingBuffer<LiquidationSample>,
+    now: DateTime<Utc>,
+    window_secs: i64,
+) -> LiquidationWindowFlow {
+    let cutoff = now - Duration::seconds(window_secs);
+    let mut long_liq_usdt = 0.0;
+    let mut short_liq_usdt = 0.0;
+    let mut event_count = 0usize;
+    for liquidation in liquidations.iter().rev() {
+        if liquidation.ts < cutoff {
+            continue;
+        }
+        event_count += 1;
+        if liquidation.is_long_liquidation {
+            long_liq_usdt += liquidation.notional_usdt;
+        } else {
+            short_liq_usdt += liquidation.notional_usdt;
+        }
+    }
+    LiquidationWindowFlow {
+        long_liq_usdt,
+        short_liq_usdt,
+        net_long_minus_short_usdt: long_liq_usdt - short_liq_usdt,
+        event_count,
+    }
+}
+
+fn largest_liquidation_notional(
+    liquidations: &RollingBuffer<LiquidationSample>,
+    now: DateTime<Utc>,
+    window_secs: i64,
+) -> f64 {
+    let cutoff = now - Duration::seconds(window_secs);
+    liquidations
+        .iter()
+        .rev()
+        .filter(|liquidation| liquidation.ts >= cutoff)
+        .map(|liquidation| liquidation.notional_usdt)
+        .fold(0.0, f64::max)
 }
 
 fn classify_cvd_trend(delta_10s: f64, delta_60s: f64) -> CvdTrend {
@@ -466,13 +784,17 @@ fn distance_bps(target: f64, current: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{AggTradeSample, DepthSample, build_trade_flow_summary, classify_wall_quality};
+    use super::{
+        AggTradeSample, DepthSample, LiquidationSample, build_liquidation_flow_summary,
+        build_tick_volume_profile, build_tick_volume_profiles, build_trade_flow_summary,
+        classify_wall_quality,
+    };
     use crate::buffer::rolling::RollingBuffer;
     use crate::config::Config;
     use crate::liquidity::domain::types::{
         AbsorptionSignal, LiquiditySide, LiquiditySource, LiquidityWallSnapshot,
         NeighborhoodBandProfile, SpoofRisk, StructureLiquidityProfile, SweepRisk,
-        WallPersistenceState, WallQuality,
+        VolumeProfilePosition, WallPersistenceState, WallQuality,
     };
     use chrono::{Duration, Utc};
 
@@ -513,6 +835,93 @@ mod tests {
         assert_eq!(summary.window_10s.aggressive_buy_qty, 5.0);
         assert_eq!(summary.window_10s.aggressive_sell_qty, 1.0);
         assert!(summary.price_change_10s_bps.expect("bps") > 0.0);
+    }
+
+    #[test]
+    fn builds_tick_volume_profile_from_recent_agg_trades() {
+        let now = Utc::now();
+        let mut trades = RollingBuffer::new(16);
+        for (offset, price, qty, aggressive_buy) in [
+            (50, 100.1, 2.0, true),
+            (45, 100.2, 3.0, true),
+            (40, 100.2, 5.0, false),
+            (35, 101.0, 1.0, false),
+            (30, 99.4, 4.0, true),
+            (20, 98.8, 1.0, false),
+        ] {
+            trades.push(AggTradeSample {
+                ts: now - Duration::seconds(offset),
+                price,
+                quantity: qty,
+                aggressive_buy,
+                exchange_event_time: None,
+                transaction_time: None,
+                local_received_at: now - Duration::seconds(offset),
+            });
+        }
+
+        let profile = build_tick_volume_profile(&trades, now, 100.0, 60, 50.0, 0.70, 3)
+            .expect("profile should be built from recent trades");
+
+        assert!(profile.ready);
+        assert_eq!(profile.window_secs, 60);
+        assert_eq!(profile.coverage_secs, 50);
+        assert_eq!(profile.trade_count, 6);
+        assert_eq!(profile.poc_price, Some(100.0));
+        assert_eq!(profile.buy_poc_price, Some(100.0));
+        assert_eq!(profile.sell_poc_price, Some(100.0));
+        assert_eq!(profile.delta_poc_price, Some(99.0));
+        assert_eq!(
+            profile.nearest_upper_hvn.as_ref().map(|node| node.price),
+            Some(100.0)
+        );
+        assert_eq!(
+            profile.nearest_lower_hvn.as_ref().map(|node| node.price),
+            Some(99.0)
+        );
+        assert!(profile.buy_volume > 0.0);
+        assert!(profile.sell_volume > 0.0);
+        assert_eq!(
+            profile.current_position,
+            VolumeProfilePosition::InsideValueArea
+        );
+    }
+
+    #[test]
+    fn builds_multi_window_tick_volume_profiles_from_agg_trades() {
+        let now = Utc::now();
+        let mut trades = RollingBuffer::new(16);
+        for (offset, price, qty, aggressive_buy) in [
+            (10_000, 99.0, 7.0, false),
+            (2_000, 101.0, 5.0, true),
+            (500, 100.5, 3.0, false),
+            (60, 100.0, 2.0, true),
+        ] {
+            trades.push(AggTradeSample {
+                ts: now - Duration::seconds(offset),
+                price,
+                quantity: qty,
+                aggressive_buy,
+                exchange_event_time: None,
+                transaction_time: None,
+                local_received_at: now - Duration::seconds(offset),
+            });
+        }
+
+        let profiles = build_tick_volume_profiles(&trades, now, 100.0);
+
+        assert_eq!(
+            profiles
+                .iter()
+                .map(|profile| profile.window_secs)
+                .collect::<Vec<_>>(),
+            vec![600, 3_600, 14_400, 86_400]
+        );
+        assert_eq!(profiles[0].trade_count, 2);
+        assert_eq!(profiles[1].trade_count, 3);
+        assert_eq!(profiles[2].trade_count, 4);
+        assert_eq!(profiles[3].trade_count, 4);
+        assert_eq!(profiles[3].coverage_secs, 10_000);
     }
 
     #[test]
@@ -588,6 +997,60 @@ mod tests {
         assert_eq!(decision.quality, WallQuality::Absorbing);
         assert_eq!(decision.spoof_risk, SpoofRisk::Low);
         assert_eq!(decision.absorption_signal, AbsorptionSignal::Strong);
+    }
+
+    #[test]
+    fn computes_liquidation_flow_windows() {
+        let now = Utc::now();
+        let mut liquidations = RollingBuffer::new(16);
+        liquidations.push(LiquidationSample {
+            ts: now - Duration::seconds(20),
+            symbol: "BTCUSDT".to_string(),
+            side: "SELL".to_string(),
+            quantity: 1.0,
+            avg_price: 64_000.0,
+            notional_usdt: 64_000.0,
+            is_long_liquidation: true,
+            exchange_event_time: Some(now - Duration::seconds(20)),
+            transaction_time: Some(now - Duration::seconds(20)),
+            local_received_at: now - Duration::seconds(20),
+        });
+        liquidations.push(LiquidationSample {
+            ts: now - Duration::seconds(40),
+            symbol: "BTCUSDT".to_string(),
+            side: "BUY".to_string(),
+            quantity: 0.5,
+            avg_price: 64_000.0,
+            notional_usdt: 32_000.0,
+            is_long_liquidation: false,
+            exchange_event_time: Some(now - Duration::seconds(40)),
+            transaction_time: Some(now - Duration::seconds(40)),
+            local_received_at: now - Duration::seconds(40),
+        });
+        liquidations.push(LiquidationSample {
+            ts: now - Duration::seconds(90),
+            symbol: "BTCUSDT".to_string(),
+            side: "SELL".to_string(),
+            quantity: 2.0,
+            avg_price: 64_000.0,
+            notional_usdt: 128_000.0,
+            is_long_liquidation: true,
+            exchange_event_time: Some(now - Duration::seconds(90)),
+            transaction_time: Some(now - Duration::seconds(90)),
+            local_received_at: now - Duration::seconds(90),
+        });
+
+        let flow = build_liquidation_flow_summary(&liquidations, now)
+            .expect("recent liquidation flow should summarize");
+
+        assert_eq!(flow.window_1m.long_liq_usdt, 64_000.0);
+        assert_eq!(flow.window_1m.short_liq_usdt, 32_000.0);
+        assert_eq!(flow.window_1m.net_long_minus_short_usdt, 32_000.0);
+        assert_eq!(flow.window_5m.long_liq_usdt, 192_000.0);
+        assert_eq!(flow.window_5m.short_liq_usdt, 32_000.0);
+        assert_eq!(flow.largest_liq_usdt_5m, 128_000.0);
+        assert_eq!(flow.last_side.as_deref(), Some("SELL"));
+        assert_eq!(flow.last_age_ms, Some(20_000));
     }
 
     fn profile_with_wall(wall: LiquidityWallSnapshot) -> StructureLiquidityProfile {

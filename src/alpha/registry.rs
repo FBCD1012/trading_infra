@@ -9,8 +9,10 @@ use crate::{
 
 use super::{
     liquidity::confirm_alpha_liquidity,
+    metadata::{AlphaRuleMetadata, default_rule_config},
     rule::{AlphaContext, AlphaRule, AlphaRuleConfig, apply_liquidity_expectancy},
     rules::{
+        E3rLongPbConfirmRule, E3rLongRule, E3rShortPbConfirmRule, E3rShortRule,
         R2lHqPbDeepConfirmRule, R2lHqPbDeepRule, R2lHqStUpperRule, R2lPbDeepRule, R2lStFarRule,
         R2sHqRule, R2sStFarRule,
     },
@@ -56,6 +58,10 @@ impl AlphaRegistry {
 
     pub fn rule_ids(&self) -> Vec<AlphaRuleId> {
         self.rules.iter().map(|rule| rule.id()).collect()
+    }
+
+    pub fn rule_metadata(&self) -> Vec<AlphaRuleMetadata> {
+        self.rules.iter().map(|rule| rule.metadata()).collect()
     }
 
     pub fn evaluate_candidates(&self, features: &FeatureSnapshot) -> Vec<AlphaCandidate> {
@@ -144,6 +150,10 @@ fn select_alpha_signal(candidates: Vec<AlphaCandidate>) -> Option<AlphaSignal> {
 
 fn build_rule(rule_id: AlphaRuleId, config: AlphaRuleConfig) -> Option<Box<dyn AlphaRule>> {
     let rule: Box<dyn AlphaRule> = match rule_id {
+        AlphaRuleId::E3rLong => Box::new(E3rLongRule::new(config)),
+        AlphaRuleId::E3rLongPbConfirm => Box::new(E3rLongPbConfirmRule::new(config)),
+        AlphaRuleId::E3rShort => Box::new(E3rShortRule::new(config)),
+        AlphaRuleId::E3rShortPbConfirm => Box::new(E3rShortPbConfirmRule::new(config)),
         AlphaRuleId::R2lHqPbDeep => Box::new(R2lHqPbDeepRule::new(config)),
         AlphaRuleId::R2lHqPbDeepConfirm => Box::new(R2lHqPbDeepConfirmRule::new(config)),
         AlphaRuleId::R2lHqStUpper => Box::new(R2lHqStUpperRule::new(config)),
@@ -153,18 +163,6 @@ fn build_rule(rule_id: AlphaRuleId, config: AlphaRuleConfig) -> Option<Box<dyn A
         AlphaRuleId::R2sStFar => Box::new(R2sStFarRule::new(config)),
     };
     Some(rule)
-}
-
-fn default_rule_config(rule_id: AlphaRuleId) -> AlphaRuleConfig {
-    match rule_id {
-        AlphaRuleId::R2lHqPbDeep => AlphaRuleConfig::new(13.0, 10),
-        AlphaRuleId::R2lHqPbDeepConfirm => AlphaRuleConfig::new(13.0, 10),
-        AlphaRuleId::R2lHqStUpper => AlphaRuleConfig::new(13.0, 15),
-        AlphaRuleId::R2lPbDeep => AlphaRuleConfig::new(12.0, 10),
-        AlphaRuleId::R2lStFar => AlphaRuleConfig::new(13.0, 10),
-        AlphaRuleId::R2sHq => AlphaRuleConfig::new(12.0, 10),
-        AlphaRuleId::R2sStFar => AlphaRuleConfig::new(8.0, 10),
-    }
 }
 
 pub fn default_alpha_rule_labels() -> Vec<&'static str> {

@@ -689,8 +689,13 @@ fn format_trade_flow_section(map: &LiquidityMap) -> String {
     else {
         return "数据不足，暂不判定成交流。".to_string();
     };
+    let volume_profile = map
+        .monitor
+        .as_ref()
+        .map(format_tick_volume_profiles)
+        .unwrap_or_else(|| "VP=暂无".to_string());
     format!(
-        "10秒：主动买={}  主动卖={}  净流={}\n60秒：主动买={}  主动卖={}  净流={}\nCVD={}  价量关系={}",
+        "10秒：主动买={}  主动卖={}  净流={}\n60秒：主动买={}  主动卖={}  净流={}\nCVD={}  价量关系={}\n清算流={}\n{}",
         format_btc(flow.window_10s.aggressive_buy_qty),
         format_btc(flow.window_10s.aggressive_sell_qty),
         format_signed_btc(flow.window_10s.net_qty),
@@ -699,7 +704,130 @@ fn format_trade_flow_section(map: &LiquidityMap) -> String {
         format_signed_btc(flow.window_60s.net_qty),
         format_cvd_trend(flow.cvd_trend),
         format_price_volume_relation(flow.price_volume_relation),
+        map.monitor
+            .as_ref()
+            .and_then(|monitor| monitor.liquidation_flow.as_ref())
+            .map(format_liquidation_flow)
+            .unwrap_or_else(|| "暂无".to_string()),
+        volume_profile,
     )
+}
+
+fn format_tick_volume_profile(
+    profile: &crate::liquidity::domain::types::TickVolumeProfileSnapshot,
+) -> String {
+    format!(
+        "VP({})：POC={} VA={}~{} delta={}  上HVN={} 下HVN={} 上LVN={} 下LVN={}  位置={}",
+        volume_profile_window_label(profile),
+        optional_price(profile.poc_price),
+        optional_price(profile.value_area_low),
+        optional_price(profile.value_area_high),
+        format_signed_btc(profile.delta_volume),
+        format_volume_node(profile.nearest_upper_hvn.as_ref()),
+        format_volume_node(profile.nearest_lower_hvn.as_ref()),
+        format_volume_node(profile.nearest_upper_lvn.as_ref()),
+        format_volume_node(profile.nearest_lower_lvn.as_ref()),
+        format_volume_profile_position(profile.current_position),
+    )
+}
+
+fn volume_profile_window_label(
+    profile: &crate::liquidity::domain::types::TickVolumeProfileSnapshot,
+) -> String {
+    let base = match profile.window_secs {
+        600 => "10m",
+        3_600 => "1h",
+        14_400 => "4h",
+        86_400 => "24h",
+        _ => "VP",
+    };
+    if profile.coverage_secs + 60 < profile.window_secs {
+        format!(
+            "{base}/覆盖{}",
+            format_profile_duration(profile.coverage_secs)
+        )
+    } else {
+        base.to_string()
+    }
+}
+
+fn format_profile_duration(seconds: u64) -> String {
+    if seconds >= 3_600 {
+        format!("{:.1}h", seconds as f64 / 3_600.0)
+    } else {
+        format!("{}m", seconds / 60)
+    }
+}
+
+fn format_tick_volume_profiles(
+    monitor: &crate::liquidity::domain::types::MonitorSnapshot,
+) -> String {
+    if !monitor.volume_profiles.is_empty() {
+        return monitor
+            .volume_profiles
+            .iter()
+            .map(format_tick_volume_profile)
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    monitor
+        .tick_volume_profile
+        .as_ref()
+        .map(format_tick_volume_profile)
+        .unwrap_or_else(|| "VP=暂无".to_string())
+}
+
+fn format_volume_node(node: Option<&crate::liquidity::domain::types::VolumeProfileNode>) -> String {
+    node.map(|node| format!("{:.2}/{}", node.price, format_btc(node.volume)))
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn format_volume_profile_position(
+    position: crate::liquidity::domain::types::VolumeProfilePosition,
+) -> &'static str {
+    match position {
+        crate::liquidity::domain::types::VolumeProfilePosition::BelowValueArea => "价值区下方",
+        crate::liquidity::domain::types::VolumeProfilePosition::InsideValueArea => "价值区内",
+        crate::liquidity::domain::types::VolumeProfilePosition::AboveValueArea => "价值区上方",
+        crate::liquidity::domain::types::VolumeProfilePosition::Unknown => "未知",
+    }
+}
+
+fn format_liquidation_flow(
+    flow: &crate::liquidity::domain::types::LiquidationFlowSummary,
+) -> String {
+    format!(
+        "1m多爆={} 1m空爆={} net={}；5m多爆={} 5m空爆={} 最大单={} last={} age={}ms",
+        format_usdt(flow.window_1m.long_liq_usdt),
+        format_usdt(flow.window_1m.short_liq_usdt),
+        format_signed_usdt(flow.window_1m.net_long_minus_short_usdt),
+        format_usdt(flow.window_5m.long_liq_usdt),
+        format_usdt(flow.window_5m.short_liq_usdt),
+        format_usdt(flow.largest_liq_usdt_5m),
+        flow.last_side.as_deref().unwrap_or("-"),
+        flow.last_age_ms
+            .map(|age| age.to_string())
+            .unwrap_or_else(|| "-".to_string())
+    )
+}
+
+fn format_usdt(value: f64) -> String {
+    let abs = value.abs();
+    if abs >= 1_000_000.0 {
+        format!("{:.2}M", value / 1_000_000.0)
+    } else if abs >= 1_000.0 {
+        format!("{:.1}K", value / 1_000.0)
+    } else {
+        format!("{value:.0}")
+    }
+}
+
+fn format_signed_usdt(value: f64) -> String {
+    if value >= 0.0 {
+        format!("+{}", format_usdt(value))
+    } else {
+        format!("-{}", format_usdt(value.abs()))
+    }
 }
 
 fn format_depth_changes_section(map: &LiquidityMap) -> String {

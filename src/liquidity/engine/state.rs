@@ -3,7 +3,7 @@ use std::time::Instant;
 use crate::{
     buffer::rolling::RollingBuffer,
     liquidity::{
-        monitor::{AggTradeSample, DepthSample},
+        monitor::{AggTradeSample, DepthSample, LiquidationSample},
         orderbook::OrderBook,
         wall_state::WallStateStore,
     },
@@ -24,6 +24,7 @@ pub struct LiquidityEngineState {
     pub last_book_ticker_rest_attempt: Instant,
     pub wall_state: WallStateStore,
     pub trade_buffer: RollingBuffer<AggTradeSample>,
+    pub liquidation_buffer: RollingBuffer<LiquidationSample>,
     pub depth_history: RollingBuffer<DepthSample>,
     pub pinned_signal: Option<PinnedHighSignal>,
     pub latest_book_ticker: Option<BookTickerEvent>,

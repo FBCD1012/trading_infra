@@ -49,12 +49,16 @@ kline_structure:
   min_quality_for_a: 70
 alpha:
   live:
-    - R2L-HQ-PB-DEEP
     - R2S-HQ
     - R2S-ST-FAR
   paper:
-    - R2L-HQ-PB-DEEP-CONFIRM
+    - E3R-LONG
+    - E3R-SHORT
   research:
+    - E3R-LONG-PB-CONFIRM
+    - E3R-SHORT-PB-CONFIRM
+    - R2L-HQ-PB-DEEP
+    - R2L-HQ-PB-DEEP-CONFIRM
     - R2L-ST-FAR
     - R2L-PB-DEEP
     - R2L-HQ-ST-UPPER

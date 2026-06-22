@@ -115,6 +115,48 @@ impl Default for CurrentPriceSource {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum VolumeProfilePosition {
+    BelowValueArea,
+    InsideValueArea,
+    AboveValueArea,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VolumeProfileNode {
+    pub price: f64,
+    pub volume: f64,
+    pub buy_volume: f64,
+    pub sell_volume: f64,
+    pub delta_volume: f64,
+    pub distance_bps: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TickVolumeProfileSnapshot {
+    pub ready: bool,
+    pub window_secs: u64,
+    pub coverage_secs: u64,
+    pub bucket_size: f64,
+    pub trade_count: usize,
+    pub total_volume: f64,
+    pub buy_volume: f64,
+    pub sell_volume: f64,
+    pub delta_volume: f64,
+    pub poc_price: Option<f64>,
+    pub value_area_high: Option<f64>,
+    pub value_area_low: Option<f64>,
+    pub nearest_upper_hvn: Option<VolumeProfileNode>,
+    pub nearest_lower_hvn: Option<VolumeProfileNode>,
+    pub nearest_upper_lvn: Option<VolumeProfileNode>,
+    pub nearest_lower_lvn: Option<VolumeProfileNode>,
+    pub buy_poc_price: Option<f64>,
+    pub sell_poc_price: Option<f64>,
+    pub delta_poc_price: Option<f64>,
+    pub current_position: VolumeProfilePosition,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LiquidityLevel {
     pub price: f64,
@@ -211,6 +253,24 @@ pub struct TradeFlowSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LiquidationWindowFlow {
+    pub long_liq_usdt: f64,
+    pub short_liq_usdt: f64,
+    pub net_long_minus_short_usdt: f64,
+    pub event_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LiquidationFlowSummary {
+    pub window_1m: LiquidationWindowFlow,
+    pub window_5m: LiquidationWindowFlow,
+    pub largest_liq_usdt_5m: f64,
+    pub last_side: Option<String>,
+    pub last_notional_usdt: Option<f64>,
+    pub last_age_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DepthBandTrend {
     pub band_bps: f64,
     pub bid_notional_usdt: f64,
@@ -255,6 +315,9 @@ pub struct MonitorSnapshot {
     pub data_confidence: DataConfidence,
     pub orderbook_age_ms: Option<i64>,
     pub trade_flow: Option<TradeFlowSummary>,
+    pub tick_volume_profile: Option<TickVolumeProfileSnapshot>,
+    pub volume_profiles: Vec<TickVolumeProfileSnapshot>,
+    pub liquidation_flow: Option<LiquidationFlowSummary>,
     pub depth_bands: Vec<DepthBandTrend>,
     pub depth_pressure: DepthPressure,
     pub wall_events: Vec<WallEventSummary>,

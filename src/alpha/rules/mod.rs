@@ -1,3 +1,7 @@
+mod e3r_long;
+mod e3r_long_pb_confirm;
+mod e3r_short;
+mod e3r_short_pb_confirm;
 mod r2l_hq_pb_deep;
 mod r2l_hq_pb_deep_confirm;
 mod r2l_hq_st_upper;
@@ -6,6 +10,10 @@ mod r2l_st_far;
 mod r2s_hq;
 mod r2s_st_far;
 
+pub use e3r_long::E3rLongRule;
+pub use e3r_long_pb_confirm::E3rLongPbConfirmRule;
+pub use e3r_short::E3rShortRule;
+pub use e3r_short_pb_confirm::E3rShortPbConfirmRule;
 pub use r2l_hq_pb_deep::R2lHqPbDeepRule;
 pub use r2l_hq_pb_deep_confirm::R2lHqPbDeepConfirmRule;
 pub use r2l_hq_st_upper::R2lHqStUpperRule;

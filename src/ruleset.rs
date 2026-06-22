@@ -3,8 +3,9 @@ use std::fmt::Write;
 use serde::Serialize;
 
 use crate::{
+    alpha::AlphaRuleId,
     backtest::{BacktestOutcome, BacktestReport, BacktestSignalResult},
-    types::{KlineStructureSetup, MarketDirection, MarketGrade},
+    types::{KlineStructureSetup, MarketDirection, MarketGrade, WavePattern},
 };
 
 #[derive(Debug, Clone)]
@@ -191,6 +192,26 @@ fn candidate_rules() -> Vec<CandidateRule> {
     // reports. Live Alpha execution now uses alpha::AlphaRegistry.
     vec![
         CandidateRule {
+            id: AlphaRuleId::E3rLong.label(),
+            name: "三推一回撤做多",
+            matches: rule_e3r_long,
+        },
+        CandidateRule {
+            id: AlphaRuleId::E3rLongPbConfirm.label(),
+            name: "三推一回撤EMA回踩确认做多",
+            matches: rule_e3r_long_pb_confirm,
+        },
+        CandidateRule {
+            id: AlphaRuleId::E3rShort.label(),
+            name: "三推一回撤做空",
+            matches: rule_e3r_short,
+        },
+        CandidateRule {
+            id: AlphaRuleId::E3rShortPbConfirm.label(),
+            name: "三推一回撤EMA回踩确认做空",
+            matches: rule_e3r_short_pb_confirm,
+        },
+        CandidateRule {
             id: "R1",
             name: "上扫失败做空",
             matches: rule_upper_sweep_failure_short,
@@ -256,6 +277,42 @@ fn candidate_rules() -> Vec<CandidateRule> {
             matches: rule_us_lower_reclaim_high_quality_long,
         },
     ]
+}
+
+fn rule_e3r_long(signal: &BacktestSignalResult) -> bool {
+    signal.wave_pattern == WavePattern::ThreePushPullbackLong && signal.wave_sentiment_score >= 65
+}
+
+fn rule_e3r_long_pb_confirm(signal: &BacktestSignalResult) -> bool {
+    rule_e3r_long(signal)
+        && signal.session_bucket == "asia"
+        && signal.ema_stack_direction == MarketDirection::Long
+        && signal
+            .pullback_depth_bps
+            .is_some_and(|depth| depth > 12.0 && depth <= 35.0)
+        && signal.pullback_touch_ema25
+        && !signal.pullback_touch_supertrend_1m
+        && signal.pullback_reclaim_ema7
+        && signal.consecutive_direction_scans >= 3
+        && signal.atr_bps.is_some_and(|atr| (6.0..14.0).contains(&atr))
+}
+
+fn rule_e3r_short(signal: &BacktestSignalResult) -> bool {
+    signal.wave_pattern == WavePattern::ThreePushPullbackShort && signal.wave_sentiment_score >= 65
+}
+
+fn rule_e3r_short_pb_confirm(signal: &BacktestSignalResult) -> bool {
+    rule_e3r_short(signal)
+        && signal.session_bucket == "us"
+        && signal.ema_stack_direction == MarketDirection::Short
+        && signal
+            .pullback_depth_bps
+            .is_some_and(|depth| depth > 12.0 && depth <= 35.0)
+        && signal.pullback_touch_ema25
+        && !signal.pullback_touch_supertrend_1m
+        && signal.pullback_reclaim_ema7
+        && signal.consecutive_direction_scans >= 3
+        && signal.atr_bps.is_some_and(|atr| (6.0..14.0).contains(&atr))
 }
 
 fn rule_upper_sweep_failure_short(signal: &BacktestSignalResult) -> bool {

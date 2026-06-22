@@ -209,14 +209,14 @@ cargo run --release -- ruleset validate \
 
 ## 当前实时 Alpha
 
-当前实时策略启用：
+当前实时策略只做空，启用：
 
-- `R2L-HQ-PB-DEEP`：偏多高质量深回踩 Alpha，500k 研究里 10m 口径更稳
 - `R2S-HQ`：偏空高质量 Alpha
 - `R2S-ST-FAR`：偏空 Supertrend 同向远离 Alpha，500k 样本量更足
 
-`R2L-HQ-PB-DEEP-CONFIRM` 仍然只做研究观察：它胜率更高但样本不足，暂不进入
-`alpha.live`。`R2L-ST-FAR`、`R2L-PB-DEEP`、`R2L-HQ-ST-UPPER` 也继续只做研究候选。
+多头 Alpha 已从实时层拔出：`R2L-HQ-PB-DEEP`、`R2L-HQ-PB-DEEP-CONFIRM`、
+`R2L-ST-FAR`、`R2L-PB-DEEP`、`R2L-HQ-ST-UPPER` 只保留在 `alpha.research`，
+用于后续回测/挖掘，不参与实时结论和纸面结算。
 
 `config.yaml` 里按三层管理 Alpha：
 

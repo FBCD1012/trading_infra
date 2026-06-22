@@ -1,530 +1,17 @@
 use crate::{
     buffer::rolling::RollingBuffer,
     config::Config,
-    types::{
-        Candle, FeatureSnapshot, KlineStructureBias, KlineStructureSetup, KlineStructureSnapshot,
-        LiveWindowState, MarketDirection, OiPoint, PullbackSnapshot, SupertrendSnapshot,
-    },
+    features::indicators::{oi_change, ret_over_window, volume_ratio},
+    types::{Candle, FeatureSnapshot, LiveWindowState, OiPoint},
 };
 
-pub fn body_ratio(candle: &Candle) -> f64 {
-    let range = candle.high - candle.low;
-    if range <= f64::EPSILON {
-        return 0.0;
-    }
-    (candle.close - candle.open).abs() / range
-}
-
-pub fn upper_shadow_ratio(candle: &Candle) -> f64 {
-    let range = candle.high - candle.low;
-    if range <= f64::EPSILON {
-        return 0.0;
-    }
-    (candle.high - candle.open.max(candle.close)) / range
-}
-
-pub fn lower_shadow_ratio(candle: &Candle) -> f64 {
-    let range = candle.high - candle.low;
-    if range <= f64::EPSILON {
-        return 0.0;
-    }
-    (candle.open.min(candle.close) - candle.low) / range
-}
-
-pub fn wick_noise(candles: &[Candle]) -> f64 {
-    if candles.is_empty() {
-        return 0.0;
-    }
-    candles
-        .iter()
-        .map(|c| upper_shadow_ratio(c) + lower_shadow_ratio(c))
-        .sum::<f64>()
-        / candles.len() as f64
-}
-
-pub fn ema(values: &[f64], period: usize) -> Option<f64> {
-    if values.len() < period || period == 0 {
-        return None;
-    }
-    let multiplier = 2.0 / (period as f64 + 1.0);
-    let mut ema_value = values[..period].iter().sum::<f64>() / period as f64;
-    for value in &values[period..] {
-        ema_value = (value - ema_value) * multiplier + ema_value;
-    }
-    Some(ema_value)
-}
-
-pub fn ema_series(values: &[f64], period: usize) -> Vec<f64> {
-    if values.len() < period || period == 0 {
-        return Vec::new();
-    }
-    let multiplier = 2.0 / (period as f64 + 1.0);
-    let mut ema_value = values[..period].iter().sum::<f64>() / period as f64;
-    let mut series = vec![ema_value];
-    for value in &values[period..] {
-        ema_value = (value - ema_value) * multiplier + ema_value;
-        series.push(ema_value);
-    }
-    series
-}
-
-pub fn slope(series: &[f64], window: usize) -> f64 {
-    if series.len() <= window || window == 0 {
-        return 0.0;
-    }
-    let current = series[series.len() - 1];
-    let previous = series[series.len() - 1 - window];
-    current - previous
-}
-
-pub fn rsi(values: &[f64], period: usize) -> f64 {
-    if values.len() <= period || period == 0 {
-        return 0.0;
-    }
-    let window = &values[values.len() - period - 1..];
-    let mut gains = 0.0;
-    let mut losses = 0.0;
-    for pair in window.windows(2) {
-        let change = pair[1] - pair[0];
-        if change >= 0.0 {
-            gains += change;
-        } else {
-            losses += change.abs();
-        }
-    }
-    if losses <= f64::EPSILON {
-        return 100.0;
-    }
-    let rs = gains / losses;
-    100.0 - (100.0 / (1.0 + rs))
-}
-
-pub fn williams_r(candles: &[Candle], period: usize) -> f64 {
-    if candles.len() < period || period == 0 {
-        return 0.0;
-    }
-    let window = &candles[candles.len() - period..];
-    let high = window.iter().map(|c| c.high).fold(f64::MIN, f64::max);
-    let low = window.iter().map(|c| c.low).fold(f64::MAX, f64::min);
-    let close = window.last().map(|c| c.close).unwrap_or(0.0);
-    let range = high - low;
-    if range <= f64::EPSILON {
-        -50.0
-    } else {
-        ((high - close) / range) * -100.0
-    }
-}
-
-pub fn atr(candles: &[Candle], period: usize) -> Option<f64> {
-    if candles.len() <= period || period == 0 {
-        return None;
-    }
-    let trs: Vec<f64> = candles
-        .windows(2)
-        .map(|window| {
-            let prev_close = window[0].close;
-            let candle = &window[1];
-            let tr1 = candle.high - candle.low;
-            let tr2 = (candle.high - prev_close).abs();
-            let tr3 = (candle.low - prev_close).abs();
-            tr1.max(tr2).max(tr3)
-        })
-        .collect();
-    if trs.len() < period {
-        return None;
-    }
-    Some(trs[trs.len() - period..].iter().sum::<f64>() / period as f64)
-}
-
-pub fn atr_spike(candles: &[Candle], period: usize, spike_window: usize) -> f64 {
-    let current_atr = atr(candles, period).unwrap_or(0.0);
-    if current_atr == 0.0 || candles.len() <= spike_window {
-        return 0.0;
-    }
-    let mut atrs = Vec::new();
-    for idx in period..candles.len() {
-        if let Some(sample) = atr(&candles[..=idx], period) {
-            atrs.push(sample);
-        }
-    }
-    if atrs.len() < spike_window {
-        return 0.0;
-    }
-    let baseline = atrs[atrs.len() - spike_window..].iter().sum::<f64>() / spike_window as f64;
-    if baseline <= f64::EPSILON {
-        0.0
-    } else {
-        current_atr / baseline
-    }
-}
-
-pub fn build_supertrend_snapshot(
-    candles: &[Candle],
-    period: usize,
-    multiplier: f64,
-) -> SupertrendSnapshot {
-    if candles.len() <= period || period == 0 || multiplier <= 0.0 {
-        return SupertrendSnapshot::default();
-    }
-
-    let mut final_upper = 0.0;
-    let mut final_lower = 0.0;
-    let mut direction = MarketDirection::Range;
-    let mut line = None;
-    let mut flip_age = 0usize;
-
-    for idx in period..candles.len() {
-        let Some(atr_value) = atr(&candles[..=idx], period) else {
-            continue;
-        };
-        let candle = &candles[idx];
-        let hl2 = (candle.high + candle.low) / 2.0;
-        let basic_upper = hl2 + multiplier * atr_value;
-        let basic_lower = hl2 - multiplier * atr_value;
-
-        if direction == MarketDirection::Range {
-            final_upper = basic_upper;
-            final_lower = basic_lower;
-            direction = if candle.close >= candle.open {
-                MarketDirection::Long
-            } else {
-                MarketDirection::Short
-            };
-            line = Some(if direction == MarketDirection::Long {
-                final_lower
-            } else {
-                final_upper
-            });
-            continue;
-        }
-
-        let previous_close = candles[idx - 1].close;
-        final_upper = if basic_upper < final_upper || previous_close > final_upper {
-            basic_upper
-        } else {
-            final_upper
-        };
-        final_lower = if basic_lower > final_lower || previous_close < final_lower {
-            basic_lower
-        } else {
-            final_lower
-        };
-
-        let previous_direction = direction;
-        direction = match previous_direction {
-            MarketDirection::Short if candle.close > final_upper => MarketDirection::Long,
-            MarketDirection::Long if candle.close < final_lower => MarketDirection::Short,
-            _ => previous_direction,
-        };
-        flip_age = if direction == previous_direction {
-            flip_age + 1
-        } else {
-            0
-        };
-        line = Some(if direction == MarketDirection::Long {
-            final_lower
-        } else {
-            final_upper
-        });
-    }
-
-    let Some(line_value) = line else {
-        return SupertrendSnapshot::default();
-    };
-    let close = candles.last().map(|candle| candle.close).unwrap_or(0.0);
-    let distance_bps = if close.abs() <= f64::EPSILON {
-        None
-    } else {
-        Some(match direction {
-            MarketDirection::Long => (close - line_value) / close * 10_000.0,
-            MarketDirection::Short => (line_value - close) / close * 10_000.0,
-            MarketDirection::Range => 0.0,
-        })
-    };
-
-    SupertrendSnapshot {
-        ready: true,
-        direction,
-        line: Some(line_value),
-        flip_age: Some(flip_age),
-        distance_bps,
-    }
-}
-
-pub fn build_pullback_snapshot(
-    candles: &[Candle],
-    ema7: f64,
-    ema25: f64,
-    ema99: f64,
-    supertrend_line: Option<f64>,
-    lookback: usize,
-) -> PullbackSnapshot {
-    if candles.is_empty()
-        || lookback == 0
-        || !ema7.is_finite()
-        || !ema25.is_finite()
-        || !ema99.is_finite()
-        || ema7 <= 0.0
-        || ema25 <= 0.0
-        || ema99 <= 0.0
-    {
-        return PullbackSnapshot::default();
-    }
-
-    let ema_stack_direction = if ema7 > ema25 && ema25 > ema99 {
-        MarketDirection::Long
-    } else if ema7 < ema25 && ema25 < ema99 {
-        MarketDirection::Short
-    } else {
-        MarketDirection::Range
-    };
-    let sample = &candles[candles.len().saturating_sub(lookback)..];
-    let high = sample
-        .iter()
-        .map(|candle| candle.high)
-        .fold(f64::MIN, f64::max);
-    let low = sample
-        .iter()
-        .map(|candle| candle.low)
-        .fold(f64::MAX, f64::min);
-    let close = candles.last().map(|candle| candle.close).unwrap_or(0.0);
-    let depth_bps = if close.abs() <= f64::EPSILON || high <= low {
-        None
-    } else {
-        Some((high - low) / close * 10_000.0)
-    };
-    let touched_ema25 = sample
-        .iter()
-        .any(|candle| candle.low <= ema25 && candle.high >= ema25);
-    let touched_supertrend = supertrend_line.is_some_and(|line| {
-        line.is_finite()
-            && line > 0.0
-            && sample
-                .iter()
-                .any(|candle| candle.low <= line && candle.high >= line)
-    });
-    let last_touch_idx = sample.iter().rposition(|candle| {
-        let touched_ema25 = candle.low <= ema25 && candle.high >= ema25;
-        let touched_supertrend = supertrend_line.is_some_and(|line| {
-            line.is_finite() && line > 0.0 && candle.low <= line && candle.high >= line
-        });
-        touched_ema25 || touched_supertrend
-    });
-    let reclaimed_ema7 = sample
-        .iter()
-        .any(|candle| candle.low <= ema7 && candle.close >= ema7)
-        || close >= ema7;
-    let confirmation_bars_after_touch = last_touch_idx
-        .map(|idx| {
-            sample[idx + 1..]
-                .iter()
-                .take_while(|candle| match ema_stack_direction {
-                    MarketDirection::Long => candle.close >= ema7 && candle.close >= candle.open,
-                    MarketDirection::Short => candle.close <= ema7 && candle.close <= candle.open,
-                    MarketDirection::Range => false,
-                })
-                .count()
-        })
-        .unwrap_or(0);
-
-    PullbackSnapshot {
-        ready: true,
-        ema_stack_direction,
-        depth_bps,
-        touched_ema25,
-        touched_supertrend,
-        reclaimed_ema7,
-        confirmation_bars_after_touch,
-    }
-}
-
-pub fn fakeout_rate(
-    candles: &[Candle],
-    range_window: usize,
-    confirm_bars: usize,
-    count_window: usize,
-) -> f64 {
-    if candles.len() < range_window + confirm_bars + 1 || count_window == 0 {
-        return 0.0;
-    }
-    let start = range_window.max(candles.len().saturating_sub(count_window + confirm_bars));
-    let mut breakout_count = 0usize;
-    let mut fakeout_count = 0usize;
-    for idx in start..candles.len().saturating_sub(confirm_bars) {
-        let history = &candles[idx - range_window..idx];
-        let range_high = history.iter().map(|c| c.high).fold(f64::MIN, f64::max);
-        let range_low = history.iter().map(|c| c.low).fold(f64::MAX, f64::min);
-        let candle = &candles[idx];
-        if candle.high > range_high {
-            breakout_count += 1;
-            let confirmed = candles[idx + 1..=idx + confirm_bars]
-                .iter()
-                .any(|future| future.close < range_high);
-            if confirmed {
-                fakeout_count += 1;
-            }
-        } else if candle.low < range_low {
-            breakout_count += 1;
-            let confirmed = candles[idx + 1..=idx + confirm_bars]
-                .iter()
-                .any(|future| future.close > range_low);
-            if confirmed {
-                fakeout_count += 1;
-            }
-        }
-    }
-    if breakout_count == 0 {
-        0.0
-    } else {
-        fakeout_count as f64 / breakout_count as f64
-    }
-}
-
-fn ret_over_window(candles: &[Candle], window: usize) -> f64 {
-    if candles.len() <= window {
-        return 0.0;
-    }
-    let last = candles.last().map(|c| c.close).unwrap_or(0.0);
-    let previous = candles[candles.len() - 1 - window].close;
-    if previous.abs() <= f64::EPSILON {
-        0.0
-    } else {
-        last / previous - 1.0
-    }
-}
-
-fn oi_change(points: &[OiPoint], window: usize) -> f64 {
-    if points.len() <= window {
-        return 0.0;
-    }
-    let last = points.last().map(|p| p.open_interest).unwrap_or(0.0);
-    let previous = points[points.len() - 1 - window].open_interest;
-    if previous.abs() <= f64::EPSILON {
-        0.0
-    } else {
-        last / previous - 1.0
-    }
-}
-
-fn volume_ratio(candles: &[Candle], window: usize) -> f64 {
-    if candles.len() < window || window == 0 {
-        return 0.0;
-    }
-    let current = candles.last().map(|c| c.volume).unwrap_or(0.0);
-    let baseline = candles[candles.len() - window..]
-        .iter()
-        .map(|c| c.volume)
-        .sum::<f64>()
-        / window as f64;
-    if baseline <= f64::EPSILON {
-        0.0
-    } else {
-        current / baseline
-    }
-}
-
-pub fn build_kline_structure_snapshot(
-    config: &Config,
-    candles: &[Candle],
-) -> KlineStructureSnapshot {
-    let window = config.kline_structure.window;
-    if window < 2 {
-        return KlineStructureSnapshot::default();
-    }
-
-    let closed = candles
-        .iter()
-        .filter(|candle| candle.is_closed)
-        .collect::<Vec<_>>();
-    if closed.len() < window {
-        return KlineStructureSnapshot::default();
-    }
-
-    let probe_bars = config
-        .kline_structure
-        .probe_bars
-        .min(window.saturating_sub(1))
-        .max(1);
-    let sample = &closed[closed.len() - window..];
-    let baseline_len = window - probe_bars;
-    let baseline = &sample[..baseline_len];
-    let probe = &sample[baseline_len..];
-
-    let range_high = baseline
-        .iter()
-        .map(|candle| candle.high)
-        .fold(f64::MIN, f64::max);
-    let range_low = baseline
-        .iter()
-        .map(|candle| candle.low)
-        .fold(f64::MAX, f64::min);
-    let range = range_high - range_low;
-    if range <= f64::EPSILON || !range_high.is_finite() || !range_low.is_finite() {
-        return KlineStructureSnapshot::default();
-    }
-
-    let mid = (range_high + range_low) / 2.0;
-    let last_close = sample.last().map(|candle| candle.close).unwrap_or(mid);
-    let position = (last_close - range_low) / range;
-    let sweep_bps = config.kline_structure.min_sweep_bps / 10_000.0;
-    let lower_swept = probe
-        .iter()
-        .any(|candle| candle.low < range_low * (1.0 - sweep_bps));
-    let upper_swept = probe
-        .iter()
-        .any(|candle| candle.high > range_high * (1.0 + sweep_bps));
-    let lower_reclaimed = lower_swept && last_close > range_low;
-    let upper_rejected = upper_swept && last_close < range_high;
-
-    let (bias, setup, quality_score, sweep_reclaim) = if lower_reclaimed {
-        (
-            KlineStructureBias::Long,
-            KlineStructureSetup::LongSweepReclaim,
-            75,
-            true,
-        )
-    } else if upper_rejected {
-        (
-            KlineStructureBias::Short,
-            KlineStructureSetup::ShortSweepRejection,
-            75,
-            true,
-        )
-    } else if position >= 0.75 {
-        (
-            KlineStructureBias::Long,
-            KlineStructureSetup::LongContinuation,
-            60,
-            false,
-        )
-    } else if position <= 0.25 {
-        (
-            KlineStructureBias::Short,
-            KlineStructureSetup::ShortContinuation,
-            60,
-            false,
-        )
-    } else {
-        (
-            KlineStructureBias::Range,
-            KlineStructureSetup::None,
-            30,
-            false,
-        )
-    };
-
-    KlineStructureSnapshot {
-        ready: true,
-        bias,
-        setup,
-        range_high_35: Some(range_high),
-        range_low_35: Some(range_low),
-        mid_35: Some(mid),
-        position_in_range: Some(position),
-        quality_score,
-        sweep_reclaim,
-    }
-}
+pub use crate::features::indicators::{
+    atr, atr_spike, body_ratio, ema, ema_series, fakeout_rate, lower_shadow_ratio, rsi, slope,
+    upper_shadow_ratio, wick_noise, williams_r,
+};
+pub use crate::features::kline_structure::build_kline_structure_snapshot;
+pub use crate::features::trend::{build_pullback_snapshot, build_supertrend_snapshot};
+pub use crate::features::wave::build_wave_structure_snapshot;
 
 pub fn build_feature_snapshot(
     config: &Config,
@@ -568,6 +55,18 @@ pub fn build_feature_snapshot(
     let supertrend_5m = build_supertrend_snapshot(&futures_values_5m, 10, 3.0);
     let pullback =
         build_pullback_snapshot(&futures_values, ema7, ema25, ema99, supertrend_1m.line, 8);
+    let futures_ret_5m = ret_over_window(&futures_values, 5);
+    let spot_ret_5m = ret_over_window(&spot_values, 5);
+    let wave_structure = build_wave_structure_snapshot(
+        &futures_values,
+        &supertrend_1m,
+        &supertrend_5m,
+        ema7,
+        ema25,
+        ema99,
+        futures_ret_5m,
+        spot_ret_5m,
+    );
 
     FeatureSnapshot {
         ts: futures_values.last().map(|c| c.close_time).unwrap_or(0),
@@ -595,9 +94,9 @@ pub fn build_feature_snapshot(
         ema60_slope_5m: slope(&ema60_series_5m, config.ema.slope_window),
         atr,
         atr_spike: atr_spike(&futures_values, config.atr.period, config.atr.spike_window),
-        futures_ret_5m: ret_over_window(&futures_values, 5),
-        spot_ret_5m: ret_over_window(&spot_values, 5),
-        futures_spot_spread: ret_over_window(&futures_values, 5) - ret_over_window(&spot_values, 5),
+        futures_ret_5m,
+        spot_ret_5m,
+        futures_spot_spread: futures_ret_5m - spot_ret_5m,
         rsi6: rsi(&closes, 6),
         williams_r14: williams_r(&futures_values, 14),
         oi_change_5m: oi_change(&oi_values, config.oi.change_window),
@@ -611,6 +110,7 @@ pub fn build_feature_snapshot(
         futures_volume_ratio: volume_ratio(&futures_values, 60),
         spot_volume_ratio: volume_ratio(&spot_values, 60),
         kline_structure: build_kline_structure_snapshot(config, &futures_values),
+        wave_structure,
         supertrend_1m,
         supertrend_5m,
         pullback,
@@ -623,15 +123,15 @@ mod tests {
 
     use super::{
         atr_spike, body_ratio, build_feature_snapshot, build_kline_structure_snapshot,
-        build_pullback_snapshot, build_supertrend_snapshot, fakeout_rate, rsi, wick_noise,
-        williams_r,
+        build_pullback_snapshot, build_supertrend_snapshot, build_wave_structure_snapshot,
+        fakeout_rate, rsi, wick_noise, williams_r,
     };
     use crate::{
         buffer::rolling::RollingBuffer,
         config::Config,
         types::{
             Candle, KlineStructureBias, KlineStructureSetup, LiveWindowState, MarketDirection,
-            OiPoint,
+            OiPoint, SupertrendSnapshot, WavePattern,
         },
     };
 
@@ -669,6 +169,98 @@ mod tests {
         ];
         let rate = fakeout_rate(&candles, 5, 2, 5);
         assert!(rate > 0.0);
+    }
+
+    #[test]
+    fn detects_three_push_pullback_long_wave() {
+        let closes = [
+            100.0, 101.0, 102.0, 103.0, 104.0, 105.0, 106.0, 107.0, 108.0, 109.0, 110.0, 111.0,
+            112.0, 113.0, 114.0, 115.0, 116.0, 117.0, 118.0, 119.0, 120.0, 121.0, 122.0, 123.0,
+            124.0, 125.0, 126.0, 127.0, 128.0, 129.0, 128.0, 127.0, 126.5, 126.0, 125.5, 125.0,
+            124.5, 124.0, 123.8, 124.2,
+        ];
+        let candles = closes
+            .iter()
+            .enumerate()
+            .map(|(idx, close)| {
+                candle(
+                    idx as i64 * 60_000,
+                    close - 0.3,
+                    close + 0.5,
+                    close - 0.5,
+                    *close,
+                )
+            })
+            .collect::<Vec<_>>();
+        let supertrend = SupertrendSnapshot {
+            ready: true,
+            direction: MarketDirection::Long,
+            line: Some(120.0),
+            flip_age: Some(5),
+            distance_bps: Some(20.0),
+        };
+
+        let snapshot = build_wave_structure_snapshot(
+            &candles,
+            &supertrend,
+            &supertrend,
+            124.5,
+            123.0,
+            120.0,
+            0.001,
+            0.0005,
+        );
+
+        assert!(snapshot.ready);
+        assert_eq!(snapshot.pattern, WavePattern::ThreePushPullbackLong);
+        assert_eq!(snapshot.direction, MarketDirection::Long);
+        assert!(snapshot.sentiment_score >= 65);
+    }
+
+    #[test]
+    fn detects_three_push_pullback_short_wave() {
+        let closes = [
+            130.0, 129.0, 128.0, 127.0, 126.0, 125.0, 124.0, 123.0, 122.0, 121.0, 120.0, 119.0,
+            118.0, 117.0, 116.0, 115.0, 114.0, 113.0, 112.0, 111.0, 110.0, 109.0, 108.0, 107.0,
+            106.0, 105.0, 104.0, 103.0, 102.0, 101.0, 102.0, 103.0, 103.5, 104.0, 104.5, 105.0,
+            105.5, 106.0, 106.2, 105.8,
+        ];
+        let candles = closes
+            .iter()
+            .enumerate()
+            .map(|(idx, close)| {
+                candle(
+                    idx as i64 * 60_000,
+                    close + 0.3,
+                    close + 0.5,
+                    close - 0.5,
+                    *close,
+                )
+            })
+            .collect::<Vec<_>>();
+        let supertrend = SupertrendSnapshot {
+            ready: true,
+            direction: MarketDirection::Short,
+            line: Some(108.0),
+            flip_age: Some(5),
+            distance_bps: Some(20.0),
+        };
+
+        let snapshot = build_wave_structure_snapshot(
+            &candles,
+            &supertrend,
+            &supertrend,
+            105.0,
+            107.0,
+            110.0,
+            -0.001,
+            -0.0005,
+        );
+
+        assert!(snapshot.ready);
+        assert_eq!(snapshot.pattern, WavePattern::ThreePushPullbackShort);
+        assert_eq!(snapshot.direction, MarketDirection::Short);
+        assert!(snapshot.sentiment_score >= 65);
     }
 
     #[test]

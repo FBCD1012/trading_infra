@@ -21,6 +21,9 @@ use crate::{
     },
 };
 
+const MAX_RECENT_BACKTEST_1M_LIMIT: usize = 2_000_000;
+const MAX_RECENT_BACKTEST_5M_LIMIT: usize = 500_000;
+
 #[derive(Debug, Clone)]
 pub struct BacktestInput<'a> {
     pub futures_1m: &'a [Candle],
@@ -218,6 +221,10 @@ pub struct BacktestSignalResult {
     pub pullback_touch_supertrend_1m: bool,
     pub pullback_reclaim_ema7: bool,
     pub pullback_confirmation_bars: usize,
+    pub wave_pattern: crate::types::WavePattern,
+    pub wave_sentiment_score: i32,
+    pub wave_impulse_bps: f64,
+    pub wave_pullback_retrace: Option<f64>,
     pub outcomes: Vec<BacktestOutcome>,
 }
 
@@ -411,6 +418,10 @@ pub fn run_backtest_on_candles_with_entry_mode(
             pullback_touch_supertrend_1m: decision.features.pullback.touched_supertrend,
             pullback_reclaim_ema7: decision.features.pullback.reclaimed_ema7,
             pullback_confirmation_bars: decision.features.pullback.confirmation_bars_after_touch,
+            wave_pattern: decision.features.wave_structure.pattern,
+            wave_sentiment_score: decision.features.wave_structure.sentiment_score,
+            wave_impulse_bps: decision.features.wave_structure.impulse_bps,
+            wave_pullback_retrace: decision.features.wave_structure.pullback_retrace,
             outcomes,
         });
         last_signal_direction = Some(decision.direction);
@@ -604,10 +615,12 @@ pub fn planned_recent_backtest_fetches(
 ) -> BacktestFetchPlan {
     let horizons = normalized_horizons(horizons_minutes.to_vec());
     let max_horizon = horizons.iter().copied().max().unwrap_or(10);
-    let requested_1m = limit.max(120 + max_horizon).min(500_000);
+    let requested_1m = limit
+        .max(120 + max_horizon)
+        .min(MAX_RECENT_BACKTEST_1M_LIMIT);
     let requested_5m = ((requested_1m / 5) + config.lookback.kline_5m + 10)
         .max(80)
-        .min(500_000);
+        .min(MAX_RECENT_BACKTEST_5M_LIMIT);
     BacktestFetchPlan {
         futures_1m_limit: requested_1m,
         futures_5m_limit: requested_5m,

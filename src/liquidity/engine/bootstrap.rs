@@ -58,12 +58,14 @@ pub async fn snapshot_once_detailed(
         now,
     );
     let trade_buffer = RollingBuffer::new(1);
+    let liquidation_buffer = RollingBuffer::new(1);
     let depth_history = RollingBuffer::new(1);
     map.monitor = Some(build_monitor_snapshot(
         &config,
         &map,
         orderbook.as_ref(),
         &trade_buffer,
+        &liquidation_buffer,
         &depth_history,
         now,
     ));
@@ -131,6 +133,7 @@ pub fn build_initial_snapshot(
         &initial_map,
         state.orderbook.as_ref(),
         &state.trade_buffer,
+        &state.liquidation_buffer,
         &state.depth_history,
         initial_now,
     ));

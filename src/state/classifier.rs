@@ -963,11 +963,25 @@ mod tests {
                 .reasons
                 .contains(&"35K lower sweep reclaimed".to_string())
         );
-        assert_eq!(decision.alpha_candidates.len(), 3);
-        assert!(decision.alpha_candidates.iter().any(|candidate| {
-            candidate.rule_id == crate::alpha::AlphaRuleId::R2lHqPbDeep
-                && candidate.direction == MarketDirection::Long
-        }));
+        assert_eq!(decision.alpha_candidates.len(), 4);
+        assert!(
+            decision
+                .alpha_candidates
+                .iter()
+                .any(
+                    |candidate| candidate.rule_id == crate::alpha::AlphaRuleId::E3rLong
+                        && candidate.direction == MarketDirection::Long
+                )
+        );
+        assert!(
+            decision
+                .alpha_candidates
+                .iter()
+                .any(
+                    |candidate| candidate.rule_id == crate::alpha::AlphaRuleId::E3rShort
+                        && candidate.direction == MarketDirection::Short
+                )
+        );
         assert!(decision.alpha_candidates.iter().any(|candidate| {
             candidate.rule_id == crate::alpha::AlphaRuleId::R2sHq
                 && candidate.direction == MarketDirection::Short

@@ -1,6 +1,7 @@
 /target
 /.cache
 /logs
+__pycache__/
 *.log
 *.tmp
 .DS_Store

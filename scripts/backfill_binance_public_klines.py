@@ -15,6 +15,7 @@ import json
 import math
 import ssl
 import sys
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -162,24 +163,36 @@ def download_archive(
         return path.read_bytes()
     path.parent.mkdir(parents=True, exist_ok=True)
     context = ssl._create_unverified_context() if insecure_tls else None
-    try:
-        with urllib.request.urlopen(url, timeout=45, context=context) as response:
-            data = response.read()
-    except urllib.error.HTTPError as err:
-        if err.code == 404:
-            return None
-        raise
-    except urllib.error.URLError as err:
-        if not insecure_tls and isinstance(err.reason, ssl.SSLCertVerificationError):
+    last_error: Exception | None = None
+    for attempt in range(1, 6):
+        try:
+            with urllib.request.urlopen(url, timeout=45, context=context) as response:
+                data = response.read()
+            path.write_bytes(data)
+            return data
+        except urllib.error.HTTPError as err:
+            if err.code == 404:
+                return None
+            last_error = err
+        except urllib.error.URLError as err:
+            if not insecure_tls and isinstance(err.reason, ssl.SSLCertVerificationError):
+                print(
+                    "[warn] local Python CA store rejected Binance certificate; "
+                    "retrying this archive with --insecure-tls behavior",
+                    file=sys.stderr,
+                )
+                return download_archive(url, path, refresh, True)
+            last_error = err
+        if attempt < 5:
+            delay = min(2 ** (attempt - 1), 8)
             print(
-                "[warn] local Python CA store rejected Binance certificate; "
-                "retrying this archive with --insecure-tls behavior",
+                f"[warn] download failed attempt={attempt}/5; retrying in {delay}s: {url}",
                 file=sys.stderr,
+                flush=True,
             )
-            return download_archive(url, path, refresh, True)
-        raise RuntimeError(f"download failed: {url}: {err}") from err
-    path.write_bytes(data)
-    return data
+            time.sleep(delay)
+    assert last_error is not None
+    raise RuntimeError(f"download failed: {url}: {last_error}") from last_error
 
 
 def parse_zip_csv(data: bytes) -> list[dict]:

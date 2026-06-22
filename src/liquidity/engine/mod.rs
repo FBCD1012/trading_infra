@@ -19,8 +19,9 @@ use self::{
     bootstrap::{build_initial_snapshot, snapshot_once_detailed as snapshot_once_detailed_impl},
     events::build_api_events,
     ingest::{
-        agg_trade_sample_from_event, apply_futures_message, run_agg_trade_stream,
-        run_book_ticker_stream, run_depth_stream, run_futures_stream,
+        agg_trade_sample_from_event, apply_futures_message, liquidation_sample_from_event,
+        run_agg_trade_stream, run_book_ticker_stream, run_depth_stream, run_futures_stream,
+        run_liquidation_order_stream,
     },
     signals::{detect_high_signal, update_pinned_signal},
     snapshot::build_engine_snapshot,
@@ -33,8 +34,8 @@ use crate::{
         binance_rest::BinanceRestClient,
         binance_ws::{
             AggTradeEvent, BookTickerEvent, build_agg_trade_stream_name,
-            build_book_ticker_stream_name, build_continuous_stream_name, combined_stream_url,
-            single_stream_url,
+            build_book_ticker_stream_name, build_continuous_stream_name,
+            build_liquidation_order_stream_name, combined_stream_url, single_stream_url,
         },
     },
     liquidity::{
@@ -58,6 +59,7 @@ const ORDERBOOK_RESYNC_SECOND_BACKOFF: Duration = Duration::from_secs(2);
 const ORDERBOOK_RESYNC_MAX_BACKOFF: Duration = Duration::from_secs(5);
 const REST_FALLBACK_MIN_INTERVAL: Duration = Duration::from_secs(1);
 const REST_FALLBACK_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
+const LIQUIDATION_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 const LIQUIDITY_SCHEMA_VERSION: &str = "v1";
 
 type AggTradeRestFallbackResult = Result<AggTradeEvent, String>;
@@ -132,6 +134,7 @@ struct LiquidityStreamUrls {
     futures: String,
     depth: String,
     trade: String,
+    liquidation: String,
     book_ticker: String,
 }
 
@@ -181,6 +184,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
     let (futures_tx, mut futures_rx) = mpsc::channel(256);
     let (depth_tx, mut depth_rx) = mpsc::channel(1024);
     let (trade_tx, mut trade_rx) = mpsc::channel(4096);
+    let (liquidation_tx, mut liquidation_rx) = mpsc::channel(1024);
     let (book_ticker_tx, mut book_ticker_rx) = mpsc::channel(4096);
     let (agg_trade_rest_tx, mut agg_trade_rest_rx) = mpsc::channel::<AggTradeRestFallbackResult>(8);
     let (book_ticker_rest_tx, mut book_ticker_rest_rx) =
@@ -199,6 +203,11 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
             urls.trade,
             trade_tx,
             agg_trade_websocket_idle_timeout(&config),
+        )),
+        tokio::spawn(run_liquidation_order_stream(
+            urls.liquidation,
+            liquidation_tx,
+            LIQUIDATION_STREAM_IDLE_TIMEOUT,
         )),
     ];
     if config.liquidity.enable_book_ticker {
@@ -220,6 +229,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
         last_book_ticker_rest_attempt: Instant::now() - REST_FALLBACK_MIN_INTERVAL,
         wall_state: WallStateStore::load(&config.liquidity.wall_state_path),
         trade_buffer: RollingBuffer::new(20_000),
+        liquidation_buffer: RollingBuffer::new(2_000),
         depth_history: RollingBuffer::new(600),
         pinned_signal: None,
         latest_book_ticker: None,
@@ -283,6 +293,26 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
                 Some(trade) = trade_rx.recv() => {
                     if let Some(sample) = agg_trade_sample_from_event(&trade) {
                         state.trade_buffer.push(sample);
+                    }
+                    if driver_config.liquidity.event_driven_signals {
+                        let next_snapshot = build_engine_snapshot(
+                            &driver_config,
+                            refresh_ms,
+                            &mut state,
+                        );
+                        emit_engine_snapshot(
+                            &snapshot_tx,
+                            &event_tx_driver,
+                            &mut previous_snapshot,
+                            next_snapshot,
+                        );
+                    }
+                }
+                Some(liquidation) = liquidation_rx.recv() => {
+                    if let Some(sample) = liquidation_sample_from_event(&liquidation) {
+                        state.liquidation_buffer.push(sample);
+                    } else {
+                        warn!("liquidation websocket returned an unparsable sample");
                     }
                     if driver_config.liquidity.event_driven_signals {
                         let next_snapshot = build_engine_snapshot(
@@ -522,6 +552,10 @@ fn build_liquidity_stream_urls(config: &Config) -> LiquidityStreamUrls {
             FUTURES_MARKET_WS_BASE,
             &[build_agg_trade_stream_name(&config.futures_pair)],
         ),
+        liquidation: combined_stream_url(
+            FUTURES_MARKET_WS_BASE,
+            &[build_liquidation_order_stream_name(&config.futures_pair)],
+        ),
         book_ticker: single_stream_url(
             FUTURES_PUBLIC_WS_BASE,
             &build_book_ticker_stream_name(&config.futures_pair),
@@ -699,6 +733,9 @@ mod tests {
                 data_confidence: DataConfidence::High,
                 orderbook_age_ms: Some(100),
                 trade_flow: None,
+                tick_volume_profile: None,
+                volume_profiles: Vec::new(),
+                liquidation_flow: None,
                 depth_bands: Vec::new(),
                 depth_pressure: DepthPressure::Unavailable,
                 wall_events: Vec::new(),

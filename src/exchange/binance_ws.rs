@@ -124,6 +124,70 @@ pub struct BookTickerEvent {
     pub local_received_at: chrono::DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct LiquidationOrderEnvelope {
+    pub stream: String,
+    pub data: LiquidationOrderEvent,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LiquidationOrderEvent {
+    #[serde(rename = "e")]
+    pub event_type: String,
+    #[serde(rename = "E")]
+    pub event_time: i64,
+    #[serde(rename = "o")]
+    pub order: LiquidationOrderPayload,
+    #[serde(skip, default = "Utc::now")]
+    pub local_received_at: chrono::DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LiquidationOrderPayload {
+    #[serde(rename = "s")]
+    pub symbol: String,
+    #[serde(rename = "S")]
+    pub side: String,
+    #[serde(rename = "q")]
+    pub quantity: String,
+    #[serde(rename = "p")]
+    pub price: String,
+    #[serde(rename = "ap")]
+    pub avg_price: String,
+    #[serde(rename = "T")]
+    pub trade_time: i64,
+}
+
+impl LiquidationOrderEvent {
+    pub fn symbol(&self) -> &str {
+        &self.order.symbol
+    }
+
+    pub fn side(&self) -> &str {
+        &self.order.side
+    }
+
+    pub fn quantity_f64(&self) -> Option<f64> {
+        self.order.quantity.parse().ok()
+    }
+
+    pub fn avg_price_f64(&self) -> Option<f64> {
+        self.order.avg_price.parse().ok()
+    }
+
+    pub fn notional_usdt(&self) -> Option<f64> {
+        Some(self.quantity_f64()? * self.avg_price_f64()?)
+    }
+
+    pub fn is_long_liquidation(&self) -> bool {
+        self.order.side.eq_ignore_ascii_case("SELL")
+    }
+
+    pub fn is_short_liquidation(&self) -> bool {
+        self.order.side.eq_ignore_ascii_case("BUY")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum MarketStreamMessage {
     Futures(ContinuousKlineEvent),
@@ -150,6 +214,10 @@ pub fn build_agg_trade_stream_name(symbol: &str) -> String {
 
 pub fn build_book_ticker_stream_name(symbol: &str) -> String {
     format!("{}@bookTicker", symbol.to_lowercase())
+}
+
+pub fn build_liquidation_order_stream_name(symbol: &str) -> String {
+    format!("{}@forceOrder", symbol.to_lowercase())
 }
 
 pub fn combined_stream_url(base: &str, streams: &[String]) -> String {
@@ -188,6 +256,10 @@ pub fn parse_book_ticker_event(text: &str) -> anyhow::Result<BookTickerEnvelope>
     })
 }
 
+pub fn parse_liquidation_order_event(text: &str) -> anyhow::Result<LiquidationOrderEnvelope> {
+    serde_json::from_str(text).context("failed to parse liquidation order message")
+}
+
 pub fn candle_from_kline(payload: &KlinePayload) -> anyhow::Result<Candle> {
     Ok(Candle {
         open_time: payload.start_time,
@@ -199,6 +271,42 @@ pub fn candle_from_kline(payload: &KlinePayload) -> anyhow::Result<Candle> {
         volume: payload.volume.parse().context("invalid volume")?,
         is_closed: payload.is_closed,
     })
+}
+
+pub async fn subscribe_liquidation_order_stream(
+    url: String,
+    sender: mpsc::Sender<LiquidationOrderEvent>,
+    idle_timeout: Duration,
+) -> anyhow::Result<()> {
+    let (mut socket, _) = connect_async(url)
+        .await
+        .context("failed to connect liquidation websocket")?;
+    while let Some(message) =
+        next_message_with_timeout(&mut socket, "liquidation", idle_timeout).await?
+    {
+        match message {
+            Message::Text(text) => {
+                let mut envelope = parse_liquidation_order_event(&text)?;
+                envelope.data.local_received_at = Utc::now();
+                sender
+                    .send(envelope.data)
+                    .await
+                    .context("failed to dispatch liquidation event")?;
+            }
+            Message::Ping(payload) => {
+                socket
+                    .send(Message::Pong(payload))
+                    .await
+                    .context("failed to respond liquidation pong")?;
+            }
+            Message::Close(frame) => {
+                warn!("liquidation websocket closed: {:?}", frame);
+                break;
+            }
+            other => debug!("ignored liquidation websocket message: {:?}", other),
+        }
+    }
+    Ok(())
 }
 
 pub async fn subscribe_agg_trade_stream(
@@ -343,7 +451,8 @@ mod tests {
         FUTURES_MARKET_STREAM_IDLE_TIMEOUT, SPOT_MARKET_STREAM_IDLE_TIMEOUT,
         build_agg_trade_stream_name, build_continuous_stream_name, candle_from_kline,
         combined_stream_url, next_message_with_timeout, parse_agg_trade_event,
-        parse_book_ticker_event, parse_continuous_event, single_stream_url,
+        parse_book_ticker_event, parse_continuous_event, parse_liquidation_order_event,
+        single_stream_url,
     };
     use std::time::Duration;
     use tokio_tungstenite::tungstenite::Message;
@@ -429,6 +538,41 @@ mod tests {
         assert_eq!(envelope.data.symbol, "BTCUSDT");
         assert_eq!(envelope.data.bid_price, "100.5");
         assert_eq!(envelope.data.ask_price, "100.6");
+    }
+
+    #[test]
+    fn parses_liquidation_order_payload() {
+        let raw = r#"{
+          "stream":"btcusdt@forceOrder",
+          "data":{
+            "e":"forceOrder",
+            "E":1710000000000,
+            "o":{
+              "s":"BTCUSDT",
+              "S":"SELL",
+              "o":"LIMIT",
+              "f":"IOC",
+              "q":"0.50",
+              "p":"64000.0",
+              "ap":"63950.0",
+              "X":"FILLED",
+              "l":"0.50",
+              "z":"0.50",
+              "T":1710000000100
+            }
+          }
+        }"#;
+
+        let envelope = parse_liquidation_order_event(raw).expect("liquidation event should parse");
+
+        assert_eq!(envelope.stream, "btcusdt@forceOrder");
+        assert_eq!(envelope.data.symbol(), "BTCUSDT");
+        assert_eq!(envelope.data.side(), "SELL");
+        assert_eq!(envelope.data.avg_price_f64(), Some(63_950.0));
+        assert_eq!(envelope.data.quantity_f64(), Some(0.5));
+        assert_eq!(envelope.data.notional_usdt(), Some(31_975.0));
+        assert!(envelope.data.is_long_liquidation());
+        assert!(!envelope.data.is_short_liquidation());
     }
 
     #[tokio::test]

@@ -1,6 +1,7 @@
 use crate::types::MarketDirection;
 
 use super::super::{
+    metadata::default_rule_config,
     rule::{
         AlphaContext, AlphaRule, AlphaRuleConfig, alpha_candidate, long_bias,
         matches_supertrend_far_long, min_supertrend_distance_bps, unmatched_blockers,
@@ -20,7 +21,7 @@ impl R2lStFarRule {
 
 impl Default for R2lStFarRule {
     fn default() -> Self {
-        Self::new(AlphaRuleConfig::new(13.0, 10))
+        Self::new(default_rule_config(AlphaRuleId::R2lStFar))
     }
 }
 

@@ -1,6 +1,7 @@
 use crate::types::MarketDirection;
 
 use super::super::{
+    metadata::default_rule_config,
     rule::{
         AlphaContext, AlphaRule, AlphaRuleConfig, alpha_candidate, high_quality, long_bias,
         matches_high_quality_supertrend_upper_long, unmatched_blockers,
@@ -20,7 +21,7 @@ impl R2lHqStUpperRule {
 
 impl Default for R2lHqStUpperRule {
     fn default() -> Self {
-        Self::new(AlphaRuleConfig::new(13.0, 15))
+        Self::new(default_rule_config(AlphaRuleId::R2lHqStUpper))
     }
 }
 

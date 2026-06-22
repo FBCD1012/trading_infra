@@ -99,6 +99,38 @@ pub enum KlineStructureSetup {
     ShortContinuation,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum WavePattern {
+    None,
+    ThreePushPullbackLong,
+    ThreePushPullbackShort,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WaveStructureSnapshot {
+    pub ready: bool,
+    pub pattern: WavePattern,
+    pub direction: MarketDirection,
+    pub impulse_bps: f64,
+    pub pullback_bps: f64,
+    pub pullback_retrace: Option<f64>,
+    pub sentiment_score: i32,
+}
+
+impl Default for WaveStructureSnapshot {
+    fn default() -> Self {
+        Self {
+            ready: false,
+            pattern: WavePattern::None,
+            direction: MarketDirection::Range,
+            impulse_bps: 0.0,
+            pullback_bps: 0.0,
+            pullback_retrace: None,
+            sentiment_score: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KlineStructureSnapshot {
     pub ready: bool,
@@ -235,6 +267,7 @@ pub struct FeatureSnapshot {
     pub futures_volume_ratio: f64,
     pub spot_volume_ratio: f64,
     pub kline_structure: KlineStructureSnapshot,
+    pub wave_structure: WaveStructureSnapshot,
     pub supertrend_1m: SupertrendSnapshot,
     pub supertrend_5m: SupertrendSnapshot,
     pub pullback: PullbackSnapshot,
@@ -275,6 +308,7 @@ impl Default for FeatureSnapshot {
             futures_volume_ratio: 0.0,
             spot_volume_ratio: 0.0,
             kline_structure: KlineStructureSnapshot::default(),
+            wave_structure: WaveStructureSnapshot::default(),
             supertrend_1m: SupertrendSnapshot::default(),
             supertrend_5m: SupertrendSnapshot::default(),
             pullback: PullbackSnapshot::default(),

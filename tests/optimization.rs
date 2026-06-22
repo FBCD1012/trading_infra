@@ -1,7 +1,7 @@
 use trading_system::{
     backtest::{BacktestEntryMode, BacktestOutcome, BacktestReport, BacktestSignalResult},
     optimization::{OptimizationConfig, OptimizationRecommendation, optimize_report},
-    types::{KlineStructureBias, KlineStructureSetup, MarketDirection, MarketGrade},
+    types::{KlineStructureBias, KlineStructureSetup, MarketDirection, MarketGrade, WavePattern},
 };
 
 fn signal(
@@ -52,6 +52,10 @@ fn signal_with_quality(
             MarketDirection::Range => KlineStructureBias::Range,
         },
         kline_setup: setup,
+        wave_pattern: WavePattern::None,
+        wave_sentiment_score: 0,
+        wave_impulse_bps: 0.0,
+        wave_pullback_retrace: None,
         position_in_range,
         fakeout_rate,
         wick_noise,
