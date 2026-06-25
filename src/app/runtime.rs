@@ -7,6 +7,7 @@ use tracing::warn;
 
 use super::{
     App,
+    display::format_strategy_heartbeat_cn,
     liquidity_apply::update_live_window_realtime_price_from_parts,
     liquidity_events::{RealtimeLiquidityUpdate, spawn_liquidity_event_stream},
     market_stream::{
@@ -83,6 +84,7 @@ impl App {
         let mut oi_interval = interval(Duration::from_secs(self.config.oi.refresh_interval_secs));
         let mut scan_interval =
             interval(Duration::from_secs(if self.quiet_startup { 5 } else { 15 }));
+        let mut heartbeat_interval = interval(Duration::from_secs(quiet_heartbeat_interval_secs()));
         loop {
             tokio::select! {
                 maybe_msg = rx.recv() => {
@@ -118,6 +120,18 @@ impl App {
                 _ = scan_interval.tick() => {
                     self.maybe_scan().await?;
                 }
+                _ = heartbeat_interval.tick(), if self.quiet_startup => {
+                    println!(
+                        "{}",
+                        format_strategy_heartbeat_cn(
+                            &self.config,
+                            &self.live_window,
+                            &self.health,
+                            Utc::now(),
+                            Some(&self.current_warmup_status()),
+                        )
+                    );
+                }
             }
         }
     }
@@ -130,4 +144,8 @@ impl App {
             update.generated_at,
         );
     }
+}
+
+pub(super) fn quiet_heartbeat_interval_secs() -> u64 {
+    60
 }

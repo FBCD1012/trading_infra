@@ -74,6 +74,7 @@ pub(super) fn update_live_window_realtime_price_from_parts(
     }
 }
 
+#[cfg(test)]
 pub(super) fn apply_realtime_fallback_snapshot_to_decision(
     config: &Config,
     live_window: &LiveWindowState,
@@ -84,9 +85,31 @@ pub(super) fn apply_realtime_fallback_snapshot_to_decision(
     let Some(snapshot) = snapshot else {
         return false;
     };
-    apply_alpha_snapshot_to_decision(config, live_window, decision, health, snapshot)
+    apply_alpha_snapshot_to_decision(config, live_window, decision, health, &[], snapshot)
 }
 
+pub(super) fn apply_realtime_fallback_snapshot_to_decision_with_blockers(
+    config: &Config,
+    live_window: &LiveWindowState,
+    decision: &mut MarketDecision,
+    health: DataHealth,
+    strategy_blockers: &[String],
+    snapshot: Option<LiquidityApiSnapshotV1>,
+) -> bool {
+    let Some(snapshot) = snapshot else {
+        return false;
+    };
+    apply_alpha_snapshot_to_decision(
+        config,
+        live_window,
+        decision,
+        health,
+        strategy_blockers,
+        snapshot,
+    )
+}
+
+#[cfg(test)]
 pub(super) fn apply_liquidity_snapshot_to_decision(
     config: &Config,
     live_window: &LiveWindowState,
@@ -99,6 +122,29 @@ pub(super) fn apply_liquidity_snapshot_to_decision(
         live_window,
         decision,
         health,
+        &[],
+        liquidity_snapshot.clone(),
+    ) {
+        return;
+    }
+    decision.market_structure_context = None;
+    decision.liquidity_context = Some(liquidity_snapshot);
+}
+
+pub(super) fn apply_liquidity_snapshot_to_decision_with_blockers(
+    config: &Config,
+    live_window: &LiveWindowState,
+    decision: &mut MarketDecision,
+    health: DataHealth,
+    strategy_blockers: &[String],
+    liquidity_snapshot: LiquidityApiSnapshotV1,
+) {
+    if apply_alpha_snapshot_to_decision(
+        config,
+        live_window,
+        decision,
+        health,
+        strategy_blockers,
         liquidity_snapshot.clone(),
     ) {
         return;
@@ -112,6 +158,7 @@ fn apply_alpha_snapshot_to_decision(
     live_window: &LiveWindowState,
     decision: &mut MarketDecision,
     health: DataHealth,
+    strategy_blockers: &[String],
     liquidity_snapshot: LiquidityApiSnapshotV1,
 ) -> bool {
     if decision
@@ -127,11 +174,13 @@ fn apply_alpha_snapshot_to_decision(
     } else {
         live_window.current_price
     };
+    let strategy_ready = health == DataHealth::Ready;
     let Some(alpha) = select_best_alpha_decision(
         &decision.alpha_candidates,
         &liquidity_snapshot,
         current_price,
-        health == DataHealth::Ready,
+        strategy_ready,
+        &strategy_blockers,
     ) else {
         return false;
     };

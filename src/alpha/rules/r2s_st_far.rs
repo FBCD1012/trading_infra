@@ -3,8 +3,8 @@ use crate::types::MarketDirection;
 use super::super::{
     metadata::default_rule_config,
     rule::{
-        AlphaContext, AlphaRule, AlphaRuleConfig, alpha_candidate, matches_supertrend_far_short,
-        min_supertrend_distance_bps, short_bias, unmatched_blockers,
+        AlphaContext, AlphaRule, AlphaRuleConfig, alpha_candidate, dynamic_short_continuation,
+        matches_supertrend_far_short, min_supertrend_distance_bps, short_bias, unmatched_blockers,
     },
     types::{AlphaCandidate, AlphaRuleId},
 };
@@ -66,6 +66,10 @@ impl AlphaRule for R2sStFarRule {
                         "Supertrend distance >25bps",
                         min_supertrend_distance_bps(features)
                             .is_some_and(|distance| distance > 25.0),
+                    ),
+                    (
+                        "dynamic short continuation",
+                        dynamic_short_continuation(features),
                     ),
                 ],
             ),

@@ -1,17 +1,15 @@
 use std::path::PathBuf;
 
 use anyhow::Context;
-use chrono::Utc;
 use tokio::time::Duration;
 use tracing::{debug, info, warn};
 
 use super::{
     App, append_warmup_progress_reason, concise_error,
-    display::{
-        format_scan_decision_cn, format_strategy_heartbeat_cn, should_emit_realtime_display,
-    },
+    display::{format_scan_decision_cn, should_emit_realtime_display},
     liquidity_apply::{
-        apply_liquidity_snapshot_to_decision, apply_realtime_fallback_snapshot_to_decision,
+        apply_liquidity_snapshot_to_decision_with_blockers,
+        apply_realtime_fallback_snapshot_to_decision_with_blockers,
         update_live_window_realtime_price,
     },
     liquidity_readiness::{
@@ -24,7 +22,10 @@ use super::{
 use crate::{
     alert::telegram::{append_decision_log, format_alert, send_telegram_message},
     features::engine::build_feature_snapshot,
-    state::classifier::{data_health, evaluate_market},
+    state::classifier::{
+        data_health, evaluate_market, oi_health_notes, realtime_alpha_data_health,
+        realtime_alpha_data_health_blockers,
+    },
     types::{DataHealth, MarketDecision},
 };
 
@@ -42,18 +43,7 @@ impl App {
         let Some(key) = due_scan_key(&self.config, self.last_scan_key, now, scan_minute) else {
             self.refresh_realtime_price_from_liquidity().await;
             self.settle_due_alpha_paper_samples()?;
-            if self.quiet_startup {
-                println!(
-                    "{}",
-                    format_strategy_heartbeat_cn(
-                        &self.config,
-                        &self.live_window,
-                        &self.health,
-                        Utc::now(),
-                        Some(&self.current_warmup_status()),
-                    )
-                );
-            } else if !quiet_ticks_enabled() {
+            if !self.quiet_startup && !quiet_ticks_enabled() {
                 println!(
                     "[tick] minute_in_window={} current_price={:.2} background_window_minutes={:?}",
                     scan_minute, self.live_window.current_price, self.config.scan_minutes
@@ -76,7 +66,8 @@ impl App {
         );
         let mut decision = evaluate_market(&self.config, snapshot, health, &self.live_window);
         append_warmup_progress_reason(&mut decision, Some(&warmup_status));
-        self.attach_market_structure_context(&mut decision, health)
+        let alpha_health = realtime_alpha_data_health(&self.config, &self.health, now);
+        self.attach_market_structure_context(&mut decision, health, alpha_health)
             .await;
         let decision = self.hysteresis.apply(decision);
         if should_write_decision_log(&self.config) {
@@ -122,6 +113,7 @@ impl App {
         &mut self,
         decision: &mut MarketDecision,
         health: DataHealth,
+        alpha_health: DataHealth,
     ) {
         if decision
             .alpha_candidates
@@ -132,9 +124,23 @@ impl App {
             decision.liquidity_context = None;
             return;
         }
+        let strategy_blockers = if alpha_health == DataHealth::Ready {
+            Vec::new()
+        } else {
+            realtime_alpha_data_health_blockers(
+                &self.config,
+                &self.health,
+                self.live_window.last_update,
+            )
+        };
+        for note in oi_health_notes(&self.config, &self.health, self.live_window.last_update) {
+            if !decision.reasons.contains(&note) {
+                decision.reasons.push(note);
+            }
+        }
         let wait_result = match wait_for_high_confidence_snapshot(
             &self.config,
-            health,
+            alpha_health,
             Duration::from_secs(5),
             Duration::from_millis(100),
             || self.liquidity_link.latest_snapshot(),
@@ -168,11 +174,12 @@ impl App {
         let liquidity_snapshot = match wait_result.snapshot {
             Some(snapshot) => snapshot,
             None => {
-                if apply_realtime_fallback_snapshot_to_decision(
+                if apply_realtime_fallback_snapshot_to_decision_with_blockers(
                     &self.config,
                     &self.live_window,
                     decision,
-                    health,
+                    alpha_health,
+                    &strategy_blockers,
                     wait_result.last_snapshot.clone(),
                 ) {
                     diagnostics =
@@ -196,11 +203,12 @@ impl App {
             }
         };
         self.apply_realtime_price_from_liquidity(&liquidity_snapshot);
-        apply_liquidity_snapshot_to_decision(
+        apply_liquidity_snapshot_to_decision_with_blockers(
             &self.config,
             &self.live_window,
             decision,
-            health,
+            alpha_health,
+            &strategy_blockers,
             liquidity_snapshot,
         );
         diagnostics = liquidity_readiness_diagnostics_with_decision(diagnostics, decision);

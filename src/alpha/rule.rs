@@ -7,8 +7,8 @@ use super::{
 
 pub(crate) use super::expectancy::{alpha_candidate, apply_liquidity_expectancy};
 pub(crate) use super::matchers::{
-    confirmed_pullback, deep_pullback_reclaim, features_session_bucket, high_quality, long_bias,
-    matches_confirmed_deep_pullback_long, matches_deep_pullback_long,
+    confirmed_pullback, deep_pullback_reclaim, dynamic_short_continuation, features_session_bucket,
+    high_quality, long_bias, matches_confirmed_deep_pullback_long, matches_deep_pullback_long,
     matches_e3r_long_pullback_confirm, matches_e3r_short_pullback_confirm,
     matches_high_quality_short, matches_high_quality_supertrend_upper_long, matches_primary_long,
     matches_supertrend_far_long, matches_supertrend_far_short, min_supertrend_distance_bps,

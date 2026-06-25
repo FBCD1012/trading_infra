@@ -20,8 +20,9 @@ use trading_system::{
         LiquiditySnapshotPayloadV1, MarketClockSnapshot,
     },
     types::{
-        FeatureSnapshot, KlineStructureBias, KlineStructureSetup, KlineStructureSnapshot,
-        MarketDirection, PullbackSnapshot, SupertrendSnapshot, WavePattern, WaveStructureSnapshot,
+        DynamicStructureSnapshot, DynamicStructureState, FeatureSnapshot, KlineStructureBias,
+        KlineStructureSetup, KlineStructureSnapshot, MarketDirection, PullbackSnapshot,
+        SupertrendSnapshot, WavePattern, WaveStructureSnapshot,
     },
 };
 
@@ -146,6 +147,18 @@ fn researched_short_supertrend_far_rule_matches_short_continuation_distance() {
     features.supertrend_1m.distance_bps = Some(34.0);
     features.supertrend_5m.direction = MarketDirection::Short;
     features.supertrend_5m.distance_bps = Some(42.0);
+    features.dynamic_structure = DynamicStructureSnapshot {
+        ready: true,
+        direction: MarketDirection::Short,
+        state: DynamicStructureState::ShortAcceleration,
+        price_push_3m_bps: -12.0,
+        price_push_5m_bps: -24.0,
+        supertrend_distance_bps: Some(34.0),
+        supertrend_distance_delta_3m_bps: Some(4.0),
+        lower_low_count_5: 3,
+        higher_high_count_5: 0,
+        stall_bars_3: 0,
+    };
     features.pullback = PullbackSnapshot {
         ready: true,
         ema_stack_direction: MarketDirection::Short,
@@ -287,18 +300,13 @@ fn default_alpha_registry_registers_live_short_rule_only() {
 }
 
 #[test]
-fn default_config_registry_evaluates_live_rules_and_paper_e3r_basics() {
-    let config = Config::default();
+fn default_config_registry_evaluates_live_and_paper_short_rules() {
+    let config = Config::load("config.yaml").expect("config.yaml should load");
     let registry = AlphaRegistry::from_config(&config);
 
     assert_eq!(
         registry.rule_ids(),
-        vec![
-            AlphaRuleId::R2sHq,
-            AlphaRuleId::R2sStFar,
-            AlphaRuleId::E3rLong,
-            AlphaRuleId::E3rShort
-        ]
+        vec![AlphaRuleId::R2sHq, AlphaRuleId::R2sStFar]
     );
 }
 
@@ -317,8 +325,23 @@ fn config_can_enable_single_alpha_rule_and_override_parameters() {
     let mut features = base_features();
     features.kline_structure.bias = KlineStructureBias::Short;
     features.kline_structure.setup = KlineStructureSetup::ShortContinuation;
+    features.kline_structure.position_in_range = Some(0.2);
     features.supertrend_1m.direction = MarketDirection::Short;
+    features.supertrend_1m.distance_bps = Some(35.0);
     features.supertrend_5m.direction = MarketDirection::Short;
+    features.supertrend_5m.distance_bps = Some(42.0);
+    features.dynamic_structure = DynamicStructureSnapshot {
+        ready: true,
+        direction: MarketDirection::Short,
+        state: DynamicStructureState::ShortAcceleration,
+        price_push_3m_bps: -12.0,
+        price_push_5m_bps: -24.0,
+        supertrend_distance_bps: Some(35.0),
+        supertrend_distance_delta_3m_bps: Some(4.0),
+        lower_low_count_5: 3,
+        higher_high_count_5: 0,
+        stall_bars_3: 0,
+    };
     features.pullback = PullbackSnapshot {
         ready: true,
         ema_stack_direction: MarketDirection::Short,
@@ -440,12 +463,62 @@ fn final_alpha_selection_prefers_liquidity_confirmed_candidate_over_higher_raw_s
         .wall_events[0]
         .side = LiquiditySide::Above;
 
-    let decision = select_best_alpha_decision(&candidates, &snapshot, 100.0, true)
+    let decision = select_best_alpha_decision(&candidates, &snapshot, 100.0, true, &[])
         .expect("best alpha should be selected");
 
     assert_eq!(decision.signal.rule_id, AlphaRuleId::R2sHq);
     assert!(decision.liquidity.as_ref().expect("liquidity").confirmed);
     assert!(decision.plan.is_some());
+}
+
+#[test]
+fn final_alpha_selection_surfaces_strategy_health_blockers() {
+    let candidates = vec![AlphaCandidate {
+        rule_id: AlphaRuleId::R2sHq,
+        rule_label: AlphaRuleId::R2sHq.label().to_string(),
+        direction: MarketDirection::Short,
+        matched: true,
+        score: 88,
+        expectancy_grade: AlphaExpectancyGrade::A,
+        win_rate: 0.702,
+        expectancy_r: 0.277,
+        risk_bps: 8.0,
+        payout_r: 0.8,
+        max_hold_minutes: 5,
+        min_liquidity_score: 60,
+        reasons: vec!["short candidate".to_string()],
+        blockers: Vec::new(),
+    }];
+    let mut snapshot = liquidity_snapshot(
+        DataConfidence::High,
+        true,
+        DepthPressure::SellStrengthening,
+        CvdTrend::Down,
+        WallQuality::Absorbing,
+    );
+    snapshot
+        .snapshot
+        .liquidity_map
+        .monitor
+        .as_mut()
+        .expect("monitor")
+        .wall_events[0]
+        .side = LiquiditySide::Above;
+
+    let decision = select_best_alpha_decision(
+        &candidates,
+        &snapshot,
+        100.0,
+        false,
+        &["OI age=500s>120s".to_string()],
+    )
+    .expect("best alpha should be selected");
+
+    assert!(
+        decision
+            .blockers
+            .contains(&"策略数据未就绪：OI age=500s>120s".to_string())
+    );
 }
 
 #[test]
@@ -506,6 +579,29 @@ fn matches_supertrend_far_alpha_when_pullback_is_absent() {
 }
 
 #[test]
+fn blocks_short_supertrend_far_when_dynamic_structure_is_exhausted() {
+    let mut features = short_features();
+    features.pullback = PullbackSnapshot::default();
+    features.dynamic_structure.state = DynamicStructureState::ShortExhaustion;
+    features.dynamic_structure.price_push_3m_bps = 2.0;
+    features.dynamic_structure.stall_bars_3 = 3;
+
+    let candidate = research_alpha_registry()
+        .evaluate_candidates(&features)
+        .into_iter()
+        .find(|candidate| candidate.rule_id == AlphaRuleId::R2sStFar)
+        .expect("R2S-ST-FAR candidate should exist");
+
+    assert!(!candidate.matched);
+    assert!(
+        candidate
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("dynamic short continuation"))
+    );
+}
+
+#[test]
 fn matches_researched_long_supertrend_upper_alpha() {
     let mut features = base_features();
     features.kline_structure.position_in_range = Some(0.82);
@@ -540,8 +636,8 @@ fn matches_short_high_quality_alpha() {
 
     assert_eq!(signal.rule_id, AlphaRuleId::R2sHq);
     assert_eq!(signal.direction, MarketDirection::Short);
-    assert_eq!(signal.risk_bps, 12.0);
-    assert_eq!(signal.max_hold_minutes, 10);
+    assert_eq!(signal.risk_bps, 8.0);
+    assert_eq!(signal.max_hold_minutes, 5);
 }
 
 #[test]
@@ -676,8 +772,23 @@ fn short_features() -> FeatureSnapshot {
     let mut features = base_features();
     features.kline_structure.bias = KlineStructureBias::Short;
     features.kline_structure.setup = KlineStructureSetup::ShortContinuation;
+    features.kline_structure.position_in_range = Some(0.2);
     features.supertrend_1m.direction = MarketDirection::Short;
+    features.supertrend_1m.distance_bps = Some(35.0);
     features.supertrend_5m.direction = MarketDirection::Short;
+    features.supertrend_5m.distance_bps = Some(42.0);
+    features.dynamic_structure = DynamicStructureSnapshot {
+        ready: true,
+        direction: MarketDirection::Short,
+        state: DynamicStructureState::ShortAcceleration,
+        price_push_3m_bps: -12.0,
+        price_push_5m_bps: -24.0,
+        supertrend_distance_bps: Some(35.0),
+        supertrend_distance_delta_3m_bps: Some(4.0),
+        lower_low_count_5: 3,
+        higher_high_count_5: 0,
+        stall_bars_3: 0,
+    };
     features.pullback = PullbackSnapshot {
         ready: true,
         ema_stack_direction: MarketDirection::Short,
@@ -763,7 +874,14 @@ fn set_liquidation_flow(
             net_long_minus_short_usdt: long_5m - short_5m,
             event_count: 4,
         },
+        window_10m: LiquidationWindowFlow {
+            long_liq_usdt: long_5m,
+            short_liq_usdt: short_5m,
+            net_long_minus_short_usdt: long_5m - short_5m,
+            event_count: 4,
+        },
         largest_liq_usdt_5m: long_5m.max(short_5m),
+        largest_liq_usdt_10m: long_5m.max(short_5m),
         last_side: Some(last_side.to_string()),
         last_notional_usdt: Some(long_1m.max(short_1m)),
         last_age_ms: Some(1_000),
@@ -983,7 +1101,7 @@ fn volume_profiles_boost_short_alpha_when_value_area_and_lvn_space_support() {
     let mut snapshot = liquidity_snapshot(
         DataConfidence::High,
         true,
-        DepthPressure::Mixed,
+        DepthPressure::SellStrengthening,
         CvdTrend::Down,
         WallQuality::Weak,
     );
@@ -1029,6 +1147,47 @@ fn volume_profiles_boost_short_alpha_when_value_area_and_lvn_space_support() {
             .iter()
             .any(|note| note.contains("R2S-ST-FAR secondary short flow confirmations"))
     );
+}
+
+#[test]
+fn r2s_st_far_blocks_mixed_depth_even_with_volume_profile_support() {
+    let signal = research_alpha_registry()
+        .evaluate_candidates(&short_features())
+        .into_iter()
+        .find(|candidate| candidate.rule_id == AlphaRuleId::R2sStFar)
+        .and_then(AlphaCandidate::into_signal)
+        .expect("R2S-ST-FAR should match short features");
+    let mut snapshot = liquidity_snapshot(
+        DataConfidence::High,
+        true,
+        DepthPressure::Mixed,
+        CvdTrend::Down,
+        WallQuality::Weak,
+    );
+    clear_wall_events(&mut snapshot);
+    set_regional_liquidity(
+        &mut snapshot,
+        LiquiditySide::Above,
+        2_000_000.0,
+        16_000_000.0,
+    );
+    set_volume_profiles(
+        &mut snapshot,
+        vec![volume_profile(
+            600,
+            VolumeProfilePosition::InsideValueArea,
+            -140.0,
+            Some(98.0),
+            None,
+        )],
+    );
+
+    let confirmation = confirm_alpha_liquidity(&signal, &snapshot);
+
+    assert!(!confirmation.confirmed);
+    assert!(confirmation.blockers.iter().any(|blocker| {
+        blocker.contains("R2S-ST-FAR requires sell strengthening depth pressure")
+    }));
 }
 
 #[test]
@@ -1157,11 +1316,13 @@ fn r2s_st_far_requires_secondary_short_flow_confirmation() {
 
     assert!(!confirmation.confirmed);
     assert!(
-        confirmation
-            .blockers
-            .iter()
-            .any(|blocker| blocker.contains("R2S-ST-FAR needs secondary short flow confirmation"))
+        confirmation.blockers.iter().any(
+            |blocker| blocker.contains("R2S-ST-FAR requires sell strengthening depth pressure")
+        )
     );
+    assert!(confirmation.blockers.iter().any(|blocker| {
+        blocker.contains("R2S-ST-FAR needs liquidation or volume profile short confirmation")
+    }));
 }
 
 #[test]

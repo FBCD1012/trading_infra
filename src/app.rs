@@ -52,7 +52,7 @@ use market_stream::market_stream_urls;
 #[cfg(test)]
 use oi::fetch_open_interest_with_retries;
 #[cfg(test)]
-use paper::alpha_paper_outcome;
+use paper::{alpha_paper_outcome, format_alpha_paper_terminal_summary};
 #[cfg(test)]
 use paper_csv::{AlphaPaperSettlementCsvRow, append_alpha_paper_settlement_csv};
 #[cfg(test)]
@@ -70,6 +70,8 @@ use crate::types::{AlertSeverity, DataHealth, MarketAdvice};
 use market_data::initialize_live_window;
 #[cfg(test)]
 use market_data::{due_scan_key, quiet_ticks_enabled};
+#[cfg(test)]
+use runtime::quiet_heartbeat_interval_secs;
 #[cfg(test)]
 use warmup::closed_recent_seed;
 #[cfg(test)]

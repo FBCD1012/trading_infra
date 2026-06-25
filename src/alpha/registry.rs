@@ -35,7 +35,7 @@ impl AlphaRegistry {
     pub fn from_config(config: &Config) -> Self {
         let overrides = config.alpha.rule_overrides_by_id();
         let mut rules: Vec<Box<dyn AlphaRule>> = Vec::new();
-        for raw_id in config.alpha.active_enabled() {
+        for raw_id in config.alpha.active_rule_labels() {
             let Ok(rule_id) = AlphaRuleId::from_str(raw_id.as_str()) else {
                 warn!("unknown alpha rule id in config: {raw_id}; skipping");
                 continue;
@@ -110,6 +110,7 @@ pub fn select_best_alpha_decision(
     snapshot: &LiquidityApiSnapshotV1,
     current_price: f64,
     strategy_ready: bool,
+    strategy_blockers: &[String],
 ) -> Option<AlphaDecision> {
     candidates
         .iter()
@@ -122,9 +123,17 @@ pub fn select_best_alpha_decision(
             let mut decision =
                 AlphaDecision::from_signal(signal).with_liquidity(confirmation, current_price);
             if !strategy_ready {
-                decision
-                    .blockers
-                    .push("strategy data health is not ready".to_string());
+                if strategy_blockers.is_empty() {
+                    decision
+                        .blockers
+                        .push("策略数据未就绪：原因未明".to_string());
+                } else {
+                    decision.blockers.extend(
+                        strategy_blockers
+                            .iter()
+                            .map(|blocker| format!("策略数据未就绪：{blocker}")),
+                    );
+                }
             }
             Some((alpha_decision_rank(candidate.score, &decision), decision))
         })

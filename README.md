@@ -212,22 +212,36 @@ cargo run --release -- ruleset validate \
 当前实时策略只做空，启用：
 
 - `R2S-HQ`：偏空高质量 Alpha
-- `R2S-ST-FAR`：偏空 Supertrend 同向远离 Alpha，500k 样本量更足
 
-多头 Alpha 已从实时层拔出：`R2L-HQ-PB-DEEP`、`R2L-HQ-PB-DEEP-CONFIRM`、
-`R2L-ST-FAR`、`R2L-PB-DEEP`、`R2L-HQ-ST-UPPER` 只保留在 `alpha.research`，
-用于后续回测/挖掘，不参与实时结论和纸面结算。
+当前实时参数按 500k K线 TP/SL 网格回测收缩为：`risk_bps=8`、`max_hold_minutes=5`、
+`payout_r=0.8`。纸面 CSV 仍按事件合约 10 分钟结算记录胜负，用于观察实盘信号质量。
+
+`R2S-ST-FAR` 当前放在 `alpha.paper`，用于隔夜纸面观察，不作为主实时策略。
+多头 Alpha 和 E3R 波段规则保留在 `alpha.research`，用于后续回测/挖掘，不参与实时结论和纸面结算。
 
 `config.yaml` 里按三层管理 Alpha：
 
 ```yaml
 alpha:
-  live:      # 实时策略只评估这里，纸面结算也按这里登记
-  paper:     # 样本不足但值得旁路记录的候选
-  research:  # 只做回测/挖掘，不参与实时结论
+  live:      # 主实时策略；允许进入实时首页和纸面登记
+  paper:     # 旁路纸面观察；用于隔夜验证，不当成主策略结论
+  research:  # 只做回测/挖掘；不参与实时结论和纸面结算
 ```
 
-旧的 `alpha.enabled` 仍兼容；如果没有配置 `live`，系统会回退读取 `enabled`。
+旧的 `alpha.enabled` 只做老配置兼容：只要 `live` / `paper` / `research` 任意一层存在，
+系统就以三层配置为准，忽略 `enabled`。新调整策略不要再改 `enabled`。
+
+策略升降级原则：
+
+- 只想今晚观察某个策略：只改 `config.yaml` 的 `alpha.paper`。
+- 想让策略成为主实时策略：只改 `config.yaml` 的 `alpha.live`，前提是已经有纸面记录和回测证据。
+- 只做回测挖掘：放在 `alpha.research`。
+- 已存在的策略不要为了升降级改 Rust 代码；Rust 代码只在新增 Alpha、修改公式、修 bug 时改。
+- 参数微调优先改 `alpha.rules.<RULE_ID>` 下的 `risk_bps`、`max_hold_minutes`、`min_liquidity_score`。
+- 策略状态只看 `alpha.live` / `alpha.paper` / `alpha.research`：
+  - `live`：进入主实时结论和纸面登记。
+  - `paper`：旁路观察和纸面验证，不作为主实时策略。
+  - `research`：只保留给回测和挖掘，不参与实时结论。
 
 实时策略通过 `src/alpha/registry.rs` 的 `AlphaRegistry` 统一注册。老的
 10m 窗口评分、35K 结构、fakeout、trend alignment 继续作为特征工程和解释层，
@@ -238,7 +252,7 @@ alpha:
 1. 在 `src/alpha/rules/` 新增一个规则文件，实现 `AlphaRule`。
 2. 在 `src/alpha/rules/mod.rs` 导出规则类型。
 3. 在 `src/alpha/registry.rs` 的 `build_rule` 和默认配置里注册规则。
-4. 在 `config.yaml` 的 `alpha.live` 中启用，并按需覆盖 `risk_bps`、
+4. 在 `config.yaml` 的 `alpha.live` / `alpha.paper` / `alpha.research` 中启用，并按需覆盖 `risk_bps`、
    `max_hold_minutes`、`min_liquidity_score`。
 
 详细研究记录见：

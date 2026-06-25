@@ -227,6 +227,8 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
         orderbook_resync_failures: 0,
         last_agg_trade_rest_attempt: Instant::now() - REST_FALLBACK_MIN_INTERVAL,
         last_book_ticker_rest_attempt: Instant::now() - REST_FALLBACK_MIN_INTERVAL,
+        last_wall_state_save_attempt: Instant::now()
+            - Duration::from_secs(config.liquidity.wall_state_save_interval_secs),
         wall_state: WallStateStore::load(&config.liquidity.wall_state_path),
         trade_buffer: RollingBuffer::new(20_000),
         liquidation_buffer: RollingBuffer::new(2_000),

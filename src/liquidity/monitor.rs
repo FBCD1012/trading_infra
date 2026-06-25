@@ -428,12 +428,16 @@ pub fn build_liquidation_flow_summary(
         .max_by_key(|liquidation| liquidation.local_received_at)?;
     let window_1m = summarize_liquidation_window(liquidations, now, 60);
     let window_5m = summarize_liquidation_window(liquidations, now, 300);
+    let window_10m = summarize_liquidation_window(liquidations, now, 600);
     let largest_liq_usdt_5m = largest_liquidation_notional(liquidations, now, 300);
+    let largest_liq_usdt_10m = largest_liquidation_notional(liquidations, now, 600);
 
     Some(LiquidationFlowSummary {
         window_1m,
         window_5m,
+        window_10m,
         largest_liq_usdt_5m,
+        largest_liq_usdt_10m,
         last_side: Some(latest.side.clone()),
         last_notional_usdt: Some(latest.notional_usdt),
         last_age_ms: Some((now - latest.local_received_at).num_milliseconds().max(0)),
@@ -1048,7 +1052,11 @@ mod tests {
         assert_eq!(flow.window_1m.net_long_minus_short_usdt, 32_000.0);
         assert_eq!(flow.window_5m.long_liq_usdt, 192_000.0);
         assert_eq!(flow.window_5m.short_liq_usdt, 32_000.0);
+        assert_eq!(flow.window_10m.long_liq_usdt, 192_000.0);
+        assert_eq!(flow.window_10m.short_liq_usdt, 32_000.0);
+        assert_eq!(flow.window_10m.net_long_minus_short_usdt, 160_000.0);
         assert_eq!(flow.largest_liq_usdt_5m, 128_000.0);
+        assert_eq!(flow.largest_liq_usdt_10m, 128_000.0);
         assert_eq!(flow.last_side.as_deref(), Some("SELL"));
         assert_eq!(flow.last_age_ms, Some(20_000));
     }

@@ -9,22 +9,23 @@ use std::time::Duration;
 use chrono::{TimeZone, Utc};
 
 use super::{
-    AlphaPaperSettlementCsvRow, WarmupStatus, alpha_paper_outcome,
+    AlphaPaperSettlementCsvRow, App, WarmupStatus, alpha_paper_outcome,
     append_alpha_paper_settlement_csv, append_warmup_progress_reason,
     apply_liquidity_snapshot_to_decision, apply_realtime_fallback_snapshot_to_decision,
     closed_recent_seed, concise_error, due_scan_key, fetch_open_interest_with_retries,
-    format_legacy_scan_decision_cn, format_scan_decision_cn, format_scan_reasons,
-    format_strategy_heartbeat_cn, futures_1m_warmup_required,
+    format_alpha_paper_terminal_summary, format_legacy_scan_decision_cn, format_scan_decision_cn,
+    format_scan_reasons, format_strategy_heartbeat_cn, futures_1m_warmup_required,
     high_confidence_snapshot_can_feed_strategy, initialize_live_window,
     liquidity_readiness_diagnostics, liquidity_readiness_diagnostics_with_decision,
     liquidity_snapshot_can_feed_strategy, mark_waiting_for_high_confidence,
     market_stream_reconnect_delay_for_attempt, market_stream_urls, push_closed_candle,
-    quiet_ticks_enabled, should_emit_realtime_display, spot_1m_warmup_required,
-    update_live_window_realtime_price, wait_for_high_confidence_snapshot,
+    quiet_heartbeat_interval_secs, quiet_ticks_enabled, should_emit_realtime_display,
+    spot_1m_warmup_required, update_live_window_realtime_price, wait_for_high_confidence_snapshot,
 };
 use crate::{
     buffer::rolling::RollingBuffer,
     config::Config,
+    exchange::binance_rest::BinanceRestClient,
     liquidity::{
         domain::types::{
             AbsorptionSignal, CurrentPriceSource, DataConfidence, DepthPressure, LiquidityMap,
@@ -37,6 +38,8 @@ use crate::{
         },
     },
     state::classifier::HealthStatus,
+    state::classifier::HysteresisState,
+    strategy::liquidity_link::StrategyLiquidityLink,
     types::{
         AlertSeverity, Candle, DataHealth, FeatureSnapshot, KlineStructureBias,
         KlineStructureSetup, KlineStructureSnapshot, LiveWindowState, MarketAdvice, MarketDecision,
@@ -312,6 +315,35 @@ fn live_window_at(price: f64) -> LiveWindowState {
         price_last_update: now,
         price_source: Default::default(),
         liquidity_last_update: None,
+    }
+}
+
+fn test_app_with_live_window(live_window: LiveWindowState) -> App {
+    App {
+        config: Config::default(),
+        rest: BinanceRestClient::new(),
+        futures_1m: RollingBuffer::new(4),
+        futures_5m: RollingBuffer::new(4),
+        futures_15m: RollingBuffer::new(4),
+        spot_1m: RollingBuffer::new(4),
+        oi_points: RollingBuffer::new(4),
+        _funding_points: Vec::new(),
+        liquidity_link: StrategyLiquidityLink::disabled(),
+        live_window,
+        health: HealthStatus {
+            futures_last_update: Utc::now(),
+            spot_last_update: Utc::now(),
+            oi_last_update: None,
+            warming_up: false,
+            ws_reconnecting: false,
+        },
+        hysteresis: HysteresisState::new(),
+        last_scan_key: None,
+        last_idle_display_minute: None,
+        pending_alpha_paper_settlements: Vec::new(),
+        alpha_paper_settled: 0,
+        alpha_paper_wins: 0,
+        quiet_startup: false,
     }
 }
 
@@ -773,6 +805,11 @@ fn heartbeat_cn_reports_live_status_without_legacy_scan_hint() {
 }
 
 #[test]
+fn quiet_runtime_heartbeat_is_one_minute() {
+    assert_eq!(quiet_heartbeat_interval_secs(), 60);
+}
+
+#[test]
 fn heartbeat_cn_reports_warmup_progress_and_estimated_minutes() {
     let config = Config::default();
     let now = Utc
@@ -920,6 +957,50 @@ fn alpha_paper_registration_requires_confirmed_liquidity_and_blocks_long_chase()
     decision.alpha_decision = Some(test_alpha_decision(MarketDirection::Long, true, Vec::new()));
 
     assert!(super::alpha_paper_registration_blockers(&decision, &live_window).is_empty());
+}
+
+#[test]
+fn alpha_paper_registration_locks_same_rule_direction_until_settlement() {
+    let now = Utc::now();
+    let live_window = LiveWindowState {
+        window_open: 64_000.0,
+        current_price: 64_000.0,
+        window_ret: 0.0,
+        window_cross_count: 0,
+        minute_in_window: 2,
+        last_update: now,
+        price_last_update: now,
+        price_source: CurrentPriceSource::AggTradeLast,
+        liquidity_last_update: Some(now),
+    };
+    let mut app = test_app_with_live_window(live_window);
+    let mut decision = b_grade_decision();
+    decision.alpha_decision = Some(test_alpha_decision(
+        MarketDirection::Short,
+        true,
+        Vec::new(),
+    ));
+    decision.features.kline_structure.position_in_range = Some(0.40);
+
+    app.register_alpha_paper_sample(&decision);
+
+    app.live_window.current_price = 63_920.0;
+    app.live_window.price_last_update = now + chrono::Duration::minutes(1);
+    app.live_window.liquidity_last_update = Some(app.live_window.price_last_update);
+    app.register_alpha_paper_sample(&decision);
+
+    assert_eq!(app.pending_alpha_paper_settlements.len(), 1);
+    assert_eq!(app.pending_alpha_paper_settlements[0].entry_price, 64_000.0);
+}
+
+#[test]
+fn alpha_paper_terminal_summary_stays_compact() {
+    let text = format_alpha_paper_terminal_summary(9, 18, 0.5, "08:26:44");
+
+    assert_eq!(text, "[纸面结算] 最新=08:26:44 | 累计=9/18 | 胜率=50.0%");
+    assert!(!text.contains("入场="));
+    assert!(!text.contains("本轮收益"));
+    assert!(!text.contains("R2S"));
 }
 
 #[test]

@@ -50,11 +50,11 @@ kline_structure:
 alpha:
   live:
     - R2S-HQ
-    - R2S-ST-FAR
   paper:
+    - R2S-ST-FAR
+  research:
     - E3R-LONG
     - E3R-SHORT
-  research:
     - E3R-LONG-PB-CONFIRM
     - E3R-SHORT-PB-CONFIRM
     - R2L-HQ-PB-DEEP
@@ -68,8 +68,8 @@ alpha:
       max_hold_minutes: 10
       min_liquidity_score: 60
     R2S-HQ:
-      risk_bps: 12
-      max_hold_minutes: 10
+      risk_bps: 8
+      max_hold_minutes: 5
       min_liquidity_score: 60
     R2S-ST-FAR:
       risk_bps: 8
@@ -99,6 +99,7 @@ liquidity:
   profile_band_bps: [3.0, 5.0, 10.0]
   profile_top_n: 8
   wall_state_path: logs/liquidity_wall_state.json
+  wall_state_save_interval_secs: 30
   wall_persistence_reset_gap_secs: 30
   spoof_short_lived_secs: 10
   confirmed_wall_secs: 30

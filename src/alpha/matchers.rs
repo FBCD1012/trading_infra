@@ -1,8 +1,8 @@
 use chrono::{TimeZone, Timelike, Utc};
 
 use crate::types::{
-    FeatureSnapshot, KlineStructureBias, KlineStructureSetup, MarketDirection, PullbackSnapshot,
-    WavePattern,
+    DynamicStructureState, FeatureSnapshot, KlineStructureBias, KlineStructureSetup,
+    MarketDirection, PullbackSnapshot, WavePattern,
 };
 
 pub(crate) fn unmatched_blockers(
@@ -145,6 +145,13 @@ pub(crate) fn matches_supertrend_far_short(features: &FeatureSnapshot) -> bool {
         && features.supertrend_1m.direction == MarketDirection::Short
         && features.supertrend_5m.direction == MarketDirection::Short
         && min_supertrend_distance_bps(features).is_some_and(|distance| distance > 25.0)
+        && dynamic_short_continuation(features)
+}
+
+pub(crate) fn dynamic_short_continuation(features: &FeatureSnapshot) -> bool {
+    features.dynamic_structure.ready
+        && features.dynamic_structure.direction == MarketDirection::Short
+        && features.dynamic_structure.state == DynamicStructureState::ShortAcceleration
 }
 
 pub(crate) fn short_pullback_confirmation_first(features: &FeatureSnapshot) -> bool {

@@ -5,6 +5,7 @@ use crate::{
     types::{Candle, FeatureSnapshot, LiveWindowState, OiPoint},
 };
 
+pub use crate::features::dynamic_structure::build_dynamic_structure_snapshot;
 pub use crate::features::indicators::{
     atr, atr_spike, body_ratio, ema, ema_series, fakeout_rate, lower_shadow_ratio, rsi, slope,
     upper_shadow_ratio, wick_noise, williams_r,
@@ -53,6 +54,7 @@ pub fn build_feature_snapshot(
     let atr = atr(&futures_values, config.atr.period).unwrap_or(0.0);
     let supertrend_1m = build_supertrend_snapshot(&futures_values, 10, 3.0);
     let supertrend_5m = build_supertrend_snapshot(&futures_values_5m, 10, 3.0);
+    let dynamic_structure = build_dynamic_structure_snapshot(&futures_values, &supertrend_1m);
     let pullback =
         build_pullback_snapshot(&futures_values, ema7, ema25, ema99, supertrend_1m.line, 8);
     let futures_ret_5m = ret_over_window(&futures_values, 5);
@@ -113,6 +115,7 @@ pub fn build_feature_snapshot(
         wave_structure,
         supertrend_1m,
         supertrend_5m,
+        dynamic_structure,
         pullback,
     }
 }

@@ -31,12 +31,20 @@ pub struct AlphaConfig {
     pub enabled: Vec<String>,
     #[serde(default)]
     pub live: Vec<String>,
-    #[serde(default = "default_alpha_paper")]
+    #[serde(default)]
     pub paper: Vec<String>,
-    #[serde(default = "default_alpha_research")]
+    #[serde(default)]
     pub research: Vec<String>,
     #[serde(default)]
     pub rules: BTreeMap<String, AlphaRuleOverrideConfig>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AlphaRuleStage {
+    Live,
+    Paper,
+    Research,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -48,17 +56,44 @@ pub struct AlphaRuleOverrideConfig {
 
 impl AlphaConfig {
     pub fn active_enabled(&self) -> Vec<String> {
-        if !self.enabled.is_empty() {
-            self.enabled.clone()
+        self.active_rule_labels()
+    }
+
+    pub fn active_rule_labels(&self) -> Vec<String> {
+        let mut active = self.live.clone();
+        active.extend(self.paper.iter().cloned());
+        let active = dedup_alpha_labels(active);
+        if !active.is_empty() || self.has_explicit_layers() {
+            active
         } else {
-            let mut active = if self.live.is_empty() {
-                default_alpha_live()
-            } else {
-                self.live.clone()
-            };
-            active.extend(self.paper.iter().cloned());
-            dedup_alpha_labels(active)
+            dedup_alpha_labels(self.enabled.clone())
         }
+    }
+
+    pub fn research_rule_labels(&self) -> Vec<String> {
+        dedup_alpha_labels(self.research.clone())
+    }
+
+    pub fn stage_for_label(&self, label: &str) -> Option<AlphaRuleStage> {
+        if self.live.iter().any(|rule| rule == label) {
+            Some(AlphaRuleStage::Live)
+        } else if self.paper.iter().any(|rule| rule == label) {
+            Some(AlphaRuleStage::Paper)
+        } else if self.research.iter().any(|rule| rule == label) {
+            Some(AlphaRuleStage::Research)
+        } else if !self.has_explicit_layers() && self.enabled.iter().any(|rule| rule == label) {
+            Some(AlphaRuleStage::Live)
+        } else {
+            None
+        }
+    }
+
+    pub fn stage_for_rule_id(&self, rule_id: crate::alpha::AlphaRuleId) -> Option<AlphaRuleStage> {
+        self.stage_for_label(rule_id.label())
+    }
+
+    fn has_explicit_layers(&self) -> bool {
+        !self.live.is_empty() || !self.paper.is_empty() || !self.research.is_empty()
     }
 
     pub fn rule_overrides_by_id(
@@ -79,9 +114,9 @@ impl Default for AlphaConfig {
     fn default() -> Self {
         Self {
             enabled: Vec::new(),
-            live: default_alpha_live(),
-            paper: default_alpha_paper(),
-            research: default_alpha_research(),
+            live: Vec::new(),
+            paper: Vec::new(),
+            research: Vec::new(),
             rules: BTreeMap::new(),
         }
     }
@@ -190,6 +225,8 @@ pub struct LiquidityConfig {
     pub profile_band_bps: Vec<f64>,
     pub profile_top_n: usize,
     pub wall_state_path: String,
+    #[serde(default = "default_wall_state_save_interval_secs")]
+    pub wall_state_save_interval_secs: u64,
     pub wall_persistence_reset_gap_secs: i64,
     pub spoof_short_lived_secs: u64,
     pub confirmed_wall_secs: u64,
@@ -228,38 +265,6 @@ fn default_alpha_paper_settlement_csv_path() -> String {
     "logs/alpha_paper_settlements.csv".into()
 }
 
-fn default_alpha_live() -> Vec<String> {
-    vec![
-        crate::alpha::AlphaRuleId::R2sHq.label().to_string(),
-        crate::alpha::AlphaRuleId::R2sStFar.label().to_string(),
-    ]
-}
-
-fn default_alpha_paper() -> Vec<String> {
-    vec![
-        crate::alpha::AlphaRuleId::E3rLong.label().to_string(),
-        crate::alpha::AlphaRuleId::E3rShort.label().to_string(),
-    ]
-}
-
-fn default_alpha_research() -> Vec<String> {
-    vec![
-        crate::alpha::AlphaRuleId::E3rLongPbConfirm
-            .label()
-            .to_string(),
-        crate::alpha::AlphaRuleId::E3rShortPbConfirm
-            .label()
-            .to_string(),
-        crate::alpha::AlphaRuleId::R2lHqPbDeep.label().to_string(),
-        crate::alpha::AlphaRuleId::R2lHqPbDeepConfirm
-            .label()
-            .to_string(),
-        crate::alpha::AlphaRuleId::R2lStFar.label().to_string(),
-        crate::alpha::AlphaRuleId::R2lPbDeep.label().to_string(),
-        crate::alpha::AlphaRuleId::R2lHqStUpper.label().to_string(),
-    ]
-}
-
 fn dedup_alpha_labels(labels: Vec<String>) -> Vec<String> {
     let mut deduped = Vec::new();
     for label in labels {
@@ -276,6 +281,10 @@ fn default_observation_latch_secs() -> i64 {
 
 fn default_observation_poll_interval_ms() -> u64 {
     500
+}
+
+fn default_wall_state_save_interval_secs() -> u64 {
+    30
 }
 
 fn default_book_ticker_rest_fallback_timeout_ms() -> u64 {
@@ -407,6 +416,7 @@ impl Default for Config {
                 profile_band_bps: vec![3.0, 5.0, 10.0],
                 profile_top_n: 8,
                 wall_state_path: "logs/liquidity_wall_state.json".into(),
+                wall_state_save_interval_secs: default_wall_state_save_interval_secs(),
                 wall_persistence_reset_gap_secs: 30,
                 spoof_short_lived_secs: 10,
                 confirmed_wall_secs: 30,
@@ -431,7 +441,7 @@ impl Default for Config {
 
 #[cfg(test)]
 mod tests {
-    use super::Config;
+    use super::{AlphaRuleStage, Config};
 
     #[test]
     fn default_scan_minutes_include_three_minute_checkpoint() {
@@ -479,6 +489,15 @@ mod tests {
             sample_config.liquidity.agg_trade_rest_fallback_timeout_ms,
             3_000
         );
+    }
+
+    #[test]
+    fn wall_state_save_interval_is_throttled_by_default() {
+        let default_config = Config::default();
+        assert_eq!(default_config.liquidity.wall_state_save_interval_secs, 30);
+
+        let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+        assert_eq!(sample_config.liquidity.wall_state_save_interval_secs, 30);
     }
 
     #[test]
@@ -556,10 +575,22 @@ mod tests {
     }
 
     #[test]
-    fn default_alpha_config_enables_promoted_research_rules_only() {
-        let live = vec!["R2S-HQ".to_string(), "R2S-ST-FAR".to_string()];
-        let paper = vec!["E3R-LONG".to_string(), "E3R-SHORT".to_string()];
+    fn default_alpha_config_is_not_a_strategy_switchboard() {
+        let default_config = Config::default();
+
+        assert!(default_config.alpha.live.is_empty());
+        assert!(default_config.alpha.paper.is_empty());
+        assert!(default_config.alpha.research.is_empty());
+        assert!(default_config.alpha.active_enabled().is_empty());
+    }
+
+    #[test]
+    fn sample_config_controls_alpha_strategy_layers() {
+        let live = vec!["R2S-HQ".to_string()];
+        let paper = vec!["R2S-ST-FAR".to_string()];
         let research = vec![
+            "E3R-LONG".to_string(),
+            "E3R-SHORT".to_string(),
             "E3R-LONG-PB-CONFIRM".to_string(),
             "E3R-SHORT-PB-CONFIRM".to_string(),
             "R2L-HQ-PB-DEEP".to_string(),
@@ -568,35 +599,86 @@ mod tests {
             "R2L-PB-DEEP".to_string(),
             "R2L-HQ-ST-UPPER".to_string(),
         ];
-        let default_config = Config::default();
-        assert_eq!(default_config.alpha.live, live);
-        assert_eq!(default_config.alpha.paper, paper);
-        assert_eq!(default_config.alpha.research, research);
-        assert_eq!(
-            default_config.alpha.active_enabled(),
-            vec![
-                "R2S-HQ".to_string(),
-                "R2S-ST-FAR".to_string(),
-                "E3R-LONG".to_string(),
-                "E3R-SHORT".to_string()
-            ]
-        );
-
         let sample_config = Config::load("config.yaml").expect("config.yaml should load");
         assert_eq!(sample_config.alpha.live, live);
         assert_eq!(sample_config.alpha.paper, paper);
         assert_eq!(sample_config.alpha.research, research);
         assert_eq!(
             sample_config.alpha.active_enabled(),
-            default_config.alpha.active_enabled()
+            vec!["R2S-HQ".to_string(), "R2S-ST-FAR".to_string()]
         );
+        assert_eq!(
+            sample_config.alpha.active_rule_labels(),
+            vec!["R2S-HQ".to_string(), "R2S-ST-FAR".to_string()]
+        );
+        assert_eq!(
+            sample_config.alpha.research_rule_labels(),
+            vec![
+                "E3R-LONG".to_string(),
+                "E3R-SHORT".to_string(),
+                "E3R-LONG-PB-CONFIRM".to_string(),
+                "E3R-SHORT-PB-CONFIRM".to_string(),
+                "R2L-HQ-PB-DEEP".to_string(),
+                "R2L-HQ-PB-DEEP-CONFIRM".to_string(),
+                "R2L-ST-FAR".to_string(),
+                "R2L-PB-DEEP".to_string(),
+                "R2L-HQ-ST-UPPER".to_string(),
+            ]
+        );
+        assert_eq!(
+            sample_config.alpha.stage_for_label("R2S-HQ"),
+            Some(AlphaRuleStage::Live)
+        );
+        assert_eq!(
+            sample_config.alpha.stage_for_label("R2S-ST-FAR"),
+            Some(AlphaRuleStage::Paper)
+        );
+        assert_eq!(
+            sample_config.alpha.stage_for_label("R2L-HQ-PB-DEEP"),
+            Some(AlphaRuleStage::Research)
+        );
+        assert_eq!(sample_config.alpha.stage_for_label("NO-SUCH-RULE"), None);
         let short = sample_config
             .alpha
             .rules
             .get("R2S-HQ")
             .expect("R2S-HQ override");
-        assert_eq!(short.risk_bps, Some(12.0));
-        assert_eq!(short.max_hold_minutes, Some(10));
+        assert_eq!(short.risk_bps, Some(8.0));
+        assert_eq!(short.max_hold_minutes, Some(5));
         assert_eq!(short.min_liquidity_score, Some(60));
+    }
+
+    #[test]
+    fn alpha_layers_take_precedence_over_legacy_enabled() {
+        let mut config = Config::default();
+        config.alpha.enabled = vec!["R2L-PB-DEEP".to_string()];
+        config.alpha.live = vec!["R2S-HQ".to_string()];
+        config.alpha.paper = vec!["R2S-ST-FAR".to_string()];
+        config.alpha.research = vec!["E3R-LONG".to_string()];
+
+        assert_eq!(
+            config.alpha.active_rule_labels(),
+            vec!["R2S-HQ".to_string(), "R2S-ST-FAR".to_string()]
+        );
+        assert_eq!(
+            config.alpha.stage_for_label("R2L-PB-DEEP"),
+            None,
+            "legacy enabled must not override explicit live/paper/research layers"
+        );
+    }
+
+    #[test]
+    fn legacy_enabled_still_works_when_layers_are_absent() {
+        let mut config = Config::default();
+        config.alpha.enabled = vec!["R2S-HQ".to_string()];
+
+        assert_eq!(
+            config.alpha.active_rule_labels(),
+            vec!["R2S-HQ".to_string()]
+        );
+        assert_eq!(
+            config.alpha.stage_for_label("R2S-HQ"),
+            Some(AlphaRuleStage::Live)
+        );
     }
 }

@@ -129,13 +129,18 @@ pub fn confirm_alpha_liquidity(
     blockers.extend(volume_profile_confirmation.blockers);
     notes.extend(volume_profile_confirmation.notes);
     if signal.rule_id == AlphaRuleId::R2sStFar {
+        let has_sell_pressure = depth_pressure == Some(DepthPressure::SellStrengthening);
         let secondary_short_flow_confirmations = r2s_st_far_secondary_short_flow_confirmations(
-            depth_pressure,
             effective_volume_profiles(monitor),
             liquidation_score,
         );
+        if !has_sell_pressure {
+            blockers.push("R2S-ST-FAR requires sell strengthening depth pressure".to_string());
+        }
         if secondary_short_flow_confirmations == 0 {
-            blockers.push("R2S-ST-FAR needs secondary short flow confirmation".to_string());
+            blockers.push(
+                "R2S-ST-FAR needs liquidation or volume profile short confirmation".to_string(),
+            );
         } else {
             notes.push(format!(
                 "R2S-ST-FAR secondary short flow confirmations={secondary_short_flow_confirmations}"
@@ -177,14 +182,10 @@ pub fn confirm_alpha_liquidity(
 }
 
 fn r2s_st_far_secondary_short_flow_confirmations(
-    depth_pressure: Option<DepthPressure>,
     profiles: Vec<&TickVolumeProfileSnapshot>,
     liquidation_score: i32,
 ) -> u32 {
     let mut confirmations = 0;
-    if depth_pressure == Some(DepthPressure::SellStrengthening) {
-        confirmations += 1;
-    }
     if profiles
         .iter()
         .any(|profile| short_volume_profile_supports_continuation(profile))
@@ -336,11 +337,22 @@ fn liquidation_flow_support_score(
         && flow.window_1m.net_long_minus_short_usdt <= -35_000.0;
     let five_minute_short_squeeze = flow.window_5m.short_liq_usdt >= 350_000.0
         && flow.window_5m.net_long_minus_short_usdt <= -75_000.0;
-    if one_minute_short_squeeze || five_minute_short_squeeze {
+    let ten_minute_short_squeeze = flow.window_10m.short_liq_usdt >= 650_000.0
+        && flow.window_10m.net_long_minus_short_usdt <= -150_000.0;
+    if one_minute_short_squeeze || five_minute_short_squeeze || ten_minute_short_squeeze {
         return -25;
     }
 
     let mut score = 0;
+    if flow.window_10m.long_liq_usdt >= 750_000.0
+        && flow.window_10m.net_long_minus_short_usdt >= 200_000.0
+    {
+        score += 10;
+    } else if flow.window_10m.long_liq_usdt >= 250_000.0
+        && flow.window_10m.net_long_minus_short_usdt >= 75_000.0
+    {
+        score += 6;
+    }
     if flow.window_1m.long_liq_usdt >= 100_000.0
         && flow.window_1m.net_long_minus_short_usdt >= 50_000.0
     {

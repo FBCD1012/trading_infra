@@ -101,6 +101,18 @@ pub(super) fn alpha_paper_outcome(
     }
 }
 
+pub(super) fn format_alpha_paper_terminal_summary(
+    wins: usize,
+    settled: usize,
+    win_rate: f64,
+    latest_settle_time: &str,
+) -> String {
+    format!(
+        "[纸面结算] 最新={latest_settle_time} | 累计={wins}/{settled} | 胜率={:.1}%",
+        win_rate * 100.0
+    )
+}
+
 impl App {
     pub(super) fn register_alpha_paper_sample(&mut self, decision: &MarketDecision) {
         let Some(alpha) = decision.alpha_decision.as_ref() else {
@@ -113,6 +125,20 @@ impl App {
             .unwrap_or(self.live_window.current_price);
         if entry_price <= 0.0 {
             warn!("skip alpha paper sample because entry price is invalid: {entry_price}");
+            return;
+        }
+        if let Some(active_sample) = self.pending_alpha_paper_settlements.iter().find(|sample| {
+            sample.alpha_label == alpha.signal.rule_label
+                && sample.direction == alpha.signal.direction
+        }) {
+            if self.quiet_startup {
+                println!(
+                    "[纸面跳过] {} {} | Alpha延续中，已登记入场={:.2}，结算前禁止追单",
+                    alpha.signal.rule_label,
+                    cn_direction(alpha.signal.direction),
+                    active_sample.entry_price
+                );
+            }
             return;
         }
         let registration_blockers = alpha_paper_registration_blockers(decision, &self.live_window);
@@ -264,6 +290,7 @@ impl App {
         }
         self.pending_alpha_paper_settlements = pending;
 
+        let mut latest_settle_time = None;
         for sample in settled {
             let outcome = alpha_paper_outcome(sample.direction, sample.entry_price, settle_price);
             self.alpha_paper_settled += 1;
@@ -327,18 +354,23 @@ impl App {
                 PathBuf::from(&self.config.alert.alpha_paper_settlement_csv_path),
                 &row,
             )?;
-            if self.quiet_startup {
+            latest_settle_time = Some(format_local_time(self.live_window.price_last_update));
+        }
+        if self.quiet_startup {
+            if let Some(latest_settle_time) = latest_settle_time {
+                let cumulative_win_rate = if self.alpha_paper_settled == 0 {
+                    0.0
+                } else {
+                    self.alpha_paper_wins as f64 / self.alpha_paper_settled as f64
+                };
                 println!(
-                    "[纸面结算] {} {} | 入场={:.2} | 结算={:.2} | {} | 本轮收益={:+.2}bps | 累计={}/{} 胜率={:.1}%",
-                    sample.alpha_label,
-                    cn_direction(sample.direction),
-                    sample.entry_price,
-                    settle_price,
-                    outcome.label,
-                    outcome.return_bps,
-                    self.alpha_paper_wins,
-                    self.alpha_paper_settled,
-                    cumulative_win_rate * 100.0
+                    "{}",
+                    format_alpha_paper_terminal_summary(
+                        self.alpha_paper_wins,
+                        self.alpha_paper_settled,
+                        cumulative_win_rate,
+                        &latest_settle_time
+                    )
                 );
             }
         }

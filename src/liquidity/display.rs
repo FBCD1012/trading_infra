@@ -796,14 +796,23 @@ fn format_volume_profile_position(
 fn format_liquidation_flow(
     flow: &crate::liquidity::domain::types::LiquidationFlowSummary,
 ) -> String {
+    let bias = if flow.window_10m.net_long_minus_short_usdt >= 75_000.0 {
+        "支持偏空"
+    } else if flow.window_10m.net_long_minus_short_usdt <= -75_000.0 {
+        "支持偏多/警惕挤空"
+    } else {
+        "中性"
+    };
     format!(
-        "1m多爆={} 1m空爆={} net={}；5m多爆={} 5m空爆={} 最大单={} last={} age={}ms",
-        format_usdt(flow.window_1m.long_liq_usdt),
-        format_usdt(flow.window_1m.short_liq_usdt),
-        format_signed_usdt(flow.window_1m.net_long_minus_short_usdt),
+        "10m多爆={} 10m空爆={} net={} 事件={} 最大单={} 结论={}；5m多爆={} 5m空爆={}；last={} age={}ms",
+        format_usdt(flow.window_10m.long_liq_usdt),
+        format_usdt(flow.window_10m.short_liq_usdt),
+        format_signed_usdt(flow.window_10m.net_long_minus_short_usdt),
+        flow.window_10m.event_count,
+        format_usdt(flow.largest_liq_usdt_10m),
+        bias,
         format_usdt(flow.window_5m.long_liq_usdt),
         format_usdt(flow.window_5m.short_liq_usdt),
-        format_usdt(flow.largest_liq_usdt_5m),
         flow.last_side.as_deref().unwrap_or("-"),
         flow.last_age_ms
             .map(|age| age.to_string())

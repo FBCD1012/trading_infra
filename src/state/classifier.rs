@@ -432,6 +432,113 @@ pub fn data_health(config: &Config, health: &HealthStatus, now: DateTime<Utc>) -
     }
 }
 
+pub fn realtime_alpha_data_health(
+    config: &Config,
+    health: &HealthStatus,
+    now: DateTime<Utc>,
+) -> DataHealth {
+    if health.ws_reconnecting {
+        return DataHealth::Degraded;
+    }
+    let futures_age = (now - health.futures_last_update).num_seconds();
+    let spot_age = (now - health.spot_last_update).num_seconds();
+    if futures_age > config.health.futures_stale_after_secs
+        || spot_age > config.health.spot_stale_after_secs
+    {
+        DataHealth::Stale
+    } else {
+        DataHealth::Ready
+    }
+}
+
+pub fn data_health_blockers(
+    config: &Config,
+    health: &HealthStatus,
+    now: DateTime<Utc>,
+) -> Vec<String> {
+    let mut blockers = Vec::new();
+    if health.ws_reconnecting {
+        blockers.push("策略行情连接重连中".to_string());
+    }
+
+    let futures_age = (now - health.futures_last_update).num_seconds().max(0);
+    if futures_age > config.health.futures_stale_after_secs {
+        blockers.push(format!(
+            "合约K线age={}s>{}s",
+            futures_age, config.health.futures_stale_after_secs
+        ));
+    }
+
+    let spot_age = (now - health.spot_last_update).num_seconds().max(0);
+    if spot_age > config.health.spot_stale_after_secs {
+        blockers.push(format!(
+            "现货K线age={}s>{}s",
+            spot_age, config.health.spot_stale_after_secs
+        ));
+    }
+
+    match health.oi_last_update {
+        Some(ts) => {
+            let oi_age = (now - ts).num_seconds().max(0);
+            if oi_age > config.oi.stale_after_secs {
+                blockers.push(format!(
+                    "OI age={}s>{}s",
+                    oi_age, config.oi.stale_after_secs
+                ));
+            }
+        }
+        None => blockers.push("OI未接入".to_string()),
+    }
+
+    blockers
+}
+
+pub fn realtime_alpha_data_health_blockers(
+    config: &Config,
+    health: &HealthStatus,
+    now: DateTime<Utc>,
+) -> Vec<String> {
+    let mut blockers = Vec::new();
+    if health.ws_reconnecting {
+        blockers.push("策略行情连接重连中".to_string());
+    }
+
+    let futures_age = (now - health.futures_last_update).num_seconds().max(0);
+    if futures_age > config.health.futures_stale_after_secs {
+        blockers.push(format!(
+            "合约K线age={}s>{}s",
+            futures_age, config.health.futures_stale_after_secs
+        ));
+    }
+
+    let spot_age = (now - health.spot_last_update).num_seconds().max(0);
+    if spot_age > config.health.spot_stale_after_secs {
+        blockers.push(format!(
+            "现货K线age={}s>{}s",
+            spot_age, config.health.spot_stale_after_secs
+        ));
+    }
+
+    blockers
+}
+
+pub fn oi_health_notes(config: &Config, health: &HealthStatus, now: DateTime<Utc>) -> Vec<String> {
+    match health.oi_last_update {
+        Some(ts) => {
+            let oi_age = (now - ts).num_seconds().max(0);
+            if oi_age > config.oi.stale_after_secs {
+                vec![format!(
+                    "OI辅助数据过期：age={}s>{}s，不参与Alpha硬确认",
+                    oi_age, config.oi.stale_after_secs
+                )]
+            } else {
+                Vec::new()
+            }
+        }
+        None => vec!["OI辅助数据未接入，不参与Alpha硬确认".to_string()],
+    }
+}
+
 pub fn evaluate_market(
     config: &Config,
     snapshot: FeatureSnapshot,
@@ -609,7 +716,9 @@ mod tests {
     use chrono::{Duration, Utc};
 
     use super::{
-        HealthStatus, HysteresisState, data_health, evaluate_market, five_minute_flow_direction,
+        HealthStatus, HysteresisState, data_health, data_health_blockers, evaluate_market,
+        five_minute_flow_direction, oi_health_notes, realtime_alpha_data_health,
+        realtime_alpha_data_health_blockers,
     };
     use crate::{
         config::Config,
@@ -671,6 +780,69 @@ mod tests {
             ws_reconnecting: false,
         };
         assert_eq!(data_health(&config, &health, now), DataHealth::Stale);
+    }
+
+    #[test]
+    fn data_health_blockers_identify_stale_oi_without_blaming_klines() {
+        let config = Config::default();
+        let now = Utc::now();
+        let health = HealthStatus {
+            futures_last_update: now,
+            spot_last_update: now,
+            oi_last_update: Some(now - Duration::seconds(500)),
+            warming_up: false,
+            ws_reconnecting: false,
+        };
+
+        let blockers = data_health_blockers(&config, &health, now);
+
+        assert_eq!(blockers, vec!["OI age=500s>120s".to_string()]);
+    }
+
+    #[test]
+    fn realtime_alpha_health_treats_stale_oi_as_soft_note() {
+        let config = Config::default();
+        let now = Utc::now();
+        let health = HealthStatus {
+            futures_last_update: now,
+            spot_last_update: now,
+            oi_last_update: Some(now - Duration::seconds(500)),
+            warming_up: false,
+            ws_reconnecting: false,
+        };
+
+        assert_eq!(data_health(&config, &health, now), DataHealth::Stale);
+        assert_eq!(
+            realtime_alpha_data_health(&config, &health, now),
+            DataHealth::Ready
+        );
+        assert!(realtime_alpha_data_health_blockers(&config, &health, now).is_empty());
+        assert_eq!(
+            oi_health_notes(&config, &health, now),
+            vec!["OI辅助数据过期：age=500s>120s，不参与Alpha硬确认".to_string()]
+        );
+    }
+
+    #[test]
+    fn realtime_alpha_health_still_blocks_stale_klines() {
+        let config = Config::default();
+        let now = Utc::now();
+        let health = HealthStatus {
+            futures_last_update: now - Duration::seconds(500),
+            spot_last_update: now,
+            oi_last_update: Some(now),
+            warming_up: false,
+            ws_reconnecting: false,
+        };
+
+        assert_eq!(
+            realtime_alpha_data_health(&config, &health, now),
+            DataHealth::Stale
+        );
+        assert_eq!(
+            realtime_alpha_data_health_blockers(&config, &health, now),
+            vec!["合约K线age=500s>90s".to_string()]
+        );
     }
 
     #[test]
@@ -963,33 +1135,7 @@ mod tests {
                 .reasons
                 .contains(&"35K lower sweep reclaimed".to_string())
         );
-        assert_eq!(decision.alpha_candidates.len(), 4);
-        assert!(
-            decision
-                .alpha_candidates
-                .iter()
-                .any(
-                    |candidate| candidate.rule_id == crate::alpha::AlphaRuleId::E3rLong
-                        && candidate.direction == MarketDirection::Long
-                )
-        );
-        assert!(
-            decision
-                .alpha_candidates
-                .iter()
-                .any(
-                    |candidate| candidate.rule_id == crate::alpha::AlphaRuleId::E3rShort
-                        && candidate.direction == MarketDirection::Short
-                )
-        );
-        assert!(decision.alpha_candidates.iter().any(|candidate| {
-            candidate.rule_id == crate::alpha::AlphaRuleId::R2sHq
-                && candidate.direction == MarketDirection::Short
-        }));
-        assert!(decision.alpha_candidates.iter().any(|candidate| {
-            candidate.rule_id == crate::alpha::AlphaRuleId::R2sStFar
-                && candidate.direction == MarketDirection::Short
-        }));
+        assert!(decision.alpha_candidates.is_empty());
     }
 
     #[test]

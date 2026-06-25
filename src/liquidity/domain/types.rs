@@ -252,7 +252,7 @@ pub struct TradeFlowSummary {
     pub price_volume_relation: PriceVolumeRelation,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct LiquidationWindowFlow {
     pub long_liq_usdt: f64,
     pub short_liq_usdt: f64,
@@ -264,7 +264,11 @@ pub struct LiquidationWindowFlow {
 pub struct LiquidationFlowSummary {
     pub window_1m: LiquidationWindowFlow,
     pub window_5m: LiquidationWindowFlow,
+    #[serde(default)]
+    pub window_10m: LiquidationWindowFlow,
     pub largest_liq_usdt_5m: f64,
+    #[serde(default)]
+    pub largest_liq_usdt_10m: f64,
     pub last_side: Option<String>,
     pub last_notional_usdt: Option<f64>,
     pub last_age_ms: Option<i64>,

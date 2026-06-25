@@ -22,6 +22,7 @@ pub struct LiquidityEngineState {
     pub orderbook_resync_failures: u32,
     pub last_agg_trade_rest_attempt: Instant,
     pub last_book_ticker_rest_attempt: Instant,
+    pub last_wall_state_save_attempt: Instant,
     pub wall_state: WallStateStore,
     pub trade_buffer: RollingBuffer<AggTradeSample>,
     pub liquidation_buffer: RollingBuffer<LiquidationSample>,

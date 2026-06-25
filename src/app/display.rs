@@ -1,7 +1,7 @@
 use chrono::{DateTime, Local, TimeZone, Utc};
 
 use crate::{
-    alpha::{AlphaDecision, AlphaExpectancyGrade},
+    alpha::{AlphaDecision, AlphaExpectancyGrade, assess_alpha_decision},
     config::Config,
     liquidity::domain::types::{CurrentPriceSource, DataConfidence},
     state::classifier::{HealthStatus, data_health},
@@ -93,6 +93,7 @@ fn format_alpha_scan_decision_cn(
     alpha: &AlphaDecision,
     _reasons: &str,
 ) -> String {
+    let assessment = assess_alpha_decision(decision, alpha);
     let confirmation = alpha
         .liquidity
         .as_ref()
@@ -136,13 +137,49 @@ fn format_alpha_scan_decision_cn(
     } else {
         alpha.blockers.join("；")
     };
+    let soft_factors = if assessment.soft_factors.is_empty() {
+        "无".to_string()
+    } else {
+        assessment.soft_factors.join("；")
+    };
+    let timing_reasons = if assessment.timing.reasons.is_empty() {
+        "无".to_string()
+    } else {
+        assessment.timing.reasons.join("；")
+    };
+    let retail_trap_reasons = if assessment.retail_trap.reasons.is_empty() {
+        "无".to_string()
+    } else {
+        assessment
+            .retail_trap
+            .reasons
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("；")
+    };
     let time_sync = format_alpha_time_sync_cn(decision);
     let liquidity_diagnostics = format_liquidity_diagnostics_cn(decision);
     format!(
-        "[Alpha结果] 第{}分钟\n机会\n  周期=10m | 方向={} | Alpha={} | 质量={}({}/100) | 期望={:+.3}R\n{}\n执行\n  false | 盘口确认={} | 卡点={}\n{}\n{}",
+        "[Alpha结果] 第{}分钟\n机会\n  周期=10m | 方向={} | Alpha={} | 最终={}({}/100) | 结论={}\n评分\n  Alpha={} | 时机={}({}) | 流动性={} | 软因子={:+} | 因子={}\n散户磁吸\n  {} | 下方={} 上方={} | {}\n时机\n  {}\n原始\n  质量={}({}/100) | 期望={:+.3}R\n{}\n执行\n  false | 盘口确认={} | 卡点={}\n{}\n{}",
         decision.scan_minute,
         cn_direction(alpha.signal.direction),
         alpha.signal.rule_label,
+        assessment.final_grade.label(),
+        assessment.final_score,
+        assessment.conclusion,
+        assessment.alpha_score,
+        assessment.timing.label,
+        assessment.position_score,
+        assessment.liquidity_score,
+        assessment.soft_adjustment,
+        soft_factors,
+        assessment.retail_trap.label,
+        assessment.retail_trap.lower_long_trap_score,
+        assessment.retail_trap.upper_short_trap_score,
+        retail_trap_reasons,
+        timing_reasons,
         alpha.signal.expectancy_grade.label(),
         alpha.signal.score,
         alpha.signal.expectancy_r,
@@ -617,11 +654,21 @@ pub(super) fn cn_direction(direction: MarketDirection) -> &'static str {
 pub(super) fn format_liquidation_flow_compact(
     flow: &crate::liquidity::domain::types::LiquidationFlowSummary,
 ) -> String {
+    let bias = if flow.window_10m.net_long_minus_short_usdt >= 75_000.0 {
+        "支持偏空"
+    } else if flow.window_10m.net_long_minus_short_usdt <= -75_000.0 {
+        "支持偏多/警惕挤空"
+    } else {
+        "中性"
+    };
     format!(
-        "1m多爆={} 1m空爆={} net={} last={} {}ms",
-        format_usdt_compact(flow.window_1m.long_liq_usdt),
-        format_usdt_compact(flow.window_1m.short_liq_usdt),
-        format_signed_usdt_compact(flow.window_1m.net_long_minus_short_usdt),
+        "10m多爆={} 10m空爆={} net={} 事件={} 最大单={} 结论={} last={} {}ms",
+        format_usdt_compact(flow.window_10m.long_liq_usdt),
+        format_usdt_compact(flow.window_10m.short_liq_usdt),
+        format_signed_usdt_compact(flow.window_10m.net_long_minus_short_usdt),
+        flow.window_10m.event_count,
+        format_usdt_compact(flow.largest_liq_usdt_10m),
+        bias,
         flow.last_side.as_deref().unwrap_or("-"),
         flow.last_age_ms
             .map(|age| age.to_string())

@@ -22,6 +22,8 @@ fn start_services_script_prints_current_module_data() {
     assert!(script.contains("alpha_paper_settlement_csv_path"));
     assert!(script.contains("纸面结算CSV"));
     assert!(script.contains("snapshot摘要"));
+    assert!(script.contains("纸面结算摘要"));
+    assert!(!script.contains("tail -n 5 \"$paper_csv\""));
 }
 
 #[test]

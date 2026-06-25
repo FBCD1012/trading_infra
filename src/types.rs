@@ -181,6 +181,47 @@ impl Default for SupertrendSnapshot {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DynamicStructureState {
+    Unknown,
+    Neutral,
+    LongAcceleration,
+    ShortAcceleration,
+    LongExhaustion,
+    ShortExhaustion,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DynamicStructureSnapshot {
+    pub ready: bool,
+    pub direction: MarketDirection,
+    pub state: DynamicStructureState,
+    pub price_push_3m_bps: f64,
+    pub price_push_5m_bps: f64,
+    pub supertrend_distance_bps: Option<f64>,
+    pub supertrend_distance_delta_3m_bps: Option<f64>,
+    pub lower_low_count_5: usize,
+    pub higher_high_count_5: usize,
+    pub stall_bars_3: usize,
+}
+
+impl Default for DynamicStructureSnapshot {
+    fn default() -> Self {
+        Self {
+            ready: false,
+            direction: MarketDirection::Range,
+            state: DynamicStructureState::Unknown,
+            price_push_3m_bps: 0.0,
+            price_push_5m_bps: 0.0,
+            supertrend_distance_bps: None,
+            supertrend_distance_delta_3m_bps: None,
+            lower_low_count_5: 0,
+            higher_high_count_5: 0,
+            stall_bars_3: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PullbackSnapshot {
     pub ready: bool,
@@ -270,6 +311,7 @@ pub struct FeatureSnapshot {
     pub wave_structure: WaveStructureSnapshot,
     pub supertrend_1m: SupertrendSnapshot,
     pub supertrend_5m: SupertrendSnapshot,
+    pub dynamic_structure: DynamicStructureSnapshot,
     pub pullback: PullbackSnapshot,
 }
 
@@ -311,6 +353,7 @@ impl Default for FeatureSnapshot {
             wave_structure: WaveStructureSnapshot::default(),
             supertrend_1m: SupertrendSnapshot::default(),
             supertrend_5m: SupertrendSnapshot::default(),
+            dynamic_structure: DynamicStructureSnapshot::default(),
             pullback: PullbackSnapshot::default(),
         }
     }

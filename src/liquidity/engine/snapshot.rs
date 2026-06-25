@@ -63,9 +63,7 @@ pub fn build_engine_snapshot(
         emitted_at,
     );
     update_pinned_signal(config, &mut state.pinned_signal, &map, &latency, now);
-    if let Err(err) = state.wall_state.save(&config.liquidity.wall_state_path) {
-        warn!("failed to save wall state: {err:#}");
-    }
+    maybe_save_wall_state(config, state);
     let signal_age_ms = state.pinned_signal.as_ref().and_then(|signal| {
         signal
             .api_snapshot
@@ -96,6 +94,18 @@ pub fn build_engine_snapshot(
             .as_ref()
             .and_then(book_ticker_snapshot_from_event),
         latency,
+    }
+}
+
+fn maybe_save_wall_state(config: &Config, state: &mut LiquidityEngineState) {
+    let interval = std::time::Duration::from_secs(config.liquidity.wall_state_save_interval_secs);
+    if interval.is_zero() || state.last_wall_state_save_attempt.elapsed() < interval {
+        return;
+    }
+
+    state.last_wall_state_save_attempt = std::time::Instant::now();
+    if let Err(err) = state.wall_state.save(&config.liquidity.wall_state_path) {
+        warn!("failed to save wall state: {err:#}");
     }
 }
 

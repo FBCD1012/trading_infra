@@ -248,8 +248,19 @@ PY
 
   echo "[模块] 纸面结算CSV：${paper_csv}"
   if [[ -s "$paper_csv" ]]; then
-    echo "[模块] 最近纸面结算："
-    tail -n 5 "$paper_csv"
+    awk -F',' '
+      NR > 1 {
+        count += 1
+        latest = $2
+      }
+      END {
+        if (count > 0) {
+          print "[模块] 纸面结算摘要：累计=" count "；最新结算=" latest
+        } else {
+          print "[模块] 纸面结算暂无记录；Alpha登记后满10分钟才会写入"
+        }
+      }
+    ' "$paper_csv"
   else
     echo "[模块] 纸面结算暂无记录；Alpha登记后满10分钟才会写入"
   fi
