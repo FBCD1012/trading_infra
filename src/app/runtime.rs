@@ -3,13 +3,13 @@ use tokio::{
     sync::mpsc,
     time::{Duration, Instant, interval, interval_at},
 };
-use tracing::{info, warn};
+use tracing::warn;
 
 use super::{
     App,
     display::{
-        format_retail_crowding_event_compact, format_stable_retail_crowding_compact,
-        format_strategy_heartbeat_cn, style_terminal_pulse, terminal_effects_enabled,
+        format_stable_retail_crowding_compact, format_strategy_heartbeat_cn, style_terminal_pulse,
+        terminal_effects_enabled,
     },
     liquidity_apply::update_live_window_realtime_price_from_parts,
     liquidity_events::{RealtimeLiquidityUpdate, spawn_liquidity_event_stream},
@@ -109,23 +109,12 @@ impl App {
                 Some(update) = liquidity_event_rx.recv() => {
                     let snapshot = self.apply_realtime_price_update(update);
                     let now = Utc::now();
-                    let crowding_event = self.latest_retail_crowding.clone().and_then(|crowding| {
-                        self.retail_crowding_display.observe(
+                    if let Some(crowding) = self.latest_retail_crowding.clone() {
+                        self.retail_crowding_display.observe_silently(
                             &crowding,
                             self.live_window.current_price,
                             now,
-                        )
-                    });
-                    if let Some(event) = crowding_event {
-                        let text = format_retail_crowding_event_compact(&event, now);
-                        if self.quiet_startup {
-                            println!(
-                                "{}",
-                                style_terminal_pulse(&text, terminal_effects_enabled())
-                            );
-                        } else {
-                            info!("{text}");
-                        }
+                        );
                     }
                     self.maybe_scan_with_snapshot(Some(snapshot)).await?;
                     self.settle_due_alpha_paper_samples()?;

@@ -706,6 +706,25 @@ fn stable_retail_crowding_heartbeat_uses_same_compact_line() {
     assert!(text.contains("稳定30s"));
 }
 
+#[test]
+fn stable_retail_crowding_can_update_silently_for_heartbeat_only() {
+    use crate::observation::retail_crowding::RetailCrowdingSide;
+    let now = Utc.with_ymd_and_hms(2026, 6, 29, 1, 49, 0).unwrap();
+    let snapshot = retail_crowding_snapshot(RetailCrowdingSide::Long, 82, 50);
+    let mut tracker = RetailCrowdingDisplayTracker::default();
+
+    tracker.observe_silently(&snapshot, 60_000.0, now);
+    tracker.observe_silently(&snapshot, 60_002.0, now + chrono::Duration::seconds(21));
+
+    assert!(tracker.stable().is_some());
+    let text = format_stable_retail_crowding_compact(
+        tracker.stable().expect("stable crowding"),
+        now + chrono::Duration::seconds(60),
+    );
+    assert!(text.contains("[拥挤] 09:50"));
+    assert!(text.contains("多82 > 空50"));
+}
+
 fn estimated_map_at(
     current_price: f64,
     open_interest_base: f64,

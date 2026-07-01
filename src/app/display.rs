@@ -405,6 +405,7 @@ pub(super) fn format_estimated_liquidation_map_compact(
     )
 }
 
+#[allow(dead_code)]
 pub(super) fn format_retail_crowding_event_compact(
     event: &super::retail_crowding::RetailCrowdingDisplayEvent,
     now: DateTime<Utc>,

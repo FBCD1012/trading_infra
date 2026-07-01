@@ -13,6 +13,7 @@ const SHOCK_BPS: f64 = 35.0;
 const SHOCK_MAX_GAP_SECONDS: i64 = 3;
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub(super) enum RetailCrowdingDisplayEvent {
     Stable {
         snapshot: RetailCrowdingSnapshot,
@@ -44,6 +45,15 @@ pub(super) struct RetailCrowdingDisplayTracker {
 }
 
 impl RetailCrowdingDisplayTracker {
+    pub(super) fn observe_silently(
+        &mut self,
+        snapshot: &RetailCrowdingSnapshot,
+        price: f64,
+        now: DateTime<Utc>,
+    ) {
+        let _ = self.observe(snapshot, price, now);
+    }
+
     pub(super) fn observe(
         &mut self,
         snapshot: &RetailCrowdingSnapshot,
