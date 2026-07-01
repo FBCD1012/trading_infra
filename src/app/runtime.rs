@@ -1,13 +1,16 @@
 use chrono::Utc;
 use tokio::{
     sync::mpsc,
-    time::{Duration, interval},
+    time::{Duration, Instant, interval, interval_at},
 };
-use tracing::warn;
+use tracing::{info, warn};
 
 use super::{
     App,
-    display::format_strategy_heartbeat_cn,
+    display::{
+        format_retail_crowding_event_compact, format_stable_retail_crowding_compact,
+        format_strategy_heartbeat_cn, style_terminal_pulse, terminal_effects_enabled,
+    },
     liquidity_apply::update_live_window_realtime_price_from_parts,
     liquidity_events::{RealtimeLiquidityUpdate, spawn_liquidity_event_stream},
     market_stream::{
@@ -19,7 +22,10 @@ use super::{
         spawn_open_interest_refresh,
     },
 };
-use crate::exchange::binance_ws::{build_continuous_stream_name, build_spot_stream_name};
+use crate::{
+    exchange::binance_ws::{build_continuous_stream_name, build_spot_stream_name},
+    features::engine::build_feature_snapshot,
+};
 
 impl App {
     pub(super) async fn run(&mut self) -> anyhow::Result<()> {
@@ -83,8 +89,12 @@ impl App {
         let mut oi_refresh_in_flight = false;
         let mut oi_interval = interval(Duration::from_secs(self.config.oi.refresh_interval_secs));
         let mut scan_interval =
-            interval(Duration::from_secs(if self.quiet_startup { 5 } else { 15 }));
-        let mut heartbeat_interval = interval(Duration::from_secs(quiet_heartbeat_interval_secs()));
+            interval(Duration::from_millis(realtime_alpha_fallback_interval_ms()));
+        let heartbeat_period = Duration::from_secs(quiet_heartbeat_interval_secs());
+        let mut heartbeat_interval = interval_at(
+            Instant::now() + Duration::from_secs(quiet_heartbeat_first_tick_delay_secs()),
+            heartbeat_period,
+        );
         loop {
             tokio::select! {
                 maybe_msg = rx.recv() => {
@@ -97,8 +107,29 @@ impl App {
                     self.handle_open_interest_refresh_outcome(outcome);
                 }
                 Some(update) = liquidity_event_rx.recv() => {
-                    self.apply_realtime_price_update(update);
+                    let snapshot = self.apply_realtime_price_update(update);
+                    let now = Utc::now();
+                    let crowding_event = self.latest_retail_crowding.clone().and_then(|crowding| {
+                        self.retail_crowding_display.observe(
+                            &crowding,
+                            self.live_window.current_price,
+                            now,
+                        )
+                    });
+                    if let Some(event) = crowding_event {
+                        let text = format_retail_crowding_event_compact(&event, now);
+                        if self.quiet_startup {
+                            println!(
+                                "{}",
+                                style_terminal_pulse(&text, terminal_effects_enabled())
+                            );
+                        } else {
+                            info!("{text}");
+                        }
+                    }
+                    self.maybe_scan_with_snapshot(Some(snapshot)).await?;
                     self.settle_due_alpha_paper_samples()?;
+                    self.alpha_event_tape.flush_completed(Utc::now());
                 }
                 _ = oi_interval.tick() => {
                     if oi_refresh_in_flight {
@@ -118,34 +149,66 @@ impl App {
                     }
                 }
                 _ = scan_interval.tick() => {
-                    self.maybe_scan().await?;
+                    self.maybe_scan_with_snapshot(None).await?;
                 }
                 _ = heartbeat_interval.tick(), if self.quiet_startup => {
-                    println!(
-                        "{}",
-                        format_strategy_heartbeat_cn(
+                    self.alpha_event_tape.flush_completed(Utc::now());
+                    let mut heartbeat = format_strategy_heartbeat_cn(
                             &self.config,
                             &self.live_window,
                             &self.health,
                             Utc::now(),
                             Some(&self.current_warmup_status()),
-                        )
+                            self.latest_estimated_liquidation_map.as_ref(),
+                        );
+                    if let Some(crowding) = self.retail_crowding_display.stable() {
+                        heartbeat.push('\n');
+                        heartbeat.push_str(&format_stable_retail_crowding_compact(
+                            crowding,
+                            Utc::now(),
+                        ));
+                    }
+                    println!(
+                        "{}",
+                        style_terminal_pulse(&heartbeat, terminal_effects_enabled())
                     );
                 }
             }
         }
     }
 
-    fn apply_realtime_price_update(&mut self, update: RealtimeLiquidityUpdate) {
+    fn apply_realtime_price_update(
+        &mut self,
+        mut update: RealtimeLiquidityUpdate,
+    ) -> crate::liquidity::service::contracts::LiquidityApiSnapshotV1 {
         update_live_window_realtime_price_from_parts(
             &mut self.live_window,
             update.price,
             update.price_source,
             update.generated_at,
         );
+        let features = build_feature_snapshot(
+            &self.config,
+            &self.futures_1m,
+            &self.futures_5m,
+            &self.spot_1m,
+            &self.oi_points,
+            &self.live_window,
+        );
+        self.refresh_estimated_liquidation_map(&features, &mut update.snapshot);
+        self.alpha_event_tape.observe_snapshot(&update.snapshot);
+        update.snapshot
     }
 }
 
 pub(super) fn quiet_heartbeat_interval_secs() -> u64 {
     60
+}
+
+pub(super) fn quiet_heartbeat_first_tick_delay_secs() -> u64 {
+    quiet_heartbeat_interval_secs()
+}
+
+pub(super) fn realtime_alpha_fallback_interval_ms() -> u64 {
+    1_000
 }

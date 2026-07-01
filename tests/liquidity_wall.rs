@@ -44,6 +44,8 @@ fn high_confidence_monitor() -> MonitorSnapshot {
         tick_volume_profile: None,
         volume_profiles: Vec::new(),
         liquidation_flow: None,
+        estimated_liquidation_map: None,
+        retail_crowding: None,
         depth_bands: Vec::new(),
         depth_pressure: DepthPressure::Unavailable,
         wall_events: Vec::new(),

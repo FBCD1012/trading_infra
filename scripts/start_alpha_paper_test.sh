@@ -2,6 +2,8 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# Shared terminal effects: scripts/lib/terminal_ui.sh
+source scripts/lib/terminal_ui.sh
 
 mkdir -p logs
 
@@ -11,11 +13,7 @@ export DISABLE_LIQUIDITY_READINESS_LOG="${DISABLE_LIQUIDITY_READINESS_LOG:-1}"
 export DISABLE_ALPHA_SHADOW_LOG="${DISABLE_ALPHA_SHADOW_LOG:-1}"
 export ALPHA_PAPER_COMPACT_CSV="${ALPHA_PAPER_COMPACT_CSV:-1}"
 
-echo "[alpha-paper] 实时 Alpha 纸面胜率测试启动"
-echo "[alpha-paper] 10m结算CSV：logs/alpha_paper_settlements.csv"
-echo "[alpha-paper] 盘口health缓存：logs/current_liquidity_health.json"
-echo "[alpha-paper] 盘口snapshot缓存：logs/current_liquidity_snapshot.json"
-echo "[alpha-paper] 低落盘：只保留结算CSV；实时JSONL/shadow/终端tee日志默认关闭"
-echo "[alpha-paper] 停止方式：Ctrl-C"
+ui_status info "模式=实时Alpha | 周期=10m | 账户=纸面观察"
+ui_status info "落盘=结算CSV | 详细日志=关闭 | Ctrl-C停止"
 
 exec bash scripts/start_strategy_display.sh "$@"

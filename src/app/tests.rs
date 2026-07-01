@@ -8,20 +8,41 @@ use std::time::Duration;
 
 use chrono::{TimeZone, Utc};
 
+use super::retail_crowding::{RetailCrowdingDisplayEvent, RetailCrowdingDisplayTracker};
+
 use super::{
     AlphaPaperSettlementCsvRow, App, WarmupStatus, alpha_paper_outcome,
     append_alpha_paper_settlement_csv, append_warmup_progress_reason,
     apply_liquidity_snapshot_to_decision, apply_realtime_fallback_snapshot_to_decision,
     closed_recent_seed, concise_error, due_scan_key, fetch_open_interest_with_retries,
-    format_alpha_paper_terminal_summary, format_legacy_scan_decision_cn, format_scan_decision_cn,
-    format_scan_reasons, format_strategy_heartbeat_cn, futures_1m_warmup_required,
-    high_confidence_snapshot_can_feed_strategy, initialize_live_window,
+    format_alpha_paper_terminal_summary, format_estimated_liquidation_map_compact,
+    format_legacy_scan_decision_cn, format_retail_crowding_event_compact, format_scan_decision_cn,
+    format_scan_reasons, format_stable_retail_crowding_compact, format_strategy_heartbeat_cn,
+    futures_1m_warmup_required, high_confidence_snapshot_can_feed_strategy, initialize_live_window,
     liquidity_readiness_diagnostics, liquidity_readiness_diagnostics_with_decision,
     liquidity_snapshot_can_feed_strategy, mark_waiting_for_high_confidence,
     market_stream_reconnect_delay_for_attempt, market_stream_urls, push_closed_candle,
-    quiet_heartbeat_interval_secs, quiet_ticks_enabled, should_emit_realtime_display,
-    spot_1m_warmup_required, update_live_window_realtime_price, wait_for_high_confidence_snapshot,
+    quiet_heartbeat_first_tick_delay_secs, quiet_heartbeat_interval_secs, quiet_ticks_enabled,
+    realtime_alpha_fallback_interval_ms, should_emit_realtime_display, spot_1m_warmup_required,
+    style_terminal_pulse, update_live_window_realtime_price, wait_for_high_confidence_snapshot,
 };
+
+#[test]
+fn terminal_pulse_style_is_optional_and_preserves_content() {
+    let text = "[保活] 22:56:59 | 当前价=60586.20 | 数据=就绪\n[拥挤] 空73 > 多60";
+
+    assert_eq!(style_terminal_pulse(text, false), text);
+    let styled = style_terminal_pulse(text, true);
+    assert!(styled.contains("\u{1b}["));
+    assert!(styled.contains("当前价=60586.20"));
+    assert!(styled.contains("数据=就绪"));
+    assert!(styled.contains("\u{1b}[1;35m[拥挤]\u{1b}[0m"));
+}
+
+#[test]
+fn first_heartbeat_waits_for_one_full_interval() {
+    assert_eq!(quiet_heartbeat_first_tick_delay_secs(), 60);
+}
 use crate::{
     buffer::rolling::RollingBuffer,
     config::Config,
@@ -41,7 +62,7 @@ use crate::{
     state::classifier::HysteresisState,
     strategy::liquidity_link::StrategyLiquidityLink,
     types::{
-        AlertSeverity, Candle, DataHealth, FeatureSnapshot, KlineStructureBias,
+        AlertSeverity, Candle, DataHealth, FeatureSnapshot, FundingPoint, KlineStructureBias,
         KlineStructureSetup, KlineStructureSnapshot, LiveWindowState, MarketAdvice, MarketDecision,
         MarketDirection, MarketGrade, MarketState, OiPoint, OiState,
     },
@@ -166,6 +187,8 @@ fn high_confidence_liquidity_snapshot_with_entry_at(current_price: f64) -> Liqui
             tick_volume_profile: None,
             volume_profiles: Vec::new(),
             liquidation_flow: None,
+            estimated_liquidation_map: None,
+            retail_crowding: None,
             depth_bands: Vec::new(),
             depth_pressure: DepthPressure::Mixed,
             wall_events: vec![
@@ -327,7 +350,7 @@ fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         futures_15m: RollingBuffer::new(4),
         spot_1m: RollingBuffer::new(4),
         oi_points: RollingBuffer::new(4),
-        _funding_points: Vec::new(),
+        funding_points: Vec::new(),
         liquidity_link: StrategyLiquidityLink::disabled(),
         live_window,
         health: HealthStatus {
@@ -341,10 +364,495 @@ fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         last_scan_key: None,
         last_idle_display_minute: None,
         pending_alpha_paper_settlements: Vec::new(),
+        alpha_event_tape: super::AlphaEventLiquidityTape::new(&Config::default()),
         alpha_paper_settled: 0,
         alpha_paper_wins: 0,
+        latest_estimated_liquidation_map: None,
+        latest_retail_crowding: None,
+        retail_crowding_display: Default::default(),
+        long_liquidation_zone_tracker: Default::default(),
+        short_liquidation_zone_tracker: Default::default(),
         quiet_startup: false,
     }
+}
+
+#[test]
+fn estimated_liquidation_map_is_attached_to_both_monitor_contracts() {
+    let now = Utc::now();
+    let mut app = test_app_with_live_window(live_window_at(60_000.0));
+    app.oi_points.push(OiPoint {
+        ts: now.timestamp_millis(),
+        open_interest: 80_000.0,
+    });
+    app.funding_points.push(FundingPoint {
+        ts: now.timestamp_millis(),
+        funding_rate: 0.0001,
+    });
+    let mut features = FeatureSnapshot::default();
+    features.ts = now.timestamp_millis();
+    features.kline_structure.ready = true;
+    features.kline_structure.range_low_35 = Some(59_500.0);
+    features.kline_structure.mid_35 = Some(60_000.0);
+    features.kline_structure.range_high_35 = Some(60_500.0);
+    let mut snapshot = high_confidence_liquidity_snapshot_with_entry_at(60_000.0);
+
+    app.attach_estimated_liquidation_map(&features, &mut snapshot);
+
+    let top_level = snapshot
+        .snapshot
+        .monitor
+        .as_ref()
+        .and_then(|monitor| monitor.estimated_liquidation_map.as_ref())
+        .expect("top-level monitor map");
+    let nested = snapshot
+        .snapshot
+        .liquidity_map
+        .monitor
+        .as_ref()
+        .and_then(|monitor| monitor.estimated_liquidation_map.as_ref())
+        .expect("liquidity-map monitor map");
+    assert!(top_level.ready);
+    assert_eq!(top_level, nested);
+    assert!(
+        top_level
+            .bands
+            .iter()
+            .any(|band| { band.price_high < 60_000.0 && band.long_liquidation_usdt > 0.0 })
+    );
+    assert!(
+        top_level
+            .bands
+            .iter()
+            .any(|band| { band.price_low > 60_000.0 && band.short_liquidation_usdt > 0.0 })
+    );
+}
+
+#[test]
+fn estimated_liquidation_map_display_shows_strongest_band_on_each_side() {
+    let map = crate::liquidation_map::estimate_liquidation_map(
+        &crate::liquidation_map::LiquidationMapInput {
+            generated_at_ms: 1_000,
+            current_price: 60_000.0,
+            open_interest_base: 80_000.0,
+            oi_age_ms: Some(100),
+            funding_rate: Some(0.0001),
+            basis_rate: 0.0,
+            oi_change: 0.01,
+            window_return: 0.002,
+            cvd_trend: Some(crate::types::CvdTrend::Up),
+            depth_pressure: Some(DepthPressure::BuyStrengthening),
+            anchors: vec![
+                crate::liquidation_map::EntryPriceAnchor::new(59_900.0, 0.5, "test_low"),
+                crate::liquidation_map::EntryPriceAnchor::new(60_100.0, 0.5, "test_high"),
+            ],
+            band_size_bps: 10.0,
+        },
+    );
+
+    let text = format_estimated_liquidation_map_compact(&map);
+
+    assert!(text.contains("未来清算估算=置信度High"));
+    assert!(text.contains("下方多头"));
+    assert!(text.contains("上方空头"));
+    assert!(text.contains("≈"));
+}
+
+#[test]
+fn stable_liquidation_display_shows_raw_to_ema_amount_range() {
+    let previous = estimated_map_at(60_000.0, 80_000.0);
+    let mut raw = estimated_map_at(60_000.0, 160_000.0);
+    raw.generated_at_ms += 500;
+    let stable =
+        crate::liquidation_map::stabilize_liquidation_map(Some(&previous), &raw, 500, 30_000);
+
+    let text = format_estimated_liquidation_map_compact(&stable);
+
+    assert!(text.contains("稳定"));
+    assert!(text.contains('~'));
+    assert!(text.contains("下方多头"));
+    assert!(text.contains("上方空头"));
+}
+
+fn retail_crowding_snapshot(
+    dominant_side: crate::observation::retail_crowding::RetailCrowdingSide,
+    long_score: u32,
+    short_score: u32,
+) -> crate::observation::retail_crowding::RetailCrowdingSnapshot {
+    use crate::observation::retail_crowding::{
+        RetailCrowdingSnapshot, RetailDirectionalCrowding, RetailPriceZone,
+    };
+    let direction = |score, entry, liquidation| RetailDirectionalCrowding {
+        score,
+        entry_zone: Some(RetailPriceZone {
+            price_low: entry,
+            price_high: entry + 50.0,
+            source: "test_entry".to_string(),
+        }),
+        liquidation_zone: Some(RetailPriceZone {
+            price_low: liquidation,
+            price_high: liquidation + 50.0,
+            source: "test_liquidation".to_string(),
+        }),
+        liquidation_amount_low_usdt: Some(800_000_000.0),
+        liquidation_amount_high_usdt: Some(900_000_000.0),
+    };
+    RetailCrowdingSnapshot {
+        generated_at_ms: Utc::now().timestamp_millis(),
+        confidence: crate::liquidation_map::EstimatedLiquidationConfidence::High,
+        dominant_side,
+        long: direction(long_score, 59_800.0, 58_500.0),
+        short: direction(short_score, 60_200.0, 61_500.0),
+        reasons: Vec::new(),
+    }
+}
+
+#[test]
+fn stable_retail_crowding_waits_for_twenty_seconds() {
+    use crate::observation::retail_crowding::RetailCrowdingSide;
+    let now = Utc::now();
+    let snapshot = retail_crowding_snapshot(RetailCrowdingSide::Short, 50, 78);
+    let mut tracker = RetailCrowdingDisplayTracker::default();
+
+    assert!(tracker.observe(&snapshot, 60_000.0, now).is_none());
+    assert!(
+        tracker
+            .observe(&snapshot, 60_000.0, now + chrono::Duration::seconds(19))
+            .is_none()
+    );
+    assert!(matches!(
+        tracker.observe(&snapshot, 60_000.0, now + chrono::Duration::seconds(20)),
+        Some(RetailCrowdingDisplayEvent::Stable { .. })
+    ));
+}
+
+#[test]
+fn stable_retail_crowding_rejects_small_score_lead() {
+    use crate::observation::retail_crowding::RetailCrowdingSide;
+    let now = Utc::now();
+    let snapshot = retail_crowding_snapshot(RetailCrowdingSide::Short, 62, 68);
+    let mut tracker = RetailCrowdingDisplayTracker::default();
+
+    assert!(tracker.observe(&snapshot, 60_000.0, now).is_none());
+    assert!(
+        tracker
+            .observe(&snapshot, 60_000.0, now + chrono::Duration::seconds(30))
+            .is_none()
+    );
+    assert!(tracker.stable().is_none());
+}
+
+#[test]
+fn stable_retail_crowding_ignores_score_noise_but_emits_bucket_move() {
+    use crate::observation::retail_crowding::RetailCrowdingSide;
+    let now = Utc::now();
+    let initial = retail_crowding_snapshot(RetailCrowdingSide::Short, 45, 78);
+    let mut tracker = RetailCrowdingDisplayTracker::default();
+    tracker.observe(&initial, 60_000.0, now);
+    assert!(matches!(
+        tracker.observe(&initial, 60_000.0, now + chrono::Duration::seconds(20)),
+        Some(RetailCrowdingDisplayEvent::Stable { .. })
+    ));
+
+    let noisy = retail_crowding_snapshot(RetailCrowdingSide::Short, 48, 84);
+    assert!(
+        tracker
+            .observe(&noisy, 60_000.0, now + chrono::Duration::seconds(21))
+            .is_none()
+    );
+
+    let mut moved = noisy;
+    let zone = moved.short.entry_zone.as_mut().unwrap();
+    zone.price_low += 50.0;
+    zone.price_high += 50.0;
+    assert!(matches!(
+        tracker.observe(&moved, 60_000.0, now + chrono::Duration::seconds(22)),
+        Some(RetailCrowdingDisplayEvent::Stable { .. })
+    ));
+}
+
+#[test]
+fn stable_retail_crowding_requires_persistent_direction_reversal() {
+    use crate::observation::retail_crowding::RetailCrowdingSide;
+    let now = Utc::now();
+    let short = retail_crowding_snapshot(RetailCrowdingSide::Short, 45, 78);
+    let long = retail_crowding_snapshot(RetailCrowdingSide::Long, 82, 50);
+    let mut tracker = RetailCrowdingDisplayTracker::default();
+    tracker.observe(&short, 60_000.0, now);
+    tracker.observe(&short, 60_000.0, now + chrono::Duration::seconds(20));
+
+    assert!(
+        tracker
+            .observe(&long, 60_000.0, now + chrono::Duration::seconds(21))
+            .is_none()
+    );
+    assert!(
+        tracker
+            .observe(&long, 60_000.0, now + chrono::Duration::seconds(30))
+            .is_none()
+    );
+    assert!(matches!(
+        tracker.observe(&long, 60_000.0, now + chrono::Duration::seconds(31)),
+        Some(RetailCrowdingDisplayEvent::Invalid { .. })
+    ));
+    assert!(
+        tracker
+            .observe(&long, 60_000.0, now + chrono::Duration::seconds(40))
+            .is_none()
+    );
+    assert!(matches!(
+        tracker.observe(&long, 60_000.0, now + chrono::Duration::seconds(41)),
+        Some(RetailCrowdingDisplayEvent::Stable { .. })
+    ));
+}
+
+#[test]
+fn stable_retail_crowding_invalidates_when_advantage_disappears() {
+    use crate::observation::retail_crowding::RetailCrowdingSide;
+    let now = Utc::now();
+    let short = retail_crowding_snapshot(RetailCrowdingSide::Short, 45, 78);
+    let balanced = retail_crowding_snapshot(RetailCrowdingSide::Balanced, 66, 70);
+    let mut tracker = RetailCrowdingDisplayTracker::default();
+    tracker.observe(&short, 60_000.0, now);
+    tracker.observe(&short, 60_000.0, now + chrono::Duration::seconds(20));
+
+    assert!(
+        tracker
+            .observe(&balanced, 60_000.0, now + chrono::Duration::seconds(21))
+            .is_none()
+    );
+    assert!(matches!(
+        tracker.observe(&balanced, 60_000.0, now + chrono::Duration::seconds(31)),
+        Some(RetailCrowdingDisplayEvent::Invalid { .. })
+    ));
+    assert!(tracker.stable().is_none());
+}
+
+#[test]
+fn stable_retail_crowding_invalidates_once_on_price_shock() {
+    use crate::observation::retail_crowding::RetailCrowdingSide;
+    let now = Utc::now();
+    let snapshot = retail_crowding_snapshot(RetailCrowdingSide::Short, 45, 78);
+    let mut tracker = RetailCrowdingDisplayTracker::default();
+    tracker.observe(&snapshot, 60_000.0, now);
+    tracker.observe(&snapshot, 60_000.0, now + chrono::Duration::seconds(20));
+
+    assert!(matches!(
+        tracker.observe(&snapshot, 60_220.0, now + chrono::Duration::seconds(21)),
+        Some(RetailCrowdingDisplayEvent::Shock { .. })
+    ));
+    assert!(tracker.stable().is_none());
+    assert!(
+        tracker
+            .observe(&snapshot, 60_220.0, now + chrono::Duration::seconds(22))
+            .is_none()
+    );
+}
+
+#[test]
+fn stable_retail_crowding_display_is_one_line_and_directional() {
+    use crate::observation::retail_crowding::RetailCrowdingSide;
+    let now = Utc.with_ymd_and_hms(2026, 6, 29, 1, 49, 20).unwrap();
+    let snapshot = retail_crowding_snapshot(RetailCrowdingSide::Short, 45, 78);
+    let event = RetailCrowdingDisplayEvent::Stable {
+        snapshot,
+        stable_since: now - chrono::Duration::seconds(24),
+    };
+
+    let text = format_retail_crowding_event_compact(&event, now);
+
+    assert_eq!(text.lines().count(), 1);
+    assert!(text.contains("[拥挤] 09:49"));
+    assert!(text.contains("空78 > 多45"));
+    assert!(text.contains("空入≈60225"));
+    assert!(text.contains("上清≈61525"));
+    assert!(text.contains("稳定24s"));
+}
+
+#[test]
+fn retail_crowding_shock_display_is_one_line() {
+    let now = Utc.with_ymd_and_hms(2026, 6, 29, 1, 50, 0).unwrap();
+    let event = RetailCrowdingDisplayEvent::Shock { at: now };
+
+    let text = format_retail_crowding_event_compact(&event, now);
+
+    assert_eq!(text, "[拥挤] 09:50 | 瞬时冲击，原状态暂停参考");
+}
+
+#[test]
+fn retail_crowding_invalid_display_is_one_line() {
+    let now = Utc.with_ymd_and_hms(2026, 6, 29, 1, 50, 0).unwrap();
+    let event = RetailCrowdingDisplayEvent::Invalid { at: now };
+
+    let text = format_retail_crowding_event_compact(&event, now);
+
+    assert_eq!(text, "[拥挤] 09:50 | 多空优势消失，暂停参考");
+}
+
+#[test]
+fn stable_retail_crowding_heartbeat_uses_same_compact_line() {
+    use crate::observation::retail_crowding::RetailCrowdingSide;
+    let now = Utc.with_ymd_and_hms(2026, 6, 29, 1, 49, 20).unwrap();
+    let stable = super::retail_crowding::StableRetailCrowding {
+        snapshot: retail_crowding_snapshot(RetailCrowdingSide::Long, 82, 50),
+        since: now - chrono::Duration::seconds(30),
+    };
+
+    let text = format_stable_retail_crowding_compact(&stable, now);
+
+    assert_eq!(text.lines().count(), 1);
+    assert!(text.contains("多82 > 空50"));
+    assert!(text.contains("多入≈59825"));
+    assert!(text.contains("下清≈58525"));
+    assert!(text.contains("稳定30s"));
+}
+
+fn estimated_map_at(
+    current_price: f64,
+    open_interest_base: f64,
+) -> crate::liquidation_map::EstimatedLiquidationMap {
+    crate::liquidation_map::estimate_liquidation_map(&crate::liquidation_map::LiquidationMapInput {
+        generated_at_ms: 1_000,
+        current_price,
+        open_interest_base,
+        oi_age_ms: Some(100),
+        funding_rate: Some(0.0001),
+        basis_rate: 0.0,
+        oi_change: 0.01,
+        window_return: 0.002,
+        cvd_trend: Some(crate::types::CvdTrend::Up),
+        depth_pressure: Some(DepthPressure::BuyStrengthening),
+        anchors: vec![
+            crate::liquidation_map::EntryPriceAnchor::new(current_price - 100.0, 0.5, "test_low"),
+            crate::liquidation_map::EntryPriceAnchor::new(current_price + 100.0, 0.5, "test_high"),
+        ],
+        band_size_bps: 10.0,
+    })
+}
+
+#[test]
+fn realtime_liquidity_refresh_caches_estimated_map_without_alpha_hit() {
+    let now = Utc::now();
+    let mut app = test_app_with_live_window(live_window_at(60_000.0));
+    app.oi_points.push(OiPoint {
+        ts: now.timestamp_millis(),
+        open_interest: 80_000.0,
+    });
+    let mut snapshot = high_confidence_liquidity_snapshot_with_entry_at(60_000.0);
+
+    app.refresh_estimated_liquidation_map(&FeatureSnapshot::default(), &mut snapshot);
+
+    assert!(
+        app.latest_estimated_liquidation_map
+            .as_ref()
+            .is_some_and(|map| map.ready)
+    );
+    assert!(
+        app.latest_estimated_liquidation_map
+            .as_ref()
+            .is_some_and(|map| map.stabilized && !map.raw_bands.is_empty())
+    );
+    assert!(app.latest_retail_crowding.is_some());
+    assert!(
+        snapshot
+            .snapshot
+            .monitor
+            .as_ref()
+            .and_then(|monitor| monitor.retail_crowding.as_ref())
+            .is_some()
+    );
+}
+
+#[test]
+fn heartbeat_does_not_duplicate_estimated_liquidation_bands() {
+    let config = Config::default();
+    let now = Utc::now();
+    let live_window = live_window_at(60_000.0);
+    let health = HealthStatus {
+        futures_last_update: now,
+        spot_last_update: now,
+        oi_last_update: Some(now),
+        warming_up: false,
+        ws_reconnecting: false,
+    };
+    let map = estimated_map_at(60_000.0, 80_000.0);
+
+    let text = format_strategy_heartbeat_cn(&config, &live_window, &health, now, None, Some(&map));
+
+    assert!(!text.contains("清算估算"));
+    assert!(!text.contains("下方多头"));
+    assert!(!text.contains("上方空头"));
+}
+
+#[test]
+fn dominant_liquidation_zone_switches_only_after_sustained_lead() {
+    let now = Utc::now();
+    let mut app = test_app_with_live_window(live_window_at(60_000.0));
+    let mut map = estimated_map_at(60_000.0, 80_000.0);
+    let mut long_indices = map
+        .bands
+        .iter()
+        .enumerate()
+        .filter(|(_, band)| band.price_high <= map.current_price)
+        .map(|(index, _)| index)
+        .take(2)
+        .collect::<Vec<_>>();
+    assert_eq!(long_indices.len(), 2);
+    let incumbent_index = long_indices.remove(0);
+    let challenger_index = long_indices.remove(0);
+    for band in &mut map.bands {
+        band.long_liquidation_usdt = 1.0;
+        band.total_liquidation_usdt = band.long_liquidation_usdt + band.short_liquidation_usdt;
+    }
+    map.bands[incumbent_index].long_liquidation_usdt = 100.0;
+    map.bands[incumbent_index].total_liquidation_usdt = 100.0;
+    map.bands[challenger_index].long_liquidation_usdt = 90.0;
+    map.bands[challenger_index].total_liquidation_usdt = 90.0;
+    let incumbent_price = map.bands[incumbent_index].price_low;
+    let challenger_price = map.bands[challenger_index].price_low;
+
+    app.apply_liquidation_zone_hysteresis(&mut map, now);
+    assert_eq!(map.selected_long_price_low, Some(incumbent_price));
+
+    map.bands[challenger_index].long_liquidation_usdt = 120.0;
+    map.bands[challenger_index].total_liquidation_usdt = 120.0;
+    app.apply_liquidation_zone_hysteresis(&mut map, now + chrono::Duration::seconds(5));
+    assert_eq!(map.selected_long_price_low, Some(incumbent_price));
+
+    app.apply_liquidation_zone_hysteresis(&mut map, now + chrono::Duration::seconds(16));
+    assert_eq!(map.selected_long_price_low, Some(challenger_price));
+}
+
+#[test]
+fn dominant_liquidation_zone_drops_incumbent_after_price_crosses_it() {
+    let now = Utc::now();
+    let mut app = test_app_with_live_window(live_window_at(60_000.0));
+    let mut map = estimated_map_at(60_000.0, 80_000.0);
+    let long_indices = map
+        .bands
+        .iter()
+        .enumerate()
+        .filter(|(_, band)| band.price_high <= map.current_price)
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    let incumbent_index = *long_indices.last().expect("nearby long band");
+    let replacement_index = long_indices[0];
+    for band in &mut map.bands {
+        band.long_liquidation_usdt = 1.0;
+        band.total_liquidation_usdt = 1.0 + band.short_liquidation_usdt;
+    }
+    map.bands[incumbent_index].long_liquidation_usdt = 100.0;
+    map.bands[incumbent_index].total_liquidation_usdt = 100.0;
+    map.bands[replacement_index].long_liquidation_usdt = 90.0;
+    map.bands[replacement_index].total_liquidation_usdt = 90.0;
+    let incumbent_price = map.bands[incumbent_index].price_low;
+    let replacement_price = map.bands[replacement_index].price_low;
+
+    app.apply_liquidation_zone_hysteresis(&mut map, now);
+    assert_eq!(map.selected_long_price_low, Some(incumbent_price));
+
+    map.current_price = (incumbent_price + map.bands[replacement_index].price_high) * 0.5;
+    app.apply_liquidation_zone_hysteresis(&mut map, now + chrono::Duration::seconds(1));
+    assert_eq!(map.selected_long_price_low, Some(replacement_price));
 }
 
 fn test_alpha_decision(
@@ -571,6 +1079,8 @@ fn liquidity_snapshot(
             tick_volume_profile: None,
             volume_profiles: Vec::new(),
             liquidation_flow: None,
+            estimated_liquidation_map: None,
+            retail_crowding: None,
             depth_bands: Vec::new(),
             depth_pressure: DepthPressure::Mixed,
             wall_events: Vec::new(),
@@ -656,7 +1166,34 @@ fn due_scan_key_triggers_on_realtime_bucket() {
 
     let key = due_scan_key(&config, None, now, 4);
 
-    assert_eq!(key, Some(((13 * 60_000) / 5_000, 4)));
+    assert_eq!(key, Some(((13 * 60_000 + 2_000) / 500, 4)));
+}
+
+#[test]
+fn due_scan_key_debounces_within_500ms_and_reopens_next_bucket() {
+    let config = Config::default();
+    let first = Utc
+        .timestamp_millis_opt(13 * 60_000 + 2_100)
+        .single()
+        .expect("valid ts");
+    let same_bucket = Utc
+        .timestamp_millis_opt(13 * 60_000 + 2_450)
+        .single()
+        .expect("valid ts");
+    let next_bucket = Utc
+        .timestamp_millis_opt(13 * 60_000 + 2_600)
+        .single()
+        .expect("valid ts");
+
+    let key = due_scan_key(&config, None, first, 3).expect("first event should trigger");
+
+    assert_eq!(due_scan_key(&config, Some(key), same_bucket, 3), None);
+    assert!(due_scan_key(&config, Some(key), next_bucket, 3).is_some());
+}
+
+#[test]
+fn realtime_alpha_uses_one_second_fallback_when_events_are_quiet() {
+    assert_eq!(realtime_alpha_fallback_interval_ms(), 1_000);
 }
 
 #[test]
@@ -773,7 +1310,7 @@ fn heartbeat_cn_reports_live_status_without_legacy_scan_hint() {
         window_ret: 0.0015,
         window_cross_count: 1,
         minute_in_window: 2,
-        last_update: now,
+        last_update: now - chrono::Duration::milliseconds(246),
         price_last_update: now,
         price_source: Default::default(),
         liquidity_last_update: None,
@@ -786,7 +1323,7 @@ fn heartbeat_cn_reports_live_status_without_legacy_scan_hint() {
         ws_reconnecting: false,
     };
 
-    let text = format_strategy_heartbeat_cn(&config, &live_window, &health, now, None);
+    let text = format_strategy_heartbeat_cn(&config, &live_window, &health, now, None, None);
 
     assert!(text.contains("[保活]"));
     assert!(text.contains("策略运行中"));
@@ -795,7 +1332,7 @@ fn heartbeat_cn_reports_live_status_without_legacy_scan_hint() {
     assert!(text.contains("数据=就绪"));
     assert!(text.contains("实时Alpha"));
     assert!(text.contains("价格源=不可用"));
-    assert!(text.contains("K线age=0s"));
+    assert!(text.contains("K线age=246ms"));
     assert!(text.contains("价格age=0ms"));
     assert!(text.contains("盘口age=无"));
     assert!(!text.contains("行情age="));
@@ -841,7 +1378,8 @@ fn heartbeat_cn_reports_warmup_progress_and_estimated_minutes() {
         spot_1m_required: spot_1m_warmup_required(&config),
     };
 
-    let text = format_strategy_heartbeat_cn(&config, &live_window, &health, now, Some(&warmup));
+    let text =
+        format_strategy_heartbeat_cn(&config, &live_window, &health, now, Some(&warmup), None);
 
     assert!(text.contains("数据=就绪"));
     assert!(text.contains("样本=合约1m 20/99, 现货1m 40/60, 预计约79分钟;不阻断"));
@@ -957,6 +1495,15 @@ fn alpha_paper_registration_requires_confirmed_liquidity_and_blocks_long_chase()
     decision.alpha_decision = Some(test_alpha_decision(MarketDirection::Long, true, Vec::new()));
 
     assert!(super::alpha_paper_registration_blockers(&decision, &live_window).is_empty());
+
+    let alpha = decision.alpha_decision.as_mut().expect("alpha decision");
+    alpha.signal.expectancy_grade = crate::alpha::AlphaExpectancyGrade::B;
+    let blockers = super::alpha_paper_registration_blockers(&decision, &live_window);
+    assert!(
+        blockers
+            .iter()
+            .any(|reason| reason.contains("纸面登记仅接受A/S"))
+    );
 }
 
 #[test]
@@ -1075,6 +1622,8 @@ fn append_warmup_progress_reason_lists_required_candles_and_remaining_time() {
 
 #[test]
 fn realtime_display_only_emits_a_tier_alpha_and_throttles_same_minute() {
+    let mut config = Config::default();
+    config.alpha.live = vec![crate::alpha::AlphaRuleId::R2lHqPbDeep.label().to_string()];
     let mut last_idle_minute = None;
     let mut first_idle = b_grade_decision();
     first_idle.ts = 121_000;
@@ -1084,23 +1633,8 @@ fn realtime_display_only_emits_a_tier_alpha_and_throttles_same_minute() {
     next_minute_idle.ts = 180_000;
     let mut alpha_hit_same_minute = b_grade_decision();
     alpha_hit_same_minute.ts = 150_000;
-    alpha_hit_same_minute.alpha_decision = Some(crate::alpha::AlphaDecision::from_signal(
-        crate::alpha::AlphaSignal {
-            rule_id: crate::alpha::AlphaRuleId::R2lHqPbDeep,
-            rule_label: crate::alpha::AlphaRuleId::R2lHqPbDeep.label().to_string(),
-            direction: MarketDirection::Long,
-            score: 92,
-            expectancy_grade: crate::alpha::AlphaExpectancyGrade::S,
-            win_rate: 0.714,
-            expectancy_r: 0.297,
-            risk_bps: 13.0,
-            payout_r: 0.8,
-            max_hold_minutes: 10,
-            min_liquidity_score: 60,
-            matched: true,
-            reasons: vec!["test alpha hit".to_string()],
-        },
-    ));
+    alpha_hit_same_minute.alpha_decision =
+        Some(test_alpha_decision(MarketDirection::Long, true, Vec::new()));
     let mut b_tier_alpha = b_grade_decision();
     b_tier_alpha.ts = 240_000;
     b_tier_alpha.alpha_decision = Some(crate::alpha::AlphaDecision::from_signal(
@@ -1122,41 +1656,80 @@ fn realtime_display_only_emits_a_tier_alpha_and_throttles_same_minute() {
     ));
 
     assert!(!should_emit_realtime_display(
+        &config,
         &first_idle,
         &mut last_idle_minute
     ));
     assert!(!should_emit_realtime_display(
+        &config,
         &second_idle_same_minute,
         &mut last_idle_minute
     ));
     assert!(should_emit_realtime_display(
+        &config,
         &alpha_hit_same_minute,
         &mut last_idle_minute
     ));
     assert!(!should_emit_realtime_display(
+        &config,
         &alpha_hit_same_minute,
         &mut last_idle_minute
     ));
     assert!(!should_emit_realtime_display(
+        &config,
         &next_minute_idle,
         &mut last_idle_minute
     ));
     assert!(!should_emit_realtime_display(
+        &config,
         &b_tier_alpha,
         &mut last_idle_minute
     ));
 
     let alpha_text = format_scan_decision_cn(&alpha_hit_same_minute);
     assert!(alpha_text.contains("机会\n  周期=10m | 方向=偏多"));
-    assert!(alpha_text.contains("时间\n  结论="));
+    assert!(alpha_text.contains("时间\n  捕获="));
+    assert!(alpha_text.contains("延迟 捕获→确认="));
     assert!(alpha_text.contains("质量=S(92/100)"));
-    assert!(alpha_text.contains("期望=+0.297R"));
+    assert!(alpha_text.contains("期望=+0.300R"));
     assert!(alpha_text.contains("执行\n  false"));
     assert!(alpha_text.contains("位置\n"));
     assert!(alpha_text.contains("盘口诊断=无快照"));
     assert!(!alpha_text.contains("实时胜率"));
     assert!(!alpha_text.contains("回测基准"));
     assert!(!alpha_text.contains("原因："));
+}
+
+#[test]
+fn realtime_display_hides_paper_and_unconfirmed_live_alpha() {
+    let mut config = Config::default();
+    config.alpha.live = vec![crate::alpha::AlphaRuleId::R2sHq.label().to_string()];
+    config.alpha.paper = vec![crate::alpha::AlphaRuleId::R2sStFar.label().to_string()];
+    let mut last_display_minute = None;
+
+    let mut paper = b_grade_decision();
+    let mut paper_alpha = test_alpha_decision(MarketDirection::Short, true, Vec::new());
+    paper_alpha.signal.rule_id = crate::alpha::AlphaRuleId::R2sStFar;
+    paper_alpha.signal.rule_label = crate::alpha::AlphaRuleId::R2sStFar.label().to_string();
+    paper.alpha_decision = Some(paper_alpha);
+
+    let mut unconfirmed_live = b_grade_decision();
+    unconfirmed_live.alpha_decision = Some(test_alpha_decision(
+        MarketDirection::Short,
+        false,
+        vec!["CVD反向".to_string()],
+    ));
+
+    assert!(!should_emit_realtime_display(
+        &config,
+        &paper,
+        &mut last_display_minute,
+    ));
+    assert!(!should_emit_realtime_display(
+        &config,
+        &unconfirmed_live,
+        &mut last_display_minute,
+    ));
 }
 
 #[test]
@@ -1793,7 +2366,7 @@ async fn waiting_for_high_confidence_uses_second_ready_snapshot() {
     let result = wait_for_high_confidence_snapshot(
         &config,
         DataHealth::Ready,
-        Duration::from_millis(5),
+        Duration::from_millis(50),
         Duration::from_millis(1),
         || std::future::ready(Ok(snapshots.pop_front())),
     )

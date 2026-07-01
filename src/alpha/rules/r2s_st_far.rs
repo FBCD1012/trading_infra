@@ -4,7 +4,8 @@ use super::super::{
     metadata::default_rule_config,
     rule::{
         AlphaContext, AlphaRule, AlphaRuleConfig, alpha_candidate, dynamic_short_continuation,
-        matches_supertrend_far_short, min_supertrend_distance_bps, short_bias, unmatched_blockers,
+        matches_supertrend_far_short, min_supertrend_distance_bps, not_deep_35k_lower_edge_chase,
+        not_late_window_chase, short_bias, unmatched_blockers,
     },
     types::{AlphaCandidate, AlphaRuleId},
 };
@@ -70,6 +71,11 @@ impl AlphaRule for R2sStFarRule {
                     (
                         "dynamic short continuation",
                         dynamic_short_continuation(features),
+                    ),
+                    ("not late-window chase", not_late_window_chase(features)),
+                    (
+                        "not deep 35K lower-edge chase",
+                        not_deep_35k_lower_edge_chase(features),
                     ),
                 ],
             ),

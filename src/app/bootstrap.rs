@@ -1,7 +1,10 @@
 use chrono::{TimeZone, Utc};
 use tracing::warn;
 
-use super::{App, market_data::initialize_live_window, warmup::closed_recent_seed};
+use super::{
+    App, alpha_event_tape::AlphaEventLiquidityTape, market_data::initialize_live_window,
+    warmup::closed_recent_seed,
+};
 use crate::{
     buffer::rolling::RollingBuffer,
     config::Config,
@@ -142,6 +145,7 @@ impl App {
         let (live_window, force_warming_up) =
             initialize_live_window(&config, &futures_1m, current_time);
 
+        let alpha_event_tape = AlphaEventLiquidityTape::new(&config);
         Ok(Self {
             config,
             rest,
@@ -150,7 +154,7 @@ impl App {
             futures_15m,
             spot_1m,
             oi_points,
-            _funding_points: funding_points,
+            funding_points,
             liquidity_link,
             live_window,
             health: HealthStatus {
@@ -164,8 +168,14 @@ impl App {
             last_scan_key: None,
             last_idle_display_minute: None,
             pending_alpha_paper_settlements: Vec::new(),
+            alpha_event_tape,
             alpha_paper_settled: 0,
             alpha_paper_wins: 0,
+            latest_estimated_liquidation_map: None,
+            latest_retail_crowding: None,
+            retail_crowding_display: Default::default(),
+            long_liquidation_zone_tracker: Default::default(),
+            short_liquidation_zone_tracker: Default::default(),
             quiet_startup,
         })
     }

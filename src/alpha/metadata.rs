@@ -97,7 +97,7 @@ pub fn alpha_rule_metadata(rule_id: AlphaRuleId) -> AlphaRuleMetadata {
             id: rule_id,
             label: rule_id.label(),
             direction: MarketDirection::Short,
-            default_config: AlphaRuleConfig::new(8.0, 5),
+            default_config: AlphaRuleConfig::new(8.0, 10),
             baseline_win_rate: 0.650,
             baseline_expectancy_r: 0.220,
         },
@@ -105,9 +105,33 @@ pub fn alpha_rule_metadata(rule_id: AlphaRuleId) -> AlphaRuleMetadata {
             id: rule_id,
             label: rule_id.label(),
             direction: MarketDirection::Short,
-            default_config: AlphaRuleConfig::new(8.0, 8),
+            default_config: AlphaRuleConfig::new(8.0, 10),
             baseline_win_rate: 0.667,
             baseline_expectancy_r: 0.220,
+        },
+        AlphaRuleId::S2cShortOiDepthCvd => AlphaRuleMetadata {
+            id: rule_id,
+            label: rule_id.label(),
+            direction: MarketDirection::Short,
+            default_config: AlphaRuleConfig::new(20.0, 10),
+            baseline_win_rate: 0.8125,
+            baseline_expectancy_r: 0.4625,
+        },
+        AlphaRuleId::SseLongCont => AlphaRuleMetadata {
+            id: rule_id,
+            label: rule_id.label(),
+            direction: MarketDirection::Long,
+            default_config: AlphaRuleConfig::new(10.0, 10),
+            baseline_win_rate: 0.4579,
+            baseline_expectancy_r: -0.176,
+        },
+        AlphaRuleId::SseShortBreak => AlphaRuleMetadata {
+            id: rule_id,
+            label: rule_id.label(),
+            direction: MarketDirection::Short,
+            default_config: AlphaRuleConfig::new(10.0, 10),
+            baseline_win_rate: 0.5398,
+            baseline_expectancy_r: -0.028,
         },
     }
 }
@@ -134,17 +158,26 @@ mod tests {
             assert!(metadata.default_config.risk_bps > 0.0);
             assert!(metadata.default_config.max_hold_minutes > 0);
             assert!(metadata.baseline_win_rate > 0.0);
-            assert!(metadata.baseline_expectancy_r > 0.0);
+            if matches!(
+                rule_id,
+                AlphaRuleId::SseLongCont | AlphaRuleId::SseShortBreak
+            ) {
+                assert!(metadata.baseline_expectancy_r.is_finite());
+            } else {
+                assert!(metadata.baseline_expectancy_r > 0.0);
+            }
         }
     }
 
     #[test]
-    fn r2s_st_far_defaults_to_retested_eight_minute_horizon() {
-        let metadata = alpha_rule_metadata(AlphaRuleId::R2sStFar);
+    fn active_short_rules_default_to_ten_minute_event_horizon() {
+        let hq = alpha_rule_metadata(AlphaRuleId::R2sHq);
+        let st_far = alpha_rule_metadata(AlphaRuleId::R2sStFar);
 
-        assert_eq!(metadata.default_config.risk_bps, 8.0);
-        assert_eq!(metadata.default_config.max_hold_minutes, 8);
-        assert_eq!(metadata.baseline_win_rate, 0.667);
-        assert_eq!(metadata.baseline_expectancy_r, 0.220);
+        assert_eq!(hq.default_config.max_hold_minutes, 10);
+        assert_eq!(st_far.default_config.risk_bps, 8.0);
+        assert_eq!(st_far.default_config.max_hold_minutes, 10);
+        assert_eq!(st_far.baseline_win_rate, 0.667);
+        assert_eq!(st_far.baseline_expectancy_r, 0.220);
     }
 }

@@ -322,6 +322,10 @@ pub struct MonitorSnapshot {
     pub tick_volume_profile: Option<TickVolumeProfileSnapshot>,
     pub volume_profiles: Vec<TickVolumeProfileSnapshot>,
     pub liquidation_flow: Option<LiquidationFlowSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_liquidation_map: Option<crate::liquidation_map::EstimatedLiquidationMap>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retail_crowding: Option<crate::observation::retail_crowding::RetailCrowdingSnapshot>,
     pub depth_bands: Vec<DepthBandTrend>,
     pub depth_pressure: DepthPressure,
     pub wall_events: Vec<WallEventSummary>,

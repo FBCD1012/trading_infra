@@ -3,9 +3,9 @@ use crate::types::MarketDirection;
 use super::super::{
     metadata::default_rule_config,
     rule::{
-        AlphaContext, AlphaRule, AlphaRuleConfig, alpha_candidate, high_quality,
-        matches_high_quality_short, short_bias, short_pullback_confirmation_first,
-        unmatched_blockers,
+        AlphaContext, AlphaRule, AlphaRuleConfig, alpha_candidate, five_minute_flow_not_long,
+        high_quality, matches_high_quality_short, not_extended_35k_lower_edge_chase, short_bias,
+        short_pullback_confirmation_first, unmatched_blockers,
     },
     types::{AlphaCandidate, AlphaRuleId},
 };
@@ -70,6 +70,11 @@ impl AlphaRule for R2sHqRule {
                     (
                         "short pullback confirmation first",
                         short_pullback_confirmation_first(features),
+                    ),
+                    ("5m flow not long", five_minute_flow_not_long(features)),
+                    (
+                        "not extended 35K lower-edge chase",
+                        not_extended_35k_lower_edge_chase(features),
                     ),
                 ],
             ),

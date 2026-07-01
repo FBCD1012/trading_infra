@@ -1,21 +1,23 @@
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
-use tracing::warn;
+use tracing::{debug, warn};
 
 use super::{
     App,
     display::{
-        cn_direction, format_liquidation_flow_compact, format_local_time, format_local_time_ms,
-        format_volume_profiles_compact, optional_i64_label,
+        cn_direction, format_estimated_liquidation_map_compact, format_liquidation_flow_compact,
+        format_local_time, format_local_time_ms, format_volume_profiles_compact,
+        optional_i64_label,
     },
     logging::{env_flag_enabled, join_text, to_json_string},
     paper_csv::{AlphaPaperSettlementCsvRow, append_alpha_paper_settlement_csv},
     paper_registration::alpha_paper_registration_blockers,
 };
 use crate::{
-    alpha::{AlphaDecision, AlphaExpectancyGrade},
-    types::{MarketDecision, MarketDirection},
+    alpha::{AlphaDecision, AlphaExpectancyGrade, select_best_alpha_decision_for_stage},
+    config::AlphaRuleStage,
+    types::{DataHealth, MarketDecision, MarketDirection},
 };
 
 #[derive(Debug, Clone)]
@@ -114,9 +116,49 @@ pub(super) fn format_alpha_paper_terminal_summary(
 }
 
 impl App {
-    pub(super) fn register_alpha_paper_sample(&mut self, decision: &MarketDecision) {
-        let Some(alpha) = decision.alpha_decision.as_ref() else {
+    pub(super) fn register_configured_alpha_paper_samples(
+        &mut self,
+        decision: &MarketDecision,
+        alpha_health: DataHealth,
+        strategy_blockers: &[String],
+    ) {
+        let live_alpha_selected = decision.alpha_decision.as_ref().is_some_and(|alpha| {
+            self.config.alpha.stage_for_rule_id(alpha.signal.rule_id) == Some(AlphaRuleStage::Live)
+        });
+        if live_alpha_selected && self.register_alpha_paper_sample(decision) {
+            self.alpha_event_tape.on_alpha_signal(decision);
+        }
+
+        let Some(snapshot) = decision.liquidity_context.as_ref() else {
             return;
+        };
+        let snapshot_price = snapshot.snapshot.liquidity_map.current_price;
+        let current_price = if snapshot_price > 0.0 {
+            snapshot_price
+        } else {
+            self.live_window.current_price
+        };
+        let Some(paper_alpha) = select_best_alpha_decision_for_stage(
+            &self.config,
+            AlphaRuleStage::Paper,
+            &decision.alpha_candidates,
+            snapshot,
+            current_price,
+            alpha_health == DataHealth::Ready,
+            strategy_blockers,
+        ) else {
+            return;
+        };
+        let mut paper_decision = decision.clone();
+        paper_decision.alpha_decision = Some(paper_alpha);
+        if self.register_alpha_paper_sample(&paper_decision) {
+            self.alpha_event_tape.on_alpha_signal(&paper_decision);
+        }
+    }
+
+    pub(super) fn register_alpha_paper_sample(&mut self, decision: &MarketDecision) -> bool {
+        let Some(alpha) = decision.alpha_decision.as_ref() else {
+            return false;
         };
         let entry_price = alpha
             .plan
@@ -125,36 +167,26 @@ impl App {
             .unwrap_or(self.live_window.current_price);
         if entry_price <= 0.0 {
             warn!("skip alpha paper sample because entry price is invalid: {entry_price}");
-            return;
+            return false;
         }
         if let Some(active_sample) = self.pending_alpha_paper_settlements.iter().find(|sample| {
             sample.alpha_label == alpha.signal.rule_label
                 && sample.direction == alpha.signal.direction
         }) {
-            if self.quiet_startup {
-                println!(
-                    "[纸面跳过] {} {} | Alpha延续中，已登记入场={:.2}，结算前禁止追单",
-                    alpha.signal.rule_label,
-                    cn_direction(alpha.signal.direction),
-                    active_sample.entry_price
-                );
-            }
-            return;
+            debug!(
+                "skip continued alpha {} {:?}; active entry={:.2}",
+                alpha.signal.rule_label, alpha.signal.direction, active_sample.entry_price
+            );
+            return false;
         }
         let registration_blockers = alpha_paper_registration_blockers(decision, &self.live_window);
         if !registration_blockers.is_empty() {
             let blockers = registration_blockers.join("；");
-            if self.quiet_startup {
-                println!(
-                    "[纸面跳过] {} {} | {}",
-                    alpha.signal.rule_label,
-                    cn_direction(alpha.signal.direction),
-                    blockers
-                );
-            } else {
-                warn!("skip alpha paper sample because freshness gate failed: {blockers}");
-            }
-            return;
+            debug!(
+                "skip alpha paper sample {} because registration gate failed: {blockers}",
+                alpha.signal.rule_label
+            );
+            return false;
         }
 
         let signal_ts = self.live_window.price_last_update.timestamp_millis();
@@ -170,7 +202,7 @@ impl App {
             .iter()
             .any(|sample| sample.signal_id == signal_id)
         {
-            return;
+            return false;
         }
         let liquidity_generated_at = decision
             .liquidity_context
@@ -267,6 +299,7 @@ impl App {
                 self.config.alert.alpha_paper_settlement_csv_path
             );
         }
+        true
     }
 
     pub(super) fn settle_due_alpha_paper_samples(&mut self) -> anyhow::Result<()> {
@@ -469,8 +502,12 @@ fn format_alpha_paper_liquidity_summary(
     let volume_profile = monitor
         .map(format_volume_profiles_compact)
         .unwrap_or_else(|| "-".to_string());
+    let estimated_liquidation_map = monitor
+        .and_then(|monitor| monitor.estimated_liquidation_map.as_ref())
+        .map(format_estimated_liquidation_map_compact)
+        .unwrap_or_else(|| "未来清算估算=未就绪".to_string());
     format!(
-        "generated_at={} price={:.2} conf={:?} exec={} latency_exec={} cvd={} depth={} liquidation={} vp={} max_latency_ms={} orderbook_age_ms={}",
+        "generated_at={} price={:.2} conf={:?} exec={} latency_exec={} cvd={} depth={} liquidation={} estimated_liquidation={} vp={} max_latency_ms={} orderbook_age_ms={}",
         format_local_time(snapshot.generated_at),
         payload.liquidity_map.current_price,
         payload.data_confidence,
@@ -479,6 +516,7 @@ fn format_alpha_paper_liquidity_summary(
         cvd,
         depth,
         liquidation,
+        estimated_liquidation_map,
         volume_profile,
         optional_i64_label(payload.latency.max_total_latency_ms),
         optional_i64_label(payload.latency.max_orderbook_age_ms)

@@ -1,8 +1,10 @@
+use std::io::IsTerminal;
+
 use chrono::{DateTime, Local, TimeZone, Utc};
 
 use crate::{
-    alpha::{AlphaDecision, AlphaExpectancyGrade, assess_alpha_decision},
-    config::Config,
+    alpha::{AlphaDecision, AlphaFinalGrade, assess_alpha_decision},
+    config::{AlphaRuleStage, Config},
     liquidity::domain::types::{CurrentPriceSource, DataConfidence},
     state::classifier::{HealthStatus, data_health},
     types::{DataHealth, LiveWindowState, MarketDecision, MarketDirection},
@@ -13,15 +15,55 @@ use super::WarmupStatus;
 #[cfg(test)]
 use crate::types::{MarketAdvice, MarketState};
 
+pub(super) fn terminal_effects_enabled() -> bool {
+    if std::env::var("FORCE_COLOR").as_deref() == Ok("1") {
+        return true;
+    }
+    if std::env::var_os("NO_COLOR").is_some() || std::env::var("TERM").as_deref() == Ok("dumb") {
+        return false;
+    }
+    std::io::stdout().is_terminal()
+}
+
+pub(super) fn style_terminal_pulse(text: &str, enabled: bool) -> String {
+    if !enabled {
+        return text.to_string();
+    }
+    let mut styled = text.to_string();
+    for (needle, code) in [
+        ("[保活]", "1;36"),
+        ("[运行]", "1;36"),
+        ("[清算地图]", "1;35"),
+        ("[散户拥挤]", "1;35"),
+        ("[拥挤]", "1;35"),
+        ("[Alpha结果]", "1;36"),
+        ("数据=就绪", "1;32"),
+        ("状态=HIGH/执行级", "1;32"),
+        ("方向=偏多", "1;32"),
+        ("方向=偏空", "1;31"),
+        ("主导=多头", "1;32"),
+        ("主导=空头", "1;31"),
+        ("执行=true", "1;32"),
+        ("执行=false", "1;33"),
+        ("置信度High", "1;32"),
+        ("价格源=不可用", "1;33"),
+        ("数据=过期", "1;31"),
+    ] {
+        styled = styled.replace(needle, &format!("\u{1b}[{code}m{needle}\u{1b}[0m"));
+    }
+    styled
+}
+
 pub(super) fn format_strategy_heartbeat_cn(
     config: &Config,
     live_window: &LiveWindowState,
     health: &HealthStatus,
     now: DateTime<Utc>,
     warmup: Option<&WarmupStatus>,
+    _estimated_liquidation_map: Option<&crate::liquidation_map::EstimatedLiquidationMap>,
 ) -> String {
     let data_health = data_health(config, health, now);
-    let kline_age_secs = (now - live_window.last_update).num_seconds().max(0);
+    let kline_age_ms = (now - live_window.last_update).num_milliseconds().max(0);
     let price_age_ms = (now - live_window.price_last_update)
         .num_milliseconds()
         .max(0);
@@ -36,18 +78,19 @@ pub(super) fn format_strategy_heartbeat_cn(
     } else {
         String::new()
     };
-    format!(
-        "[保活] {} | 策略运行中 | 实时Alpha | 窗口第{}分钟 | 当前价={:.2} | 价格源={} | 数据={}{} | K线age={}s | 价格age={} | 盘口age={}",
+    let heartbeat = format!(
+        "[保活] {} | 策略运行中 | 实时Alpha | 窗口第{}分钟 | 当前价={:.2} | 价格源={} | 数据={}{} | K线age={} | 价格age={} | 盘口age={}",
         now.with_timezone(&chrono::Local).format("%H:%M:%S"),
         live_window.minute_in_window,
         live_window.current_price,
         format_price_source_compact(live_window.price_source),
         cn_data_health(data_health),
         warmup_detail,
-        kline_age_secs,
+        format_age_ms(kline_age_ms),
         format_age_ms(price_age_ms),
         liquidity_age
-    )
+    );
+    heartbeat
 }
 
 pub(super) fn format_scan_decision_cn(decision: &MarketDecision) -> String {
@@ -68,16 +111,27 @@ fn format_alpha_idle_decision_cn(decision: &MarketDecision) -> String {
 }
 
 pub(super) fn should_emit_realtime_display(
+    config: &Config,
     decision: &MarketDecision,
     last_idle_display_minute: &mut Option<i64>,
 ) -> bool {
     let Some(alpha) = decision.alpha_decision.as_ref() else {
         return false;
     };
+    if config.alpha.stage_for_rule_id(alpha.signal.rule_id) != Some(AlphaRuleStage::Live) {
+        return false;
+    }
+    let assessment = assess_alpha_decision(decision, alpha);
+    let liquidity_confirmed = alpha
+        .liquidity
+        .as_ref()
+        .is_some_and(|liquidity| liquidity.confirmed);
     if !matches!(
-        alpha.signal.expectancy_grade,
-        AlphaExpectancyGrade::S | AlphaExpectancyGrade::A
-    ) {
+        assessment.final_grade,
+        AlphaFinalGrade::S | AlphaFinalGrade::A
+    ) || !liquidity_confirmed
+        || !assessment.blockers.is_empty()
+    {
         return false;
     }
     let minute_key = decision.ts.div_euclid(60_000);
@@ -192,23 +246,33 @@ fn format_alpha_scan_decision_cn(
 }
 
 fn format_alpha_time_sync_cn(decision: &MarketDecision) -> String {
-    let conclusion_time = Utc::now();
-    let kline_time = format_local_time_ms(decision.features.ts);
+    let output_time = Utc::now();
+    let capture_time = Utc.timestamp_millis_opt(decision.features.ts).single();
+    let capture_label = capture_time
+        .map(format_local_time)
+        .unwrap_or_else(|| "未知".to_string());
     let Some(snapshot) = decision.liquidity_context.as_ref() else {
         return format!(
-            "时间\n  结论={} | K线={} | 盘口=无快照",
-            format_local_time(conclusion_time),
-            kline_time
+            "时间\n  捕获={} | 确认=无盘口 | 输出={}\n  延迟 捕获→确认=无 | 确认→输出=无",
+            capture_label,
+            format_local_time(output_time),
         );
     };
-    let snapshot_time = snapshot.generated_at;
-    let age_ms = (conclusion_time - snapshot_time).num_milliseconds().max(0);
+    let confirmation_time = snapshot.generated_at;
+    let capture_to_confirmation = capture_time
+        .map(|capture_time| {
+            format_elapsed_compact((confirmation_time - capture_time).num_milliseconds().max(0))
+        })
+        .unwrap_or_else(|| "未知".to_string());
+    let confirmation_to_output =
+        format_elapsed_compact((output_time - confirmation_time).num_milliseconds().max(0));
     format!(
-        "时间\n  结论={} | K线={} | 盘口={}前({}) | 价格源={}",
-        format_local_time(conclusion_time),
-        kline_time,
-        format_age_ms(age_ms),
-        format_local_time(snapshot_time),
+        "时间\n  捕获={} | 确认={} | 输出={}\n  延迟 捕获→确认={} | 确认→输出={} | 价格源={}",
+        capture_label,
+        format_local_time(confirmation_time),
+        format_local_time(output_time),
+        capture_to_confirmation,
+        confirmation_to_output,
         format_price_source_compact(snapshot.snapshot.liquidity_map.current_price_source)
     )
 }
@@ -229,6 +293,16 @@ pub(super) fn format_age_ms(age_ms: i64) -> String {
         format!("{age_ms}ms")
     } else {
         format!("{:.1}s", age_ms as f64 / 1_000.0)
+    }
+}
+
+fn format_elapsed_compact(age_ms: i64) -> String {
+    if age_ms < 1_000 {
+        format!("{age_ms}ms")
+    } else if age_ms < 60_000 {
+        format!("{:.1}s", age_ms as f64 / 1_000.0)
+    } else {
+        format!("{:.1}m", age_ms as f64 / 60_000.0)
     }
 }
 
@@ -276,19 +350,193 @@ pub(super) fn format_liquidity_diagnostics_cn(decision: &MarketDecision) -> Stri
     let volume_profile = monitor
         .map(format_volume_profiles_compact)
         .unwrap_or_else(|| "暂无".to_string());
+    let estimated_liquidation_map = monitor
+        .and_then(|monitor| monitor.estimated_liquidation_map.as_ref())
+        .map(format_estimated_liquidation_map_compact)
+        .unwrap_or_else(|| "未来清算估算=未就绪".to_string());
     format!(
-        "盘口\n  状态={}/{} | CVD={} | 深度压力={}\n  清算流={}\n  VP={}\n  延迟 depth={} | orderbook={} | aggTrade={} | bookTicker={}",
+        "盘口\n  状态={}/{} | CVD={} | 深度压力={}\n  清算流={}\n  {}\n  VP={}\n  延迟 depth={} | orderbook={} | aggTrade={} | bookTicker={}",
         confidence,
         execution,
         cvd,
         depth_pressure,
         liquidation,
+        estimated_liquidation_map,
         volume_profile,
         feed_latency_label(latency.depth.as_ref()),
         optional_ms_label(latency.max_orderbook_age_ms),
         feed_latency_label(latency.agg_trade.as_ref()),
         feed_latency_label(latency.book_ticker.as_ref()),
     )
+}
+
+pub(super) fn format_estimated_liquidation_map_compact(
+    map: &crate::liquidation_map::EstimatedLiquidationMap,
+) -> String {
+    if !map.ready {
+        return format!("未来清算估算=未就绪({:?})", map.confidence);
+    }
+    let lower_long = selected_liquidation_band(map, true)
+        .map(|band| {
+            format!(
+                "下方多头 {:.2}-{:.2} {} 强度{}",
+                band.price_low,
+                band.price_high,
+                format_liquidation_amount_range(map, band, true),
+                band.strength
+            )
+        })
+        .unwrap_or_else(|| "下方多头 暂无".to_string());
+    let upper_short = selected_liquidation_band(map, false)
+        .map(|band| {
+            format!(
+                "上方空头 {:.2}-{:.2} {} 强度{}",
+                band.price_low,
+                band.price_high,
+                format_liquidation_amount_range(map, band, false),
+                band.strength
+            )
+        })
+        .unwrap_or_else(|| "上方空头 暂无".to_string());
+    let mode = if map.stabilized { "稳定/" } else { "" };
+    format!(
+        "未来清算估算={}置信度{:?} | {} | {}",
+        mode, map.confidence, lower_long, upper_short
+    )
+}
+
+pub(super) fn format_retail_crowding_event_compact(
+    event: &super::retail_crowding::RetailCrowdingDisplayEvent,
+    now: DateTime<Utc>,
+) -> String {
+    match event {
+        super::retail_crowding::RetailCrowdingDisplayEvent::Stable {
+            snapshot,
+            stable_since,
+        } => format_stable_crowding_line(snapshot, *stable_since, now),
+        super::retail_crowding::RetailCrowdingDisplayEvent::Shock { at } => format!(
+            "[拥挤] {} | 瞬时冲击，原状态暂停参考",
+            at.with_timezone(&Local).format("%H:%M")
+        ),
+        super::retail_crowding::RetailCrowdingDisplayEvent::Invalid { at } => format!(
+            "[拥挤] {} | 多空优势消失，暂停参考",
+            at.with_timezone(&Local).format("%H:%M")
+        ),
+    }
+}
+
+pub(super) fn format_stable_retail_crowding_compact(
+    stable: &super::retail_crowding::StableRetailCrowding,
+    now: DateTime<Utc>,
+) -> String {
+    format_stable_crowding_line(&stable.snapshot, stable.since, now)
+}
+
+fn format_stable_crowding_line(
+    snapshot: &crate::observation::retail_crowding::RetailCrowdingSnapshot,
+    stable_since: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> String {
+    use crate::observation::retail_crowding::RetailCrowdingSide;
+    let stable_seconds = now.signed_duration_since(stable_since).num_seconds().max(0);
+    let time = now.with_timezone(&Local).format("%H:%M");
+    match snapshot.dominant_side {
+        RetailCrowdingSide::Long => format!(
+            "[拥挤] {time} | 多{} > 空{} | 多入≈{} | 下清≈{} | 稳定{}s",
+            snapshot.long.score,
+            snapshot.short.score,
+            format_zone_center(snapshot.long.entry_zone.as_ref()),
+            format_zone_center(snapshot.long.liquidation_zone.as_ref()),
+            stable_seconds
+        ),
+        RetailCrowdingSide::Short => format!(
+            "[拥挤] {time} | 空{} > 多{} | 空入≈{} | 上清≈{} | 稳定{}s",
+            snapshot.short.score,
+            snapshot.long.score,
+            format_zone_center(snapshot.short.entry_zone.as_ref()),
+            format_zone_center(snapshot.short.liquidation_zone.as_ref()),
+            stable_seconds
+        ),
+        RetailCrowdingSide::Balanced => {
+            format!("[拥挤] {time} | 多空均衡 | 稳定{}s", stable_seconds)
+        }
+        RetailCrowdingSide::Unknown => format!("[拥挤] {time} | 状态未形成"),
+    }
+}
+
+fn format_zone_center(
+    zone: Option<&crate::observation::retail_crowding::RetailPriceZone>,
+) -> String {
+    zone.map_or_else(
+        || "-".to_string(),
+        |zone| format!("{:.0}", (zone.price_low + zone.price_high) * 0.5),
+    )
+}
+
+fn selected_liquidation_band(
+    map: &crate::liquidation_map::EstimatedLiquidationMap,
+    long_side: bool,
+) -> Option<&crate::liquidation_map::EstimatedLiquidationBand> {
+    let selected_price = if long_side {
+        map.selected_long_price_low
+    } else {
+        map.selected_short_price_low
+    };
+    selected_price
+        .and_then(|price| {
+            map.bands
+                .iter()
+                .find(|band| (band.price_low - price).abs() < 0.001)
+        })
+        .or_else(|| {
+            map.bands
+                .iter()
+                .filter(|band| {
+                    if long_side {
+                        band.price_high <= map.current_price && band.long_liquidation_usdt > 0.0
+                    } else {
+                        band.price_low >= map.current_price && band.short_liquidation_usdt > 0.0
+                    }
+                })
+                .max_by(|left, right| {
+                    liquidation_side_amount(left, long_side)
+                        .total_cmp(&liquidation_side_amount(right, long_side))
+                })
+        })
+}
+
+fn format_liquidation_amount_range(
+    map: &crate::liquidation_map::EstimatedLiquidationMap,
+    stable_band: &crate::liquidation_map::EstimatedLiquidationBand,
+    long_side: bool,
+) -> String {
+    let stable_amount = liquidation_side_amount(stable_band, long_side);
+    let raw_amount = map
+        .raw_bands
+        .iter()
+        .find(|band| (band.price_low - stable_band.price_low).abs() < 0.001)
+        .map(|band| liquidation_side_amount(band, long_side))
+        .unwrap_or(stable_amount);
+    if map.stabilized && (raw_amount - stable_amount).abs() > stable_amount.abs() * 0.01 {
+        format!(
+            "{}~{}",
+            format_usdt_compact(stable_amount.min(raw_amount)),
+            format_usdt_compact(stable_amount.max(raw_amount))
+        )
+    } else {
+        format!("≈{}", format_usdt_compact(stable_amount))
+    }
+}
+
+fn liquidation_side_amount(
+    band: &crate::liquidation_map::EstimatedLiquidationBand,
+    long_side: bool,
+) -> f64 {
+    if long_side {
+        band.long_liquidation_usdt
+    } else {
+        band.short_liquidation_usdt
+    }
 }
 
 pub(super) fn format_volume_profiles_compact(

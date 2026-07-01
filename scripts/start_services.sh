@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Shared terminal effects: scripts/lib/terminal_ui.sh
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/lib/terminal_ui.sh"
+
 CONFIG_PATH="config.yaml"
 BIND_ADDR="127.0.0.1:8787"
 INTERVAL_MS="500"
@@ -138,11 +142,11 @@ wait_for_health() {
 
   local started_at now elapsed
   started_at="$(date +%s)"
-  echo "[等待] 盘口服务健康检查：${HEALTH_URL}"
+  ui_status wait "盘口服务健康检查"
 
   while true; do
     if curl -fsS "$HEALTH_URL" >/dev/null 2>&1; then
-      echo "[等待] 盘口服务已就绪"
+      ui_status ready "盘口服务已就绪"
       return 0
     fi
 
@@ -177,38 +181,70 @@ paper_settlement_csv_path() {
   fi
 }
 
+config_value_or_default() {
+  local key="$1"
+  local fallback="$2"
+  local configured
+  configured="$(awk -v key="$key" '
+    $1 == key ":" {
+      print $2
+      exit
+    }
+  ' "$CONFIG_PATH" 2>/dev/null || true)"
+  if [[ -n "$configured" ]]; then
+    echo "$configured"
+  else
+    echo "$fallback"
+  fi
+}
+
 print_existing_module_data() {
   local paper_csv
+  local tape_csv
+  local tape_summary_csv
   paper_csv="$(paper_settlement_csv_path)"
+  tape_csv="$(config_value_or_default "alpha_event_liquidity_tape_csv_path" "logs/alpha_event_liquidity_tape.csv")"
+  tape_summary_csv="$(config_value_or_default "alpha_event_liquidity_summary_csv_path" "logs/alpha_event_liquidity_summary.csv")"
   mkdir -p logs
 
   if ! command -v curl >/dev/null 2>&1; then
-    echo "[模块] 未找到 curl，跳过盘口模块快照抓取"
-    echo "[模块] 纸面结算CSV：${paper_csv}"
+    ui_status wait "未找到curl，跳过盘口快照"
+    if [[ "$VERBOSE" == "1" ]]; then
+      echo "[模块] 纸面结算CSV：${paper_csv}"
+      echo "[模块] Alpha事件盘口Tape：${tape_csv}"
+      echo "[模块] Alpha事件盘口Summary：${tape_summary_csv}"
+    fi
     return 0
   fi
 
-  echo "[模块] 抓取当前盘口模块数据"
+  if [[ "$VERBOSE" == "1" ]]; then
+    echo "[模块] 抓取当前盘口模块数据"
+  fi
   if curl -fsS "$HEALTH_URL" -o "$MODULE_HEALTH_CACHE" 2>/dev/null; then
-    echo "[模块] health=${MODULE_HEALTH_CACHE}"
+    if [[ "$VERBOSE" == "1" ]]; then
+      echo "[模块] health=${MODULE_HEALTH_CACHE}"
+    fi
   else
     echo "[模块] health抓取失败：${HEALTH_URL}"
   fi
 
   if curl -fsS "$LIQUIDITY_SNAPSHOT_URL" -o "$MODULE_SNAPSHOT_CACHE" 2>/dev/null; then
-    echo "[模块] snapshot=${MODULE_SNAPSHOT_CACHE}"
+    if [[ "$VERBOSE" == "1" ]]; then
+      echo "[模块] snapshot=${MODULE_SNAPSHOT_CACHE}"
+    fi
   else
     echo "[模块] snapshot抓取失败：${LIQUIDITY_SNAPSHOT_URL}"
   fi
 
   if command -v python3 >/dev/null 2>&1; then
-    python3 - "$MODULE_HEALTH_CACHE" "$MODULE_SNAPSHOT_CACHE" <<'PY' || true
+    python3 - "$MODULE_HEALTH_CACHE" "$MODULE_SNAPSHOT_CACHE" "$VERBOSE" <<'PY' || true
 import json
 import sys
 from pathlib import Path
 
 health_path = Path(sys.argv[1])
 snapshot_path = Path(sys.argv[2])
+verbose = sys.argv[3] == "1"
 
 def read_json(path):
     try:
@@ -219,7 +255,7 @@ def read_json(path):
 health = read_json(health_path)
 snapshot = read_json(snapshot_path)
 
-if isinstance(health, dict):
+if verbose and isinstance(health, dict):
     print(
         "[模块] health摘要="
         f"status={health.get('status', '-')}; "
@@ -229,7 +265,7 @@ if isinstance(health, dict):
         f"max_orderbook_age_ms={health.get('max_orderbook_age_ms', '-')}"
     )
 
-if isinstance(snapshot, dict):
+if verbose and isinstance(snapshot, dict):
     payload = snapshot.get("snapshot") or {}
     liquidity_map = payload.get("liquidity_map") or {}
     latency = payload.get("latency") or {}
@@ -243,10 +279,30 @@ if isinstance(snapshot, dict):
         f"max_latency={latency.get('max_total_latency_ms', '-')}; "
         f"orderbook_age={latency.get('max_orderbook_age_ms', '-')}"
     )
+
+if not verbose:
+    health = health if isinstance(health, dict) else {}
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    payload = snapshot.get("snapshot") or {}
+    liquidity_map = payload.get("liquidity_map") or {}
+    latency = payload.get("latency") or {}
+    ready = health.get("high_confidence_ready") is True
+    missing = health.get("missing_feeds") or []
+    print(
+        "[数据] 盘口=" + ("就绪" if ready else "预热")
+        + f" | 价格={liquidity_map.get('current_price', '-')}"
+        + f" | confidence={payload.get('data_confidence', '-')}"
+        + f" | 缺失={','.join(missing) if missing else '无'}"
+        + f" | 延迟={latency.get('max_total_latency_ms', '-')}ms"
+    )
 PY
   fi
 
-  echo "[模块] 纸面结算CSV：${paper_csv}"
+  if [[ "$VERBOSE" == "1" ]]; then
+    echo "[模块] 纸面结算CSV：${paper_csv}"
+    echo "[模块] Alpha事件盘口Tape：${tape_csv}"
+    echo "[模块] Alpha事件盘口Summary：${tape_summary_csv}"
+  fi
   if [[ -s "$paper_csv" ]]; then
     awk -F',' '
       NR > 1 {
@@ -255,14 +311,14 @@ PY
       }
       END {
         if (count > 0) {
-          print "[模块] 纸面结算摘要：累计=" count "；最新结算=" latest
+          print "[记录] 纸面=" count "笔 | 最新结算=" latest
         } else {
-          print "[模块] 纸面结算暂无记录；Alpha登记后满10分钟才会写入"
+          print "[记录] 纸面=0笔 | Alpha登记后满10分钟写入"
         }
       }
     ' "$paper_csv"
   else
-    echo "[模块] 纸面结算暂无记录；Alpha登记后满10分钟才会写入"
+    echo "[记录] 纸面=0笔 | Alpha登记后满10分钟写入"
   fi
 }
 
@@ -274,10 +330,10 @@ exit_with_process_status() {
   exit "$status"
 }
 
-echo "[构建] cargo build ${CARGO_RELEASE_FLAG}"
+ui_status wait "构建 trading_system ${CARGO_RELEASE_FLAG}"
 cargo build ${BUILD_QUIET_FLAG:+$BUILD_QUIET_FLAG} ${CARGO_RELEASE_FLAG:+$CARGO_RELEASE_FLAG}
 
-echo "[启动] 盘口服务：${BIND_ADDR}，刷新=${INTERVAL_MS}ms，配置=${CONFIG_PATH}"
+ui_status info "盘口=${BIND_ADDR} | 刷新=${INTERVAL_MS}ms | 配置=${CONFIG_PATH}"
 RUST_LOG="$RUST_LOG" "$BIN_PATH" \
   liquidity-serve \
   --config "$CONFIG_PATH" \
@@ -299,12 +355,14 @@ if [[ "$VERBOSE" != "1" ]]; then
   STRATEGY_ARGS+=(--quiet-startup)
 fi
 
-echo "[启动] 策略服务：盘口快照=${LIQUIDITY_SNAPSHOT_URL}，dry_run=${DRY_RUN}"
+ui_status info "策略=实时Alpha | dry_run=${DRY_RUN}"
 RUST_LOG="$RUST_LOG" QUIET_TICKS="$QUIET_TICKS" "$BIN_PATH" "${STRATEGY_ARGS[@]}" &
 STRATEGY_PID=$!
 
-echo "[就绪] 盘口 pid=${LIQUIDITY_PID}；策略 pid=${STRATEGY_PID}"
-echo "[就绪] 按 Ctrl-C 同时停止两个服务"
+ui_status ready "盘口与策略服务运行中"
+if [[ "$VERBOSE" == "1" ]]; then
+  ui_status info "盘口pid=${LIQUIDITY_PID} | 策略pid=${STRATEGY_PID}"
+fi
 
 while true; do
   if ! is_running "$LIQUIDITY_PID"; then

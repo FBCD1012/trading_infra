@@ -27,6 +27,8 @@ pub struct Config {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlphaConfig {
+    #[serde(default = "default_alpha_evaluation_interval_ms")]
+    pub evaluation_interval_ms: u64,
     #[serde(default)]
     pub enabled: Vec<String>,
     #[serde(default)]
@@ -37,6 +39,10 @@ pub struct AlphaConfig {
     pub research: Vec<String>,
     #[serde(default)]
     pub rules: BTreeMap<String, AlphaRuleOverrideConfig>,
+}
+
+fn default_alpha_evaluation_interval_ms() -> u64 {
+    500
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +119,7 @@ impl AlphaConfig {
 impl Default for AlphaConfig {
     fn default() -> Self {
         Self {
+            evaluation_interval_ms: default_alpha_evaluation_interval_ms(),
             enabled: Vec::new(),
             live: Vec::new(),
             paper: Vec::new(),
@@ -251,6 +258,10 @@ pub struct AlertConfig {
     pub alpha_shadow_log_path: String,
     #[serde(default = "default_alpha_paper_settlement_csv_path")]
     pub alpha_paper_settlement_csv_path: String,
+    #[serde(default = "default_alpha_event_liquidity_tape_csv_path")]
+    pub alpha_event_liquidity_tape_csv_path: String,
+    #[serde(default = "default_alpha_event_liquidity_summary_csv_path")]
+    pub alpha_event_liquidity_summary_csv_path: String,
 }
 
 fn default_liquidity_readiness_log_path() -> String {
@@ -263,6 +274,14 @@ fn default_alpha_shadow_log_path() -> String {
 
 fn default_alpha_paper_settlement_csv_path() -> String {
     "logs/alpha_paper_settlements.csv".into()
+}
+
+fn default_alpha_event_liquidity_tape_csv_path() -> String {
+    "logs/alpha_event_liquidity_tape.csv".into()
+}
+
+fn default_alpha_event_liquidity_summary_csv_path() -> String {
+    "logs/alpha_event_liquidity_summary.csv".into()
 }
 
 fn dedup_alpha_labels(labels: Vec<String>) -> Vec<String> {
@@ -434,6 +453,9 @@ impl Default for Config {
                 liquidity_readiness_log_path: default_liquidity_readiness_log_path(),
                 alpha_shadow_log_path: default_alpha_shadow_log_path(),
                 alpha_paper_settlement_csv_path: default_alpha_paper_settlement_csv_path(),
+                alpha_event_liquidity_tape_csv_path: default_alpha_event_liquidity_tape_csv_path(),
+                alpha_event_liquidity_summary_csv_path:
+                    default_alpha_event_liquidity_summary_csv_path(),
             },
         }
     }
@@ -578,6 +600,7 @@ mod tests {
     fn default_alpha_config_is_not_a_strategy_switchboard() {
         let default_config = Config::default();
 
+        assert_eq!(default_config.alpha.evaluation_interval_ms, 500);
         assert!(default_config.alpha.live.is_empty());
         assert!(default_config.alpha.paper.is_empty());
         assert!(default_config.alpha.research.is_empty());
@@ -587,7 +610,10 @@ mod tests {
     #[test]
     fn sample_config_controls_alpha_strategy_layers() {
         let live = vec!["R2S-HQ".to_string()];
-        let paper = vec!["R2S-ST-FAR".to_string()];
+        let paper = vec![
+            "R2S-ST-FAR".to_string(),
+            "S2C-SHORT-OI-DEPTH-CVD".to_string(),
+        ];
         let research = vec![
             "E3R-LONG".to_string(),
             "E3R-SHORT".to_string(),
@@ -598,18 +624,29 @@ mod tests {
             "R2L-ST-FAR".to_string(),
             "R2L-PB-DEEP".to_string(),
             "R2L-HQ-ST-UPPER".to_string(),
+            "SSE-LONG-CONT".to_string(),
+            "SSE-SHORT-BREAK".to_string(),
         ];
         let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+        assert_eq!(sample_config.alpha.evaluation_interval_ms, 500);
         assert_eq!(sample_config.alpha.live, live);
         assert_eq!(sample_config.alpha.paper, paper);
         assert_eq!(sample_config.alpha.research, research);
         assert_eq!(
             sample_config.alpha.active_enabled(),
-            vec!["R2S-HQ".to_string(), "R2S-ST-FAR".to_string()]
+            vec![
+                "R2S-HQ".to_string(),
+                "R2S-ST-FAR".to_string(),
+                "S2C-SHORT-OI-DEPTH-CVD".to_string()
+            ]
         );
         assert_eq!(
             sample_config.alpha.active_rule_labels(),
-            vec!["R2S-HQ".to_string(), "R2S-ST-FAR".to_string()]
+            vec![
+                "R2S-HQ".to_string(),
+                "R2S-ST-FAR".to_string(),
+                "S2C-SHORT-OI-DEPTH-CVD".to_string()
+            ]
         );
         assert_eq!(
             sample_config.alpha.research_rule_labels(),
@@ -623,6 +660,8 @@ mod tests {
                 "R2L-ST-FAR".to_string(),
                 "R2L-PB-DEEP".to_string(),
                 "R2L-HQ-ST-UPPER".to_string(),
+                "SSE-LONG-CONT".to_string(),
+                "SSE-SHORT-BREAK".to_string(),
             ]
         );
         assert_eq!(
@@ -631,6 +670,12 @@ mod tests {
         );
         assert_eq!(
             sample_config.alpha.stage_for_label("R2S-ST-FAR"),
+            Some(AlphaRuleStage::Paper)
+        );
+        assert_eq!(
+            sample_config
+                .alpha
+                .stage_for_label("S2C-SHORT-OI-DEPTH-CVD"),
             Some(AlphaRuleStage::Paper)
         );
         assert_eq!(
@@ -644,8 +689,49 @@ mod tests {
             .get("R2S-HQ")
             .expect("R2S-HQ override");
         assert_eq!(short.risk_bps, Some(8.0));
-        assert_eq!(short.max_hold_minutes, Some(5));
+        assert_eq!(short.max_hold_minutes, Some(10));
+        assert_eq!(
+            sample_config
+                .alpha
+                .rules
+                .get("R2S-ST-FAR")
+                .expect("R2S-ST-FAR override")
+                .max_hold_minutes,
+            Some(10)
+        );
+        assert_eq!(
+            sample_config
+                .alpha
+                .rules
+                .get("S2C-SHORT-OI-DEPTH-CVD")
+                .expect("S2C-SHORT-OI-DEPTH-CVD override")
+                .risk_bps,
+            Some(20.0)
+        );
         assert_eq!(short.min_liquidity_score, Some(60));
+    }
+
+    #[test]
+    fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
+        let default_config = Config::default();
+        assert_eq!(
+            default_config.alert.alpha_event_liquidity_tape_csv_path,
+            "logs/alpha_event_liquidity_tape.csv"
+        );
+        assert_eq!(
+            default_config.alert.alpha_event_liquidity_summary_csv_path,
+            "logs/alpha_event_liquidity_summary.csv"
+        );
+
+        let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+        assert_eq!(
+            sample_config.alert.alpha_event_liquidity_tape_csv_path,
+            "logs/alpha_event_liquidity_tape.csv"
+        );
+        assert_eq!(
+            sample_config.alert.alpha_event_liquidity_summary_csv_path,
+            "logs/alpha_event_liquidity_summary.csv"
+        );
     }
 
     #[test]

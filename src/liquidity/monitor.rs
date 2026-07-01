@@ -82,6 +82,8 @@ pub fn build_monitor_snapshot(
         tick_volume_profile,
         volume_profiles,
         liquidation_flow,
+        estimated_liquidation_map: None,
+        retail_crowding: None,
         depth_bands,
         depth_pressure,
         wall_events,

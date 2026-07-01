@@ -140,7 +140,8 @@ fn realtime_expectancy(
             | AlphaRuleId::E3rLongPbConfirm
             | AlphaRuleId::R2lHqPbDeep
             | AlphaRuleId::R2lPbDeep
-            | AlphaRuleId::R2lStFar => {
+            | AlphaRuleId::R2lStFar
+            | AlphaRuleId::SseLongCont => {
                 if position <= 0.35 {
                     expectancy_r += 0.018;
                     win_rate += 0.008;
@@ -170,7 +171,9 @@ fn realtime_expectancy(
             AlphaRuleId::E3rShort
             | AlphaRuleId::E3rShortPbConfirm
             | AlphaRuleId::R2sHq
-            | AlphaRuleId::R2sStFar => {
+            | AlphaRuleId::R2sStFar
+            | AlphaRuleId::S2cShortOiDepthCvd
+            | AlphaRuleId::SseShortBreak => {
                 if position >= 0.65 {
                     expectancy_r += 0.018;
                     win_rate += 0.008;

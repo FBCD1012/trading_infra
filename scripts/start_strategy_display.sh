@@ -2,6 +2,8 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# Shared terminal effects: scripts/lib/terminal_ui.sh
+source scripts/lib/terminal_ui.sh
 
 mkdir -p logs
 log_path="logs/strategy_display_$(date +%Y%m%d_%H%M%S).log"
@@ -38,13 +40,12 @@ if command -v lsof >/dev/null 2>&1; then
   fi
 fi
 
-echo "[display] starting strategy display mode"
+ui_status wait "启动策略显示"
 if [[ "${NO_DISPLAY_LOG:-0}" == "1" ]]; then
-  echo "[display] log: disabled by NO_DISPLAY_LOG=1"
+  ui_status info "终端日志落盘=关闭"
 else
-  echo "[display] log: ${log_path}"
+  ui_status info "终端日志=${log_path}"
 fi
-echo "[display] press Ctrl-C to stop"
 
 if [[ "${NO_DISPLAY_LOG:-0}" == "1" ]]; then
   exec env RUST_LOG="${RUST_LOG:-error}" QUIET_TICKS=1 bash scripts/start_services.sh "$@"

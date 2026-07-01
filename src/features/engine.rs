@@ -11,6 +11,7 @@ pub use crate::features::indicators::{
     upper_shadow_ratio, wick_noise, williams_r,
 };
 pub use crate::features::kline_structure::build_kline_structure_snapshot;
+pub use crate::features::staircase::build_staircase_snapshot;
 pub use crate::features::trend::{build_pullback_snapshot, build_supertrend_snapshot};
 pub use crate::features::wave::build_wave_structure_snapshot;
 
@@ -69,6 +70,7 @@ pub fn build_feature_snapshot(
         futures_ret_5m,
         spot_ret_5m,
     );
+    let staircase = build_staircase_snapshot(&futures_values, &supertrend_1m);
 
     FeatureSnapshot {
         ts: futures_values.last().map(|c| c.close_time).unwrap_or(0),
@@ -113,10 +115,12 @@ pub fn build_feature_snapshot(
         spot_volume_ratio: volume_ratio(&spot_values, 60),
         kline_structure: build_kline_structure_snapshot(config, &futures_values),
         wave_structure,
+        staircase,
         supertrend_1m,
         supertrend_5m,
         dynamic_structure,
         pullback,
+        microstructure: Default::default(),
     }
 }
 

@@ -311,6 +311,8 @@ mod tests {
                             last_notional_usdt: Some(long_liq),
                             last_age_ms: Some(1_000),
                         }),
+                        estimated_liquidation_map: None,
+                        retail_crowding: None,
                         depth_bands: Vec::new(),
                         depth_pressure: DepthPressure::SellStrengthening,
                         wall_events: Vec::new(),

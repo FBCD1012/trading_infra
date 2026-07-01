@@ -9,8 +9,8 @@ use super::{
     logging::{append_alpha_shadow_log, should_write_alpha_shadow_log},
 };
 use crate::{
-    alpha::select_best_alpha_decision,
-    config::Config,
+    alpha::select_best_alpha_decision_for_stage,
+    config::{AlphaRuleStage, Config},
     liquidity::{domain::types::CurrentPriceSource, service::contracts::LiquidityApiSnapshotV1},
     types::{AlertSeverity, DataHealth, LiveWindowState, MarketAdvice, MarketDecision},
 };
@@ -175,7 +175,9 @@ fn apply_alpha_snapshot_to_decision(
         live_window.current_price
     };
     let strategy_ready = health == DataHealth::Ready;
-    let Some(alpha) = select_best_alpha_decision(
+    let Some(alpha) = select_best_alpha_decision_for_stage(
+        config,
+        AlphaRuleStage::Live,
         &decision.alpha_candidates,
         &liquidity_snapshot,
         current_price,

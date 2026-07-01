@@ -1,0 +1,46 @@
+{
+  "research_id": "2026-06-29-staircase-squeeze-500k",
+  "status": "rejected_for_live_and_paper",
+  "source": {
+    "symbol": "BTCUSDT",
+    "market": "futures_perpetual",
+    "interval": "1m",
+    "candles": 500000,
+    "cache": ".cache/backtest/futures_BTCUSDT_PERPETUAL_1m.json"
+  },
+  "method": {
+    "signal_dedup": "10-minute per-rule hold cooldown",
+    "settlement": "entry close versus close after 10 completed 1m candles",
+    "event_payout_r": 0.8,
+    "touch_model": "+0.8R before -1R, same-candle conflict counts as loss",
+    "fees": 0.0,
+    "slippage": 0.0
+  },
+  "rules": [
+    {
+      "id": "SSE-LONG-CONT",
+      "direction": "long",
+      "samples": 5016,
+      "fixed_10m_win_rate": 0.4579,
+      "first_half_win_rate": 0.4618,
+      "second_half_win_rate": 0.4543,
+      "touch_resolved_samples": 4200,
+      "touch_win_rate": 0.5279,
+      "touch_expectancy_r": -0.050,
+      "decision": "reject"
+    },
+    {
+      "id": "SSE-SHORT-BREAK",
+      "direction": "short",
+      "samples": 113,
+      "fixed_10m_win_rate": 0.5398,
+      "first_half_win_rate": 0.5106,
+      "second_half_win_rate": 0.5606,
+      "touch_resolved_samples": 113,
+      "touch_win_rate": 0.4513,
+      "touch_expectancy_r": -0.188,
+      "decision": "reject"
+    }
+  ],
+  "conclusion": "The visual staircase pattern is real but is not independently predictive enough for a 0.8R 10-minute event contract. Keep both rules research-only and require historical liquidity/OI/liquidation confirmation before retesting."
+}

@@ -32,8 +32,8 @@ pub(super) fn due_scan_key(
     (last_scan_key != Some(key)).then_some(key)
 }
 
-fn realtime_alpha_bucket_ms(_config: &Config) -> i64 {
-    5_000
+fn realtime_alpha_bucket_ms(config: &Config) -> i64 {
+    config.alpha.evaluation_interval_ms.clamp(100, 5_000) as i64
 }
 
 pub(super) fn initialize_live_window(

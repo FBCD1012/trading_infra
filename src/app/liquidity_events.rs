@@ -5,7 +5,7 @@ use tracing::warn;
 
 use crate::liquidity::{
     domain::types::CurrentPriceSource,
-    service::contracts::{LiquidityApiEventPayloadV1, LiquidityApiEventV1},
+    service::contracts::{LiquidityApiEventPayloadV1, LiquidityApiEventV1, LiquidityApiSnapshotV1},
 };
 
 #[derive(Debug, Clone)]
@@ -13,6 +13,7 @@ pub(super) struct RealtimeLiquidityUpdate {
     pub(super) price: f64,
     pub(super) price_source: CurrentPriceSource,
     pub(super) generated_at: DateTime<Utc>,
+    pub(super) snapshot: LiquidityApiSnapshotV1,
 }
 
 pub(super) fn spawn_liquidity_event_stream(
@@ -65,12 +66,19 @@ async fn run_liquidity_event_stream_once(
 fn realtime_update_from_liquidity_event(
     event: LiquidityApiEventV1,
 ) -> Option<RealtimeLiquidityUpdate> {
-    let LiquidityApiEventPayloadV1::SnapshotUpdated { snapshot } = event.payload else {
+    let LiquidityApiEventPayloadV1::SnapshotUpdated { snapshot } = event.payload.clone() else {
         return None;
     };
     Some(RealtimeLiquidityUpdate {
         price: snapshot.liquidity_map.current_price,
         price_source: snapshot.liquidity_map.current_price_source,
         generated_at: event.generated_at,
+        snapshot: LiquidityApiSnapshotV1 {
+            schema_version: event.schema_version,
+            generated_at: event.generated_at,
+            symbol: event.symbol,
+            refresh_ms: event.refresh_ms,
+            snapshot,
+        },
     })
 }

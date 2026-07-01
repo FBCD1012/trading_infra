@@ -2,16 +2,20 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# Shared terminal effects: scripts/lib/terminal_ui.sh
+source scripts/lib/terminal_ui.sh
 
 mkdir -p logs
 env_file="logs/binance_fast_env.sh"
 
-echo "[alpha-fast] Binance 网络探测 + 实时 Alpha 纸面胜率测试"
-echo "[alpha-fast] 先测速官方 REST/WS 端点，再启动策略"
+ui_banner
+ui_status wait "探测 Binance REST/WS 最优端点"
 
 bash scripts/binance_network_probe.sh --export-file "$env_file"
 
 # shellcheck disable=SC1090
 source "$env_file"
+
+ui_status ready "网络端点已选择，启动实时 Alpha"
 
 exec bash scripts/start_alpha_paper_test.sh "$@"

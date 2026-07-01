@@ -17,6 +17,9 @@ pub enum AlphaRuleId {
     R2lStFar,
     R2sHq,
     R2sStFar,
+    S2cShortOiDepthCvd,
+    SseLongCont,
+    SseShortBreak,
 }
 
 impl AlphaRuleId {
@@ -33,10 +36,13 @@ impl AlphaRuleId {
             AlphaRuleId::R2lStFar => "R2L-ST-FAR",
             AlphaRuleId::R2sHq => "R2S-HQ",
             AlphaRuleId::R2sStFar => "R2S-ST-FAR",
+            AlphaRuleId::S2cShortOiDepthCvd => "S2C-SHORT-OI-DEPTH-CVD",
+            AlphaRuleId::SseLongCont => "SSE-LONG-CONT",
+            AlphaRuleId::SseShortBreak => "SSE-SHORT-BREAK",
         }
     }
 
-    pub fn default_order() -> [Self; 11] {
+    pub fn default_order() -> [Self; 14] {
         [
             AlphaRuleId::E3rLong,
             AlphaRuleId::E3rLongPbConfirm,
@@ -49,6 +55,9 @@ impl AlphaRuleId {
             AlphaRuleId::R2lStFar,
             AlphaRuleId::R2sHq,
             AlphaRuleId::R2sStFar,
+            AlphaRuleId::S2cShortOiDepthCvd,
+            AlphaRuleId::SseLongCont,
+            AlphaRuleId::SseShortBreak,
         ]
     }
 }
@@ -78,6 +87,11 @@ impl FromStr for AlphaRuleId {
             "R2L-ST-FAR" | "R2L_ST_FAR" => Ok(AlphaRuleId::R2lStFar),
             "R2S-HQ" | "R2S_HQ" => Ok(AlphaRuleId::R2sHq),
             "R2S-ST-FAR" | "R2S_ST_FAR" => Ok(AlphaRuleId::R2sStFar),
+            "S2C-SHORT-OI-DEPTH-CVD" | "S2C_SHORT_OI_DEPTH_CVD" => {
+                Ok(AlphaRuleId::S2cShortOiDepthCvd)
+            }
+            "SSE-LONG-CONT" | "SSE_LONG_CONT" => Ok(AlphaRuleId::SseLongCont),
+            "SSE-SHORT-BREAK" | "SSE_SHORT_BREAK" => Ok(AlphaRuleId::SseShortBreak),
             _ => Err(format!("unknown alpha rule id: {value}")),
         }
     }

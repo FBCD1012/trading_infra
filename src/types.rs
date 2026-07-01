@@ -106,6 +106,62 @@ pub enum WavePattern {
     ThreePushPullbackShort,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum StaircasePhase {
+    None,
+    Building,
+    Continuation,
+    Exhaustion,
+    Breakdown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StaircaseSnapshot {
+    pub ready: bool,
+    pub phase: StaircasePhase,
+    pub phase_started: bool,
+    pub push_count: usize,
+    pub rising_low_count: usize,
+    pub first_impulse_low: Option<f64>,
+    pub latest_peak: Option<f64>,
+    pub last_base_low: Option<f64>,
+    pub last_base_high: Option<f64>,
+    pub impulse_bps: f64,
+    pub pullback_retrace: Option<f64>,
+    pub base_bars: usize,
+    pub peak_supertrend_distance_bps: Option<f64>,
+    pub trigger_volume_ratio_20: f64,
+    pub trigger_bar_return_bps: f64,
+    pub breakdown_age_bars: Option<usize>,
+    pub breakdown_confirmed: bool,
+    pub quality_score: u32,
+}
+
+impl Default for StaircaseSnapshot {
+    fn default() -> Self {
+        Self {
+            ready: false,
+            phase: StaircasePhase::None,
+            phase_started: false,
+            push_count: 0,
+            rising_low_count: 0,
+            first_impulse_low: None,
+            latest_peak: None,
+            last_base_low: None,
+            last_base_high: None,
+            impulse_bps: 0.0,
+            pullback_retrace: None,
+            base_bars: 0,
+            peak_supertrend_distance_bps: None,
+            trigger_volume_ratio_20: 0.0,
+            trigger_bar_return_bps: 0.0,
+            breakdown_age_bars: None,
+            breakdown_confirmed: false,
+            quality_score: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WaveStructureSnapshot {
     pub ready: bool,
@@ -275,6 +331,41 @@ pub use crate::liquidity::domain::types::*;
 pub use crate::liquidity::service::contracts::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RealtimeMicrostructureSnapshot {
+    pub ready: bool,
+    pub cvd_trend: Option<CvdTrend>,
+    pub cvd_delta_60s: Option<f64>,
+    pub depth_pressure: Option<DepthPressure>,
+    pub liquidation_net_10m_usdt: Option<f64>,
+    pub liquidation_long_10m_usdt: Option<f64>,
+    pub liquidation_short_10m_usdt: Option<f64>,
+    pub volume_profile_delta_10m: Option<f64>,
+    pub price_cvd_divergence: Option<f64>,
+    pub depth_support_per_min: Option<f64>,
+    pub oi_change_bps_per_min: Option<f64>,
+    pub generated_at_ms: Option<i64>,
+}
+
+impl Default for RealtimeMicrostructureSnapshot {
+    fn default() -> Self {
+        Self {
+            ready: false,
+            cvd_trend: None,
+            cvd_delta_60s: None,
+            depth_pressure: None,
+            liquidation_net_10m_usdt: None,
+            liquidation_long_10m_usdt: None,
+            liquidation_short_10m_usdt: None,
+            volume_profile_delta_10m: None,
+            price_cvd_divergence: None,
+            depth_support_per_min: None,
+            oi_change_bps_per_min: None,
+            generated_at_ms: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct FeatureSnapshot {
     pub ts: i64,
     pub minute_in_window: u32,
@@ -309,10 +400,14 @@ pub struct FeatureSnapshot {
     pub spot_volume_ratio: f64,
     pub kline_structure: KlineStructureSnapshot,
     pub wave_structure: WaveStructureSnapshot,
+    #[serde(default)]
+    pub staircase: StaircaseSnapshot,
     pub supertrend_1m: SupertrendSnapshot,
     pub supertrend_5m: SupertrendSnapshot,
     pub dynamic_structure: DynamicStructureSnapshot,
     pub pullback: PullbackSnapshot,
+    #[serde(default)]
+    pub microstructure: RealtimeMicrostructureSnapshot,
 }
 
 impl Default for FeatureSnapshot {
@@ -351,10 +446,12 @@ impl Default for FeatureSnapshot {
             spot_volume_ratio: 0.0,
             kline_structure: KlineStructureSnapshot::default(),
             wave_structure: WaveStructureSnapshot::default(),
+            staircase: StaircaseSnapshot::default(),
             supertrend_1m: SupertrendSnapshot::default(),
             supertrend_5m: SupertrendSnapshot::default(),
             dynamic_structure: DynamicStructureSnapshot::default(),
             pullback: PullbackSnapshot::default(),
+            microstructure: RealtimeMicrostructureSnapshot::default(),
         }
     }
 }

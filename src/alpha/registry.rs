@@ -3,7 +3,7 @@ use std::{collections::HashMap, str::FromStr};
 use tracing::warn;
 
 use crate::{
-    config::Config,
+    config::{AlphaRuleStage, Config},
     types::{FeatureSnapshot, LiquidityApiSnapshotV1},
 };
 
@@ -14,7 +14,7 @@ use super::{
     rules::{
         E3rLongPbConfirmRule, E3rLongRule, E3rShortPbConfirmRule, E3rShortRule,
         R2lHqPbDeepConfirmRule, R2lHqPbDeepRule, R2lHqStUpperRule, R2lPbDeepRule, R2lStFarRule,
-        R2sHqRule, R2sStFarRule,
+        R2sHqRule, R2sStFarRule, S2cShortOiDepthCvdRule, SseLongContRule, SseShortBreakRule,
     },
     types::{AlphaCandidate, AlphaDecision, AlphaRuleId, AlphaSignal},
 };
@@ -33,9 +33,17 @@ impl AlphaRegistry {
     }
 
     pub fn from_config(config: &Config) -> Self {
+        Self::from_labels(config, config.alpha.active_rule_labels())
+    }
+
+    pub fn research_from_config(config: &Config) -> Self {
+        Self::from_labels(config, config.alpha.research_rule_labels())
+    }
+
+    fn from_labels(config: &Config, labels: Vec<String>) -> Self {
         let overrides = config.alpha.rule_overrides_by_id();
         let mut rules: Vec<Box<dyn AlphaRule>> = Vec::new();
-        for raw_id in config.alpha.active_rule_labels() {
+        for raw_id in labels {
             let Ok(rule_id) = AlphaRuleId::from_str(raw_id.as_str()) else {
                 warn!("unknown alpha rule id in config: {raw_id}; skipping");
                 continue;
@@ -141,6 +149,29 @@ pub fn select_best_alpha_decision(
         .map(|(_, decision)| decision)
 }
 
+pub fn select_best_alpha_decision_for_stage(
+    config: &Config,
+    stage: AlphaRuleStage,
+    candidates: &[AlphaCandidate],
+    snapshot: &LiquidityApiSnapshotV1,
+    current_price: f64,
+    strategy_ready: bool,
+    strategy_blockers: &[String],
+) -> Option<AlphaDecision> {
+    let stage_candidates = candidates
+        .iter()
+        .filter(|candidate| config.alpha.stage_for_rule_id(candidate.rule_id) == Some(stage))
+        .cloned()
+        .collect::<Vec<_>>();
+    select_best_alpha_decision(
+        &stage_candidates,
+        snapshot,
+        current_price,
+        strategy_ready,
+        strategy_blockers,
+    )
+}
+
 fn alpha_decision_rank(base_score: u32, decision: &AlphaDecision) -> u32 {
     let liquidity_bonus = decision.liquidity.as_ref().is_some_and(|liquidity| {
         liquidity.confirmed && liquidity.score >= decision.signal.min_liquidity_score
@@ -170,6 +201,9 @@ fn build_rule(rule_id: AlphaRuleId, config: AlphaRuleConfig) -> Option<Box<dyn A
         AlphaRuleId::R2lStFar => Box::new(R2lStFarRule::new(config)),
         AlphaRuleId::R2sHq => Box::new(R2sHqRule::new(config)),
         AlphaRuleId::R2sStFar => Box::new(R2sStFarRule::new(config)),
+        AlphaRuleId::S2cShortOiDepthCvd => Box::new(S2cShortOiDepthCvdRule::new(config)),
+        AlphaRuleId::SseLongCont => Box::new(SseLongContRule::new(config)),
+        AlphaRuleId::SseShortBreak => Box::new(SseShortBreakRule::new(config)),
     };
     Some(rule)
 }

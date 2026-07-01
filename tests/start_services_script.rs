@@ -20,9 +20,13 @@ fn start_services_script_prints_current_module_data() {
     assert!(script.contains("MODULE_HEALTH_CACHE"));
     assert!(script.contains("MODULE_SNAPSHOT_CACHE"));
     assert!(script.contains("alpha_paper_settlement_csv_path"));
+    assert!(script.contains("alpha_event_liquidity_tape_csv_path"));
+    assert!(script.contains("alpha_event_liquidity_summary_csv_path"));
     assert!(script.contains("纸面结算CSV"));
+    assert!(script.contains("Alpha事件盘口Tape"));
+    assert!(script.contains("Alpha事件盘口Summary"));
     assert!(script.contains("snapshot摘要"));
-    assert!(script.contains("纸面结算摘要"));
+    assert!(script.contains("[记录] 纸面="));
     assert!(!script.contains("tail -n 5 \"$paper_csv\""));
 }
 
@@ -112,4 +116,98 @@ fn start_services_script_defaults_to_clean_terminal_output() {
     assert!(script.contains("--quiet-startup"));
     assert!(script.contains("cargo build"));
     assert!(!script.contains("cargo run"));
+}
+
+#[test]
+fn startup_scripts_share_terminal_ui_helper() {
+    for path in [
+        "scripts/start_services.sh",
+        "scripts/start_strategy_display.sh",
+        "scripts/start_alpha_paper_test.sh",
+        "scripts/start_alpha_paper_fast.sh",
+    ] {
+        let script = fs::read_to_string(path).expect("startup script should exist");
+        assert!(
+            script.contains("scripts/lib/terminal_ui.sh"),
+            "{path} should source the shared terminal UI"
+        );
+    }
+}
+
+#[test]
+fn terminal_ui_respects_plain_text_and_forced_color_modes() {
+    let plain = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; NO_COLOR=1 ui_status ready '服务已就绪'",
+        ])
+        .output()
+        .expect("plain terminal helper should run");
+    assert!(plain.status.success());
+    let plain = String::from_utf8(plain.stdout).expect("plain output utf8");
+    assert_eq!(plain, "[OK] 服务已就绪\n");
+    assert!(!plain.contains('\u{1b}'));
+
+    let colored = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; FORCE_COLOR=1 ui_status ready '服务已就绪'",
+        ])
+        .output()
+        .expect("colored terminal helper should run");
+    assert!(colored.status.success());
+    let colored = String::from_utf8(colored.stdout).expect("colored output utf8");
+    assert!(colored.contains("\u{1b}["));
+    assert!(colored.contains("[OK]"));
+    assert!(colored.contains("服务已就绪"));
+}
+
+#[test]
+fn default_startup_uses_compact_data_and_record_summaries() {
+    let script = fs::read_to_string("scripts/start_services.sh")
+        .expect("scripts/start_services.sh should exist");
+
+    assert!(script.contains("[数据] 盘口="));
+    assert!(script.contains("[记录] 纸面="));
+    assert!(script.contains("if [[ \"$VERBOSE\" == \"1\" ]]"));
+}
+
+#[test]
+fn terminal_ui_renders_large_ascii_banner_with_plain_fallback() {
+    let plain = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; NO_COLOR=1 ui_banner",
+        ])
+        .output()
+        .expect("plain banner should run");
+    assert!(plain.status.success());
+    let plain = String::from_utf8(plain.stdout).expect("banner utf8");
+    assert!(plain.lines().count() >= 9);
+    assert!(plain.contains("____"));
+    assert!(plain.contains("BTC ALPHA PAPER"));
+    assert!(!plain.contains("BANNER"));
+    assert!(!plain.contains('\u{1b}'));
+
+    let colored = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; FORCE_COLOR=1 ui_banner",
+        ])
+        .output()
+        .expect("colored banner should run");
+    assert!(colored.status.success());
+    assert!(
+        String::from_utf8(colored.stdout)
+            .expect("colored banner utf8")
+            .contains("\u{1b}[")
+    );
+}
+
+#[test]
+fn default_runtime_startup_hides_internal_sample_reference() {
+    let app = fs::read_to_string("src/app.rs").expect("src/app.rs should exist");
+
+    assert!(app.contains("启动历史种子"));
+    assert!(!app.contains("样本参考："));
 }

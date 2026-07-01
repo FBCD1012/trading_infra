@@ -8,31 +8,41 @@ use crate::{
 };
 use tokio::time::Duration;
 
+mod alpha_event_tape;
 mod bootstrap;
 mod display;
+mod liquidation_map;
 mod liquidity_apply;
 mod liquidity_events;
 mod liquidity_readiness;
 mod logging;
 mod market_data;
 mod market_stream;
+mod microstructure;
 mod oi;
 mod paper;
 mod paper_csv;
 mod paper_registration;
+mod retail_crowding;
 mod runtime;
 mod scan;
 mod warmup;
 
+use alpha_event_tape::AlphaEventLiquidityTape;
+use liquidation_map::LiquidationZoneTracker;
 use paper::PendingAlphaPaperSettlement;
-use warmup::{WarmupStatus, futures_1m_warmup_required, spot_1m_warmup_required};
+use warmup::WarmupStatus;
+#[cfg(test)]
+use warmup::{futures_1m_warmup_required, spot_1m_warmup_required};
 
 #[cfg(test)]
 #[allow(unused_imports)]
 use display::{
-    cn_data_health, cn_direction, format_legacy_scan_decision_cn, format_liquidity_diagnostics_cn,
-    format_scan_decision_cn, format_scan_reasons, format_strategy_heartbeat_cn,
-    is_strategy_data_wait_reason, should_emit_realtime_display,
+    cn_data_health, cn_direction, format_estimated_liquidation_map_compact,
+    format_legacy_scan_decision_cn, format_liquidity_diagnostics_cn,
+    format_retail_crowding_event_compact, format_scan_decision_cn, format_scan_reasons,
+    format_stable_retail_crowding_compact, format_strategy_heartbeat_cn,
+    is_strategy_data_wait_reason, should_emit_realtime_display, style_terminal_pulse,
 };
 #[cfg(test)]
 use liquidity_apply::{
@@ -71,7 +81,10 @@ use market_data::initialize_live_window;
 #[cfg(test)]
 use market_data::{due_scan_key, quiet_ticks_enabled};
 #[cfg(test)]
-use runtime::quiet_heartbeat_interval_secs;
+use runtime::{
+    quiet_heartbeat_first_tick_delay_secs, quiet_heartbeat_interval_secs,
+    realtime_alpha_fallback_interval_ms,
+};
 #[cfg(test)]
 use warmup::closed_recent_seed;
 #[cfg(test)]
@@ -115,7 +128,7 @@ struct App {
     futures_15m: RollingBuffer<Candle>,
     spot_1m: RollingBuffer<Candle>,
     oi_points: RollingBuffer<OiPoint>,
-    _funding_points: Vec<FundingPoint>,
+    funding_points: Vec<FundingPoint>,
     liquidity_link: StrategyLiquidityLink,
     live_window: LiveWindowState,
     health: HealthStatus,
@@ -123,8 +136,14 @@ struct App {
     last_scan_key: Option<(i64, u32)>,
     last_idle_display_minute: Option<i64>,
     pending_alpha_paper_settlements: Vec<PendingAlphaPaperSettlement>,
+    alpha_event_tape: AlphaEventLiquidityTape,
     alpha_paper_settled: usize,
     alpha_paper_wins: usize,
+    latest_estimated_liquidation_map: Option<crate::liquidation_map::EstimatedLiquidationMap>,
+    latest_retail_crowding: Option<crate::observation::retail_crowding::RetailCrowdingSnapshot>,
+    retail_crowding_display: retail_crowding::RetailCrowdingDisplayTracker,
+    long_liquidation_zone_tracker: LiquidationZoneTracker,
+    short_liquidation_zone_tracker: LiquidationZoneTracker,
     quiet_startup: bool,
 }
 
@@ -143,11 +162,6 @@ impl App {
                 self.spot_1m.len(),
                 self.oi_points.len(),
                 self.config.alert.decision_log_path
-            );
-            println!(
-                "样本参考：合约1m建议>={}根已收K（35K结构+EMA99），现货1m建议>={}根已收K（确认过滤）；不足也会实时运行",
-                futures_1m_warmup_required(&self.config),
-                spot_1m_warmup_required(&self.config)
             );
             return;
         }

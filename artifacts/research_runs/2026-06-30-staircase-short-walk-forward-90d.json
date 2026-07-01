@@ -1,0 +1,226 @@
+{
+  "acceptance": {
+    "first_touch_min_expectancy_r": -0.02,
+    "fixed_10m_break_even_win_rate": 0.5555555555555556,
+    "validation_min_samples": 30
+  },
+  "frozen_monthly_depth_threshold": -0.060211193981869915,
+  "notes": [
+    "research only; no live or paper promotion",
+    "FirstBreak depth q25 is fitted from each training range only",
+    "SecondConfirmation has no fitted microstructure threshold"
+  ],
+  "paper_eligibility": {
+    "FirstBreak-Short-DepthAbsorption": {
+      "all_segments_pass": false,
+      "eligible": false,
+      "forward_windows_pass": true
+    },
+    "SecondConfirmation-Short": {
+      "all_segments_pass": false,
+      "eligible": false,
+      "forward_windows_pass": true
+    }
+  },
+  "period_end_ms": 1782691200000,
+  "period_start_ms": 1775001600000,
+  "segments": [
+    {
+      "end_ms": 1777593600000,
+      "first_break_short": {
+        "fixed_expectancy_r": -0.03999999999999998,
+        "fixed_win_rate": 0.5333333333333333,
+        "fixed_wins": 16,
+        "samples": 30,
+        "touch_expectancy_r": 0.07999999999999996,
+        "touch_losses": 10,
+        "touch_timeouts": 5,
+        "touch_wins": 15
+      },
+      "second_confirmation_short": {
+        "fixed_expectancy_r": -0.043749999999999956,
+        "fixed_win_rate": 0.53125,
+        "fixed_wins": 17,
+        "samples": 32,
+        "touch_expectancy_r": -0.06666666666666671,
+        "touch_losses": 13,
+        "touch_timeouts": 5,
+        "touch_wins": 14
+      },
+      "segment": "days_01_30",
+      "start_ms": 1775001600000
+    },
+    {
+      "end_ms": 1780185600000,
+      "first_break_short": {
+        "fixed_expectancy_r": 0.16470588235294126,
+        "fixed_win_rate": 0.6470588235294118,
+        "fixed_wins": 22,
+        "samples": 34,
+        "touch_expectancy_r": 0.27500000000000013,
+        "touch_losses": 7,
+        "touch_timeouts": 10,
+        "touch_wins": 17
+      },
+      "second_confirmation_short": {
+        "fixed_expectancy_r": 0.05365853658536579,
+        "fixed_win_rate": 0.5853658536585366,
+        "fixed_wins": 24,
+        "samples": 41,
+        "touch_expectancy_r": 0.3153846153846154,
+        "touch_losses": 7,
+        "touch_timeouts": 15,
+        "touch_wins": 19
+      },
+      "segment": "days_31_60",
+      "start_ms": 1777593600000
+    },
+    {
+      "end_ms": 1782691200000,
+      "first_break_short": {
+        "fixed_expectancy_r": 0.03278688524590162,
+        "fixed_win_rate": 0.5737704918032787,
+        "fixed_wins": 35,
+        "samples": 61,
+        "touch_expectancy_r": 0.060714285714285776,
+        "touch_losses": 23,
+        "touch_timeouts": 5,
+        "touch_wins": 33
+      },
+      "second_confirmation_short": {
+        "fixed_expectancy_r": 0.03846153846153838,
+        "fixed_win_rate": 0.5769230769230769,
+        "fixed_wins": 30,
+        "samples": 52,
+        "touch_expectancy_r": -0.004255319148936121,
+        "touch_losses": 21,
+        "touch_timeouts": 5,
+        "touch_wins": 26
+      },
+      "segment": "days_61_89",
+      "start_ms": 1780185600000
+    }
+  ],
+  "walk_forward": [
+    {
+      "candidate": "FirstBreak-Short-DepthAbsorption",
+      "depth_change_support_q25": -0.051865724997015,
+      "training": {
+        "fixed_expectancy_r": -0.09999999999999998,
+        "fixed_win_rate": 0.5,
+        "fixed_wins": 18,
+        "samples": 36,
+        "touch_expectancy_r": 0.020000000000000018,
+        "touch_losses": 13,
+        "touch_timeouts": 6,
+        "touch_wins": 17
+      },
+      "training_end_ms": 1777593600000,
+      "training_start_ms": 1775001600000,
+      "validation": {
+        "fixed_expectancy_r": 0.1842105263157896,
+        "fixed_win_rate": 0.6578947368421053,
+        "fixed_wins": 25,
+        "samples": 38,
+        "touch_expectancy_r": 0.33333333333333326,
+        "touch_losses": 7,
+        "touch_timeouts": 11,
+        "touch_wins": 20
+      },
+      "validation_end_ms": 1780185600000,
+      "validation_passed": true,
+      "validation_start_ms": 1777593600000,
+      "window": "first30_to_second30"
+    },
+    {
+      "candidate": "FirstBreak-Short-DepthAbsorption",
+      "depth_change_support_q25": -0.060211193981869915,
+      "training": {
+        "fixed_expectancy_r": 0.06875000000000003,
+        "fixed_win_rate": 0.59375,
+        "fixed_wins": 38,
+        "samples": 64,
+        "touch_expectancy_r": 0.17551020408163254,
+        "touch_losses": 17,
+        "touch_timeouts": 15,
+        "touch_wins": 32
+      },
+      "training_end_ms": 1780185600000,
+      "training_start_ms": 1775001600000,
+      "validation": {
+        "fixed_expectancy_r": 0.03278688524590162,
+        "fixed_win_rate": 0.5737704918032787,
+        "fixed_wins": 35,
+        "samples": 61,
+        "touch_expectancy_r": 0.060714285714285776,
+        "touch_losses": 23,
+        "touch_timeouts": 5,
+        "touch_wins": 33
+      },
+      "validation_end_ms": 1782691200000,
+      "validation_passed": true,
+      "validation_start_ms": 1780185600000,
+      "window": "first60_to_final29"
+    },
+    {
+      "candidate": "SecondConfirmation-Short",
+      "depth_change_support_q25": null,
+      "training": {
+        "fixed_expectancy_r": -0.043749999999999956,
+        "fixed_win_rate": 0.53125,
+        "fixed_wins": 17,
+        "samples": 32,
+        "touch_expectancy_r": -0.06666666666666671,
+        "touch_losses": 13,
+        "touch_timeouts": 5,
+        "touch_wins": 14
+      },
+      "training_end_ms": 1777593600000,
+      "training_start_ms": 1775001600000,
+      "validation": {
+        "fixed_expectancy_r": 0.05365853658536579,
+        "fixed_win_rate": 0.5853658536585366,
+        "fixed_wins": 24,
+        "samples": 41,
+        "touch_expectancy_r": 0.3153846153846154,
+        "touch_losses": 7,
+        "touch_timeouts": 15,
+        "touch_wins": 19
+      },
+      "validation_end_ms": 1780185600000,
+      "validation_passed": true,
+      "validation_start_ms": 1777593600000,
+      "window": "first30_to_second30"
+    },
+    {
+      "candidate": "SecondConfirmation-Short",
+      "depth_change_support_q25": null,
+      "training": {
+        "fixed_expectancy_r": 0.010958904109589107,
+        "fixed_win_rate": 0.5616438356164384,
+        "fixed_wins": 41,
+        "samples": 73,
+        "touch_expectancy_r": 0.12075471698113205,
+        "touch_losses": 20,
+        "touch_timeouts": 20,
+        "touch_wins": 33
+      },
+      "training_end_ms": 1780185600000,
+      "training_start_ms": 1775001600000,
+      "validation": {
+        "fixed_expectancy_r": 0.03846153846153838,
+        "fixed_win_rate": 0.5769230769230769,
+        "fixed_wins": 30,
+        "samples": 52,
+        "touch_expectancy_r": -0.004255319148936121,
+        "touch_losses": 21,
+        "touch_timeouts": 5,
+        "touch_wins": 26
+      },
+      "validation_end_ms": 1782691200000,
+      "validation_passed": true,
+      "validation_start_ms": 1780185600000,
+      "window": "first60_to_final29"
+    }
+  ]
+}

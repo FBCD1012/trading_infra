@@ -1,12 +1,16 @@
 use std::path::PathBuf;
 
 use anyhow::Context;
+use chrono::Utc;
 use tokio::time::Duration;
 use tracing::{debug, info, warn};
 
 use super::{
     App, append_warmup_progress_reason, concise_error,
-    display::{format_scan_decision_cn, should_emit_realtime_display},
+    display::{
+        format_scan_decision_cn, should_emit_realtime_display, style_terminal_pulse,
+        terminal_effects_enabled,
+    },
     liquidity_apply::{
         apply_liquidity_snapshot_to_decision_with_blockers,
         apply_realtime_fallback_snapshot_to_decision_with_blockers,
@@ -18,6 +22,7 @@ use super::{
     },
     logging::{append_liquidity_readiness_log_if_enabled, should_write_decision_log},
     market_data::{due_scan_key, quiet_ticks_enabled},
+    microstructure::enrich_features_with_realtime_microstructure,
 };
 use crate::{
     alert::telegram::{append_decision_log, format_alert, send_telegram_message},
@@ -37,11 +42,19 @@ impl App {
         update_live_window_realtime_price(&mut self.live_window, snapshot);
     }
 
-    pub(super) async fn maybe_scan(&mut self) -> anyhow::Result<()> {
-        let now = self.live_window.last_update;
+    pub(super) async fn maybe_scan_with_snapshot(
+        &mut self,
+        triggering_snapshot: Option<crate::liquidity::service::contracts::LiquidityApiSnapshotV1>,
+    ) -> anyhow::Result<()> {
+        let now = triggering_snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.generated_at)
+            .unwrap_or_else(Utc::now);
         let scan_minute = self.live_window.minute_in_window;
         let Some(key) = due_scan_key(&self.config, self.last_scan_key, now, scan_minute) else {
-            self.refresh_realtime_price_from_liquidity().await;
+            if triggering_snapshot.is_none() {
+                self.refresh_realtime_price_from_liquidity().await;
+            }
             self.settle_due_alpha_paper_samples()?;
             if !self.quiet_startup && !quiet_ticks_enabled() {
                 println!(
@@ -56,7 +69,18 @@ impl App {
         let warmup_status = self.current_warmup_status();
         self.health.warming_up = false;
         let health = data_health(&self.config, &self.health, now);
-        let snapshot = build_feature_snapshot(
+        let mut prescan_liquidity_snapshot = triggering_snapshot;
+        if prescan_liquidity_snapshot.is_none() {
+            match self.liquidity_link.latest_snapshot().await {
+                Ok(snapshot) => prescan_liquidity_snapshot = snapshot,
+                Err(err) => debug!("failed to load prescan liquidity snapshot: {err:#}"),
+            }
+        }
+        if let Some(snapshot) = prescan_liquidity_snapshot.as_ref() {
+            self.apply_realtime_price_from_liquidity(snapshot);
+        }
+
+        let mut snapshot = build_feature_snapshot(
             &self.config,
             &self.futures_1m,
             &self.futures_5m,
@@ -64,27 +88,54 @@ impl App {
             &self.oi_points,
             &self.live_window,
         );
+        if let Some(liquidity_snapshot) = prescan_liquidity_snapshot.as_mut() {
+            self.attach_estimated_liquidation_map(&snapshot, liquidity_snapshot);
+            enrich_features_with_realtime_microstructure(&mut snapshot, liquidity_snapshot);
+        }
         let mut decision = evaluate_market(&self.config, snapshot, health, &self.live_window);
         append_warmup_progress_reason(&mut decision, Some(&warmup_status));
         let alpha_health = realtime_alpha_data_health(&self.config, &self.health, now);
-        self.attach_market_structure_context(&mut decision, health, alpha_health)
-            .await;
+        self.attach_market_structure_context(
+            &mut decision,
+            health,
+            alpha_health,
+            prescan_liquidity_snapshot,
+        )
+        .await;
         let decision = self.hysteresis.apply(decision);
+        let registration_strategy_blockers = if alpha_health == DataHealth::Ready {
+            Vec::new()
+        } else {
+            realtime_alpha_data_health_blockers(
+                &self.config,
+                &self.health,
+                self.live_window.last_update,
+            )
+        };
+        self.register_configured_alpha_paper_samples(
+            &decision,
+            alpha_health,
+            &registration_strategy_blockers,
+        );
         if should_write_decision_log(&self.config) {
             append_decision_log(
                 PathBuf::from(&self.config.alert.decision_log_path),
                 &decision,
             )?;
         }
-        let should_emit_display =
-            should_emit_realtime_display(&decision, &mut self.last_idle_display_minute);
-        if should_emit_display {
-            self.register_alpha_paper_sample(&decision);
-        }
+        let should_emit_display = should_emit_realtime_display(
+            &self.config,
+            &decision,
+            &mut self.last_idle_display_minute,
+        );
         let text = format_alert(&decision);
         if should_emit_display {
             if self.quiet_startup {
-                println!("{}", format_scan_decision_cn(&decision));
+                let display = format_scan_decision_cn(&decision);
+                println!(
+                    "{}",
+                    style_terminal_pulse(&display, terminal_effects_enabled())
+                );
             } else {
                 info!("{text}");
             }
@@ -103,10 +154,14 @@ impl App {
 
     async fn refresh_realtime_price_from_liquidity(&mut self) {
         match self.liquidity_link.latest_snapshot().await {
-            Ok(Some(snapshot)) => self.apply_realtime_price_from_liquidity(&snapshot),
+            Ok(Some(snapshot)) => {
+                self.apply_realtime_price_from_liquidity(&snapshot);
+                self.alpha_event_tape.observe_snapshot(&snapshot);
+            }
             Ok(None) => {}
             Err(err) => debug!("failed to refresh realtime price from liquidity snapshot: {err:#}"),
         }
+        self.alpha_event_tape.flush_completed(Utc::now());
     }
 
     async fn attach_market_structure_context(
@@ -114,6 +169,7 @@ impl App {
         decision: &mut MarketDecision,
         health: DataHealth,
         alpha_health: DataHealth,
+        triggering_snapshot: Option<crate::liquidity::service::contracts::LiquidityApiSnapshotV1>,
     ) {
         if decision
             .alpha_candidates
@@ -137,6 +193,20 @@ impl App {
             if !decision.reasons.contains(&note) {
                 decision.reasons.push(note);
             }
+        }
+        if let Some(mut liquidity_snapshot) = triggering_snapshot {
+            self.attach_estimated_liquidation_map(&decision.features, &mut liquidity_snapshot);
+            self.apply_realtime_price_from_liquidity(&liquidity_snapshot);
+            self.alpha_event_tape.observe_snapshot(&liquidity_snapshot);
+            apply_liquidity_snapshot_to_decision_with_blockers(
+                &self.config,
+                &self.live_window,
+                decision,
+                alpha_health,
+                &strategy_blockers,
+                liquidity_snapshot,
+            );
+            return;
         }
         let wait_result = match wait_for_high_confidence_snapshot(
             &self.config,
@@ -171,16 +241,26 @@ impl App {
             }
         };
         let mut diagnostics = wait_result.diagnostics;
+        let mut last_snapshot = wait_result.last_snapshot;
+        if let Some(snapshot) = last_snapshot.as_mut() {
+            self.attach_estimated_liquidation_map(&decision.features, snapshot);
+        }
         let liquidity_snapshot = match wait_result.snapshot {
-            Some(snapshot) => snapshot,
+            Some(mut snapshot) => {
+                self.attach_estimated_liquidation_map(&decision.features, &mut snapshot);
+                snapshot
+            }
             None => {
+                if let Some(snapshot) = last_snapshot.as_ref() {
+                    self.alpha_event_tape.observe_snapshot(snapshot);
+                }
                 if apply_realtime_fallback_snapshot_to_decision_with_blockers(
                     &self.config,
                     &self.live_window,
                     decision,
                     alpha_health,
                     &strategy_blockers,
-                    wait_result.last_snapshot.clone(),
+                    last_snapshot.clone(),
                 ) {
                     diagnostics =
                         liquidity_readiness_diagnostics_with_decision(diagnostics, decision);
@@ -192,7 +272,7 @@ impl App {
                     return;
                 }
                 mark_waiting_for_high_confidence(decision);
-                decision.liquidity_context = wait_result.last_snapshot;
+                decision.liquidity_context = last_snapshot;
                 diagnostics = liquidity_readiness_diagnostics_with_decision(diagnostics, decision);
                 if let Err(err) =
                     append_liquidity_readiness_log_if_enabled(&self.config, &diagnostics)
@@ -203,6 +283,7 @@ impl App {
             }
         };
         self.apply_realtime_price_from_liquidity(&liquidity_snapshot);
+        self.alpha_event_tape.observe_snapshot(&liquidity_snapshot);
         apply_liquidity_snapshot_to_decision_with_blockers(
             &self.config,
             &self.live_window,

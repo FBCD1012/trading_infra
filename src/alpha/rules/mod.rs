@@ -9,6 +9,9 @@ mod r2l_pb_deep;
 mod r2l_st_far;
 mod r2s_hq;
 mod r2s_st_far;
+mod s2c_short_oi_depth_cvd;
+mod sse_long_cont;
+mod sse_short_break;
 
 pub use e3r_long::E3rLongRule;
 pub use e3r_long_pb_confirm::E3rLongPbConfirmRule;
@@ -21,3 +24,6 @@ pub use r2l_pb_deep::R2lPbDeepRule;
 pub use r2l_st_far::R2lStFarRule;
 pub use r2s_hq::R2sHqRule;
 pub use r2s_st_far::R2sStFarRule;
+pub use s2c_short_oi_depth_cvd::S2cShortOiDepthCvdRule;
+pub use sse_long_cont::SseLongContRule;
+pub use sse_short_break::SseShortBreakRule;

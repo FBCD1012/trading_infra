@@ -18,6 +18,7 @@ pub use position::build_alpha_position_plan;
 pub use registry::{
     AlphaRegistry, evaluate_alpha_candidates, evaluate_alpha_candidates_with_config,
     evaluate_alpha_signal, evaluate_alpha_signal_with_config, select_best_alpha_decision,
+    select_best_alpha_decision_for_stage,
 };
 pub use retail_trap::{RetailTrapAssessment, RetailTrapSide, assess_retail_trap};
 pub use rule::{AlphaContext, AlphaRule, AlphaRuleConfig};

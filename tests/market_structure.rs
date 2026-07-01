@@ -110,6 +110,8 @@ fn base_map(current_price: f64) -> LiquidityMap {
             tick_volume_profile: None,
             volume_profiles: Vec::new(),
             liquidation_flow: None,
+            estimated_liquidation_map: None,
+            retail_crowding: None,
             depth_bands: Vec::new(),
             depth_pressure: DepthPressure::Mixed,
             wall_events: Vec::new(),

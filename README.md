@@ -115,6 +115,17 @@ ALPHA_PAPER_COMPACT_CSV=1
 - `logs/liquidity_readiness.jsonl`
 - `logs/alpha_shadow.jsonl`
 
+另外会保留 Alpha 事件盘口路径，用于研究信号前后 5 分钟的盘口变化：
+
+- `logs/alpha_event_liquidity_tape.csv`：逐点记录 `T-5m ~ T+5m` 的盘口、CVD、深度压力、清算流、VP。
+- `logs/alpha_event_liquidity_summary.csv`：每个 Alpha 事件的前后 5 分钟汇总。
+
+如果只想极低落盘，可以加：
+
+```bash
+DISABLE_ALPHA_EVENT_TAPE=1 ./scripts/start_alpha_paper_fast.sh
+```
+
 如果需要详细审计，可以临时打开：
 
 ```bash
@@ -207,13 +218,108 @@ cargo run --release -- ruleset validate \
   --min-win-rate 0.65
 ```
 
+90 天历史微观结构回填（真实分钟 CVD、5m OI、`±0.20%` 近端盘口量能；清算流仅使用本地 Tape 实际覆盖）：
+
+```bash
+./scripts/backfill_microstructure_90d.sh
+```
+
+阶梯策略微观结构消融：
+
+```bash
+cargo test --test staircase_research staircase_microstructure_90d_research -- --ignored --nocapture
+```
+
+缓存写入 `.cache/research/microstructure_BTCUSDT_1m_90d.jsonl`，报告写入
+`artifacts/research_runs/2026-06-29-staircase-microstructure-90d.json`。缺失的 OI、清算流或盘口分钟保持
+`null`，不会按零值参与过滤。该管道只服务 `research`，不会自动改变 `alpha.live` 或 `alpha.paper`。
+
+阶梯生命周期状态转移研究：
+
+```bash
+cargo test --test staircase_transition_research -- --ignored --nocapture
+```
+
+状态机按 `形成 -> 加速 -> 衰竭 -> 首次破位 -> 回抽 -> 二次确认` 记录状态进入事件，前 60 天拟合
+微观因子分位，后 29 天保持边界不变做验证。结果写入
+`artifacts/research_runs/2026-06-30-staircase-state-transition-90d.json`，仍然只属于 `research`。
+
+两个空头候选的月度与锚定前推验证：
+
+```bash
+cargo test --test staircase_transition_research -- --ignored --nocapture
+```
+
+同一次回放还会写入 `artifacts/research_runs/2026-06-30-staircase-short-walk-forward-90d.json`。
+报告分别标记单个前推窗口是否通过、三个时间段是否一致，以及是否具备进入 `paper` 的资格。
+
+扩展到 180 天时，先回填独立缓存，再用同一个测试入口回放：
+
+```bash
+python3 scripts/backfill_microstructure_90d.py \
+  --days 180 \
+  --end 2026-06-28 \
+  --output .cache/research/microstructure_BTCUSDT_1m_180d.jsonl \
+  --jobs 6
+
+STAIRCASE_MICROSTRUCTURE_CACHE=.cache/research/microstructure_BTCUSDT_1m_180d.jsonl \
+  cargo test --test staircase_transition_research -- --ignored --nocapture
+```
+
+180 天报告使用六个独立 30 天段，以及四个锚定前推窗口（训练 60/90/120/150 天，验证后续
+30 天）。结果写入 `artifacts/research_runs/2026-06-30-staircase-short-walk-forward-180d.json`。
+当前 `FirstBreak-Short-DepthAbsorption`、`SecondConfirmation-Short` 和
+`Acceleration-Short-BuyAbsorption` 均未通过全部样本外窗口与月份一致性要求，因此保持 `research`，
+不会进入 `paper` 或 `live`。
+
+同一状态转移报告的 `factor_trajectories_5m` 会把状态进入前五分钟的方向化 CVD、OI 与深度斜率，
+按固定 10 分钟赢家/输家分别统计均值和中位数。斜率只使用事件发生时及更早的数据；缺失源保持
+缺失，不补零。该字段用于研究“持续吸收/去杠杆/深度失效”，不直接构成实时开仓条件。
+
+360 天制度稳定性复核：
+
+```bash
+python3 scripts/backfill_microstructure_90d.py \
+  --days 360 --end 2026-06-28 \
+  --output .cache/research/microstructure_BTCUSDT_1m_360d.jsonl --jobs 6
+
+STAIRCASE_MICROSTRUCTURE_CACHE=.cache/research/microstructure_BTCUSDT_1m_360d.jsonl \
+  cargo test --test staircase_transition_research -- --ignored --nocapture
+```
+
+`SecondConfirmation-Short-OiPositive` 在10个连续样本外月窗合计 `89/150`（59.3%），但较老
+180天仅 `45/86`（52.3%），最近120天为 `44/64`（68.75%）。因此它属于制度相关研究候选，
+不是全周期 Alpha，当前仍不进入 `paper/live`。报告写入
+`artifacts/research_runs/2026-06-30-staircase-short-walk-forward-360d.json`。
+
+同一 360 天报告还会写入 `regime_buckets`，专门解释该候选为什么近期变强。当前最值得继续
+验证的门控不是单独 `OI正斜率`，而是：
+
+- `SecondConfirmation-Short + OI正斜率 + depth_support_slope < 0`
+- 360天：`22/31`，固定10分钟胜率 `70.97%`，touch期望 `+0.117R`
+- 最近120天：`15/20`，固定10分钟胜率 `75.0%`，touch期望 `+0.200R`
+- 更老样本：`7/11`，固定10分钟胜率 `63.64%`，touch期望 `-0.018R`
+
+解释：二次确认短空出现时，OI继续增加，且盘口深度支持方向恶化，像是空头延续里对手盘承接
+失败。样本仍偏小，所以只作为下一轮研究门控，不直接进入实时执行。
+
+报告里的正式候选名为 `SecondConfirmation-Short-OiPositive-DepthWorsening`，会出现在
+`formal_research_candidates`。当前晋级结果：
+
+- `status=research_only`
+- `eligible_for_paper=false`
+- 原因：全周期样本只有 `31` 笔，最近120天只有 `20` 笔，未达到 `min_all_samples=100`
+  和 `min_recent_samples=30`
+
+后续如果继续推进，优先扩大样本或做更稳的制度门控；不要只因为最近胜率高就接入实时。
+
 ## 当前实时 Alpha
 
 当前实时策略只做空，启用：
 
 - `R2S-HQ`：偏空高质量 Alpha
 
-当前实时参数按 500k K线 TP/SL 网格回测收缩为：`risk_bps=8`、`max_hold_minutes=5`、
+当前实时参数统一按 10 分钟事件周期运行：`risk_bps=8`、`max_hold_minutes=10`、
 `payout_r=0.8`。纸面 CSV 仍按事件合约 10 分钟结算记录胜负，用于观察实盘信号质量。
 
 `R2S-ST-FAR` 当前放在 `alpha.paper`，用于隔夜纸面观察，不作为主实时策略。
@@ -246,6 +352,9 @@ alpha:
 实时策略通过 `src/alpha/registry.rs` 的 `AlphaRegistry` 统一注册。老的
 10m 窗口评分、35K 结构、fakeout、trend alignment 继续作为特征工程和解释层，
 不再作为新增 Alpha 的硬编码入口。
+
+Alpha 命中时，独立的 `alpha_event_tape` 观察器会记录信号前后盘口路径；它只做研究落盘，
+不参与策略评分、纸面登记或开仓判断。
 
 新增 Alpha 策略的步骤：
 
@@ -299,7 +408,8 @@ cargo fmt
 ## 注意事项
 
 - 这是研究和纸面验证系统，不是生产自动交易机器人。
-- 当前不包含手续费、滑点、真实撮合、历史盘口回放。
+- 当前不包含手续费、滑点或真实撮合；历史盘口研究仅使用 Binance `bookDepth` 的 `±0.20%` 聚合档，
+  不等同于逐笔 L2 订单簿回放。
 - 实时盘口高可信不等于一定可开仓，还需要 Alpha、方向、盘口确认、阻力/支撑墙质量共同通过。
 - `logs/`、`.cache/`、`target/` 默认不上传 GitHub。
 - 如果 Binance 连接抖动，可以优先使用 `start_alpha_paper_fast.sh`，必要时再配置本地代理。

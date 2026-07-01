@@ -1,7 +1,10 @@
 use chrono::Utc;
 
 use super::{MAX_ALPHA_LIQUIDITY_AGE, MAX_ALPHA_PRICE_AGE, display::format_age_ms};
-use crate::types::{LiveWindowState, MarketDecision, MarketDirection};
+use crate::{
+    alpha::AlphaExpectancyGrade,
+    types::{LiveWindowState, MarketDecision, MarketDirection},
+};
 
 pub(super) fn alpha_registration_freshness_blockers(live_window: &LiveWindowState) -> Vec<String> {
     let now = Utc::now();
@@ -39,6 +42,12 @@ pub(super) fn alpha_paper_registration_blockers(
         blockers.push("Alpha未命中，跳过纸面登记".to_string());
         return blockers;
     };
+    if !matches!(
+        alpha.signal.expectancy_grade,
+        AlphaExpectancyGrade::S | AlphaExpectancyGrade::A
+    ) {
+        blockers.push("纸面登记仅接受A/S Alpha".to_string());
+    }
     let liquidity_confirmed = alpha
         .liquidity
         .as_ref()

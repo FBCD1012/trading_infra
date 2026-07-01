@@ -48,10 +48,12 @@ kline_structure:
   min_quality_for_b: 55
   min_quality_for_a: 70
 alpha:
+  evaluation_interval_ms: 500
   live:
     - R2S-HQ
   paper:
     - R2S-ST-FAR
+    - S2C-SHORT-OI-DEPTH-CVD
   research:
     - E3R-LONG
     - E3R-SHORT
@@ -62,6 +64,8 @@ alpha:
     - R2L-ST-FAR
     - R2L-PB-DEEP
     - R2L-HQ-ST-UPPER
+    - SSE-LONG-CONT
+    - SSE-SHORT-BREAK
   rules:
     R2L-HQ-PB-DEEP:
       risk_bps: 8
@@ -69,11 +73,15 @@ alpha:
       min_liquidity_score: 60
     R2S-HQ:
       risk_bps: 8
-      max_hold_minutes: 5
+      max_hold_minutes: 10
       min_liquidity_score: 60
     R2S-ST-FAR:
       risk_bps: 8
-      max_hold_minutes: 8
+      max_hold_minutes: 10
+      min_liquidity_score: 60
+    S2C-SHORT-OI-DEPTH-CVD:
+      risk_bps: 20
+      max_hold_minutes: 10
       min_liquidity_score: 60
 liquidity:
   depth_speed: 100ms
@@ -114,3 +122,5 @@ alert:
   decision_log_path: logs/decisions.jsonl
   liquidity_readiness_log_path: logs/liquidity_readiness.jsonl
   alpha_paper_settlement_csv_path: logs/alpha_paper_settlements.csv
+  alpha_event_liquidity_tape_csv_path: logs/alpha_event_liquidity_tape.csv
+  alpha_event_liquidity_summary_csv_path: logs/alpha_event_liquidity_summary.csv
