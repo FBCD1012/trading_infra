@@ -1,16 +1,30 @@
-# BTC Event Contract Trading System
+# BTC Event Contract Microstructure Research System
 
-BTCUSDT 事件合约实时 Alpha 研究与纸面验证系统。
+BTCUSDT 事件合约实时 Alpha、盘口微观结构研究与纸面验证系统。
 
-这个项目的目标不是直接自动开仓，而是把 **K 线结构、实时盘口、Alpha 规则、10 分钟事件结算** 串起来，持续记录策略在实盘行情里的纸面胜率，方便后续迭代和筛选真正有价值的交易规则。
+这个项目的目标不是直接自动开仓，而是把 **K 线结构、实时盘口、Alpha 规则、多时间窗口 markout、事件合约期望** 串起来，持续记录策略在实盘行情里的纸面表现，方便后续迭代和筛选真正有价值的交易规则。
+
+当前项目判断：**系统方向是对的，但仍处于研究与 shadow 验证阶段**。系统已经能够持续采集主动成交、盘口补撤、深度压力、CVD、多窗口 flow state 与未来 markout；但 live 交易前仍需要用足够样本证明每个标签在指定结算周期上的正期望，而不是只看短期胜率。
+
+事件合约研究默认按以下赔率口径评估：
+
+```text
+WIN  = +0.8R
+LOSS = -1.0R
+break-even win rate = 55.56%
+```
+
+因此系统更关注 `expectancy_r` / `EV`，而不是单纯概率。一个标签只有在指定 horizon、方向模型、样本数和近期稳定性同时通过时，才具备进入 shadow signal 或 paper 观察的资格。
 
 ## 当前状态
 
 - 交易对：`BTCUSDT`
 - 默认模式：`dry-run` / 观察模式
-- 当前主线：实时 Alpha 策略 + 10m 纸面结算
+- 当前主线：实时 Alpha 策略 + 盘口微观结构样本采集 + 事件合约期望评估
 - 盘口服务：本地 HTTP 服务，默认 `127.0.0.1:8787`
-- 结算文件：`logs/alpha_paper_settlements.csv`
+- 结算文件：`logs/alpha_paper_settlements_microstructure_v2.csv`
+- 研究样本：`logs/microstructure_state_samples_v2.csv`
+- markout 样本：`logs/microstructure_markouts_v2.csv`
 - 默认不写大体积实时 JSONL 日志，避免磁盘和内存压力
 
 ## 核心模块
@@ -19,8 +33,10 @@ BTCUSDT 事件合约实时 Alpha 研究与纸面验证系统。
 src/
   alpha.rs                 实时 Alpha 规则与候选选择
   app.rs                   策略主循环、纸面登记与 10m 结算
+  app/microstructure_samples.rs  实时盘口状态样本与未来 markout 收集器
   features/engine.rs       K线结构、Supertrend、EMA、回踩、fakeout 等特征
-  liquidity/               盘口工程：depth / aggTrade / bookTicker / 墙体质量
+  liquidity/               盘口工程：depth / aggTrade / bookTicker / 墙体质量 / flow profile
+  liquidity/microstructure.rs    多窗口 flow state、depth delta、shadow queue 研究逻辑
   trade_sim.rs             TP/SL 规则回测与网格搜索
   ruleset.rs               规则集验证
   backtest.rs              K线方向类回测
@@ -34,6 +50,76 @@ docs/
   research/                    Alpha 研究记录
   plans/                       策略升级计划
 ```
+
+## 当前研究重点
+
+系统当前最重要的研究方向是：**用盘口微观结构解释短周期事件合约的延续、吸收、反抽和追尾风险**。
+
+重点标签包括：
+
+- `ValidContinuation`：严格多窗口延续。需要 60s/180s/300s/600s 价格与 CVD 同向扩展，且 impact efficiency 不能明显衰减。
+- `ContinuationFlow`：方向一致但未达到严格延续确认，常用于识别假延续或尾段成交。
+- `ExhaustedContinuation`：主动流还在，但价格扩展或 impact efficiency 衰减，重点观察 180s/300s 反抽。
+- `AbsorptionConfirmed`：CVD 单边但价格不跟随，且后续出现 reclaim/反向确认。
+- `MeanReversionRisk`：短窗口冲击与较长窗口上下文冲突，提示追单风险。
+
+研究输出不是为了证明“某个方向一定涨跌”，而是回答：
+
+```text
+这个 flow_state 在 30s / 60s / 180s / 300s / 600s 后，
+顺 CVD 下注还是反 CVD 下注更有事件合约正期望？
+```
+
+当前评价顺序：
+
+1. `sample_count` 是否足够。
+2. `expectancy_r` 是否为正，且高于随机波动。
+3. 最近窗口是否没有明显衰减。
+4. 方向模型是否稳定：`signed_cvd` 还是 `reversal`。
+5. 是否与 depth pressure、VP 位置、盘口补撤行为冲突。
+
+在样本不足时，即使短期胜率很高，也只能保留为 `research` 或 `shadow`，不能直接进入 live。
+
+## 微观结构落盘
+
+实时运行会采集两类盘口研究数据：
+
+```text
+logs/microstructure_state_samples_v2.csv
+logs/microstructure_markouts_v2.csv
+```
+
+`microstructure_state_samples_v2.csv` 记录当下盘口状态：
+
+- `flow_state`
+- `flow_decay_score`
+- `price_change_10s/30s/60s/180s/300s/600s`
+- `cvd_trend`
+- `depth_pressure`
+- `vp_10m_position`
+- `execution_grade`
+
+`microstructure_markouts_v2.csv` 记录未来结算窗口：
+
+- `horizon_sec`
+- `raw_markout_bps`
+- `signed_cvd_markout_bps`
+- `reversal_markout_bps`
+- `sample_type`
+- `flow_state`
+- `execution_grade`
+
+事件合约研究时，`horizon_sec` 的含义如下：
+
+```text
+30   = 30 秒结算观察
+60   = 1 分钟结算观察
+180  = 3 分钟结算观察
+300  = 5 分钟结算观察
+600  = 10 分钟结算观察
+```
+
+如果对标短周期预测市场，重点看 `300s` 和 `600s`。如果只研究原始纸盘，则重点看 `600s`。
 
 ## 快速启动
 
@@ -64,6 +150,11 @@ Ctrl-C
 [纸面登记] R2S-HQ 偏空 | 入场=xxxxx.xx | 结算=10分钟后
 ```
 
+纸面结算 CSV 会记录入场后的路径质量：`mfe_bps/mfe_r` 表示最大有利波动，
+`mae_bps/mae_r` 表示最大不利波动，`loss_category` 会给亏单贴上
+`追尾 / 反抽 / 盘口背离 / VP空间不足 / 数据不健康 / 方向错误` 等标签。
+风险报告会过滤极端异常收益样本，避免重启补结算或异常价格把 R2S-HQ 统计污染。
+
 登记后等待 10 分钟，用当时最新价格做事件合约式结算：
 
 - 多头：结算价 > 入场价，记为 `WIN`
@@ -73,13 +164,13 @@ Ctrl-C
 结果写入：
 
 ```text
-logs/alpha_paper_settlements.csv
+logs/alpha_paper_settlements_microstructure_v2.csv
 ```
 
 查看最近结算：
 
 ```bash
-tail -n 20 logs/alpha_paper_settlements.csv
+tail -n 20 logs/alpha_paper_settlements_microstructure_v2.csv
 ```
 
 持续观察结算：
@@ -87,8 +178,8 @@ tail -n 20 logs/alpha_paper_settlements.csv
 ```bash
 while true; do
   date '+%H:%M:%S'
-  if [ -f logs/alpha_paper_settlements.csv ]; then
-    tail -n 5 logs/alpha_paper_settlements.csv
+  if [ -f logs/alpha_paper_settlements_microstructure_v2.csv ]; then
+    tail -n 5 logs/alpha_paper_settlements_microstructure_v2.csv
   else
     echo "暂无结算CSV"
   fi
@@ -117,8 +208,11 @@ ALPHA_PAPER_COMPACT_CSV=1
 
 另外会保留 Alpha 事件盘口路径，用于研究信号前后 5 分钟的盘口变化：
 
-- `logs/alpha_event_liquidity_tape.csv`：逐点记录 `T-5m ~ T+5m` 的盘口、CVD、深度压力、清算流、VP。
-- `logs/alpha_event_liquidity_summary.csv`：每个 Alpha 事件的前后 5 分钟汇总。
+- `logs/alpha_event_liquidity_tape_microstructure_v2.csv`：逐点记录 `T-5m ~ T+5m` 的盘口、CVD、深度压力、清算流、VP。
+- `logs/alpha_event_liquidity_summary_microstructure_v2.csv`：每个 Alpha 事件的前后 5 分钟汇总。
+- `logs/microstructure_time_windows_v2.csv`：升级后 Alpha 触发点的 10s/30s/60s/180s/300s/600s flow profile。
+- `logs/depth_delta_tape_v2.csv`：升级后逐档盘口 add/cancel/execute 估算。
+- `logs/shadow_queue_orders_v2.csv`：升级后 shadow queue 四种挂法的 fill/markout/toxic 记录。
 
 如果只想极低落盘，可以加：
 
@@ -351,10 +445,48 @@ alpha:
 
 实时策略通过 `src/alpha/registry.rs` 的 `AlphaRegistry` 统一注册。老的
 10m 窗口评分、35K 结构、fakeout、trend alignment 继续作为特征工程和解释层，
-不再作为新增 Alpha 的硬编码入口。
+不再作为新增 Alpha 的硬编码入口，也不再作为纸面登记的一票否决门槛；追尾、
+反抽、结构冲突等问题应进入时机评分、风险报告和亏单分类。
 
 Alpha 命中时，独立的 `alpha_event_tape` 观察器会记录信号前后盘口路径；它只做研究落盘，
 不参与策略评分、纸面登记或开仓判断。
+
+## Alpha 治理与复盘工具
+
+新增策略不要只看几笔高光。先用纸面 CSV 做风险报告，再跑治理评估：
+
+```bash
+cargo run -- daily-report
+cargo run -- ops-report
+cargo run -- risk-report --source paper
+cargo run -- governance evaluate
+```
+
+`daily-report` 是跑完一晚后的总入口：生成 `artifacts/daily_reports/YYYY-MM-DD.json`，
+同时检查纸面结算 pending 队列是否有超过 `daily_report.pending_overdue_minutes`
+仍未结算的样本。
+`ops-report` 是日常首选入口：一次汇总纸面风险、Alpha 治理建议和各 feed 的 SLO。
+`risk-report` 会按 Alpha 规则输出样本数、胜率、期望、最大连亏、回撤、Profit Factor。
+`governance evaluate` 使用 `config.yaml` 的 `governance` 门槛评估当前 `live/paper/research`
+配置，晋级仍需人工确认，连续不达标才建议降级。
+
+回放与数据 SLO 使用 JSONL 作为第一版稳定接口：
+
+```bash
+cargo run -- replay verify --input logs/replay/strategy/events.jsonl --decision-receive-time-ms 1234567890
+cargo run -- slo report --input artifacts/slo/price.jsonl --feed price
+```
+
+实时运行会旁路追加 compact 策略事件和 Feed SLO：
+
+- `logs/replay/strategy/runtime_events.jsonl`：K线、盘口快照、OI 刷新的统一时间戳事件。
+- `artifacts/slo/price.jsonl`：策略价格源延迟。
+- `artifacts/slo/kline.jsonl` / `artifacts/slo/spot_kline.jsonl`：合约和现货 K 线延迟。
+- `artifacts/slo/liquidity.jsonl` / `artifacts/slo/liquidity_execution.jsonl`：盘口快照和执行级延迟。
+- `artifacts/slo/open_interest.jsonl`：OI 刷新成功/失败和延迟。
+
+后续实时落盘只要写入同样 envelope，就能离线复放同一段行情，检查信号有没有使用未来数据，
+以及价格、K线、盘口、OI、清算流各自的可用率和尾部延迟。
 
 新增 Alpha 策略的步骤：
 
