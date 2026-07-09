@@ -1,25 +1,26 @@
-use std::{
-    collections::VecDeque,
-    fs::OpenOptions,
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::{collections::VecDeque, path::PathBuf};
 
-use anyhow::Context;
 use chrono::{DateTime, Utc};
 
-use super::{
-    display::{cn_direction, format_local_time},
-    logging::env_flag_enabled,
-};
+use super::{display::cn_direction, logging::env_flag_enabled};
 use crate::{
     config::Config,
-    liquidity::{
-        domain::types::{CvdTrend, DataConfidence, DepthPressure, VolumeProfilePosition},
-        service::contracts::LiquidityApiSnapshotV1,
-    },
+    liquidity::service::contracts::LiquidityApiSnapshotV1,
     types::{MarketDecision, MarketDirection},
 };
+
+mod csv;
+mod event;
+mod point;
+mod shadow_queue;
+
+use csv::{
+    SummaryCsvRow, TapeCsvRow, TimeWindowCsvRow, append_shadow_queue_csv, append_summary_csv,
+    append_tape_csv, append_time_window_csv,
+};
+use event::AlphaLiquidityEvent;
+use point::LiquidityTapePoint;
+use shadow_queue::ShadowQueueEvent;
 
 const PRE_WINDOW_MS: i64 = 5 * 60_000;
 const POST_WINDOW_MS: i64 = 5 * 60_000;
@@ -30,51 +31,11 @@ pub(super) struct AlphaEventLiquidityTape {
     enabled: bool,
     tape_path: PathBuf,
     summary_path: PathBuf,
+    microstructure_windows_path: PathBuf,
+    shadow_queue_path: PathBuf,
     history: VecDeque<LiquidityTapePoint>,
     active_events: Vec<AlphaLiquidityEvent>,
-}
-
-#[derive(Debug, Clone)]
-struct AlphaLiquidityEvent {
-    event_id: String,
-    signal_ts: i64,
-    end_ts: i64,
-    alpha: String,
-    direction: MarketDirection,
-    entry_price: f64,
-    pre_points: usize,
-    post_points: usize,
-    first_price: Option<f64>,
-    last_price: Option<f64>,
-    max_favorable_bps: f64,
-    max_adverse_bps: f64,
-    cvd_start: Option<f64>,
-    cvd_last: Option<f64>,
-    depth_start: String,
-    depth_last: String,
-    liq_net_start: Option<f64>,
-    liq_net_last: Option<f64>,
-}
-
-#[derive(Debug, Clone)]
-struct LiquidityTapePoint {
-    ts: DateTime<Utc>,
-    price: f64,
-    price_source: String,
-    data_confidence: DataConfidence,
-    execution_grade: bool,
-    cvd_trend: String,
-    cvd_delta_60s: Option<f64>,
-    depth_pressure: String,
-    max_latency_ms: Option<i64>,
-    orderbook_age_ms: Option<i64>,
-    liq_long_10m: f64,
-    liq_short_10m: f64,
-    liq_net_10m: f64,
-    liq_events_10m: usize,
-    vp_10m_poc: Option<f64>,
-    vp_10m_position: String,
-    vp_10m_delta: Option<f64>,
+    active_shadow_events: Vec<ShadowQueueEvent>,
 }
 
 impl AlphaEventLiquidityTape {
@@ -83,8 +44,13 @@ impl AlphaEventLiquidityTape {
             enabled: should_write_alpha_event_tape(config),
             tape_path: PathBuf::from(&config.alert.alpha_event_liquidity_tape_csv_path),
             summary_path: PathBuf::from(&config.alert.alpha_event_liquidity_summary_csv_path),
+            microstructure_windows_path: PathBuf::from(
+                &config.alert.microstructure_time_windows_csv_path,
+            ),
+            shadow_queue_path: PathBuf::from(&config.alert.shadow_queue_orders_csv_path),
             history: VecDeque::new(),
             active_events: Vec::new(),
+            active_shadow_events: Vec::new(),
         }
     }
 
@@ -102,8 +68,17 @@ impl AlphaEventLiquidityTape {
                 tape_rows.push(TapeCsvRow::from_event_point(event, &point));
             }
         }
+        let mut shadow_rows = Vec::new();
+        for event in &mut self.active_shadow_events {
+            if event.contains(point.ts) {
+                shadow_rows.extend(event.observe(&point));
+            }
+        }
         for row in tape_rows {
             let _ = append_tape_csv(&self.tape_path, &row);
+        }
+        for row in shadow_rows {
+            let _ = append_shadow_queue_csv(&self.shadow_queue_path, &row);
         }
         self.flush_completed(Utc::now());
     }
@@ -147,6 +122,26 @@ impl AlphaEventLiquidityTape {
         {
             return;
         }
+        if let Some(snapshot) = decision.liquidity_context.as_ref() {
+            for row in TimeWindowCsvRow::from_signal_snapshot(
+                &event_id,
+                &alpha.signal.rule_label,
+                alpha.signal.direction,
+                snapshot,
+            ) {
+                let _ = append_time_window_csv(&self.microstructure_windows_path, &row);
+            }
+        }
+        let shadow_event = ShadowQueueEvent::new(
+            event_id.clone(),
+            alpha.signal.rule_label.clone(),
+            alpha.signal.direction,
+            signal_ts,
+            entry_price,
+        );
+        for row in shadow_event.initial_rows() {
+            let _ = append_shadow_queue_csv(&self.shadow_queue_path, &row);
+        }
         let mut event = AlphaLiquidityEvent::new(
             event_id,
             signal_ts,
@@ -171,6 +166,7 @@ impl AlphaEventLiquidityTape {
             let _ = append_tape_csv(&self.tape_path, &row);
         }
         self.active_events.push(event);
+        self.active_shadow_events.push(shadow_event);
     }
 
     pub(super) fn flush_completed(&mut self, now: DateTime<Utc>) {
@@ -188,6 +184,8 @@ impl AlphaEventLiquidityTape {
             }
         }
         self.active_events = active;
+        self.active_shadow_events
+            .retain(|event| now_ts < event.end_ts);
         for event in completed {
             let _ = append_summary_csv(&self.summary_path, &SummaryCsvRow::from_event(&event));
         }
@@ -200,233 +198,6 @@ impl AlphaEventLiquidityTape {
             .is_some_and(|point| now_ts - point.ts.timestamp_millis() > HISTORY_RETENTION_MS)
         {
             self.history.pop_front();
-        }
-    }
-}
-
-impl AlphaLiquidityEvent {
-    fn new(
-        event_id: String,
-        signal_ts: i64,
-        alpha: String,
-        direction: MarketDirection,
-        entry_price: f64,
-    ) -> Self {
-        Self {
-            event_id,
-            signal_ts,
-            end_ts: signal_ts + POST_WINDOW_MS,
-            alpha,
-            direction,
-            entry_price,
-            pre_points: 0,
-            post_points: 0,
-            first_price: None,
-            last_price: None,
-            max_favorable_bps: 0.0,
-            max_adverse_bps: 0.0,
-            cvd_start: None,
-            cvd_last: None,
-            depth_start: "-".to_string(),
-            depth_last: "-".to_string(),
-            liq_net_start: None,
-            liq_net_last: None,
-        }
-    }
-
-    fn contains(&self, ts: DateTime<Utc>) -> bool {
-        let ts = ts.timestamp_millis();
-        ts >= self.signal_ts - PRE_WINDOW_MS && ts <= self.end_ts
-    }
-
-    fn observe(&mut self, point: &LiquidityTapePoint) {
-        if point.ts.timestamp_millis() < self.signal_ts {
-            self.pre_points += 1;
-        } else {
-            self.post_points += 1;
-        }
-        if self.first_price.is_none() {
-            self.first_price = Some(point.price);
-            self.cvd_start = point.cvd_delta_60s;
-            self.depth_start = point.depth_pressure.clone();
-            self.liq_net_start = Some(point.liq_net_10m);
-        }
-        self.last_price = Some(point.price);
-        self.cvd_last = point.cvd_delta_60s;
-        self.depth_last = point.depth_pressure.clone();
-        self.liq_net_last = Some(point.liq_net_10m);
-        let directional_bps = directional_bps(self.direction, self.entry_price, point.price);
-        self.max_favorable_bps = self.max_favorable_bps.max(directional_bps);
-        self.max_adverse_bps = self.max_adverse_bps.min(directional_bps);
-    }
-}
-
-impl LiquidityTapePoint {
-    fn from_snapshot(snapshot: &LiquidityApiSnapshotV1) -> Self {
-        let payload = &snapshot.snapshot;
-        let monitor = payload
-            .liquidity_map
-            .monitor
-            .as_ref()
-            .or(payload.monitor.as_ref());
-        let trade_flow = monitor.and_then(|monitor| monitor.trade_flow.as_ref());
-        let liquidation = monitor.and_then(|monitor| monitor.liquidation_flow.as_ref());
-        let vp_10m = monitor.and_then(|monitor| {
-            monitor
-                .volume_profiles
-                .iter()
-                .find(|profile| profile.window_secs == 600)
-                .or_else(|| monitor.volume_profiles.first())
-        });
-        Self {
-            ts: snapshot.generated_at,
-            price: payload.liquidity_map.current_price,
-            price_source: format!("{:?}", payload.liquidity_map.current_price_source),
-            data_confidence: payload.data_confidence,
-            execution_grade: payload.is_execution_grade && payload.latency.is_execution_grade,
-            cvd_trend: trade_flow
-                .map(|flow| format!("{:?}", flow.cvd_trend))
-                .unwrap_or_else(|| format!("{:?}", CvdTrend::Unavailable)),
-            cvd_delta_60s: trade_flow.map(|flow| flow.cvd_delta_60s),
-            depth_pressure: monitor
-                .map(|monitor| format!("{:?}", monitor.depth_pressure))
-                .unwrap_or_else(|| format!("{:?}", DepthPressure::Unavailable)),
-            max_latency_ms: payload.latency.max_total_latency_ms,
-            orderbook_age_ms: payload.latency.max_orderbook_age_ms,
-            liq_long_10m: liquidation
-                .map(|flow| flow.window_10m.long_liq_usdt)
-                .unwrap_or_default(),
-            liq_short_10m: liquidation
-                .map(|flow| flow.window_10m.short_liq_usdt)
-                .unwrap_or_default(),
-            liq_net_10m: liquidation
-                .map(|flow| flow.window_10m.net_long_minus_short_usdt)
-                .unwrap_or_default(),
-            liq_events_10m: liquidation
-                .map(|flow| flow.window_10m.event_count)
-                .unwrap_or_default(),
-            vp_10m_poc: vp_10m.and_then(|profile| profile.poc_price),
-            vp_10m_position: vp_10m
-                .map(|profile| format!("{:?}", profile.current_position))
-                .unwrap_or_else(|| format!("{:?}", VolumeProfilePosition::Unknown)),
-            vp_10m_delta: vp_10m.map(|profile| profile.delta_volume),
-        }
-    }
-}
-
-struct TapeCsvRow {
-    event_id: String,
-    alpha: String,
-    direction: String,
-    signal_time: String,
-    point_time: String,
-    relative_sec: i64,
-    phase: String,
-    price: f64,
-    entry_distance_bps: f64,
-    price_source: String,
-    data_confidence: String,
-    execution_grade: bool,
-    cvd_trend: String,
-    cvd_delta_60s: Option<f64>,
-    depth_pressure: String,
-    max_latency_ms: Option<i64>,
-    orderbook_age_ms: Option<i64>,
-    liq_long_10m: f64,
-    liq_short_10m: f64,
-    liq_net_10m: f64,
-    liq_events_10m: usize,
-    vp_10m_poc: Option<f64>,
-    vp_10m_position: String,
-    vp_10m_delta: Option<f64>,
-}
-
-impl TapeCsvRow {
-    fn from_event_point(event: &AlphaLiquidityEvent, point: &LiquidityTapePoint) -> Self {
-        let relative_sec = (point.ts.timestamp_millis() - event.signal_ts) / 1_000;
-        Self {
-            event_id: event.event_id.clone(),
-            alpha: event.alpha.clone(),
-            direction: cn_direction(event.direction).to_string(),
-            signal_time: format_local_time_ms(event.signal_ts),
-            point_time: format_local_time(point.ts),
-            relative_sec,
-            phase: if relative_sec < 0 { "pre" } else { "post" }.to_string(),
-            price: point.price,
-            entry_distance_bps: directional_bps(event.direction, event.entry_price, point.price),
-            price_source: point.price_source.clone(),
-            data_confidence: format!("{:?}", point.data_confidence),
-            execution_grade: point.execution_grade,
-            cvd_trend: point.cvd_trend.clone(),
-            cvd_delta_60s: point.cvd_delta_60s,
-            depth_pressure: point.depth_pressure.clone(),
-            max_latency_ms: point.max_latency_ms,
-            orderbook_age_ms: point.orderbook_age_ms,
-            liq_long_10m: point.liq_long_10m,
-            liq_short_10m: point.liq_short_10m,
-            liq_net_10m: point.liq_net_10m,
-            liq_events_10m: point.liq_events_10m,
-            vp_10m_poc: point.vp_10m_poc,
-            vp_10m_position: point.vp_10m_position.clone(),
-            vp_10m_delta: point.vp_10m_delta,
-        }
-    }
-}
-
-struct SummaryCsvRow {
-    event_id: String,
-    alpha: String,
-    direction: String,
-    signal_time: String,
-    entry_price: f64,
-    pre_points: usize,
-    post_points: usize,
-    first_price: Option<f64>,
-    last_price: Option<f64>,
-    total_move_bps: Option<f64>,
-    max_favorable_bps: f64,
-    max_adverse_bps: f64,
-    cvd_delta_60s_start: Option<f64>,
-    cvd_delta_60s_last: Option<f64>,
-    cvd_delta_60s_change: Option<f64>,
-    depth_start: String,
-    depth_last: String,
-    liq_net_10m_start: Option<f64>,
-    liq_net_10m_last: Option<f64>,
-    liq_net_10m_change: Option<f64>,
-}
-
-impl SummaryCsvRow {
-    fn from_event(event: &AlphaLiquidityEvent) -> Self {
-        Self {
-            event_id: event.event_id.clone(),
-            alpha: event.alpha.clone(),
-            direction: cn_direction(event.direction).to_string(),
-            signal_time: format_local_time_ms(event.signal_ts),
-            entry_price: event.entry_price,
-            pre_points: event.pre_points,
-            post_points: event.post_points,
-            first_price: event.first_price,
-            last_price: event.last_price,
-            total_move_bps: event
-                .last_price
-                .map(|price| directional_bps(event.direction, event.entry_price, price)),
-            max_favorable_bps: event.max_favorable_bps,
-            max_adverse_bps: event.max_adverse_bps,
-            cvd_delta_60s_start: event.cvd_start,
-            cvd_delta_60s_last: event.cvd_last,
-            cvd_delta_60s_change: match (event.cvd_start, event.cvd_last) {
-                (Some(start), Some(last)) => Some(last - start),
-                _ => None,
-            },
-            depth_start: event.depth_start.clone(),
-            depth_last: event.depth_last.clone(),
-            liq_net_10m_start: event.liq_net_start,
-            liq_net_10m_last: event.liq_net_last,
-            liq_net_10m_change: match (event.liq_net_start, event.liq_net_last) {
-                (Some(start), Some(last)) => Some(last - start),
-                _ => None,
-            },
         }
     }
 }
@@ -457,119 +228,18 @@ fn directional_bps(direction: MarketDirection, entry_price: f64, price: f64) -> 
     }
 }
 
-fn append_tape_csv(path: &Path, row: &TapeCsvRow) -> anyhow::Result<()> {
-    const HEADER: &str = "event_id,alpha,direction,signal_time,point_time,relative_sec,phase,price,entry_distance_bps,price_source,data_confidence,execution_grade,cvd_trend,cvd_delta_60s,depth_pressure,max_latency_ms,orderbook_age_ms,liq_long_10m,liq_short_10m,liq_net_10m,liq_events_10m,vp_10m_poc,vp_10m_position,vp_10m_delta";
-    let fields = vec![
-        row.event_id.clone(),
-        row.alpha.clone(),
-        row.direction.clone(),
-        row.signal_time.clone(),
-        row.point_time.clone(),
-        row.relative_sec.to_string(),
-        row.phase.clone(),
-        format!("{:.2}", row.price),
-        format!("{:.4}", row.entry_distance_bps),
-        row.price_source.clone(),
-        row.data_confidence.clone(),
-        row.execution_grade.to_string(),
-        row.cvd_trend.clone(),
-        optional_f64(row.cvd_delta_60s),
-        row.depth_pressure.clone(),
-        optional_i64(row.max_latency_ms),
-        optional_i64(row.orderbook_age_ms),
-        format!("{:.2}", row.liq_long_10m),
-        format!("{:.2}", row.liq_short_10m),
-        format!("{:.2}", row.liq_net_10m),
-        row.liq_events_10m.to_string(),
-        optional_f64(row.vp_10m_poc),
-        row.vp_10m_position.clone(),
-        optional_f64(row.vp_10m_delta),
-    ];
-    append_csv_line(path, HEADER, &fields)
-}
-
-fn append_summary_csv(path: &Path, row: &SummaryCsvRow) -> anyhow::Result<()> {
-    const HEADER: &str = "event_id,alpha,direction,signal_time,entry_price,pre_points,post_points,first_price,last_price,total_move_bps,max_favorable_bps,max_adverse_bps,cvd_delta_60s_start,cvd_delta_60s_last,cvd_delta_60s_change,depth_start,depth_last,liq_net_10m_start,liq_net_10m_last,liq_net_10m_change";
-    let fields = vec![
-        row.event_id.clone(),
-        row.alpha.clone(),
-        row.direction.clone(),
-        row.signal_time.clone(),
-        format!("{:.2}", row.entry_price),
-        row.pre_points.to_string(),
-        row.post_points.to_string(),
-        optional_f64(row.first_price),
-        optional_f64(row.last_price),
-        optional_f64(row.total_move_bps),
-        format!("{:.4}", row.max_favorable_bps),
-        format!("{:.4}", row.max_adverse_bps),
-        optional_f64(row.cvd_delta_60s_start),
-        optional_f64(row.cvd_delta_60s_last),
-        optional_f64(row.cvd_delta_60s_change),
-        row.depth_start.clone(),
-        row.depth_last.clone(),
-        optional_f64(row.liq_net_10m_start),
-        optional_f64(row.liq_net_10m_last),
-        optional_f64(row.liq_net_10m_change),
-    ];
-    append_csv_line(path, HEADER, &fields)
-}
-
-fn append_csv_line(path: &Path, header: &str, fields: &[String]) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-    let needs_header = path.metadata().map(|meta| meta.len() == 0).unwrap_or(true);
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .with_context(|| format!("failed to open {}", path.display()))?;
-    if needs_header {
-        writeln!(file, "{header}")?;
-    }
-    writeln!(
-        file,
-        "{}",
-        fields
-            .iter()
-            .map(|field| csv_escape(field))
-            .collect::<Vec<_>>()
-            .join(",")
-    )?;
-    Ok(())
-}
-
-fn optional_f64(value: Option<f64>) -> String {
-    value.map(|value| format!("{value:.6}")).unwrap_or_default()
-}
-
-fn optional_i64(value: Option<i64>) -> String {
-    value.map(|value| value.to_string()).unwrap_or_default()
-}
-
-fn format_local_time_ms(ts_ms: i64) -> String {
-    DateTime::<Utc>::from_timestamp_millis(ts_ms)
-        .map(format_local_time)
-        .unwrap_or_else(|| "未知".to_string())
-}
-
-fn csv_escape(value: &str) -> String {
-    if value.contains(',') || value.contains('"') || value.contains('\n') {
-        format!("\"{}\"", value.replace('"', "\"\""))
-    } else {
-        value.to_string()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         alpha::{AlphaDecision, AlphaExpectancyGrade, AlphaPositionPlan, AlphaRuleId, AlphaSignal},
         liquidity::{
-            domain::types::{LiquidityMap, LiquidityStatus, MonitorSnapshot, OrderBookStatus},
+            domain::types::{
+                CvdTrend, DataConfidence, DepthPressure, FlowWindowSummary, LiquidityMap,
+                LiquidityStatus, MonitorSnapshot, OrderBookStatus, PriceVolumeRelation,
+                TradeFlowSummary, TradeWindowFlow,
+            },
+            microstructure::classify_multi_window_flow,
             service::contracts::{
                 HighSignalDisplayMode, LiquidityLatencySnapshot, LiquiditySnapshotPayloadV1,
                 MarketClockSnapshot,
@@ -590,6 +260,9 @@ mod tests {
         config.alert.alpha_event_liquidity_summary_csv_path =
             format!("/tmp/alpha_event_summary_{suffix}.csv");
         let mut tape = AlphaEventLiquidityTape::new(&config);
+        tape.microstructure_windows_path =
+            PathBuf::from(format!("/tmp/microstructure_time_windows_{suffix}.csv"));
+        tape.shadow_queue_path = PathBuf::from(format!("/tmp/shadow_queue_orders_{suffix}.csv"));
         let signal_time = Utc::now();
         tape.observe_snapshot(&snapshot_at(
             signal_time - chrono::Duration::minutes(4),
@@ -610,11 +283,22 @@ mod tests {
             std::fs::read_to_string(&config.alert.alpha_event_liquidity_tape_csv_path).unwrap();
         let summary_csv =
             std::fs::read_to_string(&config.alert.alpha_event_liquidity_summary_csv_path).unwrap();
+        let window_csv = std::fs::read_to_string(&tape.microstructure_windows_path).unwrap();
+        let shadow_csv = std::fs::read_to_string(&tape.shadow_queue_path).unwrap();
         assert!(tape_csv.contains("relative_sec,phase"));
+        assert!(tape_csv.contains("flow_state,flow_decay_score"));
         assert!(tape_csv.contains(",pre,"));
         assert!(tape_csv.contains(",post,"));
         assert!(summary_csv.contains("pre_points,post_points"));
         assert!(summary_csv.contains("2,1"));
+        assert!(window_csv.contains("window_secs,buy_qty,sell_qty"));
+        assert!(window_csv.contains("ValidContinuation"));
+        assert!(shadow_csv.contains("mode,estimated_fill_time_ms,fill_rate"));
+        assert!(shadow_csv.contains("TakerBaseline"));
+        assert!(shadow_csv.contains("QueueJoin"));
+        assert!(shadow_csv.contains("QueueImprove"));
+        assert!(shadow_csv.contains("Passive"));
+        assert!(shadow_csv.contains("markout_bps"));
     }
 
     fn decision_at(time: DateTime<Utc>, entry_price: f64) -> MarketDecision {
@@ -671,10 +355,39 @@ mod tests {
     }
 
     fn snapshot_at(time: DateTime<Utc>, price: f64) -> LiquidityApiSnapshotV1 {
+        let flow_windows = vec![
+            FlowWindowSummary::new(10, 1.0, 20.0, 5.0, Some(2.0)),
+            FlowWindowSummary::new(30, 0.85, 60.0, 15.0, Some(4.0)),
+            FlowWindowSummary::new(60, 0.70, 100.0, 25.0, Some(7.0)),
+            FlowWindowSummary::new(180, 0.45, 260.0, 80.0, Some(12.0)),
+            FlowWindowSummary::new(300, 0.30, 410.0, 160.0, Some(16.0)),
+            FlowWindowSummary::new(600, 0.20, 780.0, 340.0, Some(22.0)),
+        ];
+        let flow_profile = classify_multi_window_flow(flow_windows);
         let monitor = MonitorSnapshot {
             data_confidence: DataConfidence::High,
             orderbook_age_ms: Some(20),
-            trade_flow: None,
+            trade_flow: Some(TradeFlowSummary {
+                price_change_10s_bps: Some(2.0),
+                price_change_60s_bps: Some(7.0),
+                window_10s: TradeWindowFlow {
+                    aggressive_buy_qty: 20.0,
+                    aggressive_sell_qty: 5.0,
+                    net_qty: 15.0,
+                },
+                window_60s: TradeWindowFlow {
+                    aggressive_buy_qty: 100.0,
+                    aggressive_sell_qty: 25.0,
+                    net_qty: 75.0,
+                },
+                cvd_delta_10s: 15.0,
+                cvd_delta_60s: 75.0,
+                cvd_trend: CvdTrend::Up,
+                price_volume_relation: PriceVolumeRelation::Consistent,
+                flow_windows: flow_profile.windows,
+                flow_decay_score: flow_profile.flow_decay_score,
+                multi_window_flow_state: flow_profile.state,
+            }),
             tick_volume_profile: None,
             volume_profiles: Vec::new(),
             liquidation_flow: None,

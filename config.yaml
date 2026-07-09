@@ -49,6 +49,8 @@ kline_structure:
   min_quality_for_a: 70
 alpha:
   evaluation_interval_ms: 500
+  registration_warmup_secs: 60
+  restore_pending_on_startup: false
   live:
     - R2S-HQ
   paper:
@@ -83,6 +85,40 @@ alpha:
       risk_bps: 20
       max_hold_minutes: 10
       min_liquidity_score: 60
+governance:
+  state_path: artifacts/governance/alpha_governance_state.json
+  min_research_samples: 300
+  min_paper_samples: 80
+  min_win_rate: 0.65
+  min_split_win_rate: 0.63
+  min_expectancy_r: 0.12
+  max_losing_streak: 5
+  demote_after_failures: 2
+replay:
+  raw_dir: logs/replay/raw
+  strategy_dir: logs/replay/strategy
+  raw_retention_days: 90
+  keep_strategy_snapshots_forever: true
+  strategy_snapshot_interval_ms: 500
+slo:
+  artifacts_dir: artifacts/slo
+  latency_warn_ms: 2000
+  availability_warn: 0.995
+risk_reporting:
+  artifacts_dir: artifacts/risk_reports
+  payout_r: 0.8
+  include_group_breakdowns: true
+daily_report:
+  artifacts_dir: artifacts/daily_reports
+  pending_overdue_minutes: 15
+microstructure_samples:
+  enabled: true
+  interval_secs: 5
+  cycle_hours: 5
+  depth_behavior_window_secs: [1, 5, 30, 60]
+  depth_delta_tape_max_bytes: 1073741824
+  depth_delta_tape_max_archives: 5
+  markout_horizons_secs: [30, 60, 180, 300, 600]
 liquidity:
   depth_speed: 100ms
   max_signal_latency_ms: 2000
@@ -121,6 +157,12 @@ health:
 alert:
   decision_log_path: logs/decisions.jsonl
   liquidity_readiness_log_path: logs/liquidity_readiness.jsonl
-  alpha_paper_settlement_csv_path: logs/alpha_paper_settlements.csv
-  alpha_event_liquidity_tape_csv_path: logs/alpha_event_liquidity_tape.csv
-  alpha_event_liquidity_summary_csv_path: logs/alpha_event_liquidity_summary.csv
+  alpha_paper_settlement_csv_path: logs/alpha_paper_settlements_microstructure_v2.csv
+  alpha_event_liquidity_tape_csv_path: logs/alpha_event_liquidity_tape_microstructure_v2.csv
+  alpha_event_liquidity_summary_csv_path: logs/alpha_event_liquidity_summary_microstructure_v2.csv
+  microstructure_time_windows_csv_path: logs/microstructure_time_windows_v2.csv
+  depth_delta_tape_csv_path: logs/depth_delta_tape_v2.csv
+  shadow_queue_orders_csv_path: logs/shadow_queue_orders_v2.csv
+  microstructure_state_samples_csv_path: logs/microstructure_state_samples_v2.csv
+  depth_behavior_windows_csv_path: logs/depth_behavior_windows_v2.csv
+  microstructure_markouts_csv_path: logs/microstructure_markouts_v2.csv

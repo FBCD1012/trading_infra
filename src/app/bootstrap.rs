@@ -146,6 +146,9 @@ impl App {
             initialize_live_window(&config, &futures_1m, current_time);
 
         let alpha_event_tape = AlphaEventLiquidityTape::new(&config);
+        let microstructure_sample_collector = super::MicrostructureSampleCollector::new(&config);
+        let pending_alpha_paper_settlements = super::load_pending_alpha_paper_settlements(&config);
+        let runtime_recorder = super::RuntimeRecorder::new(&config);
         Ok(Self {
             config,
             rest,
@@ -167,13 +170,17 @@ impl App {
             hysteresis: HysteresisState::new(),
             last_scan_key: None,
             last_idle_display_minute: None,
-            pending_alpha_paper_settlements: Vec::new(),
+            pending_alpha_paper_settlements,
+            alpha_registration_ready_since: None,
             alpha_event_tape,
+            microstructure_sample_collector,
             alpha_paper_settled: 0,
             alpha_paper_wins: 0,
             latest_estimated_liquidation_map: None,
+            latest_market_regime: Default::default(),
             latest_retail_crowding: None,
             retail_crowding_display: Default::default(),
+            runtime_recorder,
             long_liquidation_zone_tracker: Default::default(),
             short_liquidation_zone_tracker: Default::default(),
             quiet_startup,

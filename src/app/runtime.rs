@@ -62,11 +62,12 @@ impl App {
             println!("行情连接已启动：实时 Alpha 评估中");
         } else {
             println!(
-                "[runtime] futures_stream={} spot_stream={} dry_run={} realtime_alpha=true background_window_minutes={:?}",
+                "[runtime] futures_stream={} spot_stream={} dry_run={} realtime_alpha=true evaluation_interval_ms={} event_window={}m",
                 format_stream_urls_for_log(&futures_urls),
                 format_stream_urls_for_log(&spot_urls),
                 self.config.dry_run,
-                self.config.scan_minutes
+                self.config.alpha.evaluation_interval_ms,
+                self.config.event_window.length
             );
         }
         tokio::spawn({
@@ -88,8 +89,9 @@ impl App {
         }
         let mut oi_refresh_in_flight = false;
         let mut oi_interval = interval(Duration::from_secs(self.config.oi.refresh_interval_secs));
-        let mut scan_interval =
-            interval(Duration::from_millis(realtime_alpha_fallback_interval_ms()));
+        let mut scan_interval = interval(Duration::from_millis(
+            realtime_alpha_fallback_interval_ms(&self.config),
+        ));
         let heartbeat_period = Duration::from_secs(quiet_heartbeat_interval_secs());
         let mut heartbeat_interval = interval_at(
             Instant::now() + Duration::from_secs(quiet_heartbeat_first_tick_delay_secs()),
@@ -99,15 +101,18 @@ impl App {
             tokio::select! {
                 maybe_msg = rx.recv() => {
                     if let Some(msg) = maybe_msg {
+                        self.runtime_recorder.record_market_stream(&msg, Utc::now());
                         self.handle_market_stream(msg)?;
                     }
                 }
                 Some(outcome) = oi_refresh_rx.recv() => {
                     oi_refresh_in_flight = false;
+                    self.runtime_recorder.record_open_interest_outcome(&outcome, Utc::now());
                     self.handle_open_interest_refresh_outcome(outcome);
                 }
                 Some(update) = liquidity_event_rx.recv() => {
                     let snapshot = self.apply_realtime_price_update(update);
+                    self.runtime_recorder.record_liquidity_snapshot(&snapshot, Utc::now());
                     let now = Utc::now();
                     if let Some(crowding) = self.latest_retail_crowding.clone() {
                         self.retail_crowding_display.observe_silently(
@@ -149,6 +154,7 @@ impl App {
                             Utc::now(),
                             Some(&self.current_warmup_status()),
                             self.latest_estimated_liquidation_map.as_ref(),
+                            Some(&self.latest_market_regime),
                         );
                     if let Some(crowding) = self.retail_crowding_display.stable() {
                         heartbeat.push('\n');
@@ -184,8 +190,9 @@ impl App {
             &self.oi_points,
             &self.live_window,
         );
+        self.latest_market_regime = features.market_regime.clone();
         self.refresh_estimated_liquidation_map(&features, &mut update.snapshot);
-        self.alpha_event_tape.observe_snapshot(&update.snapshot);
+        self.observe_liquidity_snapshot(&update.snapshot);
         update.snapshot
     }
 }
@@ -198,6 +205,6 @@ pub(super) fn quiet_heartbeat_first_tick_delay_secs() -> u64 {
     quiet_heartbeat_interval_secs()
 }
 
-pub(super) fn realtime_alpha_fallback_interval_ms() -> u64 {
-    1_000
+pub(super) fn realtime_alpha_fallback_interval_ms(config: &crate::config::Config) -> u64 {
+    config.alpha.evaluation_interval_ms.clamp(100, 5_000)
 }

@@ -17,8 +17,9 @@ use super::{
         update_live_window_realtime_price,
     },
     liquidity_readiness::{
-        liquidity_readiness_diagnostics, liquidity_readiness_diagnostics_with_decision,
-        mark_waiting_for_high_confidence, wait_for_high_confidence_snapshot,
+        high_confidence_liquidity_ready, liquidity_readiness_diagnostics,
+        liquidity_readiness_diagnostics_with_decision, mark_waiting_for_high_confidence,
+        wait_for_high_confidence_snapshot,
     },
     logging::{append_liquidity_readiness_log_if_enabled, should_write_decision_log},
     market_data::{due_scan_key, quiet_ticks_enabled},
@@ -92,6 +93,7 @@ impl App {
             self.attach_estimated_liquidation_map(&snapshot, liquidity_snapshot);
             enrich_features_with_realtime_microstructure(&mut snapshot, liquidity_snapshot);
         }
+        self.latest_market_regime = snapshot.market_regime.clone();
         let mut decision = evaluate_market(&self.config, snapshot, health, &self.live_window);
         append_warmup_progress_reason(&mut decision, Some(&warmup_status));
         let alpha_health = realtime_alpha_data_health(&self.config, &self.health, now);
@@ -112,6 +114,7 @@ impl App {
                 self.live_window.last_update,
             )
         };
+        self.update_alpha_registration_readiness(now, decision.liquidity_context.as_ref());
         self.register_configured_alpha_paper_samples(
             &decision,
             alpha_health,
@@ -152,11 +155,26 @@ impl App {
         Ok(())
     }
 
+    fn update_alpha_registration_readiness(
+        &mut self,
+        now: chrono::DateTime<Utc>,
+        liquidity_snapshot: Option<&crate::liquidity::service::contracts::LiquidityApiSnapshotV1>,
+    ) {
+        let ready = liquidity_snapshot
+            .map(|snapshot| high_confidence_liquidity_ready(&self.config, snapshot))
+            .unwrap_or(false);
+        if ready {
+            self.alpha_registration_ready_since.get_or_insert(now);
+        } else {
+            self.alpha_registration_ready_since = None;
+        }
+    }
+
     async fn refresh_realtime_price_from_liquidity(&mut self) {
         match self.liquidity_link.latest_snapshot().await {
             Ok(Some(snapshot)) => {
                 self.apply_realtime_price_from_liquidity(&snapshot);
-                self.alpha_event_tape.observe_snapshot(&snapshot);
+                self.observe_liquidity_snapshot(&snapshot);
             }
             Ok(None) => {}
             Err(err) => debug!("failed to refresh realtime price from liquidity snapshot: {err:#}"),
@@ -197,7 +215,7 @@ impl App {
         if let Some(mut liquidity_snapshot) = triggering_snapshot {
             self.attach_estimated_liquidation_map(&decision.features, &mut liquidity_snapshot);
             self.apply_realtime_price_from_liquidity(&liquidity_snapshot);
-            self.alpha_event_tape.observe_snapshot(&liquidity_snapshot);
+            self.observe_liquidity_snapshot(&liquidity_snapshot);
             apply_liquidity_snapshot_to_decision_with_blockers(
                 &self.config,
                 &self.live_window,
@@ -252,7 +270,7 @@ impl App {
             }
             None => {
                 if let Some(snapshot) = last_snapshot.as_ref() {
-                    self.alpha_event_tape.observe_snapshot(snapshot);
+                    self.observe_liquidity_snapshot(snapshot);
                 }
                 if apply_realtime_fallback_snapshot_to_decision_with_blockers(
                     &self.config,
@@ -283,7 +301,7 @@ impl App {
             }
         };
         self.apply_realtime_price_from_liquidity(&liquidity_snapshot);
-        self.alpha_event_tape.observe_snapshot(&liquidity_snapshot);
+        self.observe_liquidity_snapshot(&liquidity_snapshot);
         apply_liquidity_snapshot_to_decision_with_blockers(
             &self.config,
             &self.live_window,

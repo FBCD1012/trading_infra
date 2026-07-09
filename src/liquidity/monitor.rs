@@ -8,14 +8,24 @@ use crate::{
     liquidity::{
         domain::types::{
             AbsorptionSignal, CvdTrend, DataConfidence, DepthBandTrend, DepthPressure,
-            LiquidationFlowSummary, LiquidationWindowFlow, LiquidityMap, LiquiditySide,
-            MonitorSnapshot, OrderBookStatus, PriceVolumeRelation, SpoofRisk,
+            FlowWindowSummary, LiquidationFlowSummary, LiquidationWindowFlow, LiquidityMap,
+            LiquiditySide, MonitorSnapshot, OrderBookStatus, PriceVolumeRelation, SpoofRisk,
             TickVolumeProfileSnapshot, TradeFlowSummary, TradeWindowFlow, VolumeProfileNode,
             VolumeProfilePosition, WallEventSummary, WallQuality,
         },
+        microstructure::classify_multi_window_flow,
         orderbook::OrderBook,
     },
 };
+
+const STANDARD_FLOW_WINDOWS: [(i64, f64); 6] = [
+    (10, 1.00),
+    (30, 0.85),
+    (60, 0.70),
+    (180, 0.45),
+    (300, 0.30),
+    (600, 0.20),
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AggTradeSample {
@@ -364,6 +374,20 @@ fn build_trade_flow_summary(
         return None;
     }
 
+    let flow_windows = STANDARD_FLOW_WINDOWS
+        .iter()
+        .map(|(window_secs, weight)| {
+            let window = summarize_trade_window(trades, now, *window_secs);
+            FlowWindowSummary::new(
+                *window_secs as u64,
+                *weight,
+                window.aggressive_buy_qty,
+                window.aggressive_sell_qty,
+                price_change_bps(trades, now, *window_secs),
+            )
+        })
+        .collect::<Vec<_>>();
+    let multi_window_profile = classify_multi_window_flow(flow_windows);
     let last_10s = summarize_trade_window(trades, now, 10);
     let last_60s = summarize_trade_window(trades, now, 60);
 
@@ -379,6 +403,9 @@ fn build_trade_flow_summary(
         ),
         window_10s: last_10s,
         window_60s: last_60s,
+        flow_windows: multi_window_profile.windows,
+        flow_decay_score: multi_window_profile.flow_decay_score,
+        multi_window_flow_state: multi_window_profile.state,
     })
 }
 
@@ -799,8 +826,8 @@ mod tests {
     use crate::config::Config;
     use crate::liquidity::domain::types::{
         AbsorptionSignal, LiquiditySide, LiquiditySource, LiquidityWallSnapshot,
-        NeighborhoodBandProfile, SpoofRisk, StructureLiquidityProfile, SweepRisk,
-        VolumeProfilePosition, WallPersistenceState, WallQuality,
+        MultiWindowFlowState, NeighborhoodBandProfile, SpoofRisk, StructureLiquidityProfile,
+        SweepRisk, VolumeProfilePosition, WallPersistenceState, WallQuality,
     };
     use chrono::{Duration, Utc};
 
@@ -841,6 +868,50 @@ mod tests {
         assert_eq!(summary.window_10s.aggressive_buy_qty, 5.0);
         assert_eq!(summary.window_10s.aggressive_sell_qty, 1.0);
         assert!(summary.price_change_10s_bps.expect("bps") > 0.0);
+    }
+
+    #[test]
+    fn trade_flow_summary_includes_standard_multi_window_confirmed_absorption_state() {
+        let now = Utc::now();
+        let mut buffer = RollingBuffer::new(32);
+        for (offset, price, qty, aggressive_buy) in [
+            (580, 100.00, 10.0, true),
+            (260, 100.01, 22.0, false),
+            (170, 99.98, 28.0, false),
+            (55, 100.00, 40.0, false),
+            (35, 99.98, 30.0, false),
+            (8, 99.99, 20.0, false),
+            (4, 99.99, 6.0, true),
+            (1, 99.99, 8.0, false),
+        ] {
+            buffer.push(AggTradeSample {
+                ts: now - Duration::seconds(offset),
+                price,
+                quantity: qty,
+                aggressive_buy,
+                exchange_event_time: None,
+                transaction_time: None,
+                local_received_at: now - Duration::seconds(offset),
+            });
+        }
+
+        let summary =
+            build_trade_flow_summary(&buffer, now, Duration::seconds(10)).expect("summary");
+
+        assert_eq!(
+            summary
+                .flow_windows
+                .iter()
+                .map(|window| window.window_secs)
+                .collect::<Vec<_>>(),
+            vec![10, 30, 60, 180, 300, 600]
+        );
+        assert_eq!(
+            summary.multi_window_flow_state,
+            MultiWindowFlowState::AbsorptionConfirmed
+        );
+        assert!(summary.flow_decay_score < 0.0);
+        assert_eq!(summary.window_60s.net_qty, summary.cvd_delta_60s);
     }
 
     #[test]

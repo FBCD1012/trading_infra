@@ -20,15 +20,181 @@ pub struct Config {
     pub kline_structure: KlineStructureConfig,
     #[serde(default)]
     pub alpha: AlphaConfig,
+    #[serde(default)]
+    pub governance: GovernanceConfig,
+    #[serde(default)]
+    pub replay: ReplayConfig,
+    #[serde(default)]
+    pub slo: SloConfig,
+    #[serde(default)]
+    pub risk_reporting: RiskReportingConfig,
+    #[serde(default)]
+    pub daily_report: DailyReportConfig,
+    #[serde(default)]
+    pub microstructure_samples: MicrostructureSampleConfig,
     pub liquidity: LiquidityConfig,
     pub health: HealthConfig,
     pub alert: AlertConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GovernanceConfig {
+    #[serde(default = "default_governance_state_path")]
+    pub state_path: String,
+    #[serde(default = "default_governance_min_research_samples")]
+    pub min_research_samples: usize,
+    #[serde(default = "default_governance_min_paper_samples")]
+    pub min_paper_samples: usize,
+    #[serde(default = "default_governance_min_win_rate")]
+    pub min_win_rate: f64,
+    #[serde(default = "default_governance_min_split_win_rate")]
+    pub min_split_win_rate: f64,
+    #[serde(default = "default_governance_min_expectancy_r")]
+    pub min_expectancy_r: f64,
+    #[serde(default = "default_governance_max_losing_streak")]
+    pub max_losing_streak: usize,
+    #[serde(default = "default_governance_demote_after_failures")]
+    pub demote_after_failures: usize,
+}
+
+impl Default for GovernanceConfig {
+    fn default() -> Self {
+        Self {
+            state_path: default_governance_state_path(),
+            min_research_samples: default_governance_min_research_samples(),
+            min_paper_samples: default_governance_min_paper_samples(),
+            min_win_rate: default_governance_min_win_rate(),
+            min_split_win_rate: default_governance_min_split_win_rate(),
+            min_expectancy_r: default_governance_min_expectancy_r(),
+            max_losing_streak: default_governance_max_losing_streak(),
+            demote_after_failures: default_governance_demote_after_failures(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplayConfig {
+    #[serde(default = "default_replay_raw_dir")]
+    pub raw_dir: String,
+    #[serde(default = "default_replay_strategy_dir")]
+    pub strategy_dir: String,
+    #[serde(default = "default_replay_raw_retention_days")]
+    pub raw_retention_days: u32,
+    #[serde(default)]
+    pub keep_strategy_snapshots_forever: bool,
+    #[serde(default = "default_replay_strategy_snapshot_interval_ms")]
+    pub strategy_snapshot_interval_ms: u64,
+}
+
+impl Default for ReplayConfig {
+    fn default() -> Self {
+        Self {
+            raw_dir: default_replay_raw_dir(),
+            strategy_dir: default_replay_strategy_dir(),
+            raw_retention_days: default_replay_raw_retention_days(),
+            keep_strategy_snapshots_forever: true,
+            strategy_snapshot_interval_ms: default_replay_strategy_snapshot_interval_ms(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SloConfig {
+    #[serde(default = "default_slo_artifacts_dir")]
+    pub artifacts_dir: String,
+    #[serde(default = "default_slo_latency_warn_ms")]
+    pub latency_warn_ms: u64,
+    #[serde(default = "default_slo_availability_warn")]
+    pub availability_warn: f64,
+}
+
+impl Default for SloConfig {
+    fn default() -> Self {
+        Self {
+            artifacts_dir: default_slo_artifacts_dir(),
+            latency_warn_ms: default_slo_latency_warn_ms(),
+            availability_warn: default_slo_availability_warn(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RiskReportingConfig {
+    #[serde(default = "default_risk_report_artifacts_dir")]
+    pub artifacts_dir: String,
+    #[serde(default = "default_risk_report_payout_r")]
+    pub payout_r: f64,
+    #[serde(default)]
+    pub include_group_breakdowns: bool,
+}
+
+impl Default for RiskReportingConfig {
+    fn default() -> Self {
+        Self {
+            artifacts_dir: default_risk_report_artifacts_dir(),
+            payout_r: default_risk_report_payout_r(),
+            include_group_breakdowns: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailyReportConfig {
+    #[serde(default = "default_daily_report_artifacts_dir")]
+    pub artifacts_dir: String,
+    #[serde(default = "default_daily_report_pending_overdue_minutes")]
+    pub pending_overdue_minutes: i64,
+}
+
+impl Default for DailyReportConfig {
+    fn default() -> Self {
+        Self {
+            artifacts_dir: default_daily_report_artifacts_dir(),
+            pending_overdue_minutes: default_daily_report_pending_overdue_minutes(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MicrostructureSampleConfig {
+    #[serde(default = "default_microstructure_samples_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_microstructure_sample_interval_secs")]
+    pub interval_secs: u64,
+    #[serde(default = "default_microstructure_sample_cycle_hours")]
+    pub cycle_hours: u64,
+    #[serde(default = "default_depth_behavior_window_secs")]
+    pub depth_behavior_window_secs: Vec<u64>,
+    #[serde(default = "default_depth_delta_tape_max_bytes")]
+    pub depth_delta_tape_max_bytes: u64,
+    #[serde(default = "default_depth_delta_tape_max_archives")]
+    pub depth_delta_tape_max_archives: usize,
+    #[serde(default = "default_microstructure_markout_horizons_secs")]
+    pub markout_horizons_secs: Vec<u64>,
+}
+
+impl Default for MicrostructureSampleConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_microstructure_samples_enabled(),
+            interval_secs: default_microstructure_sample_interval_secs(),
+            cycle_hours: default_microstructure_sample_cycle_hours(),
+            depth_behavior_window_secs: default_depth_behavior_window_secs(),
+            depth_delta_tape_max_bytes: default_depth_delta_tape_max_bytes(),
+            depth_delta_tape_max_archives: default_depth_delta_tape_max_archives(),
+            markout_horizons_secs: default_microstructure_markout_horizons_secs(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlphaConfig {
     #[serde(default = "default_alpha_evaluation_interval_ms")]
     pub evaluation_interval_ms: u64,
+    #[serde(default = "default_alpha_registration_warmup_secs")]
+    pub registration_warmup_secs: u64,
+    #[serde(default = "default_alpha_restore_pending_on_startup")]
+    pub restore_pending_on_startup: bool,
     #[serde(default)]
     pub enabled: Vec<String>,
     #[serde(default)]
@@ -43,6 +209,118 @@ pub struct AlphaConfig {
 
 fn default_alpha_evaluation_interval_ms() -> u64 {
     500
+}
+
+fn default_alpha_registration_warmup_secs() -> u64 {
+    60
+}
+
+fn default_alpha_restore_pending_on_startup() -> bool {
+    false
+}
+
+fn default_microstructure_samples_enabled() -> bool {
+    true
+}
+
+fn default_microstructure_sample_interval_secs() -> u64 {
+    5
+}
+
+fn default_microstructure_sample_cycle_hours() -> u64 {
+    5
+}
+
+fn default_depth_behavior_window_secs() -> Vec<u64> {
+    vec![1, 5, 30, 60]
+}
+
+fn default_depth_delta_tape_max_bytes() -> u64 {
+    1_073_741_824
+}
+
+fn default_depth_delta_tape_max_archives() -> usize {
+    5
+}
+
+fn default_microstructure_markout_horizons_secs() -> Vec<u64> {
+    vec![30, 60, 180, 300, 600]
+}
+
+fn default_governance_state_path() -> String {
+    "artifacts/governance/alpha_governance_state.json".into()
+}
+
+fn default_governance_min_research_samples() -> usize {
+    300
+}
+
+fn default_governance_min_paper_samples() -> usize {
+    80
+}
+
+fn default_governance_min_win_rate() -> f64 {
+    0.65
+}
+
+fn default_governance_min_split_win_rate() -> f64 {
+    0.63
+}
+
+fn default_governance_min_expectancy_r() -> f64 {
+    0.12
+}
+
+fn default_governance_max_losing_streak() -> usize {
+    5
+}
+
+fn default_governance_demote_after_failures() -> usize {
+    2
+}
+
+fn default_replay_raw_dir() -> String {
+    "logs/replay/raw".into()
+}
+
+fn default_replay_strategy_dir() -> String {
+    "logs/replay/strategy".into()
+}
+
+fn default_replay_raw_retention_days() -> u32 {
+    90
+}
+
+fn default_replay_strategy_snapshot_interval_ms() -> u64 {
+    500
+}
+
+fn default_slo_artifacts_dir() -> String {
+    "artifacts/slo".into()
+}
+
+fn default_slo_latency_warn_ms() -> u64 {
+    2_000
+}
+
+fn default_slo_availability_warn() -> f64 {
+    0.995
+}
+
+fn default_risk_report_artifacts_dir() -> String {
+    "artifacts/risk_reports".into()
+}
+
+fn default_risk_report_payout_r() -> f64 {
+    0.8
+}
+
+fn default_daily_report_artifacts_dir() -> String {
+    "artifacts/daily_reports".into()
+}
+
+fn default_daily_report_pending_overdue_minutes() -> i64 {
+    15
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +398,8 @@ impl Default for AlphaConfig {
     fn default() -> Self {
         Self {
             evaluation_interval_ms: default_alpha_evaluation_interval_ms(),
+            registration_warmup_secs: default_alpha_registration_warmup_secs(),
+            restore_pending_on_startup: default_alpha_restore_pending_on_startup(),
             enabled: Vec::new(),
             live: Vec::new(),
             paper: Vec::new(),
@@ -262,6 +542,18 @@ pub struct AlertConfig {
     pub alpha_event_liquidity_tape_csv_path: String,
     #[serde(default = "default_alpha_event_liquidity_summary_csv_path")]
     pub alpha_event_liquidity_summary_csv_path: String,
+    #[serde(default = "default_microstructure_time_windows_csv_path")]
+    pub microstructure_time_windows_csv_path: String,
+    #[serde(default = "default_depth_delta_tape_csv_path")]
+    pub depth_delta_tape_csv_path: String,
+    #[serde(default = "default_shadow_queue_orders_csv_path")]
+    pub shadow_queue_orders_csv_path: String,
+    #[serde(default = "default_microstructure_state_samples_csv_path")]
+    pub microstructure_state_samples_csv_path: String,
+    #[serde(default = "default_depth_behavior_windows_csv_path")]
+    pub depth_behavior_windows_csv_path: String,
+    #[serde(default = "default_microstructure_markouts_csv_path")]
+    pub microstructure_markouts_csv_path: String,
 }
 
 fn default_liquidity_readiness_log_path() -> String {
@@ -273,15 +565,39 @@ fn default_alpha_shadow_log_path() -> String {
 }
 
 fn default_alpha_paper_settlement_csv_path() -> String {
-    "logs/alpha_paper_settlements.csv".into()
+    "logs/alpha_paper_settlements_microstructure_v2.csv".into()
 }
 
 fn default_alpha_event_liquidity_tape_csv_path() -> String {
-    "logs/alpha_event_liquidity_tape.csv".into()
+    "logs/alpha_event_liquidity_tape_microstructure_v2.csv".into()
 }
 
 fn default_alpha_event_liquidity_summary_csv_path() -> String {
-    "logs/alpha_event_liquidity_summary.csv".into()
+    "logs/alpha_event_liquidity_summary_microstructure_v2.csv".into()
+}
+
+fn default_microstructure_time_windows_csv_path() -> String {
+    "logs/microstructure_time_windows_v2.csv".into()
+}
+
+fn default_depth_delta_tape_csv_path() -> String {
+    "logs/depth_delta_tape_v2.csv".into()
+}
+
+fn default_shadow_queue_orders_csv_path() -> String {
+    "logs/shadow_queue_orders_v2.csv".into()
+}
+
+fn default_microstructure_state_samples_csv_path() -> String {
+    "logs/microstructure_state_samples_v2.csv".into()
+}
+
+fn default_depth_behavior_windows_csv_path() -> String {
+    "logs/depth_behavior_windows_v2.csv".into()
+}
+
+fn default_microstructure_markouts_csv_path() -> String {
+    "logs/microstructure_markouts_v2.csv".into()
 }
 
 fn dedup_alpha_labels(labels: Vec<String>) -> Vec<String> {
@@ -410,6 +726,12 @@ impl Default for Config {
                 min_quality_for_a: 70,
             },
             alpha: AlphaConfig::default(),
+            governance: GovernanceConfig::default(),
+            replay: ReplayConfig::default(),
+            slo: SloConfig::default(),
+            risk_reporting: RiskReportingConfig::default(),
+            daily_report: DailyReportConfig::default(),
+            microstructure_samples: MicrostructureSampleConfig::default(),
             liquidity: LiquidityConfig {
                 depth_speed: "100ms".into(),
                 max_signal_latency_ms: 2_000,
@@ -456,6 +778,14 @@ impl Default for Config {
                 alpha_event_liquidity_tape_csv_path: default_alpha_event_liquidity_tape_csv_path(),
                 alpha_event_liquidity_summary_csv_path:
                     default_alpha_event_liquidity_summary_csv_path(),
+                microstructure_time_windows_csv_path: default_microstructure_time_windows_csv_path(
+                ),
+                depth_delta_tape_csv_path: default_depth_delta_tape_csv_path(),
+                shadow_queue_orders_csv_path: default_shadow_queue_orders_csv_path(),
+                microstructure_state_samples_csv_path:
+                    default_microstructure_state_samples_csv_path(),
+                depth_behavior_windows_csv_path: default_depth_behavior_windows_csv_path(),
+                microstructure_markouts_csv_path: default_microstructure_markouts_csv_path(),
             },
         }
     }
@@ -601,10 +931,53 @@ mod tests {
         let default_config = Config::default();
 
         assert_eq!(default_config.alpha.evaluation_interval_ms, 500);
+        assert_eq!(default_config.alpha.registration_warmup_secs, 60);
+        assert!(!default_config.alpha.restore_pending_on_startup);
         assert!(default_config.alpha.live.is_empty());
         assert!(default_config.alpha.paper.is_empty());
         assert!(default_config.alpha.research.is_empty());
         assert!(default_config.alpha.active_enabled().is_empty());
+    }
+
+    #[test]
+    fn governance_replay_slo_and_risk_reporting_have_config_boundaries() {
+        let default_config = Config::default();
+        assert_eq!(
+            default_config.governance.state_path,
+            "artifacts/governance/alpha_governance_state.json"
+        );
+        assert_eq!(default_config.governance.min_win_rate, 0.65);
+        assert_eq!(default_config.governance.min_split_win_rate, 0.63);
+        assert_eq!(default_config.governance.demote_after_failures, 2);
+        assert_eq!(default_config.replay.raw_retention_days, 90);
+        assert!(default_config.replay.keep_strategy_snapshots_forever);
+        assert_eq!(default_config.replay.strategy_snapshot_interval_ms, 500);
+        assert_eq!(default_config.slo.artifacts_dir, "artifacts/slo");
+        assert_eq!(default_config.slo.latency_warn_ms, 2_000);
+        assert_eq!(
+            default_config.risk_reporting.artifacts_dir,
+            "artifacts/risk_reports"
+        );
+        assert_eq!(default_config.risk_reporting.payout_r, 0.8);
+        assert_eq!(
+            default_config.daily_report.artifacts_dir,
+            "artifacts/daily_reports"
+        );
+        assert_eq!(default_config.daily_report.pending_overdue_minutes, 15);
+
+        let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+        assert_eq!(sample_config.governance.min_win_rate, 0.65);
+        assert_eq!(sample_config.governance.min_split_win_rate, 0.63);
+        assert_eq!(sample_config.governance.demote_after_failures, 2);
+        assert_eq!(sample_config.replay.raw_retention_days, 90);
+        assert!(sample_config.replay.keep_strategy_snapshots_forever);
+        assert_eq!(sample_config.slo.latency_warn_ms, 2_000);
+        assert_eq!(sample_config.risk_reporting.payout_r, 0.8);
+        assert_eq!(
+            sample_config.daily_report.artifacts_dir,
+            "artifacts/daily_reports"
+        );
+        assert_eq!(sample_config.daily_report.pending_overdue_minutes, 15);
     }
 
     #[test]
@@ -629,6 +1002,8 @@ mod tests {
         ];
         let sample_config = Config::load("config.yaml").expect("config.yaml should load");
         assert_eq!(sample_config.alpha.evaluation_interval_ms, 500);
+        assert_eq!(sample_config.alpha.registration_warmup_secs, 60);
+        assert!(!sample_config.alpha.restore_pending_on_startup);
         assert_eq!(sample_config.alpha.live, live);
         assert_eq!(sample_config.alpha.paper, paper);
         assert_eq!(sample_config.alpha.research, research);
@@ -715,22 +1090,128 @@ mod tests {
     fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
         let default_config = Config::default();
         assert_eq!(
+            default_config.alert.alpha_paper_settlement_csv_path,
+            "logs/alpha_paper_settlements_microstructure_v2.csv"
+        );
+        assert_eq!(
             default_config.alert.alpha_event_liquidity_tape_csv_path,
-            "logs/alpha_event_liquidity_tape.csv"
+            "logs/alpha_event_liquidity_tape_microstructure_v2.csv"
         );
         assert_eq!(
             default_config.alert.alpha_event_liquidity_summary_csv_path,
-            "logs/alpha_event_liquidity_summary.csv"
+            "logs/alpha_event_liquidity_summary_microstructure_v2.csv"
+        );
+        assert_eq!(
+            default_config.alert.microstructure_time_windows_csv_path,
+            "logs/microstructure_time_windows_v2.csv"
+        );
+        assert_eq!(
+            default_config.alert.depth_delta_tape_csv_path,
+            "logs/depth_delta_tape_v2.csv"
+        );
+        assert_eq!(
+            default_config.alert.shadow_queue_orders_csv_path,
+            "logs/shadow_queue_orders_v2.csv"
+        );
+        assert_eq!(
+            default_config.alert.microstructure_state_samples_csv_path,
+            "logs/microstructure_state_samples_v2.csv"
+        );
+        assert_eq!(
+            default_config.alert.depth_behavior_windows_csv_path,
+            "logs/depth_behavior_windows_v2.csv"
+        );
+        assert_eq!(
+            default_config.alert.microstructure_markouts_csv_path,
+            "logs/microstructure_markouts_v2.csv"
+        );
+        assert!(default_config.microstructure_samples.enabled);
+        assert_eq!(default_config.microstructure_samples.interval_secs, 5);
+        assert_eq!(default_config.microstructure_samples.cycle_hours, 5);
+        assert_eq!(
+            default_config
+                .microstructure_samples
+                .depth_behavior_window_secs,
+            vec![1, 5, 30, 60]
+        );
+        assert_eq!(
+            default_config
+                .microstructure_samples
+                .depth_delta_tape_max_bytes,
+            1_073_741_824
+        );
+        assert_eq!(
+            default_config
+                .microstructure_samples
+                .depth_delta_tape_max_archives,
+            5
+        );
+        assert_eq!(
+            default_config.microstructure_samples.markout_horizons_secs,
+            vec![30, 60, 180, 300, 600]
         );
 
         let sample_config = Config::load("config.yaml").expect("config.yaml should load");
         assert_eq!(
+            sample_config.alert.alpha_paper_settlement_csv_path,
+            "logs/alpha_paper_settlements_microstructure_v2.csv"
+        );
+        assert_eq!(
             sample_config.alert.alpha_event_liquidity_tape_csv_path,
-            "logs/alpha_event_liquidity_tape.csv"
+            "logs/alpha_event_liquidity_tape_microstructure_v2.csv"
         );
         assert_eq!(
             sample_config.alert.alpha_event_liquidity_summary_csv_path,
-            "logs/alpha_event_liquidity_summary.csv"
+            "logs/alpha_event_liquidity_summary_microstructure_v2.csv"
+        );
+        assert_eq!(
+            sample_config.alert.microstructure_time_windows_csv_path,
+            "logs/microstructure_time_windows_v2.csv"
+        );
+        assert_eq!(
+            sample_config.alert.depth_delta_tape_csv_path,
+            "logs/depth_delta_tape_v2.csv"
+        );
+        assert_eq!(
+            sample_config.alert.shadow_queue_orders_csv_path,
+            "logs/shadow_queue_orders_v2.csv"
+        );
+        assert_eq!(
+            sample_config.alert.microstructure_state_samples_csv_path,
+            "logs/microstructure_state_samples_v2.csv"
+        );
+        assert_eq!(
+            sample_config.alert.depth_behavior_windows_csv_path,
+            "logs/depth_behavior_windows_v2.csv"
+        );
+        assert_eq!(
+            sample_config.alert.microstructure_markouts_csv_path,
+            "logs/microstructure_markouts_v2.csv"
+        );
+        assert!(sample_config.microstructure_samples.enabled);
+        assert_eq!(sample_config.microstructure_samples.interval_secs, 5);
+        assert_eq!(sample_config.microstructure_samples.cycle_hours, 5);
+        assert_eq!(
+            sample_config
+                .microstructure_samples
+                .depth_behavior_window_secs,
+            vec![1, 5, 30, 60]
+        );
+        assert_eq!(
+            sample_config
+                .microstructure_samples
+                .depth_delta_tape_max_bytes,
+            1_073_741_824
+        );
+        assert_eq!(
+            sample_config
+                .microstructure_samples
+                .depth_delta_tape_max_archives,
+            5
+        );
+        assert_eq!(
+            sample_config.microstructure_samples.markout_horizons_secs,
+            vec![30, 60, 180, 300, 600]
         );
     }
 

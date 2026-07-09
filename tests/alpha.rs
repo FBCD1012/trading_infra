@@ -1135,6 +1135,9 @@ fn liquidity_snapshot(
                         cvd_delta_60s: 8.0,
                         cvd_trend,
                         price_volume_relation: trading_system::liquidity::domain::types::PriceVolumeRelation::Consistent,
+                        flow_windows: Vec::new(),
+                        flow_decay_score: 0.0,
+                        multi_window_flow_state: trading_system::liquidity::domain::types::MultiWindowFlowState::Unavailable,
                     }),
                     tick_volume_profile: None,
                     volume_profiles: Vec::new(),
@@ -1305,6 +1308,46 @@ fn set_liquidation_flow(
         last_side: Some(last_side.to_string()),
         last_notional_usdt: Some(long_1m.max(short_1m)),
         last_age_ms: Some(1_000),
+    });
+}
+
+fn set_trade_flow(
+    snapshot: &mut LiquidityApiSnapshotV1,
+    cvd_trend: CvdTrend,
+    cvd_delta_60s: f64,
+    price_change_10s_bps: Option<f64>,
+    price_change_60s_bps: Option<f64>,
+    aggressive_buy_qty_60s: f64,
+    aggressive_sell_qty_60s: f64,
+) {
+    let monitor = snapshot
+        .snapshot
+        .liquidity_map
+        .monitor
+        .as_mut()
+        .expect("monitor");
+    monitor.trade_flow = Some(TradeFlowSummary {
+        price_change_10s_bps,
+        price_change_60s_bps,
+        window_10s: TradeWindowFlow {
+            aggressive_buy_qty: aggressive_buy_qty_60s / 6.0,
+            aggressive_sell_qty: aggressive_sell_qty_60s / 6.0,
+            net_qty: (aggressive_buy_qty_60s - aggressive_sell_qty_60s) / 6.0,
+        },
+        window_60s: TradeWindowFlow {
+            aggressive_buy_qty: aggressive_buy_qty_60s,
+            aggressive_sell_qty: aggressive_sell_qty_60s,
+            net_qty: aggressive_buy_qty_60s - aggressive_sell_qty_60s,
+        },
+        cvd_delta_10s: cvd_delta_60s / 6.0,
+        cvd_delta_60s,
+        cvd_trend,
+        price_volume_relation:
+            trading_system::liquidity::domain::types::PriceVolumeRelation::Divergent,
+        flow_windows: Vec::new(),
+        flow_decay_score: 0.0,
+        multi_window_flow_state:
+            trading_system::liquidity::domain::types::MultiWindowFlowState::Unavailable,
     });
 }
 
@@ -1507,6 +1550,44 @@ fn short_liquidation_flow_blocks_chasing_short_alpha() {
             .blockers
             .iter()
             .any(|blocker| blocker.contains("short liquidation flow counters short alpha"))
+    );
+}
+
+#[test]
+fn blocks_short_alpha_when_sell_pressure_has_weak_price_impact() {
+    let signal = evaluate_alpha_signal(&short_features()).expect("short alpha should match");
+    let mut snapshot = liquidity_snapshot(
+        DataConfidence::High,
+        true,
+        DepthPressure::SellStrengthening,
+        CvdTrend::Down,
+        WallQuality::Weak,
+    );
+    clear_wall_events(&mut snapshot);
+    set_regional_liquidity(
+        &mut snapshot,
+        LiquiditySide::Above,
+        2_000_000.0,
+        16_000_000.0,
+    );
+    set_trade_flow(
+        &mut snapshot,
+        CvdTrend::Down,
+        -140.0,
+        Some(-0.2),
+        Some(-0.4),
+        80.0,
+        220.0,
+    );
+
+    let confirmation = confirm_alpha_liquidity(&signal, &snapshot);
+
+    assert!(!confirmation.confirmed);
+    assert!(
+        confirmation
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("sell pressure absorbed"))
     );
 }
 

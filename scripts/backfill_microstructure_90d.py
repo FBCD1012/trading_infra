@@ -42,7 +42,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--liquidation-tape",
         type=Path,
-        default=Path("logs/alpha_event_liquidity_tape.csv"),
+        default=Path("logs/alpha_event_liquidity_tape_microstructure_v2.csv"),
     )
     parser.add_argument("--refresh", action="store_true")
     parser.add_argument("--insecure-tls", action="store_true")

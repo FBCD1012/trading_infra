@@ -22,9 +22,15 @@ fn start_services_script_prints_current_module_data() {
     assert!(script.contains("alpha_paper_settlement_csv_path"));
     assert!(script.contains("alpha_event_liquidity_tape_csv_path"));
     assert!(script.contains("alpha_event_liquidity_summary_csv_path"));
+    assert!(script.contains("microstructure_time_windows_csv_path"));
+    assert!(script.contains("depth_delta_tape_csv_path"));
+    assert!(script.contains("shadow_queue_orders_csv_path"));
     assert!(script.contains("纸面结算CSV"));
     assert!(script.contains("Alpha事件盘口Tape"));
     assert!(script.contains("Alpha事件盘口Summary"));
+    assert!(script.contains("多窗口盘口CSV"));
+    assert!(script.contains("DepthDelta盘口CSV"));
+    assert!(script.contains("ShadowQueue盘口CSV"));
     assert!(script.contains("snapshot摘要"));
     assert!(script.contains("[记录] 纸面="));
     assert!(!script.contains("tail -n 5 \"$paper_csv\""));
@@ -208,6 +214,7 @@ fn terminal_ui_renders_large_ascii_banner_with_plain_fallback() {
 fn default_runtime_startup_hides_internal_sample_reference() {
     let app = fs::read_to_string("src/app.rs").expect("src/app.rs should exist");
 
-    assert!(app.contains("启动历史种子"));
+    assert!(app.contains("Live={} | Paper={} | Research={}"));
+    assert!(!app.contains("启动历史种子"));
     assert!(!app.contains("样本参考："));
 }

@@ -1,9 +1,10 @@
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 
 use super::{MAX_ALPHA_LIQUIDITY_AGE, MAX_ALPHA_PRICE_AGE, display::format_age_ms};
 use crate::{
     alpha::AlphaExpectancyGrade,
-    types::{LiveWindowState, MarketDecision, MarketDirection},
+    config::Config,
+    types::{LiveWindowState, MarketDecision},
 };
 
 pub(super) fn alpha_registration_freshness_blockers(live_window: &LiveWindowState) -> Vec<String> {
@@ -56,16 +57,30 @@ pub(super) fn alpha_paper_registration_blockers(
     if !liquidity_confirmed {
         blockers.push("盘口确认未通过，跳过纸面登记".to_string());
     }
-    if let Some(position) = decision.features.kline_structure.position_in_range {
-        match alpha.signal.direction {
-            MarketDirection::Long if position > 1.0 => blockers.push(format!(
-                "多头已在35K区间上沿外(position={position:.2})，禁止追高登记"
-            )),
-            MarketDirection::Short if position < 0.0 => blockers.push(format!(
-                "空头已在35K区间下沿外(position={position:.2})，禁止追空登记"
-            )),
-            _ => {}
-        }
-    }
     blockers
+}
+
+pub(super) fn alpha_startup_warmup_blockers(
+    config: &Config,
+    ready_since: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Vec<String> {
+    let required_secs = config.alpha.registration_warmup_secs;
+    if required_secs == 0 {
+        return Vec::new();
+    }
+    let Some(ready_since) = ready_since else {
+        return vec![format!(
+            "盘口预热未完成：depth/agg_trade/book_ticker 尚未连续ready {}s，跳过Alpha登记",
+            required_secs
+        )];
+    };
+    let ready_secs = (now - ready_since).num_seconds().max(0) as u64;
+    if ready_secs < required_secs {
+        return vec![format!(
+            "盘口预热中：连续ready {}s < {}s，跳过Alpha登记",
+            ready_secs, required_secs
+        )];
+    }
+    Vec::new()
 }

@@ -11,6 +11,9 @@ pub use crate::features::indicators::{
     upper_shadow_ratio, wick_noise, williams_r,
 };
 pub use crate::features::kline_structure::build_kline_structure_snapshot;
+pub use crate::features::regime::{
+    build_market_regime_snapshot, enrich_market_regime_with_microstructure,
+};
 pub use crate::features::staircase::build_staircase_snapshot;
 pub use crate::features::trend::{build_pullback_snapshot, build_supertrend_snapshot};
 pub use crate::features::wave::build_wave_structure_snapshot;
@@ -71,6 +74,20 @@ pub fn build_feature_snapshot(
         spot_ret_5m,
     );
     let staircase = build_staircase_snapshot(&futures_values, &supertrend_1m);
+    let market_regime = build_market_regime_snapshot(
+        &futures_values,
+        &supertrend_1m,
+        atr_spike(&futures_values, config.atr.period, config.atr.spike_window),
+        fakeout_rate(
+            &futures_values,
+            config.fakeout.range_window,
+            config.fakeout.confirm_bars,
+            config.fakeout.count_window,
+        ),
+        wick_noise,
+        None,
+        None,
+    );
 
     FeatureSnapshot {
         ts: futures_values.last().map(|c| c.close_time).unwrap_or(0),
@@ -120,6 +137,7 @@ pub fn build_feature_snapshot(
         supertrend_5m,
         dynamic_structure,
         pullback,
+        market_regime,
         microstructure: Default::default(),
     }
 }
@@ -130,15 +148,15 @@ mod tests {
 
     use super::{
         atr_spike, body_ratio, build_feature_snapshot, build_kline_structure_snapshot,
-        build_pullback_snapshot, build_supertrend_snapshot, build_wave_structure_snapshot,
-        fakeout_rate, rsi, wick_noise, williams_r,
+        build_market_regime_snapshot, build_pullback_snapshot, build_supertrend_snapshot,
+        build_wave_structure_snapshot, fakeout_rate, rsi, wick_noise, williams_r,
     };
     use crate::{
         buffer::rolling::RollingBuffer,
         config::Config,
         types::{
             Candle, KlineStructureBias, KlineStructureSetup, LiveWindowState, MarketDirection,
-            OiPoint, SupertrendSnapshot, WavePattern,
+            MarketRegime, OiPoint, SupertrendSnapshot, WavePattern,
         },
     };
 
@@ -176,6 +194,128 @@ mod tests {
         ];
         let rate = fakeout_rate(&candles, 5, 2, 5);
         assert!(rate > 0.0);
+    }
+
+    #[test]
+    fn market_regime_detects_downside_breakdown_with_chinese_label() {
+        let closes = [
+            100.0, 99.9, 100.1, 100.0, 99.8, 99.9, 100.0, 99.7, 99.9, 99.8, 99.6, 99.4, 99.0, 98.5,
+            97.9, 97.1,
+        ];
+        let candles = closes
+            .iter()
+            .enumerate()
+            .map(|(idx, close)| {
+                candle(
+                    idx as i64 * 60_000,
+                    close + 0.2,
+                    close + 0.4,
+                    close - 0.6,
+                    *close,
+                )
+            })
+            .collect::<Vec<_>>();
+        let supertrend = SupertrendSnapshot {
+            ready: true,
+            direction: MarketDirection::Short,
+            line: Some(99.2),
+            flip_age: Some(3),
+            distance_bps: Some(42.0),
+        };
+
+        let snapshot =
+            build_market_regime_snapshot(&candles, &supertrend, 1.2, 0.2, 0.3, None, None);
+
+        assert_eq!(snapshot.regime, MarketRegime::Breakdown);
+        assert_eq!(snapshot.label_cn(), "向下破位");
+        assert_eq!(snapshot.direction, MarketDirection::Short);
+        assert!(snapshot.confidence >= 70);
+        assert!(
+            snapshot
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("CUSUM向下"))
+        );
+    }
+
+    #[test]
+    fn market_regime_detects_range_high_vol_noise_and_pullback() {
+        let range_candles = (0..36)
+            .map(|idx| {
+                let close = 100.0 + if idx % 2 == 0 { 0.04 } else { -0.04 };
+                candle(
+                    idx as i64 * 60_000,
+                    close - 0.02,
+                    close + 0.02,
+                    close - 0.08,
+                    close,
+                )
+            })
+            .collect::<Vec<_>>();
+        let flat_supertrend = SupertrendSnapshot {
+            ready: true,
+            direction: MarketDirection::Range,
+            line: Some(100.0),
+            flip_age: Some(10),
+            distance_bps: Some(5.0),
+        };
+        let range = build_market_regime_snapshot(
+            &range_candles,
+            &flat_supertrend,
+            1.0,
+            0.2,
+            0.2,
+            None,
+            None,
+        );
+        assert_eq!(range.regime, MarketRegime::Range);
+        assert_eq!(range.label_cn(), "震荡");
+
+        let noise = build_market_regime_snapshot(
+            &range_candles,
+            &flat_supertrend,
+            2.5,
+            0.8,
+            0.8,
+            None,
+            None,
+        );
+        assert_eq!(noise.regime, MarketRegime::HighVolNoise);
+        assert_eq!(noise.label_cn(), "高波动噪音");
+
+        let pullback_candles = [
+            100.0, 99.5, 99.0, 98.4, 97.9, 97.3, 96.8, 96.2, 95.8, 96.2, 96.5,
+        ]
+        .iter()
+        .enumerate()
+        .map(|(idx, close)| {
+            candle(
+                idx as i64 * 60_000,
+                close + 0.1,
+                close + 0.2,
+                close - 0.3,
+                *close,
+            )
+        })
+        .collect::<Vec<_>>();
+        let short_supertrend = SupertrendSnapshot {
+            ready: true,
+            direction: MarketDirection::Short,
+            line: Some(96.7),
+            flip_age: Some(7),
+            distance_bps: Some(12.0),
+        };
+        let pullback = build_market_regime_snapshot(
+            &pullback_candles,
+            &short_supertrend,
+            1.1,
+            0.3,
+            0.3,
+            None,
+            None,
+        );
+        assert_eq!(pullback.regime, MarketRegime::Pullback);
+        assert_eq!(pullback.label_cn(), "破位回抽");
     }
 
     #[test]

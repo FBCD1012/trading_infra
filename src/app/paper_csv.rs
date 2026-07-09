@@ -1,12 +1,6 @@
-use std::{
-    fs::{File, OpenOptions},
-    io::{BufRead, BufReader, Write},
-    path::PathBuf,
-};
+use std::path::PathBuf;
 
-use anyhow::Context;
-use chrono::Utc;
-use tracing::warn;
+use super::csv_writer::{CsvHeaderPolicy, append_csv_row};
 
 #[derive(Debug, Clone)]
 pub(super) struct AlphaPaperSettlementCsvRow {
@@ -18,9 +12,21 @@ pub(super) struct AlphaPaperSettlementCsvRow {
     pub(super) score: u32,
     pub(super) entry_price: f64,
     pub(super) settle_price: f64,
+    pub(super) best_price: f64,
+    pub(super) worst_price: f64,
     pub(super) return_bps: f64,
+    pub(super) mfe_bps: f64,
+    pub(super) mae_bps: f64,
+    pub(super) mfe_r: f64,
+    pub(super) mae_r: f64,
+    pub(super) time_to_mfe_sec: Option<i64>,
+    pub(super) time_to_mae_sec: Option<i64>,
     pub(super) outcome: String,
     pub(super) win: bool,
+    pub(super) loss_category: String,
+    pub(super) market_regime_label: String,
+    pub(super) market_regime_confidence: u32,
+    pub(super) market_regime_direction: String,
     pub(super) scan_minute: u32,
     pub(super) expectancy_r: f64,
     pub(super) win_rate_at_signal: f64,
@@ -59,20 +65,6 @@ pub(super) fn append_alpha_paper_settlement_csv(
     path: PathBuf,
     row: &AlphaPaperSettlementCsvRow,
 ) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-    ensure_alpha_paper_csv_schema(&path)?;
-    let needs_header = path.metadata().map(|meta| meta.len() == 0).unwrap_or(true);
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .with_context(|| format!("failed to open {}", path.display()))?;
-    if needs_header {
-        writeln!(file, "{ALPHA_PAPER_CSV_HEADER}")?;
-    }
     let fields = vec![
         row.signal_time.clone(),
         row.settle_time.clone(),
@@ -82,9 +74,25 @@ pub(super) fn append_alpha_paper_settlement_csv(
         row.score.to_string(),
         format!("{:.2}", row.entry_price),
         format!("{:.2}", row.settle_price),
+        format!("{:.2}", row.best_price),
+        format!("{:.2}", row.worst_price),
         format!("{:.4}", row.return_bps),
+        format!("{:.4}", row.mfe_bps),
+        format!("{:.4}", row.mae_bps),
+        format!("{:.6}", row.mfe_r),
+        format!("{:.6}", row.mae_r),
+        row.time_to_mfe_sec
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+        row.time_to_mae_sec
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
         row.outcome.clone(),
         row.win.to_string(),
+        row.loss_category.clone(),
+        row.market_regime_label.clone(),
+        row.market_regime_confidence.to_string(),
+        row.market_regime_direction.clone(),
         row.scan_minute.to_string(),
         format!("{:.6}", row.expectancy_r),
         format!("{:.6}", row.win_rate_at_signal),
@@ -122,53 +130,12 @@ pub(super) fn append_alpha_paper_settlement_csv(
         row.cumulative_wins.to_string(),
         format!("{:.6}", row.cumulative_win_rate),
     ];
-    writeln!(
-        file,
-        "{}",
-        fields
-            .iter()
-            .map(|field| csv_escape(field))
-            .collect::<Vec<_>>()
-            .join(",")
-    )?;
-    Ok(())
+    append_csv_row(
+        path,
+        ALPHA_PAPER_CSV_HEADER,
+        &fields,
+        CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+    )
 }
 
-const ALPHA_PAPER_CSV_HEADER: &str = "signal_time,settle_time,alpha,direction,grade,score,entry_price,settle_price,return_bps,outcome,win,scan_minute,expectancy_r,win_rate_at_signal,risk_bps,payout_r,max_hold_minutes,kline_time,liquidity_time,liquidity_age_ms_at_signal,period,period_start_time,period_end_time,entry_reason,decision_reasons,signal_reasons,alpha_blockers,liquidity_confirmed,liquidity_blockers,data_health,kline_structure,kline_quality_score,kline_position_in_range,supertrend_1m,supertrend_5m,pullback_summary,liquidity_summary,feature_snapshot_json,alpha_candidates_json,liquidity_snapshot_json,cumulative_samples,cumulative_wins,cumulative_win_rate";
-
-fn ensure_alpha_paper_csv_schema(path: &PathBuf) -> anyhow::Result<()> {
-    if !path.exists() || path.metadata().map(|meta| meta.len() == 0).unwrap_or(true) {
-        return Ok(());
-    }
-    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-    let mut reader = BufReader::new(file);
-    let mut first_line = String::new();
-    reader.read_line(&mut first_line)?;
-    let first_line = first_line.trim_end_matches(['\r', '\n']);
-    if first_line == ALPHA_PAPER_CSV_HEADER {
-        return Ok(());
-    }
-
-    let legacy_path =
-        path.with_extension(format!("legacy.{}.csv", Utc::now().format("%Y%m%d%H%M%S")));
-    std::fs::rename(path, &legacy_path).with_context(|| {
-        format!(
-            "failed to rotate incompatible alpha paper csv {} to {}",
-            path.display(),
-            legacy_path.display()
-        )
-    })?;
-    warn!(
-        "rotated incompatible alpha paper csv to {} before writing detailed schema",
-        legacy_path.display()
-    );
-    Ok(())
-}
-
-fn csv_escape(value: &str) -> String {
-    if value.contains(',') || value.contains('"') || value.contains('\n') {
-        format!("\"{}\"", value.replace('"', "\"\""))
-    } else {
-        value.to_string()
-    }
-}
+const ALPHA_PAPER_CSV_HEADER: &str = "signal_time,settle_time,alpha,direction,grade,score,entry_price,settle_price,best_price,worst_price,return_bps,mfe_bps,mae_bps,mfe_r,mae_r,time_to_mfe_sec,time_to_mae_sec,outcome,win,loss_category,market_regime_label,market_regime_confidence,market_regime_direction,scan_minute,expectancy_r,win_rate_at_signal,risk_bps,payout_r,max_hold_minutes,kline_time,liquidity_time,liquidity_age_ms_at_signal,period,period_start_time,period_end_time,entry_reason,decision_reasons,signal_reasons,alpha_blockers,liquidity_confirmed,liquidity_blockers,data_health,kline_structure,kline_quality_score,kline_position_in_range,supertrend_1m,supertrend_5m,pullback_summary,liquidity_summary,feature_snapshot_json,alpha_candidates_json,liquidity_snapshot_json,cumulative_samples,cumulative_wins,cumulative_win_rate";

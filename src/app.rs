@@ -6,10 +6,12 @@ use crate::{
     strategy::liquidity_link::StrategyLiquidityLink,
     types::{Candle, FundingPoint, LiveWindowState, MarketDecision, OiPoint},
 };
+use chrono::{DateTime, Utc};
 use tokio::time::Duration;
 
 mod alpha_event_tape;
 mod bootstrap;
+mod csv_writer;
 mod display;
 mod liquidation_map;
 mod liquidity_apply;
@@ -19,10 +21,12 @@ mod logging;
 mod market_data;
 mod market_stream;
 mod microstructure;
+mod microstructure_samples;
 mod oi;
 mod paper;
 mod paper_csv;
 mod paper_registration;
+mod recorder;
 mod retail_crowding;
 mod runtime;
 mod scan;
@@ -30,7 +34,10 @@ mod warmup;
 
 use alpha_event_tape::AlphaEventLiquidityTape;
 use liquidation_map::LiquidationZoneTracker;
+use microstructure_samples::MicrostructureSampleCollector;
 use paper::PendingAlphaPaperSettlement;
+use paper::load_pending_alpha_paper_settlements;
+use recorder::RuntimeRecorder;
 use warmup::WarmupStatus;
 #[cfg(test)]
 use warmup::{futures_1m_warmup_required, spot_1m_warmup_required};
@@ -62,7 +69,10 @@ use market_stream::market_stream_urls;
 #[cfg(test)]
 use oi::fetch_open_interest_with_retries;
 #[cfg(test)]
-use paper::{alpha_paper_outcome, format_alpha_paper_terminal_summary};
+use paper::{
+    alpha_paper_outcome, format_alpha_paper_terminal_settlement,
+    format_pending_alpha_paper_restore_summary,
+};
 #[cfg(test)]
 use paper_csv::{AlphaPaperSettlementCsvRow, append_alpha_paper_settlement_csv};
 #[cfg(test)]
@@ -136,12 +146,16 @@ struct App {
     last_scan_key: Option<(i64, u32)>,
     last_idle_display_minute: Option<i64>,
     pending_alpha_paper_settlements: Vec<PendingAlphaPaperSettlement>,
+    alpha_registration_ready_since: Option<DateTime<Utc>>,
     alpha_event_tape: AlphaEventLiquidityTape,
+    microstructure_sample_collector: MicrostructureSampleCollector,
     alpha_paper_settled: usize,
     alpha_paper_wins: usize,
     latest_estimated_liquidation_map: Option<crate::liquidation_map::EstimatedLiquidationMap>,
+    latest_market_regime: crate::types::MarketRegimeSnapshot,
     latest_retail_crowding: Option<crate::observation::retail_crowding::RetailCrowdingSnapshot>,
     retail_crowding_display: retail_crowding::RetailCrowdingDisplayTracker,
+    runtime_recorder: RuntimeRecorder,
     long_liquidation_zone_tracker: LiquidationZoneTracker,
     short_liquidation_zone_tracker: LiquidationZoneTracker,
     quiet_startup: bool,
@@ -150,19 +164,13 @@ struct App {
 impl App {
     fn print_startup_summary(&self) {
         if self.quiet_startup {
-            println!(
-                "策略模式：实时 Alpha；窗口第{}分钟",
-                self.live_window.minute_in_window
-            );
-            println!(
-                "启动历史种子：合约1m={} / 5m={} / 15m={}，现货1m={}，OI={}；决策日志={}",
-                self.futures_1m.len(),
-                self.futures_5m.len(),
-                self.futures_15m.len(),
-                self.spot_1m.len(),
-                self.oi_points.len(),
-                self.config.alert.decision_log_path
-            );
+            println!("{}", format_quiet_startup_summary(self));
+            if let Some(summary) = paper::format_pending_alpha_paper_restore_summary(
+                &self.pending_alpha_paper_settlements,
+                chrono::Utc::now().timestamp_millis(),
+            ) {
+                println!("{summary}");
+            }
             return;
         }
         println!(
@@ -177,9 +185,42 @@ impl App {
             self.config.dry_run
         );
         println!(
-            "[startup] background_window_minutes={:?} log_path={}",
-            self.config.scan_minutes, self.config.alert.decision_log_path
+            "[startup] realtime_alpha_interval_ms={} event_window={}m log_path={}",
+            self.config.alpha.evaluation_interval_ms,
+            self.config.event_window.length,
+            self.config.alert.decision_log_path
         );
+    }
+
+    fn observe_liquidity_snapshot(
+        &mut self,
+        snapshot: &crate::liquidity::service::contracts::LiquidityApiSnapshotV1,
+    ) {
+        self.alpha_event_tape.observe_snapshot(snapshot);
+        self.microstructure_sample_collector
+            .observe_snapshot(snapshot);
+    }
+}
+
+fn format_quiet_startup_summary(app: &App) -> String {
+    let live = label_list_or_dash(&app.config.alpha.live);
+    let paper = label_list_or_dash(&app.config.alpha.paper);
+    let research_count = app.config.alpha.research.len();
+    format!(
+        "策略模式：实时 Alpha | 窗口第{}分钟 | Live={} | Paper={} | Research={} | 决策日志={}",
+        app.live_window.minute_in_window,
+        live,
+        paper,
+        research_count,
+        app.config.alert.decision_log_path
+    )
+}
+
+fn label_list_or_dash(labels: &[String]) -> String {
+    if labels.is_empty() {
+        "-".to_string()
+    } else {
+        labels.join(",")
     }
 }
 
@@ -382,16 +423,20 @@ fn append_warmup_progress_reason(decision: &mut MarketDecision, warmup: Option<&
     if warmup.is_complete() {
         decision
             .reasons
-            .retain(|reason| !reason.starts_with("样本提示："));
+            .retain(|reason| !is_warmup_progress_reason(reason));
         return;
     }
     decision
         .reasons
-        .retain(|reason| !reason.starts_with("样本提示："));
+        .retain(|reason| !is_warmup_progress_reason(reason));
     decision.reasons.push(format!(
-        "样本提示：{}；不阻断实时Alpha",
+        "K线背景提示：{}；仅提示，不阻断实时盘口/Alpha/样本收集",
         warmup.progress_label().replace(", ", "，")
     ));
+}
+
+fn is_warmup_progress_reason(reason: &str) -> bool {
+    reason.starts_with("样本提示：") || reason.starts_with("K线背景提示：")
 }
 
 #[cfg(test)]

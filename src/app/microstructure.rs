@@ -1,4 +1,5 @@
 use crate::{
+    features::engine::enrich_market_regime_with_microstructure,
     liquidity::{
         domain::types::{CvdTrend, DepthPressure, MonitorSnapshot},
         service::contracts::LiquidityApiSnapshotV1,
@@ -11,6 +12,11 @@ pub(super) fn enrich_features_with_realtime_microstructure(
     snapshot: &LiquidityApiSnapshotV1,
 ) {
     features.microstructure = realtime_microstructure_from_liquidity(features, snapshot);
+    enrich_market_regime_with_microstructure(
+        &mut features.market_regime,
+        features.microstructure.cvd_trend,
+        features.microstructure.depth_pressure,
+    );
 }
 
 pub(super) fn realtime_microstructure_from_liquidity(
@@ -170,6 +176,10 @@ mod tests {
                 cvd_delta_60s: -42.0,
                 cvd_trend: CvdTrend::Down,
                 price_volume_relation: PriceVolumeRelation::Divergent,
+                flow_windows: Vec::new(),
+                flow_decay_score: 0.0,
+                multi_window_flow_state:
+                    crate::liquidity::domain::types::MultiWindowFlowState::Unavailable,
             }),
             tick_volume_profile: Some(TickVolumeProfileSnapshot {
                 ready: true,

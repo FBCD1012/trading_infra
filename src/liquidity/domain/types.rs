@@ -240,6 +240,91 @@ pub struct TradeWindowFlow {
     pub net_qty: f64,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum MultiWindowFlowState {
+    Unavailable,
+    ImpulseOnly,
+    EffectiveImpulse,
+    AbsorbedFlow,
+    AbsorptionConfirmed,
+    ContinuationFlow,
+    ValidContinuation,
+    ExhaustedContinuation,
+    LateChaseRisk,
+    MeanReversionRisk,
+}
+
+impl Default for MultiWindowFlowState {
+    fn default() -> Self {
+        Self::Unavailable
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FlowWindowSummary {
+    pub window_secs: u64,
+    pub weight: f64,
+    pub buy_qty: f64,
+    pub sell_qty: f64,
+    pub net_qty: f64,
+    pub aggressor_imbalance: f64,
+    pub price_change_bps: Option<f64>,
+    pub impact_efficiency: Option<f64>,
+    pub price_volume_relation: PriceVolumeRelation,
+}
+
+impl FlowWindowSummary {
+    pub fn new(
+        window_secs: u64,
+        weight: f64,
+        buy_qty: f64,
+        sell_qty: f64,
+        price_change_bps: Option<f64>,
+    ) -> Self {
+        let total_qty = buy_qty + sell_qty;
+        let net_qty = buy_qty - sell_qty;
+        let aggressor_imbalance = if total_qty > f64::EPSILON {
+            net_qty.abs() / total_qty
+        } else {
+            0.0
+        };
+        let impact_efficiency = price_change_bps
+            .filter(|price_change| price_change.is_finite() && total_qty > f64::EPSILON)
+            .map(|price_change| price_change.abs() / total_qty);
+        let price_volume_relation = match price_change_bps {
+            Some(_) if net_qty.abs() <= f64::EPSILON => PriceVolumeRelation::Unavailable,
+            Some(price_change) if price_change.abs() < 1.5 => PriceVolumeRelation::Divergent,
+            Some(price_change) if price_change > 0.0 && net_qty > 0.0 => {
+                PriceVolumeRelation::Consistent
+            }
+            Some(price_change) if price_change < 0.0 && net_qty < 0.0 => {
+                PriceVolumeRelation::Consistent
+            }
+            Some(_) => PriceVolumeRelation::Divergent,
+            None => PriceVolumeRelation::Unavailable,
+        };
+
+        Self {
+            window_secs,
+            weight,
+            buy_qty,
+            sell_qty,
+            net_qty,
+            aggressor_imbalance,
+            price_change_bps,
+            impact_efficiency,
+            price_volume_relation,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MultiWindowFlowProfile {
+    pub windows: Vec<FlowWindowSummary>,
+    pub flow_decay_score: f64,
+    pub state: MultiWindowFlowState,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TradeFlowSummary {
     pub price_change_10s_bps: Option<f64>,
@@ -250,6 +335,12 @@ pub struct TradeFlowSummary {
     pub cvd_delta_60s: f64,
     pub cvd_trend: CvdTrend,
     pub price_volume_relation: PriceVolumeRelation,
+    #[serde(default)]
+    pub flow_windows: Vec<FlowWindowSummary>,
+    #[serde(default)]
+    pub flow_decay_score: f64,
+    #[serde(default)]
+    pub multi_window_flow_state: MultiWindowFlowState,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

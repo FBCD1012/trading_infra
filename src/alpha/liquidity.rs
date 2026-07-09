@@ -1,5 +1,5 @@
 use crate::liquidity::domain::types::{
-    MonitorSnapshot, TickVolumeProfileSnapshot, VolumeProfilePosition,
+    MonitorSnapshot, TickVolumeProfileSnapshot, TradeFlowSummary, VolumeProfilePosition,
 };
 use crate::{
     liquidity::service::contracts::LiquiditySnapshotPayloadV1,
@@ -10,6 +10,9 @@ use crate::{
 };
 
 use super::types::{AlphaLiquidityConfirmation, AlphaRuleId, AlphaSignal};
+
+const ABSORPTION_MIN_DIRECTIONAL_IMBALANCE: f64 = 0.25;
+const ABSORPTION_WEAK_PRICE_IMPACT_BPS: f64 = 1.5;
 
 pub fn confirm_alpha_liquidity(
     signal: &AlphaSignal,
@@ -95,6 +98,12 @@ pub fn confirm_alpha_liquidity(
             }
         }
         MarketDirection::Range => blockers.push("range alpha is not executable".to_string()),
+    }
+    if let Some(blocker) =
+        directional_flow_absorption_blocker(signal.direction, trade_flow, cvd_trend, depth_pressure)
+    {
+        score -= 18;
+        blockers.push(blocker);
     }
     let regional_support = regional_liquidity_support_score(signal.direction, payload);
     if regional_support > 0 {
@@ -196,6 +205,64 @@ fn r2s_st_far_secondary_short_flow_confirmations(
         confirmations += 1;
     }
     confirmations
+}
+
+fn directional_flow_absorption_blocker(
+    direction: MarketDirection,
+    trade_flow: Option<&TradeFlowSummary>,
+    cvd_trend: Option<CvdTrend>,
+    depth_pressure: Option<DepthPressure>,
+) -> Option<String> {
+    let trade_flow = trade_flow?;
+    let price_change_60s_bps = trade_flow.price_change_60s_bps?;
+    let flow = &trade_flow.window_60s;
+    let total_qty = flow.aggressive_buy_qty + flow.aggressive_sell_qty;
+    if !total_qty.is_finite() || total_qty < 1.0 {
+        return None;
+    }
+
+    let directional_imbalance = match direction {
+        MarketDirection::Short => {
+            if cvd_trend != Some(CvdTrend::Down)
+                || depth_pressure != Some(DepthPressure::SellStrengthening)
+            {
+                return None;
+            }
+            (flow.aggressive_sell_qty - flow.aggressive_buy_qty) / total_qty
+        }
+        MarketDirection::Long => {
+            if cvd_trend != Some(CvdTrend::Up)
+                || depth_pressure != Some(DepthPressure::BuyStrengthening)
+            {
+                return None;
+            }
+            (flow.aggressive_buy_qty - flow.aggressive_sell_qty) / total_qty
+        }
+        MarketDirection::Range => return None,
+    };
+    if directional_imbalance < ABSORPTION_MIN_DIRECTIONAL_IMBALANCE {
+        return None;
+    }
+
+    let weak_price_impact = match direction {
+        MarketDirection::Short => price_change_60s_bps > -ABSORPTION_WEAK_PRICE_IMPACT_BPS,
+        MarketDirection::Long => price_change_60s_bps < ABSORPTION_WEAK_PRICE_IMPACT_BPS,
+        MarketDirection::Range => false,
+    };
+    if !weak_price_impact {
+        return None;
+    }
+
+    let label = match direction {
+        MarketDirection::Short => "sell pressure absorbed; weak price impact",
+        MarketDirection::Long => "buy pressure absorbed; weak price impact",
+        MarketDirection::Range => return None,
+    };
+    Some(format!(
+        "{label} (imbalance={:.0}%, price_60s={:+.1}bps)",
+        directional_imbalance * 100.0,
+        price_change_60s_bps
+    ))
 }
 
 fn short_volume_profile_supports_continuation(profile: &TickVolumeProfileSnapshot) -> bool {

@@ -177,7 +177,7 @@ paper_settlement_csv_path() {
   if [[ -n "$configured" ]]; then
     echo "$configured"
   else
-    echo "logs/alpha_paper_settlements.csv"
+    echo "logs/alpha_paper_settlements_microstructure_v2.csv"
   fi
 }
 
@@ -202,9 +202,15 @@ print_existing_module_data() {
   local paper_csv
   local tape_csv
   local tape_summary_csv
+  local time_windows_csv
+  local depth_delta_csv
+  local shadow_queue_csv
   paper_csv="$(paper_settlement_csv_path)"
-  tape_csv="$(config_value_or_default "alpha_event_liquidity_tape_csv_path" "logs/alpha_event_liquidity_tape.csv")"
-  tape_summary_csv="$(config_value_or_default "alpha_event_liquidity_summary_csv_path" "logs/alpha_event_liquidity_summary.csv")"
+  tape_csv="$(config_value_or_default "alpha_event_liquidity_tape_csv_path" "logs/alpha_event_liquidity_tape_microstructure_v2.csv")"
+  tape_summary_csv="$(config_value_or_default "alpha_event_liquidity_summary_csv_path" "logs/alpha_event_liquidity_summary_microstructure_v2.csv")"
+  time_windows_csv="$(config_value_or_default "microstructure_time_windows_csv_path" "logs/microstructure_time_windows_v2.csv")"
+  depth_delta_csv="$(config_value_or_default "depth_delta_tape_csv_path" "logs/depth_delta_tape_v2.csv")"
+  shadow_queue_csv="$(config_value_or_default "shadow_queue_orders_csv_path" "logs/shadow_queue_orders_v2.csv")"
   mkdir -p logs
 
   if ! command -v curl >/dev/null 2>&1; then
@@ -213,6 +219,9 @@ print_existing_module_data() {
       echo "[模块] 纸面结算CSV：${paper_csv}"
       echo "[模块] Alpha事件盘口Tape：${tape_csv}"
       echo "[模块] Alpha事件盘口Summary：${tape_summary_csv}"
+      echo "[模块] 多窗口盘口CSV：${time_windows_csv}"
+      echo "[模块] DepthDelta盘口CSV：${depth_delta_csv}"
+      echo "[模块] ShadowQueue盘口CSV：${shadow_queue_csv}"
     fi
     return 0
   fi
@@ -302,6 +311,9 @@ PY
     echo "[模块] 纸面结算CSV：${paper_csv}"
     echo "[模块] Alpha事件盘口Tape：${tape_csv}"
     echo "[模块] Alpha事件盘口Summary：${tape_summary_csv}"
+    echo "[模块] 多窗口盘口CSV：${time_windows_csv}"
+    echo "[模块] DepthDelta盘口CSV：${depth_delta_csv}"
+    echo "[模块] ShadowQueue盘口CSV：${shadow_queue_csv}"
   fi
   if [[ -s "$paper_csv" ]]; then
     awk -F',' '

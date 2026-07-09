@@ -1,0 +1,567 @@
+use super::helpers::*;
+
+#[test]
+fn alpha_paper_outcome_uses_ten_minute_event_direction() {
+    let long_win = alpha_paper_outcome(MarketDirection::Long, 100.0, 101.0);
+    assert_eq!(long_win.label, "WIN");
+    assert!(long_win.win);
+    assert!((long_win.return_bps - 100.0).abs() < 1e-9);
+
+    let short_win = alpha_paper_outcome(MarketDirection::Short, 100.0, 99.0);
+    assert_eq!(short_win.label, "WIN");
+    assert!(short_win.win);
+    assert!((short_win.return_bps - 100.0).abs() < 1e-9);
+
+    let long_loss = alpha_paper_outcome(MarketDirection::Long, 100.0, 99.0);
+    assert_eq!(long_loss.label, "LOSS");
+    assert!(!long_loss.win);
+    assert!((long_loss.return_bps + 100.0).abs() < 1e-9);
+}
+
+#[test]
+fn append_alpha_paper_settlement_csv_writes_header_and_cumulative_stats() {
+    let path = std::env::temp_dir().join(format!(
+        "alpha_paper_settlements_{}_{}.csv",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let row = AlphaPaperSettlementCsvRow {
+        signal_time: "10:00:00".to_string(),
+        settle_time: "10:10:00".to_string(),
+        alpha: "R2S-HQ".to_string(),
+        direction: "偏空".to_string(),
+        grade: "A".to_string(),
+        score: 88,
+        entry_price: 100.0,
+        settle_price: 99.0,
+        best_price: 98.8,
+        worst_price: 100.4,
+        return_bps: 100.0,
+        mfe_bps: 120.0,
+        mae_bps: -40.0,
+        mfe_r: 10.0,
+        mae_r: -3.333333,
+        time_to_mfe_sec: Some(120),
+        time_to_mae_sec: Some(30),
+        outcome: "WIN".to_string(),
+        win: true,
+        loss_category: "-".to_string(),
+        market_regime_label: "向下破位".to_string(),
+        market_regime_confidence: 82,
+        market_regime_direction: "偏空".to_string(),
+        scan_minute: 3,
+        expectancy_r: 0.24,
+        win_rate_at_signal: 0.69,
+        risk_bps: 12.0,
+        payout_r: 0.8,
+        max_hold_minutes: 10,
+        kline_time: "10:00:00".to_string(),
+        liquidity_time: "10:00:00".to_string(),
+        liquidity_age_ms_at_signal: Some(120),
+        period: "10m".to_string(),
+        period_start_time: "10:00:00".to_string(),
+        period_end_time: "10:10:00".to_string(),
+        entry_reason: "R2S-HQ;35K structure bias short;CVD down".to_string(),
+        decision_reasons: "35K structure bias short | fakeout rate is high".to_string(),
+        signal_reasons: "short pullback confirmed".to_string(),
+        alpha_blockers: "supportive wall confirmation missing".to_string(),
+        liquidity_confirmed: false,
+        liquidity_blockers: "supportive wall confirmation missing".to_string(),
+        data_health: "Ready".to_string(),
+        kline_structure: "Short:ShortContinuation".to_string(),
+        kline_quality_score: 60,
+        kline_position_in_range: Some(-0.24),
+        supertrend_1m: "Short".to_string(),
+        supertrend_5m: "Short".to_string(),
+        pullback_summary: "ema_stack=Short depth=35.50 touchEMA25=true touchST=true reclaimEMA7=false confirmBars=1".to_string(),
+        liquidity_summary: "conf=High exec=true cvd=Down depth=SellStrengthening".to_string(),
+        feature_snapshot_json: "{\"fakeout_rate\":0.5}".to_string(),
+        alpha_candidates_json: "[{\"rule_label\":\"R2S-HQ\"}]".to_string(),
+        liquidity_snapshot_json: "{\"generated_at\":\"2026-06-18T10:00:00Z\"}".to_string(),
+        cumulative_samples: 1,
+        cumulative_wins: 1,
+        cumulative_win_rate: 1.0,
+    };
+
+    append_alpha_paper_settlement_csv(path.clone(), &row).expect("append csv");
+    let contents = fs::read_to_string(&path).expect("read csv");
+    let _ = fs::remove_file(&path);
+
+    assert!(contents.contains("signal_time,settle_time,alpha"));
+    for column in [
+        "best_price",
+        "worst_price",
+        "mfe_bps",
+        "mae_bps",
+        "mfe_r",
+        "mae_r",
+        "time_to_mfe_sec",
+        "time_to_mae_sec",
+        "loss_category",
+        "market_regime_label",
+        "market_regime_confidence",
+        "market_regime_direction",
+    ] {
+        assert!(contents.contains(column), "missing csv column {column}");
+    }
+    assert!(contents.contains("period,period_start_time,period_end_time"));
+    assert!(contents.contains("entry_reason,decision_reasons,signal_reasons"));
+    assert!(
+        contents.contains("feature_snapshot_json,alpha_candidates_json,liquidity_snapshot_json")
+    );
+    assert!(contents.contains("R2S-HQ,偏空,A,88"));
+    assert!(contents.contains("R2S-HQ;35K structure bias short;CVD down"));
+    assert!(contents.contains("10m,10:00:00,10:10:00"));
+    assert!(contents.contains(",1,1,1.000000"));
+}
+
+#[test]
+fn append_alpha_paper_settlement_csv_rotates_incompatible_legacy_header() {
+    let path = std::env::temp_dir().join(format!(
+        "alpha_paper_legacy_{}_{}.csv",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    fs::write(&path, "old_header\nold_value\n").expect("write legacy csv");
+    let row = AlphaPaperSettlementCsvRow {
+        signal_time: "10:00:00".to_string(),
+        settle_time: "10:10:00".to_string(),
+        alpha: "R2S-HQ".to_string(),
+        direction: "偏空".to_string(),
+        grade: "A".to_string(),
+        score: 88,
+        entry_price: 100.0,
+        settle_price: 99.0,
+        best_price: 98.8,
+        worst_price: 100.4,
+        return_bps: 100.0,
+        mfe_bps: 120.0,
+        mae_bps: -40.0,
+        mfe_r: 10.0,
+        mae_r: -3.333333,
+        time_to_mfe_sec: Some(120),
+        time_to_mae_sec: Some(30),
+        outcome: "WIN".to_string(),
+        win: true,
+        loss_category: "-".to_string(),
+        market_regime_label: "向下破位".to_string(),
+        market_regime_confidence: 82,
+        market_regime_direction: "偏空".to_string(),
+        scan_minute: 3,
+        expectancy_r: 0.24,
+        win_rate_at_signal: 0.69,
+        risk_bps: 12.0,
+        payout_r: 0.8,
+        max_hold_minutes: 10,
+        kline_time: "10:00:00".to_string(),
+        liquidity_time: "10:00:00".to_string(),
+        liquidity_age_ms_at_signal: Some(120),
+        period: "10m".to_string(),
+        period_start_time: "10:00:00".to_string(),
+        period_end_time: "10:10:00".to_string(),
+        entry_reason: "reason".to_string(),
+        decision_reasons: "decision".to_string(),
+        signal_reasons: "signal".to_string(),
+        alpha_blockers: "-".to_string(),
+        liquidity_confirmed: true,
+        liquidity_blockers: "-".to_string(),
+        data_health: "Ready".to_string(),
+        kline_structure: "Short:ShortContinuation".to_string(),
+        kline_quality_score: 60,
+        kline_position_in_range: Some(-0.24),
+        supertrend_1m: "Short".to_string(),
+        supertrend_5m: "Short".to_string(),
+        pullback_summary: "pullback".to_string(),
+        liquidity_summary: "liquidity".to_string(),
+        feature_snapshot_json: "{}".to_string(),
+        alpha_candidates_json: "[]".to_string(),
+        liquidity_snapshot_json: "{}".to_string(),
+        cumulative_samples: 1,
+        cumulative_wins: 1,
+        cumulative_win_rate: 1.0,
+    };
+
+    append_alpha_paper_settlement_csv(path.clone(), &row).expect("append csv");
+    let contents = fs::read_to_string(&path).expect("read csv");
+    let _ = fs::remove_file(&path);
+
+    assert!(contents.starts_with("signal_time,settle_time,alpha"));
+    assert!(!contents.contains("old_header"));
+}
+
+#[test]
+fn alpha_registration_freshness_blocks_stale_price_or_liquidity() {
+    let now = Utc::now();
+    let fresh = LiveWindowState {
+        window_open: 62_000.0,
+        current_price: 62_100.0,
+        window_ret: 0.0,
+        window_cross_count: 0,
+        minute_in_window: 2,
+        last_update: now - chrono::Duration::seconds(30),
+        price_last_update: now,
+        price_source: CurrentPriceSource::AggTradeLast,
+        liquidity_last_update: Some(now),
+    };
+    assert!(alpha_registration_freshness_blockers(&fresh).is_empty());
+
+    let stale_price = LiveWindowState {
+        price_last_update: now - chrono::Duration::seconds(3),
+        ..fresh.clone()
+    };
+    assert!(
+        alpha_registration_freshness_blockers(&stale_price)
+            .iter()
+            .any(|reason| reason.contains("价格age="))
+    );
+
+    let stale_liquidity = LiveWindowState {
+        liquidity_last_update: Some(now - chrono::Duration::seconds(3)),
+        ..fresh
+    };
+    assert!(
+        alpha_registration_freshness_blockers(&stale_liquidity)
+            .iter()
+            .any(|reason| reason.contains("盘口age="))
+    );
+}
+
+#[test]
+fn alpha_paper_registration_requires_confirmed_liquidity_without_legacy_35k_hard_gate() {
+    let now = Utc::now();
+    let mut live_window = LiveWindowState {
+        window_open: 62_000.0,
+        current_price: 62_100.0,
+        window_ret: 0.0,
+        window_cross_count: 0,
+        minute_in_window: 2,
+        last_update: now,
+        price_last_update: now,
+        price_source: CurrentPriceSource::AggTradeLast,
+        liquidity_last_update: Some(now),
+    };
+    let mut decision = b_grade_decision();
+    decision.features.kline_structure.position_in_range = Some(1.20);
+    decision.alpha_decision = Some(test_alpha_decision(MarketDirection::Long, true, Vec::new()));
+
+    let blockers = alpha_paper_registration_blockers(&decision, &live_window);
+    assert!(
+        blockers.is_empty(),
+        "35K position is a feature/risk input now, not a paper registration hard gate"
+    );
+
+    decision.features.kline_structure.position_in_range = Some(0.55);
+    decision.alpha_decision = Some(test_alpha_decision(
+        MarketDirection::Long,
+        false,
+        vec!["CVD is counter to long alpha".to_string()],
+    ));
+    live_window.liquidity_last_update = Some(now);
+
+    let blockers = alpha_paper_registration_blockers(&decision, &live_window);
+    assert!(
+        blockers
+            .iter()
+            .any(|reason| reason.contains("盘口确认未通过"))
+    );
+
+    decision.alpha_decision = Some(test_alpha_decision(MarketDirection::Long, true, Vec::new()));
+
+    assert!(alpha_paper_registration_blockers(&decision, &live_window).is_empty());
+
+    let alpha = decision.alpha_decision.as_mut().expect("alpha decision");
+    alpha.signal.expectancy_grade = crate::alpha::AlphaExpectancyGrade::B;
+    let blockers = alpha_paper_registration_blockers(&decision, &live_window);
+    assert!(
+        blockers
+            .iter()
+            .any(|reason| reason.contains("纸面登记仅接受A/S"))
+    );
+}
+
+#[test]
+fn alpha_paper_registration_locks_same_rule_direction_until_settlement() {
+    let now = Utc::now();
+    let live_window = LiveWindowState {
+        window_open: 64_000.0,
+        current_price: 64_000.0,
+        window_ret: 0.0,
+        window_cross_count: 0,
+        minute_in_window: 2,
+        last_update: now,
+        price_last_update: now,
+        price_source: CurrentPriceSource::AggTradeLast,
+        liquidity_last_update: Some(now),
+    };
+    let mut app = test_app_with_live_window(live_window);
+    let mut decision = b_grade_decision();
+    decision.alpha_decision = Some(test_alpha_decision(
+        MarketDirection::Short,
+        true,
+        Vec::new(),
+    ));
+    decision.features.kline_structure.position_in_range = Some(0.40);
+
+    app.register_alpha_paper_sample(&decision);
+
+    app.live_window.current_price = 63_920.0;
+    app.live_window.price_last_update = now + chrono::Duration::minutes(1);
+    app.live_window.liquidity_last_update = Some(app.live_window.price_last_update);
+    app.register_alpha_paper_sample(&decision);
+
+    assert_eq!(app.pending_alpha_paper_settlements.len(), 1);
+    assert_eq!(app.pending_alpha_paper_settlements[0].entry_price, 64_000.0);
+}
+
+#[test]
+fn alpha_paper_registration_waits_for_startup_liquidity_warmup() {
+    let now = Utc::now();
+    let live_window = LiveWindowState {
+        window_open: 64_000.0,
+        current_price: 64_000.0,
+        window_ret: 0.0,
+        window_cross_count: 0,
+        minute_in_window: 2,
+        last_update: now,
+        price_last_update: now,
+        price_source: CurrentPriceSource::AggTradeLast,
+        liquidity_last_update: Some(now),
+    };
+    let mut app = test_app_with_live_window(live_window);
+    app.config.alpha.registration_warmup_secs = 60;
+    let mut decision = b_grade_decision();
+    decision.alpha_decision = Some(test_alpha_decision(
+        MarketDirection::Short,
+        true,
+        Vec::new(),
+    ));
+    decision.features.kline_structure.position_in_range = Some(0.40);
+
+    app.alpha_registration_ready_since = None;
+    assert!(!app.register_alpha_paper_sample(&decision));
+
+    app.alpha_registration_ready_since = Some(now - chrono::Duration::seconds(59));
+    assert!(!app.register_alpha_paper_sample(&decision));
+
+    app.alpha_registration_ready_since = Some(now - chrono::Duration::seconds(60));
+    assert!(app.register_alpha_paper_sample(&decision));
+    assert_eq!(app.pending_alpha_paper_settlements.len(), 1);
+}
+
+#[test]
+fn alpha_paper_pending_settlements_survive_restart_until_due_settlement() {
+    let now = Utc::now();
+    let live_window = LiveWindowState {
+        window_open: 64_000.0,
+        current_price: 64_000.0,
+        window_ret: 0.0,
+        window_cross_count: 0,
+        minute_in_window: 2,
+        last_update: now,
+        price_last_update: now,
+        price_source: CurrentPriceSource::AggTradeLast,
+        liquidity_last_update: Some(now),
+    };
+    let mut app = test_app_with_live_window(live_window);
+    app.config.alpha.restore_pending_on_startup = true;
+    let path = std::env::temp_dir().join(format!(
+        "alpha_paper_restart_{}_{}.csv",
+        std::process::id(),
+        now.timestamp_nanos_opt().unwrap_or_default()
+    ));
+    app.config.alert.alpha_paper_settlement_csv_path = path.to_string_lossy().to_string();
+    let pending_path = pending_alpha_paper_settlements_path(&app.config);
+    let _ = std::fs::remove_file(&pending_path);
+    let _ = std::fs::remove_file(&path);
+
+    let mut decision = b_grade_decision();
+    decision.alpha_decision = Some(test_alpha_decision(
+        MarketDirection::Short,
+        true,
+        Vec::new(),
+    ));
+    decision.features.kline_structure.position_in_range = Some(0.40);
+
+    assert!(app.register_alpha_paper_sample(&decision));
+    assert!(pending_path.exists());
+    let restored = load_pending_alpha_paper_settlements(&app.config);
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].entry_price, 64_000.0);
+
+    let mut restarted_app = test_app_with_live_window(app.live_window.clone());
+    restarted_app.config.alert.alpha_paper_settlement_csv_path = path.to_string_lossy().to_string();
+    restarted_app.pending_alpha_paper_settlements = restored;
+    restarted_app.live_window.current_price = 63_900.0;
+    restarted_app.live_window.price_last_update = now + chrono::Duration::minutes(10);
+    restarted_app
+        .settle_due_alpha_paper_samples()
+        .expect("settle pending paper sample after restart");
+
+    assert!(
+        std::fs::read_to_string(&path)
+            .expect("settlement csv")
+            .contains("WIN")
+    );
+    assert!(!pending_path.exists());
+
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn alpha_paper_pending_restore_can_be_disabled_and_quarantines_file() {
+    let now = Utc::now();
+    let live_window = LiveWindowState {
+        window_open: 64_000.0,
+        current_price: 64_000.0,
+        window_ret: 0.0,
+        window_cross_count: 0,
+        minute_in_window: 2,
+        last_update: now,
+        price_last_update: now,
+        price_source: CurrentPriceSource::AggTradeLast,
+        liquidity_last_update: Some(now),
+    };
+    let mut app = test_app_with_live_window(live_window);
+    let path = std::env::temp_dir().join(format!(
+        "alpha_paper_no_restore_{}_{}.csv",
+        std::process::id(),
+        now.timestamp_nanos_opt().unwrap_or_default()
+    ));
+    app.config.alert.alpha_paper_settlement_csv_path = path.to_string_lossy().to_string();
+    let pending_path = pending_alpha_paper_settlements_path(&app.config);
+    let quarantined_path = disabled_pending_alpha_paper_settlements_path(&pending_path);
+    let _ = std::fs::remove_file(&pending_path);
+    let _ = std::fs::remove_file(&quarantined_path);
+
+    let mut decision = b_grade_decision();
+    decision.alpha_decision = Some(test_alpha_decision(
+        MarketDirection::Short,
+        true,
+        Vec::new(),
+    ));
+    decision.features.kline_structure.position_in_range = Some(0.40);
+
+    assert!(app.register_alpha_paper_sample(&decision));
+    assert!(pending_path.exists());
+
+    app.config.alpha.restore_pending_on_startup = false;
+    let restored = load_pending_alpha_paper_settlements(&app.config);
+
+    assert!(restored.is_empty());
+    assert!(!pending_path.exists());
+    assert!(quarantined_path.exists());
+
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(quarantined_path);
+}
+
+#[test]
+fn alpha_paper_settlement_records_mfe_mae_from_price_path() {
+    let now = Utc::now();
+    let live_window = LiveWindowState {
+        window_open: 64_000.0,
+        current_price: 64_000.0,
+        window_ret: 0.0,
+        window_cross_count: 0,
+        minute_in_window: 2,
+        last_update: now,
+        price_last_update: now,
+        price_source: CurrentPriceSource::AggTradeLast,
+        liquidity_last_update: Some(now),
+    };
+    let mut app = test_app_with_live_window(live_window);
+    let path = std::env::temp_dir().join(format!(
+        "alpha_paper_excursion_{}_{}.csv",
+        std::process::id(),
+        now.timestamp_nanos_opt().unwrap_or_default()
+    ));
+    app.config.alert.alpha_paper_settlement_csv_path = path.to_string_lossy().to_string();
+    let _ = std::fs::remove_file(&path);
+
+    let mut decision = b_grade_decision();
+    decision.alpha_decision = Some(test_alpha_decision(
+        MarketDirection::Short,
+        true,
+        Vec::new(),
+    ));
+    decision.features.kline_structure.position_in_range = Some(0.40);
+
+    assert!(app.register_alpha_paper_sample(&decision));
+
+    app.live_window.current_price = 63_900.0;
+    app.live_window.price_last_update = now + chrono::Duration::minutes(1);
+    app.settle_due_alpha_paper_samples()
+        .expect("update favorable excursion before due");
+
+    app.live_window.current_price = 64_100.0;
+    app.live_window.price_last_update = now + chrono::Duration::minutes(2);
+    app.settle_due_alpha_paper_samples()
+        .expect("update adverse excursion before due");
+
+    app.live_window.current_price = 63_950.0;
+    app.live_window.price_last_update = now + chrono::Duration::minutes(10);
+    app.settle_due_alpha_paper_samples()
+        .expect("settle due paper sample");
+
+    let contents = std::fs::read_to_string(&path).expect("settlement csv");
+    assert!(contents.contains(",63900.00,64100.00,"));
+    assert!(contents.contains(",15.6250,-15.6250,"));
+    assert!(contents.contains(",1.201923,-1.201923,"));
+    assert!(contents.contains(",60,120,"));
+
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn alpha_paper_terminal_settlement_shows_trade_details() {
+    let text = format_alpha_paper_terminal_settlement(
+        "R2S-HQ", "偏空", "WIN", 64_000.0, 63_900.0, 15.6, 20.0, -4.0, "-", 9, 18, 0.5, "08:26:44",
+    );
+
+    assert_eq!(
+        text,
+        "[纸面结算] 08:26:44 | R2S-HQ 偏空 | WIN | 入场=64000.00 | 结算=63900.00 | 收益=+15.6bps | MFE=+20.0bps | MAE=-4.0bps | 累计=9/18 | 胜率=50.0%"
+    );
+    assert!(text.contains("R2S-HQ"));
+    assert!(text.contains("入场=64000.00"));
+    assert!(text.contains("结算=63900.00"));
+    assert!(text.contains("收益=+15.6bps"));
+    assert!(text.contains("MFE=+20.0bps"));
+    assert!(text.contains("MAE=-4.0bps"));
+}
+
+#[test]
+fn pending_alpha_paper_restore_summary_explains_due_samples_after_restart() {
+    let now = Utc::now();
+    let live_window = LiveWindowState {
+        window_open: 64_000.0,
+        current_price: 64_000.0,
+        window_ret: 0.0,
+        window_cross_count: 0,
+        minute_in_window: 2,
+        last_update: now,
+        price_last_update: now,
+        price_source: CurrentPriceSource::AggTradeLast,
+        liquidity_last_update: Some(now),
+    };
+    let mut app = test_app_with_live_window(live_window);
+    let mut decision = b_grade_decision();
+    decision.alpha_decision = Some(test_alpha_decision(
+        MarketDirection::Short,
+        true,
+        Vec::new(),
+    ));
+    decision.features.kline_structure.position_in_range = Some(0.40);
+
+    assert!(app.register_alpha_paper_sample(&decision));
+    let text = format_pending_alpha_paper_restore_summary(
+        &app.pending_alpha_paper_settlements,
+        (now + chrono::Duration::minutes(11)).timestamp_millis(),
+    )
+    .expect("pending restore summary");
+
+    assert!(text.contains("[纸面恢复]"));
+    assert!(text.contains("待结算=1"));
+    assert!(text.contains("已到期=1"));
+    assert!(text.contains("补结算"));
+}

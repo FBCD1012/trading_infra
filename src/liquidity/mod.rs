@@ -2,6 +2,7 @@ pub mod display;
 pub mod domain;
 pub mod engine;
 pub mod levels;
+pub mod microstructure;
 pub mod monitor;
 pub mod orderbook;
 pub mod presentation;

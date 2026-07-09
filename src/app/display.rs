@@ -7,7 +7,7 @@ use crate::{
     config::{AlphaRuleStage, Config},
     liquidity::domain::types::{CurrentPriceSource, DataConfidence},
     state::classifier::{HealthStatus, data_health},
-    types::{DataHealth, LiveWindowState, MarketDecision, MarketDirection},
+    types::{DataHealth, LiveWindowState, MarketDecision, MarketDirection, MarketRegimeSnapshot},
 };
 
 use super::WarmupStatus;
@@ -61,6 +61,7 @@ pub(super) fn format_strategy_heartbeat_cn(
     now: DateTime<Utc>,
     warmup: Option<&WarmupStatus>,
     _estimated_liquidation_map: Option<&crate::liquidation_map::EstimatedLiquidationMap>,
+    market_regime: Option<&MarketRegimeSnapshot>,
 ) -> String {
     let data_health = data_health(config, health, now);
     let kline_age_ms = (now - live_window.last_update).num_milliseconds().max(0);
@@ -73,17 +74,28 @@ pub(super) fn format_strategy_heartbeat_cn(
         .unwrap_or_else(|| "无".to_string());
     let warmup_detail = if warmup.is_some_and(|warmup| !warmup.is_complete()) {
         warmup
-            .map(|warmup| format!(" | 样本={};不阻断", warmup.progress_label()))
-            .unwrap_or_else(|| " | 样本=进度未知;不阻断".to_string())
+            .map(|warmup| {
+                format!(
+                    " | K线背景={};仅提示,不阻断实时盘口/Alpha/样本收集",
+                    warmup.progress_label()
+                )
+            })
+            .unwrap_or_else(|| {
+                " | K线背景=进度未知;仅提示,不阻断实时盘口/Alpha/样本收集".to_string()
+            })
     } else {
         String::new()
     };
+    let regime = market_regime.cloned().unwrap_or_default();
     let heartbeat = format!(
-        "[保活] {} | 策略运行中 | 实时Alpha | 窗口第{}分钟 | 当前价={:.2} | 价格源={} | 数据={}{} | K线age={} | 价格age={} | 盘口age={}",
+        "[保活] {} | 策略运行中 | 实时Alpha | 窗口第{}分钟 | 当前价={:.2} | 价格源={} | 市场={}({}) | 方向={} | 数据={}{} | K线age={} | 价格age={} | 盘口age={}",
         now.with_timezone(&chrono::Local).format("%H:%M:%S"),
         live_window.minute_in_window,
         live_window.current_price,
         format_price_source_compact(live_window.price_source),
+        regime.label_cn(),
+        regime.confidence,
+        cn_direction(regime.direction),
         cn_data_health(data_health),
         warmup_detail,
         format_age_ms(kline_age_ms),
@@ -215,8 +227,20 @@ fn format_alpha_scan_decision_cn(
     };
     let time_sync = format_alpha_time_sync_cn(decision);
     let liquidity_diagnostics = format_liquidity_diagnostics_cn(decision);
+    let regime = &decision.features.market_regime;
+    let regime_reasons = if regime.reasons.is_empty() {
+        "无".to_string()
+    } else {
+        regime
+            .reasons
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("；")
+    };
     format!(
-        "[Alpha结果] 第{}分钟\n机会\n  周期=10m | 方向={} | Alpha={} | 最终={}({}/100) | 结论={}\n评分\n  Alpha={} | 时机={}({}) | 流动性={} | 软因子={:+} | 因子={}\n散户磁吸\n  {} | 下方={} 上方={} | {}\n时机\n  {}\n原始\n  质量={}({}/100) | 期望={:+.3}R\n{}\n执行\n  false | 盘口确认={} | 卡点={}\n{}\n{}",
+        "[Alpha结果] 第{}分钟\n机会\n  周期=10m | 方向={} | Alpha={} | 最终={}({}/100) | 结论={}\n评分\n  Alpha={} | 时机={}({}) | 流动性={} | 软因子={:+} | 因子={}\n市场\n  市场状态={} | 置信度={} | 方向={} | 原因={}\n散户磁吸\n  {} | 下方={} 上方={} | {}\n时机\n  {}\n原始\n  质量={}({}/100) | 期望={:+.3}R\n{}\n执行\n  false | 盘口确认={} | 卡点={}\n{}\n{}",
         decision.scan_minute,
         cn_direction(alpha.signal.direction),
         alpha.signal.rule_label,
@@ -229,6 +253,10 @@ fn format_alpha_scan_decision_cn(
         assessment.liquidity_score,
         assessment.soft_adjustment,
         soft_factors,
+        regime.label_cn(),
+        regime.confidence,
+        cn_direction(regime.direction),
+        regime_reasons,
         assessment.retail_trap.label,
         assessment.retail_trap.lower_long_trap_score,
         assessment.retail_trap.upper_short_trap_score,

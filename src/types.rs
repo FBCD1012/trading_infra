@@ -84,6 +84,64 @@ pub enum MarketDirection {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum MarketRegime {
+    Unknown,
+    TrendDown,
+    TrendUp,
+    Range,
+    Breakdown,
+    Breakout,
+    Pullback,
+    Exhaustion,
+    HighVolNoise,
+}
+
+impl MarketRegime {
+    pub fn label_cn(self) -> &'static str {
+        match self {
+            MarketRegime::Unknown => "未知",
+            MarketRegime::TrendDown => "下跌趋势",
+            MarketRegime::TrendUp => "上涨趋势",
+            MarketRegime::Range => "震荡",
+            MarketRegime::Breakdown => "向下破位",
+            MarketRegime::Breakout => "向上突破",
+            MarketRegime::Pullback => "破位回抽",
+            MarketRegime::Exhaustion => "衰竭",
+            MarketRegime::HighVolNoise => "高波动噪音",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MarketRegimeSnapshot {
+    pub regime: MarketRegime,
+    pub direction: MarketDirection,
+    pub confidence: u32,
+    #[serde(default)]
+    pub change_event: Option<String>,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+}
+
+impl MarketRegimeSnapshot {
+    pub fn label_cn(&self) -> &'static str {
+        self.regime.label_cn()
+    }
+}
+
+impl Default for MarketRegimeSnapshot {
+    fn default() -> Self {
+        Self {
+            regime: MarketRegime::Range,
+            direction: MarketDirection::Range,
+            confidence: 50,
+            change_event: None,
+            reasons: vec!["CUSUM无事件".to_string()],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum KlineStructureBias {
     Long,
     Short,
@@ -407,6 +465,8 @@ pub struct FeatureSnapshot {
     pub dynamic_structure: DynamicStructureSnapshot,
     pub pullback: PullbackSnapshot,
     #[serde(default)]
+    pub market_regime: MarketRegimeSnapshot,
+    #[serde(default)]
     pub microstructure: RealtimeMicrostructureSnapshot,
 }
 
@@ -451,6 +511,7 @@ impl Default for FeatureSnapshot {
             supertrend_5m: SupertrendSnapshot::default(),
             dynamic_structure: DynamicStructureSnapshot::default(),
             pullback: PullbackSnapshot::default(),
+            market_regime: MarketRegimeSnapshot::default(),
             microstructure: RealtimeMicrostructureSnapshot::default(),
         }
     }

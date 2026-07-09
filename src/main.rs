@@ -6,8 +6,10 @@ use trading_system::{
     app,
     backtest::{self, BacktestEntryMode},
     config::Config,
+    daily_report,
+    governance::{self, GovernanceThresholds},
     liquidity::runtime,
-    optimization, ruleset,
+    ops_report, optimization, replay, risk_report, ruleset, slo,
     strategy::liquidity_link::StrategyLiquidityLink,
     trade_sim,
 };
@@ -122,6 +124,84 @@ enum Command {
         cache_dir: PathBuf,
         #[arg(long)]
         refresh_cache: bool,
+    },
+    RiskReport {
+        #[arg(long, default_value = "paper")]
+        source: String,
+        #[arg(long)]
+        path: Option<PathBuf>,
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+    },
+    Governance {
+        #[command(subcommand)]
+        command: GovernanceCommand,
+    },
+    Slo {
+        #[command(subcommand)]
+        command: SloCommand,
+    },
+    Replay {
+        #[command(subcommand)]
+        command: ReplayCommand,
+    },
+    OpsReport {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        paper_csv: Option<PathBuf>,
+        #[arg(long)]
+        slo_dir: Option<PathBuf>,
+    },
+    DailyReport {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        paper_csv: Option<PathBuf>,
+        #[arg(long)]
+        slo_dir: Option<PathBuf>,
+        #[arg(long)]
+        pending_json: Option<PathBuf>,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum GovernanceCommand {
+    Evaluate {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        paper_csv: Option<PathBuf>,
+        #[arg(long)]
+        min_samples: Option<usize>,
+        #[arg(long)]
+        min_win_rate: Option<f64>,
+        #[arg(long)]
+        min_expectancy_r: Option<f64>,
+        #[arg(long)]
+        max_losing_streak: Option<usize>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SloCommand {
+    Report {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        feed: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ReplayCommand {
+    Verify {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        decision_receive_time_ms: i64,
     },
 }
 
@@ -550,6 +630,147 @@ async fn main() -> anyhow::Result<()> {
                 );
             }
         }
+        Command::RiskReport {
+            source,
+            path,
+            config,
+        } => {
+            if source != "paper" {
+                anyhow::bail!("risk-report 当前只支持 --source paper");
+            }
+            let config = Config::load(&config).unwrap_or_default();
+            let path = path
+                .unwrap_or_else(|| PathBuf::from(&config.alert.alpha_paper_settlement_csv_path));
+            let outcomes = risk_report::load_paper_outcomes_from_csv(&path)?;
+            println!("{}", risk_report::format_strategy_risk_report(&outcomes));
+            println!("{}", risk_report::format_r2s_hq_diagnostic_report(&path)?);
+        }
+        Command::Governance { command } => match command {
+            GovernanceCommand::Evaluate {
+                config,
+                paper_csv,
+                min_samples,
+                min_win_rate,
+                min_expectancy_r,
+                max_losing_streak,
+            } => {
+                let config = Config::load(&config).unwrap_or_default();
+                let paper_csv = paper_csv.unwrap_or_else(|| {
+                    PathBuf::from(&config.alert.alpha_paper_settlement_csv_path)
+                });
+                let outcomes = risk_report::load_paper_outcomes_from_csv(&paper_csv)?;
+                let thresholds = GovernanceThresholds {
+                    min_samples: min_samples.unwrap_or(config.governance.min_paper_samples),
+                    min_win_rate: min_win_rate.unwrap_or(config.governance.min_win_rate),
+                    min_expectancy_r: min_expectancy_r
+                        .unwrap_or(config.governance.min_expectancy_r),
+                    max_losing_streak: max_losing_streak
+                        .unwrap_or(config.governance.max_losing_streak),
+                    demote_after_failures: config.governance.demote_after_failures,
+                };
+                let report =
+                    governance::format_governance_evaluation(&config.alpha, &outcomes, &thresholds);
+                println!("{report}");
+            }
+        },
+        Command::Slo { command } => match command {
+            SloCommand::Report { input, feed } => {
+                let observations = slo::load_feed_observations_jsonl(&input)?;
+                let summary = slo::summarize_feed_slo(feed, &observations);
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            }
+        },
+        Command::Replay { command } => match command {
+            ReplayCommand::Verify {
+                input,
+                decision_receive_time_ms,
+            } => {
+                let mut events = replay::load_replay_events_jsonl(&input)?;
+                replay::sort_replay_events(&mut events);
+                replay::verify_no_future_inputs(decision_receive_time_ms, &events)?;
+                println!(
+                    "replay verify ok | events={} | decision_receive_time_ms={}",
+                    events.len(),
+                    decision_receive_time_ms
+                );
+            }
+        },
+        Command::OpsReport {
+            config,
+            paper_csv,
+            slo_dir,
+        } => {
+            let config = Config::load(&config).unwrap_or_default();
+            let paper_csv = paper_csv
+                .unwrap_or_else(|| PathBuf::from(&config.alert.alpha_paper_settlement_csv_path));
+            let slo_dir = slo_dir.unwrap_or_else(|| PathBuf::from(&config.slo.artifacts_dir));
+            let outcomes = risk_report::load_paper_outcomes_from_csv(&paper_csv)?;
+            let slo_summaries = ops_report::load_slo_summaries_from_dir(&slo_dir)?;
+            let thresholds = GovernanceThresholds {
+                min_samples: config.governance.min_paper_samples,
+                min_win_rate: config.governance.min_win_rate,
+                min_expectancy_r: config.governance.min_expectancy_r,
+                max_losing_streak: config.governance.max_losing_streak,
+                demote_after_failures: config.governance.demote_after_failures,
+            };
+            let report = ops_report::build_ops_report(ops_report::OpsReportInput {
+                outcomes,
+                slo_summaries,
+                thresholds,
+            });
+            println!("{}", ops_report::format_ops_report(&report));
+        }
+        Command::DailyReport {
+            config,
+            paper_csv,
+            slo_dir,
+            pending_json,
+            output,
+        } => {
+            let config = Config::load(&config).unwrap_or_default();
+            let paper_csv = paper_csv
+                .unwrap_or_else(|| PathBuf::from(&config.alert.alpha_paper_settlement_csv_path));
+            let slo_dir = slo_dir.unwrap_or_else(|| PathBuf::from(&config.slo.artifacts_dir));
+            let pending_json = pending_json.unwrap_or_else(|| {
+                PathBuf::from(format!(
+                    "{}.pending.json",
+                    config.alert.alpha_paper_settlement_csv_path
+                ))
+            });
+            let now = chrono::Utc::now();
+            let output = output.unwrap_or_else(|| {
+                daily_report::default_daily_report_output_path(
+                    &PathBuf::from(&config.daily_report.artifacts_dir),
+                    now,
+                )
+            });
+            let outcomes = risk_report::load_paper_outcomes_from_csv(&paper_csv)?;
+            let slo_summaries = ops_report::load_slo_summaries_from_dir(&slo_dir)?;
+            let pending_summary = daily_report::PendingSettlementSummary::from_pending_file(
+                &pending_json,
+                now,
+                config.daily_report.pending_overdue_minutes,
+            )?;
+            let thresholds = GovernanceThresholds {
+                min_samples: config.governance.min_paper_samples,
+                min_win_rate: config.governance.min_win_rate,
+                min_expectancy_r: config.governance.min_expectancy_r,
+                max_losing_streak: config.governance.max_losing_streak,
+                demote_after_failures: config.governance.demote_after_failures,
+            };
+            let report = daily_report::build_daily_report(daily_report::DailyReportInput {
+                generated_at: now,
+                outcomes,
+                slo_summaries,
+                thresholds,
+                pending_summary,
+                slo_latency_warn_ms: config.slo.latency_warn_ms,
+                slo_availability_warn: config.slo.availability_warn,
+            });
+            daily_report::write_daily_report_json(&report, &output)?;
+            println!("{}", daily_report::format_daily_report(&report));
+            println!("日报已写入 {}", output.display());
+        }
     }
     Ok(())
 }
@@ -573,8 +794,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        Cli, Command, EntryModeArg, LiquidityOutputMode, RulesetCommand, RulesetValidationMode,
-        validate_liquidity_output_mode,
+        Cli, Command, EntryModeArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand,
+        RulesetCommand, RulesetValidationMode, SloCommand, validate_liquidity_output_mode,
     };
 
     #[test]
@@ -841,6 +1062,165 @@ mod tests {
                 && max_hold == vec![3, 5]
                 && payout_r == 0.8
                 && candidate_jsonl == Some(PathBuf::from("logs/candidates.jsonl"))
+        ));
+    }
+
+    #[test]
+    fn risk_report_accepts_paper_source_and_path() {
+        let cli = Cli::try_parse_from([
+            "trading_system",
+            "risk-report",
+            "--source",
+            "paper",
+            "--path",
+            "logs/alpha_paper_settlements.csv",
+        ])
+        .expect("risk-report should accept paper source");
+
+        assert!(matches!(
+            cli.command,
+            Command::RiskReport {
+                source,
+                path,
+                ..
+            } if source == "paper"
+                && path == Some(PathBuf::from("logs/alpha_paper_settlements.csv"))
+        ));
+    }
+
+    #[test]
+    fn governance_evaluate_accepts_threshold_overrides() {
+        let cli = Cli::try_parse_from([
+            "trading_system",
+            "governance",
+            "evaluate",
+            "--paper-csv",
+            "logs/alpha_paper_settlements.csv",
+            "--min-samples",
+            "80",
+            "--min-win-rate",
+            "0.65",
+            "--min-expectancy-r",
+            "0.12",
+            "--max-losing-streak",
+            "5",
+        ])
+        .expect("governance evaluate should accept thresholds");
+
+        assert!(matches!(
+            cli.command,
+            Command::Governance {
+                command: GovernanceCommand::Evaluate {
+                    paper_csv,
+                    min_samples: Some(80),
+                    min_win_rate,
+                    min_expectancy_r,
+                    max_losing_streak: Some(5),
+                    ..
+                }
+            } if paper_csv == Some(PathBuf::from("logs/alpha_paper_settlements.csv"))
+                && min_win_rate == Some(0.65)
+                && min_expectancy_r == Some(0.12)
+        ));
+    }
+
+    #[test]
+    fn slo_report_accepts_jsonl_input() {
+        let cli = Cli::try_parse_from([
+            "trading_system",
+            "slo",
+            "report",
+            "--input",
+            "artifacts/slo/price.jsonl",
+            "--feed",
+            "price",
+        ])
+        .expect("slo report should accept input and feed");
+
+        assert!(matches!(
+            cli.command,
+            Command::Slo {
+                command: SloCommand::Report { input, feed }
+            } if input == PathBuf::from("artifacts/slo/price.jsonl") && feed == "price"
+        ));
+    }
+
+    #[test]
+    fn replay_verify_accepts_decision_watermark() {
+        let cli = Cli::try_parse_from([
+            "trading_system",
+            "replay",
+            "verify",
+            "--input",
+            "logs/replay/strategy/events.jsonl",
+            "--decision-receive-time-ms",
+            "1234",
+        ])
+        .expect("replay verify should accept input and decision time");
+
+        assert!(matches!(
+            cli.command,
+            Command::Replay {
+                command:
+                    ReplayCommand::Verify {
+                        input,
+                        decision_receive_time_ms: 1234
+                    }
+            } if input == PathBuf::from("logs/replay/strategy/events.jsonl")
+        ));
+    }
+
+    #[test]
+    fn ops_report_accepts_paper_csv_and_slo_dir() {
+        let cli = Cli::try_parse_from([
+            "trading_system",
+            "ops-report",
+            "--paper-csv",
+            "logs/alpha_paper_settlements.csv",
+            "--slo-dir",
+            "artifacts/slo",
+        ])
+        .expect("ops-report should accept paper and slo paths");
+
+        assert!(matches!(
+            cli.command,
+            Command::OpsReport {
+                paper_csv,
+                slo_dir,
+                ..
+            } if paper_csv == Some(PathBuf::from("logs/alpha_paper_settlements.csv"))
+                && slo_dir == Some(PathBuf::from("artifacts/slo"))
+        ));
+    }
+
+    #[test]
+    fn daily_report_accepts_artifact_paths() {
+        let cli = Cli::try_parse_from([
+            "trading_system",
+            "daily-report",
+            "--paper-csv",
+            "logs/alpha_paper_settlements.csv",
+            "--slo-dir",
+            "artifacts/slo",
+            "--pending-json",
+            "logs/alpha_paper_settlements.csv.pending.json",
+            "--output",
+            "artifacts/daily_reports/test.json",
+        ])
+        .expect("daily-report should accept artifact paths");
+
+        assert!(matches!(
+            cli.command,
+            Command::DailyReport {
+                paper_csv,
+                slo_dir,
+                pending_json,
+                output,
+                ..
+            } if paper_csv == Some(PathBuf::from("logs/alpha_paper_settlements.csv"))
+                && slo_dir == Some(PathBuf::from("artifacts/slo"))
+                && pending_json == Some(PathBuf::from("logs/alpha_paper_settlements.csv.pending.json"))
+                && output == Some(PathBuf::from("artifacts/daily_reports/test.json"))
         ));
     }
 }
