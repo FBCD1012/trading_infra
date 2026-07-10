@@ -111,13 +111,17 @@ risk_reporting:
 daily_report:
   artifacts_dir: artifacts/daily_reports
   pending_overdue_minutes: 15
+storage:
+  max_file_bytes: 268435456
+  max_archives: 4
+  research_budget_bytes: 8589934592
 microstructure_samples:
   enabled: true
   interval_secs: 5
   cycle_hours: 5
   depth_behavior_window_secs: [1, 5, 30, 60]
-  depth_delta_tape_max_bytes: 1073741824
-  depth_delta_tape_max_archives: 5
+  depth_delta_tape_max_bytes: 268435456
+  depth_delta_tape_max_archives: 4
   markout_horizons_secs: [30, 60, 180, 300, 600]
 liquidity:
   depth_speed: 100ms

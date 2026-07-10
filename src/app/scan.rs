@@ -121,10 +121,22 @@ impl App {
             &registration_strategy_blockers,
         );
         if should_write_decision_log(&self.config) {
-            append_decision_log(
-                PathBuf::from(&self.config.alert.decision_log_path),
-                &decision,
+            let decision_path = PathBuf::from(&self.config.alert.decision_log_path);
+            let rotated = crate::storage::rotate_compressed_if_needed(
+                &decision_path,
+                crate::storage::StorageRetention {
+                    max_file_bytes: self.config.storage.max_file_bytes,
+                    max_archives: self.config.storage.max_archives,
+                },
             )?;
+            if rotated.is_some() {
+                crate::storage::enforce_managed_storage_budget(
+                    std::path::Path::new("logs"),
+                    self.config.storage.research_budget_bytes.saturating_mul(3) / 4,
+                    std::slice::from_ref(&decision_path),
+                )?;
+            }
+            append_decision_log(decision_path, &decision)?;
         }
         let should_emit_display = should_emit_realtime_display(
             &self.config,

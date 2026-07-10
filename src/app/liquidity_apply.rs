@@ -207,9 +207,11 @@ fn apply_alpha_snapshot_to_decision(
         decision.reasons.push(reason);
     }
     if should_write_alpha_shadow_log(config) {
-        if let Err(err) =
-            append_alpha_shadow_log(PathBuf::from(&config.alert.alpha_shadow_log_path), decision)
-        {
+        if let Err(err) = append_alpha_shadow_log(
+            config,
+            PathBuf::from(&config.alert.alpha_shadow_log_path),
+            decision,
+        ) {
             warn!("failed to append alpha shadow log: {err:#}");
         }
     }

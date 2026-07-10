@@ -1,6 +1,81 @@
 use std::{fs, process::Command};
 
 #[test]
+fn terminal_ui_renders_distinct_state_logos_with_plain_text_fallback() {
+    let states = [
+        "startup", "warmup", "ready", "live", "research", "paper", "degraded",
+    ];
+    let mut outputs = Vec::new();
+    for state in states {
+        let output = Command::new("bash")
+            .args([
+                "-c",
+                &format!("source scripts/lib/terminal_ui.sh; NO_COLOR=1 ui_logo {state}"),
+            ])
+            .output()
+            .expect("state logo should run");
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).expect("logo output utf8");
+        assert!(text.contains(state), "missing state label {state}: {text}");
+        outputs.push(text);
+    }
+    assert_eq!(
+        outputs
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        states.len()
+    );
+
+    let fallback = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; NO_COLOR=1 ui_logo unknown-state",
+        ])
+        .output()
+        .expect("unknown logo state should fall back");
+    assert!(fallback.status.success());
+    assert!(
+        String::from_utf8(fallback.stdout)
+            .expect("fallback output utf8")
+            .contains("unknown-state")
+    );
+}
+
+#[test]
+fn startup_scripts_wire_state_logos_at_runtime_boundaries() {
+    let services = fs::read_to_string("scripts/start_services.sh").unwrap();
+    let fast = fs::read_to_string("scripts/start_alpha_paper_fast.sh").unwrap();
+    let paper = fs::read_to_string("scripts/start_alpha_paper_test.sh").unwrap();
+    let display = fs::read_to_string("scripts/start_strategy_display.sh").unwrap();
+    let edge = fs::read_to_string("scripts/watch_microstructure_edge.sh").unwrap();
+    assert!(services.contains("ui_logo startup"));
+    assert!(services.contains("ui_logo live"));
+    assert!(fast.contains("ui_logo startup"));
+    assert!(paper.contains("ui_logo paper"));
+    assert!(display.contains("ui_logo startup"));
+    assert!(edge.contains("ui_logo research"));
+}
+
+#[test]
+fn research_session_script_has_reuse_and_cleanup_controls() {
+    let status = Command::new("bash")
+        .args(["-n", "scripts/start_research_session.sh"])
+        .status()
+        .expect("research session script should parse");
+    assert!(status.success());
+    let script = fs::read_to_string("scripts/start_research_session.sh")
+        .expect("research session script should exist");
+    assert!(script.contains("v1/liquidity/health"));
+    assert!(script.contains("reuse"));
+    assert!(script.contains("trap cleanup"));
+    assert!(script.contains("WINDOW_HOURS"));
+    assert!(script.contains("SLOT_HOURS"));
+    assert!(script.contains("MIN_SAMPLES"));
+    assert!(script.contains("watch_microstructure_edge.sh"));
+}
+
+#[test]
 fn start_services_script_links_liquidity_service_to_strategy() {
     let script = fs::read_to_string("scripts/start_services.sh")
         .expect("scripts/start_services.sh should exist");
@@ -54,6 +129,46 @@ fn tail_strategy_analysis_script_has_valid_bash_syntax() {
         .expect("bash -n should run");
 
     assert!(status.success());
+}
+
+#[test]
+fn microstructure_edge_watch_script_has_valid_syntax_and_window_defaults() {
+    let status = Command::new("bash")
+        .args(["-n", "scripts/watch_microstructure_edge.sh"])
+        .status()
+        .expect("bash -n should run");
+
+    assert!(status.success());
+    let script = fs::read_to_string("scripts/watch_microstructure_edge.sh")
+        .expect("scripts/watch_microstructure_edge.sh should exist");
+    assert!(
+        script.contains("HEALTH_URL=\"${HEALTH_URL:-http://127.0.0.1:8787/v1/liquidity/health}\"")
+    );
+    assert!(script.contains("SLOT_HOURS=\"${SLOT_HOURS:-4}\""));
+    assert!(script.contains("OFFSET_MAX_MINUTES=\"${OFFSET_MAX_MINUTES:-120}\""));
+    assert!(script.contains("WINDOW_HOURS=\"${WINDOW_HOURS:-2}\""));
+    assert!(script.contains("SETTLEMENT_DELAY_SEC=\"${SETTLEMENT_DELAY_SEC:-600}\""));
+    assert!(script.contains("HEARTBEAT_SEC=\"${HEARTBEAT_SEC:-300}\""));
+    assert!(script.contains("REPORT_BUDGET_BYTES=\"${REPORT_BUDGET_BYTES:-2147483648}\""));
+    assert!(script.contains("MIN_SAMPLES=\"${MIN_SAMPLES:-20}\""));
+    assert!(script.contains("STATE_FILE="));
+    assert!(script.contains("HEALTH_URL="));
+    assert!(script.contains("/v1/liquidity/health"));
+    assert!(script.contains("persist_state"));
+    assert!(script.contains("wait_until"));
+    assert!(script.contains("microstructure-edge"));
+    assert!(script.contains("--schedule-seed"));
+    assert!(script.contains("--slot-start-ms"));
+    assert!(script.contains("--random-offset-minutes"));
+    assert!(script.contains("--window-start-ms"));
+    assert!(script.contains("--window-end-ms"));
+    assert!(script.contains("--settlement-delay-sec"));
+    assert!(script.contains("--finalized-at-ms"));
+    assert!(script.contains("--output-json"));
+    assert!(script.contains("gzip -f \"$output_json\""));
+    assert!(script.contains("prune_compressed_reports"));
+    assert!(!script.contains("--recent-hours"));
+    assert!(!script.contains("--window-hours"));
 }
 
 #[test]

@@ -7,6 +7,7 @@ use crate::{
     alert::telegram::append_liquidity_readiness_log,
     alpha::AlphaDecision,
     config::Config,
+    storage::{StorageRetention, rotate_compressed_if_needed},
     types::{DataHealth, LiquidityReadinessDiagnostics, MarketDecision},
 };
 
@@ -21,6 +22,7 @@ struct AlphaShadowLogRecord<'a> {
 }
 
 pub(super) fn append_alpha_shadow_log(
+    config: &Config,
     path: PathBuf,
     decision: &MarketDecision,
 ) -> anyhow::Result<()> {
@@ -31,6 +33,7 @@ pub(super) fn append_alpha_shadow_log(
         std::fs::create_dir_all(parent)
             .with_context(|| format!("failed to create {}", parent.display()))?;
     }
+    rotate_managed_log(config, &path)?;
     let record = AlphaShadowLogRecord {
         ts: decision.ts,
         scan_minute: decision.scan_minute,
@@ -92,10 +95,20 @@ pub(super) fn append_liquidity_readiness_log_if_enabled(
     diagnostics: &LiquidityReadinessDiagnostics,
 ) -> anyhow::Result<()> {
     if should_write_liquidity_readiness_log(config) {
-        append_liquidity_readiness_log(
-            PathBuf::from(&config.alert.liquidity_readiness_log_path),
-            diagnostics,
-        )?;
+        let path = PathBuf::from(&config.alert.liquidity_readiness_log_path);
+        rotate_managed_log(config, &path)?;
+        append_liquidity_readiness_log(path, diagnostics)?;
     }
+    Ok(())
+}
+
+fn rotate_managed_log(config: &Config, path: &std::path::Path) -> anyhow::Result<()> {
+    rotate_compressed_if_needed(
+        path,
+        StorageRetention {
+            max_file_bytes: config.storage.max_file_bytes,
+            max_archives: config.storage.max_archives,
+        },
+    )?;
     Ok(())
 }

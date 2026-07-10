@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 source scripts/lib/terminal_ui.sh
 
 mkdir -p logs
+ui_logo startup
 log_path="logs/strategy_display_$(date +%Y%m%d_%H%M%S).log"
 bind_addr="127.0.0.1:8787"
 
@@ -40,6 +41,7 @@ if command -v lsof >/dev/null 2>&1; then
   fi
 fi
 
+ui_logo live
 ui_status wait "启动策略显示"
 if [[ "${NO_DISPLAY_LOG:-0}" == "1" ]]; then
   ui_status info "终端日志落盘=关闭"

@@ -1,11 +1,13 @@
 use std::{collections::VecDeque, path::PathBuf};
 
 use chrono::{DateTime, Utc};
+use tracing::warn;
 
 use super::{display::cn_direction, logging::env_flag_enabled};
 use crate::{
     config::Config,
     liquidity::service::contracts::LiquidityApiSnapshotV1,
+    storage::{StorageRetention, rotate_compressed_if_needed},
     types::{MarketDecision, MarketDirection},
 };
 
@@ -33,6 +35,7 @@ pub(super) struct AlphaEventLiquidityTape {
     summary_path: PathBuf,
     microstructure_windows_path: PathBuf,
     shadow_queue_path: PathBuf,
+    retention: StorageRetention,
     history: VecDeque<LiquidityTapePoint>,
     active_events: Vec<AlphaLiquidityEvent>,
     active_shadow_events: Vec<ShadowQueueEvent>,
@@ -48,6 +51,10 @@ impl AlphaEventLiquidityTape {
                 &config.alert.microstructure_time_windows_csv_path,
             ),
             shadow_queue_path: PathBuf::from(&config.alert.shadow_queue_orders_csv_path),
+            retention: StorageRetention {
+                max_file_bytes: config.storage.max_file_bytes,
+                max_archives: config.storage.max_archives,
+            },
             history: VecDeque::new(),
             active_events: Vec::new(),
             active_shadow_events: Vec::new(),
@@ -75,10 +82,12 @@ impl AlphaEventLiquidityTape {
             }
         }
         for row in tape_rows {
-            let _ = append_tape_csv(&self.tape_path, &row);
+            self.rotate_then_append(&self.tape_path, || append_tape_csv(&self.tape_path, &row));
         }
         for row in shadow_rows {
-            let _ = append_shadow_queue_csv(&self.shadow_queue_path, &row);
+            self.rotate_then_append(&self.shadow_queue_path, || {
+                append_shadow_queue_csv(&self.shadow_queue_path, &row)
+            });
         }
         self.flush_completed(Utc::now());
     }
@@ -129,7 +138,9 @@ impl AlphaEventLiquidityTape {
                 alpha.signal.direction,
                 snapshot,
             ) {
-                let _ = append_time_window_csv(&self.microstructure_windows_path, &row);
+                self.rotate_then_append(&self.microstructure_windows_path, || {
+                    append_time_window_csv(&self.microstructure_windows_path, &row)
+                });
             }
         }
         let shadow_event = ShadowQueueEvent::new(
@@ -140,7 +151,9 @@ impl AlphaEventLiquidityTape {
             entry_price,
         );
         for row in shadow_event.initial_rows() {
-            let _ = append_shadow_queue_csv(&self.shadow_queue_path, &row);
+            self.rotate_then_append(&self.shadow_queue_path, || {
+                append_shadow_queue_csv(&self.shadow_queue_path, &row)
+            });
         }
         let mut event = AlphaLiquidityEvent::new(
             event_id,
@@ -163,7 +176,7 @@ impl AlphaEventLiquidityTape {
             })
             .collect::<Vec<_>>();
         for row in pre_rows {
-            let _ = append_tape_csv(&self.tape_path, &row);
+            self.rotate_then_append(&self.tape_path, || append_tape_csv(&self.tape_path, &row));
         }
         self.active_events.push(event);
         self.active_shadow_events.push(shadow_event);
@@ -187,7 +200,22 @@ impl AlphaEventLiquidityTape {
         self.active_shadow_events
             .retain(|event| now_ts < event.end_ts);
         for event in completed {
-            let _ = append_summary_csv(&self.summary_path, &SummaryCsvRow::from_event(&event));
+            let row = SummaryCsvRow::from_event(&event);
+            self.rotate_then_append(&self.summary_path, || {
+                append_summary_csv(&self.summary_path, &row)
+            });
+        }
+    }
+
+    fn rotate_then_append<F>(&self, path: &std::path::Path, append: F)
+    where
+        F: FnOnce() -> anyhow::Result<()>,
+    {
+        if let Err(err) = rotate_compressed_if_needed(path, self.retention).and_then(|_| append()) {
+            warn!(
+                "failed to append managed research log {}: {err:#}",
+                path.display()
+            );
         }
     }
 

@@ -13,6 +13,7 @@ use crate::{
     exchange::binance_ws::MarketStreamMessage,
     replay::{ReplayEventEnvelope, ReplayEventType},
     slo::FeedObservation,
+    storage::{StorageRetention, rotate_compressed_if_needed},
 };
 
 use super::oi::OiRefreshOutcome;
@@ -21,6 +22,7 @@ pub(super) struct RuntimeRecorder {
     replay_path: PathBuf,
     slo_dir: PathBuf,
     sequence: u64,
+    retention: StorageRetention,
 }
 
 impl RuntimeRecorder {
@@ -29,6 +31,10 @@ impl RuntimeRecorder {
             replay_path: PathBuf::from(&config.replay.strategy_dir).join("runtime_events.jsonl"),
             slo_dir: PathBuf::from(&config.slo.artifacts_dir),
             sequence: 0,
+            retention: StorageRetention {
+                max_file_bytes: config.storage.max_file_bytes,
+                max_archives: config.storage.max_archives,
+            },
         }
     }
 
@@ -203,6 +209,9 @@ impl RuntimeRecorder {
     }
 
     fn append_replay_event(&self, event: ReplayEventEnvelope) {
+        if let Err(err) = rotate_compressed_if_needed(&self.replay_path, self.retention) {
+            warn!("failed to rotate runtime replay log: {err:#}");
+        }
         if let Err(err) = append_json_line(&self.replay_path, &event) {
             warn!("failed to append runtime replay event: {err:#}");
         }
@@ -210,6 +219,9 @@ impl RuntimeRecorder {
 
     fn append_slo_observation(&self, feed: &str, observation: FeedObservation) {
         let path = self.slo_dir.join(format!("{feed}.jsonl"));
+        if let Err(err) = rotate_compressed_if_needed(&path, self.retention) {
+            warn!("failed to rotate runtime slo observation for {feed}: {err:#}");
+        }
         if let Err(err) = append_json_line(&path, &observation) {
             warn!("failed to append runtime slo observation for {feed}: {err:#}");
         }

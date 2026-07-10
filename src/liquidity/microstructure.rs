@@ -1,9 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    fs::OpenOptions,
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, fs::OpenOptions, io::Write, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -392,7 +387,13 @@ pub fn append_depth_delta_tape_csv_with_retention(
     rows: &[DepthDeltaTapeRow],
     retention: DepthDeltaTapeRetention,
 ) -> anyhow::Result<()> {
-    rotate_depth_delta_tape_if_needed(path, retention)?;
+    crate::storage::rotate_compressed_if_needed(
+        path,
+        crate::storage::StorageRetention {
+            max_file_bytes: retention.max_bytes,
+            max_archives: retention.max_archives,
+        },
+    )?;
     append_depth_delta_tape_csv_inner(path, rows)
 }
 
@@ -434,38 +435,6 @@ fn append_depth_delta_tape_csv_inner(
         )?;
     }
     Ok(())
-}
-
-fn rotate_depth_delta_tape_if_needed(
-    path: &Path,
-    retention: DepthDeltaTapeRetention,
-) -> anyhow::Result<()> {
-    if retention.max_bytes == 0 || retention.max_archives == 0 {
-        return Ok(());
-    }
-    let Ok(meta) = path.metadata() else {
-        return Ok(());
-    };
-    if meta.len() < retention.max_bytes {
-        return Ok(());
-    }
-    for index in (1..=retention.max_archives).rev() {
-        let archive = depth_delta_archive_path(path, index);
-        if index == retention.max_archives {
-            let _ = std::fs::remove_file(&archive);
-        } else {
-            let next = depth_delta_archive_path(path, index + 1);
-            if archive.exists() {
-                let _ = std::fs::rename(&archive, &next);
-            }
-        }
-    }
-    std::fs::rename(path, depth_delta_archive_path(path, 1))?;
-    Ok(())
-}
-
-fn depth_delta_archive_path(path: &Path, index: usize) -> PathBuf {
-    PathBuf::from(format!("{}.{}", path.display(), index))
 }
 
 #[derive(Debug, Clone, PartialEq)]

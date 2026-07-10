@@ -3,6 +3,8 @@ use std::{collections::BTreeMap, fs, path::Path};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
+use crate::event_contract::{EventContractPayoff, EventOutcome};
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StrategyOutcome {
     pub rule_id: String,
@@ -126,8 +128,9 @@ pub fn load_paper_trade_records_from_csv(path: &Path) -> anyhow::Result<Vec<Pape
     };
     let headers = parse_csv_line(header_line);
     let alpha_idx = required_column(&headers, "alpha")?;
-    let return_bps_idx = required_column(&headers, "return_bps")?;
-    let risk_bps_idx = required_column(&headers, "risk_bps")?;
+    let return_bps_idx = optional_column(&headers, "return_bps");
+    let risk_bps_idx = optional_column(&headers, "risk_bps");
+    let event_result_r_idx = optional_column(&headers, "event_result_r");
     let direction_idx = optional_column(&headers, "direction");
     let scan_minute_idx = optional_column(&headers, "scan_minute");
     let market_regime_label_idx = optional_column(&headers, "market_regime_label");
@@ -143,12 +146,27 @@ pub fn load_paper_trade_records_from_csv(path: &Path) -> anyhow::Result<Vec<Pape
     for line in lines.filter(|line| !line.trim().is_empty()) {
         let fields = parse_csv_line(line);
         let alpha = fields.get(alpha_idx).cloned().unwrap_or_default();
-        let return_bps = parse_f64(fields.get(return_bps_idx));
-        let risk_bps = parse_f64(fields.get(risk_bps_idx));
-        if alpha.is_empty() || risk_bps <= 0.0 {
+        let return_bps = parse_f64_index(&fields, return_bps_idx);
+        let risk_bps = parse_f64_index(&fields, risk_bps_idx);
+        if alpha.is_empty() {
             continue;
         }
-        let result_r = return_bps / risk_bps;
+        let outcome = field_or_default(&fields, outcome_idx);
+        let event_result_r = event_result_r_idx
+            .and_then(|index| fields.get(index))
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite())
+            .or_else(|| {
+                EventOutcome::from_label(&outcome)
+                    .map(|outcome| EventContractPayoff::standard().realized_r(outcome))
+            });
+        let result_r = event_result_r.unwrap_or_else(|| {
+            if risk_bps > 0.0 {
+                return_bps / risk_bps
+            } else {
+                0.0
+            }
+        });
         if result_r.abs() > MAX_ABS_RESULT_R_FOR_RISK_REPORT {
             continue;
         }
@@ -164,7 +182,7 @@ pub fn load_paper_trade_records_from_csv(path: &Path) -> anyhow::Result<Vec<Pape
             result_r,
             mfe_r: parse_f64_index(&fields, mfe_r_idx),
             mae_r: parse_f64_index(&fields, mae_r_idx),
-            outcome: field_or_default(&fields, outcome_idx),
+            outcome,
             loss_category: field_or_default(&fields, loss_category_idx),
             liquidity_summary: field_or_default(&fields, liquidity_summary_idx),
         });

@@ -1,4 +1,8 @@
-use std::{fs, path::Path};
+use std::{
+    fs::{self, OpenOptions},
+    io::Write,
+    path::Path,
+};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -38,6 +42,26 @@ impl FeedObservation {
             dropped_events: 0,
         }
     }
+
+    pub fn dropped(count: u64) -> Self {
+        Self {
+            latency_ms: None,
+            disconnected: true,
+            dropped_events: count,
+        }
+    }
+}
+
+pub fn append_feed_observation_jsonl(
+    artifacts_dir: &Path,
+    feed: &str,
+    observation: FeedObservation,
+) -> anyhow::Result<()> {
+    fs::create_dir_all(artifacts_dir)?;
+    let path = artifacts_dir.join(format!("{feed}.jsonl"));
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "{}", serde_json::to_string(&observation)?)?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -36,6 +36,27 @@ ui_stage() {
   printf '\n'
 }
 
+ui_logo() {
+  local state="${1:-startup}"
+  local title mark code
+  case "$state" in
+    startup) title="startup | SYSTEM STARTUP"; mark="[>>]"; code="1;36" ;;
+    warmup) title="warmup | LIQUIDITY WARMUP"; mark="[..]"; code="1;33" ;;
+    ready) title="ready | MARKET READY"; mark="[OK]"; code="1;32" ;;
+    live) title="live | LIVE ALPHA"; mark="[ON]"; code="1;35" ;;
+    research) title="research | MICROSTRUCTURE RESEARCH"; mark="[R ]"; code="1;34" ;;
+    paper) title="paper | EVENT CONTRACT PAPER"; mark="[P ]"; code="1;36" ;;
+    degraded) title="degraded | DEGRADED MODE"; mark="[!!]"; code="1;31" ;;
+    *) title="$state | TRADING SYSTEM"; mark="[::]"; code="1;36" ;;
+  esac
+  ui_color "$code" "  $mark  +----------------------+"
+  printf '\n'
+  ui_color "$code" "        BTC ALPHA / $title"
+  printf '\n'
+  ui_color "$code" "  $mark  +----------------------+"
+  printf '\n'
+}
+
 ui_banner() {
   local lines=(
     ' ____  _____  ____     _    _     ____  _   _    _'

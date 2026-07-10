@@ -8,7 +8,9 @@ source scripts/lib/terminal_ui.sh
 mkdir -p logs
 env_file="logs/binance_fast_env.sh"
 
+ui_logo startup
 ui_banner
+ui_logo warmup
 ui_status wait "探测 Binance REST/WS 最优端点"
 
 bash scripts/binance_network_probe.sh --export-file "$env_file"
@@ -17,5 +19,6 @@ bash scripts/binance_network_probe.sh --export-file "$env_file"
 source "$env_file"
 
 ui_status ready "网络端点已选择，启动实时 Alpha"
+ui_logo live
 
 exec bash scripts/start_alpha_paper_test.sh "$@"

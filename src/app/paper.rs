@@ -18,6 +18,8 @@ use super::{
 use crate::{
     alpha::{AlphaDecision, AlphaExpectancyGrade, select_best_alpha_decision_for_stage},
     config::AlphaRuleStage,
+    event_contract::{EventContractPayoff, EventOutcome},
+    storage::{StorageRetention, rotate_compressed_if_needed},
     types::{DataHealth, MarketDecision, MarketDirection},
 };
 
@@ -159,6 +161,7 @@ pub(super) struct AlphaPaperOutcome {
     pub(super) label: &'static str,
     pub(super) win: bool,
     pub(super) return_bps: f64,
+    pub(super) event_result_r: f64,
 }
 
 pub(super) fn alpha_paper_outcome(
@@ -182,18 +185,21 @@ pub(super) fn alpha_paper_outcome(
             label: "WIN",
             win: true,
             return_bps,
+            event_result_r: EventContractPayoff::standard().realized_r(EventOutcome::Win),
         }
     } else if return_bps < 0.0 {
         AlphaPaperOutcome {
             label: "LOSS",
             win: false,
             return_bps,
+            event_result_r: EventContractPayoff::standard().realized_r(EventOutcome::Loss),
         }
     } else {
         AlphaPaperOutcome {
             label: "FLAT",
             win: false,
             return_bps,
+            event_result_r: EventContractPayoff::standard().realized_r(EventOutcome::Flat),
         }
     }
 }
@@ -632,6 +638,7 @@ impl App {
                 time_to_mfe_sec: excursion.time_to_mfe_sec,
                 time_to_mae_sec: excursion.time_to_mae_sec,
                 outcome: outcome.label.to_string(),
+                event_result_r: outcome.event_result_r,
                 win: outcome.win,
                 loss_category,
                 market_regime_label: sample.market_regime_label.clone(),
@@ -673,10 +680,15 @@ impl App {
                 cumulative_wins: self.alpha_paper_wins,
                 cumulative_win_rate,
             };
-            append_alpha_paper_settlement_csv(
-                PathBuf::from(&self.config.alert.alpha_paper_settlement_csv_path),
-                &row,
+            let paper_path = PathBuf::from(&self.config.alert.alpha_paper_settlement_csv_path);
+            rotate_compressed_if_needed(
+                &paper_path,
+                StorageRetention {
+                    max_file_bytes: self.config.storage.max_file_bytes,
+                    max_archives: self.config.storage.max_archives,
+                },
             )?;
+            append_alpha_paper_settlement_csv(paper_path, &row)?;
             terminal_settlements.push(format_alpha_paper_terminal_settlement(
                 &row.alpha,
                 &row.direction,

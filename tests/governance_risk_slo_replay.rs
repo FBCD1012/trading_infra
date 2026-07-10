@@ -2,6 +2,7 @@ use trading_system::{
     daily_report::{
         DailyReportInput, PendingSettlementSummary, build_daily_report, write_daily_report_json,
     },
+    event_contract::{EventContractPayoff, EventOutcome},
     governance::{
         AlphaGovernanceDecision, AlphaGovernanceState, GovernanceThresholds, assess_rule_governance,
     },
@@ -20,7 +21,17 @@ use trading_system::{
 use trading_system::ops_report::{OpsReportInput, build_ops_report, format_ops_report};
 
 #[test]
-fn paper_csv_loader_builds_risk_outcomes_from_return_and_risk_bps() {
+fn event_contract_payoff_is_shared_as_positive_point_eight_and_negative_one() {
+    let payoff = EventContractPayoff::standard();
+
+    assert_eq!(payoff.realized_r(EventOutcome::Win), 0.8);
+    assert_eq!(payoff.realized_r(EventOutcome::Loss), -1.0);
+    assert_eq!(payoff.realized_r(EventOutcome::Flat), -1.0);
+    assert!((payoff.expectancy_r(0.5) + 0.1).abs() < 1e-9);
+}
+
+#[test]
+fn paper_csv_loader_uses_realized_event_contract_r() {
     let path = std::env::temp_dir().join(format!(
         "paper_risk_{}_{}.csv",
         std::process::id(),
@@ -29,10 +40,10 @@ fn paper_csv_loader_builds_risk_outcomes_from_return_and_risk_bps() {
     std::fs::write(
         &path,
         concat!(
-            "signal_time,alpha,return_bps,risk_bps,win\n",
-            "10:00:00,R2S-HQ,8.0,10.0,true\n",
-            "10:10:00,R2S-HQ,-10.0,10.0,false\n",
-            "10:20:00,R2S-ST-FAR,\"4.0\",8.0,true\n",
+            "signal_time,alpha,return_bps,risk_bps,outcome,event_result_r,win\n",
+            "10:00:00,R2S-HQ,8.0,10.0,WIN,0.8,true\n",
+            "10:10:00,R2S-HQ,-10.0,10.0,LOSS,-1.0,false\n",
+            "10:20:00,R2S-ST-FAR,\"4.0\",8.0,WIN,0.8,true\n",
         ),
     )
     .expect("write paper csv");
@@ -44,7 +55,7 @@ fn paper_csv_loader_builds_risk_outcomes_from_return_and_risk_bps() {
     assert_eq!(outcomes[1], StrategyOutcome::new("R2S-HQ", -1.0, 0.0, 0.0));
     assert_eq!(
         outcomes[2],
-        StrategyOutcome::new("R2S-ST-FAR", 0.5, 0.0, 0.0)
+        StrategyOutcome::new("R2S-ST-FAR", 0.8, 0.0, 0.0)
     );
 
     let _ = std::fs::remove_file(path);

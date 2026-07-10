@@ -22,6 +22,7 @@ pub(super) struct AlphaPaperSettlementCsvRow {
     pub(super) time_to_mfe_sec: Option<i64>,
     pub(super) time_to_mae_sec: Option<i64>,
     pub(super) outcome: String,
+    pub(super) event_result_r: f64,
     pub(super) win: bool,
     pub(super) loss_category: String,
     pub(super) market_regime_label: String,
@@ -88,6 +89,7 @@ pub(super) fn append_alpha_paper_settlement_csv(
             .map(|value| value.to_string())
             .unwrap_or_default(),
         row.outcome.clone(),
+        format!("{:.6}", row.event_result_r),
         row.win.to_string(),
         row.loss_category.clone(),
         row.market_regime_label.clone(),
@@ -138,4 +140,4 @@ pub(super) fn append_alpha_paper_settlement_csv(
     )
 }
 
-const ALPHA_PAPER_CSV_HEADER: &str = "signal_time,settle_time,alpha,direction,grade,score,entry_price,settle_price,best_price,worst_price,return_bps,mfe_bps,mae_bps,mfe_r,mae_r,time_to_mfe_sec,time_to_mae_sec,outcome,win,loss_category,market_regime_label,market_regime_confidence,market_regime_direction,scan_minute,expectancy_r,win_rate_at_signal,risk_bps,payout_r,max_hold_minutes,kline_time,liquidity_time,liquidity_age_ms_at_signal,period,period_start_time,period_end_time,entry_reason,decision_reasons,signal_reasons,alpha_blockers,liquidity_confirmed,liquidity_blockers,data_health,kline_structure,kline_quality_score,kline_position_in_range,supertrend_1m,supertrend_5m,pullback_summary,liquidity_summary,feature_snapshot_json,alpha_candidates_json,liquidity_snapshot_json,cumulative_samples,cumulative_wins,cumulative_win_rate";
+const ALPHA_PAPER_CSV_HEADER: &str = "signal_time,settle_time,alpha,direction,grade,score,entry_price,settle_price,best_price,worst_price,return_bps,mfe_bps,mae_bps,mfe_r,mae_r,time_to_mfe_sec,time_to_mae_sec,outcome,event_result_r,win,loss_category,market_regime_label,market_regime_confidence,market_regime_direction,scan_minute,expectancy_r,win_rate_at_signal,risk_bps,payout_r,max_hold_minutes,kline_time,liquidity_time,liquidity_age_ms_at_signal,period,period_start_time,period_end_time,entry_reason,decision_reasons,signal_reasons,alpha_blockers,liquidity_confirmed,liquidity_blockers,data_health,kline_structure,kline_quality_score,kline_position_in_range,supertrend_1m,supertrend_5m,pullback_summary,liquidity_summary,feature_snapshot_json,alpha_candidates_json,liquidity_snapshot_json,cumulative_samples,cumulative_wins,cumulative_win_rate";

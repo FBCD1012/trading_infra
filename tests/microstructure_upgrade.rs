@@ -7,6 +7,72 @@ use trading_system::liquidity::{
         classify_depth_delta_levels, classify_multi_window_flow,
     },
 };
+use trading_system::storage::{
+    StorageRetention, enforce_managed_storage_budget, rotate_compressed_if_needed,
+};
+
+#[test]
+fn shared_storage_rotation_compresses_archives_and_preserves_contents() {
+    let suffix = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let path = std::env::temp_dir().join(format!(
+        "shared_storage_rotate_{}_{}.csv",
+        std::process::id(),
+        suffix
+    ));
+    let archive = std::path::PathBuf::from(format!("{}.1.gz", path.display()));
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&archive);
+    std::fs::write(&path, "important research rows\n").expect("seed active file");
+
+    let rotated = rotate_compressed_if_needed(
+        &path,
+        StorageRetention {
+            max_file_bytes: 8,
+            max_archives: 2,
+        },
+    )
+    .expect("rotate compressed file");
+
+    assert_eq!(rotated.as_deref(), Some(archive.as_path()));
+    let output = std::process::Command::new("gzip")
+        .args(["-dc", archive.to_str().expect("archive path")])
+        .output()
+        .expect("read gzip archive");
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "important research rows\n"
+    );
+
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(archive);
+}
+
+#[test]
+fn managed_storage_budget_deletes_archives_but_never_active_files() {
+    let suffix = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let root = std::env::temp_dir().join(format!(
+        "managed_storage_budget_{}_{}",
+        std::process::id(),
+        suffix
+    ));
+    std::fs::create_dir_all(&root).expect("create budget root");
+    let active = root.join("active.csv");
+    let first = root.join("active.csv.1.gz");
+    let second = root.join("active.csv.2.gz");
+    std::fs::write(&active, vec![1_u8; 10]).expect("write active");
+    std::fs::write(&first, vec![2_u8; 20]).expect("write first archive");
+    std::fs::write(&second, vec![3_u8; 20]).expect("write second archive");
+
+    let remaining = enforce_managed_storage_budget(&root, 15, &[active.clone()])
+        .expect("enforce storage budget");
+
+    assert!(active.exists());
+    assert!(!first.exists());
+    assert!(!second.exists());
+    assert_eq!(remaining, 10);
+    let _ = std::fs::remove_dir_all(root);
+}
 
 #[test]
 fn classifies_sell_absorption_when_cvd_down_price_does_not_follow() {
@@ -191,7 +257,7 @@ fn depth_delta_tape_writer_rotates_when_file_reaches_size_limit() {
         std::process::id(),
         suffix
     ));
-    let archive = std::path::PathBuf::from(format!("{}.1", path.display()));
+    let archive = std::path::PathBuf::from(format!("{}.1.gz", path.display()));
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(&archive);
     std::fs::write(&path, "old raw tape that is already too large\n").expect("seed large file");
@@ -222,12 +288,53 @@ fn depth_delta_tape_writer_rotates_when_file_reaches_size_limit() {
     .expect("append rotated depth delta tape");
 
     let current = std::fs::read_to_string(&path).expect("current tape");
-    let archived = std::fs::read_to_string(&archive).expect("archived tape");
+    let archived = std::process::Command::new("gzip")
+        .args(["-dc", archive.to_str().expect("archive path")])
+        .output()
+        .expect("read archived tape");
     assert!(current.contains("ts_ms,side,price"));
     assert!(current.contains("Refill"));
-    assert!(archived.contains("already too large"));
+    assert!(String::from_utf8_lossy(&archived.stdout).contains("already too large"));
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(archive);
+}
+
+#[tokio::test]
+async fn storage_maintenance_compresses_after_enqueue_without_blocking_append() {
+    let suffix = format!(
+        "{}_{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    );
+    let root = std::env::temp_dir().join(format!("storage-maintenance-{suffix}"));
+    let path = root.join("depth.csv");
+    let slo_dir = root.join("slo");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(&path, "old\n").unwrap();
+
+    let (maintenance, worker) = trading_system::storage::StorageMaintenance::start(4);
+    maintenance.enqueue(
+        path.clone(),
+        trading_system::storage::StorageRetention {
+            max_file_bytes: 1,
+            max_archives: 2,
+        },
+        root.clone(),
+        10_000,
+        vec![path.clone()],
+        slo_dir,
+    );
+
+    for _ in 0..50 {
+        if root.join("depth.csv.1.gz").exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(root.join("depth.csv.1.gz").exists());
+    assert!(!root.join("depth.csv.1").exists());
+    worker.abort();
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]

@@ -44,6 +44,7 @@ fn append_alpha_paper_settlement_csv_writes_header_and_cumulative_stats() {
         time_to_mfe_sec: Some(120),
         time_to_mae_sec: Some(30),
         outcome: "WIN".to_string(),
+        event_result_r: 0.8,
         win: true,
         loss_category: "-".to_string(),
         market_regime_label: "向下破位".to_string(),
@@ -101,6 +102,7 @@ fn append_alpha_paper_settlement_csv_writes_header_and_cumulative_stats() {
         "market_regime_label",
         "market_regime_confidence",
         "market_regime_direction",
+        "event_result_r",
     ] {
         assert!(contents.contains(column), "missing csv column {column}");
     }
@@ -142,6 +144,7 @@ fn append_alpha_paper_settlement_csv_rotates_incompatible_legacy_header() {
         time_to_mfe_sec: Some(120),
         time_to_mae_sec: Some(30),
         outcome: "WIN".to_string(),
+        event_result_r: 0.8,
         win: true,
         loss_category: "-".to_string(),
         market_regime_label: "向下破位".to_string(),

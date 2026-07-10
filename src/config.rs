@@ -31,10 +31,44 @@ pub struct Config {
     #[serde(default)]
     pub daily_report: DailyReportConfig,
     #[serde(default)]
+    pub storage: StorageConfig,
+    #[serde(default)]
     pub microstructure_samples: MicrostructureSampleConfig,
     pub liquidity: LiquidityConfig,
     pub health: HealthConfig,
     pub alert: AlertConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageConfig {
+    #[serde(default = "default_storage_max_file_bytes")]
+    pub max_file_bytes: u64,
+    #[serde(default = "default_storage_max_archives")]
+    pub max_archives: usize,
+    #[serde(default = "default_storage_research_budget_bytes")]
+    pub research_budget_bytes: u64,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            max_file_bytes: default_storage_max_file_bytes(),
+            max_archives: default_storage_max_archives(),
+            research_budget_bytes: default_storage_research_budget_bytes(),
+        }
+    }
+}
+
+fn default_storage_max_file_bytes() -> u64 {
+    268_435_456
+}
+
+fn default_storage_max_archives() -> usize {
+    4
+}
+
+fn default_storage_research_budget_bytes() -> u64 {
+    8_589_934_592
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,11 +270,11 @@ fn default_depth_behavior_window_secs() -> Vec<u64> {
 }
 
 fn default_depth_delta_tape_max_bytes() -> u64 {
-    1_073_741_824
+    default_storage_max_file_bytes()
 }
 
 fn default_depth_delta_tape_max_archives() -> usize {
-    5
+    default_storage_max_archives()
 }
 
 fn default_microstructure_markout_horizons_secs() -> Vec<u64> {
@@ -731,6 +765,7 @@ impl Default for Config {
             slo: SloConfig::default(),
             risk_reporting: RiskReportingConfig::default(),
             daily_report: DailyReportConfig::default(),
+            storage: StorageConfig::default(),
             microstructure_samples: MicrostructureSampleConfig::default(),
             liquidity: LiquidityConfig {
                 depth_speed: "100ms".into(),
@@ -942,6 +977,9 @@ mod tests {
     #[test]
     fn governance_replay_slo_and_risk_reporting_have_config_boundaries() {
         let default_config = Config::default();
+        assert_eq!(default_config.storage.max_file_bytes, 268_435_456);
+        assert_eq!(default_config.storage.max_archives, 4);
+        assert_eq!(default_config.storage.research_budget_bytes, 8_589_934_592);
         assert_eq!(
             default_config.governance.state_path,
             "artifacts/governance/alpha_governance_state.json"
@@ -1138,13 +1176,13 @@ mod tests {
             default_config
                 .microstructure_samples
                 .depth_delta_tape_max_bytes,
-            1_073_741_824
+            268_435_456
         );
         assert_eq!(
             default_config
                 .microstructure_samples
                 .depth_delta_tape_max_archives,
-            5
+            4
         );
         assert_eq!(
             default_config.microstructure_samples.markout_horizons_secs,
@@ -1201,13 +1239,13 @@ mod tests {
             sample_config
                 .microstructure_samples
                 .depth_delta_tape_max_bytes,
-            1_073_741_824
+            268_435_456
         );
         assert_eq!(
             sample_config
                 .microstructure_samples
                 .depth_delta_tape_max_archives,
-            5
+            4
         );
         assert_eq!(
             sample_config.microstructure_samples.markout_horizons_secs,

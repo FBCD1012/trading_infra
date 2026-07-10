@@ -41,9 +41,9 @@ use crate::{
     liquidity::{
         domain::types::{DataConfidence, LiquidityMap, OrderBookStatus},
         microstructure::{
-            DepthBehaviorWindowAccumulator, DepthDeltaTapeRetention, DepthDeltaTapeRow, DepthLevel,
-            PriceBucketSide, append_depth_behavior_window_csv,
-            append_depth_delta_tape_csv_with_retention, classify_depth_delta_levels,
+            DepthBehaviorWindowAccumulator, DepthDeltaTapeRow, DepthLevel, PriceBucketSide,
+            append_depth_behavior_window_csv, append_depth_delta_tape_csv,
+            classify_depth_delta_levels,
         },
         monitor::AggTradeSample,
         orderbook::OrderBook,
@@ -216,6 +216,9 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
             LIQUIDATION_STREAM_IDLE_TIMEOUT,
         )),
     ];
+    let (storage_maintenance, storage_maintenance_task) =
+        crate::storage::StorageMaintenance::start(64);
+    tasks.push(storage_maintenance_task);
     if config.liquidity.enable_book_ticker {
         tasks.push(tokio::spawn(run_book_ticker_stream(
             urls.book_ticker,
@@ -263,6 +266,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
 
     let driver_config = config.clone();
     let event_tx_driver = event_tx.clone();
+    let storage_maintenance_driver = storage_maintenance.clone();
     let driver_task = tokio::spawn(async move {
         let mut refresh_tick = time::interval(Duration::from_millis(refresh_ms));
         refresh_tick.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
@@ -305,28 +309,62 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
                                     update_received_at,
                                 );
                                 if !rows.is_empty() {
-                                    let _ = append_depth_delta_tape_csv_with_retention(
-                                        std::path::Path::new(
-                                            &driver_config.alert.depth_delta_tape_csv_path,
-                                        ),
-                                        &rows,
-                                        DepthDeltaTapeRetention {
-                                            max_bytes: driver_config
-                                                .microstructure_samples
-                                                .depth_delta_tape_max_bytes,
-                                            max_archives: driver_config
-                                                .microstructure_samples
-                                                .depth_delta_tape_max_archives,
-                                        },
+                                    let depth_path = std::path::PathBuf::from(
+                                        &driver_config.alert.depth_delta_tape_csv_path,
                                     );
+                                    if let Err(err) = append_depth_delta_tape_csv(
+                                        &depth_path,
+                                        &rows,
+                                    ) {
+                                        warn!("failed to append depth delta tape: {err:#}");
+                                    }
                                     let behavior_rows = state
                                         .depth_behavior_windows
                                         .observe(update_received_at.timestamp_millis(), &rows);
-                                    let _ = append_depth_behavior_window_csv(
-                                        std::path::Path::new(
-                                            &driver_config.alert.depth_behavior_windows_csv_path,
-                                        ),
+                                    let behavior_path = std::path::Path::new(
+                                        &driver_config.alert.depth_behavior_windows_csv_path,
+                                    );
+                                    if let Err(err) = append_depth_behavior_window_csv(
+                                        behavior_path,
                                         &behavior_rows,
+                                    ) {
+                                        warn!("failed to append depth behavior tape: {err:#}");
+                                    }
+                                    storage_maintenance_driver.enqueue(
+                                        depth_path,
+                                        crate::storage::StorageRetention {
+                                            max_file_bytes: driver_config.storage.max_file_bytes,
+                                            max_archives: driver_config.storage.max_archives,
+                                        },
+                                        std::path::PathBuf::from("logs"),
+                                        driver_config.storage.research_budget_bytes.saturating_mul(3) / 4,
+                                        vec![
+                                            std::path::PathBuf::from(
+                                                &driver_config.alert.depth_delta_tape_csv_path,
+                                            ),
+                                            std::path::PathBuf::from(
+                                                &driver_config.alert.depth_behavior_windows_csv_path,
+                                            ),
+                                        ],
+                                        std::path::PathBuf::from(&driver_config.slo.artifacts_dir),
+                                    );
+                                    storage_maintenance_driver.enqueue(
+                                        behavior_path.to_path_buf(),
+                                        crate::storage::StorageRetention {
+                                            max_file_bytes: driver_config.storage.max_file_bytes,
+                                            max_archives: driver_config.storage.max_archives,
+                                        },
+                                        std::path::PathBuf::from("logs"),
+                                        driver_config.storage.research_budget_bytes.saturating_mul(3) / 4,
+                                        vec![
+                                            std::path::PathBuf::from(
+                                                &driver_config.alert.depth_delta_tape_csv_path,
+                                            ),
+                                            std::path::PathBuf::from(
+                                                &driver_config.alert.depth_behavior_windows_csv_path,
+                                            ),
+                                        ],
+                                        std::path::PathBuf::from(&driver_config.slo.artifacts_dir),
                                     );
                                 }
                                 state.last_depth_delta_tape_at = Some(update_received_at);

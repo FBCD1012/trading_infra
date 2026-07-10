@@ -134,6 +134,8 @@ cleanup() {
 
 trap cleanup EXIT INT TERM
 
+ui_logo startup
+
 wait_for_health() {
   if ! command -v curl >/dev/null 2>&1; then
     echo "[等待] 未找到 curl，跳过健康检查"
@@ -141,6 +143,7 @@ wait_for_health() {
   fi
 
   local started_at now elapsed
+  ui_logo warmup
   started_at="$(date +%s)"
   ui_status wait "盘口服务健康检查"
 
@@ -151,6 +154,7 @@ wait_for_health() {
     fi
 
     if ! is_running "$LIQUIDITY_PID"; then
+      ui_logo degraded
       echo "[错误] 盘口服务在就绪前退出" >&2
       return 1
     fi
@@ -158,6 +162,7 @@ wait_for_health() {
     now="$(date +%s)"
     elapsed=$((now - started_at))
     if [[ "$elapsed" -ge "$STARTUP_TIMEOUT_SECS" ]]; then
+      ui_logo degraded
       echo "[错误] 等待盘口服务超过 ${STARTUP_TIMEOUT_SECS}s" >&2
       return 1
     fi
@@ -357,6 +362,8 @@ if [[ "$WAIT_FOR_HEALTH" == "1" ]]; then
   wait_for_health
 fi
 
+ui_logo ready
+
 print_existing_module_data
 
 STRATEGY_ARGS=(run --config "$CONFIG_PATH" --liquidity-snapshot-url "$LIQUIDITY_SNAPSHOT_URL")
@@ -368,6 +375,7 @@ if [[ "$VERBOSE" != "1" ]]; then
 fi
 
 ui_status info "策略=实时Alpha | dry_run=${DRY_RUN}"
+ui_logo live
 RUST_LOG="$RUST_LOG" QUIET_TICKS="$QUIET_TICKS" "$BIN_PATH" "${STRATEGY_ARGS[@]}" &
 STRATEGY_PID=$!
 
