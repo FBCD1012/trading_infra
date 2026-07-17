@@ -3,8 +3,10 @@ use trading_system::{
         CrossMarketAction, CrossMarketInput, CrossMarketState, CrossMarketThresholds,
         FairProbabilityContext, FairProbabilityEstimatorConfig, OrderBookEvidence,
         ProbabilityEstimate, ProbabilityQuality, SettledProbabilityObservation,
-        estimate_fair_probability, evaluate_cross_market_probability,
-        normalize_binary_probability,
+        ConsensusCalibrationConfig, ConsensusCalibrationObservation, DirectionalContractQuote,
+        TargetProbabilityKind, TargetProbabilityPoint, build_raw_ten_minute_consensus,
+        calibrate_market_consensus, estimate_fair_probability,
+        evaluate_cross_market_probability, normalize_binary_probability,
     },
     event_contract::EventContractPayoff,
     types::MarketDirection,
@@ -316,4 +318,170 @@ fn estimator_shrinks_single_perfect_match_away_from_one_hundred_percent() {
     assert_eq!(estimate.independent_samples, 1);
     assert_eq!(estimate.backoff_level, "exact");
     assert!(estimate.up_probability > 0.50 && estimate.up_probability < 0.60);
+}
+
+#[test]
+fn consensus_normalizes_and_time_weights_five_and_fifteen_minute_pairs() {
+    let quotes = vec![
+        DirectionalContractQuote {
+            horizon_secs: 300,
+            remaining_secs: 240,
+            up_probability: 0.68,
+            down_probability: 0.30,
+            probability_change_10s: Some(0.02),
+            probability_change_30s: Some(0.04),
+            fresh: true,
+            spread: 0.02,
+        },
+        DirectionalContractQuote {
+            horizon_secs: 900,
+            remaining_secs: 720,
+            up_probability: 0.59,
+            down_probability: 0.39,
+            probability_change_10s: Some(0.01),
+            probability_change_30s: Some(0.02),
+            fresh: true,
+            spread: 0.01,
+        },
+    ];
+
+    let consensus = build_raw_ten_minute_consensus(&quotes, &[], 63_500.0, 0.05)
+        .expect("aligned consensus");
+
+    assert!(consensus.raw_up_probability > 0.60);
+    assert!(consensus.raw_up_probability < 0.70);
+    assert!(consensus.probability_change_10s.expect("10s") > 0.0);
+    assert!(consensus.quality.fresh);
+    assert!(consensus.quality.horizon_aligned);
+}
+
+#[test]
+fn consensus_ignores_stale_or_wide_directional_contracts() {
+    let quotes = vec![DirectionalContractQuote {
+        horizon_secs: 300,
+        remaining_secs: 240,
+        up_probability: 0.90,
+        down_probability: 0.10,
+        probability_change_10s: None,
+        probability_change_30s: None,
+        fresh: false,
+        spread: 0.01,
+    }];
+    assert!(build_raw_ten_minute_consensus(&quotes, &[], 63_500.0, 0.05).is_none());
+
+    let mut wide = quotes[0].clone();
+    wide.fresh = true;
+    wide.spread = 0.20;
+    assert!(build_raw_ten_minute_consensus(&[wide], &[], 63_500.0, 0.05).is_none());
+}
+
+#[test]
+fn consensus_keeps_terminal_and_touch_target_ladders_separate() {
+    let quotes = vec![DirectionalContractQuote {
+        horizon_secs: 900,
+        remaining_secs: 700,
+        up_probability: 0.60,
+        down_probability: 0.40,
+        probability_change_10s: Some(0.0),
+        probability_change_30s: Some(0.0),
+        fresh: true,
+        spread: 0.01,
+    }];
+    let targets = vec![
+        TargetProbabilityPoint {
+            kind: TargetProbabilityKind::TerminalAbove,
+            strike_price: 64_000.0,
+            yes_probability: 0.48,
+            remaining_secs: 620,
+        },
+        TargetProbabilityPoint {
+            kind: TargetProbabilityKind::TerminalAbove,
+            strike_price: 64_500.0,
+            yes_probability: 0.20,
+            remaining_secs: 620,
+        },
+        TargetProbabilityPoint {
+            kind: TargetProbabilityKind::Touch,
+            strike_price: 65_000.0,
+            yes_probability: 0.27,
+            remaining_secs: 620,
+        },
+    ];
+
+    let consensus = build_raw_ten_minute_consensus(&quotes, &targets, 63_500.0, 0.05)
+        .expect("consensus");
+
+    assert_eq!(consensus.terminal_targets.len(), 2);
+    assert_eq!(consensus.touch_targets.len(), 1);
+    assert!(consensus.terminal_ladder_monotone);
+    assert_eq!(consensus.nearest_upper_target_probability, Some(0.48));
+}
+
+#[test]
+fn consensus_flags_non_monotone_terminal_ladder() {
+    let quotes = vec![DirectionalContractQuote {
+        horizon_secs: 900,
+        remaining_secs: 700,
+        up_probability: 0.60,
+        down_probability: 0.40,
+        probability_change_10s: None,
+        probability_change_30s: None,
+        fresh: true,
+        spread: 0.01,
+    }];
+    let targets = vec![
+        TargetProbabilityPoint {
+            kind: TargetProbabilityKind::TerminalAbove,
+            strike_price: 64_000.0,
+            yes_probability: 0.40,
+            remaining_secs: 620,
+        },
+        TargetProbabilityPoint {
+            kind: TargetProbabilityKind::TerminalAbove,
+            strike_price: 64_500.0,
+            yes_probability: 0.55,
+            remaining_secs: 620,
+        },
+    ];
+
+    let consensus = build_raw_ten_minute_consensus(&quotes, &targets, 63_500.0, 0.05)
+        .expect("consensus");
+    assert!(!consensus.terminal_ladder_monotone);
+}
+
+#[test]
+fn consensus_calibration_uses_only_prior_settled_independent_clusters() {
+    let mut observations = Vec::new();
+    for index in 0..30 {
+        observations.push(ConsensusCalibrationObservation {
+            event_cluster_id: format!("prior-{index}"),
+            settled_ts_ms: 1_000 + index as i64,
+            raw_up_probability: 0.68,
+            up_win: index < 18,
+        });
+    }
+    for index in 0..20 {
+        observations.push(ConsensusCalibrationObservation {
+            event_cluster_id: format!("future-{index}"),
+            settled_ts_ms: 20_000 + index as i64,
+            raw_up_probability: 0.68,
+            up_win: true,
+        });
+    }
+
+    let estimate = calibrate_market_consensus(
+        0.68,
+        &observations,
+        10_000,
+        ConsensusCalibrationConfig {
+            min_independent_samples: 20,
+            probability_bin_width: 0.10,
+            prior_strength: 5.0,
+        },
+    );
+
+    assert!(estimate.ready);
+    assert_eq!(estimate.independent_samples, 30);
+    assert!(estimate.calibrated_up_probability > 0.60);
+    assert!(estimate.calibrated_up_probability < 0.68);
 }

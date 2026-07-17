@@ -16,7 +16,10 @@ pub use assessment::{AlphaFinalAssessment, AlphaFinalGrade, assess_alpha_decisio
 pub use cross_market_probability::{
     CrossMarketAction, CrossMarketDecision, CrossMarketInput, CrossMarketState,
     CrossMarketThresholds, FairProbabilityContext, FairProbabilityEstimatorConfig,
-    OrderBookEvidence, ProbabilityEstimate, ProbabilityQuality, SettledProbabilityObservation,
+    ConsensusCalibrationConfig, ConsensusCalibrationObservation, DirectionalContractQuote,
+    MarketConsensusEstimate, OrderBookEvidence, ProbabilityEstimate, ProbabilityQuality,
+    RawTenMinuteConsensus, SettledProbabilityObservation, TargetProbabilityKind,
+    TargetProbabilityPoint, build_raw_ten_minute_consensus, calibrate_market_consensus,
     estimate_fair_probability, evaluate_cross_market_probability, normalize_binary_probability,
 };
 pub use liquidity::confirm_alpha_liquidity;
