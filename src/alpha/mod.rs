@@ -15,8 +15,9 @@ pub mod types;
 pub use assessment::{AlphaFinalAssessment, AlphaFinalGrade, assess_alpha_decision};
 pub use cross_market_probability::{
     CrossMarketAction, CrossMarketDecision, CrossMarketInput, CrossMarketState,
-    CrossMarketThresholds, OrderBookEvidence, ProbabilityEstimate, ProbabilityQuality,
-    evaluate_cross_market_probability, normalize_binary_probability,
+    CrossMarketThresholds, FairProbabilityContext, FairProbabilityEstimatorConfig,
+    OrderBookEvidence, ProbabilityEstimate, ProbabilityQuality, SettledProbabilityObservation,
+    estimate_fair_probability, evaluate_cross_market_probability, normalize_binary_probability,
 };
 pub use liquidity::confirm_alpha_liquidity;
 pub use metadata::{AlphaRuleMetadata, alpha_rule_metadata};

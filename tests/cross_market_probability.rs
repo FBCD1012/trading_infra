@@ -1,8 +1,10 @@
 use trading_system::{
     alpha::{
         CrossMarketAction, CrossMarketInput, CrossMarketState, CrossMarketThresholds,
-        OrderBookEvidence, ProbabilityEstimate, ProbabilityQuality,
-        evaluate_cross_market_probability, normalize_binary_probability,
+        FairProbabilityContext, FairProbabilityEstimatorConfig, OrderBookEvidence,
+        ProbabilityEstimate, ProbabilityQuality, SettledProbabilityObservation,
+        estimate_fair_probability, evaluate_cross_market_probability,
+        normalize_binary_probability,
     },
     event_contract::EventContractPayoff,
     types::MarketDirection,
@@ -55,6 +57,38 @@ fn input(
         probability_quality: good_quality(),
         fair_probability: ready_estimate(fair_up_probability),
         order_book: confirming_book(book_direction),
+    }
+}
+
+fn observation(
+    cluster: usize,
+    settled_ts_ms: i64,
+    up_win: bool,
+    alpha_rule_id: &str,
+    flow_state: &str,
+) -> SettledProbabilityObservation {
+    SettledProbabilityObservation {
+        event_cluster_id: format!("cluster-{cluster}"),
+        signal_ts_ms: settled_ts_ms - 600_000,
+        settled_ts_ms,
+        up_win,
+        alpha_rule_id: alpha_rule_id.into(),
+        flow_state: flow_state.into(),
+        cvd_trend: "Up".into(),
+        depth_pressure: "BuyStrengthening".into(),
+        vp_position: "NearPoc".into(),
+        market_regime: "TrendUp".into(),
+    }
+}
+
+fn fair_context() -> FairProbabilityContext {
+    FairProbabilityContext {
+        alpha_rule_id: "R2L-HQ-PB-DEEP".into(),
+        flow_state: "ValidContinuation".into(),
+        cvd_trend: "Up".into(),
+        depth_pressure: "BuyStrengthening".into(),
+        vp_position: "NearPoc".into(),
+        market_regime: "TrendUp".into(),
     }
 }
 
@@ -164,4 +198,122 @@ fn rejects_stale_probability_or_non_execution_grade_book() {
         evaluate_cross_market_probability(&degraded, CrossMarketThresholds::default()).state,
         CrossMarketState::NoTrade
     );
+}
+
+#[test]
+fn estimator_excludes_outcomes_not_settled_before_decision_time() {
+    let mut records = Vec::new();
+    for index in 0..20 {
+        records.push(observation(
+            index,
+            1_000_000 + index as i64,
+            index < 12,
+            "R2L-HQ-PB-DEEP",
+            "ValidContinuation",
+        ));
+    }
+    for index in 20..40 {
+        records.push(observation(
+            index,
+            2_000_000 + index as i64,
+            true,
+            "R2L-HQ-PB-DEEP",
+            "ValidContinuation",
+        ));
+    }
+
+    let estimate = estimate_fair_probability(
+        &records,
+        &fair_context(),
+        1_500_000,
+        FairProbabilityEstimatorConfig {
+            min_independent_samples: 10,
+            prior_strength: 0.0,
+        },
+    );
+
+    assert!(estimate.ready);
+    assert_eq!(estimate.independent_samples, 20);
+    assert!((estimate.up_probability - 0.60).abs() < 1e-9);
+}
+
+#[test]
+fn estimator_deduplicates_event_clusters_and_backs_off_from_sparse_exact_group() {
+    let mut records = Vec::new();
+    records.push(observation(
+        0,
+        1_000,
+        true,
+        "R2L-HQ-PB-DEEP",
+        "ValidContinuation",
+    ));
+    records.push(observation(
+        0,
+        1_001,
+        true,
+        "R2L-HQ-PB-DEEP",
+        "ValidContinuation",
+    ));
+    for index in 1..31 {
+        let mut row = observation(
+            index,
+            2_000 + index as i64,
+            index <= 18,
+            "R2L-HQ-PB-DEEP",
+            "ValidContinuation",
+        );
+        row.vp_position = "Other".into();
+        row.market_regime = "Range".into();
+        records.push(row);
+    }
+
+    let estimate = estimate_fair_probability(
+        &records,
+        &fair_context(),
+        10_000,
+        FairProbabilityEstimatorConfig {
+            min_independent_samples: 20,
+            prior_strength: 4.0,
+        },
+    );
+
+    assert!(estimate.ready);
+    assert_eq!(estimate.independent_samples, 31);
+    assert_eq!(estimate.backoff_level, "alpha_flow_cvd_depth");
+    assert!(estimate.up_probability > 0.55 && estimate.up_probability < 0.65);
+}
+
+#[test]
+fn estimator_shrinks_single_perfect_match_away_from_one_hundred_percent() {
+    let mut records = vec![observation(
+        0,
+        1_000,
+        true,
+        "R2L-HQ-PB-DEEP",
+        "ValidContinuation",
+    )];
+    for index in 1..21 {
+        records.push(observation(
+            index,
+            1_000 + index as i64,
+            index % 2 == 0,
+            "OTHER",
+            "Mixed",
+        ));
+    }
+
+    let estimate = estimate_fair_probability(
+        &records,
+        &fair_context(),
+        10_000,
+        FairProbabilityEstimatorConfig {
+            min_independent_samples: 1,
+            prior_strength: 8.0,
+        },
+    );
+
+    assert!(estimate.ready);
+    assert_eq!(estimate.independent_samples, 1);
+    assert_eq!(estimate.backoff_level, "exact");
+    assert!(estimate.up_probability > 0.50 && estimate.up_probability < 0.60);
 }
