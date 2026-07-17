@@ -127,6 +127,7 @@ fn parses_futures_rest_agg_trade_as_latency_feed_event() {
     .expect("REST agg trade should parse");
 
     assert_eq!(event.symbol, "BTCUSDT");
+    assert_eq!(event.aggregate_trade_id, Some(26129));
     assert_eq!(event.event_time, 1_710_000_000_200);
     assert_eq!(event.trade_time, 1_710_000_000_200);
     assert_eq!(event.price, "65670.10");

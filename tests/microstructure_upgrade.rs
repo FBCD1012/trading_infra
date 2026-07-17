@@ -243,7 +243,8 @@ fn depth_delta_tape_writer_records_behavior_labels() {
     append_depth_delta_tape_csv(&path, &rows).expect("write depth delta tape");
 
     let contents = std::fs::read_to_string(&path).expect("depth delta csv");
-    assert!(contents.contains("ts_ms,side,price"));
+    assert!(contents.contains("schema_version,observation_id,symbol,ts_ms"));
+    assert!(contents.contains(",ts_ms,exchange_event_time_ms,"));
     assert!(contents.contains("BidPulling"));
     assert!(contents.contains(",2.500000,1.500000,"));
     let _ = std::fs::remove_file(path);
@@ -262,7 +263,16 @@ fn depth_delta_tape_writer_rotates_when_file_reaches_size_limit() {
     let _ = std::fs::remove_file(&archive);
     std::fs::write(&path, "old raw tape that is already too large\n").expect("seed large file");
     let rows = vec![DepthDeltaTapeRow {
+        schema_version: "depth.v3".to_string(),
+        observation_id: "test:1".to_string(),
+        symbol: "BTCUSDT".to_string(),
         ts_ms: 1_700_000_000_000,
+        exchange_event_time_ms: None,
+        transaction_time_ms: None,
+        received_time_ms: 1_700_000_000_000,
+        first_update_id: 0,
+        final_update_id: 0,
+        previous_final_update_id: None,
         side: PriceBucketSide::Ask,
         price: 101.0,
         old_qty: 1.0,
@@ -292,7 +302,7 @@ fn depth_delta_tape_writer_rotates_when_file_reaches_size_limit() {
         .args(["-dc", archive.to_str().expect("archive path")])
         .output()
         .expect("read archived tape");
-    assert!(current.contains("ts_ms,side,price"));
+    assert!(current.contains("schema_version,observation_id,symbol,ts_ms"));
     assert!(current.contains("Refill"));
     assert!(String::from_utf8_lossy(&archived.stdout).contains("already too large"));
     let _ = std::fs::remove_file(path);
@@ -342,7 +352,16 @@ fn depth_behavior_window_accumulator_emits_compact_behavior_rows() {
     let mut accumulator = DepthBehaviorWindowAccumulator::new(vec![1]);
     let rows = vec![
         DepthDeltaTapeRow {
+            schema_version: "depth.v3".to_string(),
+            observation_id: "test:1".to_string(),
+            symbol: "BTCUSDT".to_string(),
             ts_ms: 1_700_000_000_000,
+            exchange_event_time_ms: None,
+            transaction_time_ms: None,
+            received_time_ms: 1_700_000_000_000,
+            first_update_id: 0,
+            final_update_id: 0,
+            previous_final_update_id: None,
             side: PriceBucketSide::Bid,
             price: 100.0,
             old_qty: 10.0,
@@ -357,7 +376,16 @@ fn depth_behavior_window_accumulator_emits_compact_behavior_rows() {
             behavior: "BidPulling".to_string(),
         },
         DepthDeltaTapeRow {
+            schema_version: "depth.v3".to_string(),
+            observation_id: "test:1".to_string(),
+            symbol: "BTCUSDT".to_string(),
             ts_ms: 1_700_000_000_000,
+            exchange_event_time_ms: None,
+            transaction_time_ms: None,
+            received_time_ms: 1_700_000_000_000,
+            first_update_id: 0,
+            final_update_id: 0,
+            previous_final_update_id: None,
             side: PriceBucketSide::Ask,
             price: 101.0,
             old_qty: 1.0,

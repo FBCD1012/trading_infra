@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 
 use crate::liquidity::{
     domain::types::{CvdTrend, DataConfidence, DepthPressure, VolumeProfilePosition},
-    service::contracts::LiquidityApiSnapshotV1,
+    service::contracts::{AggTradeSnapshot, LiquidityApiSnapshotV1},
 };
 
 #[derive(Debug, Clone)]
@@ -33,6 +33,7 @@ pub(super) struct LiquidityTapePoint {
     pub(super) vp_10m_poc: Option<f64>,
     pub(super) vp_10m_position: String,
     pub(super) vp_10m_delta: Option<f64>,
+    pub(super) recent_agg_trades: Vec<AggTradeSnapshot>,
 }
 
 impl LiquidityTapePoint {
@@ -95,6 +96,7 @@ impl LiquidityTapePoint {
                 .map(|profile| format!("{:?}", profile.current_position))
                 .unwrap_or_else(|| format!("{:?}", VolumeProfilePosition::Unknown)),
             vp_10m_delta: vp_10m.map(|profile| profile.delta_volume),
+            recent_agg_trades: payload.recent_agg_trades.clone(),
         }
     }
 }

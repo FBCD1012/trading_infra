@@ -485,6 +485,8 @@ pub fn parse_futures_agg_trade(
 ) -> anyhow::Result<AggTradeEvent> {
     #[derive(Deserialize)]
     struct FuturesAggTradeResponse {
+        #[serde(rename = "a")]
+        aggregate_trade_id: Option<u64>,
         #[serde(rename = "p")]
         price: String,
         #[serde(rename = "q")]
@@ -499,6 +501,7 @@ pub fn parse_futures_agg_trade(
         serde_json::from_str(text).context("failed to parse futures agg trade")?;
     let response = rows.pop().context("futures agg trade response was empty")?;
     Ok(AggTradeEvent {
+        aggregate_trade_id: response.aggregate_trade_id,
         event_time: response.trade_time,
         symbol: symbol.to_string(),
         price: response.price,

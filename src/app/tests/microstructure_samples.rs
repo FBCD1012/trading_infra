@@ -1,6 +1,30 @@
 use super::helpers::*;
 
 #[test]
+fn app_test_storage_is_isolated_from_workspace_outputs() {
+    let config = isolated_test_config("storage_boundary");
+    let temp_dir = std::env::temp_dir();
+    let output_paths = [
+        config.alert.decision_log_path.as_str(),
+        config.alert.alpha_context_markouts_csv_path.as_str(),
+        config.alert.microstructure_state_samples_csv_path.as_str(),
+        config.alert.microstructure_markouts_csv_path.as_str(),
+        config.slo.artifacts_dir.as_str(),
+        config.replay.strategy_dir.as_str(),
+    ];
+
+    for output_path in output_paths {
+        let path = std::path::Path::new(output_path);
+        assert!(
+            path.starts_with(&temp_dir),
+            "test output escaped temp storage: {}",
+            path.display()
+        );
+        assert!(path.is_absolute(), "test output must be absolute");
+    }
+}
+
+#[test]
 fn microstructure_sample_collector_writes_periodic_rows_in_five_hour_cycles() {
     let now = Utc.timestamp_millis_opt(18_000_000).single().unwrap();
     let path = std::env::temp_dir().join(format!(
@@ -9,7 +33,7 @@ fn microstructure_sample_collector_writes_periodic_rows_in_five_hour_cycles() {
         now.timestamp_millis()
     ));
     let _ = std::fs::remove_file(&path);
-    let mut config = Config::default();
+    let mut config = isolated_test_config("microstructure_samples");
     config.alert.microstructure_state_samples_csv_path = path.to_string_lossy().to_string();
     config.microstructure_samples.interval_secs = 5;
     config.microstructure_samples.cycle_hours = 5;
@@ -28,6 +52,26 @@ fn microstructure_sample_collector_writes_periodic_rows_in_five_hour_cycles() {
     assert_eq!(lines.len(), 3);
     assert!(lines[0].contains("cycle_id"));
     assert!(lines[0].contains("sample_type"));
+    for column in ["research_action", "research_direction", "research_reason"] {
+        assert!(
+            lines[0].contains(column),
+            "missing research column {column}"
+        );
+    }
+    for column in [
+        "schema_version",
+        "run_id",
+        "observation_id",
+        "event_cluster_id",
+        "feature_version",
+        "exchange_event_time_ms",
+        "received_time_ms",
+        "depth_update_id",
+        "missing_feeds",
+    ] {
+        assert!(contents.contains(column), "missing lineage column {column}");
+    }
+    assert!(contents.contains("microstructure.v3"));
     assert!(contents.contains(",periodic,"));
     assert!(contents.contains("19700101T050000Z"));
 
@@ -43,7 +87,7 @@ fn microstructure_sample_collector_writes_event_rows_between_periodic_ticks() {
         now.timestamp_millis()
     ));
     let _ = std::fs::remove_file(&path);
-    let mut config = Config::default();
+    let mut config = isolated_test_config("microstructure_events");
     config.alert.microstructure_state_samples_csv_path = path.to_string_lossy().to_string();
     config.microstructure_samples.interval_secs = 5;
     let mut collector = microstructure_samples::MicrostructureSampleCollector::new(&config);
@@ -93,7 +137,7 @@ fn microstructure_sample_collector_writes_future_markout_rows() {
     let _ = std::fs::remove_file(&markout_path);
     let pending_path = std::path::PathBuf::from(format!("{}.pending.json", markout_path.display()));
     let _ = std::fs::remove_file(&pending_path);
-    let mut config = Config::default();
+    let mut config = isolated_test_config("microstructure_markouts");
     config.alert.microstructure_state_samples_csv_path = sample_path.to_string_lossy().to_string();
     config.alert.microstructure_markouts_csv_path = markout_path.to_string_lossy().to_string();
     config.microstructure_samples.interval_secs = 60;
@@ -116,6 +160,13 @@ fn microstructure_sample_collector_writes_future_markout_rows() {
         "sample_id,sample_time,target_markout_time,actual_markout_time,markout_lag_ms,horizon_sec,signal_role,is_settlement_signal,settlement_horizon_sec"
     ));
     for column in [
+        "schema_version",
+        "run_id",
+        "observation_id",
+        "event_cluster_id",
+        "feature_version",
+        "depth_update_id",
+        "missing_feeds",
         "vp_10m_poc",
         "vp_10m_position",
         "vp_10m_delta",
@@ -123,6 +174,9 @@ fn microstructure_sample_collector_writes_future_markout_rows() {
         "volatility_60s_bps",
         "sample_latency_ms",
         "sample_orderbook_age_ms",
+        "research_action",
+        "research_direction",
+        "research_reason",
     ] {
         assert!(
             contents.contains(column),
@@ -147,7 +201,7 @@ fn microstructure_pending_markouts_survive_collector_restart() {
     for path in [&sample_path, &markout_path, &pending_path] {
         let _ = std::fs::remove_file(path);
     }
-    let mut config = Config::default();
+    let mut config = isolated_test_config("microstructure_pending");
     config.alert.microstructure_state_samples_csv_path = sample_path.to_string_lossy().to_string();
     config.alert.microstructure_markouts_csv_path = markout_path.to_string_lossy().to_string();
     config.microstructure_samples.interval_secs = 60;
@@ -180,6 +234,53 @@ fn microstructure_pending_markouts_survive_collector_restart() {
 }
 
 #[test]
+fn overdue_microstructure_markout_is_dropped_instead_of_settled() {
+    let now = Utc.timestamp_millis_opt(18_000_000).single().unwrap();
+    let suffix = format!("{}_{}", std::process::id(), now.timestamp_millis());
+    let sample_path = std::env::temp_dir().join(format!("late_sample_{suffix}.csv"));
+    let markout_path = std::env::temp_dir().join(format!("late_markout_{suffix}.csv"));
+    let pending_path = std::path::PathBuf::from(format!("{}.pending.json", markout_path.display()));
+    let slo_dir = std::env::temp_dir().join(format!("late_markout_slo_{suffix}"));
+    for path in [&sample_path, &markout_path, &pending_path] {
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = std::fs::remove_dir_all(&slo_dir);
+
+    let mut config = isolated_test_config("late_microstructure_markout");
+    config.alert.microstructure_state_samples_csv_path = sample_path.to_string_lossy().to_string();
+    config.alert.microstructure_markouts_csv_path = markout_path.to_string_lossy().to_string();
+    config.slo.artifacts_dir = slo_dir.to_string_lossy().to_string();
+    config.microstructure_samples.interval_secs = 60;
+    config.microstructure_samples.markout_horizons_secs = vec![30];
+    config.microstructure_samples.max_markout_lag_ms = 5_000;
+    let mut collector = microstructure_samples::MicrostructureSampleCollector::new(&config);
+    let mut snapshot = high_confidence_liquidity_snapshot_with_entry_at(100.0);
+
+    snapshot.generated_at = now;
+    collector.observe_snapshot(&snapshot);
+    snapshot.generated_at = now + chrono::Duration::seconds(36);
+    snapshot.snapshot.liquidity_map.current_price = 101.0;
+    collector.observe_snapshot(&snapshot);
+
+    assert!(
+        !markout_path.exists(),
+        "late price must not create a settlement"
+    );
+    assert!(
+        !pending_path.exists(),
+        "expired pending markout must be removed"
+    );
+    let observations = crate::slo::load_feed_observations_jsonl(
+        &slo_dir.join("microstructure_markout_timeliness.jsonl"),
+    )
+    .expect("late markout SLO");
+    assert_eq!(observations, vec![crate::slo::FeedObservation::dropped(1)]);
+
+    let _ = std::fs::remove_file(sample_path);
+    let _ = std::fs::remove_dir_all(slo_dir);
+}
+
+#[test]
 fn microstructure_write_failure_is_recorded_as_storage_slo() {
     let now = Utc.timestamp_millis_opt(18_000_000).single().unwrap();
     let suffix = format!("{}_{}", std::process::id(), now.timestamp_millis());
@@ -188,7 +289,7 @@ fn microstructure_write_failure_is_recorded_as_storage_slo() {
     let slo_dir = std::env::temp_dir().join(format!("write_slo_{suffix}"));
     let _ = std::fs::create_dir_all(&invalid_sample_path);
     let _ = std::fs::remove_dir_all(&slo_dir);
-    let mut config = Config::default();
+    let mut config = isolated_test_config("microstructure_lineage");
     config.alert.microstructure_state_samples_csv_path =
         invalid_sample_path.to_string_lossy().to_string();
     config.alert.microstructure_markouts_csv_path = markout_path.to_string_lossy().to_string();
@@ -224,7 +325,7 @@ fn failed_markout_write_stays_pending_and_retries_on_next_snapshot() {
     let _ = std::fs::remove_dir_all(&markout_path);
     let _ = std::fs::remove_dir_all(&slo_dir);
 
-    let mut config = Config::default();
+    let mut config = isolated_test_config("microstructure_depth_behavior");
     config.alert.microstructure_state_samples_csv_path = sample_path.to_string_lossy().to_string();
     config.alert.microstructure_markouts_csv_path = markout_path.to_string_lossy().to_string();
     config.slo.artifacts_dir = slo_dir.to_string_lossy().to_string();
@@ -284,7 +385,7 @@ fn microstructure_markout_writer_rotates_legacy_schema_before_new_role_columns()
     )
     .expect("write legacy markout csv");
 
-    let mut config = Config::default();
+    let mut config = isolated_test_config("microstructure_recovery");
     config.alert.microstructure_state_samples_csv_path = sample_path.to_string_lossy().to_string();
     config.alert.microstructure_markouts_csv_path = markout_path.to_string_lossy().to_string();
     config.microstructure_samples.interval_secs = 60;

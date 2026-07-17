@@ -7,13 +7,36 @@ use crate::{
     config::{AlphaRuleStage, Config},
     liquidity::domain::types::{CurrentPriceSource, DataConfidence},
     state::classifier::{HealthStatus, data_health},
-    types::{DataHealth, LiveWindowState, MarketDecision, MarketDirection, MarketRegimeSnapshot},
+    types::{
+        DataHealth, LiveWindowState, MarketDecision, MarketDirection, MarketRegimeSnapshot,
+        MarketState,
+    },
 };
 
 use super::WarmupStatus;
 
 #[cfg(test)]
-use crate::types::{MarketAdvice, MarketState};
+use crate::types::MarketAdvice;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct HeartbeatDecisionSnapshot {
+    pub(super) state: MarketState,
+    pub(super) direction: MarketDirection,
+    pub(super) alpha_rule_label: Option<String>,
+    pub(super) alpha_direction: Option<MarketDirection>,
+}
+
+impl HeartbeatDecisionSnapshot {
+    pub(super) fn from_decision(decision: &MarketDecision) -> Self {
+        let alpha = decision.alpha_decision.as_ref().map(|alpha| &alpha.signal);
+        Self {
+            state: decision.state,
+            direction: decision.direction,
+            alpha_rule_label: alpha.map(|signal| signal.rule_label.clone()),
+            alpha_direction: alpha.map(|signal| signal.direction),
+        }
+    }
+}
 
 pub(super) fn terminal_effects_enabled() -> bool {
     if std::env::var("FORCE_COLOR").as_deref() == Ok("1") {
@@ -62,6 +85,7 @@ pub(super) fn format_strategy_heartbeat_cn(
     warmup: Option<&WarmupStatus>,
     _estimated_liquidation_map: Option<&crate::liquidation_map::EstimatedLiquidationMap>,
     market_regime: Option<&MarketRegimeSnapshot>,
+    latest_decision: Option<&HeartbeatDecisionSnapshot>,
 ) -> String {
     let data_health = data_health(config, health, now);
     let kline_age_ms = (now - live_window.last_update).num_milliseconds().max(0);
@@ -87,8 +111,27 @@ pub(super) fn format_strategy_heartbeat_cn(
         String::new()
     };
     let regime = market_regime.cloned().unwrap_or_default();
+    let decision_detail = latest_decision
+        .map(|decision| {
+            format!(
+                "{}m决策={}/{}",
+                config.event_window.length,
+                cn_market_state(decision.state),
+                cn_direction(decision.direction)
+            )
+        })
+        .unwrap_or_else(|| format!("{}m决策=等待首次评估", config.event_window.length));
+    let alpha_detail = latest_decision
+        .and_then(|decision| {
+            decision
+                .alpha_rule_label
+                .as_ref()
+                .zip(decision.alpha_direction)
+        })
+        .map(|(label, direction)| format!("Alpha={label}/{}", cn_direction(direction)))
+        .unwrap_or_else(|| "Alpha=未命中".to_string());
     let heartbeat = format!(
-        "[保活] {} | 策略运行中 | 实时Alpha | 窗口第{}分钟 | 当前价={:.2} | 价格源={} | 市场={}({}) | 方向={} | 数据={}{} | K线age={} | 价格age={} | 盘口age={}",
+        "[保活] {} | 策略运行中 | 实时Alpha | 窗口第{}分钟 | 当前价={:.2} | 价格源={} | K线背景={}({}) | 背景偏向={} | {} | {} | 数据={}{} | K线age={} | 价格age={} | 盘口age={}",
         now.with_timezone(&chrono::Local).format("%H:%M:%S"),
         live_window.minute_in_window,
         live_window.current_price,
@@ -96,6 +139,8 @@ pub(super) fn format_strategy_heartbeat_cn(
         regime.label_cn(),
         regime.confidence,
         cn_direction(regime.direction),
+        decision_detail,
+        alpha_detail,
         cn_data_health(data_health),
         warmup_detail,
         format_age_ms(kline_age_ms),
@@ -881,7 +926,6 @@ fn optional_zone_label(
         .unwrap_or_else(|| missing_label.to_string())
 }
 
-#[cfg(test)]
 fn cn_market_state(state: MarketState) -> &'static str {
     match state {
         MarketState::TrendUp => "上行趋势",

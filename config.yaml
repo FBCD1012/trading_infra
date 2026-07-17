@@ -111,6 +111,13 @@ risk_reporting:
 daily_report:
   artifacts_dir: artifacts/daily_reports
   pending_overdue_minutes: 15
+research_outputs:
+  artifacts_dir: artifacts/research_runs
+  alpha_context_edge_report_template: artifacts/research_runs/alpha_strategy_test_{timestamp}.json
+  microstructure_edge_report_template: artifacts/research_runs/microstructure_edge_{timestamp}.json
+  three_state_backtest_report_template: artifacts/research_runs/three_state_backtest_{timestamp}.json.gz
+  forward_edge_report_template: artifacts/research_runs/microstructure_edge_forward_{window_start}_{window_end}.json
+  forward_edge_state_path: artifacts/research_runs/microstructure_edge_forward.state
 storage:
   max_file_bytes: 268435456
   max_archives: 4
@@ -123,6 +130,7 @@ microstructure_samples:
   depth_delta_tape_max_bytes: 268435456
   depth_delta_tape_max_archives: 4
   markout_horizons_secs: [30, 60, 180, 300, 600]
+  max_markout_lag_ms: 5000
 liquidity:
   depth_speed: 100ms
   max_signal_latency_ms: 2000
@@ -165,8 +173,8 @@ alert:
   alpha_event_liquidity_tape_csv_path: logs/alpha_event_liquidity_tape_microstructure_v2.csv
   alpha_event_liquidity_summary_csv_path: logs/alpha_event_liquidity_summary_microstructure_v2.csv
   microstructure_time_windows_csv_path: logs/microstructure_time_windows_v2.csv
-  depth_delta_tape_csv_path: logs/depth_delta_tape_v2.csv
-  shadow_queue_orders_csv_path: logs/shadow_queue_orders_v2.csv
-  microstructure_state_samples_csv_path: logs/microstructure_state_samples_v2.csv
-  depth_behavior_windows_csv_path: logs/depth_behavior_windows_v2.csv
-  microstructure_markouts_csv_path: logs/microstructure_markouts_v2.csv
+  depth_delta_tape_csv_path: logs/depth_delta_tape_v3.csv
+  shadow_queue_orders_csv_path: logs/shadow_queue_orders_v3.csv
+  microstructure_state_samples_csv_path: logs/microstructure_state_samples_v3.csv
+  depth_behavior_windows_csv_path: logs/depth_behavior_windows_v3.csv
+  microstructure_markouts_csv_path: logs/microstructure_markouts_v3.csv

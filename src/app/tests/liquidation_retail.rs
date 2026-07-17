@@ -363,8 +363,16 @@ fn heartbeat_does_not_duplicate_estimated_liquidation_bands() {
     };
     let map = estimated_map_at(60_000.0, 80_000.0);
 
-    let text =
-        format_strategy_heartbeat_cn(&config, &live_window, &health, now, None, Some(&map), None);
+    let text = format_strategy_heartbeat_cn(
+        &config,
+        &live_window,
+        &health,
+        now,
+        None,
+        Some(&map),
+        None,
+        None,
+    );
 
     assert!(!text.contains("清算估算"));
     assert!(!text.contains("下方多头"));

@@ -23,9 +23,25 @@ break-even win rate = 55.56%
 - 当前主线：实时 Alpha 策略 + 盘口微观结构样本采集 + 事件合约期望评估
 - 盘口服务：本地 HTTP 服务，默认 `127.0.0.1:8787`
 - 结算文件：`logs/alpha_paper_settlements_microstructure_v2.csv`
-- 研究样本：`logs/microstructure_state_samples_v2.csv`
-- markout 样本：`logs/microstructure_markouts_v2.csv`
+- 研究样本：`logs/microstructure_state_samples_v3.csv`
+- markout 样本：`logs/microstructure_markouts_v3.csv`
 - 默认不写大体积实时 JSONL 日志，避免磁盘和内存压力
+
+数据版本约定：`v3` 是当前写入格式，带有 schema/feature 版本、运行批次、观测 ID、事件簇 ID、馈源时间和盘口更新序列；`v2` 只作为历史只读数据保留，不与当前运行混写。
+
+研究分析产物也由 `config.yaml` 的 `research_outputs` 统一控制。文件名模板支持：
+
+```yaml
+research_outputs:
+  artifacts_dir: artifacts/research_runs
+  alpha_context_edge_report_template: artifacts/research_runs/alpha_strategy_test_{timestamp}.json
+  microstructure_edge_report_template: artifacts/research_runs/microstructure_edge_{timestamp}.json
+  three_state_backtest_report_template: artifacts/research_runs/three_state_backtest_{timestamp}.json.gz
+  forward_edge_report_template: artifacts/research_runs/microstructure_edge_forward_{window_start}_{window_end}.json
+  forward_edge_state_path: artifacts/research_runs/microstructure_edge_forward.state
+```
+
+`{timestamp}` 使用 UTC 时间戳，持续窗口报告使用 `{window_start}` / `{window_end}` Unix 秒。CLI 的 `--output-json`、脚本的 `REPORT_TEMPLATE` / `FORWARD_REPORT_TEMPLATE` 仍可覆盖配置。
 
 ## 核心模块
 
@@ -45,6 +61,8 @@ scripts/
   start_alpha_paper_fast.sh    网络探测 + 实时 Alpha 纸面测试
   start_alpha_paper_test.sh    低落盘纸面测试入口
   start_services.sh            同时启动盘口服务和策略服务
+  start_clean_research.sh      清理本项目旧进程后启动干净 v3 研究采集
+  start_research_supervised.sh 监督研究进程、健康检查并自动重启
   tail_strategy_analysis.sh    监控历史 decisions.jsonl 的分析工具
 docs/
   research/                    Alpha 研究记录
@@ -85,11 +103,11 @@ docs/
 实时运行会采集两类盘口研究数据：
 
 ```text
-logs/microstructure_state_samples_v2.csv
-logs/microstructure_markouts_v2.csv
+logs/microstructure_state_samples_v3.csv
+logs/microstructure_markouts_v3.csv
 ```
 
-`microstructure_state_samples_v2.csv` 记录当下盘口状态：
+`microstructure_state_samples_v3.csv` 记录当下盘口状态：
 
 - `flow_state`
 - `flow_decay_score`
@@ -99,7 +117,19 @@ logs/microstructure_markouts_v2.csv
 - `vp_10m_position`
 - `execution_grade`
 
-`microstructure_markouts_v2.csv` 记录未来结算窗口：
+`microstructure_markouts_v3.csv` 记录未来结算窗口：
+
+每条当前样本还会绑定 `run_id`、`observation_id`、`event_cluster_id`、`depth_update_id`、交易所/本地时间、各馈源延迟和缺失原因。这样可以区分“同一事件的连续快照”和真正独立的盘口事件，也能把策略、盘口状态和 10 分钟结果精确关联。
+
+其中 `research_action`、`research_direction`、`research_reason` 是独立的三态研究策略输出：
+
+- `CONTINUATION`：多窗口价格与主动流方向一致，且 300s/600s 仍有确认；
+- `ABSORPTION_REVERSAL`：主动流未推动价格，并有吸收或反向盘口确认；
+- `NO_TRADE`：上下文缺失、追尾、衰竭或没有足够确认。
+
+该三态策略只写入研究样本和 markout，不产生新的 Alpha 方向。
+
+当前三态风险过滤只作为 Alpha 的 veto 层：盘口流明确处于追尾、衰竭，或吸收状态下 Alpha 仍顺着 CVD 追单时，会增加阻断原因；它不会替换现有 Alpha 规则。
 
 - `horizon_sec`
 - `raw_markout_bps`
@@ -129,6 +159,25 @@ logs/microstructure_markouts_v2.csv
 cd /Users/dongqing/trading_system
 ./scripts/start_alpha_paper_fast.sh
 ```
+
+重新开始干净的 Alpha 盘口研究时，使用：
+
+```bash
+cd /Users/dongqing/trading_system
+bash scripts/start_clean_research.sh
+```
+
+该入口只清理本项目的 `trading_system` 进程，不会删除旧的 `v2` 数据；新样本写入
+`logs/alpha_context_markouts_v3.csv`。
+
+需要连续运行并在进程异常退出后自动恢复时，使用监督入口：
+
+```bash
+cd /Users/dongqing/trading_system
+bash scripts/start_research_supervised.sh
+```
+
+监督状态写入 `artifacts/research_runtime/supervisor_status.json`，包含健康检查、重启次数和各类数据文件最近更新时间。
 
 它会先探测 Binance REST / WebSocket 端点，再启动：
 
@@ -211,8 +260,8 @@ ALPHA_PAPER_COMPACT_CSV=1
 - `logs/alpha_event_liquidity_tape_microstructure_v2.csv`：逐点记录 `T-5m ~ T+5m` 的盘口、CVD、深度压力、清算流、VP。
 - `logs/alpha_event_liquidity_summary_microstructure_v2.csv`：每个 Alpha 事件的前后 5 分钟汇总。
 - `logs/microstructure_time_windows_v2.csv`：升级后 Alpha 触发点的 10s/30s/60s/180s/300s/600s flow profile。
-- `logs/depth_delta_tape_v2.csv`：升级后逐档盘口 add/cancel/execute 估算。
-- `logs/shadow_queue_orders_v2.csv`：升级后 shadow queue 四种挂法的 fill/markout/toxic 记录。
+- `logs/depth_delta_tape_v3.csv`：升级后逐档盘口 add/cancel/execute 估算，并保留 exchange update id 链。
+- `logs/shadow_queue_orders_v3.csv`：按真实 aggTrade 消耗队列前方量的 shadow queue fill/markout/toxic 记录；旧 v2 触价模型不与新数据混用。
 
 如果只想极低落盘，可以加：
 
@@ -263,6 +312,16 @@ missing_feeds             缺失的数据流
 curl -sS http://127.0.0.1:8787/v1/liquidity/snapshot
 ```
 
+运行服务时，以下两个缓存会每 30 秒原子刷新一次，文件修改时间可用来判断缓存是否新鲜：
+
+```text
+logs/current_liquidity_health.json
+logs/current_liquidity_snapshot.json
+artifacts/research_runtime/supervisor_status.json
+```
+
+缓存中的 `missing_feeds` 和 `latest_execution_grade=false` 不会被启动脚本修饰或隐藏；如果它们持续出现，说明当前盘口源确实缺失或延迟不满足执行级标准。
+
 ## 回测与研究命令
 
 方向类小回测：
@@ -310,6 +369,59 @@ cargo run --release -- ruleset validate \
   --split-halves \
   --min-samples 100 \
   --min-win-rate 0.65
+```
+
+冻结三态研究策略的历史回放（600 秒结算、10 分钟事件簇、70/30 时间切分，使用 `+0.8R/-1R`）：
+
+```bash
+cargo run --release -- three-state-backtest \
+  --include-legacy \
+  --horizon-sec 600 \
+  --payout-r 0.8 \
+  --train-fraction 0.7
+```
+
+该命令会重新从状态 CSV 计算 `CONTINUATION`、`ABSORPTION_REVERSAL`、`NO_TRADE`，不复用旧标签，
+并将结果压缩写入 `artifacts/research_runs/three_state_backtest_*.json.gz`。
+
+实时 Alpha 与盘口上下文的 10 分钟条件 Edge：
+
+```bash
+cargo run --release -- alpha-context-edge \
+  --recent-hours 6 \
+  --min-samples 10 \
+  --top 30
+```
+
+该报告默认读取干净运行文件 `logs/alpha_context_markouts_v3.csv`，按 Alpha 规则、方向、盘口先验状态、flow state、CVD、depth、VP
+重新分组；它包含被盘口阻断的 shadow 样本，不等同于纸盘登记样本。实时扫描顺序是：盘口先验分类
+（`Normal`、`Shock`、`Absorption`、`Vacuum`、`Exhausted`、`SpoofChurn`）→ 策略分析 → 10 分钟结算。
+旧的 `v2` 文件保留为历史数据，不与新运行样本混合。
+
+盘口 Edge 报表不会把连续快照直接当成独立交易：原始 CSV 继续保留用于审计和回放，正式条件 EV、基准 EV、胜率使用事件簇代表行；默认连续事件簇间隔为 15 秒，可显式调整：
+
+```bash
+cargo run --release -- microstructure-edge \
+  --path logs/microstructure_markouts_v3.csv \
+  --horizon-sec 600 \
+  --cluster-gap-sec 15 \
+  --payout-r 0.8 \
+  --min-samples 20
+```
+
+报告中的 `raw` 是原始行数，`事件簇` 才是正式统计使用的数量；95% CI 继续按 10 分钟 block bootstrap 计算，因此不会把连续快照的数量误当成同等数量的独立证据。
+
+一键测试当前已选 Alpha 策略（默认最近 6 小时、600 秒结算、5 秒事件簇、最少 10 个独立事件，并自动压缩报告）：
+
+```bash
+./scripts/test_alpha_strategies.sh
+```
+
+研究全部匹配候选或只看允许执行的样本：
+
+```bash
+SELECTED_ONLY=0 ./scripts/test_alpha_strategies.sh
+EXECUTION_ALLOWED_ONLY=1 ./scripts/test_alpha_strategies.sh
 ```
 
 90 天历史微观结构回填（真实分钟 CVD、5m OI、`±0.20%` 近端盘口量能；清算流仅使用本地 Tape 实际覆盖）：

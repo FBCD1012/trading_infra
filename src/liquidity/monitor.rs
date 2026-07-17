@@ -29,6 +29,7 @@ const STANDARD_FLOW_WINDOWS: [(i64, f64); 6] = [
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AggTradeSample {
+    pub aggregate_trade_id: Option<u64>,
     pub ts: DateTime<Utc>,
     pub price: f64,
     pub quantity: f64,
@@ -836,6 +837,7 @@ mod tests {
         let now = Utc::now();
         let mut buffer = RollingBuffer::new(16);
         buffer.push(AggTradeSample {
+            aggregate_trade_id: None,
             ts: now - Duration::seconds(8),
             price: 100.0,
             quantity: 2.0,
@@ -845,6 +847,7 @@ mod tests {
             local_received_at: now - Duration::seconds(8),
         });
         buffer.push(AggTradeSample {
+            aggregate_trade_id: None,
             ts: now - Duration::seconds(5),
             price: 100.1,
             quantity: 1.0,
@@ -854,6 +857,7 @@ mod tests {
             local_received_at: now - Duration::seconds(5),
         });
         buffer.push(AggTradeSample {
+            aggregate_trade_id: None,
             ts: now - Duration::seconds(1),
             price: 100.2,
             quantity: 3.0,
@@ -885,6 +889,7 @@ mod tests {
             (1, 99.99, 8.0, false),
         ] {
             buffer.push(AggTradeSample {
+                aggregate_trade_id: None,
                 ts: now - Duration::seconds(offset),
                 price,
                 quantity: qty,
@@ -927,6 +932,7 @@ mod tests {
             (20, 98.8, 1.0, false),
         ] {
             trades.push(AggTradeSample {
+                aggregate_trade_id: None,
                 ts: now - Duration::seconds(offset),
                 price,
                 quantity: qty,
@@ -975,6 +981,7 @@ mod tests {
             (60, 100.0, 2.0, true),
         ] {
             trades.push(AggTradeSample {
+                aggregate_trade_id: None,
                 ts: now - Duration::seconds(offset),
                 price,
                 quantity: qty,
@@ -1006,6 +1013,7 @@ mod tests {
         let now = Utc::now();
         let mut buffer = RollingBuffer::new(16);
         buffer.push(AggTradeSample {
+            aggregate_trade_id: None,
             ts: now - Duration::seconds(30),
             price: 100.0,
             quantity: 2.0,

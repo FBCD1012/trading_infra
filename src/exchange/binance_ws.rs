@@ -80,6 +80,8 @@ pub struct AggTradeEnvelope {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct AggTradeEvent {
+    #[serde(rename = "a", default)]
+    pub aggregate_trade_id: Option<u64>,
     #[serde(rename = "E")]
     pub event_time: i64,
     #[serde(rename = "s")]
@@ -517,11 +519,12 @@ mod tests {
     fn parses_agg_trade_payload() {
         let raw = r#"{
           "stream":"btcusdt@aggTrade",
-          "data":{"e":"aggTrade","E":1710000000000,"s":"BTCUSDT","p":"100.5","q":"2.25","m":false,"T":1710000000100}
+          "data":{"e":"aggTrade","E":1710000000000,"s":"BTCUSDT","p":"100.5","q":"2.25","m":false,"T":1710000000100,"a":42}
         }"#;
         let envelope = parse_agg_trade_event(raw).expect("agg trade parse should succeed");
         assert_eq!(envelope.data.symbol, "BTCUSDT");
         assert_eq!(envelope.data.price, "100.5");
+        assert_eq!(envelope.data.aggregate_trade_id, Some(42));
         assert_eq!(build_agg_trade_stream_name("BTCUSDT"), "btcusdt@aggTrade");
     }
 

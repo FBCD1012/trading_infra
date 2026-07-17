@@ -191,6 +191,7 @@ pub fn apply_futures_message(
 
 pub fn agg_trade_sample_from_event(event: &AggTradeEvent) -> Option<AggTradeSample> {
     Some(AggTradeSample {
+        aggregate_trade_id: event.aggregate_trade_id,
         ts: chrono::DateTime::<Utc>::from_timestamp_millis(event.trade_time)?,
         price: event.price.parse().ok()?,
         quantity: event.quantity.parse().ok()?,

@@ -146,6 +146,7 @@ impl App {
             initialize_live_window(&config, &futures_1m, current_time);
 
         let alpha_event_tape = AlphaEventLiquidityTape::new(&config);
+        let alpha_context_samples = super::AlphaContextSampleCollector::new(&config);
         let microstructure_sample_collector = super::MicrostructureSampleCollector::new(&config);
         let pending_alpha_paper_settlements = super::load_pending_alpha_paper_settlements(&config);
         let runtime_recorder = super::RuntimeRecorder::new(&config);
@@ -173,11 +174,13 @@ impl App {
             pending_alpha_paper_settlements,
             alpha_registration_ready_since: None,
             alpha_event_tape,
+            alpha_context_samples,
             microstructure_sample_collector,
             alpha_paper_settled: 0,
             alpha_paper_wins: 0,
             latest_estimated_liquidation_map: None,
             latest_market_regime: Default::default(),
+            latest_heartbeat_decision: None,
             latest_retail_crowding: None,
             retail_crowding_display: Default::default(),
             runtime_recorder,

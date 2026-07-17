@@ -11,8 +11,14 @@ use super::{
 use crate::{
     alpha::select_best_alpha_decision_for_stage,
     config::{AlphaRuleStage, Config},
-    liquidity::{domain::types::CurrentPriceSource, service::contracts::LiquidityApiSnapshotV1},
-    types::{AlertSeverity, DataHealth, LiveWindowState, MarketAdvice, MarketDecision},
+    liquidity::{
+        domain::types::{CurrentPriceSource, DataConfidence, DepthPressure, VolumeProfilePosition},
+        service::contracts::LiquidityApiSnapshotV1,
+    },
+    research::three_state::{ResearchDirection, ThreeStateInput, research_filter_blocker},
+    types::{
+        AlertSeverity, DataHealth, LiveWindowState, MarketAdvice, MarketDecision, MarketDirection,
+    },
 };
 
 fn push_unique(items: &mut Vec<String>, value: String) {
@@ -31,6 +37,72 @@ fn stale_liquidity_confirmation_blocker(generated_at: DateTime<Utc>) -> Option<S
     } else {
         None
     }
+}
+
+fn three_state_research_filter_blocker(
+    direction: MarketDirection,
+    snapshot: &LiquidityApiSnapshotV1,
+) -> Option<String> {
+    let payload = &snapshot.snapshot;
+    let monitor = payload
+        .liquidity_map
+        .monitor
+        .as_ref()
+        .or(payload.monitor.as_ref());
+    let trade_flow = monitor.and_then(|monitor| monitor.trade_flow.as_ref())?;
+    let volume_profile = monitor.and_then(|monitor| {
+        monitor
+            .volume_profiles
+            .iter()
+            .find(|profile| profile.window_secs == 600)
+            .or_else(|| monitor.volume_profiles.first())
+    });
+    let cvd_trend = trade_flow.cvd_trend;
+    let candidate_direction = match direction {
+        MarketDirection::Long => ResearchDirection::Up,
+        MarketDirection::Short => ResearchDirection::Down,
+        MarketDirection::Range => return None,
+    };
+    let reason = research_filter_blocker(
+        ThreeStateInput {
+            flow_state: trade_flow.multi_window_flow_state,
+            cvd_trend,
+            depth_pressure: monitor
+                .map(|monitor| monitor.depth_pressure)
+                .unwrap_or(DepthPressure::Unavailable),
+            data_ready: matches!(
+                payload.data_confidence,
+                DataConfidence::High | DataConfidence::Medium
+            ),
+            execution_grade: payload.is_execution_grade && payload.latency.is_execution_grade,
+            latency_ms: payload.latency.max_total_latency_ms,
+            orderbook_age_ms: payload.latency.max_orderbook_age_ms,
+            price_change_60s_bps: trade_flow.price_change_60s_bps,
+            price_change_300s_bps: flow_window_price_change(trade_flow, 300),
+            price_change_600s_bps: flow_window_price_change(trade_flow, 600),
+            vp_position: volume_profile
+                .map(|profile| profile.current_position)
+                .unwrap_or(VolumeProfilePosition::Unknown),
+        },
+        candidate_direction,
+    )?;
+    Some(format!(
+        "研究过滤器阻断：{} | flow={:?} cvd={:?} depth={:?}",
+        reason.as_str(),
+        trade_flow.multi_window_flow_state,
+        cvd_trend,
+        monitor.map(|monitor| monitor.depth_pressure),
+    ))
+}
+
+fn flow_window_price_change(
+    flow: &crate::liquidity::domain::types::TradeFlowSummary,
+    window_secs: u64,
+) -> Option<f64> {
+    flow.flow_windows
+        .iter()
+        .find(|window| window.window_secs == window_secs)
+        .and_then(|window| window.price_change_bps)
 }
 
 pub(super) fn update_live_window_realtime_price(
@@ -194,6 +266,18 @@ fn apply_alpha_snapshot_to_decision(
             liquidity.confirmed = false;
             push_unique(&mut liquidity.blockers, reason);
         }
+    }
+    if let Some(reason) =
+        three_state_research_filter_blocker(alpha.signal.direction, &liquidity_snapshot)
+    {
+        alpha.execution_allowed = false;
+        alpha.shadow_only = true;
+        push_unique(&mut alpha.blockers, reason.clone());
+        if let Some(liquidity) = alpha.liquidity.as_mut() {
+            liquidity.confirmed = false;
+            push_unique(&mut liquidity.blockers, reason.clone());
+        }
+        push_unique(&mut decision.reasons, reason);
     }
     decision.alpha_decision = Some(alpha);
     decision.liquidity_context = Some(liquidity_snapshot);

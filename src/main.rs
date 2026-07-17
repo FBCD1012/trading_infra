@@ -10,7 +10,7 @@ use trading_system::{
     governance::{self, GovernanceThresholds},
     liquidity::runtime,
     ops_report, optimization, replay,
-    research::microstructure_edge,
+    research::{alpha_context, microstructure_edge, three_state_backtest},
     risk_report, ruleset, slo,
     strategy::liquidity_link::StrategyLiquidityLink,
     trade_sim,
@@ -174,10 +174,14 @@ enum Command {
         path: Option<PathBuf>,
         #[arg(long, default_value_t = 600)]
         horizon_sec: u64,
+        #[arg(long)]
+        research_action: Option<String>,
         #[arg(long, default_value_t = 0.8)]
         payout_r: f64,
         #[arg(long, default_value_t = 50)]
         min_samples: usize,
+        #[arg(long, default_value_t = 15)]
+        cluster_gap_sec: u64,
         #[arg(long, default_value_t = 20)]
         top: usize,
         #[arg(long)]
@@ -202,6 +206,48 @@ enum Command {
         finalized_at_ms: Option<i64>,
         #[arg(long)]
         include_low_quality: bool,
+        #[arg(long)]
+        output_json: Option<PathBuf>,
+    },
+    ThreeStateBacktest {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long, default_value = "logs/microstructure_state_samples_v3.csv")]
+        state_path: PathBuf,
+        #[arg(long, default_value = "logs/microstructure_markouts_v3.csv")]
+        markout_path: PathBuf,
+        #[arg(long)]
+        include_legacy: bool,
+        #[arg(long, default_value_t = 600)]
+        horizon_sec: u64,
+        #[arg(long, default_value_t = 0.8)]
+        payout_r: f64,
+        #[arg(long, default_value_t = 0.7)]
+        train_fraction: f64,
+        #[arg(long)]
+        output_json: Option<PathBuf>,
+    },
+    AlphaContextEdge {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        path: Option<PathBuf>,
+        #[arg(long, default_value_t = 600)]
+        horizon_sec: u64,
+        #[arg(long, default_value_t = 0.8)]
+        payout_r: f64,
+        #[arg(long, default_value_t = 5)]
+        cluster_gap_sec: u64,
+        #[arg(long, default_value_t = 10)]
+        min_samples: usize,
+        #[arg(long, default_value_t = 30)]
+        top: usize,
+        #[arg(long)]
+        recent_hours: Option<u64>,
+        #[arg(long)]
+        selected_only: bool,
+        #[arg(long)]
+        execution_allowed_only: bool,
         #[arg(long)]
         output_json: Option<PathBuf>,
     },
@@ -815,8 +861,10 @@ async fn main() -> anyhow::Result<()> {
             config,
             path,
             horizon_sec,
+            research_action,
             payout_r,
             min_samples,
+            cluster_gap_sec,
             top,
             recent_hours,
             window_hours,
@@ -838,12 +886,17 @@ async fn main() -> anyhow::Result<()> {
             if let Some(recent_hours) = recent_hours {
                 records = microstructure_edge::filter_recent_records(&records, recent_hours);
             }
+            if let Some(research_action) = research_action {
+                records.retain(|record| record.research_action == research_action);
+            }
             let edge_config = microstructure_edge::EdgeBaselineConfig {
                 horizon_sec,
                 payout_r,
                 min_samples,
+                cluster_gap_sec,
                 high_confidence_only: !include_low_quality,
                 execution_grade_only: !include_low_quality,
+                max_markout_lag_ms: config.microstructure_samples.max_markout_lag_ms,
             };
             let forward_values = (
                 schedule_seed,
@@ -942,18 +995,133 @@ async fn main() -> anyhow::Result<()> {
                 );
                 serde_json::to_string_pretty(&report)?
             };
-            if let Some(output_json) = output_json {
-                if let Some(parent) = output_json.parent() {
-                    if !parent.as_os_str().is_empty() {
-                        std::fs::create_dir_all(parent).with_context(|| {
-                            format!("failed to create output dir {}", parent.display())
-                        })?;
-                    }
+            let output_json = output_json.unwrap_or_else(|| {
+                let template = if window_start_ms.is_some() {
+                    &config.research_outputs.forward_edge_report_template
+                } else {
+                    &config.research_outputs.microstructure_edge_report_template
+                };
+                render_research_output_path(template, window_start_ms, window_end_ms)
+            });
+            if let Some(parent) = output_json.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent).with_context(|| {
+                        format!("failed to create output dir {}", parent.display())
+                    })?;
                 }
-                std::fs::write(&output_json, output_payload)
-                    .with_context(|| format!("failed to write {}", output_json.display()))?;
-                eprintln!("edge 报表 JSON 已写入 {}", output_json.display());
             }
+            std::fs::write(&output_json, output_payload)
+                .with_context(|| format!("failed to write {}", output_json.display()))?;
+            eprintln!("edge 报表 JSON 已写入 {}", output_json.display());
+        }
+        Command::ThreeStateBacktest {
+            config: config_path,
+            state_path,
+            markout_path,
+            include_legacy,
+            horizon_sec,
+            payout_r,
+            train_fraction,
+            output_json,
+        } => {
+            let runtime_config = Config::load(&config_path).unwrap_or_default();
+            let state_paths =
+                three_state_backtest::discover_history_paths(&state_path, include_legacy);
+            let markout_paths =
+                three_state_backtest::discover_history_paths(&markout_path, include_legacy);
+            let backtest_config = three_state_backtest::ThreeStateBacktestConfig {
+                horizon_sec,
+                payout_r,
+                train_fraction,
+            };
+            let report = three_state_backtest::build_three_state_backtest_from_paths(
+                &state_paths,
+                &markout_paths,
+                backtest_config,
+            )?;
+            println!(
+                "历史文件 | state={} | markout={}",
+                state_paths
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                markout_paths
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            println!(
+                "{}",
+                three_state_backtest::format_three_state_backtest_report(&report)
+            );
+            let output_json = output_json.unwrap_or_else(|| {
+                render_research_output_path(
+                    &runtime_config
+                        .research_outputs
+                        .three_state_backtest_report_template,
+                    None,
+                    None,
+                )
+            });
+            let output_json = three_state_backtest::write_compressed_json(&report, &output_json)?;
+            println!("三态历史回放 JSON.GZ 已写入 {}", output_json.display());
+        }
+        Command::AlphaContextEdge {
+            config,
+            path,
+            horizon_sec,
+            payout_r,
+            cluster_gap_sec,
+            min_samples,
+            top,
+            recent_hours,
+            selected_only,
+            execution_allowed_only,
+            output_json,
+        } => {
+            let config = Config::load(&config).unwrap_or_default();
+            let path = path
+                .unwrap_or_else(|| PathBuf::from(&config.alert.alpha_context_markouts_csv_path));
+            let mut records = alpha_context::load_alpha_context_markouts_csv(&path)?;
+            if let Some(recent_hours) = recent_hours {
+                records =
+                    alpha_context::filter_recent_alpha_context_records(&records, recent_hours);
+            }
+            let report = alpha_context::build_alpha_context_edge_report(
+                &records,
+                alpha_context::AlphaContextEdgeConfig {
+                    horizon_sec,
+                    payout_r,
+                    min_samples,
+                    selected_only,
+                    execution_allowed_only,
+                    cluster_gap_sec,
+                    max_markout_lag_ms: config.microstructure_samples.max_markout_lag_ms,
+                },
+            );
+            println!(
+                "{}",
+                alpha_context::format_alpha_context_edge_report(&report, top)
+            );
+            let output_json = output_json.unwrap_or_else(|| {
+                render_research_output_path(
+                    &config.research_outputs.alpha_context_edge_report_template,
+                    None,
+                    None,
+                )
+            });
+            if let Some(parent) = output_json.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent).with_context(|| {
+                        format!("failed to create output dir {}", parent.display())
+                    })?;
+                }
+            }
+            std::fs::write(&output_json, serde_json::to_vec_pretty(&report)?)
+                .with_context(|| format!("failed to write {}", output_json.display()))?;
+            eprintln!("Alpha上下文 Edge JSON 已写入 {}", output_json.display());
         }
     }
     Ok(())
@@ -970,6 +1138,26 @@ fn validate_liquidity_output_mode(watch: bool, output: LiquidityOutputMode) -> a
         anyhow::bail!("`--output latency-json-stream` 只能与 `--watch` 一起使用")
     }
     Ok(())
+}
+
+fn render_research_output_path(
+    template: &str,
+    window_start_ms: Option<i64>,
+    window_end_ms: Option<i64>,
+) -> PathBuf {
+    let timestamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let window_start = window_start_ms
+        .map(|value| (value / 1_000).to_string())
+        .unwrap_or_else(|| "window_start".to_string());
+    let window_end = window_end_ms
+        .map(|value| (value / 1_000).to_string())
+        .unwrap_or_else(|| "window_end".to_string());
+    PathBuf::from(
+        template
+            .replace("{timestamp}", &timestamp)
+            .replace("{window_start}", &window_start)
+            .replace("{window_end}", &window_end),
+    )
 }
 
 #[cfg(test)]
@@ -1258,6 +1446,8 @@ mod tests {
             "logs/microstructure_markouts_v2.csv",
             "--horizon-sec",
             "600",
+            "--research-action",
+            "ABSORPTION_REVERSAL",
             "--payout-r",
             "0.8",
             "--min-samples",
@@ -1276,6 +1466,7 @@ mod tests {
             Command::MicrostructureEdge {
                 path: Some(path),
                 horizon_sec: 600,
+                research_action: Some(research_action),
                 payout_r,
                 min_samples: 300,
                 top: 12,
@@ -1284,6 +1475,7 @@ mod tests {
                 include_low_quality: false,
                 ..
             } if path == PathBuf::from("logs/microstructure_markouts_v2.csv")
+                && research_action == "ABSORPTION_REVERSAL"
                 && payout_r == 0.8
         ));
     }
@@ -1343,6 +1535,77 @@ mod tests {
                 train_fraction: Some(value),
                 ..
             } if (value - 0.7).abs() < f64::EPSILON
+        ));
+    }
+
+    #[test]
+    fn three_state_backtest_accepts_historical_options() {
+        let cli = Cli::try_parse_from([
+            "trading_system",
+            "three-state-backtest",
+            "--state-path",
+            "logs/state.csv",
+            "--markout-path",
+            "logs/markout.csv",
+            "--include-legacy",
+            "--horizon-sec",
+            "600",
+            "--payout-r",
+            "0.8",
+            "--train-fraction",
+            "0.7",
+            "--output-json",
+            "artifacts/backtest.json.gz",
+        ])
+        .expect("three-state-backtest should accept historical options");
+
+        assert!(matches!(
+            cli.command,
+            Command::ThreeStateBacktest {
+                state_path,
+                markout_path,
+                include_legacy: true,
+                horizon_sec: 600,
+                payout_r,
+                train_fraction,
+                output_json: Some(output_json),
+                ..
+            } if state_path == PathBuf::from("logs/state.csv")
+                && markout_path == PathBuf::from("logs/markout.csv")
+                && payout_r == 0.8
+                && train_fraction == 0.7
+                && output_json == PathBuf::from("artifacts/backtest.json.gz")
+        ));
+    }
+
+    #[test]
+    fn alpha_context_edge_accepts_realtime_context_options() {
+        let cli = Cli::try_parse_from([
+            "trading_system",
+            "alpha-context-edge",
+            "--path",
+            "logs/alpha_context_markouts_v3.csv",
+            "--recent-hours",
+            "6",
+            "--min-samples",
+            "10",
+            "--selected-only",
+            "--top",
+            "20",
+        ])
+        .expect("alpha-context-edge should accept realtime context options");
+
+        assert!(matches!(
+            cli.command,
+            Command::AlphaContextEdge {
+                path: Some(path),
+                recent_hours: Some(6),
+                min_samples: 10,
+                selected_only: true,
+                execution_allowed_only: false,
+                top: 20,
+                ..
+            } if path == PathBuf::from("logs/alpha_context_markouts_v3.csv")
         ));
     }
 

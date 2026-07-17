@@ -170,6 +170,8 @@ pub struct LiquidityLevel {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct OrderBookSummary {
+    #[serde(default)]
+    pub last_update_id: u64,
     pub best_bid: Option<f64>,
     pub best_ask: Option<f64>,
     pub spread: Option<f64>,

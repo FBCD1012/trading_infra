@@ -75,6 +75,18 @@ pub struct MarketClockSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AggTradeSnapshot {
+    pub aggregate_trade_id: Option<u64>,
+    pub ts: DateTime<Utc>,
+    pub price: f64,
+    pub quantity: f64,
+    pub aggressive_buy: bool,
+    pub exchange_event_time: Option<DateTime<Utc>>,
+    pub transaction_time: Option<DateTime<Utc>>,
+    pub local_received_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BookTickerSnapshot {
     pub update_id: u64,
     pub symbol: String,
@@ -127,6 +139,8 @@ pub struct LiquiditySnapshotPayloadV1 {
     pub data_confidence: DataConfidence,
     pub latency: LiquidityLatencySnapshot,
     pub market_clock: MarketClockSnapshot,
+    #[serde(default)]
+    pub recent_agg_trades: Vec<AggTradeSnapshot>,
     pub signal_age_ms: Option<i64>,
     pub is_execution_grade: bool,
 }

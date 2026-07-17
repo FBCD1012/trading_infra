@@ -16,8 +16,10 @@ pub struct EdgeBaselineConfig {
     pub horizon_sec: u64,
     pub payout_r: f64,
     pub min_samples: usize,
+    pub cluster_gap_sec: u64,
     pub high_confidence_only: bool,
     pub execution_grade_only: bool,
+    pub max_markout_lag_ms: i64,
 }
 
 impl Default for EdgeBaselineConfig {
@@ -26,8 +28,10 @@ impl Default for EdgeBaselineConfig {
             horizon_sec: 600,
             payout_r: 0.8,
             min_samples: 50,
+            cluster_gap_sec: 15,
             high_confidence_only: true,
             execution_grade_only: true,
+            max_markout_lag_ms: 5_000,
         }
     }
 }
@@ -35,6 +39,11 @@ impl Default for EdgeBaselineConfig {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MicrostructureMarkoutRecord {
     pub schema: MarkoutSchema,
+    pub schema_version: String,
+    pub feature_version: String,
+    pub run_id: String,
+    pub observation_id: String,
+    pub event_cluster_id: String,
     pub sample_id: String,
     pub sample_time: String,
     pub target_markout_time: String,
@@ -46,6 +55,9 @@ pub struct MicrostructureMarkoutRecord {
     pub flow_state: String,
     pub cvd_trend: String,
     pub depth_pressure: String,
+    pub research_action: String,
+    pub research_direction: String,
+    pub research_reason: String,
     pub data_confidence: String,
     pub execution_grade: bool,
     pub vp_10m_poc: Option<f64>,
@@ -61,6 +73,7 @@ pub struct MicrostructureMarkoutRecord {
 pub enum MarkoutSchema {
     Legacy,
     V2,
+    V3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -77,7 +90,9 @@ pub struct EdgeBaselineReport {
     pub clustered_rows: usize,
     pub legacy_rows: usize,
     pub v2_rows: usize,
+    pub v3_rows: usize,
     pub excluded_incomplete_context_rows: usize,
+    pub excluded_late_markout_rows: usize,
     pub groups: Vec<EdgeBaselineGroup>,
 }
 
@@ -177,7 +192,6 @@ struct GroupAccumulator {
     edge_points: Vec<(i64, f64)>,
 }
 
-const EVENT_CLUSTER_GAP_MS: i64 = 15_000;
 const BLOCK_BOOTSTRAP_MS: i64 = 600_000;
 const STABILITY_WINDOW_MS: i64 = 7_200_000;
 const BOOTSTRAP_ITERATIONS: usize = 1_000;
@@ -249,15 +263,27 @@ pub fn build_edge_baseline_report(
         .iter()
         .filter(|record| record.schema == MarkoutSchema::Legacy)
         .count();
-    let v2_rows = records.len().saturating_sub(legacy_rows);
+    let v2_rows = records
+        .iter()
+        .filter(|record| record.schema == MarkoutSchema::V2)
+        .count();
+    let v3_rows = records
+        .iter()
+        .filter(|record| record.schema == MarkoutSchema::V3)
+        .count();
     let excluded_incomplete_context_rows = records
         .iter()
         .filter(|record| record.schema == MarkoutSchema::Legacy || !has_complete_context(record))
         .count();
+    let excluded_late_markout_rows = records
+        .iter()
+        .filter(|record| record.horizon_sec == config.horizon_sec)
+        .filter(|record| is_modern_schema(record) && !markout_is_timely(record, config))
+        .count();
     let mut eligible = records
         .iter()
         .filter(|record| record_eligible(record, config))
-        .filter(|record| record.schema == MarkoutSchema::V2 && has_complete_context(record))
+        .filter(|record| is_modern_schema(record) && has_complete_context(record))
         .filter_map(|record| {
             parse_sample_time_ms(&record.sample_time)
                 .map(|ts_ms| (ts_ms, hour_bucket_ms(ts_ms), record))
@@ -278,7 +304,8 @@ pub fn build_edge_baseline_report(
         }
     }
 
-    let clustered = cluster_eligible_records(&eligible);
+    let clustered =
+        cluster_eligible_records(&eligible, (config.cluster_gap_sec.max(1) as i64) * 1_000);
 
     let mut hourly_baseline = BTreeMap::<(String, DirectionalSide), Stats>::new();
     for (_, hour, record) in &clustered {
@@ -396,7 +423,9 @@ pub fn build_edge_baseline_report(
         clustered_rows: clustered.len(),
         legacy_rows,
         v2_rows,
+        v3_rows,
         excluded_incomplete_context_rows,
+        excluded_late_markout_rows,
         groups,
     }
 }
@@ -423,15 +452,14 @@ impl GroupKey {
 
 fn cluster_eligible_records<'a>(
     eligible: &[(i64, String, &'a MicrostructureMarkoutRecord)],
+    cluster_gap_ms: i64,
 ) -> Vec<(i64, String, &'a MicrostructureMarkoutRecord)> {
     let mut clustered = Vec::new();
     let mut previous: Option<(i64, &MicrostructureMarkoutRecord)> = None;
     for (ts_ms, hour, record) in eligible {
         let same_episode = previous.is_some_and(|(previous_ts, previous_record)| {
-            *ts_ms - previous_ts <= EVENT_CLUSTER_GAP_MS
-                && previous_record.flow_state == record.flow_state
-                && previous_record.cvd_trend == record.cvd_trend
-                && previous_record.depth_pressure == record.depth_pressure
+            *ts_ms - previous_ts <= cluster_gap_ms
+                && cluster_context_key(previous_record) == cluster_context_key(record)
         });
         if !same_episode {
             clustered.push((*ts_ms, hour.clone(), *record));
@@ -439,6 +467,18 @@ fn cluster_eligible_records<'a>(
         previous = Some((*ts_ms, *record));
     }
     clustered
+}
+
+fn cluster_context_key(record: &MicrostructureMarkoutRecord) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}",
+        record.flow_state,
+        record.cvd_trend,
+        record.depth_pressure,
+        normalized_context(&record.vp_10m_position),
+        normalized_context(&record.market_session),
+        volatility_bucket(record.volatility_60s_bps),
+    )
 }
 
 fn stability_window_edges(points: &[(i64, f64)]) -> Vec<f64> {
@@ -672,7 +712,18 @@ pub fn load_microstructure_markouts_csv(
     }
 
     let mut records = Vec::new();
-    let schema = if [
+    let is_v3 = [
+        "schema_version",
+        "feature_version",
+        "run_id",
+        "observation_id",
+        "event_cluster_id",
+    ]
+    .iter()
+    .all(|name| indexes.contains_key(name));
+    let schema = if is_v3 {
+        MarkoutSchema::V3
+    } else if [
         "sample_id",
         "target_markout_time",
         "actual_markout_time",
@@ -710,16 +761,18 @@ pub fn load_microstructure_markouts_csv(
 pub fn format_edge_baseline_report(report: &EdgeBaselineReport, top: usize) -> String {
     let mut output = String::new();
     output.push_str(&format!(
-        "盘口条件 Edge 报表 | horizon={}s | payout={:.2}R | 输入={} | v2={} legacy={} 排除不完整上下文={} | 评估={} | 事件簇={} | min_samples={}\n",
+        "盘口条件 Edge 报表 | horizon={}s | payout={:.2}R | 输入={} | v3={} v2={} legacy={} 排除不完整上下文={} | 评估={} | 事件簇={} | min_samples={} | cluster_gap={}s\n",
         report.config.horizon_sec,
         report.config.payout_r,
         report.input_rows,
+        report.v3_rows,
         report.v2_rows,
         report.legacy_rows,
         report.excluded_incomplete_context_rows,
         report.evaluated_rows,
         report.clustered_rows,
-        report.config.min_samples
+        report.config.min_samples,
+        report.config.cluster_gap_sec
     ));
     output.push_str("排序=按 edge_vs_baseline 从高到低；edge=条件EV-同小时市场基准EV\n");
     if report.groups.is_empty() {
@@ -804,12 +857,19 @@ pub fn format_windowed_edge_baseline_reports(
 fn record_eligible(record: &MicrostructureMarkoutRecord, config: EdgeBaselineConfig) -> bool {
     record.horizon_sec == config.horizon_sec
         && record.raw_markout_bps.is_finite()
+        && markout_is_timely(record, config)
         && (!config.high_confidence_only || record.data_confidence == "High")
         && (!config.execution_grade_only || record.execution_grade)
 }
 
+fn markout_is_timely(record: &MicrostructureMarkoutRecord, config: EdgeBaselineConfig) -> bool {
+    record
+        .markout_lag_ms
+        .is_some_and(|lag_ms| lag_ms >= 0 && lag_ms <= config.max_markout_lag_ms)
+}
+
 fn has_complete_context(record: &MicrostructureMarkoutRecord) -> bool {
-    record.schema == MarkoutSchema::V2
+    is_modern_schema(record)
         && record.vp_10m_position != "Unknown"
         && record.market_session != "Unknown"
         && record
@@ -817,6 +877,10 @@ fn has_complete_context(record: &MicrostructureMarkoutRecord) -> bool {
             .is_some_and(|value| value.is_finite())
         && record.sample_latency_ms.is_some()
         && record.sample_orderbook_age_ms.is_some()
+}
+
+fn is_modern_schema(record: &MicrostructureMarkoutRecord) -> bool {
+    matches!(record.schema, MarkoutSchema::V2 | MarkoutSchema::V3)
 }
 
 fn group_signature(group: &EdgeBaselineGroup) -> String {
@@ -880,6 +944,11 @@ fn parse_markout_record(
     };
     Ok(MicrostructureMarkoutRecord {
         schema,
+        schema_version: optional("schema_version").unwrap_or_default().to_string(),
+        feature_version: optional("feature_version").unwrap_or_default().to_string(),
+        run_id: optional("run_id").unwrap_or_default().to_string(),
+        observation_id: optional("observation_id").unwrap_or_default().to_string(),
+        event_cluster_id: optional("event_cluster_id").unwrap_or_default().to_string(),
         sample_id: optional("sample_id").unwrap_or_default().to_string(),
         sample_time: field("sample_time")?.to_string(),
         target_markout_time: optional("target_markout_time")
@@ -897,6 +966,9 @@ fn parse_markout_record(
         flow_state: field("flow_state")?.to_string(),
         cvd_trend: field("cvd_trend")?.to_string(),
         depth_pressure: field("depth_pressure")?.to_string(),
+        research_action: optional("research_action").unwrap_or("Unknown").to_string(),
+        research_direction: optional("research_direction").unwrap_or("None").to_string(),
+        research_reason: optional("research_reason").unwrap_or("Unknown").to_string(),
         data_confidence: field("data_confidence")?.to_string(),
         execution_grade: matches!(field("execution_grade")?, "true" | "TRUE" | "1"),
         vp_10m_poc: optional("vp_10m_poc").and_then(|value| value.parse().ok()),

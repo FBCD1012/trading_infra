@@ -87,6 +87,70 @@ fn start_services_script_links_liquidity_service_to_strategy() {
 }
 
 #[test]
+fn clean_research_launcher_scopes_cleanup_and_targets_v3_data() {
+    let status = Command::new("bash")
+        .args(["-n", "scripts/start_clean_research.sh"])
+        .status()
+        .expect("clean research launcher should parse");
+    assert!(status.success());
+
+    let script = fs::read_to_string("scripts/start_clean_research.sh")
+        .expect("clean research launcher should exist");
+    assert!(script.contains("lsof"));
+    assert!(script.contains("-d cwd"));
+    assert!(script.contains("trading_s"));
+    assert!(script.contains("target/(debug|release)/trading_system"));
+    assert!(script.contains("alpha_context_markouts_v3.csv"));
+    assert!(script.contains("scripts/start_services.sh"));
+    assert!(script.contains("exec"));
+    assert!(script.contains(r#"VERBOSE="${VERBOSE:-0}""#));
+    assert!(script.contains(r"if ((${#EXTRA_ARGS[@]} > 0)); then"));
+    assert!(script.contains(r#"service_args+=("${EXTRA_ARGS[@]}")"#));
+}
+
+#[test]
+fn supervised_research_launcher_tracks_health_and_restarts_clean_runtime() {
+    let status = Command::new("bash")
+        .args(["-n", "scripts/start_research_supervised.sh"])
+        .status()
+        .expect("supervised research launcher should parse");
+    assert!(status.success());
+
+    let script = fs::read_to_string("scripts/start_research_supervised.sh")
+        .expect("supervised research launcher should exist");
+    assert!(script.contains("start_clean_research.sh"));
+    assert!(script.contains("MAX_RESTARTS"));
+    assert!(script.contains("HEALTH_INTERVAL_SEC"));
+    assert!(script.contains("health_ok"));
+    assert!(script.contains("refresh_health_cache"));
+    assert!(script.contains("SNAPSHOT_URL"));
+    assert!(script.contains("current_liquidity_health.json"));
+    assert!(script.contains("current_liquidity_snapshot.json"));
+    assert!(script.contains("mv \"$health_tmp\" \"$HEALTH_CACHE\""));
+    assert!(script.contains("health_cache_mtime_epoch"));
+    assert!(script.contains("supervisor_status.json"));
+    assert!(script.contains("trap cleanup"));
+    assert!(script.contains("wait \"$CHILD_PID\""));
+    assert!(script.contains("mv \"$status_tmp\" \"$STATUS_FILE\""));
+}
+
+#[test]
+fn shadow_queue_research_launcher_targets_v3_and_supervision() {
+    let status = Command::new("bash")
+        .args(["-n", "scripts/start_shadow_queue_research.sh"])
+        .status()
+        .expect("shadow queue launcher should parse");
+    assert!(status.success());
+
+    let script = fs::read_to_string("scripts/start_shadow_queue_research.sh")
+        .expect("shadow queue launcher should exist");
+    assert!(script.contains("start_research_supervised.sh"));
+    assert!(script.contains("shadow_queue_orders_v3.csv"));
+    assert!(script.contains("SUPERVISED"));
+    assert!(script.contains("trap cleanup"));
+}
+
+#[test]
 fn start_services_script_prints_current_module_data() {
     let script = fs::read_to_string("scripts/start_services.sh")
         .expect("scripts/start_services.sh should exist");
@@ -94,6 +158,12 @@ fn start_services_script_prints_current_module_data() {
     assert!(script.contains("print_existing_module_data"));
     assert!(script.contains("MODULE_HEALTH_CACHE"));
     assert!(script.contains("MODULE_SNAPSHOT_CACHE"));
+    assert!(script.contains("CACHE_REFRESH_INTERVAL_SEC"));
+    assert!(script.contains("refresh_module_cache_once"));
+    assert!(script.contains("refresh_module_cache_loop"));
+    assert!(script.contains("mv \"$health_tmp\" \"$MODULE_HEALTH_CACHE\""));
+    assert!(script.contains("\"$MODULE_HEALTH_CACHE\" \"$MODULE_SNAPSHOT_CACHE\""));
+    assert!(script.contains("CACHE_REFRESH_PID"));
     assert!(script.contains("alpha_paper_settlement_csv_path"));
     assert!(script.contains("alpha_event_liquidity_tape_csv_path"));
     assert!(script.contains("alpha_event_liquidity_summary_csv_path"));
@@ -164,11 +234,38 @@ fn microstructure_edge_watch_script_has_valid_syntax_and_window_defaults() {
     assert!(script.contains("--window-end-ms"));
     assert!(script.contains("--settlement-delay-sec"));
     assert!(script.contains("--finalized-at-ms"));
+    assert!(script.contains("CLUSTER_GAP_SEC=\"${CLUSTER_GAP_SEC:-15}\""));
+    assert!(script.contains("--cluster-gap-sec"));
     assert!(script.contains("--output-json"));
     assert!(script.contains("gzip -f \"$output_json\""));
     assert!(script.contains("prune_compressed_reports"));
     assert!(!script.contains("--recent-hours"));
     assert!(!script.contains("--window-hours"));
+}
+
+#[test]
+fn alpha_strategy_test_script_has_ten_minute_and_compressed_report_defaults() {
+    let status = Command::new("bash")
+        .args(["-n", "scripts/test_alpha_strategies.sh"])
+        .status()
+        .expect("alpha strategy test script should parse");
+    assert!(status.success());
+    let script = fs::read_to_string("scripts/test_alpha_strategies.sh")
+        .expect("alpha strategy test script should exist");
+    assert!(script.contains("HORIZON_SEC=\"${HORIZON_SEC:-600}\""));
+    assert!(script.contains("PAYOUT_R=\"${PAYOUT_R:-0.8}\""));
+    assert!(script.contains("CLUSTER_GAP_SEC=\"${CLUSTER_GAP_SEC:-5}\""));
+    assert!(script.contains("--cluster-gap-sec"));
+    assert!(script.contains("RECENT_HOURS=\"${RECENT_HOURS:-6}\""));
+    assert!(script.contains("MIN_SAMPLES=\"${MIN_SAMPLES:-10}\""));
+    assert!(script.contains("--selected-only"));
+    assert!(script.contains("--output-json"));
+    assert!(script.contains("gzip -f \"$output_json\""));
+    assert!(script.contains("alpha_strategy_test_"));
+    assert!(script.contains("LIVE=\"${LIVE:-0}\""));
+    assert!(script.contains("POLL_SEC=\"${POLL_SEC:-60}\""));
+    assert!(script.contains("REPORT_INTERVAL_SEC=\"${REPORT_INTERVAL_SEC:-600}\""));
+    assert!(script.contains("while true"));
 }
 
 #[test]

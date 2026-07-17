@@ -11,7 +11,8 @@ use crate::{
         monitor::{AggTradeSample, build_monitor_snapshot, sample_depth},
         orderbook::OrderBook,
         service::contracts::{
-            BookTickerSnapshot, FeedLatencySnapshot, LiquidityLatencySnapshot, MarketClockSnapshot,
+            AggTradeSnapshot, BookTickerSnapshot, FeedLatencySnapshot, LiquidityLatencySnapshot,
+            MarketClockSnapshot,
         },
     },
     types::Candle,
@@ -20,6 +21,9 @@ use crate::{
 use super::{
     FeedTiming, LiquidityEngineSnapshot, state::LiquidityEngineState, update_pinned_signal,
 };
+
+const RECENT_AGG_TRADES_WINDOW_MS: i64 = 2_000;
+const MAX_RECENT_AGG_TRADES: usize = 4_096;
 
 pub fn build_engine_snapshot(
     config: &Config,
@@ -94,7 +98,33 @@ pub fn build_engine_snapshot(
             .as_ref()
             .and_then(book_ticker_snapshot_from_event),
         latency,
+        recent_agg_trades: recent_agg_trade_snapshots(&state.trade_buffer, emitted_at),
     }
+}
+
+pub fn recent_agg_trade_snapshots(
+    trade_buffer: &RollingBuffer<AggTradeSample>,
+    now: DateTime<Utc>,
+) -> Vec<AggTradeSnapshot> {
+    let cutoff = now - chrono::Duration::milliseconds(RECENT_AGG_TRADES_WINDOW_MS);
+    let mut trades: Vec<_> = trade_buffer
+        .iter()
+        .rev()
+        .filter(|trade| trade.ts >= cutoff && trade.ts <= now)
+        .take(MAX_RECENT_AGG_TRADES)
+        .map(|trade| AggTradeSnapshot {
+            aggregate_trade_id: trade.aggregate_trade_id,
+            ts: trade.ts,
+            price: trade.price,
+            quantity: trade.quantity,
+            aggressive_buy: trade.aggressive_buy,
+            exchange_event_time: trade.exchange_event_time,
+            transaction_time: trade.transaction_time,
+            local_received_at: trade.local_received_at,
+        })
+        .collect();
+    trades.reverse();
+    trades
 }
 
 fn maybe_save_wall_state(config: &Config, state: &mut LiquidityEngineState) {
@@ -167,6 +197,7 @@ pub fn apply_book_ticker_to_map(map: &mut LiquidityMap, book_ticker: Option<&Boo
         }
         None => {
             map.orderbook_summary = Some(OrderBookSummary {
+                last_update_id: 0,
                 best_bid: Some(snapshot.bid_price),
                 best_ask: Some(snapshot.ask_price),
                 spread: Some(snapshot.spread),

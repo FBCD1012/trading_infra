@@ -5,9 +5,32 @@ cd "$(dirname "$0")/.."
 source scripts/lib/terminal_ui.sh
 ui_logo research
 
-MARKOUT_CSV="${MARKOUT_CSV:-logs/microstructure_markouts_v2.csv}"
-OUTPUT_DIR="${OUTPUT_DIR:-artifacts/research_runs}"
-STATE_FILE="${STATE_FILE:-${OUTPUT_DIR}/microstructure_edge_forward.state}"
+CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
+
+config_section_value() {
+  local section="$1"
+  local key="$2"
+  local fallback="$3"
+  local configured
+  configured="$(awk -v section="$section" -v key="$key" '
+    $1 == section ":" { in_section=1; next }
+    in_section && /^[^[:space:]]/ { in_section=0 }
+    in_section && $1 == key ":" { print $2; exit }
+  ' "$CONFIG_PATH" 2>/dev/null || true)"
+  printf '%s\n' "${configured:-$fallback}"
+}
+
+MARKOUT_CSV="${MARKOUT_CSV:-$(config_section_value alert microstructure_markouts_csv_path logs/microstructure_markouts_v3.csv)}"
+configured_forward_template="$(config_section_value research_outputs forward_edge_report_template artifacts/research_runs/microstructure_edge_forward_{window_start}_{window_end}.json)"
+OUTPUT_DIR="${OUTPUT_DIR:-$(dirname "$configured_forward_template")}"
+FORWARD_REPORT_TEMPLATE="${FORWARD_REPORT_TEMPLATE:-${OUTPUT_DIR}/$(basename "$configured_forward_template")}"
+STATE_FILE="${STATE_FILE:-$(config_section_value research_outputs forward_edge_state_path "${OUTPUT_DIR}/microstructure_edge_forward.state")}"
+REPORT_BASENAME="$(basename "$FORWARD_REPORT_TEMPLATE")"
+REPORT_PREFIX="${REPORT_BASENAME%%\{window_start\}*}"
+if [[ "$REPORT_PREFIX" == "$REPORT_BASENAME" ]]; then
+  REPORT_PREFIX="${REPORT_BASENAME%%\{window_end\}*}"
+fi
+REPORT_PREFIX="${REPORT_PREFIX:-microstructure_edge_forward_}"
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8787/v1/liquidity/health}"
 SLOT_HOURS="${SLOT_HOURS:-4}"
 OFFSET_MAX_MINUTES="${OFFSET_MAX_MINUTES:-120}"
@@ -18,6 +41,7 @@ REPORT_BUDGET_BYTES="${REPORT_BUDGET_BYTES:-2147483648}"
 HORIZON_SEC="${HORIZON_SEC:-600}"
 PAYOUT_R="${PAYOUT_R:-0.8}"
 MIN_SAMPLES="${MIN_SAMPLES:-20}"
+CLUSTER_GAP_SEC="${CLUSTER_GAP_SEC:-15}"
 TOP="${TOP:-20}"
 RUN_ONCE="${RUN_ONCE:-0}"
 DRY_SCHEDULE="${DRY_SCHEDULE:-0}"
@@ -157,11 +181,11 @@ prune_compressed_reports() {
   local total_bytes
   local oldest
   while true; do
-    total_bytes="$(find "$OUTPUT_DIR" -maxdepth 1 -type f -name 'microstructure_edge_*.json.gz' -exec stat -f '%z' {} \; | awk '{sum += $1} END {print sum + 0}')"
+    total_bytes="$(find "$OUTPUT_DIR" -maxdepth 1 -type f -name "${REPORT_PREFIX}*.json.gz" -exec stat -f '%z' {} \; | awk '{sum += $1} END {print sum + 0}')"
     if ((total_bytes <= REPORT_BUDGET_BYTES)); then
       return
     fi
-    oldest="$(find "$OUTPUT_DIR" -maxdepth 1 -type f -name 'microstructure_edge_*.json.gz' -print | sort | head -n 1)"
+    oldest="$(find "$OUTPUT_DIR" -maxdepth 1 -type f -name "${REPORT_PREFIX}*.json.gz" -print | sort | head -n 1)"
     if [[ -z "$oldest" ]]; then
       return
     fi
@@ -174,13 +198,16 @@ run_report() {
   local finalized_at_epoch
   local output_json
   finalized_at_epoch="$(date +%s)"
-  output_json="${OUTPUT_DIR}/microstructure_edge_forward_${window_start_epoch}_${window_end_epoch}.json"
+  output_json="${FORWARD_REPORT_TEMPLATE//\{window_start\}/$window_start_epoch}"
+  output_json="${output_json//\{window_end\}/$window_end_epoch}"
 
   cargo run --quiet -- microstructure-edge \
+    --config "$CONFIG_PATH" \
     --path "$MARKOUT_CSV" \
     --horizon-sec "$HORIZON_SEC" \
     --payout-r "$PAYOUT_R" \
     --min-samples "$MIN_SAMPLES" \
+    --cluster-gap-sec "$CLUSTER_GAP_SEC" \
     --top "$TOP" \
     --schedule-seed "$schedule_seed" \
     --slot-start-ms "$((slot_start_epoch * 1000))" \

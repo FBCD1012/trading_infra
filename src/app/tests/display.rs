@@ -1,3 +1,4 @@
+use super::super::display::HeartbeatDecisionSnapshot;
 use super::helpers::*;
 
 #[test]
@@ -43,7 +44,8 @@ fn heartbeat_cn_reports_live_status_without_legacy_scan_hint() {
         ws_reconnecting: false,
     };
 
-    let text = format_strategy_heartbeat_cn(&config, &live_window, &health, now, None, None, None);
+    let text =
+        format_strategy_heartbeat_cn(&config, &live_window, &health, now, None, None, None, None);
 
     assert!(text.contains("[保活]"));
     assert!(text.contains("策略运行中"));
@@ -52,8 +54,12 @@ fn heartbeat_cn_reports_live_status_without_legacy_scan_hint() {
     assert!(text.contains("数据=就绪"));
     assert!(text.contains("实时Alpha"));
     assert!(text.contains("价格源=不可用"));
-    assert!(text.contains("市场=震荡(50)"));
-    assert!(text.contains("方向=区间"));
+    assert!(text.contains("K线背景=震荡(50)"));
+    assert!(text.contains("背景偏向=区间"));
+    assert!(text.contains("10m决策=等待首次评估"));
+    assert!(text.contains("Alpha=未命中"));
+    assert!(!text.contains(" | 市场="));
+    assert!(!text.contains(" | 方向="));
     assert!(text.contains("K线age=246ms"));
     assert!(text.contains("价格age=0ms"));
     assert!(text.contains("盘口age=无"));
@@ -61,6 +67,62 @@ fn heartbeat_cn_reports_live_status_without_legacy_scan_hint() {
     assert!(!text.contains("旧扫描点"));
     assert!(!text.contains("老扫描点"));
     assert!(!text.contains("下个"));
+}
+
+#[test]
+fn heartbeat_cn_separates_background_decision_and_alpha_direction() {
+    let config = Config::default();
+    let now = Utc
+        .timestamp_millis_opt(12 * 60_000)
+        .single()
+        .expect("valid ts");
+    let live_window = LiveWindowState {
+        window_open: 63_800.0,
+        current_price: 63_750.0,
+        window_ret: -0.0008,
+        window_cross_count: 0,
+        minute_in_window: 4,
+        last_update: now,
+        price_last_update: now,
+        price_source: CurrentPriceSource::AggTradeLast,
+        liquidity_last_update: Some(now),
+    };
+    let health = HealthStatus {
+        futures_last_update: now,
+        spot_last_update: now,
+        oi_last_update: Some(now),
+        warming_up: false,
+        ws_reconnecting: false,
+    };
+    let regime = MarketRegimeSnapshot {
+        regime: MarketRegime::Pullback,
+        direction: MarketDirection::Long,
+        confidence: 71,
+        change_event: Some("CUSUM向上".to_string()),
+        reasons: vec!["CUSUM向上".to_string()],
+    };
+    let decision = HeartbeatDecisionSnapshot {
+        state: MarketState::TrendDown,
+        direction: MarketDirection::Short,
+        alpha_rule_label: Some("R2S-HQ".to_string()),
+        alpha_direction: Some(MarketDirection::Short),
+    };
+
+    let text = format_strategy_heartbeat_cn(
+        &config,
+        &live_window,
+        &health,
+        now,
+        None,
+        None,
+        Some(&regime),
+        Some(&decision),
+    );
+
+    assert!(text.contains("K线背景=破位回抽(71)"));
+    assert!(text.contains("背景偏向=偏多"));
+    assert!(text.contains("10m决策=下行趋势/偏空"));
+    assert!(text.contains("Alpha=R2S-HQ/偏空"));
 }
 
 #[test]
@@ -106,6 +168,7 @@ fn heartbeat_cn_reports_warmup_progress_and_estimated_minutes() {
         &health,
         now,
         Some(&warmup),
+        None,
         None,
         None,
     );

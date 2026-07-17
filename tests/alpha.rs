@@ -1185,6 +1185,7 @@ fn liquidity_snapshot(
                 engine_processed_at: now,
                 emitted_at: now,
             },
+            recent_agg_trades: Vec::new(),
             signal_age_ms: Some(100),
             is_execution_grade: execution_grade,
         },

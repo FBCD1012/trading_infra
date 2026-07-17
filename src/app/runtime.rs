@@ -17,6 +17,7 @@ use super::{
         DEFAULT_FUTURES_WS_BASES, DEFAULT_SPOT_WS_BASES, format_stream_urls_for_log,
         market_stream_urls, run_market_stream_with_reconnect,
     },
+    microstructure::enrich_features_with_realtime_microstructure,
     oi::{
         OiRefreshOutcome, format_oi_age, oi_refresh_retry_delays, oi_refresh_timeout,
         spawn_open_interest_refresh,
@@ -155,6 +156,7 @@ impl App {
                             Some(&self.current_warmup_status()),
                             self.latest_estimated_liquidation_map.as_ref(),
                             Some(&self.latest_market_regime),
+                            self.latest_heartbeat_decision.as_ref(),
                         );
                     if let Some(crowding) = self.retail_crowding_display.stable() {
                         heartbeat.push('\n');
@@ -172,7 +174,7 @@ impl App {
         }
     }
 
-    fn apply_realtime_price_update(
+    pub(super) fn apply_realtime_price_update(
         &mut self,
         mut update: RealtimeLiquidityUpdate,
     ) -> crate::liquidity::service::contracts::LiquidityApiSnapshotV1 {
@@ -182,7 +184,7 @@ impl App {
             update.price_source,
             update.generated_at,
         );
-        let features = build_feature_snapshot(
+        let mut features = build_feature_snapshot(
             &self.config,
             &self.futures_1m,
             &self.futures_5m,
@@ -190,6 +192,7 @@ impl App {
             &self.oi_points,
             &self.live_window,
         );
+        enrich_features_with_realtime_microstructure(&mut features, &update.snapshot);
         self.latest_market_regime = features.market_regime.clone();
         self.refresh_estimated_liquidation_map(&features, &mut update.snapshot);
         self.observe_liquidity_snapshot(&update.snapshot);

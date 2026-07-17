@@ -41,16 +41,17 @@ use crate::{
     liquidity::{
         domain::types::{DataConfidence, LiquidityMap, OrderBookStatus},
         microstructure::{
-            DepthBehaviorWindowAccumulator, DepthDeltaTapeRow, DepthLevel, PriceBucketSide,
-            append_depth_behavior_window_csv, append_depth_delta_tape_csv,
+            DepthBehaviorWindowAccumulator, DepthDeltaTapeMetadata, DepthDeltaTapeRow, DepthLevel,
+            PriceBucketSide, append_depth_behavior_window_csv, append_depth_delta_tape_csv,
             classify_depth_delta_levels,
         },
         monitor::AggTradeSample,
         orderbook::OrderBook,
         service::contracts::{
-            BookTickerSnapshot, HighSignalDisplayMode, HighSignalSnapshot, LiquidityApiEventV1,
-            LiquidityApiSnapshotV1, LiquidityFeedKind, LiquidityLatencySnapshot,
-            LiquiditySnapshotPayloadV1, MarketClockSnapshot, PinnedHighSignalSnapshot,
+            AggTradeSnapshot, BookTickerSnapshot, HighSignalDisplayMode, HighSignalSnapshot,
+            LiquidityApiEventV1, LiquidityApiSnapshotV1, LiquidityFeedKind,
+            LiquidityLatencySnapshot, LiquiditySnapshotPayloadV1, MarketClockSnapshot,
+            PinnedHighSignalSnapshot,
         },
         wall_state::WallStateStore,
     },
@@ -94,6 +95,7 @@ pub struct LiquidityEngineSnapshot {
     pub signal_age_ms: Option<i64>,
     pub is_execution_grade: bool,
     pub book_ticker: Option<BookTickerSnapshot>,
+    pub recent_agg_trades: Vec<AggTradeSnapshot>,
 }
 
 pub struct LiquidityWatchHandle {
@@ -292,6 +294,20 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
                             let old_bids = book.bids();
                             let old_asks = book.asks();
                             let update_received_at = update.local_received_at;
+                            let tape_metadata = DepthDeltaTapeMetadata {
+                                schema_version: "depth.v3".to_string(),
+                                observation_id: format!(
+                                    "depth:{}:{}",
+                                    driver_config.futures_pair, update.final_update_id
+                                ),
+                                symbol: driver_config.futures_pair.clone(),
+                                exchange_event_time_ms: Some(update.event_time),
+                                transaction_time_ms: update.transaction_time,
+                                received_time_ms: update_received_at.timestamp_millis(),
+                                first_update_id: update.first_update_id,
+                                final_update_id: update.final_update_id,
+                                previous_final_update_id: update.previous_final_update_id,
+                            };
                             let since = state
                                 .last_depth_delta_tape_at
                                 .unwrap_or(update_received_at - chrono::Duration::seconds(1));
@@ -300,6 +316,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
                             } else {
                                 let rows = build_depth_delta_tape_rows(
                                     update_received_at.timestamp_millis(),
+                                    &tape_metadata,
                                     &old_bids,
                                     &old_asks,
                                     &book.bids(),
@@ -629,6 +646,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
 
 fn build_depth_delta_tape_rows(
     ts_ms: i64,
+    metadata: &DepthDeltaTapeMetadata,
     old_bids: &[crate::liquidity::orderbook::OrderBookLevel],
     old_asks: &[crate::liquidity::orderbook::OrderBookLevel],
     new_bids: &[crate::liquidity::orderbook::OrderBookLevel],
@@ -640,8 +658,9 @@ fn build_depth_delta_tape_rows(
     let bid_executed = executed_depth_levels(PriceBucketSide::Bid, trades, since, until);
     let ask_executed = executed_depth_levels(PriceBucketSide::Ask, trades, since, until);
     let elapsed_secs = (until - since).num_milliseconds().max(1) as f64 / 1_000.0;
-    let mut rows = DepthDeltaTapeRow::from_deltas(
+    let mut rows = DepthDeltaTapeRow::from_deltas_with_metadata(
         ts_ms,
+        metadata,
         &classify_depth_delta_levels(
             PriceBucketSide::Bid,
             &depth_levels_from_orderbook(old_bids),
@@ -650,8 +669,9 @@ fn build_depth_delta_tape_rows(
             elapsed_secs,
         ),
     );
-    rows.extend(DepthDeltaTapeRow::from_deltas(
+    rows.extend(DepthDeltaTapeRow::from_deltas_with_metadata(
         ts_ms,
+        metadata,
         &classify_depth_delta_levels(
             PriceBucketSide::Ask,
             &depth_levels_from_orderbook(old_asks),
@@ -863,6 +883,7 @@ impl LiquidityEngineSnapshot {
                     .unwrap_or(DataConfidence::Low),
                 latency: self.latency.clone(),
                 market_clock: self.market_clock.clone(),
+                recent_agg_trades: self.recent_agg_trades.clone(),
                 signal_age_ms: self.signal_age_ms,
                 is_execution_grade: self.is_execution_grade,
             },
@@ -986,6 +1007,7 @@ mod tests {
             signal_age_ms: Some(0),
             is_execution_grade: true,
             book_ticker: None,
+            recent_agg_trades: Vec::new(),
         }
     }
 
@@ -1211,6 +1233,7 @@ mod tests {
         let now = Utc::now();
         let mut trades = crate::buffer::rolling::RollingBuffer::new(16);
         trades.push(crate::liquidity::monitor::AggTradeSample {
+            aggregate_trade_id: None,
             ts: now - chrono::Duration::milliseconds(200),
             price: 100.0,
             quantity: 1.5,
@@ -1222,6 +1245,17 @@ mod tests {
 
         let rows = super::build_depth_delta_tape_rows(
             now.timestamp_millis(),
+            &crate::liquidity::microstructure::DepthDeltaTapeMetadata {
+                schema_version: "depth.v3".to_string(),
+                observation_id: "depth:BTCUSDT:2".to_string(),
+                symbol: "BTCUSDT".to_string(),
+                exchange_event_time_ms: Some(now.timestamp_millis()),
+                transaction_time_ms: Some(now.timestamp_millis()),
+                received_time_ms: now.timestamp_millis(),
+                first_update_id: 2,
+                final_update_id: 2,
+                previous_final_update_id: Some(1),
+            },
             &[crate::liquidity::orderbook::OrderBookLevel {
                 price: 100.0,
                 quantity: 10.0,
@@ -1241,6 +1275,11 @@ mod tests {
         assert_eq!(rows[0].behavior, "BidPullingWithExecution");
         assert_eq!(rows[0].execute_qty_est, 1.5);
         assert_eq!(rows[0].cancel_qty_est, 2.5);
+        assert_eq!(rows[0].schema_version, "depth.v3");
+        assert_eq!(rows[0].observation_id, "depth:BTCUSDT:2");
+        assert_eq!(rows[0].first_update_id, 2);
+        assert_eq!(rows[0].final_update_id, 2);
+        assert_eq!(rows[0].previous_final_update_id, Some(1));
     }
 
     #[test]
@@ -1274,6 +1313,7 @@ mod tests {
         let config = crate::config::Config::default();
         let now = Utc::now();
         let recent_trade = crate::liquidity::monitor::AggTradeSample {
+            aggregate_trade_id: None,
             ts: now - Duration::seconds(3),
             price: 100.0,
             quantity: 1.0,

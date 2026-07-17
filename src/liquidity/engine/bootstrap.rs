@@ -99,6 +99,7 @@ pub async fn snapshot_once_detailed(
         latency,
         market_clock,
         book_ticker: None,
+        recent_agg_trades: super::snapshot::recent_agg_trade_snapshots(&trade_buffer, emitted_at),
     })
 }
 
@@ -178,5 +179,9 @@ pub fn build_initial_snapshot(
             .latest_book_ticker
             .as_ref()
             .and_then(book_ticker_snapshot_from_event),
+        recent_agg_trades: super::snapshot::recent_agg_trade_snapshots(
+            &state.trade_buffer,
+            initial_now,
+        ),
     }
 }

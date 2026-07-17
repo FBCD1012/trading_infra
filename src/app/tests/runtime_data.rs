@@ -64,6 +64,48 @@ fn initialize_live_window_falls_back_when_seed_is_empty() {
 }
 
 #[test]
+fn realtime_price_update_keeps_microstructure_enriched_market_regime() {
+    let mut app = test_app_with_live_window(live_window_at(100.0));
+    app.futures_1m = RollingBuffer::new(16);
+    for index in 0..12 {
+        app.futures_1m.push(candle(
+            index * 60_000,
+            100.0 + index as f64,
+            101.0 + index as f64,
+        ));
+    }
+    let mut snapshot = high_confidence_liquidity_snapshot_with_entry_at(113.0);
+    snapshot
+        .snapshot
+        .monitor
+        .as_mut()
+        .expect("payload monitor")
+        .depth_pressure = DepthPressure::BuyStrengthening;
+    snapshot
+        .snapshot
+        .liquidity_map
+        .monitor
+        .as_mut()
+        .expect("map monitor")
+        .depth_pressure = DepthPressure::BuyStrengthening;
+
+    app.apply_realtime_price_update(super::super::liquidity_events::RealtimeLiquidityUpdate {
+        price: 113.0,
+        price_source: CurrentPriceSource::AggTradeLast,
+        generated_at: snapshot.generated_at,
+        snapshot,
+    });
+
+    assert!(
+        app.latest_market_regime
+            .reasons
+            .iter()
+            .any(|reason| reason == "盘口顺向"),
+        "heartbeat regime must retain realtime order-book enrichment"
+    );
+}
+
+#[test]
 fn due_scan_key_triggers_on_realtime_bucket() {
     let config = Config::default();
     let now = Utc

@@ -1,12 +1,15 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 
 use crate::{
     liquidity::microstructure::{ShadowOrderMode, ShadowOrderSide, ShadowQueueOrder},
+    liquidity::service::contracts::AggTradeSnapshot,
     types::MarketDirection,
 };
 
 use super::{
-    POST_WINDOW_MS,
+    SHADOW_POST_WINDOW_MS,
     csv::{ShadowQueueCsvRow, format_local_time_ms},
     directional_bps,
     point::LiquidityTapePoint,
@@ -21,6 +24,7 @@ pub(super) struct ShadowQueueEvent {
     pub(super) end_ts: i64,
     entry_price: f64,
     orders: Vec<ShadowQueueOrder>,
+    applied_trade_keys: HashSet<String>,
 }
 
 impl ShadowQueueEvent {
@@ -46,7 +50,7 @@ impl ShadowQueueEvent {
             alpha,
             direction,
             signal_ts,
-            end_ts: signal_ts + POST_WINDOW_MS,
+            end_ts: signal_ts + SHADOW_POST_WINDOW_MS,
             entry_price,
             orders: vec![
                 ShadowQueueOrder::new(
@@ -82,6 +86,7 @@ impl ShadowQueueEvent {
                     signal_ts,
                 ),
             ],
+            applied_trade_keys: HashSet::new(),
         }
     }
 
@@ -99,11 +104,20 @@ impl ShadowQueueEvent {
 
     pub(super) fn observe(&mut self, point: &LiquidityTapePoint) -> Vec<ShadowQueueCsvRow> {
         let ts_ms = point.ts.timestamp_millis();
-        for order in &mut self.orders {
-            if order.fill_time_ms.is_none() && shadow_order_touched(order, point.price) {
-                order.filled_qty = order.quantity;
-                order.fill_time_ms = Some((ts_ms - order.created_at_ms).max(0));
-                order.fill_price = Some(order.intended_price);
+        for trade in &point.recent_agg_trades {
+            let trade_ts_ms = trade.ts.timestamp_millis();
+            if trade_ts_ms <= self.signal_ts || trade_ts_ms > ts_ms {
+                continue;
+            }
+            if self.applied_trade_keys.insert(trade_key(trade)) {
+                for order in &mut self.orders {
+                    order.apply_trade(
+                        trade.price,
+                        trade.quantity,
+                        trade.aggressive_buy,
+                        trade_ts_ms,
+                    );
+                }
             }
         }
         self.orders
@@ -129,6 +143,12 @@ impl ShadowQueueEvent {
             mode: format!("{:?}", order.mode),
             side: format!("{:?}", order.side),
             intended_price: order.intended_price,
+            remaining_queue_ahead_qty: order.queue_ahead_qty,
+            filled_qty: order.filled_qty,
+            fill_model: match order.mode {
+                ShadowOrderMode::TakerBaseline => "ImmediateBaseline".to_string(),
+                _ => "AggTradeQueue".to_string(),
+            },
             estimated_fill_time_ms: order.fill_time_ms,
             fill_rate: order.fill_rate(),
             missed_move_rate: missed_move_rate(
@@ -143,11 +163,18 @@ impl ShadowQueueEvent {
     }
 }
 
-fn shadow_order_touched(order: &ShadowQueueOrder, price: f64) -> bool {
-    match order.side {
-        ShadowOrderSide::Buy => price <= order.intended_price,
-        ShadowOrderSide::Sell => price >= order.intended_price,
+fn trade_key(trade: &AggTradeSnapshot) -> String {
+    if let Some(aggregate_trade_id) = trade.aggregate_trade_id {
+        return format!("id:{aggregate_trade_id}");
     }
+    format!(
+        "fallback:{}:{:.8}:{:.8}:{}:{}",
+        trade.ts.timestamp_millis(),
+        trade.price,
+        trade.quantity,
+        trade.aggressive_buy,
+        trade.local_received_at.timestamp_millis()
+    )
 }
 
 fn missed_move_rate(
@@ -160,4 +187,141 @@ fn missed_move_rate(
         return 0.0;
     }
     directional_bps(direction, entry_price, point_price).max(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::liquidity::{domain::types::DataConfidence, service::contracts::AggTradeSnapshot};
+
+    fn point_at(ts_ms: i64, trades: Vec<AggTradeSnapshot>) -> LiquidityTapePoint {
+        LiquidityTapePoint {
+            ts: DateTime::<Utc>::from_timestamp_millis(ts_ms).expect("valid timestamp"),
+            price: 100.0,
+            price_source: "AggTradeLast".to_string(),
+            data_confidence: DataConfidence::High,
+            execution_grade: true,
+            cvd_trend: "Down".to_string(),
+            cvd_delta_10s: Some(-1.0),
+            cvd_delta_60s: Some(-1.0),
+            flow_state: "EffectiveImpulse".to_string(),
+            flow_decay_score: Some(1.0),
+            price_change_10s_bps: Some(-1.0),
+            price_change_30s_bps: Some(-1.0),
+            price_change_60s_bps: Some(-1.0),
+            price_change_180s_bps: Some(-1.0),
+            price_change_300s_bps: Some(-1.0),
+            price_change_600s_bps: Some(-1.0),
+            depth_pressure: "BuyStrengthening".to_string(),
+            max_latency_ms: Some(10),
+            orderbook_age_ms: Some(10),
+            liq_long_10m: 0.0,
+            liq_short_10m: 0.0,
+            liq_net_10m: 0.0,
+            liq_events_10m: 0,
+            vp_10m_poc: Some(100.0),
+            vp_10m_position: "AtPoc".to_string(),
+            vp_10m_delta: Some(0.0),
+            recent_agg_trades: trades,
+        }
+    }
+
+    fn trade(trade_id: u64, ts_ms: i64, quantity: f64, aggressive_buy: bool) -> AggTradeSnapshot {
+        AggTradeSnapshot {
+            aggregate_trade_id: Some(trade_id),
+            ts: DateTime::<Utc>::from_timestamp_millis(ts_ms).expect("valid timestamp"),
+            price: 100.0,
+            quantity,
+            aggressive_buy,
+            exchange_event_time: None,
+            transaction_time: None,
+            local_received_at: DateTime::<Utc>::from_timestamp_millis(ts_ms)
+                .expect("valid timestamp"),
+        }
+    }
+
+    #[test]
+    fn observe_consumes_matching_agg_trades_once_and_respects_queue_ahead() {
+        let signal_ts = 1_000_000;
+        let mut event = ShadowQueueEvent::new(
+            "event-1".to_string(),
+            "R2S-HQ".to_string(),
+            MarketDirection::Short,
+            signal_ts,
+            100.0,
+        );
+
+        let first_trade = trade(1, signal_ts + 1_000, 1.0, true);
+        event.observe(&point_at(signal_ts + 1_000, vec![first_trade.clone()]));
+        let queue_join = event
+            .orders
+            .iter()
+            .find(|order| order.mode == ShadowOrderMode::QueueJoin)
+            .expect("queue join order");
+        assert_eq!(queue_join.queue_ahead_qty, 1.0);
+        assert_eq!(queue_join.fill_rate(), 0.0);
+
+        event.observe(&point_at(signal_ts + 2_000, vec![first_trade]));
+        let queue_join = event
+            .orders
+            .iter()
+            .find(|order| order.mode == ShadowOrderMode::QueueJoin)
+            .expect("queue join order");
+        assert_eq!(queue_join.queue_ahead_qty, 1.0);
+
+        event.observe(&point_at(
+            signal_ts + 3_000,
+            vec![trade(2, signal_ts + 3_000, 2.0, true)],
+        ));
+        let queue_join = event
+            .orders
+            .iter()
+            .find(|order| order.mode == ShadowOrderMode::QueueJoin)
+            .expect("queue join order");
+        assert_eq!(queue_join.fill_rate(), 1.0);
+        assert_eq!(queue_join.fill_time_ms, Some(3_000));
+    }
+
+    #[test]
+    fn observe_ignores_wrong_aggressor_for_passive_side() {
+        let signal_ts = 1_000_000;
+        let mut event = ShadowQueueEvent::new(
+            "event-2".to_string(),
+            "R2S-HQ".to_string(),
+            MarketDirection::Short,
+            signal_ts,
+            100.0,
+        );
+
+        event.observe(&point_at(
+            signal_ts + 1_000,
+            vec![trade(1, signal_ts + 1_000, 100.0, false)],
+        ));
+        let queue_join = event
+            .orders
+            .iter()
+            .find(|order| order.mode == ShadowOrderMode::QueueJoin)
+            .expect("queue join order");
+        assert_eq!(queue_join.fill_rate(), 0.0);
+        assert_eq!(queue_join.queue_ahead_qty, 2.0);
+    }
+
+    #[test]
+    fn shadow_queue_event_runs_for_600_seconds() {
+        let signal_ts = 1_000_000;
+        let event = ShadowQueueEvent::new(
+            "event-3".to_string(),
+            "R2S-HQ".to_string(),
+            MarketDirection::Long,
+            signal_ts,
+            100.0,
+        );
+
+        assert!(
+            event.contains(DateTime::<Utc>::from_timestamp_millis(signal_ts + 600_000).unwrap())
+        );
+        assert!(
+            !event.contains(DateTime::<Utc>::from_timestamp_millis(signal_ts + 600_001).unwrap())
+        );
+    }
 }

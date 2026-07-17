@@ -85,6 +85,7 @@ pub fn build_feature_snapshot(
             config.fakeout.count_window,
         ),
         wick_noise,
+        Some(live_window.window_ret * 10_000.0),
         None,
         None,
     );
@@ -224,7 +225,7 @@ mod tests {
         };
 
         let snapshot =
-            build_market_regime_snapshot(&candles, &supertrend, 1.2, 0.2, 0.3, None, None);
+            build_market_regime_snapshot(&candles, &supertrend, 1.2, 0.2, 0.3, None, None, None);
 
         assert_eq!(snapshot.regime, MarketRegime::Breakdown);
         assert_eq!(snapshot.label_cn(), "向下破位");
@@ -235,6 +236,54 @@ mod tests {
                 .reasons
                 .iter()
                 .any(|reason| reason.contains("CUSUM向下"))
+        );
+    }
+
+    #[test]
+    fn market_regime_rejects_bullish_breakout_when_live_window_is_falling() {
+        let closes = [
+            100.0, 100.0, 100.0, 100.0, 100.0, 100.30, 100.28, 100.26, 100.24,
+        ];
+        let candles = closes
+            .iter()
+            .enumerate()
+            .map(|(idx, close)| {
+                candle(
+                    idx as i64 * 60_000,
+                    close - 0.02,
+                    close + 0.04,
+                    close - 0.04,
+                    *close,
+                )
+            })
+            .collect::<Vec<_>>();
+        let stale_long_supertrend = SupertrendSnapshot {
+            ready: true,
+            direction: MarketDirection::Long,
+            line: Some(100.0),
+            flip_age: Some(12),
+            distance_bps: Some(24.0),
+        };
+
+        let snapshot = build_market_regime_snapshot(
+            &candles,
+            &stale_long_supertrend,
+            1.1,
+            0.2,
+            0.2,
+            Some(-6.2),
+            None,
+            None,
+        );
+
+        assert_eq!(snapshot.regime, MarketRegime::Range);
+        assert_eq!(snapshot.direction, MarketDirection::Range);
+        assert!(snapshot.confidence <= 55);
+        assert!(
+            snapshot
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("事件窗口与背景冲突"))
         );
     }
 
@@ -267,6 +316,7 @@ mod tests {
             0.2,
             None,
             None,
+            None,
         );
         assert_eq!(range.regime, MarketRegime::Range);
         assert_eq!(range.label_cn(), "震荡");
@@ -277,6 +327,7 @@ mod tests {
             2.5,
             0.8,
             0.8,
+            None,
             None,
             None,
         );
@@ -311,6 +362,7 @@ mod tests {
             1.1,
             0.3,
             0.3,
+            None,
             None,
             None,
         );

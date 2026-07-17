@@ -16,6 +16,7 @@ pub use api::{
     LiquidityEngineSnapshot, LiquidityEventKind, LiquidityLatencySnapshot,
     LiquiditySnapshotPayloadV1, MarketClockSnapshot, PinnedHighSignal, PinnedHighSignalSnapshot,
 };
+pub use contracts::AggTradeSnapshot;
 
 pub struct LiquidityEngine;
 

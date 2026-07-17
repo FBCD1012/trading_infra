@@ -10,6 +10,9 @@ use trading_system::research::microstructure_edge::{
     build_windowed_edge_baseline_reports, filter_recent_records, format_edge_baseline_report,
     load_microstructure_markouts_csv,
 };
+use trading_system::research::three_state_backtest::{
+    ThreeStateBacktestConfig, build_three_state_backtest_from_paths,
+};
 use trading_system::types::MarketDirection;
 
 fn minute(ts: i64) -> HistoricalMicrostructureMinute {
@@ -93,6 +96,80 @@ fn legacy_markout_schema_is_readable_but_excluded_from_context_conclusions() {
     assert_eq!(report.excluded_incomplete_context_rows, 1);
     assert!(report.groups.is_empty());
     fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn late_markouts_are_excluded_from_formal_edge_evaluation() {
+    let mut on_time = markout(
+        "2026-07-09T01:00:00Z",
+        10.0,
+        "ValidContinuation",
+        "Up",
+        "Mixed",
+    );
+    on_time.markout_lag_ms = Some(5_000);
+    let mut late = markout(
+        "2026-07-09T01:20:00Z",
+        10.0,
+        "ValidContinuation",
+        "Up",
+        "Mixed",
+    );
+    late.markout_lag_ms = Some(5_001);
+
+    let report = build_edge_baseline_report(
+        &[on_time, late],
+        EdgeBaselineConfig {
+            min_samples: 1,
+            max_markout_lag_ms: 5_000,
+            ..EdgeBaselineConfig::default()
+        },
+    );
+
+    assert_eq!(report.evaluated_rows, 1);
+    assert_eq!(report.excluded_late_markout_rows, 1);
+}
+
+#[test]
+fn three_state_backtest_joins_legacy_markouts_by_sample_time() {
+    let state_path = temp_path("three-state-backtest-state");
+    let markout_path = temp_path("three-state-backtest-markout");
+    let state_header = "sample_id,sample_time,data_confidence,execution_grade,cvd_trend,flow_state,depth_pressure,price_change_60s_bps,price_change_300s_bps,price_change_600s_bps,max_latency_ms,orderbook_age_ms,vp_10m_position";
+    let state_rows = [
+        "state-1,2026-07-09T01:00:00+00:00,High,true,Down,ValidContinuation,SellStrengthening,-2.0,-3.0,-4.0,100,50,InsideValueArea",
+        "state-2,2026-07-09T01:10:00+00:00,High,true,Down,ValidContinuation,SellStrengthening,-2.0,-3.0,-4.0,100,50,InsideValueArea",
+    ]
+    .join("\n");
+    fs::write(&state_path, format!("{state_header}\n{state_rows}\n")).unwrap();
+
+    let markout_header = "sample_time,horizon_sec,raw_markout_bps,sample_type,flow_state,cvd_trend,depth_pressure,data_confidence,execution_grade";
+    let markout_rows = [
+        "2026-07-09T01:00:00+00:00,600,-1.0,periodic,ValidContinuation,Down,SellStrengthening,High,true",
+        "2026-07-09T01:10:00+00:00,600,1.0,periodic,ValidContinuation,Down,SellStrengthening,High,true",
+    ]
+    .join("\n");
+    fs::write(&markout_path, format!("{markout_header}\n{markout_rows}\n")).unwrap();
+
+    let report = build_three_state_backtest_from_paths(
+        std::slice::from_ref(&state_path),
+        std::slice::from_ref(&markout_path),
+        ThreeStateBacktestConfig {
+            train_fraction: 0.5,
+            ..ThreeStateBacktestConfig::default()
+        },
+    )
+    .expect("historical backtest should join legacy markouts");
+
+    assert_eq!(report.state_rows, 2);
+    assert_eq!(report.markout_rows, 2);
+    assert_eq!(report.joined_rows, 2);
+    assert_eq!(report.eligible_rows, 2);
+    assert_eq!(report.clustered_rows, 2);
+    assert_eq!(report.train.action_reports[0].expectancy_r, 0.8);
+    assert_eq!(report.evaluation.action_reports[0].expectancy_r, -1.0);
+
+    fs::remove_file(state_path).unwrap();
+    fs::remove_file(markout_path).unwrap();
 }
 
 #[test]
@@ -226,6 +303,11 @@ fn markout(
 ) -> MicrostructureMarkoutRecord {
     MicrostructureMarkoutRecord {
         schema: MarkoutSchema::V2,
+        schema_version: "microstructure.v2".to_string(),
+        feature_version: "test".to_string(),
+        run_id: "test-run".to_string(),
+        observation_id: format!("test-run:{}", sample_time),
+        event_cluster_id: format!("test-run:cluster:{}", sample_time),
         sample_id: format!("sample:{sample_time}"),
         sample_time: sample_time.to_string(),
         target_markout_time: String::new(),
@@ -237,6 +319,9 @@ fn markout(
         flow_state: flow_state.to_string(),
         cvd_trend: cvd_trend.to_string(),
         depth_pressure: depth_pressure.to_string(),
+        research_action: "Unknown".to_string(),
+        research_direction: "None".to_string(),
+        research_reason: "Unknown".to_string(),
         data_confidence: "High".to_string(),
         execution_grade: true,
         vp_10m_poc: None,
@@ -288,8 +373,10 @@ fn edge_baseline_report_compares_condition_ev_to_same_hour_market_baseline() {
             horizon_sec: 600,
             payout_r: 0.8,
             min_samples: 2,
+            cluster_gap_sec: 15,
             high_confidence_only: true,
             execution_grade_only: true,
+            max_markout_lag_ms: 5_000,
         },
     );
 
@@ -336,8 +423,10 @@ fn edge_report_clusters_overlapping_rows_and_reports_block_stability() {
             horizon_sec: 600,
             payout_r: 0.8,
             min_samples: 2,
+            cluster_gap_sec: 15,
             high_confidence_only: true,
             execution_grade_only: true,
+            max_markout_lag_ms: 5_000,
         },
     );
     let group = report
@@ -360,8 +449,18 @@ fn edge_report_clusters_overlapping_rows_and_reports_block_stability() {
     assert!(group.edge_ci_upper_r.is_finite());
     let formatted = format_edge_baseline_report(&report, 10);
     assert!(formatted.contains("事件簇="));
+    assert!(formatted.contains("cluster_gap=15s"));
     assert!(formatted.contains("95%CI="));
     assert!(formatted.contains("正窗="));
+
+    let wider_cluster_report = build_edge_baseline_report(
+        &rows,
+        EdgeBaselineConfig {
+            cluster_gap_sec: 30,
+            ..EdgeBaselineConfig::default()
+        },
+    );
+    assert_eq!(wider_cluster_report.clustered_rows, 2);
 }
 
 #[test]
@@ -390,8 +489,10 @@ fn edge_report_marks_only_cross_window_positive_confident_groups_as_stable() {
             horizon_sec: 600,
             payout_r: 0.8,
             min_samples: 3,
+            cluster_gap_sec: 15,
             high_confidence_only: true,
             execution_grade_only: true,
+            max_markout_lag_ms: 5_000,
         },
     );
     let group = report
@@ -439,6 +540,27 @@ fn markout_loader_preserves_sample_join_key_and_market_context() {
     assert_eq!(row.sample_orderbook_age_ms, Some(90));
 
     let _ = fs::remove_file(path);
+}
+
+#[test]
+fn markout_loader_reads_v3_observation_lineage_without_downgrading_schema() {
+    let path = temp_path("markout-v3-lineage");
+    fs::write(
+        &path,
+        concat!(
+            "schema_version,feature_version,run_id,observation_id,event_cluster_id,sample_id,sample_time,target_markout_time,actual_markout_time,markout_lag_ms,horizon_sec,raw_markout_bps,sample_type,flow_state,cvd_trend,depth_pressure,data_confidence,execution_grade,vp_10m_poc,vp_10m_position,vp_10m_delta,market_session,volatility_60s_bps,sample_latency_ms,sample_orderbook_age_ms\n",
+            "microstructure.v3,flow6w-depth-v1,run-1,run-1:obs-1,run-1:cluster:1,obs-1,2026-07-10T00:00:00Z,2026-07-10T00:10:00Z,2026-07-10T00:10:00Z,0,600,4.2,periodic,AbsorptionConfirmed,Down,Mixed,High,true,62000.0,InsideValueArea,-12.5,Asia,3.4,180,90\n"
+        ),
+    )
+    .unwrap();
+
+    let rows = load_microstructure_markouts_csv(&path).unwrap();
+    assert_eq!(rows[0].schema, MarkoutSchema::V3);
+    assert_eq!(rows[0].run_id, "run-1");
+    assert_eq!(rows[0].observation_id, "run-1:obs-1");
+    assert_eq!(rows[0].event_cluster_id, "run-1:cluster:1");
+
+    fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -513,8 +635,10 @@ fn windowed_edge_reports_split_rows_into_fixed_utc_windows() {
             horizon_sec: 600,
             payout_r: 0.8,
             min_samples: 2,
+            cluster_gap_sec: 15,
             high_confidence_only: true,
             execution_grade_only: true,
+            max_markout_lag_ms: 5_000,
         },
         2,
     );
@@ -560,8 +684,10 @@ fn forward_window_report_uses_strict_range_and_records_schedule_metadata() {
             horizon_sec: 600,
             payout_r: 0.8,
             min_samples: 2,
+            cluster_gap_sec: 15,
             high_confidence_only: true,
             execution_grade_only: true,
+            max_markout_lag_ms: 5_000,
         },
         ForwardWindowSpec {
             schedule_seed: 42,

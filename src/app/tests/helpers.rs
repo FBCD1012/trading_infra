@@ -61,6 +61,59 @@ pub(super) use std::sync::{
 };
 pub(super) use std::time::Duration;
 
+static TEST_STORAGE_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+
+pub(super) fn isolated_test_config(test_name: &str) -> Config {
+    let sequence = TEST_STORAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+        "trading_system_tests_{}_{}_{}",
+        std::process::id(),
+        test_name,
+        sequence
+    ));
+    let output = |relative: &str| root.join(relative).to_string_lossy().into_owned();
+    let mut config = Config::default();
+
+    config.governance.state_path = output("artifacts/governance/state.json");
+    config.replay.raw_dir = output("logs/replay/raw");
+    config.replay.strategy_dir = output("logs/replay/strategy");
+    config.slo.artifacts_dir = output("artifacts/slo");
+    config.risk_reporting.artifacts_dir = output("artifacts/risk_reports");
+    config.daily_report.artifacts_dir = output("artifacts/daily_reports");
+    config.research_outputs.artifacts_dir = output("artifacts/research_runs");
+    config.research_outputs.alpha_context_edge_report_template =
+        output("artifacts/research_runs/alpha_strategy_test_{timestamp}.json");
+    config.research_outputs.microstructure_edge_report_template =
+        output("artifacts/research_runs/microstructure_edge_{timestamp}.json");
+    config.research_outputs.three_state_backtest_report_template =
+        output("artifacts/research_runs/three_state_backtest_{timestamp}.json.gz");
+    config.research_outputs.forward_edge_report_template = output(
+        "artifacts/research_runs/microstructure_edge_forward_{window_start}_{window_end}.json",
+    );
+    config.research_outputs.forward_edge_state_path =
+        output("artifacts/research_runs/microstructure_edge_forward.state");
+    config.liquidity.wall_state_path = output("logs/liquidity_wall_state.json");
+    config.alert.decision_log_path = output("logs/decisions.jsonl");
+    config.alert.liquidity_readiness_log_path = output("logs/liquidity_readiness.jsonl");
+    config.alert.alpha_shadow_log_path = output("logs/alpha_shadow.jsonl");
+    config.alert.alpha_context_markouts_csv_path = output("logs/alpha_context_markouts_v3.csv");
+    config.alert.alpha_paper_settlement_csv_path =
+        output("logs/alpha_paper_settlements_microstructure_v2.csv");
+    config.alert.alpha_event_liquidity_tape_csv_path =
+        output("logs/alpha_event_liquidity_tape_microstructure_v2.csv");
+    config.alert.alpha_event_liquidity_summary_csv_path =
+        output("logs/alpha_event_liquidity_summary_microstructure_v2.csv");
+    config.alert.microstructure_time_windows_csv_path =
+        output("logs/microstructure_time_windows_v2.csv");
+    config.alert.depth_delta_tape_csv_path = output("logs/depth_delta_tape_v3.csv");
+    config.alert.shadow_queue_orders_csv_path = output("logs/shadow_queue_orders_v3.csv");
+    config.alert.microstructure_state_samples_csv_path =
+        output("logs/microstructure_state_samples_v3.csv");
+    config.alert.depth_behavior_windows_csv_path = output("logs/depth_behavior_windows_v3.csv");
+    config.alert.microstructure_markouts_csv_path = output("logs/microstructure_markouts_v3.csv");
+    config
+}
+
 pub(super) fn candle(open_time: i64, open: f64, close: f64) -> Candle {
     Candle {
         open_time,
@@ -193,6 +246,7 @@ pub(super) fn high_confidence_liquidity_snapshot_with_entry_at(
                 engine_processed_at: now,
                 emitted_at: now,
             },
+            recent_agg_trades: Vec::new(),
             signal_age_ms: Some(0),
             is_execution_grade: true,
         },
@@ -309,11 +363,17 @@ pub(super) fn live_window_at(price: f64) -> LiveWindowState {
 }
 
 pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
-    let config = Config::default();
+    let config = isolated_test_config("app");
     let alpha_registration_ready_since =
         Some(Utc::now() - chrono::Duration::seconds(config.alpha.registration_warmup_secs as i64));
+    let runtime_recorder = RuntimeRecorder::new(&config);
+    let alpha_event_tape = AlphaEventLiquidityTape::new(&config);
+    let alpha_context_samples =
+        super::super::alpha_context_samples::AlphaContextSampleCollector::new(&config);
+    let microstructure_sample_collector =
+        microstructure_samples::MicrostructureSampleCollector::new(&config);
     App {
-        runtime_recorder: RuntimeRecorder::new(&config),
+        runtime_recorder,
         config,
         rest: BinanceRestClient::new(),
         futures_1m: RollingBuffer::new(4),
@@ -336,14 +396,14 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         last_idle_display_minute: None,
         pending_alpha_paper_settlements: Vec::new(),
         alpha_registration_ready_since,
-        alpha_event_tape: AlphaEventLiquidityTape::new(&Config::default()),
-        microstructure_sample_collector: microstructure_samples::MicrostructureSampleCollector::new(
-            &Config::default(),
-        ),
+        alpha_event_tape,
+        alpha_context_samples,
+        microstructure_sample_collector,
         alpha_paper_settled: 0,
         alpha_paper_wins: 0,
         latest_estimated_liquidation_map: None,
         latest_market_regime: Default::default(),
+        latest_heartbeat_decision: None,
         latest_retail_crowding: None,
         retail_crowding_display: Default::default(),
         long_liquidation_zone_tracker: Default::default(),
@@ -519,6 +579,7 @@ pub(super) fn liquidity_snapshot(
                 engine_processed_at: now,
                 emitted_at: now,
             },
+            recent_agg_trades: Vec::new(),
             signal_age_ms: None,
             is_execution_grade,
         },

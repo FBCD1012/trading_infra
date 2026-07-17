@@ -31,6 +31,8 @@ pub struct Config {
     #[serde(default)]
     pub daily_report: DailyReportConfig,
     #[serde(default)]
+    pub research_outputs: ResearchOutputConfig,
+    #[serde(default)]
     pub storage: StorageConfig,
     #[serde(default)]
     pub microstructure_samples: MicrostructureSampleConfig,
@@ -190,6 +192,35 @@ impl Default for DailyReportConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResearchOutputConfig {
+    #[serde(default = "default_research_artifacts_dir")]
+    pub artifacts_dir: String,
+    #[serde(default = "default_alpha_context_edge_report_template")]
+    pub alpha_context_edge_report_template: String,
+    #[serde(default = "default_microstructure_edge_report_template")]
+    pub microstructure_edge_report_template: String,
+    #[serde(default = "default_three_state_backtest_report_template")]
+    pub three_state_backtest_report_template: String,
+    #[serde(default = "default_forward_edge_report_template")]
+    pub forward_edge_report_template: String,
+    #[serde(default = "default_forward_edge_state_path")]
+    pub forward_edge_state_path: String,
+}
+
+impl Default for ResearchOutputConfig {
+    fn default() -> Self {
+        Self {
+            artifacts_dir: default_research_artifacts_dir(),
+            alpha_context_edge_report_template: default_alpha_context_edge_report_template(),
+            microstructure_edge_report_template: default_microstructure_edge_report_template(),
+            three_state_backtest_report_template: default_three_state_backtest_report_template(),
+            forward_edge_report_template: default_forward_edge_report_template(),
+            forward_edge_state_path: default_forward_edge_state_path(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MicrostructureSampleConfig {
     #[serde(default = "default_microstructure_samples_enabled")]
     pub enabled: bool,
@@ -205,6 +236,8 @@ pub struct MicrostructureSampleConfig {
     pub depth_delta_tape_max_archives: usize,
     #[serde(default = "default_microstructure_markout_horizons_secs")]
     pub markout_horizons_secs: Vec<u64>,
+    #[serde(default = "default_max_markout_lag_ms")]
+    pub max_markout_lag_ms: i64,
 }
 
 impl Default for MicrostructureSampleConfig {
@@ -217,6 +250,7 @@ impl Default for MicrostructureSampleConfig {
             depth_delta_tape_max_bytes: default_depth_delta_tape_max_bytes(),
             depth_delta_tape_max_archives: default_depth_delta_tape_max_archives(),
             markout_horizons_secs: default_microstructure_markout_horizons_secs(),
+            max_markout_lag_ms: default_max_markout_lag_ms(),
         }
     }
 }
@@ -279,6 +313,10 @@ fn default_depth_delta_tape_max_archives() -> usize {
 
 fn default_microstructure_markout_horizons_secs() -> Vec<u64> {
     vec![30, 60, 180, 300, 600]
+}
+
+fn default_max_markout_lag_ms() -> i64 {
+    5_000
 }
 
 fn default_governance_state_path() -> String {
@@ -355,6 +393,30 @@ fn default_daily_report_artifacts_dir() -> String {
 
 fn default_daily_report_pending_overdue_minutes() -> i64 {
     15
+}
+
+fn default_research_artifacts_dir() -> String {
+    "artifacts/research_runs".into()
+}
+
+fn default_alpha_context_edge_report_template() -> String {
+    "artifacts/research_runs/alpha_strategy_test_{timestamp}.json".into()
+}
+
+fn default_microstructure_edge_report_template() -> String {
+    "artifacts/research_runs/microstructure_edge_{timestamp}.json".into()
+}
+
+fn default_three_state_backtest_report_template() -> String {
+    "artifacts/research_runs/three_state_backtest_{timestamp}.json.gz".into()
+}
+
+fn default_forward_edge_report_template() -> String {
+    "artifacts/research_runs/microstructure_edge_forward_{window_start}_{window_end}.json".into()
+}
+
+fn default_forward_edge_state_path() -> String {
+    "artifacts/research_runs/microstructure_edge_forward.state".into()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -570,6 +632,8 @@ pub struct AlertConfig {
     pub liquidity_readiness_log_path: String,
     #[serde(default = "default_alpha_shadow_log_path")]
     pub alpha_shadow_log_path: String,
+    #[serde(default = "default_alpha_context_markouts_csv_path")]
+    pub alpha_context_markouts_csv_path: String,
     #[serde(default = "default_alpha_paper_settlement_csv_path")]
     pub alpha_paper_settlement_csv_path: String,
     #[serde(default = "default_alpha_event_liquidity_tape_csv_path")]
@@ -598,6 +662,10 @@ fn default_alpha_shadow_log_path() -> String {
     "logs/alpha_shadow.jsonl".into()
 }
 
+fn default_alpha_context_markouts_csv_path() -> String {
+    "logs/alpha_context_markouts_v3.csv".into()
+}
+
 fn default_alpha_paper_settlement_csv_path() -> String {
     "logs/alpha_paper_settlements_microstructure_v2.csv".into()
 }
@@ -615,23 +683,23 @@ fn default_microstructure_time_windows_csv_path() -> String {
 }
 
 fn default_depth_delta_tape_csv_path() -> String {
-    "logs/depth_delta_tape_v2.csv".into()
+    "logs/depth_delta_tape_v3.csv".into()
 }
 
 fn default_shadow_queue_orders_csv_path() -> String {
-    "logs/shadow_queue_orders_v2.csv".into()
+    "logs/shadow_queue_orders_v3.csv".into()
 }
 
 fn default_microstructure_state_samples_csv_path() -> String {
-    "logs/microstructure_state_samples_v2.csv".into()
+    "logs/microstructure_state_samples_v3.csv".into()
 }
 
 fn default_depth_behavior_windows_csv_path() -> String {
-    "logs/depth_behavior_windows_v2.csv".into()
+    "logs/depth_behavior_windows_v3.csv".into()
 }
 
 fn default_microstructure_markouts_csv_path() -> String {
-    "logs/microstructure_markouts_v2.csv".into()
+    "logs/microstructure_markouts_v3.csv".into()
 }
 
 fn dedup_alpha_labels(labels: Vec<String>) -> Vec<String> {
@@ -765,6 +833,7 @@ impl Default for Config {
             slo: SloConfig::default(),
             risk_reporting: RiskReportingConfig::default(),
             daily_report: DailyReportConfig::default(),
+            research_outputs: ResearchOutputConfig::default(),
             storage: StorageConfig::default(),
             microstructure_samples: MicrostructureSampleConfig::default(),
             liquidity: LiquidityConfig {
@@ -809,6 +878,7 @@ impl Default for Config {
                 decision_log_path: "logs/decisions.jsonl".into(),
                 liquidity_readiness_log_path: default_liquidity_readiness_log_path(),
                 alpha_shadow_log_path: default_alpha_shadow_log_path(),
+                alpha_context_markouts_csv_path: default_alpha_context_markouts_csv_path(),
                 alpha_paper_settlement_csv_path: default_alpha_paper_settlement_csv_path(),
                 alpha_event_liquidity_tape_csv_path: default_alpha_event_liquidity_tape_csv_path(),
                 alpha_event_liquidity_summary_csv_path:
@@ -1002,6 +1072,22 @@ mod tests {
             "artifacts/daily_reports"
         );
         assert_eq!(default_config.daily_report.pending_overdue_minutes, 15);
+        assert_eq!(
+            default_config.research_outputs.artifacts_dir,
+            "artifacts/research_runs"
+        );
+        assert!(
+            default_config
+                .research_outputs
+                .alpha_context_edge_report_template
+                .contains("{timestamp}")
+        );
+        assert!(
+            default_config
+                .research_outputs
+                .forward_edge_report_template
+                .contains("{window_start}")
+        );
 
         let sample_config = Config::load("config.yaml").expect("config.yaml should load");
         assert_eq!(sample_config.governance.min_win_rate, 0.65);
@@ -1016,6 +1102,14 @@ mod tests {
             "artifacts/daily_reports"
         );
         assert_eq!(sample_config.daily_report.pending_overdue_minutes, 15);
+        assert_eq!(
+            sample_config.research_outputs.artifacts_dir,
+            "artifacts/research_runs"
+        );
+        assert_eq!(
+            sample_config.research_outputs.forward_edge_state_path,
+            "artifacts/research_runs/microstructure_edge_forward.state"
+        );
     }
 
     #[test]
@@ -1145,23 +1239,23 @@ mod tests {
         );
         assert_eq!(
             default_config.alert.depth_delta_tape_csv_path,
-            "logs/depth_delta_tape_v2.csv"
+            "logs/depth_delta_tape_v3.csv"
         );
         assert_eq!(
             default_config.alert.shadow_queue_orders_csv_path,
-            "logs/shadow_queue_orders_v2.csv"
+            "logs/shadow_queue_orders_v3.csv"
         );
         assert_eq!(
             default_config.alert.microstructure_state_samples_csv_path,
-            "logs/microstructure_state_samples_v2.csv"
+            "logs/microstructure_state_samples_v3.csv"
         );
         assert_eq!(
             default_config.alert.depth_behavior_windows_csv_path,
-            "logs/depth_behavior_windows_v2.csv"
+            "logs/depth_behavior_windows_v3.csv"
         );
         assert_eq!(
             default_config.alert.microstructure_markouts_csv_path,
-            "logs/microstructure_markouts_v2.csv"
+            "logs/microstructure_markouts_v3.csv"
         );
         assert!(default_config.microstructure_samples.enabled);
         assert_eq!(default_config.microstructure_samples.interval_secs, 5);
@@ -1208,23 +1302,23 @@ mod tests {
         );
         assert_eq!(
             sample_config.alert.depth_delta_tape_csv_path,
-            "logs/depth_delta_tape_v2.csv"
+            "logs/depth_delta_tape_v3.csv"
         );
         assert_eq!(
             sample_config.alert.shadow_queue_orders_csv_path,
-            "logs/shadow_queue_orders_v2.csv"
+            "logs/shadow_queue_orders_v3.csv"
         );
         assert_eq!(
             sample_config.alert.microstructure_state_samples_csv_path,
-            "logs/microstructure_state_samples_v2.csv"
+            "logs/microstructure_state_samples_v3.csv"
         );
         assert_eq!(
             sample_config.alert.depth_behavior_windows_csv_path,
-            "logs/depth_behavior_windows_v2.csv"
+            "logs/depth_behavior_windows_v3.csv"
         );
         assert_eq!(
             sample_config.alert.microstructure_markouts_csv_path,
-            "logs/microstructure_markouts_v2.csv"
+            "logs/microstructure_markouts_v3.csv"
         );
         assert!(sample_config.microstructure_samples.enabled);
         assert_eq!(sample_config.microstructure_samples.interval_secs, 5);

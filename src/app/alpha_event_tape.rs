@@ -26,6 +26,7 @@ use shadow_queue::ShadowQueueEvent;
 
 const PRE_WINDOW_MS: i64 = 5 * 60_000;
 const POST_WINDOW_MS: i64 = 5 * 60_000;
+const SHADOW_POST_WINDOW_MS: i64 = 10 * 60_000;
 const HISTORY_RETENTION_MS: i64 = PRE_WINDOW_MS + 60_000;
 
 #[derive(Debug, Clone)]
@@ -327,6 +328,9 @@ mod tests {
         assert!(shadow_csv.contains("QueueImprove"));
         assert!(shadow_csv.contains("Passive"));
         assert!(shadow_csv.contains("markout_bps"));
+        assert!(shadow_csv.contains("remaining_queue_ahead_qty,filled_qty,fill_model"));
+        assert!(shadow_csv.contains("AggTradeQueue"));
+        assert!(shadow_csv.contains("ImmediateBaseline"));
     }
 
     fn decision_at(time: DateTime<Utc>, entry_price: f64) -> MarketDecision {
@@ -470,6 +474,7 @@ mod tests {
                     engine_processed_at: time,
                     emitted_at: time,
                 },
+                recent_agg_trades: Vec::new(),
                 signal_age_ms: Some(0),
                 is_execution_grade: true,
             },

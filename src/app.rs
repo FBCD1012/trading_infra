@@ -9,6 +9,7 @@ use crate::{
 use chrono::{DateTime, Utc};
 use tokio::time::Duration;
 
+mod alpha_context_samples;
 mod alpha_event_tape;
 mod bootstrap;
 mod csv_writer;
@@ -26,12 +27,14 @@ mod oi;
 mod paper;
 mod paper_csv;
 mod paper_registration;
+mod pre_strategy;
 mod recorder;
 mod retail_crowding;
 mod runtime;
 mod scan;
 mod warmup;
 
+use alpha_context_samples::AlphaContextSampleCollector;
 use alpha_event_tape::AlphaEventLiquidityTape;
 use liquidation_map::LiquidationZoneTracker;
 use microstructure_samples::MicrostructureSampleCollector;
@@ -148,11 +151,13 @@ struct App {
     pending_alpha_paper_settlements: Vec<PendingAlphaPaperSettlement>,
     alpha_registration_ready_since: Option<DateTime<Utc>>,
     alpha_event_tape: AlphaEventLiquidityTape,
+    alpha_context_samples: AlphaContextSampleCollector,
     microstructure_sample_collector: MicrostructureSampleCollector,
     alpha_paper_settled: usize,
     alpha_paper_wins: usize,
     latest_estimated_liquidation_map: Option<crate::liquidation_map::EstimatedLiquidationMap>,
     latest_market_regime: crate::types::MarketRegimeSnapshot,
+    latest_heartbeat_decision: Option<display::HeartbeatDecisionSnapshot>,
     latest_retail_crowding: Option<crate::observation::retail_crowding::RetailCrowdingSnapshot>,
     retail_crowding_display: retail_crowding::RetailCrowdingDisplayTracker,
     runtime_recorder: RuntimeRecorder,
@@ -197,6 +202,7 @@ impl App {
         snapshot: &crate::liquidity::service::contracts::LiquidityApiSnapshotV1,
     ) {
         self.alpha_event_tape.observe_snapshot(snapshot);
+        self.alpha_context_samples.observe_snapshot(snapshot);
         self.microstructure_sample_collector
             .observe_snapshot(snapshot);
     }

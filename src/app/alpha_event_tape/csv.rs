@@ -217,6 +217,9 @@ pub(super) struct ShadowQueueCsvRow {
     pub(super) mode: String,
     pub(super) side: String,
     pub(super) intended_price: f64,
+    pub(super) remaining_queue_ahead_qty: f64,
+    pub(super) filled_qty: f64,
+    pub(super) fill_model: String,
     pub(super) estimated_fill_time_ms: Option<i64>,
     pub(super) fill_rate: f64,
     pub(super) missed_move_rate: f64,
@@ -313,7 +316,7 @@ pub(super) fn append_time_window_csv(path: &Path, row: &TimeWindowCsvRow) -> any
 }
 
 pub(super) fn append_shadow_queue_csv(path: &Path, row: &ShadowQueueCsvRow) -> anyhow::Result<()> {
-    const HEADER: &str = "event_id,alpha,direction,signal_time,point_time,horizon_sec,mode,estimated_fill_time_ms,fill_rate,missed_move_rate,markout_bps,toxic_fill,side,intended_price";
+    const HEADER: &str = "event_id,alpha,direction,signal_time,point_time,horizon_sec,mode,estimated_fill_time_ms,fill_rate,missed_move_rate,markout_bps,toxic_fill,side,intended_price,remaining_queue_ahead_qty,filled_qty,fill_model";
     let fields = vec![
         row.event_id.clone(),
         row.alpha.clone(),
@@ -329,6 +332,9 @@ pub(super) fn append_shadow_queue_csv(path: &Path, row: &ShadowQueueCsvRow) -> a
         row.toxic_fill.to_string(),
         row.side.clone(),
         format!("{:.2}", row.intended_price),
+        format!("{:.6}", row.remaining_queue_ahead_qty),
+        format!("{:.6}", row.filled_qty),
+        row.fill_model.clone(),
     ];
     append_csv_row(path, HEADER, &fields, CsvHeaderPolicy::WriteIfMissing)
 }

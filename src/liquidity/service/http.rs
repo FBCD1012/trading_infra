@@ -149,6 +149,7 @@ mod tests {
             signal_age_ms: None,
             is_execution_grade: false,
             book_ticker: None,
+            recent_agg_trades: Vec::new(),
         }
     }
 

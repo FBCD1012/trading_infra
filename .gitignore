@@ -1,6 +1,11 @@
 /target
 /.cache
 /logs
+/artifacts/daily_reports/
+/artifacts/research_runtime/
+/artifacts/runtime_resets/
+/artifacts/slo/
+/artifacts/research_runs/*
 __pycache__/
 *.log
 *.tmp

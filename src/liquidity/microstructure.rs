@@ -330,8 +330,46 @@ pub fn classify_depth_delta_levels(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DepthDeltaTapeMetadata {
+    pub schema_version: String,
+    pub observation_id: String,
+    pub symbol: String,
+    pub exchange_event_time_ms: Option<i64>,
+    pub transaction_time_ms: Option<i64>,
+    pub received_time_ms: i64,
+    pub first_update_id: u64,
+    pub final_update_id: u64,
+    pub previous_final_update_id: Option<u64>,
+}
+
+impl Default for DepthDeltaTapeMetadata {
+    fn default() -> Self {
+        Self {
+            schema_version: "depth.v3".to_string(),
+            observation_id: "depth:unknown".to_string(),
+            symbol: String::new(),
+            exchange_event_time_ms: None,
+            transaction_time_ms: None,
+            received_time_ms: 0,
+            first_update_id: 0,
+            final_update_id: 0,
+            previous_final_update_id: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DepthDeltaTapeRow {
+    pub schema_version: String,
+    pub observation_id: String,
+    pub symbol: String,
     pub ts_ms: i64,
+    pub exchange_event_time_ms: Option<i64>,
+    pub transaction_time_ms: Option<i64>,
+    pub received_time_ms: i64,
+    pub first_update_id: u64,
+    pub final_update_id: u64,
+    pub previous_final_update_id: Option<u64>,
     pub side: PriceBucketSide,
     pub price: f64,
     pub old_qty: f64,
@@ -348,13 +386,30 @@ pub struct DepthDeltaTapeRow {
 
 impl DepthDeltaTapeRow {
     pub fn from_deltas(ts_ms: i64, deltas: &[DepthDeltaLevel]) -> Vec<Self> {
+        Self::from_deltas_with_metadata(ts_ms, &DepthDeltaTapeMetadata::default(), deltas)
+    }
+
+    pub fn from_deltas_with_metadata(
+        ts_ms: i64,
+        metadata: &DepthDeltaTapeMetadata,
+        deltas: &[DepthDeltaLevel],
+    ) -> Vec<Self> {
         deltas
             .iter()
             .filter(|delta| {
                 delta.add_qty > 0.0 || delta.cancel_qty_est > 0.0 || delta.execute_qty_est > 0.0
             })
             .map(|delta| Self {
+                schema_version: metadata.schema_version.clone(),
+                observation_id: metadata.observation_id.clone(),
+                symbol: metadata.symbol.clone(),
                 ts_ms,
+                exchange_event_time_ms: metadata.exchange_event_time_ms,
+                transaction_time_ms: metadata.transaction_time_ms,
+                received_time_ms: metadata.received_time_ms,
+                first_update_id: metadata.first_update_id,
+                final_update_id: metadata.final_update_id,
+                previous_final_update_id: metadata.previous_final_update_id,
                 side: delta.side,
                 price: delta.price,
                 old_qty: delta.old_qty,
@@ -412,14 +467,29 @@ fn append_depth_delta_tape_csv_inner(
     if needs_header {
         writeln!(
             file,
-            "ts_ms,side,price,old_qty,new_qty,add_qty,cancel_qty_est,execute_qty_est,cancel_rate,add_rate,churn_score,vacuum_score,behavior"
+            "schema_version,observation_id,symbol,ts_ms,exchange_event_time_ms,transaction_time_ms,received_time_ms,first_update_id,final_update_id,previous_final_update_id,side,price,old_qty,new_qty,add_qty,cancel_qty_est,execute_qty_est,cancel_rate,add_rate,churn_score,vacuum_score,behavior"
         )?;
     }
     for row in rows {
         writeln!(
             file,
-            "{},{:?},{:.2},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{}",
+            "{},{},{},{},{},{},{},{},{},{},{:?},{:.2},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{}",
+            row.schema_version,
+            row.observation_id,
+            row.symbol,
             row.ts_ms,
+            row.exchange_event_time_ms
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            row.transaction_time_ms
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            row.received_time_ms,
+            row.first_update_id,
+            row.final_update_id,
+            row.previous_final_update_id
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
             row.side,
             row.price,
             row.old_qty,

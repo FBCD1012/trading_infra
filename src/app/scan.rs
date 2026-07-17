@@ -8,8 +8,8 @@ use tracing::{debug, info, warn};
 use super::{
     App, append_warmup_progress_reason, concise_error,
     display::{
-        format_scan_decision_cn, should_emit_realtime_display, style_terminal_pulse,
-        terminal_effects_enabled,
+        HeartbeatDecisionSnapshot, format_scan_decision_cn, should_emit_realtime_display,
+        style_terminal_pulse, terminal_effects_enabled,
     },
     liquidity_apply::{
         apply_liquidity_snapshot_to_decision_with_blockers,
@@ -24,6 +24,7 @@ use super::{
     logging::{append_liquidity_readiness_log_if_enabled, should_write_decision_log},
     market_data::{due_scan_key, quiet_ticks_enabled},
     microstructure::enrich_features_with_realtime_microstructure,
+    pre_strategy::classify_pre_strategy_market_state,
 };
 use crate::{
     alert::telegram::{append_decision_log, format_alert, send_telegram_message},
@@ -80,6 +81,9 @@ impl App {
         if let Some(snapshot) = prescan_liquidity_snapshot.as_ref() {
             self.apply_realtime_price_from_liquidity(snapshot);
         }
+        let pre_strategy_context = prescan_liquidity_snapshot
+            .as_ref()
+            .map(classify_pre_strategy_market_state);
 
         let mut snapshot = build_feature_snapshot(
             &self.config,
@@ -95,6 +99,12 @@ impl App {
         }
         self.latest_market_regime = snapshot.market_regime.clone();
         let mut decision = evaluate_market(&self.config, snapshot, health, &self.live_window);
+        if let Some(context) = pre_strategy_context {
+            decision.reasons.push(format!(
+                "盘口先验：{:?} | {}",
+                context.state, context.reason
+            ));
+        }
         append_warmup_progress_reason(&mut decision, Some(&warmup_status));
         let alpha_health = realtime_alpha_data_health(&self.config, &self.health, now);
         self.attach_market_structure_context(
@@ -105,6 +115,7 @@ impl App {
         )
         .await;
         let decision = self.hysteresis.apply(decision);
+        self.latest_heartbeat_decision = Some(HeartbeatDecisionSnapshot::from_decision(&decision));
         let registration_strategy_blockers = if alpha_health == DataHealth::Ready {
             Vec::new()
         } else {
@@ -120,6 +131,8 @@ impl App {
             alpha_health,
             &registration_strategy_blockers,
         );
+        self.alpha_context_samples
+            .observe_decision(&decision, pre_strategy_context);
         if should_write_decision_log(&self.config) {
             let decision_path = PathBuf::from(&self.config.alert.decision_log_path);
             let rotated = crate::storage::rotate_compressed_if_needed(

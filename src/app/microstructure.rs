@@ -280,6 +280,7 @@ mod tests {
                     engine_processed_at: now,
                     emitted_at: now,
                 },
+                recent_agg_trades: Vec::new(),
                 signal_age_ms: Some(0),
                 is_execution_grade: true,
             },

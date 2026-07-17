@@ -9,6 +9,7 @@ CONFIG_PATH="config.yaml"
 BIND_ADDR="127.0.0.1:8787"
 INTERVAL_MS="500"
 STARTUP_TIMEOUT_SECS="${STARTUP_TIMEOUT_SECS:-30}"
+CACHE_REFRESH_INTERVAL_SEC="${CACHE_REFRESH_INTERVAL_SEC:-30}"
 WAIT_FOR_HEALTH="1"
 RELEASE="0"
 DRY_RUN="1"
@@ -103,6 +104,7 @@ BIN_PATH="target/${TARGET_DIR}/trading_system"
 
 LIQUIDITY_PID=""
 STRATEGY_PID=""
+CACHE_REFRESH_PID=""
 
 is_running() {
   local pid="$1"
@@ -121,6 +123,9 @@ cleanup() {
     echo "[停止] 盘口服务 pid=${LIQUIDITY_PID}"
     kill "$LIQUIDITY_PID" 2>/dev/null || true
   fi
+  if is_running "$CACHE_REFRESH_PID"; then
+    kill "$CACHE_REFRESH_PID" 2>/dev/null || true
+  fi
 
   if [[ -n "$STRATEGY_PID" ]]; then
     wait "$STRATEGY_PID" 2>/dev/null || true
@@ -128,8 +133,38 @@ cleanup() {
   if [[ -n "$LIQUIDITY_PID" ]]; then
     wait "$LIQUIDITY_PID" 2>/dev/null || true
   fi
+  if [[ -n "$CACHE_REFRESH_PID" ]]; then
+    wait "$CACHE_REFRESH_PID" 2>/dev/null || true
+  fi
 
   exit "$status"
+}
+
+refresh_module_cache_once() {
+  local health_tmp snapshot_tmp
+  mkdir -p logs
+  health_tmp="${MODULE_HEALTH_CACHE}.tmp.$$"
+  snapshot_tmp="${MODULE_SNAPSHOT_CACHE}.tmp.$$"
+
+  if curl -fsS --max-time 3 "$HEALTH_URL" -o "$health_tmp"; then
+    mv "$health_tmp" "$MODULE_HEALTH_CACHE"
+  else
+    rm -f "$health_tmp" "$snapshot_tmp" "$MODULE_HEALTH_CACHE" "$MODULE_SNAPSHOT_CACHE"
+    return 1
+  fi
+
+  if curl -fsS --max-time 3 "$LIQUIDITY_SNAPSHOT_URL" -o "$snapshot_tmp"; then
+    mv "$snapshot_tmp" "$MODULE_SNAPSHOT_CACHE"
+  else
+    rm -f "$snapshot_tmp"
+  fi
+}
+
+refresh_module_cache_loop() {
+  while is_running "$LIQUIDITY_PID"; do
+    refresh_module_cache_once >/dev/null 2>&1 || true
+    sleep "$CACHE_REFRESH_INTERVAL_SEC"
+  done
 }
 
 trap cleanup EXIT INT TERM
@@ -205,23 +240,26 @@ config_value_or_default() {
 
 print_existing_module_data() {
   local paper_csv
+  local alpha_context_csv
   local tape_csv
   local tape_summary_csv
   local time_windows_csv
   local depth_delta_csv
   local shadow_queue_csv
   paper_csv="$(paper_settlement_csv_path)"
+  alpha_context_csv="$(config_value_or_default "alpha_context_markouts_csv_path" "logs/alpha_context_markouts_v3.csv")"
   tape_csv="$(config_value_or_default "alpha_event_liquidity_tape_csv_path" "logs/alpha_event_liquidity_tape_microstructure_v2.csv")"
   tape_summary_csv="$(config_value_or_default "alpha_event_liquidity_summary_csv_path" "logs/alpha_event_liquidity_summary_microstructure_v2.csv")"
   time_windows_csv="$(config_value_or_default "microstructure_time_windows_csv_path" "logs/microstructure_time_windows_v2.csv")"
-  depth_delta_csv="$(config_value_or_default "depth_delta_tape_csv_path" "logs/depth_delta_tape_v2.csv")"
-  shadow_queue_csv="$(config_value_or_default "shadow_queue_orders_csv_path" "logs/shadow_queue_orders_v2.csv")"
+  depth_delta_csv="$(config_value_or_default "depth_delta_tape_csv_path" "logs/depth_delta_tape_v3.csv")"
+  shadow_queue_csv="$(config_value_or_default "shadow_queue_orders_csv_path" "logs/shadow_queue_orders_v3.csv")"
   mkdir -p logs
 
   if ! command -v curl >/dev/null 2>&1; then
     ui_status wait "未找到curl，跳过盘口快照"
     if [[ "$VERBOSE" == "1" ]]; then
       echo "[模块] 纸面结算CSV：${paper_csv}"
+      echo "[模块] Alpha上下文结算CSV：${alpha_context_csv}"
       echo "[模块] Alpha事件盘口Tape：${tape_csv}"
       echo "[模块] Alpha事件盘口Summary：${tape_summary_csv}"
       echo "[模块] 多窗口盘口CSV：${time_windows_csv}"
@@ -234,20 +272,15 @@ print_existing_module_data() {
   if [[ "$VERBOSE" == "1" ]]; then
     echo "[模块] 抓取当前盘口模块数据"
   fi
-  if curl -fsS "$HEALTH_URL" -o "$MODULE_HEALTH_CACHE" 2>/dev/null; then
+  if refresh_module_cache_once; then
     if [[ "$VERBOSE" == "1" ]]; then
       echo "[模块] health=${MODULE_HEALTH_CACHE}"
     fi
   else
     echo "[模块] health抓取失败：${HEALTH_URL}"
   fi
-
-  if curl -fsS "$LIQUIDITY_SNAPSHOT_URL" -o "$MODULE_SNAPSHOT_CACHE" 2>/dev/null; then
-    if [[ "$VERBOSE" == "1" ]]; then
-      echo "[模块] snapshot=${MODULE_SNAPSHOT_CACHE}"
-    fi
-  else
-    echo "[模块] snapshot抓取失败：${LIQUIDITY_SNAPSHOT_URL}"
+  if [[ "$VERBOSE" == "1" && -s "$MODULE_SNAPSHOT_CACHE" ]]; then
+    echo "[模块] snapshot=${MODULE_SNAPSHOT_CACHE}"
   fi
 
   if command -v python3 >/dev/null 2>&1; then
@@ -337,6 +370,23 @@ PY
   else
     echo "[记录] 纸面=0笔 | Alpha登记后满10分钟写入"
   fi
+
+  if [[ -s "$alpha_context_csv" ]]; then
+    local alpha_rows alpha_latest alpha_mtime now_epoch alpha_age alpha_status
+    alpha_rows="$(($(wc -l < "$alpha_context_csv") - 1))"
+    alpha_latest="$(tail -n 1 "$alpha_context_csv" | awk -F',' '{print $4}')"
+    alpha_mtime="$(stat -f %m "$alpha_context_csv" 2>/dev/null || echo 0)"
+    now_epoch="$(date +%s)"
+    alpha_age=$((now_epoch - alpha_mtime))
+    if [[ "$alpha_age" -le 900 ]]; then
+      alpha_status="recent"
+    else
+      alpha_status="idle_or_stale"
+    fi
+    echo "[记录] Alpha上下文=${alpha_rows}行 | 最新结算=${alpha_latest:-未知} | 落盘状态=${alpha_status} | 文件=${alpha_context_csv}"
+  else
+    echo "[记录] Alpha上下文=0行 | 落盘状态=waiting_for_first_settlement | 文件=${alpha_context_csv}"
+  fi
 }
 
 exit_with_process_status() {
@@ -380,8 +430,10 @@ RUST_LOG="$RUST_LOG" QUIET_TICKS="$QUIET_TICKS" "$BIN_PATH" "${STRATEGY_ARGS[@]}
 STRATEGY_PID=$!
 
 ui_status ready "盘口与策略服务运行中"
+refresh_module_cache_loop &
+CACHE_REFRESH_PID=$!
 if [[ "$VERBOSE" == "1" ]]; then
-  ui_status info "盘口pid=${LIQUIDITY_PID} | 策略pid=${STRATEGY_PID}"
+  ui_status info "盘口pid=${LIQUIDITY_PID} | 策略pid=${STRATEGY_PID} | cache_refresh=${CACHE_REFRESH_INTERVAL_SEC}s"
 fi
 
 while true; do

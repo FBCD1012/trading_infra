@@ -193,25 +193,29 @@ fn event_window_direction(snapshot: &FeatureSnapshot) -> MarketDirection {
     let five_minute = direction_5m(snapshot);
     let five_minute_flow = five_minute_flow_direction(snapshot);
     let kline_direction = kline_bias_direction(snapshot);
-    let window_up = snapshot.window_ret >= 0.0015;
-    let window_down = snapshot.window_ret <= -0.0015;
-
-    if kline_direction != MarketDirection::Range
-        && !kline_structure_conflicts_with_5m(snapshot, five_minute, five_minute_flow)
-    {
-        kline_direction
-    } else if window_up
-        && one_minute == MarketDirection::Long
-        && (five_minute != MarketDirection::Short || five_minute_flow == MarketDirection::Long)
-    {
+    let window_up = snapshot.window_ret >= 0.0005;
+    let window_down = snapshot.window_ret <= -0.0005;
+    let window_direction = if window_up {
         MarketDirection::Long
-    } else if window_down
-        && one_minute == MarketDirection::Short
-        && (five_minute != MarketDirection::Long || five_minute_flow == MarketDirection::Short)
-    {
+    } else if window_down {
         MarketDirection::Short
+    } else {
+        MarketDirection::Range
+    };
+    let window_confirmed = window_direction != MarketDirection::Range
+        && one_minute == window_direction
+        && (five_minute != opposite_direction(window_direction)
+            || five_minute_flow == window_direction);
+
+    if window_confirmed {
+        window_direction
     } else if one_minute != MarketDirection::Range && one_minute == five_minute {
         one_minute
+    } else if kline_direction != MarketDirection::Range
+        && !kline_structure_conflicts_with_5m(snapshot, five_minute, five_minute_flow)
+        && window_direction != opposite_direction(kline_direction)
+    {
+        kline_direction
     } else {
         MarketDirection::Range
     }
@@ -717,8 +721,8 @@ mod tests {
 
     use super::{
         HealthStatus, HysteresisState, data_health, data_health_blockers, evaluate_market,
-        five_minute_flow_direction, oi_health_notes, realtime_alpha_data_health,
-        realtime_alpha_data_health_blockers,
+        event_window_direction, five_minute_flow_direction, oi_health_notes,
+        realtime_alpha_data_health, realtime_alpha_data_health_blockers,
     };
     use crate::{
         config::Config,
@@ -741,6 +745,42 @@ mod tests {
             price_source: Default::default(),
             liquidity_last_update: None,
         }
+    }
+
+    #[test]
+    fn current_event_window_outvotes_opposite_35k_bias_when_one_minute_confirms() {
+        let short_window = FeatureSnapshot {
+            window_ret: -0.001,
+            ema20: 99.0,
+            ema60: 100.0,
+            ema20_slope: -1.0,
+            ema60_slope: -0.5,
+            kline_structure: kline_structure(
+                KlineStructureBias::Long,
+                KlineStructureSetup::LongSweepReclaim,
+                80,
+            ),
+            ..FeatureSnapshot::default()
+        };
+        let long_window = FeatureSnapshot {
+            window_ret: 0.001,
+            ema20: 101.0,
+            ema60: 100.0,
+            ema20_slope: 1.0,
+            ema60_slope: 0.5,
+            kline_structure: kline_structure(
+                KlineStructureBias::Short,
+                KlineStructureSetup::ShortSweepRejection,
+                80,
+            ),
+            ..FeatureSnapshot::default()
+        };
+
+        assert_eq!(
+            event_window_direction(&short_window),
+            MarketDirection::Short
+        );
+        assert_eq!(event_window_direction(&long_window), MarketDirection::Long);
     }
 
     fn kline_structure(

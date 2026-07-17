@@ -595,6 +595,7 @@ fn summarize_orderbook(config: &Config, book: &OrderBook, current_price: f64) ->
         .collect::<Vec<_>>();
 
     OrderBookSummary {
+        last_update_id: book.last_update_id(),
         best_bid,
         best_ask,
         spread,
