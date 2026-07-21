@@ -46,6 +46,18 @@ pub(super) fn realtime_microstructure_from_liquidity(
         cvd_trend,
         cvd_delta_60s,
         depth_pressure,
+        flow_state: trade_flow.map(|flow| flow.multi_window_flow_state),
+        vp_10m_position: volume_profile.map(|profile| profile.current_position),
+        price_change_60s_bps: trade_flow.and_then(|flow| flow.price_change_60s_bps),
+        data_confidence: Some(snapshot.snapshot.data_confidence),
+        execution_grade: snapshot.snapshot.is_execution_grade
+            && snapshot.snapshot.latency.is_execution_grade,
+        max_latency_ms: snapshot.snapshot.latency.max_total_latency_ms,
+        orderbook_age_ms: snapshot
+            .snapshot
+            .latency
+            .max_orderbook_age_ms
+            .or_else(|| monitor.and_then(|monitor| monitor.orderbook_age_ms)),
         liquidation_net_10m_usdt: liquidation.map(|flow| flow.window_10m.net_long_minus_short_usdt),
         liquidation_long_10m_usdt: liquidation.map(|flow| flow.window_10m.long_liq_usdt),
         liquidation_short_10m_usdt: liquidation.map(|flow| flow.window_10m.short_liq_usdt),
@@ -108,8 +120,9 @@ mod tests {
             domain::types::{
                 CurrentPriceSource, CvdTrend, DataConfidence, DepthPressure,
                 LiquidationFlowSummary, LiquidationWindowFlow, LiquidityMap, LiquidityStatus,
-                MonitorSnapshot, OrderBookStatus, PriceVolumeRelation, TickVolumeProfileSnapshot,
-                TradeFlowSummary, TradeWindowFlow, VolumeProfilePosition,
+                MonitorSnapshot, MultiWindowFlowState, OrderBookStatus, PriceVolumeRelation,
+                TickVolumeProfileSnapshot, TradeFlowSummary, TradeWindowFlow,
+                VolumeProfilePosition,
             },
             service::contracts::{
                 HighSignalDisplayMode, LiquidityApiSnapshotV1, LiquidityLatencySnapshot,
@@ -152,6 +165,19 @@ mod tests {
         assert_eq!(micro.price_cvd_divergence, Some(1.0));
         assert_eq!(micro.depth_support_per_min, Some(-1.0));
         assert_eq!(micro.oi_change_bps_per_min, Some(0.3));
+        assert_eq!(
+            micro.flow_state,
+            Some(MultiWindowFlowState::EffectiveImpulse)
+        );
+        assert_eq!(
+            micro.vp_10m_position,
+            Some(VolumeProfilePosition::BelowValueArea)
+        );
+        assert_eq!(micro.price_change_60s_bps, Some(-5.0));
+        assert_eq!(micro.data_confidence, Some(DataConfidence::High));
+        assert!(micro.execution_grade);
+        assert_eq!(micro.max_latency_ms, Some(120));
+        assert_eq!(micro.orderbook_age_ms, Some(80));
     }
 
     fn liquidity_snapshot() -> LiquidityApiSnapshotV1 {
@@ -179,7 +205,7 @@ mod tests {
                 flow_windows: Vec::new(),
                 flow_decay_score: 0.0,
                 multi_window_flow_state:
-                    crate::liquidity::domain::types::MultiWindowFlowState::Unavailable,
+                    crate::liquidity::domain::types::MultiWindowFlowState::EffectiveImpulse,
             }),
             tick_volume_profile: Some(TickVolumeProfileSnapshot {
                 ready: true,
@@ -201,7 +227,7 @@ mod tests {
                 buy_poc_price: Some(60_050.0),
                 sell_poc_price: Some(60_000.0),
                 delta_poc_price: Some(60_000.0),
-                current_position: VolumeProfilePosition::InsideValueArea,
+                current_position: VolumeProfilePosition::BelowValueArea,
             }),
             volume_profiles: Vec::new(),
             liquidation_flow: Some(LiquidationFlowSummary {

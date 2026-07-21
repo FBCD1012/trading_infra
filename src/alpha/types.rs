@@ -15,6 +15,7 @@ pub enum AlphaRuleId {
     R2lHqStUpper,
     R2lPbDeep,
     R2lStFar,
+    MsrRevLong,
     R2sHq,
     R2sStFar,
     S2cShortOiDepthCvd,
@@ -34,6 +35,7 @@ impl AlphaRuleId {
             AlphaRuleId::R2lHqStUpper => "R2L-HQ-ST-UPPER",
             AlphaRuleId::R2lPbDeep => "R2L-PB-DEEP",
             AlphaRuleId::R2lStFar => "R2L-ST-FAR",
+            AlphaRuleId::MsrRevLong => "MSR-REV-LONG",
             AlphaRuleId::R2sHq => "R2S-HQ",
             AlphaRuleId::R2sStFar => "R2S-ST-FAR",
             AlphaRuleId::S2cShortOiDepthCvd => "S2C-SHORT-OI-DEPTH-CVD",
@@ -42,7 +44,7 @@ impl AlphaRuleId {
         }
     }
 
-    pub fn default_order() -> [Self; 14] {
+    pub fn default_order() -> [Self; 15] {
         [
             AlphaRuleId::E3rLong,
             AlphaRuleId::E3rLongPbConfirm,
@@ -53,6 +55,7 @@ impl AlphaRuleId {
             AlphaRuleId::R2lHqStUpper,
             AlphaRuleId::R2lPbDeep,
             AlphaRuleId::R2lStFar,
+            AlphaRuleId::MsrRevLong,
             AlphaRuleId::R2sHq,
             AlphaRuleId::R2sStFar,
             AlphaRuleId::S2cShortOiDepthCvd,
@@ -85,6 +88,7 @@ impl FromStr for AlphaRuleId {
             "R2L-HQ-ST-UPPER" | "R2L_HQ_ST_UPPER" => Ok(AlphaRuleId::R2lHqStUpper),
             "R2L-PB-DEEP" | "R2L_PB_DEEP" => Ok(AlphaRuleId::R2lPbDeep),
             "R2L-ST-FAR" | "R2L_ST_FAR" => Ok(AlphaRuleId::R2lStFar),
+            "MSR-REV-LONG" | "MSR_REV_LONG" => Ok(AlphaRuleId::MsrRevLong),
             "R2S-HQ" | "R2S_HQ" => Ok(AlphaRuleId::R2sHq),
             "R2S-ST-FAR" | "R2S_ST_FAR" => Ok(AlphaRuleId::R2sStFar),
             "S2C-SHORT-OI-DEPTH-CVD" | "S2C_SHORT_OI_DEPTH_CVD" => {

@@ -145,11 +145,27 @@ impl App {
         let (live_window, force_warming_up) =
             initialize_live_window(&config, &futures_1m, current_time);
 
-        let alpha_event_tape = AlphaEventLiquidityTape::new(&config);
+        let (sample_storage_maintenance, sample_storage_maintenance_task) =
+            crate::storage::StorageMaintenance::start(8);
+        let alpha_event_tape = AlphaEventLiquidityTape::new_with_storage_maintenance(
+            &config,
+            Some(sample_storage_maintenance.clone()),
+        );
         let alpha_context_samples = super::AlphaContextSampleCollector::new(&config);
-        let microstructure_sample_collector = super::MicrostructureSampleCollector::new(&config);
+        let microstructure_sample_collector =
+            super::MicrostructureSampleCollector::new_with_storage_maintenance(
+                &config,
+                Some(sample_storage_maintenance.clone()),
+            );
+        let polymarket_research_context =
+            super::PolymarketResearchContextCollector::new_with_storage_maintenance(
+                &config,
+                Some(sample_storage_maintenance.clone()),
+            );
+        let cross_market_probability = super::CrossMarketProbabilityCollector::new(&config);
         let pending_alpha_paper_settlements = super::load_pending_alpha_paper_settlements(&config);
-        let runtime_recorder = super::RuntimeRecorder::new(&config);
+        let runtime_recorder =
+            super::RuntimeRecorder::new_async(&config, sample_storage_maintenance.clone());
         Ok(Self {
             config,
             rest,
@@ -173,9 +189,13 @@ impl App {
             last_idle_display_minute: None,
             pending_alpha_paper_settlements,
             alpha_registration_ready_since: None,
+            storage_maintenance: Some(sample_storage_maintenance),
+            storage_maintenance_task: Some(sample_storage_maintenance_task),
             alpha_event_tape,
             alpha_context_samples,
             microstructure_sample_collector,
+            polymarket_research_context,
+            cross_market_probability,
             alpha_paper_settled: 0,
             alpha_paper_wins: 0,
             latest_estimated_liquidation_map: None,

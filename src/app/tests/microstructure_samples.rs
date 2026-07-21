@@ -41,7 +41,7 @@ fn microstructure_sample_collector_writes_periodic_rows_in_five_hour_cycles() {
     let mut snapshot = high_confidence_liquidity_snapshot_with_entry_at(64_000.0);
 
     snapshot.generated_at = now;
-    collector.observe_snapshot(&snapshot);
+    let first_refs = collector.observe_snapshot(&snapshot);
     snapshot.generated_at = now + chrono::Duration::seconds(4);
     collector.observe_snapshot(&snapshot);
     snapshot.generated_at = now + chrono::Duration::seconds(5);
@@ -74,6 +74,18 @@ fn microstructure_sample_collector_writes_periodic_rows_in_five_hour_cycles() {
     assert!(contents.contains("microstructure.v3"));
     assert!(contents.contains(",periodic,"));
     assert!(contents.contains("19700101T050000Z"));
+    assert_eq!(first_refs.len(), 1);
+    assert_eq!(first_refs[0].source_kind, "microstructure");
+    assert_eq!(first_refs[0].sample_ts_ms, now.timestamp_millis());
+    assert!(!first_refs[0].sample_id.is_empty());
+    assert!(!first_refs[0].flow_state.is_empty());
+    assert!(!first_refs[0].cvd_trend.is_empty());
+    assert!(!first_refs[0].depth_pressure.is_empty());
+    assert!(!first_refs[0].vp_10m_position.is_empty());
+    assert_eq!(
+        first_refs[0].execution_grade,
+        snapshot.snapshot.is_execution_grade
+    );
 
     let _ = std::fs::remove_file(path);
 }

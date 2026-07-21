@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+source scripts/lib/terminal_ui.sh
+
+CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
+BIND_ADDR="${BIND_ADDR:-127.0.0.1:8787}"
+HEALTH_URL="${HEALTH_URL:-http://${BIND_ADDR}/v1/liquidity/health}"
+STARTUP_TIMEOUT_SEC="${STARTUP_TIMEOUT_SEC:-90}"
+ALPHA_MIN_SAMPLES="${ALPHA_MIN_SAMPLES:-5}"
+MICRO_MIN_SAMPLES="${MICRO_MIN_SAMPLES:-20}"
+SESSION_ID="${SESSION_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
+SESSION_DIR="${SESSION_DIR:-artifacts/research_runs/sessions/all_strategy_${SESSION_ID}}"
+SUPERVISOR_STATUS_FILE="${SESSION_DIR}/supervisor_status.json"
+PORT="${BIND_ADDR##*:}"
+
+SUPERVISOR_PID=""
+ALPHA_WATCH_PID=""
+MICRO_WATCH_PID=""
+
+is_running() {
+  local pid="$1"
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+}
+
+stop_child() {
+  local pid="$1"
+  if is_running "$pid"; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
+}
+
+cleanup() {
+  local status=$?
+  trap - EXIT INT TERM
+  stop_child "$ALPHA_WATCH_PID"
+  stop_child "$MICRO_WATCH_PID"
+  stop_child "$SUPERVISOR_PID"
+  exit "$status"
+}
+
+trap cleanup EXIT INT TERM
+mkdir -p "$SESSION_DIR"
+
+listener_pid() {
+  lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -n 1 || true
+}
+
+OLD_LISTENER_PID="$(listener_pid)"
+NEW_LISTENER_PID=""
+
+ui_session_header "ALL-STRATEGY RESEARCH" "BTCUSDT | all Alpha stages + order-book research"
+ui_panel "ALPHA RESEARCH" research \
+  "Live/Paper/Research all evaluated | stage isolation preserved" \
+  "Settlement  600s | payout +0.8/-1" \
+  "Reports     compressed JSON"
+ui_panel "DISCOVERY + FROZEN VALIDATION" research \
+  "Discovery   continues searching on each completed 2h window" \
+  "Frozen      immutable candidates use post-freeze samples only" \
+  "Promotion   reports only | Paper/Live unchanged"
+
+CONFIG_PATH="$CONFIG_PATH" BIND_ADDR="$BIND_ADDR" STATUS_FILE="$SUPERVISOR_STATUS_FILE" \
+  bash scripts/start_research_supervised.sh --config "$CONFIG_PATH" --bind "$BIND_ADDR" &
+SUPERVISOR_PID=$!
+
+started_at="$(date +%s)"
+while true; do
+  if ! is_running "$SUPERVISOR_PID"; then
+    echo "[错误] 研究监督器在盘口就绪前退出" >&2
+    wait "$SUPERVISOR_PID"
+    exit $?
+  fi
+  NEW_LISTENER_PID="$(listener_pid)"
+  if [[ -f "$SUPERVISOR_STATUS_FILE" ]] \
+    && grep -q '"state":"running"' "$SUPERVISOR_STATUS_FILE" \
+    && [[ -n "$NEW_LISTENER_PID" ]] \
+    && [[ -z "$OLD_LISTENER_PID" || "$NEW_LISTENER_PID" != "$OLD_LISTENER_PID" ]] \
+    && curl --silent --show-error --fail --max-time 3 "$HEALTH_URL" >/dev/null 2>&1; then
+    break
+  fi
+  if (( $(date +%s) - started_at >= STARTUP_TIMEOUT_SEC )); then
+    echo "[错误] 等待盘口健康检查超过 ${STARTUP_TIMEOUT_SEC}s：${HEALTH_URL}" >&2
+    exit 1
+  fi
+  sleep 1
+done
+ui_status ready "盘口与全策略实时采样已就绪 | health=${HEALTH_URL}"
+
+CONFIG_PATH="$CONFIG_PATH" \
+LIVE=1 \
+SELECTED_ONLY=0 \
+EXECUTION_ALLOWED_ONLY=0 \
+HORIZON_SEC=600 \
+PAYOUT_R=0.8 \
+MIN_SAMPLES="$ALPHA_MIN_SAMPLES" \
+POLL_SEC=60 \
+REPORT_INTERVAL_SEC=600 \
+  bash scripts/test_alpha_strategies.sh &
+ALPHA_WATCH_PID=$!
+
+CONFIG_PATH="$CONFIG_PATH" \
+HEALTH_URL="$HEALTH_URL" \
+WINDOW_HOURS=2 \
+SLOT_HOURS=2 \
+OFFSET_MAX_MINUTES=0 \
+SETTLEMENT_DELAY_SEC=600 \
+HORIZON_SEC=600 \
+PAYOUT_R=0.8 \
+MIN_SAMPLES="$MICRO_MIN_SAMPLES" \
+RUN_ONCE=0 \
+STATE_FILE="${SESSION_DIR}/microstructure_forward.state" \
+  bash scripts/watch_microstructure_edge.sh &
+MICRO_WATCH_PID=$!
+
+ui_status ready "持续分析已启动 | Alpha收益=${ALPHA_WATCH_PID} | 盘口规律=${MICRO_WATCH_PID}"
+ui_status info "按 Ctrl-C 停止本次会话；运行数据和报告继续按配置压缩轮转"
+
+while true; do
+  if ! is_running "$SUPERVISOR_PID"; then
+    wait "$SUPERVISOR_PID"
+    exit $?
+  fi
+  if ! is_running "$ALPHA_WATCH_PID"; then
+    echo "[错误] Alpha 收益分析器已退出" >&2
+    wait "$ALPHA_WATCH_PID"
+    exit $?
+  fi
+  if ! is_running "$MICRO_WATCH_PID"; then
+    echo "[错误] 盘口规律分析器已退出" >&2
+    wait "$MICRO_WATCH_PID"
+    exit $?
+  fi
+  sleep 5
+done

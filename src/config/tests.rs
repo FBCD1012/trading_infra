@@ -1,0 +1,690 @@
+use super::{AlphaRuleStage, Config, PolymarketAssetConfig, PolymarketSignalDirection};
+
+#[test]
+fn default_scan_minutes_include_three_minute_checkpoint() {
+    assert_eq!(Config::default().scan_minutes, vec![0, 3, 5, 8]);
+}
+
+#[test]
+fn cross_market_probability_defaults_to_research_guidance_only() {
+    let default_config = Config::default();
+    assert!(default_config.cross_market_probability.enabled);
+    assert_eq!(default_config.cross_market_probability.horizon_secs, 600);
+    assert_eq!(
+        default_config
+            .cross_market_probability
+            .min_fair_independent_samples,
+        80
+    );
+    assert_eq!(
+        default_config
+            .cross_market_probability
+            .min_consensus_independent_samples,
+        80
+    );
+    assert_eq!(
+        default_config.cross_market_probability.signals_csv_path,
+        "logs/cross_market_probability_signals_v1.csv"
+    );
+    assert_eq!(
+        default_config.cross_market_probability.pending_path,
+        "logs/cross_market_probability_pending_v1.json"
+    );
+    assert!(
+        !default_config
+            .cross_market_probability
+            .seed_fair_from_alpha_history
+    );
+    assert!(!default_config.cross_market_probability.live_enabled);
+
+    let sample = Config::load("config.yaml").expect("config.yaml should load");
+    assert!(sample.cross_market_probability.enabled);
+    assert!(!sample.cross_market_probability.live_enabled);
+}
+
+#[test]
+fn polymarket_probability_collector_is_public_and_opt_in_by_default() {
+    let default_config = Config::default();
+    assert!(default_config.polymarket.assets.is_empty());
+    assert_eq!(
+        default_config.polymarket.websocket_url,
+        "wss://ws-subscriptions-clob.polymarket.com/ws/market"
+    );
+    assert_eq!(
+        default_config.polymarket.output_csv_path,
+        "logs/polymarket_probability_tape_v1.csv"
+    );
+    assert!(!default_config.polymarket.record_depth_levels);
+    assert_eq!(
+        default_config.polymarket.latest_quotes_path,
+        "logs/polymarket_latest_quotes_v2.json"
+    );
+    assert_eq!(
+        default_config.polymarket.research_context_csv_path,
+        "logs/polymarket_research_context_v2.csv"
+    );
+    assert_eq!(default_config.polymarket.max_research_quote_age_ms, 2_000);
+    assert_eq!(
+        default_config.polymarket.clob_api_url,
+        "https://clob.polymarket.com"
+    );
+    assert_eq!(default_config.polymarket.rest_midpoint_interval_ms, 1_000);
+    assert_eq!(default_config.polymarket.rest_timeout_ms, 3_000);
+    assert_eq!(default_config.polymarket.rest_batch_initial_size, 8);
+    assert_eq!(default_config.polymarket.rest_batch_min_size, 4);
+    assert_eq!(default_config.polymarket.rest_batch_max_size, 12);
+    assert_eq!(default_config.polymarket.rest_max_concurrency, 2);
+    assert_eq!(default_config.polymarket.rest_next_interval_ms, 3_000);
+    assert_eq!(default_config.polymarket.rest_target_interval_ms, 7_500);
+    assert_eq!(default_config.polymarket.rest_ws_fresh_ms, 1_500);
+    assert_eq!(default_config.polymarket.rest_degraded_latency_ms, 2_000);
+    assert_eq!(default_config.polymarket.rest_recovery_successes, 5);
+    assert!(default_config.polymarket.research_join_enabled);
+    assert!(default_config.polymarket.target_discovery_enabled);
+    assert_eq!(default_config.polymarket.target_search_query, "Bitcoin");
+    assert_eq!(default_config.polymarket.target_discovery_limit, 16);
+    assert_eq!(default_config.polymarket.target_max_expiry_secs, 86_400);
+
+    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    assert!(sample_config.polymarket.assets.is_empty());
+    assert_eq!(sample_config.polymarket.auto_markets.len(), 2);
+    assert_eq!(
+        sample_config.polymarket.auto_markets[0].event_slug_prefix,
+        "btc-updown-5m"
+    );
+    assert_eq!(
+        sample_config.polymarket.auto_markets[0].contract_horizon_secs,
+        300
+    );
+    assert_eq!(
+        sample_config.polymarket.auto_markets[1].event_slug_prefix,
+        "btc-updown-15m"
+    );
+    assert_eq!(
+        sample_config.polymarket.auto_markets[1].contract_horizon_secs,
+        900
+    );
+    assert_eq!(
+        sample_config.polymarket.gamma_api_url,
+        "https://gamma-api.polymarket.com"
+    );
+    assert_eq!(
+        sample_config.polymarket.resolved_assets_path,
+        "logs/polymarket_resolved_assets_v1.json"
+    );
+    assert_eq!(sample_config.polymarket.idle_timeout_ms, 30_000);
+    assert_eq!(sample_config.polymarket.max_research_quote_age_ms, 2_000);
+    assert_eq!(sample_config.polymarket.latest_snapshot_interval_ms, 250);
+    assert_eq!(sample_config.polymarket.max_event_lag_ms, 5_000);
+    assert_eq!(
+        sample_config.polymarket.clob_api_url,
+        "https://clob.polymarket.com"
+    );
+    assert_eq!(sample_config.polymarket.rest_midpoint_interval_ms, 1_000);
+    assert_eq!(sample_config.polymarket.rest_timeout_ms, 3_000);
+    assert_eq!(sample_config.polymarket.rest_batch_initial_size, 8);
+    assert_eq!(sample_config.polymarket.rest_batch_min_size, 4);
+    assert_eq!(sample_config.polymarket.rest_batch_max_size, 12);
+    assert_eq!(sample_config.polymarket.rest_max_concurrency, 2);
+    assert_eq!(sample_config.polymarket.rest_next_interval_ms, 3_000);
+    assert_eq!(sample_config.polymarket.rest_target_interval_ms, 7_500);
+    assert_eq!(sample_config.polymarket.rest_ws_fresh_ms, 1_500);
+    assert_eq!(sample_config.polymarket.rest_degraded_latency_ms, 2_000);
+    assert_eq!(sample_config.polymarket.rest_recovery_successes, 5);
+}
+
+#[test]
+fn polymarket_asset_config_carries_research_direction_and_contract_clock() {
+    let asset: PolymarketAssetConfig = serde_yaml::from_str(
+        r#"
+asset_id: yes-token
+label: BTC-up-5m
+supports_direction: Long
+contract_horizon_secs: 300
+contract_end_time_ms: 1784256300000
+"#,
+    )
+    .expect("Polymarket research asset config");
+
+    assert_eq!(
+        asset.supports_direction,
+        Some(PolymarketSignalDirection::Long)
+    );
+    assert_eq!(asset.contract_horizon_secs, Some(300));
+    assert_eq!(asset.contract_end_time_ms, Some(1_784_256_300_000));
+    assert_eq!(
+        Config::default().polymarket.high_probability_threshold,
+        0.65
+    );
+}
+
+#[test]
+fn sample_config_scan_minutes_include_three_minute_checkpoint() {
+    let config = Config::load("config.yaml").expect("config.yaml should load");
+
+    assert_eq!(config.scan_minutes, vec![0, 3, 5, 8]);
+}
+
+#[test]
+fn default_liquidity_latency_thresholds_match_ten_minute_strategy() {
+    let default_config = Config::default();
+    assert_eq!(default_config.liquidity.max_signal_latency_ms, 2_000);
+    assert_eq!(default_config.liquidity.max_orderbook_age_ms, 5_000);
+
+    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    assert_eq!(sample_config.liquidity.max_signal_latency_ms, 2_000);
+    assert_eq!(sample_config.liquidity.max_orderbook_age_ms, 5_000);
+}
+
+#[test]
+fn book_ticker_rest_fallback_timeout_is_configurable_for_slow_networks() {
+    let default_config = Config::default();
+    assert_eq!(
+        default_config
+            .liquidity
+            .book_ticker_rest_fallback_timeout_ms,
+        3_000
+    );
+    assert_eq!(
+        default_config.liquidity.agg_trade_rest_fallback_timeout_ms,
+        3_000
+    );
+
+    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    assert_eq!(
+        sample_config.liquidity.book_ticker_rest_fallback_timeout_ms,
+        3_000
+    );
+    assert_eq!(
+        sample_config.liquidity.agg_trade_rest_fallback_timeout_ms,
+        3_000
+    );
+}
+
+#[test]
+fn wall_state_save_interval_is_throttled_by_default() {
+    let default_config = Config::default();
+    assert_eq!(default_config.liquidity.wall_state_save_interval_secs, 30);
+
+    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    assert_eq!(sample_config.liquidity.wall_state_save_interval_secs, 30);
+}
+
+#[test]
+fn agg_trade_websocket_idle_timeout_is_separate_from_execution_latency_gate() {
+    let default_config = Config::default();
+    assert_eq!(default_config.liquidity.max_signal_latency_ms, 2_000);
+    assert_eq!(
+        default_config.liquidity.agg_trade_ws_idle_timeout_ms,
+        30_000
+    );
+
+    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    assert_eq!(sample_config.liquidity.max_signal_latency_ms, 2_000);
+    assert_eq!(sample_config.liquidity.agg_trade_ws_idle_timeout_ms, 30_000);
+}
+
+#[test]
+fn liquidity_websocket_idle_timeouts_are_separate_from_execution_latency_gate() {
+    let default_config = Config::default();
+    assert_eq!(default_config.liquidity.max_signal_latency_ms, 2_000);
+    assert_eq!(default_config.liquidity.depth_ws_idle_timeout_ms, 30_000);
+    assert_eq!(
+        default_config.liquidity.book_ticker_ws_idle_timeout_ms,
+        30_000
+    );
+
+    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    assert_eq!(sample_config.liquidity.max_signal_latency_ms, 2_000);
+    assert_eq!(sample_config.liquidity.depth_ws_idle_timeout_ms, 30_000);
+    assert_eq!(
+        sample_config.liquidity.book_ticker_ws_idle_timeout_ms,
+        30_000
+    );
+}
+
+#[test]
+fn liquidity_snapshots_are_coalesced_on_refresh_tick_by_default() {
+    let default_config = Config::default();
+    assert!(!default_config.liquidity.event_driven_signals);
+
+    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    assert!(!sample_config.liquidity.event_driven_signals);
+}
+
+#[test]
+fn open_interest_refresh_uses_background_retry_defaults() {
+    let default_config = Config::default();
+    assert_eq!(default_config.oi.refresh_interval_secs, 60);
+    assert_eq!(default_config.oi.refresh_timeout_ms, 2_000);
+    assert_eq!(default_config.oi.refresh_retry_delays_ms, vec![200, 800]);
+
+    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    assert_eq!(sample_config.oi.refresh_interval_secs, 60);
+    assert_eq!(sample_config.oi.refresh_timeout_ms, 2_000);
+    assert_eq!(sample_config.oi.refresh_retry_delays_ms, vec![200, 800]);
+}
+
+#[test]
+fn default_kline_structure_matches_35k_plan() {
+    let default_config = Config::default();
+    assert_eq!(default_config.kline_structure.window, 35);
+    assert_eq!(default_config.kline_structure.probe_bars, 3);
+    assert_eq!(default_config.kline_structure.swing_left_right, 2);
+    assert_eq!(default_config.kline_structure.min_sweep_bps, 3.0);
+    assert_eq!(default_config.kline_structure.min_quality_for_b, 55);
+    assert_eq!(default_config.kline_structure.min_quality_for_a, 70);
+
+    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    assert_eq!(sample_config.kline_structure.window, 35);
+    assert_eq!(sample_config.kline_structure.probe_bars, 3);
+    assert_eq!(sample_config.kline_structure.swing_left_right, 2);
+    assert_eq!(sample_config.kline_structure.min_sweep_bps, 3.0);
+    assert_eq!(sample_config.kline_structure.min_quality_for_b, 55);
+    assert_eq!(sample_config.kline_structure.min_quality_for_a, 70);
+}
+
+#[test]
+fn default_alpha_config_is_not_a_strategy_switchboard() {
+    let default_config = Config::default();
+
+    assert_eq!(default_config.alpha.evaluation_interval_ms, 500);
+    assert_eq!(default_config.alpha.registration_warmup_secs, 60);
+    assert!(!default_config.alpha.restore_pending_on_startup);
+    assert!(default_config.alpha.live.is_empty());
+    assert!(default_config.alpha.paper.is_empty());
+    assert!(default_config.alpha.research.is_empty());
+    assert!(default_config.alpha.active_enabled().is_empty());
+}
+
+#[test]
+fn governance_replay_slo_and_risk_reporting_have_config_boundaries() {
+    let default_config = Config::default();
+    assert_eq!(default_config.storage.max_file_bytes, 268_435_456);
+    assert_eq!(default_config.storage.max_archives, 4);
+    assert_eq!(default_config.storage.research_budget_bytes, 8_589_934_592);
+    assert_eq!(
+        default_config.governance.state_path,
+        "artifacts/governance/alpha_governance_state.json"
+    );
+    assert_eq!(default_config.governance.min_win_rate, 0.65);
+    assert_eq!(default_config.governance.min_split_win_rate, 0.63);
+    assert_eq!(default_config.governance.demote_after_failures, 2);
+    assert_eq!(default_config.replay.raw_retention_days, 90);
+    assert!(default_config.replay.keep_strategy_snapshots_forever);
+    assert_eq!(default_config.replay.strategy_snapshot_interval_ms, 500);
+    assert_eq!(default_config.slo.artifacts_dir, "artifacts/slo");
+    assert_eq!(default_config.slo.latency_warn_ms, 2_000);
+    assert_eq!(
+        default_config.risk_reporting.artifacts_dir,
+        "artifacts/risk_reports"
+    );
+    assert_eq!(default_config.risk_reporting.payout_r, 0.8);
+    assert_eq!(
+        default_config.daily_report.artifacts_dir,
+        "artifacts/daily_reports"
+    );
+    assert_eq!(default_config.daily_report.pending_overdue_minutes, 15);
+    assert_eq!(
+        default_config.research_outputs.artifacts_dir,
+        "artifacts/research_runs"
+    );
+    assert!(
+        default_config
+            .research_outputs
+            .alpha_context_edge_report_template
+            .contains("{timestamp}")
+    );
+    assert!(
+        default_config
+            .research_outputs
+            .forward_edge_report_template
+            .contains("{window_start}")
+    );
+
+    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    assert_eq!(sample_config.governance.min_win_rate, 0.65);
+    assert_eq!(sample_config.governance.min_split_win_rate, 0.63);
+    assert_eq!(sample_config.governance.demote_after_failures, 2);
+    assert_eq!(sample_config.replay.raw_retention_days, 90);
+    assert!(sample_config.replay.keep_strategy_snapshots_forever);
+    assert_eq!(sample_config.slo.latency_warn_ms, 2_000);
+    assert_eq!(sample_config.risk_reporting.payout_r, 0.8);
+    assert_eq!(
+        sample_config.daily_report.artifacts_dir,
+        "artifacts/daily_reports"
+    );
+    assert_eq!(sample_config.daily_report.pending_overdue_minutes, 15);
+    assert_eq!(
+        sample_config.research_outputs.artifacts_dir,
+        "artifacts/research_runs"
+    );
+    assert_eq!(
+        sample_config.research_outputs.forward_edge_state_path,
+        "artifacts/research_runs/microstructure_edge_forward.state"
+    );
+}
+
+#[test]
+fn microstructure_freeze_defaults_and_sample_candidate_are_configured() {
+    let default_config = Config::default();
+    assert!(!default_config.microstructure_freeze.enabled);
+    assert_eq!(
+        default_config.microstructure_freeze.max_active_candidates,
+        20
+    );
+    assert_eq!(
+        default_config.microstructure_freeze.state_path,
+        "logs/frozen_microstructure_validation_v2.json"
+    );
+    assert_eq!(
+        default_config.microstructure_freeze.nomination.min_windows,
+        3
+    );
+    assert_eq!(
+        default_config.microstructure_freeze.nomination.min_samples,
+        50
+    );
+    assert_eq!(default_config.microstructure_freeze.review.min_windows, 30);
+    assert_eq!(default_config.microstructure_freeze.review.min_samples, 500);
+    assert!(default_config.microstructure_freeze.candidates.is_empty());
+
+    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    assert!(sample_config.microstructure_freeze.enabled);
+    assert!(!sample_config.microstructure_freeze.auto_register_paper);
+    assert!(!sample_config.microstructure_freeze.auto_register_live);
+    assert_eq!(sample_config.microstructure_freeze.candidates.len(), 1);
+    let candidate = &sample_config.microstructure_freeze.candidates[0];
+    assert_eq!(candidate.id, "MS-CANDIDATE-001");
+    assert_eq!(candidate.version, 1);
+    assert_eq!(candidate.schema_version, "microstructure.v3");
+    assert_eq!(candidate.feature_version, "flow6w-depth-v1");
+    assert_eq!(candidate.cluster_gap_sec, 15);
+    assert_eq!(candidate.flow_state, "ImpulseOnly");
+    assert_eq!(candidate.cvd_trend, "Up");
+    assert_eq!(candidate.depth_pressure, "SellStrengthening");
+    assert_eq!(candidate.trade_side, "FollowCvd");
+    assert_eq!(candidate.vp_10m_position, "InsideValueArea");
+    assert_eq!(candidate.horizon_sec, 600);
+    assert!((candidate.payout_r - 0.8).abs() < f64::EPSILON);
+    assert!(sample_config.microstructure_freeze.rejection.enabled);
+    assert_eq!(
+        sample_config
+            .microstructure_freeze
+            .rejection
+            .min_observed_windows,
+        30
+    );
+}
+
+#[test]
+fn sample_config_controls_alpha_strategy_layers() {
+    let live = vec!["R2S-HQ".to_string()];
+    let paper = vec![
+        "R2S-ST-FAR".to_string(),
+        "S2C-SHORT-OI-DEPTH-CVD".to_string(),
+        "MSR-REV-LONG".to_string(),
+    ];
+    let research = vec![
+        "E3R-LONG".to_string(),
+        "E3R-SHORT".to_string(),
+        "E3R-LONG-PB-CONFIRM".to_string(),
+        "E3R-SHORT-PB-CONFIRM".to_string(),
+        "R2L-HQ-PB-DEEP".to_string(),
+        "R2L-HQ-PB-DEEP-CONFIRM".to_string(),
+        "R2L-ST-FAR".to_string(),
+        "R2L-PB-DEEP".to_string(),
+        "R2L-HQ-ST-UPPER".to_string(),
+        "SSE-LONG-CONT".to_string(),
+        "SSE-SHORT-BREAK".to_string(),
+    ];
+    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    assert_eq!(sample_config.alpha.evaluation_interval_ms, 500);
+    assert_eq!(sample_config.alpha.registration_warmup_secs, 60);
+    assert!(!sample_config.alpha.restore_pending_on_startup);
+    assert_eq!(sample_config.alpha.live, live);
+    assert_eq!(sample_config.alpha.paper, paper);
+    assert_eq!(sample_config.alpha.research, research);
+    assert_eq!(
+        sample_config.alpha.active_enabled(),
+        vec![
+            "R2S-HQ".to_string(),
+            "R2S-ST-FAR".to_string(),
+            "S2C-SHORT-OI-DEPTH-CVD".to_string(),
+            "MSR-REV-LONG".to_string()
+        ]
+    );
+    assert_eq!(
+        sample_config.alpha.active_rule_labels(),
+        vec![
+            "R2S-HQ".to_string(),
+            "R2S-ST-FAR".to_string(),
+            "S2C-SHORT-OI-DEPTH-CVD".to_string(),
+            "MSR-REV-LONG".to_string()
+        ]
+    );
+    assert_eq!(
+        sample_config.alpha.research_rule_labels(),
+        vec![
+            "E3R-LONG".to_string(),
+            "E3R-SHORT".to_string(),
+            "E3R-LONG-PB-CONFIRM".to_string(),
+            "E3R-SHORT-PB-CONFIRM".to_string(),
+            "R2L-HQ-PB-DEEP".to_string(),
+            "R2L-HQ-PB-DEEP-CONFIRM".to_string(),
+            "R2L-ST-FAR".to_string(),
+            "R2L-PB-DEEP".to_string(),
+            "R2L-HQ-ST-UPPER".to_string(),
+            "SSE-LONG-CONT".to_string(),
+            "SSE-SHORT-BREAK".to_string(),
+        ]
+    );
+    assert_eq!(
+        sample_config.alpha.stage_for_label("R2S-HQ"),
+        Some(AlphaRuleStage::Live)
+    );
+    assert_eq!(
+        sample_config.alpha.stage_for_label("R2S-ST-FAR"),
+        Some(AlphaRuleStage::Paper)
+    );
+    assert_eq!(
+        sample_config
+            .alpha
+            .stage_for_label("S2C-SHORT-OI-DEPTH-CVD"),
+        Some(AlphaRuleStage::Paper)
+    );
+    assert_eq!(
+        sample_config.alpha.stage_for_label("R2L-HQ-PB-DEEP"),
+        Some(AlphaRuleStage::Research)
+    );
+    assert_eq!(sample_config.alpha.stage_for_label("NO-SUCH-RULE"), None);
+    let short = sample_config
+        .alpha
+        .rules
+        .get("R2S-HQ")
+        .expect("R2S-HQ override");
+    assert_eq!(short.risk_bps, Some(8.0));
+    assert_eq!(short.max_hold_minutes, Some(10));
+    assert_eq!(
+        sample_config
+            .alpha
+            .rules
+            .get("R2S-ST-FAR")
+            .expect("R2S-ST-FAR override")
+            .max_hold_minutes,
+        Some(10)
+    );
+    assert_eq!(
+        sample_config
+            .alpha
+            .rules
+            .get("S2C-SHORT-OI-DEPTH-CVD")
+            .expect("S2C-SHORT-OI-DEPTH-CVD override")
+            .risk_bps,
+        Some(20.0)
+    );
+    assert_eq!(short.min_liquidity_score, Some(60));
+}
+
+#[test]
+fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
+    let default_config = Config::default();
+    assert_eq!(
+        default_config.alert.alpha_paper_settlement_csv_path,
+        "logs/alpha_paper_settlements_microstructure_v2.csv"
+    );
+    assert_eq!(
+        default_config.alert.alpha_event_liquidity_tape_csv_path,
+        "logs/alpha_event_liquidity_tape_microstructure_v2.csv"
+    );
+    assert_eq!(
+        default_config.alert.alpha_event_liquidity_summary_csv_path,
+        "logs/alpha_event_liquidity_summary_microstructure_v2.csv"
+    );
+    assert_eq!(
+        default_config.alert.microstructure_time_windows_csv_path,
+        "logs/microstructure_time_windows_v2.csv"
+    );
+    assert_eq!(
+        default_config.alert.depth_delta_tape_csv_path,
+        "logs/depth_delta_tape_v3.csv"
+    );
+    assert_eq!(
+        default_config.alert.shadow_queue_orders_csv_path,
+        "logs/shadow_queue_orders_v3.csv"
+    );
+    assert_eq!(
+        default_config.alert.microstructure_state_samples_csv_path,
+        "logs/microstructure_state_samples_v3.csv"
+    );
+    assert_eq!(
+        default_config.alert.depth_behavior_windows_csv_path,
+        "logs/depth_behavior_windows_v3.csv"
+    );
+    assert_eq!(
+        default_config.alert.microstructure_markouts_csv_path,
+        "logs/microstructure_markouts_v3.csv"
+    );
+    assert!(default_config.microstructure_samples.enabled);
+    assert_eq!(default_config.microstructure_samples.interval_secs, 5);
+    assert_eq!(default_config.microstructure_samples.cycle_hours, 5);
+    assert_eq!(
+        default_config
+            .microstructure_samples
+            .depth_behavior_window_secs,
+        vec![1, 5, 30, 60]
+    );
+    assert_eq!(
+        default_config
+            .microstructure_samples
+            .depth_delta_tape_max_bytes,
+        268_435_456
+    );
+    assert_eq!(
+        default_config
+            .microstructure_samples
+            .depth_delta_tape_max_archives,
+        4
+    );
+    assert_eq!(
+        default_config.microstructure_samples.markout_horizons_secs,
+        vec![30, 60, 180, 300, 600]
+    );
+
+    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    assert_eq!(
+        sample_config.alert.alpha_paper_settlement_csv_path,
+        "logs/alpha_paper_settlements_microstructure_v2.csv"
+    );
+    assert_eq!(
+        sample_config.alert.alpha_event_liquidity_tape_csv_path,
+        "logs/alpha_event_liquidity_tape_microstructure_v2.csv"
+    );
+    assert_eq!(
+        sample_config.alert.alpha_event_liquidity_summary_csv_path,
+        "logs/alpha_event_liquidity_summary_microstructure_v2.csv"
+    );
+    assert_eq!(
+        sample_config.alert.microstructure_time_windows_csv_path,
+        "logs/microstructure_time_windows_v2.csv"
+    );
+    assert_eq!(
+        sample_config.alert.depth_delta_tape_csv_path,
+        "logs/depth_delta_tape_v3.csv"
+    );
+    assert_eq!(
+        sample_config.alert.shadow_queue_orders_csv_path,
+        "logs/shadow_queue_orders_v3.csv"
+    );
+    assert_eq!(
+        sample_config.alert.microstructure_state_samples_csv_path,
+        "logs/microstructure_state_samples_v3.csv"
+    );
+    assert_eq!(
+        sample_config.alert.depth_behavior_windows_csv_path,
+        "logs/depth_behavior_windows_v3.csv"
+    );
+    assert_eq!(
+        sample_config.alert.microstructure_markouts_csv_path,
+        "logs/microstructure_markouts_v3.csv"
+    );
+    assert!(sample_config.microstructure_samples.enabled);
+    assert_eq!(sample_config.microstructure_samples.interval_secs, 5);
+    assert_eq!(sample_config.microstructure_samples.cycle_hours, 5);
+    assert_eq!(
+        sample_config
+            .microstructure_samples
+            .depth_behavior_window_secs,
+        vec![1, 5, 30, 60]
+    );
+    assert_eq!(
+        sample_config
+            .microstructure_samples
+            .depth_delta_tape_max_bytes,
+        268_435_456
+    );
+    assert_eq!(
+        sample_config
+            .microstructure_samples
+            .depth_delta_tape_max_archives,
+        4
+    );
+    assert_eq!(
+        sample_config.microstructure_samples.markout_horizons_secs,
+        vec![30, 60, 180, 300, 600]
+    );
+}
+
+#[test]
+fn alpha_layers_take_precedence_over_legacy_enabled() {
+    let mut config = Config::default();
+    config.alpha.enabled = vec!["R2L-PB-DEEP".to_string()];
+    config.alpha.live = vec!["R2S-HQ".to_string()];
+    config.alpha.paper = vec!["R2S-ST-FAR".to_string()];
+    config.alpha.research = vec!["E3R-LONG".to_string()];
+
+    assert_eq!(
+        config.alpha.active_rule_labels(),
+        vec!["R2S-HQ".to_string(), "R2S-ST-FAR".to_string()]
+    );
+    assert_eq!(
+        config.alpha.stage_for_label("R2L-PB-DEEP"),
+        None,
+        "legacy enabled must not override explicit live/paper/research layers"
+    );
+}
+
+#[test]
+fn legacy_enabled_still_works_when_layers_are_absent() {
+    let mut config = Config::default();
+    config.alpha.enabled = vec!["R2S-HQ".to_string()];
+
+    assert_eq!(
+        config.alpha.active_rule_labels(),
+        vec!["R2S-HQ".to_string()]
+    );
+    assert_eq!(
+        config.alpha.stage_for_label("R2S-HQ"),
+        Some(AlphaRuleStage::Live)
+    );
+}

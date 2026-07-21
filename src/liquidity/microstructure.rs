@@ -459,6 +459,15 @@ fn append_depth_delta_tape_csv_inner(
     if rows.is_empty() {
         return Ok(());
     }
+    crate::storage::with_managed_path_lock(path, || {
+        append_depth_delta_tape_csv_unlocked(path, rows)
+    })
+}
+
+fn append_depth_delta_tape_csv_unlocked(
+    path: &Path,
+    rows: &[DepthDeltaTapeRow],
+) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -642,6 +651,15 @@ pub fn append_depth_behavior_window_csv(
     if rows.is_empty() {
         return Ok(());
     }
+    crate::storage::with_managed_path_lock(path, || {
+        append_depth_behavior_window_csv_unlocked(path, rows)
+    })
+}
+
+fn append_depth_behavior_window_csv_unlocked(
+    path: &Path,
+    rows: &[DepthBehaviorWindowRow],
+) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -824,5 +842,73 @@ impl ShadowQueueOrder {
             ShadowOrderSide::Buy => !aggressive_buy && trade_price <= self.intended_price,
             ShadowOrderSide::Sell => aggressive_buy && trade_price >= self.intended_price,
         }
+    }
+}
+
+#[cfg(test)]
+mod managed_path_lock_tests {
+    use super::*;
+
+    #[test]
+    fn managed_path_lock_blocks_depth_behavior_append() {
+        let path = std::env::temp_dir().join(format!(
+            "depth-behavior-path-lock-{}-{}.csv",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let holder_path = path.clone();
+        let append_path = path.clone();
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (append_done_tx, append_done_rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            crate::storage::with_managed_path_lock(&holder_path, || {
+                locked_tx.send(()).expect("signal held path lock");
+                release_rx.recv().expect("release held path lock");
+                Ok(())
+            })
+            .expect("hold managed path lock");
+        });
+        locked_rx.recv().expect("path lock acquired");
+
+        let appender = std::thread::spawn(move || {
+            append_depth_behavior_window_csv(
+                &append_path,
+                &[DepthBehaviorWindowRow {
+                    window_start_ms: 1_000,
+                    window_secs: 1,
+                    row_count: 1,
+                    bid_pulling_count: 0,
+                    ask_pulling_count: 0,
+                    bid_refill_count: 1,
+                    ask_refill_count: 0,
+                    execute_count: 0,
+                    cancel_qty_est: 0.0,
+                    add_qty: 1.0,
+                    execute_qty_est: 0.0,
+                    max_churn_score: 0.0,
+                    max_vacuum_score: 0.0,
+                }],
+            )
+            .expect("append after path lock release");
+            append_done_tx.send(()).expect("signal append complete");
+        });
+
+        assert!(
+            append_done_rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err(),
+            "depth behavior append must wait for managed rotation lock"
+        );
+        release_tx.send(()).expect("release path lock");
+        append_done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("append completes after release");
+        holder.join().expect("join lock holder");
+        appender.join().expect("join appender");
+        let contents = std::fs::read_to_string(&path).expect("read depth behavior csv");
+        assert!(contents.contains("1000,1,1"));
+        let _ = std::fs::remove_file(path);
     }
 }

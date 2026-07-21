@@ -22,6 +22,8 @@ const DEFAULT_SLO_FEEDS: &[&str] = &[
     "liquidity",
     "liquidity_execution",
     "open_interest",
+    "runtime_recorder",
+    "storage_maintenance",
 ];
 
 #[derive(Debug, Clone)]
@@ -135,4 +137,36 @@ fn format_optional_ms(value: Option<u64>) -> String {
     value
         .map(|value| value.to_string())
         .unwrap_or_else(|| "-".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::slo::{FeedObservation, append_feed_observation_jsonl};
+
+    #[test]
+    fn default_ops_report_loads_runtime_storage_slo_feeds() {
+        let root = std::env::temp_dir().join(format!(
+            "ops-runtime-storage-slo-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        append_feed_observation_jsonl(&root, "runtime_recorder", FeedObservation::dropped(2))
+            .expect("runtime recorder SLO");
+        append_feed_observation_jsonl(&root, "storage_maintenance", FeedObservation::ok(7))
+            .expect("storage maintenance SLO");
+
+        let summaries = load_slo_summaries_from_dir(&root).expect("load default SLO feeds");
+        assert!(
+            summaries
+                .iter()
+                .any(|summary| summary.feed == "runtime_recorder")
+        );
+        assert!(
+            summaries
+                .iter()
+                .any(|summary| summary.feed == "storage_maintenance")
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

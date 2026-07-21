@@ -8,7 +8,7 @@ use trading_system::research::microstructure_edge::{
     EdgeBaselineConfig, ForwardWindowSpec, MarkoutSchema, MicrostructureMarkoutRecord, TradeSide,
     build_edge_baseline_report, build_forward_window_edge_report, build_out_of_sample_edge_report,
     build_windowed_edge_baseline_reports, filter_recent_records, format_edge_baseline_report,
-    load_microstructure_markouts_csv,
+    load_microstructure_markout_window, load_microstructure_markouts_csv,
 };
 use trading_system::research::three_state_backtest::{
     ThreeStateBacktestConfig, build_three_state_backtest_from_paths,
@@ -561,6 +561,92 @@ fn markout_loader_reads_v3_observation_lineage_without_downgrading_schema() {
     assert_eq!(rows[0].event_cluster_id, "run-1:cluster:1");
 
     fs::remove_file(path).unwrap();
+}
+
+fn v3_markout_csv(rows: &[(&str, &str)]) -> String {
+    let mut output = "schema_version,feature_version,run_id,observation_id,event_cluster_id,sample_id,sample_time,target_markout_time,actual_markout_time,markout_lag_ms,horizon_sec,raw_markout_bps,sample_type,flow_state,cvd_trend,depth_pressure,data_confidence,execution_grade,vp_10m_poc,vp_10m_position,vp_10m_delta,market_session,volatility_60s_bps,sample_latency_ms,sample_orderbook_age_ms\n".to_string();
+    for (id, sample_time) in rows {
+        output.push_str(&format!(
+            "microstructure.v3,flow6w-depth-v1,run-1,{id},cluster-{id},{id},{sample_time},2026-07-10T03:00:00Z,2026-07-10T03:00:00Z,0,600,4.2,periodic,AbsorptionConfirmed,Down,Mixed,High,true,62000.0,InsideValueArea,-12.5,Asia,3.4,180,90\n"
+        ));
+    }
+    output
+}
+
+#[test]
+fn archive_aware_window_loader_reads_active_and_gzip_archive() {
+    let root = std::env::temp_dir().join(format!(
+        "markout-window-archive-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let active = root.join("markouts.csv");
+    let archive = root.join("markouts.csv.1");
+    fs::write(
+        &archive,
+        v3_markout_csv(&[
+            ("before", "2026-07-10T00:20:00Z"),
+            ("archived", "2026-07-10T00:40:00Z"),
+        ]),
+    )
+    .unwrap();
+    let gzip = std::process::Command::new("gzip")
+        .args(["-f", archive.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(gzip.success());
+    fs::write(
+        &active,
+        v3_markout_csv(&[
+            ("active", "2026-07-10T01:20:00Z"),
+            ("near-end", "2026-07-10T01:59:55Z"),
+            ("boundary", "2026-07-10T02:00:00Z"),
+        ]),
+    )
+    .unwrap();
+
+    let loaded = load_microstructure_markout_window(&active, 1_783_643_400_000, 1_783_648_800_000)
+        .expect("load rotated forward window");
+
+    assert!(loaded.coverage.complete);
+    assert_eq!(loaded.coverage.source_files.len(), 2);
+    assert_eq!(loaded.records.len(), 3);
+    assert!(loaded.records.iter().any(|row| row.sample_id == "archived"));
+    assert!(loaded.records.iter().any(|row| row.sample_id == "active"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn archive_aware_window_loader_marks_missing_history_incomplete() {
+    let root = std::env::temp_dir().join(format!(
+        "markout-window-missing-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let active = root.join("markouts.csv");
+    fs::write(
+        &active,
+        v3_markout_csv(&[
+            ("late", "2026-07-10T01:20:00Z"),
+            ("near-end", "2026-07-10T01:59:55Z"),
+            ("boundary", "2026-07-10T02:00:00Z"),
+        ]),
+    )
+    .unwrap();
+
+    let loaded = load_microstructure_markout_window(&active, 1_783_643_400_000, 1_783_648_800_000)
+        .expect("diagnose incomplete forward window");
+
+    assert!(!loaded.coverage.complete);
+    assert!(!loaded.coverage.covers_start);
+    assert!(loaded.coverage.covers_end);
+    let error = loaded
+        .ensure_complete()
+        .expect_err("incomplete history must block frozen validation");
+    assert!(error.to_string().contains("incomplete markout window"));
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

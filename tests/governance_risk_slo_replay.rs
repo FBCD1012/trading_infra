@@ -298,6 +298,26 @@ fn feed_slo_summary_is_serializable_for_daily_artifacts() {
 }
 
 #[test]
+fn feed_slo_batch_metrics_preserve_legacy_observation_compatibility() {
+    let observation = FeedObservation::batch_summary(1_200, 12, 72, 68, 6, 4);
+    let encoded = serde_json::to_string(&observation).expect("batch SLO JSON");
+    assert!(encoded.contains("\"request_count\":12"));
+    assert!(encoded.contains("\"requested_assets\":72"));
+    assert!(encoded.contains("\"returned_assets\":68"));
+    assert!(encoded.contains("\"batch_size\":6"));
+    assert!(encoded.contains("\"retry_count\":4"));
+
+    let legacy: FeedObservation =
+        serde_json::from_str(r#"{"latency_ms":100,"disconnected":false,"dropped_events":0}"#)
+            .expect("legacy SLO observation");
+    assert_eq!(legacy.request_count, None);
+    assert_eq!(legacy.requested_assets, None);
+    assert_eq!(legacy.returned_assets, None);
+    assert_eq!(legacy.batch_size, None);
+    assert_eq!(legacy.retry_count, None);
+}
+
+#[test]
 fn slo_observations_load_from_jsonl_for_daily_reports() {
     let path = std::env::temp_dir().join(format!(
         "slo_observations_{}_{}.jsonl",

@@ -36,6 +36,84 @@ ui_stage() {
   printf '\n'
 }
 
+ui_service_state_label() {
+  local state="${1:-info}"
+  case "$state" in
+    ready) printf 'READY' ;;
+    live) printf 'LIVE' ;;
+    warming|wait) printf 'WARMING' ;;
+    degraded) printf 'DEGRADED' ;;
+    error) printf 'ERROR' ;;
+    writing) printf 'WRITING' ;;
+    starting) printf 'STARTING' ;;
+    *) printf 'INFO' ;;
+  esac
+}
+
+ui_service_state() {
+  local state="${1:-info}"
+  local label code
+  label="$(ui_service_state_label "$state")"
+  case "$state" in
+    ready) code="1;32" ;;
+    live) code="1;35" ;;
+    warming|wait|degraded) code="1;33" ;;
+    error) code="1;31" ;;
+    *) code="1;36" ;;
+  esac
+  ui_color "$code" "[$label]"
+}
+
+ui_panel_border() {
+  local code="${1:-1;36}"
+  ui_color "$code" "+------------------------------------------------------------------+"
+  printf '\n'
+}
+
+ui_panel_line() {
+  local value="$1"
+  printf '| %-64s |\n' "$value"
+}
+
+ui_session_header() {
+  local title="${1:-RESEARCH SESSION}"
+  local detail="${2:-BTCUSDT PERPETUAL}"
+  ui_panel_border "1;36"
+  ui_panel_line "BTC ALPHA / $title"
+  ui_panel_line "$detail"
+  ui_panel_border "1;36"
+}
+
+ui_panel() {
+  local title="$1"
+  local state="$2"
+  local summary="$3"
+  shift 3
+
+  printf '+-- %-63s+\n' "$title"
+  local label summary_width
+  label="$(ui_service_state_label "$state")"
+  summary_width=$((61 - ${#label}))
+  printf '| '
+  ui_service_state "$state"
+  printf ' %-*s |\n' "$summary_width" "$summary"
+  while [[ $# -gt 0 ]]; do
+    ui_panel_line "$1"
+    shift
+  done
+  ui_panel_border "1;36"
+}
+
+ui_repo_path() {
+  local path="$1"
+  local root="${BTC_ALPHA_ROOT:-}"
+  if [[ -n "$root" && "$path" == "$root/"* ]]; then
+    printf '%s' "${path#"$root/"}"
+  else
+    printf '%s' "$path"
+  fi
+}
+
 ui_logo() {
   local state="${1:-startup}"
   local title mark code

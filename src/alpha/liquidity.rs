@@ -1,5 +1,6 @@
 use crate::liquidity::domain::types::{
-    MonitorSnapshot, TickVolumeProfileSnapshot, TradeFlowSummary, VolumeProfilePosition,
+    MonitorSnapshot, MultiWindowFlowState, TickVolumeProfileSnapshot, TradeFlowSummary,
+    VolumeProfilePosition,
 };
 use crate::{
     liquidity::service::contracts::LiquiditySnapshotPayloadV1,
@@ -64,40 +65,53 @@ pub fn confirm_alpha_liquidity(
     if matches!(depth_pressure, None | Some(DepthPressure::Unavailable)) {
         blockers.push("depth pressure unavailable".to_string());
     }
-    match signal.direction {
-        MarketDirection::Long => {
-            if cvd_trend == Some(CvdTrend::Down) {
-                has_counter_cvd = true;
-                blockers.push("CVD is counter to long alpha".to_string());
-                score -= 18;
-            } else if cvd_trend == Some(CvdTrend::Up) {
-                score += 10;
+    if signal.rule_id == AlphaRuleId::MsrRevLong {
+        confirm_msr_reversal_context(
+            payload,
+            monitor,
+            trade_flow,
+            cvd_trend,
+            depth_pressure,
+            &mut score,
+            &mut blockers,
+            &mut notes,
+        );
+    } else {
+        match signal.direction {
+            MarketDirection::Long => {
+                if cvd_trend == Some(CvdTrend::Down) {
+                    has_counter_cvd = true;
+                    blockers.push("CVD is counter to long alpha".to_string());
+                    score -= 18;
+                } else if cvd_trend == Some(CvdTrend::Up) {
+                    score += 10;
+                }
+                if depth_pressure == Some(DepthPressure::SellStrengthening) {
+                    has_counter_depth = true;
+                    blockers.push("depth pressure is sell strengthening".to_string());
+                    score -= 15;
+                } else if depth_pressure == Some(DepthPressure::BuyStrengthening) {
+                    score += 10;
+                }
             }
-            if depth_pressure == Some(DepthPressure::SellStrengthening) {
-                has_counter_depth = true;
-                blockers.push("depth pressure is sell strengthening".to_string());
-                score -= 15;
-            } else if depth_pressure == Some(DepthPressure::BuyStrengthening) {
-                score += 10;
+            MarketDirection::Short => {
+                if cvd_trend == Some(CvdTrend::Up) {
+                    has_counter_cvd = true;
+                    blockers.push("CVD is counter to short alpha".to_string());
+                    score -= 18;
+                } else if cvd_trend == Some(CvdTrend::Down) {
+                    score += 10;
+                }
+                if depth_pressure == Some(DepthPressure::BuyStrengthening) {
+                    has_counter_depth = true;
+                    blockers.push("depth pressure is buy strengthening".to_string());
+                    score -= 15;
+                } else if depth_pressure == Some(DepthPressure::SellStrengthening) {
+                    score += 10;
+                }
             }
+            MarketDirection::Range => blockers.push("range alpha is not executable".to_string()),
         }
-        MarketDirection::Short => {
-            if cvd_trend == Some(CvdTrend::Up) {
-                has_counter_cvd = true;
-                blockers.push("CVD is counter to short alpha".to_string());
-                score -= 18;
-            } else if cvd_trend == Some(CvdTrend::Down) {
-                score += 10;
-            }
-            if depth_pressure == Some(DepthPressure::BuyStrengthening) {
-                has_counter_depth = true;
-                blockers.push("depth pressure is buy strengthening".to_string());
-                score -= 15;
-            } else if depth_pressure == Some(DepthPressure::SellStrengthening) {
-                score += 10;
-            }
-        }
-        MarketDirection::Range => blockers.push("range alpha is not executable".to_string()),
     }
     if let Some(blocker) =
         directional_flow_absorption_blocker(signal.direction, trade_flow, cvd_trend, depth_pressure)
@@ -187,6 +201,61 @@ pub fn confirm_alpha_liquidity(
         supportive_wall_quality,
         blockers,
         notes,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn confirm_msr_reversal_context(
+    payload: &LiquiditySnapshotPayloadV1,
+    monitor: Option<&MonitorSnapshot>,
+    trade_flow: Option<&TradeFlowSummary>,
+    cvd_trend: Option<CvdTrend>,
+    depth_pressure: Option<DepthPressure>,
+    score: &mut i32,
+    blockers: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) {
+    if cvd_trend == Some(CvdTrend::Down) {
+        *score += 10;
+        notes.push("MSR reversal premise: sell CVD is down".to_string());
+    } else {
+        blockers.push("MSR-REV-LONG requires down CVD".to_string());
+    }
+    if depth_pressure == Some(DepthPressure::Mixed) {
+        *score += 10;
+        notes.push("MSR reversal premise: depth is mixed".to_string());
+    } else {
+        blockers.push("MSR-REV-LONG requires mixed depth pressure".to_string());
+    }
+    if trade_flow.map(|flow| flow.multi_window_flow_state)
+        != Some(MultiWindowFlowState::EffectiveImpulse)
+    {
+        blockers.push("MSR-REV-LONG requires EffectiveImpulse flow".to_string());
+    }
+    if !trade_flow
+        .and_then(|flow| flow.price_change_60s_bps)
+        .is_some_and(|change| change.is_finite() && change.abs() >= 5.0)
+    {
+        blockers.push("MSR-REV-LONG requires 60s high volatility >= 5bps".to_string());
+    }
+    let vp_position = monitor
+        .and_then(|monitor| {
+            monitor
+                .volume_profiles
+                .iter()
+                .find(|profile| profile.window_secs == 600)
+                .or(monitor.tick_volume_profile.as_ref())
+        })
+        .map(|profile| profile.current_position);
+    if vp_position != Some(VolumeProfilePosition::BelowValueArea) {
+        blockers.push("MSR-REV-LONG requires price below 10m value area".to_string());
+    }
+    if !payload
+        .latency
+        .max_total_latency_ms
+        .is_some_and(|latency| (0..=500).contains(&latency))
+    {
+        blockers.push("MSR-REV-LONG requires fast liquidity latency <= 500ms".to_string());
     }
 }
 

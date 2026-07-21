@@ -3,10 +3,10 @@ use std::io::IsTerminal;
 use chrono::{DateTime, Local, TimeZone, Utc};
 
 use crate::{
-    alpha::{AlphaDecision, AlphaFinalGrade, assess_alpha_decision},
+    alpha::{AlphaDecision, assess_alpha_decision},
     config::{AlphaRuleStage, Config},
     liquidity::domain::types::{CurrentPriceSource, DataConfidence},
-    state::classifier::{HealthStatus, data_health},
+    state::classifier::{HealthStatus, realtime_alpha_data_health},
     types::{
         DataHealth, LiveWindowState, MarketDecision, MarketDirection, MarketRegimeSnapshot,
         MarketState,
@@ -59,8 +59,30 @@ pub(super) fn style_terminal_pulse(text: &str, enabled: bool) -> String {
         ("[清算地图]", "1;35"),
         ("[散户拥挤]", "1;35"),
         ("[拥挤]", "1;35"),
+        ("[Poly]", "1;34"),
         ("[Alpha结果]", "1;36"),
+        ("[候选信号]", "1;33"),
+        ("[执行做多]", "1;32"),
+        ("[执行做空]", "1;31"),
+        ("[结算WIN]", "1;32"),
+        ("[结算LOSS]", "1;31"),
+        ("[观察结算]", "1;33"),
+        ("结果=WIN", "1;32"),
+        ("结果=LOSS", "1;31"),
         ("数据=就绪", "1;32"),
+        ("状态=实时", "1;32"),
+        ("状态=陈旧", "1;31"),
+        ("状态=等待报价", "1;33"),
+        ("状态=等待换期", "1;33"),
+        ("状态=采集器停更", "1;31"),
+        ("自动换期=失败", "1;31"),
+        ("约束=通过", "1;32"),
+        ("约束=报价陈旧", "1;31"),
+        ("约束=概率不闭合", "1;31"),
+        ("约束=概率持平", "1;33"),
+        ("约束=合约错期", "1;31"),
+        ("约束=双边缺失", "1;33"),
+        ("约束=单边缺失", "1;33"),
         ("状态=HIGH/执行级", "1;32"),
         ("方向=偏多", "1;32"),
         ("方向=偏空", "1;31"),
@@ -87,7 +109,12 @@ pub(super) fn format_strategy_heartbeat_cn(
     market_regime: Option<&MarketRegimeSnapshot>,
     latest_decision: Option<&HeartbeatDecisionSnapshot>,
 ) -> String {
-    let data_health = data_health(config, health, now);
+    let alpha_data_health = realtime_alpha_data_health(config, health, now);
+    let oi_stale = health
+        .oi_last_update
+        .map(|updated_at| (now - updated_at).num_seconds().max(0) > config.oi.stale_after_secs)
+        .unwrap_or(true);
+    let oi_detail = if oi_stale { " | OI=过期" } else { "" };
     let kline_age_ms = (now - live_window.last_update).num_milliseconds().max(0);
     let price_age_ms = (now - live_window.price_last_update)
         .num_milliseconds()
@@ -131,7 +158,7 @@ pub(super) fn format_strategy_heartbeat_cn(
         .map(|(label, direction)| format!("Alpha={label}/{}", cn_direction(direction)))
         .unwrap_or_else(|| "Alpha=未命中".to_string());
     let heartbeat = format!(
-        "[保活] {} | 策略运行中 | 实时Alpha | 窗口第{}分钟 | 当前价={:.2} | 价格源={} | K线背景={}({}) | 背景偏向={} | {} | {} | 数据={}{} | K线age={} | 价格age={} | 盘口age={}",
+        "[保活] {} | 策略运行中 | 实时Alpha | 窗口第{}分钟 | 当前价={:.2} | 价格源={} | K线背景={}({}) | 背景偏向={} | {} | {} | Alpha数据={}{}{} | K线age={} | 价格age={} | 盘口age={}",
         now.with_timezone(&chrono::Local).format("%H:%M:%S"),
         live_window.minute_in_window,
         live_window.current_price,
@@ -141,7 +168,8 @@ pub(super) fn format_strategy_heartbeat_cn(
         cn_direction(regime.direction),
         decision_detail,
         alpha_detail,
-        cn_data_health(data_health),
+        cn_data_health(alpha_data_health),
+        oi_detail,
         warmup_detail,
         format_age_ms(kline_age_ms),
         format_age_ms(price_age_ms),
@@ -178,17 +206,7 @@ pub(super) fn should_emit_realtime_display(
     if config.alpha.stage_for_rule_id(alpha.signal.rule_id) != Some(AlphaRuleStage::Live) {
         return false;
     }
-    let assessment = assess_alpha_decision(decision, alpha);
-    let liquidity_confirmed = alpha
-        .liquidity
-        .as_ref()
-        .is_some_and(|liquidity| liquidity.confirmed);
-    if !matches!(
-        assessment.final_grade,
-        AlphaFinalGrade::S | AlphaFinalGrade::A
-    ) || !liquidity_confirmed
-        || !assessment.blockers.is_empty()
-    {
+    if !alpha.signal.matched {
         return false;
     }
     let minute_key = decision.ts.div_euclid(60_000);
@@ -284,8 +302,10 @@ fn format_alpha_scan_decision_cn(
             .collect::<Vec<_>>()
             .join("；")
     };
+    let signal_panel = format_alpha_signal_panel(alpha);
     format!(
-        "[Alpha结果] 第{}分钟\n机会\n  周期=10m | 方向={} | Alpha={} | 最终={}({}/100) | 结论={}\n评分\n  Alpha={} | 时机={}({}) | 流动性={} | 软因子={:+} | 因子={}\n市场\n  市场状态={} | 置信度={} | 方向={} | 原因={}\n散户磁吸\n  {} | 下方={} 上方={} | {}\n时机\n  {}\n原始\n  质量={}({}/100) | 期望={:+.3}R\n{}\n执行\n  false | 盘口确认={} | 卡点={}\n{}\n{}",
+        "{}\n[Alpha结果] 第{}分钟\n机会\n  周期=10m | 方向={} | Alpha={} | 最终={}({}/100) | 结论={}\n评分\n  Alpha={} | 时机={}({}) | 流动性={} | 软因子={:+} | 因子={}\n市场\n  市场状态={} | 置信度={} | 方向={} | 原因={}\n散户磁吸\n  {} | 下方={} 上方={} | {}\n时机\n  {}\n原始\n  质量={}({}/100) | 期望={:+.3}R\n{}\n执行\n  {} | 盘口确认={} | 卡点={}\n{}\n{}",
+        signal_panel,
         decision.scan_minute,
         cn_direction(alpha.signal.direction),
         alpha.signal.rule_label,
@@ -311,10 +331,55 @@ fn format_alpha_scan_decision_cn(
         alpha.signal.score,
         alpha.signal.expectancy_r,
         time_sync,
+        alpha.execution_allowed,
         confirmation,
         blocker,
         plan,
         liquidity_diagnostics
+    )
+}
+
+fn format_alpha_signal_panel(alpha: &AlphaDecision) -> String {
+    let header = if alpha.execution_allowed {
+        match alpha.signal.direction {
+            MarketDirection::Long => "[执行做多]",
+            MarketDirection::Short => "[执行做空]",
+            _ => "[候选信号]",
+        }
+    } else {
+        "[候选信号]"
+    };
+    let execution = if alpha.execution_allowed { "YES" } else { "NO" };
+    let liquidity = alpha
+        .liquidity
+        .as_ref()
+        .map(|liquidity| {
+            if liquidity.confirmed {
+                "通过"
+            } else {
+                "未通过"
+            }
+        })
+        .unwrap_or("等待");
+    let blocker = if alpha.blockers.is_empty() {
+        if alpha.execution_allowed {
+            "无".to_string()
+        } else {
+            "观察模式".to_string()
+        }
+    } else {
+        alpha.blockers.join("；")
+    };
+    format!(
+        "+-- {header} --------------------------------------+\n\
+         | 策略={} | 方向={} | 执行={execution}\n\
+         | EV={:+.3}R | 评分={} | 盘口确认={liquidity}\n\
+         | 卡点={blocker}\n\
+         +----------------------------------------------------+",
+        alpha.signal.rule_label,
+        cn_direction(alpha.signal.direction),
+        alpha.signal.expectancy_r,
+        alpha.signal.score,
     )
 }
 

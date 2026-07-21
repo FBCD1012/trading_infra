@@ -40,10 +40,21 @@ pub(super) struct AlphaEventLiquidityTape {
     history: VecDeque<LiquidityTapePoint>,
     active_events: Vec<AlphaLiquidityEvent>,
     active_shadow_events: Vec<ShadowQueueEvent>,
+    storage_maintenance: Option<crate::storage::StorageMaintenance>,
+    log_budget_bytes: u64,
+    slo_dir: PathBuf,
 }
 
 impl AlphaEventLiquidityTape {
+    #[cfg(test)]
     pub(super) fn new(config: &Config) -> Self {
+        Self::new_with_storage_maintenance(config, None)
+    }
+
+    pub(super) fn new_with_storage_maintenance(
+        config: &Config,
+        storage_maintenance: Option<crate::storage::StorageMaintenance>,
+    ) -> Self {
         Self {
             enabled: should_write_alpha_event_tape(config),
             tape_path: PathBuf::from(&config.alert.alpha_event_liquidity_tape_csv_path),
@@ -59,6 +70,9 @@ impl AlphaEventLiquidityTape {
             history: VecDeque::new(),
             active_events: Vec::new(),
             active_shadow_events: Vec::new(),
+            storage_maintenance,
+            log_budget_bytes: config.storage.research_budget_bytes.saturating_mul(3) / 4,
+            slo_dir: PathBuf::from(&config.slo.artifacts_dir),
         }
     }
 
@@ -83,10 +97,10 @@ impl AlphaEventLiquidityTape {
             }
         }
         for row in tape_rows {
-            self.rotate_then_append(&self.tape_path, || append_tape_csv(&self.tape_path, &row));
+            self.append_then_schedule(&self.tape_path, || append_tape_csv(&self.tape_path, &row));
         }
         for row in shadow_rows {
-            self.rotate_then_append(&self.shadow_queue_path, || {
+            self.append_then_schedule(&self.shadow_queue_path, || {
                 append_shadow_queue_csv(&self.shadow_queue_path, &row)
             });
         }
@@ -139,7 +153,7 @@ impl AlphaEventLiquidityTape {
                 alpha.signal.direction,
                 snapshot,
             ) {
-                self.rotate_then_append(&self.microstructure_windows_path, || {
+                self.append_then_schedule(&self.microstructure_windows_path, || {
                     append_time_window_csv(&self.microstructure_windows_path, &row)
                 });
             }
@@ -152,7 +166,7 @@ impl AlphaEventLiquidityTape {
             entry_price,
         );
         for row in shadow_event.initial_rows() {
-            self.rotate_then_append(&self.shadow_queue_path, || {
+            self.append_then_schedule(&self.shadow_queue_path, || {
                 append_shadow_queue_csv(&self.shadow_queue_path, &row)
             });
         }
@@ -177,7 +191,7 @@ impl AlphaEventLiquidityTape {
             })
             .collect::<Vec<_>>();
         for row in pre_rows {
-            self.rotate_then_append(&self.tape_path, || append_tape_csv(&self.tape_path, &row));
+            self.append_then_schedule(&self.tape_path, || append_tape_csv(&self.tape_path, &row));
         }
         self.active_events.push(event);
         self.active_shadow_events.push(shadow_event);
@@ -202,19 +216,51 @@ impl AlphaEventLiquidityTape {
             .retain(|event| now_ts < event.end_ts);
         for event in completed {
             let row = SummaryCsvRow::from_event(&event);
-            self.rotate_then_append(&self.summary_path, || {
+            self.append_then_schedule(&self.summary_path, || {
                 append_summary_csv(&self.summary_path, &row)
             });
         }
     }
 
-    fn rotate_then_append<F>(&self, path: &std::path::Path, append: F)
+    fn append_then_schedule<F>(&self, path: &std::path::Path, append: F)
     where
         F: FnOnce() -> anyhow::Result<()>,
     {
-        if let Err(err) = rotate_compressed_if_needed(path, self.retention).and_then(|_| append()) {
+        if let Err(err) = append() {
             warn!(
                 "failed to append managed research log {}: {err:#}",
+                path.display()
+            );
+            return;
+        }
+        self.schedule_storage_maintenance(path);
+    }
+
+    fn schedule_storage_maintenance(&self, path: &std::path::Path) {
+        if let Some(maintenance) = &self.storage_maintenance {
+            let budget_root = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            maintenance.enqueue(
+                path.to_path_buf(),
+                self.retention,
+                budget_root,
+                self.log_budget_bytes,
+                vec![
+                    self.tape_path.clone(),
+                    self.summary_path.clone(),
+                    self.microstructure_windows_path.clone(),
+                    self.shadow_queue_path.clone(),
+                ],
+                self.slo_dir.clone(),
+            );
+            return;
+        }
+        if let Err(err) = rotate_compressed_if_needed(path, self.retention) {
+            warn!(
+                "failed to rotate managed research log {}: {err:#}",
                 path.display()
             );
         }
@@ -331,6 +377,48 @@ mod tests {
         assert!(shadow_csv.contains("remaining_queue_ahead_qty,filled_qty,fill_model"));
         assert!(shadow_csv.contains("AggTradeQueue"));
         assert!(shadow_csv.contains("ImmediateBaseline"));
+    }
+
+    #[tokio::test]
+    async fn event_tape_schedules_rotation_on_background_storage_maintenance() {
+        let root = std::env::temp_dir().join(format!(
+            "alpha-event-maintenance-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&root).expect("create test root");
+        let mut config = Config::default();
+        config.alert.alpha_event_liquidity_tape_csv_path =
+            root.join("tape.csv").to_string_lossy().into_owned();
+        config.alert.alpha_event_liquidity_summary_csv_path =
+            root.join("summary.csv").to_string_lossy().into_owned();
+        config.alert.microstructure_time_windows_csv_path =
+            root.join("windows.csv").to_string_lossy().into_owned();
+        config.alert.shadow_queue_orders_csv_path =
+            root.join("shadow.csv").to_string_lossy().into_owned();
+        config.storage.max_file_bytes = 1;
+        config.storage.max_archives = 2;
+        config.storage.research_budget_bytes = 10_000_000;
+        config.slo.artifacts_dir = root.join("slo").to_string_lossy().into_owned();
+
+        let (maintenance, worker) = crate::storage::StorageMaintenance::start(8);
+        let mut tape = AlphaEventLiquidityTape::new_with_storage_maintenance(
+            &config,
+            Some(maintenance.clone()),
+        );
+        let signal_time = Utc::now();
+        tape.observe_snapshot(&snapshot_at(
+            signal_time - chrono::Duration::minutes(1),
+            100.5,
+        ));
+        tape.on_alpha_signal(&decision_at(signal_time, 100.0));
+        drop(tape);
+        drop(maintenance);
+        worker.await.expect("storage maintenance worker");
+
+        assert!(root.join("tape.csv.1.gz").exists());
+        assert!(!root.join("tape.csv.1").exists());
+        std::fs::remove_dir_all(root).expect("remove test root");
     }
 
     fn decision_at(time: DateTime<Utc>, entry_price: f64) -> MarketDecision {

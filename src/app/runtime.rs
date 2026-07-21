@@ -3,7 +3,7 @@ use tokio::{
     sync::mpsc,
     time::{Duration, Instant, interval, interval_at},
 };
-use tracing::warn;
+use tracing::{info, warn};
 
 use super::{
     App,
@@ -147,22 +147,30 @@ impl App {
                     self.maybe_scan_with_snapshot(None).await?;
                 }
                 _ = heartbeat_interval.tick(), if self.quiet_startup => {
-                    self.alpha_event_tape.flush_completed(Utc::now());
+                    let now = Utc::now();
+                    self.alpha_event_tape.flush_completed(now);
                     let mut heartbeat = format_strategy_heartbeat_cn(
                             &self.config,
                             &self.live_window,
                             &self.health,
-                            Utc::now(),
+                            now,
                             Some(&self.current_warmup_status()),
                             self.latest_estimated_liquidation_map.as_ref(),
                             Some(&self.latest_market_regime),
                             self.latest_heartbeat_decision.as_ref(),
                         );
+                    if let Some(poly_status) = self
+                        .polymarket_research_context
+                        .format_terminal_status_cn(now.timestamp_millis())
+                    {
+                        heartbeat.push('\n');
+                        heartbeat.push_str(&poly_status);
+                    }
                     if let Some(crowding) = self.retail_crowding_display.stable() {
                         heartbeat.push('\n');
                         heartbeat.push_str(&format_stable_retail_crowding_compact(
                             crowding,
-                            Utc::now(),
+                            now,
                         ));
                     }
                     println!(
@@ -170,8 +178,37 @@ impl App {
                         style_terminal_pulse(&heartbeat, terminal_effects_enabled())
                     );
                 }
+                signal = tokio::signal::ctrl_c() => {
+                    signal?;
+                    info!("shutdown signal received; draining runtime recorders");
+                    if self.quiet_startup {
+                        println!("[停止] 正在刷新研究数据并关闭后台维护任务...");
+                    }
+                    break;
+                }
             }
         }
+        self.shutdown_runtime_services().await
+    }
+
+    pub(super) async fn shutdown_runtime_services(&mut self) -> anyhow::Result<()> {
+        let mut first_error = self.runtime_recorder.shutdown().await.err();
+
+        if let Some(maintenance) = self.storage_maintenance.take()
+            && let Err(err) = maintenance.shutdown().await
+        {
+            first_error.get_or_insert(err);
+        }
+        if let Some(worker) = self.storage_maintenance_task.take()
+            && let Err(err) = worker.await
+        {
+            first_error.get_or_insert_with(|| anyhow::Error::from(err));
+        }
+
+        if let Some(err) = first_error {
+            return Err(err);
+        }
+        Ok(())
     }
 
     pub(super) fn apply_realtime_price_update(

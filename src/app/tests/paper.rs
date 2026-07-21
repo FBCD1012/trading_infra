@@ -280,6 +280,15 @@ fn alpha_paper_registration_requires_confirmed_liquidity_without_legacy_35k_hard
             .iter()
             .any(|reason| reason.contains("纸面登记仅接受A/S"))
     );
+
+    let alpha = decision.alpha_decision.as_mut().expect("alpha decision");
+    alpha.signal.rule_id = crate::alpha::AlphaRuleId::MsrRevLong;
+    alpha.signal.rule_label = crate::alpha::AlphaRuleId::MsrRevLong.label().to_string();
+    alpha.signal.expectancy_grade = crate::alpha::AlphaExpectancyGrade::C;
+    assert!(
+        alpha_paper_registration_blockers(&decision, &live_window).is_empty(),
+        "MSR-REV-LONG keeps its honest research prior while collecting paper outcomes"
+    );
 }
 
 #[test]
@@ -523,7 +532,7 @@ fn alpha_paper_terminal_settlement_shows_trade_details() {
 
     assert_eq!(
         text,
-        "[纸面结算] 08:26:44 | R2S-HQ 偏空 | WIN | 入场=64000.00 | 结算=63900.00 | 收益=+15.6bps | MFE=+20.0bps | MAE=-4.0bps | 累计=9/18 | 胜率=50.0%"
+        "[结算WIN][纸盘] 08:26:44 | R2S-HQ 偏空 | WIN | 入场=64000.00 | 结算=63900.00 | 收益=+15.6bps | MFE=+20.0bps | MAE=-4.0bps | 累计=9/18 | 胜率=50.0%"
     );
     assert!(text.contains("R2S-HQ"));
     assert!(text.contains("入场=64000.00"));
@@ -531,6 +540,31 @@ fn alpha_paper_terminal_settlement_shows_trade_details() {
     assert!(text.contains("收益=+15.6bps"));
     assert!(text.contains("MFE=+20.0bps"));
     assert!(text.contains("MAE=-4.0bps"));
+}
+
+#[test]
+fn alpha_paper_terminal_settlement_marks_loss_and_flat_outcomes() {
+    let loss = format_alpha_paper_terminal_settlement(
+        "R2S-HQ",
+        "偏空",
+        "LOSS",
+        64_000.0,
+        64_100.0,
+        -15.6,
+        2.0,
+        -20.0,
+        "反抽",
+        9,
+        19,
+        9.0 / 19.0,
+        "08:36:44",
+    );
+    let flat = format_alpha_paper_terminal_settlement(
+        "R2S-HQ", "偏空", "Flat", 64_000.0, 64_000.0, 0.0, 0.0, 0.0, "-", 9, 20, 0.45, "08:46:44",
+    );
+
+    assert!(loss.starts_with("[结算LOSS][纸盘]"));
+    assert!(flat.starts_with("[观察结算][纸盘]"));
 }
 
 #[test]

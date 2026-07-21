@@ -131,25 +131,53 @@ impl App {
             alpha_health,
             &registration_strategy_blockers,
         );
-        self.alpha_context_samples
+        let alpha_sample_refs = self
+            .alpha_context_samples
             .observe_decision(&decision, pre_strategy_context);
+        self.polymarket_research_context
+            .observe_samples(&alpha_sample_refs);
+        if let Some(xpa_status) = self.cross_market_probability.observe_decision(&decision) {
+            if self.quiet_startup {
+                println!(
+                    "{}",
+                    style_terminal_pulse(&xpa_status, terminal_effects_enabled())
+                );
+            } else {
+                info!("{xpa_status}");
+            }
+        }
         if should_write_decision_log(&self.config) {
             let decision_path = PathBuf::from(&self.config.alert.decision_log_path);
-            let rotated = crate::storage::rotate_compressed_if_needed(
-                &decision_path,
-                crate::storage::StorageRetention {
-                    max_file_bytes: self.config.storage.max_file_bytes,
-                    max_archives: self.config.storage.max_archives,
-                },
-            )?;
-            if rotated.is_some() {
-                crate::storage::enforce_managed_storage_budget(
-                    std::path::Path::new("logs"),
+            append_decision_log(&decision_path, &decision)?;
+            let retention = crate::storage::StorageRetention {
+                max_file_bytes: self.config.storage.max_file_bytes,
+                max_archives: self.config.storage.max_archives,
+            };
+            let budget_root = decision_path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            if let Some(maintenance) = &self.storage_maintenance {
+                maintenance.enqueue(
+                    decision_path.clone(),
+                    retention,
+                    budget_root,
                     self.config.storage.research_budget_bytes.saturating_mul(3) / 4,
-                    std::slice::from_ref(&decision_path),
-                )?;
+                    vec![decision_path],
+                    PathBuf::from(&self.config.slo.artifacts_dir),
+                );
+            } else {
+                let rotated =
+                    crate::storage::rotate_compressed_if_needed(&decision_path, retention)?;
+                if rotated.is_some() {
+                    crate::storage::enforce_managed_storage_budget(
+                        &budget_root,
+                        self.config.storage.research_budget_bytes.saturating_mul(3) / 4,
+                        std::slice::from_ref(&decision_path),
+                    )?;
+                }
             }
-            append_decision_log(decision_path, &decision)?;
         }
         let should_emit_display = should_emit_realtime_display(
             &self.config,

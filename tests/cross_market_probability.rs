@@ -1,12 +1,12 @@
 use trading_system::{
     alpha::{
-        CrossMarketAction, CrossMarketInput, CrossMarketState, CrossMarketThresholds,
+        ConsensusCalibrationConfig, ConsensusCalibrationObservation, CrossMarketAction,
+        CrossMarketInput, CrossMarketState, CrossMarketThresholds, DirectionalContractQuote,
         FairProbabilityContext, FairProbabilityEstimatorConfig, OrderBookEvidence,
         ProbabilityEstimate, ProbabilityQuality, SettledProbabilityObservation,
-        ConsensusCalibrationConfig, ConsensusCalibrationObservation, DirectionalContractQuote,
         TargetProbabilityKind, TargetProbabilityPoint, build_raw_ten_minute_consensus,
-        calibrate_market_consensus, estimate_fair_probability,
-        evaluate_cross_market_probability, normalize_binary_probability,
+        calibrate_market_consensus, estimate_fair_probability, evaluate_cross_market_probability,
+        normalize_binary_probability,
     },
     event_contract::EventContractPayoff,
     types::MarketDirection,
@@ -54,6 +54,7 @@ fn input(
 ) -> CrossMarketInput {
     CrossMarketInput {
         market_up_probability,
+        market_calibration_ready: true,
         market_probability_change_10s: Some(0.0),
         market_probability_change_30s: Some(0.0),
         probability_quality: good_quality(),
@@ -119,7 +120,29 @@ fn returns_calibrating_when_internal_history_is_not_ready() {
 
     assert_eq!(decision.state, CrossMarketState::Calibrating);
     assert_eq!(decision.action, CrossMarketAction::NoTrade);
-    assert!(decision.blockers.iter().any(|value| value == "fair_probability_not_ready"));
+    assert!(
+        decision
+            .blockers
+            .iter()
+            .any(|value| value == "fair_probability_not_ready")
+    );
+}
+
+#[test]
+fn returns_calibrating_when_external_ten_minute_mapping_is_not_ready() {
+    let mut case = input(0.62, 0.70, MarketDirection::Long);
+    case.market_calibration_ready = false;
+
+    let decision = evaluate_cross_market_probability(&case, CrossMarketThresholds::default());
+
+    assert_eq!(decision.state, CrossMarketState::Calibrating);
+    assert_eq!(decision.action, CrossMarketAction::NoTrade);
+    assert!(
+        decision
+            .blockers
+            .iter()
+            .any(|value| value == "market_probability_not_calibrated")
+    );
 }
 
 #[test]
@@ -345,8 +368,8 @@ fn consensus_normalizes_and_time_weights_five_and_fifteen_minute_pairs() {
         },
     ];
 
-    let consensus = build_raw_ten_minute_consensus(&quotes, &[], 63_500.0, 0.05)
-        .expect("aligned consensus");
+    let consensus =
+        build_raw_ten_minute_consensus(&quotes, &[], 63_500.0, 0.05).expect("aligned consensus");
 
     assert!(consensus.raw_up_probability > 0.60);
     assert!(consensus.raw_up_probability < 0.70);
@@ -408,8 +431,8 @@ fn consensus_keeps_terminal_and_touch_target_ladders_separate() {
         },
     ];
 
-    let consensus = build_raw_ten_minute_consensus(&quotes, &targets, 63_500.0, 0.05)
-        .expect("consensus");
+    let consensus =
+        build_raw_ten_minute_consensus(&quotes, &targets, 63_500.0, 0.05).expect("consensus");
 
     assert_eq!(consensus.terminal_targets.len(), 2);
     assert_eq!(consensus.touch_targets.len(), 1);
@@ -444,8 +467,8 @@ fn consensus_flags_non_monotone_terminal_ladder() {
         },
     ];
 
-    let consensus = build_raw_ten_minute_consensus(&quotes, &targets, 63_500.0, 0.05)
-        .expect("consensus");
+    let consensus =
+        build_raw_ten_minute_consensus(&quotes, &targets, 63_500.0, 0.05).expect("consensus");
     assert!(!consensus.terminal_ladder_monotone);
 }
 

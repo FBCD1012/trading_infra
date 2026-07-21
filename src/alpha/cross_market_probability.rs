@@ -163,6 +163,7 @@ pub struct OrderBookEvidence {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CrossMarketInput {
     pub market_up_probability: f64,
+    pub market_calibration_ready: bool,
     pub market_probability_change_10s: Option<f64>,
     pub market_probability_change_30s: Option<f64>,
     pub probability_quality: ProbabilityQuality,
@@ -233,8 +234,7 @@ pub fn build_raw_ten_minute_consensus(
                 normalize_binary_probability(quote.up_probability, quote.down_probability)?;
             let overlap = quote.remaining_secs.clamp(0, 600) as f64 / 600.0;
             let horizon = quote.horizon_secs.max(1) as f64;
-            let horizon_alignment =
-                1.0 - (horizon - 600.0).abs() / horizon.max(600.0);
+            let horizon_alignment = 1.0 - (horizon - 600.0).abs() / horizon.max(600.0);
             let weight = overlap * horizon_alignment.max(0.10);
             (weight > 0.0).then_some((quote, normalized, weight))
         })
@@ -248,12 +248,10 @@ pub fn build_raw_ten_minute_consensus(
         .map(|(_, probability, weight)| probability * weight)
         .sum::<f64>()
         / total_weight;
-    let probability_change_10s = weighted_optional_change(&usable, |quote| {
-        quote.probability_change_10s
-    });
-    let probability_change_30s = weighted_optional_change(&usable, |quote| {
-        quote.probability_change_30s
-    });
+    let probability_change_10s =
+        weighted_optional_change(&usable, |quote| quote.probability_change_10s);
+    let probability_change_30s =
+        weighted_optional_change(&usable, |quote| quote.probability_change_30s);
 
     let mut terminal_targets = targets
         .iter()
@@ -276,16 +274,14 @@ pub fn build_raw_ten_minute_consensus(
     let nearest_upper_target_probability = terminal_targets
         .iter()
         .filter(|point| {
-            point.kind == TargetProbabilityKind::TerminalAbove
-                && point.strike_price > current_price
+            point.kind == TargetProbabilityKind::TerminalAbove && point.strike_price > current_price
         })
         .min_by(|left, right| left.strike_price.total_cmp(&right.strike_price))
         .map(|point| point.yes_probability);
     let nearest_lower_target_probability = terminal_targets
         .iter()
         .filter(|point| {
-            point.kind == TargetProbabilityKind::TerminalBelow
-                && point.strike_price < current_price
+            point.kind == TargetProbabilityKind::TerminalBelow && point.strike_price < current_price
         })
         .max_by(|left, right| left.strike_price.total_cmp(&right.strike_price))
         .map(|point| point.yes_probability);
@@ -297,8 +293,7 @@ pub fn build_raw_ten_minute_consensus(
         quality: ProbabilityQuality {
             fresh: true,
             horizon_aligned: usable.iter().any(|(quote, _, _)| {
-                matches!(quote.horizon_secs, 300 | 600 | 900)
-                    && quote.remaining_secs <= 900
+                matches!(quote.horizon_secs, 300 | 600 | 900) && quote.remaining_secs <= 900
             }),
             binary_closed: true,
             spread_acceptable: true,
@@ -344,8 +339,8 @@ pub fn calibrate_market_consensus(
     }
     let wins = eligible.iter().filter(|row| row.up_win).count() as f64;
     let prior_strength = config.prior_strength.max(0.0);
-    let calibrated = (wins + prior_strength * raw_up_probability)
-        / (eligible.len() as f64 + prior_strength);
+    let calibrated =
+        (wins + prior_strength * raw_up_probability) / (eligible.len() as f64 + prior_strength);
     MarketConsensusEstimate {
         raw_up_probability,
         calibrated_up_probability: calibrated.clamp(0.0, 1.0),
@@ -438,7 +433,10 @@ pub fn estimate_fair_probability(
 
     let global_wins = eligible.iter().filter(|row| row.up_win).count();
     let global_probability = global_wins as f64 / eligible.len() as f64;
-    let levels: [(&str, fn(&SettledProbabilityObservation, &FairProbabilityContext) -> bool); 5] = [
+    let levels: [(
+        &str,
+        fn(&SettledProbabilityObservation, &FairProbabilityContext) -> bool,
+    ); 5] = [
         ("exact", exact_match),
         ("alpha_flow_cvd_depth", alpha_flow_cvd_depth_match),
         ("alpha_flow", alpha_flow_match),
@@ -485,10 +483,7 @@ pub fn estimate_fair_probability(
     }
 }
 
-fn exact_match(
-    row: &SettledProbabilityObservation,
-    context: &FairProbabilityContext,
-) -> bool {
+fn exact_match(row: &SettledProbabilityObservation, context: &FairProbabilityContext) -> bool {
     alpha_flow_cvd_depth_match(row, context)
         && row.vp_position == context.vp_position
         && row.market_regime == context.market_regime
@@ -503,24 +498,15 @@ fn alpha_flow_cvd_depth_match(
         && row.depth_pressure == context.depth_pressure
 }
 
-fn alpha_flow_match(
-    row: &SettledProbabilityObservation,
-    context: &FairProbabilityContext,
-) -> bool {
+fn alpha_flow_match(row: &SettledProbabilityObservation, context: &FairProbabilityContext) -> bool {
     alpha_match(row, context) && row.flow_state == context.flow_state
 }
 
-fn alpha_match(
-    row: &SettledProbabilityObservation,
-    context: &FairProbabilityContext,
-) -> bool {
+fn alpha_match(row: &SettledProbabilityObservation, context: &FairProbabilityContext) -> bool {
     row.alpha_rule_id == context.alpha_rule_id
 }
 
-fn baseline_match(
-    _row: &SettledProbabilityObservation,
-    _context: &FairProbabilityContext,
-) -> bool {
+fn baseline_match(_row: &SettledProbabilityObservation, _context: &FairProbabilityContext) -> bool {
     true
 }
 
@@ -528,11 +514,14 @@ pub fn evaluate_cross_market_probability(
     input: &CrossMarketInput,
     thresholds: CrossMarketThresholds,
 ) -> CrossMarketDecision {
-    if !input.fair_probability.ready {
+    if !input.market_calibration_ready {
         return blocked_decision(
             CrossMarketState::Calibrating,
-            "fair_probability_not_ready",
+            "market_probability_not_calibrated",
         );
+    }
+    if !input.fair_probability.ready {
+        return blocked_decision(CrossMarketState::Calibrating, "fair_probability_not_ready");
     }
 
     let mut quality_blockers = Vec::new();
@@ -612,9 +601,7 @@ pub fn evaluate_cross_market_probability(
     }
 
     let consensus_extreme = match market_direction {
-        MarketDirection::Long => {
-            input.market_up_probability >= thresholds.extreme_probability
-        }
+        MarketDirection::Long => input.market_up_probability >= thresholds.extreme_probability,
         MarketDirection::Short => {
             input.market_up_probability <= 1.0 - thresholds.extreme_probability
         }

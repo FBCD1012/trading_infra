@@ -389,11 +389,19 @@ pub use crate::liquidity::domain::types::*;
 pub use crate::liquidity::service::contracts::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct RealtimeMicrostructureSnapshot {
     pub ready: bool,
     pub cvd_trend: Option<CvdTrend>,
     pub cvd_delta_60s: Option<f64>,
     pub depth_pressure: Option<DepthPressure>,
+    pub flow_state: Option<MultiWindowFlowState>,
+    pub vp_10m_position: Option<VolumeProfilePosition>,
+    pub price_change_60s_bps: Option<f64>,
+    pub data_confidence: Option<DataConfidence>,
+    pub execution_grade: bool,
+    pub max_latency_ms: Option<i64>,
+    pub orderbook_age_ms: Option<i64>,
     pub liquidation_net_10m_usdt: Option<f64>,
     pub liquidation_long_10m_usdt: Option<f64>,
     pub liquidation_short_10m_usdt: Option<f64>,
@@ -411,6 +419,13 @@ impl Default for RealtimeMicrostructureSnapshot {
             cvd_trend: None,
             cvd_delta_60s: None,
             depth_pressure: None,
+            flow_state: None,
+            vp_10m_position: None,
+            price_change_60s_bps: None,
+            data_confidence: None,
+            execution_grade: false,
+            max_latency_ms: None,
+            orderbook_age_ms: None,
             liquidation_net_10m_usdt: None,
             liquidation_long_10m_usdt: None,
             liquidation_short_10m_usdt: None,

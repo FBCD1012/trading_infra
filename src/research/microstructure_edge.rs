@@ -1,8 +1,9 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::File,
     io::{BufRead, BufReader},
     path::Path,
+    process::{Command, Stdio},
 };
 
 use anyhow::Context;
@@ -10,6 +11,9 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::event_contract::{EventContractPayoff, EventOutcome};
+use crate::research::microstructure_freeze::{
+    CandidateSignature, FreezeBlockEvidence, FreezeWindowMetric,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct EdgeBaselineConfig {
@@ -67,6 +71,43 @@ pub struct MicrostructureMarkoutRecord {
     pub volatility_60s_bps: Option<f64>,
     pub sample_latency_ms: Option<i64>,
     pub sample_orderbook_age_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WindowCoverageManifest {
+    pub window_start_ms: i64,
+    pub window_end_ms: i64,
+    pub earliest_source_sample_ms: Option<i64>,
+    pub latest_source_sample_ms: Option<i64>,
+    pub source_files: Vec<String>,
+    pub retained_rows: usize,
+    pub settlement_rows: usize,
+    pub distinct_10m_blocks: usize,
+    pub covers_start: bool,
+    pub covers_end: bool,
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowedMarkoutLoad {
+    pub records: Vec<MicrostructureMarkoutRecord>,
+    pub coverage: WindowCoverageManifest,
+}
+
+impl WindowedMarkoutLoad {
+    pub fn ensure_complete(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.coverage.complete,
+            "incomplete markout window: start={} end={} covers_start={} covers_end={} settlement_rows={} sources={}",
+            self.coverage.window_start_ms,
+            self.coverage.window_end_ms,
+            self.coverage.covers_start,
+            self.coverage.covers_end,
+            self.coverage.settlement_rows,
+            self.coverage.source_files.len()
+        );
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -128,6 +169,8 @@ pub struct ForwardWindowSchedule {
 #[derive(Debug, Clone, Serialize)]
 pub struct ForwardWindowEdgeReport {
     pub schedule: ForwardWindowSchedule,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<WindowCoverageManifest>,
     pub report: EdgeBaselineReport,
 }
 
@@ -189,6 +232,14 @@ struct GroupAccumulator {
     baseline_ev_sum: f64,
     baseline_bps_sum: f64,
     baseline_weighted_samples: usize,
+    edge_points: Vec<(i64, f64)>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct FreezeMetricAccumulator {
+    stats: Stats,
+    baseline_ev_sum: f64,
+    condition_points: Vec<(i64, f64)>,
     edge_points: Vec<(i64, f64)>,
 }
 
@@ -624,8 +675,151 @@ pub fn build_forward_window_edge_report(
             settlement_delay_sec: spec.settlement_delay_sec,
             finalized_at: format_time_ms(spec.finalized_at_ms),
         },
+        coverage: None,
         report: build_edge_baseline_report(&rows, config),
     })
+}
+
+pub fn build_freeze_window_metrics(
+    records: &[MicrostructureMarkoutRecord],
+    config: EdgeBaselineConfig,
+    window_start_ms: i64,
+    window_end_ms: i64,
+) -> Vec<FreezeWindowMetric> {
+    if window_end_ms <= window_start_ms {
+        return Vec::new();
+    }
+    let mut eligible = records
+        .iter()
+        .filter(|record| record_eligible(record, config))
+        .filter(|record| is_modern_schema(record) && has_complete_context(record))
+        .filter_map(|record| {
+            parse_sample_time_ms(&record.sample_time).and_then(|ts_ms| {
+                (ts_ms >= window_start_ms && ts_ms < window_end_ms)
+                    .then(|| (ts_ms, hour_bucket_ms(ts_ms), record))
+            })
+        })
+        .collect::<Vec<_>>();
+    eligible.sort_by_key(|(ts_ms, _, _)| *ts_ms);
+    let clustered =
+        cluster_eligible_records(&eligible, (config.cluster_gap_sec.max(1) as i64) * 1_000);
+
+    let mut hourly_baseline = BTreeMap::<(String, DirectionalSide), Stats>::new();
+    for (_, hour, record) in &clustered {
+        for side in [DirectionalSide::Up, DirectionalSide::Down] {
+            hourly_baseline
+                .entry((hour.clone(), side))
+                .or_default()
+                .record(record.raw_markout_bps, side, config.payout_r);
+        }
+    }
+
+    let mut accumulators = BTreeMap::<String, (CandidateSignature, FreezeMetricAccumulator)>::new();
+    for (ts_ms, hour, record) in &clustered {
+        for trade_side in [TradeSide::FollowCvd, TradeSide::ReverseCvd] {
+            let Some(actual_side) = actual_side(record.cvd_trend.as_str(), trade_side) else {
+                continue;
+            };
+            let Some(baseline) = hourly_baseline.get(&(hour.clone(), actual_side)) else {
+                continue;
+            };
+            let signature = CandidateSignature {
+                schema_version: record.schema_version.clone(),
+                feature_version: record.feature_version.clone(),
+                cluster_gap_sec: config.cluster_gap_sec,
+                flow_state: record.flow_state.clone(),
+                cvd_trend: record.cvd_trend.clone(),
+                depth_pressure: record.depth_pressure.clone(),
+                trade_side: match trade_side {
+                    TradeSide::FollowCvd => "FollowCvd",
+                    TradeSide::ReverseCvd => "ReverseCvd",
+                }
+                .to_string(),
+                vp_10m_position: normalized_context(&record.vp_10m_position),
+                horizon_sec: config.horizon_sec,
+                payout_r: config.payout_r,
+            };
+            let condition_hash = signature.condition_hash();
+            let accumulator = &mut accumulators
+                .entry(condition_hash)
+                .or_insert_with(|| (signature, FreezeMetricAccumulator::default()))
+                .1;
+            accumulator
+                .stats
+                .record(record.raw_markout_bps, actual_side, config.payout_r);
+            accumulator.baseline_ev_sum += baseline.ev();
+            let condition_result_r = EventContractPayoff::new(config.payout_r, -1.0).realized_r(
+                if actual_side.signed_bps(record.raw_markout_bps) > 0.0 {
+                    EventOutcome::Win
+                } else {
+                    EventOutcome::Loss
+                },
+            );
+            accumulator
+                .condition_points
+                .push((*ts_ms, condition_result_r));
+            accumulator
+                .edge_points
+                .push((*ts_ms, condition_result_r - baseline.ev()));
+        }
+    }
+
+    let mut metrics = accumulators
+        .into_values()
+        .filter(|(_, accumulator)| accumulator.stats.samples >= config.min_samples)
+        .map(|(signature, accumulator)| {
+            let samples = accumulator.stats.samples;
+            let baseline_ev_r = accumulator.baseline_ev_sum / samples as f64;
+            let condition_ev_r = accumulator.stats.ev();
+            let condition_ev_ci_lower_r = block_bootstrap_ci(&accumulator.condition_points).0;
+            let edge_ci_lower_r = block_bootstrap_ci(&accumulator.edge_points).0;
+            let distinct_10m_blocks = accumulator
+                .edge_points
+                .iter()
+                .map(|(ts_ms, _)| ts_ms / BLOCK_BOOTSTRAP_MS)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            let mut blocks = BTreeMap::<i64, FreezeBlockEvidence>::new();
+            for ((ts_ms, condition_result_r), (_, edge_r)) in accumulator
+                .condition_points
+                .iter()
+                .zip(&accumulator.edge_points)
+            {
+                let block_start_ms = (ts_ms / BLOCK_BOOTSTRAP_MS) * BLOCK_BOOTSTRAP_MS;
+                let block = blocks
+                    .entry(block_start_ms)
+                    .or_insert_with(|| FreezeBlockEvidence {
+                        block_start_ms,
+                        samples: 0,
+                        wins: 0,
+                        condition_payoff_sum_r: 0.0,
+                        edge_sum_r: 0.0,
+                    });
+                block.samples += 1;
+                block.wins += usize::from(*condition_result_r > 0.0);
+                block.condition_payoff_sum_r += condition_result_r;
+                block.edge_sum_r += edge_r;
+            }
+            FreezeWindowMetric {
+                signature,
+                samples,
+                wins: accumulator.stats.wins,
+                distinct_10m_blocks,
+                condition_ev_r,
+                baseline_ev_r,
+                edge_vs_baseline_r: condition_ev_r - baseline_ev_r,
+                condition_ev_ci_lower_r,
+                edge_ci_lower_r,
+                blocks: blocks.into_values().collect(),
+            }
+        })
+        .collect::<Vec<_>>();
+    metrics.sort_by(|a, b| {
+        b.edge_vs_baseline_r
+            .total_cmp(&a.edge_vs_baseline_r)
+            .then_with(|| b.samples.cmp(&a.samples))
+    });
+    metrics
 }
 
 pub fn build_out_of_sample_edge_report(
@@ -682,7 +876,154 @@ pub fn load_microstructure_markouts_csv(
 ) -> anyhow::Result<Vec<MicrostructureMarkoutRecord>> {
     let path = path.as_ref();
     let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-    let mut lines = BufReader::new(file).lines();
+    let mut records = Vec::new();
+    visit_microstructure_markout_reader(BufReader::new(file), path, |record| {
+        records.push(record);
+        Ok(())
+    })?;
+    Ok(records)
+}
+
+pub fn load_microstructure_markout_window(
+    active_path: impl AsRef<Path>,
+    window_start_ms: i64,
+    window_end_ms: i64,
+) -> anyhow::Result<WindowedMarkoutLoad> {
+    anyhow::ensure!(
+        window_end_ms > window_start_ms,
+        "markout window end must be after start"
+    );
+    let active_path = active_path.as_ref();
+    let sources = discover_markout_sources(active_path)?;
+    anyhow::ensure!(
+        !sources.is_empty(),
+        "no markout sources found for {}",
+        active_path.display()
+    );
+
+    let mut records = Vec::new();
+    let mut seen = HashSet::new();
+    let mut earliest_source_sample_ms = None::<i64>;
+    let mut latest_source_sample_ms = None::<i64>;
+    for source in &sources {
+        visit_microstructure_markout_source(source, |record| {
+            let Some(sample_ms) = parse_sample_time_ms(&record.sample_time) else {
+                return Ok(());
+            };
+            earliest_source_sample_ms =
+                Some(earliest_source_sample_ms.map_or(sample_ms, |value| value.min(sample_ms)));
+            latest_source_sample_ms =
+                Some(latest_source_sample_ms.map_or(sample_ms, |value| value.max(sample_ms)));
+            if sample_ms < window_start_ms || sample_ms >= window_end_ms {
+                return Ok(());
+            }
+            let lineage = if record.observation_id.is_empty() {
+                record.sample_id.as_str()
+            } else {
+                record.observation_id.as_str()
+            };
+            let dedup_key = format!("{lineage}|{}", record.horizon_sec);
+            if seen.insert(dedup_key) {
+                records.push(record);
+            }
+            Ok(())
+        })?;
+    }
+    records.sort_by(|left, right| left.sample_time.cmp(&right.sample_time));
+
+    const COVERAGE_END_TOLERANCE_MS: i64 = 60_000;
+    let covers_start = earliest_source_sample_ms.is_some_and(|value| value <= window_start_ms);
+    let covers_end = latest_source_sample_ms
+        .is_some_and(|value| value >= window_end_ms.saturating_sub(COVERAGE_END_TOLERANCE_MS));
+    let settlement_rows = records
+        .iter()
+        .filter(|record| record.horizon_sec == 600)
+        .count();
+    let distinct_10m_blocks = records
+        .iter()
+        .filter(|record| record.horizon_sec == 600)
+        .filter_map(|record| parse_sample_time_ms(&record.sample_time))
+        .map(|value| value / BLOCK_BOOTSTRAP_MS)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let complete = covers_start && covers_end && settlement_rows > 0;
+    let coverage = WindowCoverageManifest {
+        window_start_ms,
+        window_end_ms,
+        earliest_source_sample_ms,
+        latest_source_sample_ms,
+        source_files: sources
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect(),
+        retained_rows: records.len(),
+        settlement_rows,
+        distinct_10m_blocks,
+        covers_start,
+        covers_end,
+        complete,
+    };
+    Ok(WindowedMarkoutLoad { records, coverage })
+}
+
+fn discover_markout_sources(active_path: &Path) -> anyhow::Result<Vec<std::path::PathBuf>> {
+    let parent = active_path.parent().unwrap_or_else(|| Path::new("."));
+    let active_name = active_path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .with_context(|| format!("invalid markout path {}", active_path.display()))?;
+    let archive_prefix = format!("{active_name}.");
+    let mut sources = std::fs::read_dir(parent)
+        .with_context(|| format!("failed to scan markout directory {}", parent.display()))?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_name()?.to_str()?;
+            if name == active_name {
+                return Some((0_usize, path));
+            }
+            let suffix = name.strip_prefix(&archive_prefix)?;
+            let numeric = suffix.strip_suffix(".gz").unwrap_or(suffix);
+            let index = numeric.parse::<usize>().ok()?;
+            Some((index, path))
+        })
+        .collect::<Vec<_>>();
+    sources.sort_by(|left, right| right.0.cmp(&left.0));
+    Ok(sources.into_iter().map(|(_, path)| path).collect())
+}
+
+fn visit_microstructure_markout_source(
+    path: &Path,
+    visit: impl FnMut(MicrostructureMarkoutRecord) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    if path.extension().is_some_and(|extension| extension == "gz") {
+        let mut child = Command::new("gzip")
+            .args(["-cd"])
+            .arg(path)
+            .stdout(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("failed to open gzip archive {}", path.display()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .with_context(|| format!("missing gzip output for {}", path.display()))?;
+        visit_microstructure_markout_reader(BufReader::new(stdout), path, visit)?;
+        let status = child
+            .wait()
+            .with_context(|| format!("failed to finish gzip archive {}", path.display()))?;
+        anyhow::ensure!(status.success(), "gzip failed to read {}", path.display());
+        return Ok(());
+    }
+    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    visit_microstructure_markout_reader(BufReader::new(file), path, visit)
+}
+
+fn visit_microstructure_markout_reader<R: BufRead>(
+    reader: R,
+    path: &Path,
+    mut visit: impl FnMut(MicrostructureMarkoutRecord) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut lines = reader.lines();
     let header = lines
         .next()
         .transpose()
@@ -711,7 +1052,6 @@ pub fn load_microstructure_markouts_csv(
         }
     }
 
-    let mut records = Vec::new();
     let is_v3 = [
         "schema_version",
         "feature_version",
@@ -749,13 +1089,12 @@ pub fn load_microstructure_markouts_csv(
             continue;
         }
         let fields = split_csv_line(&line);
-        records.push(
-            parse_markout_record(&fields, &indexes, schema).with_context(|| {
-                format!("failed to parse {} line {}", path.display(), line_index + 2)
-            })?,
-        );
+        let record = parse_markout_record(&fields, &indexes, schema).with_context(|| {
+            format!("failed to parse {} line {}", path.display(), line_index + 2)
+        })?;
+        visit(record)?;
     }
-    Ok(records)
+    Ok(())
 }
 
 pub fn format_edge_baseline_report(report: &EdgeBaselineReport, top: usize) -> String {

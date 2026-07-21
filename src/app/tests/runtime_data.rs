@@ -1,6 +1,22 @@
 use super::helpers::*;
 
 #[tokio::test]
+async fn runtime_service_shutdown_drains_recorder_and_maintenance_worker() {
+    let mut app = test_app_with_live_window(live_window_at(100.0));
+    let (maintenance, maintenance_worker) = crate::storage::StorageMaintenance::start(8);
+    app.runtime_recorder = RuntimeRecorder::new_async(&app.config, maintenance.clone());
+    app.storage_maintenance = Some(maintenance);
+    app.storage_maintenance_task = Some(maintenance_worker);
+
+    app.shutdown_runtime_services()
+        .await
+        .expect("graceful runtime shutdown");
+
+    assert!(app.storage_maintenance.is_none());
+    assert!(app.storage_maintenance_task.is_none());
+}
+
+#[tokio::test]
 async fn open_interest_refresh_retries_transient_failures() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let outcome = fetch_open_interest_with_retries(
