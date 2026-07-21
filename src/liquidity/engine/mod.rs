@@ -42,8 +42,7 @@ use crate::{
         domain::types::{DataConfidence, LiquidityMap, OrderBookStatus},
         microstructure::{
             DepthBehaviorWindowAccumulator, DepthDeltaTapeMetadata, DepthDeltaTapeRow, DepthLevel,
-            PriceBucketSide, append_depth_behavior_window_csv, append_depth_delta_tape_csv,
-            classify_depth_delta_levels,
+            PriceBucketSide, classify_depth_delta_levels,
         },
         monitor::AggTradeSample,
         orderbook::OrderBook,
@@ -53,6 +52,7 @@ use crate::{
             LiquidityLatencySnapshot, LiquiditySnapshotPayloadV1, MarketClockSnapshot,
             PinnedHighSignalSnapshot,
         },
+        tape_recorder::{DepthTapeRecorder, DepthTapeRecorderConfig},
         wall_state::WallStateStore,
     },
 };
@@ -269,6 +269,8 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
     let driver_config = config.clone();
     let event_tx_driver = event_tx.clone();
     let storage_maintenance_driver = storage_maintenance.clone();
+    let depth_tape_recorder =
+        DepthTapeRecorder::start(DepthTapeRecorderConfig::from_config(&config));
     let driver_task = tokio::spawn(async move {
         let mut refresh_tick = time::interval(Duration::from_millis(refresh_ms));
         refresh_tick.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
@@ -329,24 +331,13 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
                                     let depth_path = std::path::PathBuf::from(
                                         &driver_config.alert.depth_delta_tape_csv_path,
                                     );
-                                    if let Err(err) = append_depth_delta_tape_csv(
-                                        &depth_path,
-                                        &rows,
-                                    ) {
-                                        warn!("failed to append depth delta tape: {err:#}");
-                                    }
                                     let behavior_rows = state
                                         .depth_behavior_windows
                                         .observe(update_received_at.timestamp_millis(), &rows);
-                                    let behavior_path = std::path::Path::new(
+                                    let behavior_path = std::path::PathBuf::from(
                                         &driver_config.alert.depth_behavior_windows_csv_path,
                                     );
-                                    if let Err(err) = append_depth_behavior_window_csv(
-                                        behavior_path,
-                                        &behavior_rows,
-                                    ) {
-                                        warn!("failed to append depth behavior tape: {err:#}");
-                                    }
+                                    depth_tape_recorder.try_record(rows, behavior_rows);
                                     storage_maintenance_driver.enqueue(
                                         depth_path,
                                         crate::storage::StorageRetention {
@@ -366,7 +357,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
                                         std::path::PathBuf::from(&driver_config.slo.artifacts_dir),
                                     );
                                     storage_maintenance_driver.enqueue(
-                                        behavior_path.to_path_buf(),
+                                        behavior_path,
                                         crate::storage::StorageRetention {
                                             max_file_bytes: driver_config.storage.max_file_bytes,
                                             max_archives: driver_config.storage.max_archives,
