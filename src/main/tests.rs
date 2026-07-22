@@ -411,7 +411,7 @@ fn microstructure_freeze_update_accepts_forward_window_options() {
         "--finalized-at-ms",
         "1783651620000",
         "--state-path",
-        "logs/frozen_microstructure_validation_v2.json",
+        "logs/frozen_microstructure_validation_v3.json",
         "--output-json",
         "artifacts/research_runs/frozen_validation/window.json",
     ])
@@ -432,7 +432,7 @@ fn microstructure_freeze_update_accepts_forward_window_options() {
             ..
         } if path == PathBuf::from("logs/microstructure_markouts_v3.csv")
             && window_id == "1783643820_1783651020"
-            && state_path == PathBuf::from("logs/frozen_microstructure_validation_v2.json")
+            && state_path == PathBuf::from("logs/frozen_microstructure_validation_v3.json")
             && output_json == PathBuf::from(
                 "artifacts/research_runs/frozen_validation/window.json"
             )

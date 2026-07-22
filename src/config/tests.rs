@@ -374,8 +374,18 @@ fn microstructure_freeze_defaults_and_sample_candidate_are_configured() {
         20
     );
     assert_eq!(
+        default_config
+            .microstructure_freeze
+            .max_active_contexts_per_family,
+        2
+    );
+    assert_eq!(
         default_config.microstructure_freeze.state_path,
-        "logs/frozen_microstructure_validation_v2.json"
+        "logs/frozen_microstructure_validation_v3.json"
+    );
+    assert_eq!(
+        default_config.microstructure_freeze.report_template,
+        "artifacts/research_runs/frozen_validation/frozen_validation_v3_{timestamp}.json"
     );
     assert_eq!(
         default_config.microstructure_freeze.nomination.min_windows,
@@ -391,12 +401,18 @@ fn microstructure_freeze_defaults_and_sample_candidate_are_configured() {
 
     let sample_config = Config::load("config.yaml").expect("config.yaml should load");
     assert!(sample_config.microstructure_freeze.enabled);
+    assert_eq!(
+        sample_config
+            .microstructure_freeze
+            .max_active_contexts_per_family,
+        2
+    );
     assert!(!sample_config.microstructure_freeze.auto_register_paper);
     assert!(!sample_config.microstructure_freeze.auto_register_live);
     assert_eq!(sample_config.microstructure_freeze.candidates.len(), 1);
     let candidate = &sample_config.microstructure_freeze.candidates[0];
     assert_eq!(candidate.id, "MS-CANDIDATE-001");
-    assert_eq!(candidate.version, 1);
+    assert_eq!(candidate.version, 2);
     assert_eq!(candidate.schema_version, "microstructure.v3");
     assert_eq!(candidate.feature_version, "flow6w-depth-v1");
     assert_eq!(candidate.cluster_gap_sec, 15);
@@ -405,6 +421,8 @@ fn microstructure_freeze_defaults_and_sample_candidate_are_configured() {
     assert_eq!(candidate.depth_pressure, "SellStrengthening");
     assert_eq!(candidate.trade_side, "FollowCvd");
     assert_eq!(candidate.vp_10m_position, "InsideValueArea");
+    assert_eq!(candidate.market_session, "US");
+    assert_eq!(candidate.volatility_bucket, "Low");
     assert_eq!(candidate.horizon_sec, 600);
     assert!((candidate.payout_r - 0.8).abs() < f64::EPSILON);
     assert!(sample_config.microstructure_freeze.rejection.enabled);

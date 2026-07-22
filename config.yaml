@@ -198,9 +198,10 @@ microstructure_samples:
   pending_checkpoint_max_mutations: 100
 microstructure_freeze:
   enabled: true
-  state_path: logs/frozen_microstructure_validation_v2.json
-  report_template: artifacts/research_runs/frozen_validation/frozen_validation_{timestamp}.json
+  state_path: logs/frozen_microstructure_validation_v3.json
+  report_template: artifacts/research_runs/frozen_validation/frozen_validation_v3_{timestamp}.json
   max_active_candidates: 20
+  max_active_contexts_per_family: 2
   auto_register_paper: false
   auto_register_live: false
   nomination:
@@ -229,7 +230,7 @@ microstructure_freeze:
     max_positive_edge_window_ratio: 0.25
   candidates:
     - id: MS-CANDIDATE-001
-      version: 1
+      version: 2
       schema_version: microstructure.v3
       feature_version: flow6w-depth-v1
       cluster_gap_sec: 15
@@ -238,9 +239,11 @@ microstructure_freeze:
       depth_pressure: SellStrengthening
       trade_side: FollowCvd
       vp_10m_position: InsideValueArea
+      market_session: US
+      volatility_bucket: Low
       horizon_sec: 600
       payout_r: 0.8
-      frozen_at: 2026-07-21T03:28:40Z
+      frozen_at: 2026-07-22T00:45:00Z
 liquidity:
   depth_speed: 100ms
   max_signal_latency_ms: 2000

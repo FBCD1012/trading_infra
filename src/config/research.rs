@@ -277,6 +277,8 @@ pub struct FrozenMicrostructureCandidateConfig {
     pub depth_pressure: String,
     pub trade_side: String,
     pub vp_10m_position: String,
+    pub market_session: String,
+    pub volatility_bucket: String,
     #[serde(default = "default_frozen_candidate_horizon_sec")]
     pub horizon_sec: u64,
     #[serde(default = "default_frozen_candidate_payout_r")]
@@ -323,6 +325,8 @@ pub struct MicrostructureFreezeConfig {
     pub report_template: String,
     #[serde(default = "default_microstructure_freeze_max_active_candidates")]
     pub max_active_candidates: usize,
+    #[serde(default = "default_microstructure_freeze_max_active_contexts_per_family")]
+    pub max_active_contexts_per_family: usize,
     #[serde(default)]
     pub auto_register_paper: bool,
     #[serde(default)]
@@ -344,6 +348,8 @@ impl Default for MicrostructureFreezeConfig {
             state_path: default_microstructure_freeze_state_path(),
             report_template: default_microstructure_freeze_report_template(),
             max_active_candidates: default_microstructure_freeze_max_active_candidates(),
+            max_active_contexts_per_family:
+                default_microstructure_freeze_max_active_contexts_per_family(),
             auto_register_paper: false,
             auto_register_live: false,
             nomination: MicrostructureFreezeThresholdConfig::nomination_defaults(),
@@ -395,15 +401,19 @@ fn default_pending_markout_checkpoint_max_mutations() -> usize {
 }
 
 fn default_microstructure_freeze_state_path() -> String {
-    "logs/frozen_microstructure_validation_v2.json".into()
+    "logs/frozen_microstructure_validation_v3.json".into()
 }
 
 fn default_microstructure_freeze_report_template() -> String {
-    "artifacts/research_runs/frozen_validation/frozen_validation_{timestamp}.json".into()
+    "artifacts/research_runs/frozen_validation/frozen_validation_v3_{timestamp}.json".into()
 }
 
 fn default_microstructure_freeze_max_active_candidates() -> usize {
     20
+}
+
+fn default_microstructure_freeze_max_active_contexts_per_family() -> usize {
+    2
 }
 
 fn default_frozen_candidate_version() -> u32 {

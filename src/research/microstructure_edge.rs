@@ -358,11 +358,18 @@ pub fn build_edge_baseline_report(
     let clustered =
         cluster_eligible_records(&eligible, (config.cluster_gap_sec.max(1) as i64) * 1_000);
 
-    let mut hourly_baseline = BTreeMap::<(String, DirectionalSide), Stats>::new();
+    let mut hourly_baseline = BTreeMap::<(String, String, String, DirectionalSide), Stats>::new();
     for (_, hour, record) in &clustered {
+        let market_session = normalized_context(&record.market_session);
+        let volatility_bucket = volatility_bucket(record.volatility_60s_bps).to_string();
         for side in [DirectionalSide::Up, DirectionalSide::Down] {
             hourly_baseline
-                .entry((hour.clone(), side))
+                .entry((
+                    hour.clone(),
+                    market_session.clone(),
+                    volatility_bucket.clone(),
+                    side,
+                ))
                 .or_default()
                 .record(record.raw_markout_bps, side, config.payout_r);
         }
@@ -374,7 +381,14 @@ pub fn build_edge_baseline_report(
             let Some(actual_side) = actual_side(record.cvd_trend.as_str(), trade_side) else {
                 continue;
             };
-            let Some(baseline) = hourly_baseline.get(&(hour.clone(), actual_side)) else {
+            let market_session = normalized_context(&record.market_session);
+            let volatility_bucket = volatility_bucket(record.volatility_60s_bps).to_string();
+            let Some(baseline) = hourly_baseline.get(&(
+                hour.clone(),
+                market_session.clone(),
+                volatility_bucket.clone(),
+                actual_side,
+            )) else {
                 continue;
             };
             let key = GroupKey::from_record(record, trade_side, actual_side);
@@ -704,11 +718,18 @@ pub fn build_freeze_window_metrics(
     let clustered =
         cluster_eligible_records(&eligible, (config.cluster_gap_sec.max(1) as i64) * 1_000);
 
-    let mut hourly_baseline = BTreeMap::<(String, DirectionalSide), Stats>::new();
+    let mut hourly_baseline = BTreeMap::<(String, String, String, DirectionalSide), Stats>::new();
     for (_, hour, record) in &clustered {
+        let market_session = normalized_context(&record.market_session);
+        let volatility_bucket = volatility_bucket(record.volatility_60s_bps).to_string();
         for side in [DirectionalSide::Up, DirectionalSide::Down] {
             hourly_baseline
-                .entry((hour.clone(), side))
+                .entry((
+                    hour.clone(),
+                    market_session.clone(),
+                    volatility_bucket.clone(),
+                    side,
+                ))
                 .or_default()
                 .record(record.raw_markout_bps, side, config.payout_r);
         }
@@ -720,7 +741,14 @@ pub fn build_freeze_window_metrics(
             let Some(actual_side) = actual_side(record.cvd_trend.as_str(), trade_side) else {
                 continue;
             };
-            let Some(baseline) = hourly_baseline.get(&(hour.clone(), actual_side)) else {
+            let market_session = normalized_context(&record.market_session);
+            let volatility_bucket = volatility_bucket(record.volatility_60s_bps).to_string();
+            let Some(baseline) = hourly_baseline.get(&(
+                hour.clone(),
+                market_session.clone(),
+                volatility_bucket.clone(),
+                actual_side,
+            )) else {
                 continue;
             };
             let signature = CandidateSignature {
@@ -736,6 +764,8 @@ pub fn build_freeze_window_metrics(
                 }
                 .to_string(),
                 vp_10m_position: normalized_context(&record.vp_10m_position),
+                market_session,
+                volatility_bucket,
                 horizon_sec: config.horizon_sec,
                 payout_r: config.payout_r,
             };

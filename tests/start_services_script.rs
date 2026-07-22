@@ -302,6 +302,8 @@ fn microstructure_edge_watch_script_has_valid_syntax_and_window_defaults() {
     assert!(script.contains("prune_compressed_reports"));
     assert!(script.contains("microstructure-freeze-update"));
     assert!(script.contains("FREEZE_STATE_PATH="));
+    assert!(script.contains("logs/frozen_microstructure_validation_v3.json"));
+    assert!(script.contains("frozen_validation_v3_{timestamp}.json"));
     assert!(script.contains("FROZEN_OUTPUT_DIR="));
     assert!(script.contains("FROZEN_REPORT_BUDGET_BYTES="));
     assert!(script.contains("gzip -f \"$frozen_output_json\""));
@@ -315,6 +317,39 @@ fn microstructure_edge_watch_script_has_valid_syntax_and_window_defaults() {
     );
     assert!(!script.contains("--recent-hours"));
     assert!(!script.contains("--window-hours"));
+}
+
+#[test]
+fn microstructure_edge_watcher_dry_run_loads_v3_freeze_paths_from_config() {
+    let root = std::env::temp_dir().join(format!(
+        "microstructure-edge-watcher-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let state_file = root.join("forward.state");
+    let output = Command::new("bash")
+        .args(["-x", "scripts/watch_microstructure_edge.sh"])
+        .env("DRY_SCHEDULE", "1")
+        .env("REQUIRE_HEALTH", "0")
+        .env("SCHEDULE_SEED", "42")
+        .env("STATE_FILE", &state_file)
+        .env("OUTPUT_DIR", root.join("edge"))
+        .env("FROZEN_OUTPUT_DIR", root.join("freeze"))
+        .output()
+        .expect("watcher dry schedule should run");
+
+    assert!(
+        output.status.success(),
+        "watcher failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let trace = String::from_utf8_lossy(&output.stderr);
+    assert!(trace.contains("FREEZE_STATE_PATH=logs/frozen_microstructure_validation_v3.json"));
+    assert!(trace.contains(
+        "artifacts/research_runs/frozen_validation/frozen_validation_v3_{timestamp}.json"
+    ));
+    assert!(state_file.exists());
+    fs::remove_dir_all(root).expect("remove watcher dry-run files");
 }
 
 #[test]
