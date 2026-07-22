@@ -7,9 +7,10 @@ use crate::exchange::polymarket_ws::{
 
 use super::{
     ProbabilityQuote, ProbabilityTape, RestBatchResult, RestRefreshScheduler, TapeRowKind,
-    discovery_delay_secs, format_disconnect_reason, gamma_retry_delay, gamma_status_is_retryable,
-    handle_rest_batch_result, is_recoverable_websocket_disconnect, p95_rest_latency_ms,
-    preserve_active_assets_when_refresh_is_partial, websocket_disconnect_should_warn,
+    await_session_disconnect, discovery_delay_secs, format_disconnect_reason, gamma_retry_delay,
+    gamma_status_is_retryable, handle_rest_batch_result, is_recoverable_websocket_disconnect,
+    p95_rest_latency_ms, preserve_active_assets_when_refresh_is_partial,
+    websocket_disconnect_should_warn,
 };
 
 fn adaptive_discovery_config() -> crate::config::PolymarketConfig {
@@ -499,6 +500,32 @@ fn websocket_protocol_parse_error_is_not_downgraded() {
         .context("Polymarket market websocket read failed");
 
     assert!(!is_recoverable_websocket_disconnect(&error));
+}
+
+#[tokio::test]
+async fn closed_event_channel_preserves_the_session_error() {
+    let mut session = tokio::spawn(async {
+        Err::<(), _>(anyhow::anyhow!(
+            "Polymarket market websocket closed by peer"
+        ))
+    });
+
+    let error = await_session_disconnect(&mut session)
+        .await
+        .expect_err("session error must be retained");
+
+    assert!(error.to_string().contains("closed by peer"));
+    assert!(!error.to_string().contains("event channel closed"));
+}
+
+#[test]
+fn clean_remote_close_and_idle_timeout_are_recoverable() {
+    assert!(is_recoverable_websocket_disconnect(&anyhow::anyhow!(
+        "Polymarket market websocket closed"
+    )));
+    assert!(is_recoverable_websocket_disconnect(&anyhow::anyhow!(
+        "Polymarket market websocket idle for 30000ms"
+    )));
 }
 
 #[test]

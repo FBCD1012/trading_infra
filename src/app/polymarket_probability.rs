@@ -355,7 +355,7 @@ pub async fn run_polymarket_probability_collector(
                 }
                 event = receiver.recv() => {
                     let Some(event) = event else {
-                        break Err(anyhow::anyhow!("Polymarket event channel closed"));
+                        break await_session_disconnect(&mut session).await;
                     };
                     received_event = true;
                     let received_at_ms = Utc::now().timestamp_millis();
@@ -648,8 +648,23 @@ pub async fn run_polymarket_probability_collector(
     }
 }
 
+async fn await_session_disconnect(
+    session: &mut tokio::task::JoinHandle<anyhow::Result<()>>,
+) -> anyhow::Result<()> {
+    match session.await {
+        Ok(result) => result,
+        Err(error) => Err(anyhow::anyhow!("Polymarket session task failed: {error}")),
+    }
+}
+
 fn is_recoverable_websocket_disconnect(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
+        let message = cause.to_string();
+        if message.starts_with("Polymarket market websocket closed")
+            || message.starts_with("Polymarket market websocket idle for ")
+        {
+            return true;
+        }
         let Some(error) = cause.downcast_ref::<tokio_tungstenite::tungstenite::Error>() else {
             return false;
         };
