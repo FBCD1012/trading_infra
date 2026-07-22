@@ -84,6 +84,10 @@ fn polymarket_probability_collector_is_public_and_opt_in_by_default() {
     assert_eq!(default_config.polymarket.target_search_query, "Bitcoin");
     assert_eq!(default_config.polymarket.target_discovery_limit, 16);
     assert_eq!(default_config.polymarket.target_max_expiry_secs, 86_400);
+    assert_eq!(default_config.polymarket.discovery_refresh_secs, 60);
+    assert_eq!(default_config.polymarket.discovery_rollover_refresh_secs, 5);
+    assert_eq!(default_config.polymarket.discovery_rollover_lead_secs, 45);
+    assert_eq!(default_config.polymarket.discovery_rollover_grace_secs, 30);
 
     let sample_config = Config::load("config.yaml").expect("config.yaml should load");
     assert!(sample_config.polymarket.assets.is_empty());
@@ -116,6 +120,10 @@ fn polymarket_probability_collector_is_public_and_opt_in_by_default() {
     assert_eq!(sample_config.polymarket.max_research_quote_age_ms, 2_000);
     assert_eq!(sample_config.polymarket.latest_snapshot_interval_ms, 250);
     assert_eq!(sample_config.polymarket.max_event_lag_ms, 5_000);
+    assert_eq!(sample_config.polymarket.discovery_refresh_secs, 60);
+    assert_eq!(sample_config.polymarket.discovery_rollover_refresh_secs, 5);
+    assert_eq!(sample_config.polymarket.discovery_rollover_lead_secs, 45);
+    assert_eq!(sample_config.polymarket.discovery_rollover_grace_secs, 30);
     assert_eq!(
         sample_config.polymarket.clob_api_url,
         "https://clob.polymarket.com"

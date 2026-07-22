@@ -205,7 +205,10 @@ polymarket:
       contract_horizon_secs: 900
   gamma_api_url: https://gamma-api.polymarket.com
   resolved_assets_path: logs/polymarket_resolved_assets_v1.json
-  discovery_refresh_secs: 15
+  discovery_refresh_secs: 60
+  discovery_rollover_refresh_secs: 5
+  discovery_rollover_lead_secs: 45
+  discovery_rollover_grace_secs: 30
   latest_snapshot_interval_ms: 250
   max_event_lag_ms: 5000
   output_csv_path: logs/polymarket_probability_tape_v1.csv

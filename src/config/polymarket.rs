@@ -73,6 +73,12 @@ pub struct PolymarketConfig {
     pub resolved_assets_path: String,
     #[serde(default = "default_polymarket_discovery_refresh_secs")]
     pub discovery_refresh_secs: u64,
+    #[serde(default = "default_polymarket_discovery_rollover_refresh_secs")]
+    pub discovery_rollover_refresh_secs: u64,
+    #[serde(default = "default_polymarket_discovery_rollover_lead_secs")]
+    pub discovery_rollover_lead_secs: u64,
+    #[serde(default = "default_polymarket_discovery_rollover_grace_secs")]
+    pub discovery_rollover_grace_secs: u64,
     #[serde(default = "default_polymarket_latest_snapshot_interval_ms")]
     pub latest_snapshot_interval_ms: u64,
     #[serde(default = "default_polymarket_max_event_lag_ms")]
@@ -135,6 +141,9 @@ impl Default for PolymarketConfig {
             clob_api_url: default_polymarket_clob_api_url(),
             resolved_assets_path: default_polymarket_resolved_assets_path(),
             discovery_refresh_secs: default_polymarket_discovery_refresh_secs(),
+            discovery_rollover_refresh_secs: default_polymarket_discovery_rollover_refresh_secs(),
+            discovery_rollover_lead_secs: default_polymarket_discovery_rollover_lead_secs(),
+            discovery_rollover_grace_secs: default_polymarket_discovery_rollover_grace_secs(),
             latest_snapshot_interval_ms: default_polymarket_latest_snapshot_interval_ms(),
             max_event_lag_ms: default_polymarket_max_event_lag_ms(),
             rest_midpoint_interval_ms: default_polymarket_rest_midpoint_interval_ms(),
@@ -308,7 +317,19 @@ fn default_polymarket_resolved_assets_path() -> String {
 }
 
 fn default_polymarket_discovery_refresh_secs() -> u64 {
-    15
+    60
+}
+
+fn default_polymarket_discovery_rollover_refresh_secs() -> u64 {
+    5
+}
+
+fn default_polymarket_discovery_rollover_lead_secs() -> u64 {
+    45
+}
+
+fn default_polymarket_discovery_rollover_grace_secs() -> u64 {
+    30
 }
 
 fn default_polymarket_latest_snapshot_interval_ms() -> u64 {

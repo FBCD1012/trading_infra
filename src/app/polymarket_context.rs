@@ -425,13 +425,22 @@ impl PolymarketResearchContextCollector {
             output_path,
             budget_root,
             max_quote_age_ms: config.polymarket.max_research_quote_age_ms.max(0),
-            registry_expiry_grace_ms: config
-                .polymarket
-                .discovery_refresh_secs
-                .saturating_mul(3)
-                .saturating_mul(1_000)
-                .max(60_000)
-                .min(i64::MAX as u64) as i64,
+            registry_expiry_grace_ms: if config.polymarket.auto_markets.is_empty() {
+                config.polymarket.discovery_refresh_secs.saturating_mul(3)
+            } else {
+                config
+                    .polymarket
+                    .discovery_rollover_grace_secs
+                    .saturating_add(
+                        config
+                            .polymarket
+                            .discovery_rollover_refresh_secs
+                            .saturating_mul(3),
+                    )
+            }
+            .saturating_mul(1_000)
+            .max(60_000)
+            .min(i64::MAX as u64) as i64,
             high_probability_threshold: if config.polymarket.high_probability_threshold.is_finite()
                 && (0.0..=1.0).contains(&config.polymarket.high_probability_threshold)
             {

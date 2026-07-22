@@ -7,9 +7,74 @@ use crate::exchange::polymarket_ws::{
 
 use super::{
     ProbabilityQuote, ProbabilityTape, RestBatchResult, RestRefreshScheduler, TapeRowKind,
-    format_disconnect_reason, handle_rest_batch_result, is_recoverable_websocket_disconnect,
-    p95_rest_latency_ms, preserve_active_targets_when_refresh_is_partial,
+    discovery_delay_secs, format_disconnect_reason, handle_rest_batch_result,
+    is_recoverable_websocket_disconnect, p95_rest_latency_ms,
+    preserve_active_targets_when_refresh_is_partial,
 };
+
+fn adaptive_discovery_config() -> crate::config::PolymarketConfig {
+    crate::config::PolymarketConfig {
+        auto_markets: vec![crate::config::PolymarketAutoMarketConfig {
+            event_slug_prefix: "btc-updown-5m".into(),
+            contract_horizon_secs: 300,
+        }],
+        discovery_refresh_secs: 60,
+        discovery_rollover_refresh_secs: 5,
+        discovery_rollover_lead_secs: 45,
+        discovery_rollover_grace_secs: 30,
+        ..crate::config::PolymarketConfig::default()
+    }
+}
+
+#[test]
+fn adaptive_discovery_uses_normal_interval_outside_rollover_window() {
+    assert_eq!(discovery_delay_secs(&adaptive_discovery_config(), 100), 60);
+    assert_eq!(discovery_delay_secs(&adaptive_discovery_config(), 331), 60);
+}
+
+#[test]
+fn adaptive_discovery_accelerates_before_and_after_rollover() {
+    let config = adaptive_discovery_config();
+
+    assert_eq!(discovery_delay_secs(&config, 255), 5);
+    assert_eq!(discovery_delay_secs(&config, 300), 5);
+    assert_eq!(discovery_delay_secs(&config, 330), 5);
+}
+
+#[test]
+fn adaptive_discovery_wakes_at_fast_window_without_oversleeping_rollover() {
+    let config = adaptive_discovery_config();
+
+    assert_eq!(discovery_delay_secs(&config, 240), 15);
+    assert_eq!(discovery_delay_secs(&config, 250), 5);
+    assert_eq!(discovery_delay_secs(&config, 254), 1);
+}
+
+#[test]
+fn adaptive_discovery_checks_every_configured_horizon() {
+    let mut config = adaptive_discovery_config();
+    config.auto_markets = vec![crate::config::PolymarketAutoMarketConfig {
+        event_slug_prefix: "btc-updown-15m".into(),
+        contract_horizon_secs: 900,
+    }];
+
+    assert_eq!(discovery_delay_secs(&config, 870), 5);
+}
+
+#[test]
+fn adaptive_discovery_can_disable_rollover_windows_and_clamps_intervals() {
+    let mut config = adaptive_discovery_config();
+    config.discovery_rollover_lead_secs = 0;
+    config.discovery_rollover_grace_secs = 0;
+    assert_eq!(discovery_delay_secs(&config, 299), 60);
+
+    config.discovery_refresh_secs = 1;
+    assert_eq!(discovery_delay_secs(&config, 100), 5);
+
+    config.discovery_rollover_lead_secs = 45;
+    config.discovery_rollover_refresh_secs = 1;
+    assert_eq!(discovery_delay_secs(&config, 299), 5);
+}
 
 fn rest_test_config() -> crate::config::PolymarketConfig {
     crate::config::PolymarketConfig {

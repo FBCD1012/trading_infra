@@ -666,17 +666,42 @@ fn record_target_discovery_failure(config: &Config) {
     }
 }
 
+fn discovery_delay_secs(config: &crate::config::PolymarketConfig, now_secs: i64) -> u64 {
+    let normal_delay = config.discovery_refresh_secs.max(5);
+    let rollover_delay = config.discovery_rollover_refresh_secs.max(5);
+    let mut next_delay = normal_delay;
+    for market in &config.auto_markets {
+        let horizon = market.contract_horizon_secs;
+        let Ok(horizon_i64) = i64::try_from(horizon) else {
+            continue;
+        };
+        if horizon_i64 <= 0 {
+            continue;
+        }
+        let elapsed = u64::try_from(now_secs.rem_euclid(horizon_i64)).unwrap_or(0);
+        let remaining = horizon.saturating_sub(elapsed);
+        let before = config.discovery_rollover_lead_secs > 0
+            && remaining <= config.discovery_rollover_lead_secs;
+        let after = config.discovery_rollover_grace_secs > 0
+            && elapsed <= config.discovery_rollover_grace_secs;
+        if before || after {
+            return rollover_delay;
+        }
+        if config.discovery_rollover_lead_secs > 0 {
+            next_delay =
+                next_delay.min(remaining.saturating_sub(config.discovery_rollover_lead_secs));
+        }
+    }
+    next_delay
+}
+
 async fn run_discovery_worker(
     config: Config,
     sender: tokio::sync::mpsc::Sender<anyhow::Result<Vec<PolymarketAssetConfig>>>,
 ) {
-    let mut tick = tokio::time::interval(Duration::from_secs(
-        config.polymarket.discovery_refresh_secs.max(5),
-    ));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    tick.tick().await;
     loop {
-        tick.tick().await;
+        let delay_secs = discovery_delay_secs(&config.polymarket, Utc::now().timestamp());
+        tokio::time::sleep(Duration::from_secs(delay_secs)).await;
         if sender
             .send(resolve_runtime_assets(&config).await)
             .await
