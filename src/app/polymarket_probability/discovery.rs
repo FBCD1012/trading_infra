@@ -264,13 +264,10 @@ pub(super) fn parse_rfc3339_ms(value: &str) -> anyhow::Result<i64> {
 
 pub(super) async fn resolve_runtime_assets(
     config: &Config,
+    client: &reqwest::Client,
 ) -> anyhow::Result<Vec<PolymarketAssetConfig>> {
     let mut assets = config.polymarket.assets.clone();
     if !config.polymarket.auto_markets.is_empty() || config.polymarket.target_discovery_enabled {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .build()
-            .context("failed to build Polymarket Gamma client")?;
         let now_secs = Utc::now().timestamp();
         for market in &config.polymarket.auto_markets {
             anyhow::ensure!(
@@ -287,14 +284,14 @@ pub(super) async fn resolve_runtime_assets(
                     "{}/events/slug/{slug}",
                     config.polymarket.gamma_api_url.trim_end_matches('/')
                 );
-                match fetch_gamma_assets(&client, &url, market.contract_horizon_secs).await {
+                match fetch_gamma_assets(client, &url, market.contract_horizon_secs).await {
                     Ok(discovered) => merge_discovered_assets(&mut assets, discovered),
                     Err(error) => warn!("Polymarket discovery skipped {slug}: {error:#}"),
                 }
             }
         }
         if config.polymarket.target_discovery_enabled {
-            match fetch_gamma_target_assets(&client, config).await {
+            match fetch_gamma_target_assets(client, config).await {
                 Ok(discovered) => merge_discovered_assets(&mut assets, discovered),
                 Err(error) => {
                     record_target_discovery_failure(config);
@@ -309,7 +306,65 @@ pub(super) async fn resolve_runtime_assets(
     normalized_assets(&assets)
 }
 
+pub(super) fn build_gamma_client() -> anyhow::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(30))
+        .build()
+        .context("failed to build Polymarket Gamma client")
+}
+
+pub(super) fn gamma_retry_delay(attempt: usize) -> Option<Duration> {
+    match attempt {
+        1 => Some(Duration::from_millis(200)),
+        2 => Some(Duration::from_millis(500)),
+        _ => None,
+    }
+}
+
+pub(super) fn gamma_status_is_retryable(status: reqwest::StatusCode) -> bool {
+    status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
+}
+
+fn gamma_error_is_retryable(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.downcast_ref::<reqwest::Error>().is_some_and(|error| {
+            error.is_connect()
+                || error.is_timeout()
+                || error.is_body()
+                || error.status().is_some_and(gamma_status_is_retryable)
+        })
+    })
+}
+
 pub(super) async fn fetch_gamma_target_assets(
+    client: &reqwest::Client,
+    config: &Config,
+) -> anyhow::Result<Vec<PolymarketAssetConfig>> {
+    let mut attempt = 1;
+    loop {
+        match fetch_gamma_target_assets_once(client, config).await {
+            Ok(assets) => return Ok(assets),
+            Err(error) => {
+                let Some(delay) =
+                    gamma_retry_delay(attempt).filter(|_| gamma_error_is_retryable(&error))
+                else {
+                    return Err(error);
+                };
+                debug!(
+                    "Polymarket Gamma target request transient on attempt {attempt}/3: {}; retrying in {}ms",
+                    crate::app::concise_error(&error),
+                    delay.as_millis()
+                );
+                tokio::time::sleep(delay).await;
+                attempt += 1;
+            }
+        }
+    }
+}
+
+async fn fetch_gamma_target_assets_once(
     client: &reqwest::Client,
     config: &Config,
 ) -> anyhow::Result<Vec<PolymarketAssetConfig>> {
@@ -363,6 +418,33 @@ pub(super) async fn fetch_gamma_target_assets(
 }
 
 pub(super) async fn fetch_gamma_assets(
+    client: &reqwest::Client,
+    url: &str,
+    contract_horizon_secs: u64,
+) -> anyhow::Result<Vec<PolymarketAssetConfig>> {
+    let mut attempt = 1;
+    loop {
+        match fetch_gamma_assets_once(client, url, contract_horizon_secs).await {
+            Ok(assets) => return Ok(assets),
+            Err(error) => {
+                let Some(delay) =
+                    gamma_retry_delay(attempt).filter(|_| gamma_error_is_retryable(&error))
+                else {
+                    return Err(error);
+                };
+                debug!(
+                    "Polymarket Gamma request transient on attempt {attempt}/3: {}; retrying in {}ms",
+                    crate::app::concise_error(&error),
+                    delay.as_millis()
+                );
+                tokio::time::sleep(delay).await;
+                attempt += 1;
+            }
+        }
+    }
+}
+
+async fn fetch_gamma_assets_once(
     client: &reqwest::Client,
     url: &str,
     contract_horizon_secs: u64,
@@ -424,14 +506,13 @@ pub(super) fn merge_discovered_assets(
     }
 }
 
-pub(super) fn preserve_active_targets_when_refresh_is_partial(
+pub(super) fn preserve_active_assets_when_refresh_is_partial(
     refreshed: &mut Vec<PolymarketAssetConfig>,
     previous: &[PolymarketAssetConfig],
     now_ms: i64,
 ) {
-    let active_targets = previous
+    let active_assets = previous
         .iter()
-        .filter(|asset| is_target_contract(asset))
         .filter(|asset| {
             asset
                 .contract_start_time_ms
@@ -440,7 +521,7 @@ pub(super) fn preserve_active_targets_when_refresh_is_partial(
         })
         .cloned()
         .collect::<Vec<_>>();
-    for asset in active_targets {
+    for asset in active_assets {
         let already_refreshed = refreshed
             .iter()
             .any(|candidate| candidate.asset_id.trim() == asset.asset_id.trim());
@@ -448,15 +529,6 @@ pub(super) fn preserve_active_targets_when_refresh_is_partial(
             refreshed.push(asset);
         }
     }
-}
-
-pub(super) fn is_target_contract(asset: &PolymarketAssetConfig) -> bool {
-    matches!(
-        asset.contract_kind,
-        crate::config::PolymarketContractKind::TerminalAbove
-            | crate::config::PolymarketContractKind::TerminalBelow
-            | crate::config::PolymarketContractKind::Touch
-    )
 }
 
 pub(super) fn asset_labels(assets: &[PolymarketAssetConfig]) -> HashMap<String, String> {

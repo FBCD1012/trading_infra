@@ -241,8 +241,9 @@ pub async fn run_polymarket_probability_collector(
         config.polymarket.auto_markets.clear();
     }
     let mut reconnect_delay = config.polymarket.reconnect_initial_secs.max(1);
+    let gamma_client = build_gamma_client()?;
     let mut assets = loop {
-        match resolve_runtime_assets(&config).await {
+        match resolve_runtime_assets(&config, &gamma_client).await {
             Ok(assets) => break assets,
             Err(error) => {
                 warn!(
@@ -287,8 +288,13 @@ pub async fn run_polymarket_probability_collector(
     let auto_discovery_enabled =
         !config.polymarket.auto_markets.is_empty() || config.polymarket.target_discovery_enabled;
     let (discovery_sender, mut discovery_receiver) = tokio::sync::mpsc::channel(1);
-    let _discovery_worker = auto_discovery_enabled
-        .then(|| tokio::spawn(run_discovery_worker(config.clone(), discovery_sender)));
+    let _discovery_worker = auto_discovery_enabled.then(|| {
+        tokio::spawn(run_discovery_worker(
+            config.clone(),
+            gamma_client.clone(),
+            discovery_sender,
+        ))
+    });
     let rest_client = reqwest::Client::builder()
         .timeout(Duration::from_millis(
             config.polymarket.rest_timeout_ms.max(250),
@@ -321,6 +327,7 @@ pub async fn run_polymarket_probability_collector(
         asset_ids.len(),
         output_path.display()
     );
+    let mut consecutive_ws_startup_failures = 0_u32;
     loop {
         let (sender, mut receiver) = tokio::sync::mpsc::channel(4_096);
         let websocket_url = config.polymarket.websocket_url.clone();
@@ -456,7 +463,7 @@ pub async fn run_polymarket_probability_collector(
                     match refreshed {
                         Some(Ok(mut discovered)) => {
                             let generated_at_ms = Utc::now().timestamp_millis();
-                            preserve_active_targets_when_refresh_is_partial(
+                            preserve_active_assets_when_refresh_is_partial(
                                 &mut discovered,
                                 &assets,
                                 generated_at_ms,
@@ -604,11 +611,32 @@ pub async fn run_polymarket_probability_collector(
         let reason = format_disconnect_reason(&disconnect);
         let recoverable = is_recoverable_websocket_disconnect(&disconnect);
         record_stream_disconnect(&config);
-        if recoverable && received_event {
-            debug!(
-                "Polymarket websocket peer disconnected cleanly enough for recovery: {reason}; reconnecting in {reconnect_delay}s"
-            );
+        if received_event {
+            consecutive_ws_startup_failures = 0;
+            if recoverable {
+                debug!(
+                    "Polymarket websocket peer disconnected cleanly enough for recovery: {reason}; reconnecting in {reconnect_delay}s"
+                );
+            } else {
+                warn!(
+                    "Polymarket probability stream disconnected: {reason}; reconnecting in {reconnect_delay}s"
+                );
+            }
+        } else if recoverable {
+            consecutive_ws_startup_failures = consecutive_ws_startup_failures.saturating_add(1);
+            if websocket_disconnect_should_warn(recoverable, consecutive_ws_startup_failures) {
+                warn!(
+                    "Polymarket probability stream failed before first event {} consecutive times: {reason}; reconnecting in {reconnect_delay}s",
+                    consecutive_ws_startup_failures
+                );
+            } else {
+                debug!(
+                    "Polymarket websocket startup transient {}/2: {reason}; reconnecting in {reconnect_delay}s",
+                    consecutive_ws_startup_failures
+                );
+            }
         } else {
+            consecutive_ws_startup_failures = 0;
             warn!(
                 "Polymarket probability stream disconnected: {reason}; reconnecting in {reconnect_delay}s"
             );
@@ -633,6 +661,7 @@ fn is_recoverable_websocket_disconnect(error: &anyhow::Error) -> bool {
                     | std::io::ErrorKind::ConnectionReset
                     | std::io::ErrorKind::ConnectionAborted
                     | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::TimedOut
             ),
             tokio_tungstenite::tungstenite::Error::Protocol(
                 tokio_tungstenite::tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
@@ -640,6 +669,10 @@ fn is_recoverable_websocket_disconnect(error: &anyhow::Error) -> bool {
             _ => false,
         }
     })
+}
+
+fn websocket_disconnect_should_warn(recoverable: bool, consecutive_startup_failures: u32) -> bool {
+    !recoverable || consecutive_startup_failures >= 3
 }
 
 fn format_disconnect_reason(error: &anyhow::Error) -> String {
@@ -697,13 +730,14 @@ fn discovery_delay_secs(config: &crate::config::PolymarketConfig, now_secs: i64)
 
 async fn run_discovery_worker(
     config: Config,
+    gamma_client: reqwest::Client,
     sender: tokio::sync::mpsc::Sender<anyhow::Result<Vec<PolymarketAssetConfig>>>,
 ) {
     loop {
         let delay_secs = discovery_delay_secs(&config.polymarket, Utc::now().timestamp());
         tokio::time::sleep(Duration::from_secs(delay_secs)).await;
         if sender
-            .send(resolve_runtime_assets(&config).await)
+            .send(resolve_runtime_assets(&config, &gamma_client).await)
             .await
             .is_err()
         {

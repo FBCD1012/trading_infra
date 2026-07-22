@@ -7,9 +7,9 @@ use crate::exchange::polymarket_ws::{
 
 use super::{
     ProbabilityQuote, ProbabilityTape, RestBatchResult, RestRefreshScheduler, TapeRowKind,
-    discovery_delay_secs, format_disconnect_reason, handle_rest_batch_result,
-    is_recoverable_websocket_disconnect, p95_rest_latency_ms,
-    preserve_active_targets_when_refresh_is_partial,
+    discovery_delay_secs, format_disconnect_reason, gamma_retry_delay, gamma_status_is_retryable,
+    handle_rest_batch_result, is_recoverable_websocket_disconnect, p95_rest_latency_ms,
+    preserve_active_assets_when_refresh_is_partial, websocket_disconnect_should_warn,
 };
 
 fn adaptive_discovery_config() -> crate::config::PolymarketConfig {
@@ -24,6 +24,28 @@ fn adaptive_discovery_config() -> crate::config::PolymarketConfig {
         discovery_rollover_grace_secs: 30,
         ..crate::config::PolymarketConfig::default()
     }
+}
+
+#[test]
+fn gamma_retry_uses_two_short_backoffs_for_three_attempts() {
+    assert_eq!(
+        gamma_retry_delay(1),
+        Some(std::time::Duration::from_millis(200))
+    );
+    assert_eq!(
+        gamma_retry_delay(2),
+        Some(std::time::Duration::from_millis(500))
+    );
+    assert_eq!(gamma_retry_delay(3), None);
+}
+
+#[test]
+fn gamma_retry_accepts_rate_limit_and_server_errors_only() {
+    assert!(gamma_status_is_retryable(
+        reqwest::StatusCode::TOO_MANY_REQUESTS
+    ));
+    assert!(gamma_status_is_retryable(reqwest::StatusCode::BAD_GATEWAY));
+    assert!(!gamma_status_is_retryable(reqwest::StatusCode::NOT_FOUND));
 }
 
 #[test]
@@ -480,7 +502,25 @@ fn websocket_protocol_parse_error_is_not_downgraded() {
 }
 
 #[test]
-fn partial_refresh_preserves_only_active_last_known_target_assets() {
+fn websocket_timeout_is_recoverable() {
+    let error = anyhow::Error::new(tokio_tungstenite::tungstenite::Error::Io(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "TLS handshake timed out",
+    )));
+
+    assert!(is_recoverable_websocket_disconnect(&error));
+}
+
+#[test]
+fn recoverable_websocket_startup_failures_warn_only_after_repeating() {
+    assert!(!websocket_disconnect_should_warn(true, 1));
+    assert!(!websocket_disconnect_should_warn(true, 2));
+    assert!(websocket_disconnect_should_warn(true, 3));
+    assert!(websocket_disconnect_should_warn(false, 1));
+}
+
+#[test]
+fn partial_refresh_preserves_active_last_known_assets() {
     let now_ms = 100_000;
     let previous = vec![
         crate::config::PolymarketAssetConfig {
@@ -503,7 +543,7 @@ fn partial_refresh_preserves_only_active_last_known_target_assets() {
         ..crate::config::PolymarketAssetConfig::default()
     }];
 
-    preserve_active_targets_when_refresh_is_partial(&mut refreshed, &previous, now_ms);
+    preserve_active_assets_when_refresh_is_partial(&mut refreshed, &previous, now_ms);
 
     assert!(
         refreshed
@@ -514,6 +554,39 @@ fn partial_refresh_preserves_only_active_last_known_target_assets() {
         !refreshed
             .iter()
             .any(|asset| asset.asset_id == "expired-target")
+    );
+}
+
+#[test]
+fn partial_refresh_preserves_active_directional_assets_but_drops_expired_ones() {
+    let now_ms = 100_000;
+    let previous = vec![
+        crate::config::PolymarketAssetConfig {
+            asset_id: "active-directional".into(),
+            contract_kind: crate::config::PolymarketContractKind::Directional,
+            contract_end_time_ms: Some(200_000),
+            ..crate::config::PolymarketAssetConfig::default()
+        },
+        crate::config::PolymarketAssetConfig {
+            asset_id: "expired-directional".into(),
+            contract_kind: crate::config::PolymarketContractKind::Directional,
+            contract_end_time_ms: Some(90_000),
+            ..crate::config::PolymarketAssetConfig::default()
+        },
+    ];
+    let mut refreshed = Vec::new();
+
+    preserve_active_assets_when_refresh_is_partial(&mut refreshed, &previous, now_ms);
+
+    assert!(
+        refreshed
+            .iter()
+            .any(|asset| asset.asset_id == "active-directional")
+    );
+    assert!(
+        !refreshed
+            .iter()
+            .any(|asset| asset.asset_id == "expired-directional")
     );
 }
 
@@ -536,7 +609,7 @@ fn partial_target_refresh_preserves_other_active_target_assets() {
     ];
     let mut refreshed = vec![previous[0].clone()];
 
-    preserve_active_targets_when_refresh_is_partial(&mut refreshed, &previous, now_ms);
+    preserve_active_assets_when_refresh_is_partial(&mut refreshed, &previous, now_ms);
 
     assert!(refreshed.iter().any(|asset| asset.asset_id == "target-a"));
     assert!(refreshed.iter().any(|asset| asset.asset_id == "target-b"));
@@ -560,7 +633,7 @@ fn partial_target_refresh_keeps_new_metadata_for_rediscovered_asset() {
         ..crate::config::PolymarketAssetConfig::default()
     }];
 
-    preserve_active_targets_when_refresh_is_partial(&mut refreshed, &previous, now_ms);
+    preserve_active_assets_when_refresh_is_partial(&mut refreshed, &previous, now_ms);
 
     assert_eq!(refreshed.len(), 1);
     assert_eq!(refreshed[0].label, "new label");
