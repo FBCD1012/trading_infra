@@ -193,7 +193,23 @@ pub fn build_alpha_context_edge_report(
                 && (!config.execution_allowed_only || record.alpha_execution_allowed)
         })
         .collect::<Vec<_>>();
-    let mut groups = BTreeMap::<
+    let mut rule_streams = BTreeMap::<(String, String, String, String), Vec<_>>::new();
+    for &record in &eligible {
+        rule_streams
+            .entry((
+                record.alpha_rule_id.clone(),
+                record.alpha_label.clone(),
+                record.alpha_stage.clone(),
+                record.alpha_direction.clone(),
+            ))
+            .or_default()
+            .push(record);
+    }
+    let event_clusters = rule_streams
+        .into_values()
+        .flat_map(|rows| compress_event_clusters(&rows, config.cluster_gap_sec, config.payout_r))
+        .collect::<Vec<_>>();
+    let mut context_groups = BTreeMap::<
         (
             String,
             String,
@@ -206,10 +222,11 @@ pub fn build_alpha_context_edge_report(
             String,
             String,
         ),
-        Vec<&AlphaContextMarkoutRecord>,
+        Vec<EventCluster<'_>>,
     >::new();
-    for record in &eligible {
-        groups
+    for cluster in event_clusters {
+        let record = cluster.representative;
+        context_groups
             .entry((
                 record.alpha_rule_id.clone(),
                 record.alpha_label.clone(),
@@ -223,22 +240,20 @@ pub fn build_alpha_context_edge_report(
                 record.pre_strategy_state.clone(),
             ))
             .or_default()
-            .push(record);
+            .push(cluster);
     }
-    let mut output = groups
+    let mut output = context_groups
         .into_iter()
         .filter_map(
             |(
                 (rule_id, label, stage, direction, flow, cvd, depth, vp, research, pre_strategy),
-                rows,
+                clusters,
             )| {
-                let raw_rows = rows.len();
-                let clusters =
-                    compress_event_clusters(&rows, config.cluster_gap_sec, config.payout_r);
                 let samples = clusters.len();
                 if samples < config.min_samples {
                     return None;
                 }
+                let raw_rows = clusters.iter().map(|cluster| cluster.raw_rows).sum();
                 let wins = clusters.iter().filter(|cluster| cluster.win).count();
                 let cumulative_r = clusters
                     .iter()
@@ -263,7 +278,7 @@ pub fn build_alpha_context_edge_report(
                     vp_10m_position: vp,
                     research_action: research,
                     pre_strategy_state: pre_strategy,
-                    pre_strategy_reason: rows[0].pre_strategy_reason.clone(),
+                    pre_strategy_reason: clusters[0].representative.pre_strategy_reason.clone(),
                     samples,
                     wins,
                     win_rate: wins as f64 / samples as f64,
@@ -301,18 +316,20 @@ fn alpha_markout_is_timely(
 }
 
 #[derive(Debug, Clone, Copy)]
-struct EventCluster {
+struct EventCluster<'a> {
+    representative: &'a AlphaContextMarkoutRecord,
+    raw_rows: usize,
     event_result_r: f64,
     win: bool,
     alpha_selected: bool,
     alpha_execution_allowed: bool,
 }
 
-fn compress_event_clusters(
-    rows: &[&AlphaContextMarkoutRecord],
+fn compress_event_clusters<'a>(
+    rows: &[&'a AlphaContextMarkoutRecord],
     gap_sec: u64,
     payout_r: f64,
-) -> Vec<EventCluster> {
+) -> Vec<EventCluster<'a>> {
     let mut ordered = rows.to_vec();
     ordered.sort_by(|left, right| {
         parse_time(&left.sample_time)
@@ -346,6 +363,8 @@ fn compress_event_clusters(
     clusters
         .into_iter()
         .map(|cluster| {
+            let representative = cluster[0];
+            let raw_rows = cluster.len();
             let win = cluster.iter().all(|record| record.win);
             let has_loss = cluster
                 .iter()
@@ -358,6 +377,8 @@ fn compress_event_clusters(
                 0.0
             };
             EventCluster {
+                representative,
+                raw_rows,
                 event_result_r,
                 win,
                 alpha_selected: cluster.iter().all(|record| record.alpha_selected),
@@ -529,6 +550,46 @@ mod tests {
         );
         assert_eq!(report.groups[0].samples, 1);
         assert_eq!(report.groups[0].raw_rows, 3);
+        assert_eq!(report.groups[0].wins, 0);
+        assert_eq!(report.groups[0].expectancy_r, -1.0);
+    }
+
+    #[test]
+    fn clusters_rule_events_before_splitting_context_groups() {
+        let first = record(
+            "MSR-REV-LONG",
+            "EffectiveImpulse",
+            0.8,
+            true,
+            "2026-07-13T00:00:00Z",
+        );
+        let mut second = record(
+            "MSR-REV-LONG",
+            "EffectiveImpulse",
+            -1.0,
+            false,
+            "2026-07-13T00:00:02Z",
+        );
+        second.pre_strategy_state = "Vacuum".to_string();
+        second.pre_strategy_reason = "later context".to_string();
+
+        let report = build_alpha_context_edge_report(
+            &[first, second],
+            AlphaContextEdgeConfig {
+                horizon_sec: 600,
+                payout_r: 0.8,
+                min_samples: 1,
+                selected_only: false,
+                execution_allowed_only: false,
+                cluster_gap_sec: 600,
+                max_markout_lag_ms: 5_000,
+            },
+        );
+
+        assert_eq!(report.groups.len(), 1);
+        assert_eq!(report.groups[0].samples, 1);
+        assert_eq!(report.groups[0].raw_rows, 2);
+        assert_eq!(report.groups[0].pre_strategy_state, "Absorption");
         assert_eq!(report.groups[0].wins, 0);
         assert_eq!(report.groups[0].expectancy_r, -1.0);
     }

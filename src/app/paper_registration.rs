@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 
 use super::{MAX_ALPHA_LIQUIDITY_AGE, MAX_ALPHA_PRICE_AGE, display::format_age_ms};
 use crate::{
-    alpha::AlphaExpectancyGrade,
+    alpha::{AlphaExpectancyGrade, AlphaRuleId},
     config::Config,
     types::{LiveWindowState, MarketDecision},
 };
@@ -43,10 +43,13 @@ pub(super) fn alpha_paper_registration_blockers(
         blockers.push("Alpha未命中，跳过纸面登记".to_string());
         return blockers;
     };
-    if !matches!(
-        alpha.signal.expectancy_grade,
-        AlphaExpectancyGrade::S | AlphaExpectancyGrade::A
-    ) {
+    let research_grade_paper_rule = alpha.signal.rule_id == AlphaRuleId::MsrRevLong;
+    if !research_grade_paper_rule
+        && !matches!(
+            alpha.signal.expectancy_grade,
+            AlphaExpectancyGrade::S | AlphaExpectancyGrade::A
+        )
+    {
         blockers.push("纸面登记仅接受A/S Alpha".to_string());
     }
     let liquidity_confirmed = alpha

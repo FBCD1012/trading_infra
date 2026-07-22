@@ -1,0 +1,378 @@
+use clap::{Parser, Subcommand, ValueEnum};
+use std::{net::SocketAddr, path::PathBuf};
+use trading_system::backtest::BacktestEntryMode;
+
+#[derive(Debug, Parser)]
+#[command(name = "trading_system")]
+pub(super) struct Cli {
+    #[command(subcommand)]
+    pub(super) command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum Command {
+    Run {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, alias = "liquidity-url")]
+        liquidity_snapshot_url: Option<String>,
+        #[arg(long)]
+        quiet_startup: bool,
+    },
+    Liquidity {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        watch: bool,
+        #[arg(long, value_enum, default_value_t = LiquidityOutputMode::Text)]
+        output: LiquidityOutputMode,
+        #[arg(long)]
+        interval_secs: Option<u64>,
+        #[arg(long, default_value_t = 500)]
+        interval_ms: u64,
+    },
+    LiquidityServe {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        bind: SocketAddr,
+        #[arg(long, default_value_t = 500)]
+        interval_ms: u64,
+    },
+    PolymarketProbability {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long = "asset-id")]
+        asset_ids: Vec<String>,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    CrossMarketProbabilityReport {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    Backtest {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long, default_value_t = 1000)]
+        limit: usize,
+        #[arg(long, value_delimiter = ',', default_value = "1,3,5,10")]
+        horizons: Vec<usize>,
+        #[arg(long, value_enum, default_value_t = EntryModeArg::ScanClose)]
+        entry_mode: EntryModeArg,
+    },
+    Optimize {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long, default_value_t = 1000)]
+        limit: usize,
+        #[arg(long, default_value_t = 10)]
+        horizon: usize,
+        #[arg(long, default_value_t = 0.8)]
+        payout_odds: f64,
+        #[arg(long, default_value_t = 10)]
+        min_samples: usize,
+        #[arg(long, default_value_t = 0.56)]
+        min_win_rate: f64,
+        #[arg(long, value_enum, default_value_t = EntryModeArg::ScanClose)]
+        entry_mode: EntryModeArg,
+    },
+    Ruleset {
+        #[command(subcommand)]
+        command: RulesetCommand,
+    },
+    TradeSim {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long, default_value_t = 1000)]
+        limit: usize,
+        #[arg(long, default_value_t = 5)]
+        max_hold: usize,
+        #[arg(long, default_value_t = 10.0)]
+        risk_bps: f64,
+        #[arg(long, default_value_t = 0.8)]
+        payout_r: f64,
+        #[arg(long, default_value_t = 50)]
+        min_samples: usize,
+        #[arg(long, default_value_t = 0.65)]
+        min_win_rate: f64,
+        #[arg(long, default_value = ".cache/backtest")]
+        cache_dir: PathBuf,
+        #[arg(long)]
+        refresh_cache: bool,
+    },
+    TradeSimGrid {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long, default_value_t = 1000)]
+        limit: usize,
+        #[arg(long, value_delimiter = ',', default_value = "4,6,8,10,12,15")]
+        risk_bps: Vec<f64>,
+        #[arg(long, value_delimiter = ',', default_value = "3,5,8,10")]
+        max_hold: Vec<usize>,
+        #[arg(long, default_value_t = 0.8)]
+        payout_r: f64,
+        #[arg(long, default_value_t = 50)]
+        min_samples: usize,
+        #[arg(long, default_value_t = 0.65)]
+        min_win_rate: f64,
+        #[arg(long)]
+        candidate_jsonl: Option<PathBuf>,
+        #[arg(long, default_value = ".cache/backtest")]
+        cache_dir: PathBuf,
+        #[arg(long)]
+        refresh_cache: bool,
+    },
+    RiskReport {
+        #[arg(long, default_value = "paper")]
+        source: String,
+        #[arg(long)]
+        path: Option<PathBuf>,
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+    },
+    Governance {
+        #[command(subcommand)]
+        command: GovernanceCommand,
+    },
+    Slo {
+        #[command(subcommand)]
+        command: SloCommand,
+    },
+    Replay {
+        #[command(subcommand)]
+        command: ReplayCommand,
+    },
+    OpsReport {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        paper_csv: Option<PathBuf>,
+        #[arg(long)]
+        slo_dir: Option<PathBuf>,
+    },
+    DailyReport {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        paper_csv: Option<PathBuf>,
+        #[arg(long)]
+        slo_dir: Option<PathBuf>,
+        #[arg(long)]
+        pending_json: Option<PathBuf>,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    MicrostructureEdge {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        path: Option<PathBuf>,
+        #[arg(long, default_value_t = 600)]
+        horizon_sec: u64,
+        #[arg(long)]
+        research_action: Option<String>,
+        #[arg(long, default_value_t = 0.8)]
+        payout_r: f64,
+        #[arg(long, default_value_t = 50)]
+        min_samples: usize,
+        #[arg(long, default_value_t = 15)]
+        cluster_gap_sec: u64,
+        #[arg(long, default_value_t = 20)]
+        top: usize,
+        #[arg(long)]
+        recent_hours: Option<u64>,
+        #[arg(long)]
+        window_hours: Option<u64>,
+        #[arg(long)]
+        train_fraction: Option<f64>,
+        #[arg(long)]
+        schedule_seed: Option<u64>,
+        #[arg(long)]
+        slot_start_ms: Option<i64>,
+        #[arg(long)]
+        random_offset_minutes: Option<u64>,
+        #[arg(long)]
+        window_start_ms: Option<i64>,
+        #[arg(long)]
+        window_end_ms: Option<i64>,
+        #[arg(long, default_value_t = 600)]
+        settlement_delay_sec: u64,
+        #[arg(long)]
+        finalized_at_ms: Option<i64>,
+        #[arg(long)]
+        include_low_quality: bool,
+        #[arg(long)]
+        output_json: Option<PathBuf>,
+    },
+    MicrostructureFreezeUpdate {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        path: Option<PathBuf>,
+        #[arg(long)]
+        window_id: String,
+        #[arg(long)]
+        window_start_ms: i64,
+        #[arg(long)]
+        window_end_ms: i64,
+        #[arg(long, default_value_t = 600)]
+        settlement_delay_sec: u64,
+        #[arg(long)]
+        finalized_at_ms: i64,
+        #[arg(long, default_value_t = 15)]
+        cluster_gap_sec: u64,
+        #[arg(long)]
+        include_low_quality: bool,
+        #[arg(long)]
+        state_path: Option<PathBuf>,
+        #[arg(long)]
+        output_json: Option<PathBuf>,
+    },
+    ThreeStateBacktest {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long, default_value = "logs/microstructure_state_samples_v3.csv")]
+        state_path: PathBuf,
+        #[arg(long, default_value = "logs/microstructure_markouts_v3.csv")]
+        markout_path: PathBuf,
+        #[arg(long)]
+        include_legacy: bool,
+        #[arg(long, default_value_t = 600)]
+        horizon_sec: u64,
+        #[arg(long, default_value_t = 0.8)]
+        payout_r: f64,
+        #[arg(long, default_value_t = 0.7)]
+        train_fraction: f64,
+        #[arg(long)]
+        output_json: Option<PathBuf>,
+    },
+    AlphaContextEdge {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        path: Option<PathBuf>,
+        #[arg(long, default_value_t = 600)]
+        horizon_sec: u64,
+        #[arg(long, default_value_t = 0.8)]
+        payout_r: f64,
+        #[arg(long, default_value_t = 600)]
+        cluster_gap_sec: u64,
+        #[arg(long, default_value_t = 10)]
+        min_samples: usize,
+        #[arg(long, default_value_t = 30)]
+        top: usize,
+        #[arg(long)]
+        recent_hours: Option<u64>,
+        #[arg(long)]
+        selected_only: bool,
+        #[arg(long)]
+        execution_allowed_only: bool,
+        #[arg(long)]
+        output_json: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum GovernanceCommand {
+    Evaluate {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        paper_csv: Option<PathBuf>,
+        #[arg(long)]
+        min_samples: Option<usize>,
+        #[arg(long)]
+        min_win_rate: Option<f64>,
+        #[arg(long)]
+        min_expectancy_r: Option<f64>,
+        #[arg(long)]
+        max_losing_streak: Option<usize>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum SloCommand {
+    Report {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        feed: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum ReplayCommand {
+    Verify {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        decision_receive_time_ms: i64,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum RulesetCommand {
+    Validate {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long, value_enum, default_value_t = RulesetValidationMode::Direction)]
+        mode: RulesetValidationMode,
+        #[arg(long, default_value_t = 1000)]
+        limit: usize,
+        #[arg(long, value_delimiter = ',', default_value = "5,8,10")]
+        horizons: Vec<usize>,
+        #[arg(long, default_value_t = 0.8)]
+        payout_odds: f64,
+        #[arg(long, value_delimiter = ',', default_value = "30")]
+        max_hold: Vec<usize>,
+        #[arg(long, value_delimiter = ',', default_value = "13")]
+        risk_bps: Vec<f64>,
+        #[arg(long, default_value_t = 0.8)]
+        payout_r: f64,
+        #[arg(long)]
+        split_halves: bool,
+        #[arg(long, default_value_t = 50)]
+        min_samples: usize,
+        #[arg(long, default_value_t = 0.65)]
+        min_win_rate: f64,
+        #[arg(long, default_value = ".cache/backtest")]
+        cache_dir: PathBuf,
+        #[arg(long)]
+        refresh_cache: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
+pub(super) enum RulesetValidationMode {
+    Direction,
+    TradeSim,
+    TradeSimGrid,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
+pub(super) enum LiquidityOutputMode {
+    Text,
+    Json,
+    JsonStream,
+    LatencyJsonStream,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
+pub(super) enum EntryModeArg {
+    ScanClose,
+    StructureEntry,
+}
+
+impl From<EntryModeArg> for BacktestEntryMode {
+    fn from(value: EntryModeArg) -> Self {
+        match value {
+            EntryModeArg::ScanClose => BacktestEntryMode::ScanClose,
+            EntryModeArg::StructureEntry => BacktestEntryMode::StructureEntry,
+        }
+    }
+}

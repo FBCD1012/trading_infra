@@ -191,6 +191,78 @@ bash scripts/start_research_supervised.sh
 Ctrl-C
 ```
 
+## Polymarket 概率盘口
+
+公开 Market Channel 可以独立采集每个合约 token 的完整概率盘口，不需要 API Key，也不会改变 Binance Alpha。默认配置通过公开 Gamma API 自动发现 BTC 5m/15m Up/Down 的当前和下一期 token：
+
+```yaml
+polymarket:
+  assets: []
+  auto_markets:
+    - event_slug_prefix: btc-updown-5m
+      contract_horizon_secs: 300
+    - event_slug_prefix: btc-updown-15m
+      contract_horizon_secs: 900
+  gamma_api_url: https://gamma-api.polymarket.com
+  resolved_assets_path: logs/polymarket_resolved_assets_v1.json
+  discovery_refresh_secs: 15
+  latest_snapshot_interval_ms: 250
+  max_event_lag_ms: 5000
+  output_csv_path: logs/polymarket_probability_tape_v1.csv
+  latest_quotes_path: logs/polymarket_latest_quotes_v2.json
+  research_context_csv_path: logs/polymarket_research_context_v2.csv
+  max_research_quote_age_ms: 2000
+  high_probability_threshold: 0.65
+  research_join_enabled: true
+  record_depth_levels: false
+```
+
+然后启动：
+
+```bash
+cd /Users/dongqing/trading_system
+bash scripts/start_polymarket_probability.sh
+```
+
+也可以临时传入固定 token；传入后本次进程不会启用自动发现：
+
+```bash
+POLYMARKET_ASSET_IDS="YES_TOKEN_ID,NO_TOKEN_ID" \
+  bash scripts/start_polymarket_probability.sh
+```
+
+自动发现会同时订阅 Up/Down，并在窗口切换后刷新当前与下一期 token。解析结果原子写入 `logs/polymarket_resolved_assets_v1.json`。默认 `record_depth_levels: false`，只记录每个 outcome 的可成交 bid/ask、mid 和真实成交概率，避免深度档持续膨胀。需要研究 Polymarket 自身挂撤时才打开完整深度。
+
+使用一键研究启动器时，配置了 `auto_markets` 或固定 `asset_id`，且 `research_join_enabled: true`，会自动启动 Polymarket sidecar：
+
+```bash
+cd /Users/dongqing/trading_system
+bash scripts/start_clean_research.sh
+```
+
+每次成功登记的 Alpha 或成功写盘的盘口样本会按事件时间连接最近报价，并写入 `logs/polymarket_research_context_v2.csv`。连接严格要求报价不晚于样本且 `quote_age_ms <= 2000`；不满足时记录 `future_quote`、`stale_quote` 或 `no_quote`，概率字段留空。`quote_source` 会区分 `websocket` 与 `rest_midpoint`，该文件仅用于研究，不参与 live Alpha 决策。
+
+### XPA-10M 跨市场概率研究
+
+`XPA-10M` 按“Polymarket 共识 -> 内部公平概率偏差 -> 盘口持续确认 -> 研究指导”工作，只生成研究标签，不下单，也不修改现有 Live Alpha。5m/15m 方向合约会统一映射到 10 分钟；终值高于/低于目标价与期间触及目标价分开记录，目标价概率阶梯不单调时直接进入 `NoTrade`。
+
+极端共识不会自动触发反向指导。只有 Poly 的 10s/30s 概率变化均开始反转，且盘口 CVD、depth、价格影响持续同向，同时不存在吸收或追尾风险时，状态才会从 `DivergenceWatch` 升级为 `ContrarianConfirmed`。
+
+默认仅使用 XPA 自己已经结算的历史样本做校准，`seed_fair_from_alpha_history: false` 会阻止旧 Alpha CSV 参与冷启动。输出文件由 `cross_market_probability.signals_csv_path` 和 `pending_path` 配置。
+
+```bash
+bash scripts/start_clean_research.sh
+bash scripts/analyze_cross_market_probability.sh
+```
+
+报告按 `Calibrating`、`ConsensusFollow`、`DivergenceWatch`、`ContrarianConfirmed` 和 `NoTrade` 分组。只有实际给出 Long/Short 指导的及时结算样本才计算胜率与固定 `+0.8/-1` EV。
+
+研究表会区分 `Early5m/Partial5m/Late5m`、固定 10m token 的 `Direct10m/Partial10m/Late10m`，以及 `Early15m/Partial15m/TenMinuteOverlap15m/Late15m`。它同时记录合约剩余秒数、与 Alpha 600 秒结算的重合度、10s/30s 概率变化以及当时的 `flow_state/CVD/depth/VP/execution_grade`。只有高概率、方向一致、处于 `Early5m` 或固定 token 的 `Direct10m`，且盘口为严格延续确认时才标记 `PolyLiquidityConfirmed`；15m 自动合约只作为研究上下文，不会冒充 10m 确认。
+
+截至当前官方 Gamma 系列可验证的是 BTC 5m 和 15m，10m slug 不存在，因此默认不会虚构 10m 市场。若以后官方上线 10m，可在确认 slug 与结算规则后再加入自动系列。
+
+合约价格表示该 outcome 的市场隐含结算概率，不等同于 BTC 在周期内曾经触及某个价格的概率，除非合约本身就是按触达条件结算。
+
 ## 纸面测试怎么结算
 
 当实时 Alpha 命中并显示时，系统会登记一条纸面样本：
@@ -397,6 +469,10 @@ cargo run --release -- alpha-context-edge \
 重新分组；它包含被盘口阻断的 shadow 样本，不等同于纸盘登记样本。实时扫描顺序是：盘口先验分类
 （`Normal`、`Shock`、`Absorption`、`Vacuum`、`Exhausted`、`SpoofChurn`）→ 策略分析 → 10 分钟结算。
 旧的 `v2` 文件保留为历史数据，不与新运行样本混合。
+
+正式 Alpha 胜率和期望先按规则与方向生成 `600s` 事件簇，再按事件首次上下文分组，与 10 分钟结算周期保持一致；原始 CSV 行是审计观察，
+不能直接当作独立交易次数。`MSR-REV-LONG` 在已有同方向样本等待结算期间不会重复登记。探索更短的
+微观状态持续时间时仍可显式传入 `--cluster-gap-sec`，但该结果不得作为正式交易胜率。
 
 盘口 Edge 报表不会把连续快照直接当成独立交易：原始 CSV 继续保留用于审计和回放，正式条件 EV、基准 EV、胜率使用事件簇代表行；默认连续事件簇间隔为 15 秒，可显式调整：
 

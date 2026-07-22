@@ -111,6 +111,13 @@ pub(super) fn isolated_test_config(test_name: &str) -> Config {
         output("logs/microstructure_state_samples_v3.csv");
     config.alert.depth_behavior_windows_csv_path = output("logs/depth_behavior_windows_v3.csv");
     config.alert.microstructure_markouts_csv_path = output("logs/microstructure_markouts_v3.csv");
+    config.cross_market_probability.enabled = false;
+    config.cross_market_probability.signals_csv_path =
+        output("logs/cross_market_probability_signals_v1.csv");
+    config.cross_market_probability.pending_path =
+        output("logs/cross_market_probability_pending_v1.json");
+    config.polymarket.latest_quotes_path = output("logs/polymarket_probability_quotes_v1.json");
+    config.polymarket.resolved_assets_path = output("logs/polymarket_probability_assets_v1.json");
     config
 }
 
@@ -372,6 +379,10 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         super::super::alpha_context_samples::AlphaContextSampleCollector::new(&config);
     let microstructure_sample_collector =
         microstructure_samples::MicrostructureSampleCollector::new(&config);
+    let polymarket_research_context =
+        super::super::polymarket_context::PolymarketResearchContextCollector::new(&config);
+    let cross_market_probability =
+        super::super::cross_market_probability::CrossMarketProbabilityCollector::new(&config);
     App {
         runtime_recorder,
         config,
@@ -396,9 +407,13 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         last_idle_display_minute: None,
         pending_alpha_paper_settlements: Vec::new(),
         alpha_registration_ready_since,
+        storage_maintenance: None,
+        storage_maintenance_task: None,
         alpha_event_tape,
         alpha_context_samples,
         microstructure_sample_collector,
+        polymarket_research_context,
+        cross_market_probability,
         alpha_paper_settled: 0,
         alpha_paper_wins: 0,
         latest_estimated_liquidation_map: None,

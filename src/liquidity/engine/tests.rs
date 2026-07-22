@@ -1,0 +1,503 @@
+use super::{LiquidityEngineSnapshot, PinnedHighSignal, build_api_events, update_pinned_signal};
+use crate::config::Config;
+use crate::liquidity::{
+    domain::types::{
+        AbsorptionSignal, CurrentPriceSource, DataConfidence, DepthPressure, LiquidityMap,
+        LiquiditySide, LiquiditySource, LiquidityStatus, MonitorSnapshot, OrderBookStatus,
+        SpoofRisk, WallEventSummary, WallQuality,
+    },
+    service::contracts::{
+        FeedLatencySnapshot, HighSignalDisplayMode, HighSignalSnapshot, HighSignalType,
+        LiquidityApiEventPayloadV1, LiquidityEventKind, LiquidityFeedKind,
+        LiquidityLatencySnapshot, MarketClockSnapshot,
+    },
+};
+use chrono::{Duration, Utc};
+use std::time::Duration as StdDuration;
+
+fn base_map() -> LiquidityMap {
+    LiquidityMap {
+        status: LiquidityStatus::Ready,
+        orderbook_status: OrderBookStatus::Ready,
+        current_price: 100_000.0,
+        current_price_source: CurrentPriceSource::AggTradeLast,
+        range_high: Some(100_100.0),
+        range_low: Some(99_900.0),
+        window_open: 100_000.0,
+        window_high: Some(100_080.0),
+        window_low: Some(99_960.0),
+        orderbook_summary: None,
+        above: Vec::new(),
+        below: Vec::new(),
+        structure_profiles: Vec::new(),
+        monitor: Some(MonitorSnapshot {
+            data_confidence: DataConfidence::High,
+            orderbook_age_ms: Some(100),
+            trade_flow: None,
+            tick_volume_profile: None,
+            volume_profiles: Vec::new(),
+            liquidation_flow: None,
+            estimated_liquidation_map: None,
+            retail_crowding: None,
+            depth_bands: Vec::new(),
+            depth_pressure: DepthPressure::Unavailable,
+            wall_events: Vec::new(),
+        }),
+    }
+}
+
+fn high_signal() -> HighSignalSnapshot {
+    HighSignalSnapshot {
+        signal_type: HighSignalType::AbovePressure,
+        signal_label: "上方压制".to_string(),
+        structure_price: 100_050.0,
+        distance_bps: 5.0,
+        strength: 80,
+        level_side: LiquiditySide::Above,
+        level_sources: vec![LiquiditySource::RangeHigh],
+        same_side_notional_5bps: 12_000_000.0,
+        opposite_side_notional_5bps: 3_000_000.0,
+        wall_notional: 5_000_000.0,
+        wall_quality: Some(WallQuality::Confirmed),
+        wall_persistence_secs: 35,
+        signal_price: 100_000.0,
+        captured_at: Utc::now(),
+        signal_age_ms: Some(0),
+        data_latency_ms: Some(80),
+        is_execution_grade: true,
+        message: "high signal".to_string(),
+    }
+}
+
+fn snapshot(map: LiquidityMap, high_signal: Option<HighSignalSnapshot>) -> LiquidityEngineSnapshot {
+    let now = Utc::now();
+    LiquidityEngineSnapshot {
+        generated_at: now,
+        symbol: "BTCUSDT".to_string(),
+        refresh_ms: 500,
+        map,
+        high_signal,
+        pinned_high_signal: None,
+        latency: LiquidityLatencySnapshot {
+            depth: None,
+            agg_trade: Some(FeedLatencySnapshot {
+                feed: LiquidityFeedKind::AggTrade,
+                exchange_event_time: Some(now - Duration::milliseconds(80)),
+                transaction_time: Some(now - Duration::milliseconds(85)),
+                local_received_at: Some(now - Duration::milliseconds(5)),
+                engine_processed_at: now,
+                emitted_at: now,
+                feed_latency_ms: Some(75),
+                engine_latency_ms: Some(5),
+                total_latency_ms: Some(80),
+            }),
+            book_ticker: None,
+            freshest: None,
+            max_total_latency_ms: Some(80),
+            max_orderbook_age_ms: Some(100),
+            is_execution_grade: true,
+        },
+        market_clock: MarketClockSnapshot {
+            latest_exchange_event_time: Some(now - Duration::milliseconds(80)),
+            latest_transaction_time: Some(now - Duration::milliseconds(85)),
+            latest_local_received_at: Some(now - Duration::milliseconds(5)),
+            engine_processed_at: now,
+            emitted_at: now,
+        },
+        signal_age_ms: Some(0),
+        is_execution_grade: true,
+        book_ticker: None,
+        recent_agg_trades: Vec::new(),
+    }
+}
+
+#[test]
+fn api_snapshot_contains_required_top_level_fields() {
+    let snapshot = snapshot(base_map(), Some(high_signal()));
+    let api = snapshot.to_api_snapshot();
+
+    assert_eq!(api.schema_version, "v1");
+    assert_eq!(api.symbol, "BTCUSDT");
+    assert_eq!(api.refresh_ms, 500);
+    assert_eq!(api.snapshot.orderbook_status, OrderBookStatus::Ready);
+    assert_eq!(api.snapshot.data_confidence, DataConfidence::High);
+    assert!(api.snapshot.latency.is_execution_grade);
+    assert!(
+        api.snapshot
+            .market_clock
+            .latest_exchange_event_time
+            .is_some()
+    );
+    assert_eq!(api.snapshot.signal_age_ms, Some(0));
+    assert!(api.snapshot.is_execution_grade);
+    assert!(api.snapshot.high_signal.is_some());
+    assert_eq!(
+        api.snapshot.high_signal_display_mode,
+        HighSignalDisplayMode::Live
+    );
+    assert!(api.snapshot.pinned_high_signal.is_none());
+}
+
+#[test]
+fn api_snapshot_marks_slow_data_as_not_execution_grade() {
+    let mut snapshot = snapshot(base_map(), None);
+    snapshot.latency.is_execution_grade = false;
+    snapshot.latency.max_total_latency_ms = Some(900);
+    snapshot.is_execution_grade = false;
+    snapshot.signal_age_ms = None;
+    let api = snapshot.to_api_snapshot();
+
+    assert!(!api.snapshot.latency.is_execution_grade);
+    assert!(!api.snapshot.is_execution_grade);
+    assert_eq!(api.snapshot.high_signal, None);
+    assert_eq!(
+        api.snapshot.high_signal_display_mode,
+        HighSignalDisplayMode::None
+    );
+    assert_eq!(api.snapshot.latency.max_total_latency_ms, Some(900));
+}
+
+#[test]
+fn non_execution_grade_latency_does_not_clear_pinned_high_display_snapshot() {
+    let api_snapshot = high_signal();
+    let mut pinned = Some(PinnedHighSignal {
+        signal_type: api_snapshot.signal_type,
+        message: api_snapshot.message.clone(),
+        snapshot_map: base_map(),
+        api_snapshot,
+    });
+    let mut slow_latency = snapshot(base_map(), None).latency;
+    slow_latency.is_execution_grade = false;
+    slow_latency.max_total_latency_ms = Some(900);
+
+    update_pinned_signal(
+        &Config::default(),
+        &mut pinned,
+        &base_map(),
+        &slow_latency,
+        Utc::now(),
+    );
+
+    assert!(
+        pinned.is_some(),
+        "LOW/STALE latency must not erase the terminal HIGH detail snapshot"
+    );
+}
+
+#[test]
+fn initial_watch_events_start_with_snapshot_updated_and_high_signal_changed() {
+    let current = snapshot(base_map(), Some(high_signal()));
+    let events = build_api_events(None, &current);
+
+    assert_eq!(events[0].kind, LiquidityEventKind::SnapshotUpdated);
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == LiquidityEventKind::HighSignalChanged)
+    );
+}
+
+#[test]
+fn emits_orderbook_status_and_wall_quality_changes_only_when_diff_detected() {
+    let mut previous_map = base_map();
+    previous_map.orderbook_status = OrderBookStatus::Ready;
+    previous_map
+        .monitor
+        .as_mut()
+        .expect("monitor")
+        .wall_events
+        .push(WallEventSummary {
+            price: 100_020.0,
+            side: LiquiditySide::Above,
+            notional_usdt: 8_000_000.0,
+            persistence_secs: 10,
+            reliable: false,
+            quality: WallQuality::Weak,
+            spoof_risk: SpoofRisk::Medium,
+            absorption_signal: AbsorptionSignal::None,
+            spoof_score: 20,
+            absorption_score: 0,
+            trade_confirmation_qty: 0.0,
+            refill_ratio: 0.0,
+            reasons: vec!["初始墙".to_string()],
+        });
+
+    let mut current_map = previous_map.clone();
+    current_map.orderbook_status = OrderBookStatus::Stale;
+    current_map
+        .monitor
+        .as_mut()
+        .expect("monitor")
+        .data_confidence = DataConfidence::Low;
+    current_map.monitor.as_mut().expect("monitor").wall_events[0].quality = WallQuality::Absorbing;
+    current_map.monitor.as_mut().expect("monitor").wall_events[0].absorption_signal =
+        AbsorptionSignal::Strong;
+
+    let previous = snapshot(previous_map, None);
+    let current = snapshot(current_map, None);
+    let events = build_api_events(Some(&previous), &current);
+
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == LiquidityEventKind::OrderbookStatusChanged)
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == LiquidityEventKind::WallQualityChanged)
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == LiquidityEventKind::LatencyUpdated)
+    );
+
+    let wall_event = events
+        .iter()
+        .find(|event| event.kind == LiquidityEventKind::WallQualityChanged)
+        .expect("wall change");
+    match &wall_event.payload {
+        LiquidityApiEventPayloadV1::WallQualityChanged { change } => {
+            assert_eq!(change.current.quality, WallQuality::Absorbing);
+        }
+        _ => panic!("expected wall quality change payload"),
+    }
+}
+
+#[test]
+fn emits_execution_signal_invalidated_when_latency_gate_blocks_previous_high() {
+    let previous = snapshot(base_map(), Some(high_signal()));
+    let mut current = snapshot(base_map(), None);
+    current.latency.is_execution_grade = false;
+    current.is_execution_grade = false;
+    current.latency.max_total_latency_ms = Some(900);
+
+    let events = build_api_events(Some(&previous), &current);
+
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == LiquidityEventKind::ExecutionSignalInvalidated)
+    );
+}
+
+#[test]
+fn depth_resync_delay_uses_capped_exponential_backoff() {
+    assert_eq!(super::depth_resync_delay_for_failure(0), StdDuration::ZERO);
+    assert_eq!(
+        super::depth_resync_delay_for_failure(1),
+        StdDuration::from_secs(1)
+    );
+    assert_eq!(
+        super::depth_resync_delay_for_failure(2),
+        StdDuration::from_secs(2)
+    );
+    assert_eq!(
+        super::depth_resync_delay_for_failure(3),
+        StdDuration::from_secs(5)
+    );
+    assert_eq!(
+        super::depth_resync_delay_for_failure(4),
+        StdDuration::from_secs(5)
+    );
+    assert_eq!(
+        super::depth_resync_delay_for_failure(20),
+        StdDuration::from_secs(5)
+    );
+}
+
+#[test]
+fn book_ticker_rest_fallback_timeout_uses_network_tolerant_config() {
+    let config = crate::config::Config::default();
+
+    assert_eq!(
+        super::book_ticker_rest_fallback_timeout(&config),
+        StdDuration::from_millis(3_000)
+    );
+}
+
+#[test]
+fn agg_trade_rest_fallback_timeout_uses_network_tolerant_config() {
+    let config = crate::config::Config::default();
+
+    assert_eq!(
+        super::agg_trade_rest_fallback_timeout(&config),
+        StdDuration::from_millis(3_000)
+    );
+}
+
+#[test]
+fn depth_delta_tape_rows_use_recent_trades_to_split_execute_and_cancel() {
+    let now = Utc::now();
+    let mut trades = crate::buffer::rolling::RollingBuffer::new(16);
+    trades.push(crate::liquidity::monitor::AggTradeSample {
+        aggregate_trade_id: None,
+        ts: now - chrono::Duration::milliseconds(200),
+        price: 100.0,
+        quantity: 1.5,
+        aggressive_buy: false,
+        exchange_event_time: Some(now - chrono::Duration::milliseconds(200)),
+        transaction_time: Some(now - chrono::Duration::milliseconds(200)),
+        local_received_at: now - chrono::Duration::milliseconds(200),
+    });
+
+    let rows = super::build_depth_delta_tape_rows(
+        now.timestamp_millis(),
+        &crate::liquidity::microstructure::DepthDeltaTapeMetadata {
+            schema_version: "depth.v3".to_string(),
+            observation_id: "depth:BTCUSDT:2".to_string(),
+            symbol: "BTCUSDT".to_string(),
+            exchange_event_time_ms: Some(now.timestamp_millis()),
+            transaction_time_ms: Some(now.timestamp_millis()),
+            received_time_ms: now.timestamp_millis(),
+            first_update_id: 2,
+            final_update_id: 2,
+            previous_final_update_id: Some(1),
+        },
+        &[crate::liquidity::orderbook::OrderBookLevel {
+            price: 100.0,
+            quantity: 10.0,
+        }],
+        &[],
+        &[crate::liquidity::orderbook::OrderBookLevel {
+            price: 100.0,
+            quantity: 6.0,
+        }],
+        &[],
+        &trades,
+        now - chrono::Duration::seconds(1),
+        now,
+    );
+
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].behavior, "BidPullingWithExecution");
+    assert_eq!(rows[0].execute_qty_est, 1.5);
+    assert_eq!(rows[0].cancel_qty_est, 2.5);
+    assert_eq!(rows[0].schema_version, "depth.v3");
+    assert_eq!(rows[0].observation_id, "depth:BTCUSDT:2");
+    assert_eq!(rows[0].first_update_id, 2);
+    assert_eq!(rows[0].final_update_id, 2);
+    assert_eq!(rows[0].previous_final_update_id, Some(1));
+}
+
+#[test]
+fn agg_trade_websocket_idle_timeout_is_not_the_execution_latency_gate() {
+    let config = crate::config::Config::default();
+
+    assert_eq!(
+        super::agg_trade_websocket_idle_timeout(&config),
+        StdDuration::from_secs(30)
+    );
+    assert_eq!(config.liquidity.max_signal_latency_ms, 2_000);
+}
+
+#[test]
+fn liquidity_websocket_idle_timeouts_are_not_the_execution_latency_gate() {
+    let config = crate::config::Config::default();
+
+    assert_eq!(
+        super::depth_websocket_idle_timeout(&config),
+        StdDuration::from_secs(30)
+    );
+    assert_eq!(
+        super::book_ticker_websocket_idle_timeout(&config),
+        StdDuration::from_secs(30)
+    );
+    assert_eq!(config.liquidity.max_signal_latency_ms, 2_000);
+}
+
+#[test]
+fn rest_fallback_trigger_uses_feed_idle_timeout_not_execution_latency_gate() {
+    let config = crate::config::Config::default();
+    let now = Utc::now();
+    let recent_trade = crate::liquidity::monitor::AggTradeSample {
+        aggregate_trade_id: None,
+        ts: now - Duration::seconds(3),
+        price: 100.0,
+        quantity: 1.0,
+        aggressive_buy: true,
+        exchange_event_time: Some(now - Duration::seconds(3)),
+        transaction_time: Some(now - Duration::seconds(3)),
+        local_received_at: now - Duration::seconds(3),
+    };
+    let stale_trade = crate::liquidity::monitor::AggTradeSample {
+        local_received_at: now - Duration::seconds(31),
+        ..recent_trade.clone()
+    };
+    let recent_book_ticker = crate::exchange::binance_ws::BookTickerEvent {
+        event_time: now.timestamp_millis(),
+        transaction_time: now.timestamp_millis(),
+        update_id: 1,
+        symbol: "BTCUSDT".to_string(),
+        bid_price: "100.0".to_string(),
+        bid_qty: "1.0".to_string(),
+        ask_price: "100.1".to_string(),
+        ask_qty: "1.0".to_string(),
+        local_received_at: now - Duration::seconds(3),
+    };
+    let stale_book_ticker = crate::exchange::binance_ws::BookTickerEvent {
+        local_received_at: now - Duration::seconds(31),
+        ..recent_book_ticker.clone()
+    };
+
+    assert!(!super::agg_trade_needs_rest_fallback(
+        &config,
+        Some(&recent_trade),
+        now
+    ));
+    assert!(super::agg_trade_needs_rest_fallback(
+        &config,
+        Some(&stale_trade),
+        now
+    ));
+    assert!(!super::book_ticker_needs_rest_fallback(
+        &config,
+        Some(&recent_book_ticker),
+        now
+    ));
+    assert!(super::book_ticker_needs_rest_fallback(
+        &config,
+        Some(&stale_book_ticker),
+        now
+    ));
+}
+
+#[test]
+fn rest_fallback_retry_delay_backs_off_and_cools_down_rate_limits() {
+    assert_eq!(
+        super::rest_fallback_retry_delay_for_failures(0),
+        StdDuration::from_secs(1)
+    );
+    assert_eq!(
+        super::rest_fallback_retry_delay_for_failures(1),
+        StdDuration::from_secs(5)
+    );
+    assert_eq!(
+        super::rest_fallback_retry_delay_for_failures(2),
+        StdDuration::from_secs(15)
+    );
+    assert_eq!(
+        super::rest_fallback_retry_delay_after_error(
+            "agg trade REST fallback failed: HTTP status client error (429 Too Many Requests)",
+            1,
+        ),
+        StdDuration::from_secs(60)
+    );
+    assert_eq!(
+        super::rest_fallback_retry_delay_after_error(
+            "open interest request failed: HTTP status client error (418 I'm a teapot)",
+            1,
+        ),
+        StdDuration::from_secs(60)
+    );
+}
+
+#[test]
+fn liquidity_book_ticker_uses_public_routed_endpoint() {
+    let urls = super::build_liquidity_stream_urls(&crate::config::Config::default());
+
+    assert!(urls.trade.contains("/market/stream?"));
+    assert!(urls.book_ticker.contains("/public/ws/"));
+    assert!(urls.book_ticker.contains("btcusdt@bookTicker"));
+}

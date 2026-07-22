@@ -9,7 +9,7 @@ use super::{
     display::{
         cn_direction, format_estimated_liquidation_map_compact, format_liquidation_flow_compact,
         format_local_time, format_local_time_ms, format_volume_profiles_compact,
-        optional_i64_label,
+        optional_i64_label, style_terminal_pulse, terminal_effects_enabled,
     },
     logging::{env_flag_enabled, join_text, to_json_string},
     paper_csv::{AlphaPaperSettlementCsvRow, append_alpha_paper_settlement_csv},
@@ -143,17 +143,13 @@ pub(super) fn persist_pending_alpha_paper_settlements(
     samples: &[PendingAlphaPaperSettlement],
 ) -> anyhow::Result<()> {
     let path = pending_alpha_paper_settlements_path(config);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     if samples.is_empty() {
         if path.exists() {
             std::fs::remove_file(path)?;
         }
         return Ok(());
     }
-    std::fs::write(path, serde_json::to_string_pretty(samples)?)?;
-    Ok(())
+    crate::storage::atomic_json::write_pretty(&path, samples)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -334,13 +330,18 @@ pub(super) fn format_alpha_paper_terminal_settlement(
     win_rate: f64,
     settle_time: &str,
 ) -> String {
+    let header = match outcome.to_ascii_uppercase().as_str() {
+        "WIN" => "[结算WIN][纸盘]",
+        "LOSS" => "[结算LOSS][纸盘]",
+        _ => "[观察结算][纸盘]",
+    };
     let loss = if loss_category == "-" {
         String::new()
     } else {
         format!(" | 分类={loss_category}")
     };
     format!(
-        "[纸面结算] {settle_time} | {alpha} {direction} | {outcome} | 入场={entry_price:.2} | 结算={settle_price:.2} | 收益={return_bps:+.1}bps | MFE={mfe_bps:+.1}bps | MAE={mae_bps:+.1}bps{loss} | 累计={wins}/{settled} | 胜率={:.1}%",
+        "{header} {settle_time} | {alpha} {direction} | {outcome} | 入场={entry_price:.2} | 结算={settle_price:.2} | 收益={return_bps:+.1}bps | MFE={mfe_bps:+.1}bps | MAE={mae_bps:+.1}bps{loss} | 累计={wins}/{settled} | 胜率={:.1}%",
         win_rate * 100.0
     )
 }
@@ -713,7 +714,10 @@ impl App {
         }
         if self.quiet_startup {
             for line in terminal_settlements {
-                println!("{line}");
+                println!(
+                    "{}",
+                    style_terminal_pulse(&line, terminal_effects_enabled())
+                );
             }
         }
         Ok(())

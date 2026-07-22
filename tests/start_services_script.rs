@@ -49,12 +49,30 @@ fn startup_scripts_wire_state_logos_at_runtime_boundaries() {
     let paper = fs::read_to_string("scripts/start_alpha_paper_test.sh").unwrap();
     let display = fs::read_to_string("scripts/start_strategy_display.sh").unwrap();
     let edge = fs::read_to_string("scripts/watch_microstructure_edge.sh").unwrap();
-    assert!(services.contains("ui_logo startup"));
-    assert!(services.contains("ui_logo live"));
+    assert!(services.contains("ui_session_header"));
+    assert!(services.contains("ui_panel \"LIQUIDITY\""));
+    assert!(services.contains("ui_panel \"ALPHA\""));
     assert!(fast.contains("ui_logo startup"));
     assert!(paper.contains("ui_logo paper"));
     assert!(display.contains("ui_logo startup"));
     assert!(edge.contains("ui_logo research"));
+}
+
+#[test]
+fn clean_research_launcher_composes_one_service_panel_dashboard() {
+    let clean = fs::read_to_string("scripts/start_clean_research.sh").unwrap();
+    let services = fs::read_to_string("scripts/start_services.sh").unwrap();
+    let polymarket = fs::read_to_string("scripts/start_polymarket_probability.sh").unwrap();
+
+    assert!(clean.contains("ui_session_header \"RESEARCH SESSION\""));
+    assert!(clean.contains("export BTC_ALPHA_PARENT_SESSION=1"));
+    assert!(clean.contains("ui_panel \"POLYMARKET\""));
+    assert!(services.contains("ui_panel \"LIQUIDITY\""));
+    assert!(services.contains("ui_panel \"ALPHA\""));
+    assert!(services.contains("ui_panel \"STORAGE\""));
+    assert!(polymarket.contains("BTC_ALPHA_PARENT_SESSION"));
+    assert!(!clean.contains("ui_logo startup"));
+    assert!(clean.contains("BTCUSDT PERPETUAL | research runtime"));
 }
 
 #[test]
@@ -73,6 +91,31 @@ fn research_session_script_has_reuse_and_cleanup_controls() {
     assert!(script.contains("SLOT_HOURS"));
     assert!(script.contains("MIN_SAMPLES"));
     assert!(script.contains("watch_microstructure_edge.sh"));
+}
+
+#[test]
+fn all_strategy_research_launcher_runs_orderbook_alpha_and_forward_edge_watchers() {
+    let path = "scripts/start_all_strategy_research.sh";
+    let status = Command::new("bash")
+        .args(["-n", path])
+        .status()
+        .expect("all-strategy research launcher should parse");
+    assert!(status.success());
+
+    let script = fs::read_to_string(path).expect("all-strategy launcher should exist");
+    assert!(script.contains("start_research_supervised.sh"));
+    assert!(script.contains("test_alpha_strategies.sh"));
+    assert!(script.contains("SELECTED_ONLY=0"));
+    assert!(script.contains("watch_microstructure_edge.sh"));
+    assert!(script.contains("WINDOW_HOURS=2"));
+    assert!(script.contains("SLOT_HOURS=2"));
+    assert!(script.contains("SUPERVISOR_STATUS_FILE"));
+    assert!(script.contains("\"state\":\"running\""));
+    assert!(script.contains("OLD_LISTENER_PID"));
+    assert!(script.contains("NEW_LISTENER_PID"));
+    assert!(script.contains("trap cleanup"));
+    assert!(script.contains("DISCOVERY + FROZEN VALIDATION"));
+    assert!(script.contains("Paper/Live unchanged"));
 }
 
 #[test]
@@ -100,12 +143,27 @@ fn clean_research_launcher_scopes_cleanup_and_targets_v3_data() {
     assert!(script.contains("-d cwd"));
     assert!(script.contains("trading_s"));
     assert!(script.contains("target/(debug|release)/trading_system"));
-    assert!(script.contains("alpha_context_markouts_v3.csv"));
     assert!(script.contains("scripts/start_services.sh"));
-    assert!(script.contains("exec"));
+    assert!(script.contains("polymarket-probability"));
+    assert!(script.contains("POLYMARKET_PID"));
+    assert!(script.contains("trap cleanup"));
+    assert!(script.contains("research_join_enabled"));
+    assert!(script.contains("asset_id"));
+    assert!(script.contains("event_slug_prefix"));
     assert!(script.contains(r#"VERBOSE="${VERBOSE:-0}""#));
     assert!(script.contains(r"if ((${#EXTRA_ARGS[@]} > 0)); then"));
     assert!(script.contains(r#"service_args+=("${EXTRA_ARGS[@]}")"#));
+}
+
+#[test]
+fn clean_research_launcher_detects_dash_prefixed_polymarket_auto_markets() {
+    let script = fs::read_to_string("scripts/start_clean_research.sh")
+        .expect("clean research launcher should exist");
+
+    assert!(
+        script.contains("^[[:space:]]+-?[[:space:]]*event_slug_prefix:[[:space:]]*[^[:space:]#]+"),
+        "launcher must recognize YAML list entries such as '- event_slug_prefix:'"
+    );
 }
 
 #[test]
@@ -176,8 +234,11 @@ fn start_services_script_prints_current_module_data() {
     assert!(script.contains("多窗口盘口CSV"));
     assert!(script.contains("DepthDelta盘口CSV"));
     assert!(script.contains("ShadowQueue盘口CSV"));
-    assert!(script.contains("snapshot摘要"));
-    assert!(script.contains("[记录] 纸面="));
+    assert!(script.contains("ui_panel \"LIQUIDITY\""));
+    assert!(script.contains("ui_panel \"STORAGE\""));
+    assert!(script.contains("Paper "));
+    assert!(script.contains("Alpha context "));
+    assert!(script.contains("Markouts  $(ui_repo_path"));
     assert!(!script.contains("tail -n 5 \"$paper_csv\""));
 }
 
@@ -239,6 +300,19 @@ fn microstructure_edge_watch_script_has_valid_syntax_and_window_defaults() {
     assert!(script.contains("--output-json"));
     assert!(script.contains("gzip -f \"$output_json\""));
     assert!(script.contains("prune_compressed_reports"));
+    assert!(script.contains("microstructure-freeze-update"));
+    assert!(script.contains("FREEZE_STATE_PATH="));
+    assert!(script.contains("FROZEN_OUTPUT_DIR="));
+    assert!(script.contains("FROZEN_REPORT_BUDGET_BYTES="));
+    assert!(script.contains("gzip -f \"$frozen_output_json\""));
+    assert!(script.contains("prune_frozen_reports"));
+    assert!(script.contains("if cargo run --quiet -- microstructure-freeze-update"));
+    assert!(
+        script.contains("[freeze][warn] validation update failed; discovery watcher continues")
+    );
+    assert!(
+        script.contains("[freeze][warn] report compression failed; discovery watcher continues")
+    );
     assert!(!script.contains("--recent-hours"));
     assert!(!script.contains("--window-hours"));
 }
@@ -381,12 +455,54 @@ fn terminal_ui_respects_plain_text_and_forced_color_modes() {
 }
 
 #[test]
+fn terminal_ui_renders_service_panel_with_plain_text_fallback() {
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; NO_COLOR=1 ui_panel LIQUIDITY ready '127.0.0.1:8787' 'price 62841.6 | latency 1070ms' 'depth warming | confidence High'",
+        ])
+        .output()
+        .expect("service panel should run");
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).expect("service panel utf8");
+    assert!(text.contains("+-- LIQUIDITY"));
+    assert!(text.contains("[READY] 127.0.0.1:8787"));
+    assert!(text.contains("price 62841.6 | latency 1070ms"));
+    assert!(text.contains("depth warming | confidence High"));
+    assert!(
+        text.ends_with("+------------------------------------------------------------------+\n")
+    );
+    assert!(!text.contains('\u{1b}'));
+}
+
+#[test]
+fn terminal_ui_renders_one_session_header_and_repository_relative_paths() {
+    let output = Command::new("bash")
+        .env("BTC_ALPHA_ROOT", "/Users/dongqing/trading_system")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; NO_COLOR=1 ui_session_header 'RESEARCH SESSION' 'BTCUSDT PERPETUAL | dry-run | config.yaml'; ui_repo_path '/Users/dongqing/trading_system/logs/alpha_context_markouts_v3.csv'",
+        ])
+        .output()
+        .expect("session header should run");
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).expect("session header utf8");
+    assert_eq!(text.matches("BTC ALPHA").count(), 1);
+    assert!(text.contains("RESEARCH SESSION"));
+    assert!(text.contains("BTCUSDT PERPETUAL | dry-run | config.yaml"));
+    assert!(text.ends_with("logs/alpha_context_markouts_v3.csv"));
+    assert!(!text.contains("/Users/dongqing/trading_system/logs"));
+}
+
+#[test]
 fn default_startup_uses_compact_data_and_record_summaries() {
     let script = fs::read_to_string("scripts/start_services.sh")
         .expect("scripts/start_services.sh should exist");
 
-    assert!(script.contains("[数据] 盘口="));
-    assert!(script.contains("[记录] 纸面="));
+    assert!(script.contains("ui_panel \"LIQUIDITY\""));
+    assert!(script.contains("ui_panel \"STORAGE\""));
+    assert!(!script.contains("[数据] 盘口="));
+    assert!(!script.contains("[记录] 纸面="));
     assert!(script.contains("if [[ \"$VERBOSE\" == \"1\" ]]"));
 }
 

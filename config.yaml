@@ -56,6 +56,7 @@ alpha:
   paper:
     - R2S-ST-FAR
     - S2C-SHORT-OI-DEPTH-CVD
+    - MSR-REV-LONG
   research:
     - E3R-LONG
     - E3R-SHORT
@@ -83,6 +84,10 @@ alpha:
       min_liquidity_score: 60
     S2C-SHORT-OI-DEPTH-CVD:
       risk_bps: 20
+      max_hold_minutes: 10
+      min_liquidity_score: 60
+    MSR-REV-LONG:
+      risk_bps: 10
       max_hold_minutes: 10
       min_liquidity_score: 60
 governance:
@@ -118,6 +123,64 @@ research_outputs:
   three_state_backtest_report_template: artifacts/research_runs/three_state_backtest_{timestamp}.json.gz
   forward_edge_report_template: artifacts/research_runs/microstructure_edge_forward_{window_start}_{window_end}.json
   forward_edge_state_path: artifacts/research_runs/microstructure_edge_forward.state
+polymarket:
+  websocket_url: wss://ws-subscriptions-clob.polymarket.com/ws/market
+  assets: []
+  auto_markets:
+    - event_slug_prefix: btc-updown-5m
+      contract_horizon_secs: 300
+    - event_slug_prefix: btc-updown-15m
+      contract_horizon_secs: 900
+  target_discovery_enabled: true
+  target_search_query: Bitcoin
+  target_discovery_limit: 16
+  target_max_expiry_secs: 86400
+  gamma_api_url: https://gamma-api.polymarket.com
+  clob_api_url: https://clob.polymarket.com
+  resolved_assets_path: logs/polymarket_resolved_assets_v1.json
+  discovery_refresh_secs: 15
+  latest_snapshot_interval_ms: 250
+  max_event_lag_ms: 5000
+  rest_midpoint_interval_ms: 1000
+  rest_timeout_ms: 3000
+  rest_batch_initial_size: 8
+  rest_batch_min_size: 4
+  rest_batch_max_size: 12
+  rest_max_concurrency: 2
+  rest_next_interval_ms: 3000
+  rest_target_interval_ms: 7500
+  rest_ws_fresh_ms: 1500
+  rest_degraded_latency_ms: 2000
+  rest_recovery_successes: 5
+  output_csv_path: logs/polymarket_probability_tape_v1.csv
+  latest_quotes_path: logs/polymarket_latest_quotes_v2.json
+  research_context_csv_path: logs/polymarket_research_context_v2.csv
+  max_research_quote_age_ms: 2000
+  high_probability_threshold: 0.65
+  research_join_enabled: true
+  record_depth_levels: false
+  idle_timeout_ms: 30000
+  reconnect_initial_secs: 1
+  reconnect_max_secs: 30
+cross_market_probability:
+  enabled: true
+  live_enabled: false
+  horizon_secs: 600
+  signals_csv_path: logs/cross_market_probability_signals_v1.csv
+  pending_path: logs/cross_market_probability_pending_v1.json
+  seed_fair_from_alpha_history: false
+  min_fair_independent_samples: 80
+  min_consensus_independent_samples: 80
+  fair_prior_strength: 12.0
+  consensus_prior_strength: 12.0
+  probability_bin_width: 0.10
+  min_fair_probability: 0.60
+  min_edge: 0.05
+  min_expectancy_r: 0.08
+  extreme_probability: 0.95
+  max_quote_age_ms: 2000
+  max_spread: 0.05
+  max_markout_lag_ms: 5000
 storage:
   max_file_bytes: 268435456
   max_archives: 4
@@ -131,6 +194,53 @@ microstructure_samples:
   depth_delta_tape_max_archives: 4
   markout_horizons_secs: [30, 60, 180, 300, 600]
   max_markout_lag_ms: 5000
+  pending_checkpoint_interval_secs: 30
+  pending_checkpoint_max_mutations: 100
+microstructure_freeze:
+  enabled: true
+  state_path: logs/frozen_microstructure_validation_v2.json
+  report_template: artifacts/research_runs/frozen_validation/frozen_validation_{timestamp}.json
+  max_active_candidates: 20
+  auto_register_paper: false
+  auto_register_live: false
+  nomination:
+    min_windows: 3
+    min_blocks: 20
+    min_samples: 50
+    min_positive_ev_window_ratio: 0.5
+    min_positive_edge_window_ratio: 0.6666666667
+    min_condition_ev_r: 0.0
+    min_edge_vs_baseline_r: 0.0
+    require_positive_ci_lower: false
+  review:
+    min_windows: 30
+    min_blocks: 200
+    min_samples: 500
+    min_positive_ev_window_ratio: 0.7
+    min_positive_edge_window_ratio: 0.75
+    min_condition_ev_r: 0.08
+    min_edge_vs_baseline_r: 0.1
+    require_positive_ci_lower: true
+  rejection:
+    enabled: true
+    min_observed_windows: 30
+    max_edge_ci_upper_r: 0.0
+    max_edge_vs_baseline_r: 0.0
+    max_positive_edge_window_ratio: 0.25
+  candidates:
+    - id: MS-CANDIDATE-001
+      version: 1
+      schema_version: microstructure.v3
+      feature_version: flow6w-depth-v1
+      cluster_gap_sec: 15
+      flow_state: ImpulseOnly
+      cvd_trend: Up
+      depth_pressure: SellStrengthening
+      trade_side: FollowCvd
+      vp_10m_position: InsideValueArea
+      horizon_sec: 600
+      payout_r: 0.8
+      frozen_at: 2026-07-21T03:28:40Z
 liquidity:
   depth_speed: 100ms
   max_signal_latency_ms: 2000

@@ -1,7 +1,15 @@
 use std::{
+    collections::HashMap,
     fs::OpenOptions,
-    io::Write,
+    io::{BufWriter, Write},
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel},
+    },
+    thread::JoinHandle,
+    time::Duration,
 };
 
 use chrono::{DateTime, Utc};
@@ -13,7 +21,7 @@ use crate::{
     exchange::binance_ws::MarketStreamMessage,
     replay::{ReplayEventEnvelope, ReplayEventType},
     slo::FeedObservation,
-    storage::{StorageRetention, rotate_compressed_if_needed},
+    storage::{StorageMaintenance, StorageRetention, rotate_compressed_if_needed},
 };
 
 use super::oi::OiRefreshOutcome;
@@ -23,6 +31,34 @@ pub(super) struct RuntimeRecorder {
     slo_dir: PathBuf,
     sequence: u64,
     retention: StorageRetention,
+    writer: Option<RuntimeRecorderWriter>,
+}
+
+const RUNTIME_RECORDER_QUEUE_CAPACITY: usize = 8_192;
+const RUNTIME_RECORDER_BATCH_LINES: usize = 1_024;
+const RUNTIME_RECORDER_FLUSH_INTERVAL: Duration = Duration::from_millis(250);
+
+struct RuntimeRecorderWriter {
+    tx: SyncSender<RuntimeRecorderCommand>,
+    worker: Option<JoinHandle<()>>,
+    dropped_lines: Arc<AtomicU64>,
+}
+
+enum RuntimeRecorderCommand {
+    Line(RuntimeRecorderLine),
+    Shutdown(std::sync::mpsc::Sender<Result<(), String>>),
+}
+
+struct RuntimeRecorderLine {
+    path: PathBuf,
+    line: String,
+}
+
+struct RuntimeRecorderWriterConfig {
+    retention: StorageRetention,
+    maintenance: StorageMaintenance,
+    budget_bytes: u64,
+    slo_dir: PathBuf,
 }
 
 impl RuntimeRecorder {
@@ -35,7 +71,33 @@ impl RuntimeRecorder {
                 max_file_bytes: config.storage.max_file_bytes,
                 max_archives: config.storage.max_archives,
             },
+            writer: None,
         }
+    }
+
+    pub(super) fn new_async(config: &Config, maintenance: StorageMaintenance) -> Self {
+        let mut recorder = Self::new(config);
+        let (tx, rx) = sync_channel(RUNTIME_RECORDER_QUEUE_CAPACITY);
+        let dropped_lines = Arc::new(AtomicU64::new(0));
+        let writer_dropped_lines = Arc::clone(&dropped_lines);
+        let writer_config = RuntimeRecorderWriterConfig {
+            retention: recorder.retention,
+            maintenance,
+            budget_bytes: config.storage.research_budget_bytes,
+            slo_dir: recorder.slo_dir.clone(),
+        };
+        let worker = std::thread::Builder::new()
+            .name("runtime-recorder-writer".to_string())
+            .spawn(move || {
+                run_runtime_recorder_writer(rx, writer_config, writer_dropped_lines);
+            })
+            .expect("runtime recorder writer thread should start");
+        recorder.writer = Some(RuntimeRecorderWriter {
+            tx,
+            worker: Some(worker),
+            dropped_lines,
+        });
+        recorder
     }
 
     pub(super) fn record_market_stream(
@@ -198,6 +260,11 @@ impl RuntimeRecorder {
                 latency_ms: None,
                 disconnected: true,
                 dropped_events: 0,
+                request_count: None,
+                requested_assets: None,
+                returned_assets: None,
+                batch_size: None,
+                retry_count: None,
             }
         };
         self.append_slo_observation("open_interest", observation);
@@ -209,22 +276,201 @@ impl RuntimeRecorder {
     }
 
     fn append_replay_event(&self, event: ReplayEventEnvelope) {
-        if let Err(err) = rotate_compressed_if_needed(&self.replay_path, self.retention) {
-            warn!("failed to rotate runtime replay log: {err:#}");
-        }
-        if let Err(err) = append_json_line(&self.replay_path, &event) {
+        if let Err(err) = self.append_json_record(&self.replay_path, &event) {
             warn!("failed to append runtime replay event: {err:#}");
         }
     }
 
     fn append_slo_observation(&self, feed: &str, observation: FeedObservation) {
         let path = self.slo_dir.join(format!("{feed}.jsonl"));
-        if let Err(err) = rotate_compressed_if_needed(&path, self.retention) {
-            warn!("failed to rotate runtime slo observation for {feed}: {err:#}");
-        }
-        if let Err(err) = append_json_line(&path, &observation) {
+        if let Err(err) = self.append_json_record(&path, &observation) {
             warn!("failed to append runtime slo observation for {feed}: {err:#}");
         }
+    }
+
+    fn append_json_record<T: serde::Serialize>(
+        &self,
+        path: &Path,
+        value: &T,
+    ) -> anyhow::Result<()> {
+        if let Some(writer) = &self.writer {
+            let line = serde_json::to_string(value)?;
+            match writer
+                .tx
+                .try_send(RuntimeRecorderCommand::Line(RuntimeRecorderLine {
+                    path: path.to_path_buf(),
+                    line,
+                })) {
+                Ok(()) => Ok(()),
+                Err(TrySendError::Full(_)) => {
+                    writer.dropped_lines.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    if let Err(slo_err) = crate::slo::append_feed_observation_jsonl(
+                        &self.slo_dir,
+                        "runtime_recorder",
+                        FeedObservation::dropped(1),
+                    ) {
+                        writer.dropped_lines.fetch_add(1, Ordering::Relaxed);
+                        anyhow::bail!(
+                            "runtime recorder writer disconnected; dropped SLO also failed: {slo_err:#}"
+                        );
+                    }
+                    anyhow::bail!("runtime recorder writer disconnected; record dropped")
+                }
+            }
+        } else {
+            rotate_compressed_if_needed(path, self.retention)?;
+            append_json_line(path, value)
+        }
+    }
+
+    pub(super) async fn shutdown(&mut self) -> anyhow::Result<()> {
+        let Some(writer) = self.writer.take() else {
+            return Ok(());
+        };
+        tokio::task::spawn_blocking(move || writer.shutdown_blocking())
+            .await
+            .map_err(anyhow::Error::from)??;
+        Ok(())
+    }
+}
+
+impl Drop for RuntimeRecorder {
+    fn drop(&mut self) {
+        if let Some(writer) = self.writer.take()
+            && let Err(err) = writer.shutdown_blocking()
+        {
+            warn!("runtime recorder shutdown during drop failed: {err:#}");
+        }
+    }
+}
+
+impl RuntimeRecorderWriter {
+    fn shutdown_blocking(mut self) -> anyhow::Result<()> {
+        let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+        let send_error = self
+            .tx
+            .send(RuntimeRecorderCommand::Shutdown(ack_tx))
+            .err()
+            .map(|_| anyhow::anyhow!("runtime recorder writer is already stopped"));
+        let flush_error = if send_error.is_none() {
+            ack_rx
+                .recv_timeout(Duration::from_secs(30))
+                .map_err(|err| anyhow::anyhow!("runtime recorder shutdown timed out: {err}"))?
+                .map_err(anyhow::Error::msg)
+                .err()
+        } else {
+            None
+        };
+        let join_error = self.worker.take().and_then(|worker| {
+            worker
+                .join()
+                .err()
+                .map(|_| anyhow::anyhow!("runtime recorder writer thread panicked"))
+        });
+        if let Some(err) = send_error.or(flush_error).or(join_error) {
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+fn run_runtime_recorder_writer(
+    rx: Receiver<RuntimeRecorderCommand>,
+    config: RuntimeRecorderWriterConfig,
+    dropped_lines: Arc<AtomicU64>,
+) {
+    let mut pending = Vec::with_capacity(RUNTIME_RECORDER_BATCH_LINES);
+    loop {
+        match rx.recv_timeout(RUNTIME_RECORDER_FLUSH_INTERVAL) {
+            Ok(RuntimeRecorderCommand::Line(line)) => {
+                pending.push(line);
+                if pending.len() >= RUNTIME_RECORDER_BATCH_LINES {
+                    flush_runtime_recorder_batch_logged(&mut pending, &config, &dropped_lines);
+                }
+            }
+            Ok(RuntimeRecorderCommand::Shutdown(ack)) => {
+                let result = flush_runtime_recorder_batch(&mut pending, &config, &dropped_lines)
+                    .map_err(|err| format!("{err:#}"));
+                let _ = ack.send(result);
+                break;
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                flush_runtime_recorder_batch_logged(&mut pending, &config, &dropped_lines);
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                flush_runtime_recorder_batch_logged(&mut pending, &config, &dropped_lines);
+                break;
+            }
+        }
+    }
+}
+
+fn flush_runtime_recorder_batch_logged(
+    pending: &mut Vec<RuntimeRecorderLine>,
+    config: &RuntimeRecorderWriterConfig,
+    dropped_lines: &AtomicU64,
+) {
+    if let Err(err) = flush_runtime_recorder_batch(pending, config, dropped_lines) {
+        warn!("runtime recorder background flush failed: {err:#}");
+    }
+}
+
+fn flush_runtime_recorder_batch(
+    pending: &mut Vec<RuntimeRecorderLine>,
+    config: &RuntimeRecorderWriterConfig,
+    dropped_lines: &AtomicU64,
+) -> anyhow::Result<()> {
+    let mut grouped = HashMap::<PathBuf, Vec<String>>::new();
+    for record in pending.drain(..) {
+        grouped.entry(record.path).or_default().push(record.line);
+    }
+    let mut first_error = None;
+    for (path, lines) in grouped {
+        if let Err(err) = append_json_lines(&path, &lines) {
+            dropped_lines.fetch_add(lines.len() as u64, Ordering::Relaxed);
+            warn!(
+                "failed to append {} runtime recorder line(s): {err:#}",
+                lines.len()
+            );
+            first_error.get_or_insert(err);
+            continue;
+        }
+        let budget_root = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        config.maintenance.enqueue(
+            path.clone(),
+            config.retention,
+            budget_root,
+            config.budget_bytes,
+            vec![path],
+            config.slo_dir.clone(),
+        );
+    }
+    flush_runtime_recorder_drops(&config.slo_dir, dropped_lines);
+    if let Some(err) = first_error {
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn flush_runtime_recorder_drops(slo_dir: &Path, dropped_lines: &AtomicU64) {
+    let count = dropped_lines.swap(0, Ordering::AcqRel);
+    if count == 0 {
+        return;
+    }
+    if let Err(err) = crate::slo::append_feed_observation_jsonl(
+        slo_dir,
+        "runtime_recorder",
+        FeedObservation::dropped(count),
+    ) {
+        dropped_lines.fetch_add(count, Ordering::Relaxed);
+        warn!("failed to record {count} dropped runtime recorder line(s): {err:#}");
     }
 }
 
@@ -234,13 +480,26 @@ fn latency_observation(event_time_ms: i64, receive_time_ms: i64) -> FeedObservat
 }
 
 fn append_json_line<T: serde::Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     let line = serde_json::to_string(value)?;
-    writeln!(file, "{line}")?;
-    Ok(())
+    append_json_lines(path, &[line])
+}
+
+fn append_json_lines(path: &Path, lines: &[String]) -> anyhow::Result<()> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    crate::storage::with_managed_path_lock(path, || {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        let mut writer = BufWriter::new(file);
+        for line in lines {
+            writeln!(writer, "{line}")?;
+        }
+        writer.flush()?;
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -339,5 +598,114 @@ mod tests {
         assert_eq!(slo.len(), 1);
         assert!(slo[0].latency_ms.is_none());
         assert!(slo[0].disconnected);
+    }
+
+    #[tokio::test]
+    async fn async_recorder_flushes_pending_batch_before_shutdown_returns() {
+        let suffix = format!(
+            "{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        );
+        let mut config = Config::default();
+        config.replay.strategy_dir = format!("/tmp/runtime_recorder_async_replay_{suffix}");
+        config.slo.artifacts_dir = format!("/tmp/runtime_recorder_async_slo_{suffix}");
+        let (maintenance, maintenance_worker) = crate::storage::StorageMaintenance::start(8);
+        let mut recorder = RuntimeRecorder::new_async(&config, maintenance.clone());
+        let event_time = Utc.timestamp_millis_opt(3_000).single().unwrap();
+        let receive_time = Utc.timestamp_millis_opt(3_075).single().unwrap();
+
+        recorder.record_market_stream(
+            &MarketStreamMessage::Futures(ContinuousKlineEvent {
+                event_type: "continuous_kline".to_string(),
+                event_time: event_time.timestamp_millis(),
+                pair: "BTCUSDT".to_string(),
+                contract_type: "PERPETUAL".to_string(),
+                kline: KlinePayload {
+                    start_time: 3_000,
+                    close_time: 62_999,
+                    interval: "1m".to_string(),
+                    open: "100".to_string(),
+                    close: "101".to_string(),
+                    high: "102".to_string(),
+                    low: "99".to_string(),
+                    volume: "1".to_string(),
+                    is_closed: false,
+                },
+            }),
+            receive_time,
+        );
+        recorder.shutdown().await.expect("shutdown recorder");
+        maintenance.shutdown().await.expect("shutdown maintenance");
+        maintenance_worker.await.expect("join maintenance worker");
+
+        let events = load_replay_events_jsonl(
+            &PathBuf::from(&config.replay.strategy_dir).join("runtime_events.jsonl"),
+        )
+        .expect("flushed replay events");
+        let slo = load_feed_observations_jsonl(
+            &PathBuf::from(&config.slo.artifacts_dir).join("kline.jsonl"),
+        )
+        .expect("flushed SLO observations");
+        assert_eq!(events.len(), 1);
+        assert_eq!(slo, vec![FeedObservation::ok(75)]);
+        let _ = std::fs::remove_dir_all(&config.replay.strategy_dir);
+        let _ = std::fs::remove_dir_all(&config.slo.artifacts_dir);
+    }
+
+    #[tokio::test]
+    async fn disconnected_async_writer_records_dropped_slo_directly() {
+        let suffix = format!(
+            "{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        );
+        let mut config = Config::default();
+        config.replay.strategy_dir = format!("/tmp/runtime_recorder_dead_replay_{suffix}");
+        config.slo.artifacts_dir = format!("/tmp/runtime_recorder_dead_slo_{suffix}");
+        let (maintenance, maintenance_worker) = crate::storage::StorageMaintenance::start(8);
+        let mut recorder = RuntimeRecorder::new_async(&config, maintenance.clone());
+        let writer = recorder.writer.as_mut().expect("async writer");
+        let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+        writer
+            .tx
+            .send(RuntimeRecorderCommand::Shutdown(ack_tx))
+            .expect("stop writer");
+        ack_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("writer shutdown acknowledgement")
+            .expect("writer flush");
+
+        recorder.record_market_stream(
+            &MarketStreamMessage::Futures(ContinuousKlineEvent {
+                event_type: "continuous_kline".to_string(),
+                event_time: 4_000,
+                pair: "BTCUSDT".to_string(),
+                contract_type: "PERPETUAL".to_string(),
+                kline: KlinePayload {
+                    start_time: 4_000,
+                    close_time: 63_999,
+                    interval: "1m".to_string(),
+                    open: "100".to_string(),
+                    close: "101".to_string(),
+                    high: "102".to_string(),
+                    low: "99".to_string(),
+                    volume: "1".to_string(),
+                    is_closed: false,
+                },
+            }),
+            Utc.timestamp_millis_opt(4_050).single().unwrap(),
+        );
+
+        let slo = load_feed_observations_jsonl(
+            &PathBuf::from(&config.slo.artifacts_dir).join("runtime_recorder.jsonl"),
+        )
+        .expect("disconnected recorder SLO");
+        assert_eq!(slo.iter().map(|row| row.dropped_events).sum::<u64>(), 3);
+        assert!(recorder.shutdown().await.is_err());
+        maintenance.shutdown().await.expect("shutdown maintenance");
+        maintenance_worker.await.expect("join maintenance worker");
+        let _ = std::fs::remove_dir_all(&config.replay.strategy_dir);
+        let _ = std::fs::remove_dir_all(&config.slo.artifacts_dir);
     }
 }

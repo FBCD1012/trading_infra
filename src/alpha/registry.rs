@@ -1,4 +1,7 @@
-use std::{collections::HashMap, str::FromStr};
+use std::{
+    collections::{HashMap, HashSet},
+    str::FromStr,
+};
 
 use tracing::warn;
 
@@ -12,7 +15,7 @@ use super::{
     metadata::{AlphaRuleMetadata, default_rule_config},
     rule::{AlphaContext, AlphaRule, AlphaRuleConfig, apply_liquidity_expectancy},
     rules::{
-        E3rLongPbConfirmRule, E3rLongRule, E3rShortPbConfirmRule, E3rShortRule,
+        E3rLongPbConfirmRule, E3rLongRule, E3rShortPbConfirmRule, E3rShortRule, MsrRevLongRule,
         R2lHqPbDeepConfirmRule, R2lHqPbDeepRule, R2lHqStUpperRule, R2lPbDeepRule, R2lStFarRule,
         R2sHqRule, R2sStFarRule, S2cShortOiDepthCvdRule, SseLongContRule, SseShortBreakRule,
     },
@@ -40,14 +43,24 @@ impl AlphaRegistry {
         Self::from_labels(config, config.alpha.research_rule_labels())
     }
 
+    pub fn all_from_config(config: &Config) -> Self {
+        let mut labels = config.alpha.active_rule_labels();
+        labels.extend(config.alpha.research_rule_labels());
+        Self::from_labels(config, labels)
+    }
+
     fn from_labels(config: &Config, labels: Vec<String>) -> Self {
         let overrides = config.alpha.rule_overrides_by_id();
         let mut rules: Vec<Box<dyn AlphaRule>> = Vec::new();
+        let mut seen = HashSet::new();
         for raw_id in labels {
             let Ok(rule_id) = AlphaRuleId::from_str(raw_id.as_str()) else {
                 warn!("unknown alpha rule id in config: {raw_id}; skipping");
                 continue;
             };
+            if !seen.insert(rule_id) {
+                continue;
+            }
             let rule_config = default_rule_config(rule_id).with_overrides(
                 overrides.get(&rule_id).and_then(|config| config.risk_bps),
                 overrides
@@ -111,6 +124,13 @@ pub fn evaluate_alpha_candidates_with_config(
     features: &FeatureSnapshot,
 ) -> Vec<AlphaCandidate> {
     AlphaRegistry::from_config(config).evaluate_candidates(features)
+}
+
+pub fn evaluate_all_alpha_candidates_with_config(
+    config: &Config,
+    features: &FeatureSnapshot,
+) -> Vec<AlphaCandidate> {
+    AlphaRegistry::all_from_config(config).evaluate_candidates(features)
 }
 
 pub fn select_best_alpha_decision(
@@ -199,6 +219,7 @@ fn build_rule(rule_id: AlphaRuleId, config: AlphaRuleConfig) -> Option<Box<dyn A
         AlphaRuleId::R2lHqStUpper => Box::new(R2lHqStUpperRule::new(config)),
         AlphaRuleId::R2lPbDeep => Box::new(R2lPbDeepRule::new(config)),
         AlphaRuleId::R2lStFar => Box::new(R2lStFarRule::new(config)),
+        AlphaRuleId::MsrRevLong => Box::new(MsrRevLongRule::new(config)),
         AlphaRuleId::R2sHq => Box::new(R2sHqRule::new(config)),
         AlphaRuleId::R2sStFar => Box::new(R2sStFarRule::new(config)),
         AlphaRuleId::S2cShortOiDepthCvd => Box::new(S2cShortOiDepthCvdRule::new(config)),

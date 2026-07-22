@@ -12,7 +12,8 @@ use tokio::time::Duration;
 mod alpha_context_samples;
 mod alpha_event_tape;
 mod bootstrap;
-mod csv_writer;
+mod cross_market_probability;
+pub(crate) mod csv_writer;
 mod display;
 mod liquidation_map;
 mod liquidity_apply;
@@ -27,6 +28,8 @@ mod oi;
 mod paper;
 mod paper_csv;
 mod paper_registration;
+mod polymarket_context;
+mod polymarket_probability;
 mod pre_strategy;
 mod recorder;
 mod retail_crowding;
@@ -36,10 +39,13 @@ mod warmup;
 
 use alpha_context_samples::AlphaContextSampleCollector;
 use alpha_event_tape::AlphaEventLiquidityTape;
+use cross_market_probability::CrossMarketProbabilityCollector;
 use liquidation_map::LiquidationZoneTracker;
 use microstructure_samples::MicrostructureSampleCollector;
 use paper::PendingAlphaPaperSettlement;
 use paper::load_pending_alpha_paper_settlements;
+use polymarket_context::PolymarketResearchContextCollector;
+pub use polymarket_probability::run_polymarket_probability_collector;
 use recorder::RuntimeRecorder;
 use warmup::WarmupStatus;
 #[cfg(test)]
@@ -150,9 +156,13 @@ struct App {
     last_idle_display_minute: Option<i64>,
     pending_alpha_paper_settlements: Vec<PendingAlphaPaperSettlement>,
     alpha_registration_ready_since: Option<DateTime<Utc>>,
+    storage_maintenance: Option<crate::storage::StorageMaintenance>,
+    storage_maintenance_task: Option<tokio::task::JoinHandle<()>>,
     alpha_event_tape: AlphaEventLiquidityTape,
     alpha_context_samples: AlphaContextSampleCollector,
     microstructure_sample_collector: MicrostructureSampleCollector,
+    polymarket_research_context: PolymarketResearchContextCollector,
+    cross_market_probability: CrossMarketProbabilityCollector,
     alpha_paper_settled: usize,
     alpha_paper_wins: usize,
     latest_estimated_liquidation_map: Option<crate::liquidation_map::EstimatedLiquidationMap>,
@@ -203,8 +213,20 @@ impl App {
     ) {
         self.alpha_event_tape.observe_snapshot(snapshot);
         self.alpha_context_samples.observe_snapshot(snapshot);
-        self.microstructure_sample_collector
+        let xpa_settlements = self.cross_market_probability.observe_snapshot(snapshot);
+        if self.quiet_startup {
+            for settlement in xpa_settlements {
+                println!(
+                    "{}",
+                    display::style_terminal_pulse(&settlement, display::terminal_effects_enabled())
+                );
+            }
+        }
+        let sample_refs = self
+            .microstructure_sample_collector
             .observe_snapshot(snapshot);
+        self.polymarket_research_context
+            .observe_samples(&sample_refs);
     }
 }
 
@@ -212,12 +234,21 @@ fn format_quiet_startup_summary(app: &App) -> String {
     let live = label_list_or_dash(&app.config.alpha.live);
     let paper = label_list_or_dash(&app.config.alpha.paper);
     let research_count = app.config.alpha.research.len();
+    let xpa = if app.config.cross_market_probability.enabled {
+        format!(
+            "Research/{}s",
+            app.config.cross_market_probability.horizon_secs
+        )
+    } else {
+        "Off".to_string()
+    };
     format!(
-        "策略模式：实时 Alpha | 窗口第{}分钟 | Live={} | Paper={} | Research={} | 决策日志={}",
+        "策略模式：实时 Alpha | 窗口第{}分钟 | Live={} | Paper={} | Research={} | XPA-10M={} | 决策日志={}",
         app.live_window.minute_in_window,
         live,
         paper,
         research_count,
+        xpa,
         app.config.alert.decision_log_path
     )
 }

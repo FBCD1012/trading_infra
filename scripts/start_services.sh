@@ -4,6 +4,8 @@ set -euo pipefail
 # Shared terminal effects: scripts/lib/terminal_ui.sh
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/terminal_ui.sh"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+export BTC_ALPHA_ROOT="$ROOT_DIR"
 
 CONFIG_PATH="config.yaml"
 BIND_ADDR="127.0.0.1:8787"
@@ -169,7 +171,9 @@ refresh_module_cache_loop() {
 
 trap cleanup EXIT INT TERM
 
-ui_logo startup
+if [[ "${BTC_ALPHA_PARENT_SESSION:-0}" != "1" ]]; then
+  ui_session_header "SERVICE SESSION" "BTCUSDT PERPETUAL | liquidity + realtime Alpha"
+fi
 
 wait_for_health() {
   if ! command -v curl >/dev/null 2>&1; then
@@ -178,27 +182,23 @@ wait_for_health() {
   fi
 
   local started_at now elapsed
-  ui_logo warmup
   started_at="$(date +%s)"
-  ui_status wait "盘口服务健康检查"
+  ui_status wait "Liquidity health check"
 
   while true; do
     if curl -fsS "$HEALTH_URL" >/dev/null 2>&1; then
-      ui_status ready "盘口服务已就绪"
       return 0
     fi
 
     if ! is_running "$LIQUIDITY_PID"; then
-      ui_logo degraded
-      echo "[错误] 盘口服务在就绪前退出" >&2
+      ui_status error "盘口服务在就绪前退出" >&2
       return 1
     fi
 
     now="$(date +%s)"
     elapsed=$((now - started_at))
     if [[ "$elapsed" -ge "$STARTUP_TIMEOUT_SECS" ]]; then
-      ui_logo degraded
-      echo "[错误] 等待盘口服务超过 ${STARTUP_TIMEOUT_SECS}s" >&2
+      ui_status error "等待盘口服务超过 ${STARTUP_TIMEOUT_SECS}s" >&2
       return 1
     fi
 
@@ -239,13 +239,10 @@ config_value_or_default() {
 }
 
 print_existing_module_data() {
-  local paper_csv
-  local alpha_context_csv
-  local tape_csv
-  local tape_summary_csv
-  local time_windows_csv
-  local depth_delta_csv
-  local shadow_queue_csv
+  local paper_csv alpha_context_csv tape_csv tape_summary_csv
+  local time_windows_csv depth_delta_csv shadow_queue_csv
+  local liquidity_fields liquidity_state liquidity_summary liquidity_detail
+  local paper_summary alpha_summary alpha_detail storage_state
   paper_csv="$(paper_settlement_csv_path)"
   alpha_context_csv="$(config_value_or_default "alpha_context_markouts_csv_path" "logs/alpha_context_markouts_v3.csv")"
   tape_csv="$(config_value_or_default "alpha_event_liquidity_tape_csv_path" "logs/alpha_event_liquidity_tape_microstructure_v2.csv")"
@@ -256,42 +253,24 @@ print_existing_module_data() {
   mkdir -p logs
 
   if ! command -v curl >/dev/null 2>&1; then
-    ui_status wait "未找到curl，跳过盘口快照"
-    if [[ "$VERBOSE" == "1" ]]; then
-      echo "[模块] 纸面结算CSV：${paper_csv}"
-      echo "[模块] Alpha上下文结算CSV：${alpha_context_csv}"
-      echo "[模块] Alpha事件盘口Tape：${tape_csv}"
-      echo "[模块] Alpha事件盘口Summary：${tape_summary_csv}"
-      echo "[模块] 多窗口盘口CSV：${time_windows_csv}"
-      echo "[模块] DepthDelta盘口CSV：${depth_delta_csv}"
-      echo "[模块] ShadowQueue盘口CSV：${shadow_queue_csv}"
-    fi
-    return 0
-  fi
-
-  if [[ "$VERBOSE" == "1" ]]; then
-    echo "[模块] 抓取当前盘口模块数据"
-  fi
-  if refresh_module_cache_once; then
-    if [[ "$VERBOSE" == "1" ]]; then
-      echo "[模块] health=${MODULE_HEALTH_CACHE}"
-    fi
+    liquidity_state="degraded"
+    liquidity_summary="${BIND_ADDR} | curl unavailable"
+    liquidity_detail="Snapshot skipped | service process unchanged"
   else
-    echo "[模块] health抓取失败：${HEALTH_URL}"
-  fi
-  if [[ "$VERBOSE" == "1" && -s "$MODULE_SNAPSHOT_CACHE" ]]; then
-    echo "[模块] snapshot=${MODULE_SNAPSHOT_CACHE}"
+    refresh_module_cache_once >/dev/null 2>&1 || true
+    liquidity_state="warming"
+    liquidity_summary="${BIND_ADDR} | snapshot unavailable"
+    liquidity_detail="Waiting for depth and trade-flow context"
   fi
 
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$MODULE_HEALTH_CACHE" "$MODULE_SNAPSHOT_CACHE" "$VERBOSE" <<'PY' || true
+  if command -v python3 >/dev/null 2>&1 && [[ -s "$MODULE_HEALTH_CACHE" ]]; then
+    liquidity_fields="$(python3 - "$MODULE_HEALTH_CACHE" "$MODULE_SNAPSHOT_CACHE" <<'PY'
 import json
 import sys
 from pathlib import Path
 
 health_path = Path(sys.argv[1])
 snapshot_path = Path(sys.argv[2])
-verbose = sys.argv[3] == "1"
 
 def read_json(path):
     try:
@@ -301,49 +280,28 @@ def read_json(path):
 
 health = read_json(health_path)
 snapshot = read_json(snapshot_path)
-
-if verbose and isinstance(health, dict):
-    print(
-        "[模块] health摘要="
-        f"status={health.get('status', '-')}; "
-        f"high_confidence_ready={health.get('high_confidence_ready', '-')}; "
-        f"missing_feeds={health.get('missing_feeds', [])}; "
-        f"max_total_latency_ms={health.get('max_total_latency_ms', '-')}; "
-        f"max_orderbook_age_ms={health.get('max_orderbook_age_ms', '-')}"
-    )
-
-if verbose and isinstance(snapshot, dict):
-    payload = snapshot.get("snapshot") or {}
-    liquidity_map = payload.get("liquidity_map") or {}
-    latency = payload.get("latency") or {}
-    print(
-        "[模块] snapshot摘要="
-        f"generated_at={snapshot.get('generated_at', '-')}; "
-        f"price={liquidity_map.get('current_price', '-')}; "
-        f"confidence={payload.get('data_confidence', '-')}; "
-        f"execution={payload.get('is_execution_grade', '-')}; "
-        f"latency_exec={latency.get('is_execution_grade', '-')}; "
-        f"max_latency={latency.get('max_total_latency_ms', '-')}; "
-        f"orderbook_age={latency.get('max_orderbook_age_ms', '-')}"
-    )
-
-if not verbose:
-    health = health if isinstance(health, dict) else {}
-    snapshot = snapshot if isinstance(snapshot, dict) else {}
-    payload = snapshot.get("snapshot") or {}
-    liquidity_map = payload.get("liquidity_map") or {}
-    latency = payload.get("latency") or {}
-    ready = health.get("high_confidence_ready") is True
-    missing = health.get("missing_feeds") or []
-    print(
-        "[数据] 盘口=" + ("就绪" if ready else "预热")
-        + f" | 价格={liquidity_map.get('current_price', '-')}"
-        + f" | confidence={payload.get('data_confidence', '-')}"
-        + f" | 缺失={','.join(missing) if missing else '无'}"
-        + f" | 延迟={latency.get('max_total_latency_ms', '-')}ms"
-    )
+health = health if isinstance(health, dict) else {}
+snapshot = snapshot if isinstance(snapshot, dict) else {}
+payload = snapshot.get("snapshot") or {}
+liquidity_map = payload.get("liquidity_map") or {}
+latency = payload.get("latency") or {}
+ready = health.get("high_confidence_ready") is True
+missing = health.get("missing_feeds") or []
+state = "ready" if ready else "warming"
+summary = f"price {liquidity_map.get('current_price', '-')} | {payload.get('data_confidence', '-')} confidence"
+detail = (
+    f"missing {','.join(missing) if missing else 'none'}"
+    f" | latency {latency.get('max_total_latency_ms', '-')}ms"
+)
+print("\t".join((state, summary, detail)))
 PY
+    )" || liquidity_fields=""
+    if [[ -n "$liquidity_fields" ]]; then
+      IFS=$'\t' read -r liquidity_state liquidity_summary liquidity_detail <<<"$liquidity_fields"
+      liquidity_summary="${BIND_ADDR} | ${liquidity_summary}"
+    fi
   fi
+  ui_panel "LIQUIDITY" "$liquidity_state" "$liquidity_summary" "$liquidity_detail"
 
   if [[ "$VERBOSE" == "1" ]]; then
     echo "[模块] 纸面结算CSV：${paper_csv}"
@@ -354,21 +312,21 @@ PY
     echo "[模块] ShadowQueue盘口CSV：${shadow_queue_csv}"
   fi
   if [[ -s "$paper_csv" ]]; then
-    awk -F',' '
+    paper_summary="$(awk -F',' '
       NR > 1 {
         count += 1
         latest = $2
       }
       END {
         if (count > 0) {
-          print "[记录] 纸面=" count "笔 | 最新结算=" latest
+          print "Paper " count " settled | latest " latest
         } else {
-          print "[记录] 纸面=0笔 | Alpha登记后满10分钟写入"
+          print "Paper 0 settled | first result after 10m"
         }
       }
-    ' "$paper_csv"
+    ' "$paper_csv")"
   else
-    echo "[记录] 纸面=0笔 | Alpha登记后满10分钟写入"
+    paper_summary="Paper 0 settled | first result after 10m"
   fi
 
   if [[ -s "$alpha_context_csv" ]]; then
@@ -380,13 +338,22 @@ PY
     alpha_age=$((now_epoch - alpha_mtime))
     if [[ "$alpha_age" -le 900 ]]; then
       alpha_status="recent"
+      storage_state="writing"
     else
       alpha_status="idle_or_stale"
+      storage_state="ready"
     fi
-    echo "[记录] Alpha上下文=${alpha_rows}行 | 最新结算=${alpha_latest:-未知} | 落盘状态=${alpha_status} | 文件=${alpha_context_csv}"
+    alpha_summary="Alpha context ${alpha_rows} rows | ${alpha_status}"
+    alpha_detail="Latest ${alpha_latest:-unknown}"
   else
-    echo "[记录] Alpha上下文=0行 | 落盘状态=waiting_for_first_settlement | 文件=${alpha_context_csv}"
+    storage_state="warming"
+    alpha_summary="Alpha context 0 rows | waiting for first settlement"
+    alpha_detail="Markout horizon 600s"
   fi
+  ui_panel "STORAGE" "$storage_state" "$alpha_summary" \
+    "$paper_summary" \
+    "$alpha_detail" \
+    "Markouts  $(ui_repo_path "$alpha_context_csv")"
 }
 
 exit_with_process_status() {
@@ -412,8 +379,6 @@ if [[ "$WAIT_FOR_HEALTH" == "1" ]]; then
   wait_for_health
 fi
 
-ui_logo ready
-
 print_existing_module_data
 
 STRATEGY_ARGS=(run --config "$CONFIG_PATH" --liquidity-snapshot-url "$LIQUIDITY_SNAPSHOT_URL")
@@ -424,8 +389,9 @@ if [[ "$VERBOSE" != "1" ]]; then
   STRATEGY_ARGS+=(--quiet-startup)
 fi
 
-ui_status info "策略=实时Alpha | dry_run=${DRY_RUN}"
-ui_logo live
+ui_panel "ALPHA" live "BTCUSDT PERPETUAL | realtime Alpha" \
+  "Mode dry-run=${DRY_RUN} | liquidity linked" \
+  "Runtime decisions and 10m research remain unchanged"
 RUST_LOG="$RUST_LOG" QUIET_TICKS="$QUIET_TICKS" "$BIN_PATH" "${STRATEGY_ARGS[@]}" &
 STRATEGY_PID=$!
 

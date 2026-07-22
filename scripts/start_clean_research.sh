@@ -4,12 +4,15 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 source scripts/lib/terminal_ui.sh
+export BTC_ALPHA_ROOT="$ROOT_DIR"
 
 CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
 BIND_ADDR="${BIND_ADDR:-127.0.0.1:8787}"
 RELEASE="${RELEASE:-1}"
 VERBOSE="${VERBOSE:-0}"
 EXTRA_ARGS=()
+SERVICE_PID=""
+POLYMARKET_PID=""
 
 usage() {
   cat <<'USAGE'
@@ -124,7 +127,7 @@ stop_old_project_processes() {
   fi
 
   if command -v pgrep >/dev/null 2>&1; then
-    project_pids="$(pgrep -f "($ROOT_DIR/)?target/(debug|release)/trading_system (liquidity-serve|run)" || true)"
+    project_pids="$(pgrep -f "($ROOT_DIR/)?target/(debug|release)/trading_system (liquidity-serve|run|polymarket-probability)" || true)"
     for pid in $project_pids; do
       if is_project_binary "$pid"; then
         stop_pid "$pid"
@@ -133,11 +136,76 @@ stop_old_project_processes() {
   fi
 }
 
-ui_logo startup
-ui_status info "清理范围=${ROOT_DIR} | 盘口=${BIND_ADDR}"
+polymarket_research_enabled() {
+  awk '
+    /^polymarket:/ { in_polymarket=1; next }
+    in_polymarket && /^[^[:space:]]/ { exit }
+    in_polymarket && /^[[:space:]]+research_join_enabled:[[:space:]]*true([[:space:]]*(#.*)?)?$/ { enabled=1 }
+    END { exit(enabled ? 0 : 1) }
+  ' "$CONFIG_PATH"
+}
+
+polymarket_assets_configured() {
+  awk '
+    /^polymarket:/ { in_polymarket=1; next }
+    in_polymarket && /^[^[:space:]]/ { exit }
+    in_polymarket && /^[[:space:]]+assets:[[:space:]]*\[[^]]+\]/ { found=1 }
+    in_polymarket && /^[[:space:]]+-?[[:space:]]*asset_id:[[:space:]]*[^[:space:]#]+/ { found=1 }
+    in_polymarket && /^[[:space:]]+-?[[:space:]]*event_slug_prefix:[[:space:]]*[^[:space:]#]+/ { found=1 }
+    in_polymarket && /^[[:space:]]+target_discovery_enabled:[[:space:]]*true([[:space:]]*(#.*)?)?$/ { found=1 }
+    END { exit(found ? 0 : 1) }
+  ' "$CONFIG_PATH"
+}
+
+config_section_value() {
+  local section="$1"
+  local key="$2"
+  local fallback="$3"
+  awk -v section="$section" -v key="$key" -v fallback="$fallback" '
+    $0 ~ "^" section ":" { in_section=1; next }
+    in_section && /^[^[:space:]]/ { exit }
+    in_section && $0 ~ "^[[:space:]]+" key ":[[:space:]]*" {
+      value=$0
+      sub("^[[:space:]]+" key ":[[:space:]]*", "", value)
+      sub(/[[:space:]]+#.*$/, "", value)
+      print value
+      found=1
+      exit
+    }
+    END { if (!found) print fallback }
+  ' "$CONFIG_PATH"
+}
+
+cleanup() {
+  local status=$?
+  trap - EXIT INT TERM
+  if is_running "$POLYMARKET_PID"; then
+    ui_status info "停止 Polymarket 研究 sidecar pid=${POLYMARKET_PID}"
+    kill "$POLYMARKET_PID" 2>/dev/null || true
+  fi
+  if is_running "$SERVICE_PID"; then
+    kill "$SERVICE_PID" 2>/dev/null || true
+  fi
+  [[ -z "$POLYMARKET_PID" ]] || wait "$POLYMARKET_PID" 2>/dev/null || true
+  [[ -z "$SERVICE_PID" ]] || wait "$SERVICE_PID" 2>/dev/null || true
+  exit "$status"
+}
+
+trap cleanup EXIT INT TERM
+
+ui_session_header "RESEARCH SESSION" "BTCUSDT PERPETUAL | research runtime | ${CONFIG_PATH}"
+ui_status info "清理旧进程 | liquidity=${BIND_ADDR}"
 stop_old_project_processes
 ui_status ready "旧 trading_system 进程已清理"
-ui_status info "新 Alpha 数据文件=logs/alpha_context_markouts_v3.csv"
+xpa_signals_path="$(config_section_value cross_market_probability signals_csv_path logs/cross_market_probability_signals_v1.csv)"
+xpa_pending_path="$(config_section_value cross_market_probability pending_path logs/cross_market_probability_pending_v1.json)"
+xpa_history_seed="$(config_section_value cross_market_probability seed_fair_from_alpha_history false)"
+ui_panel "POLYMARKET" starting "Public probability collector" \
+  "XPA-10M research only | strict as-of | legacy prior ${xpa_history_seed}" \
+  "Signals  $(ui_repo_path "$xpa_signals_path")" \
+  "Pending  $(ui_repo_path "$xpa_pending_path")"
+
+export BTC_ALPHA_PARENT_SESSION=1
 
 service_args=(--config "$CONFIG_PATH" --bind "$BIND_ADDR")
 if [[ "$RELEASE" == "1" ]]; then
@@ -150,4 +218,29 @@ if ((${#EXTRA_ARGS[@]} > 0)); then
   service_args+=("${EXTRA_ARGS[@]}")
 fi
 
-exec bash scripts/start_services.sh "${service_args[@]}"
+bash scripts/start_services.sh "${service_args[@]}" &
+SERVICE_PID=$!
+
+if polymarket_research_enabled && polymarket_assets_configured; then
+  polymarket_args=(--config "$CONFIG_PATH")
+  if [[ "$RELEASE" == "1" ]]; then
+    polymarket_args+=(--release)
+  fi
+  bash scripts/start_polymarket_probability.sh "${polymarket_args[@]}" &
+  POLYMARKET_PID=$!
+  ui_status ready "Polymarket 研究上下文已启动 | 严格 as-of 匹配 | pid=${POLYMARKET_PID}"
+else
+  ui_status info "Polymarket 研究上下文未启动 | 请配置 polymarket.assets 或 auto_markets"
+fi
+
+while true; do
+  if ! is_running "$SERVICE_PID"; then
+    wait "$SERVICE_PID"
+    exit $?
+  fi
+  if [[ -n "$POLYMARKET_PID" ]] && ! is_running "$POLYMARKET_PID"; then
+    wait "$POLYMARKET_PID"
+    exit $?
+  fi
+  sleep 1
+done

@@ -3,14 +3,72 @@ use super::helpers::*;
 
 #[test]
 fn terminal_pulse_style_is_optional_and_preserves_content() {
-    let text = "[保活] 22:56:59 | 当前价=60586.20 | 数据=就绪\n[拥挤] 空73 > 多60";
+    let text = "[保活] 22:56:59 | 当前价=60586.20 | 数据=就绪\n[Poly] 5m 最可能=Up 63.5% 最不可能=Down 36.5% 状态=实时 约束=通过\n[拥挤] 空73 > 多60";
 
     assert_eq!(style_terminal_pulse(text, false), text);
     let styled = style_terminal_pulse(text, true);
     assert!(styled.contains("\u{1b}["));
     assert!(styled.contains("当前价=60586.20"));
     assert!(styled.contains("数据=就绪"));
+    assert!(styled.contains("\u{1b}[1;34m[Poly]\u{1b}[0m"));
+    assert!(styled.contains("\u{1b}[1;32m状态=实时\u{1b}[0m"));
+    assert!(styled.contains("\u{1b}[1;32m约束=通过\u{1b}[0m"));
     assert!(styled.contains("\u{1b}[1;35m[拥挤]\u{1b}[0m"));
+}
+
+#[test]
+fn signal_panel_style_distinguishes_candidate_and_executable_directions() {
+    let text = "[候选信号]\n[执行做多]\n[执行做空]\n[结算WIN]\n[结算LOSS]\n[观察结算]\n结果=WIN\n结果=LOSS";
+
+    assert_eq!(style_terminal_pulse(text, false), text);
+    let styled = style_terminal_pulse(text, true);
+
+    assert!(styled.contains("\u{1b}[1;33m[候选信号]\u{1b}[0m"));
+    assert!(styled.contains("\u{1b}[1;32m[执行做多]\u{1b}[0m"));
+    assert!(styled.contains("\u{1b}[1;31m[执行做空]\u{1b}[0m"));
+    assert!(styled.contains("\u{1b}[1;32m[结算WIN]\u{1b}[0m"));
+    assert!(styled.contains("\u{1b}[1;31m[结算LOSS]\u{1b}[0m"));
+    assert!(styled.contains("\u{1b}[1;33m[观察结算]\u{1b}[0m"));
+    assert!(styled.contains("\u{1b}[1;32m结果=WIN\u{1b}[0m"));
+    assert!(styled.contains("\u{1b}[1;31m结果=LOSS\u{1b}[0m"));
+}
+
+#[test]
+fn alpha_signal_panel_marks_blocked_alpha_as_candidate() {
+    let mut decision = b_grade_decision();
+    decision.alpha_decision = Some(test_alpha_decision(
+        MarketDirection::Short,
+        false,
+        vec!["waiting for alpha liquidity confirmation".to_string()],
+    ));
+
+    let text = format_scan_decision_cn(&decision);
+
+    assert!(text.starts_with("+-- [候选信号]"));
+    assert!(text.contains("策略=R2S-HQ | 方向=偏空 | 执行=NO"));
+    assert!(text.contains("EV=+0.300R | 评分=92 | 盘口确认=未通过"));
+    assert!(text.contains("卡点=waiting for alpha liquidity confirmation"));
+}
+
+#[test]
+fn alpha_signal_panel_marks_executable_long_and_short() {
+    for (direction, header) in [
+        (MarketDirection::Long, "[执行做多]"),
+        (MarketDirection::Short, "[执行做空]"),
+    ] {
+        let mut decision = b_grade_decision();
+        let mut alpha = test_alpha_decision(direction, true, Vec::new());
+        alpha.execution_allowed = true;
+        alpha.shadow_only = false;
+        decision.alpha_decision = Some(alpha);
+
+        let text = format_scan_decision_cn(&decision);
+
+        assert!(text.starts_with(&format!("+-- {header}")));
+        assert!(text.contains("执行=YES"));
+        assert!(text.contains("盘口确认=通过"));
+        assert!(text.contains("卡点=无"));
+    }
 }
 
 #[test]
@@ -67,6 +125,43 @@ fn heartbeat_cn_reports_live_status_without_legacy_scan_hint() {
     assert!(!text.contains("旧扫描点"));
     assert!(!text.contains("老扫描点"));
     assert!(!text.contains("下个"));
+}
+
+#[test]
+fn heartbeat_cn_separates_fresh_alpha_data_from_stale_oi() {
+    let config = Config::default();
+    let now = Utc
+        .timestamp_millis_opt(12 * 60_000)
+        .single()
+        .expect("valid ts");
+    let live_window = LiveWindowState {
+        window_open: 63_600.0,
+        current_price: 63_700.0,
+        window_ret: 0.0015,
+        window_cross_count: 1,
+        minute_in_window: 2,
+        last_update: now - chrono::Duration::milliseconds(304),
+        price_last_update: now - chrono::Duration::milliseconds(406),
+        price_source: CurrentPriceSource::AggTradeLast,
+        liquidity_last_update: Some(now - chrono::Duration::milliseconds(406)),
+    };
+    let health = HealthStatus {
+        futures_last_update: now,
+        spot_last_update: now,
+        oi_last_update: Some(now - chrono::Duration::hours(24)),
+        warming_up: false,
+        ws_reconnecting: false,
+    };
+
+    let text =
+        format_strategy_heartbeat_cn(&config, &live_window, &health, now, None, None, None, None);
+
+    assert!(text.contains("Alpha数据=就绪"));
+    assert!(text.contains("OI=过期"));
+    assert!(!text.contains("Alpha数据=过期"));
+    assert!(text.contains("K线age=304ms"));
+    assert!(text.contains("价格age=406ms"));
+    assert!(text.contains("盘口age=406ms"));
 }
 
 #[test]
@@ -197,6 +292,8 @@ fn quiet_startup_summary_uses_alpha_layers_without_legacy_seed_or_scan_language(
     app.config.alpha.live = vec![crate::alpha::AlphaRuleId::R2sHq.label().to_string()];
     app.config.alpha.paper = vec![crate::alpha::AlphaRuleId::R2sStFar.label().to_string()];
     app.config.alpha.research = vec![crate::alpha::AlphaRuleId::E3rShort.label().to_string()];
+    app.config.cross_market_probability.enabled = true;
+    app.config.cross_market_probability.horizon_secs = 600;
 
     let text = format_quiet_startup_summary(&app);
 
@@ -204,6 +301,7 @@ fn quiet_startup_summary_uses_alpha_layers_without_legacy_seed_or_scan_language(
     assert!(text.contains("Live=R2S-HQ"));
     assert!(text.contains("Paper=R2S-ST-FAR"));
     assert!(text.contains("Research=1"));
+    assert!(text.contains("XPA-10M=Research/600s"));
     assert!(!text.contains("启动历史种子"));
     assert!(!text.contains("样本参考"));
     assert!(!text.contains("扫描点"));
@@ -211,9 +309,12 @@ fn quiet_startup_summary_uses_alpha_layers_without_legacy_seed_or_scan_language(
 }
 
 #[test]
-fn realtime_display_only_emits_a_tier_alpha_and_throttles_same_minute() {
+fn realtime_display_emits_live_alpha_candidates_and_throttles_same_minute() {
     let mut config = Config::default();
-    config.alpha.live = vec![crate::alpha::AlphaRuleId::R2lHqPbDeep.label().to_string()];
+    config.alpha.live = vec![
+        crate::alpha::AlphaRuleId::R2lHqPbDeep.label().to_string(),
+        crate::alpha::AlphaRuleId::R2lPbDeep.label().to_string(),
+    ];
     let mut last_idle_minute = None;
     let mut first_idle = b_grade_decision();
     first_idle.ts = 121_000;
@@ -277,7 +378,7 @@ fn realtime_display_only_emits_a_tier_alpha_and_throttles_same_minute() {
         &next_minute_idle,
         &mut last_idle_minute
     ));
-    assert!(!should_emit_realtime_display(
+    assert!(should_emit_realtime_display(
         &config,
         &b_tier_alpha,
         &mut last_idle_minute
@@ -300,7 +401,7 @@ fn realtime_display_only_emits_a_tier_alpha_and_throttles_same_minute() {
 }
 
 #[test]
-fn realtime_display_hides_paper_and_unconfirmed_live_alpha() {
+fn realtime_display_hides_paper_but_emits_unconfirmed_live_candidate() {
     let mut config = Config::default();
     config.alpha.live = vec![crate::alpha::AlphaRuleId::R2sHq.label().to_string()];
     config.alpha.paper = vec![crate::alpha::AlphaRuleId::R2sStFar.label().to_string()];
@@ -324,7 +425,7 @@ fn realtime_display_hides_paper_and_unconfirmed_live_alpha() {
         &paper,
         &mut last_display_minute,
     ));
-    assert!(!should_emit_realtime_display(
+    assert!(should_emit_realtime_display(
         &config,
         &unconfirmed_live,
         &mut last_display_minute,

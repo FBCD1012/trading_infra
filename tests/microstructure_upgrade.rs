@@ -347,6 +347,42 @@ async fn storage_maintenance_compresses_after_enqueue_without_blocking_append() 
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[tokio::test]
+async fn storage_maintenance_skips_budget_scan_when_rotation_is_not_due() {
+    let suffix = format!(
+        "{}_{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    );
+    let root = std::env::temp_dir().join(format!("storage-maintenance-skip-{suffix}"));
+    let path = root.join("depth.csv");
+    let invalid_budget_root = root.join("budget-root-is-a-file");
+    let slo_dir = root.join("slo");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(&path, "small\n").unwrap();
+    std::fs::write(&invalid_budget_root, "not a directory\n").unwrap();
+
+    let (maintenance, worker) = trading_system::storage::StorageMaintenance::start(4);
+    maintenance.enqueue(
+        path.clone(),
+        trading_system::storage::StorageRetention {
+            max_file_bytes: 1_024,
+            max_archives: 2,
+        },
+        invalid_budget_root,
+        10_000,
+        vec![path.clone()],
+        slo_dir.clone(),
+    );
+    drop(maintenance);
+    worker.await.expect("storage maintenance worker");
+
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "small\n");
+    assert!(!root.join("depth.csv.1.gz").exists());
+    assert!(!slo_dir.join("storage_maintenance.jsonl").exists());
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn depth_behavior_window_accumulator_emits_compact_behavior_rows() {
     let mut accumulator = DepthBehaviorWindowAccumulator::new(vec![1]);

@@ -25,6 +25,14 @@ configured_forward_template="$(config_section_value research_outputs forward_edg
 OUTPUT_DIR="${OUTPUT_DIR:-$(dirname "$configured_forward_template")}"
 FORWARD_REPORT_TEMPLATE="${FORWARD_REPORT_TEMPLATE:-${OUTPUT_DIR}/$(basename "$configured_forward_template")}"
 STATE_FILE="${STATE_FILE:-$(config_section_value research_outputs forward_edge_state_path "${OUTPUT_DIR}/microstructure_edge_forward.state")}"
+FREEZE_ENABLED="${FREEZE_ENABLED:-$(config_section_value microstructure_freeze enabled false)}"
+FREEZE_STATE_PATH="${FREEZE_STATE_PATH:-$(config_section_value microstructure_freeze state_path logs/frozen_microstructure_validation_v2.json)}"
+configured_frozen_template="$(config_section_value microstructure_freeze report_template artifacts/research_runs/frozen_validation/frozen_validation_{timestamp}.json)"
+FROZEN_OUTPUT_DIR="${FROZEN_OUTPUT_DIR:-$(dirname "$configured_frozen_template")}"
+FROZEN_REPORT_BUDGET_BYTES="${FROZEN_REPORT_BUDGET_BYTES:-268435456}"
+FROZEN_REPORT_BASENAME="$(basename "$configured_frozen_template")"
+FROZEN_REPORT_PREFIX="${FROZEN_REPORT_BASENAME%%\{timestamp\}*}"
+FROZEN_REPORT_PREFIX="${FROZEN_REPORT_PREFIX:-frozen_validation_}"
 REPORT_BASENAME="$(basename "$FORWARD_REPORT_TEMPLATE")"
 REPORT_PREFIX="${REPORT_BASENAME%%\{window_start\}*}"
 if [[ "$REPORT_PREFIX" == "$REPORT_BASENAME" ]]; then
@@ -194,9 +202,27 @@ prune_compressed_reports() {
   done
 }
 
+prune_frozen_reports() {
+  local total_bytes
+  local oldest
+  while true; do
+    total_bytes="$(find "$FROZEN_OUTPUT_DIR" -maxdepth 1 -type f -name "${FROZEN_REPORT_PREFIX}*.json.gz" -exec stat -f '%z' {} \; | awk '{sum += $1} END {print sum + 0}')"
+    if ((total_bytes <= FROZEN_REPORT_BUDGET_BYTES)); then
+      return
+    fi
+    oldest="$(find "$FROZEN_OUTPUT_DIR" -maxdepth 1 -type f -name "${FROZEN_REPORT_PREFIX}*.json.gz" -print | sort | head -n 1)"
+    if [[ -z "$oldest" ]]; then
+      return
+    fi
+    rm -f -- "$oldest"
+    echo "[freeze][storage] pruned $oldest | budget=${FROZEN_REPORT_BUDGET_BYTES}B"
+  done
+}
+
 run_report() {
   local finalized_at_epoch
   local output_json
+  local frozen_output_json
   finalized_at_epoch="$(date +%s)"
   output_json="${FORWARD_REPORT_TEMPLATE//\{window_start\}/$window_start_epoch}"
   output_json="${output_json//\{window_end\}/$window_end_epoch}"
@@ -220,6 +246,31 @@ run_report() {
   gzip -f "$output_json"
   prune_compressed_reports
   echo "[edge][done] wrote ${output_json}.gz"
+
+  if [[ "$FREEZE_ENABLED" == "true" || "$FREEZE_ENABLED" == "1" ]]; then
+    mkdir -p "$FROZEN_OUTPUT_DIR"
+    frozen_output_json="${FROZEN_OUTPUT_DIR}/${FROZEN_REPORT_PREFIX}${window_start_epoch}_${window_end_epoch}.json"
+    if cargo run --quiet -- microstructure-freeze-update \
+      --config "$CONFIG_PATH" \
+      --path "$MARKOUT_CSV" \
+      --window-id "${window_start_epoch}_${window_end_epoch}" \
+      --window-start-ms "$((window_start_epoch * 1000))" \
+      --window-end-ms "$((window_end_epoch * 1000))" \
+      --settlement-delay-sec "$SETTLEMENT_DELAY_SEC" \
+      --finalized-at-ms "$((finalized_at_epoch * 1000))" \
+      --cluster-gap-sec "$CLUSTER_GAP_SEC" \
+      --state-path "$FREEZE_STATE_PATH" \
+      --output-json "$frozen_output_json"; then
+      if gzip -f "$frozen_output_json"; then
+        prune_frozen_reports
+        echo "[freeze][done] wrote ${frozen_output_json}.gz | Paper/Live=unchanged"
+      else
+        echo "[freeze][warn] report compression failed; discovery watcher continues" >&2
+      fi
+    else
+      echo "[freeze][warn] validation update failed; discovery watcher continues" >&2
+    fi
+  fi
 }
 
 load_or_initialize_state

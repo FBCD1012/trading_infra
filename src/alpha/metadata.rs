@@ -93,6 +93,14 @@ pub fn alpha_rule_metadata(rule_id: AlphaRuleId) -> AlphaRuleMetadata {
             baseline_win_rate: 0.693,
             baseline_expectancy_r: 0.248,
         },
+        AlphaRuleId::MsrRevLong => AlphaRuleMetadata {
+            id: rule_id,
+            label: rule_id.label(),
+            direction: MarketDirection::Long,
+            default_config: AlphaRuleConfig::new(10.0, 10),
+            baseline_win_rate: 0.635,
+            baseline_expectancy_r: 0.143,
+        },
         AlphaRuleId::R2sHq => AlphaRuleMetadata {
             id: rule_id,
             label: rule_id.label(),

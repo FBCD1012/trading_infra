@@ -3,17 +3,18 @@ use std::collections::BTreeMap;
 use trading_system::{
     alpha::{
         AlphaCandidate, AlphaExpectancyGrade, AlphaRegistry, AlphaRuleId, confirm_alpha_liquidity,
-        evaluate_alpha_candidates, evaluate_alpha_candidates_with_config, evaluate_alpha_signal,
-        select_best_alpha_decision, select_best_alpha_decision_for_stage,
+        evaluate_all_alpha_candidates_with_config, evaluate_alpha_candidates,
+        evaluate_alpha_candidates_with_config, evaluate_alpha_signal, select_best_alpha_decision,
+        select_best_alpha_decision_for_stage,
     },
     config::{AlphaConfig, AlphaRuleOverrideConfig, AlphaRuleStage, Config},
     liquidity::domain::types::{
         AbsorptionSignal, CurrentPriceSource, CvdTrend, DataConfidence, DepthPressure,
         LiquidationFlowSummary, LiquidationWindowFlow, LiquidityMap, LiquiditySide,
-        LiquidityStatus, MonitorSnapshot, NeighborhoodBandProfile, OrderBookStatus, SpoofRisk,
-        StructureLiquidityProfile, TickVolumeProfileSnapshot, TradeFlowSummary, TradeWindowFlow,
-        VolumeProfileNode, VolumeProfilePosition, WallEventSummary, WallPersistenceState,
-        WallQuality,
+        LiquidityStatus, MonitorSnapshot, MultiWindowFlowState, NeighborhoodBandProfile,
+        OrderBookStatus, SpoofRisk, StructureLiquidityProfile, TickVolumeProfileSnapshot,
+        TradeFlowSummary, TradeWindowFlow, VolumeProfileNode, VolumeProfilePosition,
+        WallEventSummary, WallPersistenceState, WallQuality,
     },
     liquidity::service::contracts::{
         HighSignalDisplayMode, LiquidityApiSnapshotV1, LiquidityLatencySnapshot,
@@ -147,6 +148,184 @@ fn paper_config_includes_second_confirmation_short_divergence_rule() {
 }
 
 #[test]
+fn paper_config_includes_msr_reversal_without_promoting_it_live() {
+    let config = Config::load("config.yaml").expect("config should load");
+
+    assert_eq!(
+        config.alpha.stage_for_rule_id(AlphaRuleId::MsrRevLong),
+        Some(AlphaRuleStage::Paper)
+    );
+    assert!(!config.alpha.live.contains(&"MSR-REV-LONG".to_string()));
+}
+
+#[test]
+fn msr_reversal_matches_extracted_realtime_orderbook_state() {
+    let mut config = Config::default();
+    config.alpha.paper = vec![AlphaRuleId::MsrRevLong.label().to_string()];
+
+    let candidate = evaluate_alpha_candidates_with_config(&config, &msr_rev_long_features())
+        .into_iter()
+        .next()
+        .expect("MSR reversal candidate");
+
+    assert_eq!(candidate.rule_id, AlphaRuleId::MsrRevLong);
+    assert_eq!(candidate.direction, MarketDirection::Long);
+    assert!(candidate.matched, "blockers={:?}", candidate.blockers);
+    assert_eq!(candidate.max_hold_minutes, 10);
+    assert!((candidate.win_rate - 0.635).abs() < 1e-9);
+    assert!((candidate.expectancy_r - 0.143).abs() < 1e-9);
+}
+
+#[test]
+fn realtime_microstructure_keeps_legacy_feature_json_readable() {
+    let legacy = serde_json::json!({
+        "ready": true,
+        "cvd_trend": "Down",
+        "cvd_delta_60s": -12.0,
+        "depth_pressure": "Mixed",
+        "liquidation_net_10m_usdt": null,
+        "liquidation_long_10m_usdt": null,
+        "liquidation_short_10m_usdt": null,
+        "volume_profile_delta_10m": null,
+        "price_cvd_divergence": null,
+        "depth_support_per_min": null,
+        "oi_change_bps_per_min": null,
+        "generated_at_ms": null
+    });
+
+    let snapshot: RealtimeMicrostructureSnapshot =
+        serde_json::from_value(legacy).expect("legacy microstructure snapshot");
+
+    assert_eq!(snapshot.flow_state, None);
+    assert!(!snapshot.execution_grade);
+    assert_eq!(snapshot.max_latency_ms, None);
+}
+
+#[test]
+fn msr_reversal_rejects_non_high_volatility_or_slow_context() {
+    let mut config = Config::default();
+    config.alpha.paper = vec![AlphaRuleId::MsrRevLong.label().to_string()];
+    let mut features = msr_rev_long_features();
+    features.microstructure.price_change_60s_bps = Some(-4.9);
+    features.microstructure.max_latency_ms = Some(501);
+
+    let candidate = evaluate_alpha_candidates_with_config(&config, &features)
+        .into_iter()
+        .next()
+        .expect("MSR reversal candidate");
+
+    assert!(!candidate.matched);
+    assert!(
+        candidate
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("60s high volatility"))
+    );
+    assert!(
+        candidate
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("fast liquidity latency"))
+    );
+}
+
+#[test]
+fn msr_reversal_rejects_wrong_flow_depth_or_value_area() {
+    let mut config = Config::default();
+    config.alpha.paper = vec![AlphaRuleId::MsrRevLong.label().to_string()];
+    let mut features = msr_rev_long_features();
+    features.microstructure.flow_state = Some(MultiWindowFlowState::LateChaseRisk);
+    features.microstructure.depth_pressure = Some(DepthPressure::BuyStrengthening);
+    features.microstructure.vp_10m_position = Some(VolumeProfilePosition::InsideValueArea);
+
+    let candidate = evaluate_alpha_candidates_with_config(&config, &features)
+        .into_iter()
+        .next()
+        .expect("MSR reversal candidate");
+
+    assert!(!candidate.matched);
+    assert!(
+        candidate
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("EffectiveImpulse"))
+    );
+    assert!(
+        candidate
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("mixed depth pressure"))
+    );
+    assert!(
+        candidate
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("below 10m value area"))
+    );
+}
+
+#[test]
+fn msr_reversal_liquidity_confirmation_treats_down_cvd_as_the_reversal_premise() {
+    let mut config = Config::default();
+    config.alpha.paper = vec![AlphaRuleId::MsrRevLong.label().to_string()];
+    let signal = evaluate_alpha_candidates_with_config(&config, &msr_rev_long_features())
+        .into_iter()
+        .next()
+        .and_then(AlphaCandidate::into_signal)
+        .expect("matched MSR reversal signal");
+    let mut snapshot = liquidity_snapshot(
+        DataConfidence::High,
+        true,
+        DepthPressure::Mixed,
+        CvdTrend::Down,
+        WallQuality::Confirmed,
+    );
+    set_trade_flow(
+        &mut snapshot,
+        CvdTrend::Down,
+        -42.0,
+        Some(-2.0),
+        Some(-6.0),
+        40.0,
+        82.0,
+    );
+    snapshot
+        .snapshot
+        .liquidity_map
+        .monitor
+        .as_mut()
+        .expect("monitor")
+        .trade_flow
+        .as_mut()
+        .expect("trade flow")
+        .multi_window_flow_state = MultiWindowFlowState::EffectiveImpulse;
+    set_volume_profiles(
+        &mut snapshot,
+        vec![volume_profile(
+            600,
+            VolumeProfilePosition::BelowValueArea,
+            -100.0,
+            None,
+            Some(101.0),
+        )],
+    );
+
+    let confirmation = confirm_alpha_liquidity(&signal, &snapshot);
+
+    assert!(
+        confirmation.confirmed,
+        "blockers={:?}",
+        confirmation.blockers
+    );
+    assert!(
+        !confirmation
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("counter to long"))
+    );
+}
+
+#[test]
 fn second_confirmation_short_divergence_rule_matches_paper_candidate() {
     let mut config = Config::default();
     config.alpha.paper = vec![AlphaRuleId::S2cShortOiDepthCvd.label().to_string()];
@@ -172,6 +351,7 @@ fn second_confirmation_short_divergence_rule_matches_paper_candidate() {
         depth_support_per_min: Some(-1.0),
         oi_change_bps_per_min: Some(0.35),
         generated_at_ms: Some(features.ts),
+        ..RealtimeMicrostructureSnapshot::default()
     };
 
     let candidate = evaluate_alpha_candidates_with_config(&config, &features).remove(0);
@@ -405,7 +585,7 @@ fn default_alpha_registry_registers_live_short_rule_only() {
 }
 
 #[test]
-fn default_config_registry_evaluates_live_and_paper_short_rules() {
+fn default_config_registry_evaluates_all_live_and_paper_rules() {
     let config = Config::load("config.yaml").expect("config.yaml should load");
     let registry = AlphaRegistry::from_config(&config);
 
@@ -414,9 +594,32 @@ fn default_config_registry_evaluates_live_and_paper_short_rules() {
         vec![
             AlphaRuleId::R2sHq,
             AlphaRuleId::R2sStFar,
-            AlphaRuleId::S2cShortOiDepthCvd
+            AlphaRuleId::S2cShortOiDepthCvd,
+            AlphaRuleId::MsrRevLong,
         ]
     );
+}
+
+#[test]
+fn all_stage_realtime_registry_evaluates_every_configured_rule_once() {
+    let config = Config::load("config.yaml").expect("config.yaml should load");
+
+    let candidates =
+        evaluate_all_alpha_candidates_with_config(&config, &FeatureSnapshot::default());
+    let ids = candidates
+        .iter()
+        .map(|candidate| candidate.rule_id)
+        .collect::<Vec<_>>();
+    let unique = ids
+        .iter()
+        .copied()
+        .collect::<std::collections::HashSet<_>>();
+
+    assert_eq!(ids.len(), AlphaRuleId::default_order().len());
+    assert_eq!(unique.len(), ids.len());
+    assert!(ids.contains(&AlphaRuleId::R2sHq));
+    assert!(ids.contains(&AlphaRuleId::MsrRevLong));
+    assert!(ids.contains(&AlphaRuleId::SseShortBreak));
 }
 
 #[test]
@@ -1220,6 +1423,26 @@ fn short_features() -> FeatureSnapshot {
         ..PullbackSnapshot::default()
     };
     features
+}
+
+fn msr_rev_long_features() -> FeatureSnapshot {
+    FeatureSnapshot {
+        microstructure: RealtimeMicrostructureSnapshot {
+            ready: true,
+            cvd_trend: Some(CvdTrend::Down),
+            cvd_delta_60s: Some(-42.0),
+            depth_pressure: Some(DepthPressure::Mixed),
+            flow_state: Some(MultiWindowFlowState::EffectiveImpulse),
+            vp_10m_position: Some(VolumeProfilePosition::BelowValueArea),
+            price_change_60s_bps: Some(-6.0),
+            data_confidence: Some(DataConfidence::High),
+            execution_grade: true,
+            max_latency_ms: Some(120),
+            orderbook_age_ms: Some(90),
+            ..RealtimeMicrostructureSnapshot::default()
+        },
+        ..FeatureSnapshot::default()
+    }
 }
 
 fn clear_wall_events(snapshot: &mut LiquidityApiSnapshotV1) {

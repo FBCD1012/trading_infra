@@ -60,32 +60,36 @@ pub(crate) fn apply_liquidity_expectancy(
         win_rate -= 0.01 * confirmation.blockers.len().min(4) as f64;
     }
 
-    match (candidate.direction, confirmation.cvd_trend) {
-        (MarketDirection::Long, Some(CvdTrend::Up))
-        | (MarketDirection::Short, Some(CvdTrend::Down)) => {
-            expectancy_r += 0.018;
-            win_rate += 0.01;
+    if candidate.rule_id != AlphaRuleId::MsrRevLong {
+        match (candidate.direction, confirmation.cvd_trend) {
+            (MarketDirection::Long, Some(CvdTrend::Up))
+            | (MarketDirection::Short, Some(CvdTrend::Down)) => {
+                expectancy_r += 0.018;
+                win_rate += 0.01;
+            }
+            (MarketDirection::Long, Some(CvdTrend::Down))
+            | (MarketDirection::Short, Some(CvdTrend::Up)) => {
+                expectancy_r -= 0.04;
+                win_rate -= 0.02;
+            }
+            _ => {}
         }
-        (MarketDirection::Long, Some(CvdTrend::Down))
-        | (MarketDirection::Short, Some(CvdTrend::Up)) => {
-            expectancy_r -= 0.04;
-            win_rate -= 0.02;
-        }
-        _ => {}
     }
 
-    match (candidate.direction, confirmation.depth_pressure) {
-        (MarketDirection::Long, Some(DepthPressure::BuyStrengthening))
-        | (MarketDirection::Short, Some(DepthPressure::SellStrengthening)) => {
-            expectancy_r += 0.018;
-            win_rate += 0.01;
+    if candidate.rule_id != AlphaRuleId::MsrRevLong {
+        match (candidate.direction, confirmation.depth_pressure) {
+            (MarketDirection::Long, Some(DepthPressure::BuyStrengthening))
+            | (MarketDirection::Short, Some(DepthPressure::SellStrengthening)) => {
+                expectancy_r += 0.018;
+                win_rate += 0.01;
+            }
+            (MarketDirection::Long, Some(DepthPressure::SellStrengthening))
+            | (MarketDirection::Short, Some(DepthPressure::BuyStrengthening)) => {
+                expectancy_r -= 0.035;
+                win_rate -= 0.018;
+            }
+            _ => {}
         }
-        (MarketDirection::Long, Some(DepthPressure::SellStrengthening))
-        | (MarketDirection::Short, Some(DepthPressure::BuyStrengthening)) => {
-            expectancy_r -= 0.035;
-            win_rate -= 0.018;
-        }
-        _ => {}
     }
 
     if matches!(
@@ -114,6 +118,10 @@ fn realtime_expectancy(
 ) -> (f64, f64) {
     let (mut win_rate, mut expectancy_r) = baseline_expectancy(rule_id);
 
+    if rule_id == AlphaRuleId::MsrRevLong {
+        return (win_rate, expectancy_r);
+    }
+
     let quality_delta = (features.kline_structure.quality_score as f64 - 70.0) / 100.0;
     expectancy_r += clamp(quality_delta * 0.10, -0.04, 0.04);
     win_rate += clamp(quality_delta * 0.05, -0.02, 0.02);
@@ -141,6 +149,7 @@ fn realtime_expectancy(
             | AlphaRuleId::R2lHqPbDeep
             | AlphaRuleId::R2lPbDeep
             | AlphaRuleId::R2lStFar
+            | AlphaRuleId::MsrRevLong
             | AlphaRuleId::SseLongCont => {
                 if position <= 0.35 {
                     expectancy_r += 0.018;

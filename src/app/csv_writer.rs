@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::storage::csv::escape_field;
 use anyhow::Context;
 use chrono::Utc;
 
@@ -21,6 +22,17 @@ pub(super) fn append_csv_row(
     policy: CsvHeaderPolicy,
 ) -> anyhow::Result<()> {
     let path = path.as_ref();
+    crate::storage::with_managed_path_lock(path, || {
+        append_csv_row_unlocked(path, header, fields, policy)
+    })
+}
+
+fn append_csv_row_unlocked(
+    path: &Path,
+    header: &str,
+    fields: &[String],
+    policy: CsvHeaderPolicy,
+) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("failed to create {}", parent.display()))?;
@@ -40,10 +52,59 @@ pub(super) fn append_csv_row(
         "{}",
         fields
             .iter()
-            .map(|field| csv_escape(field))
+            .map(|field| escape_field(field))
             .collect::<Vec<_>>()
             .join(",")
     )?;
+    Ok(())
+}
+
+pub(super) fn append_csv_rows(
+    path: impl AsRef<Path>,
+    header: &str,
+    rows: &[Vec<String>],
+    policy: CsvHeaderPolicy,
+) -> anyhow::Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let path = path.as_ref();
+    crate::storage::with_managed_path_lock(path, || {
+        append_csv_rows_unlocked(path, header, rows, policy)
+    })
+}
+
+fn append_csv_rows_unlocked(
+    path: &Path,
+    header: &str,
+    rows: &[Vec<String>],
+    policy: CsvHeaderPolicy,
+) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    ensure_csv_header_policy(path, header, policy)?;
+    let needs_header = path.metadata().map(|meta| meta.len() == 0).unwrap_or(true);
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .with_context(|| format!("failed to open {}", path.display()))?;
+    if needs_header {
+        writeln!(file, "{header}")?;
+    }
+    for fields in rows {
+        writeln!(
+            file,
+            "{}",
+            fields
+                .iter()
+                .map(|field| escape_field(field))
+                .collect::<Vec<_>>()
+                .join(",")
+        )?;
+    }
     Ok(())
 }
 
@@ -100,14 +161,6 @@ fn next_legacy_path(path: &Path, policy: CsvHeaderPolicy) -> PathBuf {
         base.display(),
         Utc::now().timestamp_millis()
     ))
-}
-
-fn csv_escape(value: &str) -> String {
-    if value.contains(',') || value.contains('"') || value.contains('\n') {
-        format!("\"{}\"", value.replace('"', "\"\""))
-    } else {
-        value.to_string()
-    }
 }
 
 #[cfg(test)]
@@ -169,5 +222,123 @@ mod tests {
 
         assert_eq!(contents, "new\nfresh\n");
         assert_eq!(legacy, "old\nvalue\n");
+    }
+
+    #[test]
+    fn append_csv_rows_writes_one_header_and_all_rows() {
+        let path = temp_csv_path("csv-writer-batch");
+        let _ = fs::remove_file(&path);
+
+        super::append_csv_rows(
+            &path,
+            "name,value",
+            &[
+                vec!["first".into(), "1".into()],
+                vec!["second".into(), "2".into()],
+            ],
+            CsvHeaderPolicy::RotateDotLegacyOnMismatch,
+        )
+        .expect("append csv rows");
+
+        let contents = fs::read_to_string(&path).expect("read csv");
+        let _ = fs::remove_file(path);
+        assert_eq!(contents, "name,value\nfirst,1\nsecond,2\n");
+    }
+
+    #[test]
+    fn managed_path_lock_blocks_csv_append() {
+        let path = temp_csv_path("csv-writer-path-lock");
+        let _ = fs::remove_file(&path);
+        let holder_path = path.clone();
+        let append_path = path.clone();
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (append_done_tx, append_done_rx) = std::sync::mpsc::channel();
+
+        let holder = std::thread::spawn(move || {
+            crate::storage::with_managed_path_lock(&holder_path, || {
+                locked_tx.send(()).expect("signal held path lock");
+                release_rx.recv().expect("release held path lock");
+                Ok(())
+            })
+            .expect("hold managed path lock");
+        });
+        locked_rx.recv().expect("path lock acquired");
+
+        let appender = std::thread::spawn(move || {
+            append_csv_row(
+                &append_path,
+                "name",
+                &["locked-row".to_string()],
+                CsvHeaderPolicy::WriteIfMissing,
+            )
+            .expect("append after path lock release");
+            append_done_tx.send(()).expect("signal append complete");
+        });
+
+        assert!(
+            append_done_rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err(),
+            "append must wait while the managed path lock is held"
+        );
+        release_tx.send(()).expect("release path lock");
+        append_done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("append completes after release");
+        holder.join().expect("join lock holder");
+        appender.join().expect("join appender");
+
+        assert_eq!(
+            fs::read_to_string(&path).expect("read csv"),
+            "name\nlocked-row\n"
+        );
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn managed_rotation_keeps_old_and_new_rows_in_separate_files() {
+        let path = temp_csv_path("csv-writer-rotation-integrity");
+        let archive = PathBuf::from(format!("{}.1.gz", path.display()));
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&archive);
+        append_csv_row(
+            &path,
+            "name",
+            &["old-row".to_string()],
+            CsvHeaderPolicy::WriteIfMissing,
+        )
+        .expect("append old row");
+
+        crate::storage::rotate_compressed_if_needed(
+            &path,
+            crate::storage::StorageRetention {
+                max_file_bytes: 1,
+                max_archives: 2,
+            },
+        )
+        .expect("rotate old active csv");
+        append_csv_row(
+            &path,
+            "name",
+            &["new-row".to_string()],
+            CsvHeaderPolicy::WriteIfMissing,
+        )
+        .expect("append new row");
+
+        let archived = std::process::Command::new("gzip")
+            .args(["-dc"])
+            .arg(&archive)
+            .output()
+            .expect("read compressed archive");
+        assert!(archived.status.success());
+        assert_eq!(String::from_utf8_lossy(&archived.stdout), "name\nold-row\n");
+        assert_eq!(
+            fs::read_to_string(&path).expect("read new active csv"),
+            "name\nnew-row\n"
+        );
+
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(archive);
     }
 }

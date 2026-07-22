@@ -12,6 +12,16 @@ pub struct FeedObservation {
     pub latency_ms: Option<u64>,
     pub disconnected: bool,
     pub dropped_events: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_assets: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned_assets: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_count: Option<u64>,
 }
 
 pub fn load_feed_observations_jsonl(path: &Path) -> anyhow::Result<Vec<FeedObservation>> {
@@ -32,6 +42,11 @@ impl FeedObservation {
             latency_ms: Some(latency_ms),
             disconnected: false,
             dropped_events: 0,
+            request_count: None,
+            requested_assets: None,
+            returned_assets: None,
+            batch_size: None,
+            retry_count: None,
         }
     }
 
@@ -40,6 +55,11 @@ impl FeedObservation {
             latency_ms: None,
             disconnected: true,
             dropped_events: 0,
+            request_count: None,
+            requested_assets: None,
+            returned_assets: None,
+            batch_size: None,
+            retry_count: None,
         }
     }
 
@@ -48,6 +68,31 @@ impl FeedObservation {
             latency_ms: None,
             disconnected: true,
             dropped_events: count,
+            request_count: None,
+            requested_assets: None,
+            returned_assets: None,
+            batch_size: None,
+            retry_count: None,
+        }
+    }
+
+    pub fn batch_summary(
+        latency_ms: u64,
+        request_count: u64,
+        requested_assets: u64,
+        returned_assets: u64,
+        batch_size: u64,
+        retry_count: u64,
+    ) -> Self {
+        Self {
+            latency_ms: Some(latency_ms),
+            disconnected: retry_count > 0,
+            dropped_events: retry_count,
+            request_count: Some(request_count),
+            requested_assets: Some(requested_assets),
+            returned_assets: Some(returned_assets),
+            batch_size: Some(batch_size),
+            retry_count: Some(retry_count),
         }
     }
 }
@@ -59,9 +104,11 @@ pub fn append_feed_observation_jsonl(
 ) -> anyhow::Result<()> {
     fs::create_dir_all(artifacts_dir)?;
     let path = artifacts_dir.join(format!("{feed}.jsonl"));
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    writeln!(file, "{}", serde_json::to_string(&observation)?)?;
-    Ok(())
+    crate::storage::with_managed_path_lock(&path, || {
+        let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+        writeln!(file, "{}", serde_json::to_string(&observation)?)?;
+        Ok(())
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

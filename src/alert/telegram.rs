@@ -101,18 +101,73 @@ pub fn append_liquidity_readiness_log(
 
 fn append_jsonl<T: Serialize>(path: impl AsRef<Path>, value: &T) -> anyhow::Result<()> {
     let path = path.as_ref();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
+    crate::storage::with_managed_path_lock(path, || {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .with_context(|| format!("failed to open {}", path.display()))?;
+        let line = serde_json::to_string(value).context("failed to serialize jsonl entry")?;
+        writeln!(file, "{line}").context("failed to append decision log")?;
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod managed_writer_tests {
+    use super::*;
+
+    #[test]
+    fn managed_jsonl_append_waits_for_the_path_writer_lock() {
+        let path = std::env::temp_dir().join(format!(
+            "managed-jsonl-{}-{}.jsonl",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let holder_path = path.clone();
+        let writer_path = path.clone();
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            crate::storage::with_managed_path_lock(&holder_path, || {
+                locked_tx.send(()).expect("signal held JSONL path lock");
+                release_rx.recv().expect("release JSONL path lock");
+                Ok(())
+            })
+            .expect("hold JSONL path lock");
+        });
+        locked_rx.recv().expect("JSONL path lock acquired");
+
+        let writer = std::thread::spawn(move || {
+            append_jsonl(&writer_path, &serde_json::json!({"value": 1}))
+                .expect("append managed JSONL");
+            done_tx.send(()).expect("signal JSONL append done");
+        });
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err(),
+            "JSONL append must wait while rotation owns the path lock"
+        );
+
+        release_tx.send(()).expect("release JSONL path lock");
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("JSONL append completes after release");
+        holder.join().expect("join JSONL lock holder");
+        writer.join().expect("join JSONL writer");
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("\"value\":1")
+        );
+        let _ = std::fs::remove_file(path);
     }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .with_context(|| format!("failed to open {}", path.display()))?;
-    let line = serde_json::to_string(value).context("failed to serialize jsonl entry")?;
-    writeln!(file, "{line}").context("failed to append decision log")?;
-    Ok(())
 }
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ use super::{
     csv_writer::{CsvHeaderPolicy, append_csv_row},
     display::cn_direction,
     logging::{env_flag_enabled, join_text},
+    polymarket_context::ResearchSampleRef,
 };
 use crate::{
     alpha::AlphaRuleId,
@@ -202,9 +203,9 @@ impl AlphaContextSampleCollector {
         &mut self,
         decision: &MarketDecision,
         pre_strategy_context: Option<PreStrategyMarketContext>,
-    ) {
+    ) -> Vec<ResearchSampleRef> {
         if !self.enabled {
-            return;
+            return Vec::new();
         }
         let matched_keys = decision
             .alpha_candidates
@@ -217,11 +218,11 @@ impl AlphaContextSampleCollector {
             if lifecycle_changed {
                 self.persist_pending();
             }
-            return;
+            return Vec::new();
         };
         let current_price = snapshot.snapshot.liquidity_map.current_price;
         if current_price <= 0.0 {
-            return;
+            return Vec::new();
         }
         let context = realtime_context(snapshot);
         let pre_strategy_context =
@@ -229,6 +230,7 @@ impl AlphaContextSampleCollector {
         let selected = decision.alpha_decision.as_ref();
         let signal_ts = snapshot.generated_at.timestamp_millis();
         let mut added = lifecycle_changed;
+        let mut sample_refs = Vec::new();
 
         for candidate in decision
             .alpha_candidates
@@ -236,6 +238,9 @@ impl AlphaContextSampleCollector {
             .filter(|candidate| candidate.matched)
         {
             let signal_key = signal_key_from_candidate(candidate);
+            if has_pending_registration_cooldown(&self.pending, signal_key, signal_ts) {
+                continue;
+            }
             if !register_signal_once(&mut self.active_signals, signal_key) {
                 continue;
             }
@@ -297,20 +302,24 @@ impl AlphaContextSampleCollector {
                 best_price: entry_price,
                 worst_price: entry_price,
             };
+            sample_refs.push(research_sample_ref(&pending));
             self.pending.push_back(pending);
             added = true;
         }
-        if added {
-            self.persist_pending();
+        if added && !self.persist_pending() {
+            return Vec::new();
         }
+        sample_refs
     }
 
-    fn persist_pending(&self) {
+    fn persist_pending(&self) -> bool {
         if let Err(err) =
             persist_collector_state(&self.pending_path, &self.pending, &self.active_signals)
         {
             self.record_storage_failure("alpha_context_pending", &err);
+            return false;
         }
+        true
     }
 
     fn record_storage_failure(&self, operation: &str, err: &anyhow::Error) {
@@ -336,6 +345,26 @@ impl AlphaContextSampleCollector {
         ) {
             warn!("failed to append alpha context markout timeliness SLO: {err:#}");
         }
+    }
+}
+
+fn research_sample_ref(pending: &PendingAlphaContext) -> ResearchSampleRef {
+    ResearchSampleRef {
+        source_kind: "alpha".into(),
+        sample_id: pending.sample_id.clone(),
+        sample_time: pending.sample_time.clone(),
+        sample_ts_ms: pending.sample_ts_ms,
+        alpha_rule_id: pending.alpha_rule_id.clone(),
+        alpha_label: pending.alpha_label.clone(),
+        alpha_stage: pending.alpha_stage.clone(),
+        alpha_direction: format!("{:?}", pending.direction),
+        flow_state: pending.flow_state.clone(),
+        cvd_trend: pending.cvd_trend.clone(),
+        depth_pressure: pending.depth_pressure.clone(),
+        vp_10m_position: pending.vp_10m_position.clone(),
+        research_direction: pending.research_direction.clone(),
+        execution_grade: pending.execution_grade,
+        ..ResearchSampleRef::default()
     }
 }
 
@@ -557,6 +586,18 @@ fn register_signal_once(active_signals: &mut HashSet<AlphaSignalKey>, key: Alpha
     active_signals.insert(key)
 }
 
+fn has_pending_registration_cooldown(
+    pending: &VecDeque<PendingAlphaContext>,
+    key: AlphaSignalKey,
+    signal_ts_ms: i64,
+) -> bool {
+    key.rule_id == AlphaRuleId::MsrRevLong
+        && pending.iter().any(|sample| {
+            signal_key_from_pending(sample) == Some(key)
+                && signal_ts_ms < sample.sample_ts_ms.saturating_add(HORIZON_SEC * 1_000)
+        })
+}
+
 fn rearm_missing_signals<I>(
     active_signals: &mut HashSet<AlphaSignalKey>,
     matched_signals: I,
@@ -598,15 +639,11 @@ fn persist_collector_state(
         }
         return Ok(());
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
     let state = PersistedCollectorState {
         pending: pending.clone(),
         active_signals: active_signals.clone(),
     };
-    fs::write(path, serde_json::to_vec_pretty(&state)?)?;
-    Ok(())
+    crate::storage::atomic_json::write_pretty(path, &state)
 }
 
 const ALPHA_CONTEXT_HEADER: &str = "sample_id,sample_time,target_markout_time,actual_markout_time,markout_lag_ms,horizon_sec,alpha_rule_id,alpha_label,alpha_stage,alpha_direction,alpha_score,alpha_expectancy_r,alpha_win_rate,alpha_matched,alpha_selected,alpha_execution_allowed,alpha_shadow_only,alpha_blockers,entry_price,settle_price,raw_markout_bps,event_result_r,outcome,win,mfe_bps,mae_bps,flow_state,cvd_trend,depth_pressure,vp_10m_position,vp_10m_poc,vp_10m_delta,research_action,research_direction,research_reason,pre_strategy_state,pre_strategy_reason,data_confidence,execution_grade,max_latency_ms,orderbook_age_ms";
@@ -628,6 +665,60 @@ mod tests {
 
         rearm_missing_signals(&mut active, std::iter::empty());
         assert!(register_signal_once(&mut active, key));
+    }
+
+    #[test]
+    fn pending_msr_signal_blocks_registration_until_ten_minute_horizon() {
+        let pending = VecDeque::from([PendingAlphaContext {
+            sample_id: "msr-1".into(),
+            sample_time: "2026-07-21T00:00:00.000Z".into(),
+            sample_ts_ms: 1_000,
+            entry_price: 100.0,
+            direction: MarketDirection::Long,
+            alpha_rule_id: AlphaRuleId::MsrRevLong.to_string(),
+            alpha_label: AlphaRuleId::MsrRevLong.label().into(),
+            alpha_stage: "Paper".into(),
+            alpha_score: 0,
+            alpha_expectancy_r: 0.0,
+            alpha_win_rate: 0.0,
+            alpha_matched: true,
+            alpha_selected: true,
+            alpha_execution_allowed: false,
+            alpha_shadow_only: true,
+            alpha_blockers: String::new(),
+            flow_state: String::new(),
+            cvd_trend: String::new(),
+            depth_pressure: String::new(),
+            vp_10m_position: String::new(),
+            vp_10m_poc: None,
+            vp_10m_delta: None,
+            research_action: String::new(),
+            research_direction: String::new(),
+            research_reason: String::new(),
+            pre_strategy_state: String::new(),
+            pre_strategy_reason: String::new(),
+            data_confidence: String::new(),
+            execution_grade: true,
+            max_latency_ms: None,
+            orderbook_age_ms: None,
+            best_price: 100.0,
+            worst_price: 100.0,
+        }]);
+        let key = AlphaSignalKey {
+            rule_id: AlphaRuleId::MsrRevLong,
+            direction: MarketDirection::Long,
+        };
+
+        assert!(has_pending_registration_cooldown(
+            &pending,
+            key,
+            1_000 + HORIZON_SEC * 1_000 - 1,
+        ));
+        assert!(!has_pending_registration_cooldown(
+            &pending,
+            key,
+            1_000 + HORIZON_SEC * 1_000,
+        ));
     }
 
     #[test]
@@ -696,5 +787,55 @@ mod tests {
         update_excursion(&mut pending, 101.0);
         assert_eq!(pending.best_price, 99.0);
         assert_eq!(pending.worst_price, 101.0);
+    }
+
+    #[test]
+    fn pending_alpha_context_exposes_a_research_sample_reference() {
+        let pending = PendingAlphaContext {
+            sample_id: "alpha-1".into(),
+            sample_time: "2026-07-17T00:00:00.000Z".into(),
+            sample_ts_ms: 1_000,
+            entry_price: 100.0,
+            direction: MarketDirection::Short,
+            alpha_rule_id: "R2S-HQ".into(),
+            alpha_label: "R2S-HQ".into(),
+            alpha_stage: "Research".into(),
+            alpha_score: 0,
+            alpha_expectancy_r: 0.0,
+            alpha_win_rate: 0.0,
+            alpha_matched: true,
+            alpha_selected: false,
+            alpha_execution_allowed: false,
+            alpha_shadow_only: true,
+            alpha_blockers: String::new(),
+            flow_state: "ValidContinuation".into(),
+            cvd_trend: "Down".into(),
+            depth_pressure: "SellStrengthening".into(),
+            vp_10m_position: "InsideValueArea".into(),
+            vp_10m_poc: None,
+            vp_10m_delta: None,
+            research_action: String::new(),
+            research_direction: String::new(),
+            research_reason: String::new(),
+            pre_strategy_state: String::new(),
+            pre_strategy_reason: String::new(),
+            data_confidence: String::new(),
+            execution_grade: true,
+            max_latency_ms: None,
+            orderbook_age_ms: None,
+            best_price: 100.0,
+            worst_price: 100.0,
+        };
+
+        let sample_ref = research_sample_ref(&pending);
+        assert_eq!(sample_ref.source_kind, "alpha");
+        assert_eq!(sample_ref.sample_id, "alpha-1");
+        assert_eq!(sample_ref.alpha_rule_id, "R2S-HQ");
+        assert_eq!(sample_ref.alpha_direction, "Short");
+        assert_eq!(sample_ref.flow_state, "ValidContinuation");
+        assert_eq!(sample_ref.cvd_trend, "Down");
+        assert_eq!(sample_ref.depth_pressure, "SellStrengthening");
+        assert_eq!(sample_ref.vp_10m_position, "InsideValueArea");
+        assert!(sample_ref.execution_grade);
     }
 }
