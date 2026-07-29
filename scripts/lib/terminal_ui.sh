@@ -5,6 +5,13 @@ UI_PHOSPHOR="38;5;40"
 UI_METADATA="38;5;65"
 UI_AMBER="38;5;179"
 UI_DANGER="1;38;5;203"
+UI_SWEEP_BACKGROUND="38;5;22"
+UI_SWEEP_OUTER="38;5;28"
+UI_SWEEP_INNER="38;5;40"
+UI_SWEEP_PEAK="1;38;5;48"
+UI_SWEEP_COLOR=""
+UI_SWEEP_FRAME=""
+UI_SWEEP_PID=""
 UI_DASHBOARD_ACTIVE=0
 
 terminal_ui_enabled() {
@@ -47,7 +54,42 @@ ui_activate_log_region() {
   printf '\033[10;r\033[10;1H\033[?25h'
 }
 
+ui_start_brand_sweep() {
+  [[ "$UI_DASHBOARD_ACTIVE" == "1" ]] || return 0
+  if [[ -n "$UI_SWEEP_PID" ]] && kill -0 "$UI_SWEEP_PID" 2>/dev/null; then
+    return 0
+  fi
+  (
+    trap 'exit 0' INT TERM HUP
+    local phase=0
+    local frames=()
+    local frame_interval="${FBCD_SWEEP_FRAME_SEC:-0.125}"
+    for ((phase = 0; phase < 56; phase++)); do
+      ui_build_brand_sweep_frame "$phase"
+      frames+=("$UI_SWEEP_FRAME")
+      printf '%s' "$UI_SWEEP_FRAME"
+      sleep "$frame_interval"
+    done
+    while true; do
+      for ((phase = 0; phase < ${#frames[@]}; phase++)); do
+        printf '%s' "${frames[$phase]}"
+        sleep "$frame_interval"
+      done
+    done
+  ) &
+  UI_SWEEP_PID=$!
+}
+
+ui_stop_brand_sweep() {
+  if [[ -n "$UI_SWEEP_PID" ]]; then
+    kill "$UI_SWEEP_PID" 2>/dev/null || true
+    wait "$UI_SWEEP_PID" 2>/dev/null || true
+    UI_SWEEP_PID=""
+  fi
+}
+
 ui_restore_terminal() {
+  ui_stop_brand_sweep
   if [[ "$UI_DASHBOARD_ACTIVE" == "1" ]]; then
     printf '\033[r\033[25m\033[0m\033[?25h\033[?1049l'
     UI_DASHBOARD_ACTIVE=0
@@ -74,6 +116,77 @@ ui_brand_static() {
     ui_color "$UI_PHOSPHOR_BRIGHT" "$line"
     printf '\n'
   done < <(ui_brand_lines)
+}
+
+ui_sweep_color_for_column() {
+  local column="$1"
+  local phase="$2"
+  local center position distance wrapped_distance
+  phase=$((phase % 56))
+  center=$((phase * 400 / 56))
+  position=$((column * 10))
+  distance=$((position - center))
+  if ((distance < 0)); then
+    distance=$((-distance))
+  fi
+  wrapped_distance=$((400 - distance))
+  if ((wrapped_distance < distance)); then
+    distance="$wrapped_distance"
+  fi
+
+  if ((distance <= 10)); then
+    UI_SWEEP_COLOR="$UI_SWEEP_PEAK"
+  elif ((distance <= 35)); then
+    UI_SWEEP_COLOR="$UI_SWEEP_INNER"
+  elif ((distance <= 60)); then
+    UI_SWEEP_COLOR="$UI_SWEEP_OUTER"
+  else
+    UI_SWEEP_COLOR="$UI_SWEEP_BACKGROUND"
+  fi
+}
+
+ui_build_brand_sweep_frame() {
+  local phase="${1:-0}"
+  local lines=()
+  local parts=()
+  local line row_index row column char code previous_code control
+  while IFS= read -r line; do
+    lines+=("$line")
+  done < <(ui_brand_lines)
+
+  parts+=($'\033[s')
+  for ((row_index = 0; row_index < ${#lines[@]}; row_index++)); do
+    line="${lines[$row_index]}"
+    row=$((row_index + 1))
+    printf -v control '\033[%d;1H' "$row"
+    parts+=("$control")
+
+    if ((row_index == 5)); then
+      parts+=($'\033[0m')
+      continue
+    fi
+    if ((row_index == 7)); then
+      printf -v control '\033[%sm' "$UI_METADATA"
+      parts+=("$control" "$line" $'\033[0m')
+      continue
+    fi
+
+    previous_code=""
+    for ((column = 0; column < ${#line}; column++)); do
+      char="${line:$column:1}"
+      ui_sweep_color_for_column "$column" "$phase"
+      code="$UI_SWEEP_COLOR"
+      if [[ "$code" != "$previous_code" ]]; then
+        printf -v control '\033[%sm' "$code"
+        parts+=("$control")
+        previous_code="$code"
+      fi
+      parts+=("$char")
+    done
+    parts+=($'\033[0m')
+  done
+  parts+=($'\033[u')
+  printf -v UI_SWEEP_FRAME '%s' "${parts[@]}"
 }
 
 ui_brand_intro() {
@@ -105,11 +218,12 @@ ui_brand_intro() {
   printf '\033[%dA' "${#lines[@]}"
   for line in "${lines[@]}"; do
     printf '\033[2K'
-    ui_color "5;$UI_PHOSPHOR_BRIGHT" "$line"
+    ui_color "$UI_PHOSPHOR" "$line"
     printf '\n'
   done
   sleep "${FBCD_FLASH_DELAY_SEC:-0.08}"
   ui_activate_log_region
+  ui_start_brand_sweep
 }
 
 ui_self_check() {

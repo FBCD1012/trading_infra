@@ -54,7 +54,7 @@ fn terminal_ui_renders_fbcd_brand_as_static_ascii_without_motion() {
 }
 
 #[test]
-fn terminal_ui_dashboard_sticks_blinks_and_restores_once() {
+fn terminal_ui_dashboard_sticks_without_blink_and_restores_once() {
     let output = Command::new("bash")
         .args([
             "-c",
@@ -68,7 +68,6 @@ fn terminal_ui_dashboard_sticks_blinks_and_restores_once() {
     let sequences = [
         "\u{1b}[?1049h",
         "\u{1b}[2J\u{1b}[H",
-        "\u{1b}[5;1;38;5;48m",
         "\u{1b}[10;r",
         "\u{1b}[10;1H",
         "\u{1b}[r",
@@ -84,7 +83,101 @@ fn terminal_ui_dashboard_sticks_blinks_and_restores_once() {
             .unwrap_or_else(|| panic!("dashboard output missing {sequence:?}"));
         previous = position + sequence.len();
     }
+    assert!(
+        !output.contains("\u{1b}[5m"),
+        "dashboard must not use ANSI blink"
+    );
+    assert!(
+        !output.contains("\u{1b}[5;1;38"),
+        "dashboard must not combine blink with its phosphor style"
+    );
     assert_eq!(output.matches("\u{1b}[?1049l").count(), 1);
+}
+
+#[test]
+fn terminal_ui_brand_sweep_moves_soft_peak_from_left_to_right() {
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; export FORCE_COLOR=1; ui_build_brand_sweep_frame 8; printf '%s\n--NEXT--\n' \"$UI_SWEEP_FRAME\"; ui_build_brand_sweep_frame 24; printf '%s' \"$UI_SWEEP_FRAME\"",
+        ])
+        .output()
+        .expect("deterministic FBCD sweep frames should run");
+    assert!(
+        output.status.success(),
+        "frame builder failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = String::from_utf8(output.stdout).expect("sweep frame output utf8");
+    let (left_frame, right_frame) = output
+        .split_once("\n--NEXT--\n")
+        .expect("two sweep frames should be separated");
+
+    fn first_row(frame: &str) -> &str {
+        let start_marker = "\u{1b}[1;1H";
+        let end_marker = "\u{1b}[2;1H";
+        let start = frame.find(start_marker).expect("frame row 1") + start_marker.len();
+        let end = frame[start..].find(end_marker).expect("frame row 2") + start;
+        &frame[start..end]
+    }
+
+    let peak = "\u{1b}[1;38;5;48m";
+    let left_peak = first_row(left_frame)
+        .find(peak)
+        .expect("left frame bright peak");
+    let right_peak = first_row(right_frame)
+        .find(peak)
+        .expect("right frame bright peak");
+    assert!(
+        right_peak > left_peak,
+        "later phase must move the bright peak rightward"
+    );
+
+    for frame in [left_frame, right_frame] {
+        assert!(frame.starts_with("\u{1b}[s\u{1b}[1;1H"));
+        assert!(frame.ends_with("\u{1b}[u"));
+        assert!(frame.contains("\u{1b}[38;5;22m"));
+        assert!(frame.contains("\u{1b}[38;5;28m"));
+        assert!(frame.contains("\u{1b}[38;5;40m"));
+        assert!(frame.contains(peak));
+        assert!(frame.contains("\u{1b}[8;1H\u{1b}[38;5;65m"));
+        assert!(!frame.contains("\u{1b}[2J"));
+        assert!(!frame.contains("\u{1b}[5m"));
+        assert!(!frame.contains("\u{1b}[5;1;38"));
+    }
+}
+
+#[test]
+fn terminal_ui_dashboard_runs_one_sweep_renderer_and_stops_it() {
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; export FORCE_COLOR=1 FBCD_FORCE_DASHBOARD=1 FBCD_SWEEP_FRAME_SEC=0.01; ui_enter_dashboard; ui_activate_log_region; ui_start_brand_sweep; first=\"$UI_SWEEP_PID\"; ui_start_brand_sweep; second=\"$UI_SWEEP_PID\"; sleep 0.15; ui_restore_terminal; if kill -0 \"$first\" 2>/dev/null; then state=LIVE; else state=STOPPED; fi; printf '\nCHECK:%s:%s:%s\n' \"$first\" \"$second\" \"$state\"",
+        ])
+        .output()
+        .expect("FBCD sweep renderer lifecycle should run");
+    assert!(
+        output.status.success(),
+        "renderer lifecycle failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = String::from_utf8(output.stdout).expect("renderer lifecycle output utf8");
+    let check = output
+        .lines()
+        .find(|line| line.starts_with("CHECK:"))
+        .expect("renderer lifecycle check line");
+    let fields = check.split(':').collect::<Vec<_>>();
+    assert_eq!(fields.len(), 4);
+    assert!(!fields[1].is_empty(), "renderer PID must be recorded");
+    assert_eq!(fields[1], fields[2], "renderer must only start once");
+    assert_eq!(fields[3], "STOPPED");
+    assert!(
+        output.matches("\u{1b}[s\u{1b}[1;1H").count() >= 2,
+        "renderer must emit multiple continuous sweep frames"
+    );
+    assert_eq!(output.matches("\u{1b}[?1049l").count(), 1);
+    assert!(!output.contains("\u{1b}[5m"));
+    assert!(!output.contains("\u{1b}[5;1;38"));
 }
 
 #[test]
