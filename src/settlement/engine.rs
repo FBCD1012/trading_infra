@@ -5,11 +5,27 @@ use super::{
 
 pub struct SettlementKernel {
     store: SqliteSettlementStore,
+    observed_trade_batches: u64,
 }
 
 impl SettlementKernel {
     pub fn new(store: SqliteSettlementStore) -> Self {
-        Self { store }
+        Self {
+            store,
+            observed_trade_batches: 0,
+        }
+    }
+
+    pub fn store(&self) -> &SqliteSettlementStore {
+        &self.store
+    }
+
+    pub fn store_mut(&mut self) -> &mut SqliteSettlementStore {
+        &mut self.store
+    }
+
+    pub const fn observed_trade_batches(&self) -> u64 {
+        self.observed_trade_batches
     }
 
     pub fn register(
@@ -46,6 +62,7 @@ impl SettlementKernel {
         for trade in &trades {
             trade.validate()?;
         }
+        self.observed_trade_batches = self.observed_trade_batches.saturating_add(1);
         trades.sort_by(|left, right| {
             left.event_ts_ms
                 .cmp(&right.event_ts_ms)

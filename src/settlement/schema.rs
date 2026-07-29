@@ -1,7 +1,7 @@
 use anyhow::{Context, ensure};
 use rusqlite::Connection;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 pub(super) fn initialize(connection: &mut Connection) -> anyhow::Result<()> {
     let current_version: i64 =
@@ -90,6 +90,42 @@ pub(super) fn initialize(connection: &mut Connection) -> anyhow::Result<()> {
 
             CREATE INDEX settlement_trace_by_trace_id
             ON settlement_trace_events(trace_id, sequence);
+
+            CREATE TABLE settlement_shadow_comparisons (
+                comparison_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                settlement_id TEXT NOT NULL,
+                lane TEXT NOT NULL,
+                compared_at_ms INTEGER NOT NULL,
+                matched INTEGER NOT NULL,
+                legacy_json TEXT NOT NULL,
+                kernel_json TEXT NOT NULL,
+                diff_json TEXT NOT NULL
+            );
+
+            CREATE INDEX settlement_shadow_by_settlement_id
+            ON settlement_shadow_comparisons(settlement_id, comparison_id);
+            ",
+        )?;
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        transaction.commit()?;
+    }
+    if current_version == 1 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(
+            "
+            CREATE TABLE settlement_shadow_comparisons (
+                comparison_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                settlement_id TEXT NOT NULL,
+                lane TEXT NOT NULL,
+                compared_at_ms INTEGER NOT NULL,
+                matched INTEGER NOT NULL,
+                legacy_json TEXT NOT NULL,
+                kernel_json TEXT NOT NULL,
+                diff_json TEXT NOT NULL
+            );
+
+            CREATE INDEX settlement_shadow_by_settlement_id
+            ON settlement_shadow_comparisons(settlement_id, comparison_id);
             ",
         )?;
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;

@@ -7,6 +7,7 @@ use anyhow::{Context, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 
+use super::SettlementShadowComparison;
 use super::{
     DeliveryReceipt, SettlementEvidence, SettlementId, SettlementState, SettlementTaskDraft,
     SettlementTrade, schema,
@@ -364,6 +365,62 @@ impl SqliteSettlementStore {
             quarantined,
             unacknowledged,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn insert_shadow_comparison(
+        &mut self,
+        settlement_id: &SettlementId,
+        lane: SettlementLane,
+        compared_at_ms: i64,
+        legacy_json: &serde_json::Value,
+        kernel_json: &serde_json::Value,
+        diff_json: &serde_json::Value,
+    ) -> anyhow::Result<SettlementShadowComparison> {
+        let matched = diff_json.as_object().is_some_and(serde_json::Map::is_empty);
+        self.connection.execute(
+            "
+            INSERT INTO settlement_shadow_comparisons (
+                settlement_id, lane, compared_at_ms, matched,
+                legacy_json, kernel_json, diff_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            ",
+            params![
+                settlement_id.as_str(),
+                lane.as_str(),
+                compared_at_ms,
+                matched,
+                serde_json::to_string(legacy_json)?,
+                serde_json::to_string(kernel_json)?,
+                serde_json::to_string(diff_json)?,
+            ],
+        )?;
+        let comparison_id = self.connection.last_insert_rowid();
+        Ok(SettlementShadowComparison {
+            comparison_id,
+            settlement_id: settlement_id.clone(),
+            lane,
+            compared_at_ms,
+            matched,
+            legacy_json: legacy_json.clone(),
+            kernel_json: kernel_json.clone(),
+            diff_json: diff_json.clone(),
+        })
+    }
+
+    pub fn shadow_comparisons(&self, id: &str) -> anyhow::Result<Vec<SettlementShadowComparison>> {
+        let mut statement = self.connection.prepare(
+            "
+            SELECT comparison_id, settlement_id, lane, compared_at_ms, matched,
+                   legacy_json, kernel_json, diff_json
+            FROM settlement_shadow_comparisons
+            WHERE settlement_id = ?1
+            ORDER BY comparison_id
+            ",
+        )?;
+        Ok(statement
+            .query_map([id], shadow_comparison_from_row)?
+            .collect::<Result<Vec<_>, _>>()?)
     }
 
     pub(super) fn tasks_without_result_due(
@@ -981,6 +1038,27 @@ fn result_from_row(row: &Row<'_>) -> rusqlite::Result<StoredSettlementResult> {
         })?,
         created_at_ms: row.get("created_at_ms")?,
         acknowledged_at_ms: row.get("acknowledged_at_ms")?,
+    })
+}
+
+fn shadow_comparison_from_row(row: &Row<'_>) -> rusqlite::Result<SettlementShadowComparison> {
+    Ok(SettlementShadowComparison {
+        comparison_id: row.get("comparison_id")?,
+        settlement_id: parse_sql(row.get::<_, String>("settlement_id")?, SettlementId::parse)?,
+        lane: parse_sql(row.get::<_, String>("lane")?, |value| {
+            SettlementLane::parse(&value)
+        })?,
+        compared_at_ms: row.get("compared_at_ms")?,
+        matched: row.get("matched")?,
+        legacy_json: parse_sql(row.get::<_, String>("legacy_json")?, |value| {
+            Ok(serde_json::from_str(&value)?)
+        })?,
+        kernel_json: parse_sql(row.get::<_, String>("kernel_json")?, |value| {
+            Ok(serde_json::from_str(&value)?)
+        })?,
+        diff_json: parse_sql(row.get::<_, String>("diff_json")?, |value| {
+            Ok(serde_json::from_str(&value)?)
+        })?,
     })
 }
 

@@ -9,6 +9,7 @@ use crate::{
     buffer::rolling::RollingBuffer,
     config::Config,
     exchange::binance_rest::BinanceRestClient,
+    settlement::{AdapterRegistry, SettlementDispatcher, SettlementKernel, SqliteSettlementStore},
     state::classifier::{HealthStatus, HysteresisState},
     strategy::liquidity_link::StrategyLiquidityLink,
 };
@@ -168,6 +169,19 @@ impl App {
         let pending_alpha_paper_settlements = super::load_pending_alpha_paper_settlements(&config);
         let runtime_recorder =
             super::RuntimeRecorder::new_async(&config, sample_storage_maintenance.clone());
+        let settlement_kernel = SettlementKernel::new(SqliteSettlementStore::open(
+            &config.settlement.database_path,
+            config.settlement.busy_timeout_ms,
+        )?);
+        let settlement_dispatcher = SettlementDispatcher::new(
+            SqliteSettlementStore::open(
+                &config.settlement.database_path,
+                config.settlement.busy_timeout_ms,
+            )?,
+            AdapterRegistry::new(),
+            config.settlement.delivery_retry_base_ms,
+            config.settlement.delivery_retry_max_ms,
+        );
         Ok(Self {
             config,
             rest,
@@ -211,6 +225,8 @@ impl App {
             long_liquidation_zone_tracker: Default::default(),
             short_liquidation_zone_tracker: Default::default(),
             quiet_startup,
+            settlement_kernel,
+            settlement_dispatcher,
         })
     }
 }

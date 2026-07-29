@@ -4,6 +4,7 @@ mod engine;
 mod health;
 mod model;
 mod schema;
+mod shadow;
 mod store;
 mod trace;
 
@@ -14,6 +15,7 @@ pub use health::{SettlementHealth, load_health};
 pub use model::{
     SettlementEvidence, SettlementId, SettlementState, SettlementTaskDraft, SettlementTrade,
 };
+pub use shadow::{SettlementCompatibilityContract, SettlementShadowComparison, reconcile_shadow};
 pub use store::{
     Registration, SettlementStoreDiagnostics, SettlementTraceEvent, SqliteSettlementStore,
     StoredSettlementResult, StoredSettlementTask,

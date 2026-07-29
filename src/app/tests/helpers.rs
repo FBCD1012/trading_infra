@@ -75,6 +75,7 @@ pub(super) fn isolated_test_config(test_name: &str) -> Config {
     let mut config = Config::default();
 
     config.governance.state_path = output("artifacts/governance/state.json");
+    config.settlement.database_path = output("logs/settlement_control_v1.sqlite3");
     config.replay.raw_dir = output("logs/replay/raw");
     config.replay.strategy_dir = output("logs/replay/strategy");
     config.slo.artifacts_dir = output("artifacts/slo");
@@ -395,6 +396,23 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         super::super::ten_minute_pricing::TenMinutePricingCollector::new(&config);
     let poly_two_leg_samples =
         super::super::poly_two_leg_samples::PolyTwoLegSampleCollector::new(&config);
+    let settlement_kernel = crate::settlement::SettlementKernel::new(
+        crate::settlement::SqliteSettlementStore::open(
+            &config.settlement.database_path,
+            config.settlement.busy_timeout_ms,
+        )
+        .unwrap(),
+    );
+    let settlement_dispatcher = crate::settlement::SettlementDispatcher::new(
+        crate::settlement::SqliteSettlementStore::open(
+            &config.settlement.database_path,
+            config.settlement.busy_timeout_ms,
+        )
+        .unwrap(),
+        crate::settlement::AdapterRegistry::new(),
+        config.settlement.delivery_retry_base_ms,
+        config.settlement.delivery_retry_max_ms,
+    );
     App {
         runtime_recorder,
         config,
@@ -438,6 +456,8 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         long_liquidation_zone_tracker: Default::default(),
         short_liquidation_zone_tracker: Default::default(),
         quiet_startup: false,
+        settlement_kernel,
+        settlement_dispatcher,
     }
 }
 

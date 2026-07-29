@@ -115,3 +115,28 @@ fn unsupported_schema_version_fails_startup() {
 
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn schema_v1_is_migrated_to_shadow_comparison_schema() {
+    let path = database_path("schema-v1");
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection.pragma_update(None, "user_version", 1).unwrap();
+    drop(connection);
+
+    let store = SqliteSettlementStore::open(&path, 5_000).unwrap();
+    assert!(
+        store
+            .shadow_comparisons("alpha_paper:none")
+            .unwrap()
+            .is_empty()
+    );
+    drop(store);
+
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 2);
+    drop(connection);
+    let _ = std::fs::remove_file(path);
+}

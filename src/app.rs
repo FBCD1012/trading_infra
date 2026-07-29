@@ -2,6 +2,7 @@ use crate::{
     buffer::rolling::RollingBuffer,
     config::Config,
     exchange::binance_rest::BinanceRestClient,
+    settlement::{SettlementDispatcher, SettlementKernel, SettlementTrade},
     state::classifier::{HealthStatus, HysteresisState},
     strategy::liquidity_link::StrategyLiquidityLink,
     types::{Candle, FundingPoint, LiveWindowState, MarketDecision, OiPoint},
@@ -181,6 +182,8 @@ struct App {
     long_liquidation_zone_tracker: LiquidationZoneTracker,
     short_liquidation_zone_tracker: LiquidationZoneTracker,
     quiet_startup: bool,
+    settlement_kernel: SettlementKernel,
+    settlement_dispatcher: SettlementDispatcher,
 }
 
 impl App {
@@ -218,6 +221,31 @@ impl App {
         &mut self,
         snapshot: &crate::liquidity::service::contracts::LiquidityApiSnapshotV1,
     ) {
+        let settlement_trades = snapshot
+            .snapshot
+            .recent_agg_trades
+            .iter()
+            .filter_map(|trade| {
+                let aggregate_trade_id = trade.aggregate_trade_id?;
+                Some(SettlementTrade {
+                    aggregate_trade_id: i64::try_from(aggregate_trade_id).ok()?,
+                    event_ts_ms: trade.ts.timestamp_millis(),
+                    price: trade.price,
+                    source: "AggTradeLast".into(),
+                })
+            })
+            .collect::<Vec<_>>();
+        if let Err(error) = self.settlement_kernel.observe_trades(settlement_trades) {
+            tracing::warn!("failed to submit trades to settlement kernel: {error:#}");
+        }
+        if crate::config::SettlementLane::ALL.into_iter().any(|lane| {
+            self.config.settlement.mode(lane) != crate::config::SettlementLaneMode::Legacy
+        }) && let Err(error) = self
+            .settlement_dispatcher
+            .dispatch_due(snapshot.generated_at.timestamp_millis())
+        {
+            tracing::warn!("failed to dispatch settlement results: {error:#}");
+        }
         if let Err(error) =
             self.observe_alpha_paper_agg_trades(&snapshot.snapshot.recent_agg_trades)
         {
