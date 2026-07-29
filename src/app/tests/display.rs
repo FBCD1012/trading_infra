@@ -3,13 +3,16 @@ use super::helpers::*;
 
 #[test]
 fn terminal_pulse_style_is_optional_and_preserves_content() {
-    let text = "[保活] 22:56:59 | 当前价=60586.20 | 数据=就绪\n[Poly] 5m 最可能=Up 63.5% 最不可能=Down 36.5% 状态=实时 约束=通过\n[拥挤] 空73 > 多60";
+    let text = "[保活] 22:56:59 | BTC 60586.2 | 数据 OK | age K246ms/P0ms/L无 | 源 不可用 | 异常 OI过期 | Poly 换期\n[Poly] 5m 最可能=Up 63.5% 最不可能=Down 36.5% 状态=实时 约束=通过\n[拥挤] 空73 > 多60";
 
     assert_eq!(style_terminal_pulse(text, false), text);
     let styled = style_terminal_pulse(text, true);
     assert!(styled.contains("\u{1b}["));
-    assert!(styled.contains("当前价=60586.20"));
-    assert!(styled.contains("数据=就绪"));
+    assert!(styled.contains("BTC 60586.2"));
+    assert!(styled.contains("\u{1b}[1;32m数据 OK\u{1b}[0m"));
+    assert!(styled.contains("\u{1b}[1;33m源 不可用\u{1b}[0m"));
+    assert!(styled.contains("\u{1b}[1;31m异常 OI过期\u{1b}[0m"));
+    assert!(styled.contains("\u{1b}[1;33mPoly 换期\u{1b}[0m"));
     assert!(styled.contains("\u{1b}[1;34m[Poly]\u{1b}[0m"));
     assert!(styled.contains("\u{1b}[1;32m状态=实时\u{1b}[0m"));
     assert!(styled.contains("\u{1b}[1;32m约束=通过\u{1b}[0m"));
@@ -106,22 +109,28 @@ fn heartbeat_cn_reports_live_status_without_legacy_scan_hint() {
         format_strategy_heartbeat_cn(&config, &live_window, &health, now, None, None, None, None);
 
     assert!(text.contains("[保活]"));
-    assert!(text.contains("策略运行中"));
-    assert!(text.contains("第2分钟"));
-    assert!(text.contains("当前价=63700.00"));
-    assert!(text.contains("数据=就绪"));
-    assert!(text.contains("实时Alpha"));
-    assert!(text.contains("价格源=不可用"));
-    assert!(text.contains("K线背景=震荡(50)"));
-    assert!(text.contains("背景偏向=区间"));
-    assert!(text.contains("10m决策=等待首次评估"));
-    assert!(text.contains("Alpha=未命中"));
-    assert!(!text.contains(" | 市场="));
-    assert!(!text.contains(" | 方向="));
-    assert!(text.contains("K线age=246ms"));
-    assert!(text.contains("价格age=0ms"));
-    assert!(text.contains("盘口age=无"));
-    assert!(!text.contains("行情age="));
+    assert!(text.contains("W2 |"));
+    assert!(text.contains("BTC 63700.0"));
+    assert!(text.contains("背景 震荡50·中性"));
+    assert!(text.contains("10m 等待首次评估"));
+    assert!(text.contains("A —"));
+    assert!(text.contains("数据 OK"));
+    assert!(text.contains("age K246ms/P0ms/L无"));
+    assert!(text.contains("源 不可用"));
+    for verbose_label in [
+        "策略运行中",
+        "实时Alpha",
+        "当前价=",
+        "价格源=",
+        "K线背景=",
+        "背景偏向=",
+        "Alpha数据=",
+        "K线age=",
+        "价格age=",
+        "盘口age=",
+    ] {
+        assert!(!text.contains(verbose_label), "unexpected: {verbose_label}");
+    }
     assert!(!text.contains("旧扫描点"));
     assert!(!text.contains("老扫描点"));
     assert!(!text.contains("下个"));
@@ -156,12 +165,10 @@ fn heartbeat_cn_separates_fresh_alpha_data_from_stale_oi() {
     let text =
         format_strategy_heartbeat_cn(&config, &live_window, &health, now, None, None, None, None);
 
-    assert!(text.contains("Alpha数据=就绪"));
-    assert!(text.contains("OI=过期"));
-    assert!(!text.contains("Alpha数据=过期"));
-    assert!(text.contains("K线age=304ms"));
-    assert!(text.contains("价格age=406ms"));
-    assert!(text.contains("盘口age=406ms"));
+    assert!(text.contains("数据 OK"));
+    assert!(text.contains("异常 OI过期"));
+    assert!(text.contains("age K304ms/P406ms/L406ms"));
+    assert!(!text.contains("源 "));
 }
 
 #[test]
@@ -214,15 +221,32 @@ fn heartbeat_cn_separates_background_decision_and_alpha_direction() {
         Some(&decision),
     );
 
-    assert!(text.contains("K线背景=破位回抽(71)"));
-    assert!(text.contains("背景偏向=偏多"));
-    assert!(text.contains("10m决策=下行趋势/偏空"));
-    assert!(text.contains("Alpha=R2S-HQ/偏空"));
+    assert!(text.contains("背景 回抽71·多"));
+    assert!(text.contains("10m 下行·空"));
+    assert!(text.contains("A R2S-HQ·空"));
+    assert!(text.contains("age K0ms/P0ms/L0ms"));
 }
 
 #[test]
 fn quiet_runtime_heartbeat_is_one_minute() {
     assert_eq!(quiet_heartbeat_interval_secs(), 60);
+}
+
+#[test]
+fn simple_poly_rollover_state_stays_on_the_heartbeat_line() {
+    let text = append_polymarket_status_cn("[保活] core".to_string(), "[Poly] 状态=等待换期");
+
+    assert_eq!(text, "[保活] core | Poly 换期");
+}
+
+#[test]
+fn detailed_poly_status_keeps_its_own_line() {
+    let text = append_polymarket_status_cn(
+        "[保活] core".to_string(),
+        "[Poly] 5m 最可能=Up 63.5% 状态=实时",
+    );
+
+    assert_eq!(text, "[保活] core\n[Poly] 5m 最可能=Up 63.5% 状态=实时");
 }
 
 #[test]
@@ -268,10 +292,11 @@ fn heartbeat_cn_reports_warmup_progress_and_estimated_minutes() {
         None,
     );
 
-    assert!(text.contains("数据=就绪"));
-    assert!(text.contains(
-        "K线背景=合约1m 20/99, 现货1m 40/60, 预计约79分钟;仅提示,不阻断实时盘口/Alpha/样本收集"
-    ));
+    assert!(text.contains("数据 OK"));
+    assert!(text.contains("age K0ms/P0ms/L无"));
+    assert!(text.contains("源 不可用"));
+    assert!(text.contains("预热 合约1m 20/99, 现货1m 40/60, 预计约79分钟"));
+    assert!(!text.contains("仅提示,不阻断实时盘口/Alpha/样本收集"));
     assert!(!text.contains("样本="));
 }
 

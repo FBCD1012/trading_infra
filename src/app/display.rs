@@ -9,8 +9,8 @@ use crate::{
     liquidity::domain::types::{CurrentPriceSource, DataConfidence},
     state::classifier::{HealthStatus, realtime_alpha_data_health},
     types::{
-        DataHealth, LiveWindowState, MarketDecision, MarketDirection, MarketRegimeSnapshot,
-        MarketState,
+        DataHealth, LiveWindowState, MarketDecision, MarketDirection, MarketRegime,
+        MarketRegimeSnapshot, MarketState,
     },
 };
 
@@ -70,6 +70,13 @@ pub(super) fn style_terminal_pulse(text: &str, enabled: bool) -> String {
         ("[观察结算]", "1;33"),
         ("结果=WIN", "1;32"),
         ("结果=LOSS", "1;31"),
+        ("数据 OK", "1;32"),
+        ("数据 预热", "1;33"),
+        ("数据 降级", "1;33"),
+        ("数据 过期", "1;31"),
+        ("源 不可用", "1;33"),
+        ("异常 OI过期", "1;31"),
+        ("Poly 换期", "1;33"),
         ("数据=就绪", "1;32"),
         ("状态=实时", "1;32"),
         ("状态=陈旧", "1;31"),
@@ -115,7 +122,7 @@ pub(super) fn format_strategy_heartbeat_cn(
         .oi_last_update
         .map(|updated_at| (now - updated_at).num_seconds().max(0) > config.oi.stale_after_secs)
         .unwrap_or(true);
-    let oi_detail = if oi_stale { " | OI=过期" } else { "" };
+    let oi_detail = if oi_stale { " | 异常 OI过期" } else { "" };
     let kline_age_ms = (now - live_window.last_update).num_milliseconds().max(0);
     let price_age_ms = (now - live_window.price_last_update)
         .num_milliseconds()
@@ -126,15 +133,8 @@ pub(super) fn format_strategy_heartbeat_cn(
         .unwrap_or_else(|| "无".to_string());
     let warmup_detail = if warmup.is_some_and(|warmup| !warmup.is_complete()) {
         warmup
-            .map(|warmup| {
-                format!(
-                    " | K线背景={};仅提示,不阻断实时盘口/Alpha/样本收集",
-                    warmup.progress_label()
-                )
-            })
-            .unwrap_or_else(|| {
-                " | K线背景=进度未知;仅提示,不阻断实时盘口/Alpha/样本收集".to_string()
-            })
+            .map(|warmup| format!(" | 预热 {}", warmup.progress_label()))
+            .unwrap_or_else(|| " | 预热 进度未知".to_string())
     } else {
         String::new()
     };
@@ -142,15 +142,15 @@ pub(super) fn format_strategy_heartbeat_cn(
     let decision_detail = latest_decision
         .map(|decision| {
             format!(
-                "{}m决策={}/{}",
+                "{}m {}·{}",
                 crate::event_contract::EVENT_WINDOW_MINUTES,
-                cn_market_state(decision.state),
-                cn_direction(decision.direction)
+                compact_market_state(decision.state),
+                compact_direction(decision.direction)
             )
         })
         .unwrap_or_else(|| {
             format!(
-                "{}m决策=等待首次评估",
+                "{}m 等待首次评估",
                 crate::event_contract::EVENT_WINDOW_MINUTES
             )
         });
@@ -161,26 +161,83 @@ pub(super) fn format_strategy_heartbeat_cn(
                 .as_ref()
                 .zip(decision.alpha_direction)
         })
-        .map(|(label, direction)| format!("Alpha={label}/{}", cn_direction(direction)))
-        .unwrap_or_else(|| "Alpha=未命中".to_string());
-    let heartbeat = format!(
-        "[保活] {} | 策略运行中 | 实时Alpha | 窗口第{}分钟 | 当前价={:.2} | 价格源={} | K线背景={}({}) | 背景偏向={} | {} | {} | Alpha数据={}{}{} | K线age={} | 价格age={} | 盘口age={}",
+        .map(|(label, direction)| format!("A {label}·{}", compact_direction(direction)))
+        .unwrap_or_else(|| "A —".to_string());
+    let source_detail = match live_window.price_source {
+        CurrentPriceSource::AggTradeLast => "",
+        CurrentPriceSource::ContinuousKlineLiveClose => " | 源 K线实时",
+        CurrentPriceSource::ContinuousKlineClosedClose => " | 源 K线收盘",
+        CurrentPriceSource::Unavailable => " | 源 不可用",
+    };
+    format!(
+        "[保活] {} | W{} | BTC {:.1} | 背景 {}{}·{} | {} | {} | 数据 {} | age K{}/P{}/L{}{}{}{}",
         now.with_timezone(&chrono::Local).format("%H:%M:%S"),
         live_window.minute_in_window,
         live_window.current_price,
-        format_price_source_compact(live_window.price_source),
-        regime.label_cn(),
+        compact_regime(regime.regime),
         regime.confidence,
-        cn_direction(regime.direction),
+        compact_direction(regime.direction),
         decision_detail,
         alpha_detail,
-        cn_data_health(alpha_data_health),
-        oi_detail,
-        warmup_detail,
+        compact_data_health(alpha_data_health),
         format_age_ms(kline_age_ms),
         format_age_ms(price_age_ms),
-        liquidity_age
-    );
+        liquidity_age,
+        source_detail,
+        oi_detail,
+        warmup_detail,
+    )
+}
+
+fn compact_data_health(health: DataHealth) -> &'static str {
+    match health {
+        DataHealth::Ready => "OK",
+        DataHealth::WarmingUp => "预热",
+        DataHealth::Degraded => "降级",
+        DataHealth::Stale => "过期",
+    }
+}
+
+fn compact_direction(direction: MarketDirection) -> &'static str {
+    match direction {
+        MarketDirection::Long => "多",
+        MarketDirection::Short => "空",
+        MarketDirection::Range => "中性",
+    }
+}
+
+fn compact_regime(regime: MarketRegime) -> &'static str {
+    match regime {
+        MarketRegime::Unknown => "未知",
+        MarketRegime::TrendDown => "下跌",
+        MarketRegime::TrendUp => "上涨",
+        MarketRegime::Range => "震荡",
+        MarketRegime::Breakdown => "下破",
+        MarketRegime::Breakout => "上破",
+        MarketRegime::Pullback => "回抽",
+        MarketRegime::Exhaustion => "衰竭",
+        MarketRegime::HighVolNoise => "高波动",
+    }
+}
+
+fn compact_market_state(state: MarketState) -> &'static str {
+    match state {
+        MarketState::TrendUp => "上行",
+        MarketState::TrendDown => "下行",
+        MarketState::Chop => "震荡",
+        MarketState::LiquiditySweep => "扫流动性",
+        MarketState::ExtremeVol => "极端波动",
+        MarketState::NoTrade => "不交易",
+    }
+}
+
+pub(super) fn append_polymarket_status_cn(mut heartbeat: String, status: &str) -> String {
+    if status == "[Poly] 状态=等待换期" {
+        heartbeat.push_str(" | Poly 换期");
+    } else {
+        heartbeat.push('\n');
+        heartbeat.push_str(status);
+    }
     heartbeat
 }
 
@@ -997,6 +1054,7 @@ fn optional_zone_label(
         .unwrap_or_else(|| missing_label.to_string())
 }
 
+#[cfg(test)]
 fn cn_market_state(state: MarketState) -> &'static str {
     match state {
         MarketState::TrendUp => "上行趋势",

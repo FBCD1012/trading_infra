@@ -10,7 +10,7 @@ pub(super) use super::super::retail_crowding::{
 pub(super) use super::super::{
     AlphaEventLiquidityTape, AlphaPaperSettlementCsvRow, App, RuntimeRecorder, WarmupStatus,
     alpha_paper_outcome, alpha_paper_registration_blockers, alpha_registration_freshness_blockers,
-    append_alpha_paper_settlement_csv, append_warmup_progress_reason,
+    append_alpha_paper_settlement_csv, append_polymarket_status_cn, append_warmup_progress_reason,
     apply_liquidity_snapshot_to_decision, apply_realtime_fallback_snapshot_to_decision,
     closed_recent_seed, concise_error, due_scan_key, fetch_open_interest_with_retries,
     format_alpha_paper_terminal_settlement, format_estimated_liquidation_map_compact,
