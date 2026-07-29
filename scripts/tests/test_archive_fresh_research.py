@@ -1,5 +1,7 @@
+import contextlib
 import importlib.util
 import hashlib
+import io
 import json
 import tarfile
 import tempfile
@@ -281,6 +283,7 @@ class ArchiveTransactionTests(unittest.TestCase):
         tar_path = run_path / "research-generation.tar.gz"
         tar_hash_path = run_path / "research-generation.tar.gz.sha256"
         self.assertTrue(tar_path.is_file())
+        self.assertEqual(tar_path.read_bytes()[8], 4, "gzip should use the fastest level")
         self.assertEqual(
             tar_hash_path.read_text(encoding="utf-8").split()[0],
             self.sha256_bytes(tar_path.read_bytes()),
@@ -361,6 +364,58 @@ class ArchiveTransactionTests(unittest.TestCase):
         self.assertFalse((self.archive_root / "generation-plan").exists())
         for relative, content in self.sources.items():
             self.assertEqual((self.root / relative).read_bytes(), content)
+
+    def test_cli_interrupt_during_compression_is_clean_and_rolls_back(self):
+        def interrupt_after_first_member(member_index, _member_count, _record):
+            if member_index == 1:
+                raise KeyboardInterrupt
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = archive_fresh_research.main(
+                [
+                    "--root",
+                    str(self.root),
+                    "--config",
+                    str(self.config_path),
+                    "--archive-root",
+                    str(self.archive_root),
+                    "--run-id",
+                    "generation-interrupted",
+                ],
+                detected_processes=[],
+                archive_hook=interrupt_after_first_member,
+            )
+
+        self.assertEqual(exit_code, 130)
+        self.assertIn("archive interrupted; original files restored", stderr.getvalue())
+        self.assertNotIn("Traceback", stderr.getvalue())
+        run_path = self.archive_root / "generation-interrupted"
+        self.assertFalse((run_path / "research-generation.tar.gz").exists())
+        self.assertFalse((run_path / "research-generation.tar.gz.partial").exists())
+        self.assertFalse((run_path / "archive-event.json").exists())
+        for relative, content in self.sources.items():
+            self.assertEqual((self.root / relative).read_bytes(), content)
+
+    def test_tty_archive_progress_reuses_one_terminal_line(self):
+        class TtyBuffer(io.StringIO):
+            def isatty(self):
+                return True
+
+        stream = TtyBuffer()
+        archive_fresh_research._print_archive_progress(
+            1, 104, 0, "artifacts/research_runs/first.json", stream
+        )
+        archive_fresh_research._print_archive_progress(
+            104, 104, 100, "logs/ten_minute_pricing_samples_v4.csv", stream
+        )
+
+        output = stream.getvalue()
+        self.assertEqual(output.count("\n"), 1)
+        self.assertEqual(output.count("\r\033[2K"), 2)
+        self.assertIn("  0%   1/104", output)
+        self.assertIn("100% 104/104", output)
 
     def test_generation_id_cannot_escape_archive_root(self):
         with self.assertRaisesRegex(ValueError, "generation id"):

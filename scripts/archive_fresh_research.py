@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tarfile
@@ -288,6 +290,20 @@ def _atomic_text(path: Path, content: str) -> None:
         os.close(directory_fd)
 
 
+@contextmanager
+def _ignore_sigint():
+    try:
+        previous_handler = signal.getsignal(signal.SIGINT)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    except ValueError:
+        previous_handler = None
+    try:
+        yield
+    finally:
+        if previous_handler is not None:
+            signal.signal(signal.SIGINT, previous_handler)
+
+
 def _snapshot(root: Path, inventory: Iterable[Path]) -> List[Dict[str, object]]:
     records = []
     for source in inventory:
@@ -325,14 +341,52 @@ def plan_generation(
     }
 
 
-def _create_tarball(run_path: Path, records: List[Dict[str, object]]) -> Path:
-    tar_path = run_path / "research-generation.tar.gz"
-    with tarfile.open(tar_path, "w:gz") as archive:
-        for record in records:
+def _print_archive_progress(
+    index: int,
+    count: int,
+    percentage: int,
+    relative: str,
+    stream,
+) -> None:
+    display_path = relative if len(relative) <= 72 else f"…{relative[-71:]}"
+    message = f"[ARCHIVE] {percentage:3d}% {index:3d}/{count} {display_path}"
+    if stream.isatty():
+        stream.write(f"\r\033[2K{message}")
+        if index == count:
+            stream.write("\n")
+    else:
+        stream.write(f"{message}\n")
+    stream.flush()
+
+
+def _create_tarball(
+    run_path: Path,
+    records: List[Dict[str, object]],
+    archive_hook: Optional[Callable[[int, int, Dict[str, object]], None]] = None,
+) -> Path:
+    tar_path = run_path / "research-generation.tar.gz.partial"
+    total_bytes = sum(int(record["size"]) for record in records)
+    archived_bytes = 0
+    archive = tarfile.open(tar_path, "w:gz", compresslevel=1)
+    try:
+        for index, record in enumerate(records, start=1):
             relative = str(record["source"])
             archive.add(run_path / "files" / relative, arcname=f"files/{relative}", recursive=False)
+            archived_bytes += int(record["size"])
+            percentage = 100 if total_bytes == 0 else int(archived_bytes * 100 / total_bytes)
+            _print_archive_progress(index, len(records), percentage, relative, sys.stderr)
+            if archive_hook is not None:
+                archive_hook(index, len(records), record)
         archive.add(run_path / "manifest.json", arcname="manifest.json", recursive=False)
         archive.add(run_path / "archive-event.json", arcname="archive-event.json", recursive=False)
+        archive.close()
+    except BaseException:
+        with _ignore_sigint():
+            try:
+                archive.close()
+            except Exception:
+                pass
+        raise
     return tar_path
 
 
@@ -469,6 +523,7 @@ def archive_generation(
     run_id: Optional[str] = None,
     failure_hook: Optional[Callable[[int, Path, Path], None]] = None,
     detected_processes: Optional[List[Dict[str, object]]] = None,
+    archive_hook: Optional[Callable[[int, int, Dict[str, object]], None]] = None,
 ) -> Dict[str, object]:
     root = root.resolve()
     config_path = _validated_config_path(root, config_path)
@@ -515,8 +570,10 @@ def archive_generation(
             "total_bytes": plan["total_bytes"],
         }
         _atomic_json(event_path, event)
-        tar_path = _create_tarball(run_path, records)
-        _verify_tarball(tar_path, records)
+        partial_tar_path = _create_tarball(run_path, records, archive_hook)
+        _verify_tarball(partial_tar_path, records)
+        tar_path = run_path / "research-generation.tar.gz"
+        partial_tar_path.replace(tar_path)
         tar_sha256 = _sha256_file(tar_path)
         hash_path = tar_path.with_name(f"{tar_path.name}.sha256")
         _atomic_text(hash_path, f"{tar_sha256}  {tar_path.name}\n")
@@ -529,14 +586,24 @@ def archive_generation(
         }
     except BaseException as error:
         event_cleanup_error = None
-        try:
-            if event_path.exists():
-                event_path.unlink()
-        except Exception as cleanup_error:
-            event_cleanup_error = cleanup_error
-        try:
-            _rollback_moves(journal)
-        except Exception as rollback_error:
+        rollback_error = None
+        with _ignore_sigint():
+            try:
+                for generated_path in [
+                    event_path,
+                    run_path / "research-generation.tar.gz.partial",
+                    run_path / "research-generation.tar.gz",
+                    run_path / "research-generation.tar.gz.sha256",
+                ]:
+                    if generated_path.exists():
+                        generated_path.unlink()
+            except Exception as cleanup_error:
+                event_cleanup_error = cleanup_error
+            try:
+                _rollback_moves(journal)
+            except Exception as caught_rollback_error:
+                rollback_error = caught_rollback_error
+        if rollback_error is not None:
             raise RuntimeError(f"archive failed ({error}); rollback failed: {rollback_error}") from error
         if event_cleanup_error is not None:
             raise RuntimeError(
@@ -566,7 +633,11 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(
+    argv: Optional[List[str]] = None,
+    detected_processes: Optional[List[Dict[str, object]]] = None,
+    archive_hook: Optional[Callable[[int, int, Dict[str, object]], None]] = None,
+) -> int:
     arguments = _parser().parse_args(argv)
     try:
         if arguments.plan_only:
@@ -583,7 +654,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                 arguments.config,
                 arguments.archive_root,
                 arguments.run_id,
+                detected_processes=detected_processes,
+                archive_hook=archive_hook,
             )
+    except KeyboardInterrupt:
+        print("archive interrupted; original files restored", file=sys.stderr)
+        return 130
     except Exception as error:
         print(f"archive refused: {error}", file=sys.stderr)
         return 1
