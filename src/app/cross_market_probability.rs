@@ -450,19 +450,21 @@ impl CrossMarketProbabilityCollector {
                 continue;
             }
             changed = true;
-            if settlement.timely && settlement.outcome != EventOutcome::Flat {
+            if let (Some(outcome), Some(up_win)) = (settlement.outcome, settlement.up_win)
+                && outcome != EventOutcome::Flat
+            {
                 self.consensus_history
                     .push(ConsensusCalibrationObservation {
                         event_cluster_id: sample.event_cluster_id.clone(),
                         settled_ts_ms: settlement.actual_markout_ts_ms,
                         raw_up_probability: sample.raw_market_up_probability,
-                        up_win: settlement.up_win,
+                        up_win,
                     });
                 self.fair_history.push(SettledProbabilityObservation {
                     event_cluster_id: sample.event_cluster_id.clone(),
                     signal_ts_ms: sample.signal_ts_ms,
                     settled_ts_ms: settlement.actual_markout_ts_ms,
-                    up_win: settlement.up_win,
+                    up_win,
                     alpha_rule_id: sample.alpha_rule_id.clone(),
                     flow_state: sample.flow_state.clone(),
                     cvd_trend: sample.cvd_trend.clone(),
@@ -1014,10 +1016,10 @@ pub(super) struct GuidanceSettlement {
     pub(super) actual_markout_ts_ms: i64,
     pub(super) lag_ms: i64,
     pub(super) timely: bool,
-    pub(super) outcome: EventOutcome,
-    pub(super) up_win: bool,
-    pub(super) guidance_win: bool,
-    pub(super) event_result_r: f64,
+    pub(super) outcome: Option<EventOutcome>,
+    pub(super) up_win: Option<bool>,
+    pub(super) guidance_win: Option<bool>,
+    pub(super) event_result_r: Option<f64>,
 }
 
 pub(super) fn format_settlement_message(
@@ -1025,15 +1027,24 @@ pub(super) fn format_settlement_message(
     direction: MarketDirection,
     settlement: GuidanceSettlement,
 ) -> String {
+    if !settlement.timely {
+        return format!(
+            "[观察结算] XPA-10M | {} | 方向={direction:?} | 结果=INVALID_LATE | lag={}ms",
+            format_time_ms(settlement.actual_markout_ts_ms),
+            settlement.lag_ms,
+        );
+    }
+    let guidance_win = settlement
+        .guidance_win
+        .expect("timely XPA settlement has directional outcome");
+    let event_result_r = settlement
+        .event_result_r
+        .expect("timely XPA settlement has event result");
     format!(
         "[观察结算] XPA-10M | {} | 方向={direction:?} | 结果={} | EV结果={:+.1}R | lag={}ms",
         format_time_ms(settlement.actual_markout_ts_ms),
-        if settlement.guidance_win {
-            "WIN"
-        } else {
-            "LOSS"
-        },
-        settlement.event_result_r,
+        if guidance_win { "WIN" } else { "LOSS" },
+        event_result_r,
         settlement.lag_ms,
     )
 }
@@ -1055,28 +1066,38 @@ pub(super) fn classify_guidance_settlement(
     let lag_ms = actual_markout_ts_ms
         .saturating_sub(target_markout_ts_ms)
         .max(0);
-    let up_outcome = crate::event_contract::up_contract_outcome(entry_price, settle_price);
-    let directional_outcome =
-        crate::event_contract::directional_outcome(direction, entry_price, settle_price);
-    let up_win = up_outcome == EventOutcome::Win;
-    let guidance_win = directional_outcome == EventOutcome::Win;
+    let timely = actual_markout_ts_ms >= target_markout_ts_ms && lag_ms <= max_lag_ms.max(0);
+    let (outcome, up_win, guidance_win, event_result_r) = if timely {
+        let up_outcome = crate::event_contract::up_contract_outcome(entry_price, settle_price);
+        let directional_outcome =
+            crate::event_contract::directional_outcome(direction, entry_price, settle_price);
+        (
+            Some(up_outcome),
+            Some(up_outcome == EventOutcome::Win),
+            Some(directional_outcome == EventOutcome::Win),
+            Some(EventContractPayoff::standard().realized_r(directional_outcome)),
+        )
+    } else {
+        (None, None, None, None)
+    };
     GuidanceSettlement {
         target_markout_ts_ms,
         actual_markout_ts_ms,
         lag_ms,
-        timely: actual_markout_ts_ms >= target_markout_ts_ms && lag_ms <= max_lag_ms.max(0),
-        outcome: up_outcome,
+        timely,
+        outcome,
         up_win,
         guidance_win,
-        event_result_r: EventContractPayoff::standard().realized_r(directional_outcome),
+        event_result_r,
     }
 }
 
-pub(super) fn outcome_label(outcome: EventOutcome) -> &'static str {
+pub(super) fn outcome_label(outcome: Option<EventOutcome>) -> &'static str {
     match outcome {
-        EventOutcome::Win => "WIN",
-        EventOutcome::Loss => "LOSS",
-        EventOutcome::Flat => "FLAT",
+        Some(EventOutcome::Win) => "WIN",
+        Some(EventOutcome::Loss) => "LOSS",
+        Some(EventOutcome::Flat) => "FLAT",
+        None => "INVALID_LATE",
     }
 }
 
@@ -1105,9 +1126,18 @@ pub(super) fn settlement_fields(
         format!("{:?}", sample.research_direction),
         format!("{:.2}", sample.entry_price),
         format!("{settle_price:.2}"),
-        settlement.up_win.to_string(),
-        settlement.guidance_win.to_string(),
-        format!("{:.6}", settlement.event_result_r),
+        settlement
+            .up_win
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+        settlement
+            .guidance_win
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+        settlement
+            .event_result_r
+            .map(|value| format!("{value:.6}"))
+            .unwrap_or_default(),
         format!("{:.8}", sample.raw_market_up_probability),
         format!("{:.8}", sample.calibrated_market_up_probability),
         sample.market_calibration_samples.to_string(),
@@ -1530,21 +1560,39 @@ mod tests {
         assert_eq!(settlement.actual_markout_ts_ms, 601_750);
         assert_eq!(settlement.lag_ms, 750);
         assert!(settlement.timely);
-        assert!(settlement.up_win);
-        assert!(settlement.guidance_win);
-        assert_eq!(settlement.event_result_r, 0.8);
+        assert_eq!(
+            settlement.outcome,
+            Some(crate::event_contract::EventOutcome::Win)
+        );
+        assert_eq!(settlement.up_win, Some(true));
+        assert_eq!(settlement.guidance_win, Some(true));
+        assert_eq!(settlement.event_result_r, Some(0.8));
 
+        let late_sample = pending_sample(MarketDirection::Short);
         let late = classify_guidance_settlement(
-            1_000,
-            600,
-            607_000,
-            63_000.0,
-            62_900.0,
-            MarketDirection::Short,
+            late_sample.signal_ts_ms,
+            late_sample.horizon_secs,
+            601_000 + 17_235_411,
+            late_sample.entry_price,
+            63_100.0,
+            late_sample.research_direction,
             5_000,
         );
         assert!(!late.timely);
-        assert!(late.guidance_win);
+        assert_eq!(late.outcome, None);
+        assert_eq!(late.up_win, None);
+        assert_eq!(late.guidance_win, None);
+        assert_eq!(late.event_result_r, None);
+        let late_message =
+            format_settlement_message(late_sample.action, late_sample.research_direction, late);
+        assert!(late_message.contains("结果=INVALID_LATE"));
+        assert!(!late_message.contains("LOSS"));
+        assert!(!late_message.contains("EV结果"));
+        let late_fields = super::settlement_fields(&late_sample, late, 63_100.0);
+        assert_eq!(late_fields[10], "INVALID_LATE");
+        assert_eq!(late_fields[19], "");
+        assert_eq!(late_fields[20], "");
+        assert_eq!(late_fields[21], "");
 
         let flat = classify_guidance_settlement(
             1_000,
@@ -1555,10 +1603,13 @@ mod tests {
             MarketDirection::Short,
             5_000,
         );
-        assert_eq!(flat.outcome, crate::event_contract::EventOutcome::Flat);
-        assert!(!flat.up_win);
-        assert!(!flat.guidance_win);
-        assert_eq!(flat.event_result_r, -1.0);
+        assert_eq!(
+            flat.outcome,
+            Some(crate::event_contract::EventOutcome::Flat)
+        );
+        assert_eq!(flat.up_win, Some(false));
+        assert_eq!(flat.guidance_win, Some(false));
+        assert_eq!(flat.event_result_r, Some(-1.0));
     }
 
     #[test]
@@ -1571,7 +1622,13 @@ mod tests {
             (MarketDirection::Long, 63_100.0, true, "WIN", true),
             (MarketDirection::Short, 62_900.0, true, "LOSS", true),
             (MarketDirection::Long, 63_000.0, true, "FLAT", false),
-            (MarketDirection::Long, 63_100.0, false, "WIN", false),
+            (
+                MarketDirection::Long,
+                63_100.0,
+                false,
+                "INVALID_LATE",
+                false,
+            ),
         ] {
             let sample = pending_sample(direction);
             let actual_ts_ms = if timely { 601_500 } else { 607_000 };

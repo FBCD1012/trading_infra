@@ -104,28 +104,31 @@ pub(super) fn resolve_cross_market_payload(
         settlement.timely == evidence.timely,
         "cross-market timeliness differs from kernel evidence"
     );
-    let domain_event = (settlement.timely
-        && settlement.outcome != crate::event_contract::EventOutcome::Flat)
-        .then(|| CrossMarketProbabilityDomainEvent {
-            consensus: ConsensusCalibrationObservation {
-                event_cluster_id: payload.event_cluster_id.clone(),
-                settled_ts_ms: settlement.actual_markout_ts_ms,
-                raw_up_probability: payload.raw_market_up_probability,
-                up_win: settlement.up_win,
-            },
-            fair: SettledProbabilityObservation {
-                event_cluster_id: payload.event_cluster_id.clone(),
-                signal_ts_ms: payload.signal_ts_ms,
-                settled_ts_ms: settlement.actual_markout_ts_ms,
-                up_win: settlement.up_win,
-                alpha_rule_id: payload.alpha_rule_id.clone(),
-                flow_state: payload.flow_state.clone(),
-                cvd_trend: payload.cvd_trend.clone(),
-                depth_pressure: payload.depth_pressure.clone(),
-                vp_position: payload.vp_position.clone(),
-                market_regime: payload.market_regime.clone(),
-            },
-        });
+    let domain_event = match (settlement.outcome, settlement.up_win) {
+        (Some(outcome), Some(up_win)) if outcome != crate::event_contract::EventOutcome::Flat => {
+            Some(CrossMarketProbabilityDomainEvent {
+                consensus: ConsensusCalibrationObservation {
+                    event_cluster_id: payload.event_cluster_id.clone(),
+                    settled_ts_ms: settlement.actual_markout_ts_ms,
+                    raw_up_probability: payload.raw_market_up_probability,
+                    up_win,
+                },
+                fair: SettledProbabilityObservation {
+                    event_cluster_id: payload.event_cluster_id.clone(),
+                    signal_ts_ms: payload.signal_ts_ms,
+                    settled_ts_ms: settlement.actual_markout_ts_ms,
+                    up_win,
+                    alpha_rule_id: payload.alpha_rule_id.clone(),
+                    flow_state: payload.flow_state.clone(),
+                    cvd_trend: payload.cvd_trend.clone(),
+                    depth_pressure: payload.depth_pressure.clone(),
+                    vp_position: payload.vp_position.clone(),
+                    market_regime: payload.market_regime.clone(),
+                },
+            })
+        }
+        _ => None,
+    };
     let fields = settlement_fields(payload, settlement, evidence.price);
     ensure!(
         fields.len() == SIGNAL_HEADER.split(',').count(),
