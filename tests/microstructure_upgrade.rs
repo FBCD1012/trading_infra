@@ -335,15 +335,13 @@ async fn storage_maintenance_compresses_after_enqueue_without_blocking_append() 
         slo_dir,
     );
 
-    for _ in 0..50 {
-        if root.join("depth.csv.1.gz").exists() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    maintenance
+        .shutdown()
+        .await
+        .expect("shutdown storage maintenance");
+    worker.await.expect("storage maintenance worker");
     assert!(root.join("depth.csv.1.gz").exists());
     assert!(!root.join("depth.csv.1").exists());
-    worker.abort();
     let _ = std::fs::remove_dir_all(root);
 }
 

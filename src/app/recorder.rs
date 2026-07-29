@@ -469,10 +469,11 @@ fn run_runtime_recorder_writer(
                 let _ = ack.send(result);
             }
             Ok(RuntimeRecorderCommand::Shutdown(ack)) => {
+                drop(rx);
                 let result = flush_runtime_recorder_batch(&mut pending, &config, &dropped_lines)
                     .map_err(|err| format!("{err:#}"));
                 let _ = ack.send(result);
-                break;
+                return;
             }
             Err(RecvTimeoutError::Timeout) => {
                 flush_runtime_recorder_batch_logged(&mut pending, &config, &dropped_lines);
@@ -837,7 +838,10 @@ mod tests {
                 CsvHeaderPolicy::WriteIfMissing,
             )
             .expect_err("confirmed write must fail after writer shutdown");
-        assert!(confirmed_error.to_string().contains("disconnected"));
+        assert!(
+            confirmed_error.to_string().contains("disconnected"),
+            "unexpected confirmed write error: {confirmed_error:#}"
+        );
 
         recorder.record_market_stream(
             &MarketStreamMessage::Futures(ContinuousKlineEvent {
