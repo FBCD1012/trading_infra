@@ -209,6 +209,21 @@ impl App {
                 ),
             ))?;
         }
+        let alpha_context_mode = config
+            .settlement
+            .mode(crate::config::SettlementLane::AlphaContext);
+        if alpha_context_mode != crate::config::SettlementLaneMode::Legacy {
+            adapter_registry.register(Box::new(
+                super::alpha_context_settlement::AlphaContextSettlementAdapter::new(
+                    std::path::PathBuf::from(&config.alert.alpha_context_markouts_csv_path),
+                    crate::storage::StorageRetention {
+                        max_file_bytes: config.storage.max_file_bytes,
+                        max_archives: config.storage.max_archives,
+                    },
+                    alpha_context_mode,
+                ),
+            ))?;
+        }
         let settlement_dispatcher = SettlementDispatcher::new(
             SqliteSettlementStore::open(
                 &config.settlement.database_path,

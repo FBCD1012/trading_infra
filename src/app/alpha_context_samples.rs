@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     alpha::AlphaRuleId,
-    config::{AlphaRuleStage, Config},
+    config::{AlphaRuleStage, Config, SettlementLaneMode},
     event_contract::{EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_SECS},
     liquidity::{
         domain::types::{CvdTrend, DepthPressure, MultiWindowFlowState, VolumeProfilePosition},
@@ -42,6 +42,8 @@ pub(super) struct AlphaContextSampleCollector {
     retention: crate::storage::StorageRetention,
     slo_dir: PathBuf,
     max_markout_lag_ms: i64,
+    mode: SettlementLaneMode,
+    kernel_registration_history: VecDeque<PendingAlphaContext>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -59,46 +61,51 @@ struct PersistedCollectorState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct PendingAlphaContext {
-    sample_id: String,
+pub(super) struct PendingAlphaContext {
+    pub(super) sample_id: String,
     #[serde(default = "legacy_settlement_price_protocol")]
-    settlement_price_protocol: String,
-    sample_time: String,
-    sample_ts_ms: i64,
-    entry_price: f64,
-    direction: MarketDirection,
-    alpha_rule_id: String,
-    alpha_label: String,
-    alpha_stage: String,
-    alpha_score: u32,
-    alpha_expectancy_r: f64,
-    alpha_win_rate: f64,
+    pub(super) settlement_price_protocol: String,
+    pub(super) sample_time: String,
+    pub(super) sample_ts_ms: i64,
+    pub(super) entry_price: f64,
+    pub(super) direction: MarketDirection,
+    pub(super) alpha_rule_id: String,
+    pub(super) alpha_label: String,
+    pub(super) alpha_stage: String,
+    pub(super) alpha_score: u32,
+    pub(super) alpha_expectancy_r: f64,
+    pub(super) alpha_win_rate: f64,
     #[serde(default = "legacy_expectancy_source")]
-    alpha_expectancy_source: String,
-    alpha_matched: bool,
-    alpha_selected: bool,
-    alpha_execution_allowed: bool,
-    alpha_shadow_only: bool,
-    alpha_blockers: String,
-    flow_state: String,
-    cvd_trend: String,
-    depth_pressure: String,
-    vp_10m_position: String,
-    vp_10m_poc: Option<f64>,
-    vp_10m_delta: Option<f64>,
-    research_action: String,
-    research_direction: String,
-    research_reason: String,
+    pub(super) alpha_expectancy_source: String,
+    pub(super) alpha_matched: bool,
+    pub(super) alpha_selected: bool,
+    pub(super) alpha_execution_allowed: bool,
+    pub(super) alpha_shadow_only: bool,
+    pub(super) alpha_blockers: String,
+    pub(super) flow_state: String,
+    pub(super) cvd_trend: String,
+    pub(super) depth_pressure: String,
+    pub(super) vp_10m_position: String,
+    pub(super) vp_10m_poc: Option<f64>,
+    pub(super) vp_10m_delta: Option<f64>,
+    pub(super) research_action: String,
+    pub(super) research_direction: String,
+    pub(super) research_reason: String,
     #[serde(default)]
-    pre_strategy_state: String,
+    pub(super) pre_strategy_state: String,
     #[serde(default)]
-    pre_strategy_reason: String,
-    data_confidence: String,
-    execution_grade: bool,
-    max_latency_ms: Option<i64>,
-    orderbook_age_ms: Option<i64>,
-    best_price: f64,
-    worst_price: f64,
+    pub(super) pre_strategy_reason: String,
+    pub(super) data_confidence: String,
+    pub(super) execution_grade: bool,
+    pub(super) max_latency_ms: Option<i64>,
+    pub(super) orderbook_age_ms: Option<i64>,
+    pub(super) best_price: f64,
+    pub(super) worst_price: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct AlphaContextSettlement {
+    pub compatibility: crate::settlement::SettlementCompatibilityContract,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -120,6 +127,9 @@ struct RealtimeContext {
 
 impl AlphaContextSampleCollector {
     pub(super) fn new(config: &Config) -> Self {
+        let mode = config
+            .settlement
+            .mode(crate::config::SettlementLane::AlphaContext);
         let path = PathBuf::from(&config.alert.alpha_context_markouts_csv_path);
         if let Err(error) = prepare_csv_header(
             &path,
@@ -133,9 +143,16 @@ impl AlphaContextSampleCollector {
             warn!("failed to restore pending alpha context samples: {err:#}");
             PersistedCollectorState::default()
         });
-        reconcile_settled_pending(&mut state, &path, &pending_path);
+        if mode != SettlementLaneMode::Kernel {
+            reconcile_settled_pending(&mut state, &path, &pending_path);
+        }
         let mut active_signals = state.active_signals;
         active_signals.extend(state.pending.iter().filter_map(signal_key_from_pending));
+        let pending = if mode == SettlementLaneMode::Kernel {
+            VecDeque::new()
+        } else {
+            state.pending
+        };
         Self {
             enabled: !env_flag_enabled("DISABLE_ALPHA_CONTEXT_SAMPLES")
                 && !config
@@ -145,7 +162,7 @@ impl AlphaContextSampleCollector {
                     .is_empty(),
             path,
             pending_path,
-            pending: state.pending,
+            pending,
             active_signals,
             stages: AlphaRuleId::default_order()
                 .into_iter()
@@ -162,13 +179,18 @@ impl AlphaContextSampleCollector {
             },
             slo_dir: PathBuf::from(&config.slo.artifacts_dir),
             max_markout_lag_ms: config.microstructure_samples.max_markout_lag_ms.max(0),
+            mode,
+            kernel_registration_history: VecDeque::new(),
         }
     }
 
     pub(super) fn observe_agg_trades(
         &mut self,
         trades: &[crate::liquidity::service::contracts::AggTradeSnapshot],
-    ) {
+    ) -> Vec<AlphaContextSettlement> {
+        if self.mode == SettlementLaneMode::Kernel {
+            return Vec::new();
+        }
         let mut ordered = trades
             .iter()
             .filter(|trade| trade.price.is_finite() && trade.price > 0.0)
@@ -178,14 +200,15 @@ impl AlphaContextSampleCollector {
                 .cmp(&right.ts)
                 .then_with(|| left.aggregate_trade_id.cmp(&right.aggregate_trade_id))
         });
-        for trade in ordered {
-            self.observe_price(trade.ts.timestamp_millis(), trade.price);
-        }
+        ordered
+            .into_iter()
+            .flat_map(|trade| self.observe_price(trade.ts.timestamp_millis(), trade.price))
+            .collect()
     }
 
-    fn observe_price(&mut self, now_ts: i64, price: f64) {
+    fn observe_price(&mut self, now_ts: i64, price: f64) -> Vec<AlphaContextSettlement> {
         if !self.enabled || self.pending.is_empty() {
-            return;
+            return Vec::new();
         }
         for pending in &mut self.pending {
             if now_ts >= pending.sample_ts_ms {
@@ -197,6 +220,7 @@ impl AlphaContextSampleCollector {
         let mut changed = false;
         let mut storage_failure = None;
         let mut dropped_late = 0_u64;
+        let mut settlements = Vec::new();
         for pending in self.pending.drain(..) {
             let target_ts = pending.sample_ts_ms + HORIZON_SEC * 1_000;
             if now_ts < target_ts {
@@ -204,19 +228,24 @@ impl AlphaContextSampleCollector {
                 continue;
             }
             if now_ts.saturating_sub(target_ts) > self.max_markout_lag_ms {
-                if let Err(err) =
-                    append_settlement(&self.path, &self.retention, &pending, price, now_ts, false)
+                match append_settlement(&self.path, &self.retention, &pending, price, now_ts, false)
                 {
-                    storage_failure = Some(format!("{err:#}"));
-                    remaining.push_back(pending);
-                    continue;
+                    Ok(settlement) => settlements.push(settlement),
+                    Err(err) => {
+                        storage_failure = Some(format!("{err:#}"));
+                        remaining.push_back(pending);
+                        continue;
+                    }
                 }
                 dropped_late += 1;
                 changed = true;
                 continue;
             }
             match append_settlement(&self.path, &self.retention, &pending, price, now_ts, true) {
-                Ok(()) => changed = true,
+                Ok(settlement) => {
+                    settlements.push(settlement);
+                    changed = true;
+                }
                 Err(err) => {
                     storage_failure = Some(format!("{err:#}"));
                     remaining.push_back(pending);
@@ -234,12 +263,23 @@ impl AlphaContextSampleCollector {
         if changed {
             self.persist_pending();
         }
+        settlements
     }
 
-    pub(super) fn observe_decision(
+    pub(super) fn observe_decision_with_kernel(
         &mut self,
         decision: &MarketDecision,
         pre_strategy_context: Option<PreStrategyMarketContext>,
+        kernel: &mut crate::settlement::SettlementKernel,
+    ) -> Vec<ResearchSampleRef> {
+        self.observe_decision_inner(decision, pre_strategy_context, Some(kernel))
+    }
+
+    fn observe_decision_inner(
+        &mut self,
+        decision: &MarketDecision,
+        pre_strategy_context: Option<PreStrategyMarketContext>,
+        mut kernel: Option<&mut crate::settlement::SettlementKernel>,
     ) -> Vec<ResearchSampleRef> {
         if !self.enabled {
             return Vec::new();
@@ -254,7 +294,7 @@ impl AlphaContextSampleCollector {
             .collect::<HashSet<_>>();
         let lifecycle_changed = rearm_missing_signals(&mut self.active_signals, matched_keys);
         let Some(snapshot) = decision.liquidity_context.as_ref() else {
-            if lifecycle_changed {
+            if lifecycle_changed && self.mode != SettlementLaneMode::Kernel {
                 self.persist_pending();
             }
             return Vec::new();
@@ -268,6 +308,8 @@ impl AlphaContextSampleCollector {
             pre_strategy_context.unwrap_or_else(|| classify_pre_strategy_market_state(snapshot));
         let selected = decision.alpha_decision.as_ref();
         let signal_ts = snapshot.generated_at.timestamp_millis();
+        self.kernel_registration_history
+            .retain(|sample| signal_ts < sample.sample_ts_ms.saturating_add(HORIZON_SEC * 1_000));
         let mut added = lifecycle_changed;
         let mut sample_refs = Vec::new();
 
@@ -277,7 +319,12 @@ impl AlphaContextSampleCollector {
             .filter(|candidate| candidate.matched)
         {
             let signal_key = signal_key_from_candidate(candidate);
-            if has_pending_registration_cooldown(&self.pending, signal_key, signal_ts) {
+            let cooldown_history = if self.mode == SettlementLaneMode::Kernel {
+                &self.kernel_registration_history
+            } else {
+                &self.pending
+            };
+            if has_pending_registration_cooldown(cooldown_history, signal_key, signal_ts) {
                 continue;
             }
             if !register_signal_once(&mut self.active_signals, signal_key) {
@@ -343,10 +390,45 @@ impl AlphaContextSampleCollector {
                 worst_price: entry_price,
             };
             sample_refs.push(research_sample_ref(&pending));
-            self.pending.push_back(pending);
+            if self.mode != SettlementLaneMode::Legacy {
+                let Some(kernel) = kernel.as_deref_mut() else {
+                    self.active_signals.remove(&signal_key);
+                    self.record_storage_failure(
+                        "alpha_context_kernel_registration",
+                        &anyhow::anyhow!(
+                            "alpha context settlement kernel is required outside legacy mode"
+                        ),
+                    );
+                    sample_refs.pop();
+                    continue;
+                };
+                let draft = match super::alpha_context_settlement::task_draft(
+                    &pending,
+                    self.max_markout_lag_ms,
+                ) {
+                    Ok(draft) => draft,
+                    Err(error) => {
+                        self.active_signals.remove(&signal_key);
+                        self.record_storage_failure("alpha_context_task_draft", &error);
+                        sample_refs.pop();
+                        continue;
+                    }
+                };
+                if let Err(error) = kernel.register(&draft, signal_ts) {
+                    self.active_signals.remove(&signal_key);
+                    self.record_storage_failure("alpha_context_kernel_registration", &error);
+                    sample_refs.pop();
+                    continue;
+                }
+            }
+            if self.mode == SettlementLaneMode::Kernel {
+                self.kernel_registration_history.push_back(pending);
+            } else {
+                self.pending.push_back(pending);
+            }
             added = true;
         }
-        if added && !self.persist_pending() {
+        if added && self.mode != SettlementLaneMode::Kernel && !self.persist_pending() {
             self.pending.truncate(pending_len_before);
             self.active_signals = active_signals_before;
             return Vec::new();
@@ -489,7 +571,7 @@ fn flow_price_change(
         .and_then(|window| window.price_change_bps)
 }
 
-fn update_excursion(pending: &mut PendingAlphaContext, price: f64) {
+pub(super) fn update_excursion(pending: &mut PendingAlphaContext, price: f64) {
     if price <= 0.0 {
         return;
     }
@@ -525,7 +607,25 @@ fn append_settlement(
     price: f64,
     actual_ts: i64,
     timely: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<AlphaContextSettlement> {
+    let fields = settlement_fields(pending, price, actual_ts, timely);
+    let compatibility = settlement_compatibility(pending, price, actual_ts, timely)?;
+    crate::storage::rotate_compressed_if_needed(path, *retention)?;
+    append_csv_row(
+        path,
+        ALPHA_CONTEXT_HEADER,
+        &fields,
+        CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+    )?;
+    Ok(AlphaContextSettlement { compatibility })
+}
+
+pub(super) fn settlement_fields(
+    pending: &PendingAlphaContext,
+    price: f64,
+    actual_ts: i64,
+    timely: bool,
+) -> Vec<String> {
     let raw_markout_bps = directional_bps(pending.direction, pending.entry_price, price);
     let outcome =
         crate::event_contract::directional_outcome(pending.direction, pending.entry_price, price);
@@ -534,7 +634,7 @@ fn append_settlement(
         directional_bps(pending.direction, pending.entry_price, pending.best_price).max(0.0);
     let mae_bps =
         directional_bps(pending.direction, pending.entry_price, pending.worst_price).min(0.0);
-    let fields = vec![
+    vec![
         "alpha_context_markout.v4".to_string(),
         pending.sample_id.clone(),
         "AggTradeLast".to_string(),
@@ -593,14 +693,38 @@ fn append_settlement(
         pending.execution_grade.to_string(),
         optional_i64(pending.max_latency_ms),
         optional_i64(pending.orderbook_age_ms),
-    ];
-    crate::storage::rotate_compressed_if_needed(path, *retention)?;
-    append_csv_row(
-        path.to_path_buf(),
-        ALPHA_CONTEXT_HEADER,
-        &fields,
-        CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-    )
+    ]
+}
+
+pub(super) fn settlement_compatibility(
+    pending: &PendingAlphaContext,
+    price: f64,
+    actual_ts: i64,
+    timely: bool,
+) -> anyhow::Result<crate::settlement::SettlementCompatibilityContract> {
+    let outcome =
+        crate::event_contract::directional_outcome(pending.direction, pending.entry_price, price);
+    Ok(crate::settlement::SettlementCompatibilityContract {
+        settlement_id: crate::settlement::SettlementId::new(
+            crate::config::SettlementLane::AlphaContext,
+            &pending.sample_id,
+        )?,
+        price,
+        outcome: if timely {
+            format!("{outcome:?}")
+        } else {
+            "INVALID_LATE".into()
+        },
+        lag_ms: actual_ts
+            .saturating_sub(pending.sample_ts_ms + HORIZON_SEC * 1_000)
+            .max(0),
+        mfe_bps: Some(
+            directional_bps(pending.direction, pending.entry_price, pending.best_price).max(0.0),
+        ),
+        mae_bps: Some(
+            directional_bps(pending.direction, pending.entry_price, pending.worst_price).min(0.0),
+        ),
+    })
 }
 
 fn format_time_ms(ts_ms: i64) -> String {
@@ -746,15 +870,243 @@ fn legacy_settlement_price_protocol() -> String {
     "legacy".to_string()
 }
 
-const ALPHA_CONTEXT_HEADER: &str = "schema_version,settlement_id,settlement_price_source,settlement_price_protocol,timely,sample_id,sample_time,target_markout_time,actual_markout_time,markout_lag_ms,horizon_sec,alpha_rule_id,alpha_label,alpha_stage,alpha_direction,alpha_score,alpha_expectancy_r,alpha_win_rate,alpha_expectancy_source,alpha_matched,alpha_selected,alpha_execution_allowed,alpha_shadow_only,alpha_blockers,entry_price,settle_price,raw_markout_bps,event_result_r,outcome,win,mfe_bps,mae_bps,flow_state,cvd_trend,depth_pressure,vp_10m_position,vp_10m_poc,vp_10m_delta,research_action,research_direction,research_reason,pre_strategy_state,pre_strategy_reason,data_confidence,execution_grade,max_latency_ms,orderbook_age_ms";
+pub(super) const ALPHA_CONTEXT_HEADER: &str = "schema_version,settlement_id,settlement_price_source,settlement_price_protocol,timely,sample_id,sample_time,target_markout_time,actual_markout_time,markout_lag_ms,horizon_sec,alpha_rule_id,alpha_label,alpha_stage,alpha_direction,alpha_score,alpha_expectancy_r,alpha_win_rate,alpha_expectancy_source,alpha_matched,alpha_selected,alpha_execution_allowed,alpha_shadow_only,alpha_blockers,entry_price,settle_price,raw_markout_bps,event_result_r,outcome,win,mfe_bps,mae_bps,flow_state,cvd_trend,depth_pressure,vp_10m_position,vp_10m_poc,vp_10m_delta,research_action,research_direction,research_reason,pre_strategy_state,pre_strategy_reason,data_confidence,execution_grade,max_latency_ms,orderbook_age_ms";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::alpha_context_settlement::{
+        AlphaContextSettlementAdapter, resolve_alpha_context_payload, task_draft,
+    };
+    use crate::{
+        config::{SettlementLane, SettlementLaneMode},
+        settlement::{SettlementAdapter, SettlementEvidence, SettlementId, StoredSettlementResult},
+    };
+
+    fn pending(direction: MarketDirection, selected: bool) -> PendingAlphaContext {
+        PendingAlphaContext {
+            sample_id: format!("alpha-{direction:?}-{selected}"),
+            settlement_price_protocol: crate::event_contract::SETTLEMENT_PRICE_PROTOCOL.into(),
+            sample_time: "1970-01-01T00:00:01.000Z".into(),
+            sample_ts_ms: 1_000,
+            entry_price: 100.0,
+            direction,
+            alpha_rule_id: "R2S-HQ".into(),
+            alpha_label: "R2S-HQ".into(),
+            alpha_stage: "Research".into(),
+            alpha_score: 72,
+            alpha_expectancy_r: 0.12,
+            alpha_win_rate: 0.61,
+            alpha_expectancy_source: crate::alpha::metadata::REFERENCE_EXPECTANCY_SOURCE.into(),
+            alpha_matched: true,
+            alpha_selected: selected,
+            alpha_execution_allowed: selected,
+            alpha_shadow_only: !selected,
+            alpha_blockers: if selected {
+                String::new()
+            } else {
+                "not_selected".into()
+            },
+            flow_state: "ValidContinuation".into(),
+            cvd_trend: "Down".into(),
+            depth_pressure: "SellStrengthening".into(),
+            vp_10m_position: "InsideValueArea".into(),
+            vp_10m_poc: Some(99.5),
+            vp_10m_delta: Some(-12.0),
+            research_action: "FOLLOW".into(),
+            research_direction: "DOWN".into(),
+            research_reason: "aligned".into(),
+            pre_strategy_state: "Trend".into(),
+            pre_strategy_reason: "flow_aligned".into(),
+            data_confidence: "High".into(),
+            execution_grade: true,
+            max_latency_ms: Some(20),
+            orderbook_age_ms: Some(10),
+            best_price: 100.0,
+            worst_price: 100.0,
+        }
+    }
+
+    fn evidence(
+        sample_id: &str,
+        price: f64,
+        actual_ts_ms: i64,
+        timely: bool,
+        high_price: f64,
+        low_price: f64,
+    ) -> SettlementEvidence {
+        SettlementEvidence {
+            settlement_id: SettlementId::new(SettlementLane::AlphaContext, sample_id).unwrap(),
+            aggregate_trade_id: 77,
+            source: "AggTradeLast".into(),
+            target_ts_ms: 601_000,
+            actual_ts_ms,
+            price,
+            lag_ms: actual_ts_ms.saturating_sub(601_000),
+            timely,
+            high_price: Some(high_price),
+            high_ts_ms: Some(300_000),
+            low_price: Some(low_price),
+            low_ts_ms: Some(400_000),
+        }
+    }
 
     #[test]
     fn alpha_context_schema_versions_expectancy_semantics() {
         assert!(ALPHA_CONTEXT_HEADER.contains("alpha_expectancy_source"));
+    }
+
+    #[test]
+    fn kernel_adapter_matches_every_legacy_field_for_long_short_and_shadow_contexts() {
+        for (direction, selected, settle_price) in [
+            (MarketDirection::Long, true, 102.0),
+            (MarketDirection::Short, true, 98.0),
+            (MarketDirection::Short, false, 101.0),
+        ] {
+            let sample = pending(direction, selected);
+            let evidence = evidence(&sample.sample_id, settle_price, 601_500, true, 103.0, 97.0);
+            let root = std::env::temp_dir().join(format!(
+                "alpha-context-compat-{}-{}",
+                std::process::id(),
+                chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            ));
+            std::fs::create_dir_all(&root).unwrap();
+            let legacy_path = root.join("legacy.csv");
+            let retention = crate::storage::StorageRetention {
+                max_file_bytes: 1_000_000,
+                max_archives: 2,
+            };
+            let mut legacy_sample = sample.clone();
+            update_excursion(&mut legacy_sample, evidence.high_price.unwrap());
+            update_excursion(&mut legacy_sample, evidence.low_price.unwrap());
+            let legacy = append_settlement(
+                &legacy_path,
+                &retention,
+                &legacy_sample,
+                settle_price,
+                evidence.actual_ts_ms,
+                true,
+            )
+            .unwrap();
+            let legacy_row = std::fs::read_to_string(&legacy_path).unwrap();
+            let legacy_fields = crate::storage::csv::parse_line(legacy_row.lines().nth(1).unwrap());
+
+            let kernel =
+                resolve_alpha_context_payload(&sample, &evidence).expect("resolve adapter");
+
+            assert_eq!(kernel.fields, legacy_fields);
+            assert_eq!(kernel.compatibility, legacy.compatibility);
+            assert_eq!(kernel.fields.len(), ALPHA_CONTEXT_HEADER.split(',').count());
+            assert_eq!(kernel.compatibility.price, settle_price);
+            assert!((kernel.compatibility.mfe_bps.unwrap() - 300.0).abs() < 1e-9);
+            assert!((kernel.compatibility.mae_bps.unwrap() + 300.0).abs() < 1e-9);
+            assert_eq!(kernel.fields[20], selected.to_string());
+            assert_eq!(kernel.fields[22], (!selected).to_string());
+            assert_eq!(
+                kernel.compatibility.settlement_id,
+                SettlementId::new(SettlementLane::AlphaContext, &sample.sample_id).unwrap()
+            );
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn kernel_adapter_matches_legacy_invalid_late_row() {
+        let sample = pending(MarketDirection::Long, true);
+        let evidence = evidence(&sample.sample_id, 102.0, 607_000, false, 103.0, 97.0);
+        let root = std::env::temp_dir().join(format!(
+            "alpha-context-late-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let legacy_path = root.join("legacy.csv");
+        let retention = crate::storage::StorageRetention {
+            max_file_bytes: 1_000_000,
+            max_archives: 2,
+        };
+        let mut legacy_sample = sample.clone();
+        update_excursion(&mut legacy_sample, 103.0);
+        update_excursion(&mut legacy_sample, 97.0);
+        let legacy = append_settlement(
+            &legacy_path,
+            &retention,
+            &legacy_sample,
+            evidence.price,
+            evidence.actual_ts_ms,
+            false,
+        )
+        .unwrap();
+        let legacy_row = std::fs::read_to_string(&legacy_path).unwrap();
+        let legacy_fields = crate::storage::csv::parse_line(legacy_row.lines().nth(1).unwrap());
+
+        let kernel = resolve_alpha_context_payload(&sample, &evidence).unwrap();
+
+        assert_eq!(kernel.fields, legacy_fields);
+        assert_eq!(kernel.compatibility, legacy.compatibility);
+        assert_eq!(kernel.compatibility.outcome, "INVALID_LATE");
+        assert_eq!(kernel.fields[27], "");
+        assert_eq!(kernel.fields[29], "");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn alpha_context_delivery_is_shadow_safe_and_restart_idempotent() {
+        let root = std::env::temp_dir().join(format!(
+            "alpha-context-delivery-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("markouts.csv");
+        let shadow_path = root.join("shadow.csv");
+        let invalid_path = root.join("invalid-output");
+        std::fs::create_dir_all(&invalid_path).unwrap();
+        let sample = pending(MarketDirection::Long, true);
+        let resolved = resolve_alpha_context_payload(
+            &sample,
+            &evidence(&sample.sample_id, 102.0, 601_500, true, 103.0, 97.0),
+        )
+        .unwrap();
+        let stored = StoredSettlementResult {
+            settlement_id: resolved.compatibility.settlement_id.clone(),
+            result_version: "alpha_context_result.v1".into(),
+            result_json: serde_json::to_value(&resolved).unwrap(),
+            created_at_ms: 601_500,
+            acknowledged_at_ms: None,
+        };
+        let retention = crate::storage::StorageRetention {
+            max_file_bytes: 1_000_000,
+            max_archives: 2,
+        };
+
+        let mut shadow = AlphaContextSettlementAdapter::new(
+            shadow_path.clone(),
+            retention,
+            SettlementLaneMode::Shadow,
+        );
+        assert!(shadow.deliver(&stored).unwrap().notification.is_none());
+        assert!(!shadow_path.exists());
+
+        let mut failing =
+            AlphaContextSettlementAdapter::new(invalid_path, retention, SettlementLaneMode::Kernel);
+        assert!(failing.deliver(&stored).is_err());
+
+        let mut first =
+            AlphaContextSettlementAdapter::new(path.clone(), retention, SettlementLaneMode::Kernel);
+        assert!(!first.deliver(&stored).unwrap().already_present);
+        let mut restarted =
+            AlphaContextSettlementAdapter::new(path.clone(), retention, SettlementLaneMode::Kernel);
+        assert!(restarted.deliver(&stored).unwrap().already_present);
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2);
+
+        let draft = task_draft(&sample, 5_000).unwrap();
+        assert_eq!(
+            draft.trace_id,
+            format!("alpha-context:{}", sample.sample_id)
+        );
+        assert!(draft.track_extrema);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -844,6 +1196,40 @@ mod tests {
             serde_json::from_str(&raw).expect("restore collector state");
 
         assert!(restored.active_signals.contains(&key));
+    }
+
+    #[test]
+    fn kernel_mode_does_not_restore_or_overwrite_legacy_pending_settlements() {
+        let root = std::env::temp_dir().join(format!(
+            "alpha-context-lane-mode-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let markouts_path = root.join("markouts.csv");
+        let pending_path =
+            std::path::PathBuf::from(format!("{}.pending.json", markouts_path.display()));
+        let pending_sample = pending(MarketDirection::Long, true);
+        persist_collector_state(
+            &pending_path,
+            &VecDeque::from([pending_sample]),
+            &HashSet::new(),
+        )
+        .unwrap();
+        let original = std::fs::read(&pending_path).unwrap();
+        let mut config = crate::config::Config::default();
+        config.alert.alpha_context_markouts_csv_path = markouts_path.display().to_string();
+
+        config.settlement.lanes.alpha_context = SettlementLaneMode::Legacy;
+        assert_eq!(AlphaContextSampleCollector::new(&config).pending.len(), 1);
+
+        config.settlement.lanes.alpha_context = SettlementLaneMode::Shadow;
+        assert_eq!(AlphaContextSampleCollector::new(&config).pending.len(), 1);
+
+        config.settlement.lanes.alpha_context = SettlementLaneMode::Kernel;
+        assert!(AlphaContextSampleCollector::new(&config).pending.is_empty());
+        assert_eq!(std::fs::read(&pending_path).unwrap(), original);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

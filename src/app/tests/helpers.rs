@@ -430,6 +430,23 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
             ))
             .unwrap();
     }
+    let alpha_context_mode = config
+        .settlement
+        .mode(crate::config::SettlementLane::AlphaContext);
+    if alpha_context_mode != crate::config::SettlementLaneMode::Legacy {
+        adapter_registry
+            .register(Box::new(
+                super::super::alpha_context_settlement::AlphaContextSettlementAdapter::new(
+                    std::path::PathBuf::from(&config.alert.alpha_context_markouts_csv_path),
+                    crate::storage::StorageRetention {
+                        max_file_bytes: config.storage.max_file_bytes,
+                        max_archives: config.storage.max_archives,
+                    },
+                    alpha_context_mode,
+                ),
+            ))
+            .unwrap();
+    }
     let settlement_dispatcher = crate::settlement::SettlementDispatcher::new(
         crate::settlement::SqliteSettlementStore::open(
             &config.settlement.database_path,

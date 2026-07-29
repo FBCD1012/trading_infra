@@ -140,9 +140,11 @@ impl App {
             alpha_health,
             &registration_strategy_blockers,
         );
-        let alpha_sample_refs = self
-            .alpha_context_samples
-            .observe_decision(&decision, pre_strategy_context);
+        let alpha_sample_refs = self.alpha_context_samples.observe_decision_with_kernel(
+            &decision,
+            pre_strategy_context,
+            &mut self.settlement_kernel,
+        );
         self.polymarket_research_context
             .observe_samples(&alpha_sample_refs);
         if let Some(xpa_status) = self

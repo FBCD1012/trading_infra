@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 use tokio::time::Duration;
 
 mod alpha_context_samples;
+mod alpha_context_settlement;
 mod alpha_event_tape;
 mod bootstrap;
 mod cross_market_probability;
@@ -414,8 +415,58 @@ impl App {
             }
         }
         self.alpha_event_tape.observe_snapshot(snapshot);
-        self.alpha_context_samples
-            .observe_agg_trades(&snapshot.snapshot.recent_agg_trades);
+        let alpha_context_mode = self
+            .config
+            .settlement
+            .mode(crate::config::SettlementLane::AlphaContext);
+        if alpha_context_mode != crate::config::SettlementLaneMode::Kernel {
+            let settlements = self
+                .alpha_context_samples
+                .observe_agg_trades(&snapshot.snapshot.recent_agg_trades);
+            if alpha_context_mode == crate::config::SettlementLaneMode::Shadow {
+                for settlement in settlements {
+                    let result = match self
+                        .settlement_dispatcher
+                        .store()
+                        .result(&settlement.compatibility.settlement_id)
+                    {
+                        Ok(Some(result)) => result,
+                        Ok(None) => {
+                            tracing::warn!(
+                                settlement_id = %settlement.compatibility.settlement_id,
+                                "alpha context shadow result is not available"
+                            );
+                            continue;
+                        }
+                        Err(error) => {
+                            tracing::warn!("failed to load alpha context shadow result: {error:#}");
+                            continue;
+                        }
+                    };
+                    let kernel_result = match serde_json::from_value::<
+                        alpha_context_settlement::AlphaContextAdapterResult,
+                    >(result.result_json)
+                    {
+                        Ok(result) => result,
+                        Err(error) => {
+                            tracing::warn!(
+                                "failed to decode alpha context shadow result: {error:#}"
+                            );
+                            continue;
+                        }
+                    };
+                    if let Err(error) = crate::settlement::reconcile_shadow(
+                        self.settlement_dispatcher.store_mut(),
+                        crate::config::SettlementLane::AlphaContext,
+                        snapshot.generated_at.timestamp_millis(),
+                        &settlement.compatibility,
+                        &kernel_result.compatibility,
+                    ) {
+                        tracing::warn!("failed to reconcile alpha context shadow: {error:#}");
+                    }
+                }
+            }
+        }
         let cross_market_mode = self
             .config
             .settlement
