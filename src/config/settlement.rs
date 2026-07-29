@@ -31,6 +31,18 @@ impl SettlementLane {
             Self::Microstructure => "microstructure",
         }
     }
+
+    pub fn parse(value: &str) -> anyhow::Result<Self> {
+        match value {
+            "ten_minute_pricing" => Ok(Self::TenMinutePricing),
+            "poly_two_leg" => Ok(Self::PolyTwoLeg),
+            "cross_market_probability" => Ok(Self::CrossMarketProbability),
+            "alpha_context" => Ok(Self::AlphaContext),
+            "alpha_paper" => Ok(Self::AlphaPaper),
+            "microstructure" => Ok(Self::Microstructure),
+            _ => anyhow::bail!("unknown settlement lane `{value}`"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -67,6 +67,35 @@ pub enum SettlementState {
 }
 
 impl SettlementState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Registered => "registered",
+            Self::Armed => "armed",
+            Self::Due => "due",
+            Self::Resolved => "resolved",
+            Self::InvalidLate => "invalid_late",
+            Self::Delivered => "delivered",
+            Self::Acknowledged => "acknowledged",
+            Self::RetryableError => "retryable_error",
+            Self::Quarantined => "quarantined",
+        }
+    }
+
+    pub fn parse(value: &str) -> anyhow::Result<Self> {
+        match value {
+            "registered" => Ok(Self::Registered),
+            "armed" => Ok(Self::Armed),
+            "due" => Ok(Self::Due),
+            "resolved" => Ok(Self::Resolved),
+            "invalid_late" => Ok(Self::InvalidLate),
+            "delivered" => Ok(Self::Delivered),
+            "acknowledged" => Ok(Self::Acknowledged),
+            "retryable_error" => Ok(Self::RetryableError),
+            "quarantined" => Ok(Self::Quarantined),
+            _ => anyhow::bail!("unknown settlement state `{value}`"),
+        }
+    }
+
     pub const fn can_transition_to(self, next: Self) -> bool {
         use SettlementState::{
             Acknowledged, Armed, Delivered, Due, InvalidLate, Quarantined, Registered, Resolved,
