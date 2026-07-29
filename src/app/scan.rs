@@ -248,7 +248,10 @@ impl App {
         {
             return;
         }
-        if let Err(error) = self.ten_minute_pricing.observe_context(context) {
+        if let Err(error) = self
+            .ten_minute_pricing
+            .observe_context_with_kernel(context, &mut self.settlement_kernel)
+        {
             warn!("failed to record ten-minute pricing research sample: {error:#}");
         }
     }

@@ -29,6 +29,10 @@ impl SettlementDispatcher {
         &self.store
     }
 
+    pub fn store_mut(&mut self) -> &mut SqliteSettlementStore {
+        &mut self.store
+    }
+
     pub fn dispatch_due(&mut self, now_ms: i64) -> anyhow::Result<Vec<String>> {
         let unresolved = self.store.tasks_without_result_due(now_ms)?;
         for (task, evidence) in unresolved {

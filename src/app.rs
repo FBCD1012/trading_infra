@@ -39,6 +39,7 @@ mod runtime;
 mod scan;
 mod settlement_reconciliation;
 mod ten_minute_pricing;
+mod ten_minute_pricing_settlement;
 mod warmup;
 
 use alpha_context_samples::AlphaContextSampleCollector;
@@ -251,11 +252,65 @@ impl App {
         {
             tracing::warn!("failed to settle alpha paper sample: {error:#}");
         }
-        if let Err(error) = self
-            .ten_minute_pricing
-            .observe_agg_trades(&snapshot.snapshot.recent_agg_trades)
-        {
-            tracing::warn!("failed to settle ten-minute pricing sample: {error:#}");
+        let ten_minute_mode = self
+            .config
+            .settlement
+            .mode(crate::config::SettlementLane::TenMinutePricing);
+        if ten_minute_mode != crate::config::SettlementLaneMode::Kernel {
+            match self
+                .ten_minute_pricing
+                .observe_agg_trades(&snapshot.snapshot.recent_agg_trades)
+            {
+                Ok(settlements) if ten_minute_mode == crate::config::SettlementLaneMode::Shadow => {
+                    for settlement in settlements {
+                        let result = self
+                            .settlement_dispatcher
+                            .store()
+                            .result(&settlement.compatibility.settlement_id);
+                        let result = match result {
+                            Ok(Some(result)) => result,
+                            Ok(None) => {
+                                tracing::warn!(
+                                    settlement_id = %settlement.compatibility.settlement_id,
+                                    "ten-minute shadow result is not available"
+                                );
+                                continue;
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    "failed to load ten-minute shadow result: {error:#}"
+                                );
+                                continue;
+                            }
+                        };
+                        let kernel_result = serde_json::from_value::<
+                            ten_minute_pricing_settlement::TenMinutePricingAdapterResult,
+                        >(result.result_json);
+                        let kernel_result = match kernel_result {
+                            Ok(result) => result,
+                            Err(error) => {
+                                tracing::warn!(
+                                    "failed to decode ten-minute shadow result: {error:#}"
+                                );
+                                continue;
+                            }
+                        };
+                        if let Err(error) = crate::settlement::reconcile_shadow(
+                            self.settlement_dispatcher.store_mut(),
+                            crate::config::SettlementLane::TenMinutePricing,
+                            snapshot.generated_at.timestamp_millis(),
+                            &settlement.compatibility,
+                            &kernel_result.compatibility,
+                        ) {
+                            tracing::warn!("failed to reconcile ten-minute shadow: {error:#}");
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!("failed to settle ten-minute pricing sample: {error:#}")
+                }
+            }
         }
         if let Err(error) = self
             .poly_two_leg_samples

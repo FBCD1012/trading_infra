@@ -173,12 +173,24 @@ impl App {
             &config.settlement.database_path,
             config.settlement.busy_timeout_ms,
         )?);
+        let mut adapter_registry = AdapterRegistry::new();
+        let ten_minute_mode = config
+            .settlement
+            .mode(crate::config::SettlementLane::TenMinutePricing);
+        if ten_minute_mode != crate::config::SettlementLaneMode::Legacy {
+            adapter_registry.register(Box::new(
+                super::ten_minute_pricing_settlement::TenMinutePricingSettlementAdapter::new(
+                    std::path::PathBuf::from(&config.ten_minute_pricing.markouts_path),
+                    ten_minute_mode,
+                ),
+            ))?;
+        }
         let settlement_dispatcher = SettlementDispatcher::new(
             SqliteSettlementStore::open(
                 &config.settlement.database_path,
                 config.settlement.busy_timeout_ms,
             )?,
-            AdapterRegistry::new(),
+            adapter_registry,
             config.settlement.delivery_retry_base_ms,
             config.settlement.delivery_retry_max_ms,
         );

@@ -403,13 +403,27 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         )
         .unwrap(),
     );
+    let mut adapter_registry = crate::settlement::AdapterRegistry::new();
+    let ten_minute_mode = config
+        .settlement
+        .mode(crate::config::SettlementLane::TenMinutePricing);
+    if ten_minute_mode != crate::config::SettlementLaneMode::Legacy {
+        adapter_registry
+            .register(Box::new(
+                super::super::ten_minute_pricing_settlement::TenMinutePricingSettlementAdapter::new(
+                    std::path::PathBuf::from(&config.ten_minute_pricing.markouts_path),
+                    ten_minute_mode,
+                ),
+            ))
+            .unwrap();
+    }
     let settlement_dispatcher = crate::settlement::SettlementDispatcher::new(
         crate::settlement::SqliteSettlementStore::open(
             &config.settlement.database_path,
             config.settlement.busy_timeout_ms,
         )
         .unwrap(),
-        crate::settlement::AdapterRegistry::new(),
+        adapter_registry,
         config.settlement.delivery_retry_base_ms,
         config.settlement.delivery_retry_max_ms,
     );
