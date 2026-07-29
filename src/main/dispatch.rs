@@ -24,7 +24,10 @@ use trading_system::{
         ten_minute_pricing, three_state_backtest,
     },
     risk_report, ruleset,
-    settlement::{SqliteSettlementStore, format_trace, load_trace},
+    settlement::{
+        SqliteSettlementStore, archive_kernel_legacy_pending_files, format_trace,
+        known_legacy_pending_files, load_health, load_trace,
+    },
     slo,
     strategy::liquidity_link::StrategyLiquidityLink,
 };
@@ -875,12 +878,6 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             let paper_csv = paper_csv
                 .unwrap_or_else(|| PathBuf::from(&config.alert.alpha_paper_settlement_csv_path));
             let slo_dir = slo_dir.unwrap_or_else(|| PathBuf::from(&config.slo.artifacts_dir));
-            let pending_json = pending_json.unwrap_or_else(|| {
-                PathBuf::from(format!(
-                    "{}.pending.json",
-                    config.alert.alpha_paper_settlement_csv_path
-                ))
-            });
             let now = chrono::Utc::now();
             let output = output.unwrap_or_else(|| {
                 daily_report::default_daily_report_output_path(
@@ -890,11 +887,32 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             });
             let outcomes = risk_report::load_paper_outcomes_from_csv(&paper_csv)?;
             let slo_summaries = ops_report::load_slo_summaries_from_dir(&slo_dir)?;
-            let pending_summary = daily_report::PendingSettlementSummary::from_pending_file(
-                &pending_json,
-                now,
-                config.daily_report.pending_overdue_minutes,
+            let pending_summary = if let Some(pending_json) = pending_json {
+                daily_report::PendingSettlementSummary::from_pending_file(
+                    &pending_json,
+                    now,
+                    config.daily_report.pending_overdue_minutes,
+                )?
+            } else {
+                let legacy_paths = known_legacy_pending_files(&config)
+                    .into_iter()
+                    .filter(|file| {
+                        config.settlement.mode(file.lane)
+                            != trading_system::config::SettlementLaneMode::Kernel
+                    })
+                    .map(|file| file.path)
+                    .collect::<Vec<_>>();
+                daily_report::PendingSettlementSummary::from_pending_files(
+                    &legacy_paths,
+                    now,
+                    config.daily_report.pending_overdue_minutes,
+                )?
+            };
+            let settlement_store = SqliteSettlementStore::open(
+                &config.settlement.database_path,
+                config.settlement.busy_timeout_ms,
             )?;
+            let settlement_health = load_health(&settlement_store, now.timestamp_millis())?;
             let thresholds = GovernanceThresholds {
                 min_samples: config.governance.min_paper_samples,
                 min_win_rate: config.governance.min_win_rate,
@@ -908,12 +926,27 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 slo_summaries,
                 thresholds,
                 pending_summary,
+                settlement_health,
                 slo_latency_warn_ms: config.slo.latency_warn_ms,
                 slo_availability_warn: config.slo.availability_warn,
             });
             daily_report::write_daily_report_json(&report, &output)?;
             println!("{}", daily_report::format_daily_report(&report));
             println!("日报已写入 {}", output.display());
+            let daily_artifacts = PathBuf::from(&config.daily_report.artifacts_dir);
+            let runtime_resets_dir = daily_artifacts
+                .parent()
+                .unwrap_or_else(|| Path::new("artifacts"))
+                .join("runtime_resets");
+            let run_id = format!("daily-{}-{}", now.timestamp_millis(), std::process::id());
+            if let Some(archive) =
+                archive_kernel_legacy_pending_files(&config, &runtime_resets_dir, &run_id)?
+            {
+                println!(
+                    "旧 pending 已安全归档并验证：{}",
+                    archive.archive_path.display()
+                );
+            }
         }
         Command::MicrostructureEdge {
             config,

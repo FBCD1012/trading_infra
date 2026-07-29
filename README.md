@@ -55,6 +55,7 @@ src/
   features/ten_minute_pricing.rs  合约几何、波动、路径、基差与 OI 定价特征
   alpha/ten_minute_pricing.rs     盘口投影、结构概率与固定赔率 EV
   app/ten_minute_pricing.rs       研究采样、pending 恢复与固定窗口结算
+  settlement/                     SQLite 结算内核、适配器调度、trace、健康与安全归档
   liquidity/               盘口工程：depth / aggTrade / bookTicker / 墙体质量 / flow profile
   liquidity/microstructure.rs    多窗口 flow state、depth delta、shadow queue 研究逻辑
   ruleset.rs               规则集验证
@@ -716,12 +717,59 @@ cargo run -- governance evaluate
 ```
 
 `daily-report` 是跑完一晚后的总入口：生成 `artifacts/daily_reports/YYYY-MM-DD.json`，
-同时检查纸面结算 pending 队列是否有超过 `daily_report.pending_overdue_minutes`
-仍未结算的样本。
+并从统一结算数据库读取 `pending / overdue / retry / quarantined / unacked / degraded`。
+仍处于 `legacy` 或 `shadow` 的通道会另外显示 `legacy_pending`，避免把旧队列和内核任务混为一谈。
+显式 `--pending-json` 只用于检查单个旧队列。
 `ops-report` 是日常首选入口：一次汇总纸面风险、Alpha 治理建议和各 feed 的 SLO。
 `risk-report` 会按 Alpha 规则输出样本数、胜率、期望、最大连亏、回撤、Profit Factor。
 `governance evaluate` 使用 `config.yaml` 的 `governance` 门槛评估当前 `live/paper/research`
 配置，晋级仍需人工确认，连续不达标才建议降级。
+
+### 统一结算运维
+
+统一结算控制面默认使用：
+
+```text
+logs/settlement_control_v1.sqlite3
+logs/settlement_control_v1.sqlite3-wal
+logs/settlement_control_v1.sqlite3-shm
+```
+
+`config.yaml` 的 `settlement.lanes` 为六条通道分别选择 `legacy`、`shadow` 或 `kernel`。
+默认仍是 `legacy`；每次只切一条通道，重启服务后先观察日报与 shadow comparison，再继续切换。
+
+按 settlement ID 或 trace ID 查询完整生命周期：
+
+```bash
+cargo run -- settlement-trace --id alpha_paper:<signal_id>
+cargo run -- settlement-trace --id microstructure:<observation_id>:600
+cargo run -- settlement-trace --id <trace_id> --json
+```
+
+Shadow 不一致记录保存在同一 SQLite 数据库：
+
+```bash
+sqlite3 logs/settlement_control_v1.sqlite3 \
+  "select lane, settlement_id, matched, diff_json, compared_at_ms
+   from settlement_shadow_comparisons
+   where matched = 0
+   order by compared_at_ms desc limit 50;"
+```
+
+备份运行中的数据库时应使用 SQLite 在线备份，不能只复制主文件而遗漏 WAL：
+
+```bash
+sqlite3 logs/settlement_control_v1.sqlite3 \
+  ".backup 'artifacts/settlement-control-backup.sqlite3'"
+```
+
+回滚时先把对应 lane 从 `kernel` 改回 `shadow` 或 `legacy` 并停止写入，再从最近的
+`artifacts/runtime_resets/<run_id>/archive-event.json` 查到原路径。只有确认数据库、
+业务 CSV 和 trace 都已经备份后，才恢复旧 pending 文件并重启。
+
+`daily-report` 只会归档配置中已知、且已经切到 `kernel` 的旧 pending 文件。文件先复制到
+`artifacts/runtime_resets/<run_id>/`，生成并读取验证 `legacy-pending.tar.gz`，成功后才移除
+原文件；目录、glob、未知文件和仍为 `legacy/shadow` 的通道不会被归档。
 
 回放与数据 SLO 使用 JSONL 作为第一版稳定接口：
 

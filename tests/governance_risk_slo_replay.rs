@@ -15,6 +15,7 @@ use trading_system::{
         classify_paper_loss, format_r2s_hq_diagnostic_report, format_strategy_risk_report,
         load_paper_outcomes_from_csv,
     },
+    settlement::SettlementHealth,
     slo::{FeedObservation, FeedSloSummary, load_feed_observations_jsonl, summarize_feed_slo},
 };
 
@@ -502,6 +503,14 @@ fn daily_report_combines_ops_slo_pending_and_writes_json_artifact() {
         slo_summaries: slo,
         thresholds,
         pending_summary,
+        settlement_health: SettlementHealth {
+            pending: 3,
+            overdue: 1,
+            retryable_error: 2,
+            quarantined: 1,
+            unacknowledged: 4,
+            degraded: true,
+        },
         slo_latency_warn_ms: 2_000,
         slo_availability_warn: 0.995,
     });
@@ -519,6 +528,16 @@ fn daily_report_combines_ops_slo_pending_and_writes_json_artifact() {
     let raw = std::fs::read_to_string(&output_path).expect("read daily report");
     assert!(raw.contains("\"pending_count\": 1"));
     assert!(raw.contains("\"feed\": \"price\""));
+    assert!(raw.contains("\"retryable_error\": 2"));
+    assert!(report.health_notes.iter().any(|note| {
+        note == "pending=3 overdue=1 retry=2 quarantined=1 unacked=4 degraded=true"
+    }));
+    assert!(
+        report
+            .health_notes
+            .iter()
+            .any(|note| note == "legacy_pending=1")
+    );
 
     let _ = std::fs::remove_file(output_path);
 }

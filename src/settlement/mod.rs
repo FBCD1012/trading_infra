@@ -1,4 +1,5 @@
 mod adapter;
+mod archive;
 mod dispatcher;
 mod engine;
 mod health;
@@ -9,6 +10,10 @@ mod store;
 mod trace;
 
 pub use adapter::{AdapterRegistry, DeliveryReceipt, SettlementAdapter};
+pub use archive::{
+    ArchivedLegacyPendingFile, LegacyPendingArchive, LegacyPendingFile,
+    archive_kernel_legacy_pending_files, known_legacy_pending_files,
+};
 pub use dispatcher::{SettlementDispatchReport, SettlementDispatcher};
 pub use engine::SettlementKernel;
 pub use health::{SettlementHealth, load_health};

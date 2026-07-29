@@ -158,7 +158,7 @@ fn health_snapshot_counts_pending_and_overdue_tasks() {
     assert_eq!(health.retryable_error, 0);
     assert_eq!(health.quarantined, 0);
     assert_eq!(health.unacknowledged, 0);
-    assert!(!health.degraded);
+    assert!(health.degraded);
 
     drop(store);
     let _ = std::fs::remove_file(path);

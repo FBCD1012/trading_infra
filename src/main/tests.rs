@@ -814,7 +814,7 @@ fn ops_report_accepts_paper_csv_and_slo_dir() {
 }
 
 #[test]
-fn daily_report_accepts_artifact_paths() {
+fn daily_report_accepts_legacy_pending_override_and_artifact_paths() {
     let cli = Cli::try_parse_from([
         "trading_system",
         "daily-report",

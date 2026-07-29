@@ -90,7 +90,10 @@ flowchart TB
     FGUIDE -->|仅研究| SHADOW
 
     subgraph L6["6. 统一结算与研究验证"]
+        KERNEL["统一结算内核<br/>SQLite WAL · 首个边界成交 · 幂等ACK"]:::settlement
         SETTLE["600秒事件合约结算<br/>WIN=+0.8R · LOSS=-1R"]:::settlement
+        TRACE["生命周期 Trace<br/>注册 · 到期 · 解析 · 投递 · ACK"]:::research
+        SHealth["结算健康<br/>pending · overdue · retry · quarantine"]:::guard
         CLUSTER["独立事件聚类<br/>同一10分钟窗口不重复计数"]:::research
         DISC["Discovery管道<br/>2小时窗口 · 条件EV · 市场基准"]:::research
         CAND["V4候选与概率校准<br/>300事件 · 72h · 四个UTC时段"]:::research
@@ -102,6 +105,9 @@ flowchart TB
     MF --> SETTLE
     RAW --> SETTLE
     FGUIDE --> SETTLE
+    SETTLE --> KERNEL
+    KERNEL --> TRACE
+    KERNEL --> SHealth
     SETTLE --> CLUSTER
     CLUSTER --> DISC
     CLUSTER --> CAND
