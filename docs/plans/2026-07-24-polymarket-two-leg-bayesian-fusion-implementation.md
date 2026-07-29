@@ -252,9 +252,9 @@ Expected: compile failure because the recorder does not exist.
 Write dedicated files:
 
 ```text
-logs/poly_two_leg_samples_v1.csv
-logs/poly_two_leg_markouts_v1.csv
-logs/poly_two_leg_pending_v1.json
+logs/poly_two_leg_samples_v2.csv
+logs/poly_two_leg_markouts_v2.csv
+logs/poly_two_leg_pending_v2.json
 ```
 
 The row must include:

@@ -22,7 +22,7 @@ break-even win rate = 55.56%
 - 默认模式：`dry-run` / 观察模式
 - 当前主线：实时 Alpha 策略 + 盘口微观结构样本采集 + 事件合约期望评估
 - 盘口服务：本地 HTTP 服务，默认 `127.0.0.1:8787`
-- 结算文件：`logs/alpha_paper_settlements_microstructure_v2.csv`
+- 结算文件：`logs/alpha_paper_settlements_microstructure_v3.csv`
 - 研究样本：`logs/microstructure_state_samples_v3.csv`
 - markout 样本：`logs/microstructure_markouts_v3.csv`
 - 默认不写大体积实时 JSONL 日志，避免磁盘和内存压力
@@ -37,6 +37,7 @@ research_outputs:
   alpha_context_edge_report_template: artifacts/research_runs/alpha_strategy_test_{timestamp}.json
   microstructure_edge_report_template: artifacts/research_runs/microstructure_edge_{timestamp}.json
   three_state_backtest_report_template: artifacts/research_runs/three_state_backtest_{timestamp}.json.gz
+  ten_minute_pricing_report_template: artifacts/research_runs/ten_minute_pricing_{timestamp}.json.gz
   forward_edge_report_template: artifacts/research_runs/microstructure_edge_forward_{window_start}_{window_end}.json
   forward_edge_state_path: artifacts/research_runs/microstructure_edge_forward.state
 ```
@@ -50,12 +51,14 @@ src/
   alpha.rs                 实时 Alpha 规则与候选选择
   app.rs                   策略主循环、纸面登记与 10m 结算
   app/microstructure_samples.rs  实时盘口状态样本与未来 markout 收集器
-  features/engine.rs       K线结构、Supertrend、EMA、回踩、fakeout 等特征
+  features/engine.rs       兼容旧 Alpha 特征，并行生成 10 分钟定价基础特征
+  features/ten_minute_pricing.rs  合约几何、波动、路径、基差与 OI 定价特征
+  alpha/ten_minute_pricing.rs     盘口投影、结构概率与固定赔率 EV
+  app/ten_minute_pricing.rs       研究采样、pending 恢复与固定窗口结算
   liquidity/               盘口工程：depth / aggTrade / bookTicker / 墙体质量 / flow profile
   liquidity/microstructure.rs    多窗口 flow state、depth delta、shadow queue 研究逻辑
-  trade_sim.rs             TP/SL 规则回测与网格搜索
   ruleset.rs               规则集验证
-  backtest.rs              K线方向类回测
+  backtest.rs              固定周期 K线方向回测
   optimization.rs          分层优化与候选挖掘
 scripts/
   start_alpha_paper_fast.sh    网络探测 + 实时 Alpha 纸面测试
@@ -97,6 +100,29 @@ docs/
 5. 是否与 depth pressure、VP 位置、盘口补撤行为冲突。
 
 在样本不足时，即使短期胜率很高，也只能保留为 `research` 或 `shadow`，不能直接进入 live。
+
+### 10 分钟定价平行迁移
+
+新定价管道使用版本化的 `ten_minute_base.v1`、`ten_minute_orderbook.v1` 和
+`ten_minute_pricing_context.v1`。它不读取 EMA、RSI、Williams R、Supertrend、35K、Wave、
+Staircase、Pullback 等旧技术指标；这些字段暂时只为现有 Alpha 和历史 schema 保留。
+
+新管道按 UTC 对齐的 10 分钟事件窗口运行：窗口开盘价是 strike，窗口末价以边界后的第一笔 Binance `aggTrade` 成交作为研究结算价；
+第 0/3/5/8 分钟是同一事件的不同 as-of 观测，正式统计按 `event_cluster_id` 聚类，不能当成
+四笔独立交易。每个节点只接受节点开始后 10 秒内且基础定价特征和 execution-grade 盘口均已就绪的第一帧；错过节点后
+不会回填，未就绪首帧也不会提前占用采样槽。M0 只有在新窗口 1 分钟锚定 K 线已到达后才会落盘，
+同一事件的 strike 和 target settlement 必须始终一致；任何冲突事件都会在采集端和研究加载端
+同时被拒绝。当前结构概率只是未校准 benchmark，`allow_paper=false`、`allow_live=false`，
+不会注册 Alpha 或改变现有纸盘。
+
+```text
+logs/ten_minute_pricing_samples_v4.csv
+logs/ten_minute_pricing_markouts_v4.csv
+logs/ten_minute_pricing_pending_v4.json
+```
+
+缺失值保持为空并写入 blockers；结算源、特征版本和统计协议哈希都会随 markout 落盘；候选更新只接受当前协议的 `AggTradeLast` 标签。迟于目标时刻 5 秒以上的结算写为 `INVALID_LATE`，不生成
+虚假的 `0R`。GAM + Platt 首次训练要求 600 个独立事件、至少 120 小时跨度，并要求 Asia、Europe、US 三个 UTC 时段各覆盖至少 120 个独立事件；Platt 斜率必须为正，禁止校准层反转基础模型排序。训练完成后还需要至少 300 个严格未来独立事件。M0/M3/M5/M8 分别验证，只有某个节点自身累计至少 75 个可操作独立事件、固定 `+0.8/-1R` EV 为正且事件块 bootstrap 下界大于 0，该节点才会进入 `actionable_sample_minutes`。全局还必须满足 Brier 和 log loss 优于结构基准、ECE 不高于 0.04、无漂移；晋级仍必须人工批准。原始样本绑定数据协议哈希，训练门槛、ECE、漂移和候选审核门槛绑定独立治理策略哈希，因此调整治理政策不会废弃数据协议未变化的 v4 样本。
 
 ## 微观结构落盘
 
@@ -266,6 +292,28 @@ bash scripts/analyze_cross_market_probability.sh
 
 合约价格表示该 outcome 的市场隐含结算概率，不等同于 BTC 在周期内曾经触及某个价格的概率，除非合约本身就是按触达条件结算。
 
+### Poly 双 5m 到 10m 的动态融合管道
+
+新管道不把两个 5 分钟概率直接相乘，也不把 Poly 当成 Binance 的替代价格源。每个 10 分钟事件固定为 `C1=[T0,T0+5m)`、`C2=[T0+5m,T0+10m)`，在 `M0/M3/M5/M8` 四个时点做严格 as-of 采样；`M0/M3` 永远不能读取 C2 报价。
+
+三条概率通道彼此独立：
+
+- `Poly-only`：冻结 Markov 转移表把当前 5m 合约、距结算价标准化距离和所处阶段映射成 10m 路径概率。
+- `Binance-only`：只使用 Binance 定价特征与冻结公平概率模型，不读取 Poly 概率。
+- `Fused`：按阶段估计 `P(Poly | Binance状态, 最终方向)`，再做动态贝叶斯更新；模型缺失、版本漂移或任一输入不就绪时保持 `NoTrade`。
+
+样本和结算分别写入 `logs/poly_two_leg_samples_v3.csv`、`logs/poly_two_leg_markouts_v3.csv`，pending 写入 `logs/poly_two_leg_pending_v3.json`。v3 数据只接受当前十分钟窗口已验证且全事件不可变的结算线，并继续保留 active-leg 概率、报价年龄、spread、剩余波动、10s/30s 概率变化、`z_to_strike` 和完整 `pricing_context_json`，因此可以在未来严格重放训练，而不依赖采样当时已经存在模型。
+
+治理门槛为：至少 300 个校准事件、72 小时跨度、四个 UTC 六小时时段各 50 个事件；之后至少 500 个独立未来事件和 30 个完整两小时窗口。样本外 ECE 必须不高于 `0.04`，Fused Brier 必须同时优于 base-rate、Poly-only、Binance-only 和 Logistic 基准，固定 `+0.8/-1` 的 EV/Edge 置信区间下界必须大于 0，正 Edge 窗口占比必须至少 `75%`。
+
+即使全部通过，状态也只会到 `QualifiedForReview`。配置强制 `allow_paper=false`、`allow_live=false`、`auto_register_paper=false`、`auto_register_live=false`，不会自动进入 Paper 或 Live。
+
+```bash
+cargo run --quiet -- poly-two-leg-report --config config.yaml
+```
+
+两小时 watcher 会在 600 秒结算延迟之后生成压缩报告并更新融合治理；任一报告或治理失败只记录告警，不会停止盘口 Discovery。
+
 ## 纸面测试怎么结算
 
 当实时 Alpha 命中并显示时，系统会登记一条纸面样本：
@@ -274,8 +322,8 @@ bash scripts/analyze_cross_market_probability.sh
 [纸面登记] R2S-HQ 偏空 | 入场=xxxxx.xx | 结算=10分钟后
 ```
 
-纸面结算 CSV 会记录入场后的路径质量：`mfe_bps/mfe_r` 表示最大有利波动，
-`mae_bps/mae_r` 表示最大不利波动，`loss_category` 会给亏单贴上
+纸面结算 CSV 会记录入场后的路径质量：`mfe_bps` 表示最大有利波动，
+`mae_bps` 表示最大不利波动，`loss_category` 会给亏单贴上
 `追尾 / 反抽 / 盘口背离 / VP空间不足 / 数据不健康 / 方向错误` 等标签。
 风险报告会过滤极端异常收益样本，避免重启补结算或异常价格把 R2S-HQ 统计污染。
 
@@ -288,13 +336,13 @@ bash scripts/analyze_cross_market_probability.sh
 结果写入：
 
 ```text
-logs/alpha_paper_settlements_microstructure_v2.csv
+logs/alpha_paper_settlements_microstructure_v3.csv
 ```
 
 查看最近结算：
 
 ```bash
-tail -n 20 logs/alpha_paper_settlements_microstructure_v2.csv
+tail -n 20 logs/alpha_paper_settlements_microstructure_v3.csv
 ```
 
 持续观察结算：
@@ -302,8 +350,8 @@ tail -n 20 logs/alpha_paper_settlements_microstructure_v2.csv
 ```bash
 while true; do
   date '+%H:%M:%S'
-  if [ -f logs/alpha_paper_settlements_microstructure_v2.csv ]; then
-    tail -n 5 logs/alpha_paper_settlements_microstructure_v2.csv
+  if [ -f logs/alpha_paper_settlements_microstructure_v3.csv ]; then
+    tail -n 5 logs/alpha_paper_settlements_microstructure_v3.csv
   else
     echo "暂无结算CSV"
   fi
@@ -405,54 +453,70 @@ artifacts/research_runtime/supervisor_status.json
 cargo run --release -- backtest \
   --limit 10000 \
   --horizons 1,3,5,10 \
-  --entry-mode structure-entry
+  --entry-mode scan-close
 ```
 
-赔率 `0.8R` 的 TP/SL 模拟：
+这里的多周期输出仅用于观察价格路径，不参与正式策略 EV。`structure-entry` 仅用于研究价格触碰后的路径，不能作为事件合约收益。规则验证、策略优化、盘口 Edge、三态回放和 XPA-10M 仍从信号时点起固定结算 10 分钟；新版 10 分钟定价研究单独使用对齐事件窗口，不混用两种样本。
 
-```bash
-cargo run --release -- trade-sim \
-  --limit 200000 \
-  --risk-bps 10 \
-  --max-hold 10 \
-  --payout-r 0.8 \
-  --min-samples 100 \
-  --min-win-rate 0.65
-```
-
-网格搜索：
-
-```bash
-cargo run --release -- trade-sim-grid \
-  --limit 500000 \
-  --risk-bps 7,8,10,12,13 \
-  --max-hold 5,8,10,15,20,30 \
-  --payout-r 0.8 \
-  --min-samples 100 \
-  --min-win-rate 0.65
-```
-
-规则集切分验证：
+固定周期规则集验证：
 
 ```bash
 cargo run --release -- ruleset validate \
-  --mode trade-sim-grid \
   --limit 500000 \
-  --risk-bps 12,13 \
-  --max-hold 20,30 \
-  --payout-r 0.8 \
-  --split-halves \
   --min-samples 100 \
   --min-win-rate 0.65
 ```
+
+项目不再提供 TP/SL 首触模拟。正式研究口径为固定 600 秒结算、`WIN=+0.8R`、
+`LOSS=-1R`；MFE/MAE 仅用于观察信号后的价格路径，不改变胜负。
+
+新版 10 分钟定价报告（正式候选只读取当前 v4 协议 markout；通用报告兼容旧 schema 仅用于审计，按事件做 70/30 时间切分并输出压缩 JSON）：
+
+```bash
+cargo run --release -- ten-minute-pricing-report \
+  --train-fraction 0.7 \
+  --bootstrap-iterations 2000
+```
+
+报告同时给出 Brier、无条件基准 Brier、log loss、ECE、固定 `+0.8/-1R` 方向 EV、
+两小时正 EV 窗口占比和独立事件 block-bootstrap 区间。字段缺失、旧 schema、迟到结算不会
+进入正式结论。
+
+十分钟候选挖掘使用独立的三阶段时间管道：
+
+```text
+CalibratingBins -> Discovering -> FrozenValidating
+```
+
+前 600 个满足 120 小时与三时段覆盖要求的独立事件用于冻结连续特征分桶并训练首版 GAM + Platt，不计入未来验证。分桶冻结后，每个完成的两小时
+窗口会生成最多二阶条件组合，分别评估 Up/Down 的 `+0.8/-1R` EV、同采样阶段且特征可用的
+同触发分钟的独立对照、Edge、Fisher 精确检验和 Benjamini-Yekutieli FDR。候选容量是生成期
+整窗硬门槛，不会按当窗表现截断；任一配置采样点缺失、窗口重叠、倒序、重复使用历史事件簇
+或未完成结算的窗口不会写入状态。加载器会按当前 `max_markout_lag_ms` 重新检查每行
+`lag_ms`，不会直接信任旧文件中的 `timely` 标记。达到发现门槛的候选从下一窗口
+开始只使用新样本验证，最终状态只能是
+`FrozenValidating`、`QualifiedForReview` 或 `RejectedByEvidence`。
+
+单窗口手动更新命令：
+
+```bash
+cargo run --release -- ten-minute-candidate-update \
+  --window-id 1783643820_1783651020 \
+  --window-start-ms 1783643820000 \
+  --window-end-ms 1783651020000 \
+  --finalized-at-ms 1783651620000
+```
+
+持续研究时，`scripts/watch_microstructure_edge.sh` 会在同一个已结算两小时窗口后调用该命令。
+状态写入 `logs/ten_minute_candidate_validation_v6.json`，报告压缩归档在
+`artifacts/research_runs/ten_minute_candidates/`。配置硬性禁止自动注册 Paper 或 Live；
+`QualifiedForReview` 仍需人工批准，后续证据恶化时会自动降回 `FrozenValidating`。
 
 冻结三态研究策略的历史回放（600 秒结算、10 分钟事件簇、70/30 时间切分，使用 `+0.8R/-1R`）：
 
 ```bash
 cargo run --release -- three-state-backtest \
   --include-legacy \
-  --horizon-sec 600 \
-  --payout-r 0.8 \
   --train-fraction 0.7
 ```
 
@@ -482,9 +546,7 @@ cargo run --release -- alpha-context-edge \
 ```bash
 cargo run --release -- microstructure-edge \
   --path logs/microstructure_markouts_v3.csv \
-  --horizon-sec 600 \
   --cluster-gap-sec 15 \
-  --payout-r 0.8 \
   --min-samples 20
 ```
 
@@ -604,8 +666,8 @@ STAIRCASE_MICROSTRUCTURE_CACHE=.cache/research/microstructure_BTCUSDT_1m_360d.js
 
 - `R2S-HQ`：偏空高质量 Alpha
 
-当前实时参数统一按 10 分钟事件周期运行：`risk_bps=8`、`max_hold_minutes=10`、
-`payout_r=0.8`。纸面 CSV 仍按事件合约 10 分钟结算记录胜负，用于观察实盘信号质量。
+当前实时策略统一按固定 10 分钟事件周期运行：`WIN=+0.8R`、`LOSS/FLAT=-1R`。
+纸面 CSV 按同一口径记录胜负；MFE/MAE 只保留 bps 路径诊断，不参与结算。
 
 `R2S-ST-FAR` 当前放在 `alpha.paper`，用于隔夜纸面观察，不作为主实时策略。
 多头 Alpha 和 E3R 波段规则保留在 `alpha.research`，用于后续回测/挖掘，不参与实时结论和纸面结算。
@@ -628,7 +690,7 @@ alpha:
 - 想让策略成为主实时策略：只改 `config.yaml` 的 `alpha.live`，前提是已经有纸面记录和回测证据。
 - 只做回测挖掘：放在 `alpha.research`。
 - 已存在的策略不要为了升降级改 Rust 代码；Rust 代码只在新增 Alpha、修改公式、修 bug 时改。
-- 参数微调优先改 `alpha.rules.<RULE_ID>` 下的 `risk_bps`、`max_hold_minutes`、`min_liquidity_score`。
+- 盘口确认门槛微调只改 `alpha.rules.<RULE_ID>.min_liquidity_score`；结算周期和赔率不是规则参数。
 - 策略状态只看 `alpha.live` / `alpha.paper` / `alpha.research`：
   - `live`：进入主实时结论和纸面登记。
   - `paper`：旁路观察和纸面验证，不作为主实时策略。
@@ -684,8 +746,8 @@ cargo run -- slo report --input artifacts/slo/price.jsonl --feed price
 1. 在 `src/alpha/rules/` 新增一个规则文件，实现 `AlphaRule`。
 2. 在 `src/alpha/rules/mod.rs` 导出规则类型。
 3. 在 `src/alpha/registry.rs` 的 `build_rule` 和默认配置里注册规则。
-4. 在 `config.yaml` 的 `alpha.live` / `alpha.paper` / `alpha.research` 中启用，并按需覆盖 `risk_bps`、
-   `max_hold_minutes`、`min_liquidity_score`。
+4. 在 `config.yaml` 的 `alpha.live` / `alpha.paper` / `alpha.research` 中启用，并按需覆盖
+   `min_liquidity_score`。
 
 详细研究记录见：
 

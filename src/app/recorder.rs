@@ -24,7 +24,10 @@ use crate::{
     storage::{StorageMaintenance, StorageRetention, rotate_compressed_if_needed},
 };
 
-use super::oi::OiRefreshOutcome;
+use super::{
+    csv_writer::{CsvHeaderPolicy, append_csv_row, append_csv_rows},
+    oi::OiRefreshOutcome,
+};
 
 pub(super) struct RuntimeRecorder {
     replay_path: PathBuf,
@@ -45,13 +48,29 @@ struct RuntimeRecorderWriter {
 }
 
 enum RuntimeRecorderCommand {
-    Line(RuntimeRecorderLine),
+    Record(RuntimeRecorderRecord),
+    RecordConfirmed(
+        RuntimeRecorderRecord,
+        std::sync::mpsc::Sender<Result<(), String>>,
+    ),
     Shutdown(std::sync::mpsc::Sender<Result<(), String>>),
+}
+
+enum RuntimeRecorderRecord {
+    JsonLine(RuntimeRecorderLine),
+    CsvRow(RuntimeRecorderCsvRow),
 }
 
 struct RuntimeRecorderLine {
     path: PathBuf,
     line: String,
+}
+
+struct RuntimeRecorderCsvRow {
+    path: PathBuf,
+    header: String,
+    fields: Vec<String>,
+    policy: CsvHeaderPolicy,
 }
 
 struct RuntimeRecorderWriterConfig {
@@ -295,34 +314,86 @@ impl RuntimeRecorder {
     ) -> anyhow::Result<()> {
         if let Some(writer) = &self.writer {
             let line = serde_json::to_string(value)?;
-            match writer
-                .tx
-                .try_send(RuntimeRecorderCommand::Line(RuntimeRecorderLine {
+            self.enqueue_record(
+                writer,
+                RuntimeRecorderRecord::JsonLine(RuntimeRecorderLine {
                     path: path.to_path_buf(),
                     line,
-                })) {
-                Ok(()) => Ok(()),
-                Err(TrySendError::Full(_)) => {
-                    writer.dropped_lines.fetch_add(1, Ordering::Relaxed);
-                    Ok(())
-                }
-                Err(TrySendError::Disconnected(_)) => {
-                    if let Err(slo_err) = crate::slo::append_feed_observation_jsonl(
-                        &self.slo_dir,
-                        "runtime_recorder",
-                        FeedObservation::dropped(1),
-                    ) {
-                        writer.dropped_lines.fetch_add(1, Ordering::Relaxed);
-                        anyhow::bail!(
-                            "runtime recorder writer disconnected; dropped SLO also failed: {slo_err:#}"
-                        );
-                    }
-                    anyhow::bail!("runtime recorder writer disconnected; record dropped")
-                }
-            }
+                }),
+            )
         } else {
             rotate_compressed_if_needed(path, self.retention)?;
             append_json_line(path, value)
+        }
+    }
+
+    pub(super) fn record_csv_row_confirmed(
+        &self,
+        path: impl AsRef<Path>,
+        header: &str,
+        fields: Vec<String>,
+        policy: CsvHeaderPolicy,
+    ) -> anyhow::Result<()> {
+        let path = path.as_ref();
+        let Some(writer) = &self.writer else {
+            rotate_compressed_if_needed(path, self.retention)?;
+            return append_csv_row(path, header, &fields, policy);
+        };
+        let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+        let command = RuntimeRecorderCommand::RecordConfirmed(
+            RuntimeRecorderRecord::CsvRow(RuntimeRecorderCsvRow {
+                path: path.to_path_buf(),
+                header: header.to_string(),
+                fields,
+                policy,
+            }),
+            ack_tx,
+        );
+        match writer.tx.try_send(command) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                record_runtime_recorder_drop(&self.slo_dir)?;
+                anyhow::bail!("runtime recorder queue is full; confirmed CSV row was not accepted");
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                record_runtime_recorder_drop(&self.slo_dir)?;
+                anyhow::bail!(
+                    "runtime recorder writer disconnected; confirmed CSV row was dropped"
+                );
+            }
+        }
+        ack_rx
+            .recv_timeout(Duration::from_secs(30))
+            .map_err(|error| {
+                anyhow::anyhow!("runtime recorder write acknowledgement failed: {error}")
+            })?
+            .map_err(anyhow::Error::msg)
+    }
+
+    fn enqueue_record(
+        &self,
+        writer: &RuntimeRecorderWriter,
+        record: RuntimeRecorderRecord,
+    ) -> anyhow::Result<()> {
+        match writer.tx.try_send(RuntimeRecorderCommand::Record(record)) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => {
+                writer.dropped_lines.fetch_add(1, Ordering::Relaxed);
+                anyhow::bail!("runtime recorder queue is full; record was not accepted")
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                if let Err(slo_err) = crate::slo::append_feed_observation_jsonl(
+                    &self.slo_dir,
+                    "runtime_recorder",
+                    FeedObservation::dropped(1),
+                ) {
+                    writer.dropped_lines.fetch_add(1, Ordering::Relaxed);
+                    anyhow::bail!(
+                        "runtime recorder writer disconnected; dropped SLO also failed: {slo_err:#}"
+                    );
+                }
+                anyhow::bail!("runtime recorder writer disconnected; record dropped")
+            }
         }
     }
 
@@ -385,11 +456,17 @@ fn run_runtime_recorder_writer(
     let mut pending = Vec::with_capacity(RUNTIME_RECORDER_BATCH_LINES);
     loop {
         match rx.recv_timeout(RUNTIME_RECORDER_FLUSH_INTERVAL) {
-            Ok(RuntimeRecorderCommand::Line(line)) => {
-                pending.push(line);
+            Ok(RuntimeRecorderCommand::Record(record)) => {
+                pending.push(record);
                 if pending.len() >= RUNTIME_RECORDER_BATCH_LINES {
                     flush_runtime_recorder_batch_logged(&mut pending, &config, &dropped_lines);
                 }
+            }
+            Ok(RuntimeRecorderCommand::RecordConfirmed(record, ack)) => {
+                pending.push(record);
+                let result = flush_runtime_recorder_batch(&mut pending, &config, &dropped_lines)
+                    .map_err(|err| format!("{err:#}"));
+                let _ = ack.send(result);
             }
             Ok(RuntimeRecorderCommand::Shutdown(ack)) => {
                 let result = flush_runtime_recorder_batch(&mut pending, &config, &dropped_lines)
@@ -409,7 +486,7 @@ fn run_runtime_recorder_writer(
 }
 
 fn flush_runtime_recorder_batch_logged(
-    pending: &mut Vec<RuntimeRecorderLine>,
+    pending: &mut Vec<RuntimeRecorderRecord>,
     config: &RuntimeRecorderWriterConfig,
     dropped_lines: &AtomicU64,
 ) {
@@ -419,16 +496,30 @@ fn flush_runtime_recorder_batch_logged(
 }
 
 fn flush_runtime_recorder_batch(
-    pending: &mut Vec<RuntimeRecorderLine>,
+    pending: &mut Vec<RuntimeRecorderRecord>,
     config: &RuntimeRecorderWriterConfig,
     dropped_lines: &AtomicU64,
 ) -> anyhow::Result<()> {
-    let mut grouped = HashMap::<PathBuf, Vec<String>>::new();
+    let mut json_groups = HashMap::<PathBuf, Vec<String>>::new();
+    let mut csv_groups = HashMap::<(PathBuf, String, CsvHeaderPolicy), Vec<Vec<String>>>::new();
     for record in pending.drain(..) {
-        grouped.entry(record.path).or_default().push(record.line);
+        match record {
+            RuntimeRecorderRecord::JsonLine(record) => {
+                json_groups
+                    .entry(record.path)
+                    .or_default()
+                    .push(record.line);
+            }
+            RuntimeRecorderRecord::CsvRow(record) => {
+                csv_groups
+                    .entry((record.path, record.header, record.policy))
+                    .or_default()
+                    .push(record.fields);
+            }
+        }
     }
     let mut first_error = None;
-    for (path, lines) in grouped {
+    for (path, lines) in json_groups {
         if let Err(err) = append_json_lines(&path, &lines) {
             dropped_lines.fetch_add(lines.len() as u64, Ordering::Relaxed);
             warn!(
@@ -438,25 +529,41 @@ fn flush_runtime_recorder_batch(
             first_error.get_or_insert(err);
             continue;
         }
-        let budget_root = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-        config.maintenance.enqueue(
-            path.clone(),
-            config.retention,
-            budget_root,
-            config.budget_bytes,
-            vec![path],
-            config.slo_dir.clone(),
-        );
+        schedule_runtime_path_maintenance(config, path);
+    }
+    for ((path, header, policy), rows) in csv_groups {
+        if let Err(err) = append_csv_rows(&path, &header, &rows, policy) {
+            dropped_lines.fetch_add(rows.len() as u64, Ordering::Relaxed);
+            warn!(
+                "failed to append {} runtime recorder CSV row(s): {err:#}",
+                rows.len()
+            );
+            first_error.get_or_insert(err);
+            continue;
+        }
+        schedule_runtime_path_maintenance(config, path);
     }
     flush_runtime_recorder_drops(&config.slo_dir, dropped_lines);
     if let Some(err) = first_error {
         return Err(err);
     }
     Ok(())
+}
+
+fn schedule_runtime_path_maintenance(config: &RuntimeRecorderWriterConfig, path: PathBuf) {
+    let budget_root = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    config.maintenance.enqueue(
+        path.clone(),
+        config.retention,
+        budget_root,
+        config.budget_bytes,
+        vec![path],
+        config.slo_dir.clone(),
+    );
 }
 
 fn flush_runtime_recorder_drops(slo_dir: &Path, dropped_lines: &AtomicU64) {
@@ -472,6 +579,14 @@ fn flush_runtime_recorder_drops(slo_dir: &Path, dropped_lines: &AtomicU64) {
         dropped_lines.fetch_add(count, Ordering::Relaxed);
         warn!("failed to record {count} dropped runtime recorder line(s): {err:#}");
     }
+}
+
+fn record_runtime_recorder_drop(slo_dir: &Path) -> anyhow::Result<()> {
+    crate::slo::append_feed_observation_jsonl(
+        slo_dir,
+        "runtime_recorder",
+        FeedObservation::dropped(1),
+    )
 }
 
 fn latency_observation(event_time_ms: i64, receive_time_ms: i64) -> FeedObservation {
@@ -654,6 +769,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn async_recorder_batches_csv_rows_and_flushes_header_once() {
+        let suffix = format!(
+            "{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        );
+        let mut config = Config::default();
+        config.replay.strategy_dir = format!("/tmp/runtime_recorder_csv_replay_{suffix}");
+        config.slo.artifacts_dir = format!("/tmp/runtime_recorder_csv_slo_{suffix}");
+        let csv_path = PathBuf::from(format!("/tmp/runtime_recorder_csv_{suffix}/samples.csv"));
+        let (maintenance, maintenance_worker) = crate::storage::StorageMaintenance::start(8);
+        let mut recorder = RuntimeRecorder::new_async(&config, maintenance.clone());
+
+        for value in ["one", "two"] {
+            recorder
+                .record_csv_row_confirmed(
+                    &csv_path,
+                    "schema_version,value",
+                    vec!["test.v1".into(), value.into()],
+                    CsvHeaderPolicy::WriteIfMissing,
+                )
+                .expect("queue CSV row");
+        }
+        recorder.shutdown().await.expect("shutdown recorder");
+        maintenance.shutdown().await.expect("shutdown maintenance");
+        maintenance_worker.await.expect("join maintenance worker");
+
+        let rows = std::fs::read_to_string(&csv_path).expect("flushed CSV rows");
+        assert_eq!(
+            rows.lines().collect::<Vec<_>>(),
+            vec!["schema_version,value", "test.v1,one", "test.v1,two"]
+        );
+        let _ = std::fs::remove_dir_all(csv_path.parent().expect("CSV parent"));
+        let _ = std::fs::remove_dir_all(&config.replay.strategy_dir);
+        let _ = std::fs::remove_dir_all(&config.slo.artifacts_dir);
+    }
+
+    #[tokio::test]
     async fn disconnected_async_writer_records_dropped_slo_directly() {
         let suffix = format!(
             "{}_{}",
@@ -675,6 +828,16 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("writer shutdown acknowledgement")
             .expect("writer flush");
+
+        let confirmed_error = recorder
+            .record_csv_row_confirmed(
+                Path::new("/tmp/runtime_recorder_dead_confirmed.csv"),
+                "schema_version,value",
+                vec!["test.v1".into(), "dropped".into()],
+                CsvHeaderPolicy::WriteIfMissing,
+            )
+            .expect_err("confirmed write must fail after writer shutdown");
+        assert!(confirmed_error.to_string().contains("disconnected"));
 
         recorder.record_market_stream(
             &MarketStreamMessage::Futures(ContinuousKlineEvent {
@@ -701,7 +864,7 @@ mod tests {
             &PathBuf::from(&config.slo.artifacts_dir).join("runtime_recorder.jsonl"),
         )
         .expect("disconnected recorder SLO");
-        assert_eq!(slo.iter().map(|row| row.dropped_events).sum::<u64>(), 3);
+        assert_eq!(slo.iter().map(|row| row.dropped_events).sum::<u64>(), 4);
         assert!(recorder.shutdown().await.is_err());
         maintenance.shutdown().await.expect("shutdown maintenance");
         maintenance_worker.await.expect("join maintenance worker");

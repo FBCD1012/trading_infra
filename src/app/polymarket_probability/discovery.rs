@@ -107,6 +107,14 @@ pub(super) fn parse_gamma_event_assets(
     };
     let contract_start_time_ms = parse_rfc3339_ms(start_time)?;
     let contract_end_time_ms = parse_rfc3339_ms(end_time)?;
+    let expected_horizon_ms = i64::try_from(contract_horizon_secs)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(1_000);
+    let actual_horizon_ms = contract_end_time_ms.saturating_sub(contract_start_time_ms);
+    anyhow::ensure!(
+        actual_horizon_ms.saturating_sub(expected_horizon_ms).abs() <= 1_000,
+        "Gamma contract horizon mismatch: expected {expected_horizon_ms}ms, got {actual_horizon_ms}ms"
+    );
 
     outcomes
         .into_iter()

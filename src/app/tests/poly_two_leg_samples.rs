@@ -1,0 +1,428 @@
+use std::{fs, path::PathBuf};
+
+use super::helpers::{Config, RuntimeRecorder, isolated_test_config};
+use crate::{
+    alpha::ten_minute_pricing::{
+        TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1, TenMinutePricingContextV1,
+    },
+    app::{
+        poly_two_leg_samples::PolyTwoLegSampleCollector,
+        polymarket_context::two_leg::{
+            AsOfDirectionalQuote, DirectionalContractIdentity, LegStatus, PolyTwoLegPairV1,
+        },
+    },
+    features::poly_two_leg_time::{SamplePhase, TwoLegTimeProtocol},
+    storage::csv::parse_line,
+    types::TenMinuteBaseFeaturesV1,
+};
+
+fn agg_trade(ts_ms: i64, price: f64) -> crate::liquidity::service::contracts::AggTradeSnapshot {
+    let ts = chrono::DateTime::from_timestamp_millis(ts_ms).expect("valid timestamp");
+    crate::liquidity::service::contracts::AggTradeSnapshot {
+        aggregate_trade_id: Some(ts_ms as u64),
+        ts,
+        price,
+        quantity: 1.0,
+        aggressive_buy: true,
+        exchange_event_time: Some(ts),
+        transaction_time: Some(ts),
+        local_received_at: ts,
+    }
+}
+
+fn config(label: &str) -> Config {
+    let mut config = isolated_test_config(label);
+    let root = std::env::temp_dir().join(format!(
+        "poly-two-leg-samples-{}-{}",
+        std::process::id(),
+        label
+    ));
+    config.poly_two_leg_research.samples_path =
+        root.join("samples.csv").to_string_lossy().into_owned();
+    config.poly_two_leg_research.markouts_path =
+        root.join("markouts.csv").to_string_lossy().into_owned();
+    config.poly_two_leg_research.pending_path =
+        root.join("pending.json").to_string_lossy().into_owned();
+    config.slo.artifacts_dir = root.join("slo").to_string_lossy().into_owned();
+    config.poly_two_leg_research.max_markout_lag_ms = 5_000;
+    config
+}
+
+fn identity(market: &str, start_ms: i64, end_ms: i64) -> DirectionalContractIdentity {
+    DirectionalContractIdentity {
+        market_key: market.into(),
+        up_asset_id: format!("{market}-up"),
+        down_asset_id: format!("{market}-down"),
+        contract_start_ms: start_ms,
+        contract_end_ms: end_ms,
+    }
+}
+
+fn quote(identity: &DirectionalContractIdentity, event_ms: i64) -> AsOfDirectionalQuote {
+    AsOfDirectionalQuote {
+        market_key: identity.market_key.clone(),
+        up_asset_id: identity.up_asset_id.clone(),
+        down_asset_id: identity.down_asset_id.clone(),
+        contract_start_ms: identity.contract_start_ms,
+        contract_end_ms: identity.contract_end_ms,
+        quote_event_ms: event_ms,
+        received_ms: event_ms + 5,
+        quote_age_ms: 0,
+        up_probability: 0.60,
+        down_probability: 0.40,
+        spread: 0.02,
+    }
+}
+
+fn pair(phase: SamplePhase, sample_ms: i64) -> PolyTwoLegPairV1 {
+    let first = identity("c1", 0, 300_000);
+    let second = identity("c2", 300_000, 600_000);
+    let first_is_live = matches!(phase, SamplePhase::M0 | SamplePhase::M3);
+    PolyTwoLegPairV1 {
+        schema_version: "poly-two-leg-pair.v1".into(),
+        protocol: TwoLegTimeProtocol::for_window_start(0),
+        first_leg_contract: Some(first.clone()),
+        second_leg_contract: Some(second.clone()),
+        first_leg_quote: first_is_live.then(|| quote(&first, sample_ms)),
+        second_leg_quote: (!first_is_live).then(|| quote(&second, sample_ms)),
+        first_leg_status: if first_is_live {
+            LegStatus::Live
+        } else {
+            LegStatus::Settled
+        },
+        second_leg_status: if first_is_live {
+            LegStatus::NotStarted
+        } else {
+            LegStatus::Live
+        },
+        blockers: Vec::new(),
+    }
+}
+
+fn line_count(path: &str) -> usize {
+    fs::read_to_string(path)
+        .expect("research csv")
+        .lines()
+        .count()
+}
+
+fn pricing_context(generated_at_ms: i64) -> TenMinutePricingContextV1 {
+    let mut base = TenMinuteBaseFeaturesV1::default();
+    base.ready = true;
+    base.blockers.clear();
+    base.remaining_secs = 550;
+    base.distance_to_strike_bps = Some(5.0);
+    base.remaining_volatility_bps = Some(20.0);
+    base.z_to_strike = Some(0.25);
+    let mut order_book = TenMinuteOrderBookFeaturesV1::default();
+    order_book.ready = true;
+    order_book.blockers.clear();
+    order_book.execution_grade = true;
+    TenMinutePricingContextV1 {
+        schema_version: "ten_minute_pricing_context.v1".into(),
+        generated_at_ms,
+        base,
+        order_book,
+        cross_market: TenMinuteCrossMarketFeaturesV1::default(),
+    }
+}
+
+#[test]
+fn poly_two_leg_samples_are_idempotent_and_pending_survives_restart() {
+    let config = config("restart");
+    let recorder = RuntimeRecorder::new(&config);
+    let old_v2_path = PathBuf::from(&config.ten_minute_pricing.samples_path);
+    fs::create_dir_all(old_v2_path.parent().expect("v2 parent")).expect("v2 parent");
+    fs::write(&old_v2_path, "existing-v2\n").expect("old v2 sentinel");
+    let mut collector = PolyTwoLegSampleCollector::new(&config);
+
+    let first = collector
+        .observe_pair(
+            SamplePhase::M0,
+            0,
+            100.0,
+            100.0,
+            pair(SamplePhase::M0, 0),
+            &recorder,
+        )
+        .expect("record M0");
+    let duplicate = collector
+        .observe_pair(
+            SamplePhase::M0,
+            0,
+            100.0,
+            100.0,
+            pair(SamplePhase::M0, 0),
+            &recorder,
+        )
+        .expect("dedupe M0");
+
+    assert!(first.is_some());
+    assert!(duplicate.is_none());
+    assert_eq!(line_count(&config.poly_two_leg_research.samples_path), 2);
+    let new_samples = fs::read_to_string(&config.poly_two_leg_research.samples_path).unwrap();
+    let header = new_samples.lines().next().unwrap();
+    assert!(header.contains("poly_path_up_probability"));
+    assert!(header.contains("binance_fair_up_probability"));
+    assert!(header.contains("fused_up_probability"));
+    assert!(header.contains("z_to_strike"));
+    assert!(header.contains("pricing_context_json"));
+    assert_eq!(fs::read_to_string(&old_v2_path).unwrap(), "existing-v2\n");
+    drop(collector);
+
+    let mut restored = PolyTwoLegSampleCollector::new(&config);
+    let after_restart = restored
+        .observe_pair(
+            SamplePhase::M0,
+            0,
+            100.0,
+            100.0,
+            pair(SamplePhase::M0, 0),
+            &recorder,
+        )
+        .expect("restart dedupe");
+    assert!(after_restart.is_none());
+    assert_eq!(restored.pending_len(), 1);
+    assert_eq!(line_count(&config.poly_two_leg_research.samples_path), 2);
+}
+
+#[test]
+fn poly_two_leg_rejects_strike_change_within_same_event() {
+    let config = config("immutable-strike");
+    let recorder = RuntimeRecorder::new(&config);
+    let mut collector = PolyTwoLegSampleCollector::new(&config);
+    collector
+        .observe_pair(
+            SamplePhase::M0,
+            5_000,
+            100.0,
+            100.0,
+            pair(SamplePhase::M0, 5_000),
+            &recorder,
+        )
+        .expect("record M0")
+        .expect("M0 sample id");
+
+    let changed = collector
+        .observe_pair(
+            SamplePhase::M3,
+            185_000,
+            101.0,
+            100.5,
+            pair(SamplePhase::M3, 185_000),
+            &recorder,
+        )
+        .expect("reject changed strike without failing recorder");
+
+    assert_eq!(changed, None);
+    assert_eq!(collector.pending_len(), 1);
+    assert_eq!(line_count(&config.poly_two_leg_research.samples_path), 2);
+}
+
+#[test]
+fn poly_two_leg_waits_for_fresh_phase_quote_before_final_diagnostic() {
+    let config = config("phase-delay");
+    let recorder = RuntimeRecorder::new(&config);
+    let mut collector = PolyTwoLegSampleCollector::new(&config);
+
+    assert!(!collector.should_sample(0, 4_999));
+    assert!(collector.should_sample(0, 5_000));
+
+    let mut missing = pair(SamplePhase::M0, 5_000);
+    missing.first_leg_quote = None;
+    missing.first_leg_status = LegStatus::Missing;
+    missing.blockers = vec!["first_leg_quote_missing".into()];
+    let waiting = collector
+        .observe_pair(
+            SamplePhase::M0,
+            5_000,
+            100.0,
+            100.0,
+            missing.clone(),
+            &recorder,
+        )
+        .expect("wait for fresh quote");
+    assert!(waiting.is_none());
+    assert_eq!(collector.pending_len(), 0);
+
+    let diagnostic = collector
+        .observe_pair(SamplePhase::M0, 50_000, 100.0, 100.0, missing, &recorder)
+        .expect("record final missing diagnostic");
+    assert!(diagnostic.is_some());
+    assert_eq!(collector.pending_len(), 1);
+}
+
+#[test]
+fn missing_poly_quote_does_not_suppress_binance_probability_channel() {
+    let config = config("independent-binance-channel");
+    let recorder = RuntimeRecorder::new(&config);
+    let mut collector = PolyTwoLegSampleCollector::new(&config);
+    let mut missing = pair(SamplePhase::M0, 50_000);
+    missing.first_leg_quote = None;
+    missing.first_leg_status = LegStatus::Missing;
+
+    collector
+        .observe_pair_with_context(
+            SamplePhase::M0,
+            50_000,
+            100.0,
+            100.0,
+            missing,
+            Some(&pricing_context(50_000)),
+            &recorder,
+        )
+        .expect("record diagnostic with independent Binance channel");
+
+    let csv = fs::read_to_string(&config.poly_two_leg_research.samples_path).unwrap();
+    let mut lines = csv.lines();
+    let header = parse_line(lines.next().unwrap());
+    let row = parse_line(lines.next().unwrap());
+    let index = |name: &str| header.iter().position(|value| value == name).unwrap();
+    assert!(!row[index("binance_raw_up_probability")].is_empty());
+    assert_eq!(row[index("binance_ready")], "false");
+    assert_eq!(row[index("fused_ready")], "false");
+    assert!(row[index("channel_blockers")].contains("active_poly_quote_missing"));
+}
+
+#[test]
+fn poly_two_leg_m5_records_intermediate_and_settles_against_original_strike() {
+    let config = config("m5-settlement");
+    let recorder = RuntimeRecorder::new(&config);
+    let mut collector = PolyTwoLegSampleCollector::new(&config);
+    collector
+        .observe_pair(
+            SamplePhase::M5,
+            300_000,
+            100.0,
+            101.0,
+            pair(SamplePhase::M5, 300_000),
+            &recorder,
+        )
+        .expect("record M5");
+
+    let samples = fs::read_to_string(&config.poly_two_leg_research.samples_path).unwrap();
+    assert!(samples.contains(",100.00000000,101.00000000,101.00000000,"));
+
+    let settlements = collector
+        .observe_price(600_000, 100.5, &recorder)
+        .expect("settle");
+    assert_eq!(settlements.len(), 1);
+    assert_eq!(settlements[0].outcome, "WIN");
+    assert_eq!(settlements[0].up_result_r, Some(0.8));
+    let markouts = fs::read_to_string(&config.poly_two_leg_research.markouts_path).unwrap();
+    assert!(markouts.contains(",100.00000000,100.50000000,true,WIN,0.800000,"));
+}
+
+#[test]
+fn poly_two_leg_uses_first_post_boundary_agg_trade_and_records_protocol() {
+    let config = config("agg-trade-settlement");
+    let recorder = RuntimeRecorder::new(&config);
+    let mut collector = PolyTwoLegSampleCollector::new(&config);
+    collector
+        .observe_pair(
+            SamplePhase::M5,
+            300_000,
+            100.0,
+            101.0,
+            pair(SamplePhase::M5, 300_000),
+            &recorder,
+        )
+        .expect("record M5");
+
+    let settlements = collector
+        .observe_agg_trades(
+            &[
+                agg_trade(599_999, 99.0),
+                agg_trade(600_001, 101.0),
+                agg_trade(600_002, 98.0),
+            ],
+            &recorder,
+        )
+        .expect("settle from aggTrade");
+
+    assert_eq!(settlements.len(), 1);
+    assert_eq!(settlements[0].outcome, "WIN");
+    let markouts = fs::read_to_string(&config.poly_two_leg_research.markouts_path).unwrap();
+    let header = markouts.lines().next().unwrap();
+    assert!(header.contains("settlement_price_source"));
+    assert!(header.contains("settlement_price_protocol"));
+    assert!(markouts.contains("AggTradeLast"));
+    assert!(markouts.contains(crate::event_contract::SETTLEMENT_PRICE_PROTOCOL));
+}
+
+#[test]
+fn poly_two_leg_reconciles_stale_pending_after_markout_was_written() {
+    let config = config("restore-reconcile");
+    let recorder = RuntimeRecorder::new(&config);
+    let pending_path = PathBuf::from(&config.poly_two_leg_research.pending_path);
+    let mut collector = PolyTwoLegSampleCollector::new(&config);
+    collector
+        .observe_pair(
+            SamplePhase::M5,
+            300_000,
+            100.0,
+            101.0,
+            pair(SamplePhase::M5, 300_000),
+            &recorder,
+        )
+        .expect("record M5");
+    let stale_pending = fs::read(&pending_path).expect("pending before settlement");
+
+    collector
+        .observe_price(600_000, 101.0, &recorder)
+        .expect("write markout");
+    fs::write(&pending_path, stale_pending).expect("simulate crash before pending checkpoint");
+
+    let restored = PolyTwoLegSampleCollector::new(&config);
+    assert_eq!(restored.pending_len(), 0);
+}
+
+#[test]
+fn poly_two_leg_late_settlement_is_invalid_not_a_loss() {
+    let config = config("late");
+    let recorder = RuntimeRecorder::new(&config);
+    let mut collector = PolyTwoLegSampleCollector::new(&config);
+    collector
+        .observe_pair(
+            SamplePhase::M3,
+            180_000,
+            100.0,
+            99.0,
+            pair(SamplePhase::M3, 180_000),
+            &recorder,
+        )
+        .expect("record M3");
+
+    let settlements = collector
+        .observe_price(605_001, 101.0, &recorder)
+        .expect("late settlement");
+    assert_eq!(settlements[0].outcome, "INVALID_LATE");
+    assert_eq!(settlements[0].up_result_r, None);
+}
+
+#[test]
+fn poly_two_leg_write_failure_enters_slo_state() {
+    let mut config = config("write-failure");
+    let invalid_path = PathBuf::from(&config.poly_two_leg_research.samples_path);
+    fs::create_dir_all(&invalid_path).expect("directory at csv path");
+    config.poly_two_leg_research.samples_path = invalid_path.to_string_lossy().into_owned();
+    let recorder = RuntimeRecorder::new(&config);
+    let mut collector = PolyTwoLegSampleCollector::new(&config);
+
+    let result = collector.observe_pair(
+        SamplePhase::M0,
+        0,
+        100.0,
+        100.0,
+        pair(SamplePhase::M0, 0),
+        &recorder,
+    );
+
+    assert!(result.is_err());
+    assert!(collector.persistence_failed());
+    assert!(
+        PathBuf::from(&config.slo.artifacts_dir)
+            .join("poly_two_leg_recorder.jsonl")
+            .exists()
+    );
+}

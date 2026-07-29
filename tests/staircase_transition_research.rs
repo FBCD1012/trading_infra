@@ -8,8 +8,8 @@ use trading_system::{
         microstructure::{HistoricalMicrostructureCache, MicrostructureWindowFeatures},
         staircase_transition::{
             ChronologicalRange, StaircaseLifecycleState, StaircaseTransitionDetector,
-            StaircaseTransitionInput, TransitionEventLabel, TransitionTouchOutcome,
-            factor_slope_per_minute, label_transition_event, training_quartiles,
+            StaircaseTransitionInput, TransitionEventLabel, factor_slope_per_minute,
+            label_transition_event, training_quartiles,
         },
     },
     types::{Candle, MarketDirection},
@@ -116,52 +116,6 @@ fn distribution_reports_upper_quantiles_for_risk_tolerance() {
 }
 
 #[test]
-fn stop_tolerance_grid_marks_adverse_excursions_as_stopped() {
-    let mut first = sample_short_event(1, true, 10.0);
-    first.path.max_adverse_bps = 8.0;
-    let mut second = sample_short_event(2, true, 10.0);
-    second.path.max_adverse_bps = 18.0;
-    let mut third = sample_short_event(3, false, -10.0);
-    third.path.max_adverse_bps = 30.0;
-    let events = [&first, &second, &third];
-
-    let grid = stop_tolerance_grid(&events, &[12.0, 20.0]);
-
-    assert_eq!(grid[0]["stop_bps"].as_f64(), Some(12.0));
-    assert_eq!(grid[0]["retained_samples"].as_u64(), Some(1));
-    assert_eq!(grid[0]["stopped_samples"].as_u64(), Some(2));
-    assert_eq!(grid[1]["retained_samples"].as_u64(), Some(2));
-    assert_eq!(grid[1]["fixed_10m_wins"].as_u64(), Some(2));
-}
-
-#[test]
-fn adverse_risk_filter_grid_reports_safety_and_expectancy() {
-    let mut safe_win = sample_short_event(1, true, 12.0);
-    safe_win.path.max_adverse_bps = 8.0;
-    safe_win.slopes_5m.cvd_3m_support_per_min = Some(-2.0);
-    safe_win.factors.price_cvd_divergence = Some(1.0);
-    let mut unsafe_win = sample_short_event(2, true, 12.0);
-    unsafe_win.path.max_adverse_bps = 22.0;
-    unsafe_win.slopes_5m.cvd_3m_support_per_min = Some(-2.0);
-    unsafe_win.factors.price_cvd_divergence = Some(0.0);
-    let mut unsafe_loss = sample_short_event(3, false, -12.0);
-    unsafe_loss.path.max_adverse_bps = 28.0;
-    unsafe_loss.slopes_5m.cvd_3m_support_per_min = Some(1.0);
-    unsafe_loss.factors.price_cvd_divergence = Some(0.0);
-    let events = [&safe_win, &unsafe_win, &unsafe_loss];
-
-    let grid = adverse_risk_filter_grid(&events, 20.0);
-
-    let divergence = grid
-        .iter()
-        .find(|row| row["filter"].as_str() == Some("price_cvd_divergence"))
-        .unwrap();
-    assert_eq!(divergence["samples"].as_u64(), Some(1));
-    assert_eq!(divergence["safe_under_stop_rate"].as_f64(), Some(1.0));
-    assert_eq!(divergence["fixed_10m_win_rate"].as_f64(), Some(1.0));
-}
-
-#[test]
 fn formal_candidate_builder_splits_price_cvd_divergence_variant() {
     let mut divergent = sample_short_event(200_000, true, 12.0);
     divergent.factors.price_cvd_divergence = Some(1.0);
@@ -191,10 +145,7 @@ fn sample_short_event(ts: i64, fixed_10m_win: bool, close_10m_bps: f64) -> Event
         ts,
         state: StaircaseLifecycleState::SecondConfirmation,
         direction: MarketDirection::Short,
-        label: TransitionEventLabel {
-            fixed_10m_win,
-            touch: TransitionTouchOutcome::Timeout,
-        },
+        label: TransitionEventLabel { fixed_10m_win },
         path: PathExcursion {
             max_favorable_bps: 20.0,
             max_adverse_bps: 0.0,
@@ -217,14 +168,13 @@ fn sample_short_event(ts: i64, fixed_10m_win: bool, close_10m_bps: f64) -> Event
 }
 
 #[test]
-fn formal_research_candidate_report_includes_fixed_touch_and_recent_splits() {
+fn formal_research_candidate_report_uses_only_fixed_horizon_settlement() {
     let event = Event {
         ts: 200_000,
         state: StaircaseLifecycleState::SecondConfirmation,
         direction: MarketDirection::Short,
         label: TransitionEventLabel {
             fixed_10m_win: true,
-            touch: TransitionTouchOutcome::Win,
         },
         path: PathExcursion {
             max_favorable_bps: 12.0,
@@ -256,14 +206,8 @@ fn formal_research_candidate_report_includes_fixed_touch_and_recent_splits() {
         Some("SecondConfirmation-Short-OiPositive-DepthWorsening")
     );
     assert_eq!(report["status"].as_str(), Some("research_only"));
-    assert_eq!(
-        report["settlement_models"]["fixed_10m"]["hold_minutes"].as_u64(),
-        Some(10)
-    );
-    assert_eq!(
-        report["settlement_models"]["fixed_10m"]["payout_r"].as_f64(),
-        Some(0.8)
-    );
+    assert_eq!(report["settlement"]["hold_minutes"].as_u64(), Some(10));
+    assert_eq!(report["settlement"]["win_payout_r"].as_f64(), Some(0.8));
     assert_eq!(report["all"]["samples"].as_u64(), Some(1));
     assert_eq!(report["recent_120d"]["samples"].as_u64(), Some(1));
     assert_eq!(
@@ -274,26 +218,20 @@ fn formal_research_candidate_report_includes_fixed_touch_and_recent_splits() {
         report["promotion"]["eligible_for_paper"].as_bool(),
         Some(false)
     );
+    assert!(report.get("settlement_models").is_none());
+    assert!(report.get("risk_tolerance_grid").is_none());
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
 struct Stats {
     samples: usize,
     fixed_wins: usize,
-    touch_wins: usize,
-    touch_losses: usize,
-    touch_timeouts: usize,
 }
 
 impl Stats {
     fn record(&mut self, label: TransitionEventLabel) {
         self.samples += 1;
         self.fixed_wins += label.fixed_10m_win as usize;
-        match label.touch {
-            TransitionTouchOutcome::Win => self.touch_wins += 1,
-            TransitionTouchOutcome::Loss => self.touch_losses += 1,
-            TransitionTouchOutcome::Timeout => self.touch_timeouts += 1,
-        }
     }
 
     fn fixed_win_rate(&self) -> Option<f64> {
@@ -302,11 +240,6 @@ impl Stats {
 
     fn fixed_expectancy(&self) -> Option<f64> {
         self.fixed_win_rate().map(binary_expectancy)
-    }
-
-    fn touch_expectancy(&self) -> Option<f64> {
-        let resolved = self.touch_wins + self.touch_losses;
-        (resolved > 0).then(|| binary_expectancy(self.touch_wins as f64 / resolved as f64))
     }
 }
 
@@ -319,10 +252,7 @@ struct SplitResult {
     validation: Stats,
     discovery_fixed_expectancy: Option<f64>,
     validation_fixed_expectancy: Option<f64>,
-    discovery_touch_expectancy: Option<f64>,
-    validation_touch_expectancy: Option<f64>,
     stable_fixed_candidate: bool,
-    stable_touch_candidate: bool,
     stable_candidate: bool,
 }
 
@@ -419,10 +349,6 @@ fn staircase_state_transition_90d_research() {
         .iter()
         .filter(|result| result.stable_fixed_candidate)
         .count();
-    let stable_touch = results
-        .iter()
-        .filter(|result| result.stable_touch_candidate)
-        .count();
     let period_days = ((last_ts + 60_000 - first_ts) / (24 * 60 * 60 * 1_000)).max(1);
     let artifact = serde_json::json!({
         "microstructure_cache": cache_path,
@@ -432,13 +358,11 @@ fn staircase_state_transition_90d_research() {
         "period_end_ms": last_ts,
         "event_count": events.len(),
         "stable_fixed_candidate_count": stable_fixed,
-        "stable_touch_candidate_count": stable_touch,
         "criteria": {
             "total_samples": 100,
             "validation_samples": 30,
             "payout_r": 0.8,
-            "hold_minutes": 10,
-            "risk_bps": 10
+            "hold_minutes": 10
         },
         "results": results,
         "factor_trajectories_5m": build_factor_trajectory_report(&events),
@@ -696,8 +620,7 @@ fn build_walk_forward_artifact(events: &[Event], start_ts: i64, end_ts: i64) -> 
         },
         "acceptance": {
             "validation_min_samples": 30,
-            "fixed_10m_break_even_win_rate": 5.0 / 9.0,
-            "first_touch_min_expectancy_r": -0.02
+            "fixed_10m_break_even_win_rate": 5.0 / 9.0
         },
         "notes": [
             "research only; no live or paper promotion",
@@ -792,13 +715,7 @@ fn formal_research_candidate_report_with_extra_filters(
             .is_some_and(|rate| rate >= 0.65)
         && recent_metrics["fixed_win_rate"]
             .as_f64()
-            .is_some_and(|rate| rate >= 0.65)
-        && all_metrics["touch_expectancy_r"]
-            .as_f64()
-            .is_some_and(|expectancy| expectancy >= -0.02)
-        && recent_metrics["touch_expectancy_r"]
-            .as_f64()
-            .is_some_and(|expectancy| expectancy >= -0.02);
+            .is_some_and(|rate| rate >= 0.65);
 
     let mut filters = vec![
         "state=SecondConfirmation",
@@ -813,18 +730,11 @@ fn formal_research_candidate_report_with_extra_filters(
         "status": "research_only",
         "description": "short second-confirmation with positive OI slope and worsening directional depth support",
         "filters": filters,
-        "settlement_models": {
-            "fixed_10m": {
-                "hold_minutes": 10,
-                "payout_r": 0.8,
-                "meaning": "event-contract style fixed 10 minute settlement"
-            },
-            "first_touch": {
-                "target_r": 0.8,
-                "stop_r": 1.0,
-                "max_hold_minutes": 10,
-                "meaning": "first +0.8R or -1R touch before timeout"
-            }
+        "settlement": {
+            "hold_minutes": 10,
+            "win_payout_r": 0.8,
+            "loss_payout_r": -1.0,
+            "meaning": "event-contract fixed 10 minute settlement"
         },
         "all": all_metrics,
         "older_than_recent_120d": older_metrics,
@@ -835,157 +745,17 @@ fn formal_research_candidate_report_with_extra_filters(
             "fixed_10m_losers": path_distribution(events.iter().copied().filter(|event| !event.label.fixed_10m_win)),
             "recent_120d": path_distribution(events.iter().copied().filter(|event| event.ts >= recent_start)),
         },
-        "risk_tolerance_grid": stop_tolerance_grid(events, &[12.0, 16.0, 20.0, 25.0]),
-        "adverse_risk_filter_grid": adverse_risk_filter_grid(events, 20.0),
         "promotion": {
             "eligible_for_paper": eligible_for_paper,
             "min_all_samples": 100,
             "min_recent_samples": 30,
             "min_fixed_win_rate": 0.65,
-            "min_touch_expectancy_r": -0.02,
             "reason": if eligible_for_paper {
-                "passes preliminary sample and expectancy gates"
+                "passes preliminary fixed-horizon sample and expectancy gates"
             } else {
-                "sample size or touch expectancy still insufficient for paper promotion"
+                "sample size or fixed-horizon expectancy still insufficient for paper promotion"
             }
         }
-    })
-}
-
-fn stop_tolerance_grid(events: &[&Event], stops_bps: &[f64]) -> Vec<serde_json::Value> {
-    stops_bps
-        .iter()
-        .copied()
-        .map(|stop_bps| {
-            let retained = events
-                .iter()
-                .copied()
-                .filter(|event| event.path.max_adverse_bps <= stop_bps)
-                .collect::<Vec<_>>();
-            let stopped_samples = events.len().saturating_sub(retained.len());
-            let fixed_wins = retained
-                .iter()
-                .filter(|event| event.label.fixed_10m_win)
-                .count();
-            let fixed_win_rate =
-                (!retained.is_empty()).then(|| fixed_wins as f64 / retained.len() as f64);
-            let retained_expectancy_r = fixed_win_rate.map(binary_expectancy);
-            let stopped_fixed_winners = events
-                .iter()
-                .filter(|event| event.path.max_adverse_bps > stop_bps && event.label.fixed_10m_win)
-                .count();
-            let stopped_fixed_losers = events
-                .iter()
-                .filter(|event| event.path.max_adverse_bps > stop_bps && !event.label.fixed_10m_win)
-                .count();
-            serde_json::json!({
-                "stop_bps": stop_bps,
-                "total_samples": events.len(),
-                "retained_samples": retained.len(),
-                "stopped_samples": stopped_samples,
-                "fixed_10m_wins": fixed_wins,
-                "fixed_10m_win_rate": fixed_win_rate,
-                "retained_fixed_expectancy_r": retained_expectancy_r,
-                "stopped_fixed_winners": stopped_fixed_winners,
-                "stopped_fixed_losers": stopped_fixed_losers,
-                "retained_path": path_distribution(retained.iter().copied()),
-            })
-        })
-        .collect()
-}
-
-fn adverse_risk_filter_grid(events: &[&Event], stop_bps: f64) -> Vec<serde_json::Value> {
-    let filters: [(&str, fn(&Event) -> bool); 8] = [
-        ("all", |_| true),
-        ("price_cvd_divergence", |event| {
-            event
-                .factors
-                .price_cvd_divergence
-                .is_some_and(|value| value >= 0.5)
-        }),
-        ("strong_buy_absorption", |event| {
-            event
-                .slopes_5m
-                .cvd_3m_support_per_min
-                .is_some_and(|value| value < -1.0)
-        }),
-        ("seller_followthrough", |event| {
-            event
-                .slopes_5m
-                .cvd_3m_support_per_min
-                .is_some_and(|value| value >= 0.0)
-        }),
-        ("oi_slope_0_to_0_20", |event| {
-            event
-                .slopes_5m
-                .oi_change_bps_per_min
-                .is_some_and(|value| (0.0..0.20).contains(&value))
-        }),
-        ("oi_slope_0_20_to_0_50", |event| {
-            event
-                .slopes_5m
-                .oi_change_bps_per_min
-                .is_some_and(|value| (0.20..0.50).contains(&value))
-        }),
-        ("oi_slope_0_50_plus", |event| {
-            event
-                .slopes_5m
-                .oi_change_bps_per_min
-                .is_some_and(|value| value >= 0.50)
-        }),
-        ("depth_worsening_strong", |event| {
-            event
-                .slopes_5m
-                .depth_support_per_min
-                .is_some_and(|value| value < -0.1)
-        }),
-    ];
-
-    filters
-        .iter()
-        .map(|(name, predicate)| {
-            let matched = events
-                .iter()
-                .copied()
-                .filter(|event| predicate(event))
-                .collect::<Vec<_>>();
-            adverse_risk_filter_row(name, &matched, stop_bps)
-        })
-        .collect()
-}
-
-fn adverse_risk_filter_row(name: &str, events: &[&Event], stop_bps: f64) -> serde_json::Value {
-    let samples = events.len();
-    let safe_samples = events
-        .iter()
-        .filter(|event| event.path.max_adverse_bps <= stop_bps)
-        .count();
-    let fixed_wins = events
-        .iter()
-        .filter(|event| event.label.fixed_10m_win)
-        .count();
-    let unsafe_fixed_winners = events
-        .iter()
-        .filter(|event| event.path.max_adverse_bps > stop_bps && event.label.fixed_10m_win)
-        .count();
-    let unsafe_fixed_losers = events
-        .iter()
-        .filter(|event| event.path.max_adverse_bps > stop_bps && !event.label.fixed_10m_win)
-        .count();
-    let fixed_win_rate = (samples > 0).then(|| fixed_wins as f64 / samples as f64);
-
-    serde_json::json!({
-        "filter": name,
-        "stop_bps": stop_bps,
-        "samples": samples,
-        "safe_under_stop_samples": safe_samples,
-        "safe_under_stop_rate": (samples > 0).then(|| safe_samples as f64 / samples as f64),
-        "fixed_10m_wins": fixed_wins,
-        "fixed_10m_win_rate": fixed_win_rate,
-        "fixed_expectancy_r": fixed_win_rate.map(binary_expectancy),
-        "unsafe_fixed_winners": unsafe_fixed_winners,
-        "unsafe_fixed_losers": unsafe_fixed_losers,
-        "path_10m": path_distribution(events.iter().copied()),
     })
 }
 
@@ -1472,10 +1242,8 @@ fn walk_forward_result(
     validation: Stats,
 ) -> serde_json::Value {
     let validation_fixed_rate = validation.fixed_win_rate();
-    let validation_touch = validation.touch_expectancy();
-    let passed = validation.samples >= 30
-        && validation_fixed_rate.is_some_and(|rate| rate > 5.0 / 9.0)
-        && validation_touch.is_some_and(|expectancy| expectancy >= -0.02);
+    let passed =
+        validation.samples >= 30 && validation_fixed_rate.is_some_and(|rate| rate > 5.0 / 9.0);
     serde_json::json!({
         "candidate": candidate,
         "window": label,
@@ -1495,17 +1263,13 @@ fn stats_with_metrics(stats: Stats) -> serde_json::Value {
         "samples": stats.samples,
         "fixed_wins": stats.fixed_wins,
         "fixed_win_rate": stats.fixed_win_rate(),
-        "fixed_expectancy_r": stats.fixed_expectancy(),
-        "touch_wins": stats.touch_wins,
-        "touch_losses": stats.touch_losses,
-        "touch_timeouts": stats.touch_timeouts,
-        "touch_expectancy_r": stats.touch_expectancy()
+        "fixed_expectancy_r": stats.fixed_expectancy()
     })
 }
 
 fn print_walk_forward(result: &serde_json::Value) {
     println!(
-        "  {} {} threshold={} | validation n={} fixed={:.2}% touchE={} pass={}",
+        "  {} {} threshold={} | validation n={} fixed={:.2}% pass={}",
         result["candidate"].as_str().unwrap_or("-"),
         result["window"].as_str().unwrap_or("-"),
         result["depth_change_support_q25"]
@@ -1516,9 +1280,6 @@ fn print_walk_forward(result: &serde_json::Value) {
             .as_f64()
             .unwrap_or(0.0)
             * 100.0,
-        result["validation"]["touch_expectancy_r"]
-            .as_f64()
-            .map_or_else(|| "n/a".to_string(), |value| format!("{value:+.3}R")),
         result["validation_passed"].as_bool().unwrap_or(false),
     );
 }
@@ -1530,9 +1291,6 @@ fn segment_stats_pass(stats: &serde_json::Value) -> bool {
         && stats["fixed_win_rate"]
             .as_f64()
             .is_some_and(|rate| rate > 5.0 / 9.0)
-        && stats["touch_expectancy_r"]
-            .as_f64()
-            .is_some_and(|expectancy| expectancy >= -0.02)
 }
 
 fn collect_events(
@@ -1802,16 +1560,11 @@ fn split_result(
     }
     let discovery_fixed_expectancy = discovery.fixed_expectancy();
     let validation_fixed_expectancy = validation.fixed_expectancy();
-    let discovery_touch_expectancy = discovery.touch_expectancy();
-    let validation_touch_expectancy = validation.touch_expectancy();
     let positive_fixed = discovery_fixed_expectancy.is_some_and(|value| value > 0.0)
         && validation_fixed_expectancy.is_some_and(|value| value > 0.0);
-    let positive_touch = discovery_touch_expectancy.is_some_and(|value| value > 0.0)
-        && validation_touch_expectancy.is_some_and(|value| value > 0.0);
     let sample_ready = discovery.samples + validation.samples >= 100 && validation.samples >= 30;
     let stable_fixed_candidate = sample_ready && positive_fixed;
-    let stable_touch_candidate = sample_ready && positive_touch;
-    let stable_candidate = stable_fixed_candidate || stable_touch_candidate;
+    let stable_candidate = stable_fixed_candidate;
     SplitResult {
         state,
         direction,
@@ -1820,10 +1573,7 @@ fn split_result(
         validation,
         discovery_fixed_expectancy,
         validation_fixed_expectancy,
-        discovery_touch_expectancy,
-        validation_touch_expectancy,
         stable_fixed_candidate,
-        stable_touch_candidate,
         stable_candidate,
     }
 }
@@ -1850,15 +1600,13 @@ fn print_results(results: &[SplitResult]) {
     println!("state transition baselines:");
     for result in results.iter().filter(|result| result.variant == "baseline") {
         println!(
-            "  {:?}/{:?}: discovery n={} fixed={:.2}% touchE={} | validation n={} fixed={:.2}% touchE={}",
+            "  {:?}/{:?}: discovery n={} fixed={:.2}% | validation n={} fixed={:.2}%",
             result.state,
             result.direction,
             result.discovery.samples,
             result.discovery.fixed_win_rate().unwrap_or(0.0) * 100.0,
-            fmt_expectancy(result.discovery_touch_expectancy),
             result.validation.samples,
             result.validation.fixed_win_rate().unwrap_or(0.0) * 100.0,
-            fmt_expectancy(result.validation_touch_expectancy),
         );
     }
     println!("stable fixed-10m candidates:");
@@ -1867,32 +1615,14 @@ fn print_results(results: &[SplitResult]) {
         .filter(|result| result.stable_fixed_candidate)
     {
         println!(
-            "  {:?}/{:?} {} | discovery n={} fixedE={} touchE={} | validation n={} fixedE={} touchE={}",
+            "  {:?}/{:?} {} | discovery n={} fixedE={} | validation n={} fixedE={}",
             result.state,
             result.direction,
             result.variant,
             result.discovery.samples,
             fmt_expectancy(result.discovery_fixed_expectancy),
-            fmt_expectancy(result.discovery_touch_expectancy),
             result.validation.samples,
             fmt_expectancy(result.validation_fixed_expectancy),
-            fmt_expectancy(result.validation_touch_expectancy),
-        );
-    }
-    println!("stable first-touch candidates:");
-    for result in results
-        .iter()
-        .filter(|result| result.stable_touch_candidate)
-    {
-        println!(
-            "  {:?}/{:?} {} | discovery n={} touchE={} | validation n={} touchE={}",
-            result.state,
-            result.direction,
-            result.variant,
-            result.discovery.samples,
-            fmt_expectancy(result.discovery_touch_expectancy),
-            result.validation.samples,
-            fmt_expectancy(result.validation_touch_expectancy),
         );
     }
 }

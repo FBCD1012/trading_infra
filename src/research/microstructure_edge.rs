@@ -10,15 +10,15 @@ use anyhow::Context;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use crate::event_contract::{EventContractPayoff, EventOutcome};
+use crate::event_contract::{
+    EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_SECS, STANDARD_WIN_R,
+};
 use crate::research::microstructure_freeze::{
     CandidateSignature, FreezeBlockEvidence, FreezeWindowMetric,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct EdgeBaselineConfig {
-    pub horizon_sec: u64,
-    pub payout_r: f64,
     pub min_samples: usize,
     pub cluster_gap_sec: u64,
     pub high_confidence_only: bool,
@@ -29,8 +29,6 @@ pub struct EdgeBaselineConfig {
 impl Default for EdgeBaselineConfig {
     fn default() -> Self {
         Self {
-            horizon_sec: 600,
-            payout_r: 0.8,
             min_samples: 50,
             cluster_gap_sec: 15,
             high_confidence_only: true,
@@ -125,6 +123,8 @@ pub enum TradeSide {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EdgeBaselineReport {
+    pub report_kind: &'static str,
+    pub signal_time_field: &'static str,
     pub config: EdgeBaselineConfig,
     pub input_rows: usize,
     pub evaluated_rows: usize,
@@ -168,6 +168,8 @@ pub struct ForwardWindowSchedule {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ForwardWindowEdgeReport {
+    pub report_kind: &'static str,
+    pub signal_time_field: &'static str,
     pub schedule: ForwardWindowSchedule,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coverage: Option<WindowCoverageManifest>,
@@ -261,10 +263,10 @@ struct GroupKey {
 }
 
 impl Stats {
-    fn record(&mut self, raw_markout_bps: f64, side: DirectionalSide, payout_r: f64) {
+    fn record(&mut self, raw_markout_bps: f64, side: DirectionalSide) {
         let signed_bps = side.signed_bps(raw_markout_bps);
         let win = signed_bps > 0.0;
-        let payoff = EventContractPayoff::new(payout_r, -1.0);
+        let payoff = EventContractPayoff::standard();
         self.samples += 1;
         self.wins += usize::from(win);
         self.payout_sum += payoff.realized_r(if win {
@@ -328,7 +330,7 @@ pub fn build_edge_baseline_report(
         .count();
     let excluded_late_markout_rows = records
         .iter()
-        .filter(|record| record.horizon_sec == config.horizon_sec)
+        .filter(|record| record.horizon_sec == SETTLEMENT_HORIZON_SECS)
         .filter(|record| is_modern_schema(record) && !markout_is_timely(record, config))
         .count();
     let mut eligible = records
@@ -371,7 +373,7 @@ pub fn build_edge_baseline_report(
                     side,
                 ))
                 .or_default()
-                .record(record.raw_markout_bps, side, config.payout_r);
+                .record(record.raw_markout_bps, side);
         }
     }
 
@@ -393,13 +395,11 @@ pub fn build_edge_baseline_report(
             };
             let key = GroupKey::from_record(record, trade_side, actual_side);
             let group = groups.entry(key).or_default();
-            group
-                .stats
-                .record(record.raw_markout_bps, actual_side, config.payout_r);
+            group.stats.record(record.raw_markout_bps, actual_side);
             group.baseline_ev_sum += baseline.ev();
             group.baseline_bps_sum += baseline.mean_bps();
             group.baseline_weighted_samples += baseline.samples;
-            let condition_result_r = EventContractPayoff::new(config.payout_r, -1.0).realized_r(
+            let condition_result_r = EventContractPayoff::standard().realized_r(
                 if actual_side.signed_bps(record.raw_markout_bps) > 0.0 {
                     EventOutcome::Win
                 } else {
@@ -482,6 +482,8 @@ pub fn build_edge_baseline_report(
     });
 
     EdgeBaselineReport {
+        report_kind: "realized_edge_report",
+        signal_time_field: "sample_time",
         config,
         input_rows: records.len(),
         evaluated_rows,
@@ -680,6 +682,8 @@ pub fn build_forward_window_edge_report(
         .collect::<Vec<_>>();
 
     Ok(ForwardWindowEdgeReport {
+        report_kind: "realized_edge_report",
+        signal_time_field: "sample_time",
         schedule: ForwardWindowSchedule {
             schedule_seed: spec.schedule_seed,
             slot_start: format_time_ms(spec.slot_start_ms),
@@ -731,7 +735,7 @@ pub fn build_freeze_window_metrics(
                     side,
                 ))
                 .or_default()
-                .record(record.raw_markout_bps, side, config.payout_r);
+                .record(record.raw_markout_bps, side);
         }
     }
 
@@ -766,8 +770,8 @@ pub fn build_freeze_window_metrics(
                 vp_10m_position: normalized_context(&record.vp_10m_position),
                 market_session,
                 volatility_bucket,
-                horizon_sec: config.horizon_sec,
-                payout_r: config.payout_r,
+                horizon_sec: SETTLEMENT_HORIZON_SECS,
+                payout_r: STANDARD_WIN_R,
             };
             let condition_hash = signature.condition_hash();
             let accumulator = &mut accumulators
@@ -776,9 +780,9 @@ pub fn build_freeze_window_metrics(
                 .1;
             accumulator
                 .stats
-                .record(record.raw_markout_bps, actual_side, config.payout_r);
+                .record(record.raw_markout_bps, actual_side);
             accumulator.baseline_ev_sum += baseline.ev();
-            let condition_result_r = EventContractPayoff::new(config.payout_r, -1.0).realized_r(
+            let condition_result_r = EventContractPayoff::standard().realized_r(
                 if actual_side.signed_bps(record.raw_markout_bps) > 0.0 {
                     EventOutcome::Win
                 } else {
@@ -967,11 +971,11 @@ pub fn load_microstructure_markout_window(
         .is_some_and(|value| value >= window_end_ms.saturating_sub(COVERAGE_END_TOLERANCE_MS));
     let settlement_rows = records
         .iter()
-        .filter(|record| record.horizon_sec == 600)
+        .filter(|record| record.horizon_sec == SETTLEMENT_HORIZON_SECS)
         .count();
     let distinct_10m_blocks = records
         .iter()
-        .filter(|record| record.horizon_sec == 600)
+        .filter(|record| record.horizon_sec == SETTLEMENT_HORIZON_SECS)
         .filter_map(|record| parse_sample_time_ms(&record.sample_time))
         .map(|value| value / BLOCK_BOOTSTRAP_MS)
         .collect::<std::collections::BTreeSet<_>>()
@@ -1131,8 +1135,8 @@ pub fn format_edge_baseline_report(report: &EdgeBaselineReport, top: usize) -> S
     let mut output = String::new();
     output.push_str(&format!(
         "盘口条件 Edge 报表 | horizon={}s | payout={:.2}R | 输入={} | v3={} v2={} legacy={} 排除不完整上下文={} | 评估={} | 事件簇={} | min_samples={} | cluster_gap={}s\n",
-        report.config.horizon_sec,
-        report.config.payout_r,
+        SETTLEMENT_HORIZON_SECS,
+        STANDARD_WIN_R,
         report.input_rows,
         report.v3_rows,
         report.v2_rows,
@@ -1224,7 +1228,7 @@ pub fn format_windowed_edge_baseline_reports(
 }
 
 fn record_eligible(record: &MicrostructureMarkoutRecord, config: EdgeBaselineConfig) -> bool {
-    record.horizon_sec == config.horizon_sec
+    record.horizon_sec == SETTLEMENT_HORIZON_SECS
         && record.raw_markout_bps.is_finite()
         && markout_is_timely(record, config)
         && (!config.high_confidence_only || record.data_confidence == "High")

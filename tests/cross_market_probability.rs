@@ -2,15 +2,119 @@ use trading_system::{
     alpha::{
         ConsensusCalibrationConfig, ConsensusCalibrationObservation, CrossMarketAction,
         CrossMarketInput, CrossMarketState, CrossMarketThresholds, DirectionalContractQuote,
-        FairProbabilityContext, FairProbabilityEstimatorConfig, OrderBookEvidence,
-        ProbabilityEstimate, ProbabilityQuality, SettledProbabilityObservation,
-        TargetProbabilityKind, TargetProbabilityPoint, build_raw_ten_minute_consensus,
-        calibrate_market_consensus, estimate_fair_probability, evaluate_cross_market_probability,
+        FairProbabilityContext, FairProbabilityEstimatorConfig, FusedResearchGuidanceInput,
+        OrderBookEvidence, ProbabilityEstimate, ProbabilityQuality, ProbabilityRelationshipState,
+        SettledProbabilityObservation, TargetProbabilityKind, TargetProbabilityPoint,
+        build_raw_ten_minute_consensus, calibrate_market_consensus, estimate_fair_probability,
+        evaluate_cross_market_probability, evaluate_fused_research_guidance,
         normalize_binary_probability,
     },
     event_contract::EventContractPayoff,
     types::MarketDirection,
 };
+
+fn fused_input(
+    poly: f64,
+    binance: f64,
+    fused: f64,
+    lower: f64,
+    upper: f64,
+) -> FusedResearchGuidanceInput {
+    FusedResearchGuidanceInput {
+        poly_up_probability: Some(poly),
+        binance_up_probability: Some(binance),
+        fused_up_probability: Some(fused),
+        fused_ci_lower: Some(lower),
+        fused_ci_upper: Some(upper),
+        posterior_ready: true,
+        poly_probability_change: Some(0.0),
+        binance_probability_change: Some(0.0),
+        divergence_reversal_supported: false,
+        poly_model_version: Some("poly-v1".into()),
+        binance_model_version: Some("binance-v1".into()),
+        fusion_model_version: Some("fusion-v1".into()),
+    }
+}
+
+#[test]
+fn fused_guidance_uses_fixed_event_break_even_and_confidence_bound() {
+    let up = evaluate_fused_research_guidance(&fused_input(0.70, 0.65, 0.65, 0.60, 0.70));
+    assert_eq!(up.state, ProbabilityRelationshipState::ConsensusUp);
+    assert_eq!(up.action, CrossMarketAction::Long);
+    assert!(up.point_expectancy_r > 0.0);
+    assert!(up.confidence_bound_expectancy_r.unwrap() > 0.0);
+
+    let down = evaluate_fused_research_guidance(&fused_input(0.30, 0.35, 0.35, 0.30, 0.40));
+    assert_eq!(down.state, ProbabilityRelationshipState::ConsensusDown);
+    assert_eq!(down.action, CrossMarketAction::Short);
+    assert!(down.point_expectancy_r > 0.0);
+    assert!(down.confidence_bound_expectancy_r.unwrap() > 0.0);
+
+    let uncertain = evaluate_fused_research_guidance(&fused_input(0.70, 0.65, 0.60, 0.50, 0.70));
+    assert_eq!(uncertain.action, CrossMarketAction::NoTrade);
+    assert!(
+        uncertain
+            .blockers
+            .contains(&"confidence_interval_crosses_break_even".to_string())
+    );
+}
+
+#[test]
+fn fused_guidance_classifies_lead_lag_divergence_and_unavailable_states() {
+    let mut poly_leading = fused_input(0.70, 0.62, 0.65, 0.60, 0.70);
+    poly_leading.poly_probability_change = Some(0.12);
+    poly_leading.binance_probability_change = Some(0.03);
+    assert_eq!(
+        evaluate_fused_research_guidance(&poly_leading).state,
+        ProbabilityRelationshipState::PolyLeading
+    );
+
+    let mut binance_leading = fused_input(0.62, 0.70, 0.65, 0.60, 0.70);
+    binance_leading.poly_probability_change = Some(0.02);
+    binance_leading.binance_probability_change = Some(0.11);
+    assert_eq!(
+        evaluate_fused_research_guidance(&binance_leading).state,
+        ProbabilityRelationshipState::BinanceLeading
+    );
+
+    let mut reversal = fused_input(0.85, 0.30, 0.35, 0.30, 0.40);
+    reversal.divergence_reversal_supported = true;
+    assert_eq!(
+        evaluate_fused_research_guidance(&reversal).state,
+        ProbabilityRelationshipState::DivergenceReversal
+    );
+
+    let conflict = fused_input(0.75, 0.35, 0.50, 0.40, 0.60);
+    let conflict = evaluate_fused_research_guidance(&conflict);
+    assert_eq!(conflict.state, ProbabilityRelationshipState::ConflictNoEdge);
+    assert_eq!(conflict.action, CrossMarketAction::NoTrade);
+
+    let mut unavailable = fused_input(0.90, 0.20, 0.70, 0.65, 0.75);
+    unavailable.posterior_ready = false;
+    unavailable.fused_up_probability = None;
+    let unavailable = evaluate_fused_research_guidance(&unavailable);
+    assert_eq!(unavailable.state, ProbabilityRelationshipState::Unavailable);
+    assert_eq!(unavailable.action, CrossMarketAction::NoTrade);
+}
+
+#[test]
+fn fused_guidance_is_research_only_even_when_confident() {
+    let guidance = evaluate_fused_research_guidance(&fused_input(0.75, 0.70, 0.70, 0.65, 0.75));
+
+    assert!(!guidance.paper_eligible);
+    assert!(!guidance.live_eligible);
+    assert_eq!(guidance.poly_model_version.as_deref(), Some("poly-v1"));
+    assert_eq!(
+        guidance.binance_model_version.as_deref(),
+        Some("binance-v1")
+    );
+    assert_eq!(guidance.fusion_model_version.as_deref(), Some("fusion-v1"));
+}
+
+#[test]
+fn event_contract_break_even_is_exactly_one_over_one_point_eight() {
+    assert!((EventContractPayoff::standard().break_even_probability() - 1.0 / 1.8).abs() < 1e-12);
+}
 
 fn ready_estimate(up_probability: f64) -> ProbabilityEstimate {
     ProbabilityEstimate {

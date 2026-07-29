@@ -28,6 +28,7 @@ mod oi;
 mod paper;
 mod paper_csv;
 mod paper_registration;
+mod poly_two_leg_samples;
 mod polymarket_context;
 mod polymarket_probability;
 mod pre_strategy;
@@ -35,6 +36,8 @@ mod recorder;
 mod retail_crowding;
 mod runtime;
 mod scan;
+mod settlement_reconciliation;
+mod ten_minute_pricing;
 mod warmup;
 
 use alpha_context_samples::AlphaContextSampleCollector;
@@ -44,9 +47,11 @@ use liquidation_map::LiquidationZoneTracker;
 use microstructure_samples::MicrostructureSampleCollector;
 use paper::PendingAlphaPaperSettlement;
 use paper::load_pending_alpha_paper_settlements;
+use poly_two_leg_samples::PolyTwoLegSampleCollector;
 use polymarket_context::PolymarketResearchContextCollector;
 pub use polymarket_probability::run_polymarket_probability_collector;
 use recorder::RuntimeRecorder;
+use ten_minute_pricing::TenMinutePricingCollector;
 use warmup::WarmupStatus;
 #[cfg(test)]
 use warmup::{futures_1m_warmup_required, spot_1m_warmup_required};
@@ -163,6 +168,8 @@ struct App {
     microstructure_sample_collector: MicrostructureSampleCollector,
     polymarket_research_context: PolymarketResearchContextCollector,
     cross_market_probability: CrossMarketProbabilityCollector,
+    ten_minute_pricing: TenMinutePricingCollector,
+    poly_two_leg_samples: PolyTwoLegSampleCollector,
     alpha_paper_settled: usize,
     alpha_paper_wins: usize,
     latest_estimated_liquidation_map: Option<crate::liquidation_map::EstimatedLiquidationMap>,
@@ -202,7 +209,7 @@ impl App {
         println!(
             "[startup] realtime_alpha_interval_ms={} event_window={}m log_path={}",
             self.config.alpha.evaluation_interval_ms,
-            self.config.event_window.length,
+            crate::event_contract::EVENT_WINDOW_MINUTES,
             self.config.alert.decision_log_path
         );
     }
@@ -211,9 +218,29 @@ impl App {
         &mut self,
         snapshot: &crate::liquidity::service::contracts::LiquidityApiSnapshotV1,
     ) {
+        if let Err(error) =
+            self.observe_alpha_paper_agg_trades(&snapshot.snapshot.recent_agg_trades)
+        {
+            tracing::warn!("failed to settle alpha paper sample: {error:#}");
+        }
+        if let Err(error) = self
+            .ten_minute_pricing
+            .observe_agg_trades(&snapshot.snapshot.recent_agg_trades)
+        {
+            tracing::warn!("failed to settle ten-minute pricing sample: {error:#}");
+        }
+        if let Err(error) = self
+            .poly_two_leg_samples
+            .observe_agg_trades(&snapshot.snapshot.recent_agg_trades, &self.runtime_recorder)
+        {
+            tracing::warn!("failed to settle Polymarket two-leg sample: {error:#}");
+        }
         self.alpha_event_tape.observe_snapshot(snapshot);
-        self.alpha_context_samples.observe_snapshot(snapshot);
-        let xpa_settlements = self.cross_market_probability.observe_snapshot(snapshot);
+        self.alpha_context_samples
+            .observe_agg_trades(&snapshot.snapshot.recent_agg_trades);
+        let xpa_settlements = self
+            .cross_market_probability
+            .observe_agg_trades(&snapshot.snapshot.recent_agg_trades);
         if self.quiet_startup {
             for settlement in xpa_settlements {
                 println!(
@@ -237,18 +264,30 @@ fn format_quiet_startup_summary(app: &App) -> String {
     let xpa = if app.config.cross_market_probability.enabled {
         format!(
             "Research/{}s",
-            app.config.cross_market_probability.horizon_secs
+            crate::event_contract::SETTLEMENT_HORIZON_SECS
         )
     } else {
         "Off".to_string()
     };
+    let pricing = if app.config.ten_minute_pricing.enabled {
+        "Research/aligned"
+    } else {
+        "Off"
+    };
+    let poly_two_leg = if app.config.poly_two_leg_research.enabled {
+        "Research/2x5m"
+    } else {
+        "Off"
+    };
     format!(
-        "策略模式：实时 Alpha | 窗口第{}分钟 | Live={} | Paper={} | Research={} | XPA-10M={} | 决策日志={}",
+        "策略模式：实时 Alpha | 窗口第{}分钟 | Live={} | Paper={} | Research={} | XPA-10M={} | TMP-10M={} | POLY-2L={} | 决策日志={}",
         app.live_window.minute_in_window,
         live,
         paper,
         research_count,
         xpa,
+        pricing,
+        poly_two_leg,
         app.config.alert.decision_log_path
     )
 }

@@ -177,8 +177,6 @@ pub struct CrossMarketProbabilityConfig {
     pub enabled: bool,
     #[serde(default)]
     pub live_enabled: bool,
-    #[serde(default = "default_cross_market_horizon_secs")]
-    pub horizon_secs: u64,
     #[serde(default = "default_cross_market_signals_csv_path")]
     pub signals_csv_path: String,
     #[serde(default = "default_cross_market_pending_path")]
@@ -216,7 +214,6 @@ impl Default for CrossMarketProbabilityConfig {
         Self {
             enabled: true,
             live_enabled: false,
-            horizon_secs: default_cross_market_horizon_secs(),
             signals_csv_path: default_cross_market_signals_csv_path(),
             pending_path: default_cross_market_pending_path(),
             seed_fair_from_alpha_history: false,
@@ -238,10 +235,6 @@ impl Default for CrossMarketProbabilityConfig {
 
 fn default_true() -> bool {
     true
-}
-
-fn default_cross_market_horizon_secs() -> u64 {
-    600
 }
 
 fn default_cross_market_signals_csv_path() -> String {

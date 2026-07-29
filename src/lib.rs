@@ -23,5 +23,4 @@ pub mod slo;
 pub mod state;
 pub mod storage;
 pub mod strategy;
-pub mod trade_sim;
 pub mod types;

@@ -51,7 +51,7 @@ end
 
 def fmt_plan(plan)
   return "位置=等待盘口生成" if plan.nil?
-  "入场=#{fmt_price(plan["entry_price"])} 开仓区=#{fmt_price(plan["entry_zone_low"])}-#{fmt_price(plan["entry_zone_high"])} 止损=#{fmt_price(plan["stop_loss"])} 目标=#{fmt_price(plan["take_profit"])}"
+  "参考入场=#{fmt_price(plan["entry_price"])} 观察区=#{fmt_price(plan["entry_zone_low"])}-#{fmt_price(plan["entry_zone_high"])} 固定结算=10m(+0.8R/-1R)"
 end
 
 def fmt_candidate(candidate, selected_label = nil)

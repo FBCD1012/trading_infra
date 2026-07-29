@@ -37,7 +37,7 @@
 **Files:**
 - Create: `src/research/ten_minute_candidates/mining.rs`
 
-1. Write tests for one/two predicate combinations, event-cluster deduplication, Up/Down payoff, matched baselines, deterministic caps, and BH-FDR ordering.
+1. Write tests for one/two predicate combinations, event-cluster deduplication, Up/Down/Flat payoff, trigger-phase matched controls, generation-time capacity rejection, Fisher exact tests, and BY-FDR ordering.
 2. Confirm RED.
 3. Implement the smallest generator and evidence builder that satisfies the tests.
 4. Confirm GREEN and refactor without changing behavior.

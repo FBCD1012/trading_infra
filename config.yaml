@@ -38,7 +38,6 @@ oi:
   refresh_timeout_ms: 2000
   refresh_retry_delays_ms: [200, 800]
 event_window:
-  length: 10
   no_trade_after_minute: 9
 kline_structure:
   window: 35
@@ -71,24 +70,14 @@ alpha:
     - SSE-SHORT-BREAK
   rules:
     R2L-HQ-PB-DEEP:
-      risk_bps: 8
-      max_hold_minutes: 10
       min_liquidity_score: 60
     R2S-HQ:
-      risk_bps: 8
-      max_hold_minutes: 10
       min_liquidity_score: 60
     R2S-ST-FAR:
-      risk_bps: 8
-      max_hold_minutes: 10
       min_liquidity_score: 60
     S2C-SHORT-OI-DEPTH-CVD:
-      risk_bps: 20
-      max_hold_minutes: 10
       min_liquidity_score: 60
     MSR-REV-LONG:
-      risk_bps: 10
-      max_hold_minutes: 10
       min_liquidity_score: 60
 governance:
   state_path: artifacts/governance/alpha_governance_state.json
@@ -111,7 +100,6 @@ slo:
   availability_warn: 0.995
 risk_reporting:
   artifacts_dir: artifacts/risk_reports
-  payout_r: 0.8
   include_group_breakdowns: true
 daily_report:
   artifacts_dir: artifacts/daily_reports
@@ -120,8 +108,12 @@ research_outputs:
   artifacts_dir: artifacts/research_runs
   alpha_context_edge_report_template: artifacts/research_runs/alpha_strategy_test_{timestamp}.json
   microstructure_edge_report_template: artifacts/research_runs/microstructure_edge_{timestamp}.json
+  microstructure_asof_reversal_report_template: artifacts/research_runs/microstructure_asof_reversal_{timestamp}.json
   three_state_backtest_report_template: artifacts/research_runs/three_state_backtest_{timestamp}.json.gz
+  ten_minute_pricing_report_template: artifacts/research_runs/ten_minute_pricing_{timestamp}.json.gz
+  poly_two_leg_report_template: artifacts/research_runs/poly_two_leg_report_{timestamp}.json.gz
   forward_edge_report_template: artifacts/research_runs/microstructure_edge_forward_{window_start}_{window_end}.json
+  forward_asof_reversal_report_template: artifacts/research_runs/microstructure_asof_reversal_{window_start}_{window_end}.json
   forward_edge_state_path: artifacts/research_runs/microstructure_edge_forward.state
 polymarket:
   websocket_url: wss://ws-subscriptions-clob.polymarket.com/ws/market
@@ -168,7 +160,6 @@ polymarket:
 cross_market_probability:
   enabled: true
   live_enabled: false
-  horizon_secs: 600
   signals_csv_path: logs/cross_market_probability_signals_v1.csv
   pending_path: logs/cross_market_probability_pending_v1.json
   seed_fair_from_alpha_history: false
@@ -199,6 +190,96 @@ microstructure_samples:
   max_markout_lag_ms: 5000
   pending_checkpoint_interval_secs: 30
   pending_checkpoint_max_mutations: 100
+ten_minute_pricing:
+  enabled: true
+  sample_minutes: [0, 3, 5, 8]
+  sample_capture_max_delay_ms: 10000
+  samples_path: logs/ten_minute_pricing_samples_v4.csv
+  markouts_path: logs/ten_minute_pricing_markouts_v4.csv
+  pending_path: logs/ten_minute_pricing_pending_v4.json
+  max_markout_lag_ms: 5000
+  allow_paper: false
+  allow_live: false
+poly_two_leg_research:
+  enabled: true
+  sample_minutes: [0, 3, 5, 8]
+  samples_path: logs/poly_two_leg_samples_v3.csv
+  markouts_path: logs/poly_two_leg_markouts_v3.csv
+  pending_path: logs/poly_two_leg_pending_v3.json
+  markov_model_path: logs/poly_markov_model_v3.json
+  fusion_model_path: logs/cross_market_fusion_model_v3.json
+  quote_max_age_ms: 2000
+  phase_capture_delay_ms: 5000
+  phase_finalize_after_ms: 50000
+  contract_clock_tolerance_ms: 1000
+  max_spread: 0.10
+  max_markout_lag_ms: 5000
+  governance:
+    enabled: true
+    state_path: logs/cross_market_fusion_state_v3.json
+    min_calibration_events: 300
+    min_calibration_hours: 72
+    min_events_per_utc_session: 50
+    min_future_events: 500
+    min_future_windows: 30
+    max_ece: 0.04
+    min_positive_edge_window_ratio: 0.75
+    require_positive_ev_ci_lower: true
+    require_positive_edge_ci_lower: true
+    auto_register_paper: false
+    auto_register_live: false
+  allow_paper: false
+  allow_live: false
+ten_minute_candidate_mining:
+  enabled: true
+  feature_version: ten-minute-context-v4-anchor
+  state_path: logs/ten_minute_candidate_validation_v6.json
+  report_template: artifacts/research_runs/ten_minute_candidates/ten_minute_candidates_v6_{timestamp}.json
+  calibration_min_events: 600
+  calibration_min_span_hours: 120
+  calibration_min_events_per_session: 120
+  fair_model_path: logs/ten_minute_fair_model_v3.json
+  model_validation_min_events: 144
+  model_validation_max_ece: 0.04
+  model_validation_min_actionable_events: 36
+  drift_window_count: 3
+  drift_watch_psi: 0.10
+  drift_block_psi: 0.25
+  max_interaction_order: 2
+  max_candidates_per_window: 50000
+  min_samples_per_window: 3
+  min_window_sample_coverage_ratio: 1.0
+  max_active_candidates: 20
+  max_active_contexts_per_family: 2
+  max_fdr_q: 0.10
+  auto_register_paper: false
+  auto_register_live: false
+  nomination:
+    min_windows: 3
+    min_blocks: 20
+    min_samples: 50
+    min_positive_ev_window_ratio: 0.5
+    min_positive_edge_window_ratio: 0.6666666667
+    min_fdr_pass_window_ratio: 0.5
+    min_condition_ev_r: 0.0
+    min_edge_vs_baseline_r: 0.0
+    require_positive_ci_lower: false
+  review:
+    min_windows: 30
+    min_blocks: 200
+    min_samples: 500
+    min_positive_ev_window_ratio: 0.7
+    min_positive_edge_window_ratio: 0.75
+    min_fdr_pass_window_ratio: 0.7
+    min_condition_ev_r: 0.08
+    min_edge_vs_baseline_r: 0.1
+    require_positive_ci_lower: true
+  rejection:
+    enabled: true
+    min_observed_windows: 30
+    max_edge_ci_upper_r: 0.0
+    max_edge_vs_baseline_r: 0.0
+    max_positive_edge_window_ratio: 0.25
 microstructure_freeze:
   enabled: true
   state_path: logs/frozen_microstructure_validation_v3.json
@@ -244,8 +325,6 @@ microstructure_freeze:
       vp_10m_position: InsideValueArea
       market_session: US
       volatility_bucket: Low
-      horizon_sec: 600
-      payout_r: 0.8
       frozen_at: 2026-07-22T00:45:00Z
 liquidity:
   depth_speed: 100ms
@@ -285,7 +364,7 @@ health:
 alert:
   decision_log_path: logs/decisions.jsonl
   liquidity_readiness_log_path: logs/liquidity_readiness.jsonl
-  alpha_paper_settlement_csv_path: logs/alpha_paper_settlements_microstructure_v2.csv
+  alpha_paper_settlement_csv_path: logs/alpha_paper_settlements_microstructure_v3.csv
   alpha_event_liquidity_tape_csv_path: logs/alpha_event_liquidity_tape_microstructure_v2.csv
   alpha_event_liquidity_summary_csv_path: logs/alpha_event_liquidity_summary_microstructure_v2.csv
   microstructure_time_windows_csv_path: logs/microstructure_time_windows_v2.csv

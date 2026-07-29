@@ -146,3 +146,7 @@ Best next step:
 - Keep `E3R-LONG-PB-CONFIRM` and `E3R-SHORT-PB-CONFIRM` in research.
 - Paper-test the sub-strategies before any live execution.
 - Prefer short-side paper priority first because split-halves are stronger.
+# Historical Research Notice
+
+This document preserves superseded TP/SL experiments for audit history. The executable TP/SL model
+and commands were removed on 2026-07-22; current research uses fixed 600-second settlement only.

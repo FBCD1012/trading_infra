@@ -6,8 +6,6 @@ cd "$ROOT_DIR"
 
 CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
 CSV_PATH="${CSV_PATH:-logs/alpha_context_markouts_v3.csv}"
-HORIZON_SEC="${HORIZON_SEC:-600}"
-PAYOUT_R="${PAYOUT_R:-0.8}"
 CLUSTER_GAP_SEC="${CLUSTER_GAP_SEC:-5}"
 RECENT_HOURS="${RECENT_HOURS:-6}"
 MIN_SAMPLES="${MIN_SAMPLES:-10}"
@@ -47,8 +45,6 @@ run_report() {
 
     local args=(
         --path "$CSV_PATH"
-        --horizon-sec "$HORIZON_SEC"
-        --payout-r "$PAYOUT_R"
         --cluster-gap-sec "$CLUSTER_GAP_SEC"
         --recent-hours "$RECENT_HOURS"
         --min-samples "$MIN_SAMPLES"

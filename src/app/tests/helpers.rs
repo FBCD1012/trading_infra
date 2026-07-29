@@ -87,6 +87,8 @@ pub(super) fn isolated_test_config(test_name: &str) -> Config {
         output("artifacts/research_runs/microstructure_edge_{timestamp}.json");
     config.research_outputs.three_state_backtest_report_template =
         output("artifacts/research_runs/three_state_backtest_{timestamp}.json.gz");
+    config.research_outputs.ten_minute_pricing_report_template =
+        output("artifacts/research_runs/ten_minute_pricing_{timestamp}.json.gz");
     config.research_outputs.forward_edge_report_template = output(
         "artifacts/research_runs/microstructure_edge_forward_{window_start}_{window_end}.json",
     );
@@ -98,7 +100,7 @@ pub(super) fn isolated_test_config(test_name: &str) -> Config {
     config.alert.alpha_shadow_log_path = output("logs/alpha_shadow.jsonl");
     config.alert.alpha_context_markouts_csv_path = output("logs/alpha_context_markouts_v3.csv");
     config.alert.alpha_paper_settlement_csv_path =
-        output("logs/alpha_paper_settlements_microstructure_v2.csv");
+        output("logs/alpha_paper_settlements_microstructure_v3.csv");
     config.alert.alpha_event_liquidity_tape_csv_path =
         output("logs/alpha_event_liquidity_tape_microstructure_v2.csv");
     config.alert.alpha_event_liquidity_summary_csv_path =
@@ -118,6 +120,12 @@ pub(super) fn isolated_test_config(test_name: &str) -> Config {
         output("logs/cross_market_probability_pending_v1.json");
     config.polymarket.latest_quotes_path = output("logs/polymarket_probability_quotes_v1.json");
     config.polymarket.resolved_assets_path = output("logs/polymarket_probability_assets_v1.json");
+    config.ten_minute_pricing.samples_path = output("logs/ten_minute_pricing_samples_v1.csv");
+    config.ten_minute_pricing.markouts_path = output("logs/ten_minute_pricing_markouts_v1.csv");
+    config.ten_minute_pricing.pending_path = output("logs/ten_minute_pricing_pending_v1.json");
+    config.poly_two_leg_research.samples_path = output("logs/poly_two_leg_samples_v2.csv");
+    config.poly_two_leg_research.markouts_path = output("logs/poly_two_leg_markouts_v2.csv");
+    config.poly_two_leg_research.pending_path = output("logs/poly_two_leg_pending_v2.json");
     config
 }
 
@@ -383,6 +391,10 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         super::super::polymarket_context::PolymarketResearchContextCollector::new(&config);
     let cross_market_probability =
         super::super::cross_market_probability::CrossMarketProbabilityCollector::new(&config);
+    let ten_minute_pricing =
+        super::super::ten_minute_pricing::TenMinutePricingCollector::new(&config);
+    let poly_two_leg_samples =
+        super::super::poly_two_leg_samples::PolyTwoLegSampleCollector::new(&config);
     App {
         runtime_recorder,
         config,
@@ -414,6 +426,8 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         microstructure_sample_collector,
         polymarket_research_context,
         cross_market_probability,
+        ten_minute_pricing,
+        poly_two_leg_samples,
         alpha_paper_settled: 0,
         alpha_paper_wins: 0,
         latest_estimated_liquidation_map: None,
@@ -505,9 +519,6 @@ pub(super) fn test_alpha_decision(
             expectancy_grade: crate::alpha::AlphaExpectancyGrade::S,
             win_rate: 0.71,
             expectancy_r: 0.30,
-            risk_bps: 13.0,
-            payout_r: 0.8,
-            max_hold_minutes: 10,
             min_liquidity_score: 60,
             matched: true,
             reasons: vec!["test alpha".to_string()],

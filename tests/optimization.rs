@@ -122,8 +122,6 @@ fn optimizer_keeps_groups_with_positive_payout_expectancy() {
     let optimized = optimize_report(
         &report,
         OptimizationConfig {
-            horizon_minutes: 10,
-            payout_odds: 0.8,
             min_samples: 5,
             min_net_win_rate: 0.56,
             min_payout_expectancy: 0.0,
@@ -184,8 +182,6 @@ fn optimizer_reports_scan_minute_groups_for_timing_tuning() {
     let optimized = optimize_report(
         &report,
         OptimizationConfig {
-            horizon_minutes: 10,
-            payout_odds: 0.8,
             min_samples: 1,
             min_net_win_rate: 0.56,
             min_payout_expectancy: 0.0,
@@ -244,8 +240,6 @@ fn optimizer_reports_quality_buckets_and_alpha_candidate_groups() {
     let optimized = optimize_report(
         &report,
         OptimizationConfig {
-            horizon_minutes: 10,
-            payout_odds: 0.8,
             min_samples: 1,
             min_net_win_rate: 0.65,
             min_payout_expectancy: 0.0,
@@ -313,8 +307,6 @@ fn optimizer_reports_session_volatility_distance_and_confirmation_groups() {
     let optimized = optimize_report(
         &report,
         OptimizationConfig {
-            horizon_minutes: 10,
-            payout_odds: 0.8,
             min_samples: 1,
             min_net_win_rate: 0.65,
             min_payout_expectancy: 0.0,

@@ -702,6 +702,28 @@ fn gamma_event_maps_up_down_tokens_and_contract_clock() {
 }
 
 #[test]
+fn gamma_directional_event_rejects_clock_horizon_mismatch() {
+    let raw = r#"{
+            "slug":"btc-updown-5m-1784257500",
+            "active":true,
+            "closed":false,
+            "startTime":"2026-07-17T03:05:00Z",
+            "endDate":"2026-07-17T03:11:00Z",
+            "markets":[{
+                "outcomes":"[\"Up\", \"Down\"]",
+                "clobTokenIds":"[\"up-token\", \"down-token\"]",
+                "eventStartTime":"2026-07-17T03:05:00Z",
+                "endDate":"2026-07-17T03:11:00Z"
+            }]
+        }"#;
+
+    let error = super::parse_gamma_event_assets(raw, 300)
+        .expect_err("six minute metadata must not masquerade as a five minute contract");
+
+    assert!(error.to_string().contains("horizon mismatch"));
+}
+
+#[test]
 fn target_terminal_market_keeps_strike_type_and_yes_no_pair() {
     let raw = r#"{
             "events":[{

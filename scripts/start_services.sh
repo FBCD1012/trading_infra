@@ -217,7 +217,7 @@ paper_settlement_csv_path() {
   if [[ -n "$configured" ]]; then
     echo "$configured"
   else
-    echo "logs/alpha_paper_settlements_microstructure_v2.csv"
+    echo "logs/alpha_paper_settlements_microstructure_v3.csv"
   fi
 }
 

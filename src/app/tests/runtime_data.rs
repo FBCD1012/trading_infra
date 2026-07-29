@@ -63,6 +63,24 @@ fn initialize_live_window_uses_futures_seed_when_available() {
 }
 
 #[test]
+fn initialize_live_window_does_not_reuse_a_prior_event_open() {
+    let config = Config::default();
+    let mut buffer = RollingBuffer::new(10);
+    buffer.push(candle(0, 100.0, 101.0));
+    buffer.push(candle(11 * 60_000, 110.0, 111.0));
+    let now = Utc
+        .timestamp_millis_opt(12 * 60_000)
+        .single()
+        .expect("valid ts");
+
+    let (live_window, warming_up) = initialize_live_window(&config, &buffer, now);
+
+    assert!(warming_up);
+    assert_eq!(live_window.current_price, 111.0);
+    assert_eq!(live_window.window_open, 0.0);
+}
+
+#[test]
 fn initialize_live_window_falls_back_when_seed_is_empty() {
     let config = Config::default();
     let buffer = RollingBuffer::new(10);

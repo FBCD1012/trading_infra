@@ -68,7 +68,7 @@ impl App {
                 format_stream_urls_for_log(&spot_urls),
                 self.config.dry_run,
                 self.config.alpha.evaluation_interval_ms,
-                self.config.event_window.length
+                crate::event_contract::EVENT_WINDOW_MINUTES
             );
         }
         tokio::spawn({
@@ -123,7 +123,6 @@ impl App {
                         );
                     }
                     self.maybe_scan_with_snapshot(Some(snapshot)).await?;
-                    self.settle_due_alpha_paper_samples()?;
                     self.alpha_event_tape.flush_completed(Utc::now());
                 }
                 _ = oi_interval.tick() => {

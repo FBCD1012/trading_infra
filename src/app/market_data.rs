@@ -37,17 +37,23 @@ fn realtime_alpha_bucket_ms(config: &Config) -> i64 {
 }
 
 pub(super) fn initialize_live_window(
-    config: &Config,
+    _config: &Config,
     futures_1m: &RollingBuffer<Candle>,
     now: DateTime<Utc>,
 ) -> (LiveWindowState, bool) {
     if let Some(last_candle) = futures_1m.last().cloned() {
+        let window_start_ms = now
+            .timestamp_millis()
+            .div_euclid(crate::event_contract::SETTLEMENT_HORIZON_SECS as i64 * 1_000)
+            * crate::event_contract::SETTLEMENT_HORIZON_SECS as i64
+            * 1_000;
         let window_open = futures_1m
             .iter()
             .rev()
-            .find(|c| ((c.open_time / 60_000) % config.event_window.length as i64) == 0)
+            .find(|candle| candle.open_time == window_start_ms)
             .map(|c| c.open)
-            .unwrap_or(last_candle.open);
+            .unwrap_or(0.0);
+        let anchor_ready = window_open.is_finite() && window_open > 0.0;
         (
             LiveWindowState {
                 window_open,
@@ -58,13 +64,13 @@ pub(super) fn initialize_live_window(
                     last_candle.close / window_open - 1.0
                 },
                 window_cross_count: 0,
-                minute_in_window: now.minute() % config.event_window.length,
+                minute_in_window: now.minute() % crate::event_contract::EVENT_WINDOW_MINUTES,
                 last_update: now,
                 price_last_update: now,
                 price_source: Default::default(),
                 liquidity_last_update: None,
             },
-            false,
+            !anchor_ready,
         )
     } else {
         (
@@ -73,7 +79,7 @@ pub(super) fn initialize_live_window(
                 current_price: 0.0,
                 window_ret: 0.0,
                 window_cross_count: 0,
-                minute_in_window: now.minute() % config.event_window.length,
+                minute_in_window: now.minute() % crate::event_contract::EVENT_WINDOW_MINUTES,
                 last_update: now,
                 price_last_update: now,
                 price_source: Default::default(),
@@ -96,7 +102,6 @@ impl App {
                 self.health.futures_last_update = ts;
                 if event.kline.interval == "1m" {
                     self.update_live_window(&candle, ts);
-                    self.settle_due_alpha_paper_samples()?;
                 }
                 if candle.is_closed {
                     match event.kline.interval.as_str() {
@@ -124,36 +129,99 @@ impl App {
     }
 
     fn update_live_window(&mut self, candle: &Candle, ts: chrono::DateTime<Utc>) {
-        let minute_in_window = ts.minute() % self.config.event_window.length;
-        if minute_in_window == 0 {
-            self.live_window.window_open = candle.open;
-            self.live_window.window_cross_count = 0;
-        }
-        let previous_price = self.live_window.current_price;
-        self.live_window.current_price = candle.close;
-        self.live_window.minute_in_window = minute_in_window;
-        self.live_window.last_update = ts;
-        self.live_window.price_last_update = ts;
-        self.live_window.price_source = if candle.is_closed {
-            CurrentPriceSource::ContinuousKlineClosedClose
-        } else {
-            CurrentPriceSource::ContinuousKlineLiveClose
-        };
-        self.live_window.window_ret = if self.live_window.window_open.abs() <= f64::EPSILON {
-            0.0
-        } else {
-            candle.close / self.live_window.window_open - 1.0
-        };
-        if (previous_price < self.live_window.window_open
-            && candle.close >= self.live_window.window_open)
-            || (previous_price > self.live_window.window_open
-                && candle.close <= self.live_window.window_open)
-        {
-            self.live_window.window_cross_count += 1;
-        }
+        update_live_window_from_candle(&mut self.live_window, candle, ts);
     }
 
     pub(super) fn current_warmup_status(&self) -> WarmupStatus {
         WarmupStatus::from_lengths(&self.config, self.futures_1m.len(), self.spot_1m.len())
+    }
+}
+
+fn update_live_window_from_candle(
+    live_window: &mut LiveWindowState,
+    candle: &Candle,
+    ts: chrono::DateTime<Utc>,
+) {
+    let event_window_ms = crate::event_contract::SETTLEMENT_HORIZON_SECS as i64 * 1_000;
+    let current_window_start_ms =
+        ts.timestamp_millis().div_euclid(event_window_ms) * event_window_ms;
+    let previous_window_start_ms = live_window
+        .last_update
+        .timestamp_millis()
+        .div_euclid(event_window_ms)
+        * event_window_ms;
+    let candle_contains_anchor = candle.open_time == current_window_start_ms;
+    if current_window_start_ms != previous_window_start_ms {
+        live_window.window_open = if candle_contains_anchor {
+            candle.open
+        } else {
+            0.0
+        };
+        live_window.window_cross_count = 0;
+    } else if live_window.window_open <= 0.0 && candle_contains_anchor {
+        live_window.window_open = candle.open;
+    }
+
+    let previous_price = live_window.current_price;
+    live_window.current_price = candle.close;
+    live_window.minute_in_window = ts.minute() % crate::event_contract::EVENT_WINDOW_MINUTES;
+    live_window.last_update = ts;
+    live_window.price_last_update = ts;
+    live_window.price_source = if candle.is_closed {
+        CurrentPriceSource::ContinuousKlineClosedClose
+    } else {
+        CurrentPriceSource::ContinuousKlineLiveClose
+    };
+    live_window.window_ret = if live_window.window_open <= 0.0 {
+        0.0
+    } else {
+        candle.close / live_window.window_open - 1.0
+    };
+    if live_window.window_open > 0.0
+        && ((previous_price < live_window.window_open && candle.close >= live_window.window_open)
+            || (previous_price > live_window.window_open
+                && candle.close <= live_window.window_open))
+    {
+        live_window.window_cross_count += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{DateTime, Utc};
+
+    use super::update_live_window_from_candle;
+    use crate::types::{Candle, LiveWindowState};
+
+    #[test]
+    fn crossing_event_without_m0_candle_invalidates_old_anchor() {
+        let previous = DateTime::from_timestamp_millis(599_000).expect("previous time");
+        let mut live = LiveWindowState {
+            window_open: 100.0,
+            current_price: 100.0,
+            window_ret: 0.0,
+            window_cross_count: 2,
+            minute_in_window: 9,
+            last_update: previous,
+            price_last_update: previous,
+            price_source: Default::default(),
+            liquidity_last_update: None,
+        };
+        let candle = Candle {
+            open_time: 660_000,
+            close_time: 720_000,
+            open: 101.0,
+            high: 102.0,
+            low: 100.0,
+            close: 101.5,
+            volume: 1.0,
+            is_closed: false,
+        };
+        let now = DateTime::<Utc>::from_timestamp_millis(660_100).expect("current time");
+
+        update_live_window_from_candle(&mut live, &candle, now);
+
+        assert_eq!(live.window_open, 0.0);
+        assert_eq!(live.window_cross_count, 0);
     }
 }

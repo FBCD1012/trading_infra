@@ -232,11 +232,11 @@ signal.
 Parallel migration uses dedicated versioned files:
 
 ```text
-logs/poly_two_leg_samples_v1.csv
-logs/poly_two_leg_markouts_v1.csv
-logs/poly_two_leg_pending_v1.json
-logs/poly_markov_model_v1.json
-logs/cross_market_fusion_model_v1.json
+logs/poly_two_leg_samples_v2.csv
+logs/poly_two_leg_markouts_v2.csv
+logs/poly_two_leg_pending_v2.json
+logs/poly_markov_model_v2.json
+logs/cross_market_fusion_model_v2.json
 artifacts/research_runs/poly_two_leg_*.json.gz
 artifacts/research_runs/cross_market_fusion_*.json.gz
 ```

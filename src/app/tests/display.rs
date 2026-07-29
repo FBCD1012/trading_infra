@@ -46,7 +46,7 @@ fn alpha_signal_panel_marks_blocked_alpha_as_candidate() {
 
     assert!(text.starts_with("+-- [候选信号]"));
     assert!(text.contains("策略=R2S-HQ | 方向=偏空 | 执行=NO"));
-    assert!(text.contains("EV=+0.300R | 评分=92 | 盘口确认=未通过"));
+    assert!(text.contains("参考先验EV=+0.300R | 研究排序=92 | 盘口确认=未通过"));
     assert!(text.contains("卡点=waiting for alpha liquidity confirmation"));
 }
 
@@ -293,7 +293,6 @@ fn quiet_startup_summary_uses_alpha_layers_without_legacy_seed_or_scan_language(
     app.config.alpha.paper = vec![crate::alpha::AlphaRuleId::R2sStFar.label().to_string()];
     app.config.alpha.research = vec![crate::alpha::AlphaRuleId::E3rShort.label().to_string()];
     app.config.cross_market_probability.enabled = true;
-    app.config.cross_market_probability.horizon_secs = 600;
 
     let text = format_quiet_startup_summary(&app);
 
@@ -302,6 +301,7 @@ fn quiet_startup_summary_uses_alpha_layers_without_legacy_seed_or_scan_language(
     assert!(text.contains("Paper=R2S-ST-FAR"));
     assert!(text.contains("Research=1"));
     assert!(text.contains("XPA-10M=Research/600s"));
+    assert!(text.contains("TMP-10M=Research/aligned"));
     assert!(!text.contains("启动历史种子"));
     assert!(!text.contains("样本参考"));
     assert!(!text.contains("扫描点"));
@@ -344,9 +344,6 @@ fn realtime_display_emits_live_alpha_candidates_and_throttles_same_minute() {
             expectancy_grade: crate::alpha::AlphaExpectancyGrade::B,
             win_rate: 0.66,
             expectancy_r: 0.19,
-            risk_bps: 12.0,
-            payout_r: 0.8,
-            max_hold_minutes: 10,
             min_liquidity_score: 60,
             matched: true,
             reasons: vec!["test b alpha".to_string()],
@@ -390,14 +387,34 @@ fn realtime_display_emits_live_alpha_candidates_and_throttles_same_minute() {
     assert!(alpha_text.contains("CUSUM向上"));
     assert!(alpha_text.contains("时间\n  捕获="));
     assert!(alpha_text.contains("延迟 捕获→确认="));
-    assert!(alpha_text.contains("质量=S(92/100)"));
-    assert!(alpha_text.contains("期望=+0.300R"));
+    assert!(alpha_text.contains("参考等级=S | 研究排序=92"));
+    assert!(alpha_text.contains("参考先验EV=+0.300R"));
     assert!(alpha_text.contains("执行\n  false"));
-    assert!(alpha_text.contains("位置\n"));
+    assert!(alpha_text.contains("事件合约\n"));
     assert!(alpha_text.contains("盘口诊断=无快照"));
     assert!(!alpha_text.contains("实时胜率"));
     assert!(!alpha_text.contains("回测基准"));
     assert!(!alpha_text.contains("原因："));
+}
+
+#[test]
+fn event_contract_alpha_display_uses_fixed_expiry_without_tp_sl() {
+    let mut decision = b_grade_decision();
+    let mut alpha = test_alpha_decision(MarketDirection::Short, true, Vec::new());
+    alpha.plan = Some(crate::alpha::AlphaPositionPlan {
+        entry_price: 63_000.0,
+        entry_zone_low: 62_998.0,
+        entry_zone_high: 63_002.0,
+    });
+    decision.alpha_decision = Some(alpha);
+
+    let text = format_scan_decision_cn(&decision);
+
+    assert!(text.contains("固定结算=10m"));
+    assert!(text.contains("参考先验EV="));
+    assert!(text.contains("研究排序="));
+    assert!(!text.contains("止损="));
+    assert!(!text.contains("目标="));
 }
 
 #[test]

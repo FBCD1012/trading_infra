@@ -332,3 +332,7 @@ R2L-HQ-PB-DEEP: risk=13bps, hold=10m to 30m
 3. Keep live execution disabled until shadow mode has enough samples.
 
    These are now real candidate rules, but still research-stage rules.
+# Historical Research Notice
+
+This document preserves superseded TP/SL experiments for audit history. The executable TP/SL model
+and commands were removed on 2026-07-22; current research uses fixed 600-second settlement only.

@@ -40,10 +40,10 @@ fn paper_csv_loader_uses_realized_event_contract_r() {
     std::fs::write(
         &path,
         concat!(
-            "signal_time,alpha,return_bps,risk_bps,outcome,event_result_r,win\n",
-            "10:00:00,R2S-HQ,8.0,10.0,WIN,0.8,true\n",
-            "10:10:00,R2S-HQ,-10.0,10.0,LOSS,-1.0,false\n",
-            "10:20:00,R2S-ST-FAR,\"4.0\",8.0,WIN,0.8,true\n",
+            "signal_time,alpha,return_bps,outcome,event_result_r,win\n",
+            "10:00:00,R2S-HQ,8.0,WIN,9.0,true\n",
+            "10:10:00,R2S-HQ,-10.0,LOSS,-1.0,false\n",
+            "10:20:00,R2S-ST-FAR,\"4.0\",WIN,0.8,true\n",
         ),
     )
     .expect("write paper csv");
@@ -62,18 +62,18 @@ fn paper_csv_loader_uses_realized_event_contract_r() {
 }
 
 #[test]
-fn paper_csv_loader_reads_mfe_mae_and_filters_extreme_contaminated_returns() {
+fn paper_csv_loader_excludes_late_invalid_settlements() {
     let path = std::env::temp_dir().join(format!(
-        "paper_risk_mfe_{}_{}.csv",
+        "paper_risk_late_{}_{}.csv",
         std::process::id(),
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
     ));
     std::fs::write(
         &path,
         concat!(
-            "signal_time,settle_time,alpha,direction,scan_minute,return_bps,risk_bps,mfe_r,mae_r,win,liquidity_summary\n",
-            "10:00:00,10:10:00,R2S-HQ,偏空,3,8.0,10.0,1.2,-0.4,true,\"cvd=Down depth=SellStrengthening VP=10m:位置=价值区内\"\n",
-            "10:20:00,10:30:00,R2S-HQ,偏空,4,414.0,8.0,52.0,-1.0,true,\"cvd=Down depth=SellStrengthening\"\n",
+            "signal_time,alpha,return_bps,outcome,event_result_r,win,timely\n",
+            "10:00:00,R2S-HQ,8.0,WIN,0.8,true,true\n",
+            "10:10:00,R2S-HQ,-12.0,INVALID_LATE,,,false\n",
         ),
     )
     .expect("write paper csv");
@@ -82,7 +82,35 @@ fn paper_csv_loader_reads_mfe_mae_and_filters_extreme_contaminated_returns() {
 
     assert_eq!(
         outcomes,
-        vec![StrategyOutcome::new("R2S-HQ", 0.8, 1.2, -0.4)]
+        vec![StrategyOutcome::new("R2S-HQ", 0.8, 0.0, 0.0)]
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn paper_csv_loader_reads_mfe_mae_bps_with_fixed_event_results() {
+    let path = std::env::temp_dir().join(format!(
+        "paper_risk_mfe_{}_{}.csv",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    std::fs::write(
+        &path,
+        concat!(
+            "signal_time,settle_time,alpha,direction,scan_minute,return_bps,mfe_bps,mae_bps,outcome,event_result_r,win,liquidity_summary\n",
+            "10:00:00,10:10:00,R2S-HQ,偏空,3,8.0,12.0,-4.0,WIN,0.8,true,\"cvd=Down depth=SellStrengthening VP=10m:位置=价值区内\"\n",
+            "10:20:00,10:30:00,R2S-HQ,偏空,4,-14.0,5.0,-18.0,LOSS,-1.0,false,\"cvd=Down depth=SellStrengthening\"\n",
+        ),
+    )
+    .expect("write paper csv");
+
+    let outcomes = load_paper_outcomes_from_csv(&path).expect("load paper csv");
+
+    assert_eq!(outcomes.len(), 2);
+    assert_eq!(outcomes[0], StrategyOutcome::new("R2S-HQ", 0.8, 12.0, -4.0));
+    assert_eq!(
+        outcomes[1],
+        StrategyOutcome::new("R2S-HQ", -1.0, 5.0, -18.0)
     );
     let _ = std::fs::remove_file(path);
 }
@@ -144,10 +172,10 @@ fn r2s_hq_diagnostic_report_groups_by_minute_and_liquidity_context() {
     std::fs::write(
         &path,
         concat!(
-            "signal_time,settle_time,alpha,direction,market_regime_label,market_regime_confidence,market_regime_direction,scan_minute,return_bps,risk_bps,mfe_r,mae_r,outcome,loss_category,liquidity_summary\n",
-            "10:00:00,10:10:00,R2S-HQ,偏空,向下破位,82,偏空,3,8.0,10.0,1.2,-0.2,WIN,-,\"cvd=Down depth=SellStrengthening liquidation=支持偏空 VP=10m:位置=价值区内\"\n",
-            "10:20:00,10:30:00,R2S-HQ,偏空,下跌趋势,74,偏空,3,-10.0,10.0,0.1,-1.0,LOSS,追尾,\"cvd=Down depth=Mixed liquidation=中性 VP=10m:位置=价值区下方\"\n",
-            "10:40:00,10:50:00,R2S-ST-FAR,偏空,向下破位,80,偏空,3,8.0,10.0,0.8,-0.1,WIN,-,\"cvd=Down depth=SellStrengthening\"\n",
+            "signal_time,settle_time,alpha,direction,market_regime_label,market_regime_confidence,market_regime_direction,scan_minute,return_bps,mfe_bps,mae_bps,outcome,event_result_r,loss_category,liquidity_summary\n",
+            "10:00:00,10:10:00,R2S-HQ,偏空,向下破位,82,偏空,3,8.0,12.0,-2.0,WIN,0.8,-,\"cvd=Down depth=SellStrengthening liquidation=支持偏空 VP=10m:位置=价值区内\"\n",
+            "10:20:00,10:30:00,R2S-HQ,偏空,下跌趋势,74,偏空,3,-10.0,1.0,-10.0,LOSS,-1.0,追尾,\"cvd=Down depth=Mixed liquidation=中性 VP=10m:位置=价值区下方\"\n",
+            "10:40:00,10:50:00,R2S-ST-FAR,偏空,向下破位,80,偏空,3,8.0,8.0,-1.0,WIN,0.8,-,\"cvd=Down depth=SellStrengthening\"\n",
         ),
     )
     .expect("write paper csv");
@@ -186,8 +214,8 @@ fn risk_metrics_report_expectancy_streak_drawdown_and_profit_factor() {
     assert_eq!(metrics.max_losing_streak, 2);
     assert!((metrics.max_drawdown_r - 2.0).abs() < 1e-9);
     assert!((metrics.profit_factor - 0.8).abs() < 1e-9);
-    assert!((metrics.mean_mfe_r - 0.5).abs() < 1e-9);
-    assert!((metrics.mean_mae_r + 0.625).abs() < 1e-9);
+    assert!((metrics.mean_mfe_bps - 0.5).abs() < 1e-9);
+    assert!((metrics.mean_mae_bps + 0.625).abs() < 1e-9);
 }
 
 #[test]

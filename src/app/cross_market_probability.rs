@@ -19,7 +19,7 @@ use crate::{
         estimate_fair_probability, evaluate_cross_market_probability,
     },
     config::{Config, PolymarketAssetConfig, PolymarketContractKind, PolymarketSignalDirection},
-    event_contract::{EventContractPayoff, EventOutcome},
+    event_contract::{EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_SECS},
     liquidity::domain::types::{
         CvdTrend, DepthPressure, MultiWindowFlowState, VolumeProfilePosition,
     },
@@ -28,12 +28,12 @@ use crate::{
 };
 
 use super::{
-    csv_writer::{CsvHeaderPolicy, append_csv_row},
+    csv_writer::{CsvHeaderPolicy, append_csv_row, prepare_csv_header},
     polymarket_probability::{LatestQuoteSnapshotV1, LatestQuoteV1, ResolvedAssetsSnapshotV1},
 };
 
-const SIGNAL_SCHEMA: &str = "cross_market_probability.v1";
-const SIGNAL_HEADER: &str = "schema_version,signal_id,event_cluster_id,signal_time,target_markout_time,actual_markout_time,lag_ms,timely,horizon_sec,alpha_rule_id,alpha_direction,state,action,research_direction,entry_price,settle_price,up_win,guidance_win,event_result_r,raw_market_up_probability,calibrated_market_up_probability,market_calibration_samples,fair_up_probability,fair_samples,fair_backoff,edge,expectancy_r,flow_state,cvd_trend,depth_pressure,vp_position,market_regime,execution_grade,terminal_target_count,touch_target_count,terminal_ladder_monotone,nearest_upper_target_probability,nearest_lower_target_probability,blockers";
+const SIGNAL_SCHEMA: &str = "cross_market_probability.v2";
+const SIGNAL_HEADER: &str = "schema_version,signal_id,event_cluster_id,signal_time,target_markout_time,actual_markout_time,settlement_price_source,settlement_price_protocol,lag_ms,timely,outcome,horizon_sec,alpha_rule_id,alpha_direction,state,action,research_direction,entry_price,settle_price,up_win,guidance_win,event_result_r,raw_market_up_probability,calibrated_market_up_probability,market_calibration_samples,fair_up_probability,fair_samples,fair_backoff,edge,expectancy_r,flow_state,cvd_trend,depth_pressure,vp_position,market_regime,execution_grade,terminal_target_count,touch_target_count,terminal_ladder_monotone,nearest_upper_target_probability,nearest_lower_target_probability,blockers";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PendingGuidanceSample {
@@ -90,17 +90,33 @@ impl CrossMarketProbabilityCollector {
     pub(super) fn new(config: &Config) -> Self {
         let settings = config.cross_market_probability.clone();
         let signals_path = PathBuf::from(&settings.signals_csv_path);
+        let settled_ids_before_rotation =
+            super::settlement_reconciliation::load_csv_ids(&signals_path, "event_cluster_id")
+                .unwrap_or_else(|error| {
+                    warn!(
+                        "failed to read XPA-10M settlement ids before schema rotation: {error:#}"
+                    );
+                    HashSet::new()
+                });
+        if let Err(error) = prepare_csv_header(
+            &signals_path,
+            SIGNAL_HEADER,
+            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+        ) {
+            warn!("failed to prepare XPA-10M signal CSV: {error:#}");
+        }
         let pending_path = PathBuf::from(&settings.pending_path);
         let mut pending: VecDeque<PendingGuidanceSample> = load_json_or_default(&pending_path)
             .unwrap_or_else(|error| {
                 warn!("failed to restore XPA-10M pending samples: {error:#}");
                 VecDeque::new()
             });
-        let (mut settled_fair, consensus_history, settled_clusters) =
+        let (mut settled_fair, consensus_history, mut settled_clusters) =
             load_cross_market_history(&signals_path).unwrap_or_else(|error| {
                 warn!("failed to restore XPA-10M settled history: {error:#}");
                 (Vec::new(), Vec::new(), HashSet::new())
             });
+        settled_clusters.extend(settled_ids_before_rotation);
         let restored_pending = pending.len();
         pending.retain(|sample| !settled_clusters.contains(&sample.event_cluster_id));
         if pending.len() != restored_pending {
@@ -163,7 +179,7 @@ impl CrossMarketProbabilityCollector {
         if !is_independent_signal(
             self.latest_registered_signal_ts_ms,
             signal_ts_ms,
-            self.config.horizon_secs,
+            SETTLEMENT_HORIZON_SECS,
         ) {
             return None;
         }
@@ -245,7 +261,7 @@ impl CrossMarketProbabilityCollector {
             signal_id,
             event_cluster_id: event_cluster_id.clone(),
             signal_ts_ms,
-            horizon_secs: self.config.horizon_secs,
+            horizon_secs: SETTLEMENT_HORIZON_SECS,
             alpha_rule_id,
             alpha_direction,
             research_direction,
@@ -292,15 +308,30 @@ impl CrossMarketProbabilityCollector {
         })
     }
 
-    pub(super) fn observe_snapshot(
+    pub(super) fn observe_agg_trades(
         &mut self,
-        snapshot: &crate::liquidity::service::contracts::LiquidityApiSnapshotV1,
+        trades: &[crate::liquidity::service::contracts::AggTradeSnapshot],
     ) -> Vec<String> {
+        let mut ordered = trades
+            .iter()
+            .filter(|trade| trade.price.is_finite() && trade.price > 0.0)
+            .collect::<Vec<_>>();
+        ordered.sort_by(|left, right| {
+            left.ts
+                .cmp(&right.ts)
+                .then_with(|| left.aggregate_trade_id.cmp(&right.aggregate_trade_id))
+        });
+        let mut messages = Vec::new();
+        for trade in ordered {
+            messages.extend(self.observe_price(trade.ts.timestamp_millis(), trade.price));
+        }
+        messages
+    }
+
+    fn observe_price(&mut self, now_ms: i64, settle_price: f64) -> Vec<String> {
         if !self.enabled || self.pending.is_empty() {
             return Vec::new();
         }
-        let now_ms = snapshot.generated_at.timestamp_millis();
-        let settle_price = snapshot.snapshot.liquidity_map.current_price;
         if settle_price <= 0.0 {
             return Vec::new();
         }
@@ -332,7 +363,7 @@ impl CrossMarketProbabilityCollector {
                 continue;
             }
             changed = true;
-            if settlement.timely {
+            if settlement.timely && settlement.outcome != EventOutcome::Flat {
                 self.consensus_history
                     .push(ConsensusCalibrationObservation {
                         event_cluster_id: sample.event_cluster_id.clone(),
@@ -396,8 +427,11 @@ impl CrossMarketProbabilityCollector {
             format_time_ms(sample.signal_ts_ms),
             format_time_ms(settlement.target_markout_ts_ms),
             format_time_ms(settlement.actual_markout_ts_ms),
+            "AggTradeLast".to_string(),
+            crate::event_contract::SETTLEMENT_PRICE_PROTOCOL.to_string(),
             settlement.lag_ms.to_string(),
             settlement.timely.to_string(),
+            outcome_label(settlement.outcome).to_string(),
             sample.horizon_secs.to_string(),
             sample.alpha_rule_id.clone(),
             format!("{:?}", sample.alpha_direction),
@@ -561,11 +595,14 @@ fn load_alpha_fair_history(path: &Path) -> anyhow::Result<Vec<SettledProbability
     let records = crate::research::alpha_context::load_alpha_context_markouts_csv(path)?;
     Ok(records
         .into_iter()
-        .filter(|record| record.horizon_sec == 600)
+        .filter(|record| record.horizon_sec == SETTLEMENT_HORIZON_SECS)
         .filter_map(|record| {
             let signal_ts_ms = parse_time_ms(&record.sample_time)?;
+            let settlement_horizon_ms = i64::try_from(SETTLEMENT_HORIZON_SECS)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(1_000);
             let settled_ts_ms = signal_ts_ms
-                .saturating_add(600_000)
+                .saturating_add(settlement_horizon_ms)
                 .saturating_add(record.markout_lag_ms.unwrap_or_default().max(0));
             let up_win = if matches!(record.alpha_direction.as_str(), "Long" | "偏多") {
                 record.win
@@ -577,7 +614,7 @@ fn load_alpha_fair_history(path: &Path) -> anyhow::Result<Vec<SettledProbability
             Some(SettledProbabilityObservation {
                 event_cluster_id: format!(
                     "{}:{}",
-                    signal_ts_ms.div_euclid(600_000),
+                    signal_ts_ms.div_euclid(settlement_horizon_ms),
                     record.alpha_rule_id
                 ),
                 signal_ts_ms,
@@ -626,7 +663,13 @@ fn load_cross_market_history(path: &Path) -> anyhow::Result<RestoredHistory> {
                 .and_then(|index| fields.get(*index))
                 .map(String::as_str)
         };
-        if get("schema_version") != Some(SIGNAL_SCHEMA) || get("timely") != Some("true") {
+        if get("schema_version") != Some(SIGNAL_SCHEMA)
+            || get("settlement_price_source") != Some("AggTradeLast")
+            || get("settlement_price_protocol")
+                != Some(crate::event_contract::SETTLEMENT_PRICE_PROTOCOL)
+            || get("timely") != Some("true")
+            || !matches!(get("outcome"), Some("WIN" | "LOSS"))
+        {
             continue;
         }
         let Some((cluster, signal_ts_ms, settled_ts_ms, up_win, raw_probability)) = (|| {
@@ -913,6 +956,7 @@ struct GuidanceSettlement {
     actual_markout_ts_ms: i64,
     lag_ms: i64,
     timely: bool,
+    outcome: EventOutcome,
     up_win: bool,
     guidance_win: bool,
     event_result_r: f64,
@@ -953,24 +997,28 @@ fn classify_guidance_settlement(
     let lag_ms = actual_markout_ts_ms
         .saturating_sub(target_markout_ts_ms)
         .max(0);
-    let up_win = settle_price > entry_price;
-    let guidance_win = match direction {
-        MarketDirection::Long => settle_price > entry_price,
-        MarketDirection::Short => settle_price < entry_price,
-        MarketDirection::Range => false,
-    };
+    let up_outcome = crate::event_contract::up_contract_outcome(entry_price, settle_price);
+    let directional_outcome =
+        crate::event_contract::directional_outcome(direction, entry_price, settle_price);
+    let up_win = up_outcome == EventOutcome::Win;
+    let guidance_win = directional_outcome == EventOutcome::Win;
     GuidanceSettlement {
         target_markout_ts_ms,
         actual_markout_ts_ms,
         lag_ms,
         timely: actual_markout_ts_ms >= target_markout_ts_ms && lag_ms <= max_lag_ms.max(0),
+        outcome: up_outcome,
         up_win,
         guidance_win,
-        event_result_r: EventContractPayoff::standard().realized_r(if guidance_win {
-            EventOutcome::Win
-        } else {
-            EventOutcome::Loss
-        }),
+        event_result_r: EventContractPayoff::standard().realized_r(directional_outcome),
+    }
+}
+
+fn outcome_label(outcome: EventOutcome) -> &'static str {
+    match outcome {
+        EventOutcome::Win => "WIN",
+        EventOutcome::Loss => "LOSS",
+        EventOutcome::Flat => "FLAT",
     }
 }
 
@@ -985,7 +1033,8 @@ mod tests {
     use super::{
         build_directional_quotes, build_order_book_evidence, build_target_points,
         classify_guidance_settlement, format_guidance, format_settlement_message,
-        is_independent_signal, latest_quote_as_of, load_json_or_default, persist_json_atomic,
+        is_independent_signal, latest_quote_as_of, load_cross_market_history, load_json_or_default,
+        persist_json_atomic,
     };
     use crate::app::polymarket_probability::{LatestQuoteSnapshotV1, LatestQuoteV1};
 
@@ -1012,6 +1061,35 @@ mod tests {
             ready: true,
             backoff_level: "exact".into(),
         }
+    }
+
+    #[test]
+    fn restored_calibration_history_excludes_flat_and_non_strict_settlements() {
+        let path = std::env::temp_dir().join(format!(
+            "xpa-history-{}-{}.csv",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let header = "schema_version,event_cluster_id,signal_time,actual_markout_time,settlement_price_source,settlement_price_protocol,timely,outcome,up_win,raw_market_up_probability,alpha_rule_id,flow_state,cvd_trend,depth_pressure,vp_position,market_regime";
+        std::fs::write(
+            &path,
+            format!(
+                "{header}\n\
+                 cross_market_probability.v2,win,2026-07-29T00:00:00Z,2026-07-29T00:10:00Z,AggTradeLast,first-post-boundary-agg-trade.v1,true,WIN,true,0.7,XPA,ImpulseOnly,Up,BidStrengthening,InsideValueArea,Trend\n\
+                 cross_market_probability.v2,flat,2026-07-29T00:10:00Z,2026-07-29T00:20:00Z,AggTradeLast,first-post-boundary-agg-trade.v1,true,FLAT,false,0.5,XPA,ImpulseOnly,Mixed,Mixed,InsideValueArea,Range\n\
+                 cross_market_probability.v2,bad,2026-07-29T00:20:00Z,2026-07-29T00:30:00Z,SnapshotLast,first-post-boundary-agg-trade.v1,true,LOSS,false,0.3,XPA,ImpulseOnly,Down,AskStrengthening,InsideValueArea,Trend\n"
+            ),
+        )
+        .expect("write fixture");
+
+        let (fair, consensus, clusters) =
+            load_cross_market_history(&path).expect("restore strict history");
+        let _ = std::fs::remove_file(path);
+
+        assert_eq!(fair.len(), 1);
+        assert_eq!(consensus.len(), 1);
+        assert_eq!(clusters.len(), 1);
+        assert!(clusters.contains("win"));
     }
 
     #[test]
@@ -1294,6 +1372,20 @@ mod tests {
         );
         assert!(!late.timely);
         assert!(late.guidance_win);
+
+        let flat = classify_guidance_settlement(
+            1_000,
+            600,
+            601_000,
+            63_000.0,
+            63_000.0,
+            MarketDirection::Short,
+            5_000,
+        );
+        assert_eq!(flat.outcome, crate::event_contract::EventOutcome::Flat);
+        assert!(!flat.up_win);
+        assert!(!flat.guidance_win);
+        assert_eq!(flat.event_result_r, -1.0);
     }
 
     #[test]

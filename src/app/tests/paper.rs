@@ -26,12 +26,19 @@ fn append_alpha_paper_settlement_csv_writes_header_and_cumulative_stats() {
         Utc::now().timestamp_nanos_opt().unwrap_or_default()
     ));
     let row = AlphaPaperSettlementCsvRow {
+        signal_id: "signal-1".to_string(),
+        settlement_price_protocol: crate::event_contract::SETTLEMENT_PRICE_PROTOCOL.to_string(),
         signal_time: "10:00:00".to_string(),
         settle_time: "10:10:00".to_string(),
+        target_settle_time: "10:10:00".to_string(),
+        settlement_lag_ms: 0,
+        timely: true,
         alpha: "R2S-HQ".to_string(),
         direction: "偏空".to_string(),
         grade: "A".to_string(),
         score: 88,
+        entry_price_source: "AggTradeLast".to_string(),
+        settle_price_source: "AggTradeLast".to_string(),
         entry_price: 100.0,
         settle_price: 99.0,
         best_price: 98.8,
@@ -39,13 +46,11 @@ fn append_alpha_paper_settlement_csv_writes_header_and_cumulative_stats() {
         return_bps: 100.0,
         mfe_bps: 120.0,
         mae_bps: -40.0,
-        mfe_r: 10.0,
-        mae_r: -3.333333,
         time_to_mfe_sec: Some(120),
         time_to_mae_sec: Some(30),
         outcome: "WIN".to_string(),
-        event_result_r: 0.8,
-        win: true,
+        event_result_r: Some(0.8),
+        win: Some(true),
         loss_category: "-".to_string(),
         market_regime_label: "向下破位".to_string(),
         market_regime_confidence: 82,
@@ -53,9 +58,7 @@ fn append_alpha_paper_settlement_csv_writes_header_and_cumulative_stats() {
         scan_minute: 3,
         expectancy_r: 0.24,
         win_rate_at_signal: 0.69,
-        risk_bps: 12.0,
-        payout_r: 0.8,
-        max_hold_minutes: 10,
+        expectancy_source: crate::alpha::metadata::REFERENCE_EXPECTANCY_SOURCE.to_string(),
         kline_time: "10:00:00".to_string(),
         liquidity_time: "10:00:00".to_string(),
         liquidity_age_ms_at_signal: Some(120),
@@ -88,14 +91,15 @@ fn append_alpha_paper_settlement_csv_writes_header_and_cumulative_stats() {
     let contents = fs::read_to_string(&path).expect("read csv");
     let _ = fs::remove_file(&path);
 
-    assert!(contents.contains("signal_time,settle_time,alpha"));
+    assert!(
+        contents
+            .contains("signal_id,settlement_price_protocol,signal_time,settle_time,target_settle_time,settlement_lag_ms,timely,alpha")
+    );
     for column in [
         "best_price",
         "worst_price",
         "mfe_bps",
         "mae_bps",
-        "mfe_r",
-        "mae_r",
         "time_to_mfe_sec",
         "time_to_mae_sec",
         "loss_category",
@@ -103,6 +107,7 @@ fn append_alpha_paper_settlement_csv_writes_header_and_cumulative_stats() {
         "market_regime_confidence",
         "market_regime_direction",
         "event_result_r",
+        "expectancy_source",
     ] {
         assert!(contents.contains(column), "missing csv column {column}");
     }
@@ -112,6 +117,7 @@ fn append_alpha_paper_settlement_csv_writes_header_and_cumulative_stats() {
         contents.contains("feature_snapshot_json,alpha_candidates_json,liquidity_snapshot_json")
     );
     assert!(contents.contains("R2S-HQ,偏空,A,88"));
+    assert!(contents.contains(crate::alpha::metadata::REFERENCE_EXPECTANCY_SOURCE));
     assert!(contents.contains("R2S-HQ;35K structure bias short;CVD down"));
     assert!(contents.contains("10m,10:00:00,10:10:00"));
     assert!(contents.contains(",1,1,1.000000"));
@@ -126,12 +132,19 @@ fn append_alpha_paper_settlement_csv_rotates_incompatible_legacy_header() {
     ));
     fs::write(&path, "old_header\nold_value\n").expect("write legacy csv");
     let row = AlphaPaperSettlementCsvRow {
+        signal_id: "signal-legacy".to_string(),
+        settlement_price_protocol: crate::event_contract::SETTLEMENT_PRICE_PROTOCOL.to_string(),
         signal_time: "10:00:00".to_string(),
         settle_time: "10:10:00".to_string(),
+        target_settle_time: "10:10:00".to_string(),
+        settlement_lag_ms: 0,
+        timely: true,
         alpha: "R2S-HQ".to_string(),
         direction: "偏空".to_string(),
         grade: "A".to_string(),
         score: 88,
+        entry_price_source: "AggTradeLast".to_string(),
+        settle_price_source: "AggTradeLast".to_string(),
         entry_price: 100.0,
         settle_price: 99.0,
         best_price: 98.8,
@@ -139,13 +152,11 @@ fn append_alpha_paper_settlement_csv_rotates_incompatible_legacy_header() {
         return_bps: 100.0,
         mfe_bps: 120.0,
         mae_bps: -40.0,
-        mfe_r: 10.0,
-        mae_r: -3.333333,
         time_to_mfe_sec: Some(120),
         time_to_mae_sec: Some(30),
         outcome: "WIN".to_string(),
-        event_result_r: 0.8,
-        win: true,
+        event_result_r: Some(0.8),
+        win: Some(true),
         loss_category: "-".to_string(),
         market_regime_label: "向下破位".to_string(),
         market_regime_confidence: 82,
@@ -153,9 +164,7 @@ fn append_alpha_paper_settlement_csv_rotates_incompatible_legacy_header() {
         scan_minute: 3,
         expectancy_r: 0.24,
         win_rate_at_signal: 0.69,
-        risk_bps: 12.0,
-        payout_r: 0.8,
-        max_hold_minutes: 10,
+        expectancy_source: crate::alpha::metadata::REFERENCE_EXPECTANCY_SOURCE.to_string(),
         kline_time: "10:00:00".to_string(),
         liquidity_time: "10:00:00".to_string(),
         liquidity_age_ms_at_signal: Some(120),
@@ -188,7 +197,11 @@ fn append_alpha_paper_settlement_csv_rotates_incompatible_legacy_header() {
     let contents = fs::read_to_string(&path).expect("read csv");
     let _ = fs::remove_file(&path);
 
-    assert!(contents.starts_with("signal_time,settle_time,alpha"));
+    assert!(
+        contents.starts_with(
+            "signal_id,settlement_price_protocol,signal_time,settle_time,target_settle_time,settlement_lag_ms,timely,alpha"
+        )
+    );
     assert!(!contents.contains("old_header"));
 }
 
@@ -518,8 +531,64 @@ fn alpha_paper_settlement_records_mfe_mae_from_price_path() {
     let contents = std::fs::read_to_string(&path).expect("settlement csv");
     assert!(contents.contains(",63900.00,64100.00,"));
     assert!(contents.contains(",15.6250,-15.6250,"));
-    assert!(contents.contains(",1.201923,-1.201923,"));
     assert!(contents.contains(",60,120,"));
+    assert!(contents.contains(",WIN,0.800000,true,"));
+    assert!(
+        !contents
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .contains("mfe_r")
+    );
+
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn alpha_paper_late_settlement_is_audited_but_excluded_from_results() {
+    let now = Utc::now();
+    let live_window = LiveWindowState {
+        window_open: 64_000.0,
+        current_price: 64_000.0,
+        window_ret: 0.0,
+        window_cross_count: 0,
+        minute_in_window: 2,
+        last_update: now,
+        price_last_update: now,
+        price_source: CurrentPriceSource::AggTradeLast,
+        liquidity_last_update: Some(now),
+    };
+    let mut app = test_app_with_live_window(live_window);
+    app.config.microstructure_samples.max_markout_lag_ms = 5_000;
+    let path = std::env::temp_dir().join(format!(
+        "alpha_paper_late_{}_{}.csv",
+        std::process::id(),
+        now.timestamp_nanos_opt().unwrap_or_default()
+    ));
+    app.config.alert.alpha_paper_settlement_csv_path = path.to_string_lossy().to_string();
+    let _ = std::fs::remove_file(&path);
+
+    let mut decision = b_grade_decision();
+    decision.alpha_decision = Some(test_alpha_decision(
+        MarketDirection::Short,
+        true,
+        Vec::new(),
+    ));
+    decision.features.kline_structure.position_in_range = Some(0.40);
+    assert!(app.register_alpha_paper_sample(&decision));
+
+    app.live_window.current_price = 63_900.0;
+    app.live_window.price_last_update =
+        now + chrono::Duration::minutes(10) + chrono::Duration::seconds(6);
+    app.settle_due_alpha_paper_samples()
+        .expect("audit late paper settlement");
+
+    let contents = std::fs::read_to_string(&path).expect("late settlement csv");
+    assert!(contents.contains("settlement_lag_ms,timely"));
+    assert!(contents.contains("INVALID_LATE"));
+    assert_eq!(app.alpha_paper_settled, 0);
+    assert_eq!(app.alpha_paper_wins, 0);
+    assert!(app.pending_alpha_paper_settlements.is_empty());
 
     let _ = std::fs::remove_file(path);
 }

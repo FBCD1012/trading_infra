@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use super::{
-    csv_writer::{CsvHeaderPolicy, append_csv_row},
+    csv_writer::{CsvHeaderPolicy, append_csv_row, prepare_csv_header},
     display::cn_direction,
     logging::{env_flag_enabled, join_text},
     polymarket_context::ResearchSampleRef,
@@ -18,7 +18,7 @@ use super::{
 use crate::{
     alpha::AlphaRuleId,
     config::{AlphaRuleStage, Config},
-    event_contract::{EventContractPayoff, EventOutcome},
+    event_contract::{EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_SECS},
     liquidity::{
         domain::types::{CvdTrend, DepthPressure, MultiWindowFlowState, VolumeProfilePosition},
         service::contracts::LiquidityApiSnapshotV1,
@@ -29,7 +29,7 @@ use crate::{
 
 use super::pre_strategy::{PreStrategyMarketContext, classify_pre_strategy_market_state};
 
-const HORIZON_SEC: i64 = 600;
+const HORIZON_SEC: i64 = SETTLEMENT_HORIZON_SECS as i64;
 
 #[derive(Debug, Clone)]
 pub(super) struct AlphaContextSampleCollector {
@@ -61,6 +61,8 @@ struct PersistedCollectorState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PendingAlphaContext {
     sample_id: String,
+    #[serde(default = "legacy_settlement_price_protocol")]
+    settlement_price_protocol: String,
     sample_time: String,
     sample_ts_ms: i64,
     entry_price: f64,
@@ -71,6 +73,8 @@ struct PendingAlphaContext {
     alpha_score: u32,
     alpha_expectancy_r: f64,
     alpha_win_rate: f64,
+    #[serde(default = "legacy_expectancy_source")]
+    alpha_expectancy_source: String,
     alpha_matched: bool,
     alpha_selected: bool,
     alpha_execution_allowed: bool,
@@ -117,11 +121,19 @@ struct RealtimeContext {
 impl AlphaContextSampleCollector {
     pub(super) fn new(config: &Config) -> Self {
         let path = PathBuf::from(&config.alert.alpha_context_markouts_csv_path);
+        if let Err(error) = prepare_csv_header(
+            &path,
+            ALPHA_CONTEXT_HEADER,
+            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+        ) {
+            warn!("failed to prepare alpha context markout CSV: {error:#}");
+        }
         let pending_path = PathBuf::from(format!("{}.pending.json", path.display()));
-        let state = load_collector_state(&pending_path).unwrap_or_else(|err| {
+        let mut state = load_collector_state(&pending_path).unwrap_or_else(|err| {
             warn!("failed to restore pending alpha context samples: {err:#}");
             PersistedCollectorState::default()
         });
+        reconcile_settled_pending(&mut state, &path, &pending_path);
         let mut active_signals = state.active_signals;
         active_signals.extend(state.pending.iter().filter_map(signal_key_from_pending));
         Self {
@@ -153,14 +165,32 @@ impl AlphaContextSampleCollector {
         }
     }
 
-    pub(super) fn observe_snapshot(&mut self, snapshot: &LiquidityApiSnapshotV1) {
+    pub(super) fn observe_agg_trades(
+        &mut self,
+        trades: &[crate::liquidity::service::contracts::AggTradeSnapshot],
+    ) {
+        let mut ordered = trades
+            .iter()
+            .filter(|trade| trade.price.is_finite() && trade.price > 0.0)
+            .collect::<Vec<_>>();
+        ordered.sort_by(|left, right| {
+            left.ts
+                .cmp(&right.ts)
+                .then_with(|| left.aggregate_trade_id.cmp(&right.aggregate_trade_id))
+        });
+        for trade in ordered {
+            self.observe_price(trade.ts.timestamp_millis(), trade.price);
+        }
+    }
+
+    fn observe_price(&mut self, now_ts: i64, price: f64) {
         if !self.enabled || self.pending.is_empty() {
             return;
         }
-        let price = snapshot.snapshot.liquidity_map.current_price;
-        let now_ts = snapshot.generated_at.timestamp_millis();
         for pending in &mut self.pending {
-            update_excursion(pending, price);
+            if now_ts >= pending.sample_ts_ms {
+                update_excursion(pending, price);
+            }
         }
 
         let mut remaining = VecDeque::with_capacity(self.pending.len());
@@ -174,11 +204,18 @@ impl AlphaContextSampleCollector {
                 continue;
             }
             if now_ts.saturating_sub(target_ts) > self.max_markout_lag_ms {
+                if let Err(err) =
+                    append_settlement(&self.path, &self.retention, &pending, price, now_ts, false)
+                {
+                    storage_failure = Some(format!("{err:#}"));
+                    remaining.push_back(pending);
+                    continue;
+                }
                 dropped_late += 1;
                 changed = true;
                 continue;
             }
-            match append_settlement(&self.path, &self.retention, &pending, price, snapshot) {
+            match append_settlement(&self.path, &self.retention, &pending, price, now_ts, true) {
                 Ok(()) => changed = true,
                 Err(err) => {
                     storage_failure = Some(format!("{err:#}"));
@@ -207,6 +244,8 @@ impl AlphaContextSampleCollector {
         if !self.enabled {
             return Vec::new();
         }
+        let pending_len_before = self.pending.len();
+        let active_signals_before = self.active_signals.clone();
         let matched_keys = decision
             .alpha_candidates
             .iter()
@@ -261,12 +300,11 @@ impl AlphaContextSampleCollector {
             }
             blockers.sort();
             blockers.dedup();
-            let entry_price = selected
-                .and_then(|alpha| alpha.plan.as_ref().map(|plan| plan.entry_price))
-                .filter(|price| *price > 0.0)
-                .unwrap_or(current_price);
+            let entry_price = current_price;
             let pending = PendingAlphaContext {
                 sample_id,
+                settlement_price_protocol: crate::event_contract::SETTLEMENT_PRICE_PROTOCOL
+                    .to_string(),
                 sample_time: snapshot
                     .generated_at
                     .to_rfc3339_opts(SecondsFormat::Millis, true),
@@ -279,6 +317,8 @@ impl AlphaContextSampleCollector {
                 alpha_score: candidate.score,
                 alpha_expectancy_r: candidate.expectancy_r,
                 alpha_win_rate: candidate.win_rate,
+                alpha_expectancy_source: crate::alpha::metadata::REFERENCE_EXPECTANCY_SOURCE
+                    .to_string(),
                 alpha_matched: candidate.matched,
                 alpha_selected: selected.is_some(),
                 alpha_execution_allowed: selected.is_some_and(|alpha| alpha.execution_allowed),
@@ -307,6 +347,8 @@ impl AlphaContextSampleCollector {
             added = true;
         }
         if added && !self.persist_pending() {
+            self.pending.truncate(pending_len_before);
+            self.active_signals = active_signals_before;
             return Vec::new();
         }
         sample_refs
@@ -481,29 +523,27 @@ fn append_settlement(
     retention: &crate::storage::StorageRetention,
     pending: &PendingAlphaContext,
     price: f64,
-    snapshot: &LiquidityApiSnapshotV1,
+    actual_ts: i64,
+    timely: bool,
 ) -> anyhow::Result<()> {
-    let actual_ts = snapshot.generated_at.timestamp_millis();
     let raw_markout_bps = directional_bps(pending.direction, pending.entry_price, price);
-    let outcome = if raw_markout_bps > 0.0 {
-        EventOutcome::Win
-    } else if raw_markout_bps < 0.0 {
-        EventOutcome::Loss
-    } else {
-        EventOutcome::Flat
-    };
-    let payoff = EventContractPayoff::standard().realized_r(outcome);
+    let outcome =
+        crate::event_contract::directional_outcome(pending.direction, pending.entry_price, price);
+    let payoff = timely.then(|| EventContractPayoff::standard().realized_r(outcome));
     let mfe_bps =
         directional_bps(pending.direction, pending.entry_price, pending.best_price).max(0.0);
     let mae_bps =
         directional_bps(pending.direction, pending.entry_price, pending.worst_price).min(0.0);
     let fields = vec![
+        "alpha_context_markout.v4".to_string(),
+        pending.sample_id.clone(),
+        "AggTradeLast".to_string(),
+        crate::event_contract::SETTLEMENT_PRICE_PROTOCOL.to_string(),
+        timely.to_string(),
         pending.sample_id.clone(),
         pending.sample_time.clone(),
         format_time_ms(pending.sample_ts_ms + HORIZON_SEC * 1_000),
-        snapshot
-            .generated_at
-            .to_rfc3339_opts(SecondsFormat::Millis, true),
+        format_time_ms(actual_ts),
         actual_ts
             .saturating_sub(pending.sample_ts_ms + HORIZON_SEC * 1_000)
             .max(0)
@@ -516,6 +556,7 @@ fn append_settlement(
         pending.alpha_score.to_string(),
         format!("{:.6}", pending.alpha_expectancy_r),
         format!("{:.6}", pending.alpha_win_rate),
+        pending.alpha_expectancy_source.clone(),
         pending.alpha_matched.to_string(),
         pending.alpha_selected.to_string(),
         pending.alpha_execution_allowed.to_string(),
@@ -524,9 +565,17 @@ fn append_settlement(
         format!("{:.2}", pending.entry_price),
         format!("{:.2}", price),
         format!("{:.4}", raw_markout_bps),
-        format!("{:.6}", payoff),
-        format!("{:?}", outcome),
-        (outcome == EventOutcome::Win).to_string(),
+        payoff
+            .map(|value| format!("{value:.6}"))
+            .unwrap_or_default(),
+        if timely {
+            format!("{outcome:?}")
+        } else {
+            "INVALID_LATE".to_string()
+        },
+        timely
+            .then(|| (outcome == EventOutcome::Win).to_string())
+            .unwrap_or_default(),
         format!("{:.4}", mfe_bps),
         format!("{:.4}", mae_bps),
         pending.flow_state.clone(),
@@ -646,11 +695,67 @@ fn persist_collector_state(
     crate::storage::atomic_json::write_pretty(path, &state)
 }
 
-const ALPHA_CONTEXT_HEADER: &str = "sample_id,sample_time,target_markout_time,actual_markout_time,markout_lag_ms,horizon_sec,alpha_rule_id,alpha_label,alpha_stage,alpha_direction,alpha_score,alpha_expectancy_r,alpha_win_rate,alpha_matched,alpha_selected,alpha_execution_allowed,alpha_shadow_only,alpha_blockers,entry_price,settle_price,raw_markout_bps,event_result_r,outcome,win,mfe_bps,mae_bps,flow_state,cvd_trend,depth_pressure,vp_10m_position,vp_10m_poc,vp_10m_delta,research_action,research_direction,research_reason,pre_strategy_state,pre_strategy_reason,data_confidence,execution_grade,max_latency_ms,orderbook_age_ms";
+fn reconcile_settled_pending(
+    state: &mut PersistedCollectorState,
+    markouts_path: &Path,
+    pending_path: &Path,
+) {
+    let legacy_count = state
+        .pending
+        .iter()
+        .filter(|sample| {
+            sample.settlement_price_protocol != crate::event_contract::SETTLEMENT_PRICE_PROTOCOL
+        })
+        .count();
+    state.pending.retain(|sample| {
+        sample.settlement_price_protocol == crate::event_contract::SETTLEMENT_PRICE_PROTOCOL
+    });
+    if legacy_count > 0 {
+        warn!(
+            "discarded {legacy_count} alpha context pending sample(s) from an incompatible settlement protocol"
+        );
+    }
+    let settled =
+        match super::settlement_reconciliation::load_csv_ids(markouts_path, "settlement_id") {
+            Ok(settled) => settled,
+            Err(error) => {
+                warn!(
+                    "failed to reconcile alpha context settlements {}: {error:#}",
+                    markouts_path.display()
+                );
+                return;
+            }
+        };
+    let before = state.pending.len();
+    state
+        .pending
+        .retain(|sample| !settled.contains(&sample.sample_id));
+    if state.pending.len() != before
+        && let Err(error) =
+            persist_collector_state(pending_path, &state.pending, &state.active_signals)
+    {
+        warn!("failed to persist reconciled alpha context pending state: {error:#}");
+    }
+}
+
+fn legacy_expectancy_source() -> String {
+    crate::alpha::metadata::LEGACY_EXPECTANCY_SOURCE.to_string()
+}
+
+fn legacy_settlement_price_protocol() -> String {
+    "legacy".to_string()
+}
+
+const ALPHA_CONTEXT_HEADER: &str = "schema_version,settlement_id,settlement_price_source,settlement_price_protocol,timely,sample_id,sample_time,target_markout_time,actual_markout_time,markout_lag_ms,horizon_sec,alpha_rule_id,alpha_label,alpha_stage,alpha_direction,alpha_score,alpha_expectancy_r,alpha_win_rate,alpha_expectancy_source,alpha_matched,alpha_selected,alpha_execution_allowed,alpha_shadow_only,alpha_blockers,entry_price,settle_price,raw_markout_bps,event_result_r,outcome,win,mfe_bps,mae_bps,flow_state,cvd_trend,depth_pressure,vp_10m_position,vp_10m_poc,vp_10m_delta,research_action,research_direction,research_reason,pre_strategy_state,pre_strategy_reason,data_confidence,execution_grade,max_latency_ms,orderbook_age_ms";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alpha_context_schema_versions_expectancy_semantics() {
+        assert!(ALPHA_CONTEXT_HEADER.contains("alpha_expectancy_source"));
+    }
 
     #[test]
     fn a_matched_signal_is_registered_once_until_it_rearms() {
@@ -671,6 +776,7 @@ mod tests {
     fn pending_msr_signal_blocks_registration_until_ten_minute_horizon() {
         let pending = VecDeque::from([PendingAlphaContext {
             sample_id: "msr-1".into(),
+            settlement_price_protocol: crate::event_contract::SETTLEMENT_PRICE_PROTOCOL.into(),
             sample_time: "2026-07-21T00:00:00.000Z".into(),
             sample_ts_ms: 1_000,
             entry_price: 100.0,
@@ -681,6 +787,7 @@ mod tests {
             alpha_score: 0,
             alpha_expectancy_r: 0.0,
             alpha_win_rate: 0.0,
+            alpha_expectancy_source: crate::alpha::metadata::REFERENCE_EXPECTANCY_SOURCE.into(),
             alpha_matched: true,
             alpha_selected: true,
             alpha_execution_allowed: false,
@@ -750,6 +857,7 @@ mod tests {
     fn pending_excursion_tracks_adverse_and_favorable_prices() {
         let mut pending = PendingAlphaContext {
             sample_id: "x".to_string(),
+            settlement_price_protocol: crate::event_contract::SETTLEMENT_PRICE_PROTOCOL.into(),
             sample_time: String::new(),
             sample_ts_ms: 0,
             entry_price: 100.0,
@@ -760,6 +868,7 @@ mod tests {
             alpha_score: 0,
             alpha_expectancy_r: 0.0,
             alpha_win_rate: 0.0,
+            alpha_expectancy_source: crate::alpha::metadata::REFERENCE_EXPECTANCY_SOURCE.into(),
             alpha_matched: true,
             alpha_selected: false,
             alpha_execution_allowed: false,
@@ -793,6 +902,7 @@ mod tests {
     fn pending_alpha_context_exposes_a_research_sample_reference() {
         let pending = PendingAlphaContext {
             sample_id: "alpha-1".into(),
+            settlement_price_protocol: crate::event_contract::SETTLEMENT_PRICE_PROTOCOL.into(),
             sample_time: "2026-07-17T00:00:00.000Z".into(),
             sample_ts_ms: 1_000,
             entry_price: 100.0,
@@ -803,6 +913,7 @@ mod tests {
             alpha_score: 0,
             alpha_expectancy_r: 0.0,
             alpha_win_rate: 0.0,
+            alpha_expectancy_source: crate::alpha::metadata::REFERENCE_EXPECTANCY_SOURCE.into(),
             alpha_matched: true,
             alpha_selected: false,
             alpha_execution_allowed: false,

@@ -2,6 +2,7 @@ use crate::{
     buffer::rolling::RollingBuffer,
     config::Config,
     features::indicators::{oi_change, ret_over_window, volume_ratio},
+    features::ten_minute_pricing::build_ten_minute_base_features,
     types::{Candle, FeatureSnapshot, LiveWindowState, OiPoint},
 };
 
@@ -140,12 +141,19 @@ pub fn build_feature_snapshot(
         pullback,
         market_regime,
         microstructure: Default::default(),
+        ten_minute_pricing: build_ten_minute_base_features(
+            &futures_values,
+            &spot_values,
+            &oi_values,
+            live_window,
+            live_window.price_last_update.timestamp_millis(),
+        ),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
+    use chrono::{TimeZone, Utc};
 
     use super::{
         atr_spike, body_ratio, build_feature_snapshot, build_kline_structure_snapshot,
@@ -634,32 +642,32 @@ mod tests {
         let mut oi = RollingBuffer::new(400);
         for idx in 0..120 {
             futures.push(candle(
-                idx,
+                idx * 60_000,
                 100.0 + idx as f64,
                 101.0 + idx as f64,
                 99.0 + idx as f64,
                 100.5 + idx as f64,
             ));
             futures_5m.push(candle(
-                idx * 5,
+                idx * 300_000,
                 100.0 + idx as f64,
                 101.0 + idx as f64,
                 99.0 + idx as f64,
                 100.5 + idx as f64,
             ));
             spot.push(candle(
-                idx,
+                idx * 60_000,
                 100.0 + idx as f64,
                 101.0 + idx as f64,
                 99.2 + idx as f64,
                 100.4 + idx as f64,
             ));
             oi.push(OiPoint {
-                ts: idx,
+                ts: idx * 300_000,
                 open_interest: 1_000_000.0 + idx as f64 * 1000.0,
             });
         }
-        let now = Utc::now();
+        let now = Utc.timestamp_millis_opt(120 * 60_000).unwrap();
         let live = LiveWindowState {
             window_open: 200.0,
             current_price: 205.0,
@@ -682,5 +690,61 @@ mod tests {
         assert!(snapshot.williams_r14 < 0.0);
         assert!(snapshot.futures_volume_ratio > 0.0);
         assert!(snapshot.body_ratio_avg > 0.0);
+        assert!(snapshot.ten_minute_pricing.ready);
+        assert_eq!(snapshot.ten_minute_pricing.strike_price, Some(200.0));
+        assert_eq!(snapshot.ten_minute_pricing.current_price, Some(205.0));
+        assert_eq!(
+            snapshot.ten_minute_pricing.generated_at_ms,
+            live.price_last_update.timestamp_millis()
+        );
+    }
+
+    #[test]
+    fn ten_minute_pricing_is_independent_of_legacy_indicator_parameters() {
+        let mut futures = RollingBuffer::new(400);
+        let mut futures_5m = RollingBuffer::new(400);
+        let mut spot = RollingBuffer::new(400);
+        let mut oi = RollingBuffer::new(400);
+        for idx in 0..120 {
+            let base = 100.0 + idx as f64 * 0.1;
+            futures.push(candle(idx, base, base + 0.3, base - 0.2, base + 0.1));
+            futures_5m.push(candle(idx * 5, base, base + 0.3, base - 0.2, base + 0.1));
+            spot.push(candle(idx, base, base + 0.2, base - 0.2, base + 0.08));
+            oi.push(OiPoint {
+                ts: (idx + 1) * 60_000,
+                open_interest: 1_000_000.0 + idx as f64 * 100.0,
+            });
+        }
+        let timestamp = Utc.timestamp_millis_opt(120 * 60_000).unwrap();
+        let live = LiveWindowState {
+            window_open: 111.0,
+            current_price: 112.0,
+            window_ret: 112.0 / 111.0 - 1.0,
+            window_cross_count: 2,
+            minute_in_window: 5,
+            last_update: timestamp,
+            price_last_update: timestamp,
+            price_source: Default::default(),
+            liquidity_last_update: None,
+        };
+        let default_config = Config::default();
+        let mut altered_legacy_config = Config::default();
+        altered_legacy_config.ema.fast = 5;
+        altered_legacy_config.ema.slow = 30;
+        altered_legacy_config.atr.period = 5;
+        altered_legacy_config.fakeout.range_window = 8;
+
+        let left =
+            build_feature_snapshot(&default_config, &futures, &futures_5m, &spot, &oi, &live);
+        let right = build_feature_snapshot(
+            &altered_legacy_config,
+            &futures,
+            &futures_5m,
+            &spot,
+            &oi,
+            &live,
+        );
+
+        assert_eq!(left.ten_minute_pricing, right.ten_minute_pricing);
     }
 }

@@ -48,7 +48,7 @@ pub(super) fn default_alpha_context_markouts_csv_path() -> String {
 }
 
 pub(super) fn default_alpha_paper_settlement_csv_path() -> String {
-    "logs/alpha_paper_settlements_microstructure_v2.csv".into()
+    "logs/alpha_paper_settlements_microstructure_v3.csv".into()
 }
 
 pub(super) fn default_alpha_event_liquidity_tape_csv_path() -> String {

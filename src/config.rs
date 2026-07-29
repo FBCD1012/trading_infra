@@ -14,10 +14,12 @@ pub use polymarket::{
     PolymarketConfig, PolymarketContractKind, PolymarketSignalDirection,
 };
 pub use research::{
-    DailyReportConfig, FrozenMicrostructureCandidateConfig, GovernanceConfig,
-    MicrostructureFreezeConfig, MicrostructureFreezeRejectionConfig,
-    MicrostructureFreezeThresholdConfig, MicrostructureSampleConfig, ReplayConfig,
-    ResearchOutputConfig, RiskReportingConfig, SloConfig, StorageConfig,
+    CrossMarketFusionGovernanceConfig, DailyReportConfig, FrozenMicrostructureCandidateConfig,
+    GovernanceConfig, MicrostructureFreezeConfig, MicrostructureFreezeRejectionConfig,
+    MicrostructureFreezeThresholdConfig, MicrostructureSampleConfig, PolyTwoLegResearchConfig,
+    ReplayConfig, ResearchOutputConfig, RiskReportingConfig, SloConfig, StorageConfig,
+    TenMinuteCandidateMiningConfig, TenMinuteCandidateRejectionConfig,
+    TenMinuteCandidateThresholdConfig, TenMinutePricingResearchConfig,
 };
 pub use strategy::{
     AlphaConfig, AlphaRuleOverrideConfig, AlphaRuleStage, AtrConfig, CandleQualityConfig,
@@ -79,6 +81,12 @@ pub struct Config {
     pub storage: StorageConfig,
     #[serde(default)]
     pub microstructure_samples: MicrostructureSampleConfig,
+    #[serde(default)]
+    pub ten_minute_pricing: TenMinutePricingResearchConfig,
+    #[serde(default)]
+    pub poly_two_leg_research: PolyTwoLegResearchConfig,
+    #[serde(default)]
+    pub ten_minute_candidate_mining: TenMinuteCandidateMiningConfig,
     #[serde(default)]
     pub microstructure_freeze: MicrostructureFreezeConfig,
     pub liquidity: LiquidityConfig,
@@ -146,7 +154,6 @@ impl Default for Config {
                 refresh_retry_delays_ms: default_oi_refresh_retry_delays_ms(),
             },
             event_window: EventWindowConfig {
-                length: 10,
                 no_trade_after_minute: 9,
             },
             kline_structure: KlineStructureConfig {
@@ -168,6 +175,9 @@ impl Default for Config {
             cross_market_probability: CrossMarketProbabilityConfig::default(),
             storage: StorageConfig::default(),
             microstructure_samples: MicrostructureSampleConfig::default(),
+            ten_minute_pricing: TenMinutePricingResearchConfig::default(),
+            poly_two_leg_research: PolyTwoLegResearchConfig::default(),
+            ten_minute_candidate_mining: TenMinuteCandidateMiningConfig::default(),
             microstructure_freeze: MicrostructureFreezeConfig::default(),
             liquidity: LiquidityConfig {
                 depth_speed: "100ms".into(),

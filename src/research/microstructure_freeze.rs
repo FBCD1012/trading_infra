@@ -14,6 +14,7 @@ use crate::config::{
     FrozenMicrostructureCandidateConfig, MicrostructureFreezeConfig,
     MicrostructureFreezeRejectionConfig, MicrostructureFreezeThresholdConfig,
 };
+use crate::event_contract::{SETTLEMENT_HORIZON_SECS, STANDARD_WIN_R};
 
 pub const FREEZE_STATE_SCHEMA_VERSION: &str = "microstructure-freeze.v3";
 const BOOTSTRAP_ITERATIONS: usize = 1_000;
@@ -59,8 +60,8 @@ impl CandidateSignature {
             vp_10m_position: candidate.vp_10m_position.clone(),
             market_session: canonical_market_session(&candidate.market_session)?,
             volatility_bucket: canonical_volatility_bucket(&candidate.volatility_bucket)?,
-            horizon_sec: candidate.horizon_sec,
-            payout_r: candidate.payout_r,
+            horizon_sec: SETTLEMENT_HORIZON_SECS,
+            payout_r: STANDARD_WIN_R,
         })
     }
 

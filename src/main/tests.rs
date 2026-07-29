@@ -2,9 +2,9 @@ use clap::Parser;
 use std::path::PathBuf;
 
 use super::{
-    Cli, Command, EntryModeArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand,
-    RulesetCommand, RulesetValidationMode, SloCommand, load_required_config,
-    validate_liquidity_output_mode,
+    Cli, Command, EntryModeArg, FusionDatasetArg, GovernanceCommand, LiquidityOutputMode,
+    ReplayCommand, RulesetCommand, SloCommand, load_required_config,
+    research_paths_refer_same_location, validate_liquidity_output_mode,
 };
 
 #[test]
@@ -34,6 +34,29 @@ fn rejects_non_watch_json_stream() {
     let err = validate_liquidity_output_mode(false, LiquidityOutputMode::JsonStream)
         .expect_err("json-stream without watch should be rejected");
     assert!(err.to_string().contains("--watch"));
+}
+
+#[cfg(unix)]
+#[test]
+fn research_path_comparison_resolves_parent_segments_and_symlinks() {
+    let root = std::env::temp_dir().join(format!(
+        "trading-system-path-alias-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let real = root.join("real");
+    let alias = root.join("alias");
+    std::fs::create_dir_all(&real).expect("create real directory");
+    std::os::unix::fs::symlink(&real, &alias).expect("create path alias");
+
+    let same = research_paths_refer_same_location(
+        &real.join("nested/../state.json"),
+        &alias.join("state.json"),
+    )
+    .expect("compare paths");
+
+    std::fs::remove_dir_all(&root).expect("remove fixture");
+    assert!(same);
 }
 
 #[test]
@@ -108,16 +131,12 @@ fn backtest_accepts_structure_entry_mode() {
 }
 
 #[test]
-fn optimize_accepts_payout_and_quality_thresholds() {
+fn optimize_accepts_quality_thresholds() {
     let cli = Cli::try_parse_from([
         "trading_system",
         "optimize",
         "--limit",
         "500",
-        "--horizon",
-        "10",
-        "--payout-odds",
-        "0.8",
         "--min-samples",
         "12",
         "--min-win-rate",
@@ -129,13 +148,10 @@ fn optimize_accepts_payout_and_quality_thresholds() {
         cli.command,
         Command::Optimize {
             limit: 500,
-            horizon: 10,
-            payout_odds,
             min_samples: 12,
             min_win_rate,
-            entry_mode: EntryModeArg::ScanClose,
             ..
-        } if payout_odds == 0.8 && min_win_rate == 0.58
+        } if min_win_rate == 0.58
     ));
 }
 
@@ -147,10 +163,6 @@ fn ruleset_validate_accepts_research_options() {
         "validate",
         "--limit",
         "100000",
-        "--horizons",
-        "5,8,10",
-        "--payout-odds",
-        "0.8",
         "--min-samples",
         "50",
         "--min-win-rate",
@@ -163,152 +175,98 @@ fn ruleset_validate_accepts_research_options() {
         Command::Ruleset {
             command: RulesetCommand::Validate {
                 limit: 100000,
-                horizons,
-                payout_odds,
                 min_samples: 50,
                 min_win_rate,
                 ..
             }
-        } if horizons == vec![5, 8, 10] && payout_odds == 0.8 && min_win_rate == 0.65
+        } if min_win_rate == 0.65
     ));
 }
 
 #[test]
-fn ruleset_validate_accepts_trade_sim_mode_and_split_options() {
-    let cli = Cli::try_parse_from([
-        "trading_system",
-        "ruleset",
-        "validate",
-        "--mode",
-        "trade-sim",
-        "--limit",
-        "100000",
-        "--risk-bps",
-        "13",
-        "--payout-r",
-        "0.8",
-        "--max-hold",
-        "30",
-        "--split-halves",
-    ])
-    .expect("ruleset validate should accept TP/SL mode options");
-
-    assert!(matches!(
-        cli.command,
-        Command::Ruleset {
-            command: RulesetCommand::Validate {
-                mode: RulesetValidationMode::TradeSim,
-                limit: 100000,
-                risk_bps,
-                payout_r,
-                max_hold,
-                split_halves: true,
-                ..
-            }
-        } if risk_bps == vec![13.0] && payout_r == 0.8 && max_hold == vec![30]
-    ));
+fn cli_rejects_removed_tp_sl_commands_and_ruleset_modes() {
+    for args in [
+        vec!["trading_system", "trade-sim"],
+        vec!["trading_system", "trade-sim-grid"],
+        vec![
+            "trading_system",
+            "ruleset",
+            "validate",
+            "--mode",
+            "trade-sim",
+        ],
+        vec![
+            "trading_system",
+            "ruleset",
+            "validate",
+            "--mode",
+            "trade-sim-grid",
+        ],
+        vec![
+            "trading_system",
+            "optimize",
+            "--entry-mode",
+            "structure-entry",
+        ],
+    ] {
+        assert!(
+            Cli::try_parse_from(args.clone()).is_err(),
+            "removed TP/SL CLI path was still accepted: {args:?}"
+        );
+    }
 }
 
 #[test]
-fn ruleset_validate_accepts_trade_sim_grid_mode() {
-    let cli = Cli::try_parse_from([
-        "trading_system",
-        "ruleset",
-        "validate",
-        "--mode",
-        "trade-sim-grid",
-        "--limit",
-        "100000",
-        "--risk-bps",
-        "12,13",
-        "--max-hold",
-        "20,30",
-        "--payout-r",
-        "0.8",
-        "--split-halves",
-    ])
-    .expect("ruleset validate should accept named TP/SL grid options");
-
-    assert!(matches!(
-        cli.command,
-        Command::Ruleset {
-            command: RulesetCommand::Validate {
-                mode: RulesetValidationMode::TradeSimGrid,
-                risk_bps,
-                max_hold,
-                split_halves: true,
-                ..
-            }
-        } if risk_bps == vec![12.0, 13.0] && max_hold == vec![20, 30]
-    ));
-}
-
-#[test]
-fn trade_sim_accepts_tp_sl_research_options() {
-    let cli = Cli::try_parse_from([
-        "trading_system",
-        "trade-sim",
-        "--limit",
-        "200000",
-        "--max-hold",
-        "5",
-        "--risk-bps",
-        "10",
-        "--payout-r",
-        "0.8",
-        "--min-samples",
-        "100",
-        "--min-win-rate",
-        "0.65",
-    ])
-    .expect("trade-sim should accept TP/SL research options");
-
-    assert!(matches!(
-        cli.command,
-        Command::TradeSim {
-            limit: 200000,
-            max_hold: 5,
-            risk_bps,
-            payout_r,
-            min_samples: 100,
-            min_win_rate,
-            ..
-        } if risk_bps == 10.0 && payout_r == 0.8 && min_win_rate == 0.65
-    ));
-}
-
-#[test]
-fn trade_sim_grid_accepts_risk_and_hold_lists() {
-    let cli = Cli::try_parse_from([
-        "trading_system",
-        "trade-sim-grid",
-        "--limit",
-        "200000",
-        "--risk-bps",
-        "6,8,10",
-        "--max-hold",
-        "3,5",
-        "--payout-r",
-        "0.8",
-        "--candidate-jsonl",
-        "logs/candidates.jsonl",
-    ])
-    .expect("trade-sim-grid should accept grid options");
-
-    assert!(matches!(
-        cli.command,
-        Command::TradeSimGrid {
-            limit: 200000,
-            risk_bps,
-            max_hold,
-            payout_r,
-            candidate_jsonl,
-            ..
-        } if risk_bps == vec![6.0, 8.0, 10.0]
-            && max_hold == vec![3, 5]
-            && payout_r == 0.8
-            && candidate_jsonl == Some(PathBuf::from("logs/candidates.jsonl"))
-    ));
+fn fixed_event_research_cli_rejects_variable_horizon_and_payout() {
+    for args in [
+        vec![
+            "trading_system",
+            "microstructure-edge",
+            "--horizon-sec",
+            "300",
+        ],
+        vec!["trading_system", "microstructure-edge", "--payout-r", "1.0"],
+        vec![
+            "trading_system",
+            "three-state-backtest",
+            "--horizon-sec",
+            "300",
+        ],
+        vec![
+            "trading_system",
+            "three-state-backtest",
+            "--payout-r",
+            "1.0",
+        ],
+        vec![
+            "trading_system",
+            "alpha-context-edge",
+            "--horizon-sec",
+            "300",
+        ],
+        vec!["trading_system", "alpha-context-edge", "--payout-r", "1.0"],
+        vec!["trading_system", "optimize", "--horizon", "5"],
+        vec!["trading_system", "optimize", "--payout-odds", "1.0"],
+        vec![
+            "trading_system",
+            "ruleset",
+            "validate",
+            "--horizons",
+            "5,10",
+        ],
+        vec![
+            "trading_system",
+            "ruleset",
+            "validate",
+            "--payout-odds",
+            "1.0",
+        ],
+    ] {
+        assert!(
+            Cli::try_parse_from(args.clone()).is_err(),
+            "fixed event-contract command accepted variable settlement terms: {args:?}"
+        );
+    }
 }
 
 #[test]
@@ -318,12 +276,8 @@ fn microstructure_edge_accepts_research_report_options() {
         "microstructure-edge",
         "--path",
         "logs/microstructure_markouts_v2.csv",
-        "--horizon-sec",
-        "600",
         "--research-action",
         "ABSORPTION_REVERSAL",
-        "--payout-r",
-        "0.8",
         "--min-samples",
         "300",
         "--top",
@@ -339,9 +293,7 @@ fn microstructure_edge_accepts_research_report_options() {
         cli.command,
         Command::MicrostructureEdge {
             path: Some(path),
-            horizon_sec: 600,
             research_action: Some(research_action),
-            payout_r,
             min_samples: 300,
             top: 12,
             recent_hours: Some(6),
@@ -350,7 +302,6 @@ fn microstructure_edge_accepts_research_report_options() {
             ..
         } if path == PathBuf::from("logs/microstructure_markouts_v2.csv")
             && research_action == "ABSORPTION_REVERSAL"
-            && payout_r == 0.8
     ));
 }
 
@@ -459,6 +410,42 @@ fn microstructure_edge_accepts_out_of_sample_split() {
 }
 
 #[test]
+fn microstructure_asof_reversal_accepts_window_and_horizon_options() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "microstructure-asof-reversal",
+        "--path",
+        "logs/microstructure_markouts_v3.csv",
+        "--horizons-sec",
+        "30,60,180,600",
+        "--window-start-ms",
+        "1783643820000",
+        "--window-end-ms",
+        "1783651020000",
+        "--history-hours",
+        "72",
+        "--output-json",
+        "artifacts/research_runs/asof.json",
+    ])
+    .expect("as-of reversal command should accept research options");
+
+    assert!(matches!(
+        cli.command,
+        Command::MicrostructureAsofReversal {
+            path: Some(path),
+            horizons_sec,
+            window_start_ms: Some(1_783_643_820_000),
+            window_end_ms: Some(1_783_651_020_000),
+            history_hours: 72,
+            output_json: Some(output_json),
+            ..
+        } if path == PathBuf::from("logs/microstructure_markouts_v3.csv")
+            && horizons_sec == "30,60,180,600"
+            && output_json == PathBuf::from("artifacts/research_runs/asof.json")
+    ));
+}
+
+#[test]
 fn three_state_backtest_accepts_historical_options() {
     let cli = Cli::try_parse_from([
         "trading_system",
@@ -468,10 +455,6 @@ fn three_state_backtest_accepts_historical_options() {
         "--markout-path",
         "logs/markout.csv",
         "--include-legacy",
-        "--horizon-sec",
-        "600",
-        "--payout-r",
-        "0.8",
         "--train-fraction",
         "0.7",
         "--output-json",
@@ -485,16 +468,164 @@ fn three_state_backtest_accepts_historical_options() {
             state_path,
             markout_path,
             include_legacy: true,
-            horizon_sec: 600,
-            payout_r,
             train_fraction,
             output_json: Some(output_json),
             ..
         } if state_path == PathBuf::from("logs/state.csv")
             && markout_path == PathBuf::from("logs/markout.csv")
-            && payout_r == 0.8
             && train_fraction == 0.7
             && output_json == PathBuf::from("artifacts/backtest.json.gz")
+    ));
+}
+
+#[test]
+fn ten_minute_pricing_report_accepts_validation_options() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-pricing-report",
+        "--path",
+        "logs/ten_minute_pricing_markouts_v2.csv",
+        "--train-fraction",
+        "0.7",
+        "--ece-bins",
+        "12",
+        "--bootstrap-iterations",
+        "3000",
+        "--output-json",
+        "artifacts/ten_minute_pricing.json.gz",
+    ])
+    .expect("ten-minute-pricing-report should accept validation options");
+
+    assert!(matches!(
+        cli.command,
+        Command::TenMinutePricingReport {
+            path: Some(path),
+            train_fraction,
+            ece_bins: 12,
+            bootstrap_iterations: 3_000,
+            output_json: Some(output_json),
+            ..
+        } if path == PathBuf::from("logs/ten_minute_pricing_markouts_v2.csv")
+            && train_fraction == 0.7
+            && output_json == PathBuf::from("artifacts/ten_minute_pricing.json.gz")
+    ));
+}
+
+#[test]
+fn poly_two_leg_report_accepts_validation_options() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "poly-two-leg-report",
+        "--path",
+        "logs/poly_two_leg_markouts_v2.csv",
+        "--train-fraction",
+        "0.7",
+        "--ece-bins",
+        "12",
+        "--bootstrap-iterations",
+        "3000",
+        "--output-json",
+        "artifacts/poly_two_leg_report.json.gz",
+    ])
+    .expect("poly-two-leg-report should accept validation options");
+
+    assert!(matches!(
+        cli.command,
+        Command::PolyTwoLegReport {
+            path: Some(path),
+            train_fraction,
+            ece_bins: 12,
+            bootstrap_iterations: 3_000,
+            output_json: Some(output_json),
+            ..
+        } if path == PathBuf::from("logs/poly_two_leg_markouts_v2.csv")
+            && train_fraction == 0.7
+            && output_json == PathBuf::from("artifacts/poly_two_leg_report.json.gz")
+    ));
+}
+
+#[test]
+fn cross_market_fusion_update_accepts_frozen_window_options() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "cross-market-fusion-update",
+        "--path",
+        "logs/poly_two_leg_markouts_v2.csv",
+        "--dataset",
+        "future-validation",
+        "--window-id",
+        "1783643820_1783651020",
+        "--window-start-ms",
+        "1783643820000",
+        "--window-end-ms",
+        "1783651020000",
+        "--finalized-at-ms",
+        "1783651620000",
+        "--state-path",
+        "logs/cross_market_fusion_state_v2.json",
+        "--output-json",
+        "artifacts/cross_market_fusion_window.json",
+    ])
+    .expect("cross-market-fusion-update should accept finalized windows");
+
+    assert!(matches!(
+        cli.command,
+        Command::CrossMarketFusionUpdate {
+            path: Some(path),
+            dataset: FusionDatasetArg::FutureValidation,
+            window_id,
+            window_start_ms: 1_783_643_820_000,
+            window_end_ms: 1_783_651_020_000,
+            finalized_at_ms: 1_783_651_620_000,
+            state_path: Some(state_path),
+            output_json: Some(output_json),
+            ..
+        } if path == PathBuf::from("logs/poly_two_leg_markouts_v2.csv")
+            && window_id == "1783643820_1783651020"
+            && state_path == PathBuf::from("logs/cross_market_fusion_state_v2.json")
+            && output_json == PathBuf::from("artifacts/cross_market_fusion_window.json")
+    ));
+}
+
+#[test]
+fn ten_minute_candidate_update_accepts_frozen_window_options() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-candidate-update",
+        "--path",
+        "logs/ten_minute_pricing_markouts_v2.csv",
+        "--window-id",
+        "1783643820_1783651020",
+        "--window-start-ms",
+        "1783643820000",
+        "--window-end-ms",
+        "1783651020000",
+        "--finalized-at-ms",
+        "1783651620000",
+        "--state-path",
+        "logs/ten_minute_candidate_validation_v4.json",
+        "--output-json",
+        "artifacts/research_runs/ten_minute_candidates/window.json",
+    ])
+    .expect("ten-minute-candidate-update should accept finalized window options");
+
+    assert!(matches!(
+        cli.command,
+        Command::TenMinuteCandidateUpdate {
+            path: Some(path),
+            window_id,
+            window_start_ms: 1_783_643_820_000,
+            window_end_ms: 1_783_651_020_000,
+            finalized_at_ms: 1_783_651_620_000,
+            state_path: Some(state_path),
+            output_json: Some(output_json),
+            ..
+        } if path == PathBuf::from("logs/ten_minute_pricing_markouts_v2.csv")
+            && window_id == "1783643820_1783651020"
+            && state_path == PathBuf::from("logs/ten_minute_candidate_validation_v4.json")
+            && output_json == PathBuf::from(
+                "artifacts/research_runs/ten_minute_candidates/window.json"
+            )
     ));
 }
 

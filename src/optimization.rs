@@ -5,13 +5,14 @@ use serde::Serialize;
 
 use crate::{
     backtest::{BacktestOutcome, BacktestReport, BacktestSignalResult},
+    event_contract::{
+        EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_MINUTES, STANDARD_WIN_R,
+    },
     types::MarketGrade,
 };
 
 #[derive(Debug, Clone, Copy)]
 pub struct OptimizationConfig {
-    pub horizon_minutes: usize,
-    pub payout_odds: f64,
     pub min_samples: usize,
     pub min_net_win_rate: f64,
     pub min_payout_expectancy: f64,
@@ -20,8 +21,6 @@ pub struct OptimizationConfig {
 impl Default for OptimizationConfig {
     fn default() -> Self {
         Self {
-            horizon_minutes: 10,
-            payout_odds: 0.8,
             min_samples: 10,
             min_net_win_rate: 0.56,
             min_payout_expectancy: 0.0,
@@ -31,11 +30,7 @@ impl Default for OptimizationConfig {
 
 impl OptimizationConfig {
     pub fn break_even_win_rate(self) -> f64 {
-        if self.payout_odds <= f64::EPSILON {
-            1.0
-        } else {
-            1.0 / (1.0 + self.payout_odds)
-        }
+        1.0 / (1.0 + STANDARD_WIN_R)
     }
 }
 
@@ -87,16 +82,13 @@ pub fn optimize_report(report: &BacktestReport, config: OptimizationConfig) -> O
         let Some(outcome) = signal
             .outcomes
             .iter()
-            .find(|outcome| outcome.horizon_minutes == config.horizon_minutes)
+            .find(|outcome| outcome.horizon_minutes == SETTLEMENT_HORIZON_MINUTES)
         else {
             continue;
         };
         total_evaluated_signals += 1;
         for (kind, key) in group_keys(signal) {
-            groups
-                .entry((kind, key))
-                .or_default()
-                .push(outcome, config.payout_odds);
+            groups.entry((kind, key)).or_default().push(outcome);
         }
     }
 
@@ -107,8 +99,8 @@ pub fn optimize_report(report: &BacktestReport, config: OptimizationConfig) -> O
     sort_groups_for_discovery(&mut groups);
 
     OptimizationReport {
-        horizon_minutes: config.horizon_minutes,
-        payout_odds: config.payout_odds,
+        horizon_minutes: SETTLEMENT_HORIZON_MINUTES,
+        payout_odds: STANDARD_WIN_R,
         break_even_win_rate: config.break_even_win_rate(),
         total_evaluated_signals,
         groups,
@@ -350,12 +342,13 @@ fn recommendation_rank(recommendation: OptimizationRecommendation) -> u8 {
 }
 
 impl GroupAccumulator {
-    fn push(&mut self, outcome: &BacktestOutcome, payout_odds: f64) {
-        let payout_return = if outcome.directional_win {
-            payout_odds
-        } else {
-            -1.0
-        };
+    fn push(&mut self, outcome: &BacktestOutcome) {
+        let payout_return =
+            EventContractPayoff::standard().realized_r(if outcome.directional_win {
+                EventOutcome::Win
+            } else {
+                EventOutcome::Loss
+            });
         self.samples += 1;
         if outcome.directional_win {
             self.net_wins += 1;

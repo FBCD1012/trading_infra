@@ -163,6 +163,8 @@ impl App {
                 Some(sample_storage_maintenance.clone()),
             );
         let cross_market_probability = super::CrossMarketProbabilityCollector::new(&config);
+        let ten_minute_pricing = super::TenMinutePricingCollector::new(&config);
+        let poly_two_leg_samples = super::PolyTwoLegSampleCollector::new(&config);
         let pending_alpha_paper_settlements = super::load_pending_alpha_paper_settlements(&config);
         let runtime_recorder =
             super::RuntimeRecorder::new_async(&config, sample_storage_maintenance.clone());
@@ -196,6 +198,8 @@ impl App {
             microstructure_sample_collector,
             polymarket_research_context,
             cross_market_probability,
+            ten_minute_pricing,
+            poly_two_leg_samples,
             alpha_paper_settled: 0,
             alpha_paper_wins: 0,
             latest_estimated_liquidation_map: None,

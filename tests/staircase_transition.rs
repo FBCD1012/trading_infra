@@ -4,8 +4,8 @@ use trading_system::{
     },
     research::staircase_transition::{
         ChronologicalRange, StaircaseLifecycleState, StaircaseTransitionDetector,
-        StaircaseTransitionInput, TransitionTouchOutcome, factor_slope_per_minute,
-        label_transition_event, training_quartiles,
+        StaircaseTransitionInput, factor_slope_per_minute, label_transition_event,
+        training_quartiles,
     },
     types::{Candle, MarketDirection, StaircasePhase},
 };
@@ -188,13 +188,14 @@ fn transition_labels_fixed_ten_minute_long_and_short_direction() {
 }
 
 #[test]
-fn same_candle_target_and_stop_touch_is_counted_as_loss() {
-    let mut future = vec![candle(60_000, 100.0, 100.01, 99.99); 10];
-    future[0] = candle(60_000, 100.0, 100.10, 99.80);
-
+fn transition_label_serialization_contains_only_fixed_horizon_result() {
+    let future = vec![candle(60_000, 101.0, 101.1, 100.9); 10];
     let label = label_transition_event(&future, 100.0, MarketDirection::Long).unwrap();
 
-    assert_eq!(label.touch, TransitionTouchOutcome::Loss);
+    assert_eq!(
+        serde_json::to_value(label).unwrap(),
+        serde_json::json!({"fixed_10m_win": true})
+    );
 }
 
 #[test]

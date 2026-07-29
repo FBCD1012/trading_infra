@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source scripts/lib/terminal_ui.sh
 ui_logo research
 
@@ -24,7 +24,23 @@ MARKOUT_CSV="${MARKOUT_CSV:-$(config_section_value alert microstructure_markouts
 configured_forward_template="$(config_section_value research_outputs forward_edge_report_template artifacts/research_runs/microstructure_edge_forward_{window_start}_{window_end}.json)"
 OUTPUT_DIR="${OUTPUT_DIR:-$(dirname "$configured_forward_template")}"
 FORWARD_REPORT_TEMPLATE="${FORWARD_REPORT_TEMPLATE:-${OUTPUT_DIR}/$(basename "$configured_forward_template")}"
+configured_asof_template="$(config_section_value research_outputs forward_asof_reversal_report_template artifacts/research_runs/microstructure_asof_reversal_{window_start}_{window_end}.json)"
+ASOF_OUTPUT_DIR="${ASOF_OUTPUT_DIR:-$(dirname "$configured_asof_template")}"
+ASOF_REPORT_TEMPLATE="${ASOF_REPORT_TEMPLATE:-${ASOF_OUTPUT_DIR}/$(basename "$configured_asof_template")}"
+ASOF_REPORT_BASENAME="$(basename "$ASOF_REPORT_TEMPLATE")"
+ASOF_REPORT_PREFIX="${ASOF_REPORT_BASENAME%%\{window_start\}*}"
+if [[ "$ASOF_REPORT_PREFIX" == "$ASOF_REPORT_BASENAME" ]]; then
+  ASOF_REPORT_PREFIX="${ASOF_REPORT_BASENAME%%\{window_end\}*}"
+fi
+ASOF_REPORT_PREFIX="${ASOF_REPORT_PREFIX:-microstructure_asof_reversal_}"
 STATE_FILE="${STATE_FILE:-$(config_section_value research_outputs forward_edge_state_path "${OUTPUT_DIR}/microstructure_edge_forward.state")}"
+REPORT_QUEUE_DIR="${REPORT_QUEUE_DIR:-${OUTPUT_DIR}/.microstructure_report_queue}"
+REPORT_QUEUE_QUEUED_DIR="${REPORT_QUEUE_QUEUED_DIR:-${REPORT_QUEUE_DIR}/queued}"
+REPORT_QUEUE_RUNNING_DIR="${REPORT_QUEUE_RUNNING_DIR:-${REPORT_QUEUE_DIR}/running}"
+REPORT_QUEUE_COMPLETED_DIR="${REPORT_QUEUE_COMPLETED_DIR:-${REPORT_QUEUE_DIR}/completed}"
+REPORT_QUEUE_FAILED_DIR="${REPORT_QUEUE_FAILED_DIR:-${REPORT_QUEUE_DIR}/failed}"
+REPORT_WORKER_LOCK_DIR="${REPORT_WORKER_LOCK_DIR:-${REPORT_QUEUE_DIR}/worker.lock}"
+ASOF_LOCK_DIR="${ASOF_LOCK_DIR:-${REPORT_QUEUE_DIR}/asof.lock}"
 FREEZE_ENABLED="${FREEZE_ENABLED:-$(config_section_value microstructure_freeze enabled false)}"
 FREEZE_STATE_PATH="${FREEZE_STATE_PATH:-$(config_section_value microstructure_freeze state_path logs/frozen_microstructure_validation_v3.json)}"
 configured_frozen_template="$(config_section_value microstructure_freeze report_template artifacts/research_runs/frozen_validation/frozen_validation_v3_{timestamp}.json)"
@@ -33,6 +49,19 @@ FROZEN_REPORT_BUDGET_BYTES="${FROZEN_REPORT_BUDGET_BYTES:-268435456}"
 FROZEN_REPORT_BASENAME="$(basename "$configured_frozen_template")"
 FROZEN_REPORT_PREFIX="${FROZEN_REPORT_BASENAME%%\{timestamp\}*}"
 FROZEN_REPORT_PREFIX="${FROZEN_REPORT_PREFIX:-frozen_validation_}"
+TEN_MINUTE_CANDIDATE_ENABLED="${TEN_MINUTE_CANDIDATE_ENABLED:-$(config_section_value ten_minute_candidate_mining enabled false)}"
+TEN_MINUTE_MARKOUT_CSV="${TEN_MINUTE_MARKOUT_CSV:-$(config_section_value ten_minute_pricing markouts_path logs/ten_minute_pricing_markouts_v4.csv)}"
+TEN_MINUTE_CANDIDATE_STATE_PATH="${TEN_MINUTE_CANDIDATE_STATE_PATH:-$(config_section_value ten_minute_candidate_mining state_path logs/ten_minute_candidate_validation_v6.json)}"
+configured_candidate_template="$(config_section_value ten_minute_candidate_mining report_template artifacts/research_runs/ten_minute_candidates/ten_minute_candidates_v6_{timestamp}.json)"
+TEN_MINUTE_CANDIDATE_OUTPUT_DIR="${TEN_MINUTE_CANDIDATE_OUTPUT_DIR:-$(dirname "$configured_candidate_template")}"
+TEN_MINUTE_CANDIDATE_REPORT_BUDGET_BYTES="${TEN_MINUTE_CANDIDATE_REPORT_BUDGET_BYTES:-268435456}"
+TEN_MINUTE_CANDIDATE_REPORT_BASENAME="$(basename "$configured_candidate_template")"
+TEN_MINUTE_CANDIDATE_REPORT_PREFIX="${TEN_MINUTE_CANDIDATE_REPORT_BASENAME%%\{timestamp\}*}"
+TEN_MINUTE_CANDIDATE_REPORT_PREFIX="${TEN_MINUTE_CANDIDATE_REPORT_PREFIX:-ten_minute_candidates_v6_}"
+POLY_TWO_LEG_REPORT_ENABLED="${POLY_TWO_LEG_REPORT_ENABLED:-$(config_section_value poly_two_leg_research enabled false)}"
+POLY_TWO_LEG_MARKOUT_CSV="${POLY_TWO_LEG_MARKOUT_CSV:-$(config_section_value poly_two_leg_research markouts_path logs/poly_two_leg_markouts_v3.csv)}"
+configured_poly_two_leg_template="$(config_section_value research_outputs poly_two_leg_report_template artifacts/research_runs/poly_two_leg_report_{timestamp}.json.gz)"
+POLY_TWO_LEG_REPORT_TEMPLATE="${POLY_TWO_LEG_REPORT_TEMPLATE:-$configured_poly_two_leg_template}"
 REPORT_BASENAME="$(basename "$FORWARD_REPORT_TEMPLATE")"
 REPORT_PREFIX="${REPORT_BASENAME%%\{window_start\}*}"
 if [[ "$REPORT_PREFIX" == "$REPORT_BASENAME" ]]; then
@@ -46,23 +75,31 @@ WINDOW_HOURS="${WINDOW_HOURS:-2}"
 SETTLEMENT_DELAY_SEC="${SETTLEMENT_DELAY_SEC:-600}"
 HEARTBEAT_SEC="${HEARTBEAT_SEC:-300}"
 REPORT_BUDGET_BYTES="${REPORT_BUDGET_BYTES:-2147483648}"
-HORIZON_SEC="${HORIZON_SEC:-600}"
-PAYOUT_R="${PAYOUT_R:-0.8}"
 MIN_SAMPLES="${MIN_SAMPLES:-20}"
+ASOF_MIN_BASELINE_SAMPLES="${ASOF_MIN_BASELINE_SAMPLES:-20}"
+ASOF_HISTORY_HOURS="${ASOF_HISTORY_HOURS:-72}"
+ASOF_HORIZONS_SEC="${ASOF_HORIZONS_SEC:-30,60,180,600}"
 CLUSTER_GAP_SEC="${CLUSTER_GAP_SEC:-15}"
 TOP="${TOP:-20}"
 RUN_ONCE="${RUN_ONCE:-0}"
 DRY_SCHEDULE="${DRY_SCHEDULE:-0}"
 REQUIRE_HEALTH="${REQUIRE_HEALTH:-1}"
+REPORT_WORKER_POLL_SEC="${REPORT_WORKER_POLL_SEC:-5}"
+REPORT_QUEUE_COMPLETED_LIMIT="${REPORT_QUEUE_COMPLETED_LIMIT:-200}"
+WINDOW_TRANSITION_GRACE_SEC="${WINDOW_TRANSITION_GRACE_SEC:-5}"
 
 slot_sec=$((SLOT_HOURS * 3600))
 window_sec=$((WINDOW_HOURS * 3600))
+event_grid_sec=600
+offset_grid_minutes=10
 schedule_seed=0
 slot_start_epoch=0
 random_offset_minutes=0
 window_start_epoch=0
 window_end_epoch=0
 window_status="scheduled"
+REPORT_WORKER_PID=""
+REPORT_WORKER_EXTERNAL="0"
 
 format_epoch() {
   if date -u -r "$1" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null; then
@@ -78,9 +115,16 @@ validate_uint() {
 calculate_offset() {
   local slot_index
   local mixed
+  local offset_steps
   slot_index=$((slot_start_epoch / slot_sec))
   mixed=$(( (slot_index * 1103515245 + schedule_seed * 12345 + 1013904223) & 2147483647 ))
-  random_offset_minutes=$((mixed % (OFFSET_MAX_MINUTES + 1)))
+  offset_steps=$((OFFSET_MAX_MINUTES / offset_grid_minutes))
+  random_offset_minutes=$(( (mixed % (offset_steps + 1)) * offset_grid_minutes ))
+}
+
+align_to_next_event_grid() {
+  local epoch="$1"
+  printf '%s\n' "$(( (epoch + event_grid_sec - 1) / event_grid_sec * event_grid_sec ))"
 }
 
 schedule_slot() {
@@ -124,6 +168,15 @@ load_or_initialize_state() {
       echo "[edge][ERROR] invalid state file: $STATE_FILE" >&2
       exit 1
     fi
+    if ((random_offset_minutes % offset_grid_minutes != 0 \
+      || window_start_epoch % event_grid_sec != 0 \
+      || window_end_epoch % event_grid_sec != 0)); then
+      now="$(date +%s)"
+      slot_start_epoch="$(align_to_next_event_grid "$now")"
+      schedule_slot
+      persist_state
+      echo "[edge][schedule] migrated legacy state to the 10m event grid"
+    fi
     return
   fi
 
@@ -133,7 +186,7 @@ load_or_initialize_state() {
     echo "[edge][ERROR] SCHEDULE_SEED must be an unsigned integer" >&2
     exit 1
   fi
-  slot_start_epoch="$now"
+  slot_start_epoch="$(align_to_next_event_grid "$now")"
   schedule_slot
   persist_state
 }
@@ -150,6 +203,32 @@ advance_to_future_slot() {
     fi
     echo "[edge][skip] missed slot=$(format_epoch "$slot_start_epoch")"
   done
+}
+
+advance_after_completed_window() {
+  local completed_window_end="$1"
+  local now
+  local lateness
+
+  now="$(date +%s)"
+  slot_start_epoch=$((slot_start_epoch + slot_sec))
+  schedule_slot
+
+  if ((window_start_epoch <= now)); then
+    lateness=$((now - window_start_epoch))
+    if ((window_start_epoch == completed_window_end \
+      && lateness <= WINDOW_TRANSITION_GRACE_SEC)); then
+      window_status="collecting"
+      persist_state
+      echo "[edge][collecting] adjacent realtime window started | lateness=${lateness}s"
+      return
+    fi
+    echo "[edge][skip] missed slot=$(format_epoch "$slot_start_epoch")"
+    advance_to_future_slot
+    return
+  fi
+
+  persist_state
 }
 
 wait_until() {
@@ -185,6 +264,140 @@ print_schedule() {
   echo "[edge][schedule] window=$(format_epoch "$window_start_epoch") -> $(format_epoch "$window_end_epoch") | settle=${SETTLEMENT_DELAY_SEC}s | status=$window_status"
 }
 
+prepare_report_queue() {
+  mkdir -p \
+    "$REPORT_QUEUE_QUEUED_DIR" \
+    "$REPORT_QUEUE_RUNNING_DIR" \
+    "$REPORT_QUEUE_COMPLETED_DIR" \
+    "$REPORT_QUEUE_FAILED_DIR"
+}
+
+report_worker_lock_is_live() {
+  local pid_file="${REPORT_WORKER_LOCK_DIR}/pid"
+  local pid
+  [[ -d "$REPORT_WORKER_LOCK_DIR" && -f "$pid_file" ]] || return 1
+  pid="$(cat "$pid_file" 2>/dev/null || true)"
+  validate_uint "$pid" || return 1
+  kill -0 "$pid" 2>/dev/null
+}
+
+clear_stale_report_worker_lock() {
+  rm -f "${REPORT_WORKER_LOCK_DIR}/pid"
+  rmdir "$REPORT_WORKER_LOCK_DIR" 2>/dev/null || true
+}
+
+write_lock_pid() {
+  local lock_dir="$1"
+  local pid="$2"
+  local tmp_path="${lock_dir}/pid.tmp.$$"
+  printf '%s\n' "$pid" > "$tmp_path" || return 1
+  mv "$tmp_path" "${lock_dir}/pid"
+}
+
+asof_lock_is_live() {
+  local pid_file="${ASOF_LOCK_DIR}/pid"
+  local pid
+  [[ -d "$ASOF_LOCK_DIR" && -f "$pid_file" ]] || return 1
+  pid="$(cat "$pid_file" 2>/dev/null || true)"
+  validate_uint "$pid" || return 1
+  kill -0 "$pid" 2>/dev/null
+}
+
+clear_stale_asof_lock() {
+  rm -f "${ASOF_LOCK_DIR}/pid"
+  rmdir "$ASOF_LOCK_DIR" 2>/dev/null || true
+}
+
+enqueue_report_job() {
+  local ready_at_epoch="$((window_end_epoch + SETTLEMENT_DELAY_SEC))"
+  local job_name="${window_start_epoch}_${window_end_epoch}.job"
+  local queued_path="${REPORT_QUEUE_QUEUED_DIR}/${job_name}"
+  local running_path="${REPORT_QUEUE_RUNNING_DIR}/${job_name}"
+  local completed_path="${REPORT_QUEUE_COMPLETED_DIR}/${job_name}"
+  local failed_path="${REPORT_QUEUE_FAILED_DIR}/${job_name}"
+  local tmp_path="${queued_path}.tmp.$$"
+
+  prepare_report_queue || return 1
+  if [[ -f "$queued_path" || -f "$running_path" || -f "$completed_path" || -f "$failed_path" ]]; then
+    echo "[edge][queue] already recorded ${job_name}"
+    return 0
+  fi
+
+  printf '%s,%s,%s,%s,%s,%s\n' \
+    "$schedule_seed" \
+    "$slot_start_epoch" \
+    "$random_offset_minutes" \
+    "$window_start_epoch" \
+    "$window_end_epoch" \
+    "$ready_at_epoch" > "$tmp_path" || return 1
+  mv "$tmp_path" "$queued_path" || return 1
+  echo "[edge][queue] queued ${job_name} | ready=$(format_epoch "$ready_at_epoch")"
+}
+
+recover_orphaned_report_jobs() {
+  local running_path
+  local queued_path
+  prepare_report_queue || return 1
+  for running_path in "$REPORT_QUEUE_RUNNING_DIR"/*.job; do
+    [[ -f "$running_path" ]] || continue
+    queued_path="${REPORT_QUEUE_QUEUED_DIR}/$(basename "$running_path")"
+    if [[ -f "$queued_path" ]]; then
+      mv "$running_path" "${REPORT_QUEUE_FAILED_DIR}/$(basename "$running_path").duplicate"
+      continue
+    fi
+    mv "$running_path" "$queued_path"
+    echo "[edge][queue] recovered $(basename "$running_path")"
+  done
+}
+
+claim_due_report_job() {
+  local queued_path
+  local running_path
+  local ignored_seed
+  local ignored_slot
+  local ignored_offset
+  local ignored_start
+  local ignored_end
+  local ready_at_epoch
+  local now
+
+  now="$(date +%s)"
+  for queued_path in "$REPORT_QUEUE_QUEUED_DIR"/*.job; do
+    [[ -f "$queued_path" ]] || continue
+    IFS=',' read -r \
+      ignored_seed \
+      ignored_slot \
+      ignored_offset \
+      ignored_start \
+      ignored_end \
+      ready_at_epoch < "$queued_path"
+    validate_uint "$ready_at_epoch" || continue
+    if ((ready_at_epoch > now)); then
+      continue
+    fi
+    running_path="${REPORT_QUEUE_RUNNING_DIR}/$(basename "$queued_path")"
+    if mv "$queued_path" "$running_path"; then
+      printf '%s\n' "$running_path"
+      return 0
+    fi
+  done
+  return 1
+}
+
+prune_completed_report_jobs() {
+  local completed_count
+  local oldest
+  while true; do
+    completed_count="$(find "$REPORT_QUEUE_COMPLETED_DIR" -maxdepth 1 -type f -name '*.job' | wc -l | tr -d ' ')"
+    if ((completed_count <= REPORT_QUEUE_COMPLETED_LIMIT)); then
+      return
+    fi
+    oldest="$(find "$REPORT_QUEUE_COMPLETED_DIR" -maxdepth 1 -type f -name '*.job' -print | sort | head -n 1)"
+    [[ -n "$oldest" ]] || return
+    rm -f "$oldest"
+  done
+}
+
 prune_compressed_reports() {
   local total_bytes
   local oldest
@@ -199,6 +412,21 @@ prune_compressed_reports() {
     fi
     rm -f -- "$oldest"
     echo "[edge][storage] pruned $oldest | budget=${REPORT_BUDGET_BYTES}B"
+  done
+}
+
+prune_asof_reports() {
+  local total_bytes
+  local oldest
+  while true; do
+    total_bytes="$(find "$ASOF_OUTPUT_DIR" -maxdepth 1 -type f -name "${ASOF_REPORT_PREFIX}*.json.gz" -exec stat -f '%z' {} \; | awk '{sum += $1} END {print sum + 0}')"
+    if ((total_bytes <= REPORT_BUDGET_BYTES)); then
+      return
+    fi
+    oldest="$(find "$ASOF_OUTPUT_DIR" -maxdepth 1 -type f -name "${ASOF_REPORT_PREFIX}*.json.gz" -print | sort | head -n 1)"
+    [[ -n "$oldest" ]] || return
+    rm -f "$oldest"
+    echo "[asof-reversal][storage] pruned $oldest | budget=${REPORT_BUDGET_BYTES}B"
   done
 }
 
@@ -219,19 +447,47 @@ prune_frozen_reports() {
   done
 }
 
-run_report() {
-  local finalized_at_epoch
-  local output_json
-  local frozen_output_json
-  finalized_at_epoch="$(date +%s)"
-  output_json="${FORWARD_REPORT_TEMPLATE//\{window_start\}/$window_start_epoch}"
-  output_json="${output_json//\{window_end\}/$window_end_epoch}"
+prune_ten_minute_candidate_reports() {
+  local total_bytes
+  local oldest
+  while true; do
+    total_bytes="$(find "$TEN_MINUTE_CANDIDATE_OUTPUT_DIR" -maxdepth 1 -type f -name "${TEN_MINUTE_CANDIDATE_REPORT_PREFIX}*.json.gz" -exec stat -f '%z' {} \; | awk '{sum += $1} END {print sum + 0}')"
+    if ((total_bytes <= TEN_MINUTE_CANDIDATE_REPORT_BUDGET_BYTES)); then
+      return
+    fi
+    oldest="$(find "$TEN_MINUTE_CANDIDATE_OUTPUT_DIR" -maxdepth 1 -type f -name "${TEN_MINUTE_CANDIDATE_REPORT_PREFIX}*.json.gz" -print | sort | head -n 1)"
+    if [[ -z "$oldest" ]]; then
+      return
+    fi
+    rm -f -- "$oldest"
+    echo "[tmp-candidate][storage] pruned $oldest | budget=${TEN_MINUTE_CANDIDATE_REPORT_BUDGET_BYTES}B"
+  done
+}
 
+write_ten_minute_candidate_report() {
+  local candidate_output_json="$1"
+  local finalized_at_epoch="$2"
+  mkdir -p "$TEN_MINUTE_CANDIDATE_OUTPUT_DIR" || return 1
+  cargo run --quiet -- ten-minute-candidate-update \
+    --config "$CONFIG_PATH" \
+    --path "$TEN_MINUTE_MARKOUT_CSV" \
+    --window-id "${window_start_epoch}_${window_end_epoch}" \
+    --window-start-ms "$((window_start_epoch * 1000))" \
+    --window-end-ms "$((window_end_epoch * 1000))" \
+    --finalized-at-ms "$((finalized_at_epoch * 1000))" \
+    --state-path "$TEN_MINUTE_CANDIDATE_STATE_PATH" \
+    --output-json "$candidate_output_json" || return 1
+  gzip -f "$candidate_output_json" || return 1
+  prune_ten_minute_candidate_reports || return 1
+}
+
+write_microstructure_edge_report() {
+  local output_json="$1"
+  local finalized_at_epoch="$2"
+  mkdir -p "$OUTPUT_DIR" || return 1
   cargo run --quiet -- microstructure-edge \
     --config "$CONFIG_PATH" \
     --path "$MARKOUT_CSV" \
-    --horizon-sec "$HORIZON_SEC" \
-    --payout-r "$PAYOUT_R" \
     --min-samples "$MIN_SAMPLES" \
     --cluster-gap-sec "$CLUSTER_GAP_SEC" \
     --top "$TOP" \
@@ -242,36 +498,298 @@ run_report() {
     --window-end-ms "$((window_end_epoch * 1000))" \
     --settlement-delay-sec "$SETTLEMENT_DELAY_SEC" \
     --finalized-at-ms "$((finalized_at_epoch * 1000))" \
-    --output-json "$output_json"
-  gzip -f "$output_json"
-  prune_compressed_reports
-  echo "[edge][done] wrote ${output_json}.gz"
+    --output-json "$output_json" || return 1
+  gzip -f "$output_json" || return 1
+  prune_compressed_reports || return 1
+}
 
-  if [[ "$FREEZE_ENABLED" == "true" || "$FREEZE_ENABLED" == "1" ]]; then
-    mkdir -p "$FROZEN_OUTPUT_DIR"
-    frozen_output_json="${FROZEN_OUTPUT_DIR}/${FROZEN_REPORT_PREFIX}${window_start_epoch}_${window_end_epoch}.json"
-    if cargo run --quiet -- microstructure-freeze-update \
-      --config "$CONFIG_PATH" \
-      --path "$MARKOUT_CSV" \
-      --window-id "${window_start_epoch}_${window_end_epoch}" \
-      --window-start-ms "$((window_start_epoch * 1000))" \
-      --window-end-ms "$((window_end_epoch * 1000))" \
-      --settlement-delay-sec "$SETTLEMENT_DELAY_SEC" \
-      --finalized-at-ms "$((finalized_at_epoch * 1000))" \
-      --cluster-gap-sec "$CLUSTER_GAP_SEC" \
-      --state-path "$FREEZE_STATE_PATH" \
-      --output-json "$frozen_output_json"; then
-      if gzip -f "$frozen_output_json"; then
-        prune_frozen_reports
-        echo "[freeze][done] wrote ${frozen_output_json}.gz | Paper/Live=unchanged"
-      else
-        echo "[freeze][warn] report compression failed; discovery watcher continues" >&2
-      fi
+write_microstructure_asof_reversal_report() {
+  local output_json="$1"
+  mkdir -p "$ASOF_OUTPUT_DIR" || return 1
+  cargo run --quiet -- microstructure-asof-reversal \
+    --config "$CONFIG_PATH" \
+    --path "$MARKOUT_CSV" \
+    --horizons-sec "$ASOF_HORIZONS_SEC" \
+    --min-samples "$MIN_SAMPLES" \
+    --min-baseline-samples "$ASOF_MIN_BASELINE_SAMPLES" \
+    --cluster-gap-sec "$CLUSTER_GAP_SEC" \
+    --history-hours "$ASOF_HISTORY_HOURS" \
+    --window-start-ms "$((window_start_epoch * 1000))" \
+    --window-end-ms "$((window_end_epoch * 1000))" \
+    --max-markout-lag-ms 5000 \
+    --output-json "$output_json" || return 1
+  gzip -f "$output_json" || return 1
+  prune_asof_reports || return 1
+}
+
+write_frozen_validation_report() {
+  local frozen_output_json="$1"
+  local finalized_at_epoch="$2"
+  mkdir -p "$FROZEN_OUTPUT_DIR" || return 1
+  cargo run --quiet -- microstructure-freeze-update \
+    --config "$CONFIG_PATH" \
+    --path "$MARKOUT_CSV" \
+    --window-id "${window_start_epoch}_${window_end_epoch}" \
+    --window-start-ms "$((window_start_epoch * 1000))" \
+    --window-end-ms "$((window_end_epoch * 1000))" \
+    --settlement-delay-sec "$SETTLEMENT_DELAY_SEC" \
+    --finalized-at-ms "$((finalized_at_epoch * 1000))" \
+    --cluster-gap-sec "$CLUSTER_GAP_SEC" \
+    --state-path "$FREEZE_STATE_PATH" \
+    --output-json "$frozen_output_json" || return 1
+  gzip -f "$frozen_output_json" || return 1
+  prune_frozen_reports || return 1
+}
+
+write_poly_two_leg_report() {
+  local poly_output_json="$1"
+  mkdir -p "$(dirname "$poly_output_json")" || return 1
+  cargo run --quiet -- poly-two-leg-report \
+    --config "$CONFIG_PATH" \
+    --path "$POLY_TWO_LEG_MARKOUT_CSV" \
+    --train-fraction 0.7 \
+    --ece-bins 10 \
+    --bootstrap-iterations 2000 \
+    --output-json "$poly_output_json" || return 1
+}
+
+update_cross_market_fusion_state() {
+  local governance_output_json="$1"
+  local finalized_at_epoch="$2"
+  cargo run --quiet -- cross-market-fusion-update \
+    --config "$CONFIG_PATH" \
+    --path "$POLY_TWO_LEG_MARKOUT_CSV" \
+    --dataset auto \
+    --window-id "${window_start_epoch}_${window_end_epoch}" \
+    --window-start-ms "$((window_start_epoch * 1000))" \
+    --window-end-ms "$((window_end_epoch * 1000))" \
+    --finalized-at-ms "$((finalized_at_epoch * 1000))" \
+    --output-json "$governance_output_json" || return 1
+}
+
+launch_asof_report_if_idle() {
+  local asof_output_json="$1"
+  local asof_pid
+
+  if asof_lock_is_live; then
+    echo "[asof-reversal][busy] asof report already running; skipped | window=${window_start_epoch}_${window_end_epoch}"
+    return 0
+  fi
+  clear_stale_asof_lock
+  if ! mkdir "$ASOF_LOCK_DIR" 2>/dev/null; then
+    echo "[asof-reversal][busy] asof report already running; skipped | window=${window_start_epoch}_${window_end_epoch}"
+    return 0
+  fi
+  if ! write_lock_pid "$ASOF_LOCK_DIR" "$$"; then
+    clear_stale_asof_lock
+    return 1
+  fi
+
+  (
+    trap 'rm -f "${ASOF_LOCK_DIR}/pid"; rmdir "$ASOF_LOCK_DIR" 2>/dev/null || true' EXIT
+    if write_microstructure_asof_reversal_report "$asof_output_json"; then
+      echo "[asof-reversal][done] wrote ${asof_output_json}.gz"
     else
-      echo "[freeze][warn] validation update failed; discovery watcher continues" >&2
+      echo "[asof-reversal][warn] report/storage failure; core governance unchanged" >&2
+    fi
+  ) &
+  asof_pid=$!
+  if ! write_lock_pid "$ASOF_LOCK_DIR" "$asof_pid"; then
+    kill "$asof_pid" 2>/dev/null || true
+    clear_stale_asof_lock
+    return 1
+  fi
+  echo "[asof-reversal][started] pid=${asof_pid} | window=${window_start_epoch}_${window_end_epoch}"
+}
+
+run_report_job() {
+  local job_path="$1"
+  local ready_at_epoch
+  local finalized_at_epoch
+  local output_json
+  local asof_output_json
+  local frozen_output_json
+  local candidate_output_json
+  local poly_output_json
+  local poly_timestamp
+  local governance_output_json
+  local core_failed=0
+
+  IFS=',' read -r \
+    schedule_seed \
+    slot_start_epoch \
+    random_offset_minutes \
+    window_start_epoch \
+    window_end_epoch \
+    ready_at_epoch < "$job_path"
+  if ! validate_uint "$schedule_seed" \
+    || ! validate_uint "$slot_start_epoch" \
+    || ! validate_uint "$random_offset_minutes" \
+    || ! validate_uint "$window_start_epoch" \
+    || ! validate_uint "$window_end_epoch" \
+    || ! validate_uint "$ready_at_epoch"; then
+    echo "[edge][queue] invalid report job: $job_path" >&2
+    return 1
+  fi
+
+  if ! collector_ready; then
+    echo "[edge][queue] collector unavailable at finalization: $HEALTH_URL" >&2
+    return 1
+  fi
+
+  finalized_at_epoch="$(date +%s)"
+  output_json="${FORWARD_REPORT_TEMPLATE//\{window_start\}/$window_start_epoch}"
+  output_json="${output_json//\{window_end\}/$window_end_epoch}"
+
+  if write_microstructure_edge_report "$output_json" "$finalized_at_epoch"; then
+    echo "[edge][done] wrote ${output_json}.gz"
+  else
+    echo "[edge][warn] report/storage failure; watcher continues" >&2
+    core_failed=1
+  fi
+
+  if [[ "$TEN_MINUTE_CANDIDATE_ENABLED" == "true" || "$TEN_MINUTE_CANDIDATE_ENABLED" == "1" ]]; then
+    candidate_output_json="${TEN_MINUTE_CANDIDATE_OUTPUT_DIR}/${TEN_MINUTE_CANDIDATE_REPORT_PREFIX}${window_start_epoch}_${window_end_epoch}.json"
+    if write_ten_minute_candidate_report "$candidate_output_json" "$finalized_at_epoch"; then
+      echo "[tmp-candidate][done] wrote ${candidate_output_json}.gz | Paper/Live=unchanged"
+    else
+      echo "[tmp-candidate][warn] candidate mining/report/storage failure; discovery watcher continues" >&2
+      core_failed=1
     fi
   fi
+
+  if [[ "$FREEZE_ENABLED" == "true" || "$FREEZE_ENABLED" == "1" ]]; then
+    frozen_output_json="${FROZEN_OUTPUT_DIR}/${FROZEN_REPORT_PREFIX}${window_start_epoch}_${window_end_epoch}.json"
+    if write_frozen_validation_report "$frozen_output_json" "$finalized_at_epoch"; then
+      echo "[freeze][done] wrote ${frozen_output_json}.gz | Paper/Live=unchanged"
+    else
+      echo "[freeze][warn] validation/report/storage failure; discovery watcher continues" >&2
+      core_failed=1
+    fi
+  fi
+
+  if [[ "$POLY_TWO_LEG_REPORT_ENABLED" == "true" || "$POLY_TWO_LEG_REPORT_ENABLED" == "1" ]]; then
+    poly_timestamp="$(date -u '+%Y%m%dT%H%M%SZ')"
+    poly_output_json="${POLY_TWO_LEG_REPORT_TEMPLATE//\{timestamp\}/$poly_timestamp}"
+    if write_poly_two_leg_report "$poly_output_json"; then
+      echo "[poly-two-leg][done] wrote ${poly_output_json} | Paper/Live=unchanged"
+    else
+      echo "[poly-two-leg][warn] report/storage failure; discovery watcher continues" >&2
+      core_failed=1
+    fi
+    governance_output_json="${poly_output_json%.json.gz}_governance.json"
+    if update_cross_market_fusion_state "$governance_output_json" "$finalized_at_epoch"; then
+      gzip -f "$governance_output_json" || true
+      echo "[poly-two-leg][governance] updated | Paper/Live=unchanged"
+    else
+      echo "[poly-two-leg][warn] governance update failed; discovery watcher continues" >&2
+      core_failed=1
+    fi
+  fi
+
+  asof_output_json="${ASOF_REPORT_TEMPLATE//\{window_start\}/$window_start_epoch}"
+  asof_output_json="${asof_output_json//\{window_end\}/$window_end_epoch}"
+  launch_asof_report_if_idle "$asof_output_json" || true
+  return "$core_failed"
 }
+
+report_worker_cleanup() {
+  clear_stale_report_worker_lock
+}
+
+report_worker_loop() {
+  local job_path
+  local destination
+
+  trap report_worker_cleanup EXIT
+  trap 'exit 0' INT TERM
+  recover_orphaned_report_jobs
+  while true; do
+    job_path="$(claim_due_report_job || true)"
+    if [[ -z "$job_path" ]]; then
+      sleep "$REPORT_WORKER_POLL_SEC"
+      continue
+    fi
+
+    echo "[edge][queue] finalizing $(basename "$job_path")"
+    if run_report_job "$job_path"; then
+      destination="${REPORT_QUEUE_COMPLETED_DIR}/$(basename "$job_path")"
+      mv "$job_path" "$destination"
+      prune_completed_report_jobs
+      echo "[edge][queue] completed $(basename "$destination")"
+    else
+      destination="${REPORT_QUEUE_FAILED_DIR}/$(basename "$job_path")"
+      mv "$job_path" "$destination"
+      echo "[edge][queue][warn] failed $(basename "$destination"); scheduler continues" >&2
+    fi
+  done
+}
+
+start_report_worker() {
+  prepare_report_queue || return 1
+  if report_worker_lock_is_live; then
+    REPORT_WORKER_EXTERNAL="1"
+    return 0
+  fi
+  clear_stale_report_worker_lock
+  if ! mkdir "$REPORT_WORKER_LOCK_DIR" 2>/dev/null; then
+    if report_worker_lock_is_live; then
+      REPORT_WORKER_EXTERNAL="1"
+      return 0
+    fi
+    echo "[edge][queue] unable to acquire report worker lock" >&2
+    return 1
+  fi
+  if ! write_lock_pid "$REPORT_WORKER_LOCK_DIR" "$$"; then
+    clear_stale_report_worker_lock
+    return 1
+  fi
+
+  report_worker_loop &
+  REPORT_WORKER_PID=$!
+  if ! write_lock_pid "$REPORT_WORKER_LOCK_DIR" "$REPORT_WORKER_PID"; then
+    kill "$REPORT_WORKER_PID" 2>/dev/null || true
+    clear_stale_report_worker_lock
+    return 1
+  fi
+  REPORT_WORKER_EXTERNAL="0"
+  echo "[edge][queue] report worker started | pid=${REPORT_WORKER_PID}"
+}
+
+ensure_report_worker() {
+  if [[ -n "$REPORT_WORKER_PID" ]] && kill -0 "$REPORT_WORKER_PID" 2>/dev/null; then
+    return 0
+  fi
+  if report_worker_lock_is_live; then
+    REPORT_WORKER_EXTERNAL="1"
+    return 0
+  fi
+  REPORT_WORKER_PID=""
+  start_report_worker
+}
+
+stop_local_report_worker() {
+  if [[ "$REPORT_WORKER_EXTERNAL" == "0" \
+    && -n "$REPORT_WORKER_PID" ]] \
+    && kill -0 "$REPORT_WORKER_PID" 2>/dev/null; then
+    kill "$REPORT_WORKER_PID" 2>/dev/null || true
+    wait "$REPORT_WORKER_PID" 2>/dev/null || true
+  fi
+}
+
+watcher_cleanup() {
+  local status=$?
+  trap - EXIT INT TERM
+  stop_local_report_worker
+  exit "$status"
+}
+
+if [[ "${WATCHER_LIBRARY_ONLY:-0}" == "1" ]]; then
+  if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+    return 0
+  fi
+  exit 0
+fi
 
 load_or_initialize_state
 print_schedule
@@ -280,7 +798,13 @@ if [[ "$DRY_SCHEDULE" == "1" ]]; then
   exit 0
 fi
 
+start_report_worker
+trap watcher_cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 while true; do
+  ensure_report_worker || echo "[edge][queue][warn] report worker unavailable; queued jobs retained" >&2
   now="$(date +%s)"
   if [[ "$window_status" == "scheduled" ]] && ((now > window_start_epoch)); then
     echo "[edge][skip] monitor missed the predeclared start; no historical backfill"
@@ -304,21 +828,17 @@ while true; do
   fi
 
   wait_until "$window_end_epoch" "collecting"
-  window_status="settling"
-  persist_state
-  wait_until "$((window_end_epoch + SETTLEMENT_DELAY_SEC))" "settling"
-
-  if ! collector_ready; then
-    ui_logo degraded
-    echo "[edge][skip] collector unavailable at finalization: $HEALTH_URL" >&2
-  else
-    run_report
+  completed_window_end="$window_end_epoch"
+  if ! enqueue_report_job; then
+    echo "[edge][queue][warn] unable to persist finalization job; retrying" >&2
+    sleep "$REPORT_WORKER_POLL_SEC"
+    continue
   fi
 
   if [[ "$RUN_ONCE" == "1" ]]; then
     exit 0
   fi
 
-  advance_to_future_slot
+  advance_after_completed_window "$completed_window_end"
   print_schedule
 done

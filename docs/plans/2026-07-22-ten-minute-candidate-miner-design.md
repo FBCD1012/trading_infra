@@ -29,7 +29,7 @@ ten_minute_pricing_markouts_v1.csv
   -> context-aware loader
   -> immutable feature-bin calibration
   -> constrained candidate generator
-  -> per-window evidence + BH-FDR
+  -> per-window evidence + dependence-safe BY-FDR
   -> persistent discovery state
   -> frozen post-discovery validation
   -> QualifiedForReview / RejectedByEvidence
@@ -67,12 +67,14 @@ Each completed two-hour window computes:
 
 - Independent ten-minute event count.
 - Win rate and fixed `+0.8/-1R` EV.
-- An availability-matched directional market baseline.
+- A disjoint control set matched on feature availability and the actual trigger phase.
 - `edge_vs_baseline`.
-- One-sided binomial p-value against the matched baseline.
-- Benjamini-Hochberg q-value across all tested candidates in that window.
+- One-sided Fisher exact p-value that includes control uncertainty.
+- Benjamini-Yekutieli q-value across all dependent candidate tests in that window.
 
 Nomination requires minimum samples, independent blocks, cross-window positive EV and Edge ratios, and repeated FDR passes. Review requires stricter post-freeze evidence and a positive aggregate bootstrap confidence lower bound. Failed candidates are rejected and free their active slot.
+
+The candidate capacity is enforced while combinations are generated. A window that exceeds it is rejected instead of retaining only the best-ranked conditions. Window boundaries are monotone and non-overlapping, every configured sample opportunity must be present, and a persisted event cluster can never be consumed by a later window. Markout timeliness is recomputed from each row's `lag_ms` under the current input protocol before a window is built.
 
 ## Safety
 

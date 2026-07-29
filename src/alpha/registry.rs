@@ -13,7 +13,7 @@ use crate::{
 use super::{
     liquidity::confirm_alpha_liquidity,
     metadata::{AlphaRuleMetadata, default_rule_config},
-    rule::{AlphaContext, AlphaRule, AlphaRuleConfig, apply_liquidity_expectancy},
+    rule::{AlphaContext, AlphaRule, AlphaRuleConfig, apply_liquidity_ranking},
     rules::{
         E3rLongPbConfirmRule, E3rLongRule, E3rShortPbConfirmRule, E3rShortRule, MsrRevLongRule,
         R2lHqPbDeepConfirmRule, R2lHqPbDeepRule, R2lHqStUpperRule, R2lPbDeepRule, R2lStFarRule,
@@ -61,11 +61,7 @@ impl AlphaRegistry {
             if !seen.insert(rule_id) {
                 continue;
             }
-            let rule_config = default_rule_config(rule_id).with_overrides(
-                overrides.get(&rule_id).and_then(|config| config.risk_bps),
-                overrides
-                    .get(&rule_id)
-                    .and_then(|config| config.max_hold_minutes),
+            let rule_config = default_rule_config(rule_id).with_override(
                 overrides
                     .get(&rule_id)
                     .and_then(|config| config.min_liquidity_score),
@@ -146,7 +142,7 @@ pub fn select_best_alpha_decision(
         .filter_map(|candidate| {
             let probe_signal = candidate.clone().into_signal()?;
             let confirmation = confirm_alpha_liquidity(&probe_signal, snapshot);
-            let candidate = apply_liquidity_expectancy(candidate, &confirmation);
+            let candidate = apply_liquidity_ranking(candidate, &confirmation);
             let signal = candidate.clone().into_signal()?;
             let mut decision =
                 AlphaDecision::from_signal(signal).with_liquidity(confirmation, current_price);

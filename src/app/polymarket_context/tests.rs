@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::polymarket_probability::LatestQuoteV1;
 use crate::config::{PolymarketAssetConfig, PolymarketContractKind, PolymarketSignalDirection};
+use crate::features::poly_two_leg_time::{SamplePhase, TwoLegTimeProtocol};
 
 fn sample(ts_ms: i64) -> ResearchSampleRef {
     ResearchSampleRef {
@@ -59,6 +60,345 @@ fn snapshot(event_at_ms: i64) -> LatestQuoteSnapshotV1 {
             source: "websocket".into(),
         }],
     }
+}
+
+fn directional_asset(
+    asset_id: &str,
+    direction: PolymarketSignalDirection,
+    end_time_ms: i64,
+) -> PolymarketAssetConfig {
+    PolymarketAssetConfig {
+        asset_id: asset_id.into(),
+        label: asset_id.into(),
+        market_key: "btc-10m".into(),
+        contract_kind: PolymarketContractKind::Directional,
+        supports_direction: Some(direction),
+        contract_horizon_secs: Some(600),
+        contract_start_time_ms: Some(0),
+        contract_end_time_ms: Some(end_time_ms),
+        ..Default::default()
+    }
+}
+
+fn directional_pair_snapshot(event_at_ms: i64) -> LatestQuoteSnapshotV1 {
+    let quote = |asset_id: &str, probability: f64| LatestQuoteV1 {
+        asset_id: asset_id.into(),
+        label: asset_id.into(),
+        market: "btc-10m".into(),
+        event_at_ms,
+        received_at_ms: event_at_ms + 10,
+        best_bid: Some(probability - 0.01),
+        best_ask: Some(probability + 0.01),
+        mid_probability: Some(probability),
+        spread: Some(0.02),
+        source: "websocket".into(),
+    };
+    LatestQuoteSnapshotV1 {
+        schema_version: "polymarket.latest.v2".into(),
+        generated_at_ms: event_at_ms + 10,
+        quotes: vec![quote("up-token", 0.7), quote("down-token", 0.3)],
+    }
+}
+
+fn five_minute_leg_assets(
+    market_key: &str,
+    start_ms: i64,
+    end_ms: i64,
+) -> Vec<PolymarketAssetConfig> {
+    [
+        ("up", PolymarketSignalDirection::Long),
+        ("down", PolymarketSignalDirection::Short),
+    ]
+    .into_iter()
+    .map(|(side, direction)| PolymarketAssetConfig {
+        asset_id: format!("{market_key}-{side}"),
+        label: format!("{market_key}-{side}"),
+        market_key: market_key.into(),
+        contract_kind: PolymarketContractKind::Directional,
+        supports_direction: Some(direction),
+        contract_horizon_secs: Some(300),
+        contract_start_time_ms: Some(start_ms),
+        contract_end_time_ms: Some(end_ms),
+        ..Default::default()
+    })
+    .collect()
+}
+
+fn two_leg_snapshot(quotes: &[(&str, i64, f64, f64)]) -> LatestQuoteSnapshotV1 {
+    LatestQuoteSnapshotV1 {
+        schema_version: "polymarket.latest.v2".into(),
+        generated_at_ms: quotes
+            .iter()
+            .map(|(_, event_ms, _, _)| *event_ms)
+            .max()
+            .unwrap_or_default(),
+        quotes: quotes
+            .iter()
+            .map(|(asset_id, event_ms, probability, spread)| LatestQuoteV1 {
+                asset_id: (*asset_id).into(),
+                label: (*asset_id).into(),
+                market: asset_id
+                    .strip_suffix("-up")
+                    .or_else(|| asset_id.strip_suffix("-down"))
+                    .unwrap_or(asset_id)
+                    .into(),
+                event_at_ms: *event_ms,
+                received_at_ms: event_ms.saturating_add(5),
+                best_bid: Some(probability - spread / 2.0),
+                best_ask: Some(probability + spread / 2.0),
+                mid_probability: Some(*probability),
+                spread: Some(*spread),
+                source: "websocket".into(),
+            })
+            .collect(),
+    }
+}
+
+fn two_leg_assets() -> Vec<PolymarketAssetConfig> {
+    five_minute_leg_assets("c1", 0, 300_000)
+        .into_iter()
+        .chain(five_minute_leg_assets("c2", 300_000, 600_000))
+        .collect()
+}
+
+fn two_leg_limits() -> two_leg::PairAssemblyLimits {
+    two_leg::PairAssemblyLimits {
+        quote_max_age_ms: 2_000,
+        contract_clock_tolerance_ms: 1_000,
+        max_spread: 0.10,
+    }
+}
+
+#[test]
+fn two_leg_pair_exposes_only_the_contract_active_in_the_sample_phase() {
+    let protocol = TwoLegTimeProtocol::for_window_start(0);
+    let snapshot = two_leg_snapshot(&[
+        ("c1-up", 179_500, 0.70, 0.02),
+        ("c1-down", 179_500, 0.30, 0.02),
+        ("c2-up", 300_000, 0.60, 0.02),
+        ("c2-down", 300_000, 0.40, 0.02),
+    ]);
+
+    let m3 = two_leg::assemble_pair(
+        protocol,
+        SamplePhase::M3,
+        180_000,
+        &two_leg_assets(),
+        Some(&snapshot),
+        two_leg_limits(),
+    );
+    assert_eq!(m3.first_leg_status, two_leg::LegStatus::Live);
+    assert_eq!(
+        m3.first_leg_quote
+            .as_ref()
+            .map(|quote| quote.up_probability),
+        Some(0.70)
+    );
+    assert_eq!(m3.second_leg_status, two_leg::LegStatus::NotStarted);
+    assert!(m3.second_leg_quote.is_none());
+
+    let m5 = two_leg::assemble_pair(
+        protocol,
+        SamplePhase::M5,
+        300_000,
+        &two_leg_assets(),
+        Some(&snapshot),
+        two_leg_limits(),
+    );
+    assert_eq!(m5.first_leg_status, two_leg::LegStatus::Settled);
+    assert!(m5.first_leg_quote.is_none());
+    assert_eq!(m5.second_leg_status, two_leg::LegStatus::Live);
+    assert_eq!(
+        m5.second_leg_quote
+            .as_ref()
+            .map(|quote| quote.up_probability),
+        Some(0.60)
+    );
+}
+
+#[test]
+fn two_leg_pair_rejects_future_stale_wide_and_wrong_contracts_distinctly() {
+    let protocol = TwoLegTimeProtocol::for_window_start(0);
+    let assets = two_leg_assets();
+
+    let future = two_leg::assemble_pair(
+        protocol,
+        SamplePhase::M3,
+        180_000,
+        &assets,
+        Some(&two_leg_snapshot(&[
+            ("c1-up", 180_001, 0.70, 0.02),
+            ("c1-down", 180_001, 0.30, 0.02),
+        ])),
+        two_leg_limits(),
+    );
+    assert!(
+        future
+            .blockers
+            .contains(&"first_leg_future_quote".to_string())
+    );
+
+    let stale = two_leg::assemble_pair(
+        protocol,
+        SamplePhase::M3,
+        180_000,
+        &assets,
+        Some(&two_leg_snapshot(&[
+            ("c1-up", 170_000, 0.70, 0.02),
+            ("c1-down", 170_000, 0.30, 0.02),
+        ])),
+        two_leg_limits(),
+    );
+    assert_eq!(stale.first_leg_status, two_leg::LegStatus::Stale);
+    assert!(
+        stale
+            .blockers
+            .contains(&"first_leg_quote_stale".to_string())
+    );
+
+    let wide = two_leg::assemble_pair(
+        protocol,
+        SamplePhase::M3,
+        180_000,
+        &assets,
+        Some(&two_leg_snapshot(&[
+            ("c1-up", 179_500, 0.70, 0.12),
+            ("c1-down", 179_500, 0.30, 0.12),
+        ])),
+        two_leg_limits(),
+    );
+    assert_eq!(wide.first_leg_status, two_leg::LegStatus::WideSpread);
+    assert!(
+        wide.blockers
+            .contains(&"first_leg_spread_too_wide".to_string())
+    );
+
+    let wrong_horizon = five_minute_leg_assets("wrong-horizon", 0, 600_000)
+        .into_iter()
+        .map(|mut asset| {
+            asset.contract_horizon_secs = Some(600);
+            asset
+        })
+        .collect::<Vec<_>>();
+    let wrong_horizon_pair = two_leg::assemble_pair(
+        protocol,
+        SamplePhase::M3,
+        180_000,
+        &wrong_horizon,
+        None,
+        two_leg_limits(),
+    );
+    assert!(
+        wrong_horizon_pair
+            .blockers
+            .contains(&"first_leg_wrong_horizon".to_string())
+    );
+
+    let wrong_window = five_minute_leg_assets("wrong-window", 1_500, 301_500);
+    let wrong_window_pair = two_leg::assemble_pair(
+        protocol,
+        SamplePhase::M3,
+        180_000,
+        &wrong_window,
+        None,
+        two_leg_limits(),
+    );
+    assert_eq!(
+        wrong_window_pair.first_leg_status,
+        two_leg::LegStatus::ClockMismatch
+    );
+    assert!(
+        wrong_window_pair
+            .blockers
+            .contains(&"first_leg_clock_mismatch".to_string())
+    );
+}
+
+#[test]
+fn ten_minute_pricing_cross_market_join_is_strict_as_of_and_horizon_aligned() {
+    let assets = vec![
+        directional_asset("up-token", PolymarketSignalDirection::Long, 600_000),
+        directional_asset("down-token", PolymarketSignalDirection::Short, 600_000),
+    ];
+    let snapshot = directional_pair_snapshot(99_500);
+
+    let features =
+        build_ten_minute_cross_market_features(&assets, Some(&snapshot), 100_000, 600_000, 2_000);
+
+    assert!(features.ready);
+    assert_eq!(features.market_up_probability, Some(0.7));
+    assert_eq!(features.quote_age_ms, Some(500));
+    assert_eq!(features.settlement_alignment_ms, Some(0));
+    assert!(features.blockers.is_empty());
+}
+
+#[test]
+fn ten_minute_pricing_cross_market_join_blocks_future_stale_and_wrong_horizon_quotes() {
+    let assets = vec![
+        directional_asset("up-token", PolymarketSignalDirection::Long, 900_000),
+        directional_asset("down-token", PolymarketSignalDirection::Short, 900_000),
+    ];
+    let future_snapshot = directional_pair_snapshot(100_001);
+    let future = build_ten_minute_cross_market_features(
+        &assets,
+        Some(&future_snapshot),
+        100_000,
+        600_000,
+        2_000,
+    );
+    assert!(!future.ready);
+    assert!(
+        future
+            .blockers
+            .contains(&"cross_market_asof_quote_missing".to_string())
+    );
+    assert!(
+        future
+            .blockers
+            .contains(&"cross_market_horizon_mismatch".to_string())
+    );
+
+    let stale_snapshot = directional_pair_snapshot(90_000);
+    let stale = build_ten_minute_cross_market_features(
+        &assets,
+        Some(&stale_snapshot),
+        100_000,
+        600_000,
+        2_000,
+    );
+    assert!(!stale.ready);
+    assert!(
+        stale
+            .blockers
+            .contains(&"cross_market_quote_stale".to_string())
+    );
+}
+
+#[test]
+fn ten_minute_pricing_cross_market_join_blocks_same_end_with_different_contract_start() {
+    let mut up = directional_asset("up-token", PolymarketSignalDirection::Long, 600_000);
+    let mut down = directional_asset("down-token", PolymarketSignalDirection::Short, 600_000);
+    up.contract_horizon_secs = Some(900);
+    down.contract_horizon_secs = Some(900);
+    up.contract_start_time_ms = Some(-300_000);
+    down.contract_start_time_ms = Some(-300_000);
+    let snapshot = directional_pair_snapshot(99_500);
+
+    let features = build_ten_minute_cross_market_features(
+        &[up, down],
+        Some(&snapshot),
+        100_000,
+        600_000,
+        2_000,
+    );
+
+    assert!(!features.ready);
+    assert!(
+        features
+            .blockers
+            .contains(&"cross_market_window_start_mismatch".to_string())
+    );
+    assert_eq!(features.market_up_probability, Some(0.7));
 }
 
 fn confirmed_long_alpha_sample() -> ResearchSampleRef {

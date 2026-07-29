@@ -308,12 +308,18 @@ fn microstructure_edge_watch_script_has_valid_syntax_and_window_defaults() {
     assert!(script.contains("FROZEN_REPORT_BUDGET_BYTES="));
     assert!(script.contains("gzip -f \"$frozen_output_json\""));
     assert!(script.contains("prune_frozen_reports"));
-    assert!(script.contains("if cargo run --quiet -- microstructure-freeze-update"));
+    assert!(script.contains("if write_frozen_validation_report"));
+    assert!(script.contains("poly-two-leg-report"));
+    assert!(script.contains("write_poly_two_leg_report"));
+    assert!(script.contains("cross-market-fusion-update"));
+    assert!(script.contains("--dataset auto"));
     assert!(
-        script.contains("[freeze][warn] validation update failed; discovery watcher continues")
+        script.contains("[poly-two-leg][warn] report/storage failure; discovery watcher continues")
     );
     assert!(
-        script.contains("[freeze][warn] report compression failed; discovery watcher continues")
+        script.contains(
+            "[freeze][warn] validation/report/storage failure; discovery watcher continues"
+        )
     );
     assert!(!script.contains("--recent-hours"));
     assert!(!script.contains("--window-hours"));
@@ -349,7 +355,222 @@ fn microstructure_edge_watcher_dry_run_loads_v3_freeze_paths_from_config() {
         "artifacts/research_runs/frozen_validation/frozen_validation_v3_{timestamp}.json"
     ));
     assert!(state_file.exists());
+    let schedule = fs::read_to_string(&state_file).expect("read watcher schedule state");
+    let fields = schedule.trim().split(',').collect::<Vec<_>>();
+    let offset_minutes = fields[2].parse::<u64>().expect("offset minutes");
+    let window_start = fields[3].parse::<u64>().expect("window start");
+    let window_end = fields[4].parse::<u64>().expect("window end");
+    assert_eq!(offset_minutes % 10, 0);
+    assert_eq!(window_start % 600, 0);
+    assert_eq!(window_end % 600, 0);
     fs::remove_dir_all(root).expect("remove watcher dry-run files");
+}
+
+#[test]
+fn microstructure_edge_watcher_updates_ten_minute_candidate_freeze_pipeline() {
+    let script =
+        std::fs::read_to_string("scripts/watch_microstructure_edge.sh").expect("watcher script");
+
+    assert!(script.contains("ten-minute-candidate-update"));
+    assert!(script.contains("ten_minute_candidate_mining"));
+    assert!(script.contains("write_ten_minute_candidate_report"));
+    assert!(script.contains("write_microstructure_edge_report"));
+    assert!(script.contains("write_frozen_validation_report"));
+    assert!(script.contains("write_poly_two_leg_report"));
+    assert!(script.contains("report/storage failure; watcher continues"));
+    assert!(script.contains("candidate mining/report/storage failure"));
+    assert!(script.contains("ten_minute_pricing_markouts_v4.csv"));
+    assert!(script.contains("ten_minute_candidate_validation_v6.json"));
+    assert!(script.contains("ten_minute_candidates_v6_"));
+    assert!(!script.contains("TEN_MINUTE_CANDIDATE_REPORT_PREFIX:-ten_minute_candidates_v3_"));
+
+    let candidate_update = script
+        .find("if [[ \"$TEN_MINUTE_CANDIDATE_ENABLED\"")
+        .expect("ten-minute candidate update block");
+    let asof_reversal = script
+        .find("asof_output_json=\"${ASOF_REPORT_TEMPLATE")
+        .expect("as-of reversal report block");
+    assert!(
+        candidate_update < asof_reversal,
+        "ten-minute governance must run before the expensive as-of reversal report"
+    );
+}
+
+#[test]
+fn ten_minute_display_reads_validation_target_from_config() {
+    let script = std::fs::read_to_string("scripts/start_ten_minute_pricing_display.sh")
+        .expect("read ten-minute display script");
+
+    assert!(script.contains(
+        "config_section_value ten_minute_candidate_mining model_validation_min_events 144"
+    ));
+    assert!(script.contains("\"$VALIDATION_TARGET\""));
+    assert!(script.contains("validation_target = int(sys.argv["));
+    assert!(!script.contains("validation_target = 200"));
+    assert!(!script.contains("validation_target = 288"));
+    assert!(!script.contains("validation_target = 300"));
+}
+
+#[test]
+fn microstructure_edge_watcher_emits_realized_and_asof_reversal_reports() {
+    let script =
+        fs::read_to_string("scripts/watch_microstructure_edge.sh").expect("watcher script");
+    assert!(script.contains("microstructure-asof-reversal"));
+    assert!(script.contains("forward_asof_reversal_report_template"));
+    assert!(script.contains("asof_reversal"));
+}
+
+#[test]
+fn microstructure_edge_watcher_queues_finalization_without_blocking_next_window() {
+    let script =
+        fs::read_to_string("scripts/watch_microstructure_edge.sh").expect("watcher script");
+
+    assert!(script.contains("REPORT_QUEUE_DIR="));
+    assert!(script.contains("enqueue_report_job()"));
+    assert!(script.contains("recover_orphaned_report_jobs()"));
+    assert!(script.contains("start_report_worker()"));
+    assert!(script.contains("claim_due_report_job()"));
+    assert!(script.contains("watcher_cleanup()"));
+    assert!(script.contains("trap watcher_cleanup EXIT"));
+    assert!(script.contains("trap 'exit 130' INT"));
+    assert!(script.contains("trap 'exit 143' TERM"));
+    assert!(script.contains("failed $(basename \"$destination\"); scheduler continues"));
+
+    let scheduler_loop = script
+        .rsplit_once("while true; do")
+        .map(|(_, loop_body)| loop_body)
+        .expect("watcher scheduler loop");
+    let finalization = scheduler_loop
+        .split_once("wait_until \"$window_end_epoch\" \"collecting\"")
+        .map(|(_, finalization)| finalization)
+        .expect("window finalization segment");
+    let enqueue = finalization
+        .find("enqueue_report_job")
+        .expect("completed window should be queued");
+    let advance = finalization
+        .find("advance_after_completed_window")
+        .expect("scheduler should immediately advance");
+    assert!(
+        enqueue < advance,
+        "the completed window must be persisted before the scheduler advances"
+    );
+    assert!(
+        !finalization.contains("window_end_epoch + SETTLEMENT_DELAY_SEC"),
+        "the scheduler must not wait for settlement before advancing"
+    );
+    assert!(
+        !finalization.contains("run_report"),
+        "report execution belongs to the background worker"
+    );
+}
+
+#[test]
+fn microstructure_edge_watcher_runs_asof_as_single_instance_background_work() {
+    let script =
+        fs::read_to_string("scripts/watch_microstructure_edge.sh").expect("watcher script");
+
+    assert!(script.contains("ASOF_LOCK_DIR="));
+    assert!(script.contains("launch_asof_report_if_idle()"));
+    assert!(script.contains("asof_lock_is_live()"));
+    assert!(script.contains("asof report already running; skipped"));
+    assert!(script.contains("launch_asof_report_if_idle \"$asof_output_json\""));
+
+    let report = script
+        .split_once("run_report_job()")
+        .map(|(_, report_body)| report_body)
+        .expect("background report job function");
+    let core_governance = report
+        .find("write_ten_minute_candidate_report")
+        .expect("ten-minute governance in core report job");
+    let asof = report
+        .find("launch_asof_report_if_idle")
+        .expect("as-of background launch");
+    assert!(
+        core_governance < asof,
+        "core ten-minute governance must be persisted before as-of starts"
+    );
+}
+
+#[test]
+fn microstructure_edge_watcher_queue_helpers_are_restart_recoverable() {
+    let root =
+        std::env::temp_dir().join(format!("trading-system-edge-queue-{}", std::process::id()));
+    let state_file = root.join("forward.state");
+    let queue_dir = root.join("queue");
+    fs::create_dir_all(&root).expect("create queue test directory");
+
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            r#"
+source scripts/watch_microstructure_edge.sh
+schedule_seed=42
+slot_start_epoch="$(date +%s)"
+random_offset_minutes=0
+window_start_epoch="$slot_start_epoch"
+window_end_epoch="$slot_start_epoch"
+SETTLEMENT_DELAY_SEC=0
+enqueue_report_job
+claimed="$(claim_due_report_job)"
+test -f "$claimed"
+recover_orphaned_report_jobs
+test -f "${REPORT_QUEUE_QUEUED_DIR}/$(basename "$claimed")"
+
+run_report_job() {
+  return 0
+}
+REPORT_WORKER_POLL_SEC=1
+start_report_worker
+completed="${REPORT_QUEUE_COMPLETED_DIR}/$(basename "$claimed")"
+for _ in 1 2 3 4 5; do
+  test -f "$completed" && break
+  sleep 1
+done
+test -f "$completed"
+stop_local_report_worker
+test ! -d "$REPORT_WORKER_LOCK_DIR"
+
+slot_sec=2
+window_sec=2
+OFFSET_MAX_MINUTES=0
+slot_start_epoch="$(( $(date +%s) - 2 ))"
+completed_window_end="$((slot_start_epoch + 2))"
+advance_after_completed_window "$completed_window_end"
+test "$window_status" = "collecting"
+printf 'queue-recovery=ok continuous-transition=ok\n'
+"#,
+        ])
+        .env("WATCHER_LIBRARY_ONLY", "1")
+        .env("DRY_SCHEDULE", "1")
+        .env("REPORT_QUEUE_DIR", &queue_dir)
+        .env("STATE_FILE", &state_file)
+        .output()
+        .expect("run watcher queue helper test");
+
+    assert!(
+        output.status.success(),
+        "queue helper test failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("queue-recovery=ok"),
+        "queue helper test did not complete"
+    );
+    fs::remove_dir_all(root).expect("remove queue test directory");
+}
+
+#[test]
+fn all_strategy_research_starts_poly_two_leg_shadow_pipeline() {
+    let script = fs::read_to_string("scripts/start_all_strategy_research.sh").unwrap();
+
+    assert!(script.contains("POLY 2x5M + BINANCE 10M"));
+    assert!(script.contains("POLY_TWO_LEG_REPORT_ENABLED=1"));
+    assert!(script.contains("Markov path + independent Binance fair + Bayesian fusion"));
+    assert!(script.contains("Research-only | manual promotion"));
+    assert!(script.contains("start_micro_watcher"));
+    assert!(script.contains("Discovery 主服务继续"));
+    assert!(script.contains("盘口/融合报告 watcher 已重启"));
 }
 
 #[test]
@@ -361,8 +582,8 @@ fn alpha_strategy_test_script_has_ten_minute_and_compressed_report_defaults() {
     assert!(status.success());
     let script = fs::read_to_string("scripts/test_alpha_strategies.sh")
         .expect("alpha strategy test script should exist");
-    assert!(script.contains("HORIZON_SEC=\"${HORIZON_SEC:-600}\""));
-    assert!(script.contains("PAYOUT_R=\"${PAYOUT_R:-0.8}\""));
+    assert!(!script.contains("--horizon-sec"));
+    assert!(!script.contains("--payout-r"));
     assert!(script.contains("CLUSTER_GAP_SEC=\"${CLUSTER_GAP_SEC:-5}\""));
     assert!(script.contains("--cluster-gap-sec"));
     assert!(script.contains("RECENT_HOURS=\"${RECENT_HOURS:-6}\""));
@@ -571,6 +792,21 @@ fn terminal_ui_renders_large_ascii_banner_with_plain_fallback() {
             .expect("colored banner utf8")
             .contains("\u{1b}[")
     );
+}
+
+#[test]
+fn ten_minute_display_only_scores_calibrated_positive_ev_directions() {
+    let script = fs::read_to_string("scripts/start_ten_minute_pricing_display.sh")
+        .expect("ten-minute display script should exist");
+
+    assert!(script.contains("break_even = 1.0 / 1.8"));
+    assert!(script.contains("markout_calibrated"));
+    assert!(script.contains("markout_shadow_actionable"));
+    assert!(script.contains("model_direction = \"NO_TRADE\""));
+    assert!(script.contains("研究方向结果=NO_TRADE"));
+    assert!(script.contains("ten-minute-fair-model.v2"));
+    assert!(script.contains("actionable_sample_minutes"));
+    assert!(script.contains("model_protocol_ok"));
 }
 
 #[test]

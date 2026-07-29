@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{
     config::Config,
+    event_contract::SETTLEMENT_HORIZON_SECS,
     liquidity::{
         domain::types::{CvdTrend, DepthPressure, MultiWindowFlowState, VolumeProfilePosition},
         service::contracts::LiquidityApiSnapshotV1,
@@ -32,7 +33,6 @@ use csv::*;
 use pending::*;
 use rows::*;
 
-const SETTLEMENT_HORIZON_SECS: u64 = 600;
 const MICROSTRUCTURE_SCHEMA_VERSION: &str = "microstructure.v3";
 const MICROSTRUCTURE_FEATURE_VERSION: &str = "flow6w-depth-v1";
 const EVENT_CLUSTER_GAP_MS: i64 = 15_000;
@@ -289,10 +289,16 @@ impl MicrostructureSampleCollector {
         markout_horizons_secs.sort_unstable();
         markout_horizons_secs.dedup();
         let pending_path = pending_markouts_path(&markout_path);
-        let pending_markouts = load_pending_markouts(&pending_path).unwrap_or_else(|err| {
+        let mut pending_markouts = load_pending_markouts(&pending_path).unwrap_or_else(|err| {
             warn!("failed to restore pending microstructure markouts: {err:#}");
             VecDeque::new()
         });
+        reconcile_settled_markout_horizons(
+            &mut pending_markouts,
+            &markout_horizons_secs,
+            &markout_path,
+            &pending_path,
+        );
         Self {
             enabled: config.microstructure_samples.enabled
                 && !env_flag_enabled("DISABLE_MICROSTRUCTURE_SAMPLES")
@@ -578,6 +584,50 @@ impl MicrostructureSampleCollector {
                 self.slo_dir.clone(),
             );
         }
+    }
+}
+
+fn reconcile_settled_markout_horizons(
+    pending: &mut VecDeque<PendingMicrostructureMarkout>,
+    horizons: &[u64],
+    markout_path: &Path,
+    pending_path: &Path,
+) {
+    let settled = match super::settlement_reconciliation::load_csv_composite_ids(
+        markout_path,
+        &["observation_id", "horizon_sec"],
+    ) {
+        Ok(settled) => settled,
+        Err(error) => {
+            warn!(
+                "failed to reconcile microstructure markouts {}: {error:#}",
+                markout_path.display()
+            );
+            return;
+        }
+    };
+    let before = pending
+        .iter()
+        .map(|sample| sample.next_horizon_index)
+        .sum::<usize>();
+    for sample in pending.iter_mut() {
+        while let Some(horizon) = horizons.get(sample.next_horizon_index) {
+            let key = format!("{}|{horizon}", sample.observation_id);
+            if !settled.contains(&key) {
+                break;
+            }
+            sample.next_horizon_index += 1;
+        }
+    }
+    pending.retain(|sample| sample.next_horizon_index < horizons.len());
+    let after = pending
+        .iter()
+        .map(|sample| sample.next_horizon_index)
+        .sum::<usize>();
+    if (before != after || pending.is_empty())
+        && let Err(error) = persist_pending_markouts(pending_path, pending)
+    {
+        warn!("failed to persist reconciled microstructure pending state: {error:#}");
     }
 }
 

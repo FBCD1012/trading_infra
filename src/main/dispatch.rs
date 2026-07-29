@@ -1,26 +1,51 @@
 use anyhow::Context;
-use std::path::PathBuf;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
+    path::{Component, Path, PathBuf},
+};
 use trading_system::{
     app,
     backtest::{self, BacktestEntryMode},
     config::Config,
     daily_report,
+    event_contract::SETTLEMENT_HORIZON_MINUTES,
+    features::poly_two_leg_time::SamplePhase,
     governance::{self, GovernanceThresholds},
     liquidity::runtime,
     ops_report, optimization, replay,
     research::{
-        alpha_context, cross_market_probability, microstructure_edge, microstructure_freeze,
-        three_state_backtest,
+        alpha_context, cross_market_fusion_state, cross_market_fusion_training,
+        cross_market_probability, microstructure_asof_reversal, microstructure_edge,
+        microstructure_freeze, poly_two_leg_report,
+        ten_minute_candidates::{
+            calibration::MarketSession, features as candidate_features, state as candidate_state,
+        },
+        ten_minute_pricing, three_state_backtest,
     },
     risk_report, ruleset, slo,
     strategy::liquidity_link::StrategyLiquidityLink,
-    trade_sim,
 };
 
 use super::cli::*;
 
 pub(super) fn load_required_config(path: &str) -> anyhow::Result<Config> {
     Config::load(path).with_context(|| format!("failed to load config {path}"))
+}
+
+fn parse_horizons(raw: &str) -> anyhow::Result<Vec<u64>> {
+    let horizons = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            value
+                .parse::<u64>()
+                .with_context(|| format!("invalid horizon `{value}`"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    anyhow::ensure!(!horizons.is_empty(), "at least one horizon is required");
+    Ok(horizons)
 }
 
 pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
@@ -104,6 +129,547 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             let report = cross_market_probability::build_report(&path)?;
             println!("{}", cross_market_probability::format_report(&report));
         }
+        Command::TenMinutePricingReport {
+            config,
+            path,
+            train_fraction,
+            ece_bins,
+            bootstrap_iterations,
+            output_json,
+        } => {
+            let config = load_required_config(&config)?;
+            let input_protocol =
+                candidate_state::CandidateInputProtocol::from(&config.ten_minute_pricing);
+            let expected_protocol_hash = candidate_state::candidate_protocol_hash(
+                &config.ten_minute_candidate_mining,
+                &input_protocol,
+            );
+            let path =
+                path.unwrap_or_else(|| PathBuf::from(&config.ten_minute_pricing.markouts_path));
+            let loaded = ten_minute_pricing::load_ten_minute_pricing_markouts_for_protocol(
+                &path,
+                config.ten_minute_pricing.max_markout_lag_ms,
+                &config.ten_minute_candidate_mining.feature_version,
+                &expected_protocol_hash,
+            )?;
+            let report = ten_minute_pricing::build_ten_minute_pricing_report(
+                &loaded.accepted,
+                ten_minute_pricing::TenMinutePricingReportConfig {
+                    train_fraction,
+                    ece_bins,
+                    bootstrap_iterations,
+                    ..Default::default()
+                },
+            )?;
+            println!(
+                "输入={} 接受={} 拒绝旧schema={} 迟到={} 不完整={} 合约冲突={}",
+                loaded.input_rows,
+                loaded.accepted.len(),
+                loaded.rejected_legacy_schema,
+                loaded.rejected_late,
+                loaded.rejected_incomplete,
+                loaded.rejected_inconsistent_contract
+            );
+            println!(
+                "{}",
+                ten_minute_pricing::format_ten_minute_pricing_report(&report)
+            );
+            let output_json = output_json.unwrap_or_else(|| {
+                render_research_output_path(
+                    &config.research_outputs.ten_minute_pricing_report_template,
+                    None,
+                    None,
+                )
+            });
+            let output_json = ten_minute_pricing::write_ten_minute_pricing_report_compressed(
+                &report,
+                &output_json,
+            )?;
+            println!("10分钟定价研究 JSON.GZ 已写入 {}", output_json.display());
+        }
+        Command::PolyTwoLegReport {
+            config,
+            path,
+            train_fraction,
+            ece_bins,
+            bootstrap_iterations,
+            output_json,
+        } => {
+            let config = load_required_config(&config)?;
+            let path =
+                path.unwrap_or_else(|| PathBuf::from(&config.poly_two_leg_research.markouts_path));
+            let loaded = poly_two_leg_report::load_poly_two_leg_markouts(&path)?;
+            let report = poly_two_leg_report::build_poly_two_leg_report(
+                &loaded.rows,
+                &loaded.source_files,
+                poly_two_leg_report::PolyTwoLegReportConfig {
+                    train_fraction,
+                    training_event_count: None,
+                    ece_bins,
+                    bootstrap_iterations,
+                },
+            )?;
+            println!(
+                "输入={} 接受={} 拒绝={} 来源文件={}",
+                loaded.input_rows,
+                loaded.rows.len(),
+                loaded.rejected_rows,
+                loaded.source_files.len()
+            );
+            println!(
+                "{}",
+                poly_two_leg_report::format_poly_two_leg_report(&report)
+            );
+            let output_json = output_json.unwrap_or_else(|| {
+                render_research_output_path(
+                    &config.research_outputs.poly_two_leg_report_template,
+                    None,
+                    None,
+                )
+            });
+            let budget_root = output_json
+                .parent()
+                .unwrap_or_else(|| Path::new("artifacts/research_runs"));
+            let output_json = poly_two_leg_report::write_poly_two_leg_report_compressed(
+                &report,
+                &output_json,
+                budget_root,
+                config.storage.research_budget_bytes,
+            )?;
+            println!("两腿概率研究 JSON.GZ 已写入 {}", output_json.display());
+        }
+        Command::CrossMarketFusionUpdate {
+            config,
+            path,
+            dataset,
+            window_id,
+            window_start_ms,
+            window_end_ms,
+            finalized_at_ms,
+            state_path,
+            output_json,
+        } => {
+            let config = load_required_config(&config)?;
+            let governance = &config.poly_two_leg_research.governance;
+            anyhow::ensure!(
+                governance.enabled,
+                "cross-market fusion governance is disabled"
+            );
+            anyhow::ensure!(
+                !governance.auto_register_paper && !governance.auto_register_live,
+                "automatic Paper or Live registration is forbidden"
+            );
+            let path =
+                path.unwrap_or_else(|| PathBuf::from(&config.poly_two_leg_research.markouts_path));
+            let loaded = poly_two_leg_report::load_poly_two_leg_markouts(&path)?;
+            let window_rows = loaded
+                .rows
+                .iter()
+                .filter(|row| {
+                    row.sample_time_ms >= window_start_ms && row.sample_time_ms < window_end_ms
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            let expected_event_ids = complete_timed_poly_event_ids(
+                &window_rows,
+                &expected_poly_two_leg_event_ids(window_start_ms, window_end_ms)?,
+            );
+            anyhow::ensure!(
+                !expected_event_ids.is_empty(),
+                "fusion window has no complete timely event phases"
+            );
+            let rows = window_rows
+                .into_iter()
+                .filter(|row| row.timely && expected_event_ids.contains(&row.event_cluster_id))
+                .collect::<Vec<_>>();
+            let observations = rows
+                .iter()
+                .filter_map(|row| {
+                    parse_sample_phase(&row.sample_phase).map(|phase| {
+                        cross_market_fusion_state::FusionGovernanceObservation {
+                            event_id: row.event_cluster_id.clone(),
+                            sample_time_ms: row.sample_time_ms,
+                            phase,
+                        }
+                    })
+                })
+                .collect::<Vec<_>>();
+            anyhow::ensure!(
+                observations.len() == rows.len(),
+                "fusion window contains an unsupported sample phase"
+            );
+            let versions = cross_market_fusion_state::FusionVersionBinding {
+                markov_model_version: single_channel_version(&rows, |row| {
+                    &row.markov_model_version
+                }),
+                binance_model_version: single_channel_version(&rows, |row| {
+                    &row.binance_model_version
+                }),
+                fusion_model_version: single_channel_version(&rows, |row| {
+                    &row.fusion_model_version
+                }),
+                feature_version: "poly-two-leg-context-v3-anchor".to_string(),
+                time_protocol_version: "poly-two-leg-time-v1".to_string(),
+                payout_version: "event-contract-0.8--1.v1".to_string(),
+                sample_schema_version: "poly_two_leg_sample.v2".to_string(),
+                markout_schema_version: "poly_two_leg_markout.v2".to_string(),
+            };
+            let state_path = state_path.unwrap_or_else(|| PathBuf::from(&governance.state_path));
+            let _state_lock = cross_market_fusion_state::acquire_fusion_state_lock(&state_path)?;
+            let mut state = cross_market_fusion_state::load_fusion_state(&state_path)?;
+            let dataset = match dataset {
+                FusionDatasetArg::Auto => {
+                    if state.stage
+                        == cross_market_fusion_state::FusionGovernanceStage::CollectingCalibration
+                    {
+                        cross_market_fusion_state::FusionDataset::Calibration
+                    } else {
+                        cross_market_fusion_state::FusionDataset::FutureValidation
+                    }
+                }
+                FusionDatasetArg::Calibration => {
+                    cross_market_fusion_state::FusionDataset::Calibration
+                }
+                FusionDatasetArg::FutureValidation => {
+                    cross_market_fusion_state::FusionDataset::FutureValidation
+                }
+            };
+            let mut calibration_ids = state
+                .calibration_events
+                .keys()
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            let mut validation_ids = state.validation_events.clone();
+            match dataset {
+                cross_market_fusion_state::FusionDataset::Calibration => {
+                    calibration_ids.extend(expected_event_ids.iter().cloned());
+                }
+                cross_market_fusion_state::FusionDataset::FutureValidation => {
+                    validation_ids.extend(expected_event_ids.iter().cloned());
+                }
+            }
+            let evidence = if dataset == cross_market_fusion_state::FusionDataset::FutureValidation
+            {
+                anyhow::ensure!(
+                    !calibration_ids.is_empty() && !validation_ids.is_empty(),
+                    "future validation requires frozen calibration and future event IDs"
+                );
+                let mut governance_rows = loaded
+                    .rows
+                    .iter()
+                    .filter(|row| {
+                        calibration_ids.contains(&row.event_cluster_id)
+                            || validation_ids.contains(&row.event_cluster_id)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if let Ok(markov) = trading_system::alpha::load_frozen_poly_markov_model(Path::new(
+                    &config.poly_two_leg_research.markov_model_path,
+                )) {
+                    cross_market_fusion_training::replay_prior_poly_projections(
+                        &mut governance_rows,
+                        &markov,
+                    );
+                }
+                let calibration_through_ms = governance_rows
+                    .iter()
+                    .filter(|row| calibration_ids.contains(&row.event_cluster_id))
+                    .map(|row| row.target_markout_ms)
+                    .max()
+                    .context("calibration rows are missing from the fusion report")?;
+                let validation_from_ms = governance_rows
+                    .iter()
+                    .filter(|row| validation_ids.contains(&row.event_cluster_id))
+                    .map(|row| row.sample_time_ms)
+                    .min()
+                    .context("future rows are missing from the fusion report")?;
+                anyhow::ensure!(
+                    calibration_through_ms < validation_from_ms,
+                    "fusion calibration settlement is not strictly prior to future validation"
+                );
+                let research_report = poly_two_leg_report::build_poly_two_leg_report(
+                    &governance_rows,
+                    &loaded.source_files,
+                    poly_two_leg_report::PolyTwoLegReportConfig {
+                        train_fraction: 0.0,
+                        training_event_count: Some(calibration_ids.len()),
+                        ece_bins: 10,
+                        bootstrap_iterations: 2_000,
+                    },
+                )?;
+                Some(cross_market_fusion_state::FusionValidationEvidence {
+                    eligible_fused_events: research_report.fused_metrics.independent_events,
+                    eligible_action_events: research_report.actionable_events,
+                    eligible_complete_windows: research_report.two_hour_windows,
+                    fused_ece: research_report.fused_metrics.ece,
+                    fused_brier: research_report.fused_metrics.brier,
+                    benchmark_brier: BTreeMap::from_iter(
+                        [
+                            research_report
+                                .poly_metrics
+                                .brier
+                                .map(|value| ("poly_only".to_string(), value)),
+                            research_report
+                                .binance_metrics
+                                .brier
+                                .map(|value| ("binance_only".to_string(), value)),
+                            research_report
+                                .base_rate_metrics
+                                .brier
+                                .map(|value| ("base_rate".to_string(), value)),
+                            research_report
+                                .logistic_metrics
+                                .brier
+                                .map(|value| ("logistic".to_string(), value)),
+                        ]
+                        .into_iter()
+                        .flatten(),
+                    ),
+                    event_payoff_ev_ci_lower_r: research_report.condition_ev_ci_lower_r,
+                    edge_vs_baseline_ci_lower_r: research_report.edge_ci_lower_r,
+                    positive_edge_window_ratio: research_report.positive_edge_window_ratio,
+                    drift_detected: channel_versions_are_mixed(&rows),
+                })
+            } else {
+                None
+            };
+            let update = cross_market_fusion_state::FusionWindowUpdate {
+                window_id,
+                window_start_ms,
+                window_end_ms,
+                finalized_at_ms,
+                dataset,
+                expected_event_ids,
+                observations,
+                evidence,
+                versions,
+            };
+            let mut report =
+                cross_market_fusion_state::apply_fusion_window(&mut state, governance, &update)?;
+            if report.stage == cross_market_fusion_state::FusionGovernanceStage::MarkovFrozen {
+                let calibration_rows = loaded
+                    .rows
+                    .iter()
+                    .filter(|row| state.calibration_events.contains_key(&row.event_cluster_id))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let suite = cross_market_fusion_training::train_cross_market_model_suite(
+                    &calibration_rows,
+                    0.70,
+                )?;
+                cross_market_fusion_training::persist_cross_market_model_suite(
+                    &suite,
+                    Path::new(&config.poly_two_leg_research.markov_model_path),
+                    Path::new(&config.poly_two_leg_research.fusion_model_path),
+                )?;
+                let binance_model_version =
+                    single_channel_version(&calibration_rows, |row| &row.binance_model_version);
+                anyhow::ensure!(
+                    binance_model_version != "unavailable"
+                        && !binance_model_version.starts_with("mixed:"),
+                    "calibration rows do not bind one frozen Binance fair model"
+                );
+                report = cross_market_fusion_state::activate_frozen_fusion_models(
+                    &mut state,
+                    suite.markov.model_version.clone(),
+                    binance_model_version,
+                    suite.fusion.model_version.clone(),
+                )?;
+                println!(
+                    "[融合训练] Markov事件={} | Fusion事件={} | models=Research-only",
+                    suite.markov_training_events, suite.fusion_training_events
+                );
+            }
+            cross_market_fusion_state::persist_fusion_state_atomic(&state_path, &state)?;
+            if let Some(output_json) = output_json {
+                cross_market_fusion_state::persist_fusion_report_atomic(&output_json, &report)?;
+            }
+            println!(
+                "[融合治理] stage={:?} | calibration={} | future={} | windows={} | Paper/Live=false | blockers={}",
+                report.stage,
+                report.calibration_events,
+                report.validation_events,
+                report.complete_validation_windows,
+                if report.blockers.is_empty() {
+                    "none".to_string()
+                } else {
+                    report.blockers.join(";")
+                }
+            );
+        }
+        Command::TenMinuteCandidateUpdate {
+            config,
+            path,
+            window_id,
+            window_start_ms,
+            window_end_ms,
+            finalized_at_ms,
+            state_path,
+            output_json,
+        } => {
+            let config = load_required_config(&config)?;
+            anyhow::ensure!(
+                config.ten_minute_candidate_mining.enabled,
+                "ten-minute candidate mining is disabled"
+            );
+            anyhow::ensure!(
+                !config.ten_minute_candidate_mining.auto_register_paper
+                    && !config.ten_minute_candidate_mining.auto_register_live,
+                "automatic Paper or Live registration is forbidden"
+            );
+            let input_protocol =
+                candidate_state::CandidateInputProtocol::from(&config.ten_minute_pricing);
+            let expected_protocol_hash = candidate_state::candidate_protocol_hash(
+                &config.ten_minute_candidate_mining,
+                &input_protocol,
+            );
+            let path =
+                path.unwrap_or_else(|| PathBuf::from(&config.ten_minute_pricing.markouts_path));
+            let loaded = ten_minute_pricing::load_ten_minute_pricing_markouts_for_protocol(
+                &path,
+                config.ten_minute_pricing.max_markout_lag_ms,
+                &config.ten_minute_candidate_mining.feature_version,
+                &expected_protocol_hash,
+            )?;
+            let observations = loaded
+                .accepted
+                .iter()
+                .filter(|record| {
+                    record.sample_time_ms >= window_start_ms
+                        && record.sample_time_ms < window_end_ms
+                })
+                .filter_map(candidate_features::observation_from_record)
+                .collect::<Vec<_>>();
+            anyhow::ensure!(
+                !observations.is_empty(),
+                "ten-minute candidate window contains no complete typed observations"
+            );
+            let window = candidate_state::CandidateWindowUpdate {
+                window_id,
+                window_start_ms,
+                window_end_ms,
+                finalized_at_ms,
+                observations,
+            };
+            let state_path = state_path
+                .unwrap_or_else(|| PathBuf::from(&config.ten_minute_candidate_mining.state_path));
+            let output_json = output_json.unwrap_or_else(|| {
+                render_research_output_path(
+                    &config.ten_minute_candidate_mining.report_template,
+                    Some(window_start_ms),
+                    Some(window_end_ms),
+                )
+            });
+            anyhow::ensure!(
+                !research_paths_refer_same_location(&state_path, &output_json)?,
+                "candidate state path and report path must be different"
+            );
+            let fair_model_path =
+                PathBuf::from(&config.ten_minute_candidate_mining.fair_model_path);
+            anyhow::ensure!(
+                !research_paths_refer_same_location(&state_path, &fair_model_path)?
+                    && !research_paths_refer_same_location(&output_json, &fair_model_path)?,
+                "candidate state, report, and fair-model paths must be different"
+            );
+            let _state_lock = microstructure_freeze::acquire_freeze_state_lock(&state_path)?;
+            let mut state = candidate_state::load_candidate_state(&state_path)?;
+            let update = candidate_state::apply_candidate_window(
+                &mut state,
+                &config.ten_minute_candidate_mining,
+                &input_protocol,
+                &window,
+            )?;
+            candidate_state::persist_candidate_state_atomic(&state_path, &state)?;
+            if let Some(model) = &state.fair_model {
+                candidate_state::persist_fair_model_atomic(&fair_model_path, model)?;
+            }
+
+            let candidate_summaries = state
+                .candidates
+                .values()
+                .map(|candidate| {
+                    serde_json::json!({
+                        "id": &candidate.id,
+                        "status": candidate.status,
+                        "frozen_at_ms": candidate.frozen_at_ms,
+                        "signature": &candidate.signature,
+                        "discovery": &candidate.discovery_at_freeze,
+                        "validation": &candidate.validation,
+                    })
+                })
+                .collect::<Vec<_>>();
+            let report = serde_json::json!({
+                "schema_version": candidate_state::CANDIDATE_STATE_SCHEMA_VERSION,
+                "protocol_hash": &state.protocol_hash,
+                "governance_policy_hash": &state.governance_policy_hash,
+                "generated_at_ms": finalized_at_ms,
+                "window": {
+                    "id": window.window_id,
+                    "start_ms": window_start_ms,
+                    "end_ms": window_end_ms,
+                    "finalized_at_ms": finalized_at_ms,
+                    "observations": window.observations.len(),
+                },
+                "input": {
+                    "rows": loaded.input_rows,
+                    "accepted": loaded.accepted.len(),
+                    "rejected_legacy_schema": loaded.rejected_legacy_schema,
+                    "rejected_late": loaded.rejected_late,
+                    "rejected_incomplete": loaded.rejected_incomplete,
+                    "rejected_inconsistent_contract": loaded.rejected_inconsistent_contract,
+                    "rejected_protocol_mismatch": loaded.rejected_protocol_mismatch,
+                "rejected_settlement_source": loaded.rejected_settlement_source,
+                },
+                "update": &update,
+                "bins": &state.bins,
+                "fair_model": &state.fair_model,
+                "model_validation": &update.model_validation,
+                "drift": &state.drift,
+                "discovery_count": state.discoveries.len(),
+                "candidates": candidate_summaries,
+                "paper_live_unchanged": true,
+            });
+            candidate_state::persist_candidate_report_atomic(&output_json, &report)?;
+            let sessions = &update.calibration_readiness.session_events;
+            let model_status = match (
+                &state.fair_model,
+                &update.model_validation,
+                &update.fair_model_training_error,
+            ) {
+                (_, _, Some(_)) => "TrainingError",
+                (Some(model), _, _) if model.shadow_actionable => "Actionable",
+                (Some(_), _, _) => "Validating",
+                (None, _, _) => "Provisional",
+            };
+            println!(
+                "[TMP] window={} | calibration={}/{} span={:.1}/{}h sessions=A{}/E{}/U{} | model={} drift={:?} | tested={} frozen={} candidates={} | Paper/Live=unchanged | report={}",
+                update.window_id,
+                update.calibration_events,
+                config.ten_minute_candidate_mining.calibration_min_events,
+                update.calibration_readiness.span_hours,
+                config
+                    .ten_minute_candidate_mining
+                    .calibration_min_span_hours,
+                sessions
+                    .get(&MarketSession::Asia)
+                    .copied()
+                    .unwrap_or_default(),
+                sessions
+                    .get(&MarketSession::Europe)
+                    .copied()
+                    .unwrap_or_default(),
+                sessions
+                    .get(&MarketSession::Us)
+                    .copied()
+                    .unwrap_or_default(),
+                model_status,
+                update.drift.status,
+                update.tested_candidates,
+                update.newly_frozen.len(),
+                update.candidate_count,
+                output_json.display()
+            );
+        }
         Command::Backtest {
             config,
             limit,
@@ -123,24 +689,19 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
         Command::Optimize {
             config,
             limit,
-            horizon,
-            payout_odds,
             min_samples,
             min_win_rate,
-            entry_mode,
         } => {
             let config = load_required_config(&config)?;
             let backtest_report = backtest::run_recent_binance_backtest_with_entry_mode(
                 &config,
                 limit,
-                vec![horizon],
-                entry_mode.into(),
+                vec![SETTLEMENT_HORIZON_MINUTES],
+                BacktestEntryMode::ScanClose,
             )
             .await?;
             println!("{}", backtest::format_backtest_report(&backtest_report));
             let optimization_config = optimization::OptimizationConfig {
-                horizon_minutes: horizon,
-                payout_odds,
                 min_samples,
                 min_net_win_rate: min_win_rate,
                 min_payout_expectancy: 0.0,
@@ -155,33 +716,19 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
         Command::Ruleset { command } => match command {
             RulesetCommand::Validate {
                 config,
-                mode,
                 limit,
-                horizons,
-                payout_odds,
-                max_hold,
-                risk_bps,
-                payout_r,
-                split_halves,
                 min_samples,
                 min_win_rate,
                 cache_dir,
                 refresh_cache,
             } => {
                 let config = load_required_config(&config)?;
-                let max_trade_sim_hold = max_hold.iter().copied().max().unwrap_or(30);
-                let backtest_horizons = match mode {
-                    RulesetValidationMode::Direction => horizons.clone(),
-                    RulesetValidationMode::TradeSim | RulesetValidationMode::TradeSimGrid => {
-                        vec![max_trade_sim_hold]
-                    }
-                };
                 let backtest_report =
                     backtest::run_recent_binance_backtest_with_entry_mode_and_cache(
                         &config,
                         limit,
-                        backtest_horizons,
-                        BacktestEntryMode::StructureEntry,
+                        vec![SETTLEMENT_HORIZON_MINUTES],
+                        BacktestEntryMode::ScanClose,
                         Some(backtest::BacktestCacheOptions {
                             cache_dir: cache_dir.clone(),
                             refresh: refresh_cache,
@@ -189,211 +736,19 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                     )
                     .await?;
                 println!("{}", backtest::format_backtest_report(&backtest_report));
-                match mode {
-                    RulesetValidationMode::Direction => {
-                        let ruleset_config = ruleset::RulesetConfig {
-                            horizons_minutes: horizons,
-                            payout_odds,
-                            min_samples,
-                            min_win_rate,
-                            min_payout_expectancy: 0.0,
-                        };
-                        let ruleset_report =
-                            ruleset::validate_rulesets(&backtest_report, ruleset_config.clone());
-                        println!(
-                            "{}",
-                            ruleset::format_ruleset_report(&ruleset_report, &ruleset_config)
-                        );
-                    }
-                    RulesetValidationMode::TradeSim => {
-                        let plan = backtest::planned_recent_backtest_fetches(
-                            &config,
-                            limit,
-                            &[max_trade_sim_hold],
-                        );
-                        let cache = backtest::BacktestSeriesCache::new(&cache_dir);
-                        let key = backtest::BacktestCacheKey::new(
-                            "futures",
-                            &config.futures_pair,
-                            Some(&config.futures_contract_type),
-                            "1m",
-                        );
-                        let futures_1m = cache
-                            .load_recent_candles(&key, plan.futures_1m_limit)?
-                            .ok_or_else(|| anyhow::anyhow!("missing futures 1m backtest cache"))?;
-                        let trade_sim_config = trade_sim::TradeSimConfig {
-                            max_hold_minutes: max_trade_sim_hold,
-                            risk_bps: risk_bps.first().copied().unwrap_or(13.0),
-                            payout_r,
-                            min_samples,
-                            min_win_rate,
-                        };
-                        let sim = trade_sim::simulate_trades(
-                            &backtest_report,
-                            &futures_1m,
-                            trade_sim_config,
-                        );
-                        let validation = trade_sim::validate_trade_sim_rulesets(
-                            &sim,
-                            trade_sim::TradeSimRulesetValidationConfig {
-                                rule_ids: Vec::new(),
-                                split_halves,
-                                min_samples,
-                                min_win_rate,
-                            },
-                        );
-                        println!(
-                            "{}",
-                            trade_sim::format_trade_sim_ruleset_validation_report(&validation)
-                        );
-                    }
-                    RulesetValidationMode::TradeSimGrid => {
-                        let plan = backtest::planned_recent_backtest_fetches(
-                            &config,
-                            limit,
-                            &[max_trade_sim_hold],
-                        );
-                        let cache = backtest::BacktestSeriesCache::new(&cache_dir);
-                        let key = backtest::BacktestCacheKey::new(
-                            "futures",
-                            &config.futures_pair,
-                            Some(&config.futures_contract_type),
-                            "1m",
-                        );
-                        let futures_1m = cache
-                            .load_recent_candles(&key, plan.futures_1m_limit)?
-                            .ok_or_else(|| anyhow::anyhow!("missing futures 1m backtest cache"))?;
-                        let validation = trade_sim::validate_trade_sim_ruleset_grid(
-                            &backtest_report,
-                            &futures_1m,
-                            trade_sim::TradeSimRulesetGridValidationConfig {
-                                risk_bps_values: risk_bps,
-                                max_hold_values: max_hold,
-                                payout_r,
-                                rule_ids: Vec::new(),
-                                split_halves,
-                                min_samples,
-                                min_win_rate,
-                            },
-                        );
-                        println!(
-                            "{}",
-                            trade_sim::format_trade_sim_ruleset_grid_validation_report(&validation)
-                        );
-                    }
-                }
-            }
-        },
-        Command::TradeSim {
-            config,
-            limit,
-            max_hold,
-            risk_bps,
-            payout_r,
-            min_samples,
-            min_win_rate,
-            cache_dir,
-            refresh_cache,
-        } => {
-            let config = load_required_config(&config)?;
-            let cache_options = backtest::BacktestCacheOptions {
-                cache_dir: cache_dir.clone(),
-                refresh: refresh_cache,
-            };
-            let backtest_report = backtest::run_recent_binance_backtest_with_entry_mode_and_cache(
-                &config,
-                limit,
-                vec![max_hold],
-                BacktestEntryMode::StructureEntry,
-                Some(cache_options),
-            )
-            .await?;
-            println!("{}", backtest::format_backtest_report(&backtest_report));
-            let plan = backtest::planned_recent_backtest_fetches(&config, limit, &[max_hold]);
-            let cache = backtest::BacktestSeriesCache::new(&cache_dir);
-            let key = backtest::BacktestCacheKey::new(
-                "futures",
-                &config.futures_pair,
-                Some(&config.futures_contract_type),
-                "1m",
-            );
-            let futures_1m = cache
-                .load_recent_candles(&key, plan.futures_1m_limit)?
-                .ok_or_else(|| anyhow::anyhow!("missing futures 1m backtest cache"))?;
-            let trade_sim_config = trade_sim::TradeSimConfig {
-                max_hold_minutes: max_hold,
-                risk_bps,
-                payout_r,
-                min_samples,
-                min_win_rate,
-            };
-            let sim = trade_sim::simulate_trades(&backtest_report, &futures_1m, trade_sim_config);
-            println!(
-                "{}",
-                trade_sim::format_trade_sim_report(&sim, trade_sim_config)
-            );
-        }
-        Command::TradeSimGrid {
-            config,
-            limit,
-            risk_bps,
-            max_hold,
-            payout_r,
-            min_samples,
-            min_win_rate,
-            candidate_jsonl,
-            cache_dir,
-            refresh_cache,
-        } => {
-            let config = load_required_config(&config)?;
-            let max_horizon = max_hold.iter().copied().max().unwrap_or(5);
-            let cache_options = backtest::BacktestCacheOptions {
-                cache_dir: cache_dir.clone(),
-                refresh: refresh_cache,
-            };
-            let backtest_report = backtest::run_recent_binance_backtest_with_entry_mode_and_cache(
-                &config,
-                limit,
-                vec![max_horizon],
-                BacktestEntryMode::StructureEntry,
-                Some(cache_options),
-            )
-            .await?;
-            println!("{}", backtest::format_backtest_report(&backtest_report));
-            let plan = backtest::planned_recent_backtest_fetches(&config, limit, &[max_horizon]);
-            let cache = backtest::BacktestSeriesCache::new(&cache_dir);
-            let key = backtest::BacktestCacheKey::new(
-                "futures",
-                &config.futures_pair,
-                Some(&config.futures_contract_type),
-                "1m",
-            );
-            let futures_1m = cache
-                .load_recent_candles(&key, plan.futures_1m_limit)?
-                .ok_or_else(|| anyhow::anyhow!("missing futures 1m backtest cache"))?;
-            let grid = trade_sim::simulate_trade_grid(
-                &backtest_report,
-                &futures_1m,
-                trade_sim::TradeSimGridConfig {
-                    risk_bps_values: risk_bps,
-                    max_hold_values: max_hold,
-                    payout_r,
+                let ruleset_config = ruleset::RulesetConfig {
                     min_samples,
                     min_win_rate,
-                },
-            );
-            println!("{}", trade_sim::format_trade_sim_grid_report(&grid));
-            if let Some(path) = candidate_jsonl {
-                let jsonl = trade_sim::format_trade_sim_grid_candidate_jsonl(&grid);
-                std::fs::write(&path, jsonl).with_context(|| {
-                    format!("failed to write candidate jsonl to {}", path.display())
-                })?;
-                eprintln!(
-                    "[trade-sim-grid] candidate jsonl written to {}",
-                    path.display()
+                    min_payout_expectancy: 0.0,
+                };
+                let ruleset_report =
+                    ruleset::validate_rulesets(&backtest_report, ruleset_config.clone());
+                println!(
+                    "{}",
+                    ruleset::format_ruleset_report(&ruleset_report, &ruleset_config)
                 );
             }
-        }
+        },
         Command::RiskReport {
             source,
             path,
@@ -538,9 +893,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
         Command::MicrostructureEdge {
             config,
             path,
-            horizon_sec,
             research_action,
-            payout_r,
             min_samples,
             cluster_gap_sec,
             top,
@@ -579,8 +932,6 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 records.retain(|record| record.research_action == research_action);
             }
             let edge_config = microstructure_edge::EdgeBaselineConfig {
-                horizon_sec,
-                payout_r,
                 min_samples,
                 cluster_gap_sec,
                 high_confidence_only: !include_low_quality,
@@ -704,6 +1055,81 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 .with_context(|| format!("failed to write {}", output_json.display()))?;
             eprintln!("edge 报表 JSON 已写入 {}", output_json.display());
         }
+        Command::MicrostructureAsofReversal {
+            config,
+            path,
+            horizons_sec,
+            min_samples,
+            min_baseline_samples,
+            cluster_gap_sec,
+            history_hours,
+            window_start_ms,
+            window_end_ms,
+            max_markout_lag_ms,
+            include_low_quality,
+            output_json,
+        } => {
+            let config = load_required_config(&config)?;
+            anyhow::ensure!(
+                window_start_ms.is_some() == window_end_ms.is_some(),
+                "as-of reversal window requires both window-start-ms and window-end-ms"
+            );
+            let path = path
+                .unwrap_or_else(|| PathBuf::from(&config.alert.microstructure_markouts_csv_path));
+            let records = if let (Some(start_ms), Some(end_ms)) = (window_start_ms, window_end_ms) {
+                let history_start_ms = start_ms.saturating_sub(history_hours as i64 * 3_600_000);
+                microstructure_edge::load_microstructure_markout_window(
+                    &path,
+                    history_start_ms,
+                    end_ms,
+                )?
+                .records
+            } else {
+                microstructure_edge::load_microstructure_markouts_csv(&path)?
+            };
+            let report = microstructure_asof_reversal::build_asof_reversal_report(
+                &records,
+                microstructure_asof_reversal::AsOfReversalConfig {
+                    horizons_sec: parse_horizons(&horizons_sec)?,
+                    min_samples,
+                    min_baseline_samples,
+                    cluster_gap_sec,
+                    high_confidence_only: !include_low_quality,
+                    execution_grade_only: !include_low_quality,
+                    max_markout_lag_ms,
+                    candidate_window_ms: window_start_ms.zip(window_end_ms),
+                },
+            );
+            println!(
+                "as-of 反转报告 | 输入={} | 历史有效={} | 当前窗口={} | 组合={}",
+                report.input_rows,
+                report.eligible_rows,
+                report.clustered_rows,
+                report.groups.len()
+            );
+            let output_json = output_json.unwrap_or_else(|| {
+                let template = if window_start_ms.is_some() {
+                    &config
+                        .research_outputs
+                        .forward_asof_reversal_report_template
+                } else {
+                    &config
+                        .research_outputs
+                        .microstructure_asof_reversal_report_template
+                };
+                render_research_output_path(template, window_start_ms, window_end_ms)
+            });
+            if let Some(parent) = output_json.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent).with_context(|| {
+                        format!("failed to create output dir {}", parent.display())
+                    })?;
+                }
+            }
+            std::fs::write(&output_json, serde_json::to_string_pretty(&report)?)
+                .with_context(|| format!("failed to write {}", output_json.display()))?;
+            eprintln!("as-of 反转报告 JSON 已写入 {}", output_json.display());
+        }
         Command::MicrostructureFreezeUpdate {
             config,
             path,
@@ -748,8 +1174,6 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             )?;
             loaded.ensure_complete()?;
             let edge_config = microstructure_edge::EdgeBaselineConfig {
-                horizon_sec: 600,
-                payout_r: 0.8,
                 min_samples: 1,
                 cluster_gap_sec,
                 high_confidence_only: !include_low_quality,
@@ -810,8 +1234,6 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             state_path,
             markout_path,
             include_legacy,
-            horizon_sec,
-            payout_r,
             train_fraction,
             output_json,
         } => {
@@ -820,11 +1242,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 three_state_backtest::discover_history_paths(&state_path, include_legacy);
             let markout_paths =
                 three_state_backtest::discover_history_paths(&markout_path, include_legacy);
-            let backtest_config = three_state_backtest::ThreeStateBacktestConfig {
-                horizon_sec,
-                payout_r,
-                train_fraction,
-            };
+            let backtest_config = three_state_backtest::ThreeStateBacktestConfig { train_fraction };
             let report = three_state_backtest::build_three_state_backtest_from_paths(
                 &state_paths,
                 &markout_paths,
@@ -862,8 +1280,6 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
         Command::AlphaContextEdge {
             config,
             path,
-            horizon_sec,
-            payout_r,
             cluster_gap_sec,
             min_samples,
             top,
@@ -883,8 +1299,6 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             let report = alpha_context::build_alpha_context_edge_report(
                 &records,
                 alpha_context::AlphaContextEdgeConfig {
-                    horizon_sec,
-                    payout_r,
                     min_samples,
                     selected_only,
                     execution_allowed_only,
@@ -934,6 +1348,51 @@ pub(super) fn validate_liquidity_output_mode(
     Ok(())
 }
 
+pub(super) fn research_paths_refer_same_location(
+    left: &Path,
+    right: &Path,
+) -> anyhow::Result<bool> {
+    Ok(normalize_research_path(left)? == normalize_research_path(right)?)
+}
+
+fn normalize_research_path(path: &Path) -> anyhow::Result<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut lexical = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::Prefix(prefix) => lexical.push(prefix.as_os_str()),
+            Component::RootDir => lexical.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                lexical.pop();
+            }
+            Component::Normal(part) => lexical.push(part),
+        }
+    }
+
+    let mut existing = lexical.as_path();
+    let mut missing = Vec::<OsString>::new();
+    while !existing.exists() {
+        let name = existing
+            .file_name()
+            .with_context(|| format!("cannot resolve research path {}", path.display()))?;
+        missing.push(name.to_os_string());
+        existing = existing
+            .parent()
+            .with_context(|| format!("cannot resolve research path {}", path.display()))?;
+    }
+    let mut normalized = std::fs::canonicalize(existing)
+        .with_context(|| format!("failed to resolve research path {}", path.display()))?;
+    for component in missing.into_iter().rev() {
+        normalized.push(component);
+    }
+    Ok(normalized)
+}
+
 fn render_research_output_path(
     template: &str,
     window_start_ms: Option<i64>,
@@ -952,4 +1411,125 @@ fn render_research_output_path(
             .replace("{window_start}", &window_start)
             .replace("{window_end}", &window_end),
     )
+}
+
+fn parse_sample_phase(value: &str) -> Option<SamplePhase> {
+    match value {
+        "M0" | "m0" => Some(SamplePhase::M0),
+        "M3" | "m3" => Some(SamplePhase::M3),
+        "M5" | "m5" => Some(SamplePhase::M5),
+        "M8" | "m8" => Some(SamplePhase::M8),
+        _ => None,
+    }
+}
+
+fn expected_poly_two_leg_event_ids(
+    window_start_ms: i64,
+    window_end_ms: i64,
+) -> anyhow::Result<BTreeSet<String>> {
+    const EVENT_MS: i64 = 600_000;
+    anyhow::ensure!(
+        window_end_ms - window_start_ms == 7_200_000,
+        "cross-market fusion window must be exactly two hours"
+    );
+    anyhow::ensure!(
+        window_start_ms.rem_euclid(EVENT_MS) == 0 && window_end_ms.rem_euclid(EVENT_MS) == 0,
+        "cross-market fusion window must align to the ten-minute event grid"
+    );
+    Ok((window_start_ms..window_end_ms)
+        .step_by(EVENT_MS as usize)
+        .map(|event_start_ms| format!("poly-two-leg-event-v1-{event_start_ms}"))
+        .collect())
+}
+
+fn complete_timed_poly_event_ids(
+    rows: &[poly_two_leg_report::PolyTwoLegReportRow],
+    expected_event_ids: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let expected_phases = BTreeSet::from([
+        SamplePhase::M0,
+        SamplePhase::M3,
+        SamplePhase::M5,
+        SamplePhase::M8,
+    ]);
+    expected_event_ids
+        .iter()
+        .filter(|event_id| {
+            let phases = rows
+                .iter()
+                .filter(|row| row.timely && &row.event_cluster_id == *event_id)
+                .filter_map(|row| parse_sample_phase(&row.sample_phase))
+                .collect::<BTreeSet<_>>();
+            phases == expected_phases
+        })
+        .cloned()
+        .collect()
+}
+
+fn single_channel_version(
+    rows: &[poly_two_leg_report::PolyTwoLegReportRow],
+    value: impl Fn(&poly_two_leg_report::PolyTwoLegReportRow) -> &str,
+) -> String {
+    let versions = rows
+        .iter()
+        .map(value)
+        .filter(|version| !version.is_empty())
+        .collect::<BTreeSet<_>>();
+    match versions.len() {
+        0 => "unavailable".to_string(),
+        1 => versions
+            .into_iter()
+            .next()
+            .unwrap_or("unavailable")
+            .to_string(),
+        _ => format!(
+            "mixed:{}",
+            versions.into_iter().collect::<Vec<_>>().join("+")
+        ),
+    }
+}
+
+fn channel_versions_are_mixed(rows: &[poly_two_leg_report::PolyTwoLegReportRow]) -> bool {
+    [
+        single_channel_version(rows, |row| &row.markov_model_version),
+        single_channel_version(rows, |row| &row.binance_model_version),
+        single_channel_version(rows, |row| &row.fusion_model_version),
+    ]
+    .iter()
+    .any(|version| version.starts_with("mixed:"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trading_system::research::poly_two_leg_report::PolyTwoLegReportRow;
+
+    #[test]
+    fn complete_timed_poly_event_ids_skips_late_events() {
+        let complete_event = "poly-two-leg-event-v1-complete";
+        let late_event = "poly-two-leg-event-v1-late";
+        let mut rows = Vec::new();
+        for phase in ["M0", "M3", "M5", "M8"] {
+            rows.push(PolyTwoLegReportRow::from_complete_event(
+                complete_event,
+                phase,
+                1_000,
+                true,
+                0.5,
+                0.5,
+                0.5,
+            ));
+            let mut late = PolyTwoLegReportRow::from_complete_event(
+                late_event, phase, 1_000, true, 0.5, 0.5, 0.5,
+            );
+            late.timely = false;
+            rows.push(late);
+        }
+        let expected = BTreeSet::from([complete_event.to_string(), late_event.to_string()]);
+
+        assert_eq!(
+            complete_timed_poly_event_ids(&rows, &expected),
+            BTreeSet::from([complete_event.to_string()])
+        );
+    }
 }

@@ -15,7 +15,6 @@ struct MicroSignalRecord {
     source_index: usize,
     source_len: usize,
     directional_win: bool,
-    touch: TouchOutcome,
     factors: DirectionalMicrostructureFactors,
 }
 
@@ -23,8 +22,6 @@ struct MicroSignalRecord {
 struct Stats {
     samples: usize,
     directional_wins: usize,
-    touch_wins: usize,
-    touch_losses: usize,
     first_half_samples: usize,
     first_half_wins: usize,
     second_half_samples: usize,
@@ -32,17 +29,9 @@ struct Stats {
 }
 
 impl Stats {
-    fn record(
-        &mut self,
-        source_index: usize,
-        source_len: usize,
-        directional_win: bool,
-        touch: TouchOutcome,
-    ) {
+    fn record(&mut self, source_index: usize, source_len: usize, directional_win: bool) {
         self.samples += 1;
         self.directional_wins += directional_win as usize;
-        self.touch_wins += (touch == TouchOutcome::Win) as usize;
-        self.touch_losses += (touch == TouchOutcome::Loss) as usize;
         if source_index < source_len / 2 {
             self.first_half_samples += 1;
             self.first_half_wins += directional_win as usize;
@@ -54,15 +43,11 @@ impl Stats {
 
     fn print(&self, label: &str) {
         let fixed_win_rate = ratio(self.directional_wins, self.samples);
-        let resolved = self.touch_wins + self.touch_losses;
-        let touch_win_rate = ratio(self.touch_wins, resolved);
-        let expectancy = touch_win_rate * 0.8 - (1.0 - touch_win_rate);
+        let expectancy = fixed_win_rate * 0.8 - (1.0 - fixed_win_rate);
         println!(
-            "{label}: samples={} | 10m胜率={:.2}% | 0.8R先于-1R={:.2}% resolved={} | 期望={:+.3}R | 前半={}/{}({:.2}%) | 后半={}/{}({:.2}%)",
+            "{label}: samples={} | 10m胜率={:.2}% | 固定结算期望={:+.3}R | 前半={}/{}({:.2}%) | 后半={}/{}({:.2}%)",
             self.samples,
             fixed_win_rate * 100.0,
-            touch_win_rate * 100.0,
-            resolved,
             expectancy,
             self.first_half_wins,
             self.first_half_samples,
@@ -74,20 +59,12 @@ impl Stats {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TouchOutcome {
-    Win,
-    Loss,
-    Timeout,
-}
-
 #[derive(Clone)]
 struct ResearchRecord {
     source_index: usize,
     source_len: usize,
     snapshot: StaircaseSnapshot,
     directional_win: bool,
-    touch: TouchOutcome,
     session: &'static str,
     volume_ratio_20: f64,
     directional_bar_bps: f64,
@@ -193,7 +170,7 @@ fn staircase_parameter_grid_research() {
                                 );
                                 if stats.samples >= 100 {
                                     long_results.push((
-                                        touch_expectancy(&stats),
+                                        fixed_expectancy(&stats),
                                         format!(
                                             "q{quality} push{pushes} retrace={min_retrace:.2}-{max_retrace:.2} base<={max_base} ext<={max_extension:.0} impulse>={min_impulse:.0}"
                                         ),
@@ -232,7 +209,7 @@ fn staircase_parameter_grid_research() {
                             );
                             if stats.samples >= 100 {
                                 short_results.push((
-                                    touch_expectancy(&stats),
+                                    fixed_expectancy(&stats),
                                     format!(
                                         "q{quality} push{pushes} retrace>={min_retrace:.2} base<={max_base} ext>={min_extension:.0} impulse>={min_impulse:.0}"
                                     ),
@@ -419,7 +396,6 @@ fn staircase_microstructure_90d_research() {
                     MarketDirection::Short => settlement < entry,
                     MarketDirection::Range => false,
                 },
-                touch: first_touch(&candles[index + 1..=index + 10], entry, direction),
                 factors: directional_factors(micro, direction),
             });
             *previous = Some(index);
@@ -524,41 +500,33 @@ fn micro_stats(
             record.source_index,
             record.source_len,
             record.directional_win,
-            record.touch,
         );
     }
     stats
 }
 
 fn print_micro_stats(label: &str, stats: &Stats) {
-    let resolved = stats.touch_wins + stats.touch_losses;
     let fixed = ratio(stats.directional_wins, stats.samples);
-    let touch = ratio(stats.touch_wins, resolved);
-    let expectancy = (resolved > 0).then(|| touch * 0.8 - (1.0 - touch));
+    let expectancy = fixed * 0.8 - (1.0 - fixed);
     println!(
-        "  {label}: n={} fixed={:.2}% first={:.2}% second={:.2}% touch={:.2}% resolved={} E={}",
+        "  {label}: n={} fixed={:.2}% first={:.2}% second={:.2}% E={:+.3}R",
         stats.samples,
         fixed * 100.0,
         ratio(stats.first_half_wins, stats.first_half_samples) * 100.0,
         ratio(stats.second_half_wins, stats.second_half_samples) * 100.0,
-        touch * 100.0,
-        resolved,
-        expectancy.map_or_else(|| "n/a".to_string(), |value| format!("{value:+.3}R")),
+        expectancy,
     );
 }
 
 fn stats_json(label: &str, stats: &Stats) -> serde_json::Value {
-    let resolved = stats.touch_wins + stats.touch_losses;
-    let touch = ratio(stats.touch_wins, resolved);
+    let fixed = ratio(stats.directional_wins, stats.samples);
     serde_json::json!({
         "variant": label,
         "samples": stats.samples,
-        "fixed_10m_win_rate": ratio(stats.directional_wins, stats.samples),
+        "fixed_10m_win_rate": fixed,
+        "fixed_10m_expectancy_r": fixed * 0.8 - (1.0 - fixed),
         "first_half_win_rate": ratio(stats.first_half_wins, stats.first_half_samples),
         "second_half_win_rate": ratio(stats.second_half_wins, stats.second_half_samples),
-        "touch_resolved": resolved,
-        "touch_win_rate": touch,
-        "touch_expectancy_r": (resolved > 0).then(|| touch * 0.8 - (1.0 - touch)),
     })
 }
 
@@ -622,7 +590,6 @@ fn research_record(
         source_len: candles.len(),
         snapshot,
         directional_win,
-        touch: first_touch(&candles[index + 1..=index + 10], entry, direction),
         session: session_bucket(candles[index].close_time),
         volume_ratio_20,
         directional_bar_bps: match direction {
@@ -651,15 +618,13 @@ fn stats_for(
             record.source_index,
             record.source_len,
             record.directional_win,
-            record.touch,
         );
     }
     stats
 }
 
-fn touch_expectancy(stats: &Stats) -> f64 {
-    let resolved = stats.touch_wins + stats.touch_losses;
-    let win_rate = ratio(stats.touch_wins, resolved);
+fn fixed_expectancy(stats: &Stats) -> f64 {
+    let win_rate = ratio(stats.directional_wins, stats.samples);
     win_rate * 0.8 - (1.0 - win_rate)
 }
 
@@ -724,41 +689,7 @@ fn record_signal(stats: &mut Stats, candles: &[Candle], index: usize, direction:
         MarketDirection::Short => settlement < entry,
         MarketDirection::Range => false,
     };
-    stats.record(
-        index,
-        candles.len(),
-        directional_win,
-        first_touch(&candles[index + 1..=index + 10], entry, direction),
-    );
-}
-
-fn first_touch(candles: &[Candle], entry: f64, direction: MarketDirection) -> TouchOutcome {
-    let risk = 10.0 / 10_000.0;
-    let reward = 8.0 / 10_000.0;
-    let (target, stop) = match direction {
-        MarketDirection::Long => (entry * (1.0 + reward), entry * (1.0 - risk)),
-        MarketDirection::Short => (entry * (1.0 - reward), entry * (1.0 + risk)),
-        MarketDirection::Range => return TouchOutcome::Timeout,
-    };
-    for candle in candles {
-        let hit_target = match direction {
-            MarketDirection::Long => candle.high >= target,
-            MarketDirection::Short => candle.low <= target,
-            MarketDirection::Range => false,
-        };
-        let hit_stop = match direction {
-            MarketDirection::Long => candle.low <= stop,
-            MarketDirection::Short => candle.high >= stop,
-            MarketDirection::Range => false,
-        };
-        if hit_stop {
-            return TouchOutcome::Loss;
-        }
-        if hit_target {
-            return TouchOutcome::Win;
-        }
-    }
-    TouchOutcome::Timeout
+    stats.record(index, candles.len(), directional_win);
 }
 
 fn ratio(numerator: usize, denominator: usize) -> f64 {

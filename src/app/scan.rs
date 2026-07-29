@@ -28,7 +28,11 @@ use super::{
 };
 use crate::{
     alert::telegram::{append_decision_log, format_alert, send_telegram_message},
-    features::engine::build_feature_snapshot,
+    alpha::{TenMinutePricingContextV1, project_order_book_features},
+    features::{
+        engine::build_feature_snapshot, poly_two_leg_time::TwoLegTimeProtocol,
+        ten_minute_pricing::build_ten_minute_base_features,
+    },
     state::classifier::{
         data_health, evaluate_market, oi_health_notes, realtime_alpha_data_health,
         realtime_alpha_data_health_blockers,
@@ -52,12 +56,17 @@ impl App {
             .as_ref()
             .map(|snapshot| snapshot.generated_at)
             .unwrap_or_else(Utc::now);
+        if let Some(snapshot) = triggering_snapshot.as_ref() {
+            self.apply_realtime_price_from_liquidity(snapshot);
+            let pricing_context = self.build_ten_minute_pricing_context(snapshot);
+            self.observe_ten_minute_pricing_context(pricing_context.clone());
+            self.observe_poly_two_leg_sample(snapshot, &pricing_context);
+        }
         let scan_minute = self.live_window.minute_in_window;
         let Some(key) = due_scan_key(&self.config, self.last_scan_key, now, scan_minute) else {
             if triggering_snapshot.is_none() {
                 self.refresh_realtime_price_from_liquidity().await;
             }
-            self.settle_due_alpha_paper_samples()?;
             if !self.quiet_startup && !quiet_ticks_enabled() {
                 println!(
                     "[tick] minute_in_window={} current_price={:.2} background_window_minutes={:?}",
@@ -206,6 +215,84 @@ impl App {
             debug!("scan emitted with non-ready health: {:?}", health);
         }
         Ok(())
+    }
+
+    fn build_ten_minute_pricing_context(
+        &self,
+        liquidity_snapshot: &crate::liquidity::service::contracts::LiquidityApiSnapshotV1,
+    ) -> TenMinutePricingContextV1 {
+        let generated_at_ms = liquidity_snapshot.generated_at.timestamp_millis();
+        let base = build_ten_minute_base_features(
+            &self.futures_1m.values(),
+            &self.spot_1m.values(),
+            &self.oi_points.values(),
+            &self.live_window,
+            generated_at_ms,
+        );
+        let cross_market = self
+            .polymarket_research_context
+            .ten_minute_pricing_features(generated_at_ms, base.target_settlement_ms);
+        TenMinutePricingContextV1 {
+            schema_version: "ten_minute_pricing_context.v1".to_string(),
+            generated_at_ms,
+            base,
+            order_book: project_order_book_features(liquidity_snapshot),
+            cross_market,
+        }
+    }
+
+    fn observe_ten_minute_pricing_context(&mut self, context: TenMinutePricingContextV1) {
+        if !self
+            .ten_minute_pricing
+            .should_sample(context.base.window_start_ms, context.generated_at_ms)
+        {
+            return;
+        }
+        if let Err(error) = self.ten_minute_pricing.observe_context(context) {
+            warn!("failed to record ten-minute pricing research sample: {error:#}");
+        }
+    }
+
+    fn observe_poly_two_leg_sample(
+        &mut self,
+        liquidity_snapshot: &crate::liquidity::service::contracts::LiquidityApiSnapshotV1,
+        pricing_context: &TenMinutePricingContextV1,
+    ) {
+        let generated_at_ms = liquidity_snapshot.generated_at.timestamp_millis();
+        let window_start_ms = generated_at_ms.div_euclid(600_000) * 600_000;
+        if !self
+            .poly_two_leg_samples
+            .should_sample(window_start_ms, generated_at_ms)
+        {
+            return;
+        }
+        let protocol = TwoLegTimeProtocol::for_window_start(window_start_ms);
+        let Some(phase) = protocol.phase_at(generated_at_ms) else {
+            return;
+        };
+        if pricing_context.base.window_start_ms != window_start_ms
+            || pricing_context.base.target_settlement_ms != protocol.settlement_ms
+        {
+            return;
+        }
+        let Some(strike_price) = pricing_context.base.strike_price else {
+            return;
+        };
+        let pair = self
+            .polymarket_research_context
+            .two_leg_pair(protocol, phase, generated_at_ms);
+        let liquidity_map = &liquidity_snapshot.snapshot.liquidity_map;
+        if let Err(error) = self.poly_two_leg_samples.observe_pair_with_context(
+            phase,
+            generated_at_ms,
+            strike_price,
+            liquidity_map.current_price,
+            pair,
+            Some(pricing_context),
+            &self.runtime_recorder,
+        ) {
+            warn!("failed to record Polymarket two-leg research sample: {error:#}");
+        }
     }
 
     fn update_alpha_registration_readiness(

@@ -41,8 +41,6 @@ fn candidate(id: &str, frozen_at: &str) -> FrozenMicrostructureCandidateConfig {
         vp_10m_position: "InsideValueArea".to_string(),
         market_session: "US".to_string(),
         volatility_bucket: "Low".to_string(),
-        horizon_sec: 600,
-        payout_r: 0.8,
         frozen_at: Some(frozen_at.to_string()),
     }
 }

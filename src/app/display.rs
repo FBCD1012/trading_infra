@@ -5,6 +5,7 @@ use chrono::{DateTime, Local, TimeZone, Utc};
 use crate::{
     alpha::{AlphaDecision, assess_alpha_decision},
     config::{AlphaRuleStage, Config},
+    event_contract::{SETTLEMENT_HORIZON_MINUTES, STANDARD_WIN_R},
     liquidity::domain::types::{CurrentPriceSource, DataConfidence},
     state::classifier::{HealthStatus, realtime_alpha_data_health},
     types::{
@@ -142,12 +143,17 @@ pub(super) fn format_strategy_heartbeat_cn(
         .map(|decision| {
             format!(
                 "{}m决策={}/{}",
-                config.event_window.length,
+                crate::event_contract::EVENT_WINDOW_MINUTES,
                 cn_market_state(decision.state),
                 cn_direction(decision.direction)
             )
         })
-        .unwrap_or_else(|| format!("{}m决策=等待首次评估", config.event_window.length));
+        .unwrap_or_else(|| {
+            format!(
+                "{}m决策=等待首次评估",
+                crate::event_contract::EVENT_WINDOW_MINUTES
+            )
+        });
     let alpha_detail = latest_decision
         .and_then(|decision| {
             decision
@@ -251,16 +257,15 @@ fn format_alpha_scan_decision_cn(
         .as_ref()
         .map(|plan| {
             format!(
-                "位置\n  入场={:.2}\n  开仓区={:.2}-{:.2}\n  止损={:.2} | 目标={:.2} | 持有={}m",
+                "事件合约\n  入场参考={:.2} | 观察区={:.2}-{:.2}\n  固定结算={}m | WIN=+{:.1}R | LOSS=-1.0R",
                 plan.entry_price,
                 plan.entry_zone_low,
                 plan.entry_zone_high,
-                plan.stop_loss,
-                plan.take_profit,
-                plan.max_hold_minutes
+                SETTLEMENT_HORIZON_MINUTES,
+                STANDARD_WIN_R,
             )
         })
-        .unwrap_or_else(|| "位置\n  等待盘口价格生成".to_string());
+        .unwrap_or_else(|| "事件合约\n  等待盘口价格生成固定结算计划".to_string());
     let blocker = if alpha.blockers.is_empty() {
         "观察模式".to_string()
     } else {
@@ -304,7 +309,7 @@ fn format_alpha_scan_decision_cn(
     };
     let signal_panel = format_alpha_signal_panel(alpha);
     format!(
-        "{}\n[Alpha结果] 第{}分钟\n机会\n  周期=10m | 方向={} | Alpha={} | 最终={}({}/100) | 结论={}\n评分\n  Alpha={} | 时机={}({}) | 流动性={} | 软因子={:+} | 因子={}\n市场\n  市场状态={} | 置信度={} | 方向={} | 原因={}\n散户磁吸\n  {} | 下方={} 上方={} | {}\n时机\n  {}\n原始\n  质量={}({}/100) | 期望={:+.3}R\n{}\n执行\n  {} | 盘口确认={} | 卡点={}\n{}\n{}",
+        "{}\n[Alpha结果] 第{}分钟\n机会\n  周期=10m | 方向={} | Alpha={} | 最终={}({}/100) | 结论={}\n评分\n  Alpha={} | 时机={}({}) | 流动性={} | 软因子={:+} | 因子={}\n市场\n  市场状态={} | 置信度={} | 方向={} | 原因={}\n散户磁吸\n  {} | 下方={} 上方={} | {}\n时机\n  {}\n研究先验\n  参考等级={} | 研究排序={} | 参考先验EV={:+.3}R | 参考胜率={:.1}%\n{}\n执行\n  {} | 盘口确认={} | 卡点={}\n{}\n{}",
         signal_panel,
         decision.scan_minute,
         cn_direction(alpha.signal.direction),
@@ -330,6 +335,7 @@ fn format_alpha_scan_decision_cn(
         alpha.signal.expectancy_grade.label(),
         alpha.signal.score,
         alpha.signal.expectancy_r,
+        alpha.signal.win_rate * 100.0,
         time_sync,
         alpha.execution_allowed,
         confirmation,
@@ -373,7 +379,7 @@ fn format_alpha_signal_panel(alpha: &AlphaDecision) -> String {
     format!(
         "+-- {header} --------------------------------------+\n\
          | 策略={} | 方向={} | 执行={execution}\n\
-         | EV={:+.3}R | 评分={} | 盘口确认={liquidity}\n\
+         | 参考先验EV={:+.3}R | 研究排序={} | 盘口确认={liquidity}\n\
          | 卡点={blocker}\n\
          +----------------------------------------------------+",
         alpha.signal.rule_label,
