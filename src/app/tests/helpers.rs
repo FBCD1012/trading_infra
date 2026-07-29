@@ -447,6 +447,19 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
             ))
             .unwrap();
     }
+    let alpha_paper_mode = config
+        .settlement
+        .mode(crate::config::SettlementLane::AlphaPaper);
+    if alpha_paper_mode != crate::config::SettlementLaneMode::Legacy {
+        adapter_registry
+            .register(Box::new(
+                super::super::paper_settlement::AlphaPaperSettlementAdapter::new(
+                    &config,
+                    alpha_paper_mode,
+                ),
+            ))
+            .unwrap();
+    }
     let settlement_dispatcher = crate::settlement::SettlementDispatcher::new(
         crate::settlement::SqliteSettlementStore::open(
             &config.settlement.database_path,
@@ -480,6 +493,7 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         last_scan_key: None,
         last_idle_display_minute: None,
         pending_alpha_paper_settlements: Vec::new(),
+        alpha_paper_kernel_registrations: Vec::new(),
         alpha_registration_ready_since,
         storage_maintenance: None,
         storage_maintenance_task: None,

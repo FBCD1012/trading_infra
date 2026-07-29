@@ -166,7 +166,15 @@ impl App {
         let cross_market_probability = super::CrossMarketProbabilityCollector::new(&config);
         let ten_minute_pricing = super::TenMinutePricingCollector::new(&config);
         let poly_two_leg_samples = super::PolyTwoLegSampleCollector::new(&config);
-        let pending_alpha_paper_settlements = super::load_pending_alpha_paper_settlements(&config);
+        let alpha_paper_mode = config
+            .settlement
+            .mode(crate::config::SettlementLane::AlphaPaper);
+        let pending_alpha_paper_settlements =
+            if alpha_paper_mode == crate::config::SettlementLaneMode::Kernel {
+                Vec::new()
+            } else {
+                super::load_pending_alpha_paper_settlements(&config)
+            };
         let runtime_recorder =
             super::RuntimeRecorder::new_async(&config, sample_storage_maintenance.clone());
         let settlement_kernel = SettlementKernel::new(SqliteSettlementStore::open(
@@ -224,6 +232,14 @@ impl App {
                 ),
             ))?;
         }
+        if alpha_paper_mode != crate::config::SettlementLaneMode::Legacy {
+            adapter_registry.register(Box::new(
+                super::paper_settlement::AlphaPaperSettlementAdapter::new(
+                    &config,
+                    alpha_paper_mode,
+                ),
+            ))?;
+        }
         let settlement_dispatcher = SettlementDispatcher::new(
             SqliteSettlementStore::open(
                 &config.settlement.database_path,
@@ -255,6 +271,7 @@ impl App {
             last_scan_key: None,
             last_idle_display_minute: None,
             pending_alpha_paper_settlements,
+            alpha_paper_kernel_registrations: Vec::new(),
             alpha_registration_ready_since: None,
             storage_maintenance: Some(sample_storage_maintenance),
             storage_maintenance_task: Some(sample_storage_maintenance_task),

@@ -31,6 +31,7 @@ mod oi;
 mod paper;
 mod paper_csv;
 mod paper_registration;
+mod paper_settlement;
 mod poly_two_leg_samples;
 mod poly_two_leg_settlement;
 mod polymarket_context;
@@ -165,6 +166,7 @@ struct App {
     last_scan_key: Option<(i64, u32)>,
     last_idle_display_minute: Option<i64>,
     pending_alpha_paper_settlements: Vec<PendingAlphaPaperSettlement>,
+    alpha_paper_kernel_registrations: Vec<PendingAlphaPaperSettlement>,
     alpha_registration_ready_since: Option<DateTime<Utc>>,
     storage_maintenance: Option<crate::storage::StorageMaintenance>,
     storage_maintenance_task: Option<tokio::task::JoinHandle<()>>,
@@ -278,23 +280,106 @@ impl App {
                         );
                     }
                 }
-                if self.quiet_startup {
-                    for notification in &report.notifications {
-                        println!(
-                            "{}",
-                            display::style_terminal_pulse(
-                                notification,
-                                display::terminal_effects_enabled()
-                            )
-                        );
+            }
+            let alpha_paper_mode = self
+                .config
+                .settlement
+                .mode(crate::config::SettlementLane::AlphaPaper);
+            if alpha_paper_mode == crate::config::SettlementLaneMode::Kernel {
+                for result in &report.acknowledged_results {
+                    if !result.settlement_id.as_str().starts_with("alpha_paper:") {
+                        continue;
+                    }
+                    match serde_json::from_value::<paper_settlement::AlphaPaperAdapterResult>(
+                        result.result_json.clone(),
+                    ) {
+                        Ok(result) => {
+                            self.alpha_paper_kernel_registrations
+                                .retain(|sample| sample.signal_id != result.row.signal_id);
+                            if result.row.timely {
+                                self.alpha_paper_settled =
+                                    self.alpha_paper_settled.saturating_add(1);
+                                self.alpha_paper_wins = self
+                                    .alpha_paper_wins
+                                    .saturating_add(usize::from(result.row.win == Some(true)));
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                "failed to decode acknowledged alpha paper result: {error:#}"
+                            );
+                        }
                     }
                 }
             }
+            if self.quiet_startup {
+                for notification in &report.notifications {
+                    println!(
+                        "{}",
+                        display::style_terminal_pulse(
+                            notification,
+                            display::terminal_effects_enabled()
+                        )
+                    );
+                }
+            }
         }
-        if let Err(error) =
-            self.observe_alpha_paper_agg_trades(&snapshot.snapshot.recent_agg_trades)
-        {
-            tracing::warn!("failed to settle alpha paper sample: {error:#}");
+        let alpha_paper_mode = self
+            .config
+            .settlement
+            .mode(crate::config::SettlementLane::AlphaPaper);
+        if alpha_paper_mode != crate::config::SettlementLaneMode::Kernel {
+            match self.observe_alpha_paper_agg_trades(&snapshot.snapshot.recent_agg_trades) {
+                Ok(settlements)
+                    if alpha_paper_mode == crate::config::SettlementLaneMode::Shadow =>
+                {
+                    for settlement in settlements {
+                        let result = match self
+                            .settlement_dispatcher
+                            .store()
+                            .result(&settlement.compatibility.settlement_id)
+                        {
+                            Ok(Some(result)) => result,
+                            Ok(None) => {
+                                tracing::warn!(
+                                    settlement_id = %settlement.compatibility.settlement_id,
+                                    "alpha paper shadow result is not available"
+                                );
+                                continue;
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    "failed to load alpha paper shadow result: {error:#}"
+                                );
+                                continue;
+                            }
+                        };
+                        let kernel_result = match serde_json::from_value::<
+                            paper_settlement::AlphaPaperAdapterResult,
+                        >(result.result_json)
+                        {
+                            Ok(result) => result,
+                            Err(error) => {
+                                tracing::warn!(
+                                    "failed to decode alpha paper shadow result: {error:#}"
+                                );
+                                continue;
+                            }
+                        };
+                        if let Err(error) = crate::settlement::reconcile_shadow(
+                            self.settlement_dispatcher.store_mut(),
+                            crate::config::SettlementLane::AlphaPaper,
+                            snapshot.generated_at.timestamp_millis(),
+                            &settlement.compatibility,
+                            &kernel_result.compatibility,
+                        ) {
+                            tracing::warn!("failed to reconcile alpha paper shadow: {error:#}");
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!("failed to settle alpha paper sample: {error:#}"),
+            }
         }
         let ten_minute_mode = self
             .config
