@@ -1,6 +1,67 @@
 use std::{fs, process::Command};
 
 #[test]
+fn terminal_ui_renders_fbcd_brand_as_static_ascii_without_motion() {
+    let plain = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; NO_COLOR=1 ui_brand_intro",
+        ])
+        .output()
+        .expect("plain FBCD brand should run");
+    assert!(plain.status.success());
+    let plain = String::from_utf8(plain.stdout).expect("brand output utf8");
+    assert!(plain.is_ascii());
+    assert!(plain.contains("/ ____// __ )/ ____// __"));
+    assert!(plain.contains("// EVENT HORIZON"));
+    assert!(plain.contains("ALPHA + SETTLEMENT CONTROL SYSTEM"));
+    assert!(!plain.contains('\u{1b}'));
+
+    let colored = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; FORCE_COLOR=1 ui_brand_intro",
+        ])
+        .output()
+        .expect("colored FBCD brand should run");
+    assert!(colored.status.success());
+    let colored = String::from_utf8(colored.stdout).expect("colored brand output utf8");
+    assert!(colored.contains("\u{1b}[1;38;5;48m"));
+    assert!(!colored.contains("\u{1b}[?25l"));
+    assert!(!colored.contains("\u{1b}[2J"));
+}
+
+#[test]
+fn terminal_ui_self_check_rows_use_plain_text_and_semantic_colors() {
+    let plain = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; NO_COLOR=1 ui_self_check 01 'MARKET FEED' ready LINKED",
+        ])
+        .output()
+        .expect("plain self-check should run");
+    assert!(plain.status.success());
+    assert_eq!(
+        String::from_utf8(plain.stdout).expect("plain self-check utf8"),
+        "[01] MARKET FEED ................. LINKED\n"
+    );
+
+    let colored = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; export FORCE_COLOR=1; ui_self_check 01 FEED ready LINKED; ui_self_check 02 ALPHA wait CHECK; ui_self_check 03 TRACE error FAILED",
+        ])
+        .output()
+        .expect("colored self-check should run");
+    assert!(colored.status.success());
+    let colored = String::from_utf8(colored.stdout).expect("colored self-check utf8");
+    assert!(colored.contains("\u{1b}[1;38;5;48mLINKED\u{1b}[0m"));
+    assert!(colored.contains("\u{1b}[38;5;179mCHECK\u{1b}[0m"));
+    assert!(colored.contains("\u{1b}[1;38;5;203mFAILED\u{1b}[0m"));
+    assert!(!colored.contains("\u{1b}[?25l"));
+}
+
+#[test]
 fn terminal_ui_renders_distinct_state_logos_with_plain_text_fallback() {
     let states = [
         "startup", "warmup", "ready", "live", "research", "paper", "degraded",
@@ -49,9 +110,21 @@ fn startup_scripts_wire_state_logos_at_runtime_boundaries() {
     let paper = fs::read_to_string("scripts/start_alpha_paper_test.sh").unwrap();
     let display = fs::read_to_string("scripts/start_strategy_display.sh").unwrap();
     let edge = fs::read_to_string("scripts/watch_microstructure_edge.sh").unwrap();
-    assert!(services.contains("ui_session_header"));
+    assert!(services.contains("ui_brand_intro"));
+    assert!(services.contains("ui_restore_terminal"));
     assert!(services.contains("ui_panel \"LIQUIDITY\""));
     assert!(services.contains("ui_panel \"ALPHA\""));
+    assert!(services.contains("FEED_CHECK_STATE"));
+    assert!(services.contains("ALPHA_CHECK_STATE"));
+    assert!(services.contains("SETTLEMENT_CHECK_STATE"));
+    assert!(services.contains("TRACE_CHECK_STATE"));
+    assert!(services.contains("ui_self_check \"01\" \"MARKET FEED\""));
+    assert!(services.contains("ui_self_check \"02\" \"ALPHA CORE\""));
+    assert!(services.contains("ui_self_check \"03\" \"SETTLEMENT CORE\""));
+    assert!(services.contains("ui_self_check \"04\" \"TRACE SYSTEM\""));
+    assert!(services.contains("is_running \"$STRATEGY_PID\""));
+    assert!(services.contains("settlement-trace"));
+    assert!(services.contains("BYPASSED"));
     assert!(fast.contains("ui_logo startup"));
     assert!(paper.contains("ui_logo paper"));
     assert!(display.contains("ui_logo startup"));
@@ -740,6 +813,7 @@ fn terminal_ui_respects_plain_text_and_forced_color_modes() {
     let colored = String::from_utf8(colored.stdout).expect("colored output utf8");
     assert!(colored.contains("\u{1b}["));
     assert!(colored.contains("[OK]"));
+    assert!(colored.contains("\u{1b}[38;5;65m 服务已就绪\u{1b}[0m"));
     assert!(colored.contains("服务已就绪"));
 }
 
@@ -762,6 +836,17 @@ fn terminal_ui_renders_service_panel_with_plain_text_fallback() {
         text.ends_with("+------------------------------------------------------------------+\n")
     );
     assert!(!text.contains('\u{1b}'));
+
+    let colored = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; FORCE_COLOR=1 ui_panel LIQUIDITY ready '127.0.0.1:8787' 'price 62841.6'",
+        ])
+        .output()
+        .expect("colored panel should run");
+    assert!(colored.status.success());
+    let colored = String::from_utf8(colored.stdout).expect("colored panel utf8");
+    assert!(colored.contains("\u{1b}[38;5;65m 127.0.0.1:8787"));
 }
 
 #[test]
@@ -776,7 +861,8 @@ fn terminal_ui_renders_one_session_header_and_repository_relative_paths() {
         .expect("session header should run");
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).expect("session header utf8");
-    assert_eq!(text.matches("BTC ALPHA").count(), 1);
+    assert_eq!(text.matches("FBCD").count(), 1);
+    assert!(text.contains("EVENT HORIZON"));
     assert!(text.contains("RESEARCH SESSION"));
     assert!(text.contains("BTCUSDT PERPETUAL | dry-run | config.yaml"));
     assert!(text.ends_with("logs/alpha_context_markouts_v3.csv"));
@@ -808,7 +894,8 @@ fn terminal_ui_renders_large_ascii_banner_with_plain_fallback() {
     let plain = String::from_utf8(plain.stdout).expect("banner utf8");
     assert!(plain.lines().count() >= 9);
     assert!(plain.contains("____"));
-    assert!(plain.contains("BTC ALPHA PAPER"));
+    assert!(plain.contains("FBCD"));
+    assert!(plain.contains("EVENT HORIZON"));
     assert!(!plain.contains("BANNER"));
     assert!(!plain.contains('\u{1b}'));
 

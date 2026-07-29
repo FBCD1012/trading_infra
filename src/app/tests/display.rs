@@ -7,16 +7,24 @@ fn terminal_pulse_style_is_optional_and_preserves_content() {
 
     assert_eq!(style_terminal_pulse(text, false), text);
     let styled = style_terminal_pulse(text, true);
-    assert!(styled.contains("\u{1b}["));
-    assert!(styled.contains("BTC 60586.2"));
-    assert!(styled.contains("\u{1b}[1;32m数据 OK\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;33m源 不可用\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;31m异常 OI过期\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;33mPoly 换期\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;34m[Poly]\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;32m状态=实时\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;32m约束=通过\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;35m[拥挤]\u{1b}[0m"));
+    assert!(styled.starts_with("\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[38;5;40m[保活]\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[38;5;65m 22:56:59 | BTC 60586.2"));
+    assert!(styled.contains("\u{1b}[38;5;40m数据 OK\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[38;5;179m源 不可用\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[1;38;5;203m异常 OI过期\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[38;5;179mPoly 换期\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[38;5;40m[Poly]\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[38;5;40m状态=实时\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[38;5;40m约束=通过\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[38;5;40m[拥挤]\u{1b}[38;5;65m"));
+    assert!(styled.ends_with("\u{1b}[0m"));
+    for old_code in ["\u{1b}[1;34m", "\u{1b}[1;35m", "\u{1b}[1;36m"] {
+        assert!(
+            !styled.contains(old_code),
+            "unexpected old color: {old_code:?}"
+        );
+    }
 }
 
 #[test]
@@ -26,14 +34,14 @@ fn signal_panel_style_distinguishes_candidate_and_executable_directions() {
     assert_eq!(style_terminal_pulse(text, false), text);
     let styled = style_terminal_pulse(text, true);
 
-    assert!(styled.contains("\u{1b}[1;33m[候选信号]\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;32m[执行做多]\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;31m[执行做空]\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;32m[结算WIN]\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;31m[结算LOSS]\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;33m[观察结算]\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;32m结果=WIN\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;31m结果=LOSS\u{1b}[0m"));
+    assert!(styled.contains("\u{1b}[38;5;179m[候选信号]\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[1;38;5;48m[执行做多]\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[1;38;5;48m[执行做空]\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[1;38;5;48m[结算WIN]\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[1;38;5;203m[结算LOSS]\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[38;5;40m[观察结算]\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[1;38;5;48m结果=WIN\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[1;38;5;203m结果=LOSS\u{1b}[38;5;65m"));
 }
 
 #[test]

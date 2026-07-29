@@ -1,9 +1,19 @@
 #!/usr/bin/env bash
 
+UI_PHOSPHOR_BRIGHT="1;38;5;48"
+UI_PHOSPHOR="38;5;40"
+UI_METADATA="38;5;65"
+UI_AMBER="38;5;179"
+UI_DANGER="1;38;5;203"
+
 terminal_ui_enabled() {
   if [[ "${FORCE_COLOR:-0}" == "1" ]]; then
     return 0
   fi
+  [[ -z "${NO_COLOR:-}" && "${TERM:-}" != "dumb" && -t 1 ]]
+}
+
+terminal_motion_enabled() {
   [[ -z "${NO_COLOR:-}" && "${TERM:-}" != "dumb" && -t 1 ]]
 }
 
@@ -17,22 +27,112 @@ ui_color() {
   fi
 }
 
+ui_restore_terminal() {
+  if [[ -t 1 ]]; then
+    printf '\033[0m\033[?25h'
+  fi
+}
+
+ui_brand_lines() {
+  printf '%s\n' \
+    '    ______ ____  ______ ____' \
+    '   / ____// __ )/ ____// __ \' \
+    '  / /_   / __  / /    / / / /' \
+    ' / __/  / /_/ / /___ / /_/ /' \
+    '/_/    /_____/\____/ /_____/' \
+    '' \
+    '        FBCD // EVENT HORIZON' \
+    '   ALPHA + SETTLEMENT CONTROL SYSTEM'
+}
+
+ui_brand_static() {
+  local line
+  while IFS= read -r line; do
+    ui_color "$UI_PHOSPHOR_BRIGHT" "$line"
+    printf '\n'
+  done < <(ui_brand_lines)
+}
+
+ui_brand_intro() {
+  if ! terminal_motion_enabled; then
+    ui_brand_static
+    return
+  fi
+
+  local lines=()
+  local line width partial
+  while IFS= read -r line; do
+    lines+=("$line")
+  done < <(ui_brand_lines)
+
+  printf '\033[?25l'
+  for line in "${lines[@]}"; do
+    printf '\n'
+  done
+  for width in 8 16 24 32 40 80; do
+    printf '\033[%dA' "${#lines[@]}"
+    for line in "${lines[@]}"; do
+      partial="${line:0:width}"
+      printf '\033[2K'
+      ui_color "$UI_PHOSPHOR" "$partial"
+      printf '\n'
+    done
+    sleep "${FBCD_SCAN_DELAY_SEC:-0.035}"
+  done
+  printf '\033[%dA' "${#lines[@]}"
+  for line in "${lines[@]}"; do
+    printf '\033[2K'
+    ui_color "$UI_PHOSPHOR_BRIGHT" "$line"
+    printf '\n'
+  done
+  sleep "${FBCD_FLASH_DELAY_SEC:-0.08}"
+  ui_restore_terminal
+}
+
+ui_self_check() {
+  local index="$1"
+  local label="$2"
+  local state="$3"
+  local result="$4"
+  local dot_count dots code
+  dot_count=$((28 - ${#label}))
+  if [[ "$dot_count" -lt 3 ]]; then
+    dot_count=3
+  fi
+  printf -v dots '%*s' "$dot_count" ''
+  dots="${dots// /.}"
+  case "$state" in
+    ready|live) code="$UI_PHOSPHOR_BRIGHT" ;;
+    wait|warming|bypass|degraded) code="$UI_AMBER" ;;
+    error) code="$UI_DANGER" ;;
+    *) code="$UI_METADATA" ;;
+  esac
+  ui_color "$UI_METADATA" "[$index] $label $dots"
+  printf ' '
+  ui_color "$code" "$result"
+  printf '\n'
+  if terminal_motion_enabled; then
+    sleep "${FBCD_CHECK_DELAY_SEC:-0.08}"
+  fi
+}
+
 ui_status() {
   local state="$1"
   shift
   local marker code
   case "$state" in
-    ready) marker="[OK]"; code="1;32" ;;
-    wait) marker="[..]"; code="1;33" ;;
-    error) marker="[!!]"; code="1;31" ;;
-    *) marker="[::]"; code="1;36" ;;
+    ready) marker="[OK]"; code="$UI_PHOSPHOR_BRIGHT" ;;
+    wait) marker="[..]"; code="$UI_AMBER" ;;
+    error) marker="[!!]"; code="$UI_DANGER" ;;
+    *) marker="[::]"; code="$UI_METADATA" ;;
   esac
   ui_color "$code" "$marker"
-  printf ' %s\n' "$*"
+  ui_color "$UI_METADATA" " $*"
+  printf '\n'
 }
 
 ui_stage() {
-  ui_color "1;36" "== $* =="
+  ui_color "$UI_PHOSPHOR" "== $* =="
   printf '\n'
 }
 
@@ -55,33 +155,35 @@ ui_service_state() {
   local label code
   label="$(ui_service_state_label "$state")"
   case "$state" in
-    ready) code="1;32" ;;
-    live) code="1;35" ;;
-    warming|wait|degraded) code="1;33" ;;
-    error) code="1;31" ;;
-    *) code="1;36" ;;
+    ready|live) code="$UI_PHOSPHOR_BRIGHT" ;;
+    warming|wait|degraded) code="$UI_AMBER" ;;
+    error) code="$UI_DANGER" ;;
+    *) code="$UI_METADATA" ;;
   esac
   ui_color "$code" "[$label]"
 }
 
 ui_panel_border() {
-  local code="${1:-1;36}"
+  local code="${1:-$UI_METADATA}"
   ui_color "$code" "+------------------------------------------------------------------+"
   printf '\n'
 }
 
 ui_panel_line() {
   local value="$1"
-  printf '| %-64s |\n' "$value"
+  local rendered
+  printf -v rendered '| %-64s |' "$value"
+  ui_color "$UI_METADATA" "$rendered"
+  printf '\n'
 }
 
 ui_session_header() {
   local title="${1:-RESEARCH SESSION}"
   local detail="${2:-BTCUSDT PERPETUAL}"
-  ui_panel_border "1;36"
-  ui_panel_line "BTC ALPHA / $title"
+  ui_panel_border "$UI_METADATA"
+  ui_panel_line "FBCD // EVENT HORIZON / $title"
   ui_panel_line "$detail"
-  ui_panel_border "1;36"
+  ui_panel_border "$UI_METADATA"
 }
 
 ui_panel() {
@@ -90,18 +192,22 @@ ui_panel() {
   local summary="$3"
   shift 3
 
-  printf '+-- %-63s+\n' "$title"
-  local label summary_width
+  local heading label summary_width summary_line
+  printf -v heading '+-- %-63s+' "$title"
+  ui_color "$UI_METADATA" "$heading"
+  printf '\n'
   label="$(ui_service_state_label "$state")"
   summary_width=$((61 - ${#label}))
-  printf '| '
+  ui_color "$UI_METADATA" '| '
   ui_service_state "$state"
-  printf ' %-*s |\n' "$summary_width" "$summary"
+  printf -v summary_line ' %-*s |' "$summary_width" "$summary"
+  ui_color "$UI_METADATA" "$summary_line"
+  printf '\n'
   while [[ $# -gt 0 ]]; do
     ui_panel_line "$1"
     shift
   done
-  ui_panel_border "1;36"
+  ui_panel_border "$UI_METADATA"
 }
 
 ui_repo_path() {
@@ -118,45 +224,25 @@ ui_logo() {
   local state="${1:-startup}"
   local title mark code
   case "$state" in
-    startup) title="startup | SYSTEM STARTUP"; mark="[>>]"; code="1;36" ;;
-    warmup) title="warmup | LIQUIDITY WARMUP"; mark="[..]"; code="1;33" ;;
-    ready) title="ready | MARKET READY"; mark="[OK]"; code="1;32" ;;
-    live) title="live | LIVE ALPHA"; mark="[ON]"; code="1;35" ;;
-    research) title="research | MICROSTRUCTURE RESEARCH"; mark="[R ]"; code="1;34" ;;
-    paper) title="paper | EVENT CONTRACT PAPER"; mark="[P ]"; code="1;36" ;;
-    degraded) title="degraded | DEGRADED MODE"; mark="[!!]"; code="1;31" ;;
-    *) title="$state | TRADING SYSTEM"; mark="[::]"; code="1;36" ;;
+    startup) title="startup | SYSTEM STARTUP"; mark="[>>]"; code="$UI_PHOSPHOR" ;;
+    warmup) title="warmup | LIQUIDITY WARMUP"; mark="[..]"; code="$UI_AMBER" ;;
+    ready) title="ready | MARKET READY"; mark="[OK]"; code="$UI_PHOSPHOR_BRIGHT" ;;
+    live) title="live | LIVE ALPHA"; mark="[ON]"; code="$UI_PHOSPHOR_BRIGHT" ;;
+    research) title="research | MICROSTRUCTURE RESEARCH"; mark="[R ]"; code="$UI_PHOSPHOR" ;;
+    paper) title="paper | EVENT CONTRACT PAPER"; mark="[P ]"; code="$UI_PHOSPHOR" ;;
+    degraded) title="degraded | DEGRADED MODE"; mark="[!!]"; code="$UI_DANGER" ;;
+    *) title="$state | TRADING SYSTEM"; mark="[::]"; code="$UI_METADATA" ;;
   esac
   ui_color "$code" "  $mark  +----------------------+"
   printf '\n'
-  ui_color "$code" "        BTC ALPHA / $title"
+  ui_color "$code" "        FBCD // EVENT HORIZON / $title"
   printf '\n'
   ui_color "$code" "  $mark  +----------------------+"
   printf '\n'
 }
 
 ui_banner() {
-  local lines=(
-    ' ____  _____  ____     _    _     ____  _   _    _'
-    '| __ )|_   _|/ ___|   / \  | |   |  _ \| | | |  / \'
-    '|  _ \  | | | |      / _ \ | |   | |_) | |_| | / _ \'
-    '| |_) | | | | |___  / ___ \| |___|  __/|  _  |/ ___ \'
-    '|____/  |_|  \____|/_/   \_\_____|_|   |_| |_/_/   \_\'
-    ''
-    ' ____   _    ____  _____ ____'
-    '|  _ \ / \  |  _ \| ____|  _ \'
-    '| |_) / _ \ | |_) |  _| | |_) |'
-    '|  __/ ___ \|  __/| |___|  _ <'
-    '|_| /_/   \_\_|   |_____|_| \_\'
-    '             BTC ALPHA PAPER'
-  )
-  local line
-  for line in "${lines[@]}"; do
-    if terminal_ui_enabled; then
-      ui_color "1;36" "$line"
-    else
-      printf '%s' "$line"
-    fi
-    printf '\n'
-  done
+  ui_brand_static
+  ui_color "$UI_METADATA" "        EVENT CONTRACT PAPER MODULE"
+  printf '\n'
 }

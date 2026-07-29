@@ -107,6 +107,14 @@ BIN_PATH="target/${TARGET_DIR}/trading_system"
 LIQUIDITY_PID=""
 STRATEGY_PID=""
 CACHE_REFRESH_PID=""
+FEED_CHECK_STATE="wait"
+FEED_CHECK_RESULT="CHECK"
+ALPHA_CHECK_STATE="wait"
+ALPHA_CHECK_RESULT="CHECK"
+SETTLEMENT_CHECK_STATE="warming"
+SETTLEMENT_CHECK_RESULT="WARMING"
+TRACE_CHECK_STATE="wait"
+TRACE_CHECK_RESULT="CHECK"
 
 is_running() {
   local pid="$1"
@@ -116,6 +124,7 @@ is_running() {
 cleanup() {
   local status=$?
   trap - EXIT INT TERM
+  ui_restore_terminal
 
   if is_running "$STRATEGY_PID"; then
     echo "[停止] 策略服务 pid=${STRATEGY_PID}"
@@ -172,7 +181,7 @@ refresh_module_cache_loop() {
 trap cleanup EXIT INT TERM
 
 if [[ "${BTC_ALPHA_PARENT_SESSION:-0}" != "1" ]]; then
-  ui_session_header "SERVICE SESSION" "BTCUSDT PERPETUAL | liquidity + realtime Alpha"
+  ui_brand_intro
 fi
 
 wait_for_health() {
@@ -483,6 +492,12 @@ PY
   fi
 
   settlement_trace="Trace: ${BIN_PATH} settlement-trace --id <settlement-or-trace-id>"
+  SETTLEMENT_CHECK_STATE="$settlement_state"
+  case "$settlement_state" in
+    ready) SETTLEMENT_CHECK_RESULT="READY" ;;
+    degraded) SETTLEMENT_CHECK_RESULT="DEGRADED" ;;
+    *) SETTLEMENT_CHECK_RESULT="WARMING" ;;
+  esac
   ui_panel "SETTLEMENT" "$settlement_state" \
     "DB $(ui_repo_path "$settlement_database")" \
     "$settlement_modes" \
@@ -501,6 +516,14 @@ exit_with_process_status() {
 ui_status wait "构建 trading_system ${CARGO_RELEASE_FLAG}"
 cargo build ${BUILD_QUIET_FLAG:+$BUILD_QUIET_FLAG} ${CARGO_RELEASE_FLAG:+$CARGO_RELEASE_FLAG}
 
+if "$BIN_PATH" --help 2>&1 | grep -q 'settlement-trace'; then
+  TRACE_CHECK_STATE="ready"
+  TRACE_CHECK_RESULT="ENABLED"
+else
+  TRACE_CHECK_STATE="error"
+  TRACE_CHECK_RESULT="UNAVAILABLE"
+fi
+
 ui_status info "盘口=${BIND_ADDR} | 刷新=${INTERVAL_MS}ms | 配置=${CONFIG_PATH}"
 RUST_LOG="$RUST_LOG" "$BIN_PATH" \
   liquidity-serve \
@@ -511,6 +534,11 @@ LIQUIDITY_PID=$!
 
 if [[ "$WAIT_FOR_HEALTH" == "1" ]]; then
   wait_for_health
+  FEED_CHECK_STATE="ready"
+  FEED_CHECK_RESULT="LINKED"
+else
+  FEED_CHECK_STATE="bypass"
+  FEED_CHECK_RESULT="BYPASSED"
 fi
 
 print_existing_module_data
@@ -529,6 +557,22 @@ ui_panel "ALPHA" live "BTCUSDT PERPETUAL | realtime Alpha" \
   "Runtime decisions and 10m research remain unchanged"
 RUST_LOG="$RUST_LOG" QUIET_TICKS="$QUIET_TICKS" "$BIN_PATH" "${STRATEGY_ARGS[@]}" &
 STRATEGY_PID=$!
+
+if is_running "$STRATEGY_PID"; then
+  ALPHA_CHECK_STATE="live"
+  ALPHA_CHECK_RESULT="ARMED"
+else
+  ALPHA_CHECK_STATE="error"
+  ALPHA_CHECK_RESULT="FAILED"
+fi
+
+if [[ "${BTC_ALPHA_PARENT_SESSION:-0}" != "1" ]]; then
+  printf '\n'
+  ui_self_check "01" "MARKET FEED" "$FEED_CHECK_STATE" "$FEED_CHECK_RESULT"
+  ui_self_check "02" "ALPHA CORE" "$ALPHA_CHECK_STATE" "$ALPHA_CHECK_RESULT"
+  ui_self_check "03" "SETTLEMENT CORE" "$SETTLEMENT_CHECK_STATE" "$SETTLEMENT_CHECK_RESULT"
+  ui_self_check "04" "TRACE SYSTEM" "$TRACE_CHECK_STATE" "$TRACE_CHECK_RESULT"
+fi
 
 ui_status ready "盘口与策略服务运行中"
 refresh_module_cache_loop &
