@@ -30,6 +30,7 @@ mod paper;
 mod paper_csv;
 mod paper_registration;
 mod poly_two_leg_samples;
+mod poly_two_leg_settlement;
 mod polymarket_context;
 mod polymarket_probability;
 mod pre_strategy;
@@ -312,11 +313,63 @@ impl App {
                 }
             }
         }
-        if let Err(error) = self
-            .poly_two_leg_samples
-            .observe_agg_trades(&snapshot.snapshot.recent_agg_trades, &self.runtime_recorder)
-        {
-            tracing::warn!("failed to settle Polymarket two-leg sample: {error:#}");
+        let poly_two_leg_mode = self
+            .config
+            .settlement
+            .mode(crate::config::SettlementLane::PolyTwoLeg);
+        if poly_two_leg_mode != crate::config::SettlementLaneMode::Kernel {
+            match self
+                .poly_two_leg_samples
+                .observe_agg_trades(&snapshot.snapshot.recent_agg_trades, &self.runtime_recorder)
+            {
+                Ok(settlements)
+                    if poly_two_leg_mode == crate::config::SettlementLaneMode::Shadow =>
+                {
+                    for settlement in settlements {
+                        let result = self
+                            .settlement_dispatcher
+                            .store()
+                            .result(&settlement.compatibility.settlement_id);
+                        let result = match result {
+                            Ok(Some(result)) => result,
+                            Ok(None) => {
+                                tracing::warn!(
+                                    settlement_id = %settlement.compatibility.settlement_id,
+                                    "two-leg shadow result is not available"
+                                );
+                                continue;
+                            }
+                            Err(error) => {
+                                tracing::warn!("failed to load two-leg shadow result: {error:#}");
+                                continue;
+                            }
+                        };
+                        let kernel_result = serde_json::from_value::<
+                            poly_two_leg_settlement::PolyTwoLegAdapterResult,
+                        >(result.result_json);
+                        let kernel_result = match kernel_result {
+                            Ok(result) => result,
+                            Err(error) => {
+                                tracing::warn!("failed to decode two-leg shadow result: {error:#}");
+                                continue;
+                            }
+                        };
+                        if let Err(error) = crate::settlement::reconcile_shadow(
+                            self.settlement_dispatcher.store_mut(),
+                            crate::config::SettlementLane::PolyTwoLeg,
+                            snapshot.generated_at.timestamp_millis(),
+                            &settlement.compatibility,
+                            &kernel_result.compatibility,
+                        ) {
+                            tracing::warn!("failed to reconcile two-leg shadow: {error:#}");
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!("failed to settle Polymarket two-leg sample: {error:#}")
+                }
+            }
         }
         self.alpha_event_tape.observe_snapshot(snapshot);
         self.alpha_context_samples

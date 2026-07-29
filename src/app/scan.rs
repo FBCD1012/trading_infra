@@ -285,7 +285,7 @@ impl App {
             .polymarket_research_context
             .two_leg_pair(protocol, phase, generated_at_ms);
         let liquidity_map = &liquidity_snapshot.snapshot.liquidity_map;
-        if let Err(error) = self.poly_two_leg_samples.observe_pair_with_context(
+        if let Err(error) = self.poly_two_leg_samples.observe_pair_with_kernel(
             phase,
             generated_at_ms,
             strike_price,
@@ -293,6 +293,7 @@ impl App {
             pair,
             Some(pricing_context),
             &self.runtime_recorder,
+            &mut self.settlement_kernel,
         ) {
             warn!("failed to record Polymarket two-leg research sample: {error:#}");
         }

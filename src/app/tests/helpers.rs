@@ -417,6 +417,19 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
             ))
             .unwrap();
     }
+    let poly_two_leg_mode = config
+        .settlement
+        .mode(crate::config::SettlementLane::PolyTwoLeg);
+    if poly_two_leg_mode != crate::config::SettlementLaneMode::Legacy {
+        adapter_registry
+            .register(Box::new(
+                super::super::poly_two_leg_settlement::PolyTwoLegSettlementAdapter::new(
+                    &config,
+                    poly_two_leg_mode,
+                ),
+            ))
+            .unwrap();
+    }
     let settlement_dispatcher = crate::settlement::SettlementDispatcher::new(
         crate::settlement::SqliteSettlementStore::open(
             &config.settlement.database_path,

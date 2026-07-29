@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
 };
@@ -22,7 +22,7 @@ use crate::{
         load_frozen_fair_model, load_frozen_poly_markov_model, project_poly_path,
         update_fused_probability,
     },
-    config::Config,
+    config::{Config, SettlementLaneMode},
     event_contract::{
         EventContractPayoff, EventOutcome, SETTLEMENT_PRICE_PROTOCOL, up_contract_outcome,
     },
@@ -37,7 +37,7 @@ const PROTOCOL_VERSION: &str = "poly-two-leg-time-v1";
 const FUSION_PROTOCOL_VERSION: &str = "cross-market-fusion-v1";
 
 const SAMPLE_HEADER: &str = "schema_version,run_id,sample_id,event_cluster_id,sample_phase,sample_time,window_start_time,target_settlement_time,strike_price,current_price,intermediate_price,first_market_key,first_contract_start_ms,first_contract_end_ms,first_up_asset_id,first_down_asset_id,first_status,first_quote_event_ms,first_quote_received_ms,first_quote_age_ms,first_up_probability,first_down_probability,first_spread,second_market_key,second_contract_start_ms,second_contract_end_ms,second_up_asset_id,second_down_asset_id,second_status,second_quote_event_ms,second_quote_received_ms,second_quote_age_ms,second_up_probability,second_down_probability,second_spread,raw_poly_ready,poly_pair_ready,poly_path_up_probability,poly_path_ready,poly_backoff_level,binance_raw_up_probability,binance_fair_up_probability,binance_ready,fused_up_probability,fused_uncertainty,fused_ready,fused_backoff_level,protocol_version,feature_version,markov_model_version,binance_model_version,fusion_model_version,channel_blockers,blockers,active_leg_up_probability,z_to_strike,active_leg_quote_age_ms,active_leg_spread,remaining_volatility_bps,probability_change_10s,probability_change_30s,pricing_context_json,pair_json";
-const MARKOUT_HEADER: &str = "schema_version,settlement_id,run_id,sample_id,event_cluster_id,sample_phase,sample_time,target_markout_time,actual_markout_time,settlement_price_source,settlement_price_protocol,lag_ms,timely,strike_price,settlement_price,up_win,outcome,up_result_r,entry_price,raw_return_bps,mfe_bps,mae_bps,intermediate_price,poly_path_up_probability,poly_path_ready,poly_backoff_level,binance_raw_up_probability,binance_fair_up_probability,binance_ready,fused_up_probability,fused_uncertainty,fused_ready,fused_backoff_level,markov_model_version,binance_model_version,fusion_model_version,channel_blockers,protocol_version,feature_version,active_leg_up_probability,z_to_strike,active_leg_quote_age_ms,active_leg_spread,remaining_volatility_bps,probability_change_10s,probability_change_30s,pricing_context_json,pair_json";
+pub(super) const MARKOUT_HEADER: &str = "schema_version,settlement_id,run_id,sample_id,event_cluster_id,sample_phase,sample_time,target_markout_time,actual_markout_time,settlement_price_source,settlement_price_protocol,lag_ms,timely,strike_price,settlement_price,up_win,outcome,up_result_r,entry_price,raw_return_bps,mfe_bps,mae_bps,intermediate_price,poly_path_up_probability,poly_path_ready,poly_backoff_level,binance_raw_up_probability,binance_fair_up_probability,binance_ready,fused_up_probability,fused_uncertainty,fused_ready,fused_backoff_level,markov_model_version,binance_model_version,fusion_model_version,channel_blockers,protocol_version,feature_version,active_leg_up_probability,z_to_strike,active_leg_quote_age_ms,active_leg_spread,remaining_volatility_bps,probability_change_10s,probability_change_30s,pricing_context_json,pair_json";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ProbabilityChannelSnapshot {
@@ -58,21 +58,21 @@ struct ProbabilityChannelSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct PendingPolyTwoLegSample {
-    run_id: String,
-    sample_id: String,
-    event_cluster_id: String,
-    phase: SamplePhase,
-    sample_time_ms: i64,
-    target_settlement_ms: i64,
-    strike_price: f64,
-    entry_price: f64,
-    intermediate_price: Option<f64>,
-    best_price: f64,
-    worst_price: f64,
-    pair: PolyTwoLegPairV1,
+pub(super) struct PendingPolyTwoLegSample {
+    pub(super) run_id: String,
+    pub(super) sample_id: String,
+    pub(super) event_cluster_id: String,
+    pub(super) phase: SamplePhase,
+    pub(super) sample_time_ms: i64,
+    pub(super) target_settlement_ms: i64,
+    pub(super) strike_price: f64,
+    pub(super) entry_price: f64,
+    pub(super) intermediate_price: Option<f64>,
+    pub(super) best_price: f64,
+    pub(super) worst_price: f64,
+    pub(super) pair: PolyTwoLegPairV1,
     #[serde(default)]
-    pricing_context: Option<TenMinutePricingContextV1>,
+    pub(super) pricing_context: Option<TenMinutePricingContextV1>,
     #[serde(default)]
     probability_channels: ProbabilityChannelSnapshot,
 }
@@ -81,6 +81,7 @@ struct PendingPolyTwoLegSample {
 pub(super) struct PolyTwoLegSettlement {
     pub outcome: String,
     pub up_result_r: Option<f64>,
+    pub compatibility: crate::settlement::SettlementCompatibilityContract,
 }
 
 pub(super) struct PolyTwoLegSampleCollector {
@@ -98,6 +99,9 @@ pub(super) struct PolyTwoLegSampleCollector {
     phase_finalize_after_ms: i64,
     max_markout_lag_ms: i64,
     pending: VecDeque<PendingPolyTwoLegSample>,
+    kernel_context_history: VecDeque<PendingPolyTwoLegSample>,
+    captured_sample_ids: HashSet<String>,
+    mode: SettlementLaneMode,
     last_persistence_error: Option<String>,
 }
 
@@ -106,14 +110,33 @@ impl PolyTwoLegSampleCollector {
         let settings = &config.poly_two_leg_research;
         let pending_path = PathBuf::from(&settings.pending_path);
         let markouts_path = PathBuf::from(&settings.markouts_path);
-        let mut pending = load_pending(&pending_path).unwrap_or_else(|error| {
-            tracing::warn!(
-                "failed to restore Polymarket two-leg pending state {}: {error:#}",
-                pending_path.display()
-            );
+        let samples_path = PathBuf::from(&settings.samples_path);
+        let mode = config
+            .settlement
+            .mode(crate::config::SettlementLane::PolyTwoLeg);
+        let mut pending = if mode == SettlementLaneMode::Kernel {
             VecDeque::new()
-        });
-        reconcile_settled_pending(&mut pending, &markouts_path, &pending_path);
+        } else {
+            load_pending(&pending_path).unwrap_or_else(|error| {
+                tracing::warn!(
+                    "failed to restore Polymarket two-leg pending state {}: {error:#}",
+                    pending_path.display()
+                );
+                VecDeque::new()
+            })
+        };
+        if mode != SettlementLaneMode::Kernel {
+            reconcile_settled_pending(&mut pending, &markouts_path, &pending_path);
+        }
+        let captured_sample_ids =
+            super::settlement_reconciliation::load_csv_ids(&samples_path, "sample_id")
+                .unwrap_or_else(|error| {
+                    tracing::warn!(
+                        "failed to restore Polymarket two-leg sample ids {}: {error:#}",
+                        samples_path.display()
+                    );
+                    HashSet::new()
+                });
         if let Err(error) = prepare_csv_header(
             &markouts_path,
             MARKOUT_HEADER,
@@ -128,7 +151,7 @@ impl PolyTwoLegSampleCollector {
                 Utc::now().timestamp_millis(),
                 std::process::id()
             ),
-            samples_path: PathBuf::from(&settings.samples_path),
+            samples_path,
             markouts_path,
             pending_path,
             markov_model_path: PathBuf::from(&settings.markov_model_path),
@@ -148,6 +171,9 @@ impl PolyTwoLegSampleCollector {
                 .clamp(settings.phase_capture_delay_ms.max(0), 59_999),
             max_markout_lag_ms: settings.max_markout_lag_ms.max(0),
             pending,
+            kernel_context_history: VecDeque::new(),
+            captured_sample_ids,
+            mode,
             last_persistence_error: None,
         }
     }
@@ -164,10 +190,10 @@ impl PolyTwoLegSampleCollector {
             return false;
         }
         let sample_id = stable_sample_id(window_start_ms, phase);
-        !self
-            .pending
-            .iter()
-            .any(|pending| pending.sample_id == sample_id)
+        !self.captured_sample_ids.contains(&sample_id)
+            && !self
+                .captured_samples()
+                .any(|pending| pending.sample_id == sample_id)
     }
 
     #[cfg(test)]
@@ -192,6 +218,7 @@ impl PolyTwoLegSampleCollector {
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn observe_pair_with_context(
         &mut self,
@@ -202,6 +229,54 @@ impl PolyTwoLegSampleCollector {
         pair: PolyTwoLegPairV1,
         pricing_context: Option<&TenMinutePricingContextV1>,
         recorder: &RuntimeRecorder,
+    ) -> anyhow::Result<Option<String>> {
+        self.observe_pair_inner(
+            phase,
+            sample_time_ms,
+            strike_price,
+            current_price,
+            pair,
+            pricing_context,
+            recorder,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn observe_pair_with_kernel(
+        &mut self,
+        phase: SamplePhase,
+        sample_time_ms: i64,
+        strike_price: f64,
+        current_price: f64,
+        pair: PolyTwoLegPairV1,
+        pricing_context: Option<&TenMinutePricingContextV1>,
+        recorder: &RuntimeRecorder,
+        kernel: &mut crate::settlement::SettlementKernel,
+    ) -> anyhow::Result<Option<String>> {
+        self.observe_pair_inner(
+            phase,
+            sample_time_ms,
+            strike_price,
+            current_price,
+            pair,
+            pricing_context,
+            recorder,
+            Some(kernel),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn observe_pair_inner(
+        &mut self,
+        phase: SamplePhase,
+        sample_time_ms: i64,
+        strike_price: f64,
+        current_price: f64,
+        pair: PolyTwoLegPairV1,
+        pricing_context: Option<&TenMinutePricingContextV1>,
+        recorder: &RuntimeRecorder,
+        kernel: Option<&mut crate::settlement::SettlementKernel>,
     ) -> anyhow::Result<Option<String>> {
         if !self.enabled {
             return Ok(None);
@@ -218,17 +293,16 @@ impl PolyTwoLegSampleCollector {
             return Ok(None);
         }
         let sample_id = stable_sample_id(pair.protocol.window_start_ms, phase);
-        if self
-            .pending
-            .iter()
-            .any(|pending| pending.sample_id == sample_id)
+        if self.captured_sample_ids.contains(&sample_id)
+            || self
+                .captured_samples()
+                .any(|pending| pending.sample_id == sample_id)
         {
             return Ok(None);
         }
         let event_cluster_id = event_cluster_id(pair.protocol.window_start_ms);
         if let Some(existing) = self
-            .pending
-            .iter()
+            .captured_samples()
             .find(|pending| pending.event_cluster_id == event_cluster_id)
         {
             if existing.target_settlement_ms != pair.protocol.settlement_ms
@@ -248,8 +322,7 @@ impl PolyTwoLegSampleCollector {
         let intermediate_price = match phase {
             SamplePhase::M5 => Some(current_price),
             SamplePhase::M8 => self
-                .pending
-                .iter()
+                .captured_samples()
                 .find(|pending| pending.event_cluster_id == event_cluster_id)
                 .and_then(|pending| pending.intermediate_price),
             SamplePhase::M0 | SamplePhase::M3 => None,
@@ -279,7 +352,7 @@ impl PolyTwoLegSampleCollector {
             fields.len() == SAMPLE_HEADER.split(',').count(),
             "Poly two-leg sample schema/row width mismatch"
         );
-        self.pending.push_back(PendingPolyTwoLegSample {
+        let pending = PendingPolyTwoLegSample {
             run_id: self.run_id.clone(),
             sample_id: sample_id.clone(),
             event_cluster_id,
@@ -294,11 +367,25 @@ impl PolyTwoLegSampleCollector {
             pair,
             pricing_context: pricing_context.cloned(),
             probability_channels,
-        });
-        if let Err(error) = persist_pending(&self.pending_path, &self.pending) {
-            self.pending.pop_back();
-            self.record_persistence_failure(&error);
-            return Err(error);
+        };
+        if self.mode != SettlementLaneMode::Legacy {
+            let kernel = kernel.context("two-leg kernel is required outside legacy mode")?;
+            let draft =
+                super::poly_two_leg_settlement::task_draft(&pending, self.max_markout_lag_ms)?;
+            kernel.register(&draft, sample_time_ms)?;
+        }
+        let uses_legacy_queue = self.mode != SettlementLaneMode::Kernel;
+        if uses_legacy_queue {
+            self.pending.push_back(pending.clone());
+            if let Err(error) = persist_pending(&self.pending_path, &self.pending) {
+                self.pending.pop_back();
+                self.record_persistence_failure(&error);
+                return Err(error);
+            }
+        } else {
+            self.kernel_context_history
+                .retain(|sample| sample.target_settlement_ms >= sample_time_ms);
+            self.kernel_context_history.push_back(pending.clone());
         }
         if let Err(error) = recorder.record_csv_row_confirmed(
             &self.samples_path,
@@ -306,13 +393,20 @@ impl PolyTwoLegSampleCollector {
             fields,
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
         ) {
-            self.pending.pop_back();
-            if let Err(rollback_error) = persist_pending(&self.pending_path, &self.pending) {
+            if uses_legacy_queue {
+                self.pending.pop_back();
+            } else {
+                self.kernel_context_history.pop_back();
+            }
+            if uses_legacy_queue
+                && let Err(rollback_error) = persist_pending(&self.pending_path, &self.pending)
+            {
                 self.record_persistence_failure(&rollback_error);
             }
             self.record_persistence_failure(&error);
             return Err(error);
         }
+        self.captured_sample_ids.insert(sample_id.clone());
         Ok(Some(sample_id))
     }
 
@@ -468,8 +562,7 @@ impl PolyTwoLegSampleCollector {
 
     fn fusion_state_for_event(&self, event_cluster_id: &str) -> FusionFilterStateV1 {
         let previous = self
-            .pending
-            .iter()
+            .captured_samples()
             .filter(|pending| pending.event_cluster_id == event_cluster_id)
             .filter_map(|pending| {
                 pending
@@ -491,7 +584,7 @@ impl PolyTwoLegSampleCollector {
         price: f64,
         recorder: &RuntimeRecorder,
     ) -> anyhow::Result<Vec<PolyTwoLegSettlement>> {
-        if !self.enabled || !valid_price(price) {
+        if !self.enabled || self.mode == SettlementLaneMode::Kernel || !valid_price(price) {
             return Ok(Vec::new());
         }
         for pending in &mut self.pending {
@@ -536,9 +629,21 @@ impl PolyTwoLegSampleCollector {
                 self.record_persistence_failure(&error);
                 return Err(error);
             }
+            let compatibility = crate::settlement::SettlementCompatibilityContract {
+                settlement_id: crate::settlement::SettlementId::new(
+                    crate::config::SettlementLane::PolyTwoLeg,
+                    settlement_id(&pending),
+                )?,
+                price,
+                outcome: outcome.into(),
+                lag_ms,
+                mfe_bps: Some(log_return_bps(pending.entry_price, pending.best_price)),
+                mae_bps: Some(log_return_bps(pending.entry_price, pending.worst_price)),
+            };
             settlements.push(PolyTwoLegSettlement {
                 outcome: outcome.into(),
                 up_result_r,
+                compatibility,
             });
         }
         self.pending = retained;
@@ -597,6 +702,17 @@ impl PolyTwoLegSampleCollector {
     #[cfg(test)]
     pub(super) fn persistence_failed(&self) -> bool {
         self.last_persistence_error.is_some()
+    }
+
+    fn captured_samples(&self) -> impl Iterator<Item = &PendingPolyTwoLegSample> {
+        self.pending
+            .iter()
+            .chain(self.kernel_context_history.iter())
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_payloads_for_test(&self) -> Vec<PendingPolyTwoLegSample> {
+        self.pending.iter().cloned().collect()
     }
 }
 
@@ -733,7 +849,7 @@ fn append_leg_fields(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn markout_fields(
+pub(super) fn markout_fields(
     pending: &PendingPolyTwoLegSample,
     actual_ms: i64,
     lag_ms: i64,
@@ -842,7 +958,7 @@ fn active_leg_quote(pair: &PolyTwoLegPairV1, phase: SamplePhase) -> Option<&AsOf
     }
 }
 
-fn fixed_payoff_outcome(
+pub(super) fn fixed_payoff_outcome(
     timely: bool,
     strike_price: f64,
     settlement_price: f64,
@@ -905,7 +1021,7 @@ fn format_optional(value: Option<f64>) -> String {
         .unwrap_or_default()
 }
 
-fn log_return_bps(from: f64, to: f64) -> f64 {
+pub(super) fn log_return_bps(from: f64, to: f64) -> f64 {
     if valid_price(from) && valid_price(to) {
         (to / from).ln() * 10_000.0
     } else {
@@ -946,7 +1062,7 @@ fn load_pending(path: &Path) -> anyhow::Result<VecDeque<PendingPolyTwoLegSample>
         .with_context(|| format!("failed to decode {}", path.display()))
 }
 
-fn settlement_id(pending: &PendingPolyTwoLegSample) -> String {
+pub(super) fn settlement_id(pending: &PendingPolyTwoLegSample) -> String {
     format!("{}-{}", pending.sample_id, pending.target_settlement_ms)
 }
 

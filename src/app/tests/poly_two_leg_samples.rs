@@ -7,11 +7,13 @@ use crate::{
     },
     app::{
         poly_two_leg_samples::PolyTwoLegSampleCollector,
+        poly_two_leg_settlement::{PolyTwoLegSettlementAdapter, resolve_poly_two_leg_payload},
         polymarket_context::two_leg::{
             AsOfDirectionalQuote, DirectionalContractIdentity, LegStatus, PolyTwoLegPairV1,
         },
     },
     features::poly_two_leg_time::{SamplePhase, TwoLegTimeProtocol},
+    settlement::{SettlementAdapter, SettlementEvidence, SettlementId, StoredSettlementResult},
     storage::csv::parse_line,
     types::TenMinuteBaseFeaturesV1,
 };
@@ -425,4 +427,182 @@ fn poly_two_leg_write_failure_enters_slo_state() {
             .join("poly_two_leg_recorder.jsonl")
             .exists()
     );
+}
+
+fn adapter_evidence(
+    external_id: &str,
+    actual_ts_ms: i64,
+    price: f64,
+    timely: bool,
+    high_price: f64,
+    low_price: f64,
+) -> SettlementEvidence {
+    SettlementEvidence {
+        settlement_id: SettlementId::new(crate::config::SettlementLane::PolyTwoLeg, external_id)
+            .unwrap(),
+        aggregate_trade_id: 7,
+        source: "AggTradeLast".into(),
+        target_ts_ms: 600_000,
+        actual_ts_ms,
+        price,
+        lag_ms: actual_ts_ms - 600_000,
+        timely,
+        high_price: Some(high_price),
+        high_ts_ms: Some(actual_ts_ms),
+        low_price: Some(low_price),
+        low_ts_ms: Some(actual_ts_ms),
+    }
+}
+
+#[test]
+fn poly_two_leg_adapter_matches_legacy_rows_and_extrema() {
+    for (label, actual_ts_ms, price, high, low) in [
+        ("adapter-win", 600_001, 101.0, 105.0, 95.0),
+        ("adapter-loss", 600_001, 99.0, 102.0, 98.0),
+        ("adapter-flat", 600_001, 100.0, 101.0, 99.0),
+        ("adapter-late", 606_000, 101.0, 101.0, 99.0),
+    ] {
+        let config = config(label);
+        let recorder = RuntimeRecorder::new(&config);
+        let mut collector = PolyTwoLegSampleCollector::new(&config);
+        collector
+            .observe_pair(
+                SamplePhase::M5,
+                300_000,
+                100.0,
+                101.0,
+                pair(SamplePhase::M5, 300_000),
+                &recorder,
+            )
+            .unwrap();
+        let payload = collector.pending_payloads_for_test()[0].clone();
+        collector.observe_price(400_000, high, &recorder).unwrap();
+        collector.observe_price(500_000, low, &recorder).unwrap();
+        collector
+            .observe_price(actual_ts_ms, price, &recorder)
+            .unwrap();
+        let csv = fs::read_to_string(&config.poly_two_leg_research.markouts_path).unwrap();
+        let mut lines = csv.lines();
+        let header = parse_line(lines.next().unwrap());
+        let legacy_fields = parse_line(lines.next().unwrap());
+        let evidence = adapter_evidence(
+            &crate::app::poly_two_leg_samples::settlement_id(&payload),
+            actual_ts_ms,
+            price,
+            actual_ts_ms - 600_000 <= 5_000,
+            high,
+            low,
+        );
+
+        let adapter = resolve_poly_two_leg_payload(&payload, &evidence).unwrap();
+
+        assert_eq!(adapter.fields, legacy_fields, "{label}");
+        assert_eq!(adapter.fields.len(), header.len(), "{label}");
+    }
+}
+
+#[test]
+fn poly_two_leg_duplicate_delivery_after_restart_is_idempotent() {
+    let config = config("adapter-dedupe");
+    let recorder = RuntimeRecorder::new(&config);
+    let mut collector = PolyTwoLegSampleCollector::new(&config);
+    collector
+        .observe_pair(
+            SamplePhase::M5,
+            300_000,
+            100.0,
+            101.0,
+            pair(SamplePhase::M5, 300_000),
+            &recorder,
+        )
+        .unwrap();
+    let payload = collector.pending_payloads_for_test()[0].clone();
+    let evidence = adapter_evidence(
+        &crate::app::poly_two_leg_samples::settlement_id(&payload),
+        600_001,
+        101.0,
+        true,
+        101.0,
+        101.0,
+    );
+    let result = resolve_poly_two_leg_payload(&payload, &evidence).unwrap();
+    let stored = StoredSettlementResult {
+        settlement_id: evidence.settlement_id,
+        result_version: "poly_two_leg_result.v1".into(),
+        result_json: serde_json::to_value(result).unwrap(),
+        created_at_ms: 600_001,
+        acknowledged_at_ms: None,
+    };
+
+    let mut first =
+        PolyTwoLegSettlementAdapter::new(&config, crate::config::SettlementLaneMode::Kernel);
+    let first_receipt = first.deliver(&stored).unwrap();
+    drop(first);
+    let mut restarted =
+        PolyTwoLegSettlementAdapter::new(&config, crate::config::SettlementLaneMode::Kernel);
+    let second_receipt = restarted.deliver(&stored).unwrap();
+
+    assert!(!first_receipt.already_present);
+    assert!(second_receipt.already_present);
+    assert_eq!(
+        fs::read_to_string(&config.poly_two_leg_research.markouts_path)
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn poly_two_leg_lane_modes_control_pending_and_kernel_registration() {
+    for (label, mode, expected_pending, expected_kernel_tasks) in [
+        (
+            "mode-legacy",
+            crate::config::SettlementLaneMode::Legacy,
+            1,
+            0,
+        ),
+        (
+            "mode-shadow",
+            crate::config::SettlementLaneMode::Shadow,
+            1,
+            1,
+        ),
+        (
+            "mode-kernel",
+            crate::config::SettlementLaneMode::Kernel,
+            0,
+            1,
+        ),
+    ] {
+        let mut config = config(label);
+        config.settlement.lanes.poly_two_leg = mode;
+        let store =
+            crate::settlement::SqliteSettlementStore::open(&config.settlement.database_path, 5_000)
+                .unwrap();
+        let mut kernel = crate::settlement::SettlementKernel::new(store);
+        let recorder = RuntimeRecorder::new(&config);
+        let mut collector = PolyTwoLegSampleCollector::new(&config);
+
+        collector
+            .observe_pair_with_kernel(
+                SamplePhase::M5,
+                300_000,
+                100.0,
+                101.0,
+                pair(SamplePhase::M5, 300_000),
+                None,
+                &recorder,
+                &mut kernel,
+            )
+            .unwrap()
+            .expect("sample");
+
+        assert_eq!(collector.pending_len(), expected_pending, "{label}");
+        assert_eq!(
+            kernel.store().nonterminal_tasks().unwrap().len(),
+            expected_kernel_tasks,
+            "{label}"
+        );
+    }
 }

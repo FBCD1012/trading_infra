@@ -185,6 +185,17 @@ impl App {
                 ),
             ))?;
         }
+        let poly_two_leg_mode = config
+            .settlement
+            .mode(crate::config::SettlementLane::PolyTwoLeg);
+        if poly_two_leg_mode != crate::config::SettlementLaneMode::Legacy {
+            adapter_registry.register(Box::new(
+                super::poly_two_leg_settlement::PolyTwoLegSettlementAdapter::new(
+                    &config,
+                    poly_two_leg_mode,
+                ),
+            ))?;
+        }
         let settlement_dispatcher = SettlementDispatcher::new(
             SqliteSettlementStore::open(
                 &config.settlement.database_path,
