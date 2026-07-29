@@ -16,6 +16,18 @@ fn terminal_ui_renders_fbcd_brand_as_static_ascii_without_motion() {
     assert!(plain.contains("// EVENT HORIZON"));
     assert!(plain.contains("ALPHA + SETTLEMENT CONTROL SYSTEM"));
     assert!(!plain.contains('\u{1b}'));
+    for forbidden in [
+        "\u{1b}[?1049h",
+        "\u{1b}[2J",
+        "\u{1b}[5;",
+        "\u{1b}[10;r",
+        "\u{1b}[?25l",
+    ] {
+        assert!(
+            !plain.contains(forbidden),
+            "plain output contained {forbidden:?}"
+        );
+    }
 
     let colored = Command::new("bash")
         .args([
@@ -27,8 +39,52 @@ fn terminal_ui_renders_fbcd_brand_as_static_ascii_without_motion() {
     assert!(colored.status.success());
     let colored = String::from_utf8(colored.stdout).expect("colored brand output utf8");
     assert!(colored.contains("\u{1b}[1;38;5;48m"));
-    assert!(!colored.contains("\u{1b}[?25l"));
-    assert!(!colored.contains("\u{1b}[2J"));
+    for forbidden in [
+        "\u{1b}[?1049h",
+        "\u{1b}[2J",
+        "\u{1b}[5;",
+        "\u{1b}[10;r",
+        "\u{1b}[?25l",
+    ] {
+        assert!(
+            !colored.contains(forbidden),
+            "redirected colored output contained {forbidden:?}"
+        );
+    }
+}
+
+#[test]
+fn terminal_ui_dashboard_sticks_blinks_and_restores_once() {
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; export FORCE_COLOR=1 FBCD_FORCE_DASHBOARD=1 FBCD_SCAN_DELAY_SEC=0 FBCD_FLASH_DELAY_SEC=0; ui_brand_intro; ui_restore_terminal; ui_restore_terminal",
+        ])
+        .output()
+        .expect("forced FBCD dashboard should run");
+    assert!(output.status.success());
+    let output = String::from_utf8(output.stdout).expect("dashboard output utf8");
+
+    let sequences = [
+        "\u{1b}[?1049h",
+        "\u{1b}[2J\u{1b}[H",
+        "\u{1b}[5;1;38;5;48m",
+        "\u{1b}[10;r",
+        "\u{1b}[10;1H",
+        "\u{1b}[r",
+        "\u{1b}[25m",
+        "\u{1b}[?25h",
+        "\u{1b}[?1049l",
+    ];
+    let mut previous = 0;
+    for sequence in sequences {
+        let position = output[previous..]
+            .find(sequence)
+            .map(|offset| previous + offset)
+            .unwrap_or_else(|| panic!("dashboard output missing {sequence:?}"));
+        previous = position + sequence.len();
+    }
+    assert_eq!(output.matches("\u{1b}[?1049l").count(), 1);
 }
 
 #[test]
@@ -112,6 +168,21 @@ fn startup_scripts_wire_state_logos_at_runtime_boundaries() {
     let edge = fs::read_to_string("scripts/watch_microstructure_edge.sh").unwrap();
     assert!(services.contains("ui_brand_intro"));
     assert!(services.contains("ui_restore_terminal"));
+    let cleanup_trap = services
+        .find("trap cleanup EXIT INT TERM")
+        .expect("cleanup trap must be installed");
+    let brand_intro = services
+        .find("ui_brand_intro")
+        .expect("top-level brand intro must be wired");
+    assert!(
+        cleanup_trap < brand_intro,
+        "terminal cleanup trap must be installed before dashboard entry"
+    );
+    assert!(
+        services.contains(
+            "if [[ \"${BTC_ALPHA_PARENT_SESSION:-0}\" != \"1\" ]]; then\n  ui_brand_intro"
+        )
+    );
     assert!(services.contains("ui_panel \"LIQUIDITY\""));
     assert!(services.contains("ui_panel \"ALPHA\""));
     assert!(services.contains("FEED_CHECK_STATE"));
