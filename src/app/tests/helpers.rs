@@ -460,6 +460,19 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
             ))
             .unwrap();
     }
+    let microstructure_mode = config
+        .settlement
+        .mode(crate::config::SettlementLane::Microstructure);
+    if microstructure_mode != crate::config::SettlementLaneMode::Legacy {
+        adapter_registry
+            .register(Box::new(
+                super::super::microstructure_settlement::MicrostructureSettlementAdapter::new(
+                    &config,
+                    microstructure_mode,
+                ),
+            ))
+            .unwrap();
+    }
     let settlement_dispatcher = crate::settlement::SettlementDispatcher::new(
         crate::settlement::SqliteSettlementStore::open(
             &config.settlement.database_path,
@@ -470,6 +483,8 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         config.settlement.delivery_retry_base_ms,
         config.settlement.delivery_retry_max_ms,
     );
+    let (alpha_paper_settled, alpha_paper_wins) =
+        super::super::paper_settlement::load_alpha_paper_counters(&config);
     App {
         runtime_recorder,
         config,
@@ -504,8 +519,8 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         cross_market_probability,
         ten_minute_pricing,
         poly_two_leg_samples,
-        alpha_paper_settled: 0,
-        alpha_paper_wins: 0,
+        alpha_paper_settled,
+        alpha_paper_wins,
         latest_estimated_liquidation_map: None,
         latest_market_regime: Default::default(),
         latest_heartbeat_decision: None,

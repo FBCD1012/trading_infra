@@ -177,6 +177,8 @@ impl App {
             };
         let runtime_recorder =
             super::RuntimeRecorder::new_async(&config, sample_storage_maintenance.clone());
+        let (alpha_paper_settled, alpha_paper_wins) =
+            super::paper_settlement::load_alpha_paper_counters(&config);
         let settlement_kernel = SettlementKernel::new(SqliteSettlementStore::open(
             &config.settlement.database_path,
             config.settlement.busy_timeout_ms,
@@ -240,6 +242,17 @@ impl App {
                 ),
             ))?;
         }
+        let microstructure_mode = config
+            .settlement
+            .mode(crate::config::SettlementLane::Microstructure);
+        if microstructure_mode != crate::config::SettlementLaneMode::Legacy {
+            adapter_registry.register(Box::new(
+                super::microstructure_settlement::MicrostructureSettlementAdapter::new(
+                    &config,
+                    microstructure_mode,
+                ),
+            ))?;
+        }
         let settlement_dispatcher = SettlementDispatcher::new(
             SqliteSettlementStore::open(
                 &config.settlement.database_path,
@@ -282,8 +295,8 @@ impl App {
             cross_market_probability,
             ten_minute_pricing,
             poly_two_leg_samples,
-            alpha_paper_settled: 0,
-            alpha_paper_wins: 0,
+            alpha_paper_settled,
+            alpha_paper_wins,
             latest_estimated_liquidation_map: None,
             latest_market_regime: Default::default(),
             latest_heartbeat_decision: None,

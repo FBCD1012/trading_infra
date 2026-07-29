@@ -45,6 +45,91 @@ pub(super) fn load_csv_composite_ids(
     Ok(ids)
 }
 
+pub(super) fn load_csv_max_usize_pair(
+    path: &Path,
+    first_column: &str,
+    second_column: &str,
+) -> anyhow::Result<(usize, usize)> {
+    let mut maximum = (0, 0);
+    for source in settlement_sources(path)? {
+        if source
+            .extension()
+            .is_some_and(|extension| extension == "gz")
+        {
+            let mut child = Command::new("gzip")
+                .args(["-cd"])
+                .arg(&source)
+                .stdout(Stdio::piped())
+                .spawn()
+                .with_context(|| format!("failed to read gzip archive {}", source.display()))?;
+            let stdout = child.stdout.take().context("gzip stdout unavailable")?;
+            read_max_usize_pair(
+                BufReader::new(stdout),
+                &source,
+                first_column,
+                second_column,
+                &mut maximum,
+            )?;
+            let status = child.wait()?;
+            ensure!(
+                status.success(),
+                "gzip failed to read settlement archive {}",
+                source.display()
+            );
+        } else {
+            let file = File::open(&source)
+                .with_context(|| format!("failed to open {}", source.display()))?;
+            read_max_usize_pair(
+                BufReader::new(file),
+                &source,
+                first_column,
+                second_column,
+                &mut maximum,
+            )?;
+        }
+    }
+    Ok(maximum)
+}
+
+fn read_max_usize_pair<R: BufRead>(
+    reader: R,
+    source: &Path,
+    first_column: &str,
+    second_column: &str,
+    maximum: &mut (usize, usize),
+) -> anyhow::Result<()> {
+    let mut lines = reader.lines();
+    let Some(header) = lines.next().transpose()? else {
+        return Ok(());
+    };
+    let headers = crate::storage::csv::parse_line(&header);
+    let Some(first_index) = headers.iter().position(|column| column == first_column) else {
+        return Ok(());
+    };
+    let Some(second_index) = headers.iter().position(|column| column == second_column) else {
+        return Ok(());
+    };
+    for line in lines {
+        let fields = crate::storage::csv::parse_line(
+            &line.with_context(|| format!("failed to read {}", source.display()))?,
+        );
+        let pair = fields
+            .get(first_index)
+            .and_then(|value| value.parse::<usize>().ok())
+            .zip(
+                fields
+                    .get(second_index)
+                    .and_then(|value| value.parse::<usize>().ok()),
+            );
+        if let Some(pair) = pair
+            && (pair.0 > maximum.0 || (pair.0 == maximum.0 && pair.1 > maximum.1))
+        {
+            *maximum = pair;
+        }
+    }
+    Ok(())
+}
+
 fn read_ids<R: BufRead>(
     reader: R,
     source: &Path,

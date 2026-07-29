@@ -27,6 +27,7 @@ mod market_data;
 mod market_stream;
 mod microstructure;
 mod microstructure_samples;
+mod microstructure_settlement;
 mod oi;
 mod paper;
 mod paper_csv;
@@ -612,7 +613,56 @@ impl App {
         }
         let sample_refs = self
             .microstructure_sample_collector
-            .observe_snapshot(snapshot);
+            .observe_snapshot_with_kernel(snapshot, &mut self.settlement_kernel);
+        if self
+            .config
+            .settlement
+            .mode(crate::config::SettlementLane::Microstructure)
+            == crate::config::SettlementLaneMode::Shadow
+        {
+            for legacy in self
+                .microstructure_sample_collector
+                .take_shadow_settlements()
+            {
+                let result = match self
+                    .settlement_dispatcher
+                    .store()
+                    .result(&legacy.settlement_id)
+                {
+                    Ok(Some(result)) => result,
+                    Ok(None) => {
+                        tracing::warn!(
+                            settlement_id = %legacy.settlement_id,
+                            "microstructure shadow result is not available"
+                        );
+                        continue;
+                    }
+                    Err(error) => {
+                        tracing::warn!("failed to load microstructure shadow result: {error:#}");
+                        continue;
+                    }
+                };
+                let kernel_result = match serde_json::from_value::<
+                    microstructure_settlement::MicrostructureAdapterResult,
+                >(result.result_json)
+                {
+                    Ok(result) => result,
+                    Err(error) => {
+                        tracing::warn!("failed to decode microstructure shadow result: {error:#}");
+                        continue;
+                    }
+                };
+                if let Err(error) = crate::settlement::reconcile_shadow(
+                    self.settlement_dispatcher.store_mut(),
+                    crate::config::SettlementLane::Microstructure,
+                    snapshot.generated_at.timestamp_millis(),
+                    &legacy,
+                    &kernel_result.compatibility,
+                ) {
+                    tracing::warn!("failed to reconcile microstructure shadow: {error:#}");
+                }
+            }
+        }
         self.polymarket_research_context
             .observe_samples(&sample_refs);
     }

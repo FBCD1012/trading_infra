@@ -14,7 +14,7 @@ use super::{
     paper_csv::{
         ALPHA_PAPER_CSV_HEADER, AlphaPaperSettlementCsvRow, alpha_paper_settlement_fields,
     },
-    settlement_reconciliation::load_csv_ids,
+    settlement_reconciliation::{load_csv_ids, load_csv_max_usize_pair},
 };
 use crate::{
     config::{SettlementLane, SettlementLaneMode},
@@ -195,6 +195,7 @@ pub(super) struct AlphaPaperSettlementAdapter {
 
 impl AlphaPaperSettlementAdapter {
     pub(super) fn new(config: &crate::config::Config, mode: SettlementLaneMode) -> Self {
+        let (settled, wins) = load_alpha_paper_counters(config);
         Self {
             path: config.alert.alpha_paper_settlement_csv_path.clone().into(),
             slo_dir: config.slo.artifacts_dir.clone().into(),
@@ -203,10 +204,21 @@ impl AlphaPaperSettlementAdapter {
                 max_archives: config.storage.max_archives,
             },
             mode,
-            settled: 0,
-            wins: 0,
+            settled,
+            wins,
         }
     }
+}
+
+pub(super) fn load_alpha_paper_counters(config: &crate::config::Config) -> (usize, usize) {
+    let path = std::path::Path::new(&config.alert.alpha_paper_settlement_csv_path);
+    load_csv_max_usize_pair(path, "cumulative_samples", "cumulative_wins").unwrap_or_else(|error| {
+        tracing::warn!(
+            "failed to restore alpha paper cumulative counters from {}: {error:#}",
+            path.display()
+        );
+        (0, 0)
+    })
 }
 
 impl SettlementAdapter for AlphaPaperSettlementAdapter {

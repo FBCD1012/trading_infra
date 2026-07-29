@@ -224,13 +224,35 @@ fn paper_kernel_delivery_is_shadow_safe_retryable_and_restart_idempotent() {
     );
     let mut restarted = AlphaPaperSettlementAdapter::new(&config, SettlementLaneMode::Kernel);
     assert!(restarted.deliver(&stored).unwrap().already_present);
+    let mut second_sample = sample.clone();
+    second_sample.signal_id = format!("{}:restart-next", sample.signal_id);
+    let second_resolved = resolve_alpha_paper_payload(
+        &second_sample,
+        &paper_evidence(
+            &second_sample.signal_id,
+            second_sample.settle_due_ts,
+            63_900.0,
+            second_sample.settle_due_ts + 500,
+            true,
+        ),
+        5_000,
+    )
+    .unwrap();
+    let second_stored = StoredSettlementResult {
+        settlement_id: second_resolved.compatibility.settlement_id.clone(),
+        result_version: "alpha_paper_result.v1".into(),
+        result_json: serde_json::to_value(&second_resolved).unwrap(),
+        created_at_ms: second_sample.settle_due_ts + 500,
+        acknowledged_at_ms: None,
+    };
+    assert!(!restarted.deliver(&second_stored).unwrap().already_present);
+    let contents = std::fs::read_to_string(&config.alert.alpha_paper_settlement_csv_path).unwrap();
+    let last_fields = crate::storage::csv::parse_line(contents.lines().last().unwrap());
     assert_eq!(
-        std::fs::read_to_string(&config.alert.alpha_paper_settlement_csv_path)
-            .unwrap()
-            .lines()
-            .count(),
-        2
+        &last_fields[last_fields.len() - 3..],
+        &["2".to_string(), "2".to_string(), "1.000000".to_string()]
     );
+    assert_eq!(contents.lines().count(), 3);
     let _ = std::fs::remove_dir_all(root);
 }
 
