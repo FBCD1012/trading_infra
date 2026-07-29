@@ -243,6 +243,39 @@ fn start_services_script_prints_current_module_data() {
 }
 
 #[test]
+fn start_services_script_exposes_settlement_control_plane() {
+    let script = fs::read_to_string("scripts/start_services.sh")
+        .expect("scripts/start_services.sh should exist");
+
+    assert!(script.contains("print_settlement_control_plane"));
+    assert!(script.contains("settlement_control_v1.sqlite3"));
+    for lane in [
+        "ten_minute_pricing",
+        "poly_two_leg",
+        "cross_market_probability",
+        "alpha_context",
+        "alpha_paper",
+        "microstructure",
+    ] {
+        assert!(script.contains(lane), "missing settlement lane {lane}");
+    }
+    for field in [
+        "journal_mode",
+        "quick_check",
+        "pending",
+        "retry",
+        "quarantined",
+        "unacked",
+    ] {
+        assert!(
+            script.contains(field),
+            "missing settlement health field {field}"
+        );
+    }
+    assert!(script.contains("settlement-trace --id"));
+}
+
+#[test]
 fn start_services_script_has_valid_bash_syntax() {
     let status = Command::new("bash")
         .args(["-n", "scripts/start_services.sh"])

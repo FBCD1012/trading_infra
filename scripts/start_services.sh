@@ -356,6 +356,140 @@ PY
     "Markouts  $(ui_repo_path "$alpha_context_csv")"
 }
 
+print_settlement_control_plane() {
+  local settlement_fields settlement_state settlement_database settlement_modes
+  local settlement_health settlement_trace
+  settlement_database="logs/settlement_control_v1.sqlite3"
+  settlement_modes="ten_minute_pricing=legacy,poly_two_leg=legacy,cross_market_probability=legacy,alpha_context=legacy,alpha_paper=legacy,microstructure=legacy"
+  settlement_state="warming"
+  settlement_health="open=waiting | journal_mode=- | quick_check=- | pending=0 overdue=0 retry=0 quarantined=0 unacked=0"
+
+  if command -v python3 >/dev/null 2>&1; then
+    settlement_fields="$(python3 - "$CONFIG_PATH" <<'PY'
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+config_path = Path(sys.argv[1])
+lane_names = [
+    "ten_minute_pricing",
+    "poly_two_leg",
+    "cross_market_probability",
+    "alpha_context",
+    "alpha_paper",
+    "microstructure",
+]
+database = "logs/settlement_control_v1.sqlite3"
+modes = {lane: "legacy" for lane in lane_names}
+
+try:
+    lines = config_path.read_text().splitlines()
+except Exception:
+    lines = []
+
+in_settlement = False
+in_lanes = False
+for raw in lines:
+    line = raw.split("#", 1)[0].rstrip()
+    if not line:
+        continue
+    indent = len(line) - len(line.lstrip())
+    stripped = line.strip()
+    if indent == 0:
+        in_settlement = stripped == "settlement:"
+        in_lanes = False
+        continue
+    if not in_settlement:
+        continue
+    if indent == 2 and stripped == "lanes:":
+        in_lanes = True
+        continue
+    if indent == 2:
+        in_lanes = False
+        key, _, value = stripped.partition(":")
+        if key == "database_path" and value.strip():
+            database = value.strip().strip("'\"")
+        continue
+    if in_lanes and indent >= 4:
+        key, _, value = stripped.partition(":")
+        if key in modes and value.strip():
+            modes[key] = value.strip().strip("'\"")
+
+open_state = "waiting"
+journal_mode = "-"
+quick_check = "-"
+pending = overdue = retry = quarantined = unacked = 0
+db_path = Path(database)
+if db_path.is_file():
+    try:
+        connection = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+        open_state = "ready"
+        journal_mode = connection.execute("pragma journal_mode").fetchone()[0]
+        quick_check = connection.execute("pragma quick_check").fetchone()[0]
+        has_tasks = connection.execute(
+            "select count(*) from sqlite_master where type='table' and name='settlement_tasks'"
+        ).fetchone()[0] == 1
+        has_results = connection.execute(
+            "select count(*) from sqlite_master where type='table' and name='settlement_results'"
+        ).fetchone()[0] == 1
+        if has_tasks:
+            now_ms = int(time.time() * 1000)
+            pending = connection.execute(
+                "select count(*) from settlement_tasks where state in ('registered','armed','due')"
+            ).fetchone()[0]
+            overdue = connection.execute(
+                "select count(*) from settlement_tasks "
+                "where state in ('registered','armed','due') and target_ts_ms < ?",
+                (now_ms,),
+            ).fetchone()[0]
+            retry = connection.execute(
+                "select count(*) from settlement_tasks where state='retryable_error'"
+            ).fetchone()[0]
+            quarantined = connection.execute(
+                "select count(*) from settlement_tasks where state='quarantined'"
+            ).fetchone()[0]
+        if has_results:
+            unacked = connection.execute(
+                "select count(*) from settlement_results where acknowledged_at_ms is null"
+            ).fetchone()[0]
+        connection.close()
+    except Exception:
+        open_state = "error"
+        quick_check = "error"
+
+degraded = (
+    open_state == "error"
+    or (journal_mode not in ("-", "wal"))
+    or quick_check not in ("-", "ok")
+    or overdue > 0
+    or retry > 0
+    or quarantined > 0
+    or unacked > 0
+)
+state = "degraded" if degraded else ("ready" if open_state == "ready" else "warming")
+mode_text = ",".join(f"{lane}={modes[lane]}" for lane in lane_names)
+health = (
+    f"open={open_state} | journal_mode={journal_mode} | quick_check={quick_check}"
+    f" | pending={pending} overdue={overdue} retry={retry}"
+    f" quarantined={quarantined} unacked={unacked}"
+)
+print("\t".join((state, database, mode_text, health)))
+PY
+    )" || settlement_fields=""
+    if [[ -n "$settlement_fields" ]]; then
+      IFS=$'\t' read -r settlement_state settlement_database settlement_modes settlement_health <<<"$settlement_fields"
+    fi
+  fi
+
+  settlement_trace="Trace: ${BIN_PATH} settlement-trace --id <settlement-or-trace-id>"
+  ui_panel "SETTLEMENT" "$settlement_state" \
+    "DB $(ui_repo_path "$settlement_database")" \
+    "$settlement_modes" \
+    "$settlement_health" \
+    "$settlement_trace"
+}
+
 exit_with_process_status() {
   local pid="$1"
   set +e
@@ -380,6 +514,7 @@ if [[ "$WAIT_FOR_HEALTH" == "1" ]]; then
 fi
 
 print_existing_module_data
+print_settlement_control_plane
 
 STRATEGY_ARGS=(run --config "$CONFIG_PATH" --liquidity-snapshot-url "$LIQUIDITY_SNAPSHOT_URL")
 if [[ "$DRY_RUN" == "1" ]]; then

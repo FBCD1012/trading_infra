@@ -195,6 +195,10 @@ struct App {
 
 impl App {
     fn print_startup_summary(&self) {
+        match format_settlement_startup_summary(self) {
+            Ok(summary) => println!("{summary}"),
+            Err(error) => tracing::warn!("failed to format settlement startup health: {error:#}"),
+        }
         if self.quiet_startup {
             println!("{}", format_quiet_startup_summary(self));
             if let Some(summary) = paper::format_pending_alpha_paper_restore_summary(
@@ -228,26 +232,27 @@ impl App {
         &mut self,
         snapshot: &crate::liquidity::service::contracts::LiquidityApiSnapshotV1,
     ) {
-        let settlement_trades = snapshot
-            .snapshot
-            .recent_agg_trades
-            .iter()
-            .filter_map(|trade| {
-                let aggregate_trade_id = trade.aggregate_trade_id?;
-                Some(SettlementTrade {
-                    aggregate_trade_id: i64::try_from(aggregate_trade_id).ok()?,
-                    event_ts_ms: trade.ts.timestamp_millis(),
-                    price: trade.price,
-                    source: "AggTradeLast".into(),
-                })
-            })
-            .collect::<Vec<_>>();
-        if let Err(error) = self.settlement_kernel.observe_trades(settlement_trades) {
-            tracing::warn!("failed to submit trades to settlement kernel: {error:#}");
-        }
-        let dispatch_report = if crate::config::SettlementLane::ALL.into_iter().any(|lane| {
+        let settlement_enabled = crate::config::SettlementLane::ALL.into_iter().any(|lane| {
             self.config.settlement.mode(lane) != crate::config::SettlementLaneMode::Legacy
-        }) {
+        });
+        let dispatch_report = if settlement_enabled {
+            let settlement_trades = snapshot
+                .snapshot
+                .recent_agg_trades
+                .iter()
+                .filter_map(|trade| {
+                    let aggregate_trade_id = trade.aggregate_trade_id?;
+                    Some(SettlementTrade {
+                        aggregate_trade_id: i64::try_from(aggregate_trade_id).ok()?,
+                        event_ts_ms: trade.ts.timestamp_millis(),
+                        price: trade.price,
+                        source: "AggTradeLast".into(),
+                    })
+                })
+                .collect::<Vec<_>>();
+            if let Err(error) = self.settlement_kernel.observe_trades(settlement_trades) {
+                tracing::warn!("failed to submit trades to settlement kernel: {error:#}");
+            }
             match self
                 .settlement_dispatcher
                 .dispatch_due_report(snapshot.generated_at.timestamp_millis())
@@ -666,6 +671,35 @@ impl App {
         self.polymarket_research_context
             .observe_samples(&sample_refs);
     }
+}
+
+fn format_settlement_startup_summary(app: &App) -> anyhow::Result<String> {
+    let diagnostics = app.settlement_kernel.store().diagnostics()?;
+    let health = crate::settlement::load_health(
+        app.settlement_kernel.store(),
+        chrono::Utc::now().timestamp_millis(),
+    )?;
+    let modes = crate::config::SettlementLane::ALL
+        .into_iter()
+        .map(|lane| {
+            format!("{}={:?}", lane.as_str(), app.config.settlement.mode(lane)).to_lowercase()
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    Ok(format!(
+        "结算控制面：db={} | journal_mode={} foreign_keys={} quick_check={} | {} | pending={} overdue={} retry={} quarantined={} unacked={} degraded={} | trace: cargo run -- settlement-trace --id <settlement-or-trace-id>",
+        app.config.settlement.database_path,
+        diagnostics.journal_mode,
+        diagnostics.foreign_keys,
+        diagnostics.quick_check,
+        modes,
+        health.pending,
+        health.overdue,
+        health.retryable_error,
+        health.quarantined,
+        health.unacknowledged,
+        health.degraded,
+    ))
 }
 
 fn format_quiet_startup_summary(app: &App) -> String {

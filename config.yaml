@@ -184,6 +184,7 @@ settlement:
   busy_timeout_ms: 5000
   delivery_retry_base_ms: 100
   delivery_retry_max_ms: 30000
+  # Cut over one lane at a time: legacy -> shadow -> kernel. Defaults stay reversible.
   lanes:
     ten_minute_pricing: legacy
     poly_two_leg: legacy

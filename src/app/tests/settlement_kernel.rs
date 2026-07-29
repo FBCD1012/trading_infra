@@ -25,6 +25,7 @@ fn agg_trade(id: u64, ts_ms: i64, price: f64) -> AggTradeSnapshot {
 #[test]
 fn one_liquidity_snapshot_is_submitted_to_kernel_once() {
     let mut app = test_app_with_live_window(live_window_at(100.0));
+    app.config.settlement.lanes.ten_minute_pricing = SettlementLaneMode::Kernel;
     let settlement_id =
         SettlementId::new(SettlementLane::TenMinutePricing, "single-batch").unwrap();
     app.settlement_kernel
@@ -75,6 +76,7 @@ fn legacy_mode_never_registers_kernel_work_or_writes_official_csv() {
 
     app.observe_liquidity_snapshot(&snapshot);
 
+    assert_eq!(app.settlement_kernel.observed_trade_batches(), 0);
     assert!(
         app.settlement_kernel
             .store()
@@ -155,4 +157,24 @@ fn shadow_mismatch_records_field_level_diff() {
         .shadow_comparisons(settlement_id.as_str())
         .unwrap();
     assert_eq!(stored, vec![comparison]);
+}
+
+#[test]
+fn startup_summary_exposes_settlement_modes_wal_health_and_trace_hint() {
+    let app = test_app_with_live_window(live_window_at(100.0));
+
+    let summary = super::super::format_settlement_startup_summary(&app).unwrap();
+
+    assert!(summary.contains("settlement_control_v1.sqlite3"));
+    assert!(summary.contains("journal_mode=wal"));
+    assert!(summary.contains("foreign_keys=true"));
+    assert!(summary.contains("quick_check=ok"));
+    for lane in SettlementLane::ALL {
+        assert!(summary.contains(&format!("{}=legacy", lane.as_str())));
+    }
+    assert!(summary.contains("pending=0"));
+    assert!(summary.contains("retry=0"));
+    assert!(summary.contains("quarantined=0"));
+    assert!(summary.contains("unacked=0"));
+    assert!(summary.contains("settlement-trace --id"));
 }
