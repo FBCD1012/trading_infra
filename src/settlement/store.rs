@@ -5,6 +5,7 @@ use std::{
 
 use anyhow::{Context, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use serde::{Deserialize, Serialize};
 
 use super::{
     DeliveryReceipt, SettlementEvidence, SettlementId, SettlementState, SettlementTaskDraft,
@@ -12,7 +13,7 @@ use super::{
 };
 use crate::config::SettlementLane;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredSettlementTask {
     pub settlement_id: SettlementId,
     pub trace_id: String,
@@ -38,7 +39,7 @@ pub struct Registration {
     pub task: StoredSettlementTask,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredSettlementResult {
     pub settlement_id: SettlementId,
     pub result_version: String,
@@ -47,7 +48,7 @@ pub struct StoredSettlementResult {
     pub acknowledged_at_ms: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettlementTraceEvent {
     pub sequence: i64,
     pub settlement_id: SettlementId,
@@ -64,6 +65,14 @@ pub struct SettlementStoreDiagnostics {
     pub journal_mode: String,
     pub foreign_keys: bool,
     pub quick_check: String,
+}
+
+pub(super) struct SettlementHealthCounts {
+    pub pending: u64,
+    pub overdue: u64,
+    pub retryable_error: u64,
+    pub quarantined: u64,
+    pub unacknowledged: u64,
 }
 
 pub struct SqliteSettlementStore {
@@ -308,6 +317,53 @@ impl SqliteSettlementStore {
             |row| row.get(0),
         )?;
         Ok(count)
+    }
+
+    pub(super) fn health_counts(&self, now_ms: i64) -> anyhow::Result<SettlementHealthCounts> {
+        let pending = self.connection.query_row(
+            "
+            SELECT COUNT(*)
+            FROM settlement_tasks
+            WHERE state IN ('registered', 'armed', 'due')
+            ",
+            [],
+            |row| row.get(0),
+        )?;
+        let overdue = self.connection.query_row(
+            "
+            SELECT COUNT(*)
+            FROM settlement_tasks
+            WHERE state IN ('registered', 'armed', 'due') AND target_ts_ms < ?1
+            ",
+            [now_ms],
+            |row| row.get(0),
+        )?;
+        let retryable_error = self.connection.query_row(
+            "SELECT COUNT(*) FROM settlement_tasks WHERE state = 'retryable_error'",
+            [],
+            |row| row.get(0),
+        )?;
+        let quarantined = self.connection.query_row(
+            "SELECT COUNT(*) FROM settlement_tasks WHERE state = 'quarantined'",
+            [],
+            |row| row.get(0),
+        )?;
+        let unacknowledged = self.connection.query_row(
+            "
+            SELECT COUNT(*)
+            FROM settlement_results
+            WHERE acknowledged_at_ms IS NULL
+            ",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(SettlementHealthCounts {
+            pending,
+            overdue,
+            retryable_error,
+            quarantined,
+            unacknowledged,
+        })
     }
 
     pub(super) fn tasks_without_result_due(

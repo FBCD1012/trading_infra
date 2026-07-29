@@ -173,6 +173,16 @@ pub(super) enum Command {
         #[arg(long)]
         slo_dir: Option<PathBuf>,
     },
+    SettlementTrace {
+        #[arg(long)]
+        id: String,
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        database: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     DailyReport {
         #[arg(long, default_value = "config.yaml")]
         config: String,

@@ -23,7 +23,9 @@ use trading_system::{
         },
         ten_minute_pricing, three_state_backtest,
     },
-    risk_report, ruleset, slo,
+    risk_report, ruleset,
+    settlement::{SqliteSettlementStore, format_trace, load_trace},
+    slo,
     strategy::liquidity_link::StrategyLiquidityLink,
 };
 
@@ -838,6 +840,29 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 thresholds,
             });
             println!("{}", ops_report::format_ops_report(&report));
+        }
+        Command::SettlementTrace {
+            id,
+            config,
+            database,
+            json,
+        } => {
+            let (database, busy_timeout_ms) = if let Some(database) = database {
+                (database, Config::default().settlement.busy_timeout_ms)
+            } else {
+                let config = load_required_config(&config)?;
+                (
+                    PathBuf::from(&config.settlement.database_path),
+                    config.settlement.busy_timeout_ms,
+                )
+            };
+            let store = SqliteSettlementStore::open(&database, busy_timeout_ms)?;
+            let report = load_trace(&store, &id)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("{}", format_trace(&report));
+            }
         }
         Command::DailyReport {
             config,

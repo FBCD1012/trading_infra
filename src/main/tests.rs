@@ -68,6 +68,30 @@ fn run_accepts_quiet_startup_flag() {
 }
 
 #[test]
+fn settlement_trace_cli_accepts_id_and_database_override() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "settlement-trace",
+        "--id",
+        "alpha_paper:s1",
+        "--database",
+        "logs/test.sqlite3",
+        "--json",
+    ])
+    .expect("settlement trace arguments should parse");
+
+    assert!(matches!(
+        cli.command,
+        Command::SettlementTrace {
+            id,
+            database: Some(path),
+            json: true,
+            ..
+        } if id == "alpha_paper:s1" && path == PathBuf::from("logs/test.sqlite3")
+    ));
+}
+
+#[test]
 fn polymarket_probability_accepts_asset_and_output_overrides() {
     let cli = Cli::try_parse_from([
         "trading_system",
