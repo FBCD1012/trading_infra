@@ -181,6 +181,75 @@ fn terminal_ui_dashboard_runs_one_sweep_renderer_and_stops_it() {
 }
 
 #[test]
+fn terminal_dashboard_serializes_interactive_service_output_before_any_ui() {
+    let services =
+        fs::read_to_string("scripts/start_services.sh").expect("services launcher should exist");
+    let terminal_ui =
+        fs::read_to_string("scripts/lib/terminal_ui.sh").expect("terminal UI should exist");
+
+    assert!(services.contains("ORIGINAL_ARGS=(\"$@\")"));
+    assert!(services.contains("FBCD_DASHBOARD_CHILD"));
+    assert!(services.contains("lib/terminal_dashboard.py"));
+    assert!(services.contains("python3 \"$DASHBOARD_RENDERER\" --"));
+    assert!(services.contains("FBCD_DISABLE_DASHBOARD=1"));
+    assert!(services.contains("${FBCD_DASHBOARD_CHILD:-0}"));
+
+    let renderer = services
+        .find("python3 \"$DASHBOARD_RENDERER\" --")
+        .expect("renderer re-exec");
+    let first_ui = services
+        .find("ui_brand_intro")
+        .expect("plain fallback brand");
+    assert!(
+        renderer < first_ui,
+        "renderer must own the TTY before any UI output"
+    );
+
+    let dashboard_guard = terminal_ui
+        .split("terminal_dashboard_enabled()")
+        .nth(1)
+        .expect("dashboard eligibility function")
+        .split("ui_color()")
+        .next()
+        .expect("dashboard eligibility body");
+    assert!(dashboard_guard.contains("FBCD_DISABLE_DASHBOARD"));
+
+    let brand_intro = terminal_ui
+        .split("ui_brand_intro()")
+        .nth(1)
+        .expect("brand intro function")
+        .split("ui_self_check()")
+        .next()
+        .expect("brand intro body");
+    assert!(
+        !brand_intro.contains("ui_start_brand_sweep"),
+        "legacy shell intro must not spawn another terminal writer"
+    );
+}
+
+#[test]
+fn terminal_dashboard_wrapper_preserves_cli_arguments_without_recursion() {
+    let output = Command::new("bash")
+        .arg("scripts/start_services.sh")
+        .arg("--help")
+        .env("FBCD_FORCE_DASHBOARD", "1")
+        .env("FBCD_SWEEP_FRAME_SEC", "0.005")
+        .output()
+        .expect("forced dashboard help should run");
+
+    assert!(
+        output.status.success(),
+        "dashboard help failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("dashboard help output utf8");
+    assert!(stdout.contains("Usage:\n  scripts/start_services.sh [options]"));
+    assert!(stdout.contains("FBCD // EVENT HORIZON"));
+    assert_eq!(stdout.matches("\u{1b}[?1049h").count(), 1);
+    assert_eq!(stdout.matches("\u{1b}[?1049l").count(), 1);
+}
+
+#[test]
 fn terminal_ui_self_check_rows_use_plain_text_and_semantic_colors() {
     let plain = Command::new("bash")
         .args([
@@ -273,7 +342,7 @@ fn startup_scripts_wire_state_logos_at_runtime_boundaries() {
     );
     assert!(
         services.contains(
-            "if [[ \"${BTC_ALPHA_PARENT_SESSION:-0}\" != \"1\" ]]; then\n  ui_brand_intro"
+            "if [[ \"${BTC_ALPHA_PARENT_SESSION:-0}\" != \"1\" ]] \\\n  && [[ \"${FBCD_DASHBOARD_CHILD:-0}\" != \"1\" ]]; then\n  ui_brand_intro"
         )
     );
     assert!(services.contains("ui_panel \"LIQUIDITY\""));

@@ -6,6 +6,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/terminal_ui.sh"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 export BTC_ALPHA_ROOT="$ROOT_DIR"
+ORIGINAL_ARGS=("$@")
+DASHBOARD_RENDERER="${SCRIPT_DIR}/lib/terminal_dashboard.py"
+
+if [[ "${BTC_ALPHA_PARENT_SESSION:-0}" != "1" ]] \
+  && [[ "${FBCD_DASHBOARD_CHILD:-0}" != "1" ]] \
+  && terminal_dashboard_enabled; then
+  if command -v python3 >/dev/null 2>&1 && [[ -r "$DASHBOARD_RENDERER" ]]; then
+    exec python3 "$DASHBOARD_RENDERER" -- bash "$SCRIPT_DIR/start_services.sh" "${ORIGINAL_ARGS[@]}"
+  fi
+  export FBCD_DISABLE_DASHBOARD=1
+fi
 
 CONFIG_PATH="config.yaml"
 BIND_ADDR="127.0.0.1:8787"
@@ -212,7 +223,8 @@ refresh_module_cache_loop() {
 
 trap cleanup EXIT INT TERM
 
-if [[ "${BTC_ALPHA_PARENT_SESSION:-0}" != "1" ]]; then
+if [[ "${BTC_ALPHA_PARENT_SESSION:-0}" != "1" ]] \
+  && [[ "${FBCD_DASHBOARD_CHILD:-0}" != "1" ]]; then
   ui_brand_intro
 fi
 

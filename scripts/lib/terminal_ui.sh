@@ -26,6 +26,9 @@ terminal_motion_enabled() {
 }
 
 terminal_dashboard_enabled() {
+  if [[ "${FBCD_DISABLE_DASHBOARD:-0}" == "1" ]]; then
+    return 1
+  fi
   if [[ "${FBCD_FORCE_DASHBOARD:-0}" == "1" ]]; then
     return 0
   fi
@@ -223,7 +226,6 @@ ui_brand_intro() {
   done
   sleep "${FBCD_FLASH_DELAY_SEC:-0.08}"
   ui_activate_log_region
-  ui_start_brand_sweep
 }
 
 ui_self_check() {

@@ -34,7 +34,7 @@ outside every cursor-save/cursor-restore frame range.
 Run:
 
 ```bash
-python3 -m unittest tests/test_terminal_dashboard.py
+python3 tests/test_terminal_dashboard.py
 ```
 
 Expected: FAIL because the renderer module and its public test seams do not
@@ -70,7 +70,7 @@ TTY stream.
 Run:
 
 ```bash
-python3 -m unittest tests/test_terminal_dashboard.py
+python3 tests/test_terminal_dashboard.py
 ```
 
 Expected: PASS.
@@ -175,7 +175,7 @@ Run:
 
 ```bash
 bash -n scripts/start_services.sh scripts/lib/terminal_ui.sh
-python3 -m unittest tests/test_terminal_dashboard.py
+python3 tests/test_terminal_dashboard.py
 cargo test --quiet --test start_services_script
 ```
 
@@ -205,7 +205,7 @@ Expected: exit 0.
 Run:
 
 ```bash
-python3 -m unittest tests/test_terminal_dashboard.py
+python3 tests/test_terminal_dashboard.py
 cargo test --quiet --test start_services_script
 ```
 
