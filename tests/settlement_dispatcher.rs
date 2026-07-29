@@ -274,3 +274,21 @@ fn restart_redelivers_stored_result_without_re_resolving_payload() {
     drop(restarted);
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn dispatch_report_returns_each_newly_acknowledged_result_once() {
+    let (path, settlement_id) = resolved_database("ack-report", "alpha-paper.v1");
+    let (registry, _, _) = registry(DeliveryBehavior::Succeed);
+    let store = SqliteSettlementStore::open(&path, 5_000).unwrap();
+    let mut dispatcher = SettlementDispatcher::new(store, registry, 100, 30_000);
+
+    let first = dispatcher.dispatch_due_report(700_000).unwrap();
+    let second = dispatcher.dispatch_due_report(700_001).unwrap();
+
+    assert_eq!(first.acknowledged_results.len(), 1);
+    assert_eq!(first.acknowledged_results[0].settlement_id, settlement_id);
+    assert!(second.acknowledged_results.is_empty());
+
+    drop(dispatcher);
+    let _ = std::fs::remove_file(path);
+}

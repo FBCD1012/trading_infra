@@ -196,6 +196,19 @@ impl App {
                 ),
             ))?;
         }
+        let cross_market_mode = config
+            .settlement
+            .mode(crate::config::SettlementLane::CrossMarketProbability);
+        if cross_market_mode != crate::config::SettlementLaneMode::Legacy {
+            adapter_registry.register(Box::new(
+                super::cross_market_probability_settlement::CrossMarketProbabilitySettlementAdapter::new(
+                    std::path::PathBuf::from(
+                        &config.cross_market_probability.signals_csv_path,
+                    ),
+                    cross_market_mode,
+                ),
+            ))?;
+        }
         let settlement_dispatcher = SettlementDispatcher::new(
             SqliteSettlementStore::open(
                 &config.settlement.database_path,

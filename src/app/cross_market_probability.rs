@@ -18,7 +18,10 @@ use crate::{
         TargetProbabilityPoint, build_raw_ten_minute_consensus, calibrate_market_consensus,
         estimate_fair_probability, evaluate_cross_market_probability,
     },
-    config::{Config, PolymarketAssetConfig, PolymarketContractKind, PolymarketSignalDirection},
+    config::{
+        Config, PolymarketAssetConfig, PolymarketContractKind, PolymarketSignalDirection,
+        SettlementLaneMode,
+    },
     event_contract::{EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_SECS},
     liquidity::domain::types::{
         CvdTrend, DepthPressure, MultiWindowFlowState, VolumeProfilePosition,
@@ -32,41 +35,47 @@ use super::{
     polymarket_probability::{LatestQuoteSnapshotV1, LatestQuoteV1, ResolvedAssetsSnapshotV1},
 };
 
-const SIGNAL_SCHEMA: &str = "cross_market_probability.v2";
-const SIGNAL_HEADER: &str = "schema_version,signal_id,event_cluster_id,signal_time,target_markout_time,actual_markout_time,settlement_price_source,settlement_price_protocol,lag_ms,timely,outcome,horizon_sec,alpha_rule_id,alpha_direction,state,action,research_direction,entry_price,settle_price,up_win,guidance_win,event_result_r,raw_market_up_probability,calibrated_market_up_probability,market_calibration_samples,fair_up_probability,fair_samples,fair_backoff,edge,expectancy_r,flow_state,cvd_trend,depth_pressure,vp_position,market_regime,execution_grade,terminal_target_count,touch_target_count,terminal_ladder_monotone,nearest_upper_target_probability,nearest_lower_target_probability,blockers";
+pub(super) const SIGNAL_SCHEMA: &str = "cross_market_probability.v2";
+pub(super) const SIGNAL_HEADER: &str = "schema_version,signal_id,event_cluster_id,signal_time,target_markout_time,actual_markout_time,settlement_price_source,settlement_price_protocol,lag_ms,timely,outcome,horizon_sec,alpha_rule_id,alpha_direction,state,action,research_direction,entry_price,settle_price,up_win,guidance_win,event_result_r,raw_market_up_probability,calibrated_market_up_probability,market_calibration_samples,fair_up_probability,fair_samples,fair_backoff,edge,expectancy_r,flow_state,cvd_trend,depth_pressure,vp_position,market_regime,execution_grade,terminal_target_count,touch_target_count,terminal_ladder_monotone,nearest_upper_target_probability,nearest_lower_target_probability,blockers";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct PendingGuidanceSample {
-    signal_id: String,
-    event_cluster_id: String,
-    signal_ts_ms: i64,
-    horizon_secs: u64,
-    alpha_rule_id: String,
-    alpha_direction: MarketDirection,
-    research_direction: MarketDirection,
-    entry_price: f64,
-    state: CrossMarketState,
-    action: CrossMarketAction,
-    raw_market_up_probability: f64,
-    calibrated_market_up_probability: f64,
-    market_calibration_samples: usize,
-    fair_up_probability: f64,
-    fair_samples: usize,
-    fair_backoff: String,
-    edge: f64,
-    expectancy_r: f64,
-    flow_state: String,
-    cvd_trend: String,
-    depth_pressure: String,
-    vp_position: String,
-    market_regime: String,
-    execution_grade: bool,
-    terminal_target_count: usize,
-    touch_target_count: usize,
-    terminal_ladder_monotone: bool,
-    nearest_upper_target_probability: Option<f64>,
-    nearest_lower_target_probability: Option<f64>,
-    blockers: Vec<String>,
+pub(super) struct PendingGuidanceSample {
+    pub(super) signal_id: String,
+    pub(super) event_cluster_id: String,
+    pub(super) signal_ts_ms: i64,
+    pub(super) horizon_secs: u64,
+    pub(super) alpha_rule_id: String,
+    pub(super) alpha_direction: MarketDirection,
+    pub(super) research_direction: MarketDirection,
+    pub(super) entry_price: f64,
+    pub(super) state: CrossMarketState,
+    pub(super) action: CrossMarketAction,
+    pub(super) raw_market_up_probability: f64,
+    pub(super) calibrated_market_up_probability: f64,
+    pub(super) market_calibration_samples: usize,
+    pub(super) fair_up_probability: f64,
+    pub(super) fair_samples: usize,
+    pub(super) fair_backoff: String,
+    pub(super) edge: f64,
+    pub(super) expectancy_r: f64,
+    pub(super) flow_state: String,
+    pub(super) cvd_trend: String,
+    pub(super) depth_pressure: String,
+    pub(super) vp_position: String,
+    pub(super) market_regime: String,
+    pub(super) execution_grade: bool,
+    pub(super) terminal_target_count: usize,
+    pub(super) touch_target_count: usize,
+    pub(super) terminal_ladder_monotone: bool,
+    pub(super) nearest_upper_target_probability: Option<f64>,
+    pub(super) nearest_lower_target_probability: Option<f64>,
+    pub(super) blockers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct CrossMarketProbabilitySettlement {
+    pub notification: String,
+    pub compatibility: crate::settlement::SettlementCompatibilityContract,
 }
 
 pub(super) struct CrossMarketProbabilityCollector {
@@ -84,11 +93,16 @@ pub(super) struct CrossMarketProbabilityCollector {
     retention: crate::storage::StorageRetention,
     slo_dir: PathBuf,
     last_state: Option<CrossMarketState>,
+    mode: SettlementLaneMode,
+    applied_history_clusters: HashSet<String>,
 }
 
 impl CrossMarketProbabilityCollector {
     pub(super) fn new(config: &Config) -> Self {
         let settings = config.cross_market_probability.clone();
+        let mode = config
+            .settlement
+            .mode(crate::config::SettlementLane::CrossMarketProbability);
         let signals_path = PathBuf::from(&settings.signals_csv_path);
         let settled_ids_before_rotation =
             super::settlement_reconciliation::load_csv_ids(&signals_path, "event_cluster_id")
@@ -106,11 +120,14 @@ impl CrossMarketProbabilityCollector {
             warn!("failed to prepare XPA-10M signal CSV: {error:#}");
         }
         let pending_path = PathBuf::from(&settings.pending_path);
-        let mut pending: VecDeque<PendingGuidanceSample> = load_json_or_default(&pending_path)
-            .unwrap_or_else(|error| {
+        let mut pending: VecDeque<PendingGuidanceSample> = if mode == SettlementLaneMode::Kernel {
+            VecDeque::new()
+        } else {
+            load_json_or_default(&pending_path).unwrap_or_else(|error| {
                 warn!("failed to restore XPA-10M pending samples: {error:#}");
                 VecDeque::new()
-            });
+            })
+        };
         let (mut settled_fair, consensus_history, mut settled_clusters) =
             load_cross_market_history(&signals_path).unwrap_or_else(|error| {
                 warn!("failed to restore XPA-10M settled history: {error:#}");
@@ -119,10 +136,11 @@ impl CrossMarketProbabilityCollector {
         settled_clusters.extend(settled_ids_before_rotation);
         let restored_pending = pending.len();
         pending.retain(|sample| !settled_clusters.contains(&sample.event_cluster_id));
-        if pending.len() != restored_pending {
-            if let Err(error) = persist_json_atomic(&pending_path, &pending) {
-                warn!("failed to remove already-settled XPA-10M pending samples: {error:#}");
-            }
+        if mode != SettlementLaneMode::Kernel
+            && pending.len() != restored_pending
+            && let Err(error) = persist_json_atomic(&pending_path, &pending)
+        {
+            warn!("failed to remove already-settled XPA-10M pending samples: {error:#}");
         }
         let latest_registered_signal_ts_ms = settled_fair
             .iter()
@@ -136,6 +154,7 @@ impl CrossMarketProbabilityCollector {
                 Err(error) => warn!("failed to seed XPA-10M fair history: {error:#}"),
             }
         }
+        let applied_history_clusters = settled_clusters.clone();
         let mut seen_clusters = settled_clusters;
         seen_clusters.extend(pending.iter().map(|sample| sample.event_cluster_id.clone()));
         Self {
@@ -156,10 +175,24 @@ impl CrossMarketProbabilityCollector {
             },
             slo_dir: PathBuf::from(&config.slo.artifacts_dir),
             last_state: None,
+            mode,
+            applied_history_clusters,
         }
     }
 
-    pub(super) fn observe_decision(&mut self, decision: &MarketDecision) -> Option<String> {
+    pub(super) fn observe_decision_with_kernel(
+        &mut self,
+        decision: &MarketDecision,
+        kernel: &mut crate::settlement::SettlementKernel,
+    ) -> Option<String> {
+        self.observe_decision_inner(decision, Some(kernel))
+    }
+
+    fn observe_decision_inner(
+        &mut self,
+        decision: &MarketDecision,
+        kernel: Option<&mut crate::settlement::SettlementKernel>,
+    ) -> Option<String> {
         if !self.enabled {
             return None;
         }
@@ -257,7 +290,7 @@ impl CrossMarketProbabilityCollector {
             MarketDirection::Short
         };
         let signal_id = format!("{signal_ts_ms}:XPA-10M:{alpha_rule_id}");
-        self.pending.push_back(PendingGuidanceSample {
+        let pending = PendingGuidanceSample {
             signal_id,
             event_cluster_id: event_cluster_id.clone(),
             signal_ts_ms,
@@ -288,12 +321,41 @@ impl CrossMarketProbabilityCollector {
             nearest_upper_target_probability: raw.nearest_upper_target_probability,
             nearest_lower_target_probability: raw.nearest_lower_target_probability,
             blockers: guidance.blockers.clone(),
-        });
-        if let Err(error) = persist_json_atomic(&self.pending_path, &self.pending) {
-            self.pending.pop_back();
-            self.seen_clusters.remove(&event_cluster_id);
-            self.record_failure("pending_write", &error);
-            return None;
+        };
+        if self.mode != SettlementLaneMode::Legacy {
+            let Some(kernel) = kernel else {
+                self.seen_clusters.remove(&event_cluster_id);
+                self.record_failure(
+                    "kernel_registration",
+                    &anyhow::anyhow!("XPA settlement kernel is required outside legacy mode"),
+                );
+                return None;
+            };
+            let draft = match super::cross_market_probability_settlement::task_draft(
+                &pending,
+                self.config.max_markout_lag_ms,
+            ) {
+                Ok(draft) => draft,
+                Err(error) => {
+                    self.seen_clusters.remove(&event_cluster_id);
+                    self.record_failure("task_draft", &error);
+                    return None;
+                }
+            };
+            if let Err(error) = kernel.register(&draft, signal_ts_ms) {
+                self.seen_clusters.remove(&event_cluster_id);
+                self.record_failure("kernel_registration", &error);
+                return None;
+            }
+        }
+        if self.mode != SettlementLaneMode::Kernel {
+            self.pending.push_back(pending);
+            if let Err(error) = persist_json_atomic(&self.pending_path, &self.pending) {
+                self.pending.pop_back();
+                self.seen_clusters.remove(&event_cluster_id);
+                self.record_failure("pending_write", &error);
+                return None;
+            }
         }
         self.latest_registered_signal_ts_ms = Some(signal_ts_ms);
         let changed = self.last_state != Some(guidance.state);
@@ -308,10 +370,31 @@ impl CrossMarketProbabilityCollector {
         })
     }
 
+    pub(super) fn apply_acknowledged_result(
+        &mut self,
+        result: &crate::settlement::StoredSettlementResult,
+    ) -> anyhow::Result<()> {
+        let result = serde_json::from_value::<
+            super::cross_market_probability_settlement::CrossMarketProbabilityAdapterResult,
+        >(result.result_json.clone())?;
+        let Some(event) = result.domain_event else {
+            self.record_timeliness_drop();
+            return Ok(());
+        };
+        if self
+            .applied_history_clusters
+            .insert(event.fair.event_cluster_id.clone())
+        {
+            self.consensus_history.push(event.consensus);
+            self.fair_history.push(event.fair);
+        }
+        Ok(())
+    }
+
     pub(super) fn observe_agg_trades(
         &mut self,
         trades: &[crate::liquidity::service::contracts::AggTradeSnapshot],
-    ) -> Vec<String> {
+    ) -> Vec<CrossMarketProbabilitySettlement> {
         let mut ordered = trades
             .iter()
             .filter(|trade| trade.price.is_finite() && trade.price > 0.0)
@@ -328,7 +411,11 @@ impl CrossMarketProbabilityCollector {
         messages
     }
 
-    fn observe_price(&mut self, now_ms: i64, settle_price: f64) -> Vec<String> {
+    fn observe_price(
+        &mut self,
+        now_ms: i64,
+        settle_price: f64,
+    ) -> Vec<CrossMarketProbabilitySettlement> {
         if !self.enabled || self.pending.is_empty() {
             return Vec::new();
         }
@@ -386,11 +473,25 @@ impl CrossMarketProbabilityCollector {
             } else {
                 self.record_timeliness_drop();
             }
-            messages.push(format_settlement_message(
-                sample.action,
-                sample.research_direction,
-                settlement,
-            ));
+            messages.push(CrossMarketProbabilitySettlement {
+                notification: format_settlement_message(
+                    sample.action,
+                    sample.research_direction,
+                    settlement,
+                ),
+                compatibility: crate::settlement::SettlementCompatibilityContract {
+                    settlement_id: crate::settlement::SettlementId::new(
+                        crate::config::SettlementLane::CrossMarketProbability,
+                        &sample.event_cluster_id,
+                    )
+                    .expect("XPA event cluster id is a valid settlement key"),
+                    price: settle_price,
+                    outcome: outcome_label(settlement.outcome).into(),
+                    lag_ms: settlement.lag_ms,
+                    mfe_bps: None,
+                    mae_bps: None,
+                },
+            });
         }
         self.pending = remaining;
         if changed {
@@ -420,50 +521,7 @@ impl CrossMarketProbabilityCollector {
         settle_price: f64,
     ) -> anyhow::Result<()> {
         crate::storage::rotate_compressed_if_needed(&self.signals_path, self.retention)?;
-        let fields = vec![
-            SIGNAL_SCHEMA.into(),
-            sample.signal_id.clone(),
-            sample.event_cluster_id.clone(),
-            format_time_ms(sample.signal_ts_ms),
-            format_time_ms(settlement.target_markout_ts_ms),
-            format_time_ms(settlement.actual_markout_ts_ms),
-            "AggTradeLast".to_string(),
-            crate::event_contract::SETTLEMENT_PRICE_PROTOCOL.to_string(),
-            settlement.lag_ms.to_string(),
-            settlement.timely.to_string(),
-            outcome_label(settlement.outcome).to_string(),
-            sample.horizon_secs.to_string(),
-            sample.alpha_rule_id.clone(),
-            format!("{:?}", sample.alpha_direction),
-            format!("{:?}", sample.state),
-            format!("{:?}", sample.action),
-            format!("{:?}", sample.research_direction),
-            format!("{:.2}", sample.entry_price),
-            format!("{settle_price:.2}"),
-            settlement.up_win.to_string(),
-            settlement.guidance_win.to_string(),
-            format!("{:.6}", settlement.event_result_r),
-            format!("{:.8}", sample.raw_market_up_probability),
-            format!("{:.8}", sample.calibrated_market_up_probability),
-            sample.market_calibration_samples.to_string(),
-            format!("{:.8}", sample.fair_up_probability),
-            sample.fair_samples.to_string(),
-            sample.fair_backoff.clone(),
-            format!("{:.8}", sample.edge),
-            format!("{:.8}", sample.expectancy_r),
-            sample.flow_state.clone(),
-            sample.cvd_trend.clone(),
-            sample.depth_pressure.clone(),
-            sample.vp_position.clone(),
-            sample.market_regime.clone(),
-            sample.execution_grade.to_string(),
-            sample.terminal_target_count.to_string(),
-            sample.touch_target_count.to_string(),
-            sample.terminal_ladder_monotone.to_string(),
-            optional_f64(sample.nearest_upper_target_probability),
-            optional_f64(sample.nearest_lower_target_probability),
-            sample.blockers.join(";"),
-        ];
+        let fields = settlement_fields(sample, settlement, settle_price);
         append_csv_row(
             &self.signals_path,
             SIGNAL_HEADER,
@@ -951,18 +1009,18 @@ fn build_order_book_evidence(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct GuidanceSettlement {
-    target_markout_ts_ms: i64,
-    actual_markout_ts_ms: i64,
-    lag_ms: i64,
-    timely: bool,
-    outcome: EventOutcome,
-    up_win: bool,
-    guidance_win: bool,
-    event_result_r: f64,
+pub(super) struct GuidanceSettlement {
+    pub(super) target_markout_ts_ms: i64,
+    pub(super) actual_markout_ts_ms: i64,
+    pub(super) lag_ms: i64,
+    pub(super) timely: bool,
+    pub(super) outcome: EventOutcome,
+    pub(super) up_win: bool,
+    pub(super) guidance_win: bool,
+    pub(super) event_result_r: f64,
 }
 
-fn format_settlement_message(
+pub(super) fn format_settlement_message(
     _action: CrossMarketAction,
     direction: MarketDirection,
     settlement: GuidanceSettlement,
@@ -980,7 +1038,7 @@ fn format_settlement_message(
     )
 }
 
-fn classify_guidance_settlement(
+pub(super) fn classify_guidance_settlement(
     signal_ts_ms: i64,
     horizon_secs: u64,
     actual_markout_ts_ms: i64,
@@ -1014,7 +1072,7 @@ fn classify_guidance_settlement(
     }
 }
 
-fn outcome_label(outcome: EventOutcome) -> &'static str {
+pub(super) fn outcome_label(outcome: EventOutcome) -> &'static str {
     match outcome {
         EventOutcome::Win => "WIN",
         EventOutcome::Loss => "LOSS",
@@ -1022,21 +1080,136 @@ fn outcome_label(outcome: EventOutcome) -> &'static str {
     }
 }
 
+pub(super) fn settlement_fields(
+    sample: &PendingGuidanceSample,
+    settlement: GuidanceSettlement,
+    settle_price: f64,
+) -> Vec<String> {
+    vec![
+        SIGNAL_SCHEMA.into(),
+        sample.signal_id.clone(),
+        sample.event_cluster_id.clone(),
+        format_time_ms(sample.signal_ts_ms),
+        format_time_ms(settlement.target_markout_ts_ms),
+        format_time_ms(settlement.actual_markout_ts_ms),
+        "AggTradeLast".to_string(),
+        crate::event_contract::SETTLEMENT_PRICE_PROTOCOL.to_string(),
+        settlement.lag_ms.to_string(),
+        settlement.timely.to_string(),
+        outcome_label(settlement.outcome).to_string(),
+        sample.horizon_secs.to_string(),
+        sample.alpha_rule_id.clone(),
+        format!("{:?}", sample.alpha_direction),
+        format!("{:?}", sample.state),
+        format!("{:?}", sample.action),
+        format!("{:?}", sample.research_direction),
+        format!("{:.2}", sample.entry_price),
+        format!("{settle_price:.2}"),
+        settlement.up_win.to_string(),
+        settlement.guidance_win.to_string(),
+        format!("{:.6}", settlement.event_result_r),
+        format!("{:.8}", sample.raw_market_up_probability),
+        format!("{:.8}", sample.calibrated_market_up_probability),
+        sample.market_calibration_samples.to_string(),
+        format!("{:.8}", sample.fair_up_probability),
+        sample.fair_samples.to_string(),
+        sample.fair_backoff.clone(),
+        format!("{:.8}", sample.edge),
+        format!("{:.8}", sample.expectancy_r),
+        sample.flow_state.clone(),
+        sample.cvd_trend.clone(),
+        sample.depth_pressure.clone(),
+        sample.vp_position.clone(),
+        sample.market_regime.clone(),
+        sample.execution_grade.to_string(),
+        sample.terminal_target_count.to_string(),
+        sample.touch_target_count.to_string(),
+        sample.terminal_ladder_monotone.to_string(),
+        optional_f64(sample.nearest_upper_target_probability),
+        optional_f64(sample.nearest_lower_target_probability),
+        sample.blockers.join(";"),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{
         alpha::{CrossMarketAction, CrossMarketDecision, CrossMarketState, ProbabilityEstimate},
-        config::{PolymarketAssetConfig, PolymarketContractKind, PolymarketSignalDirection},
+        config::{
+            PolymarketAssetConfig, PolymarketContractKind, PolymarketSignalDirection,
+            SettlementLane, SettlementLaneMode,
+        },
+        settlement::{SettlementAdapter, SettlementEvidence, SettlementId, StoredSettlementResult},
         types::MarketDirection,
     };
 
     use super::{
-        build_directional_quotes, build_order_book_evidence, build_target_points,
-        classify_guidance_settlement, format_guidance, format_settlement_message,
-        is_independent_signal, latest_quote_as_of, load_cross_market_history, load_json_or_default,
-        persist_json_atomic,
+        PendingGuidanceSample, SIGNAL_HEADER, build_directional_quotes, build_order_book_evidence,
+        build_target_points, classify_guidance_settlement, format_guidance,
+        format_settlement_message, is_independent_signal, latest_quote_as_of,
+        load_cross_market_history, load_json_or_default, persist_json_atomic,
+    };
+    use crate::app::cross_market_probability_settlement::{
+        CrossMarketProbabilitySettlementAdapter, resolve_cross_market_payload, task_draft,
     };
     use crate::app::polymarket_probability::{LatestQuoteSnapshotV1, LatestQuoteV1};
+
+    fn pending_sample(direction: MarketDirection) -> PendingGuidanceSample {
+        PendingGuidanceSample {
+            signal_id: "1000:XPA-10M:rule-a".into(),
+            event_cluster_id: "1000".into(),
+            signal_ts_ms: 1_000,
+            horizon_secs: 600,
+            alpha_rule_id: "rule-a".into(),
+            alpha_direction: MarketDirection::Long,
+            research_direction: direction,
+            entry_price: 63_000.0,
+            state: CrossMarketState::ContrarianConfirmed,
+            action: match direction {
+                MarketDirection::Long => CrossMarketAction::Long,
+                MarketDirection::Short => CrossMarketAction::Short,
+                MarketDirection::Range => CrossMarketAction::NoTrade,
+            },
+            raw_market_up_probability: 0.54,
+            calibrated_market_up_probability: 0.55,
+            market_calibration_samples: 100,
+            fair_up_probability: 0.68,
+            fair_samples: 120,
+            fair_backoff: "exact".into(),
+            edge: 0.13,
+            expectancy_r: 0.20,
+            flow_state: "ValidContinuation".into(),
+            cvd_trend: "Up".into(),
+            depth_pressure: "BuyStrengthening".into(),
+            vp_position: "InsideValueArea".into(),
+            market_regime: "Trend".into(),
+            execution_grade: true,
+            terminal_target_count: 2,
+            touch_target_count: 1,
+            terminal_ladder_monotone: true,
+            nearest_upper_target_probability: Some(0.60),
+            nearest_lower_target_probability: Some(0.40),
+            blockers: Vec::new(),
+        }
+    }
+
+    fn evidence(price: f64, actual_ts_ms: i64, timely: bool) -> SettlementEvidence {
+        SettlementEvidence {
+            settlement_id: SettlementId::new(SettlementLane::CrossMarketProbability, "1000")
+                .unwrap(),
+            aggregate_trade_id: 7,
+            source: "AggTradeLast".into(),
+            target_ts_ms: 601_000,
+            actual_ts_ms,
+            price,
+            lag_ms: actual_ts_ms.saturating_sub(601_000),
+            timely,
+            high_price: None,
+            high_ts_ms: None,
+            low_price: None,
+            low_ts_ms: None,
+        }
+    }
 
     fn quote(asset_id: &str, event_at_ms: i64, probability: f64) -> LatestQuoteV1 {
         LatestQuoteV1 {
@@ -1386,6 +1559,176 @@ mod tests {
         assert!(!flat.up_win);
         assert!(!flat.guidance_win);
         assert_eq!(flat.event_result_r, -1.0);
+    }
+
+    #[test]
+    fn kernel_adapter_preserves_up_down_flat_late_rows_messages_and_history_eligibility() {
+        let draft = task_draft(&pending_sample(MarketDirection::Long), 5_000).unwrap();
+        assert_eq!(draft.trace_id, "cross-market-probability:1000");
+        assert_eq!(draft.target_ts_ms, 601_000);
+
+        for (direction, settle_price, timely, expected_outcome, history_eligible) in [
+            (MarketDirection::Long, 63_100.0, true, "WIN", true),
+            (MarketDirection::Short, 62_900.0, true, "LOSS", true),
+            (MarketDirection::Long, 63_000.0, true, "FLAT", false),
+            (MarketDirection::Long, 63_100.0, false, "WIN", false),
+        ] {
+            let sample = pending_sample(direction);
+            let actual_ts_ms = if timely { 601_500 } else { 607_000 };
+            let result = resolve_cross_market_payload(
+                &sample,
+                &evidence(settle_price, actual_ts_ms, timely),
+            )
+            .expect("resolve kernel payload");
+            let legacy = classify_guidance_settlement(
+                sample.signal_ts_ms,
+                sample.horizon_secs,
+                actual_ts_ms,
+                sample.entry_price,
+                settle_price,
+                sample.research_direction,
+                5_000,
+            );
+
+            assert_eq!(result.fields.len(), SIGNAL_HEADER.split(',').count());
+            assert_eq!(
+                result.fields,
+                super::settlement_fields(&sample, legacy, settle_price)
+            );
+            assert_eq!(result.compatibility.outcome, expected_outcome);
+            assert_eq!(
+                result.notification,
+                format_settlement_message(sample.action, sample.research_direction, legacy)
+            );
+            assert_eq!(result.domain_event.is_some(), history_eligible);
+        }
+    }
+
+    #[test]
+    fn kernel_delivery_is_restart_idempotent_and_keeps_exact_csv_row() {
+        let path = std::env::temp_dir().join(format!(
+            "xpa-kernel-delivery-{}-{}.csv",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let sample = pending_sample(MarketDirection::Long);
+        let result =
+            resolve_cross_market_payload(&sample, &evidence(63_100.0, 601_500, true)).unwrap();
+        let stored = StoredSettlementResult {
+            settlement_id: result.compatibility.settlement_id.clone(),
+            result_version: "cross_market_probability_result.v1".into(),
+            result_json: serde_json::to_value(&result).unwrap(),
+            created_at_ms: 601_500,
+            acknowledged_at_ms: None,
+        };
+
+        let shadow_path = path.with_extension("shadow.csv");
+        let mut shadow = CrossMarketProbabilitySettlementAdapter::new(
+            shadow_path.clone(),
+            SettlementLaneMode::Shadow,
+        );
+        let shadow_receipt = shadow.deliver(&stored).unwrap();
+        assert!(shadow_receipt.notification.is_none());
+        assert!(!shadow_path.exists());
+
+        let mut first =
+            CrossMarketProbabilitySettlementAdapter::new(path.clone(), SettlementLaneMode::Kernel);
+        let first_receipt = first.deliver(&stored).unwrap();
+        let mut restarted =
+            CrossMarketProbabilitySettlementAdapter::new(path.clone(), SettlementLaneMode::Kernel);
+        let second_receipt = restarted.deliver(&stored).unwrap();
+
+        assert!(!first_receipt.already_present);
+        assert!(second_receipt.already_present);
+        let rows = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(rows.lines().count(), 2);
+        assert_eq!(rows.lines().nth(1).unwrap(), result.fields.join(","));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn kernel_mode_uses_durable_tasks_instead_of_restoring_legacy_pending_json() {
+        let root = std::env::temp_dir().join(format!(
+            "xpa-lane-mode-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let pending_path = root.join("pending.json");
+        let signals_path = root.join("signals.csv");
+        persist_json_atomic(
+            &pending_path,
+            &std::collections::VecDeque::from([pending_sample(MarketDirection::Long)]),
+        )
+        .unwrap();
+
+        let mut config = crate::config::Config::default();
+        config.cross_market_probability.pending_path = pending_path.display().to_string();
+        config.cross_market_probability.signals_csv_path = signals_path.display().to_string();
+        config.cross_market_probability.seed_fair_from_alpha_history = false;
+
+        config.settlement.lanes.cross_market_probability = SettlementLaneMode::Legacy;
+        assert_eq!(
+            super::CrossMarketProbabilityCollector::new(&config)
+                .pending
+                .len(),
+            1
+        );
+
+        config.settlement.lanes.cross_market_probability = SettlementLaneMode::Shadow;
+        assert_eq!(
+            super::CrossMarketProbabilityCollector::new(&config)
+                .pending
+                .len(),
+            1
+        );
+
+        config.settlement.lanes.cross_market_probability = SettlementLaneMode::Kernel;
+        assert!(
+            super::CrossMarketProbabilityCollector::new(&config)
+                .pending
+                .is_empty()
+        );
+        assert!(pending_path.exists());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn acknowledged_domain_event_updates_calibration_histories_once() {
+        let root = std::env::temp_dir().join(format!(
+            "xpa-ack-history-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut config = crate::config::Config::default();
+        config.cross_market_probability.pending_path =
+            root.join("pending.json").display().to_string();
+        config.cross_market_probability.signals_csv_path =
+            root.join("signals.csv").display().to_string();
+        config.cross_market_probability.seed_fair_from_alpha_history = false;
+        config.settlement.lanes.cross_market_probability = SettlementLaneMode::Kernel;
+        let mut collector = super::CrossMarketProbabilityCollector::new(&config);
+        let resolved = resolve_cross_market_payload(
+            &pending_sample(MarketDirection::Long),
+            &evidence(63_100.0, 601_500, true),
+        )
+        .unwrap();
+        let stored = StoredSettlementResult {
+            settlement_id: resolved.compatibility.settlement_id.clone(),
+            result_version: "cross_market_probability_result.v1".into(),
+            result_json: serde_json::to_value(resolved).unwrap(),
+            created_at_ms: 601_500,
+            acknowledged_at_ms: Some(601_500),
+        };
+
+        collector.apply_acknowledged_result(&stored).unwrap();
+        collector.apply_acknowledged_result(&stored).unwrap();
+
+        assert_eq!(collector.consensus_history.len(), 1);
+        assert_eq!(collector.fair_history.len(), 1);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

@@ -10,6 +10,12 @@ pub struct SettlementDispatcher {
     retry_max_ms: u64,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettlementDispatchReport {
+    pub notifications: Vec<String>,
+    pub acknowledged_results: Vec<StoredSettlementResult>,
+}
+
 impl SettlementDispatcher {
     pub fn new(
         store: SqliteSettlementStore,
@@ -34,6 +40,10 @@ impl SettlementDispatcher {
     }
 
     pub fn dispatch_due(&mut self, now_ms: i64) -> anyhow::Result<Vec<String>> {
+        Ok(self.dispatch_due_report(now_ms)?.notifications)
+    }
+
+    pub fn dispatch_due_report(&mut self, now_ms: i64) -> anyhow::Result<SettlementDispatchReport> {
         let unresolved = self.store.tasks_without_result_due(now_ms)?;
         for (task, evidence) in unresolved {
             let resolution = match self.adapter_mut(&task) {
@@ -79,6 +89,7 @@ impl SettlementDispatcher {
         }
 
         let mut notifications = Vec::new();
+        let mut acknowledged_results = Vec::new();
         for (task, result) in self.store.unacknowledged_results_due(now_ms)? {
             let delivery = match self.adapter_mut(&task) {
                 Some(adapter) => adapter.deliver(&result),
@@ -102,6 +113,7 @@ impl SettlementDispatcher {
                     if let Some(notification) = receipt.notification {
                         notifications.push(notification);
                     }
+                    acknowledged_results.push(result);
                 }
                 Err(error) => {
                     let next_retry_ts_ms = self.next_retry_at(now_ms, task.retry_count);
@@ -114,7 +126,10 @@ impl SettlementDispatcher {
                 }
             }
         }
-        Ok(notifications)
+        Ok(SettlementDispatchReport {
+            notifications,
+            acknowledged_results,
+        })
     }
 
     fn adapter_mut(

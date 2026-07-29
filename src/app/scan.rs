@@ -145,7 +145,10 @@ impl App {
             .observe_decision(&decision, pre_strategy_context);
         self.polymarket_research_context
             .observe_samples(&alpha_sample_refs);
-        if let Some(xpa_status) = self.cross_market_probability.observe_decision(&decision) {
+        if let Some(xpa_status) = self
+            .cross_market_probability
+            .observe_decision_with_kernel(&decision, &mut self.settlement_kernel)
+        {
             if self.quiet_startup {
                 println!(
                     "{}",

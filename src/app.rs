@@ -14,6 +14,7 @@ mod alpha_context_samples;
 mod alpha_event_tape;
 mod bootstrap;
 mod cross_market_probability;
+mod cross_market_probability_settlement;
 pub(crate) mod csv_writer;
 mod display;
 mod liquidation_map;
@@ -240,13 +241,54 @@ impl App {
         if let Err(error) = self.settlement_kernel.observe_trades(settlement_trades) {
             tracing::warn!("failed to submit trades to settlement kernel: {error:#}");
         }
-        if crate::config::SettlementLane::ALL.into_iter().any(|lane| {
+        let dispatch_report = if crate::config::SettlementLane::ALL.into_iter().any(|lane| {
             self.config.settlement.mode(lane) != crate::config::SettlementLaneMode::Legacy
-        }) && let Err(error) = self
-            .settlement_dispatcher
-            .dispatch_due(snapshot.generated_at.timestamp_millis())
-        {
-            tracing::warn!("failed to dispatch settlement results: {error:#}");
+        }) {
+            match self
+                .settlement_dispatcher
+                .dispatch_due_report(snapshot.generated_at.timestamp_millis())
+            {
+                Ok(report) => Some(report),
+                Err(error) => {
+                    tracing::warn!("failed to dispatch settlement results: {error:#}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(report) = &dispatch_report {
+            let cross_market_mode = self
+                .config
+                .settlement
+                .mode(crate::config::SettlementLane::CrossMarketProbability);
+            if cross_market_mode == crate::config::SettlementLaneMode::Kernel {
+                for result in &report.acknowledged_results {
+                    if result
+                        .settlement_id
+                        .as_str()
+                        .starts_with("cross_market_probability:")
+                        && let Err(error) = self
+                            .cross_market_probability
+                            .apply_acknowledged_result(result)
+                    {
+                        tracing::warn!(
+                            "failed to apply acknowledged XPA-10M domain event: {error:#}"
+                        );
+                    }
+                }
+                if self.quiet_startup {
+                    for notification in &report.notifications {
+                        println!(
+                            "{}",
+                            display::style_terminal_pulse(
+                                notification,
+                                display::terminal_effects_enabled()
+                            )
+                        );
+                    }
+                }
+            }
         }
         if let Err(error) =
             self.observe_alpha_paper_agg_trades(&snapshot.snapshot.recent_agg_trades)
@@ -374,15 +416,62 @@ impl App {
         self.alpha_event_tape.observe_snapshot(snapshot);
         self.alpha_context_samples
             .observe_agg_trades(&snapshot.snapshot.recent_agg_trades);
-        let xpa_settlements = self
-            .cross_market_probability
-            .observe_agg_trades(&snapshot.snapshot.recent_agg_trades);
-        if self.quiet_startup {
+        let cross_market_mode = self
+            .config
+            .settlement
+            .mode(crate::config::SettlementLane::CrossMarketProbability);
+        if cross_market_mode != crate::config::SettlementLaneMode::Kernel {
+            let xpa_settlements = self
+                .cross_market_probability
+                .observe_agg_trades(&snapshot.snapshot.recent_agg_trades);
             for settlement in xpa_settlements {
-                println!(
-                    "{}",
-                    display::style_terminal_pulse(&settlement, display::terminal_effects_enabled())
-                );
+                if cross_market_mode == crate::config::SettlementLaneMode::Shadow {
+                    match self
+                        .settlement_dispatcher
+                        .store()
+                        .result(&settlement.compatibility.settlement_id)
+                    {
+                        Ok(Some(result)) => {
+                            match serde_json::from_value::<
+                                cross_market_probability_settlement::CrossMarketProbabilityAdapterResult,
+                            >(result.result_json)
+                            {
+                                Ok(kernel_result) => {
+                                    if let Err(error) = crate::settlement::reconcile_shadow(
+                                        self.settlement_dispatcher.store_mut(),
+                                        crate::config::SettlementLane::CrossMarketProbability,
+                                        snapshot.generated_at.timestamp_millis(),
+                                        &settlement.compatibility,
+                                        &kernel_result.compatibility,
+                                    ) {
+                                        tracing::warn!(
+                                            "failed to reconcile XPA-10M shadow: {error:#}"
+                                        );
+                                    }
+                                }
+                                Err(error) => tracing::warn!(
+                                    "failed to decode XPA-10M shadow result: {error:#}"
+                                ),
+                            }
+                        }
+                        Ok(None) => tracing::warn!(
+                            settlement_id = %settlement.compatibility.settlement_id,
+                            "XPA-10M shadow result is not available"
+                        ),
+                        Err(error) => {
+                            tracing::warn!("failed to load XPA-10M shadow result: {error:#}")
+                        }
+                    }
+                }
+                if self.quiet_startup {
+                    println!(
+                        "{}",
+                        display::style_terminal_pulse(
+                            &settlement.notification,
+                            display::terminal_effects_enabled()
+                        )
+                    );
+                }
             }
         }
         let sample_refs = self

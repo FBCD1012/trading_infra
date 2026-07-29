@@ -9,7 +9,7 @@ mod store;
 mod trace;
 
 pub use adapter::{AdapterRegistry, DeliveryReceipt, SettlementAdapter};
-pub use dispatcher::SettlementDispatcher;
+pub use dispatcher::{SettlementDispatchReport, SettlementDispatcher};
 pub use engine::SettlementKernel;
 pub use health::{SettlementHealth, load_health};
 pub use model::{
