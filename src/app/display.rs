@@ -62,6 +62,10 @@ pub(super) fn style_terminal_pulse(text: &str, enabled: bool) -> String {
         ("[散户拥挤]", "38;5;40"),
         ("[拥挤]", "38;5;40"),
         ("[Poly]", "38;5;40"),
+        ("[RUNTIME]", "38;5;40"),
+        ("[SETTLEMENT]", "38;5;40"),
+        ("[STRATEGY]", "38;5;40"),
+        ("[MARKET]", "38;5;40"),
         ("[Alpha结果]", "38;5;40"),
         ("[候选信号]", "38;5;179"),
         ("[执行做多]", "1;38;5;48"),
@@ -102,6 +106,11 @@ pub(super) fn style_terminal_pulse(text: &str, enabled: bool) -> String {
         ("置信度High", "38;5;40"),
         ("价格源=不可用", "38;5;179"),
         ("数据=过期", "1;38;5;203"),
+        ("LIQUIDITY LINKED", "1;38;5;48"),
+        ("WAL/OK", "1;38;5;48"),
+        ("LIVE ", "1;38;5;48"),
+        ("STREAMS ARMED", "1;38;5;48"),
+        ("REALTIME ALPHA", "38;5;40"),
     ] {
         styled = styled.replace(
             needle,

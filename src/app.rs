@@ -130,15 +130,10 @@ pub async fn run(
     quiet_startup: bool,
 ) -> anyhow::Result<()> {
     if quiet_startup {
+        let summary = format_quiet_runtime_startup(&config);
         println!(
-            "策略服务启动：{} {}，模式={}",
-            config.futures_pair,
-            config.futures_contract_type,
-            if config.dry_run {
-                "dry-run 观察"
-            } else {
-                "live 推送"
-            }
+            "{}",
+            display::style_terminal_pulse(&summary, display::terminal_effects_enabled())
         );
     } else {
         println!(
@@ -195,12 +190,25 @@ struct App {
 
 impl App {
     fn print_startup_summary(&self) {
-        match format_settlement_startup_summary(self) {
+        let settlement_summary = if self.quiet_startup {
+            format_quiet_settlement_startup_summary(self)
+        } else {
+            format_settlement_startup_summary(self)
+        };
+        match settlement_summary {
+            Ok(summary) if self.quiet_startup => println!(
+                "{}",
+                display::style_terminal_pulse(&summary, display::terminal_effects_enabled())
+            ),
             Ok(summary) => println!("{summary}"),
             Err(error) => tracing::warn!("failed to format settlement startup health: {error:#}"),
         }
         if self.quiet_startup {
-            println!("{}", format_quiet_startup_summary(self));
+            let summary = format_quiet_startup_summary(self);
+            println!(
+                "{}",
+                display::style_terminal_pulse(&summary, display::terminal_effects_enabled())
+            );
             if let Some(summary) = paper::format_pending_alpha_paper_restore_summary(
                 &self.pending_alpha_paper_settlements,
                 chrono::Utc::now().timestamp_millis(),
@@ -702,47 +710,63 @@ fn format_settlement_startup_summary(app: &App) -> anyhow::Result<String> {
     ))
 }
 
-fn format_quiet_startup_summary(app: &App) -> String {
-    let live = label_list_or_dash(&app.config.alpha.live);
-    let paper = label_list_or_dash(&app.config.alpha.paper);
-    let research_count = app.config.alpha.research.len();
-    let xpa = if app.config.cross_market_probability.enabled {
-        format!(
-            "Research/{}s",
-            crate::event_contract::SETTLEMENT_HORIZON_SECS
-        )
-    } else {
-        "Off".to_string()
-    };
-    let pricing = if app.config.ten_minute_pricing.enabled {
-        "Research/aligned"
-    } else {
-        "Off"
-    };
-    let poly_two_leg = if app.config.poly_two_leg_research.enabled {
-        "Research/2x5m"
-    } else {
-        "Off"
-    };
+fn format_quiet_runtime_startup(config: &Config) -> String {
+    let mode = if config.dry_run { "DRY-RUN" } else { "LIVE" };
     format!(
-        "策略模式：实时 Alpha | 窗口第{}分钟 | Live={} | Paper={} | Research={} | XPA-10M={} | TMP-10M={} | POLY-2L={} | 决策日志={}",
-        app.live_window.minute_in_window,
-        live,
-        paper,
-        research_count,
-        xpa,
-        pricing,
-        poly_two_leg,
-        app.config.alert.decision_log_path
+        "[RUNTIME] {} {} · {} · LIQUIDITY LINKED",
+        config.futures_pair, config.futures_contract_type, mode
     )
 }
 
-fn label_list_or_dash(labels: &[String]) -> String {
-    if labels.is_empty() {
-        "-".to_string()
+fn format_quiet_settlement_startup_summary(app: &App) -> anyhow::Result<String> {
+    let diagnostics = app.settlement_kernel.store().diagnostics()?;
+    let health = crate::settlement::load_health(
+        app.settlement_kernel.store(),
+        chrono::Utc::now().timestamp_millis(),
+    )?;
+    let modes = crate::config::SettlementLane::ALL
+        .into_iter()
+        .map(|lane| app.config.settlement.mode(lane))
+        .collect::<Vec<_>>();
+    let lane_mode = modes
+        .first()
+        .filter(|mode| modes.iter().all(|candidate| candidate == *mode))
+        .map(|mode| format!("{mode:?}").to_uppercase())
+        .unwrap_or_else(|| "MIXED".to_string());
+    Ok(format!(
+        "[SETTLEMENT] {}/{} · pending {} · overdue {} · retry {} · lanes {}",
+        diagnostics.journal_mode.to_uppercase(),
+        diagnostics.quick_check.to_uppercase(),
+        health.pending,
+        health.overdue,
+        health.retryable_error,
+        lane_mode,
+    ))
+}
+
+fn format_quiet_startup_summary(app: &App) -> String {
+    let live_count = app.config.alpha.live.len();
+    let paper_count = app.config.alpha.paper.len();
+    let research_count = app.config.alpha.research.len();
+    let xpa = if app.config.cross_market_probability.enabled {
+        "XPA 10m"
     } else {
-        labels.join(",")
-    }
+        "XPA off"
+    };
+    let pricing = if app.config.ten_minute_pricing.enabled {
+        "TMP aligned"
+    } else {
+        "TMP off"
+    };
+    let poly_two_leg = if app.config.poly_two_leg_research.enabled {
+        "POLY 2x5m"
+    } else {
+        "POLY off"
+    };
+    format!(
+        "[STRATEGY] LIVE {} · PAPER {} · RESEARCH {} · {} · {} · {}",
+        live_count, paper_count, research_count, xpa, pricing, poly_two_leg,
+    )
 }
 
 #[cfg(test)]

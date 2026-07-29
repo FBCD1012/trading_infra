@@ -607,7 +607,8 @@ impl PolymarketResearchContextCollector {
         if !self.enabled {
             return None;
         }
-        let target_assets = self.load_target_assets();
+        let (target_assets, registry_generated_at_ms) =
+            self.load_target_assets_with_registry_time();
         if target_assets.is_empty() {
             return Some("[Poly] 自动换期=等待".into());
         }
@@ -616,10 +617,7 @@ impl PolymarketResearchContextCollector {
             .and_then(|raw| serde_json::from_slice::<LatestQuoteSnapshotV1>(&raw).ok());
         let mut horizons = target_assets
             .iter()
-            .filter(|asset| {
-                asset.contract_kind == crate::config::PolymarketContractKind::Directional
-                    || asset.supports_direction.is_some()
-            })
+            .filter(|asset| is_directional_asset(asset))
             .filter(|asset| contract_is_active_at(asset, now_ms))
             .filter_map(|asset| asset.contract_horizon_secs)
             .collect::<Vec<_>>();
@@ -639,21 +637,27 @@ impl PolymarketResearchContextCollector {
             })
             .collect::<Vec<_>>();
         if sections.is_empty() {
-            let latest_contract_end_ms = target_assets
+            let latest_directional_end_ms = target_assets
                 .iter()
+                .filter(|asset| is_directional_asset(asset))
                 .filter_map(|asset| asset.contract_end_time_ms)
                 .max();
-            if self.auto_discovery_enabled
-                && latest_contract_end_ms.is_some_and(|end_ms| {
-                    now_ms > end_ms.saturating_add(self.registry_expiry_grace_ms)
+            let directional_registry_expired = latest_directional_end_ms.is_some_and(|end_ms| {
+                now_ms > end_ms.saturating_add(self.registry_expiry_grace_ms)
+            });
+            let registry_stale = registry_generated_at_ms
+                .map(|generated_at_ms| {
+                    now_ms > generated_at_ms.saturating_add(self.registry_expiry_grace_ms)
                 })
-            {
-                let expired_secs = latest_contract_end_ms
-                    .map(|end_ms| now_ms.saturating_sub(end_ms).div_euclid(1_000))
+                .unwrap_or(true);
+            if self.auto_discovery_enabled && directional_registry_expired && registry_stale {
+                let stale_secs = registry_generated_at_ms
+                    .or(latest_directional_end_ms)
+                    .map(|updated_at_ms| now_ms.saturating_sub(updated_at_ms).div_euclid(1_000))
                     .unwrap_or_default();
                 sections.push(format!(
-                    "状态=采集器停更 合约过期={} 自动换期=失败",
-                    format_remaining_time(Some(expired_secs))
+                    "状态=采集器停更 数据停更={} 自动换期=失败",
+                    format_remaining_time(Some(stale_secs))
                 ));
                 return Some(format!("[Poly] {}", sections.join(" | ")));
             }
@@ -663,19 +667,35 @@ impl PolymarketResearchContextCollector {
     }
 
     fn load_target_assets(&self) -> Vec<crate::config::PolymarketAssetConfig> {
+        self.load_target_assets_with_registry_time().0
+    }
+
+    fn load_target_assets_with_registry_time(
+        &self,
+    ) -> (Vec<crate::config::PolymarketAssetConfig>, Option<i64>) {
         let mut assets = self.static_assets.clone();
         if !self.auto_discovery_enabled {
-            return assets;
+            return (assets, None);
         }
-        match fs::read(&self.resolved_assets_path) {
+        let generated_at_ms = match fs::read(&self.resolved_assets_path) {
             Ok(raw) => match serde_json::from_slice::<ResolvedAssetsSnapshotV1>(&raw) {
-                Ok(snapshot) => merge_assets(&mut assets, snapshot.assets),
-                Err(error) => self.record_failure("resolved_assets_parse", &error.into()),
+                Ok(snapshot) => {
+                    let generated_at_ms = snapshot.generated_at_ms;
+                    merge_assets(&mut assets, snapshot.assets);
+                    Some(generated_at_ms)
+                }
+                Err(error) => {
+                    self.record_failure("resolved_assets_parse", &error.into());
+                    None
+                }
             },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => self.record_failure("resolved_assets_read", &error.into()),
-        }
-        assets
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                self.record_failure("resolved_assets_read", &error.into());
+                None
+            }
+        };
+        (assets, generated_at_ms)
     }
 
     fn record_failure(&self, operation: &str, error: &anyhow::Error) {
@@ -868,8 +888,7 @@ fn format_terminal_horizon(
     let active_assets = assets
         .iter()
         .filter(|asset| {
-            (asset.contract_kind == crate::config::PolymarketContractKind::Directional
-                || asset.supports_direction.is_some())
+            is_directional_asset(asset)
                 && asset.contract_horizon_secs == Some(horizon_secs)
                 && contract_is_active_at(asset, now_ms)
         })
@@ -1084,6 +1103,11 @@ fn merge_assets(
             assets.push(asset);
         }
     }
+}
+
+fn is_directional_asset(asset: &crate::config::PolymarketAssetConfig) -> bool {
+    asset.contract_kind == crate::config::PolymarketContractKind::Directional
+        || asset.supports_direction.is_some()
 }
 
 fn contract_is_active_at(asset: &crate::config::PolymarketAssetConfig, sample_ts_ms: i64) -> bool {

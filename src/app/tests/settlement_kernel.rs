@@ -177,4 +177,13 @@ fn startup_summary_exposes_settlement_modes_wal_health_and_trace_hint() {
     assert!(summary.contains("quarantined=0"));
     assert!(summary.contains("unacked=0"));
     assert!(summary.contains("settlement-trace --id"));
+
+    let quiet = super::super::format_quiet_settlement_startup_summary(&app).unwrap();
+    assert!(quiet.starts_with("[SETTLEMENT] WAL/OK"));
+    assert!(quiet.contains("pending 0"));
+    assert!(quiet.contains("overdue 0"));
+    assert!(quiet.contains("retry 0"));
+    assert!(quiet.contains("lanes LEGACY"));
+    assert!(!quiet.contains("settlement_control_v1.sqlite3"));
+    assert!(!quiet.contains("settlement-trace --id"));
 }

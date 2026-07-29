@@ -1154,3 +1154,66 @@ fn terminal_status_reports_stopped_collector_when_registry_is_exhausted() {
     assert!(!status.contains("状态=等待换期"));
     std::fs::remove_dir_all(root).expect("remove test root");
 }
+
+#[test]
+fn terminal_status_marks_mixed_registry_stopped_when_directional_feed_is_stale() {
+    let root = std::env::temp_dir().join(format!(
+        "polymarket-terminal-mixed-stopped-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    std::fs::create_dir_all(&root).expect("create test root");
+    let resolved_path = root.join("resolved.json");
+    let expired_directional = [
+        ("expired-up", PolymarketSignalDirection::Long),
+        ("expired-down", PolymarketSignalDirection::Short),
+    ]
+    .into_iter()
+    .map(|(asset_id, direction)| PolymarketAssetConfig {
+        asset_id: asset_id.into(),
+        contract_kind: PolymarketContractKind::Directional,
+        supports_direction: Some(direction),
+        contract_horizon_secs: Some(300),
+        contract_start_time_ms: Some(0),
+        contract_end_time_ms: Some(300_000),
+        ..PolymarketAssetConfig::default()
+    });
+    let future_touch = PolymarketAssetConfig {
+        asset_id: "future-touch".into(),
+        contract_kind: PolymarketContractKind::Touch,
+        contract_horizon_secs: Some(900),
+        contract_start_time_ms: Some(0),
+        contract_end_time_ms: Some(900_000),
+        ..PolymarketAssetConfig::default()
+    };
+    std::fs::write(
+        &resolved_path,
+        serde_json::to_vec(&ResolvedAssetsSnapshotV1 {
+            schema_version: "polymarket.assets.v1".into(),
+            generated_at_ms: 0,
+            assets: expired_directional.chain([future_touch]).collect(),
+        })
+        .expect("serialize mixed stale registry"),
+    )
+    .expect("write mixed stale registry");
+
+    let mut config = Config::default();
+    config.polymarket.auto_markets = vec![crate::config::PolymarketAutoMarketConfig {
+        event_slug_prefix: "btc-updown-5m".into(),
+        contract_horizon_secs: 300,
+    }];
+    config.polymarket.resolved_assets_path = resolved_path.to_string_lossy().into_owned();
+    config.polymarket.latest_quotes_path = root.join("missing.json").to_string_lossy().into();
+    config.polymarket.research_context_csv_path =
+        root.join("context.csv").to_string_lossy().into_owned();
+
+    let status = PolymarketResearchContextCollector::new(&config)
+        .format_terminal_status_cn(361_000)
+        .expect("enabled Poly status");
+
+    assert!(status.contains("状态=采集器停更"), "{status}");
+    assert!(status.contains("数据停更="), "{status}");
+    assert!(status.contains("自动换期=失败"), "{status}");
+    assert!(!status.contains("状态=等待换期"), "{status}");
+    std::fs::remove_dir_all(root).expect("remove test root");
+}

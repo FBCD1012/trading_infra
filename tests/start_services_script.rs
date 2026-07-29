@@ -367,6 +367,26 @@ fn start_services_script_links_liquidity_service_to_strategy() {
 }
 
 #[test]
+fn start_services_script_supervises_poly_sidecar_without_parent_duplication() {
+    let script = fs::read_to_string("scripts/start_services.sh")
+        .expect("scripts/start_services.sh should exist");
+
+    assert!(script.contains("POLYMARKET_PID=\"\""));
+    assert!(script.contains("POLYMARKET_REQUIRED=0"));
+    assert!(script.contains("polymarket_research_enabled"));
+    assert!(script.contains("polymarket_assets_configured"));
+    assert!(script.contains("${BTC_ALPHA_PARENT_SESSION:-0}"));
+    assert!(script.contains("\"$BIN_PATH\" polymarket-probability --config \"$CONFIG_PATH\""));
+    assert!(!script.contains("cargo run --quiet -- polymarket-probability"));
+    assert!(script.contains("ui_self_check \"05\" \"POLY FEED\""));
+    assert!(script.contains("is_running \"$POLYMARKET_PID\""));
+    assert!(script.contains("kill \"$POLYMARKET_PID\""));
+    assert!(script.contains("wait \"$POLYMARKET_PID\""));
+    assert!(script.contains("if [[ \"$POLYMARKET_REQUIRED\" == \"1\" ]]"));
+    assert!(script.contains("POLY_CHECK_RESULT=\"BYPASSED\""));
+}
+
+#[test]
 fn clean_research_launcher_scopes_cleanup_and_targets_v3_data() {
     let status = Command::new("bash")
         .args(["-n", "scripts/start_clean_research.sh"])
@@ -1097,7 +1117,8 @@ fn ten_minute_display_only_scores_calibrated_positive_ev_directions() {
 fn default_runtime_startup_hides_internal_sample_reference() {
     let app = fs::read_to_string("src/app.rs").expect("src/app.rs should exist");
 
-    assert!(app.contains("Live={} | Paper={} | Research={}"));
+    assert!(app.contains("[STRATEGY] LIVE {} · PAPER {} · RESEARCH {}"));
+    assert!(!app.contains("策略模式：实时 Alpha"));
     assert!(!app.contains("启动历史种子"));
     assert!(!app.contains("样本参考："));
 }

@@ -107,6 +107,8 @@ BIN_PATH="target/${TARGET_DIR}/trading_system"
 LIQUIDITY_PID=""
 STRATEGY_PID=""
 CACHE_REFRESH_PID=""
+POLYMARKET_PID=""
+POLYMARKET_REQUIRED=0
 FEED_CHECK_STATE="wait"
 FEED_CHECK_RESULT="CHECK"
 ALPHA_CHECK_STATE="wait"
@@ -115,10 +117,33 @@ SETTLEMENT_CHECK_STATE="warming"
 SETTLEMENT_CHECK_RESULT="WARMING"
 TRACE_CHECK_STATE="wait"
 TRACE_CHECK_RESULT="CHECK"
+POLY_CHECK_STATE="bypass"
+POLY_CHECK_RESULT="BYPASSED"
 
 is_running() {
   local pid="$1"
   [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+}
+
+polymarket_research_enabled() {
+  awk '
+    /^polymarket:/ { in_polymarket=1; next }
+    in_polymarket && /^[^[:space:]]/ { exit }
+    in_polymarket && /^[[:space:]]+research_join_enabled:[[:space:]]*true([[:space:]]*(#.*)?)?$/ { enabled=1 }
+    END { exit(enabled ? 0 : 1) }
+  ' "$CONFIG_PATH"
+}
+
+polymarket_assets_configured() {
+  awk '
+    /^polymarket:/ { in_polymarket=1; next }
+    in_polymarket && /^[^[:space:]]/ { exit }
+    in_polymarket && /^[[:space:]]+assets:[[:space:]]*\[[^]]+\]/ { found=1 }
+    in_polymarket && /^[[:space:]]+-?[[:space:]]*asset_id:[[:space:]]*[^[:space:]#]+/ { found=1 }
+    in_polymarket && /^[[:space:]]+-?[[:space:]]*event_slug_prefix:[[:space:]]*[^[:space:]#]+/ { found=1 }
+    in_polymarket && /^[[:space:]]+target_discovery_enabled:[[:space:]]*true([[:space:]]*(#.*)?)?$/ { found=1 }
+    END { exit(found ? 0 : 1) }
+  ' "$CONFIG_PATH"
 }
 
 cleanup() {
@@ -134,6 +159,10 @@ cleanup() {
     echo "[停止] 盘口服务 pid=${LIQUIDITY_PID}"
     kill "$LIQUIDITY_PID" 2>/dev/null || true
   fi
+  if is_running "$POLYMARKET_PID"; then
+    echo "[停止] Poly数据服务 pid=${POLYMARKET_PID}"
+    kill "$POLYMARKET_PID" 2>/dev/null || true
+  fi
   if is_running "$CACHE_REFRESH_PID"; then
     kill "$CACHE_REFRESH_PID" 2>/dev/null || true
   fi
@@ -143,6 +172,9 @@ cleanup() {
   fi
   if [[ -n "$LIQUIDITY_PID" ]]; then
     wait "$LIQUIDITY_PID" 2>/dev/null || true
+  fi
+  if [[ -n "$POLYMARKET_PID" ]]; then
+    wait "$POLYMARKET_PID" 2>/dev/null || true
   fi
   if [[ -n "$CACHE_REFRESH_PID" ]]; then
     wait "$CACHE_REFRESH_PID" 2>/dev/null || true
@@ -544,6 +576,21 @@ fi
 print_existing_module_data
 print_settlement_control_plane
 
+if [[ "${BTC_ALPHA_PARENT_SESSION:-0}" != "1" ]] \
+  && polymarket_research_enabled \
+  && polymarket_assets_configured; then
+  POLYMARKET_REQUIRED=1
+  RUST_LOG="$RUST_LOG" "$BIN_PATH" polymarket-probability --config "$CONFIG_PATH" &
+  POLYMARKET_PID=$!
+  if is_running "$POLYMARKET_PID"; then
+    POLY_CHECK_STATE="live"
+    POLY_CHECK_RESULT="LIVE"
+  else
+    POLY_CHECK_STATE="error"
+    POLY_CHECK_RESULT="FAILED"
+  fi
+fi
+
 STRATEGY_ARGS=(run --config "$CONFIG_PATH" --liquidity-snapshot-url "$LIQUIDITY_SNAPSHOT_URL")
 if [[ "$DRY_RUN" == "1" ]]; then
   STRATEGY_ARGS+=(--dry-run)
@@ -572,6 +619,7 @@ if [[ "${BTC_ALPHA_PARENT_SESSION:-0}" != "1" ]]; then
   ui_self_check "02" "ALPHA CORE" "$ALPHA_CHECK_STATE" "$ALPHA_CHECK_RESULT"
   ui_self_check "03" "SETTLEMENT CORE" "$SETTLEMENT_CHECK_STATE" "$SETTLEMENT_CHECK_RESULT"
   ui_self_check "04" "TRACE SYSTEM" "$TRACE_CHECK_STATE" "$TRACE_CHECK_RESULT"
+  ui_self_check "05" "POLY FEED" "$POLY_CHECK_STATE" "$POLY_CHECK_RESULT"
 fi
 
 ui_status ready "盘口与策略服务运行中"
@@ -589,6 +637,10 @@ while true; do
   if ! is_running "$STRATEGY_PID"; then
     echo "[退出] 策略服务已退出"
     exit_with_process_status "$STRATEGY_PID"
+  fi
+  if [[ "$POLYMARKET_REQUIRED" == "1" ]] && ! is_running "$POLYMARKET_PID"; then
+    echo "[退出] Poly数据服务已退出"
+    exit_with_process_status "$POLYMARKET_PID"
   fi
   sleep 1
 done

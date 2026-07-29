@@ -329,16 +329,74 @@ fn quiet_startup_summary_uses_alpha_layers_without_legacy_seed_or_scan_language(
 
     let text = format_quiet_startup_summary(&app);
 
-    assert!(text.contains("策略模式：实时 Alpha"));
-    assert!(text.contains("Live=R2S-HQ"));
-    assert!(text.contains("Paper=R2S-ST-FAR"));
-    assert!(text.contains("Research=1"));
-    assert!(text.contains("XPA-10M=Research/600s"));
-    assert!(text.contains("TMP-10M=Research/aligned"));
+    assert!(text.starts_with("[STRATEGY]"));
+    assert!(text.contains("LIVE 1"));
+    assert!(text.contains("PAPER 1"));
+    assert!(text.contains("RESEARCH 1"));
+    assert!(text.contains("XPA 10m"));
+    assert!(text.contains("TMP aligned"));
+    assert!(text.contains("POLY 2x5m"));
+    assert!(!text.contains("R2S-ST-FAR"));
+    assert!(!text.contains("策略模式："));
     assert!(!text.contains("启动历史种子"));
     assert!(!text.contains("样本参考"));
     assert!(!text.contains("扫描点"));
     assert!(!text.contains("35K"));
+}
+
+#[test]
+fn quiet_startup_brief_is_four_compact_semantically_colored_lines() {
+    let live_window = LiveWindowState {
+        window_open: 64_000.0,
+        current_price: 64_000.0,
+        window_ret: 0.0,
+        window_cross_count: 0,
+        minute_in_window: 2,
+        last_update: Utc::now(),
+        price_last_update: Utc::now(),
+        price_source: CurrentPriceSource::AggTradeLast,
+        liquidity_last_update: Some(Utc::now()),
+    };
+    let app = test_app_with_live_window(live_window);
+    let lines = [
+        format_quiet_runtime_startup(&app.config),
+        format_quiet_settlement_startup_summary(&app).expect("compact settlement summary"),
+        format_quiet_startup_summary(&app),
+        super::super::runtime::format_quiet_market_startup().to_string(),
+    ];
+
+    for line in &lines {
+        assert!(!line.contains('\n'));
+        assert!(
+            line.chars().count() <= 100,
+            "startup line is too wide: {line}"
+        );
+    }
+    let brief = lines.join("\n");
+    for label in ["[RUNTIME]", "[SETTLEMENT]", "[STRATEGY]", "[MARKET]"] {
+        assert!(brief.contains(label));
+    }
+    for old in [
+        "策略服务启动：",
+        "结算控制面：",
+        "策略模式：",
+        "行情连接已启动：",
+        "settlement-trace --id",
+    ] {
+        assert!(!brief.contains(old), "compact brief retained {old:?}");
+    }
+
+    let styled = style_terminal_pulse(&brief, true);
+    assert!(styled.starts_with("\u{1b}[38;5;65m"));
+    for label in ["[RUNTIME]", "[SETTLEMENT]", "[STRATEGY]", "[MARKET]"] {
+        assert!(styled.contains(&format!("\u{1b}[38;5;40m{label}\u{1b}[38;5;65m")));
+    }
+    for healthy in ["LIQUIDITY LINKED", "WAL/OK", "LIVE ", "STREAMS ARMED"] {
+        assert!(styled.contains(&format!("\u{1b}[1;38;5;48m{healthy}\u{1b}[38;5;65m")));
+    }
+    for white in ["\u{1b}[37m", "\u{1b}[97m", "\u{1b}[38;5;15m"] {
+        assert!(!styled.contains(white));
+    }
 }
 
 #[test]

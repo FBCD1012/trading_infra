@@ -60,7 +60,11 @@ impl App {
             &spot_streams,
         );
         if self.quiet_startup {
-            println!("行情连接已启动：实时 Alpha 评估中");
+            let summary = format_quiet_market_startup();
+            println!(
+                "{}",
+                style_terminal_pulse(&summary, terminal_effects_enabled())
+            );
         } else {
             println!(
                 "[runtime] futures_stream={} spot_stream={} dry_run={} realtime_alpha=true evaluation_interval_ms={} event_window={}m",
@@ -233,6 +237,10 @@ impl App {
         self.observe_liquidity_snapshot(&update.snapshot);
         update.snapshot
     }
+}
+
+pub(super) fn format_quiet_market_startup() -> &'static str {
+    "[MARKET] STREAMS ARMED · REALTIME ALPHA"
 }
 
 pub(super) fn quiet_heartbeat_interval_secs() -> u64 {
