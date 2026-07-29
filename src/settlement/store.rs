@@ -7,7 +7,8 @@ use anyhow::{Context, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use super::{
-    SettlementEvidence, SettlementId, SettlementState, SettlementTaskDraft, SettlementTrade, schema,
+    DeliveryReceipt, SettlementEvidence, SettlementId, SettlementState, SettlementTaskDraft,
+    SettlementTrade, schema,
 };
 use crate::config::SettlementLane;
 
@@ -35,6 +36,15 @@ pub struct StoredSettlementTask {
 pub struct Registration {
     pub inserted: bool,
     pub task: StoredSettlementTask,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredSettlementResult {
+    pub settlement_id: SettlementId,
+    pub result_version: String,
+    pub result_json: serde_json::Value,
+    pub created_at_ms: i64,
+    pub acknowledged_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -266,6 +276,314 @@ impl SqliteSettlementStore {
                 },
             )
             .optional()?)
+    }
+
+    pub fn result(
+        &self,
+        settlement_id: &SettlementId,
+    ) -> anyhow::Result<Option<StoredSettlementResult>> {
+        Ok(self
+            .connection
+            .query_row(
+                "
+                SELECT settlement_id, result_version, result_json,
+                       created_at_ms, acknowledged_at_ms
+                FROM settlement_results
+                WHERE settlement_id = ?1
+                ",
+                [settlement_id.as_str()],
+                result_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn delivery_attempt_count(&self, settlement_id: &SettlementId) -> anyhow::Result<u64> {
+        let count = self.connection.query_row(
+            "
+            SELECT COUNT(*)
+            FROM settlement_delivery_attempts
+            WHERE settlement_id = ?1
+            ",
+            [settlement_id.as_str()],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
+    pub(super) fn tasks_without_result_due(
+        &self,
+        now_ms: i64,
+    ) -> anyhow::Result<Vec<(StoredSettlementTask, SettlementEvidence)>> {
+        let mut statement = self.connection.prepare(
+            "
+            SELECT settlement_id
+            FROM settlement_tasks
+            WHERE (
+                state IN ('resolved', 'invalid_late')
+                OR (state = 'retryable_error' AND next_retry_ts_ms <= ?1)
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM settlement_results
+                WHERE settlement_results.settlement_id = settlement_tasks.settlement_id
+            )
+            ORDER BY target_ts_ms, settlement_id
+            ",
+        )?;
+        let ids = statement
+            .query_map([now_ms], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.into_iter()
+            .map(|value| {
+                let settlement_id = SettlementId::parse(value)?;
+                let task = self
+                    .task(&settlement_id)?
+                    .context("settlement task disappeared while loading resolver work")?;
+                let evidence = self
+                    .evidence(&settlement_id)?
+                    .context("resolved settlement has no evidence")?;
+                Ok((task, evidence))
+            })
+            .collect()
+    }
+
+    pub(super) fn persist_result(
+        &mut self,
+        settlement_id: &SettlementId,
+        result_version: &str,
+        result_json: &serde_json::Value,
+        now_ms: i64,
+    ) -> anyhow::Result<StoredSettlementResult> {
+        let serialized = serde_json::to_string(result_json)?;
+        let transaction = self.connection.transaction()?;
+        let existing = transaction
+            .query_row(
+                "
+                SELECT settlement_id, result_version, result_json,
+                       created_at_ms, acknowledged_at_ms
+                FROM settlement_results
+                WHERE settlement_id = ?1
+                ",
+                [settlement_id.as_str()],
+                result_from_row,
+            )
+            .optional()?;
+        if let Some(existing) = existing {
+            ensure!(
+                existing.result_version == result_version
+                    && serde_json::to_string(&existing.result_json)? == serialized,
+                "conflicting immutable settlement result for {settlement_id}"
+            );
+            transaction.commit()?;
+            return Ok(existing);
+        }
+        transaction.execute(
+            "
+            INSERT INTO settlement_results (
+                settlement_id, result_version, result_json, created_at_ms
+            ) VALUES (?1, ?2, ?3, ?4)
+            ",
+            params![settlement_id.as_str(), result_version, serialized, now_ms],
+        )?;
+        let task = select_task(
+            &transaction,
+            "SELECT * FROM settlement_tasks WHERE settlement_id = ?1",
+            [settlement_id.as_str()],
+        )?
+        .context("settlement task disappeared while storing result")?;
+        insert_trace(
+            &transaction,
+            settlement_id,
+            &task.trace_id,
+            "result_persisted",
+            Some(task.state),
+            Some(task.state),
+            now_ms,
+            &serde_json::json!({"result_version": result_version}),
+        )?;
+        transaction.commit()?;
+        self.result(settlement_id)?
+            .context("persisted settlement result disappeared")
+    }
+
+    pub(super) fn unacknowledged_results_due(
+        &self,
+        now_ms: i64,
+    ) -> anyhow::Result<Vec<(StoredSettlementTask, StoredSettlementResult)>> {
+        let mut statement = self.connection.prepare(
+            "
+            SELECT settlement_tasks.settlement_id
+            FROM settlement_tasks
+            JOIN settlement_results USING (settlement_id)
+            WHERE settlement_results.acknowledged_at_ms IS NULL
+              AND (
+                  settlement_tasks.state IN ('resolved', 'invalid_late')
+                  OR (
+                      settlement_tasks.state = 'retryable_error'
+                      AND settlement_tasks.next_retry_ts_ms <= ?1
+                  )
+              )
+            ORDER BY settlement_results.created_at_ms, settlement_tasks.settlement_id
+            ",
+        )?;
+        let ids = statement
+            .query_map([now_ms], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.into_iter()
+            .map(|value| {
+                let settlement_id = SettlementId::parse(value)?;
+                let task = self
+                    .task(&settlement_id)?
+                    .context("settlement task disappeared while loading delivery work")?;
+                let result = self
+                    .result(&settlement_id)?
+                    .context("settlement result disappeared while loading delivery work")?;
+                Ok((task, result))
+            })
+            .collect()
+    }
+
+    pub(super) fn record_delivery_success(
+        &mut self,
+        settlement_id: &SettlementId,
+        now_ms: i64,
+        receipt: &DeliveryReceipt,
+    ) -> anyhow::Result<()> {
+        let transaction = self.connection.transaction()?;
+        let task = select_task(
+            &transaction,
+            "SELECT * FROM settlement_tasks WHERE settlement_id = ?1",
+            [settlement_id.as_str()],
+        )?
+        .context("settlement task disappeared while acknowledging delivery")?;
+        transaction.execute(
+            "
+            INSERT INTO settlement_delivery_attempts (
+                settlement_id, attempted_at_ms, succeeded, error
+            ) VALUES (?1, ?2, 1, NULL)
+            ",
+            params![settlement_id.as_str(), now_ms],
+        )?;
+        transition_task(
+            &transaction,
+            &task,
+            SettlementState::Delivered,
+            now_ms,
+            "delivered",
+            &serde_json::json!({"already_present": receipt.already_present}),
+        )?;
+        let delivered = StoredSettlementTask {
+            state: SettlementState::Delivered,
+            ..task
+        };
+        transition_task(
+            &transaction,
+            &delivered,
+            SettlementState::Acknowledged,
+            now_ms,
+            "acknowledged",
+            &serde_json::json!({}),
+        )?;
+        transaction.execute(
+            "
+            UPDATE settlement_results
+            SET acknowledged_at_ms = ?1
+            WHERE settlement_id = ?2 AND acknowledged_at_ms IS NULL
+            ",
+            params![now_ms, settlement_id.as_str()],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn record_delivery_failure(
+        &mut self,
+        settlement_id: &SettlementId,
+        now_ms: i64,
+        next_retry_ts_ms: i64,
+        error: &str,
+    ) -> anyhow::Result<()> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "
+            INSERT INTO settlement_delivery_attempts (
+                settlement_id, attempted_at_ms, succeeded, error
+            ) VALUES (?1, ?2, 0, ?3)
+            ",
+            params![settlement_id.as_str(), now_ms, error],
+        )?;
+        record_retryable_error_in_transaction(
+            &transaction,
+            settlement_id,
+            now_ms,
+            next_retry_ts_ms,
+            error,
+            "delivery_retry_scheduled",
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn record_retryable_error(
+        &mut self,
+        settlement_id: &SettlementId,
+        now_ms: i64,
+        next_retry_ts_ms: i64,
+        error: &str,
+        event_type: &str,
+    ) -> anyhow::Result<()> {
+        let transaction = self.connection.transaction()?;
+        record_retryable_error_in_transaction(
+            &transaction,
+            settlement_id,
+            now_ms,
+            next_retry_ts_ms,
+            error,
+            event_type,
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn quarantine(
+        &mut self,
+        settlement_id: &SettlementId,
+        now_ms: i64,
+        reason: &str,
+    ) -> anyhow::Result<()> {
+        let transaction = self.connection.transaction()?;
+        let task = select_task(
+            &transaction,
+            "SELECT * FROM settlement_tasks WHERE settlement_id = ?1",
+            [settlement_id.as_str()],
+        )?
+        .context("settlement task disappeared while quarantining")?;
+        ensure!(
+            task.state.can_transition_to(SettlementState::Quarantined),
+            "cannot quarantine settlement task {} from {}",
+            settlement_id,
+            task.state.as_str()
+        );
+        transaction.execute(
+            "
+            UPDATE settlement_tasks
+            SET state = 'quarantined', last_error = ?1,
+                next_retry_ts_ms = NULL, updated_at_ms = ?2
+            WHERE settlement_id = ?3
+            ",
+            params![reason, now_ms, settlement_id.as_str()],
+        )?;
+        insert_trace(
+            &transaction,
+            settlement_id,
+            &task.trace_id,
+            "quarantined",
+            Some(task.state),
+            Some(SettlementState::Quarantined),
+            now_ms,
+            &serde_json::json!({"reason": reason}),
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     pub(super) fn armed_tasks_at(
@@ -596,6 +914,66 @@ fn trace_from_row(row: &Row<'_>) -> rusqlite::Result<SettlementTraceEvent> {
             Ok(serde_json::from_str(&value)?)
         })?,
     })
+}
+
+fn result_from_row(row: &Row<'_>) -> rusqlite::Result<StoredSettlementResult> {
+    Ok(StoredSettlementResult {
+        settlement_id: parse_sql(row.get::<_, String>("settlement_id")?, SettlementId::parse)?,
+        result_version: row.get("result_version")?,
+        result_json: parse_sql(row.get::<_, String>("result_json")?, |value| {
+            Ok(serde_json::from_str(&value)?)
+        })?,
+        created_at_ms: row.get("created_at_ms")?,
+        acknowledged_at_ms: row.get("acknowledged_at_ms")?,
+    })
+}
+
+fn record_retryable_error_in_transaction(
+    transaction: &Transaction<'_>,
+    settlement_id: &SettlementId,
+    now_ms: i64,
+    next_retry_ts_ms: i64,
+    error: &str,
+    event_type: &str,
+) -> anyhow::Result<()> {
+    let task = select_task(
+        transaction,
+        "SELECT * FROM settlement_tasks WHERE settlement_id = ?1",
+        [settlement_id.as_str()],
+    )?
+    .context("settlement task disappeared while scheduling retry")?;
+    ensure!(
+        task.state == SettlementState::RetryableError
+            || task
+                .state
+                .can_transition_to(SettlementState::RetryableError),
+        "cannot retry settlement task {} from {}",
+        settlement_id,
+        task.state.as_str()
+    );
+    transaction.execute(
+        "
+        UPDATE settlement_tasks
+        SET state = 'retryable_error', retry_count = retry_count + 1,
+            next_retry_ts_ms = ?1, last_error = ?2, updated_at_ms = ?3
+        WHERE settlement_id = ?4
+        ",
+        params![next_retry_ts_ms, error, now_ms, settlement_id.as_str()],
+    )?;
+    insert_trace(
+        transaction,
+        settlement_id,
+        &task.trace_id,
+        event_type,
+        Some(task.state),
+        Some(SettlementState::RetryableError),
+        now_ms,
+        &serde_json::json!({
+            "error": error,
+            "next_retry_ts_ms": next_retry_ts_ms,
+            "retry_count": task.retry_count + 1,
+        }),
+    )
 }
 
 fn parse_sql<T>(
