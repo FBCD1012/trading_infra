@@ -6,7 +6,9 @@ use std::{
 use anyhow::{Context, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
-use super::{SettlementId, SettlementState, SettlementTaskDraft, schema};
+use super::{
+    SettlementEvidence, SettlementId, SettlementState, SettlementTaskDraft, SettlementTrade, schema,
+};
 use crate::config::SettlementLane;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -162,7 +164,8 @@ impl SqliteSettlementStore {
         )?;
         insert_trace(
             &transaction,
-            draft,
+            &draft.settlement_id,
+            &draft.trace_id,
             "registered",
             None,
             Some(SettlementState::Registered),
@@ -183,7 +186,8 @@ impl SqliteSettlementStore {
         )?;
         insert_trace(
             &transaction,
-            draft,
+            &draft.settlement_id,
+            &draft.trace_id,
             "armed",
             Some(SettlementState::Registered),
             Some(SettlementState::Armed),
@@ -241,6 +245,181 @@ impl SqliteSettlementStore {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(events)
     }
+
+    pub fn evidence(
+        &self,
+        settlement_id: &SettlementId,
+    ) -> anyhow::Result<Option<SettlementEvidence>> {
+        Ok(self
+            .connection
+            .query_row(
+                "
+                SELECT evidence_json
+                FROM settlement_evidence
+                WHERE settlement_id = ?1
+                ",
+                [settlement_id.as_str()],
+                |row| {
+                    parse_sql(row.get::<_, String>(0)?, |value| {
+                        Ok(serde_json::from_str(&value)?)
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub(super) fn armed_tasks_at(
+        &self,
+        event_ts_ms: i64,
+    ) -> anyhow::Result<Vec<StoredSettlementTask>> {
+        let mut statement = self.connection.prepare(
+            "
+            SELECT * FROM settlement_tasks
+            WHERE state = 'armed' AND created_at_ms <= ?1
+            ORDER BY target_ts_ms, settlement_id
+            ",
+        )?;
+        let tasks = statement
+            .query_map([event_ts_ms], task_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(tasks)
+    }
+
+    pub(super) fn observe_trade_for_task(
+        &mut self,
+        settlement_id: &SettlementId,
+        trade: &SettlementTrade,
+    ) -> anyhow::Result<Option<SettlementEvidence>> {
+        let transaction = self.connection.transaction()?;
+        let Some(task) = select_task(
+            &transaction,
+            "SELECT * FROM settlement_tasks WHERE settlement_id = ?1",
+            [settlement_id.as_str()],
+        )?
+        else {
+            anyhow::bail!("settlement task {settlement_id} disappeared");
+        };
+        if task.state != SettlementState::Armed || trade.event_ts_ms < task.created_at_ms {
+            transaction.commit()?;
+            return Ok(None);
+        }
+
+        if task.track_extrema {
+            transaction.execute(
+                "
+                UPDATE settlement_price_paths
+                SET
+                    high_price = CASE
+                        WHEN high_price IS NULL OR ?1 > high_price THEN ?1
+                        ELSE high_price
+                    END,
+                    high_ts_ms = CASE
+                        WHEN high_price IS NULL OR ?1 > high_price THEN ?2
+                        ELSE high_ts_ms
+                    END,
+                    low_price = CASE
+                        WHEN low_price IS NULL OR ?1 < low_price THEN ?1
+                        ELSE low_price
+                    END,
+                    low_ts_ms = CASE
+                        WHEN low_price IS NULL OR ?1 < low_price THEN ?2
+                        ELSE low_ts_ms
+                    END
+                WHERE settlement_id = ?3
+                ",
+                params![trade.price, trade.event_ts_ms, settlement_id.as_str()],
+            )?;
+        }
+        if trade.event_ts_ms < task.target_ts_ms {
+            transaction.commit()?;
+            return Ok(None);
+        }
+
+        transition_task(
+            &transaction,
+            &task,
+            SettlementState::Due,
+            trade.event_ts_ms,
+            "due",
+            &serde_json::json!({
+                "aggregate_trade_id": trade.aggregate_trade_id,
+                "actual_ts_ms": trade.event_ts_ms,
+            }),
+        )?;
+        let (high_price, high_ts_ms, low_price, low_ts_ms) = transaction.query_row(
+            "
+            SELECT high_price, high_ts_ms, low_price, low_ts_ms
+            FROM settlement_price_paths
+            WHERE settlement_id = ?1
+            ",
+            [settlement_id.as_str()],
+            |row| {
+                Ok((
+                    row.get::<_, Option<f64>>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<f64>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            },
+        )?;
+        let lag_ms = trade.event_ts_ms.saturating_sub(task.target_ts_ms);
+        let timely = lag_ms <= task.max_lag_ms;
+        let evidence = SettlementEvidence {
+            settlement_id: settlement_id.clone(),
+            aggregate_trade_id: trade.aggregate_trade_id,
+            source: trade.source.clone(),
+            target_ts_ms: task.target_ts_ms,
+            actual_ts_ms: trade.event_ts_ms,
+            price: trade.price,
+            lag_ms,
+            timely,
+            high_price,
+            high_ts_ms,
+            low_price,
+            low_ts_ms,
+        };
+        transaction.execute(
+            "
+            INSERT INTO settlement_evidence (
+                settlement_id, aggregate_trade_id, source, target_ts_ms,
+                actual_ts_ms, price, lag_ms, timely, evidence_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            ",
+            params![
+                settlement_id.as_str(),
+                trade.aggregate_trade_id,
+                trade.source,
+                task.target_ts_ms,
+                trade.event_ts_ms,
+                trade.price,
+                lag_ms,
+                timely,
+                serde_json::to_string(&evidence)?,
+            ],
+        )?;
+        let final_state = if timely {
+            SettlementState::Resolved
+        } else {
+            SettlementState::InvalidLate
+        };
+        transition_task_from(
+            &transaction,
+            &task,
+            SettlementState::Due,
+            final_state,
+            trade.event_ts_ms,
+            final_state.as_str(),
+            &serde_json::json!({
+                "aggregate_trade_id": trade.aggregate_trade_id,
+                "price": trade.price,
+                "source": trade.source,
+                "lag_ms": lag_ms,
+                "timely": timely,
+            }),
+        )?;
+        transaction.commit()?;
+        Ok(Some(evidence))
+    }
 }
 
 fn select_task<P>(
@@ -278,7 +457,8 @@ fn same_registration_contract(
 
 fn insert_trace(
     transaction: &Transaction<'_>,
-    draft: &SettlementTaskDraft,
+    settlement_id: &SettlementId,
+    trace_id: &str,
     event_type: &str,
     from_state: Option<SettlementState>,
     to_state: Option<SettlementState>,
@@ -293,8 +473,8 @@ fn insert_trace(
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
         ",
         params![
-            draft.settlement_id.as_str(),
-            draft.trace_id,
+            settlement_id.as_str(),
+            trace_id,
             event_type,
             from_state.map(SettlementState::as_str),
             to_state.map(SettlementState::as_str),
@@ -303,6 +483,71 @@ fn insert_trace(
         ],
     )?;
     Ok(())
+}
+
+fn transition_task(
+    transaction: &Transaction<'_>,
+    task: &StoredSettlementTask,
+    next_state: SettlementState,
+    event_ts_ms: i64,
+    event_type: &str,
+    detail_json: &serde_json::Value,
+) -> anyhow::Result<()> {
+    transition_task_from(
+        transaction,
+        task,
+        task.state,
+        next_state,
+        event_ts_ms,
+        event_type,
+        detail_json,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transition_task_from(
+    transaction: &Transaction<'_>,
+    task: &StoredSettlementTask,
+    from_state: SettlementState,
+    next_state: SettlementState,
+    event_ts_ms: i64,
+    event_type: &str,
+    detail_json: &serde_json::Value,
+) -> anyhow::Result<()> {
+    ensure!(
+        from_state.can_transition_to(next_state),
+        "invalid settlement transition {} -> {}",
+        from_state.as_str(),
+        next_state.as_str()
+    );
+    let updated = transaction.execute(
+        "
+        UPDATE settlement_tasks
+        SET state = ?1, updated_at_ms = ?2
+        WHERE settlement_id = ?3 AND state = ?4
+        ",
+        params![
+            next_state.as_str(),
+            event_ts_ms,
+            task.settlement_id.as_str(),
+            from_state.as_str(),
+        ],
+    )?;
+    ensure!(
+        updated == 1,
+        "settlement task {} changed concurrently",
+        task.settlement_id
+    );
+    insert_trace(
+        transaction,
+        &task.settlement_id,
+        &task.trace_id,
+        event_type,
+        Some(from_state),
+        Some(next_state),
+        event_ts_ms,
+        detail_json,
+    )
 }
 
 fn task_from_row(row: &Row<'_>) -> rusqlite::Result<StoredSettlementTask> {
