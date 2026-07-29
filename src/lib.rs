@@ -19,6 +19,7 @@ pub mod replay;
 pub mod research;
 pub mod risk_report;
 pub mod ruleset;
+pub mod settlement;
 pub mod slo;
 pub mod state;
 pub mod storage;

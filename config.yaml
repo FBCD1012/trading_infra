@@ -179,6 +179,18 @@ storage:
   max_file_bytes: 268435456
   max_archives: 4
   research_budget_bytes: 8589934592
+settlement:
+  database_path: logs/settlement_control_v1.sqlite3
+  busy_timeout_ms: 5000
+  delivery_retry_base_ms: 100
+  delivery_retry_max_ms: 30000
+  lanes:
+    ten_minute_pricing: legacy
+    poly_two_leg: legacy
+    cross_market_probability: legacy
+    alpha_context: legacy
+    alpha_paper: legacy
+    microstructure: legacy
 microstructure_samples:
   enabled: true
   interval_secs: 5

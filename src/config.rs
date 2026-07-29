@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 mod alert;
 mod polymarket;
 mod research;
+mod settlement;
 mod strategy;
 
 pub use alert::{AlertConfig, HealthConfig};
@@ -21,6 +22,7 @@ pub use research::{
     TenMinuteCandidateMiningConfig, TenMinuteCandidateRejectionConfig,
     TenMinuteCandidateThresholdConfig, TenMinutePricingResearchConfig,
 };
+pub use settlement::{SettlementConfig, SettlementLane, SettlementLaneMode, SettlementLaneModes};
 pub use strategy::{
     AlphaConfig, AlphaRuleOverrideConfig, AlphaRuleStage, AtrConfig, CandleQualityConfig,
     EmaConfig, EventWindowConfig, FakeoutConfig, KlineStructureConfig, LiquidityConfig,
@@ -89,6 +91,8 @@ pub struct Config {
     pub ten_minute_candidate_mining: TenMinuteCandidateMiningConfig,
     #[serde(default)]
     pub microstructure_freeze: MicrostructureFreezeConfig,
+    #[serde(default)]
+    pub settlement: SettlementConfig,
     pub liquidity: LiquidityConfig,
     pub health: HealthConfig,
     pub alert: AlertConfig,
@@ -179,6 +183,7 @@ impl Default for Config {
             poly_two_leg_research: PolyTwoLegResearchConfig::default(),
             ten_minute_candidate_mining: TenMinuteCandidateMiningConfig::default(),
             microstructure_freeze: MicrostructureFreezeConfig::default(),
+            settlement: SettlementConfig::default(),
             liquidity: LiquidityConfig {
                 depth_speed: "100ms".into(),
                 max_signal_latency_ms: 2_000,
