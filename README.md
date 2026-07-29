@@ -705,6 +705,34 @@ alpha:
 Alpha 命中时，独立的 `alpha_event_tape` 观察器会记录信号前后盘口路径；它只做研究落盘，
 不参与策略评分、纸面登记或开仓判断。
 
+## 归档旧代并重新积累全部研究数据
+
+旧结算口径的数据不能继续参与新一代研究时，先预览将被归档的正式研究文件：
+
+```bash
+bash scripts/start_fresh_all_research.sh --plan-only
+```
+
+确认清单后，用一个命令归档旧代并启动新的完整研究会话：
+
+```bash
+bash scripts/start_fresh_all_research.sh
+```
+
+这个入口会先确认本项目没有仍在写数据的服务，再把十分钟定价、Poly 两腿、跨市场概率、
+Alpha context、Alpha paper、microstructure、统一结算数据库及其模型/状态/报告逐文件移动到
+`artifacts/runtime_resets/fresh_research/<run_id>/files/`。它不会清空或截断旧文件；归档目录中
+同时保留原始文件、`manifest.json`、`archive-event.json`、经过复验的
+`research-generation.tar.gz` 及其 SHA-256。任何一步失败都会把已经移动的源文件放回原位。
+
+原始行情、Polymarket 原始 tape、replay、decisions、流动性健康/就绪、SLO、风险与审计来源
+不会进入这一代归档。验证成功后才会启动十分钟模型和其余全部研究管道；按 `Ctrl-C` 停止
+整场会话。只想完成归档而暂不启动时使用：
+
+```bash
+bash scripts/start_fresh_all_research.sh --archive-only
+```
+
 ## Alpha 治理与复盘工具
 
 新增策略不要只看几笔高光。先用纸面 CSV 做风险报告，再跑治理评估：

@@ -425,6 +425,37 @@ fn all_strategy_research_launcher_runs_orderbook_alpha_and_forward_edge_watchers
 }
 
 #[test]
+fn fresh_all_research_archives_before_starting_every_pipeline() {
+    let path = "scripts/start_fresh_all_research.sh";
+    let status = Command::new("bash")
+        .args(["-n", path])
+        .status()
+        .expect("fresh all-research launcher should parse");
+    assert!(status.success());
+
+    let script = fs::read_to_string(path).expect("fresh all-research launcher should exist");
+    for option in ["--config", "--bind", "--plan-only", "--archive-only"] {
+        assert!(script.contains(option), "missing public option {option}");
+    }
+    let archive_index = script
+        .find("python3 scripts/archive_fresh_research.py")
+        .expect("archiver invocation should exist");
+    let start_index = script
+        .find("exec bash scripts/start_all_strategy_research.sh")
+        .expect("all-strategy handoff should exist");
+    assert!(archive_index < start_index);
+    assert!(script.contains("--root \"$ROOT_DIR\""));
+    assert!(script.contains("--config \"$CONFIG_PATH\""));
+    assert!(script.contains("--archive-root \"$ARCHIVE_ROOT\""));
+    assert!(script.contains("CONFIG_PATH=\"$CONFIG_PATH\" BIND_ADDR=\"$BIND_ADDR\""));
+    assert!(script.contains("if [[ \"$PLAN_ONLY\" == \"1\" ]]"));
+    assert!(script.contains("if [[ \"$ARCHIVE_ONLY\" == \"1\" ]]"));
+    assert!(!script.contains("rm "));
+    assert!(!script.contains("mv "));
+    assert!(!script.contains(": >"));
+}
+
+#[test]
 fn start_services_script_links_liquidity_service_to_strategy() {
     let script = fs::read_to_string("scripts/start_services.sh")
         .expect("scripts/start_services.sh should exist");
