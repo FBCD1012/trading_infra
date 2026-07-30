@@ -69,5 +69,5 @@ pub use types::{
 pub use window_event::{
     ALPHA_WINDOW_MS, AlphaTriggerKey, AlphaTriggerRelation, AlphaWindowEvent,
     AlphaWindowEventTracker, AlphaWindowObservation, AlphaWindowTrigger, StagedAlphaCandidate,
-    aligned_window_end_ms, aligned_window_start_ms, alpha_window_event_id,
+    aligned_window_end_ms, aligned_window_start_ms, alpha_trigger_id, alpha_window_event_id,
 };

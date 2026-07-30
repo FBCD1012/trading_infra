@@ -19,11 +19,15 @@ use super::{
     paper_registration::{alpha_paper_registration_blockers, alpha_startup_warmup_blockers},
 };
 use crate::{
-    alpha::{AlphaDecision, AlphaExpectancyGrade, select_best_alpha_decision_for_stage},
+    alpha::{
+        AlphaDecision, AlphaExpectancyGrade, AlphaTriggerKey, aligned_window_end_ms,
+        aligned_window_start_ms, alpha_trigger_id, alpha_window_event_id,
+        select_best_alpha_decision,
+    },
     config::AlphaRuleStage,
     event_contract::{
-        EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_MINUTES, SETTLEMENT_HORIZON_SECS,
-        SETTLEMENT_PRICE_PROTOCOL, directional_outcome,
+        EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_MINUTES, SETTLEMENT_PRICE_PROTOCOL,
+        directional_outcome,
     },
     storage::{StorageRetention, rotate_compressed_if_needed},
     types::{DataHealth, MarketDecision, MarketDirection},
@@ -422,6 +426,10 @@ impl App {
     ) {
         let live_alpha_selected = decision.alpha_decision.as_ref().is_some_and(|alpha| {
             self.config.alpha.stage_for_rule_id(alpha.signal.rule_id) == Some(AlphaRuleStage::Live)
+                && decision.alpha_triggered_now.iter().any(|trigger| {
+                    trigger.rule_id == alpha.signal.rule_id
+                        && trigger.direction == alpha.signal.direction
+                })
         });
         if live_alpha_selected && self.register_alpha_paper_sample(decision) {
             self.alpha_event_tape.on_alpha_signal(decision);
@@ -436,21 +444,34 @@ impl App {
         } else {
             self.live_window.current_price
         };
-        let Some(paper_alpha) = select_best_alpha_decision_for_stage(
-            &self.config,
-            AlphaRuleStage::Paper,
-            &decision.alpha_candidates,
-            snapshot,
-            current_price,
-            alpha_health == DataHealth::Ready,
-            strategy_blockers,
-        ) else {
-            return;
-        };
-        let mut paper_decision = decision.clone();
-        paper_decision.alpha_decision = Some(paper_alpha);
-        if self.register_alpha_paper_sample(&paper_decision) {
-            self.alpha_event_tape.on_alpha_signal(&paper_decision);
+        let triggered_paper_candidates = decision
+            .alpha_triggered_now
+            .iter()
+            .filter(|trigger| trigger.stage == AlphaRuleStage::Paper)
+            .filter_map(|trigger| {
+                decision.alpha_candidates.iter().find(|candidate| {
+                    candidate.rule_id == trigger.rule_id
+                        && candidate.direction == trigger.direction
+                        && candidate.matched
+                })
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for candidate in triggered_paper_candidates {
+            let Some(paper_alpha) = select_best_alpha_decision(
+                std::slice::from_ref(&candidate),
+                snapshot,
+                current_price,
+                alpha_health == DataHealth::Ready,
+                strategy_blockers,
+            ) else {
+                continue;
+            };
+            let mut paper_decision = decision.clone();
+            paper_decision.alpha_decision = Some(paper_alpha);
+            if self.register_alpha_paper_sample(&paper_decision) {
+                self.alpha_event_tape.on_alpha_signal(&paper_decision);
+            }
         }
     }
 
@@ -458,29 +479,24 @@ impl App {
         let Some(alpha) = decision.alpha_decision.as_ref() else {
             return false;
         };
-        let entry_price = decision
-            .liquidity_context
-            .as_ref()
-            .map(|snapshot| snapshot.snapshot.liquidity_map.current_price)
-            .filter(|price| *price > 0.0)
+        let event_trigger = decision.alpha_window_event.as_ref().and_then(|event| {
+            event.triggers.get(&AlphaTriggerKey::new(
+                alpha.signal.rule_id,
+                alpha.signal.direction,
+            ))
+        });
+        let entry_price = event_trigger
+            .map(|trigger| trigger.entry_price)
+            .or_else(|| {
+                decision
+                    .liquidity_context
+                    .as_ref()
+                    .map(|snapshot| snapshot.snapshot.liquidity_map.current_price)
+                    .filter(|price| *price > 0.0)
+            })
             .unwrap_or(self.live_window.current_price);
         if entry_price <= 0.0 {
             warn!("skip alpha paper sample because entry price is invalid: {entry_price}");
-            return false;
-        }
-        if let Some(active_sample) = self
-            .pending_alpha_paper_settlements
-            .iter()
-            .chain(self.alpha_paper_kernel_registrations.iter())
-            .find(|sample| {
-                sample.alpha_label == alpha.signal.rule_label
-                    && sample.direction == alpha.signal.direction
-            })
-        {
-            debug!(
-                "skip continued alpha {} {:?}; active entry={:.2}",
-                alpha.signal.rule_label, alpha.signal.direction, active_sample.entry_price
-            );
             return false;
         }
         let mut registration_blockers = alpha_startup_warmup_blockers(
@@ -501,27 +517,39 @@ impl App {
             return false;
         }
 
-        let (signal_ts, entry_price_source) = decision
+        let snapshot_signal_ts = decision
             .liquidity_context
             .as_ref()
-            .map(|snapshot| {
-                (
-                    snapshot.generated_at.timestamp_millis(),
-                    format!("{:?}", snapshot.snapshot.liquidity_map.current_price_source),
-                )
-            })
+            .map(|snapshot| snapshot.generated_at.timestamp_millis())
+            .unwrap_or_else(|| self.live_window.price_last_update.timestamp_millis());
+        let signal_ts = event_trigger
+            .map(|trigger| trigger.triggered_at_ms)
+            .unwrap_or(snapshot_signal_ts);
+        let entry_price_source = decision
+            .liquidity_context
+            .as_ref()
+            .map(|snapshot| format!("{:?}", snapshot.snapshot.liquidity_map.current_price_source))
+            .unwrap_or_else(|| format!("{:?}", self.live_window.price_source));
+        let window_start_ms = decision
+            .alpha_window_event
+            .as_ref()
+            .map(|event| event.window_start_ms)
+            .unwrap_or_else(|| aligned_window_start_ms(signal_ts));
+        let event_id = decision
+            .alpha_window_event
+            .as_ref()
+            .map(|event| event.event_id.clone())
+            .unwrap_or_else(|| alpha_window_event_id(&self.config.futures_pair, window_start_ms));
+        let signal_id = event_trigger
+            .map(|trigger| trigger.trigger_id.clone())
             .unwrap_or_else(|| {
-                (
-                    self.live_window.price_last_update.timestamp_millis(),
-                    format!("{:?}", self.live_window.price_source),
-                )
+                alpha_trigger_id(&event_id, alpha.signal.rule_id, alpha.signal.direction)
             });
-        let signal_id = format!(
-            "{}:{}:{}",
-            signal_ts,
-            alpha.signal.rule_label,
-            cn_direction(alpha.signal.direction)
-        );
+        let settle_due_ts = decision
+            .alpha_window_event
+            .as_ref()
+            .map(|event| event.window_end_ms)
+            .unwrap_or_else(|| aligned_window_end_ms(signal_ts));
         if self
             .pending_alpha_paper_settlements
             .iter()
@@ -570,10 +598,7 @@ impl App {
             signal_id,
             settlement_price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_string(),
             signal_ts,
-            settle_due_ts: signal_ts
-                + i64::try_from(SETTLEMENT_HORIZON_SECS)
-                    .unwrap_or(i64::MAX)
-                    .saturating_mul(1_000),
+            settle_due_ts,
             alpha_label: alpha.signal.rule_label.clone(),
             direction: alpha.signal.direction,
             grade: alpha.signal.expectancy_grade,

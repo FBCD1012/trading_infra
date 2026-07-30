@@ -193,7 +193,7 @@ impl AlphaWindowEventTracker {
                 continue;
             }
             let trigger = AlphaWindowTrigger {
-                trigger_id: format!("{event_id}:{}", key.encoded()),
+                trigger_id: alpha_trigger_id(&event_id, candidate.rule_id, candidate.direction),
                 rule_id: candidate.rule_id,
                 rule_label: candidate.rule_label.clone(),
                 stage: staged.stage,
@@ -236,6 +236,17 @@ pub fn aligned_window_end_ms(observed_at_ms: i64) -> i64 {
 
 pub fn alpha_window_event_id(symbol: &str, window_start_ms: i64) -> String {
     format!("{symbol}:{window_start_ms}")
+}
+
+pub fn alpha_trigger_id(
+    event_id: &str,
+    rule_id: AlphaRuleId,
+    direction: MarketDirection,
+) -> String {
+    format!(
+        "{event_id}:{}",
+        AlphaTriggerKey::new(rule_id, direction).encoded()
+    )
 }
 
 fn relation_for(directions: impl Iterator<Item = MarketDirection>) -> AlphaTriggerRelation {

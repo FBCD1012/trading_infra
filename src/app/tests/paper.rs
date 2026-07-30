@@ -5,17 +5,22 @@ use crate::app::paper_settlement::{
     task_draft,
 };
 use crate::{
+    alpha::{AlphaCandidate, AlphaExpectancyGrade, AlphaRuleId, aligned_window_start_ms},
     config::{SettlementLane, SettlementLaneMode},
+    liquidity::domain::types::{PriceVolumeRelation, TradeFlowSummary, TradeWindowFlow},
     settlement::{SettlementAdapter, SettlementEvidence, SettlementId, StoredSettlementResult},
+    types::CvdTrend,
 };
 
 fn paper_evidence(
     signal_id: &str,
+    signal_ts_ms: i64,
     target_ts_ms: i64,
     price: f64,
     actual_ts_ms: i64,
     timely: bool,
 ) -> SettlementEvidence {
+    let horizon_ms = target_ts_ms.saturating_sub(signal_ts_ms).max(3);
     SettlementEvidence {
         settlement_id: SettlementId::new(SettlementLane::AlphaPaper, signal_id).unwrap(),
         aggregate_trade_id: 99,
@@ -26,10 +31,139 @@ fn paper_evidence(
         lag_ms: actual_ts_ms.saturating_sub(target_ts_ms),
         timely,
         high_price: Some(64_100.0),
-        high_ts_ms: Some(target_ts_ms - 480_000),
+        high_ts_ms: Some(signal_ts_ms + horizon_ms / 3),
         low_price: Some(63_900.0),
-        low_ts_ms: Some(target_ts_ms - 540_000),
+        low_ts_ms: Some(signal_ts_ms + horizon_ms * 2 / 3),
     }
+}
+
+fn matched_paper_candidate(rule_id: AlphaRuleId, direction: MarketDirection) -> AlphaCandidate {
+    AlphaCandidate {
+        rule_id,
+        rule_label: rule_id.label().to_string(),
+        direction,
+        matched: true,
+        score: 88,
+        expectancy_grade: AlphaExpectancyGrade::A,
+        win_rate: 0.61,
+        expectancy_r: 0.2,
+        min_liquidity_score: 60,
+        reasons: vec!["paper trigger test".to_string()],
+        blockers: Vec::new(),
+    }
+}
+
+fn long_confirming_snapshot(
+    generated_at: chrono::DateTime<Utc>,
+    price: f64,
+) -> LiquidityApiSnapshotV1 {
+    let mut snapshot = high_confidence_liquidity_snapshot_with_entry_at(price);
+    snapshot.generated_at = generated_at;
+    snapshot.snapshot.market_clock.emitted_at = generated_at;
+    let trade_flow = TradeFlowSummary {
+        price_change_10s_bps: Some(3.0),
+        price_change_60s_bps: Some(8.0),
+        window_10s: TradeWindowFlow {
+            aggressive_buy_qty: 20.0,
+            aggressive_sell_qty: 10.0,
+            net_qty: 10.0,
+        },
+        window_60s: TradeWindowFlow {
+            aggressive_buy_qty: 120.0,
+            aggressive_sell_qty: 60.0,
+            net_qty: 60.0,
+        },
+        cvd_delta_10s: 10.0,
+        cvd_delta_60s: 60.0,
+        cvd_trend: CvdTrend::Up,
+        price_volume_relation: PriceVolumeRelation::Consistent,
+        flow_windows: Vec::new(),
+        flow_decay_score: 0.0,
+        multi_window_flow_state: Default::default(),
+    };
+    for monitor in [
+        snapshot.snapshot.monitor.as_mut(),
+        snapshot.snapshot.liquidity_map.monitor.as_mut(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        monitor.depth_pressure = DepthPressure::BuyStrengthening;
+        monitor.trade_flow = Some(trade_flow.clone());
+    }
+    snapshot
+}
+
+#[test]
+fn configured_paper_registration_keeps_all_simultaneous_valid_triggers() {
+    let now = Utc::now();
+    let mut app = test_app_with_live_window(live_window_at(100.0));
+    app.live_window.liquidity_last_update = Some(now);
+    app.config.alpha.live.clear();
+    app.config.alpha.paper = vec![
+        AlphaRuleId::R2lHqPbDeep.label().to_string(),
+        AlphaRuleId::R2lPbDeep.label().to_string(),
+    ];
+    let mut decision = b_grade_decision();
+    decision.ts = now.timestamp_millis();
+    decision.liquidity_context = Some(long_confirming_snapshot(now, 100.0));
+    decision.alpha_candidates = vec![
+        matched_paper_candidate(AlphaRuleId::R2lHqPbDeep, MarketDirection::Long),
+        matched_paper_candidate(AlphaRuleId::R2lPbDeep, MarketDirection::Long),
+    ];
+    app.observe_alpha_window_event(&mut decision);
+
+    app.register_configured_alpha_paper_samples(&decision, DataHealth::Ready, &[]);
+
+    assert_eq!(decision.alpha_triggered_now.len(), 2);
+    assert_eq!(app.pending_alpha_paper_settlements.len(), 2);
+    let labels = app
+        .pending_alpha_paper_settlements
+        .iter()
+        .map(|sample| sample.alpha_label.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        labels,
+        std::collections::BTreeSet::from([
+            AlphaRuleId::R2lHqPbDeep.label(),
+            AlphaRuleId::R2lPbDeep.label(),
+        ])
+    );
+}
+
+#[test]
+fn paper_registration_uses_trigger_identity_and_aligned_window_end() {
+    let now_ms = Utc::now().timestamp_millis();
+    let signal_ts = aligned_window_start_ms(now_ms) + 279_000;
+    let signal_time = Utc
+        .timestamp_millis_opt(signal_ts)
+        .single()
+        .expect("valid signal time");
+    let mut app = test_app_with_live_window(live_window_at(100.0));
+    app.live_window.price_last_update = Utc::now();
+    app.live_window.liquidity_last_update = Some(Utc::now());
+    app.config.alpha.live.clear();
+    app.config.alpha.paper = vec![AlphaRuleId::R2lHqPbDeep.label().to_string()];
+    let mut decision = b_grade_decision();
+    decision.ts = signal_ts;
+    decision.liquidity_context = Some(long_confirming_snapshot(signal_time, 100.0));
+    decision.alpha_candidates = vec![matched_paper_candidate(
+        AlphaRuleId::R2lHqPbDeep,
+        MarketDirection::Long,
+    )];
+    decision.alpha_decision = Some(test_alpha_decision(MarketDirection::Long, true, Vec::new()));
+    app.observe_alpha_window_event(&mut decision);
+
+    assert!(app.register_alpha_paper_sample(&decision));
+
+    let sample = &app.pending_alpha_paper_settlements[0];
+    let trigger = &decision.alpha_triggered_now[0];
+    assert_eq!(sample.signal_id, trigger.trigger_id);
+    assert_eq!(sample.signal_ts, signal_ts);
+    assert_eq!(
+        sample.settle_due_ts,
+        aligned_window_start_ms(signal_ts) + 600_000
+    );
 }
 
 #[test]
@@ -75,6 +209,7 @@ fn paper_kernel_result_preserves_payoff_excursion_loss_and_cumulative_fields() {
     let sample = app.pending_alpha_paper_settlements[0].clone();
     let evidence = paper_evidence(
         &sample.signal_id,
+        sample.signal_ts,
         sample.settle_due_ts,
         63_950.0,
         sample.settle_due_ts + 500,
@@ -89,8 +224,9 @@ fn paper_kernel_result_preserves_payoff_excursion_loss_and_cumulative_fields() {
     assert_eq!(row.win, Some(true));
     assert!((row.mfe_bps - 15.625).abs() < 1e-9);
     assert!((row.mae_bps + 15.625).abs() < 1e-9);
-    assert_eq!(row.time_to_mfe_sec, Some(60));
-    assert_eq!(row.time_to_mae_sec, Some(120));
+    let horizon_ms = sample.settle_due_ts - sample.signal_ts;
+    assert_eq!(row.time_to_mfe_sec, Some((horizon_ms * 2 / 3) / 1_000));
+    assert_eq!(row.time_to_mae_sec, Some((horizon_ms / 3) / 1_000));
     assert_eq!(row.cumulative_samples, 19);
     assert_eq!(row.cumulative_wins, 10);
     assert_eq!(row.cumulative_win_rate, 10.0 / 19.0);
@@ -105,6 +241,7 @@ fn paper_kernel_result_preserves_payoff_excursion_loss_and_cumulative_fields() {
         &sample,
         &paper_evidence(
             &sample.signal_id,
+            sample.signal_ts,
             sample.settle_due_ts,
             sample.entry_price,
             sample.settle_due_ts + 500,
@@ -130,6 +267,7 @@ fn paper_kernel_late_result_is_invalid_and_does_not_increment_totals() {
     let sample = app.pending_alpha_paper_settlements[0].clone();
     let evidence = paper_evidence(
         &sample.signal_id,
+        sample.signal_ts,
         sample.settle_due_ts,
         64_100.0,
         sample.settle_due_ts + 6_000,
@@ -165,6 +303,7 @@ fn paper_kernel_delivery_is_shadow_safe_retryable_and_restart_idempotent() {
         &sample,
         &paper_evidence(
             &sample.signal_id,
+            sample.signal_ts,
             sample.settle_due_ts,
             63_950.0,
             sample.settle_due_ts + 500,
@@ -230,6 +369,7 @@ fn paper_kernel_delivery_is_shadow_safe_retryable_and_restart_idempotent() {
         &second_sample,
         &paper_evidence(
             &second_sample.signal_id,
+            second_sample.signal_ts,
             second_sample.settle_due_ts,
             63_900.0,
             second_sample.settle_due_ts + 500,
@@ -583,8 +723,9 @@ fn alpha_paper_registration_requires_confirmed_liquidity_without_legacy_35k_hard
 }
 
 #[test]
-fn alpha_paper_registration_locks_same_rule_direction_until_settlement() {
+fn alpha_paper_registration_deduplicates_same_window_but_allows_next_window() {
     let now = Utc::now();
+    let window_start_ms = aligned_window_start_ms(now.timestamp_millis());
     let live_window = LiveWindowState {
         window_open: 64_000.0,
         current_price: 64_000.0,
@@ -597,23 +738,50 @@ fn alpha_paper_registration_locks_same_rule_direction_until_settlement() {
         liquidity_last_update: Some(now),
     };
     let mut app = test_app_with_live_window(live_window);
+    app.config.alpha.live = vec![AlphaRuleId::R2sHq.label().to_string()];
     let mut decision = b_grade_decision();
     decision.alpha_decision = Some(test_alpha_decision(
         MarketDirection::Short,
         true,
         Vec::new(),
     ));
+    decision.ts = window_start_ms + 120_000;
+    decision.alpha_candidates = vec![matched_paper_candidate(
+        AlphaRuleId::R2sHq,
+        MarketDirection::Short,
+    )];
     decision.features.kline_structure.position_in_range = Some(0.40);
+    app.observe_alpha_window_event(&mut decision);
 
-    app.register_alpha_paper_sample(&decision);
+    assert!(app.register_alpha_paper_sample(&decision));
 
     app.live_window.current_price = 63_920.0;
-    app.live_window.price_last_update = now + chrono::Duration::minutes(1);
-    app.live_window.liquidity_last_update = Some(app.live_window.price_last_update);
-    app.register_alpha_paper_sample(&decision);
+    app.live_window.price_last_update = Utc::now();
+    app.live_window.liquidity_last_update = Some(Utc::now());
+    assert!(!app.register_alpha_paper_sample(&decision));
 
     assert_eq!(app.pending_alpha_paper_settlements.len(), 1);
     assert_eq!(app.pending_alpha_paper_settlements[0].entry_price, 64_000.0);
+
+    let mut next_window = decision.clone();
+    next_window.ts = window_start_ms + 600_000;
+    next_window.alpha_window_event = None;
+    next_window.alpha_triggered_now.clear();
+    app.observe_alpha_window_event(&mut next_window);
+
+    assert_eq!(next_window.alpha_triggered_now.len(), 1);
+    let blockers = alpha_paper_registration_blockers(&next_window, &app.live_window);
+    assert!(blockers.is_empty(), "{blockers:?}");
+    assert!(
+        app.register_alpha_paper_sample(&next_window),
+        "next trigger id={}",
+        next_window.alpha_triggered_now[0].trigger_id
+    );
+    assert_eq!(app.pending_alpha_paper_settlements.len(), 2);
+    assert_ne!(
+        app.pending_alpha_paper_settlements[0].signal_id,
+        app.pending_alpha_paper_settlements[1].signal_id
+    );
 }
 
 #[test]
@@ -695,7 +863,10 @@ fn alpha_paper_pending_settlements_survive_restart_until_due_settlement() {
     restarted_app.config.alert.alpha_paper_settlement_csv_path = path.to_string_lossy().to_string();
     restarted_app.pending_alpha_paper_settlements = restored;
     restarted_app.live_window.current_price = 63_900.0;
-    restarted_app.live_window.price_last_update = now + chrono::Duration::minutes(10);
+    restarted_app.live_window.price_last_update = Utc
+        .timestamp_millis_opt(restarted_app.pending_alpha_paper_settlements[0].settle_due_ts + 500)
+        .single()
+        .expect("valid settlement timestamp");
     restarted_app
         .settle_due_alpha_paper_samples()
         .expect("settle pending paper sample after restart");
@@ -791,25 +962,37 @@ fn alpha_paper_settlement_records_mfe_mae_from_price_path() {
 
     assert!(app.register_alpha_paper_sample(&decision));
     let kernel_sample = app.pending_alpha_paper_settlements[0].clone();
+    let horizon_ms = kernel_sample.settle_due_ts - kernel_sample.signal_ts;
+    let favorable_ts = kernel_sample.signal_ts + horizon_ms / 3;
+    let adverse_ts = kernel_sample.signal_ts + horizon_ms * 2 / 3;
 
     app.live_window.current_price = 63_900.0;
-    app.live_window.price_last_update = now + chrono::Duration::minutes(1);
+    app.live_window.price_last_update = Utc
+        .timestamp_millis_opt(favorable_ts)
+        .single()
+        .expect("valid favorable timestamp");
     app.settle_due_alpha_paper_samples()
         .expect("update favorable excursion before due");
 
     app.live_window.current_price = 64_100.0;
-    app.live_window.price_last_update = now + chrono::Duration::minutes(2);
+    app.live_window.price_last_update = Utc
+        .timestamp_millis_opt(adverse_ts)
+        .single()
+        .expect("valid adverse timestamp");
     app.settle_due_alpha_paper_samples()
         .expect("update adverse excursion before due");
 
     app.live_window.current_price = 63_950.0;
-    app.live_window.price_last_update = now + chrono::Duration::minutes(10);
+    app.live_window.price_last_update = Utc
+        .timestamp_millis_opt(kernel_sample.settle_due_ts + 500)
+        .single()
+        .expect("valid settlement timestamp");
     app.settle_due_alpha_paper_samples()
         .expect("settle due paper sample");
 
     let contents = std::fs::read_to_string(&path).expect("settlement csv");
     let legacy_fields = crate::storage::csv::parse_line(contents.lines().nth(1).unwrap());
-    let actual_ts_ms = (now + chrono::Duration::minutes(10)).timestamp_millis();
+    let actual_ts_ms = kernel_sample.settle_due_ts + 500;
     let evidence = SettlementEvidence {
         settlement_id: SettlementId::new(SettlementLane::AlphaPaper, &kernel_sample.signal_id)
             .unwrap(),
@@ -823,9 +1006,9 @@ fn alpha_paper_settlement_records_mfe_mae_from_price_path() {
             .max(0),
         timely: true,
         high_price: Some(64_100.0),
-        high_ts_ms: Some((now + chrono::Duration::minutes(2)).timestamp_millis()),
+        high_ts_ms: Some(adverse_ts),
         low_price: Some(63_900.0),
-        low_ts_ms: Some((now + chrono::Duration::minutes(1)).timestamp_millis()),
+        low_ts_ms: Some(favorable_ts),
     };
     let resolved = resolve_alpha_paper_payload(
         &kernel_sample,
@@ -837,7 +1020,11 @@ fn alpha_paper_settlement_records_mfe_mae_from_price_path() {
     assert_eq!(legacy_fields, alpha_paper_settlement_fields(&kernel_row));
     assert!(contents.contains(",63900.00,64100.00,"));
     assert!(contents.contains(",15.6250,-15.6250,"));
-    assert!(contents.contains(",60,120,"));
+    assert!(contents.contains(&format!(
+        ",{},{},",
+        (favorable_ts - kernel_sample.signal_ts) / 1_000,
+        (adverse_ts - kernel_sample.signal_ts) / 1_000
+    )));
     assert!(contents.contains(",WIN,0.800000,true,"));
     assert!(
         !contents
