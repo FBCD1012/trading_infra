@@ -31,6 +31,7 @@ LIVE="${LIVE:-0}"
 POLL_SEC="${POLL_SEC:-60}"
 REPORT_INTERVAL_SEC="${REPORT_INTERVAL_SEC:-600}"
 alpha_research_csv_state=""
+current_report_json=""
 
 alpha_research_csv_status() {
     local state="$1"
@@ -66,6 +67,24 @@ fi
 
 mkdir -p "$REPORT_DIR"
 
+archive_report() {
+    local report_json="${1:-}"
+    [[ -n "$report_json" && -f "$report_json" ]] || return 0
+    gzip -f "$report_json"
+    printf '[归档] %s.gz\n' "$report_json"
+}
+
+archive_superseded_report() {
+    archive_report "$current_report_json"
+}
+
+finish_live_report_watcher() {
+    local status="${1:-$?}"
+    trap - EXIT
+    archive_report "$current_report_json"
+    exit "$status"
+}
+
 run_report() {
     local timestamp output_json
     timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -90,9 +109,13 @@ run_report() {
     printf '[研究] Alpha 策略 10 分钟测试 | recent=%sh | min_samples=%s | selected_only=%s | cluster_gap=%ss\n' \
         "$RECENT_HOURS" "$MIN_SAMPLES" "$SELECTED_ONLY" "$CLUSTER_GAP_SEC"
     cargo run --release -- alpha-context-edge --config "$CONFIG_PATH" "${args[@]}"
+    if [[ ! -f "$output_json" ]]; then
+        printf '[错误] Alpha Context 报告未生成：%s\n' "$output_json" >&2
+        return 1
+    fi
 
-    gzip -f "$output_json"
-    printf '[归档] %s.gz\n' "$output_json"
+    archive_superseded_report
+    current_report_json="$output_json"
 }
 
 if [[ "$LIVE" != "1" ]]; then
@@ -102,6 +125,9 @@ fi
 
 ui_status info \
     "Alpha Context 实时研究 · 轮询=${POLL_SEC}s · 报告最短间隔=${REPORT_INTERVAL_SEC}s · Ctrl-C停止"
+trap 'finish_live_report_watcher $?' EXIT
+trap 'finish_live_report_watcher 130' INT
+trap 'finish_live_report_watcher 143' TERM
 last_row_count=0
 last_report_epoch=0
 while true; do

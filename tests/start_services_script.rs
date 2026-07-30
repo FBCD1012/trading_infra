@@ -1,4 +1,4 @@
-use std::{fs, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 #[test]
 fn alpha_research_watcher_reports_csv_state_only_when_it_changes() {
@@ -1015,12 +1015,85 @@ fn alpha_strategy_test_script_has_ten_minute_and_compressed_report_defaults() {
     assert!(script.contains("MIN_SAMPLES=\"${MIN_SAMPLES:-10}\""));
     assert!(script.contains("--selected-only"));
     assert!(script.contains("--output-json"));
-    assert!(script.contains("gzip -f \"$output_json\""));
+    assert!(script.contains("archive_superseded_report"));
     assert!(script.contains("alpha_strategy_test_"));
     assert!(script.contains("LIVE=\"${LIVE:-0}\""));
     assert!(script.contains("POLL_SEC=\"${POLL_SEC:-60}\""));
     assert!(script.contains("REPORT_INTERVAL_SEC=\"${REPORT_INTERVAL_SEC:-600}\""));
     assert!(script.contains("while true"));
+}
+
+#[test]
+fn alpha_strategy_test_keeps_first_report_uncompressed() {
+    let root = std::env::temp_dir().join(format!(
+        "alpha-report-lifecycle-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let bin_dir = root.join("bin");
+    let report_dir = root.join("reports");
+    fs::create_dir_all(&bin_dir).expect("create fake binary directory");
+    fs::create_dir_all(&report_dir).expect("create report directory");
+
+    let fake_cargo = bin_dir.join("cargo");
+    fs::write(
+        &fake_cargo,
+        "#!/usr/bin/env bash\nset -euo pipefail\nwhile [[ $# -gt 0 ]]; do\n  if [[ \"$1\" == \"--output-json\" ]]; then\n    printf '{}' > \"$2\"\n    exit 0\n  fi\n  shift\ndone\nexit 2\n",
+    )
+    .expect("write fake cargo");
+    let mut permissions = fs::metadata(&fake_cargo)
+        .expect("fake cargo metadata")
+        .permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&fake_cargo, permissions).expect("make fake cargo executable");
+
+    let inherited_path = std::env::var("PATH").expect("PATH is set");
+    let output = Command::new("bash")
+        .arg("scripts/test_alpha_strategies.sh")
+        .env("CSV_PATH", "logs/alpha_context_markouts_v4.csv")
+        .env(
+            "REPORT_TEMPLATE",
+            report_dir.join("alpha_strategy_test_{timestamp}.json"),
+        )
+        .env("PATH", format!("{}:{inherited_path}", bin_dir.display()))
+        .output()
+        .expect("run alpha report script with fake cargo");
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let raw_reports = fs::read_dir(&report_dir)
+        .expect("read report directory")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .count();
+    let compressed_reports = fs::read_dir(&report_dir)
+        .expect("read report directory")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "gz")
+        })
+        .count();
+    assert_eq!(
+        raw_reports, 1,
+        "the first report must stay directly readable"
+    );
+    assert_eq!(
+        compressed_reports, 0,
+        "the first report must not be archived"
+    );
+
+    fs::remove_dir_all(root).expect("remove report lifecycle test directory");
 }
 
 #[test]
