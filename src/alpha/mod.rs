@@ -15,6 +15,7 @@ pub mod ten_minute_fair_value;
 pub mod ten_minute_pricing;
 pub mod timing;
 pub mod types;
+pub mod window_event;
 
 pub use assessment::{AlphaFinalAssessment, AlphaFinalGrade, assess_alpha_decision};
 pub use cross_market_fusion::{
@@ -64,4 +65,9 @@ pub use timing::{AlphaTimingAssessment, AlphaTimingState, assess_alpha_timing};
 pub use types::{
     AlphaCandidate, AlphaDecision, AlphaExpectancyGrade, AlphaLiquidityConfirmation,
     AlphaPositionPlan, AlphaRuleId, AlphaSignal,
+};
+pub use window_event::{
+    ALPHA_WINDOW_MS, AlphaTriggerKey, AlphaTriggerRelation, AlphaWindowEvent,
+    AlphaWindowEventTracker, AlphaWindowObservation, AlphaWindowTrigger, StagedAlphaCandidate,
+    aligned_window_end_ms, aligned_window_start_ms, alpha_window_event_id,
 };
