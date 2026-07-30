@@ -248,6 +248,8 @@ mod tests {
             reasons: Vec::new(),
             alpha_decision: None,
             alpha_candidates: Vec::new(),
+            alpha_window_event: None,
+            alpha_triggered_now: Vec::new(),
             market_structure_context: None,
             liquidity_context: None,
             features: FeatureSnapshot {

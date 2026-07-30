@@ -624,6 +624,10 @@ pub struct MarketDecision {
     pub alpha_decision: Option<crate::alpha::AlphaDecision>,
     #[serde(default)]
     pub alpha_candidates: Vec<crate::alpha::AlphaCandidate>,
+    #[serde(default)]
+    pub alpha_window_event: Option<crate::alpha::AlphaWindowEvent>,
+    #[serde(default)]
+    pub alpha_triggered_now: Vec<crate::alpha::AlphaWindowTrigger>,
     pub market_structure_context: Option<crate::market_structure::MarketStructureContext>,
     pub liquidity_context: Option<LiquidityApiSnapshotV1>,
     pub features: FeatureSnapshot,

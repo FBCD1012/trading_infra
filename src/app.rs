@@ -13,6 +13,7 @@ use tokio::time::Duration;
 mod alpha_context_samples;
 mod alpha_context_settlement;
 mod alpha_event_tape;
+mod alpha_window_event;
 mod bootstrap;
 mod cross_market_probability;
 mod cross_market_probability_settlement;
@@ -167,6 +168,7 @@ struct App {
     storage_maintenance: Option<crate::storage::StorageMaintenance>,
     storage_maintenance_task: Option<tokio::task::JoinHandle<()>>,
     alpha_event_tape: AlphaEventLiquidityTape,
+    alpha_window_events: crate::alpha::AlphaWindowEventTracker,
     alpha_context_samples: AlphaContextSampleCollector,
     microstructure_sample_collector: MicrostructureSampleCollector,
     polymarket_research_context: PolymarketResearchContextCollector,

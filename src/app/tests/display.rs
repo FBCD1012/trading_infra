@@ -592,6 +592,8 @@ fn scan_decision_cn_is_visible_without_tracing_logs() {
         reasons: vec!["盘口低可信，只允许观察".into()],
         alpha_decision: None,
         alpha_candidates: Vec::new(),
+        alpha_window_event: None,
+        alpha_triggered_now: Vec::new(),
         market_structure_context: None,
         liquidity_context: None,
         features: FeatureSnapshot::default(),
@@ -624,6 +626,8 @@ fn scan_decision_cn_hides_key_levels_below_b_grade() {
         reasons: vec!["质量不足".into()],
         alpha_decision: None,
         alpha_candidates: Vec::new(),
+        alpha_window_event: None,
+        alpha_triggered_now: Vec::new(),
         market_structure_context: Some(crate::market_structure::MarketStructureContext {
             setup_type: crate::market_structure::SetupType::UpperSweepFailureShort,
             phase: crate::market_structure::MarketStructurePhase::ObserveTrigger,
@@ -705,6 +709,8 @@ fn c_grade_waiting_for_high_confidence_reports_grade_gate_first() {
         ],
         alpha_decision: None,
         alpha_candidates: Vec::new(),
+        alpha_window_event: None,
+        alpha_triggered_now: Vec::new(),
         market_structure_context: None,
         liquidity_context: None,
         features: FeatureSnapshot::default(),
@@ -773,6 +779,8 @@ fn scan_decision_cn_shows_trade_location_fields() {
         reasons: vec!["下沿扫流动性失败，重新站回区间".into()],
         alpha_decision: None,
         alpha_candidates: Vec::new(),
+        alpha_window_event: None,
+        alpha_triggered_now: Vec::new(),
         market_structure_context: Some(crate::market_structure::MarketStructureContext {
             setup_type: crate::market_structure::SetupType::LowerSweepFailureLong,
             phase: crate::market_structure::MarketStructurePhase::EntryWindowOpen,
@@ -818,6 +826,8 @@ fn scan_decision_cn_reports_safety_buffer_before_generic_candidate_blocker() {
         reasons: vec!["10m window down with 5m confirmation".into()],
         alpha_decision: None,
         alpha_candidates: Vec::new(),
+        alpha_window_event: None,
+        alpha_triggered_now: Vec::new(),
         market_structure_context: Some(crate::market_structure::MarketStructureContext {
             setup_type: crate::market_structure::SetupType::UpperSweepFailureShort,
             phase: crate::market_structure::MarketStructurePhase::ObserveTrigger,
@@ -860,6 +870,8 @@ fn scan_decision_cn_displays_a_minus_label_and_key_levels() {
         reasons: vec!["A- 小仓试探；等待执行确认".into()],
         alpha_decision: None,
         alpha_candidates: Vec::new(),
+        alpha_window_event: None,
+        alpha_triggered_now: Vec::new(),
         market_structure_context: Some(crate::market_structure::MarketStructureContext {
             setup_type: crate::market_structure::SetupType::None,
             phase: crate::market_structure::MarketStructurePhase::ObserveTrigger,
@@ -901,6 +913,8 @@ fn scan_decision_cn_marks_unformed_b_grade_levels_explicitly() {
         reasons: vec!["fakeout rate is high".into()],
         alpha_decision: None,
         alpha_candidates: Vec::new(),
+        alpha_window_event: None,
+        alpha_triggered_now: Vec::new(),
         market_structure_context: Some(crate::market_structure::MarketStructureContext {
             setup_type: crate::market_structure::SetupType::None,
             phase: crate::market_structure::MarketStructurePhase::ObserveTrigger,

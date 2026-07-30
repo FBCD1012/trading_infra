@@ -201,6 +201,8 @@ mod tests {
             reasons: vec!["fakeout rate is high".into()],
             alpha_decision: None,
             alpha_candidates: Vec::new(),
+            alpha_window_event: None,
+            alpha_triggered_now: Vec::new(),
             market_structure_context: None,
             liquidity_context: None,
             features: FeatureSnapshot::default(),
@@ -230,6 +232,8 @@ mod tests {
             reasons: vec![],
             alpha_decision: None,
             alpha_candidates: Vec::new(),
+            alpha_window_event: None,
+            alpha_triggered_now: Vec::new(),
             market_structure_context: Some(crate::market_structure::MarketStructureContext {
                 setup_type: crate::market_structure::SetupType::LowerSweepFailureLong,
                 phase: crate::market_structure::MarketStructurePhase::EntryWindowOpen,

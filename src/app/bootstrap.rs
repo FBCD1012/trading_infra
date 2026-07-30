@@ -289,6 +289,7 @@ impl App {
             storage_maintenance: Some(sample_storage_maintenance),
             storage_maintenance_task: Some(sample_storage_maintenance_task),
             alpha_event_tape,
+            alpha_window_events: Default::default(),
             alpha_context_samples,
             microstructure_sample_collector,
             polymarket_research_context,

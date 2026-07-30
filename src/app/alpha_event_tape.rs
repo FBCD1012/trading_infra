@@ -459,6 +459,8 @@ mod tests {
                 blockers: Vec::new(),
             }),
             alpha_candidates: Vec::new(),
+            alpha_window_event: None,
+            alpha_triggered_now: Vec::new(),
             market_structure_context: None,
             liquidity_context: Some(snapshot_at(time, entry_price)),
             features: FeatureSnapshot {

@@ -123,7 +123,8 @@ impl App {
             prescan_liquidity_snapshot,
         )
         .await;
-        let decision = self.hysteresis.apply(decision);
+        let mut decision = self.hysteresis.apply(decision);
+        self.observe_alpha_window_event(&mut decision);
         self.latest_heartbeat_decision = Some(HeartbeatDecisionSnapshot::from_decision(&decision));
         let registration_strategy_blockers = if alpha_health == DataHealth::Ready {
             Vec::new()
