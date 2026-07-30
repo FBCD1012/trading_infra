@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 source scripts/lib/terminal_ui.sh
+source scripts/lib/process_tree.sh
 
 CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
 BIND_ADDR="${BIND_ADDR:-127.0.0.1:8787}"
@@ -26,11 +27,8 @@ is_running() {
 }
 
 stop_child() {
-    local pid="$1"
-    if is_running "$pid"; then
-        kill "$pid" 2>/dev/null || true
-        wait "$pid" 2>/dev/null || true
-    fi
+  local pid="$1"
+  stop_process_tree "$pid" 2>/dev/null
 }
 
 start_micro_watcher() {
@@ -49,15 +47,19 @@ start_micro_watcher() {
 }
 
 cleanup() {
-  local status=$?
-  trap - EXIT INT TERM
-  stop_child "$ALPHA_WATCH_PID"
-  stop_child "$MICRO_WATCH_PID"
+  local status="${1:-$?}"
+  begin_process_cleanup
+  # Stop the supervisor first so it cannot restart the runtime while watcher
+  # cleanup is still in progress.
   stop_child "$SUPERVISOR_PID"
+  stop_child "$MICRO_WATCH_PID"
+  stop_child "$ALPHA_WATCH_PID"
   exit "$status"
 }
 
-trap cleanup EXIT INT TERM
+trap 'cleanup $?' EXIT
+trap 'cleanup 130' INT
+trap 'cleanup 143' TERM
 mkdir -p "$SESSION_DIR"
 
 listener_pid() {

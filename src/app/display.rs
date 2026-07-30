@@ -174,8 +174,8 @@ pub(super) fn format_strategy_heartbeat_cn(
                 .as_ref()
                 .zip(decision.alpha_direction)
         })
-        .map(|(label, direction)| format!("A {label}·{}", compact_direction(direction)))
-        .unwrap_or_else(|| "A —".to_string());
+        .map(|(label, direction)| format!(" | A {label}·{}", compact_direction(direction)))
+        .unwrap_or_default();
     let source_detail = match live_window.price_source {
         CurrentPriceSource::AggTradeLast => "",
         CurrentPriceSource::ContinuousKlineLiveClose => " | 源 K线实时",
@@ -183,7 +183,7 @@ pub(super) fn format_strategy_heartbeat_cn(
         CurrentPriceSource::Unavailable => " | 源 不可用",
     };
     format!(
-        "[保活] {} | W{} | BTC {:.1} | 背景 {}{}·{} | {} | {} | 数据 {} | age K{}/P{}/L{}{}{}{}",
+        "[保活] {} | W{} | BTC {:.1} | 背景 {}{}·{} | {}{} | 数据 {} | age K{}/P{}/L{}{}{}{}",
         now.with_timezone(&chrono::Local).format("%H:%M:%S"),
         live_window.minute_in_window,
         live_window.current_price,

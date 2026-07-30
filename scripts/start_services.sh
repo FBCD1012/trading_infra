@@ -4,6 +4,7 @@ set -euo pipefail
 # Shared terminal effects: scripts/lib/terminal_ui.sh
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/terminal_ui.sh"
+source "${SCRIPT_DIR}/lib/process_tree.sh"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 export BTC_ALPHA_ROOT="$ROOT_DIR"
 ORIGINAL_ARGS=("$@")
@@ -158,38 +159,24 @@ polymarket_assets_configured() {
 }
 
 cleanup() {
-  local status=$?
-  trap - EXIT INT TERM
+  local status="${1:-$?}"
+  begin_process_cleanup
   ui_restore_terminal
 
   if is_running "$STRATEGY_PID"; then
     echo "[停止] 策略服务 pid=${STRATEGY_PID}"
-    kill "$STRATEGY_PID" 2>/dev/null || true
   fi
   if is_running "$LIQUIDITY_PID"; then
     echo "[停止] 盘口服务 pid=${LIQUIDITY_PID}"
-    kill "$LIQUIDITY_PID" 2>/dev/null || true
   fi
   if is_running "$POLYMARKET_PID"; then
     echo "[停止] Poly数据服务 pid=${POLYMARKET_PID}"
-    kill "$POLYMARKET_PID" 2>/dev/null || true
-  fi
-  if is_running "$CACHE_REFRESH_PID"; then
-    kill "$CACHE_REFRESH_PID" 2>/dev/null || true
   fi
 
-  if [[ -n "$STRATEGY_PID" ]]; then
-    wait "$STRATEGY_PID" 2>/dev/null || true
-  fi
-  if [[ -n "$LIQUIDITY_PID" ]]; then
-    wait "$LIQUIDITY_PID" 2>/dev/null || true
-  fi
-  if [[ -n "$POLYMARKET_PID" ]]; then
-    wait "$POLYMARKET_PID" 2>/dev/null || true
-  fi
-  if [[ -n "$CACHE_REFRESH_PID" ]]; then
-    wait "$CACHE_REFRESH_PID" 2>/dev/null || true
-  fi
+  stop_process_tree "$CACHE_REFRESH_PID" 2>/dev/null
+  stop_process_tree "$STRATEGY_PID" 2>/dev/null
+  stop_process_tree "$LIQUIDITY_PID" 2>/dev/null
+  stop_process_tree "$POLYMARKET_PID" 2>/dev/null
 
   exit "$status"
 }
@@ -221,7 +208,9 @@ refresh_module_cache_loop() {
   done
 }
 
-trap cleanup EXIT INT TERM
+trap 'cleanup $?' EXIT
+trap 'cleanup 130' INT
+trap 'cleanup 143' TERM
 
 if [[ "${BTC_ALPHA_PARENT_SESSION:-0}" != "1" ]] \
   && [[ "${FBCD_DASHBOARD_CHILD:-0}" != "1" ]]; then
@@ -270,7 +259,7 @@ paper_settlement_csv_path() {
   if [[ -n "$configured" ]]; then
     echo "$configured"
   else
-    echo "logs/alpha_paper_settlements_microstructure_v3.csv"
+    echo "logs/alpha_paper_settlements_microstructure_v4.csv"
   fi
 }
 
@@ -297,7 +286,7 @@ print_existing_module_data() {
   local liquidity_fields liquidity_state liquidity_summary liquidity_detail
   local paper_summary alpha_summary alpha_detail storage_state
   paper_csv="$(paper_settlement_csv_path)"
-  alpha_context_csv="$(config_value_or_default "alpha_context_markouts_csv_path" "logs/alpha_context_markouts_v3.csv")"
+  alpha_context_csv="$(config_value_or_default "alpha_context_markouts_csv_path" "logs/alpha_context_markouts_v4.csv")"
   tape_csv="$(config_value_or_default "alpha_event_liquidity_tape_csv_path" "logs/alpha_event_liquidity_tape_microstructure_v2.csv")"
   tape_summary_csv="$(config_value_or_default "alpha_event_liquidity_summary_csv_path" "logs/alpha_event_liquidity_summary_microstructure_v2.csv")"
   time_windows_csv="$(config_value_or_default "microstructure_time_windows_csv_path" "logs/microstructure_time_windows_v2.csv")"

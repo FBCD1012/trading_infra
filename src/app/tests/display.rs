@@ -121,7 +121,8 @@ fn heartbeat_cn_reports_live_status_without_legacy_scan_hint() {
     assert!(text.contains("BTC 63700.0"));
     assert!(text.contains("背景 震荡50·中性"));
     assert!(text.contains("10m 等待首次评估"));
-    assert!(text.contains("A —"));
+    assert!(!text.contains("A —"));
+    assert!(!text.contains("| A "));
     assert!(text.contains("数据 OK"));
     assert!(text.contains("age K246ms/P0ms/L无"));
     assert!(text.contains("源 不可用"));

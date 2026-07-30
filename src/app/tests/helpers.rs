@@ -100,9 +100,9 @@ pub(super) fn isolated_test_config(test_name: &str) -> Config {
     config.alert.decision_log_path = output("logs/decisions.jsonl");
     config.alert.liquidity_readiness_log_path = output("logs/liquidity_readiness.jsonl");
     config.alert.alpha_shadow_log_path = output("logs/alpha_shadow.jsonl");
-    config.alert.alpha_context_markouts_csv_path = output("logs/alpha_context_markouts_v3.csv");
+    config.alert.alpha_context_markouts_csv_path = output("logs/alpha_context_markouts_v4.csv");
     config.alert.alpha_paper_settlement_csv_path =
-        output("logs/alpha_paper_settlements_microstructure_v3.csv");
+        output("logs/alpha_paper_settlements_microstructure_v4.csv");
     config.alert.alpha_event_liquidity_tape_csv_path =
         output("logs/alpha_event_liquidity_tape_microstructure_v2.csv");
     config.alert.alpha_event_liquidity_summary_csv_path =
@@ -112,12 +112,12 @@ pub(super) fn isolated_test_config(test_name: &str) -> Config {
     config.alert.depth_delta_tape_csv_path = output("logs/depth_delta_tape_v3.csv");
     config.alert.shadow_queue_orders_csv_path = output("logs/shadow_queue_orders_v3.csv");
     config.alert.microstructure_state_samples_csv_path =
-        output("logs/microstructure_state_samples_v3.csv");
+        output("logs/microstructure_state_samples_v4.csv");
     config.alert.depth_behavior_windows_csv_path = output("logs/depth_behavior_windows_v3.csv");
-    config.alert.microstructure_markouts_csv_path = output("logs/microstructure_markouts_v3.csv");
+    config.alert.microstructure_markouts_csv_path = output("logs/microstructure_markouts_v4.csv");
     config.cross_market_probability.enabled = false;
     config.cross_market_probability.signals_csv_path =
-        output("logs/cross_market_probability_signals_v1.csv");
+        output("logs/cross_market_probability_signals_v4.csv");
     config.cross_market_probability.pending_path =
         output("logs/cross_market_probability_pending_v1.json");
     config.polymarket.latest_quotes_path = output("logs/polymarket_probability_quotes_v1.json");

@@ -20,7 +20,7 @@ config_section_value() {
   printf '%s\n' "${configured:-$fallback}"
 }
 
-MARKOUT_CSV="${MARKOUT_CSV:-$(config_section_value alert microstructure_markouts_csv_path logs/microstructure_markouts_v3.csv)}"
+MARKOUT_CSV="${MARKOUT_CSV:-$(config_section_value alert microstructure_markouts_csv_path logs/microstructure_markouts_v4.csv)}"
 configured_forward_template="$(config_section_value research_outputs forward_edge_report_template artifacts/research_runs/microstructure_edge_forward_{window_start}_{window_end}.json)"
 OUTPUT_DIR="${OUTPUT_DIR:-$(dirname "$configured_forward_template")}"
 FORWARD_REPORT_TEMPLATE="${FORWARD_REPORT_TEMPLATE:-${OUTPUT_DIR}/$(basename "$configured_forward_template")}"
@@ -59,7 +59,7 @@ TEN_MINUTE_CANDIDATE_REPORT_BASENAME="$(basename "$configured_candidate_template
 TEN_MINUTE_CANDIDATE_REPORT_PREFIX="${TEN_MINUTE_CANDIDATE_REPORT_BASENAME%%\{timestamp\}*}"
 TEN_MINUTE_CANDIDATE_REPORT_PREFIX="${TEN_MINUTE_CANDIDATE_REPORT_PREFIX:-ten_minute_candidates_v6_}"
 POLY_TWO_LEG_REPORT_ENABLED="${POLY_TWO_LEG_REPORT_ENABLED:-$(config_section_value poly_two_leg_research enabled false)}"
-POLY_TWO_LEG_MARKOUT_CSV="${POLY_TWO_LEG_MARKOUT_CSV:-$(config_section_value poly_two_leg_research markouts_path logs/poly_two_leg_markouts_v3.csv)}"
+POLY_TWO_LEG_MARKOUT_CSV="${POLY_TWO_LEG_MARKOUT_CSV:-$(config_section_value poly_two_leg_research markouts_path logs/poly_two_leg_markouts_v4.csv)}"
 configured_poly_two_leg_template="$(config_section_value research_outputs poly_two_leg_report_template artifacts/research_runs/poly_two_leg_report_{timestamp}.json.gz)"
 POLY_TWO_LEG_REPORT_TEMPLATE="${POLY_TWO_LEG_REPORT_TEMPLATE:-$configured_poly_two_leg_template}"
 REPORT_BASENAME="$(basename "$FORWARD_REPORT_TEMPLATE")"

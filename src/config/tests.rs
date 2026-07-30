@@ -1,4 +1,21 @@
-use super::{AlphaRuleStage, Config, PolymarketAssetConfig, PolymarketSignalDirection};
+use super::{
+    AlphaRuleStage, Config, PolymarketAssetConfig, PolymarketSignalDirection, SettlementLane,
+    SettlementLaneMode,
+};
+
+#[test]
+fn production_config_routes_every_settlement_lane_through_kernel() {
+    let config = Config::load("config.yaml").expect("config.yaml should load");
+
+    for lane in SettlementLane::ALL {
+        assert_eq!(
+            config.settlement.mode(lane),
+            SettlementLaneMode::Kernel,
+            "{} must be owned by the settlement kernel",
+            lane.as_str()
+        );
+    }
+}
 
 #[test]
 fn default_scan_minutes_include_three_minute_checkpoint() {
@@ -149,7 +166,7 @@ fn cross_market_probability_defaults_to_research_guidance_only() {
     );
     assert_eq!(
         default_config.cross_market_probability.signals_csv_path,
-        "logs/cross_market_probability_signals_v1.csv"
+        "logs/cross_market_probability_signals_v4.csv"
     );
     assert_eq!(
         default_config.cross_market_probability.pending_path,
@@ -450,11 +467,11 @@ fn poly_two_leg_research_defaults_are_shadow_only_and_configurable() {
     );
     assert_eq!(
         config.poly_two_leg_research.samples_path,
-        "logs/poly_two_leg_samples_v3.csv"
+        "logs/poly_two_leg_samples_v4.csv"
     );
     assert_eq!(
         config.poly_two_leg_research.markouts_path,
-        "logs/poly_two_leg_markouts_v3.csv"
+        "logs/poly_two_leg_markouts_v4.csv"
     );
     assert_eq!(
         config.poly_two_leg_research.pending_path,
@@ -766,7 +783,7 @@ fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
     let default_config = Config::default();
     assert_eq!(
         default_config.alert.alpha_paper_settlement_csv_path,
-        "logs/alpha_paper_settlements_microstructure_v3.csv"
+        "logs/alpha_paper_settlements_microstructure_v4.csv"
     );
     assert_eq!(
         default_config.alert.alpha_event_liquidity_tape_csv_path,
@@ -790,7 +807,7 @@ fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
     );
     assert_eq!(
         default_config.alert.microstructure_state_samples_csv_path,
-        "logs/microstructure_state_samples_v3.csv"
+        "logs/microstructure_state_samples_v4.csv"
     );
     assert_eq!(
         default_config.alert.depth_behavior_windows_csv_path,
@@ -798,7 +815,7 @@ fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
     );
     assert_eq!(
         default_config.alert.microstructure_markouts_csv_path,
-        "logs/microstructure_markouts_v3.csv"
+        "logs/microstructure_markouts_v4.csv"
     );
     assert!(default_config.microstructure_samples.enabled);
     assert_eq!(default_config.microstructure_samples.interval_secs, 5);
@@ -829,7 +846,7 @@ fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
     let sample_config = Config::load("config.yaml").expect("config.yaml should load");
     assert_eq!(
         sample_config.alert.alpha_paper_settlement_csv_path,
-        "logs/alpha_paper_settlements_microstructure_v3.csv"
+        "logs/alpha_paper_settlements_microstructure_v4.csv"
     );
     assert_eq!(
         sample_config.alert.alpha_event_liquidity_tape_csv_path,
@@ -853,7 +870,7 @@ fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
     );
     assert_eq!(
         sample_config.alert.microstructure_state_samples_csv_path,
-        "logs/microstructure_state_samples_v3.csv"
+        "logs/microstructure_state_samples_v4.csv"
     );
     assert_eq!(
         sample_config.alert.depth_behavior_windows_csv_path,
@@ -861,7 +878,7 @@ fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
     );
     assert_eq!(
         sample_config.alert.microstructure_markouts_csv_path,
-        "logs/microstructure_markouts_v3.csv"
+        "logs/microstructure_markouts_v4.csv"
     );
     assert!(sample_config.microstructure_samples.enabled);
     assert_eq!(sample_config.microstructure_samples.interval_secs, 5);

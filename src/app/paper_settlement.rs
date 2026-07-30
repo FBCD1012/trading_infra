@@ -14,7 +14,7 @@ use super::{
     paper_csv::{
         ALPHA_PAPER_CSV_HEADER, AlphaPaperSettlementCsvRow, alpha_paper_settlement_fields,
     },
-    settlement_reconciliation::{load_csv_ids, load_csv_max_usize_pair},
+    settlement_reconciliation::{CsvDeliveryIndex, load_csv_max_usize_pair},
 };
 use crate::{
     config::{SettlementLane, SettlementLaneMode},
@@ -191,6 +191,7 @@ pub(super) struct AlphaPaperSettlementAdapter {
     mode: SettlementLaneMode,
     settled: usize,
     wins: usize,
+    delivery_index: CsvDeliveryIndex,
 }
 
 impl AlphaPaperSettlementAdapter {
@@ -206,6 +207,7 @@ impl AlphaPaperSettlementAdapter {
             mode,
             settled,
             wins,
+            delivery_index: CsvDeliveryIndex::default(),
         }
     }
 }
@@ -262,8 +264,10 @@ impl SettlementAdapter for AlphaPaperSettlementAdapter {
             self.mode == SettlementLaneMode::Kernel,
             "alpha paper adapter cannot deliver official output in legacy mode"
         );
-        let existing = load_csv_ids(&self.path, "signal_id")?;
-        let already_present = existing.contains(&result.row.signal_id);
+        let signal_id = result.row.signal_id.clone();
+        let already_present =
+            self.delivery_index
+                .contains(&self.path, &["signal_id"], &signal_id)?;
         if already_present {
             return Ok(DeliveryReceipt {
                 already_present: true,
@@ -278,6 +282,7 @@ impl SettlementAdapter for AlphaPaperSettlementAdapter {
             &alpha_paper_settlement_fields(&row),
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
         )?;
+        self.delivery_index.insert(signal_id);
         self.settled = row.cumulative_samples;
         self.wins = row.cumulative_wins;
         if !row.timely {

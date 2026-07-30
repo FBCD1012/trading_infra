@@ -8,6 +8,32 @@ use std::{
 
 use anyhow::{Context, ensure};
 
+#[derive(Debug, Default)]
+pub(super) struct CsvDeliveryIndex {
+    ids: Option<HashSet<String>>,
+}
+
+impl CsvDeliveryIndex {
+    pub(super) fn contains(
+        &mut self,
+        path: &Path,
+        id_columns: &[&str],
+        key: &str,
+    ) -> anyhow::Result<bool> {
+        if self.ids.is_none() {
+            self.ids = Some(load_csv_composite_ids(path, id_columns)?);
+        }
+        Ok(self
+            .ids
+            .as_ref()
+            .is_some_and(|existing| existing.contains(key)))
+    }
+
+    pub(super) fn insert(&mut self, key: String) {
+        self.ids.get_or_insert_with(HashSet::new).insert(key);
+    }
+}
+
 pub(super) fn load_csv_ids(path: &Path, id_column: &str) -> anyhow::Result<HashSet<String>> {
     load_csv_composite_ids(path, &[id_column])
 }
@@ -201,7 +227,35 @@ fn settlement_sources(active_path: &Path) -> anyhow::Result<Vec<PathBuf>> {
 mod tests {
     use std::process::Command;
 
-    use super::{load_csv_composite_ids, load_csv_ids};
+    use super::{CsvDeliveryIndex, load_csv_composite_ids, load_csv_ids};
+
+    #[test]
+    fn delivery_index_loads_once_and_tracks_successful_writes_in_memory() {
+        let path = std::env::temp_dir().join(format!(
+            "settlement-delivery-index-{}-{}.csv",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::write(&path, "settlement_id\nexisting\n").expect("write fixture");
+        let mut index = CsvDeliveryIndex::default();
+
+        assert!(
+            index
+                .contains(&path, &["settlement_id"], "existing")
+                .unwrap()
+        );
+        std::fs::remove_file(&path).expect("remove fixture after initial load");
+        assert!(
+            index
+                .contains(&path, &["settlement_id"], "existing")
+                .unwrap()
+        );
+        assert!(!index.contains(&path, &["settlement_id"], "new").unwrap());
+
+        index.insert("new".to_string());
+
+        assert!(index.contains(&path, &["settlement_id"], "new").unwrap());
+    }
 
     #[test]
     fn loads_unique_ids_by_named_column() {

@@ -719,11 +719,11 @@ fn default_poly_two_leg_research_enabled() -> bool {
 }
 
 fn default_poly_two_leg_samples_path() -> String {
-    "logs/poly_two_leg_samples_v3.csv".into()
+    "logs/poly_two_leg_samples_v4.csv".into()
 }
 
 fn default_poly_two_leg_markouts_path() -> String {
-    "logs/poly_two_leg_markouts_v3.csv".into()
+    "logs/poly_two_leg_markouts_v4.csv".into()
 }
 
 fn default_poly_two_leg_pending_path() -> String {

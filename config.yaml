@@ -160,7 +160,7 @@ polymarket:
 cross_market_probability:
   enabled: true
   live_enabled: false
-  signals_csv_path: logs/cross_market_probability_signals_v1.csv
+  signals_csv_path: logs/cross_market_probability_signals_v4.csv
   pending_path: logs/cross_market_probability_pending_v1.json
   seed_fair_from_alpha_history: false
   min_fair_independent_samples: 80
@@ -184,14 +184,14 @@ settlement:
   busy_timeout_ms: 5000
   delivery_retry_base_ms: 100
   delivery_retry_max_ms: 30000
-  # Cut over one lane at a time: legacy -> shadow -> kernel. Defaults stay reversible.
+  # Clean research generation: the shared kernel owns every settlement lane.
   lanes:
-    ten_minute_pricing: legacy
-    poly_two_leg: legacy
-    cross_market_probability: legacy
-    alpha_context: legacy
-    alpha_paper: legacy
-    microstructure: legacy
+    ten_minute_pricing: kernel
+    poly_two_leg: kernel
+    cross_market_probability: kernel
+    alpha_context: kernel
+    alpha_paper: kernel
+    microstructure: kernel
 microstructure_samples:
   enabled: true
   interval_secs: 5
@@ -216,8 +216,8 @@ ten_minute_pricing:
 poly_two_leg_research:
   enabled: true
   sample_minutes: [0, 3, 5, 8]
-  samples_path: logs/poly_two_leg_samples_v3.csv
-  markouts_path: logs/poly_two_leg_markouts_v3.csv
+  samples_path: logs/poly_two_leg_samples_v4.csv
+  markouts_path: logs/poly_two_leg_markouts_v4.csv
   pending_path: logs/poly_two_leg_pending_v3.json
   markov_model_path: logs/poly_markov_model_v3.json
   fusion_model_path: logs/cross_market_fusion_model_v3.json
@@ -377,12 +377,13 @@ health:
 alert:
   decision_log_path: logs/decisions.jsonl
   liquidity_readiness_log_path: logs/liquidity_readiness.jsonl
-  alpha_paper_settlement_csv_path: logs/alpha_paper_settlements_microstructure_v3.csv
+  alpha_context_markouts_csv_path: logs/alpha_context_markouts_v4.csv
+  alpha_paper_settlement_csv_path: logs/alpha_paper_settlements_microstructure_v4.csv
   alpha_event_liquidity_tape_csv_path: logs/alpha_event_liquidity_tape_microstructure_v2.csv
   alpha_event_liquidity_summary_csv_path: logs/alpha_event_liquidity_summary_microstructure_v2.csv
   microstructure_time_windows_csv_path: logs/microstructure_time_windows_v2.csv
   depth_delta_tape_csv_path: logs/depth_delta_tape_v3.csv
   shadow_queue_orders_csv_path: logs/shadow_queue_orders_v3.csv
-  microstructure_state_samples_csv_path: logs/microstructure_state_samples_v3.csv
+  microstructure_state_samples_csv_path: logs/microstructure_state_samples_v4.csv
   depth_behavior_windows_csv_path: logs/depth_behavior_windows_v3.csv
-  microstructure_markouts_csv_path: logs/microstructure_markouts_v3.csv
+  microstructure_markouts_csv_path: logs/microstructure_markouts_v4.csv

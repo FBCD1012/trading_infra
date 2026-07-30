@@ -1,6 +1,31 @@
 use std::{fs, process::Command};
 
 #[test]
+fn alpha_research_watcher_reports_csv_state_only_when_it_changes() {
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            "export ALPHA_RESEARCH_WATCHER_LIBRARY_ONLY=1 NO_COLOR=1 CSV_PATH=logs/alpha_context_markouts_v4.csv; source scripts/test_alpha_strategies.sh; alpha_research_csv_status waiting 0; alpha_research_csv_status waiting 0; alpha_research_csv_status ready 4; alpha_research_csv_status ready 5",
+        ])
+        .output()
+        .expect("alpha research watcher state helper should run");
+
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).expect("watcher status output utf8");
+    let lines = text.lines().collect::<Vec<_>>();
+    assert_eq!(lines.len(), 2, "state should print once per transition");
+    assert_eq!(
+        lines[0],
+        "[..] Alpha Context · KERNEL 收集中 · CSV 待首笔结算 · logs/alpha_context_markouts_v4.csv"
+    );
+    assert_eq!(
+        lines[1],
+        "[OK] Alpha Context · CSV 已就绪 · rows=4 · logs/alpha_context_markouts_v4.csv"
+    );
+    assert!(!text.contains("等待 logs/alpha_context_markouts_v4.csv 生成"));
+}
+
+#[test]
 fn terminal_ui_renders_fbcd_brand_as_static_ascii_without_motion() {
     let plain = Command::new("bash")
         .args([
@@ -331,7 +356,7 @@ fn startup_scripts_wire_state_logos_at_runtime_boundaries() {
     assert!(services.contains("ui_brand_intro"));
     assert!(services.contains("ui_restore_terminal"));
     let cleanup_trap = services
-        .find("trap cleanup EXIT INT TERM")
+        .find("trap 'cleanup 130' INT")
         .expect("cleanup trap must be installed");
     let brand_intro = services
         .find("ui_brand_intro")
@@ -419,7 +444,20 @@ fn all_strategy_research_launcher_runs_orderbook_alpha_and_forward_edge_watchers
     assert!(script.contains("\"state\":\"running\""));
     assert!(script.contains("OLD_LISTENER_PID"));
     assert!(script.contains("NEW_LISTENER_PID"));
-    assert!(script.contains("trap cleanup"));
+    assert!(script.contains("trap 'cleanup 130' INT"));
+    assert!(script.contains("source scripts/lib/process_tree.sh"));
+    assert!(script.contains("stop_process_tree \"$pid\""));
+    assert!(script.contains("begin_process_cleanup"));
+    let supervisor_stop = script
+        .find("stop_child \"$SUPERVISOR_PID\"")
+        .expect("supervisor stop must be present");
+    let watcher_stop = script
+        .find("stop_child \"$MICRO_WATCH_PID\"")
+        .expect("watcher stop must be present");
+    assert!(
+        supervisor_stop < watcher_stop,
+        "supervisor must stop before watchers so it cannot restart the runtime"
+    );
     assert!(script.contains("DISCOVERY + FROZEN VALIDATION"));
     assert!(script.contains("Paper/Live unchanged"));
 }
@@ -455,7 +493,9 @@ fn start_services_script_links_liquidity_service_to_strategy() {
     assert!(script.contains("liquidity-serve"));
     assert!(script.contains("--liquidity-snapshot-url"));
     assert!(script.contains("HEALTH_URL"));
-    assert!(script.contains("trap cleanup"));
+    assert!(script.contains("trap 'cleanup 130' INT"));
+    assert!(script.contains("stop_process_tree"));
+    assert!(script.contains("begin_process_cleanup"));
 }
 
 #[test]
@@ -472,8 +512,7 @@ fn start_services_script_supervises_poly_sidecar_without_parent_duplication() {
     assert!(!script.contains("cargo run --quiet -- polymarket-probability"));
     assert!(script.contains("ui_self_check \"05\" \"POLY FEED\""));
     assert!(script.contains("is_running \"$POLYMARKET_PID\""));
-    assert!(script.contains("kill \"$POLYMARKET_PID\""));
-    assert!(script.contains("wait \"$POLYMARKET_PID\""));
+    assert!(script.contains("stop_process_tree \"$POLYMARKET_PID\""));
     assert!(script.contains("if [[ \"$POLYMARKET_REQUIRED\" == \"1\" ]]"));
     assert!(script.contains("POLY_CHECK_RESULT=\"BYPASSED\""));
 }
@@ -495,7 +534,9 @@ fn clean_research_launcher_scopes_cleanup_and_targets_v3_data() {
     assert!(script.contains("scripts/start_services.sh"));
     assert!(script.contains("polymarket-probability"));
     assert!(script.contains("POLYMARKET_PID"));
-    assert!(script.contains("trap cleanup"));
+    assert!(script.contains("trap 'cleanup 130' INT"));
+    assert!(script.contains("stop_process_tree \"$SERVICE_PID\""));
+    assert!(script.contains("begin_process_cleanup"));
     assert!(script.contains("research_join_enabled"));
     assert!(script.contains("asset_id"));
     assert!(script.contains("event_slug_prefix"));
@@ -536,7 +577,9 @@ fn supervised_research_launcher_tracks_health_and_restarts_clean_runtime() {
     assert!(script.contains("mv \"$health_tmp\" \"$HEALTH_CACHE\""));
     assert!(script.contains("health_cache_mtime_epoch"));
     assert!(script.contains("supervisor_status.json"));
-    assert!(script.contains("trap cleanup"));
+    assert!(script.contains("trap 'cleanup 130' INT"));
+    assert!(script.contains("stop_process_tree \"$CHILD_PID\""));
+    assert!(script.contains("begin_process_cleanup"));
     assert!(script.contains("wait \"$CHILD_PID\""));
     assert!(script.contains("mv \"$status_tmp\" \"$STATUS_FILE\""));
 }
@@ -1131,7 +1174,7 @@ fn terminal_ui_renders_one_session_header_and_repository_relative_paths() {
         .env("BTC_ALPHA_ROOT", "/Users/dongqing/trading_system")
         .args([
             "-c",
-            "source scripts/lib/terminal_ui.sh; NO_COLOR=1 ui_session_header 'RESEARCH SESSION' 'BTCUSDT PERPETUAL | dry-run | config.yaml'; ui_repo_path '/Users/dongqing/trading_system/logs/alpha_context_markouts_v3.csv'",
+            "source scripts/lib/terminal_ui.sh; NO_COLOR=1 ui_session_header 'RESEARCH SESSION' 'BTCUSDT PERPETUAL | dry-run | config.yaml'; ui_repo_path '/Users/dongqing/trading_system/logs/alpha_context_markouts_v4.csv'",
         ])
         .output()
         .expect("session header should run");
@@ -1141,7 +1184,7 @@ fn terminal_ui_renders_one_session_header_and_repository_relative_paths() {
     assert!(text.contains("EVENT HORIZON"));
     assert!(text.contains("RESEARCH SESSION"));
     assert!(text.contains("BTCUSDT PERPETUAL | dry-run | config.yaml"));
-    assert!(text.ends_with("logs/alpha_context_markouts_v3.csv"));
+    assert!(text.ends_with("logs/alpha_context_markouts_v4.csv"));
     assert!(!text.contains("/Users/dongqing/trading_system/logs"));
 }
 

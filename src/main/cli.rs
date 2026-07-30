@@ -286,9 +286,9 @@ pub(super) enum Command {
     ThreeStateBacktest {
         #[arg(long, default_value = "config.yaml")]
         config: String,
-        #[arg(long, default_value = "logs/microstructure_state_samples_v3.csv")]
+        #[arg(long, default_value = "logs/microstructure_state_samples_v4.csv")]
         state_path: PathBuf,
-        #[arg(long, default_value = "logs/microstructure_markouts_v3.csv")]
+        #[arg(long, default_value = "logs/microstructure_markouts_v4.csv")]
         markout_path: PathBuf,
         #[arg(long)]
         include_legacy: bool,

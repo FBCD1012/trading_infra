@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     csv_writer::{CsvHeaderPolicy, append_csv_row},
-    settlement_reconciliation::load_csv_ids,
+    settlement_reconciliation::CsvDeliveryIndex,
     ten_minute_pricing::{
         MARKOUT_HEADER, PendingTenMinutePricing, log_return_bps, markout_fields,
         same_contract_price, settlement_id,
@@ -114,6 +114,7 @@ pub(super) fn resolve_ten_minute_payload(
 pub(super) struct TenMinutePricingSettlementAdapter {
     markouts_path: PathBuf,
     mode: SettlementLaneMode,
+    delivery_index: CsvDeliveryIndex,
 }
 
 impl TenMinutePricingSettlementAdapter {
@@ -121,6 +122,7 @@ impl TenMinutePricingSettlementAdapter {
         Self {
             markouts_path,
             mode,
+            delivery_index: CsvDeliveryIndex::default(),
         }
     }
 }
@@ -167,9 +169,11 @@ impl SettlementAdapter for TenMinutePricingSettlementAdapter {
         let external_id = result
             .fields
             .get(3)
-            .context("ten-minute result is missing settlement id")?;
-        let existing = load_csv_ids(&self.markouts_path, "settlement_id")?;
-        let already_present = existing.contains(external_id);
+            .context("ten-minute result is missing settlement id")?
+            .clone();
+        let already_present =
+            self.delivery_index
+                .contains(&self.markouts_path, &["settlement_id"], &external_id)?;
         if !already_present {
             append_csv_row(
                 &self.markouts_path,
@@ -177,6 +181,7 @@ impl SettlementAdapter for TenMinutePricingSettlementAdapter {
                 &result.fields,
                 CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
             )?;
+            self.delivery_index.insert(external_id);
         }
         Ok(DeliveryReceipt {
             already_present,

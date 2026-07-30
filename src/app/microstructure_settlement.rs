@@ -9,7 +9,7 @@ use super::{
         MICROSTRUCTURE_MARKOUT_HEADER, MicrostructureMarkoutRow, PendingMicrostructureMarkout,
         microstructure_markout_fields,
     },
-    settlement_reconciliation::load_csv_composite_ids,
+    settlement_reconciliation::CsvDeliveryIndex,
 };
 use crate::{
     config::{SettlementLane, SettlementLaneMode},
@@ -127,6 +127,7 @@ pub(super) struct MicrostructureSettlementAdapter {
     slo_dir: PathBuf,
     retention: crate::storage::StorageRetention,
     mode: SettlementLaneMode,
+    delivery_index: CsvDeliveryIndex,
 }
 
 impl MicrostructureSettlementAdapter {
@@ -139,6 +140,7 @@ impl MicrostructureSettlementAdapter {
                 max_archives: config.storage.max_archives,
             },
             mode,
+            delivery_index: CsvDeliveryIndex::default(),
         }
     }
 }
@@ -181,9 +183,11 @@ impl SettlementAdapter for MicrostructureSettlementAdapter {
             "microstructure adapter cannot deliver official output in legacy mode"
         );
         let key = format!("{}|{}", result.observation_id, result.horizon_sec);
-        let existing =
-            load_csv_composite_ids(&self.markout_path, &["observation_id", "horizon_sec"])?;
-        let already_present = existing.contains(&key);
+        let already_present = self.delivery_index.contains(
+            &self.markout_path,
+            &["observation_id", "horizon_sec"],
+            &key,
+        )?;
         if !already_present {
             if let Some(fields) = &result.fields {
                 ensure!(
@@ -204,6 +208,7 @@ impl SettlementAdapter for MicrostructureSettlementAdapter {
                     crate::slo::FeedObservation::dropped(1),
                 )?;
             }
+            self.delivery_index.insert(key);
         }
         Ok(DeliveryReceipt {
             already_present,

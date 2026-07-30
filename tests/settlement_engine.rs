@@ -125,7 +125,70 @@ fn duplicate_trade_batch_does_not_resolve_twice() {
 
     assert_eq!(kernel.observe_trades(batch.clone()).unwrap().len(), 1);
     assert!(kernel.observe_trades(batch).unwrap().is_empty());
+    assert_eq!(kernel.observed_trade_count(), 1);
 
+    drop(kernel);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn overlapping_snapshot_batches_only_observe_new_aggregate_trades() {
+    let (path, mut kernel) = kernel("overlapping-batches");
+
+    assert!(
+        kernel
+            .observe_trades([
+                trade(1, 100, 100.0),
+                trade(2, 200, 101.0),
+                trade(3, 300, 102.0),
+            ])
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        kernel
+            .observe_trades([
+                trade(2, 200, 101.0),
+                trade(3, 300, 102.0),
+                trade(4, 400, 103.0),
+            ])
+            .unwrap()
+            .is_empty()
+    );
+
+    assert_eq!(kernel.observed_trade_batches(), 2);
+    assert_eq!(kernel.observed_trade_count(), 4);
+
+    drop(kernel);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn observing_a_due_trade_does_not_deserialize_future_tasks() {
+    let (path, mut kernel) = kernel("due-only");
+    kernel
+        .register(&task("due-now", 600_000, 5_000), 0)
+        .unwrap();
+    let future = kernel
+        .register(&task("far-future", 1_200_000, 5_000), 0)
+        .unwrap();
+    let external = rusqlite::Connection::open(&path).unwrap();
+    external
+        .execute(
+            "UPDATE settlement_tasks SET payload_json = 'not-json' WHERE settlement_id = ?1",
+            [future.task.settlement_id.as_str()],
+        )
+        .unwrap();
+
+    let resolved = kernel.observe_trades([trade(1, 600_001, 101.0)]).unwrap();
+
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(
+        resolved[0].settlement_id,
+        SettlementId::new(SettlementLane::TenMinutePricing, "due-now").unwrap()
+    );
+
+    drop(external);
     drop(kernel);
     let _ = std::fs::remove_file(path);
 }

@@ -9,7 +9,7 @@ use super::{
         format_settlement_message, outcome_label, settlement_fields,
     },
     csv_writer::{CsvHeaderPolicy, append_csv_row},
-    settlement_reconciliation::load_csv_ids,
+    settlement_reconciliation::CsvDeliveryIndex,
 };
 use crate::{
     alpha::{ConsensusCalibrationObservation, SettledProbabilityObservation},
@@ -156,11 +156,16 @@ pub(super) fn resolve_cross_market_payload(
 pub(super) struct CrossMarketProbabilitySettlementAdapter {
     signals_path: PathBuf,
     mode: SettlementLaneMode,
+    delivery_index: CsvDeliveryIndex,
 }
 
 impl CrossMarketProbabilitySettlementAdapter {
     pub(super) fn new(signals_path: PathBuf, mode: SettlementLaneMode) -> Self {
-        Self { signals_path, mode }
+        Self {
+            signals_path,
+            mode,
+            delivery_index: CsvDeliveryIndex::default(),
+        }
     }
 }
 
@@ -206,9 +211,13 @@ impl SettlementAdapter for CrossMarketProbabilitySettlementAdapter {
         let event_cluster_id = result
             .fields
             .get(2)
-            .context("cross-market result is missing event cluster id")?;
-        let existing = load_csv_ids(&self.signals_path, "event_cluster_id")?;
-        let already_present = existing.contains(event_cluster_id);
+            .context("cross-market result is missing event cluster id")?
+            .clone();
+        let already_present = self.delivery_index.contains(
+            &self.signals_path,
+            &["event_cluster_id"],
+            &event_cluster_id,
+        )?;
         if !already_present {
             append_csv_row(
                 &self.signals_path,
@@ -216,6 +225,7 @@ impl SettlementAdapter for CrossMarketProbabilitySettlementAdapter {
                 &result.fields,
                 CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
             )?;
+            self.delivery_index.insert(event_cluster_id);
         }
         Ok(DeliveryReceipt {
             already_present,

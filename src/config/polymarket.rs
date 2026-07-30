@@ -238,7 +238,7 @@ fn default_true() -> bool {
 }
 
 fn default_cross_market_signals_csv_path() -> String {
-    "logs/cross_market_probability_signals_v1.csv".into()
+    "logs/cross_market_probability_signals_v4.csv".into()
 }
 
 fn default_cross_market_pending_path() -> String {

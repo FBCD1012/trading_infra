@@ -8,7 +8,7 @@ use super::{
         markout_fields, settlement_id,
     },
     recorder::RuntimeRecorder,
-    settlement_reconciliation::load_csv_ids,
+    settlement_reconciliation::CsvDeliveryIndex,
 };
 use crate::{
     config::{Config, SettlementLane, SettlementLaneMode},
@@ -100,6 +100,7 @@ pub(super) struct PolyTwoLegSettlementAdapter {
     markouts_path: std::path::PathBuf,
     mode: SettlementLaneMode,
     recorder: RuntimeRecorder,
+    delivery_index: CsvDeliveryIndex,
 }
 
 impl PolyTwoLegSettlementAdapter {
@@ -108,6 +109,7 @@ impl PolyTwoLegSettlementAdapter {
             markouts_path: config.poly_two_leg_research.markouts_path.clone().into(),
             mode,
             recorder: RuntimeRecorder::new(config),
+            delivery_index: CsvDeliveryIndex::default(),
         }
     }
 }
@@ -153,9 +155,11 @@ impl SettlementAdapter for PolyTwoLegSettlementAdapter {
         let external_id = result
             .fields
             .get(1)
-            .context("two-leg result is missing settlement id")?;
-        let existing = load_csv_ids(&self.markouts_path, "settlement_id")?;
-        let already_present = existing.contains(external_id);
+            .context("two-leg result is missing settlement id")?
+            .clone();
+        let already_present =
+            self.delivery_index
+                .contains(&self.markouts_path, &["settlement_id"], &external_id)?;
         if !already_present {
             self.recorder.record_csv_row_confirmed(
                 &self.markouts_path,
@@ -163,6 +167,7 @@ impl SettlementAdapter for PolyTwoLegSettlementAdapter {
                 result.fields,
                 CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
             )?;
+            self.delivery_index.insert(external_id);
         }
         Ok(DeliveryReceipt {
             already_present,

@@ -374,7 +374,7 @@ fn microstructure_freeze_update_accepts_forward_window_options() {
         "trading_system",
         "microstructure-freeze-update",
         "--path",
-        "logs/microstructure_markouts_v3.csv",
+        "logs/microstructure_markouts_v4.csv",
         "--window-id",
         "1783643820_1783651020",
         "--window-start-ms",
@@ -405,7 +405,7 @@ fn microstructure_freeze_update_accepts_forward_window_options() {
             output_json: Some(output_json),
             include_low_quality: false,
             ..
-        } if path == PathBuf::from("logs/microstructure_markouts_v3.csv")
+        } if path == PathBuf::from("logs/microstructure_markouts_v4.csv")
             && window_id == "1783643820_1783651020"
             && state_path == PathBuf::from("logs/frozen_microstructure_validation_v3.json")
             && output_json == PathBuf::from(
@@ -439,7 +439,7 @@ fn microstructure_asof_reversal_accepts_window_and_horizon_options() {
         "trading_system",
         "microstructure-asof-reversal",
         "--path",
-        "logs/microstructure_markouts_v3.csv",
+        "logs/microstructure_markouts_v4.csv",
         "--horizons-sec",
         "30,60,180,600",
         "--window-start-ms",
@@ -463,7 +463,7 @@ fn microstructure_asof_reversal_accepts_window_and_horizon_options() {
             history_hours: 72,
             output_json: Some(output_json),
             ..
-        } if path == PathBuf::from("logs/microstructure_markouts_v3.csv")
+        } if path == PathBuf::from("logs/microstructure_markouts_v4.csv")
             && horizons_sec == "30,60,180,600"
             && output_json == PathBuf::from("artifacts/research_runs/asof.json")
     ));
@@ -659,7 +659,7 @@ fn alpha_context_edge_accepts_realtime_context_options() {
         "trading_system",
         "alpha-context-edge",
         "--path",
-        "logs/alpha_context_markouts_v3.csv",
+        "logs/alpha_context_markouts_v4.csv",
         "--recent-hours",
         "6",
         "--min-samples",
@@ -681,7 +681,7 @@ fn alpha_context_edge_accepts_realtime_context_options() {
             execution_allowed_only: false,
             top: 20,
             ..
-        } if path == PathBuf::from("logs/alpha_context_markouts_v3.csv")
+        } if path == PathBuf::from("logs/alpha_context_markouts_v4.csv")
     ));
 }
 

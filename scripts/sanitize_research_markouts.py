@@ -13,8 +13,8 @@ from pathlib import Path
 
 
 DEFAULT_FILES = (
-    Path("logs/alpha_context_markouts_v3.csv"),
-    Path("logs/microstructure_markouts_v3.csv"),
+    Path("logs/alpha_context_markouts_v4.csv"),
+    Path("logs/microstructure_markouts_v4.csv"),
 )
 
 

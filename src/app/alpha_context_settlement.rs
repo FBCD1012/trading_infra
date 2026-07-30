@@ -8,7 +8,7 @@ use super::{
         ALPHA_CONTEXT_HEADER, PendingAlphaContext, settlement_compatibility, settlement_fields,
     },
     csv_writer::{CsvHeaderPolicy, append_csv_row},
-    settlement_reconciliation::load_csv_ids,
+    settlement_reconciliation::CsvDeliveryIndex,
 };
 use crate::{
     config::{SettlementLane, SettlementLaneMode},
@@ -104,6 +104,7 @@ pub(super) struct AlphaContextSettlementAdapter {
     markouts_path: PathBuf,
     retention: crate::storage::StorageRetention,
     mode: SettlementLaneMode,
+    delivery_index: CsvDeliveryIndex,
 }
 
 impl AlphaContextSettlementAdapter {
@@ -116,6 +117,7 @@ impl AlphaContextSettlementAdapter {
             markouts_path,
             retention,
             mode,
+            delivery_index: CsvDeliveryIndex::default(),
         }
     }
 }
@@ -161,9 +163,13 @@ impl SettlementAdapter for AlphaContextSettlementAdapter {
         let settlement_id = result
             .fields
             .get(1)
-            .context("alpha context result is missing settlement id")?;
-        let existing = load_csv_ids(&self.markouts_path, "settlement_id")?;
-        let already_present = existing.contains(settlement_id);
+            .context("alpha context result is missing settlement id")?
+            .clone();
+        let already_present = self.delivery_index.contains(
+            &self.markouts_path,
+            &["settlement_id"],
+            &settlement_id,
+        )?;
         if !already_present {
             crate::storage::rotate_compressed_if_needed(&self.markouts_path, self.retention)?;
             append_csv_row(
@@ -172,6 +178,7 @@ impl SettlementAdapter for AlphaContextSettlementAdapter {
                 &result.fields,
                 CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
             )?;
+            self.delivery_index.insert(settlement_id);
         }
         Ok(DeliveryReceipt {
             already_present,

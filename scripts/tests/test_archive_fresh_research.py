@@ -157,13 +157,13 @@ class InventoryTests(unittest.TestCase):
     def test_missing_yaml_fields_use_project_defaults(self):
         self.config_path.write_text("ten_minute_pricing:\n  enabled: true\n", encoding="utf-8")
         defaults = {
-            "logs/alpha_context_markouts_v3.csv",
-            "logs/alpha_context_markouts_v3.csv.pending.json",
-            "logs/alpha_paper_settlements_microstructure_v3.csv",
-            "logs/alpha_paper_settlements_microstructure_v3.csv.pending.json",
-            "logs/microstructure_state_samples_v3.csv",
-            "logs/microstructure_markouts_v3.csv",
-            "logs/microstructure_markouts_v3.csv.pending.json",
+            "logs/alpha_context_markouts_v4.csv",
+            "logs/alpha_context_markouts_v4.csv.pending.json",
+            "logs/alpha_paper_settlements_microstructure_v4.csv",
+            "logs/alpha_paper_settlements_microstructure_v4.csv.pending.json",
+            "logs/microstructure_state_samples_v4.csv",
+            "logs/microstructure_markouts_v4.csv",
+            "logs/microstructure_markouts_v4.csv.pending.json",
             "logs/ten_minute_pricing_samples_v4.csv",
             "logs/ten_minute_pricing_markouts_v4.csv",
             "logs/ten_minute_pricing_pending_v4.json",

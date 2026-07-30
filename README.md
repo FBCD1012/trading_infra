@@ -22,9 +22,9 @@ break-even win rate = 55.56%
 - 默认模式：`dry-run` / 观察模式
 - 当前主线：实时 Alpha 策略 + 盘口微观结构样本采集 + 事件合约期望评估
 - 盘口服务：本地 HTTP 服务，默认 `127.0.0.1:8787`
-- 结算文件：`logs/alpha_paper_settlements_microstructure_v3.csv`
-- 研究样本：`logs/microstructure_state_samples_v3.csv`
-- markout 样本：`logs/microstructure_markouts_v3.csv`
+- 结算文件：`logs/alpha_paper_settlements_microstructure_v4.csv`
+- 研究样本：`logs/microstructure_state_samples_v4.csv`
+- markout 样本：`logs/microstructure_markouts_v4.csv`
 - 默认不写大体积实时 JSONL 日志，避免磁盘和内存压力
 
 数据版本约定：`v3` 是当前写入格式，带有 schema/feature 版本、运行批次、观测 ID、事件簇 ID、馈源时间和盘口更新序列；`v2` 只作为历史只读数据保留，不与当前运行混写。
@@ -130,11 +130,11 @@ logs/ten_minute_pricing_pending_v4.json
 实时运行会采集两类盘口研究数据：
 
 ```text
-logs/microstructure_state_samples_v3.csv
-logs/microstructure_markouts_v3.csv
+logs/microstructure_state_samples_v4.csv
+logs/microstructure_markouts_v4.csv
 ```
 
-`microstructure_state_samples_v3.csv` 记录当下盘口状态：
+`microstructure_state_samples_v4.csv` 记录当下盘口状态：
 
 - `flow_state`
 - `flow_decay_score`
@@ -144,7 +144,7 @@ logs/microstructure_markouts_v3.csv
 - `vp_10m_position`
 - `execution_grade`
 
-`microstructure_markouts_v3.csv` 记录未来结算窗口：
+`microstructure_markouts_v4.csv` 记录未来结算窗口：
 
 每条当前样本还会绑定 `run_id`、`observation_id`、`event_cluster_id`、`depth_update_id`、交易所/本地时间、各馈源延迟和缺失原因。这样可以区分“同一事件的连续快照”和真正独立的盘口事件，也能把策略、盘口状态和 10 分钟结果精确关联。
 
@@ -195,7 +195,7 @@ bash scripts/start_clean_research.sh
 ```
 
 该入口只清理本项目的 `trading_system` 进程，不会删除旧的 `v2` 数据；新样本写入
-`logs/alpha_context_markouts_v3.csv`。
+`logs/alpha_context_markouts_v4.csv`。
 
 需要连续运行并在进程异常退出后自动恢复时，使用监督入口：
 
@@ -303,7 +303,7 @@ bash scripts/analyze_cross_market_probability.sh
 - `Binance-only`：只使用 Binance 定价特征与冻结公平概率模型，不读取 Poly 概率。
 - `Fused`：按阶段估计 `P(Poly | Binance状态, 最终方向)`，再做动态贝叶斯更新；模型缺失、版本漂移或任一输入不就绪时保持 `NoTrade`。
 
-样本和结算分别写入 `logs/poly_two_leg_samples_v3.csv`、`logs/poly_two_leg_markouts_v3.csv`，pending 写入 `logs/poly_two_leg_pending_v3.json`。v3 数据只接受当前十分钟窗口已验证且全事件不可变的结算线，并继续保留 active-leg 概率、报价年龄、spread、剩余波动、10s/30s 概率变化、`z_to_strike` 和完整 `pricing_context_json`，因此可以在未来严格重放训练，而不依赖采样当时已经存在模型。
+样本和结算分别写入 `logs/poly_two_leg_samples_v4.csv`、`logs/poly_two_leg_markouts_v4.csv`，pending 写入 `logs/poly_two_leg_pending_v3.json`。v4 数据只接受当前十分钟窗口已验证且全事件不可变的结算线，并继续保留 active-leg 概率、报价年龄、spread、剩余波动、10s/30s 概率变化、`z_to_strike` 和完整 `pricing_context_json`，因此可以在未来严格重放训练，而不依赖采样当时已经存在模型。
 
 治理门槛为：至少 300 个校准事件、72 小时跨度、四个 UTC 六小时时段各 50 个事件；之后至少 500 个独立未来事件和 30 个完整两小时窗口。样本外 ECE 必须不高于 `0.04`，Fused Brier 必须同时优于 base-rate、Poly-only、Binance-only 和 Logistic 基准，固定 `+0.8/-1` 的 EV/Edge 置信区间下界必须大于 0，正 Edge 窗口占比必须至少 `75%`。
 
@@ -337,13 +337,13 @@ cargo run --quiet -- poly-two-leg-report --config config.yaml
 结果写入：
 
 ```text
-logs/alpha_paper_settlements_microstructure_v3.csv
+logs/alpha_paper_settlements_microstructure_v4.csv
 ```
 
 查看最近结算：
 
 ```bash
-tail -n 20 logs/alpha_paper_settlements_microstructure_v3.csv
+tail -n 20 logs/alpha_paper_settlements_microstructure_v4.csv
 ```
 
 持续观察结算：
@@ -351,8 +351,8 @@ tail -n 20 logs/alpha_paper_settlements_microstructure_v3.csv
 ```bash
 while true; do
   date '+%H:%M:%S'
-  if [ -f logs/alpha_paper_settlements_microstructure_v3.csv ]; then
-    tail -n 5 logs/alpha_paper_settlements_microstructure_v3.csv
+  if [ -f logs/alpha_paper_settlements_microstructure_v4.csv ]; then
+    tail -n 5 logs/alpha_paper_settlements_microstructure_v4.csv
   else
     echo "暂无结算CSV"
   fi
@@ -533,7 +533,7 @@ cargo run --release -- alpha-context-edge \
   --top 30
 ```
 
-该报告默认读取干净运行文件 `logs/alpha_context_markouts_v3.csv`，按 Alpha 规则、方向、盘口先验状态、flow state、CVD、depth、VP
+该报告默认读取干净运行文件 `logs/alpha_context_markouts_v4.csv`，按 Alpha 规则、方向、盘口先验状态、flow state、CVD、depth、VP
 重新分组；它包含被盘口阻断的 shadow 样本，不等同于纸盘登记样本。实时扫描顺序是：盘口先验分类
 （`Normal`、`Shock`、`Absorption`、`Vacuum`、`Exhausted`、`SpoofChurn`）→ 策略分析 → 10 分钟结算。
 旧的 `v2` 文件保留为历史数据，不与新运行样本混合。
@@ -546,7 +546,7 @@ cargo run --release -- alpha-context-edge \
 
 ```bash
 cargo run --release -- microstructure-edge \
-  --path logs/microstructure_markouts_v3.csv \
+  --path logs/microstructure_markouts_v4.csv \
   --cluster-gap-sec 15 \
   --min-samples 20
 ```

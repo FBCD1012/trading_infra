@@ -44,11 +44,11 @@ pub(super) fn default_alpha_shadow_log_path() -> String {
 }
 
 pub(super) fn default_alpha_context_markouts_csv_path() -> String {
-    "logs/alpha_context_markouts_v3.csv".into()
+    "logs/alpha_context_markouts_v4.csv".into()
 }
 
 pub(super) fn default_alpha_paper_settlement_csv_path() -> String {
-    "logs/alpha_paper_settlements_microstructure_v3.csv".into()
+    "logs/alpha_paper_settlements_microstructure_v4.csv".into()
 }
 
 pub(super) fn default_alpha_event_liquidity_tape_csv_path() -> String {
@@ -72,7 +72,7 @@ pub(super) fn default_shadow_queue_orders_csv_path() -> String {
 }
 
 pub(super) fn default_microstructure_state_samples_csv_path() -> String {
-    "logs/microstructure_state_samples_v3.csv".into()
+    "logs/microstructure_state_samples_v4.csv".into()
 }
 
 pub(super) fn default_depth_behavior_windows_csv_path() -> String {
@@ -80,5 +80,5 @@ pub(super) fn default_depth_behavior_windows_csv_path() -> String {
 }
 
 pub(super) fn default_microstructure_markouts_csv_path() -> String {
-    "logs/microstructure_markouts_v3.csv".into()
+    "logs/microstructure_markouts_v4.csv".into()
 }
