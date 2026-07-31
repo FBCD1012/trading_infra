@@ -107,6 +107,19 @@ pub struct TenMinutePricingSegmentReport {
     pub two_hour_windows: usize,
     pub positive_two_hour_windows: usize,
     pub positive_two_hour_window_ratio: Option<f64>,
+    pub phase_diagnostics: Vec<TenMinutePhaseDiagnostic>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TenMinutePhaseDiagnostic {
+    pub phase_minute: i64,
+    pub observations: usize,
+    pub actionable_path_observations: usize,
+    pub actionable_path_wins: usize,
+    pub actionable_path_accuracy: Option<f64>,
+    pub current_side_observations: usize,
+    pub current_side_wins: usize,
+    pub current_side_accuracy: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -657,7 +670,63 @@ fn segment_report(
         two_hour_windows: two_hour.len(),
         positive_two_hour_windows,
         positive_two_hour_window_ratio,
+        phase_diagnostics: build_phase_diagnostics(&rows),
     }
+}
+
+fn build_phase_diagnostics(rows: &[&PricingMarkoutRecord]) -> Vec<TenMinutePhaseDiagnostic> {
+    [0_i64, 3, 5, 8]
+        .into_iter()
+        .map(|phase_minute| {
+            let phase_rows = rows
+                .iter()
+                .copied()
+                .filter(|record| sample_phase_minute(record) == phase_minute)
+                .collect::<Vec<_>>();
+            let path_results = phase_rows
+                .iter()
+                .filter_map(|record| directional_result(record))
+                .collect::<Vec<_>>();
+            let actionable_path_wins =
+                path_results.iter().filter(|result| **result > 0.0).count();
+            let current_side_results = phase_rows
+                .iter()
+                .filter_map(|record| {
+                    let distance = record
+                        .context
+                        .as_ref()?
+                        .base
+                        .distance_to_strike_bps
+                        .filter(|distance| distance.is_finite() && distance.abs() > f64::EPSILON)?;
+                    Some((distance > 0.0) == record.up_win)
+                })
+                .collect::<Vec<_>>();
+            let current_side_wins =
+                current_side_results.iter().filter(|won| **won).count();
+            TenMinutePhaseDiagnostic {
+                phase_minute,
+                observations: phase_rows.len(),
+                actionable_path_observations: path_results.len(),
+                actionable_path_wins,
+                actionable_path_accuracy: (!path_results.is_empty()).then(|| {
+                    actionable_path_wins as f64 / path_results.len() as f64
+                }),
+                current_side_observations: current_side_results.len(),
+                current_side_wins,
+                current_side_accuracy: (!current_side_results.is_empty()).then(|| {
+                    current_side_wins as f64 / current_side_results.len() as f64
+                }),
+            }
+        })
+        .collect()
+}
+
+fn sample_phase_minute(record: &PricingMarkoutRecord) -> i64 {
+    let window_start_ms = record.target_markout_ms.saturating_sub(600_000);
+    record
+        .sample_time_ms
+        .saturating_sub(window_start_ms)
+        .div_euclid(60_000)
 }
 
 fn first_actionable_result(
@@ -779,7 +848,7 @@ fn mean(values: impl Iterator<Item = f64>) -> f64 {
 
 fn format_segment(segment: &TenMinutePricingSegmentReport) -> String {
     format!(
-        "events={} rows={} | Brier={:.4} baseline={:.4} | logloss={:.4} ECE={:.4} | entries={}/{} entry_win={} entry_EV={} entry_CI={} entry_2h+={} | path_obs={}/{} path_acc={} path_EV={} path_CI={} path_2h+={}",
+        "events={} rows={} | Brier={:.4} baseline={:.4} | logloss={:.4} ECE={:.4} | entries={}/{} entry_win={} entry_EV={} entry_CI={} entry_2h+={} | path_obs={}/{} path_acc={} path_EV={} path_CI={} path_2h+={} | phases={}",
         segment.independent_events,
         segment.rows,
         segment.brier_score,
@@ -824,7 +893,33 @@ fn format_segment(segment: &TenMinutePricingSegmentReport) -> String {
             .positive_two_hour_window_ratio
             .map(|value| format!("{:.1}%", value * 100.0))
             .unwrap_or_else(|| "--".to_string()),
+        format_phase_diagnostics(&segment.phase_diagnostics),
     )
+}
+
+fn format_phase_diagnostics(phases: &[TenMinutePhaseDiagnostic]) -> String {
+    phases
+        .iter()
+        .map(|phase| {
+            format!(
+                "M{} path={}/{}({}) side={}/{}({})",
+                phase.phase_minute,
+                phase.actionable_path_wins,
+                phase.actionable_path_observations,
+                phase
+                    .actionable_path_accuracy
+                    .map(|value| format!("{:.1}%", value * 100.0))
+                    .unwrap_or_else(|| "--".to_string()),
+                phase.current_side_wins,
+                phase.current_side_observations,
+                phase
+                    .current_side_accuracy
+                    .map(|value| format!("{:.1}%", value * 100.0))
+                    .unwrap_or_else(|| "--".to_string()),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 fn nonempty(value: Option<&str>) -> Option<&str> {
@@ -1038,6 +1133,60 @@ mod tests {
                 .promotion_blockers
                 .contains(&"oos_entry_expectancy_not_positive".to_string())
         );
+    }
+
+    #[test]
+    fn report_separates_phase_paths_and_current_side_baseline() {
+        let mut input = records(20, 4);
+        let phases = [0_i64, 3, 5, 8];
+        for record in &mut input {
+            let sample = record
+                .sample_id
+                .rsplit('-')
+                .next()
+                .and_then(|value| value.parse::<usize>().ok())
+                .expect("sample index");
+            record.sample_time_ms =
+                record.target_markout_ms - 600_000 + phases[sample] * 60_000;
+            let event = record
+                .event_cluster_id
+                .strip_prefix("event-")
+                .and_then(|value| value.parse::<usize>().ok())
+                .expect("event index");
+            let baseline_up = if event >= 10 && event < 12 {
+                !record.up_win
+            } else {
+                record.up_win
+            };
+            let mut base = TenMinuteBaseFeaturesV1::default();
+            base.distance_to_strike_bps = Some(if baseline_up { 5.0 } else { -5.0 });
+            record.context = Some(TenMinutePricingContextV1 {
+                schema_version: "ten_minute_pricing_context.v1".to_string(),
+                generated_at_ms: record.sample_time_ms,
+                base,
+                order_book: TenMinuteOrderBookFeaturesV1::default(),
+                cross_market: TenMinuteCrossMarketFeaturesV1::default(),
+            });
+        }
+
+        let report = build_ten_minute_pricing_report(
+            &input,
+            TenMinutePricingReportConfig {
+                train_fraction: 0.5,
+                bootstrap_iterations: 200,
+                ..Default::default()
+            },
+        )
+        .expect("report");
+        let phases = &report.evaluation.phase_diagnostics;
+
+        assert_eq!(phases.len(), 4);
+        assert_eq!(phases[0].phase_minute, 0);
+        assert_eq!(phases[1].phase_minute, 3);
+        assert_eq!(phases[2].phase_minute, 5);
+        assert_eq!(phases[3].phase_minute, 8);
+        assert_eq!(phases[3].current_side_observations, 10);
+        assert_eq!(phases[3].current_side_wins, 8);
     }
 
     #[test]
