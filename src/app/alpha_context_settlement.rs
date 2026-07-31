@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     alpha_context_samples::{
         ALPHA_CONTEXT_HEADER, PendingAlphaContext, settlement_compatibility, settlement_fields,
+        settlement_target_ts_ms,
     },
     csv_writer::{CsvHeaderPolicy, append_csv_row},
     settlement_reconciliation::CsvDeliveryIndex,
@@ -41,9 +42,7 @@ pub(super) fn task_draft(
         adapter_version: ADAPTER_VERSION.into(),
         payload_version: PAYLOAD_VERSION.into(),
         payload_json: serde_json::to_value(payload)?,
-        target_ts_ms: payload
-            .sample_ts_ms
-            .saturating_add(crate::event_contract::SETTLEMENT_HORIZON_SECS as i64 * 1_000),
+        target_ts_ms: settlement_target_ts_ms(payload),
         max_lag_ms,
         price_protocol: SETTLEMENT_PRICE_PROTOCOL.into(),
         track_extrema: true,
@@ -59,9 +58,7 @@ pub(super) fn resolve_alpha_context_payload(
         evidence.settlement_id == expected_id,
         "alpha context evidence does not match payload"
     );
-    let expected_target = payload
-        .sample_ts_ms
-        .saturating_add(crate::event_contract::SETTLEMENT_HORIZON_SECS as i64 * 1_000);
+    let expected_target = settlement_target_ts_ms(payload);
     ensure!(
         evidence.target_ts_ms == expected_target,
         "alpha context evidence target does not match payload"

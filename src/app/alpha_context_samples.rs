@@ -37,13 +37,11 @@ pub(super) struct AlphaContextSampleCollector {
     path: PathBuf,
     pending_path: PathBuf,
     pending: VecDeque<PendingAlphaContext>,
-    active_signals: HashSet<AlphaSignalKey>,
     stages: HashMap<AlphaRuleId, AlphaRuleStage>,
     retention: crate::storage::StorageRetention,
     slo_dir: PathBuf,
     max_markout_lag_ms: i64,
     mode: SettlementLaneMode,
-    kernel_registration_history: VecDeque<PendingAlphaContext>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -67,6 +65,8 @@ pub(super) struct PendingAlphaContext {
     pub(super) settlement_price_protocol: String,
     pub(super) sample_time: String,
     pub(super) sample_ts_ms: i64,
+    #[serde(default)]
+    pub(super) settle_due_ts_ms: Option<i64>,
     pub(super) entry_price: f64,
     pub(super) direction: MarketDirection,
     pub(super) alpha_rule_id: String,
@@ -146,8 +146,7 @@ impl AlphaContextSampleCollector {
         if mode != SettlementLaneMode::Kernel {
             reconcile_settled_pending(&mut state, &path, &pending_path);
         }
-        let mut active_signals = state.active_signals;
-        active_signals.extend(state.pending.iter().filter_map(signal_key_from_pending));
+        state.active_signals.clear();
         let pending = if mode == SettlementLaneMode::Kernel {
             VecDeque::new()
         } else {
@@ -163,7 +162,6 @@ impl AlphaContextSampleCollector {
             path,
             pending_path,
             pending,
-            active_signals,
             stages: AlphaRuleId::default_order()
                 .into_iter()
                 .filter_map(|rule_id| {
@@ -180,7 +178,6 @@ impl AlphaContextSampleCollector {
             slo_dir: PathBuf::from(&config.slo.artifacts_dir),
             max_markout_lag_ms: config.microstructure_samples.max_markout_lag_ms.max(0),
             mode,
-            kernel_registration_history: VecDeque::new(),
         }
     }
 
@@ -222,7 +219,7 @@ impl AlphaContextSampleCollector {
         let mut dropped_late = 0_u64;
         let mut settlements = Vec::new();
         for pending in self.pending.drain(..) {
-            let target_ts = pending.sample_ts_ms + HORIZON_SEC * 1_000;
+            let target_ts = settlement_target_ts_ms(&pending);
             if now_ts < target_ts {
                 remaining.push_back(pending);
                 continue;
@@ -285,18 +282,7 @@ impl AlphaContextSampleCollector {
             return Vec::new();
         }
         let pending_len_before = self.pending.len();
-        let active_signals_before = self.active_signals.clone();
-        let matched_keys = decision
-            .alpha_candidates
-            .iter()
-            .filter(|candidate| candidate.matched)
-            .map(signal_key_from_candidate)
-            .collect::<HashSet<_>>();
-        let lifecycle_changed = rearm_missing_signals(&mut self.active_signals, matched_keys);
         let Some(snapshot) = decision.liquidity_context.as_ref() else {
-            if lifecycle_changed && self.mode != SettlementLaneMode::Kernel {
-                self.persist_pending();
-            }
             return Vec::new();
         };
         let current_price = snapshot.snapshot.liquidity_map.current_price;
@@ -307,36 +293,20 @@ impl AlphaContextSampleCollector {
         let pre_strategy_context =
             pre_strategy_context.unwrap_or_else(|| classify_pre_strategy_market_state(snapshot));
         let selected = decision.alpha_decision.as_ref();
-        let signal_ts = snapshot.generated_at.timestamp_millis();
-        self.kernel_registration_history
-            .retain(|sample| signal_ts < sample.sample_ts_ms.saturating_add(HORIZON_SEC * 1_000));
-        let mut added = lifecycle_changed;
+        let mut added = false;
         let mut sample_refs = Vec::new();
 
-        for candidate in decision
-            .alpha_candidates
-            .iter()
-            .filter(|candidate| candidate.matched)
-        {
-            let signal_key = signal_key_from_candidate(candidate);
-            let cooldown_history = if self.mode == SettlementLaneMode::Kernel {
-                &self.kernel_registration_history
-            } else {
-                &self.pending
-            };
-            if has_pending_registration_cooldown(cooldown_history, signal_key, signal_ts) {
-                continue;
-            }
-            if !register_signal_once(&mut self.active_signals, signal_key) {
-                continue;
-            }
-            let sample_id = format!(
-                "{}:{}:{}:{}",
-                signal_ts,
-                candidate.rule_id,
-                candidate.rule_label,
-                cn_direction(candidate.direction)
-            );
+        for trigger in &decision.alpha_triggered_now {
+            let candidate = decision
+                .alpha_candidates
+                .iter()
+                .find(|candidate| {
+                    candidate.rule_id == trigger.rule_id && candidate.direction == trigger.direction
+                })
+                .or(trigger.latest_candidate.as_ref())
+                .unwrap_or(&trigger.initial_candidate);
+            let sample_id = trigger.trigger_id.clone();
+            let signal_ts = trigger.triggered_at_ms;
             let selected = selected.filter(|alpha| {
                 alpha.signal.rule_id == candidate.rule_id
                     && alpha.signal.direction == candidate.direction
@@ -347,15 +317,16 @@ impl AlphaContextSampleCollector {
             }
             blockers.sort();
             blockers.dedup();
-            let entry_price = current_price;
+            let entry_price = trigger.entry_price;
             let pending = PendingAlphaContext {
                 sample_id,
                 settlement_price_protocol: crate::event_contract::SETTLEMENT_PRICE_PROTOCOL
                     .to_string(),
-                sample_time: snapshot
-                    .generated_at
+                sample_time: DateTime::<Utc>::from_timestamp_millis(signal_ts)
+                    .unwrap_or(snapshot.generated_at)
                     .to_rfc3339_opts(SecondsFormat::Millis, true),
                 sample_ts_ms: signal_ts,
+                settle_due_ts_ms: Some(crate::alpha::aligned_window_end_ms(signal_ts)),
                 entry_price,
                 direction: candidate.direction,
                 alpha_rule_id: candidate.rule_id.to_string(),
@@ -392,7 +363,6 @@ impl AlphaContextSampleCollector {
             sample_refs.push(research_sample_ref(&pending));
             if self.mode != SettlementLaneMode::Legacy {
                 let Some(kernel) = kernel.as_deref_mut() else {
-                    self.active_signals.remove(&signal_key);
                     self.record_storage_failure(
                         "alpha_context_kernel_registration",
                         &anyhow::anyhow!(
@@ -408,38 +378,31 @@ impl AlphaContextSampleCollector {
                 ) {
                     Ok(draft) => draft,
                     Err(error) => {
-                        self.active_signals.remove(&signal_key);
                         self.record_storage_failure("alpha_context_task_draft", &error);
                         sample_refs.pop();
                         continue;
                     }
                 };
                 if let Err(error) = kernel.register(&draft, signal_ts) {
-                    self.active_signals.remove(&signal_key);
                     self.record_storage_failure("alpha_context_kernel_registration", &error);
                     sample_refs.pop();
                     continue;
                 }
             }
-            if self.mode == SettlementLaneMode::Kernel {
-                self.kernel_registration_history.push_back(pending);
-            } else {
+            if self.mode != SettlementLaneMode::Kernel {
                 self.pending.push_back(pending);
             }
             added = true;
         }
         if added && self.mode != SettlementLaneMode::Kernel && !self.persist_pending() {
             self.pending.truncate(pending_len_before);
-            self.active_signals = active_signals_before;
             return Vec::new();
         }
         sample_refs
     }
 
     fn persist_pending(&self) -> bool {
-        if let Err(err) =
-            persist_collector_state(&self.pending_path, &self.pending, &self.active_signals)
-        {
+        if let Err(err) = persist_collector_state(&self.pending_path, &self.pending) {
             self.record_storage_failure("alpha_context_pending", &err);
             return false;
         }
@@ -626,6 +589,7 @@ pub(super) fn settlement_fields(
     actual_ts: i64,
     timely: bool,
 ) -> Vec<String> {
+    let target_ts_ms = settlement_target_ts_ms(pending);
     let raw_markout_bps = directional_bps(pending.direction, pending.entry_price, price);
     let outcome =
         crate::event_contract::directional_outcome(pending.direction, pending.entry_price, price);
@@ -642,12 +606,9 @@ pub(super) fn settlement_fields(
         timely.to_string(),
         pending.sample_id.clone(),
         pending.sample_time.clone(),
-        format_time_ms(pending.sample_ts_ms + HORIZON_SEC * 1_000),
+        format_time_ms(target_ts_ms),
         format_time_ms(actual_ts),
-        actual_ts
-            .saturating_sub(pending.sample_ts_ms + HORIZON_SEC * 1_000)
-            .max(0)
-            .to_string(),
+        actual_ts.saturating_sub(target_ts_ms).max(0).to_string(),
         HORIZON_SEC.to_string(),
         pending.alpha_rule_id.clone(),
         pending.alpha_label.clone(),
@@ -702,6 +663,7 @@ pub(super) fn settlement_compatibility(
     actual_ts: i64,
     timely: bool,
 ) -> anyhow::Result<crate::settlement::SettlementCompatibilityContract> {
+    let target_ts_ms = settlement_target_ts_ms(pending);
     let outcome =
         crate::event_contract::directional_outcome(pending.direction, pending.entry_price, price);
     Ok(crate::settlement::SettlementCompatibilityContract {
@@ -715,9 +677,7 @@ pub(super) fn settlement_compatibility(
         } else {
             "INVALID_LATE".into()
         },
-        lag_ms: actual_ts
-            .saturating_sub(pending.sample_ts_ms + HORIZON_SEC * 1_000)
-            .max(0),
+        lag_ms: actual_ts.saturating_sub(target_ts_ms).max(0),
         mfe_bps: Some(
             directional_bps(pending.direction, pending.entry_price, pending.best_price).max(0.0),
         ),
@@ -725,6 +685,13 @@ pub(super) fn settlement_compatibility(
             directional_bps(pending.direction, pending.entry_price, pending.worst_price).min(0.0),
         ),
     })
+}
+
+pub(super) fn settlement_target_ts_ms(pending: &PendingAlphaContext) -> i64 {
+    pending
+        .settle_due_ts_ms
+        .filter(|target_ts_ms| *target_ts_ms > pending.sample_ts_ms)
+        .unwrap_or_else(|| pending.sample_ts_ms.saturating_add(HORIZON_SEC * 1_000))
 }
 
 fn format_time_ms(ts_ms: i64) -> String {
@@ -741,49 +708,6 @@ fn optional_i64(value: Option<i64>) -> String {
     value.map(|value| value.to_string()).unwrap_or_default()
 }
 
-fn signal_key_from_candidate(candidate: &crate::alpha::AlphaCandidate) -> AlphaSignalKey {
-    AlphaSignalKey {
-        rule_id: candidate.rule_id,
-        direction: candidate.direction,
-    }
-}
-
-fn signal_key_from_pending(pending: &PendingAlphaContext) -> Option<AlphaSignalKey> {
-    Some(AlphaSignalKey {
-        rule_id: pending.alpha_rule_id.parse().ok()?,
-        direction: pending.direction,
-    })
-}
-
-fn register_signal_once(active_signals: &mut HashSet<AlphaSignalKey>, key: AlphaSignalKey) -> bool {
-    active_signals.insert(key)
-}
-
-fn has_pending_registration_cooldown(
-    pending: &VecDeque<PendingAlphaContext>,
-    key: AlphaSignalKey,
-    signal_ts_ms: i64,
-) -> bool {
-    key.rule_id == AlphaRuleId::MsrRevLong
-        && pending.iter().any(|sample| {
-            signal_key_from_pending(sample) == Some(key)
-                && signal_ts_ms < sample.sample_ts_ms.saturating_add(HORIZON_SEC * 1_000)
-        })
-}
-
-fn rearm_missing_signals<I>(
-    active_signals: &mut HashSet<AlphaSignalKey>,
-    matched_signals: I,
-) -> bool
-where
-    I: IntoIterator<Item = AlphaSignalKey>,
-{
-    let matched_signals = matched_signals.into_iter().collect::<HashSet<_>>();
-    let before = active_signals.len();
-    active_signals.retain(|key| matched_signals.contains(key));
-    active_signals.len() != before
-}
-
 fn load_collector_state(path: &Path) -> anyhow::Result<PersistedCollectorState> {
     if !path.exists() {
         return Ok(PersistedCollectorState::default());
@@ -794,19 +718,17 @@ fn load_collector_state(path: &Path) -> anyhow::Result<PersistedCollectorState> 
         return Ok(state);
     }
     let pending = serde_json::from_str::<VecDeque<PendingAlphaContext>>(&raw)?;
-    let active_signals = pending.iter().filter_map(signal_key_from_pending).collect();
     Ok(PersistedCollectorState {
         pending,
-        active_signals,
+        active_signals: HashSet::new(),
     })
 }
 
 fn persist_collector_state(
     path: &Path,
     pending: &VecDeque<PendingAlphaContext>,
-    active_signals: &HashSet<AlphaSignalKey>,
 ) -> anyhow::Result<()> {
-    if pending.is_empty() && active_signals.is_empty() {
+    if pending.is_empty() {
         if path.exists() {
             fs::remove_file(path)?;
         }
@@ -814,7 +736,7 @@ fn persist_collector_state(
     }
     let state = PersistedCollectorState {
         pending: pending.clone(),
-        active_signals: active_signals.clone(),
+        active_signals: HashSet::new(),
     };
     crate::storage::atomic_json::write_pretty(path, &state)
 }
@@ -855,8 +777,7 @@ fn reconcile_settled_pending(
         .pending
         .retain(|sample| !settled.contains(&sample.sample_id));
     if state.pending.len() != before
-        && let Err(error) =
-            persist_collector_state(pending_path, &state.pending, &state.active_signals)
+        && let Err(error) = persist_collector_state(pending_path, &state.pending)
     {
         warn!("failed to persist reconciled alpha context pending state: {error:#}");
     }
@@ -889,6 +810,7 @@ mod tests {
             settlement_price_protocol: crate::event_contract::SETTLEMENT_PRICE_PROTOCOL.into(),
             sample_time: "1970-01-01T00:00:01.000Z".into(),
             sample_ts_ms: 1_000,
+            settle_due_ts_ms: None,
             entry_price: 100.0,
             direction,
             alpha_rule_id: "R2S-HQ".into(),
@@ -954,6 +876,18 @@ mod tests {
     #[test]
     fn alpha_context_schema_versions_expectancy_semantics() {
         assert!(ALPHA_CONTEXT_HEADER.contains("alpha_expectancy_source"));
+    }
+
+    #[test]
+    fn aligned_window_target_keeps_the_fixed_ten_minute_protocol_horizon() {
+        let mut sample = pending(MarketDirection::Short, true);
+        sample.sample_ts_ms = 399_000;
+        sample.settle_due_ts_ms = Some(600_000);
+
+        let fields = settlement_fields(&sample, 99.0, 600_000, true);
+
+        assert_eq!(fields[7], format_time_ms(600_000));
+        assert_eq!(fields[10], HORIZON_SEC.to_string());
     }
 
     #[test]
@@ -1110,78 +1044,7 @@ mod tests {
     }
 
     #[test]
-    fn a_matched_signal_is_registered_once_until_it_rearms() {
-        let key = AlphaSignalKey {
-            rule_id: AlphaRuleId::R2sHq,
-            direction: MarketDirection::Short,
-        };
-        let mut active = HashSet::new();
-
-        assert!(register_signal_once(&mut active, key));
-        assert!(!register_signal_once(&mut active, key));
-
-        rearm_missing_signals(&mut active, std::iter::empty());
-        assert!(register_signal_once(&mut active, key));
-    }
-
-    #[test]
-    fn pending_msr_signal_blocks_registration_until_ten_minute_horizon() {
-        let pending = VecDeque::from([PendingAlphaContext {
-            sample_id: "msr-1".into(),
-            settlement_price_protocol: crate::event_contract::SETTLEMENT_PRICE_PROTOCOL.into(),
-            sample_time: "2026-07-21T00:00:00.000Z".into(),
-            sample_ts_ms: 1_000,
-            entry_price: 100.0,
-            direction: MarketDirection::Long,
-            alpha_rule_id: AlphaRuleId::MsrRevLong.to_string(),
-            alpha_label: AlphaRuleId::MsrRevLong.label().into(),
-            alpha_stage: "Paper".into(),
-            alpha_score: 0,
-            alpha_expectancy_r: 0.0,
-            alpha_win_rate: 0.0,
-            alpha_expectancy_source: crate::alpha::metadata::REFERENCE_EXPECTANCY_SOURCE.into(),
-            alpha_matched: true,
-            alpha_selected: true,
-            alpha_execution_allowed: false,
-            alpha_shadow_only: true,
-            alpha_blockers: String::new(),
-            flow_state: String::new(),
-            cvd_trend: String::new(),
-            depth_pressure: String::new(),
-            vp_10m_position: String::new(),
-            vp_10m_poc: None,
-            vp_10m_delta: None,
-            research_action: String::new(),
-            research_direction: String::new(),
-            research_reason: String::new(),
-            pre_strategy_state: String::new(),
-            pre_strategy_reason: String::new(),
-            data_confidence: String::new(),
-            execution_grade: true,
-            max_latency_ms: None,
-            orderbook_age_ms: None,
-            best_price: 100.0,
-            worst_price: 100.0,
-        }]);
-        let key = AlphaSignalKey {
-            rule_id: AlphaRuleId::MsrRevLong,
-            direction: MarketDirection::Long,
-        };
-
-        assert!(has_pending_registration_cooldown(
-            &pending,
-            key,
-            1_000 + HORIZON_SEC * 1_000 - 1,
-        ));
-        assert!(!has_pending_registration_cooldown(
-            &pending,
-            key,
-            1_000 + HORIZON_SEC * 1_000,
-        ));
-    }
-
-    #[test]
-    fn collector_state_restores_active_signal_keys_alongside_pending_samples() {
+    fn legacy_collector_state_can_still_deserialize_active_signal_keys() {
         let key = AlphaSignalKey {
             rule_id: AlphaRuleId::R2sStFar,
             direction: MarketDirection::Short,
@@ -1210,12 +1073,7 @@ mod tests {
         let pending_path =
             std::path::PathBuf::from(format!("{}.pending.json", markouts_path.display()));
         let pending_sample = pending(MarketDirection::Long, true);
-        persist_collector_state(
-            &pending_path,
-            &VecDeque::from([pending_sample]),
-            &HashSet::new(),
-        )
-        .unwrap();
+        persist_collector_state(&pending_path, &VecDeque::from([pending_sample])).unwrap();
         let original = std::fs::read(&pending_path).unwrap();
         let mut config = crate::config::Config::default();
         config.alert.alpha_context_markouts_csv_path = markouts_path.display().to_string();
@@ -1246,6 +1104,7 @@ mod tests {
             settlement_price_protocol: crate::event_contract::SETTLEMENT_PRICE_PROTOCOL.into(),
             sample_time: String::new(),
             sample_ts_ms: 0,
+            settle_due_ts_ms: None,
             entry_price: 100.0,
             direction: MarketDirection::Short,
             alpha_rule_id: "R2S-HQ".to_string(),
@@ -1291,6 +1150,7 @@ mod tests {
             settlement_price_protocol: crate::event_contract::SETTLEMENT_PRICE_PROTOCOL.into(),
             sample_time: "2026-07-17T00:00:00.000Z".into(),
             sample_ts_ms: 1_000,
+            settle_due_ts_ms: None,
             entry_price: 100.0,
             direction: MarketDirection::Short,
             alpha_rule_id: "R2S-HQ".into(),

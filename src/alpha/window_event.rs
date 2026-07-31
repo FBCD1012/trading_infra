@@ -102,6 +102,8 @@ pub struct AlphaWindowTrigger {
     pub entry_price: f64,
     pub simultaneous_group_id: String,
     pub initial_candidate: AlphaCandidate,
+    #[serde(default)]
+    pub latest_candidate: Option<AlphaCandidate>,
     pub raw_match_now: bool,
     pub raw_match_transitions: u32,
     pub raw_blockers_now: Vec<String>,
@@ -178,6 +180,7 @@ impl AlphaWindowEventTracker {
                 }
                 trigger.raw_match_now = candidate.matched;
                 trigger.raw_blockers_now = candidate.blockers.clone();
+                trigger.latest_candidate = Some(candidate.clone());
             }
         }
 
@@ -202,6 +205,7 @@ impl AlphaWindowEventTracker {
                 entry_price: price,
                 simultaneous_group_id: simultaneous_group_id.clone(),
                 initial_candidate: candidate.clone(),
+                latest_candidate: Some(candidate.clone()),
                 raw_match_now: true,
                 raw_match_transitions: 0,
                 raw_blockers_now: candidate.blockers.clone(),
@@ -347,6 +351,9 @@ mod tests {
     #[test]
     fn repeated_raw_matches_create_one_trigger_in_the_same_window() {
         let mut tracker = AlphaWindowEventTracker::default();
+        let mut rebound_candidate = matched(AlphaRuleId::MsrRevLong, MarketDirection::Long);
+        rebound_candidate.candidate.score = 91;
+        rebound_candidate.candidate.reasons = vec!["latest rebound state".to_string()];
 
         let first = tracker
             .observe(
@@ -365,12 +372,7 @@ mod tests {
             )
             .expect("active event remains observable");
         let rebound = tracker
-            .observe(
-                "BTCUSDT",
-                401_000,
-                101.0,
-                &[matched(AlphaRuleId::MsrRevLong, MarketDirection::Long)],
-            )
+            .observe("BTCUSDT", 401_000, 101.0, &[rebound_candidate])
             .expect("active event remains observable");
 
         assert_eq!(first.triggered_now.len(), 1);
@@ -387,6 +389,14 @@ mod tests {
             .expect("MSR trigger remains active");
         assert!(trigger.raw_match_now);
         assert_eq!(trigger.raw_match_transitions, 2);
+        assert_eq!(trigger.triggered_at_ms, 399_000);
+        assert_eq!(trigger.entry_price, 100.0);
+        assert_eq!(trigger.initial_candidate.score, 80);
+        assert_eq!(trigger.latest_candidate.as_ref().unwrap().score, 91);
+        assert_eq!(
+            trigger.latest_candidate.as_ref().unwrap().reasons,
+            vec!["latest rebound state".to_string()]
+        );
     }
 
     #[test]
