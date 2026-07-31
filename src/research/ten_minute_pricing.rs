@@ -818,18 +818,26 @@ fn bootstrap_mean_ci(
     }
     let mut means = Vec::with_capacity(iterations);
     for _ in 0..iterations {
-        let sampled = (0..values.len()).map(|_| {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            values[(state as usize) % values.len()]
-        });
+        let sampled =
+            (0..values.len()).map(|_| values[sample_index(&mut state, values.len())]);
         means.push(mean(sampled));
     }
     means.sort_by(f64::total_cmp);
     let low = ((means.len() - 1) as f64 * 0.025).floor() as usize;
     let high = ((means.len() - 1) as f64 * 0.975).ceil() as usize;
     (Some(means[low]), Some(means[high.min(means.len() - 1)]))
+}
+
+fn sample_index(state: &mut u64, len: usize) -> usize {
+    (((splitmix64(state) as u128) * (len as u128)) >> 64) as usize
+}
+
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut value = *state;
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^ (value >> 31)
 }
 
 fn mean(values: impl Iterator<Item = f64>) -> f64 {
@@ -960,8 +968,8 @@ mod tests {
 
     use super::{
         PricingMarkoutRecord, TenMinutePricingReportConfig, build_ten_minute_pricing_report,
-        directional_result, format_ten_minute_pricing_report, load_ten_minute_pricing_markouts,
-        load_ten_minute_pricing_markouts_for_protocol,
+        bootstrap_mean_ci, directional_result, format_ten_minute_pricing_report,
+        load_ten_minute_pricing_markouts, load_ten_minute_pricing_markouts_for_protocol,
     };
 
     fn records(events: usize, samples_per_event: usize) -> Vec<PricingMarkoutRecord> {
@@ -1187,6 +1195,24 @@ mod tests {
         assert_eq!(phases[3].phase_minute, 8);
         assert_eq!(phases[3].current_side_observations, 10);
         assert_eq!(phases[3].current_side_wins, 8);
+    }
+
+    #[test]
+    fn bootstrap_interval_does_not_collapse_for_heterogeneous_eight_events() {
+        let values = [-1.0, -1.0, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8];
+        let (low, high) = bootstrap_mean_ci(&values, 2_000, 0x1234);
+
+        assert!(low.expect("low") < high.expect("high"));
+    }
+
+    #[test]
+    fn bootstrap_interval_does_not_collapse_for_heterogeneous_sixteen_events() {
+        let mut values = vec![0.8; 16];
+        values[0] = -1.0;
+        values[1] = -1.0;
+        let (low, high) = bootstrap_mean_ci(&values, 2_000, 0x5678);
+
+        assert!(low.expect("low") < high.expect("high"));
     }
 
     #[test]
