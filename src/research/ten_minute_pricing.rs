@@ -99,6 +99,9 @@ pub struct TenMinutePricingSegmentReport {
     pub entry_expectancy_r: Option<f64>,
     pub entry_bootstrap_ev_ci_low: Option<f64>,
     pub entry_bootstrap_ev_ci_high: Option<f64>,
+    pub entry_two_hour_windows: usize,
+    pub entry_positive_two_hour_windows: usize,
+    pub entry_positive_two_hour_window_ratio: Option<f64>,
     pub bootstrap_ev_ci_low: Option<f64>,
     pub bootstrap_ev_ci_high: Option<f64>,
     pub two_hour_windows: usize,
@@ -111,6 +114,7 @@ pub struct TenMinutePricingReport {
     pub schema_version: String,
     pub generated_at: DateTime<Utc>,
     pub config: TenMinutePricingReportConfig,
+    pub validation_mode: String,
     pub rows: usize,
     pub duplicate_rows: usize,
     pub independent_events: usize,
@@ -451,26 +455,30 @@ pub fn build_ten_minute_pricing_report(
     if evaluation.ece > 0.04 {
         promotion_blockers.push(format!("oos_ece_above_0.04:{:.6}", evaluation.ece));
     }
-    if evaluation.expectancy_r.is_none_or(|value| value <= 0.0) {
-        promotion_blockers.push("oos_expectancy_not_positive".to_string());
-    }
     if evaluation
-        .bootstrap_ev_ci_low
+        .entry_expectancy_r
         .is_none_or(|value| value <= 0.0)
     {
-        promotion_blockers.push("oos_bootstrap_ci_crosses_zero".to_string());
+        promotion_blockers.push("oos_entry_expectancy_not_positive".to_string());
     }
     if evaluation
-        .positive_two_hour_window_ratio
+        .entry_bootstrap_ev_ci_low
+        .is_none_or(|value| value <= 0.0)
+    {
+        promotion_blockers.push("oos_entry_bootstrap_ci_crosses_zero".to_string());
+    }
+    if evaluation
+        .entry_positive_two_hour_window_ratio
         .is_none_or(|value| value < 0.6)
     {
-        promotion_blockers.push("oos_two_hour_stability_below_60pct".to_string());
+        promotion_blockers.push("oos_entry_two_hour_stability_below_60pct".to_string());
     }
 
     Ok(TenMinutePricingReport {
-        schema_version: "ten_minute_pricing_report.v1".to_string(),
+        schema_version: "ten_minute_pricing_report.v2".to_string(),
         generated_at: Utc::now(),
         config,
+        validation_mode: "rolling_chronological_holdout_not_frozen".to_string(),
         rows: seen_samples.len(),
         duplicate_rows: records.len().saturating_sub(seen_samples.len()),
         independent_events: events.len(),
@@ -485,13 +493,14 @@ pub fn build_ten_minute_pricing_report(
 
 pub fn format_ten_minute_pricing_report(report: &TenMinutePricingReport) -> String {
     format!(
-        "10分钟定价研究 | rows={} duplicate={} | 独立事件={} up={} down={} | train={:.1}% | 可晋级={}\n训练段: {}\n样本外: {}\n阻断: {}",
+        "10分钟定价研究 | rows={} duplicate={} | 独立事件={} up={} down={} | train={:.1}% | validation={} | 可晋级={}\n训练段: {}\n样本外: {}\n阻断: {}",
         report.rows,
         report.duplicate_rows,
         report.independent_events,
         report.independent_up_events,
         report.independent_down_events,
         report.config.train_fraction * 100.0,
+        report.validation_mode,
         report.promotion_ready,
         format_segment(&report.train),
         format_segment(&report.evaluation),
@@ -559,6 +568,7 @@ fn segment_report(
     let mut event_results = Vec::new();
     let mut entry_results = Vec::new();
     let mut two_hour = BTreeMap::<i64, Vec<f64>>::new();
+    let mut entry_two_hour = BTreeMap::<i64, Vec<f64>>::new();
     for event in events {
         let mut results = Vec::new();
         for record in event {
@@ -576,8 +586,12 @@ fn segment_report(
         if !results.is_empty() {
             event_results.push(mean(results.into_iter()));
         }
-        if let Some((_, result)) = first_actionable_result(event) {
+        if let Some((record, result)) = first_actionable_result(event) {
             entry_results.push(result);
+            entry_two_hour
+                .entry(record.sample_time_ms.div_euclid(7_200_000))
+                .or_default()
+                .push(result);
         }
     }
     let expectancy_r =
@@ -591,6 +605,13 @@ fn segment_report(
         (!entry_results.is_empty()).then(|| mean(entry_results.iter().copied()));
     let (entry_bootstrap_ev_ci_low, entry_bootstrap_ev_ci_high) =
         bootstrap_mean_ci(&entry_results, bootstrap_iterations, bootstrap_seed ^ 0xa17e_0001);
+    let entry_positive_two_hour_windows = entry_two_hour
+        .values()
+        .filter(|results| mean(results.iter().copied()) > 0.0)
+        .count();
+    let entry_positive_two_hour_window_ratio = (!entry_two_hour.is_empty()).then(|| {
+        entry_positive_two_hour_windows as f64 / entry_two_hour.len() as f64
+    });
     let (bootstrap_ev_ci_low, bootstrap_ev_ci_high) =
         bootstrap_mean_ci(&event_results, bootstrap_iterations, bootstrap_seed);
     let positive_two_hour_windows = two_hour
@@ -628,6 +649,9 @@ fn segment_report(
         entry_expectancy_r,
         entry_bootstrap_ev_ci_low,
         entry_bootstrap_ev_ci_high,
+        entry_two_hour_windows: entry_two_hour.len(),
+        entry_positive_two_hour_windows,
+        entry_positive_two_hour_window_ratio,
         bootstrap_ev_ci_low,
         bootstrap_ev_ci_high,
         two_hour_windows: two_hour.len(),
@@ -755,16 +779,36 @@ fn mean(values: impl Iterator<Item = f64>) -> f64 {
 
 fn format_segment(segment: &TenMinutePricingSegmentReport) -> String {
     format!(
-        "events={} rows={} | Brier={:.4} baseline={:.4} | logloss={:.4} ECE={:.4} | trades={} win={} EV={} CI={} | 2h+={}",
+        "events={} rows={} | Brier={:.4} baseline={:.4} | logloss={:.4} ECE={:.4} | entries={}/{} entry_win={} entry_EV={} entry_CI={} entry_2h+={} | path_obs={}/{} path_acc={} path_EV={} path_CI={} path_2h+={}",
         segment.independent_events,
         segment.rows,
         segment.brier_score,
         segment.baseline_brier_score,
         segment.log_loss,
         segment.ece,
-        segment.actionable_rows,
+        segment.entry_wins,
+        segment.entry_events,
         segment
-            .directional_win_rate
+            .entry_win_rate
+            .map(|value| format!("{:.1}%", value * 100.0))
+            .unwrap_or_else(|| "--".to_string()),
+        segment
+            .entry_expectancy_r
+            .map(|value| format!("{value:+.3}R"))
+            .unwrap_or_else(|| "--".to_string()),
+        segment
+            .entry_bootstrap_ev_ci_low
+            .zip(segment.entry_bootstrap_ev_ci_high)
+            .map(|(low, high)| format!("[{low:+.3},{high:+.3}]"))
+            .unwrap_or_else(|| "--".to_string()),
+        segment
+            .entry_positive_two_hour_window_ratio
+            .map(|value| format!("{:.1}%", value * 100.0))
+            .unwrap_or_else(|| "--".to_string()),
+        segment.path_directional_wins,
+        segment.path_actionable_rows,
+        segment
+            .path_directional_accuracy
             .map(|value| format!("{:.1}%", value * 100.0))
             .unwrap_or_else(|| "--".to_string()),
         segment
@@ -821,7 +865,7 @@ mod tests {
 
     use super::{
         PricingMarkoutRecord, TenMinutePricingReportConfig, build_ten_minute_pricing_report,
-        directional_result, load_ten_minute_pricing_markouts,
+        directional_result, format_ten_minute_pricing_report, load_ten_minute_pricing_markouts,
         load_ten_minute_pricing_markouts_for_protocol,
     };
 
@@ -931,6 +975,69 @@ mod tests {
 
         assert_eq!(report.evaluation.independent_events, 10);
         assert_eq!(report.evaluation.entry_events, 9);
+    }
+
+    #[test]
+    fn formatted_report_separates_entries_from_path_observations() {
+        let report = build_ten_minute_pricing_report(
+            &records(20, 4),
+            TenMinutePricingReportConfig {
+                train_fraction: 0.5,
+                bootstrap_iterations: 200,
+                ..Default::default()
+            },
+        )
+        .expect("report");
+        let output = format_ten_minute_pricing_report(&report);
+
+        assert!(output.contains("entries="));
+        assert!(output.contains("path_obs="));
+        assert!(output.contains("rolling_chronological_holdout_not_frozen"));
+        assert!(!output.contains("trades="));
+    }
+
+    #[test]
+    fn promotion_uses_entry_payoff_not_repeated_path_payoff() {
+        let mut input = records(20, 4);
+        for record in input.iter_mut().filter(|record| {
+            record
+                .event_cluster_id
+                .strip_prefix("event-")
+                .and_then(|value| value.parse::<usize>().ok())
+                .is_some_and(|event| event >= 10)
+        }) {
+            let sample = record
+                .sample_id
+                .rsplit('-')
+                .next()
+                .and_then(|value| value.parse::<usize>().ok())
+                .expect("sample index");
+            let correct_up_probability = if record.up_win { 0.9 } else { 0.1 };
+            record.up_probability = if sample == 0 {
+                1.0 - correct_up_probability
+            } else {
+                correct_up_probability
+            };
+        }
+
+        let report = build_ten_minute_pricing_report(
+            &input,
+            TenMinutePricingReportConfig {
+                train_fraction: 0.5,
+                bootstrap_iterations: 200,
+                ..Default::default()
+            },
+        )
+        .expect("report");
+
+        assert!(report.evaluation.expectancy_r.expect("path EV") > 0.0);
+        assert!(report.evaluation.entry_expectancy_r.expect("entry EV") < 0.0);
+        assert!(!report.promotion_ready);
+        assert!(
+            report
+                .promotion_blockers
+                .contains(&"oos_entry_expectancy_not_positive".to_string())
+        );
     }
 
     #[test]
