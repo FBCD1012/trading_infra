@@ -612,19 +612,21 @@ fn segment_report(
     let directional_win_rate = (!directional_results.is_empty())
         .then(|| directional_wins as f64 / directional_results.len() as f64);
     let entry_wins = entry_results.iter().filter(|result| **result > 0.0).count();
-    let entry_win_rate = (!entry_results.is_empty())
-        .then(|| entry_wins as f64 / entry_results.len() as f64);
+    let entry_win_rate =
+        (!entry_results.is_empty()).then(|| entry_wins as f64 / entry_results.len() as f64);
     let entry_expectancy_r =
         (!entry_results.is_empty()).then(|| mean(entry_results.iter().copied()));
-    let (entry_bootstrap_ev_ci_low, entry_bootstrap_ev_ci_high) =
-        bootstrap_mean_ci(&entry_results, bootstrap_iterations, bootstrap_seed ^ 0xa17e_0001);
+    let (entry_bootstrap_ev_ci_low, entry_bootstrap_ev_ci_high) = bootstrap_mean_ci(
+        &entry_results,
+        bootstrap_iterations,
+        bootstrap_seed ^ 0xa17e_0001,
+    );
     let entry_positive_two_hour_windows = entry_two_hour
         .values()
         .filter(|results| mean(results.iter().copied()) > 0.0)
         .count();
-    let entry_positive_two_hour_window_ratio = (!entry_two_hour.is_empty()).then(|| {
-        entry_positive_two_hour_windows as f64 / entry_two_hour.len() as f64
-    });
+    let entry_positive_two_hour_window_ratio = (!entry_two_hour.is_empty())
+        .then(|| entry_positive_two_hour_windows as f64 / entry_two_hour.len() as f64);
     let (bootstrap_ev_ci_low, bootstrap_ev_ci_high) =
         bootstrap_mean_ci(&event_results, bootstrap_iterations, bootstrap_seed);
     let positive_two_hour_windows = two_hour
@@ -687,8 +689,7 @@ fn build_phase_diagnostics(rows: &[&PricingMarkoutRecord]) -> Vec<TenMinutePhase
                 .iter()
                 .filter_map(|record| directional_result(record))
                 .collect::<Vec<_>>();
-            let actionable_path_wins =
-                path_results.iter().filter(|result| **result > 0.0).count();
+            let actionable_path_wins = path_results.iter().filter(|result| **result > 0.0).count();
             let current_side_results = phase_rows
                 .iter()
                 .filter_map(|record| {
@@ -701,21 +702,18 @@ fn build_phase_diagnostics(rows: &[&PricingMarkoutRecord]) -> Vec<TenMinutePhase
                     Some((distance > 0.0) == record.up_win)
                 })
                 .collect::<Vec<_>>();
-            let current_side_wins =
-                current_side_results.iter().filter(|won| **won).count();
+            let current_side_wins = current_side_results.iter().filter(|won| **won).count();
             TenMinutePhaseDiagnostic {
                 phase_minute,
                 observations: phase_rows.len(),
                 actionable_path_observations: path_results.len(),
                 actionable_path_wins,
-                actionable_path_accuracy: (!path_results.is_empty()).then(|| {
-                    actionable_path_wins as f64 / path_results.len() as f64
-                }),
+                actionable_path_accuracy: (!path_results.is_empty())
+                    .then(|| actionable_path_wins as f64 / path_results.len() as f64),
                 current_side_observations: current_side_results.len(),
                 current_side_wins,
-                current_side_accuracy: (!current_side_results.is_empty()).then(|| {
-                    current_side_wins as f64 / current_side_results.len() as f64
-                }),
+                current_side_accuracy: (!current_side_results.is_empty())
+                    .then(|| current_side_wins as f64 / current_side_results.len() as f64),
             }
         })
         .collect()
@@ -729,9 +727,7 @@ fn sample_phase_minute(record: &PricingMarkoutRecord) -> i64 {
         .div_euclid(60_000)
 }
 
-fn first_actionable_result(
-    event: &[PricingMarkoutRecord],
-) -> Option<(&PricingMarkoutRecord, f64)> {
+fn first_actionable_result(event: &[PricingMarkoutRecord]) -> Option<(&PricingMarkoutRecord, f64)> {
     event
         .iter()
         .filter_map(|record| directional_result(record).map(|result| (record, result)))
@@ -818,8 +814,7 @@ fn bootstrap_mean_ci(
     }
     let mut means = Vec::with_capacity(iterations);
     for _ in 0..iterations {
-        let sampled =
-            (0..values.len()).map(|_| values[sample_index(&mut state, values.len())]);
+        let sampled = (0..values.len()).map(|_| values[sample_index(&mut state, values.len())]);
         means.push(mean(sampled));
     }
     means.sort_by(f64::total_cmp);
@@ -967,8 +962,8 @@ mod tests {
     };
 
     use super::{
-        PricingMarkoutRecord, TenMinutePricingReportConfig, build_ten_minute_pricing_report,
-        bootstrap_mean_ci, directional_result, format_ten_minute_pricing_report,
+        PricingMarkoutRecord, TenMinutePricingReportConfig, bootstrap_mean_ci,
+        build_ten_minute_pricing_report, directional_result, format_ten_minute_pricing_report,
         load_ten_minute_pricing_markouts, load_ten_minute_pricing_markouts_for_protocol,
     };
 
@@ -1154,8 +1149,7 @@ mod tests {
                 .next()
                 .and_then(|value| value.parse::<usize>().ok())
                 .expect("sample index");
-            record.sample_time_ms =
-                record.target_markout_ms - 600_000 + phases[sample] * 60_000;
+            record.sample_time_ms = record.target_markout_ms - 600_000 + phases[sample] * 60_000;
             let event = record
                 .event_cluster_id
                 .strip_prefix("event-")
