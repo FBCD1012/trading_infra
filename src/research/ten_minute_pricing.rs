@@ -90,6 +90,15 @@ pub struct TenMinutePricingSegmentReport {
     pub directional_wins: usize,
     pub directional_win_rate: Option<f64>,
     pub expectancy_r: Option<f64>,
+    pub path_actionable_rows: usize,
+    pub path_directional_wins: usize,
+    pub path_directional_accuracy: Option<f64>,
+    pub entry_events: usize,
+    pub entry_wins: usize,
+    pub entry_win_rate: Option<f64>,
+    pub entry_expectancy_r: Option<f64>,
+    pub entry_bootstrap_ev_ci_low: Option<f64>,
+    pub entry_bootstrap_ev_ci_high: Option<f64>,
     pub bootstrap_ev_ci_low: Option<f64>,
     pub bootstrap_ev_ci_high: Option<f64>,
     pub two_hour_windows: usize,
@@ -548,6 +557,7 @@ fn segment_report(
     let mut directional_results = Vec::new();
     let mut directional_wins = 0;
     let mut event_results = Vec::new();
+    let mut entry_results = Vec::new();
     let mut two_hour = BTreeMap::<i64, Vec<f64>>::new();
     for event in events {
         let mut results = Vec::new();
@@ -566,11 +576,21 @@ fn segment_report(
         if !results.is_empty() {
             event_results.push(mean(results.into_iter()));
         }
+        if let Some((_, result)) = first_actionable_result(event) {
+            entry_results.push(result);
+        }
     }
     let expectancy_r =
         (!directional_results.is_empty()).then(|| mean(directional_results.iter().copied()));
     let directional_win_rate = (!directional_results.is_empty())
         .then(|| directional_wins as f64 / directional_results.len() as f64);
+    let entry_wins = entry_results.iter().filter(|result| **result > 0.0).count();
+    let entry_win_rate = (!entry_results.is_empty())
+        .then(|| entry_wins as f64 / entry_results.len() as f64);
+    let entry_expectancy_r =
+        (!entry_results.is_empty()).then(|| mean(entry_results.iter().copied()));
+    let (entry_bootstrap_ev_ci_low, entry_bootstrap_ev_ci_high) =
+        bootstrap_mean_ci(&entry_results, bootstrap_iterations, bootstrap_seed ^ 0xa17e_0001);
     let (bootstrap_ev_ci_low, bootstrap_ev_ci_high) =
         bootstrap_mean_ci(&event_results, bootstrap_iterations, bootstrap_seed);
     let positive_two_hour_windows = two_hour
@@ -599,12 +619,30 @@ fn segment_report(
         directional_wins,
         directional_win_rate,
         expectancy_r,
+        path_actionable_rows: directional_results.len(),
+        path_directional_wins: directional_wins,
+        path_directional_accuracy: directional_win_rate,
+        entry_events: entry_results.len(),
+        entry_wins,
+        entry_win_rate,
+        entry_expectancy_r,
+        entry_bootstrap_ev_ci_low,
+        entry_bootstrap_ev_ci_high,
         bootstrap_ev_ci_low,
         bootstrap_ev_ci_high,
         two_hour_windows: two_hour.len(),
         positive_two_hour_windows,
         positive_two_hour_window_ratio,
     }
+}
+
+fn first_actionable_result(
+    event: &[PricingMarkoutRecord],
+) -> Option<(&PricingMarkoutRecord, f64)> {
+    event
+        .iter()
+        .filter_map(|record| directional_result(record).map(|result| (record, result)))
+        .min_by_key(|(record, _)| record.sample_time_ms)
 }
 
 fn directional_result(record: &PricingMarkoutRecord) -> Option<f64> {
@@ -836,6 +874,63 @@ mod tests {
         assert_eq!(report.evaluation.independent_events, 3);
         assert_eq!(report.train.rows, 28);
         assert_eq!(report.evaluation.rows, 12);
+    }
+
+    #[test]
+    fn strategy_metrics_freeze_the_first_actionable_sample_per_event() {
+        let mut input = records(20, 4);
+        let event_id = "event-10";
+        let probabilities = [0.50, 0.30, 0.80, 0.80];
+        for record in input
+            .iter_mut()
+            .filter(|record| record.event_cluster_id == event_id)
+        {
+            let sample = record
+                .sample_id
+                .rsplit('-')
+                .next()
+                .and_then(|value| value.parse::<usize>().ok())
+                .expect("sample index");
+            record.up_probability = probabilities[sample];
+        }
+
+        let report = build_ten_minute_pricing_report(
+            &input,
+            TenMinutePricingReportConfig {
+                train_fraction: 0.5,
+                bootstrap_iterations: 200,
+                ..Default::default()
+            },
+        )
+        .expect("report");
+
+        assert_eq!(report.evaluation.entry_events, 10);
+        assert_eq!(report.evaluation.entry_wins, 9);
+        assert_eq!(report.evaluation.path_actionable_rows, 39);
+        assert_eq!(report.evaluation.path_directional_wins, 38);
+    }
+
+    #[test]
+    fn event_without_threshold_crossing_has_no_strategy_entry() {
+        let mut input = records(20, 1);
+        input
+            .iter_mut()
+            .find(|record| record.event_cluster_id == "event-10")
+            .expect("evaluation event")
+            .up_probability = 0.5;
+
+        let report = build_ten_minute_pricing_report(
+            &input,
+            TenMinutePricingReportConfig {
+                train_fraction: 0.5,
+                bootstrap_iterations: 200,
+                ..Default::default()
+            },
+        )
+        .expect("report");
+
+        assert_eq!(report.evaluation.independent_events, 10);
+        assert_eq!(report.evaluation.entry_events, 9);
     }
 
     #[test]
