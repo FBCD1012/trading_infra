@@ -9,10 +9,13 @@ use anyhow::Context;
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 
+use crate::event_contract::{SETTLEMENT_HORIZON_SECS, SETTLEMENT_PRICE_PROTOCOL, STANDARD_WIN_R};
+
+const FORMAL_SCHEMA: &str = "alpha_context_markout.v4";
+const SETTLEMENT_PRICE_SOURCE: &str = "AggTradeLast";
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct AlphaContextEdgeConfig {
-    pub horizon_sec: u64,
-    pub payout_r: f64,
     pub min_samples: usize,
     pub selected_only: bool,
     pub execution_allowed_only: bool,
@@ -90,6 +93,10 @@ pub fn load_alpha_context_markouts_csv(
         .map(|(index, column)| (column.as_str(), index))
         .collect::<BTreeMap<_, _>>();
     for required in [
+        "schema_version",
+        "settlement_price_source",
+        "settlement_price_protocol",
+        "timely",
         "sample_time",
         "horizon_sec",
         "alpha_rule_id",
@@ -127,6 +134,18 @@ pub fn load_alpha_context_markouts_csv(
                 .map(String::as_str)
                 .ok_or_else(|| anyhow::anyhow!("missing `{name}` at line {}", line_index + 2))
         };
+        if get("schema_version")? != FORMAL_SCHEMA
+            || get("settlement_price_source")? != SETTLEMENT_PRICE_SOURCE
+            || get("settlement_price_protocol")? != SETTLEMENT_PRICE_PROTOCOL
+            || !parse_bool(get("timely")?)
+        {
+            continue;
+        }
+        let event_result_r = get("event_result_r")?;
+        let win = get("win")?;
+        if event_result_r.trim().is_empty() || win.trim().is_empty() {
+            continue;
+        }
         records.push(AlphaContextMarkoutRecord {
             sample_time: get("sample_time")?.to_string(),
             markout_lag_ms: indexes
@@ -148,8 +167,8 @@ pub fn load_alpha_context_markouts_csv(
             research_action: get("research_action")?.to_string(),
             pre_strategy_state: get("pre_strategy_state")?.to_string(),
             pre_strategy_reason: get("pre_strategy_reason")?.to_string(),
-            event_result_r: get("event_result_r")?.parse()?,
-            win: parse_bool(get("win")?),
+            event_result_r: event_result_r.parse()?,
+            win: parse_bool(win),
         });
     }
     Ok(records)
@@ -180,13 +199,13 @@ pub fn build_alpha_context_edge_report(
 ) -> AlphaContextEdgeReport {
     let excluded_late_markout_rows = records
         .iter()
-        .filter(|record| record.horizon_sec == config.horizon_sec)
+        .filter(|record| record.horizon_sec == SETTLEMENT_HORIZON_SECS)
         .filter(|record| !alpha_markout_is_timely(record, config))
         .count();
     let eligible = records
         .iter()
         .filter(|record| {
-            record.horizon_sec == config.horizon_sec
+            record.horizon_sec == SETTLEMENT_HORIZON_SECS
                 && record.event_result_r.is_finite()
                 && alpha_markout_is_timely(record, config)
                 && (!config.selected_only || record.alpha_selected)
@@ -207,7 +226,7 @@ pub fn build_alpha_context_edge_report(
     }
     let event_clusters = rule_streams
         .into_values()
-        .flat_map(|rows| compress_event_clusters(&rows, config.cluster_gap_sec, config.payout_r))
+        .flat_map(|rows| compress_event_clusters(&rows, config.cluster_gap_sec))
         .collect::<Vec<_>>();
     let mut context_groups = BTreeMap::<
         (
@@ -328,7 +347,6 @@ struct EventCluster<'a> {
 fn compress_event_clusters<'a>(
     rows: &[&'a AlphaContextMarkoutRecord],
     gap_sec: u64,
-    payout_r: f64,
 ) -> Vec<EventCluster<'a>> {
     let mut ordered = rows.to_vec();
     ordered.sort_by(|left, right| {
@@ -372,7 +390,7 @@ fn compress_event_clusters<'a>(
             let event_result_r = if has_loss {
                 -1.0
             } else if win {
-                payout_r
+                STANDARD_WIN_R
             } else {
                 0.0
             };
@@ -393,7 +411,7 @@ fn compress_event_clusters<'a>(
 pub fn format_alpha_context_edge_report(report: &AlphaContextEdgeReport, top: usize) -> String {
     let mut output = format!(
         "Alpha上下文 Edge | horizon={}s | cluster_gap={}s | 输入={} | 评估={} | groups={} | min_clusters={}\n",
-        report.config.horizon_sec,
+        SETTLEMENT_HORIZON_SECS,
         report.config.cluster_gap_sec,
         report.input_rows,
         report.evaluated_rows,
@@ -463,6 +481,8 @@ fn split_csv_line(line: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     fn record(
@@ -495,6 +515,32 @@ mod tests {
     }
 
     #[test]
+    fn loader_keeps_only_timely_strict_protocol_rows() {
+        let path = std::env::temp_dir().join(format!(
+            "alpha-context-loader-{}-{}.csv",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let header = "schema_version,settlement_price_source,settlement_price_protocol,timely,sample_time,horizon_sec,alpha_rule_id,alpha_label,alpha_stage,alpha_direction,alpha_selected,alpha_execution_allowed,flow_state,cvd_trend,depth_pressure,vp_10m_position,research_action,pre_strategy_state,pre_strategy_reason,event_result_r,win";
+        fs::write(
+            &path,
+            format!(
+                "{header}\n\
+                 alpha_context_markout.v4,AggTradeLast,first-post-boundary-agg-trade.v1,true,2026-07-13T00:00:00Z,600,R2S-HQ,R2S-HQ,Live,偏空,true,false,AbsorbedFlow,Down,Mixed,InsideValueArea,NO_TRADE,Absorption,test,0.8,true\n\
+                 alpha_context_markout.v4,AggTradeLast,first-post-boundary-agg-trade.v1,false,2026-07-13T00:10:00Z,600,R2S-HQ,R2S-HQ,Live,偏空,true,false,AbsorbedFlow,Down,Mixed,InsideValueArea,NO_TRADE,Absorption,test,,\n\
+                 alpha_context_markout.v3,SnapshotLast,,true,2026-07-13T00:20:00Z,600,R2S-HQ,R2S-HQ,Live,偏空,true,false,AbsorbedFlow,Down,Mixed,InsideValueArea,NO_TRADE,Absorption,test,0.8,true\n"
+            ),
+        )
+        .expect("write fixture");
+
+        let loaded = load_alpha_context_markouts_csv(&path).expect("load strict rows");
+        let _ = fs::remove_file(path);
+
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].event_result_r, 0.8);
+    }
+
+    #[test]
     fn groups_alpha_and_flow_context_with_event_payoff() {
         let rows = vec![
             record("R2S-HQ", "AbsorbedFlow", 0.8, true, "2026-07-13T00:00:00Z"),
@@ -509,8 +555,6 @@ mod tests {
         let report = build_alpha_context_edge_report(
             &rows,
             AlphaContextEdgeConfig {
-                horizon_sec: 600,
-                payout_r: 0.8,
                 min_samples: 1,
                 selected_only: false,
                 execution_allowed_only: false,
@@ -539,8 +583,6 @@ mod tests {
         let report = build_alpha_context_edge_report(
             &rows,
             AlphaContextEdgeConfig {
-                horizon_sec: 600,
-                payout_r: 0.8,
                 min_samples: 1,
                 selected_only: false,
                 execution_allowed_only: false,
@@ -576,8 +618,6 @@ mod tests {
         let report = build_alpha_context_edge_report(
             &[first, second],
             AlphaContextEdgeConfig {
-                horizon_sec: 600,
-                payout_r: 0.8,
                 min_samples: 1,
                 selected_only: false,
                 execution_allowed_only: false,
@@ -604,8 +644,6 @@ mod tests {
         let report = build_alpha_context_edge_report(
             &rows,
             AlphaContextEdgeConfig {
-                horizon_sec: 600,
-                payout_r: 0.8,
                 min_samples: 2,
                 selected_only: false,
                 execution_allowed_only: false,
@@ -626,8 +664,6 @@ mod tests {
         let report = build_alpha_context_edge_report(
             &[on_time, late],
             AlphaContextEdgeConfig {
-                horizon_sec: 600,
-                payout_r: 0.8,
                 min_samples: 1,
                 selected_only: false,
                 execution_allowed_only: false,

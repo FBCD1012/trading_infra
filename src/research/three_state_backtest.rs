@@ -10,6 +10,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::{
+    event_contract::{EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_SECS, STANDARD_WIN_R},
     liquidity::domain::types::{
         CvdTrend, DepthPressure, MultiWindowFlowState, VolumeProfilePosition,
     },
@@ -21,16 +22,12 @@ use crate::{
 
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct ThreeStateBacktestConfig {
-    pub horizon_sec: u64,
-    pub payout_r: f64,
     pub train_fraction: f64,
 }
 
 impl Default for ThreeStateBacktestConfig {
     fn default() -> Self {
         Self {
-            horizon_sec: 600,
-            payout_r: 0.8,
             train_fraction: 0.7,
         }
     }
@@ -130,8 +127,8 @@ pub fn build_three_state_backtest_from_paths(
 pub fn format_three_state_backtest_report(report: &ThreeStateBacktestReport) -> String {
     let mut output = format!(
         "三态历史回放 | horizon={}s | payout={:.2}R | state={} markout={} joined={} eligible={} clusters={} | train={:.1}%\n",
-        report.config.horizon_sec,
-        report.config.payout_r,
+        SETTLEMENT_HORIZON_SECS,
+        STANDARD_WIN_R,
         report.state_rows,
         report.markout_rows,
         report.joined_rows,
@@ -182,7 +179,7 @@ fn build_three_state_backtest(
     let mut seen_markouts = HashSet::new();
 
     for markout in markouts {
-        if markout.horizon_sec != config.horizon_sec {
+        if markout.horizon_sec != SETTLEMENT_HORIZON_SECS {
             continue;
         }
         let key = (
@@ -218,7 +215,11 @@ fn build_three_state_backtest(
             sample_ts_ms: state.sample_ts_ms,
             action: decision.action,
             direction: decision.direction,
-            result_r: if win { config.payout_r } else { -1.0 },
+            result_r: EventContractPayoff::standard().realized_r(if win {
+                EventOutcome::Win
+            } else {
+                EventOutcome::Loss
+            }),
         });
     }
 

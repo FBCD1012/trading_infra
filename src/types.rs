@@ -439,6 +439,78 @@ impl Default for RealtimeMicrostructureSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct TenMinuteBaseFeaturesV1 {
+    pub schema_version: String,
+    pub generated_at_ms: i64,
+    pub ready: bool,
+    pub blockers: Vec<String>,
+    pub window_start_ms: i64,
+    pub target_settlement_ms: i64,
+    pub strike_price: Option<f64>,
+    pub current_price: Option<f64>,
+    pub distance_to_strike_bps: Option<f64>,
+    pub remaining_secs: i64,
+    pub window_progress: f64,
+    pub strike_cross_count: usize,
+    pub mfe_bps: Option<f64>,
+    pub mae_bps: Option<f64>,
+    pub return_60s_bps: Option<f64>,
+    pub return_180s_bps: Option<f64>,
+    pub return_300s_bps: Option<f64>,
+    pub return_600s_bps: Option<f64>,
+    pub realized_volatility_60s_bps: Option<f64>,
+    pub realized_volatility_180s_bps: Option<f64>,
+    pub realized_volatility_600s_bps: Option<f64>,
+    pub upside_semivariance_bps2: Option<f64>,
+    pub downside_semivariance_bps2: Option<f64>,
+    pub jump_score: Option<f64>,
+    pub remaining_volatility_bps: Option<f64>,
+    pub z_to_strike: Option<f64>,
+    pub spot_perp_lead_bps: Option<f64>,
+    pub basis_change_bps: Option<f64>,
+    pub oi_change_bps: Option<f64>,
+    pub oi_acceleration_bps: Option<f64>,
+}
+
+impl Default for TenMinuteBaseFeaturesV1 {
+    fn default() -> Self {
+        Self {
+            schema_version: "ten_minute_base.v1".to_string(),
+            generated_at_ms: 0,
+            ready: false,
+            blockers: vec!["not_built".to_string()],
+            window_start_ms: 0,
+            target_settlement_ms: 0,
+            strike_price: None,
+            current_price: None,
+            distance_to_strike_bps: None,
+            remaining_secs: 0,
+            window_progress: 0.0,
+            strike_cross_count: 0,
+            mfe_bps: None,
+            mae_bps: None,
+            return_60s_bps: None,
+            return_180s_bps: None,
+            return_300s_bps: None,
+            return_600s_bps: None,
+            realized_volatility_60s_bps: None,
+            realized_volatility_180s_bps: None,
+            realized_volatility_600s_bps: None,
+            upside_semivariance_bps2: None,
+            downside_semivariance_bps2: None,
+            jump_score: None,
+            remaining_volatility_bps: None,
+            z_to_strike: None,
+            spot_perp_lead_bps: None,
+            basis_change_bps: None,
+            oi_change_bps: None,
+            oi_acceleration_bps: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct FeatureSnapshot {
     pub ts: i64,
     pub minute_in_window: u32,
@@ -483,6 +555,8 @@ pub struct FeatureSnapshot {
     pub market_regime: MarketRegimeSnapshot,
     #[serde(default)]
     pub microstructure: RealtimeMicrostructureSnapshot,
+    #[serde(default)]
+    pub ten_minute_pricing: TenMinuteBaseFeaturesV1,
 }
 
 impl Default for FeatureSnapshot {
@@ -528,6 +602,7 @@ impl Default for FeatureSnapshot {
             pullback: PullbackSnapshot::default(),
             market_regime: MarketRegimeSnapshot::default(),
             microstructure: RealtimeMicrostructureSnapshot::default(),
+            ten_minute_pricing: TenMinuteBaseFeaturesV1::default(),
         }
     }
 }
@@ -549,6 +624,10 @@ pub struct MarketDecision {
     pub alpha_decision: Option<crate::alpha::AlphaDecision>,
     #[serde(default)]
     pub alpha_candidates: Vec<crate::alpha::AlphaCandidate>,
+    #[serde(default)]
+    pub alpha_window_event: Option<crate::alpha::AlphaWindowEvent>,
+    #[serde(default)]
+    pub alpha_triggered_now: Vec<crate::alpha::AlphaWindowTrigger>,
     pub market_structure_context: Option<crate::market_structure::MarketStructureContext>,
     pub liquidity_context: Option<LiquidityApiSnapshotV1>,
     pub features: FeatureSnapshot,

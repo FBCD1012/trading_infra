@@ -44,8 +44,6 @@ pub enum AlphaRuleStage {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AlphaRuleOverrideConfig {
-    pub risk_bps: Option<f64>,
-    pub max_hold_minutes: Option<usize>,
     pub min_liquidity_score: Option<u32>,
 }
 
@@ -177,7 +175,6 @@ pub struct OiConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EventWindowConfig {
-    pub length: u32,
     pub no_trade_after_minute: u32,
 }
 

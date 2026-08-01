@@ -117,8 +117,6 @@ impl Default for SloConfig {
 pub struct RiskReportingConfig {
     #[serde(default = "default_risk_report_artifacts_dir")]
     pub artifacts_dir: String,
-    #[serde(default = "default_risk_report_payout_r")]
-    pub payout_r: f64,
     #[serde(default)]
     pub include_group_breakdowns: bool,
 }
@@ -127,7 +125,6 @@ impl Default for RiskReportingConfig {
     fn default() -> Self {
         Self {
             artifacts_dir: default_risk_report_artifacts_dir(),
-            payout_r: default_risk_report_payout_r(),
             include_group_breakdowns: true,
         }
     }
@@ -158,10 +155,18 @@ pub struct ResearchOutputConfig {
     pub alpha_context_edge_report_template: String,
     #[serde(default = "default_microstructure_edge_report_template")]
     pub microstructure_edge_report_template: String,
+    #[serde(default = "default_microstructure_asof_reversal_report_template")]
+    pub microstructure_asof_reversal_report_template: String,
     #[serde(default = "default_three_state_backtest_report_template")]
     pub three_state_backtest_report_template: String,
+    #[serde(default = "default_ten_minute_pricing_report_template")]
+    pub ten_minute_pricing_report_template: String,
+    #[serde(default = "default_poly_two_leg_report_template")]
+    pub poly_two_leg_report_template: String,
     #[serde(default = "default_forward_edge_report_template")]
     pub forward_edge_report_template: String,
+    #[serde(default = "default_forward_asof_reversal_report_template")]
+    pub forward_asof_reversal_report_template: String,
     #[serde(default = "default_forward_edge_state_path")]
     pub forward_edge_state_path: String,
 }
@@ -172,8 +177,13 @@ impl Default for ResearchOutputConfig {
             artifacts_dir: default_research_artifacts_dir(),
             alpha_context_edge_report_template: default_alpha_context_edge_report_template(),
             microstructure_edge_report_template: default_microstructure_edge_report_template(),
+            microstructure_asof_reversal_report_template:
+                default_microstructure_asof_reversal_report_template(),
             three_state_backtest_report_template: default_three_state_backtest_report_template(),
+            ten_minute_pricing_report_template: default_ten_minute_pricing_report_template(),
+            poly_two_leg_report_template: default_poly_two_leg_report_template(),
             forward_edge_report_template: default_forward_edge_report_template(),
+            forward_asof_reversal_report_template: default_forward_asof_reversal_report_template(),
             forward_edge_state_path: default_forward_edge_state_path(),
         }
     }
@@ -216,6 +226,318 @@ impl Default for MicrostructureSampleConfig {
             max_markout_lag_ms: default_max_markout_lag_ms(),
             pending_checkpoint_interval_secs: default_pending_markout_checkpoint_interval_secs(),
             pending_checkpoint_max_mutations: default_pending_markout_checkpoint_max_mutations(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TenMinutePricingResearchConfig {
+    #[serde(default = "default_ten_minute_pricing_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_ten_minute_pricing_sample_minutes")]
+    pub sample_minutes: Vec<u32>,
+    #[serde(default = "default_ten_minute_pricing_sample_capture_max_delay_ms")]
+    pub sample_capture_max_delay_ms: i64,
+    #[serde(default = "default_ten_minute_pricing_samples_path")]
+    pub samples_path: String,
+    #[serde(default = "default_ten_minute_pricing_markouts_path")]
+    pub markouts_path: String,
+    #[serde(default = "default_ten_minute_pricing_pending_path")]
+    pub pending_path: String,
+    #[serde(default = "default_max_markout_lag_ms")]
+    pub max_markout_lag_ms: i64,
+    #[serde(default)]
+    pub allow_paper: bool,
+    #[serde(default)]
+    pub allow_live: bool,
+}
+
+impl Default for TenMinutePricingResearchConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_ten_minute_pricing_enabled(),
+            sample_minutes: default_ten_minute_pricing_sample_minutes(),
+            sample_capture_max_delay_ms: default_ten_minute_pricing_sample_capture_max_delay_ms(),
+            samples_path: default_ten_minute_pricing_samples_path(),
+            markouts_path: default_ten_minute_pricing_markouts_path(),
+            pending_path: default_ten_minute_pricing_pending_path(),
+            max_markout_lag_ms: default_max_markout_lag_ms(),
+            allow_paper: false,
+            allow_live: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PolyTwoLegResearchConfig {
+    #[serde(default = "default_poly_two_leg_research_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_ten_minute_pricing_sample_minutes")]
+    pub sample_minutes: Vec<u32>,
+    #[serde(default = "default_poly_two_leg_samples_path")]
+    pub samples_path: String,
+    #[serde(default = "default_poly_two_leg_markouts_path")]
+    pub markouts_path: String,
+    #[serde(default = "default_poly_two_leg_pending_path")]
+    pub pending_path: String,
+    #[serde(default = "default_poly_markov_model_path")]
+    pub markov_model_path: String,
+    #[serde(default = "default_cross_market_fusion_model_path")]
+    pub fusion_model_path: String,
+    #[serde(default = "default_poly_two_leg_quote_max_age_ms")]
+    pub quote_max_age_ms: i64,
+    #[serde(default = "default_poly_two_leg_phase_capture_delay_ms")]
+    pub phase_capture_delay_ms: i64,
+    #[serde(default = "default_poly_two_leg_phase_finalize_after_ms")]
+    pub phase_finalize_after_ms: i64,
+    #[serde(default = "default_poly_two_leg_contract_clock_tolerance_ms")]
+    pub contract_clock_tolerance_ms: i64,
+    #[serde(default = "default_poly_two_leg_max_spread")]
+    pub max_spread: f64,
+    #[serde(default = "default_max_markout_lag_ms")]
+    pub max_markout_lag_ms: i64,
+    #[serde(default)]
+    pub governance: CrossMarketFusionGovernanceConfig,
+    #[serde(default)]
+    pub allow_paper: bool,
+    #[serde(default)]
+    pub allow_live: bool,
+}
+
+impl Default for PolyTwoLegResearchConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_poly_two_leg_research_enabled(),
+            sample_minutes: default_ten_minute_pricing_sample_minutes(),
+            samples_path: default_poly_two_leg_samples_path(),
+            markouts_path: default_poly_two_leg_markouts_path(),
+            pending_path: default_poly_two_leg_pending_path(),
+            markov_model_path: default_poly_markov_model_path(),
+            fusion_model_path: default_cross_market_fusion_model_path(),
+            quote_max_age_ms: default_poly_two_leg_quote_max_age_ms(),
+            phase_capture_delay_ms: default_poly_two_leg_phase_capture_delay_ms(),
+            phase_finalize_after_ms: default_poly_two_leg_phase_finalize_after_ms(),
+            contract_clock_tolerance_ms: default_poly_two_leg_contract_clock_tolerance_ms(),
+            max_spread: default_poly_two_leg_max_spread(),
+            max_markout_lag_ms: default_max_markout_lag_ms(),
+            governance: CrossMarketFusionGovernanceConfig::default(),
+            allow_paper: false,
+            allow_live: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CrossMarketFusionGovernanceConfig {
+    #[serde(default = "default_cross_market_fusion_governance_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_cross_market_fusion_state_path")]
+    pub state_path: String,
+    #[serde(default = "default_cross_market_fusion_min_calibration_events")]
+    pub min_calibration_events: usize,
+    #[serde(default = "default_cross_market_fusion_min_calibration_hours")]
+    pub min_calibration_hours: u64,
+    #[serde(default = "default_cross_market_fusion_min_events_per_utc_session")]
+    pub min_events_per_utc_session: usize,
+    #[serde(default = "default_cross_market_fusion_min_future_events")]
+    pub min_future_events: usize,
+    #[serde(default = "default_cross_market_fusion_min_future_windows")]
+    pub min_future_windows: usize,
+    #[serde(default = "default_cross_market_fusion_max_ece")]
+    pub max_ece: f64,
+    #[serde(default = "default_cross_market_fusion_min_positive_edge_window_ratio")]
+    pub min_positive_edge_window_ratio: f64,
+    #[serde(default = "default_true")]
+    pub require_positive_ev_ci_lower: bool,
+    #[serde(default = "default_true")]
+    pub require_positive_edge_ci_lower: bool,
+    #[serde(default)]
+    pub auto_register_paper: bool,
+    #[serde(default)]
+    pub auto_register_live: bool,
+}
+
+impl Default for CrossMarketFusionGovernanceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_cross_market_fusion_governance_enabled(),
+            state_path: default_cross_market_fusion_state_path(),
+            min_calibration_events: default_cross_market_fusion_min_calibration_events(),
+            min_calibration_hours: default_cross_market_fusion_min_calibration_hours(),
+            min_events_per_utc_session: default_cross_market_fusion_min_events_per_utc_session(),
+            min_future_events: default_cross_market_fusion_min_future_events(),
+            min_future_windows: default_cross_market_fusion_min_future_windows(),
+            max_ece: default_cross_market_fusion_max_ece(),
+            min_positive_edge_window_ratio:
+                default_cross_market_fusion_min_positive_edge_window_ratio(),
+            require_positive_ev_ci_lower: true,
+            require_positive_edge_ci_lower: true,
+            auto_register_paper: false,
+            auto_register_live: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TenMinuteCandidateThresholdConfig {
+    pub min_windows: usize,
+    pub min_blocks: usize,
+    pub min_samples: usize,
+    pub min_positive_ev_window_ratio: f64,
+    pub min_positive_edge_window_ratio: f64,
+    pub min_fdr_pass_window_ratio: f64,
+    pub min_condition_ev_r: f64,
+    pub min_edge_vs_baseline_r: f64,
+    #[serde(default)]
+    pub require_positive_ci_lower: bool,
+}
+
+impl TenMinuteCandidateThresholdConfig {
+    fn nomination_defaults() -> Self {
+        Self {
+            min_windows: 3,
+            min_blocks: 20,
+            min_samples: 50,
+            min_positive_ev_window_ratio: 0.5,
+            min_positive_edge_window_ratio: 2.0 / 3.0,
+            min_fdr_pass_window_ratio: 0.5,
+            min_condition_ev_r: 0.0,
+            min_edge_vs_baseline_r: 0.0,
+            require_positive_ci_lower: false,
+        }
+    }
+
+    fn review_defaults() -> Self {
+        Self {
+            min_windows: 30,
+            min_blocks: 200,
+            min_samples: 500,
+            min_positive_ev_window_ratio: 0.7,
+            min_positive_edge_window_ratio: 0.75,
+            min_fdr_pass_window_ratio: 0.7,
+            min_condition_ev_r: 0.08,
+            min_edge_vs_baseline_r: 0.1,
+            require_positive_ci_lower: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TenMinuteCandidateRejectionConfig {
+    #[serde(default = "default_ten_minute_candidate_rejection_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_ten_minute_candidate_rejection_min_observed_windows")]
+    pub min_observed_windows: usize,
+    #[serde(default = "default_ten_minute_candidate_rejection_max_edge_ci_upper_r")]
+    pub max_edge_ci_upper_r: f64,
+    #[serde(default = "default_ten_minute_candidate_rejection_max_edge_vs_baseline_r")]
+    pub max_edge_vs_baseline_r: f64,
+    #[serde(default = "default_ten_minute_candidate_rejection_max_positive_edge_window_ratio")]
+    pub max_positive_edge_window_ratio: f64,
+}
+
+impl Default for TenMinuteCandidateRejectionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_ten_minute_candidate_rejection_enabled(),
+            min_observed_windows: default_ten_minute_candidate_rejection_min_observed_windows(),
+            max_edge_ci_upper_r: default_ten_minute_candidate_rejection_max_edge_ci_upper_r(),
+            max_edge_vs_baseline_r: default_ten_minute_candidate_rejection_max_edge_vs_baseline_r(),
+            max_positive_edge_window_ratio:
+                default_ten_minute_candidate_rejection_max_positive_edge_window_ratio(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TenMinuteCandidateMiningConfig {
+    #[serde(default = "default_ten_minute_candidate_mining_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_ten_minute_candidate_feature_version")]
+    pub feature_version: String,
+    #[serde(default = "default_ten_minute_candidate_state_path")]
+    pub state_path: String,
+    #[serde(default = "default_ten_minute_candidate_report_template")]
+    pub report_template: String,
+    #[serde(default = "default_ten_minute_candidate_calibration_min_events")]
+    pub calibration_min_events: usize,
+    #[serde(default = "default_ten_minute_candidate_calibration_min_span_hours")]
+    pub calibration_min_span_hours: u64,
+    #[serde(default = "default_ten_minute_candidate_calibration_min_events_per_session")]
+    pub calibration_min_events_per_session: usize,
+    #[serde(default = "default_ten_minute_candidate_fair_model_path")]
+    pub fair_model_path: String,
+    #[serde(default = "default_ten_minute_candidate_model_validation_min_events")]
+    pub model_validation_min_events: usize,
+    #[serde(default = "default_ten_minute_candidate_model_validation_max_ece")]
+    pub model_validation_max_ece: f64,
+    #[serde(default = "default_ten_minute_candidate_model_validation_min_actionable_events")]
+    pub model_validation_min_actionable_events: usize,
+    #[serde(default = "default_ten_minute_candidate_drift_window_count")]
+    pub drift_window_count: usize,
+    #[serde(default = "default_ten_minute_candidate_drift_watch_psi")]
+    pub drift_watch_psi: f64,
+    #[serde(default = "default_ten_minute_candidate_drift_block_psi")]
+    pub drift_block_psi: f64,
+    #[serde(default = "default_ten_minute_candidate_max_interaction_order")]
+    pub max_interaction_order: usize,
+    #[serde(default = "default_ten_minute_candidate_max_candidates_per_window")]
+    pub max_candidates_per_window: usize,
+    #[serde(default = "default_ten_minute_candidate_min_samples_per_window")]
+    pub min_samples_per_window: usize,
+    #[serde(default = "default_ten_minute_candidate_min_window_sample_coverage_ratio")]
+    pub min_window_sample_coverage_ratio: f64,
+    #[serde(default = "default_ten_minute_candidate_max_active_candidates")]
+    pub max_active_candidates: usize,
+    #[serde(default = "default_ten_minute_candidate_max_active_contexts_per_family")]
+    pub max_active_contexts_per_family: usize,
+    #[serde(default = "default_ten_minute_candidate_max_fdr_q")]
+    pub max_fdr_q: f64,
+    #[serde(default)]
+    pub auto_register_paper: bool,
+    #[serde(default)]
+    pub auto_register_live: bool,
+    #[serde(default = "TenMinuteCandidateThresholdConfig::nomination_defaults")]
+    pub nomination: TenMinuteCandidateThresholdConfig,
+    #[serde(default = "TenMinuteCandidateThresholdConfig::review_defaults")]
+    pub review: TenMinuteCandidateThresholdConfig,
+    #[serde(default)]
+    pub rejection: TenMinuteCandidateRejectionConfig,
+}
+
+impl Default for TenMinuteCandidateMiningConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_ten_minute_candidate_mining_enabled(),
+            feature_version: default_ten_minute_candidate_feature_version(),
+            state_path: default_ten_minute_candidate_state_path(),
+            report_template: default_ten_minute_candidate_report_template(),
+            calibration_min_events: default_ten_minute_candidate_calibration_min_events(),
+            calibration_min_span_hours: default_ten_minute_candidate_calibration_min_span_hours(),
+            calibration_min_events_per_session:
+                default_ten_minute_candidate_calibration_min_events_per_session(),
+            fair_model_path: default_ten_minute_candidate_fair_model_path(),
+            model_validation_min_events: default_ten_minute_candidate_model_validation_min_events(),
+            model_validation_max_ece: default_ten_minute_candidate_model_validation_max_ece(),
+            model_validation_min_actionable_events:
+                default_ten_minute_candidate_model_validation_min_actionable_events(),
+            drift_window_count: default_ten_minute_candidate_drift_window_count(),
+            drift_watch_psi: default_ten_minute_candidate_drift_watch_psi(),
+            drift_block_psi: default_ten_minute_candidate_drift_block_psi(),
+            max_interaction_order: default_ten_minute_candidate_max_interaction_order(),
+            max_candidates_per_window: default_ten_minute_candidate_max_candidates_per_window(),
+            min_samples_per_window: default_ten_minute_candidate_min_samples_per_window(),
+            min_window_sample_coverage_ratio:
+                default_ten_minute_candidate_min_window_sample_coverage_ratio(),
+            max_active_candidates: default_ten_minute_candidate_max_active_candidates(),
+            max_active_contexts_per_family:
+                default_ten_minute_candidate_max_active_contexts_per_family(),
+            max_fdr_q: default_ten_minute_candidate_max_fdr_q(),
+            auto_register_paper: false,
+            auto_register_live: false,
+            nomination: TenMinuteCandidateThresholdConfig::nomination_defaults(),
+            review: TenMinuteCandidateThresholdConfig::review_defaults(),
+            rejection: TenMinuteCandidateRejectionConfig::default(),
         }
     }
 }
@@ -277,10 +599,8 @@ pub struct FrozenMicrostructureCandidateConfig {
     pub depth_pressure: String,
     pub trade_side: String,
     pub vp_10m_position: String,
-    #[serde(default = "default_frozen_candidate_horizon_sec")]
-    pub horizon_sec: u64,
-    #[serde(default = "default_frozen_candidate_payout_r")]
-    pub payout_r: f64,
+    pub market_session: String,
+    pub volatility_bucket: String,
     #[serde(default)]
     pub frozen_at: Option<String>,
 }
@@ -323,6 +643,8 @@ pub struct MicrostructureFreezeConfig {
     pub report_template: String,
     #[serde(default = "default_microstructure_freeze_max_active_candidates")]
     pub max_active_candidates: usize,
+    #[serde(default = "default_microstructure_freeze_max_active_contexts_per_family")]
+    pub max_active_contexts_per_family: usize,
     #[serde(default)]
     pub auto_register_paper: bool,
     #[serde(default)]
@@ -344,6 +666,8 @@ impl Default for MicrostructureFreezeConfig {
             state_path: default_microstructure_freeze_state_path(),
             report_template: default_microstructure_freeze_report_template(),
             max_active_candidates: default_microstructure_freeze_max_active_candidates(),
+            max_active_contexts_per_family:
+                default_microstructure_freeze_max_active_contexts_per_family(),
             auto_register_paper: false,
             auto_register_live: false,
             nomination: MicrostructureFreezeThresholdConfig::nomination_defaults(),
@@ -364,6 +688,218 @@ fn default_microstructure_sample_interval_secs() -> u64 {
 
 fn default_microstructure_sample_cycle_hours() -> u64 {
     5
+}
+
+fn default_ten_minute_pricing_enabled() -> bool {
+    true
+}
+
+fn default_ten_minute_pricing_sample_minutes() -> Vec<u32> {
+    vec![0, 3, 5, 8]
+}
+
+fn default_ten_minute_pricing_sample_capture_max_delay_ms() -> i64 {
+    10_000
+}
+
+fn default_ten_minute_pricing_samples_path() -> String {
+    "logs/ten_minute_pricing_samples_v4.csv".into()
+}
+
+fn default_ten_minute_pricing_markouts_path() -> String {
+    "logs/ten_minute_pricing_markouts_v4.csv".into()
+}
+
+fn default_ten_minute_pricing_pending_path() -> String {
+    "logs/ten_minute_pricing_pending_v4.json".into()
+}
+
+fn default_poly_two_leg_research_enabled() -> bool {
+    true
+}
+
+fn default_poly_two_leg_samples_path() -> String {
+    "logs/poly_two_leg_samples_v4.csv".into()
+}
+
+fn default_poly_two_leg_markouts_path() -> String {
+    "logs/poly_two_leg_markouts_v4.csv".into()
+}
+
+fn default_poly_two_leg_pending_path() -> String {
+    "logs/poly_two_leg_pending_v3.json".into()
+}
+
+fn default_poly_markov_model_path() -> String {
+    "logs/poly_markov_model_v3.json".into()
+}
+
+fn default_cross_market_fusion_model_path() -> String {
+    "logs/cross_market_fusion_model_v3.json".into()
+}
+
+fn default_cross_market_fusion_governance_enabled() -> bool {
+    true
+}
+
+fn default_cross_market_fusion_state_path() -> String {
+    "logs/cross_market_fusion_state_v3.json".into()
+}
+
+fn default_cross_market_fusion_min_calibration_events() -> usize {
+    300
+}
+
+fn default_cross_market_fusion_min_calibration_hours() -> u64 {
+    72
+}
+
+fn default_cross_market_fusion_min_events_per_utc_session() -> usize {
+    50
+}
+
+fn default_cross_market_fusion_min_future_events() -> usize {
+    500
+}
+
+fn default_cross_market_fusion_min_future_windows() -> usize {
+    30
+}
+
+fn default_cross_market_fusion_max_ece() -> f64 {
+    0.04
+}
+
+fn default_cross_market_fusion_min_positive_edge_window_ratio() -> f64 {
+    0.75
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_poly_two_leg_quote_max_age_ms() -> i64 {
+    2_000
+}
+
+fn default_poly_two_leg_phase_capture_delay_ms() -> i64 {
+    5_000
+}
+
+fn default_poly_two_leg_phase_finalize_after_ms() -> i64 {
+    50_000
+}
+
+fn default_poly_two_leg_contract_clock_tolerance_ms() -> i64 {
+    1_000
+}
+
+fn default_poly_two_leg_max_spread() -> f64 {
+    0.10
+}
+
+fn default_ten_minute_candidate_mining_enabled() -> bool {
+    true
+}
+
+fn default_ten_minute_candidate_feature_version() -> String {
+    "ten-minute-context-v4-anchor".into()
+}
+
+fn default_ten_minute_candidate_state_path() -> String {
+    "logs/ten_minute_candidate_validation_v6.json".into()
+}
+
+fn default_ten_minute_candidate_report_template() -> String {
+    "artifacts/research_runs/ten_minute_candidates/ten_minute_candidates_v6_{timestamp}.json".into()
+}
+
+fn default_ten_minute_candidate_calibration_min_events() -> usize {
+    600
+}
+
+fn default_ten_minute_candidate_calibration_min_span_hours() -> u64 {
+    120
+}
+
+fn default_ten_minute_candidate_calibration_min_events_per_session() -> usize {
+    120
+}
+
+fn default_ten_minute_candidate_fair_model_path() -> String {
+    "logs/ten_minute_fair_model_v3.json".into()
+}
+
+fn default_ten_minute_candidate_model_validation_min_events() -> usize {
+    144
+}
+
+fn default_ten_minute_candidate_model_validation_max_ece() -> f64 {
+    0.04
+}
+
+fn default_ten_minute_candidate_model_validation_min_actionable_events() -> usize {
+    36
+}
+
+fn default_ten_minute_candidate_drift_window_count() -> usize {
+    3
+}
+
+fn default_ten_minute_candidate_drift_watch_psi() -> f64 {
+    0.10
+}
+
+fn default_ten_minute_candidate_drift_block_psi() -> f64 {
+    0.25
+}
+
+fn default_ten_minute_candidate_max_interaction_order() -> usize {
+    2
+}
+
+fn default_ten_minute_candidate_max_candidates_per_window() -> usize {
+    50_000
+}
+
+fn default_ten_minute_candidate_min_samples_per_window() -> usize {
+    3
+}
+
+fn default_ten_minute_candidate_min_window_sample_coverage_ratio() -> f64 {
+    1.0
+}
+
+fn default_ten_minute_candidate_max_active_candidates() -> usize {
+    20
+}
+
+fn default_ten_minute_candidate_max_active_contexts_per_family() -> usize {
+    2
+}
+
+fn default_ten_minute_candidate_max_fdr_q() -> f64 {
+    0.10
+}
+
+fn default_ten_minute_candidate_rejection_enabled() -> bool {
+    true
+}
+
+fn default_ten_minute_candidate_rejection_min_observed_windows() -> usize {
+    30
+}
+
+fn default_ten_minute_candidate_rejection_max_edge_ci_upper_r() -> f64 {
+    0.0
+}
+
+fn default_ten_minute_candidate_rejection_max_edge_vs_baseline_r() -> f64 {
+    0.0
+}
+
+fn default_ten_minute_candidate_rejection_max_positive_edge_window_ratio() -> f64 {
+    0.25
 }
 
 fn default_depth_behavior_window_secs() -> Vec<u64> {
@@ -395,15 +931,19 @@ fn default_pending_markout_checkpoint_max_mutations() -> usize {
 }
 
 fn default_microstructure_freeze_state_path() -> String {
-    "logs/frozen_microstructure_validation_v2.json".into()
+    "logs/frozen_microstructure_validation_v3.json".into()
 }
 
 fn default_microstructure_freeze_report_template() -> String {
-    "artifacts/research_runs/frozen_validation/frozen_validation_{timestamp}.json".into()
+    "artifacts/research_runs/frozen_validation/frozen_validation_v3_{timestamp}.json".into()
 }
 
 fn default_microstructure_freeze_max_active_candidates() -> usize {
     20
+}
+
+fn default_microstructure_freeze_max_active_contexts_per_family() -> usize {
+    2
 }
 
 fn default_frozen_candidate_version() -> u32 {
@@ -420,14 +960,6 @@ fn default_frozen_candidate_feature_version() -> String {
 
 fn default_frozen_candidate_cluster_gap_sec() -> u64 {
     15
-}
-
-fn default_frozen_candidate_horizon_sec() -> u64 {
-    600
-}
-
-fn default_frozen_candidate_payout_r() -> f64 {
-    0.8
 }
 
 fn default_microstructure_freeze_rejection_enabled() -> bool {
@@ -514,10 +1046,6 @@ fn default_risk_report_artifacts_dir() -> String {
     "artifacts/risk_reports".into()
 }
 
-fn default_risk_report_payout_r() -> f64 {
-    0.8
-}
-
 fn default_daily_report_artifacts_dir() -> String {
     "artifacts/daily_reports".into()
 }
@@ -538,12 +1066,28 @@ fn default_microstructure_edge_report_template() -> String {
     "artifacts/research_runs/microstructure_edge_{timestamp}.json".into()
 }
 
+fn default_microstructure_asof_reversal_report_template() -> String {
+    "artifacts/research_runs/microstructure_asof_reversal_{timestamp}.json".into()
+}
+
 fn default_three_state_backtest_report_template() -> String {
     "artifacts/research_runs/three_state_backtest_{timestamp}.json.gz".into()
 }
 
+fn default_ten_minute_pricing_report_template() -> String {
+    "artifacts/research_runs/ten_minute_pricing_{timestamp}.json.gz".into()
+}
+
+fn default_poly_two_leg_report_template() -> String {
+    "artifacts/research_runs/poly_two_leg_report_{timestamp}.json.gz".into()
+}
+
 fn default_forward_edge_report_template() -> String {
     "artifacts/research_runs/microstructure_edge_forward_{window_start}_{window_end}.json".into()
+}
+
+fn default_forward_asof_reversal_report_template() -> String {
+    "artifacts/research_runs/microstructure_asof_reversal_{window_start}_{window_end}.json".into()
 }
 
 fn default_forward_edge_state_path() -> String {

@@ -5,11 +5,12 @@ use chrono::{DateTime, Local, TimeZone, Utc};
 use crate::{
     alpha::{AlphaDecision, assess_alpha_decision},
     config::{AlphaRuleStage, Config},
+    event_contract::{SETTLEMENT_HORIZON_MINUTES, STANDARD_WIN_R},
     liquidity::domain::types::{CurrentPriceSource, DataConfidence},
     state::classifier::{HealthStatus, realtime_alpha_data_health},
     types::{
-        DataHealth, LiveWindowState, MarketDecision, MarketDirection, MarketRegimeSnapshot,
-        MarketState,
+        DataHealth, LiveWindowState, MarketDecision, MarketDirection, MarketRegime,
+        MarketRegimeSnapshot, MarketState,
     },
 };
 
@@ -52,49 +53,69 @@ pub(super) fn style_terminal_pulse(text: &str, enabled: bool) -> String {
     if !enabled {
         return text.to_string();
     }
-    let mut styled = text.to_string();
+    let metadata_code = "38;5;65";
+    let mut styled = format!("\u{1b}[{metadata_code}m{text}\u{1b}[0m");
     for (needle, code) in [
-        ("[保活]", "1;36"),
-        ("[运行]", "1;36"),
-        ("[清算地图]", "1;35"),
-        ("[散户拥挤]", "1;35"),
-        ("[拥挤]", "1;35"),
-        ("[Poly]", "1;34"),
-        ("[Alpha结果]", "1;36"),
-        ("[候选信号]", "1;33"),
-        ("[执行做多]", "1;32"),
-        ("[执行做空]", "1;31"),
-        ("[结算WIN]", "1;32"),
-        ("[结算LOSS]", "1;31"),
-        ("[观察结算]", "1;33"),
-        ("结果=WIN", "1;32"),
-        ("结果=LOSS", "1;31"),
-        ("数据=就绪", "1;32"),
-        ("状态=实时", "1;32"),
-        ("状态=陈旧", "1;31"),
-        ("状态=等待报价", "1;33"),
-        ("状态=等待换期", "1;33"),
-        ("状态=采集器停更", "1;31"),
-        ("自动换期=失败", "1;31"),
-        ("约束=通过", "1;32"),
-        ("约束=报价陈旧", "1;31"),
-        ("约束=概率不闭合", "1;31"),
-        ("约束=概率持平", "1;33"),
-        ("约束=合约错期", "1;31"),
-        ("约束=双边缺失", "1;33"),
-        ("约束=单边缺失", "1;33"),
-        ("状态=HIGH/执行级", "1;32"),
-        ("方向=偏多", "1;32"),
-        ("方向=偏空", "1;31"),
-        ("主导=多头", "1;32"),
-        ("主导=空头", "1;31"),
-        ("执行=true", "1;32"),
-        ("执行=false", "1;33"),
-        ("置信度High", "1;32"),
-        ("价格源=不可用", "1;33"),
-        ("数据=过期", "1;31"),
+        ("[保活]", "38;5;40"),
+        ("[运行]", "38;5;40"),
+        ("[清算地图]", "38;5;40"),
+        ("[散户拥挤]", "38;5;40"),
+        ("[拥挤]", "38;5;40"),
+        ("[Poly]", "38;5;40"),
+        ("[RUNTIME]", "38;5;40"),
+        ("[SETTLEMENT]", "38;5;40"),
+        ("[STRATEGY]", "38;5;40"),
+        ("[MARKET]", "38;5;40"),
+        ("[Alpha结果]", "38;5;40"),
+        ("[候选信号]", "38;5;179"),
+        ("[执行做多]", "1;38;5;48"),
+        ("[执行做空]", "1;38;5;48"),
+        ("[结算WIN]", "1;38;5;48"),
+        ("[结算LOSS]", "1;38;5;203"),
+        ("[观察结算]", "38;5;40"),
+        ("结果=WIN", "1;38;5;48"),
+        ("结果=LOSS", "1;38;5;203"),
+        ("数据 OK", "38;5;40"),
+        ("数据 预热", "38;5;179"),
+        ("数据 降级", "38;5;179"),
+        ("数据 过期", "1;38;5;203"),
+        ("源 不可用", "38;5;179"),
+        ("异常 OI过期", "1;38;5;203"),
+        ("Poly 换期", "38;5;179"),
+        ("数据=就绪", "38;5;40"),
+        ("状态=实时", "38;5;40"),
+        ("状态=陈旧", "1;38;5;203"),
+        ("状态=等待报价", "38;5;179"),
+        ("状态=等待换期", "38;5;179"),
+        ("状态=采集器停更", "1;38;5;203"),
+        ("自动换期=失败", "1;38;5;203"),
+        ("约束=通过", "38;5;40"),
+        ("约束=报价陈旧", "1;38;5;203"),
+        ("约束=概率不闭合", "1;38;5;203"),
+        ("约束=概率持平", "38;5;179"),
+        ("约束=合约错期", "1;38;5;203"),
+        ("约束=双边缺失", "38;5;179"),
+        ("约束=单边缺失", "38;5;179"),
+        ("状态=HIGH/执行级", "1;38;5;48"),
+        ("方向=偏多", "38;5;40"),
+        ("方向=偏空", "38;5;179"),
+        ("主导=多头", "38;5;40"),
+        ("主导=空头", "38;5;179"),
+        ("执行=true", "1;38;5;48"),
+        ("执行=false", "38;5;179"),
+        ("置信度High", "38;5;40"),
+        ("价格源=不可用", "38;5;179"),
+        ("数据=过期", "1;38;5;203"),
+        ("LIQUIDITY LINKED", "1;38;5;48"),
+        ("WAL/OK", "1;38;5;48"),
+        ("LIVE ", "1;38;5;48"),
+        ("STREAMS ARMED", "1;38;5;48"),
+        ("REALTIME ALPHA", "38;5;40"),
     ] {
-        styled = styled.replace(needle, &format!("\u{1b}[{code}m{needle}\u{1b}[0m"));
+        styled = styled.replace(
+            needle,
+            &format!("\u{1b}[{code}m{needle}\u{1b}[{metadata_code}m"),
+        );
     }
     styled
 }
@@ -114,7 +135,7 @@ pub(super) fn format_strategy_heartbeat_cn(
         .oi_last_update
         .map(|updated_at| (now - updated_at).num_seconds().max(0) > config.oi.stale_after_secs)
         .unwrap_or(true);
-    let oi_detail = if oi_stale { " | OI=过期" } else { "" };
+    let oi_detail = if oi_stale { " | 异常 OI过期" } else { "" };
     let kline_age_ms = (now - live_window.last_update).num_milliseconds().max(0);
     let price_age_ms = (now - live_window.price_last_update)
         .num_milliseconds()
@@ -125,15 +146,8 @@ pub(super) fn format_strategy_heartbeat_cn(
         .unwrap_or_else(|| "无".to_string());
     let warmup_detail = if warmup.is_some_and(|warmup| !warmup.is_complete()) {
         warmup
-            .map(|warmup| {
-                format!(
-                    " | K线背景={};仅提示,不阻断实时盘口/Alpha/样本收集",
-                    warmup.progress_label()
-                )
-            })
-            .unwrap_or_else(|| {
-                " | K线背景=进度未知;仅提示,不阻断实时盘口/Alpha/样本收集".to_string()
-            })
+            .map(|warmup| format!(" | 预热 {}", warmup.progress_label()))
+            .unwrap_or_else(|| " | 预热 进度未知".to_string())
     } else {
         String::new()
     };
@@ -141,13 +155,18 @@ pub(super) fn format_strategy_heartbeat_cn(
     let decision_detail = latest_decision
         .map(|decision| {
             format!(
-                "{}m决策={}/{}",
-                config.event_window.length,
-                cn_market_state(decision.state),
-                cn_direction(decision.direction)
+                "{}m {}·{}",
+                crate::event_contract::EVENT_WINDOW_MINUTES,
+                compact_market_state(decision.state),
+                compact_direction(decision.direction)
             )
         })
-        .unwrap_or_else(|| format!("{}m决策=等待首次评估", config.event_window.length));
+        .unwrap_or_else(|| {
+            format!(
+                "{}m 等待首次评估",
+                crate::event_contract::EVENT_WINDOW_MINUTES
+            )
+        });
     let alpha_detail = latest_decision
         .and_then(|decision| {
             decision
@@ -155,26 +174,83 @@ pub(super) fn format_strategy_heartbeat_cn(
                 .as_ref()
                 .zip(decision.alpha_direction)
         })
-        .map(|(label, direction)| format!("Alpha={label}/{}", cn_direction(direction)))
-        .unwrap_or_else(|| "Alpha=未命中".to_string());
-    let heartbeat = format!(
-        "[保活] {} | 策略运行中 | 实时Alpha | 窗口第{}分钟 | 当前价={:.2} | 价格源={} | K线背景={}({}) | 背景偏向={} | {} | {} | Alpha数据={}{}{} | K线age={} | 价格age={} | 盘口age={}",
+        .map(|(label, direction)| format!(" | A {label}·{}", compact_direction(direction)))
+        .unwrap_or_default();
+    let source_detail = match live_window.price_source {
+        CurrentPriceSource::AggTradeLast => "",
+        CurrentPriceSource::ContinuousKlineLiveClose => " | 源 K线实时",
+        CurrentPriceSource::ContinuousKlineClosedClose => " | 源 K线收盘",
+        CurrentPriceSource::Unavailable => " | 源 不可用",
+    };
+    format!(
+        "[保活] {} | W{} | BTC {:.1} | 背景 {}{}·{} | {}{} | 数据 {} | age K{}/P{}/L{}{}{}{}",
         now.with_timezone(&chrono::Local).format("%H:%M:%S"),
         live_window.minute_in_window,
         live_window.current_price,
-        format_price_source_compact(live_window.price_source),
-        regime.label_cn(),
+        compact_regime(regime.regime),
         regime.confidence,
-        cn_direction(regime.direction),
+        compact_direction(regime.direction),
         decision_detail,
         alpha_detail,
-        cn_data_health(alpha_data_health),
-        oi_detail,
-        warmup_detail,
+        compact_data_health(alpha_data_health),
         format_age_ms(kline_age_ms),
         format_age_ms(price_age_ms),
-        liquidity_age
-    );
+        liquidity_age,
+        source_detail,
+        oi_detail,
+        warmup_detail,
+    )
+}
+
+fn compact_data_health(health: DataHealth) -> &'static str {
+    match health {
+        DataHealth::Ready => "OK",
+        DataHealth::WarmingUp => "预热",
+        DataHealth::Degraded => "降级",
+        DataHealth::Stale => "过期",
+    }
+}
+
+fn compact_direction(direction: MarketDirection) -> &'static str {
+    match direction {
+        MarketDirection::Long => "多",
+        MarketDirection::Short => "空",
+        MarketDirection::Range => "中性",
+    }
+}
+
+fn compact_regime(regime: MarketRegime) -> &'static str {
+    match regime {
+        MarketRegime::Unknown => "未知",
+        MarketRegime::TrendDown => "下跌",
+        MarketRegime::TrendUp => "上涨",
+        MarketRegime::Range => "震荡",
+        MarketRegime::Breakdown => "下破",
+        MarketRegime::Breakout => "上破",
+        MarketRegime::Pullback => "回抽",
+        MarketRegime::Exhaustion => "衰竭",
+        MarketRegime::HighVolNoise => "高波动",
+    }
+}
+
+fn compact_market_state(state: MarketState) -> &'static str {
+    match state {
+        MarketState::TrendUp => "上行",
+        MarketState::TrendDown => "下行",
+        MarketState::Chop => "震荡",
+        MarketState::LiquiditySweep => "扫流动性",
+        MarketState::ExtremeVol => "极端波动",
+        MarketState::NoTrade => "不交易",
+    }
+}
+
+pub(super) fn append_polymarket_status_cn(mut heartbeat: String, status: &str) -> String {
+    if status == "[Poly] 状态=等待换期" {
+        heartbeat.push_str(" | Poly 换期");
+    } else {
+        heartbeat.push('\n');
+        heartbeat.push_str(status);
+    }
     heartbeat
 }
 
@@ -251,16 +327,15 @@ fn format_alpha_scan_decision_cn(
         .as_ref()
         .map(|plan| {
             format!(
-                "位置\n  入场={:.2}\n  开仓区={:.2}-{:.2}\n  止损={:.2} | 目标={:.2} | 持有={}m",
+                "事件合约\n  入场参考={:.2} | 观察区={:.2}-{:.2}\n  固定结算={}m | WIN=+{:.1}R | LOSS=-1.0R",
                 plan.entry_price,
                 plan.entry_zone_low,
                 plan.entry_zone_high,
-                plan.stop_loss,
-                plan.take_profit,
-                plan.max_hold_minutes
+                SETTLEMENT_HORIZON_MINUTES,
+                STANDARD_WIN_R,
             )
         })
-        .unwrap_or_else(|| "位置\n  等待盘口价格生成".to_string());
+        .unwrap_or_else(|| "事件合约\n  等待盘口价格生成固定结算计划".to_string());
     let blocker = if alpha.blockers.is_empty() {
         "观察模式".to_string()
     } else {
@@ -304,7 +379,7 @@ fn format_alpha_scan_decision_cn(
     };
     let signal_panel = format_alpha_signal_panel(alpha);
     format!(
-        "{}\n[Alpha结果] 第{}分钟\n机会\n  周期=10m | 方向={} | Alpha={} | 最终={}({}/100) | 结论={}\n评分\n  Alpha={} | 时机={}({}) | 流动性={} | 软因子={:+} | 因子={}\n市场\n  市场状态={} | 置信度={} | 方向={} | 原因={}\n散户磁吸\n  {} | 下方={} 上方={} | {}\n时机\n  {}\n原始\n  质量={}({}/100) | 期望={:+.3}R\n{}\n执行\n  {} | 盘口确认={} | 卡点={}\n{}\n{}",
+        "{}\n[Alpha结果] 第{}分钟\n机会\n  周期=10m | 方向={} | Alpha={} | 最终={}({}/100) | 结论={}\n评分\n  Alpha={} | 时机={}({}) | 流动性={} | 软因子={:+} | 因子={}\n市场\n  市场状态={} | 置信度={} | 方向={} | 原因={}\n散户磁吸\n  {} | 下方={} 上方={} | {}\n时机\n  {}\n研究先验\n  参考等级={} | 研究排序={} | 参考先验EV={:+.3}R | 参考胜率={:.1}%\n{}\n执行\n  {} | 盘口确认={} | 卡点={}\n{}\n{}",
         signal_panel,
         decision.scan_minute,
         cn_direction(alpha.signal.direction),
@@ -330,6 +405,7 @@ fn format_alpha_scan_decision_cn(
         alpha.signal.expectancy_grade.label(),
         alpha.signal.score,
         alpha.signal.expectancy_r,
+        alpha.signal.win_rate * 100.0,
         time_sync,
         alpha.execution_allowed,
         confirmation,
@@ -373,7 +449,7 @@ fn format_alpha_signal_panel(alpha: &AlphaDecision) -> String {
     format!(
         "+-- {header} --------------------------------------+\n\
          | 策略={} | 方向={} | 执行={execution}\n\
-         | EV={:+.3}R | 评分={} | 盘口确认={liquidity}\n\
+         | 参考先验EV={:+.3}R | 研究排序={} | 盘口确认={liquidity}\n\
          | 卡点={blocker}\n\
          +----------------------------------------------------+",
         alpha.signal.rule_label,
@@ -991,6 +1067,7 @@ fn optional_zone_label(
         .unwrap_or_else(|| missing_label.to_string())
 }
 
+#[cfg(test)]
 fn cn_market_state(state: MarketState) -> &'static str {
     match state {
         MarketState::TrendUp => "上行趋势",

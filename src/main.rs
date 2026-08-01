@@ -9,11 +9,13 @@ use tracing_subscriber::{EnvFilter, fmt::format::FmtSpan};
 
 #[cfg(test)]
 use cli::{
-    Command, EntryModeArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand, RulesetCommand,
-    RulesetValidationMode, SloCommand,
+    Command, EntryModeArg, FusionDatasetArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand,
+    RulesetCommand, SloCommand,
 };
 #[cfg(test)]
-use dispatch::{load_required_config, validate_liquidity_output_mode};
+use dispatch::{
+    load_required_config, research_paths_refer_same_location, validate_liquidity_output_mode,
+};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

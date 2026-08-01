@@ -12,6 +12,7 @@ use crate::{
     governance::GovernanceThresholds,
     ops_report::{OpsReport, OpsReportInput, build_ops_report},
     risk_report::StrategyOutcome,
+    settlement::SettlementHealth,
     slo::FeedSloSummary,
 };
 
@@ -22,6 +23,7 @@ pub struct DailyReportInput {
     pub slo_summaries: Vec<FeedSloSummary>,
     pub thresholds: GovernanceThresholds,
     pub pending_summary: PendingSettlementSummary,
+    pub settlement_health: SettlementHealth,
     pub slo_latency_warn_ms: u64,
     pub slo_availability_warn: f64,
 }
@@ -40,6 +42,7 @@ pub struct DailyReport {
     pub generated_at: DateTime<Utc>,
     pub ops: OpsReport,
     pub pending_settlements: PendingSettlementSummary,
+    pub settlement_health: SettlementHealth,
     pub health_notes: Vec<String>,
 }
 
@@ -61,7 +64,7 @@ impl PendingSettlementSummary {
 
         let raw = fs::read_to_string(path)
             .with_context(|| format!("failed to read pending settlements {}", path.display()))?;
-        let values = serde_json::from_str::<Vec<Value>>(&raw).with_context(|| {
+        let values = serde_json::from_str::<Value>(&raw).with_context(|| {
             format!(
                 "failed to parse pending settlements json from {}",
                 path.display()
@@ -71,16 +74,13 @@ impl PendingSettlementSummary {
         let mut pending_count = 0usize;
         let mut overdue_count = 0usize;
         let mut oldest: Option<(i64, Option<String>)> = None;
-        for value in values {
-            let Some(due_ts) = value.get("settle_due_ts").and_then(Value::as_str) else {
-                continue;
-            };
-            let due_at = DateTime::parse_from_rfc3339(due_ts)
-                .with_context(|| format!("invalid settle_due_ts `{due_ts}`"))?
-                .with_timezone(&Utc);
-            let age_minutes = now.signed_duration_since(due_at).num_minutes();
+        let pending_values = legacy_pending_values(&values);
+        for value in pending_values {
+            let age_minutes = pending_due_at(value)
+                .transpose()?
+                .map(|due_at| now.signed_duration_since(due_at).num_minutes());
             pending_count += 1;
-            if age_minutes > overdue_minutes {
+            if age_minutes.is_some_and(|age| age > overdue_minutes) {
                 overdue_count += 1;
             }
             let alpha_label = value
@@ -89,10 +89,11 @@ impl PendingSettlementSummary {
                 .map(ToString::to_string);
             if oldest
                 .as_ref()
-                .map(|(oldest_age, _)| age_minutes > *oldest_age)
+                .map(|(oldest_age, _)| age_minutes.is_some_and(|age| age > *oldest_age))
                 .unwrap_or(true)
+                && age_minutes.is_some()
             {
-                oldest = Some((age_minutes, alpha_label));
+                oldest = Some((age_minutes.unwrap_or_default(), alpha_label));
             }
         }
 
@@ -108,6 +109,62 @@ impl PendingSettlementSummary {
             oldest_alpha_label,
         })
     }
+
+    pub fn from_pending_files(
+        paths: &[PathBuf],
+        now: DateTime<Utc>,
+        overdue_minutes: i64,
+    ) -> anyhow::Result<Self> {
+        let mut combined = Self {
+            pending_path: paths
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join("|"),
+            pending_count: 0,
+            overdue_count: 0,
+            oldest_due_age_minutes: None,
+            oldest_alpha_label: None,
+        };
+        for path in paths {
+            let summary = Self::from_pending_file(path, now, overdue_minutes)?;
+            combined.pending_count = combined.pending_count.saturating_add(summary.pending_count);
+            combined.overdue_count = combined.overdue_count.saturating_add(summary.overdue_count);
+            if summary.oldest_due_age_minutes > combined.oldest_due_age_minutes {
+                combined.oldest_due_age_minutes = summary.oldest_due_age_minutes;
+                combined.oldest_alpha_label = summary.oldest_alpha_label;
+            }
+        }
+        Ok(combined)
+    }
+}
+
+fn legacy_pending_values(value: &Value) -> Vec<&Value> {
+    match value {
+        Value::Array(values) => values.iter().collect(),
+        Value::Object(object) => object
+            .get("pending")
+            .and_then(Value::as_array)
+            .map(|values| values.iter().collect())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn pending_due_at(value: &Value) -> Option<anyhow::Result<DateTime<Utc>>> {
+    let raw = ["settle_due_ts", "target_settlement_ms", "target_ts_ms"]
+        .into_iter()
+        .find_map(|key| value.get(key))?;
+    Some(match raw {
+        Value::String(value) => DateTime::parse_from_rfc3339(value)
+            .map(|date| date.with_timezone(&Utc))
+            .with_context(|| format!("invalid pending due timestamp `{value}`")),
+        Value::Number(value) => value
+            .as_i64()
+            .and_then(|value| chrono::TimeZone::timestamp_millis_opt(&Utc, value).single())
+            .with_context(|| format!("invalid pending due timestamp `{value}`")),
+        _ => Err(anyhow::anyhow!("invalid pending due timestamp value")),
+    })
 }
 
 pub fn build_daily_report(input: DailyReportInput) -> DailyReport {
@@ -118,11 +175,29 @@ pub fn build_daily_report(input: DailyReportInput) -> DailyReport {
     });
     let mut health_notes = Vec::new();
     health_notes.push(format!(
-        "pending={} overdue={}",
-        input.pending_summary.pending_count, input.pending_summary.overdue_count
+        "pending={} overdue={} retry={} quarantined={} unacked={} degraded={}",
+        input.settlement_health.pending,
+        input.settlement_health.overdue,
+        input.settlement_health.retryable_error,
+        input.settlement_health.quarantined,
+        input.settlement_health.unacknowledged,
+        input.settlement_health.degraded
     ));
-    if input.pending_summary.overdue_count > 0 {
-        health_notes.push("paper settlement overdue; check strategy runtime continuity".into());
+    health_notes.push(format!(
+        "legacy_pending={}",
+        input.pending_summary.pending_count
+    ));
+    if input.settlement_health.overdue > 0 {
+        health_notes.push("settlement overdue; check runtime continuity".into());
+    }
+    if input.settlement_health.retryable_error > 0 {
+        health_notes.push("settlement delivery retry is pending".into());
+    }
+    if input.settlement_health.quarantined > 0 {
+        health_notes.push("settlement quarantine requires operator review".into());
+    }
+    if input.settlement_health.unacknowledged > 0 {
+        health_notes.push("settlement result is awaiting acknowledgement".into());
     }
     for summary in &ops.slo_summaries {
         if summary.availability < input.slo_availability_warn {
@@ -150,6 +225,7 @@ pub fn build_daily_report(input: DailyReportInput) -> DailyReport {
         generated_at: input.generated_at,
         ops,
         pending_settlements: input.pending_summary,
+        settlement_health: input.settlement_health,
         health_notes,
     }
 }
@@ -177,10 +253,15 @@ pub fn format_daily_report(report: &DailyReport) -> String {
     let mut output = String::new();
     output.push_str("系统日报\n");
     output.push_str(&format!(
-        "生成={} | pending={} overdue={}\n",
+        "生成={} | pending={} overdue={} retry={} quarantined={} unacked={} degraded={} | legacy_pending={}\n",
         report.generated_at,
+        report.settlement_health.pending,
+        report.settlement_health.overdue,
+        report.settlement_health.retryable_error,
+        report.settlement_health.quarantined,
+        report.settlement_health.unacknowledged,
+        report.settlement_health.degraded,
         report.pending_settlements.pending_count,
-        report.pending_settlements.overdue_count
     ));
     if report.health_notes.is_empty() {
         output.push_str("健康备注=无\n");

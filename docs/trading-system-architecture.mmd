@@ -1,0 +1,154 @@
+flowchart TB
+    subgraph L1["1. 市场数据源"]
+        BF["Binance Futures<br/>depth · aggTrade · bookTicker · K线 · OI"]:::source
+        BS["Binance Spot<br/>K线 · 成交 · 现货价格"]:::source
+        PM["Polymarket<br/>Gamma发现 · CLOB WebSocket · REST回退"]:::source
+        CFG["config.yaml<br/>路径 · 阈值 · 窗口 · 存储预算"]:::config
+    end
+
+    subgraph L2["2. 实时采集与市场状态"]
+        LS["Liquidity Server :8787<br/>盘口快照与事件流"]:::runtime
+        MD["Strategy Market Data<br/>合约/现货K线 · OI · 当前价格"]:::runtime
+        PC["Polymarket Collector<br/>公开概率 · 严格as-of匹配"]:::runtime
+        PAIR["Two-Leg Pair Assembler<br/>C1/C2精确时钟 · M0/M3/M5/M8"]:::runtime
+        HEALTH["Feed Health<br/>延迟 · 缺失源 · execution_grade"]:::guard
+    end
+
+    BF --> LS
+    BF --> MD
+    BS --> MD
+    PM --> PC
+    PC --> PAIR
+    CFG -.配置.-> LS
+    CFG -.配置.-> MD
+    CFG -.配置.-> PC
+
+    subgraph L3["3. 特征工程层"]
+        OB["Order Book<br/>L1/L5/L10深度 · spread · microprice"]:::feature
+        MF["Microstructure<br/>CVD · Flow 10/30/60/180/300/600s<br/>add/cancel/execute · refill · vacuum"]:::feature
+        VP["Volume Profile<br/>POC · VAH/VAL · HVN/LVN"]:::feature
+        SQ["Shadow Queue<br/>aggTrade模拟成交 · 逆向选择 · markout"]:::feature
+        KF["传统结构特征<br/>K线结构 · Supertrend · Pullback<br/>Wave · Staircase · Regime"]:::feature
+        TMP["10分钟定价上下文<br/>Base + OrderBook + CrossMarket"]:::feature
+        P2F["两腿原始特征<br/>active leg p · z_to_strike · context JSON"]:::feature
+    end
+
+    LS --> OB
+    LS --> MF
+    LS --> VP
+    LS --> SQ
+    LS --> HEALTH
+    MD --> KF
+    MD --> TMP
+    OB --> TMP
+    MF --> TMP
+    VP --> TMP
+    PC --> TMP
+    HEALTH --> TMP
+    PAIR --> P2F
+    TMP --> P2F
+
+    subgraph L4["4. 双策略管道"]
+        OLD["老 Alpha 管道<br/>AlphaRegistry规则<br/>R2S · R2L · E3R · SSE · MSR"]:::oldpipe
+        RAW["新10分钟定价管道<br/>结构概率 p_raw<br/>当前 calibrated=false"]:::newpipe
+        XPA["XPA-10M<br/>Poly市场概率偏差<br/>当前仅研究指导"]:::newpipe
+        FAIR["冻结公平概率模型<br/>GAM + OOF Platt → p_fair"]:::research
+        PMK["Poly-only Markov<br/>两个顺序5m → 10m路径概率"]:::research
+        BNF["Binance-only<br/>独立10m公平概率"]:::research
+        DBN["Dynamic Bayesian Fusion<br/>阶段条件似然 · 去重复更新"]:::newpipe
+    end
+
+    KF --> OLD
+    MF --> OLD
+    VP --> OLD
+    TMP --> RAW
+    PC --> XPA
+    FAIR -.冻结模型加载.-> RAW
+    P2F --> PMK
+    TMP --> BNF
+    PMK --> DBN
+    BNF --> DBN
+
+    subgraph L5["5. 融合决策层：当前为Research/Shadow"]
+        FUSION{"Fusion Gate<br/>老Alpha触发 + p_fair正EV<br/>盘口确认 + Poly概率差"}:::fusion
+        AGREE["同向且EV>0<br/>高优先级研究候选"]:::research
+        CONFLICT["方向冲突或盘口否决<br/>NO_TRADE"]:::guard
+        SHADOW["Shadow/Paper登记<br/>不真实下单"]:::research
+        FGUIDE["融合研究指导<br/>CI跨过55.56%/44.44%才有方向"]:::research
+    end
+
+    OLD --> FUSION
+    RAW --> FUSION
+    XPA --> FUSION
+    MF --> FUSION
+    HEALTH --> FUSION
+    FUSION -->|条件一致| AGREE
+    FUSION -->|条件冲突| CONFLICT
+    AGREE --> SHADOW
+    DBN --> FGUIDE
+    MF --> FGUIDE
+    FGUIDE -->|仅研究| SHADOW
+
+    subgraph L6["6. 统一结算与研究验证"]
+        KERNEL["统一结算内核<br/>SQLite WAL · 首个边界成交 · 幂等ACK"]:::settlement
+        SETTLE["600秒事件合约结算<br/>WIN=+0.8R · LOSS=-1R"]:::settlement
+        TRACE["生命周期 Trace<br/>注册 · 到期 · 解析 · 投递 · ACK"]:::research
+        SHealth["结算健康<br/>pending · overdue · retry · quarantine"]:::guard
+        CLUSTER["独立事件聚类<br/>同一10分钟窗口不重复计数"]:::research
+        DISC["Discovery管道<br/>2小时窗口 · 条件EV · 市场基准"]:::research
+        CAND["V4候选与概率校准<br/>300事件 · 72h · 四个UTC时段"]:::research
+        VALID["未来样本外验证<br/>500事件 · 30窗口 · Brier/ECE/Bootstrap"]:::research
+        DRIFT["治理与漂移<br/>PSI · FDR · 正Edge窗口占比"]:::guard
+    end
+
+    SHADOW --> SETTLE
+    MF --> SETTLE
+    RAW --> SETTLE
+    FGUIDE --> SETTLE
+    SETTLE --> KERNEL
+    KERNEL --> TRACE
+    KERNEL --> SHealth
+    SETTLE --> CLUSTER
+    CLUSTER --> DISC
+    CLUSTER --> CAND
+    CAND --> FAIR
+    FAIR --> VALID
+    VALID --> DRIFT
+
+    subgraph L7["7. 冻结、落盘与运行治理"]
+        FREEZE["Frozen Validation<br/>候选版本与特征版本隔离"]:::guard
+        APPROVE{"人工批准门<br/>禁止自动进入Live"}:::approval
+        LIVE["Live Execution<br/>当前关闭 / dry-run"]:::disabled
+        DATA["研究数据<br/>v2定价CSV · v3盘口CSV · decisions.jsonl"]:::storage
+        OPS["RuntimeRecorder + WAL<br/>异步写入 · gzip轮转 · 5–10GB预算"]:::storage
+        SLO["Supervisor / SLO<br/>健康检查 · 自动重连 · 故障隔离"]:::runtime
+    end
+
+    DRIFT --> FREEZE
+    FREEZE --> APPROVE
+    APPROVE -.用户明确批准.-> LIVE
+    LS --> DATA
+    OLD --> DATA
+    RAW --> DATA
+    XPA --> DATA
+    P2F --> DATA
+    DBN --> DATA
+    SETTLE --> DATA
+    DATA --> OPS
+    SLO --> LS
+    SLO --> MD
+    SLO --> PC
+
+    classDef source fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef config fill:#f3f4f6,stroke:#6b7280,color:#111827
+    classDef runtime fill:#cffafe,stroke:#0891b2,color:#164e63
+    classDef feature fill:#dcfce7,stroke:#16a34a,color:#14532d
+    classDef oldpipe fill:#fef3c7,stroke:#d97706,color:#78350f
+    classDef newpipe fill:#ede9fe,stroke:#7c3aed,color:#3b0764
+    classDef research fill:#f3e8ff,stroke:#9333ea,color:#581c87
+    classDef fusion fill:#ffedd5,stroke:#ea580c,color:#7c2d12
+    classDef guard fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
+    classDef settlement fill:#ccfbf1,stroke:#0f766e,color:#134e4a
+    classDef approval fill:#fef9c3,stroke:#ca8a04,color:#713f12
+    classDef disabled fill:#e5e7eb,stroke:#4b5563,color:#374151
+    classDef storage fill:#e0e7ff,stroke:#4f46e5,color:#312e81

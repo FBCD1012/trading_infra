@@ -130,6 +130,23 @@ fn evaluates_all_alpha_rules_instead_of_short_circuiting_on_first_match() {
 }
 
 #[test]
+fn alpha_candidate_json_omits_tp_sl_and_variable_horizon_fields() {
+    let candidate = research_alpha_registry()
+        .evaluate_candidates(&base_features())
+        .into_iter()
+        .next()
+        .expect("alpha candidate");
+    let json = serde_json::to_value(candidate).expect("serialize alpha candidate");
+
+    for removed in ["risk_bps", "payout_r", "max_hold_minutes"] {
+        assert!(
+            json.get(removed).is_none(),
+            "legacy field remained: {removed}"
+        );
+    }
+}
+
+#[test]
 fn paper_config_includes_second_confirmation_short_divergence_rule() {
     let config = Config::load("config.yaml").expect("config should load");
 
@@ -171,7 +188,6 @@ fn msr_reversal_matches_extracted_realtime_orderbook_state() {
     assert_eq!(candidate.rule_id, AlphaRuleId::MsrRevLong);
     assert_eq!(candidate.direction, MarketDirection::Long);
     assert!(candidate.matched, "blockers={:?}", candidate.blockers);
-    assert_eq!(candidate.max_hold_minutes, 10);
     assert!((candidate.win_rate - 0.635).abs() < 1e-9);
     assert!((candidate.expectancy_r - 0.143).abs() < 1e-9);
 }
@@ -358,8 +374,6 @@ fn second_confirmation_short_divergence_rule_matches_paper_candidate() {
 
     assert_eq!(candidate.rule_id, AlphaRuleId::S2cShortOiDepthCvd);
     assert!(candidate.matched);
-    assert_eq!(candidate.max_hold_minutes, 10);
-    assert_eq!(candidate.risk_bps, 20.0);
     assert!(candidate.win_rate >= 0.80);
 }
 
@@ -819,8 +833,6 @@ fn config_can_enable_single_alpha_rule_and_override_parameters() {
     config.alpha.rules = BTreeMap::from([(
         "R2S-HQ".to_string(),
         AlphaRuleOverrideConfig {
-            risk_bps: Some(9.0),
-            max_hold_minutes: Some(7),
             min_liquidity_score: Some(72),
         },
     )]);
@@ -856,8 +868,6 @@ fn config_can_enable_single_alpha_rule_and_override_parameters() {
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].rule_id, AlphaRuleId::R2sHq);
     assert!(candidates[0].matched);
-    assert_eq!(candidates[0].risk_bps, 9.0);
-    assert_eq!(candidates[0].max_hold_minutes, 7);
     assert_eq!(candidates[0].min_liquidity_score, 72);
 }
 
@@ -959,9 +969,6 @@ fn final_alpha_selection_prefers_liquidity_confirmed_candidate_over_higher_raw_s
             expectancy_grade: AlphaExpectancyGrade::S,
             win_rate: 0.714,
             expectancy_r: 0.297,
-            risk_bps: 13.0,
-            payout_r: 0.8,
-            max_hold_minutes: 10,
             min_liquidity_score: 60,
             reasons: vec!["long candidate".to_string()],
             blockers: Vec::new(),
@@ -975,9 +982,6 @@ fn final_alpha_selection_prefers_liquidity_confirmed_candidate_over_higher_raw_s
             expectancy_grade: AlphaExpectancyGrade::S,
             win_rate: 0.760,
             expectancy_r: 0.408,
-            risk_bps: 12.0,
-            payout_r: 0.8,
-            max_hold_minutes: 10,
             min_liquidity_score: 60,
             reasons: vec!["short candidate".to_string()],
             blockers: Vec::new(),
@@ -1018,9 +1022,6 @@ fn final_alpha_selection_surfaces_strategy_health_blockers() {
         expectancy_grade: AlphaExpectancyGrade::A,
         win_rate: 0.702,
         expectancy_r: 0.277,
-        risk_bps: 8.0,
-        payout_r: 0.8,
-        max_hold_minutes: 5,
         min_liquidity_score: 60,
         reasons: vec!["short candidate".to_string()],
         blockers: Vec::new(),
@@ -1065,8 +1066,6 @@ fn matches_primary_long_alpha_from_feature_snapshot() {
 
     assert_eq!(signal.rule_id, AlphaRuleId::R2lHqPbDeep);
     assert_eq!(signal.direction, MarketDirection::Long);
-    assert_eq!(signal.risk_bps, 13.0);
-    assert_eq!(signal.max_hold_minutes, 10);
     assert!(signal.matched);
 }
 
@@ -1098,7 +1097,6 @@ fn falls_back_to_secondary_pullback_alpha_without_high_quality_filter() {
         .expect("secondary pullback alpha should match");
 
     assert_eq!(signal.rule_id, AlphaRuleId::R2lPbDeep);
-    assert_eq!(signal.risk_bps, 12.0);
 }
 
 #[test]
@@ -1192,8 +1190,6 @@ fn matches_researched_long_supertrend_upper_alpha() {
 
     assert!(candidate.matched);
     assert_eq!(candidate.direction, MarketDirection::Long);
-    assert_eq!(candidate.risk_bps, 13.0);
-    assert_eq!(candidate.max_hold_minutes, 15);
 }
 
 #[test]
@@ -1214,8 +1210,6 @@ fn matches_short_high_quality_alpha() {
 
     assert_eq!(signal.rule_id, AlphaRuleId::R2sHq);
     assert_eq!(signal.direction, MarketDirection::Short);
-    assert_eq!(signal.risk_bps, 8.0);
-    assert_eq!(signal.max_hold_minutes, 10);
 }
 
 #[test]

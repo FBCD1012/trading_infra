@@ -167,4 +167,8 @@ This rule should not:
 - Add historical盘口 or proxy liquidity confirmation if available.
 - Add shadow-mode logging for at least several live sessions.
 - Only then consider execution integration.
+# Historical Research Notice
+
+This document preserves superseded TP/SL experiments for audit history. The executable TP/SL model
+and commands were removed on 2026-07-22; current research uses fixed 600-second settlement only.
 

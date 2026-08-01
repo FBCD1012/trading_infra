@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 source scripts/lib/terminal_ui.sh
+source scripts/lib/process_tree.sh
 
 CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
 BIND_ADDR="${BIND_ADDR:-127.0.0.1:8787}"
@@ -102,9 +103,9 @@ write_status() {
   local alpha_mtime markout_mtime state_mtime health_cache_mtime snapshot_cache_mtime
   mkdir -p "$(dirname "$STATUS_FILE")"
   status_tmp="${STATUS_FILE}.tmp.$$"
-  alpha_mtime="$(file_mtime logs/alpha_context_markouts_v3.csv)"
-  markout_mtime="$(file_mtime logs/microstructure_markouts_v3.csv)"
-  state_mtime="$(file_mtime logs/microstructure_state_samples_v3.csv)"
+  alpha_mtime="$(file_mtime logs/alpha_context_markouts_v4.csv)"
+  markout_mtime="$(file_mtime logs/microstructure_markouts_v4.csv)"
+  state_mtime="$(file_mtime logs/microstructure_state_samples_v4.csv)"
   health_cache_mtime="$(file_mtime "$HEALTH_CACHE")"
   snapshot_cache_mtime="$(file_mtime "$SNAPSHOT_CACHE")"
   printf '{"state":"%s","pid":%s,"restart_count":%s,"exit_code":%s,"health_ok":%s,"health_failures":%s,"last_start":"%s","last_exit":"%s","checked_at":"%s","health_cache_mtime_epoch":%s,"snapshot_cache_mtime_epoch":%s,"alpha_context_mtime_epoch":%s,"microstructure_markout_mtime_epoch":%s,"state_samples_mtime_epoch":%s}\n' \
@@ -146,20 +147,19 @@ refresh_health_cache() {
 }
 
 cleanup() {
-  local status=$?
-  trap - EXIT INT TERM
+  local status="${1:-$?}"
+  begin_process_cleanup
   STOP_REQUESTED="1"
-  if [[ -n "$CHILD_PID" ]] && kill -0 "$CHILD_PID" 2>/dev/null; then
-    kill "$CHILD_PID" 2>/dev/null || true
-    wait "$CHILD_PID" 2>/dev/null || true
-  fi
+  stop_process_tree "$CHILD_PID" 2>/dev/null
   CHILD_PID=""
   STATUS_STATE="stopped"
   write_status "$STATUS_STATE" "$status" || true
   exit "$status"
 }
 
-trap cleanup EXIT INT TERM
+trap 'cleanup $?' EXIT
+trap 'cleanup 130' INT
+trap 'cleanup 143' TERM
 ui_logo startup
 ui_status info "研究监督器已启动 | 盘口=$BIND_ADDR | health=$HEALTH_URL"
 write_status "$STATUS_STATE" 0

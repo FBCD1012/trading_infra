@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 source scripts/lib/terminal_ui.sh
+source scripts/lib/process_tree.sh
 export BTC_ALPHA_ROOT="$ROOT_DIR"
 
 CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
@@ -177,27 +178,25 @@ config_section_value() {
 }
 
 cleanup() {
-  local status=$?
-  trap - EXIT INT TERM
+  local status="${1:-$?}"
+  begin_process_cleanup
   if is_running "$POLYMARKET_PID"; then
     ui_status info "停止 Polymarket 研究 sidecar pid=${POLYMARKET_PID}"
-    kill "$POLYMARKET_PID" 2>/dev/null || true
   fi
-  if is_running "$SERVICE_PID"; then
-    kill "$SERVICE_PID" 2>/dev/null || true
-  fi
-  [[ -z "$POLYMARKET_PID" ]] || wait "$POLYMARKET_PID" 2>/dev/null || true
-  [[ -z "$SERVICE_PID" ]] || wait "$SERVICE_PID" 2>/dev/null || true
+  stop_process_tree "$SERVICE_PID" 2>/dev/null
+  stop_process_tree "$POLYMARKET_PID" 2>/dev/null
   exit "$status"
 }
 
-trap cleanup EXIT INT TERM
+trap 'cleanup $?' EXIT
+trap 'cleanup 130' INT
+trap 'cleanup 143' TERM
 
 ui_session_header "RESEARCH SESSION" "BTCUSDT PERPETUAL | research runtime | ${CONFIG_PATH}"
 ui_status info "清理旧进程 | liquidity=${BIND_ADDR}"
 stop_old_project_processes
 ui_status ready "旧 trading_system 进程已清理"
-xpa_signals_path="$(config_section_value cross_market_probability signals_csv_path logs/cross_market_probability_signals_v1.csv)"
+xpa_signals_path="$(config_section_value cross_market_probability signals_csv_path logs/cross_market_probability_signals_v4.csv)"
 xpa_pending_path="$(config_section_value cross_market_probability pending_path logs/cross_market_probability_pending_v1.json)"
 xpa_history_seed="$(config_section_value cross_market_probability seed_fair_from_alpha_history false)"
 ui_panel "POLYMARKET" starting "Public probability collector" \

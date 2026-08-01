@@ -5,7 +5,7 @@ use super::{
     types::{AlphaCandidate, AlphaRuleId},
 };
 
-pub(crate) use super::expectancy::{alpha_candidate, apply_liquidity_expectancy};
+pub(crate) use super::expectancy::{alpha_candidate, apply_liquidity_ranking};
 pub(crate) use super::matchers::{
     confirmed_pullback, deep_pullback_reclaim, dynamic_short_continuation, features_session_bucket,
     five_minute_flow_not_long, high_quality, long_bias, matches_confirmed_deep_pullback_long,
@@ -19,32 +19,17 @@ pub(crate) use super::matchers::{
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AlphaRuleConfig {
-    pub risk_bps: f64,
-    pub max_hold_minutes: usize,
     pub min_liquidity_score: u32,
 }
 
 impl AlphaRuleConfig {
-    pub const fn new(risk_bps: f64, max_hold_minutes: usize) -> Self {
+    pub const fn new() -> Self {
         Self {
-            risk_bps,
-            max_hold_minutes,
             min_liquidity_score: 60,
         }
     }
 
-    pub fn with_overrides(
-        mut self,
-        risk_bps: Option<f64>,
-        max_hold_minutes: Option<usize>,
-        min_liquidity_score: Option<u32>,
-    ) -> Self {
-        if let Some(value) = risk_bps {
-            self.risk_bps = value;
-        }
-        if let Some(value) = max_hold_minutes {
-            self.max_hold_minutes = value;
-        }
+    pub fn with_override(mut self, min_liquidity_score: Option<u32>) -> Self {
         if let Some(value) = min_liquidity_score {
             self.min_liquidity_score = value;
         }

@@ -4,21 +4,27 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 mod alert;
+mod crowd_entry;
 mod polymarket;
 mod research;
+mod settlement;
 mod strategy;
 
 pub use alert::{AlertConfig, HealthConfig};
+pub use crowd_entry::CrowdEntryForecastConfig;
 pub use polymarket::{
     CrossMarketProbabilityConfig, PolymarketAssetConfig, PolymarketAutoMarketConfig,
     PolymarketConfig, PolymarketContractKind, PolymarketSignalDirection,
 };
 pub use research::{
-    DailyReportConfig, FrozenMicrostructureCandidateConfig, GovernanceConfig,
-    MicrostructureFreezeConfig, MicrostructureFreezeRejectionConfig,
-    MicrostructureFreezeThresholdConfig, MicrostructureSampleConfig, ReplayConfig,
-    ResearchOutputConfig, RiskReportingConfig, SloConfig, StorageConfig,
+    CrossMarketFusionGovernanceConfig, DailyReportConfig, FrozenMicrostructureCandidateConfig,
+    GovernanceConfig, MicrostructureFreezeConfig, MicrostructureFreezeRejectionConfig,
+    MicrostructureFreezeThresholdConfig, MicrostructureSampleConfig, PolyTwoLegResearchConfig,
+    ReplayConfig, ResearchOutputConfig, RiskReportingConfig, SloConfig, StorageConfig,
+    TenMinuteCandidateMiningConfig, TenMinuteCandidateRejectionConfig,
+    TenMinuteCandidateThresholdConfig, TenMinutePricingResearchConfig,
 };
+pub use settlement::{SettlementConfig, SettlementLane, SettlementLaneMode, SettlementLaneModes};
 pub use strategy::{
     AlphaConfig, AlphaRuleOverrideConfig, AlphaRuleStage, AtrConfig, CandleQualityConfig,
     EmaConfig, EventWindowConfig, FakeoutConfig, KlineStructureConfig, LiquidityConfig,
@@ -80,7 +86,17 @@ pub struct Config {
     #[serde(default)]
     pub microstructure_samples: MicrostructureSampleConfig,
     #[serde(default)]
+    pub ten_minute_pricing: TenMinutePricingResearchConfig,
+    #[serde(default)]
+    pub poly_two_leg_research: PolyTwoLegResearchConfig,
+    #[serde(default)]
+    pub ten_minute_candidate_mining: TenMinuteCandidateMiningConfig,
+    #[serde(default)]
     pub microstructure_freeze: MicrostructureFreezeConfig,
+    #[serde(default)]
+    pub settlement: SettlementConfig,
+    #[serde(default)]
+    pub crowd_entry_forecast: CrowdEntryForecastConfig,
     pub liquidity: LiquidityConfig,
     pub health: HealthConfig,
     pub alert: AlertConfig,
@@ -146,7 +162,6 @@ impl Default for Config {
                 refresh_retry_delays_ms: default_oi_refresh_retry_delays_ms(),
             },
             event_window: EventWindowConfig {
-                length: 10,
                 no_trade_after_minute: 9,
             },
             kline_structure: KlineStructureConfig {
@@ -168,7 +183,12 @@ impl Default for Config {
             cross_market_probability: CrossMarketProbabilityConfig::default(),
             storage: StorageConfig::default(),
             microstructure_samples: MicrostructureSampleConfig::default(),
+            ten_minute_pricing: TenMinutePricingResearchConfig::default(),
+            poly_two_leg_research: PolyTwoLegResearchConfig::default(),
+            ten_minute_candidate_mining: TenMinuteCandidateMiningConfig::default(),
             microstructure_freeze: MicrostructureFreezeConfig::default(),
+            settlement: SettlementConfig::default(),
+            crowd_entry_forecast: CrowdEntryForecastConfig::default(),
             liquidity: LiquidityConfig {
                 depth_speed: "100ms".into(),
                 max_signal_latency_ms: 2_000,

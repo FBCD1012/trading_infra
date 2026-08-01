@@ -919,12 +919,12 @@ fn live_window_for(
     candle: &Candle,
 ) -> Option<LiveWindowState> {
     let now = Utc.timestamp_millis_opt(candle.close_time).single()?;
-    let minute_in_window = now.minute() % config.event_window.length;
+    let minute_in_window = now.minute() % crate::event_contract::EVENT_WINDOW_MINUTES;
     let window_open = futures_1m
         .iter()
         .rev()
         .find(|sample| {
-            ((sample.open_time / 60_000) % config.event_window.length as i64) == 0
+            ((sample.open_time / 60_000) % crate::event_contract::EVENT_WINDOW_MINUTES as i64) == 0
                 && sample.open_time <= candle.open_time
         })
         .map(|sample| sample.open)
@@ -948,13 +948,15 @@ fn live_window_for(
 }
 
 fn window_cross_count(
-    config: &Config,
+    _config: &Config,
     futures_1m: &RollingBuffer<Candle>,
     candle: &Candle,
     window_open: f64,
 ) -> usize {
     let window_start = candle.open_time
-        - (candle.open_time / 60_000).rem_euclid(config.event_window.length as i64) * 60_000;
+        - (candle.open_time / 60_000)
+            .rem_euclid(crate::event_contract::EVENT_WINDOW_MINUTES as i64)
+            * 60_000;
     let closes = futures_1m
         .iter()
         .filter(|sample| sample.open_time >= window_start && sample.open_time <= candle.open_time)

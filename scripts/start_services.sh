@@ -4,8 +4,20 @@ set -euo pipefail
 # Shared terminal effects: scripts/lib/terminal_ui.sh
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/terminal_ui.sh"
+source "${SCRIPT_DIR}/lib/process_tree.sh"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 export BTC_ALPHA_ROOT="$ROOT_DIR"
+ORIGINAL_ARGS=("$@")
+DASHBOARD_RENDERER="${SCRIPT_DIR}/lib/terminal_dashboard.py"
+
+if [[ "${BTC_ALPHA_PARENT_SESSION:-0}" != "1" ]] \
+  && [[ "${FBCD_DASHBOARD_CHILD:-0}" != "1" ]] \
+  && terminal_dashboard_enabled; then
+  if command -v python3 >/dev/null 2>&1 && [[ -r "$DASHBOARD_RENDERER" ]]; then
+    exec python3 "$DASHBOARD_RENDERER" -- bash "$SCRIPT_DIR/start_services.sh" "${ORIGINAL_ARGS[@]}"
+  fi
+  export FBCD_DISABLE_DASHBOARD=1
+fi
 
 CONFIG_PATH="config.yaml"
 BIND_ADDR="127.0.0.1:8787"
@@ -107,37 +119,64 @@ BIN_PATH="target/${TARGET_DIR}/trading_system"
 LIQUIDITY_PID=""
 STRATEGY_PID=""
 CACHE_REFRESH_PID=""
+POLYMARKET_PID=""
+POLYMARKET_REQUIRED=0
+FEED_CHECK_STATE="wait"
+FEED_CHECK_RESULT="CHECK"
+ALPHA_CHECK_STATE="wait"
+ALPHA_CHECK_RESULT="CHECK"
+SETTLEMENT_CHECK_STATE="warming"
+SETTLEMENT_CHECK_RESULT="WARMING"
+TRACE_CHECK_STATE="wait"
+TRACE_CHECK_RESULT="CHECK"
+POLY_CHECK_STATE="bypass"
+POLY_CHECK_RESULT="BYPASSED"
 
 is_running() {
   local pid="$1"
   [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
 }
 
+polymarket_research_enabled() {
+  awk '
+    /^polymarket:/ { in_polymarket=1; next }
+    in_polymarket && /^[^[:space:]]/ { exit }
+    in_polymarket && /^[[:space:]]+research_join_enabled:[[:space:]]*true([[:space:]]*(#.*)?)?$/ { enabled=1 }
+    END { exit(enabled ? 0 : 1) }
+  ' "$CONFIG_PATH"
+}
+
+polymarket_assets_configured() {
+  awk '
+    /^polymarket:/ { in_polymarket=1; next }
+    in_polymarket && /^[^[:space:]]/ { exit }
+    in_polymarket && /^[[:space:]]+assets:[[:space:]]*\[[^]]+\]/ { found=1 }
+    in_polymarket && /^[[:space:]]+-?[[:space:]]*asset_id:[[:space:]]*[^[:space:]#]+/ { found=1 }
+    in_polymarket && /^[[:space:]]+-?[[:space:]]*event_slug_prefix:[[:space:]]*[^[:space:]#]+/ { found=1 }
+    in_polymarket && /^[[:space:]]+target_discovery_enabled:[[:space:]]*true([[:space:]]*(#.*)?)?$/ { found=1 }
+    END { exit(found ? 0 : 1) }
+  ' "$CONFIG_PATH"
+}
+
 cleanup() {
-  local status=$?
-  trap - EXIT INT TERM
+  local status="${1:-$?}"
+  begin_process_cleanup
+  ui_restore_terminal
 
   if is_running "$STRATEGY_PID"; then
     echo "[停止] 策略服务 pid=${STRATEGY_PID}"
-    kill "$STRATEGY_PID" 2>/dev/null || true
   fi
   if is_running "$LIQUIDITY_PID"; then
     echo "[停止] 盘口服务 pid=${LIQUIDITY_PID}"
-    kill "$LIQUIDITY_PID" 2>/dev/null || true
   fi
-  if is_running "$CACHE_REFRESH_PID"; then
-    kill "$CACHE_REFRESH_PID" 2>/dev/null || true
+  if is_running "$POLYMARKET_PID"; then
+    echo "[停止] Poly数据服务 pid=${POLYMARKET_PID}"
   fi
 
-  if [[ -n "$STRATEGY_PID" ]]; then
-    wait "$STRATEGY_PID" 2>/dev/null || true
-  fi
-  if [[ -n "$LIQUIDITY_PID" ]]; then
-    wait "$LIQUIDITY_PID" 2>/dev/null || true
-  fi
-  if [[ -n "$CACHE_REFRESH_PID" ]]; then
-    wait "$CACHE_REFRESH_PID" 2>/dev/null || true
-  fi
+  stop_process_tree "$CACHE_REFRESH_PID" 2>/dev/null
+  stop_process_tree "$STRATEGY_PID" 2>/dev/null
+  stop_process_tree "$LIQUIDITY_PID" 2>/dev/null
+  stop_process_tree "$POLYMARKET_PID" 2>/dev/null
 
   exit "$status"
 }
@@ -169,10 +208,13 @@ refresh_module_cache_loop() {
   done
 }
 
-trap cleanup EXIT INT TERM
+trap 'cleanup $?' EXIT
+trap 'cleanup 130' INT
+trap 'cleanup 143' TERM
 
-if [[ "${BTC_ALPHA_PARENT_SESSION:-0}" != "1" ]]; then
-  ui_session_header "SERVICE SESSION" "BTCUSDT PERPETUAL | liquidity + realtime Alpha"
+if [[ "${BTC_ALPHA_PARENT_SESSION:-0}" != "1" ]] \
+  && [[ "${FBCD_DASHBOARD_CHILD:-0}" != "1" ]]; then
+  ui_brand_intro
 fi
 
 wait_for_health() {
@@ -217,7 +259,7 @@ paper_settlement_csv_path() {
   if [[ -n "$configured" ]]; then
     echo "$configured"
   else
-    echo "logs/alpha_paper_settlements_microstructure_v2.csv"
+    echo "logs/alpha_paper_settlements_microstructure_v4.csv"
   fi
 }
 
@@ -244,7 +286,7 @@ print_existing_module_data() {
   local liquidity_fields liquidity_state liquidity_summary liquidity_detail
   local paper_summary alpha_summary alpha_detail storage_state
   paper_csv="$(paper_settlement_csv_path)"
-  alpha_context_csv="$(config_value_or_default "alpha_context_markouts_csv_path" "logs/alpha_context_markouts_v3.csv")"
+  alpha_context_csv="$(config_value_or_default "alpha_context_markouts_csv_path" "logs/alpha_context_markouts_v4.csv")"
   tape_csv="$(config_value_or_default "alpha_event_liquidity_tape_csv_path" "logs/alpha_event_liquidity_tape_microstructure_v2.csv")"
   tape_summary_csv="$(config_value_or_default "alpha_event_liquidity_summary_csv_path" "logs/alpha_event_liquidity_summary_microstructure_v2.csv")"
   time_windows_csv="$(config_value_or_default "microstructure_time_windows_csv_path" "logs/microstructure_time_windows_v2.csv")"
@@ -356,6 +398,146 @@ PY
     "Markouts  $(ui_repo_path "$alpha_context_csv")"
 }
 
+print_settlement_control_plane() {
+  local settlement_fields settlement_state settlement_database settlement_modes
+  local settlement_health settlement_trace
+  settlement_database="logs/settlement_control_v1.sqlite3"
+  settlement_modes="ten_minute_pricing=legacy,poly_two_leg=legacy,cross_market_probability=legacy,alpha_context=legacy,alpha_paper=legacy,microstructure=legacy"
+  settlement_state="warming"
+  settlement_health="open=waiting | journal_mode=- | quick_check=- | pending=0 overdue=0 retry=0 quarantined=0 unacked=0"
+
+  if command -v python3 >/dev/null 2>&1; then
+    settlement_fields="$(python3 - "$CONFIG_PATH" <<'PY'
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+config_path = Path(sys.argv[1])
+lane_names = [
+    "ten_minute_pricing",
+    "poly_two_leg",
+    "cross_market_probability",
+    "alpha_context",
+    "alpha_paper",
+    "microstructure",
+]
+database = "logs/settlement_control_v1.sqlite3"
+modes = {lane: "legacy" for lane in lane_names}
+
+try:
+    lines = config_path.read_text().splitlines()
+except Exception:
+    lines = []
+
+in_settlement = False
+in_lanes = False
+for raw in lines:
+    line = raw.split("#", 1)[0].rstrip()
+    if not line:
+        continue
+    indent = len(line) - len(line.lstrip())
+    stripped = line.strip()
+    if indent == 0:
+        in_settlement = stripped == "settlement:"
+        in_lanes = False
+        continue
+    if not in_settlement:
+        continue
+    if indent == 2 and stripped == "lanes:":
+        in_lanes = True
+        continue
+    if indent == 2:
+        in_lanes = False
+        key, _, value = stripped.partition(":")
+        if key == "database_path" and value.strip():
+            database = value.strip().strip("'\"")
+        continue
+    if in_lanes and indent >= 4:
+        key, _, value = stripped.partition(":")
+        if key in modes and value.strip():
+            modes[key] = value.strip().strip("'\"")
+
+open_state = "waiting"
+journal_mode = "-"
+quick_check = "-"
+pending = overdue = retry = quarantined = unacked = 0
+db_path = Path(database)
+if db_path.is_file():
+    try:
+        connection = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+        open_state = "ready"
+        journal_mode = connection.execute("pragma journal_mode").fetchone()[0]
+        quick_check = connection.execute("pragma quick_check").fetchone()[0]
+        has_tasks = connection.execute(
+            "select count(*) from sqlite_master where type='table' and name='settlement_tasks'"
+        ).fetchone()[0] == 1
+        has_results = connection.execute(
+            "select count(*) from sqlite_master where type='table' and name='settlement_results'"
+        ).fetchone()[0] == 1
+        if has_tasks:
+            now_ms = int(time.time() * 1000)
+            pending = connection.execute(
+                "select count(*) from settlement_tasks where state in ('registered','armed','due')"
+            ).fetchone()[0]
+            overdue = connection.execute(
+                "select count(*) from settlement_tasks "
+                "where state in ('registered','armed','due') and target_ts_ms < ?",
+                (now_ms,),
+            ).fetchone()[0]
+            retry = connection.execute(
+                "select count(*) from settlement_tasks where state='retryable_error'"
+            ).fetchone()[0]
+            quarantined = connection.execute(
+                "select count(*) from settlement_tasks where state='quarantined'"
+            ).fetchone()[0]
+        if has_results:
+            unacked = connection.execute(
+                "select count(*) from settlement_results where acknowledged_at_ms is null"
+            ).fetchone()[0]
+        connection.close()
+    except Exception:
+        open_state = "error"
+        quick_check = "error"
+
+degraded = (
+    open_state == "error"
+    or (journal_mode not in ("-", "wal"))
+    or quick_check not in ("-", "ok")
+    or overdue > 0
+    or retry > 0
+    or quarantined > 0
+    or unacked > 0
+)
+state = "degraded" if degraded else ("ready" if open_state == "ready" else "warming")
+mode_text = ",".join(f"{lane}={modes[lane]}" for lane in lane_names)
+health = (
+    f"open={open_state} | journal_mode={journal_mode} | quick_check={quick_check}"
+    f" | pending={pending} overdue={overdue} retry={retry}"
+    f" quarantined={quarantined} unacked={unacked}"
+)
+print("\t".join((state, database, mode_text, health)))
+PY
+    )" || settlement_fields=""
+    if [[ -n "$settlement_fields" ]]; then
+      IFS=$'\t' read -r settlement_state settlement_database settlement_modes settlement_health <<<"$settlement_fields"
+    fi
+  fi
+
+  settlement_trace="Trace: ${BIN_PATH} settlement-trace --id <settlement-or-trace-id>"
+  SETTLEMENT_CHECK_STATE="$settlement_state"
+  case "$settlement_state" in
+    ready) SETTLEMENT_CHECK_RESULT="READY" ;;
+    degraded) SETTLEMENT_CHECK_RESULT="DEGRADED" ;;
+    *) SETTLEMENT_CHECK_RESULT="WARMING" ;;
+  esac
+  ui_panel "SETTLEMENT" "$settlement_state" \
+    "DB $(ui_repo_path "$settlement_database")" \
+    "$settlement_modes" \
+    "$settlement_health" \
+    "$settlement_trace"
+}
+
 exit_with_process_status() {
   local pid="$1"
   set +e
@@ -367,6 +549,14 @@ exit_with_process_status() {
 ui_status wait "构建 trading_system ${CARGO_RELEASE_FLAG}"
 cargo build ${BUILD_QUIET_FLAG:+$BUILD_QUIET_FLAG} ${CARGO_RELEASE_FLAG:+$CARGO_RELEASE_FLAG}
 
+if "$BIN_PATH" --help 2>&1 | grep -q 'settlement-trace'; then
+  TRACE_CHECK_STATE="ready"
+  TRACE_CHECK_RESULT="ENABLED"
+else
+  TRACE_CHECK_STATE="error"
+  TRACE_CHECK_RESULT="UNAVAILABLE"
+fi
+
 ui_status info "盘口=${BIND_ADDR} | 刷新=${INTERVAL_MS}ms | 配置=${CONFIG_PATH}"
 RUST_LOG="$RUST_LOG" "$BIN_PATH" \
   liquidity-serve \
@@ -377,9 +567,30 @@ LIQUIDITY_PID=$!
 
 if [[ "$WAIT_FOR_HEALTH" == "1" ]]; then
   wait_for_health
+  FEED_CHECK_STATE="ready"
+  FEED_CHECK_RESULT="LINKED"
+else
+  FEED_CHECK_STATE="bypass"
+  FEED_CHECK_RESULT="BYPASSED"
 fi
 
 print_existing_module_data
+print_settlement_control_plane
+
+if [[ "${BTC_ALPHA_PARENT_SESSION:-0}" != "1" ]] \
+  && polymarket_research_enabled \
+  && polymarket_assets_configured; then
+  POLYMARKET_REQUIRED=1
+  RUST_LOG="$RUST_LOG" "$BIN_PATH" polymarket-probability --config "$CONFIG_PATH" &
+  POLYMARKET_PID=$!
+  if is_running "$POLYMARKET_PID"; then
+    POLY_CHECK_STATE="live"
+    POLY_CHECK_RESULT="LIVE"
+  else
+    POLY_CHECK_STATE="error"
+    POLY_CHECK_RESULT="FAILED"
+  fi
+fi
 
 STRATEGY_ARGS=(run --config "$CONFIG_PATH" --liquidity-snapshot-url "$LIQUIDITY_SNAPSHOT_URL")
 if [[ "$DRY_RUN" == "1" ]]; then
@@ -394,6 +605,23 @@ ui_panel "ALPHA" live "BTCUSDT PERPETUAL | realtime Alpha" \
   "Runtime decisions and 10m research remain unchanged"
 RUST_LOG="$RUST_LOG" QUIET_TICKS="$QUIET_TICKS" "$BIN_PATH" "${STRATEGY_ARGS[@]}" &
 STRATEGY_PID=$!
+
+if is_running "$STRATEGY_PID"; then
+  ALPHA_CHECK_STATE="live"
+  ALPHA_CHECK_RESULT="ARMED"
+else
+  ALPHA_CHECK_STATE="error"
+  ALPHA_CHECK_RESULT="FAILED"
+fi
+
+if [[ "${BTC_ALPHA_PARENT_SESSION:-0}" != "1" ]]; then
+  printf '\n'
+  ui_self_check "01" "MARKET FEED" "$FEED_CHECK_STATE" "$FEED_CHECK_RESULT"
+  ui_self_check "02" "ALPHA CORE" "$ALPHA_CHECK_STATE" "$ALPHA_CHECK_RESULT"
+  ui_self_check "03" "SETTLEMENT CORE" "$SETTLEMENT_CHECK_STATE" "$SETTLEMENT_CHECK_RESULT"
+  ui_self_check "04" "TRACE SYSTEM" "$TRACE_CHECK_STATE" "$TRACE_CHECK_RESULT"
+  ui_self_check "05" "POLY FEED" "$POLY_CHECK_STATE" "$POLY_CHECK_RESULT"
+fi
 
 ui_status ready "盘口与策略服务运行中"
 refresh_module_cache_loop &
@@ -410,6 +638,10 @@ while true; do
   if ! is_running "$STRATEGY_PID"; then
     echo "[退出] 策略服务已退出"
     exit_with_process_status "$STRATEGY_PID"
+  fi
+  if [[ "$POLYMARKET_REQUIRED" == "1" ]] && ! is_running "$POLYMARKET_PID"; then
+    echo "[退出] Poly数据服务已退出"
+    exit_with_process_status "$POLYMARKET_PID"
   fi
   sleep 1
 done

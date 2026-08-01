@@ -9,17 +9,17 @@ use crate::event_contract::{EventContractPayoff, EventOutcome};
 pub struct StrategyOutcome {
     pub rule_id: String,
     pub result_r: f64,
-    pub mfe_r: f64,
-    pub mae_r: f64,
+    pub mfe_bps: f64,
+    pub mae_bps: f64,
 }
 
 impl StrategyOutcome {
-    pub fn new(rule_id: impl Into<String>, result_r: f64, mfe_r: f64, mae_r: f64) -> Self {
+    pub fn new(rule_id: impl Into<String>, result_r: f64, mfe_bps: f64, mae_bps: f64) -> Self {
         Self {
             rule_id: rule_id.into(),
             result_r,
-            mfe_r,
-            mae_r,
+            mfe_bps,
+            mae_bps,
         }
     }
 }
@@ -35,8 +35,8 @@ pub struct StrategyRiskMetrics {
     pub max_losing_streak: usize,
     pub max_drawdown_r: f64,
     pub profit_factor: f64,
-    pub mean_mfe_r: f64,
-    pub mean_mae_r: f64,
+    pub mean_mfe_bps: f64,
+    pub mean_mae_bps: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,14 +48,12 @@ pub struct PaperTradeRecord {
     pub market_regime_confidence: Option<u32>,
     pub market_regime_direction: String,
     pub result_r: f64,
-    pub mfe_r: f64,
-    pub mae_r: f64,
+    pub mfe_bps: f64,
+    pub mae_bps: f64,
     pub outcome: String,
     pub loss_category: String,
     pub liquidity_summary: String,
 }
-
-const MAX_ABS_RESULT_R_FOR_RISK_REPORT: f64 = 10.0;
 
 pub fn calculate_strategy_risk_metrics(
     rule_id: impl Into<String>,
@@ -105,8 +103,8 @@ pub fn calculate_strategy_risk_metrics(
         max_losing_streak,
         max_drawdown_r,
         profit_factor,
-        mean_mfe_r: mean(outcomes.iter().map(|outcome| outcome.mfe_r)),
-        mean_mae_r: mean(outcomes.iter().map(|outcome| outcome.mae_r)),
+        mean_mfe_bps: mean(outcomes.iter().map(|outcome| outcome.mfe_bps)),
+        mean_mae_bps: mean(outcomes.iter().map(|outcome| outcome.mae_bps)),
     }
 }
 
@@ -114,7 +112,12 @@ pub fn load_paper_outcomes_from_csv(path: &Path) -> anyhow::Result<Vec<StrategyO
     Ok(load_paper_trade_records_from_csv(path)?
         .into_iter()
         .map(|record| {
-            StrategyOutcome::new(record.rule_id, record.result_r, record.mfe_r, record.mae_r)
+            StrategyOutcome::new(
+                record.rule_id,
+                record.result_r,
+                record.mfe_bps,
+                record.mae_bps,
+            )
         })
         .collect())
 }
@@ -129,16 +132,15 @@ pub fn load_paper_trade_records_from_csv(path: &Path) -> anyhow::Result<Vec<Pape
     let headers = parse_csv_line(header_line);
     let alpha_idx = required_column(&headers, "alpha")?;
     let return_bps_idx = optional_column(&headers, "return_bps");
-    let risk_bps_idx = optional_column(&headers, "risk_bps");
-    let event_result_r_idx = optional_column(&headers, "event_result_r");
     let direction_idx = optional_column(&headers, "direction");
     let scan_minute_idx = optional_column(&headers, "scan_minute");
     let market_regime_label_idx = optional_column(&headers, "market_regime_label");
     let market_regime_confidence_idx = optional_column(&headers, "market_regime_confidence");
     let market_regime_direction_idx = optional_column(&headers, "market_regime_direction");
-    let mfe_r_idx = optional_column(&headers, "mfe_r");
-    let mae_r_idx = optional_column(&headers, "mae_r");
+    let mfe_bps_idx = optional_column(&headers, "mfe_bps");
+    let mae_bps_idx = optional_column(&headers, "mae_bps");
     let outcome_idx = optional_column(&headers, "outcome");
+    let timely_idx = optional_column(&headers, "timely");
     let loss_category_idx = optional_column(&headers, "loss_category");
     let liquidity_summary_idx = optional_column(&headers, "liquidity_summary");
 
@@ -147,29 +149,24 @@ pub fn load_paper_trade_records_from_csv(path: &Path) -> anyhow::Result<Vec<Pape
         let fields = parse_csv_line(line);
         let alpha = fields.get(alpha_idx).cloned().unwrap_or_default();
         let return_bps = parse_f64_index(&fields, return_bps_idx);
-        let risk_bps = parse_f64_index(&fields, risk_bps_idx);
         if alpha.is_empty() {
             continue;
         }
         let outcome = field_or_default(&fields, outcome_idx);
-        let event_result_r = event_result_r_idx
-            .and_then(|index| fields.get(index))
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| value.is_finite())
-            .or_else(|| {
-                EventOutcome::from_label(&outcome)
-                    .map(|outcome| EventContractPayoff::standard().realized_r(outcome))
-            });
-        let result_r = event_result_r.unwrap_or_else(|| {
-            if risk_bps > 0.0 {
-                return_bps / risk_bps
-            } else {
-                0.0
-            }
-        });
-        if result_r.abs() > MAX_ABS_RESULT_R_FOR_RISK_REPORT {
+        let timely = field_or_default(&fields, timely_idx);
+        if timely.eq_ignore_ascii_case("false")
+            || outcome.to_ascii_uppercase().starts_with("INVALID")
+        {
             continue;
         }
+        let canonical_outcome = EventOutcome::from_label(&outcome).unwrap_or_else(|| {
+            if return_bps > 0.0 {
+                EventOutcome::Win
+            } else {
+                EventOutcome::Loss
+            }
+        });
+        let result_r = EventContractPayoff::standard().realized_r(canonical_outcome);
         records.push(PaperTradeRecord {
             rule_id: alpha,
             direction: field_or_default(&fields, direction_idx),
@@ -180,8 +177,8 @@ pub fn load_paper_trade_records_from_csv(path: &Path) -> anyhow::Result<Vec<Pape
                 .ok(),
             market_regime_direction: field_or_default(&fields, market_regime_direction_idx),
             result_r,
-            mfe_r: parse_f64_index(&fields, mfe_r_idx),
-            mae_r: parse_f64_index(&fields, mae_r_idx),
+            mfe_bps: parse_f64_index(&fields, mfe_bps_idx),
+            mae_bps: parse_f64_index(&fields, mae_bps_idx),
             outcome,
             loss_category: field_or_default(&fields, loss_category_idx),
             liquidity_summary: field_or_default(&fields, liquidity_summary_idx),
@@ -208,7 +205,7 @@ pub fn format_strategy_risk_report(outcomes: &[StrategyOutcome]) -> String {
     for (rule_id, rule_outcomes) in by_rule {
         let metrics = calculate_strategy_risk_metrics(&rule_id, &rule_outcomes);
         output.push_str(&format!(
-            "  {} | n={} win={:.1}% 期望={:+.3}R 连亏={} 回撤={:.2}R PF={:.2} MFE={:+.2}R MAE={:+.2}R\n",
+            "  {} | n={} win={:.1}% 期望={:+.3}R 连亏={} 回撤={:.2}R PF={:.2} MFE={:+.2}bps MAE={:+.2}bps\n",
             metrics.rule_id,
             metrics.samples,
             metrics.win_rate * 100.0,
@@ -216,8 +213,8 @@ pub fn format_strategy_risk_report(outcomes: &[StrategyOutcome]) -> String {
             metrics.max_losing_streak,
             metrics.max_drawdown_r,
             metrics.profit_factor,
-            metrics.mean_mfe_r,
-            metrics.mean_mae_r
+            metrics.mean_mfe_bps,
+            metrics.mean_mae_bps
         ));
     }
     output
@@ -279,8 +276,8 @@ pub fn format_r2s_hq_diagnostic_report(path: &Path) -> anyhow::Result<String> {
                 StrategyOutcome::new(
                     record.rule_id.clone(),
                     record.result_r,
-                    record.mfe_r,
-                    record.mae_r,
+                    record.mfe_bps,
+                    record.mae_bps,
                 )
             })
             .collect::<Vec<_>>(),
@@ -288,12 +285,12 @@ pub fn format_r2s_hq_diagnostic_report(path: &Path) -> anyhow::Result<String> {
     let mut output = String::new();
     output.push_str("R2S-HQ专属报告\n");
     output.push_str(&format!(
-        "  总样本={} win={:.1}% 期望={:+.3}R MFE={:+.2}R MAE={:+.2}R\n",
+        "  总样本={} win={:.1}% 期望={:+.3}R MFE={:+.2}bps MAE={:+.2}bps\n",
         metrics.samples,
         metrics.win_rate * 100.0,
         metrics.expectancy_r,
-        metrics.mean_mfe_r,
-        metrics.mean_mae_r
+        metrics.mean_mfe_bps,
+        metrics.mean_mae_bps
     ));
     append_group_report(
         &mut output,
@@ -458,8 +455,8 @@ fn group_records(
             .push(StrategyOutcome::new(
                 record.rule_id.clone(),
                 record.result_r,
-                record.mfe_r,
-                record.mae_r,
+                record.mfe_bps,
+                record.mae_bps,
             ));
     }
     groups

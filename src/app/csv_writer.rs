@@ -8,14 +8,14 @@ use crate::storage::csv::escape_field;
 use anyhow::Context;
 use chrono::Utc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CsvHeaderPolicy {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum CsvHeaderPolicy {
     WriteIfMissing,
     RotateDotLegacyOnMismatch,
     RotateTimestampedLegacyExtensionOnMismatch,
 }
 
-pub(super) fn append_csv_row(
+pub(crate) fn append_csv_row(
     path: impl AsRef<Path>,
     header: &str,
     fields: &[String],
@@ -24,6 +24,36 @@ pub(super) fn append_csv_row(
     let path = path.as_ref();
     crate::storage::with_managed_path_lock(path, || {
         append_csv_row_unlocked(path, header, fields, policy)
+    })
+}
+
+pub(crate) fn prepare_csv_header(
+    path: impl AsRef<Path>,
+    header: &str,
+    policy: CsvHeaderPolicy,
+) -> anyhow::Result<()> {
+    let path = path.as_ref();
+    crate::storage::with_managed_path_lock(path, || ensure_csv_header_policy(path, header, policy))
+}
+
+pub(crate) fn initialize_csv(
+    path: impl AsRef<Path>,
+    header: &str,
+    policy: CsvHeaderPolicy,
+) -> anyhow::Result<()> {
+    let path = path.as_ref();
+    crate::storage::with_managed_path_lock(path, || {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+        ensure_csv_header_policy(path, header, policy)?;
+        let needs_header = path.metadata().map(|meta| meta.len() == 0).unwrap_or(true);
+        if needs_header {
+            let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+            writeln!(file, "{header}")?;
+        }
+        Ok(())
     })
 }
 
@@ -197,6 +227,30 @@ mod tests {
 
         assert!(contents.starts_with("plain,quoted,multiline\n"));
         assert!(contents.contains("alpha,\"a,b \"\"quote\"\"\",\"line1\nline2\""));
+    }
+
+    #[test]
+    fn prepare_csv_header_rotates_incompatible_data_before_first_append() {
+        let path = temp_csv_path("prepare-header");
+        fs::write(&path, "legacy\nrow\n").expect("legacy fixture");
+
+        prepare_csv_header(
+            &path,
+            "new_header",
+            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+        )
+        .expect("prepare header");
+
+        assert!(!path.exists());
+        assert!(
+            fs::read_dir(path.parent().unwrap())
+                .unwrap()
+                .filter_map(Result::ok)
+                .any(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(path.file_stem().unwrap().to_string_lossy().as_ref()))
+        );
     }
 
     #[test]

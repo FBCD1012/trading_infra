@@ -12,13 +12,23 @@ use super::{
         optional_i64_label, style_terminal_pulse, terminal_effects_enabled,
     },
     logging::{env_flag_enabled, join_text, to_json_string},
-    paper_csv::{AlphaPaperSettlementCsvRow, append_alpha_paper_settlement_csv},
+    paper_csv::{
+        AlphaPaperSettlementCsvRow, append_alpha_paper_settlement_csv,
+        prepare_alpha_paper_settlement_csv,
+    },
     paper_registration::{alpha_paper_registration_blockers, alpha_startup_warmup_blockers},
 };
 use crate::{
-    alpha::{AlphaDecision, AlphaExpectancyGrade, select_best_alpha_decision_for_stage},
+    alpha::{
+        AlphaDecision, AlphaExpectancyGrade, AlphaTriggerKey, aligned_window_end_ms,
+        aligned_window_start_ms, alpha_trigger_id, alpha_window_event_id,
+        select_best_alpha_decision,
+    },
     config::AlphaRuleStage,
-    event_contract::{EventContractPayoff, EventOutcome},
+    event_contract::{
+        EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_MINUTES, SETTLEMENT_PRICE_PROTOCOL,
+        directional_outcome,
+    },
     storage::{StorageRetention, rotate_compressed_if_needed},
     types::{DataHealth, MarketDecision, MarketDirection},
 };
@@ -26,6 +36,8 @@ use crate::{
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct PendingAlphaPaperSettlement {
     pub(super) signal_id: String,
+    #[serde(default = "legacy_settlement_price_protocol")]
+    pub(super) settlement_price_protocol: String,
     pub(super) signal_ts: i64,
     pub(super) settle_due_ts: i64,
     pub(super) alpha_label: String,
@@ -34,10 +46,11 @@ pub(super) struct PendingAlphaPaperSettlement {
     pub(super) score: u32,
     pub(super) expectancy_r: f64,
     pub(super) win_rate: f64,
-    pub(super) risk_bps: f64,
-    pub(super) payout_r: f64,
-    pub(super) max_hold_minutes: usize,
+    #[serde(default = "legacy_expectancy_source")]
+    pub(super) expectancy_source: String,
     pub(super) entry_price: f64,
+    #[serde(default)]
+    pub(super) entry_price_source: String,
     #[serde(default)]
     pub(super) best_price: f64,
     #[serde(default)]
@@ -105,6 +118,11 @@ fn quarantine_pending_alpha_paper_settlements(path: &Path) -> anyhow::Result<Pat
 pub(super) fn load_pending_alpha_paper_settlements(
     config: &crate::config::Config,
 ) -> Vec<PendingAlphaPaperSettlement> {
+    if let Err(error) = prepare_alpha_paper_settlement_csv(PathBuf::from(
+        &config.alert.alpha_paper_settlement_csv_path,
+    )) {
+        warn!("failed to prepare alpha paper settlement CSV: {error:#}");
+    }
     let path = pending_alpha_paper_settlements_path(config);
     if !path.exists() {
         return Vec::new();
@@ -127,7 +145,31 @@ pub(super) fn load_pending_alpha_paper_settlements(
         .ok()
         .and_then(|raw| serde_json::from_str::<Vec<PendingAlphaPaperSettlement>>(&raw).ok())
     {
-        Some(samples) => samples,
+        Some(mut samples) => {
+            let legacy_count = samples
+                .iter()
+                .filter(|sample| sample.settlement_price_protocol != SETTLEMENT_PRICE_PROTOCOL)
+                .count();
+            samples.retain(|sample| sample.settlement_price_protocol == SETTLEMENT_PRICE_PROTOCOL);
+            if legacy_count > 0 {
+                warn!(
+                    "discarded {legacy_count} alpha paper pending sample(s) from an incompatible settlement protocol"
+                );
+            }
+            let settled = super::settlement_reconciliation::load_csv_ids(
+                Path::new(&config.alert.alpha_paper_settlement_csv_path),
+                "signal_id",
+            )
+            .unwrap_or_else(|error| {
+                warn!("failed to reconcile alpha paper settlements: {error:#}");
+                Default::default()
+            });
+            samples.retain(|sample| !settled.contains(&sample.signal_id));
+            if let Err(error) = persist_pending_alpha_paper_settlements(config, &samples) {
+                warn!("failed to persist reconciled alpha paper pending state: {error:#}");
+            }
+            samples
+        }
         None => {
             warn!(
                 "failed to load alpha paper pending settlements from {}; starting with empty pending queue",
@@ -160,6 +202,11 @@ pub(super) struct AlphaPaperOutcome {
     pub(super) event_result_r: f64,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct AlphaPaperSettlement {
+    pub compatibility: crate::settlement::SettlementCompatibilityContract,
+}
+
 pub(super) fn alpha_paper_outcome(
     direction: MarketDirection,
     entry_price: f64,
@@ -176,41 +223,41 @@ pub(super) fn alpha_paper_outcome(
         MarketDirection::Range => 0.0,
     };
     let return_bps = directional_return * 10_000.0;
-    if return_bps > 0.0 {
-        AlphaPaperOutcome {
+    match directional_outcome(direction, entry_price, settle_price) {
+        EventOutcome::Win => AlphaPaperOutcome {
             label: "WIN",
             win: true,
             return_bps,
             event_result_r: EventContractPayoff::standard().realized_r(EventOutcome::Win),
-        }
-    } else if return_bps < 0.0 {
-        AlphaPaperOutcome {
+        },
+        EventOutcome::Loss => AlphaPaperOutcome {
             label: "LOSS",
             win: false,
             return_bps,
             event_result_r: EventContractPayoff::standard().realized_r(EventOutcome::Loss),
-        }
-    } else {
-        AlphaPaperOutcome {
+        },
+        EventOutcome::Flat => AlphaPaperOutcome {
             label: "FLAT",
             win: false,
             return_bps,
             event_result_r: EventContractPayoff::standard().realized_r(EventOutcome::Flat),
-        }
+        },
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct AlphaPaperExcursion {
-    mfe_bps: f64,
-    mae_bps: f64,
-    mfe_r: f64,
-    mae_r: f64,
-    time_to_mfe_sec: Option<i64>,
-    time_to_mae_sec: Option<i64>,
+pub(super) struct AlphaPaperExcursion {
+    pub(super) mfe_bps: f64,
+    pub(super) mae_bps: f64,
+    pub(super) time_to_mfe_sec: Option<i64>,
+    pub(super) time_to_mae_sec: Option<i64>,
 }
 
-fn update_alpha_paper_excursion(sample: &mut PendingAlphaPaperSettlement, price: f64, ts_ms: i64) {
+pub(super) fn update_alpha_paper_excursion(
+    sample: &mut PendingAlphaPaperSettlement,
+    price: f64,
+    ts_ms: i64,
+) {
     if price <= 0.0 {
         return;
     }
@@ -252,7 +299,7 @@ fn update_alpha_paper_excursion(sample: &mut PendingAlphaPaperSettlement, price:
     }
 }
 
-fn alpha_paper_excursion(sample: &PendingAlphaPaperSettlement) -> AlphaPaperExcursion {
+pub(super) fn alpha_paper_excursion(sample: &PendingAlphaPaperSettlement) -> AlphaPaperExcursion {
     let mfe_bps = alpha_paper_directional_return_bps(
         sample.direction,
         sample.entry_price,
@@ -265,12 +312,9 @@ fn alpha_paper_excursion(sample: &PendingAlphaPaperSettlement) -> AlphaPaperExcu
         sample.worst_price.max(f64::EPSILON),
     )
     .min(0.0);
-    let risk_bps = sample.risk_bps.max(f64::EPSILON);
     AlphaPaperExcursion {
         mfe_bps,
         mae_bps,
-        mfe_r: mfe_bps / risk_bps,
-        mae_r: mae_bps / risk_bps,
         time_to_mfe_sec: sample
             .best_price_ts
             .map(|ts| (ts - sample.signal_ts).max(0) / 1_000),
@@ -297,7 +341,7 @@ fn alpha_paper_directional_return_bps(
     directional_return * 10_000.0
 }
 
-fn classify_alpha_paper_loss(
+pub(super) fn classify_alpha_paper_loss(
     outcome: &AlphaPaperOutcome,
     sample: &PendingAlphaPaperSettlement,
     mfe_bps: f64,
@@ -382,6 +426,10 @@ impl App {
     ) {
         let live_alpha_selected = decision.alpha_decision.as_ref().is_some_and(|alpha| {
             self.config.alpha.stage_for_rule_id(alpha.signal.rule_id) == Some(AlphaRuleStage::Live)
+                && decision.alpha_triggered_now.iter().any(|trigger| {
+                    trigger.rule_id == alpha.signal.rule_id
+                        && trigger.direction == alpha.signal.direction
+                })
         });
         if live_alpha_selected && self.register_alpha_paper_sample(decision) {
             self.alpha_event_tape.on_alpha_signal(decision);
@@ -396,21 +444,34 @@ impl App {
         } else {
             self.live_window.current_price
         };
-        let Some(paper_alpha) = select_best_alpha_decision_for_stage(
-            &self.config,
-            AlphaRuleStage::Paper,
-            &decision.alpha_candidates,
-            snapshot,
-            current_price,
-            alpha_health == DataHealth::Ready,
-            strategy_blockers,
-        ) else {
-            return;
-        };
-        let mut paper_decision = decision.clone();
-        paper_decision.alpha_decision = Some(paper_alpha);
-        if self.register_alpha_paper_sample(&paper_decision) {
-            self.alpha_event_tape.on_alpha_signal(&paper_decision);
+        let triggered_paper_candidates = decision
+            .alpha_triggered_now
+            .iter()
+            .filter(|trigger| trigger.stage == AlphaRuleStage::Paper)
+            .filter_map(|trigger| {
+                decision.alpha_candidates.iter().find(|candidate| {
+                    candidate.rule_id == trigger.rule_id
+                        && candidate.direction == trigger.direction
+                        && candidate.matched
+                })
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for candidate in triggered_paper_candidates {
+            let Some(paper_alpha) = select_best_alpha_decision(
+                std::slice::from_ref(&candidate),
+                snapshot,
+                current_price,
+                alpha_health == DataHealth::Ready,
+                strategy_blockers,
+            ) else {
+                continue;
+            };
+            let mut paper_decision = decision.clone();
+            paper_decision.alpha_decision = Some(paper_alpha);
+            if self.register_alpha_paper_sample(&paper_decision) {
+                self.alpha_event_tape.on_alpha_signal(&paper_decision);
+            }
         }
     }
 
@@ -418,23 +479,24 @@ impl App {
         let Some(alpha) = decision.alpha_decision.as_ref() else {
             return false;
         };
-        let entry_price = alpha
-            .plan
-            .as_ref()
-            .map(|plan| plan.entry_price)
+        let event_trigger = decision.alpha_window_event.as_ref().and_then(|event| {
+            event.triggers.get(&AlphaTriggerKey::new(
+                alpha.signal.rule_id,
+                alpha.signal.direction,
+            ))
+        });
+        let entry_price = event_trigger
+            .map(|trigger| trigger.entry_price)
+            .or_else(|| {
+                decision
+                    .liquidity_context
+                    .as_ref()
+                    .map(|snapshot| snapshot.snapshot.liquidity_map.current_price)
+                    .filter(|price| *price > 0.0)
+            })
             .unwrap_or(self.live_window.current_price);
         if entry_price <= 0.0 {
             warn!("skip alpha paper sample because entry price is invalid: {entry_price}");
-            return false;
-        }
-        if let Some(active_sample) = self.pending_alpha_paper_settlements.iter().find(|sample| {
-            sample.alpha_label == alpha.signal.rule_label
-                && sample.direction == alpha.signal.direction
-        }) {
-            debug!(
-                "skip continued alpha {} {:?}; active entry={:.2}",
-                alpha.signal.rule_label, alpha.signal.direction, active_sample.entry_price
-            );
             return false;
         }
         let mut registration_blockers = alpha_startup_warmup_blockers(
@@ -455,17 +517,43 @@ impl App {
             return false;
         }
 
-        let signal_ts = self.live_window.price_last_update.timestamp_millis();
-        let max_hold_minutes = 10;
-        let signal_id = format!(
-            "{}:{}:{}",
-            signal_ts,
-            alpha.signal.rule_label,
-            cn_direction(alpha.signal.direction)
-        );
+        let snapshot_signal_ts = decision
+            .liquidity_context
+            .as_ref()
+            .map(|snapshot| snapshot.generated_at.timestamp_millis())
+            .unwrap_or_else(|| self.live_window.price_last_update.timestamp_millis());
+        let signal_ts = event_trigger
+            .map(|trigger| trigger.triggered_at_ms)
+            .unwrap_or(snapshot_signal_ts);
+        let entry_price_source = decision
+            .liquidity_context
+            .as_ref()
+            .map(|snapshot| format!("{:?}", snapshot.snapshot.liquidity_map.current_price_source))
+            .unwrap_or_else(|| format!("{:?}", self.live_window.price_source));
+        let window_start_ms = decision
+            .alpha_window_event
+            .as_ref()
+            .map(|event| event.window_start_ms)
+            .unwrap_or_else(|| aligned_window_start_ms(signal_ts));
+        let event_id = decision
+            .alpha_window_event
+            .as_ref()
+            .map(|event| event.event_id.clone())
+            .unwrap_or_else(|| alpha_window_event_id(&self.config.futures_pair, window_start_ms));
+        let signal_id = event_trigger
+            .map(|trigger| trigger.trigger_id.clone())
+            .unwrap_or_else(|| {
+                alpha_trigger_id(&event_id, alpha.signal.rule_id, alpha.signal.direction)
+            });
+        let settle_due_ts = decision
+            .alpha_window_event
+            .as_ref()
+            .map(|event| event.window_end_ms)
+            .unwrap_or_else(|| aligned_window_end_ms(signal_ts));
         if self
             .pending_alpha_paper_settlements
             .iter()
+            .chain(self.alpha_paper_kernel_registrations.iter())
             .any(|sample| sample.signal_id == signal_id)
         {
             return false;
@@ -506,67 +594,93 @@ impl App {
                 .map(to_json_string)
                 .unwrap_or_default()
         };
-        self.pending_alpha_paper_settlements
-            .push(PendingAlphaPaperSettlement {
-                signal_id,
-                signal_ts,
-                settle_due_ts: signal_ts + (max_hold_minutes as i64 * 60_000),
-                alpha_label: alpha.signal.rule_label.clone(),
-                direction: alpha.signal.direction,
-                grade: alpha.signal.expectancy_grade,
-                score: alpha.signal.score,
-                expectancy_r: alpha.signal.expectancy_r,
-                win_rate: alpha.signal.win_rate,
-                risk_bps: alpha.signal.risk_bps,
-                payout_r: alpha.signal.payout_r,
-                max_hold_minutes,
-                entry_price,
-                best_price: entry_price,
-                worst_price: entry_price,
-                best_price_ts: Some(signal_ts),
-                worst_price_ts: Some(signal_ts),
-                scan_minute: decision.scan_minute,
-                kline_ts: decision.features.ts,
-                liquidity_generated_at,
-                liquidity_age_ms_at_signal,
-                period: "10m".to_string(),
-                entry_reason,
-                decision_reasons,
-                signal_reasons,
-                alpha_blockers,
-                liquidity_confirmed,
-                liquidity_blockers,
-                data_health: format!("{:?}", decision.data_health),
-                market_regime_label: features.market_regime.label_cn().to_string(),
-                market_regime_confidence: features.market_regime.confidence,
-                market_regime_direction: cn_direction(features.market_regime.direction).to_string(),
-                kline_structure: format!(
-                    "{:?}:{:?}",
-                    features.kline_structure.bias, features.kline_structure.setup
-                ),
-                kline_quality_score: features.kline_structure.quality_score,
-                kline_position_in_range: features.kline_structure.position_in_range,
-                supertrend_1m: format_supertrend_summary(&features.supertrend_1m),
-                supertrend_5m: format_supertrend_summary(&features.supertrend_5m),
-                pullback_summary: format_pullback_summary(&features.pullback),
-                liquidity_summary,
-                feature_snapshot_json: if compact_csv {
-                    String::new()
-                } else {
-                    to_json_string(features)
-                },
-                alpha_candidates_json: if compact_csv {
-                    String::new()
-                } else {
-                    to_json_string(&decision.alpha_candidates)
-                },
-                liquidity_snapshot_json,
-            });
-        if let Err(err) = persist_pending_alpha_paper_settlements(
-            &self.config,
-            &self.pending_alpha_paper_settlements,
-        ) {
-            warn!("failed to persist alpha paper pending settlements: {err:#}");
+        let pending = PendingAlphaPaperSettlement {
+            signal_id,
+            settlement_price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_string(),
+            signal_ts,
+            settle_due_ts,
+            alpha_label: alpha.signal.rule_label.clone(),
+            direction: alpha.signal.direction,
+            grade: alpha.signal.expectancy_grade,
+            score: alpha.signal.score,
+            expectancy_r: alpha.signal.expectancy_r,
+            win_rate: alpha.signal.win_rate,
+            expectancy_source: crate::alpha::metadata::REFERENCE_EXPECTANCY_SOURCE.to_string(),
+            entry_price,
+            entry_price_source,
+            best_price: entry_price,
+            worst_price: entry_price,
+            best_price_ts: Some(signal_ts),
+            worst_price_ts: Some(signal_ts),
+            scan_minute: decision.scan_minute,
+            kline_ts: decision.features.ts,
+            liquidity_generated_at,
+            liquidity_age_ms_at_signal,
+            period: "10m".to_string(),
+            entry_reason,
+            decision_reasons,
+            signal_reasons,
+            alpha_blockers,
+            liquidity_confirmed,
+            liquidity_blockers,
+            data_health: format!("{:?}", decision.data_health),
+            market_regime_label: features.market_regime.label_cn().to_string(),
+            market_regime_confidence: features.market_regime.confidence,
+            market_regime_direction: cn_direction(features.market_regime.direction).to_string(),
+            kline_structure: format!(
+                "{:?}:{:?}",
+                features.kline_structure.bias, features.kline_structure.setup
+            ),
+            kline_quality_score: features.kline_structure.quality_score,
+            kline_position_in_range: features.kline_structure.position_in_range,
+            supertrend_1m: format_supertrend_summary(&features.supertrend_1m),
+            supertrend_5m: format_supertrend_summary(&features.supertrend_5m),
+            pullback_summary: format_pullback_summary(&features.pullback),
+            liquidity_summary,
+            feature_snapshot_json: if compact_csv {
+                String::new()
+            } else {
+                to_json_string(features)
+            },
+            alpha_candidates_json: if compact_csv {
+                String::new()
+            } else {
+                to_json_string(&decision.alpha_candidates)
+            },
+            liquidity_snapshot_json,
+        };
+        let mode = self
+            .config
+            .settlement
+            .mode(crate::config::SettlementLane::AlphaPaper);
+        if mode != crate::config::SettlementLaneMode::Legacy {
+            let draft = match super::paper_settlement::task_draft(
+                &pending,
+                self.config.microstructure_samples.max_markout_lag_ms.max(0),
+            ) {
+                Ok(draft) => draft,
+                Err(error) => {
+                    warn!("failed to build alpha paper settlement task: {error:#}");
+                    return false;
+                }
+            };
+            if let Err(error) = self.settlement_kernel.register(&draft, signal_ts) {
+                warn!("failed to register alpha paper settlement task: {error:#}");
+                return false;
+            }
+        }
+        if mode == crate::config::SettlementLaneMode::Kernel {
+            self.alpha_paper_kernel_registrations.push(pending);
+        } else {
+            self.pending_alpha_paper_settlements.push(pending);
+            if let Err(err) = persist_pending_alpha_paper_settlements(
+                &self.config,
+                &self.pending_alpha_paper_settlements,
+            ) {
+                warn!("failed to persist alpha paper pending settlements: {err:#}");
+                self.pending_alpha_paper_settlements.pop();
+                return false;
+            }
         }
         if self.quiet_startup {
             println!(
@@ -574,59 +688,108 @@ impl App {
                 alpha.signal.rule_label,
                 cn_direction(alpha.signal.direction),
                 entry_price,
-                max_hold_minutes,
+                SETTLEMENT_HORIZON_MINUTES,
                 self.config.alert.alpha_paper_settlement_csv_path
             );
         }
         true
     }
 
+    #[cfg(test)]
     pub(super) fn settle_due_alpha_paper_samples(&mut self) -> anyhow::Result<()> {
-        if self.pending_alpha_paper_settlements.is_empty() {
-            return Ok(());
+        self.settle_alpha_paper_at(
+            self.live_window.price_last_update.timestamp_millis(),
+            self.live_window.current_price,
+            &format!("{:?}", self.live_window.price_source),
+        )
+        .map(|_| ())
+    }
+
+    pub(super) fn observe_alpha_paper_agg_trades(
+        &mut self,
+        trades: &[crate::liquidity::service::contracts::AggTradeSnapshot],
+    ) -> anyhow::Result<Vec<AlphaPaperSettlement>> {
+        let mut ordered = trades
+            .iter()
+            .filter(|trade| trade.price.is_finite() && trade.price > 0.0)
+            .collect::<Vec<_>>();
+        ordered.sort_by(|left, right| {
+            left.ts
+                .cmp(&right.ts)
+                .then_with(|| left.aggregate_trade_id.cmp(&right.aggregate_trade_id))
+        });
+        let mut settlements = Vec::new();
+        for trade in ordered {
+            settlements.extend(self.settle_alpha_paper_at(
+                trade.ts.timestamp_millis(),
+                trade.price,
+                "AggTradeLast",
+            )?);
         }
-        let now_ts = self.live_window.price_last_update.timestamp_millis();
-        let settle_price = self.live_window.current_price;
+        Ok(settlements)
+    }
+
+    fn settle_alpha_paper_at(
+        &mut self,
+        now_ts: i64,
+        settle_price: f64,
+        settle_price_source: &str,
+    ) -> anyhow::Result<Vec<AlphaPaperSettlement>> {
+        if self.pending_alpha_paper_settlements.is_empty() {
+            return Ok(Vec::new());
+        }
         if settle_price <= 0.0 {
-            return Ok(());
+            return Ok(Vec::new());
         }
         for sample in &mut self.pending_alpha_paper_settlements {
-            update_alpha_paper_excursion(sample, settle_price, now_ts);
-        }
-
-        let mut pending = Vec::with_capacity(self.pending_alpha_paper_settlements.len());
-        let mut settled = Vec::new();
-        for sample in self.pending_alpha_paper_settlements.drain(..) {
-            if now_ts >= sample.settle_due_ts {
-                settled.push(sample);
-            } else {
-                pending.push(sample);
+            if now_ts >= sample.signal_ts {
+                update_alpha_paper_excursion(sample, settle_price, now_ts);
             }
         }
-        self.pending_alpha_paper_settlements = pending;
 
         let mut terminal_settlements = Vec::new();
-        for sample in settled {
+        let mut settlements = Vec::new();
+        let max_lag_ms = self.config.microstructure_samples.max_markout_lag_ms.max(0);
+        let mut late_settlements = 0_u64;
+        let mut changed = false;
+        let mut index = 0;
+        while index < self.pending_alpha_paper_settlements.len() {
+            if now_ts < self.pending_alpha_paper_settlements[index].settle_due_ts {
+                index += 1;
+                continue;
+            }
+            let sample = self.pending_alpha_paper_settlements[index].clone();
+            let settlement_lag_ms = now_ts.saturating_sub(sample.settle_due_ts).max(0);
+            let timely = settlement_lag_ms <= max_lag_ms;
             let outcome = alpha_paper_outcome(sample.direction, sample.entry_price, settle_price);
             let excursion = alpha_paper_excursion(&sample);
-            let loss_category =
-                classify_alpha_paper_loss(&outcome, &sample, excursion.mfe_bps, excursion.mae_bps);
-            self.alpha_paper_settled += 1;
-            if outcome.win {
-                self.alpha_paper_wins += 1;
-            }
-            let cumulative_win_rate = if self.alpha_paper_settled == 0 {
+            let loss_category = if timely {
+                classify_alpha_paper_loss(&outcome, &sample, excursion.mfe_bps, excursion.mae_bps)
+            } else {
+                late_settlements = late_settlements.saturating_add(1);
+                "settlement_late".to_string()
+            };
+            let next_settled = self.alpha_paper_settled + usize::from(timely);
+            let next_wins = self.alpha_paper_wins + usize::from(timely && outcome.win);
+            let cumulative_win_rate = if next_settled == 0 {
                 0.0
             } else {
-                self.alpha_paper_wins as f64 / self.alpha_paper_settled as f64
+                next_wins as f64 / next_settled as f64
             };
             let row = AlphaPaperSettlementCsvRow {
+                signal_id: sample.signal_id.clone(),
+                settlement_price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_string(),
                 signal_time: format_local_time_ms(sample.signal_ts),
-                settle_time: format_local_time(self.live_window.price_last_update),
+                settle_time: format_local_time_ms(now_ts),
+                target_settle_time: format_local_time_ms(sample.settle_due_ts),
+                settlement_lag_ms,
+                timely,
                 alpha: sample.alpha_label.clone(),
                 direction: cn_direction(sample.direction).to_string(),
                 grade: sample.grade.label().to_string(),
                 score: sample.score,
+                entry_price_source: sample.entry_price_source.clone(),
+                settle_price_source: settle_price_source.to_string(),
                 entry_price: sample.entry_price,
                 settle_price,
                 best_price: sample.best_price,
@@ -634,13 +797,15 @@ impl App {
                 return_bps: outcome.return_bps,
                 mfe_bps: excursion.mfe_bps,
                 mae_bps: excursion.mae_bps,
-                mfe_r: excursion.mfe_r,
-                mae_r: excursion.mae_r,
                 time_to_mfe_sec: excursion.time_to_mfe_sec,
                 time_to_mae_sec: excursion.time_to_mae_sec,
-                outcome: outcome.label.to_string(),
-                event_result_r: outcome.event_result_r,
-                win: outcome.win,
+                outcome: if timely {
+                    outcome.label.to_string()
+                } else {
+                    "INVALID_LATE".to_string()
+                },
+                event_result_r: timely.then_some(outcome.event_result_r),
+                win: timely.then_some(outcome.win),
                 loss_category,
                 market_regime_label: sample.market_regime_label.clone(),
                 market_regime_confidence: sample.market_regime_confidence,
@@ -648,9 +813,7 @@ impl App {
                 scan_minute: sample.scan_minute,
                 expectancy_r: sample.expectancy_r,
                 win_rate_at_signal: sample.win_rate,
-                risk_bps: sample.risk_bps,
-                payout_r: sample.payout_r,
-                max_hold_minutes: sample.max_hold_minutes,
+                expectancy_source: sample.expectancy_source.clone(),
                 kline_time: format_local_time_ms(sample.kline_ts),
                 liquidity_time: sample
                     .liquidity_generated_at
@@ -677,8 +840,8 @@ impl App {
                 feature_snapshot_json: sample.feature_snapshot_json.clone(),
                 alpha_candidates_json: sample.alpha_candidates_json.clone(),
                 liquidity_snapshot_json: sample.liquidity_snapshot_json.clone(),
-                cumulative_samples: self.alpha_paper_settled,
-                cumulative_wins: self.alpha_paper_wins,
+                cumulative_samples: next_settled,
+                cumulative_wins: next_wins,
                 cumulative_win_rate,
             };
             let paper_path = PathBuf::from(&self.config.alert.alpha_paper_settlement_csv_path);
@@ -690,27 +853,69 @@ impl App {
                 },
             )?;
             append_alpha_paper_settlement_csv(paper_path, &row)?;
-            terminal_settlements.push(format_alpha_paper_terminal_settlement(
-                &row.alpha,
-                &row.direction,
-                &row.outcome,
-                row.entry_price,
-                row.settle_price,
-                row.return_bps,
-                row.mfe_bps,
-                row.mae_bps,
-                &row.loss_category,
-                self.alpha_paper_wins,
-                self.alpha_paper_settled,
-                cumulative_win_rate,
-                &row.settle_time,
-            ));
+            settlements.push(AlphaPaperSettlement {
+                compatibility: crate::settlement::SettlementCompatibilityContract {
+                    settlement_id: crate::settlement::SettlementId::new(
+                        crate::config::SettlementLane::AlphaPaper,
+                        &sample.signal_id,
+                    )?,
+                    price: settle_price,
+                    outcome: row.outcome.clone(),
+                    lag_ms: settlement_lag_ms,
+                    mfe_bps: Some(row.mfe_bps),
+                    mae_bps: Some(row.mae_bps),
+                },
+            });
+            self.pending_alpha_paper_settlements.remove(index);
+            self.alpha_paper_settled = next_settled;
+            self.alpha_paper_wins = next_wins;
+            changed = true;
+            if timely {
+                terminal_settlements.push(format_alpha_paper_terminal_settlement(
+                    &row.alpha,
+                    &row.direction,
+                    &row.outcome,
+                    row.entry_price,
+                    row.settle_price,
+                    row.return_bps,
+                    row.mfe_bps,
+                    row.mae_bps,
+                    &row.loss_category,
+                    next_wins,
+                    next_settled,
+                    cumulative_win_rate,
+                    &row.settle_time,
+                ));
+            } else {
+                terminal_settlements.push(format!(
+                    "[纸面作废] {} | {} {} | 结算延迟={}ms > {}ms | 不计胜率/EV",
+                    row.settle_time, row.alpha, row.direction, settlement_lag_ms, max_lag_ms
+                ));
+            }
         }
-        if let Err(err) = persist_pending_alpha_paper_settlements(
-            &self.config,
-            &self.pending_alpha_paper_settlements,
-        ) {
-            warn!("failed to persist alpha paper pending settlements after settlement: {err:#}");
+        if late_settlements > 0
+            && let Err(err) = crate::slo::append_feed_observation_jsonl(
+                Path::new(&self.config.slo.artifacts_dir),
+                "alpha_paper_markout_timeliness",
+                crate::slo::FeedObservation::dropped(late_settlements),
+            )
+        {
+            warn!("failed to record alpha paper markout timeliness SLO: {err:#}");
+        }
+        if changed
+            && let Err(err) = persist_pending_alpha_paper_settlements(
+                &self.config,
+                &self.pending_alpha_paper_settlements,
+            )
+        {
+            if let Err(slo_error) = crate::slo::append_feed_observation_jsonl(
+                Path::new(&self.config.slo.artifacts_dir),
+                "alpha_paper_storage",
+                crate::slo::FeedObservation::dropped(1),
+            ) {
+                warn!("failed to record alpha paper storage SLO: {slo_error:#}");
+            }
+            return Err(err);
         }
         if self.quiet_startup {
             for line in terminal_settlements {
@@ -720,8 +925,16 @@ impl App {
                 );
             }
         }
-        Ok(())
+        Ok(settlements)
     }
+}
+
+fn legacy_expectancy_source() -> String {
+    crate::alpha::metadata::LEGACY_EXPECTANCY_SOURCE.to_string()
+}
+
+fn legacy_settlement_price_protocol() -> String {
+    "legacy".to_string()
 }
 
 fn alpha_entry_reason(

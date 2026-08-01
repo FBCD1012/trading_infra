@@ -743,3 +743,7 @@ Do not live-enable R2L-HQ-ST-UPPER.
 Keep researching R2L-HQ-PB-DEEP as the main long candidate.
 Require split validation and paper/live evidence before enabling any long strategy.
 ```
+# Historical Research Notice
+
+This document preserves superseded TP/SL experiments for audit history. The executable TP/SL model
+and commands were removed on 2026-07-22; current research uses fixed 600-second settlement only.

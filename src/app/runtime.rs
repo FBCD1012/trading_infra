@@ -8,8 +8,8 @@ use tracing::{info, warn};
 use super::{
     App,
     display::{
-        format_stable_retail_crowding_compact, format_strategy_heartbeat_cn, style_terminal_pulse,
-        terminal_effects_enabled,
+        append_polymarket_status_cn, format_stable_retail_crowding_compact,
+        format_strategy_heartbeat_cn, style_terminal_pulse, terminal_effects_enabled,
     },
     liquidity_apply::update_live_window_realtime_price_from_parts,
     liquidity_events::{RealtimeLiquidityUpdate, spawn_liquidity_event_stream},
@@ -60,7 +60,11 @@ impl App {
             &spot_streams,
         );
         if self.quiet_startup {
-            println!("行情连接已启动：实时 Alpha 评估中");
+            let summary = format_quiet_market_startup();
+            println!(
+                "{}",
+                style_terminal_pulse(&summary, terminal_effects_enabled())
+            );
         } else {
             println!(
                 "[runtime] futures_stream={} spot_stream={} dry_run={} realtime_alpha=true evaluation_interval_ms={} event_window={}m",
@@ -68,7 +72,7 @@ impl App {
                 format_stream_urls_for_log(&spot_urls),
                 self.config.dry_run,
                 self.config.alpha.evaluation_interval_ms,
-                self.config.event_window.length
+                crate::event_contract::EVENT_WINDOW_MINUTES
             );
         }
         tokio::spawn({
@@ -123,7 +127,6 @@ impl App {
                         );
                     }
                     self.maybe_scan_with_snapshot(Some(snapshot)).await?;
-                    self.settle_due_alpha_paper_samples()?;
                     self.alpha_event_tape.flush_completed(Utc::now());
                 }
                 _ = oi_interval.tick() => {
@@ -163,8 +166,7 @@ impl App {
                         .polymarket_research_context
                         .format_terminal_status_cn(now.timestamp_millis())
                     {
-                        heartbeat.push('\n');
-                        heartbeat.push_str(&poly_status);
+                        heartbeat = append_polymarket_status_cn(heartbeat, &poly_status);
                     }
                     if let Some(crowding) = self.retail_crowding_display.stable() {
                         heartbeat.push('\n');
@@ -235,6 +237,10 @@ impl App {
         self.observe_liquidity_snapshot(&update.snapshot);
         update.snapshot
     }
+}
+
+pub(super) fn format_quiet_market_startup() -> &'static str {
+    "[MARKET] STREAMS ARMED · REALTIME ALPHA"
 }
 
 pub(super) fn quiet_heartbeat_interval_secs() -> u64 {

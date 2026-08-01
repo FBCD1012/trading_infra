@@ -1,0 +1,17 @@
+use std::path::PathBuf;
+
+use crate::config::Config;
+
+pub mod client;
+pub mod display;
+pub mod features;
+pub mod forecast;
+pub mod intensity;
+pub mod recorder;
+pub mod runtime;
+pub mod settlement;
+pub mod zones;
+
+pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> anyhow::Result<()> {
+    runtime::run(config, liquidity_url, output_dir).await
+}

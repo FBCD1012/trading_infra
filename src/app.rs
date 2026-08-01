@@ -2,6 +2,7 @@ use crate::{
     buffer::rolling::RollingBuffer,
     config::Config,
     exchange::binance_rest::BinanceRestClient,
+    settlement::{SettlementDispatcher, SettlementKernel, SettlementTrade},
     state::classifier::{HealthStatus, HysteresisState},
     strategy::liquidity_link::StrategyLiquidityLink,
     types::{Candle, FundingPoint, LiveWindowState, MarketDecision, OiPoint},
@@ -10,9 +11,12 @@ use chrono::{DateTime, Utc};
 use tokio::time::Duration;
 
 mod alpha_context_samples;
+mod alpha_context_settlement;
 mod alpha_event_tape;
+mod alpha_window_event;
 mod bootstrap;
 mod cross_market_probability;
+mod cross_market_probability_settlement;
 pub(crate) mod csv_writer;
 mod display;
 mod liquidation_map;
@@ -24,10 +28,14 @@ mod market_data;
 mod market_stream;
 mod microstructure;
 mod microstructure_samples;
+mod microstructure_settlement;
 mod oi;
 mod paper;
 mod paper_csv;
 mod paper_registration;
+mod paper_settlement;
+mod poly_two_leg_samples;
+mod poly_two_leg_settlement;
 mod polymarket_context;
 mod polymarket_probability;
 mod pre_strategy;
@@ -35,6 +43,9 @@ mod recorder;
 mod retail_crowding;
 mod runtime;
 mod scan;
+mod settlement_reconciliation;
+mod ten_minute_pricing;
+mod ten_minute_pricing_settlement;
 mod warmup;
 
 use alpha_context_samples::AlphaContextSampleCollector;
@@ -44,9 +55,11 @@ use liquidation_map::LiquidationZoneTracker;
 use microstructure_samples::MicrostructureSampleCollector;
 use paper::PendingAlphaPaperSettlement;
 use paper::load_pending_alpha_paper_settlements;
+use poly_two_leg_samples::PolyTwoLegSampleCollector;
 use polymarket_context::PolymarketResearchContextCollector;
 pub use polymarket_probability::run_polymarket_probability_collector;
 use recorder::RuntimeRecorder;
+use ten_minute_pricing::TenMinutePricingCollector;
 use warmup::WarmupStatus;
 #[cfg(test)]
 use warmup::{futures_1m_warmup_required, spot_1m_warmup_required};
@@ -54,10 +67,10 @@ use warmup::{futures_1m_warmup_required, spot_1m_warmup_required};
 #[cfg(test)]
 #[allow(unused_imports)]
 use display::{
-    cn_data_health, cn_direction, format_estimated_liquidation_map_compact,
-    format_legacy_scan_decision_cn, format_liquidity_diagnostics_cn,
-    format_retail_crowding_event_compact, format_scan_decision_cn, format_scan_reasons,
-    format_stable_retail_crowding_compact, format_strategy_heartbeat_cn,
+    append_polymarket_status_cn, cn_data_health, cn_direction,
+    format_estimated_liquidation_map_compact, format_legacy_scan_decision_cn,
+    format_liquidity_diagnostics_cn, format_retail_crowding_event_compact, format_scan_decision_cn,
+    format_scan_reasons, format_stable_retail_crowding_compact, format_strategy_heartbeat_cn,
     is_strategy_data_wait_reason, should_emit_realtime_display, style_terminal_pulse,
 };
 #[cfg(test)]
@@ -118,15 +131,10 @@ pub async fn run(
     quiet_startup: bool,
 ) -> anyhow::Result<()> {
     if quiet_startup {
+        let summary = format_quiet_runtime_startup(&config);
         println!(
-            "策略服务启动：{} {}，模式={}",
-            config.futures_pair,
-            config.futures_contract_type,
-            if config.dry_run {
-                "dry-run 观察"
-            } else {
-                "live 推送"
-            }
+            "{}",
+            display::style_terminal_pulse(&summary, display::terminal_effects_enabled())
         );
     } else {
         println!(
@@ -155,14 +163,18 @@ struct App {
     last_scan_key: Option<(i64, u32)>,
     last_idle_display_minute: Option<i64>,
     pending_alpha_paper_settlements: Vec<PendingAlphaPaperSettlement>,
+    alpha_paper_kernel_registrations: Vec<PendingAlphaPaperSettlement>,
     alpha_registration_ready_since: Option<DateTime<Utc>>,
     storage_maintenance: Option<crate::storage::StorageMaintenance>,
     storage_maintenance_task: Option<tokio::task::JoinHandle<()>>,
     alpha_event_tape: AlphaEventLiquidityTape,
+    alpha_window_events: crate::alpha::AlphaWindowEventTracker,
     alpha_context_samples: AlphaContextSampleCollector,
     microstructure_sample_collector: MicrostructureSampleCollector,
     polymarket_research_context: PolymarketResearchContextCollector,
     cross_market_probability: CrossMarketProbabilityCollector,
+    ten_minute_pricing: TenMinutePricingCollector,
+    poly_two_leg_samples: PolyTwoLegSampleCollector,
     alpha_paper_settled: usize,
     alpha_paper_wins: usize,
     latest_estimated_liquidation_map: Option<crate::liquidation_map::EstimatedLiquidationMap>,
@@ -174,12 +186,31 @@ struct App {
     long_liquidation_zone_tracker: LiquidationZoneTracker,
     short_liquidation_zone_tracker: LiquidationZoneTracker,
     quiet_startup: bool,
+    settlement_kernel: SettlementKernel,
+    settlement_dispatcher: SettlementDispatcher,
 }
 
 impl App {
     fn print_startup_summary(&self) {
+        let settlement_summary = if self.quiet_startup {
+            format_quiet_settlement_startup_summary(self)
+        } else {
+            format_settlement_startup_summary(self)
+        };
+        match settlement_summary {
+            Ok(summary) if self.quiet_startup => println!(
+                "{}",
+                display::style_terminal_pulse(&summary, display::terminal_effects_enabled())
+            ),
+            Ok(summary) => println!("{summary}"),
+            Err(error) => tracing::warn!("failed to format settlement startup health: {error:#}"),
+        }
         if self.quiet_startup {
-            println!("{}", format_quiet_startup_summary(self));
+            let summary = format_quiet_startup_summary(self);
+            println!(
+                "{}",
+                display::style_terminal_pulse(&summary, display::terminal_effects_enabled())
+            );
             if let Some(summary) = paper::format_pending_alpha_paper_restore_summary(
                 &self.pending_alpha_paper_settlements,
                 chrono::Utc::now().timestamp_millis(),
@@ -202,7 +233,7 @@ impl App {
         println!(
             "[startup] realtime_alpha_interval_ms={} event_window={}m log_path={}",
             self.config.alpha.evaluation_interval_ms,
-            self.config.event_window.length,
+            crate::event_contract::EVENT_WINDOW_MINUTES,
             self.config.alert.decision_log_path
         );
     }
@@ -211,54 +242,534 @@ impl App {
         &mut self,
         snapshot: &crate::liquidity::service::contracts::LiquidityApiSnapshotV1,
     ) {
+        let settlement_enabled = crate::config::SettlementLane::ALL.into_iter().any(|lane| {
+            self.config.settlement.mode(lane) != crate::config::SettlementLaneMode::Legacy
+        });
+        let dispatch_report = if settlement_enabled {
+            let settlement_trades = snapshot
+                .snapshot
+                .recent_agg_trades
+                .iter()
+                .filter_map(|trade| {
+                    let aggregate_trade_id = trade.aggregate_trade_id?;
+                    Some(SettlementTrade {
+                        aggregate_trade_id: i64::try_from(aggregate_trade_id).ok()?,
+                        event_ts_ms: trade.ts.timestamp_millis(),
+                        price: trade.price,
+                        source: "AggTradeLast".into(),
+                        aggressive_buy: Some(trade.aggressive_buy),
+                    })
+                })
+                .collect::<Vec<_>>();
+            if let Err(error) = self.settlement_kernel.observe_trades(settlement_trades) {
+                tracing::warn!("failed to submit trades to settlement kernel: {error:#}");
+            }
+            match self
+                .settlement_dispatcher
+                .dispatch_due_report(snapshot.generated_at.timestamp_millis())
+            {
+                Ok(report) => Some(report),
+                Err(error) => {
+                    tracing::warn!("failed to dispatch settlement results: {error:#}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(report) = &dispatch_report {
+            let cross_market_mode = self
+                .config
+                .settlement
+                .mode(crate::config::SettlementLane::CrossMarketProbability);
+            if cross_market_mode == crate::config::SettlementLaneMode::Kernel {
+                for result in &report.acknowledged_results {
+                    if result
+                        .settlement_id
+                        .as_str()
+                        .starts_with("cross_market_probability:")
+                        && let Err(error) = self
+                            .cross_market_probability
+                            .apply_acknowledged_result(result)
+                    {
+                        tracing::warn!(
+                            "failed to apply acknowledged XPA-10M domain event: {error:#}"
+                        );
+                    }
+                }
+            }
+            let alpha_paper_mode = self
+                .config
+                .settlement
+                .mode(crate::config::SettlementLane::AlphaPaper);
+            if alpha_paper_mode == crate::config::SettlementLaneMode::Kernel {
+                for result in &report.acknowledged_results {
+                    if !result.settlement_id.as_str().starts_with("alpha_paper:") {
+                        continue;
+                    }
+                    match serde_json::from_value::<paper_settlement::AlphaPaperAdapterResult>(
+                        result.result_json.clone(),
+                    ) {
+                        Ok(result) => {
+                            self.alpha_paper_kernel_registrations
+                                .retain(|sample| sample.signal_id != result.row.signal_id);
+                            if result.row.timely {
+                                self.alpha_paper_settled =
+                                    self.alpha_paper_settled.saturating_add(1);
+                                self.alpha_paper_wins = self
+                                    .alpha_paper_wins
+                                    .saturating_add(usize::from(result.row.win == Some(true)));
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                "failed to decode acknowledged alpha paper result: {error:#}"
+                            );
+                        }
+                    }
+                }
+            }
+            if self.quiet_startup {
+                for notification in &report.notifications {
+                    println!(
+                        "{}",
+                        display::style_terminal_pulse(
+                            notification,
+                            display::terminal_effects_enabled()
+                        )
+                    );
+                }
+            }
+        }
+        let alpha_paper_mode = self
+            .config
+            .settlement
+            .mode(crate::config::SettlementLane::AlphaPaper);
+        if alpha_paper_mode != crate::config::SettlementLaneMode::Kernel {
+            match self.observe_alpha_paper_agg_trades(&snapshot.snapshot.recent_agg_trades) {
+                Ok(settlements)
+                    if alpha_paper_mode == crate::config::SettlementLaneMode::Shadow =>
+                {
+                    for settlement in settlements {
+                        let result = match self
+                            .settlement_dispatcher
+                            .store()
+                            .result(&settlement.compatibility.settlement_id)
+                        {
+                            Ok(Some(result)) => result,
+                            Ok(None) => {
+                                tracing::warn!(
+                                    settlement_id = %settlement.compatibility.settlement_id,
+                                    "alpha paper shadow result is not available"
+                                );
+                                continue;
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    "failed to load alpha paper shadow result: {error:#}"
+                                );
+                                continue;
+                            }
+                        };
+                        let kernel_result = match serde_json::from_value::<
+                            paper_settlement::AlphaPaperAdapterResult,
+                        >(result.result_json)
+                        {
+                            Ok(result) => result,
+                            Err(error) => {
+                                tracing::warn!(
+                                    "failed to decode alpha paper shadow result: {error:#}"
+                                );
+                                continue;
+                            }
+                        };
+                        if let Err(error) = crate::settlement::reconcile_shadow(
+                            self.settlement_dispatcher.store_mut(),
+                            crate::config::SettlementLane::AlphaPaper,
+                            snapshot.generated_at.timestamp_millis(),
+                            &settlement.compatibility,
+                            &kernel_result.compatibility,
+                        ) {
+                            tracing::warn!("failed to reconcile alpha paper shadow: {error:#}");
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!("failed to settle alpha paper sample: {error:#}"),
+            }
+        }
+        let ten_minute_mode = self
+            .config
+            .settlement
+            .mode(crate::config::SettlementLane::TenMinutePricing);
+        if ten_minute_mode != crate::config::SettlementLaneMode::Kernel {
+            match self
+                .ten_minute_pricing
+                .observe_agg_trades(&snapshot.snapshot.recent_agg_trades)
+            {
+                Ok(settlements) if ten_minute_mode == crate::config::SettlementLaneMode::Shadow => {
+                    for settlement in settlements {
+                        let result = self
+                            .settlement_dispatcher
+                            .store()
+                            .result(&settlement.compatibility.settlement_id);
+                        let result = match result {
+                            Ok(Some(result)) => result,
+                            Ok(None) => {
+                                tracing::warn!(
+                                    settlement_id = %settlement.compatibility.settlement_id,
+                                    "ten-minute shadow result is not available"
+                                );
+                                continue;
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    "failed to load ten-minute shadow result: {error:#}"
+                                );
+                                continue;
+                            }
+                        };
+                        let kernel_result = serde_json::from_value::<
+                            ten_minute_pricing_settlement::TenMinutePricingAdapterResult,
+                        >(result.result_json);
+                        let kernel_result = match kernel_result {
+                            Ok(result) => result,
+                            Err(error) => {
+                                tracing::warn!(
+                                    "failed to decode ten-minute shadow result: {error:#}"
+                                );
+                                continue;
+                            }
+                        };
+                        if let Err(error) = crate::settlement::reconcile_shadow(
+                            self.settlement_dispatcher.store_mut(),
+                            crate::config::SettlementLane::TenMinutePricing,
+                            snapshot.generated_at.timestamp_millis(),
+                            &settlement.compatibility,
+                            &kernel_result.compatibility,
+                        ) {
+                            tracing::warn!("failed to reconcile ten-minute shadow: {error:#}");
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!("failed to settle ten-minute pricing sample: {error:#}")
+                }
+            }
+        }
+        let poly_two_leg_mode = self
+            .config
+            .settlement
+            .mode(crate::config::SettlementLane::PolyTwoLeg);
+        if poly_two_leg_mode != crate::config::SettlementLaneMode::Kernel {
+            match self
+                .poly_two_leg_samples
+                .observe_agg_trades(&snapshot.snapshot.recent_agg_trades, &self.runtime_recorder)
+            {
+                Ok(settlements)
+                    if poly_two_leg_mode == crate::config::SettlementLaneMode::Shadow =>
+                {
+                    for settlement in settlements {
+                        let result = self
+                            .settlement_dispatcher
+                            .store()
+                            .result(&settlement.compatibility.settlement_id);
+                        let result = match result {
+                            Ok(Some(result)) => result,
+                            Ok(None) => {
+                                tracing::warn!(
+                                    settlement_id = %settlement.compatibility.settlement_id,
+                                    "two-leg shadow result is not available"
+                                );
+                                continue;
+                            }
+                            Err(error) => {
+                                tracing::warn!("failed to load two-leg shadow result: {error:#}");
+                                continue;
+                            }
+                        };
+                        let kernel_result = serde_json::from_value::<
+                            poly_two_leg_settlement::PolyTwoLegAdapterResult,
+                        >(result.result_json);
+                        let kernel_result = match kernel_result {
+                            Ok(result) => result,
+                            Err(error) => {
+                                tracing::warn!("failed to decode two-leg shadow result: {error:#}");
+                                continue;
+                            }
+                        };
+                        if let Err(error) = crate::settlement::reconcile_shadow(
+                            self.settlement_dispatcher.store_mut(),
+                            crate::config::SettlementLane::PolyTwoLeg,
+                            snapshot.generated_at.timestamp_millis(),
+                            &settlement.compatibility,
+                            &kernel_result.compatibility,
+                        ) {
+                            tracing::warn!("failed to reconcile two-leg shadow: {error:#}");
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!("failed to settle Polymarket two-leg sample: {error:#}")
+                }
+            }
+        }
         self.alpha_event_tape.observe_snapshot(snapshot);
-        self.alpha_context_samples.observe_snapshot(snapshot);
-        let xpa_settlements = self.cross_market_probability.observe_snapshot(snapshot);
-        if self.quiet_startup {
+        let alpha_context_mode = self
+            .config
+            .settlement
+            .mode(crate::config::SettlementLane::AlphaContext);
+        if alpha_context_mode != crate::config::SettlementLaneMode::Kernel {
+            let settlements = self
+                .alpha_context_samples
+                .observe_agg_trades(&snapshot.snapshot.recent_agg_trades);
+            if alpha_context_mode == crate::config::SettlementLaneMode::Shadow {
+                for settlement in settlements {
+                    let result = match self
+                        .settlement_dispatcher
+                        .store()
+                        .result(&settlement.compatibility.settlement_id)
+                    {
+                        Ok(Some(result)) => result,
+                        Ok(None) => {
+                            tracing::warn!(
+                                settlement_id = %settlement.compatibility.settlement_id,
+                                "alpha context shadow result is not available"
+                            );
+                            continue;
+                        }
+                        Err(error) => {
+                            tracing::warn!("failed to load alpha context shadow result: {error:#}");
+                            continue;
+                        }
+                    };
+                    let kernel_result = match serde_json::from_value::<
+                        alpha_context_settlement::AlphaContextAdapterResult,
+                    >(result.result_json)
+                    {
+                        Ok(result) => result,
+                        Err(error) => {
+                            tracing::warn!(
+                                "failed to decode alpha context shadow result: {error:#}"
+                            );
+                            continue;
+                        }
+                    };
+                    if let Err(error) = crate::settlement::reconcile_shadow(
+                        self.settlement_dispatcher.store_mut(),
+                        crate::config::SettlementLane::AlphaContext,
+                        snapshot.generated_at.timestamp_millis(),
+                        &settlement.compatibility,
+                        &kernel_result.compatibility,
+                    ) {
+                        tracing::warn!("failed to reconcile alpha context shadow: {error:#}");
+                    }
+                }
+            }
+        }
+        let cross_market_mode = self
+            .config
+            .settlement
+            .mode(crate::config::SettlementLane::CrossMarketProbability);
+        if cross_market_mode != crate::config::SettlementLaneMode::Kernel {
+            let xpa_settlements = self
+                .cross_market_probability
+                .observe_agg_trades(&snapshot.snapshot.recent_agg_trades);
             for settlement in xpa_settlements {
-                println!(
-                    "{}",
-                    display::style_terminal_pulse(&settlement, display::terminal_effects_enabled())
-                );
+                if cross_market_mode == crate::config::SettlementLaneMode::Shadow {
+                    match self
+                        .settlement_dispatcher
+                        .store()
+                        .result(&settlement.compatibility.settlement_id)
+                    {
+                        Ok(Some(result)) => {
+                            match serde_json::from_value::<
+                                cross_market_probability_settlement::CrossMarketProbabilityAdapterResult,
+                            >(result.result_json)
+                            {
+                                Ok(kernel_result) => {
+                                    if let Err(error) = crate::settlement::reconcile_shadow(
+                                        self.settlement_dispatcher.store_mut(),
+                                        crate::config::SettlementLane::CrossMarketProbability,
+                                        snapshot.generated_at.timestamp_millis(),
+                                        &settlement.compatibility,
+                                        &kernel_result.compatibility,
+                                    ) {
+                                        tracing::warn!(
+                                            "failed to reconcile XPA-10M shadow: {error:#}"
+                                        );
+                                    }
+                                }
+                                Err(error) => tracing::warn!(
+                                    "failed to decode XPA-10M shadow result: {error:#}"
+                                ),
+                            }
+                        }
+                        Ok(None) => tracing::warn!(
+                            settlement_id = %settlement.compatibility.settlement_id,
+                            "XPA-10M shadow result is not available"
+                        ),
+                        Err(error) => {
+                            tracing::warn!("failed to load XPA-10M shadow result: {error:#}")
+                        }
+                    }
+                }
+                if self.quiet_startup {
+                    println!(
+                        "{}",
+                        display::style_terminal_pulse(
+                            &settlement.notification,
+                            display::terminal_effects_enabled()
+                        )
+                    );
+                }
             }
         }
         let sample_refs = self
             .microstructure_sample_collector
-            .observe_snapshot(snapshot);
+            .observe_snapshot_with_kernel(snapshot, &mut self.settlement_kernel);
+        if self
+            .config
+            .settlement
+            .mode(crate::config::SettlementLane::Microstructure)
+            == crate::config::SettlementLaneMode::Shadow
+        {
+            for legacy in self
+                .microstructure_sample_collector
+                .take_shadow_settlements()
+            {
+                let result = match self
+                    .settlement_dispatcher
+                    .store()
+                    .result(&legacy.settlement_id)
+                {
+                    Ok(Some(result)) => result,
+                    Ok(None) => {
+                        tracing::warn!(
+                            settlement_id = %legacy.settlement_id,
+                            "microstructure shadow result is not available"
+                        );
+                        continue;
+                    }
+                    Err(error) => {
+                        tracing::warn!("failed to load microstructure shadow result: {error:#}");
+                        continue;
+                    }
+                };
+                let kernel_result = match serde_json::from_value::<
+                    microstructure_settlement::MicrostructureAdapterResult,
+                >(result.result_json)
+                {
+                    Ok(result) => result,
+                    Err(error) => {
+                        tracing::warn!("failed to decode microstructure shadow result: {error:#}");
+                        continue;
+                    }
+                };
+                if let Err(error) = crate::settlement::reconcile_shadow(
+                    self.settlement_dispatcher.store_mut(),
+                    crate::config::SettlementLane::Microstructure,
+                    snapshot.generated_at.timestamp_millis(),
+                    &legacy,
+                    &kernel_result.compatibility,
+                ) {
+                    tracing::warn!("failed to reconcile microstructure shadow: {error:#}");
+                }
+            }
+        }
         self.polymarket_research_context
             .observe_samples(&sample_refs);
     }
 }
 
-fn format_quiet_startup_summary(app: &App) -> String {
-    let live = label_list_or_dash(&app.config.alpha.live);
-    let paper = label_list_or_dash(&app.config.alpha.paper);
-    let research_count = app.config.alpha.research.len();
-    let xpa = if app.config.cross_market_probability.enabled {
-        format!(
-            "Research/{}s",
-            app.config.cross_market_probability.horizon_secs
-        )
-    } else {
-        "Off".to_string()
-    };
+fn format_settlement_startup_summary(app: &App) -> anyhow::Result<String> {
+    let diagnostics = app.settlement_kernel.store().diagnostics()?;
+    let health = crate::settlement::load_health(
+        app.settlement_kernel.store(),
+        chrono::Utc::now().timestamp_millis(),
+    )?;
+    let modes = crate::config::SettlementLane::ALL
+        .into_iter()
+        .map(|lane| {
+            format!("{}={:?}", lane.as_str(), app.config.settlement.mode(lane)).to_lowercase()
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    Ok(format!(
+        "结算控制面：db={} | journal_mode={} foreign_keys={} quick_check={} | {} | pending={} overdue={} retry={} quarantined={} unacked={} degraded={} | trace: cargo run -- settlement-trace --id <settlement-or-trace-id>",
+        app.config.settlement.database_path,
+        diagnostics.journal_mode,
+        diagnostics.foreign_keys,
+        diagnostics.quick_check,
+        modes,
+        health.pending,
+        health.overdue,
+        health.retryable_error,
+        health.quarantined,
+        health.unacknowledged,
+        health.degraded,
+    ))
+}
+
+fn format_quiet_runtime_startup(config: &Config) -> String {
+    let mode = if config.dry_run { "DRY-RUN" } else { "LIVE" };
     format!(
-        "策略模式：实时 Alpha | 窗口第{}分钟 | Live={} | Paper={} | Research={} | XPA-10M={} | 决策日志={}",
-        app.live_window.minute_in_window,
-        live,
-        paper,
-        research_count,
-        xpa,
-        app.config.alert.decision_log_path
+        "[RUNTIME] {} {} · {} · LIQUIDITY LINKED",
+        config.futures_pair, config.futures_contract_type, mode
     )
 }
 
-fn label_list_or_dash(labels: &[String]) -> String {
-    if labels.is_empty() {
-        "-".to_string()
+fn format_quiet_settlement_startup_summary(app: &App) -> anyhow::Result<String> {
+    let diagnostics = app.settlement_kernel.store().diagnostics()?;
+    let health = crate::settlement::load_health(
+        app.settlement_kernel.store(),
+        chrono::Utc::now().timestamp_millis(),
+    )?;
+    let modes = crate::config::SettlementLane::ALL
+        .into_iter()
+        .map(|lane| app.config.settlement.mode(lane))
+        .collect::<Vec<_>>();
+    let lane_mode = modes
+        .first()
+        .filter(|mode| modes.iter().all(|candidate| candidate == *mode))
+        .map(|mode| format!("{mode:?}").to_uppercase())
+        .unwrap_or_else(|| "MIXED".to_string());
+    Ok(format!(
+        "[SETTLEMENT] {}/{} · pending {} · overdue {} · retry {} · lanes {}",
+        diagnostics.journal_mode.to_uppercase(),
+        diagnostics.quick_check.to_uppercase(),
+        health.pending,
+        health.overdue,
+        health.retryable_error,
+        lane_mode,
+    ))
+}
+
+fn format_quiet_startup_summary(app: &App) -> String {
+    let live_count = app.config.alpha.live.len();
+    let paper_count = app.config.alpha.paper.len();
+    let research_count = app.config.alpha.research.len();
+    let xpa = if app.config.cross_market_probability.enabled {
+        "XPA 10m"
     } else {
-        labels.join(",")
-    }
+        "XPA off"
+    };
+    let pricing = if app.config.ten_minute_pricing.enabled {
+        "TMP aligned"
+    } else {
+        "TMP off"
+    };
+    let poly_two_leg = if app.config.poly_two_leg_research.enabled {
+        "POLY 2x5m"
+    } else {
+        "POLY off"
+    };
+    format!(
+        "[STRATEGY] LIVE {} · PAPER {} · RESEARCH {} · {} · {} · {}",
+        live_count, paper_count, research_count, xpa, pricing, poly_two_leg,
+    )
 }
 
 #[cfg(test)]

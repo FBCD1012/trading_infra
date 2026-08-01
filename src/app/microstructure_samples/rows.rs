@@ -247,6 +247,14 @@ impl PendingMicrostructureMarkout {
             next_horizon_index: 0,
         }
     }
+
+    pub(crate) fn observation_id(&self) -> &str {
+        &self.observation_id
+    }
+
+    pub(crate) const fn sample_ts_ms(&self) -> i64 {
+        self.sample_ts_ms
+    }
 }
 
 impl MicrostructureMarkoutRow {
@@ -255,7 +263,16 @@ impl MicrostructureMarkoutRow {
         point: &MicrostructureSamplePoint,
         horizon_sec: u64,
     ) -> Self {
-        let raw_markout_bps = (point.price / pending.price - 1.0) * 10_000.0;
+        Self::from_pending_evidence(pending, point.price, point.ts_ms, horizon_sec)
+    }
+
+    pub(crate) fn from_pending_evidence(
+        pending: &PendingMicrostructureMarkout,
+        future_price: f64,
+        actual_ts_ms: i64,
+        horizon_sec: u64,
+    ) -> Self {
+        let raw_markout_bps = (future_price / pending.price - 1.0) * 10_000.0;
         let target_markout_ts_ms = pending.sample_ts_ms + (horizon_sec as i64) * 1_000;
         let signed_cvd_markout_bps = match pending.cvd_trend.as_str() {
             "Up" => Some(raw_markout_bps),
@@ -275,11 +292,15 @@ impl MicrostructureMarkoutRow {
             sample_id: pending.sample_id.clone(),
             sample_time: pending.sample_time.clone(),
             target_markout_time: format_time_ms(target_markout_ts_ms),
-            actual_markout_time: point.sample_time.clone(),
-            markout_lag_ms: point.ts_ms.saturating_sub(target_markout_ts_ms).max(0),
+            actual_markout_time: Utc
+                .timestamp_millis_opt(actual_ts_ms)
+                .single()
+                .map(|time| time.to_rfc3339())
+                .unwrap_or_else(|| format_time_ms(actual_ts_ms)),
+            markout_lag_ms: actual_ts_ms.saturating_sub(target_markout_ts_ms).max(0),
             horizon_sec,
             price: pending.price,
-            future_price: point.price,
+            future_price,
             raw_markout_bps,
             signed_cvd_markout_bps,
             reversal_markout_bps: signed_cvd_markout_bps.map(|value| -value),

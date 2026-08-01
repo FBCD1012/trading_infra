@@ -73,6 +73,12 @@ pub struct PolymarketConfig {
     pub resolved_assets_path: String,
     #[serde(default = "default_polymarket_discovery_refresh_secs")]
     pub discovery_refresh_secs: u64,
+    #[serde(default = "default_polymarket_discovery_rollover_refresh_secs")]
+    pub discovery_rollover_refresh_secs: u64,
+    #[serde(default = "default_polymarket_discovery_rollover_lead_secs")]
+    pub discovery_rollover_lead_secs: u64,
+    #[serde(default = "default_polymarket_discovery_rollover_grace_secs")]
+    pub discovery_rollover_grace_secs: u64,
     #[serde(default = "default_polymarket_latest_snapshot_interval_ms")]
     pub latest_snapshot_interval_ms: u64,
     #[serde(default = "default_polymarket_max_event_lag_ms")]
@@ -135,6 +141,9 @@ impl Default for PolymarketConfig {
             clob_api_url: default_polymarket_clob_api_url(),
             resolved_assets_path: default_polymarket_resolved_assets_path(),
             discovery_refresh_secs: default_polymarket_discovery_refresh_secs(),
+            discovery_rollover_refresh_secs: default_polymarket_discovery_rollover_refresh_secs(),
+            discovery_rollover_lead_secs: default_polymarket_discovery_rollover_lead_secs(),
+            discovery_rollover_grace_secs: default_polymarket_discovery_rollover_grace_secs(),
             latest_snapshot_interval_ms: default_polymarket_latest_snapshot_interval_ms(),
             max_event_lag_ms: default_polymarket_max_event_lag_ms(),
             rest_midpoint_interval_ms: default_polymarket_rest_midpoint_interval_ms(),
@@ -168,8 +177,6 @@ pub struct CrossMarketProbabilityConfig {
     pub enabled: bool,
     #[serde(default)]
     pub live_enabled: bool,
-    #[serde(default = "default_cross_market_horizon_secs")]
-    pub horizon_secs: u64,
     #[serde(default = "default_cross_market_signals_csv_path")]
     pub signals_csv_path: String,
     #[serde(default = "default_cross_market_pending_path")]
@@ -207,7 +214,6 @@ impl Default for CrossMarketProbabilityConfig {
         Self {
             enabled: true,
             live_enabled: false,
-            horizon_secs: default_cross_market_horizon_secs(),
             signals_csv_path: default_cross_market_signals_csv_path(),
             pending_path: default_cross_market_pending_path(),
             seed_fair_from_alpha_history: false,
@@ -231,12 +237,8 @@ fn default_true() -> bool {
     true
 }
 
-fn default_cross_market_horizon_secs() -> u64 {
-    600
-}
-
 fn default_cross_market_signals_csv_path() -> String {
-    "logs/cross_market_probability_signals_v1.csv".into()
+    "logs/cross_market_probability_signals_v4.csv".into()
 }
 
 fn default_cross_market_pending_path() -> String {
@@ -308,7 +310,19 @@ fn default_polymarket_resolved_assets_path() -> String {
 }
 
 fn default_polymarket_discovery_refresh_secs() -> u64 {
-    15
+    60
+}
+
+fn default_polymarket_discovery_rollover_refresh_secs() -> u64 {
+    5
+}
+
+fn default_polymarket_discovery_rollover_lead_secs() -> u64 {
+    45
+}
+
+fn default_polymarket_discovery_rollover_grace_secs() -> u64 {
+    30
 }
 
 fn default_polymarket_latest_snapshot_interval_ms() -> u64 {

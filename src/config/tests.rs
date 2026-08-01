@@ -1,4 +1,29 @@
-use super::{AlphaRuleStage, Config, PolymarketAssetConfig, PolymarketSignalDirection};
+use super::{
+    AlphaRuleStage, Config, PolymarketAssetConfig, PolymarketSignalDirection, SettlementLane,
+    SettlementLaneMode,
+};
+
+#[test]
+fn production_config_routes_every_settlement_lane_through_kernel() {
+    let config = Config::load("config.yaml").expect("config.yaml should load");
+
+    for lane in SettlementLane::ALL {
+        assert_eq!(
+            config.settlement.mode(lane),
+            SettlementLaneMode::Kernel,
+            "{} must be owned by the settlement kernel",
+            lane.as_str()
+        );
+    }
+}
+
+#[test]
+fn settlement_lane_round_trips_all_variants() {
+    for lane in SettlementLane::ALL {
+        assert_eq!(SettlementLane::parse(lane.as_str()).unwrap(), lane);
+    }
+    assert!(SettlementLane::ALL.contains(&SettlementLane::CrowdEntryForecast));
+}
 
 #[test]
 fn default_scan_minutes_include_three_minute_checkpoint() {
@@ -6,10 +31,145 @@ fn default_scan_minutes_include_three_minute_checkpoint() {
 }
 
 #[test]
+fn crowd_entry_defaults_are_research_only_and_isolated() {
+    let config = Config::default();
+    assert_eq!(config.crowd_entry_forecast.oi_poll_interval_secs, 5);
+    assert_eq!(config.crowd_entry_forecast.max_snapshot_age_ms, 2_000);
+    assert_eq!(config.crowd_entry_forecast.registration_score, 70);
+    assert!(!config.crowd_entry_forecast.allow_paper);
+    assert!(!config.crowd_entry_forecast.allow_live);
+}
+
+#[test]
+fn ten_minute_candidate_mining_defaults_to_research_only() {
+    let default_config = Config::default();
+    assert!(default_config.ten_minute_candidate_mining.enabled);
+    assert_eq!(
+        default_config
+            .ten_minute_candidate_mining
+            .calibration_min_events,
+        600
+    );
+    assert_eq!(
+        default_config
+            .ten_minute_candidate_mining
+            .calibration_min_span_hours,
+        120
+    );
+    assert_eq!(
+        default_config
+            .ten_minute_candidate_mining
+            .calibration_min_events_per_session,
+        120
+    );
+    assert_eq!(
+        default_config
+            .ten_minute_candidate_mining
+            .max_interaction_order,
+        2
+    );
+    assert_eq!(
+        default_config
+            .ten_minute_candidate_mining
+            .max_candidates_per_window,
+        50_000
+    );
+    assert_eq!(
+        default_config
+            .ten_minute_candidate_mining
+            .min_window_sample_coverage_ratio,
+        1.0
+    );
+    assert!(
+        default_config
+            .ten_minute_candidate_mining
+            .state_path
+            .ends_with("_v6.json")
+    );
+    assert_eq!(
+        default_config.ten_minute_candidate_mining.fair_model_path,
+        "logs/ten_minute_fair_model_v3.json"
+    );
+    assert_eq!(
+        default_config
+            .ten_minute_candidate_mining
+            .model_validation_min_events,
+        144
+    );
+    assert_eq!(
+        default_config
+            .ten_minute_candidate_mining
+            .model_validation_max_ece,
+        0.04
+    );
+    assert_eq!(
+        default_config
+            .ten_minute_candidate_mining
+            .model_validation_min_actionable_events,
+        36
+    );
+    assert_eq!(
+        default_config
+            .ten_minute_candidate_mining
+            .drift_window_count,
+        3
+    );
+    assert_eq!(
+        default_config.ten_minute_candidate_mining.drift_watch_psi,
+        0.10
+    );
+    assert_eq!(
+        default_config.ten_minute_candidate_mining.drift_block_psi,
+        0.25
+    );
+    assert!(
+        !default_config
+            .ten_minute_candidate_mining
+            .auto_register_paper
+    );
+    assert!(
+        !default_config
+            .ten_minute_candidate_mining
+            .auto_register_live
+    );
+
+    let sample = Config::load("config.yaml").expect("config.yaml should load");
+    assert!(sample.ten_minute_candidate_mining.enabled);
+    assert_eq!(
+        sample.ten_minute_candidate_mining.calibration_min_events,
+        600
+    );
+    assert_eq!(
+        sample
+            .ten_minute_candidate_mining
+            .calibration_min_span_hours,
+        120
+    );
+    assert_eq!(
+        sample
+            .ten_minute_candidate_mining
+            .calibration_min_events_per_session,
+        120
+    );
+    assert_eq!(
+        sample
+            .ten_minute_candidate_mining
+            .model_validation_min_events,
+        144
+    );
+    assert_eq!(
+        sample
+            .ten_minute_candidate_mining
+            .model_validation_min_actionable_events,
+        36
+    );
+    assert!(!sample.ten_minute_candidate_mining.auto_register_live);
+}
+
+#[test]
 fn cross_market_probability_defaults_to_research_guidance_only() {
     let default_config = Config::default();
     assert!(default_config.cross_market_probability.enabled);
-    assert_eq!(default_config.cross_market_probability.horizon_secs, 600);
     assert_eq!(
         default_config
             .cross_market_probability
@@ -24,7 +184,7 @@ fn cross_market_probability_defaults_to_research_guidance_only() {
     );
     assert_eq!(
         default_config.cross_market_probability.signals_csv_path,
-        "logs/cross_market_probability_signals_v1.csv"
+        "logs/cross_market_probability_signals_v4.csv"
     );
     assert_eq!(
         default_config.cross_market_probability.pending_path,
@@ -84,6 +244,10 @@ fn polymarket_probability_collector_is_public_and_opt_in_by_default() {
     assert_eq!(default_config.polymarket.target_search_query, "Bitcoin");
     assert_eq!(default_config.polymarket.target_discovery_limit, 16);
     assert_eq!(default_config.polymarket.target_max_expiry_secs, 86_400);
+    assert_eq!(default_config.polymarket.discovery_refresh_secs, 60);
+    assert_eq!(default_config.polymarket.discovery_rollover_refresh_secs, 5);
+    assert_eq!(default_config.polymarket.discovery_rollover_lead_secs, 45);
+    assert_eq!(default_config.polymarket.discovery_rollover_grace_secs, 30);
 
     let sample_config = Config::load("config.yaml").expect("config.yaml should load");
     assert!(sample_config.polymarket.assets.is_empty());
@@ -116,6 +280,10 @@ fn polymarket_probability_collector_is_public_and_opt_in_by_default() {
     assert_eq!(sample_config.polymarket.max_research_quote_age_ms, 2_000);
     assert_eq!(sample_config.polymarket.latest_snapshot_interval_ms, 250);
     assert_eq!(sample_config.polymarket.max_event_lag_ms, 5_000);
+    assert_eq!(sample_config.polymarket.discovery_refresh_secs, 60);
+    assert_eq!(sample_config.polymarket.discovery_rollover_refresh_secs, 5);
+    assert_eq!(sample_config.polymarket.discovery_rollover_lead_secs, 45);
+    assert_eq!(sample_config.polymarket.discovery_rollover_grace_secs, 30);
     assert_eq!(
         sample_config.polymarket.clob_api_url,
         "https://clob.polymarket.com"
@@ -266,6 +434,88 @@ fn open_interest_refresh_uses_background_retry_defaults() {
 }
 
 #[test]
+fn ten_minute_pricing_research_defaults_are_shadow_only_and_configurable() {
+    let config = Config::default();
+
+    assert!(config.ten_minute_pricing.enabled);
+    assert_eq!(config.ten_minute_pricing.sample_minutes, vec![0, 3, 5, 8]);
+    assert_eq!(
+        config.ten_minute_pricing.sample_capture_max_delay_ms,
+        10_000
+    );
+    assert_eq!(
+        config.ten_minute_pricing.samples_path,
+        "logs/ten_minute_pricing_samples_v4.csv"
+    );
+    assert_eq!(
+        config.ten_minute_pricing.markouts_path,
+        "logs/ten_minute_pricing_markouts_v4.csv"
+    );
+    assert_eq!(
+        config.ten_minute_pricing.pending_path,
+        "logs/ten_minute_pricing_pending_v4.json"
+    );
+    assert!(!config.ten_minute_pricing.allow_paper);
+    assert!(!config.ten_minute_pricing.allow_live);
+    assert_eq!(
+        config.research_outputs.ten_minute_pricing_report_template,
+        "artifacts/research_runs/ten_minute_pricing_{timestamp}.json.gz"
+    );
+    assert_eq!(
+        config.research_outputs.poly_two_leg_report_template,
+        "artifacts/research_runs/poly_two_leg_report_{timestamp}.json.gz"
+    );
+}
+
+#[test]
+fn poly_two_leg_research_defaults_are_shadow_only_and_configurable() {
+    let config = Config::default();
+
+    assert!(config.poly_two_leg_research.enabled);
+    assert_eq!(
+        config.poly_two_leg_research.sample_minutes,
+        vec![0, 3, 5, 8]
+    );
+    assert_eq!(config.poly_two_leg_research.quote_max_age_ms, 2_000);
+    assert_eq!(config.poly_two_leg_research.phase_capture_delay_ms, 5_000);
+    assert_eq!(config.poly_two_leg_research.phase_finalize_after_ms, 50_000);
+    assert_eq!(
+        config.poly_two_leg_research.contract_clock_tolerance_ms,
+        1_000
+    );
+    assert_eq!(
+        config.poly_two_leg_research.samples_path,
+        "logs/poly_two_leg_samples_v4.csv"
+    );
+    assert_eq!(
+        config.poly_two_leg_research.markouts_path,
+        "logs/poly_two_leg_markouts_v4.csv"
+    );
+    assert_eq!(
+        config.poly_two_leg_research.pending_path,
+        "logs/poly_two_leg_pending_v3.json"
+    );
+    assert!(!config.poly_two_leg_research.allow_paper);
+    assert!(!config.poly_two_leg_research.allow_live);
+    let governance = &config.poly_two_leg_research.governance;
+    assert!(governance.enabled);
+    assert_eq!(governance.min_calibration_events, 300);
+    assert_eq!(governance.min_calibration_hours, 72);
+    assert_eq!(governance.min_events_per_utc_session, 50);
+    assert_eq!(governance.min_future_events, 500);
+    assert_eq!(governance.min_future_windows, 30);
+    assert_eq!(governance.max_ece, 0.04);
+    assert_eq!(governance.min_positive_edge_window_ratio, 0.75);
+    assert!(governance.require_positive_ev_ci_lower);
+    assert!(governance.require_positive_edge_ci_lower);
+    assert!(!governance.auto_register_paper);
+    assert!(!governance.auto_register_live);
+
+    let sample = Config::load("config.yaml").expect("config.yaml should load");
+    assert_eq!(sample.poly_two_leg_research, config.poly_two_leg_research);
+}
+
+#[test]
 fn default_kline_structure_matches_35k_plan() {
     let default_config = Config::default();
     assert_eq!(default_config.kline_structure.window, 35);
@@ -298,6 +548,14 @@ fn default_alpha_config_is_not_a_strategy_switchboard() {
 }
 
 #[test]
+fn event_window_length_is_not_runtime_configurable() {
+    let value = serde_yaml::to_value(&Config::default().event_window)
+        .expect("event window should serialize");
+
+    assert!(value.get("length").is_none());
+}
+
+#[test]
 fn governance_replay_slo_and_risk_reporting_have_config_boundaries() {
     let default_config = Config::default();
     assert_eq!(default_config.storage.max_file_bytes, 268_435_456);
@@ -319,7 +577,6 @@ fn governance_replay_slo_and_risk_reporting_have_config_boundaries() {
         default_config.risk_reporting.artifacts_dir,
         "artifacts/risk_reports"
     );
-    assert_eq!(default_config.risk_reporting.payout_r, 0.8);
     assert_eq!(
         default_config.daily_report.artifacts_dir,
         "artifacts/daily_reports"
@@ -349,7 +606,6 @@ fn governance_replay_slo_and_risk_reporting_have_config_boundaries() {
     assert_eq!(sample_config.replay.raw_retention_days, 90);
     assert!(sample_config.replay.keep_strategy_snapshots_forever);
     assert_eq!(sample_config.slo.latency_warn_ms, 2_000);
-    assert_eq!(sample_config.risk_reporting.payout_r, 0.8);
     assert_eq!(
         sample_config.daily_report.artifacts_dir,
         "artifacts/daily_reports"
@@ -374,8 +630,18 @@ fn microstructure_freeze_defaults_and_sample_candidate_are_configured() {
         20
     );
     assert_eq!(
+        default_config
+            .microstructure_freeze
+            .max_active_contexts_per_family,
+        2
+    );
+    assert_eq!(
         default_config.microstructure_freeze.state_path,
-        "logs/frozen_microstructure_validation_v2.json"
+        "logs/frozen_microstructure_validation_v3.json"
+    );
+    assert_eq!(
+        default_config.microstructure_freeze.report_template,
+        "artifacts/research_runs/frozen_validation/frozen_validation_v3_{timestamp}.json"
     );
     assert_eq!(
         default_config.microstructure_freeze.nomination.min_windows,
@@ -391,12 +657,18 @@ fn microstructure_freeze_defaults_and_sample_candidate_are_configured() {
 
     let sample_config = Config::load("config.yaml").expect("config.yaml should load");
     assert!(sample_config.microstructure_freeze.enabled);
+    assert_eq!(
+        sample_config
+            .microstructure_freeze
+            .max_active_contexts_per_family,
+        2
+    );
     assert!(!sample_config.microstructure_freeze.auto_register_paper);
     assert!(!sample_config.microstructure_freeze.auto_register_live);
     assert_eq!(sample_config.microstructure_freeze.candidates.len(), 1);
     let candidate = &sample_config.microstructure_freeze.candidates[0];
     assert_eq!(candidate.id, "MS-CANDIDATE-001");
-    assert_eq!(candidate.version, 1);
+    assert_eq!(candidate.version, 2);
     assert_eq!(candidate.schema_version, "microstructure.v3");
     assert_eq!(candidate.feature_version, "flow6w-depth-v1");
     assert_eq!(candidate.cluster_gap_sec, 15);
@@ -405,8 +677,8 @@ fn microstructure_freeze_defaults_and_sample_candidate_are_configured() {
     assert_eq!(candidate.depth_pressure, "SellStrengthening");
     assert_eq!(candidate.trade_side, "FollowCvd");
     assert_eq!(candidate.vp_10m_position, "InsideValueArea");
-    assert_eq!(candidate.horizon_sec, 600);
-    assert!((candidate.payout_r - 0.8).abs() < f64::EPSILON);
+    assert_eq!(candidate.market_session, "US");
+    assert_eq!(candidate.volatility_bucket, "Low");
     assert!(sample_config.microstructure_freeze.rejection.enabled);
     assert_eq!(
         sample_config
@@ -503,16 +775,14 @@ fn sample_config_controls_alpha_strategy_layers() {
         .rules
         .get("R2S-HQ")
         .expect("R2S-HQ override");
-    assert_eq!(short.risk_bps, Some(8.0));
-    assert_eq!(short.max_hold_minutes, Some(10));
     assert_eq!(
         sample_config
             .alpha
             .rules
             .get("R2S-ST-FAR")
             .expect("R2S-ST-FAR override")
-            .max_hold_minutes,
-        Some(10)
+            .min_liquidity_score,
+        Some(60)
     );
     assert_eq!(
         sample_config
@@ -520,8 +790,8 @@ fn sample_config_controls_alpha_strategy_layers() {
             .rules
             .get("S2C-SHORT-OI-DEPTH-CVD")
             .expect("S2C-SHORT-OI-DEPTH-CVD override")
-            .risk_bps,
-        Some(20.0)
+            .min_liquidity_score,
+        Some(60)
     );
     assert_eq!(short.min_liquidity_score, Some(60));
 }
@@ -531,7 +801,7 @@ fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
     let default_config = Config::default();
     assert_eq!(
         default_config.alert.alpha_paper_settlement_csv_path,
-        "logs/alpha_paper_settlements_microstructure_v2.csv"
+        "logs/alpha_paper_settlements_microstructure_v4.csv"
     );
     assert_eq!(
         default_config.alert.alpha_event_liquidity_tape_csv_path,
@@ -555,7 +825,7 @@ fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
     );
     assert_eq!(
         default_config.alert.microstructure_state_samples_csv_path,
-        "logs/microstructure_state_samples_v3.csv"
+        "logs/microstructure_state_samples_v4.csv"
     );
     assert_eq!(
         default_config.alert.depth_behavior_windows_csv_path,
@@ -563,7 +833,7 @@ fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
     );
     assert_eq!(
         default_config.alert.microstructure_markouts_csv_path,
-        "logs/microstructure_markouts_v3.csv"
+        "logs/microstructure_markouts_v4.csv"
     );
     assert!(default_config.microstructure_samples.enabled);
     assert_eq!(default_config.microstructure_samples.interval_secs, 5);
@@ -594,7 +864,7 @@ fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
     let sample_config = Config::load("config.yaml").expect("config.yaml should load");
     assert_eq!(
         sample_config.alert.alpha_paper_settlement_csv_path,
-        "logs/alpha_paper_settlements_microstructure_v2.csv"
+        "logs/alpha_paper_settlements_microstructure_v4.csv"
     );
     assert_eq!(
         sample_config.alert.alpha_event_liquidity_tape_csv_path,
@@ -618,7 +888,7 @@ fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
     );
     assert_eq!(
         sample_config.alert.microstructure_state_samples_csv_path,
-        "logs/microstructure_state_samples_v3.csv"
+        "logs/microstructure_state_samples_v4.csv"
     );
     assert_eq!(
         sample_config.alert.depth_behavior_windows_csv_path,
@@ -626,7 +896,7 @@ fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
     );
     assert_eq!(
         sample_config.alert.microstructure_markouts_csv_path,
-        "logs/microstructure_markouts_v3.csv"
+        "logs/microstructure_markouts_v4.csv"
     );
     assert!(sample_config.microstructure_samples.enabled);
     assert_eq!(sample_config.microstructure_samples.interval_secs, 5);

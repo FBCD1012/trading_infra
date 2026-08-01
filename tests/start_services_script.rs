@@ -1,4 +1,308 @@
-use std::{fs, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+#[test]
+fn alpha_research_watcher_reports_csv_state_only_when_it_changes() {
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            "export ALPHA_RESEARCH_WATCHER_LIBRARY_ONLY=1 NO_COLOR=1 CSV_PATH=logs/alpha_context_markouts_v4.csv; source scripts/test_alpha_strategies.sh; alpha_research_csv_status waiting 0; alpha_research_csv_status waiting 0; alpha_research_csv_status ready 4; alpha_research_csv_status ready 5",
+        ])
+        .output()
+        .expect("alpha research watcher state helper should run");
+
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).expect("watcher status output utf8");
+    let lines = text.lines().collect::<Vec<_>>();
+    assert_eq!(lines.len(), 2, "state should print once per transition");
+    assert_eq!(
+        lines[0],
+        "[..] Alpha Context · KERNEL 收集中 · CSV 待首笔结算 · logs/alpha_context_markouts_v4.csv"
+    );
+    assert_eq!(
+        lines[1],
+        "[OK] Alpha Context · CSV 已就绪 · rows=4 · logs/alpha_context_markouts_v4.csv"
+    );
+    assert!(!text.contains("等待 logs/alpha_context_markouts_v4.csv 生成"));
+}
+
+#[test]
+fn terminal_ui_renders_fbcd_brand_as_static_ascii_without_motion() {
+    let plain = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; NO_COLOR=1 ui_brand_intro",
+        ])
+        .output()
+        .expect("plain FBCD brand should run");
+    assert!(plain.status.success());
+    let plain = String::from_utf8(plain.stdout).expect("brand output utf8");
+    assert!(plain.is_ascii());
+    assert!(plain.contains("/ ____// __ )/ ____// __"));
+    assert!(plain.contains("// EVENT HORIZON"));
+    assert!(plain.contains("ALPHA + SETTLEMENT CONTROL SYSTEM"));
+    assert!(!plain.contains('\u{1b}'));
+    for forbidden in [
+        "\u{1b}[?1049h",
+        "\u{1b}[2J",
+        "\u{1b}[5;",
+        "\u{1b}[10;r",
+        "\u{1b}[?25l",
+    ] {
+        assert!(
+            !plain.contains(forbidden),
+            "plain output contained {forbidden:?}"
+        );
+    }
+
+    let colored = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; FORCE_COLOR=1 ui_brand_intro",
+        ])
+        .output()
+        .expect("colored FBCD brand should run");
+    assert!(colored.status.success());
+    let colored = String::from_utf8(colored.stdout).expect("colored brand output utf8");
+    assert!(colored.contains("\u{1b}[1;38;5;48m"));
+    for forbidden in [
+        "\u{1b}[?1049h",
+        "\u{1b}[2J",
+        "\u{1b}[5;",
+        "\u{1b}[10;r",
+        "\u{1b}[?25l",
+    ] {
+        assert!(
+            !colored.contains(forbidden),
+            "redirected colored output contained {forbidden:?}"
+        );
+    }
+}
+
+#[test]
+fn terminal_ui_dashboard_sticks_without_blink_and_restores_once() {
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; export FORCE_COLOR=1 FBCD_FORCE_DASHBOARD=1 FBCD_SCAN_DELAY_SEC=0 FBCD_FLASH_DELAY_SEC=0; ui_brand_intro; ui_restore_terminal; ui_restore_terminal",
+        ])
+        .output()
+        .expect("forced FBCD dashboard should run");
+    assert!(output.status.success());
+    let output = String::from_utf8(output.stdout).expect("dashboard output utf8");
+
+    let sequences = [
+        "\u{1b}[?1049h",
+        "\u{1b}[2J\u{1b}[H",
+        "\u{1b}[10;r",
+        "\u{1b}[10;1H",
+        "\u{1b}[r",
+        "\u{1b}[25m",
+        "\u{1b}[?25h",
+        "\u{1b}[?1049l",
+    ];
+    let mut previous = 0;
+    for sequence in sequences {
+        let position = output[previous..]
+            .find(sequence)
+            .map(|offset| previous + offset)
+            .unwrap_or_else(|| panic!("dashboard output missing {sequence:?}"));
+        previous = position + sequence.len();
+    }
+    assert!(
+        !output.contains("\u{1b}[5m"),
+        "dashboard must not use ANSI blink"
+    );
+    assert!(
+        !output.contains("\u{1b}[5;1;38"),
+        "dashboard must not combine blink with its phosphor style"
+    );
+    assert_eq!(output.matches("\u{1b}[?1049l").count(), 1);
+}
+
+#[test]
+fn terminal_ui_brand_sweep_moves_soft_peak_from_left_to_right() {
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; export FORCE_COLOR=1; ui_build_brand_sweep_frame 8; printf '%s\n--NEXT--\n' \"$UI_SWEEP_FRAME\"; ui_build_brand_sweep_frame 24; printf '%s' \"$UI_SWEEP_FRAME\"",
+        ])
+        .output()
+        .expect("deterministic FBCD sweep frames should run");
+    assert!(
+        output.status.success(),
+        "frame builder failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = String::from_utf8(output.stdout).expect("sweep frame output utf8");
+    let (left_frame, right_frame) = output
+        .split_once("\n--NEXT--\n")
+        .expect("two sweep frames should be separated");
+
+    fn first_row(frame: &str) -> &str {
+        let start_marker = "\u{1b}[1;1H";
+        let end_marker = "\u{1b}[2;1H";
+        let start = frame.find(start_marker).expect("frame row 1") + start_marker.len();
+        let end = frame[start..].find(end_marker).expect("frame row 2") + start;
+        &frame[start..end]
+    }
+
+    let peak = "\u{1b}[1;38;5;48m";
+    let left_peak = first_row(left_frame)
+        .find(peak)
+        .expect("left frame bright peak");
+    let right_peak = first_row(right_frame)
+        .find(peak)
+        .expect("right frame bright peak");
+    assert!(
+        right_peak > left_peak,
+        "later phase must move the bright peak rightward"
+    );
+
+    for frame in [left_frame, right_frame] {
+        assert!(frame.starts_with("\u{1b}[s\u{1b}[1;1H"));
+        assert!(frame.ends_with("\u{1b}[u"));
+        assert!(frame.contains("\u{1b}[38;5;22m"));
+        assert!(frame.contains("\u{1b}[38;5;28m"));
+        assert!(frame.contains("\u{1b}[38;5;40m"));
+        assert!(frame.contains(peak));
+        assert!(frame.contains("\u{1b}[8;1H\u{1b}[38;5;65m"));
+        assert!(!frame.contains("\u{1b}[2J"));
+        assert!(!frame.contains("\u{1b}[5m"));
+        assert!(!frame.contains("\u{1b}[5;1;38"));
+    }
+}
+
+#[test]
+fn terminal_ui_dashboard_runs_one_sweep_renderer_and_stops_it() {
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; export FORCE_COLOR=1 FBCD_FORCE_DASHBOARD=1 FBCD_SWEEP_FRAME_SEC=0.01; ui_enter_dashboard; ui_activate_log_region; ui_start_brand_sweep; first=\"$UI_SWEEP_PID\"; ui_start_brand_sweep; second=\"$UI_SWEEP_PID\"; sleep 0.15; ui_restore_terminal; if kill -0 \"$first\" 2>/dev/null; then state=LIVE; else state=STOPPED; fi; printf '\nCHECK:%s:%s:%s\n' \"$first\" \"$second\" \"$state\"",
+        ])
+        .output()
+        .expect("FBCD sweep renderer lifecycle should run");
+    assert!(
+        output.status.success(),
+        "renderer lifecycle failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = String::from_utf8(output.stdout).expect("renderer lifecycle output utf8");
+    let check = output
+        .lines()
+        .find(|line| line.starts_with("CHECK:"))
+        .expect("renderer lifecycle check line");
+    let fields = check.split(':').collect::<Vec<_>>();
+    assert_eq!(fields.len(), 4);
+    assert!(!fields[1].is_empty(), "renderer PID must be recorded");
+    assert_eq!(fields[1], fields[2], "renderer must only start once");
+    assert_eq!(fields[3], "STOPPED");
+    assert!(
+        output.matches("\u{1b}[s\u{1b}[1;1H").count() >= 2,
+        "renderer must emit multiple continuous sweep frames"
+    );
+    assert_eq!(output.matches("\u{1b}[?1049l").count(), 1);
+    assert!(!output.contains("\u{1b}[5m"));
+    assert!(!output.contains("\u{1b}[5;1;38"));
+}
+
+#[test]
+fn terminal_dashboard_serializes_interactive_service_output_before_any_ui() {
+    let services =
+        fs::read_to_string("scripts/start_services.sh").expect("services launcher should exist");
+    let terminal_ui =
+        fs::read_to_string("scripts/lib/terminal_ui.sh").expect("terminal UI should exist");
+
+    assert!(services.contains("ORIGINAL_ARGS=(\"$@\")"));
+    assert!(services.contains("FBCD_DASHBOARD_CHILD"));
+    assert!(services.contains("lib/terminal_dashboard.py"));
+    assert!(services.contains("python3 \"$DASHBOARD_RENDERER\" --"));
+    assert!(services.contains("FBCD_DISABLE_DASHBOARD=1"));
+    assert!(services.contains("${FBCD_DASHBOARD_CHILD:-0}"));
+
+    let renderer = services
+        .find("python3 \"$DASHBOARD_RENDERER\" --")
+        .expect("renderer re-exec");
+    let first_ui = services
+        .find("ui_brand_intro")
+        .expect("plain fallback brand");
+    assert!(
+        renderer < first_ui,
+        "renderer must own the TTY before any UI output"
+    );
+
+    let dashboard_guard = terminal_ui
+        .split("terminal_dashboard_enabled()")
+        .nth(1)
+        .expect("dashboard eligibility function")
+        .split("ui_color()")
+        .next()
+        .expect("dashboard eligibility body");
+    assert!(dashboard_guard.contains("FBCD_DISABLE_DASHBOARD"));
+
+    let brand_intro = terminal_ui
+        .split("ui_brand_intro()")
+        .nth(1)
+        .expect("brand intro function")
+        .split("ui_self_check()")
+        .next()
+        .expect("brand intro body");
+    assert!(
+        !brand_intro.contains("ui_start_brand_sweep"),
+        "legacy shell intro must not spawn another terminal writer"
+    );
+}
+
+#[test]
+fn terminal_dashboard_wrapper_preserves_cli_arguments_without_recursion() {
+    let output = Command::new("bash")
+        .arg("scripts/start_services.sh")
+        .arg("--help")
+        .env("FBCD_FORCE_DASHBOARD", "1")
+        .env("FBCD_SWEEP_FRAME_SEC", "0.005")
+        .output()
+        .expect("forced dashboard help should run");
+
+    assert!(
+        output.status.success(),
+        "dashboard help failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("dashboard help output utf8");
+    assert!(stdout.contains("Usage:\n  scripts/start_services.sh [options]"));
+    assert!(stdout.contains("FBCD // EVENT HORIZON"));
+    assert_eq!(stdout.matches("\u{1b}[?1049h").count(), 1);
+    assert_eq!(stdout.matches("\u{1b}[?1049l").count(), 1);
+}
+
+#[test]
+fn terminal_ui_self_check_rows_use_plain_text_and_semantic_colors() {
+    let plain = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; NO_COLOR=1 ui_self_check 01 'MARKET FEED' ready LINKED",
+        ])
+        .output()
+        .expect("plain self-check should run");
+    assert!(plain.status.success());
+    assert_eq!(
+        String::from_utf8(plain.stdout).expect("plain self-check utf8"),
+        "[01] MARKET FEED ................. LINKED\n"
+    );
+
+    let colored = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; export FORCE_COLOR=1; ui_self_check 01 FEED ready LINKED; ui_self_check 02 ALPHA wait CHECK; ui_self_check 03 TRACE error FAILED",
+        ])
+        .output()
+        .expect("colored self-check should run");
+    assert!(colored.status.success());
+    let colored = String::from_utf8(colored.stdout).expect("colored self-check utf8");
+    assert!(colored.contains("\u{1b}[1;38;5;48mLINKED\u{1b}[0m"));
+    assert!(colored.contains("\u{1b}[38;5;179mCHECK\u{1b}[0m"));
+    assert!(colored.contains("\u{1b}[1;38;5;203mFAILED\u{1b}[0m"));
+    assert!(!colored.contains("\u{1b}[?25l"));
+}
 
 #[test]
 fn terminal_ui_renders_distinct_state_logos_with_plain_text_fallback() {
@@ -49,9 +353,36 @@ fn startup_scripts_wire_state_logos_at_runtime_boundaries() {
     let paper = fs::read_to_string("scripts/start_alpha_paper_test.sh").unwrap();
     let display = fs::read_to_string("scripts/start_strategy_display.sh").unwrap();
     let edge = fs::read_to_string("scripts/watch_microstructure_edge.sh").unwrap();
-    assert!(services.contains("ui_session_header"));
+    assert!(services.contains("ui_brand_intro"));
+    assert!(services.contains("ui_restore_terminal"));
+    let cleanup_trap = services
+        .find("trap 'cleanup 130' INT")
+        .expect("cleanup trap must be installed");
+    let brand_intro = services
+        .find("ui_brand_intro")
+        .expect("top-level brand intro must be wired");
+    assert!(
+        cleanup_trap < brand_intro,
+        "terminal cleanup trap must be installed before dashboard entry"
+    );
+    assert!(
+        services.contains(
+            "if [[ \"${BTC_ALPHA_PARENT_SESSION:-0}\" != \"1\" ]] \\\n  && [[ \"${FBCD_DASHBOARD_CHILD:-0}\" != \"1\" ]]; then\n  ui_brand_intro"
+        )
+    );
     assert!(services.contains("ui_panel \"LIQUIDITY\""));
     assert!(services.contains("ui_panel \"ALPHA\""));
+    assert!(services.contains("FEED_CHECK_STATE"));
+    assert!(services.contains("ALPHA_CHECK_STATE"));
+    assert!(services.contains("SETTLEMENT_CHECK_STATE"));
+    assert!(services.contains("TRACE_CHECK_STATE"));
+    assert!(services.contains("ui_self_check \"01\" \"MARKET FEED\""));
+    assert!(services.contains("ui_self_check \"02\" \"ALPHA CORE\""));
+    assert!(services.contains("ui_self_check \"03\" \"SETTLEMENT CORE\""));
+    assert!(services.contains("ui_self_check \"04\" \"TRACE SYSTEM\""));
+    assert!(services.contains("is_running \"$STRATEGY_PID\""));
+    assert!(services.contains("settlement-trace"));
+    assert!(services.contains("BYPASSED"));
     assert!(fast.contains("ui_logo startup"));
     assert!(paper.contains("ui_logo paper"));
     assert!(display.contains("ui_logo startup"));
@@ -113,9 +444,45 @@ fn all_strategy_research_launcher_runs_orderbook_alpha_and_forward_edge_watchers
     assert!(script.contains("\"state\":\"running\""));
     assert!(script.contains("OLD_LISTENER_PID"));
     assert!(script.contains("NEW_LISTENER_PID"));
-    assert!(script.contains("trap cleanup"));
+    assert!(script.contains("trap 'cleanup 130' INT"));
+    assert!(script.contains("source scripts/lib/process_tree.sh"));
+    assert!(script.contains("stop_process_tree \"$pid\""));
+    assert!(script.contains("begin_process_cleanup"));
+    let supervisor_stop = script
+        .find("stop_child \"$SUPERVISOR_PID\"")
+        .expect("supervisor stop must be present");
+    let watcher_stop = script
+        .find("stop_child \"$MICRO_WATCH_PID\"")
+        .expect("watcher stop must be present");
+    assert!(
+        supervisor_stop < watcher_stop,
+        "supervisor must stop before watchers so it cannot restart the runtime"
+    );
     assert!(script.contains("DISCOVERY + FROZEN VALIDATION"));
     assert!(script.contains("Paper/Live unchanged"));
+}
+
+#[test]
+fn pure_all_research_launcher_starts_every_pipeline_without_archiving() {
+    let path = "scripts/start_all_research.sh";
+    let status = Command::new("bash")
+        .args(["-n", path])
+        .status()
+        .expect("pure all-research launcher should parse");
+    assert!(status.success());
+
+    let script = fs::read_to_string(path).expect("pure all-research launcher should exist");
+    for option in ["--config", "--bind", "--help"] {
+        assert!(script.contains(option), "missing public option {option}");
+    }
+    assert!(script.contains("CONFIG_PATH=\"$CONFIG_PATH\" BIND_ADDR=\"$BIND_ADDR\""));
+    assert!(script.contains("exec bash scripts/start_all_strategy_research.sh"));
+    assert!(!script.contains("archive"));
+    assert!(!script.contains("python3"));
+    assert!(!script.contains("rm "));
+    assert!(!script.contains("mv "));
+    assert!(!script.contains(": >"));
+    assert!(!std::path::Path::new("scripts/start_fresh_all_research.sh").exists());
 }
 
 #[test]
@@ -126,7 +493,28 @@ fn start_services_script_links_liquidity_service_to_strategy() {
     assert!(script.contains("liquidity-serve"));
     assert!(script.contains("--liquidity-snapshot-url"));
     assert!(script.contains("HEALTH_URL"));
-    assert!(script.contains("trap cleanup"));
+    assert!(script.contains("trap 'cleanup 130' INT"));
+    assert!(script.contains("stop_process_tree"));
+    assert!(script.contains("begin_process_cleanup"));
+}
+
+#[test]
+fn start_services_script_supervises_poly_sidecar_without_parent_duplication() {
+    let script = fs::read_to_string("scripts/start_services.sh")
+        .expect("scripts/start_services.sh should exist");
+
+    assert!(script.contains("POLYMARKET_PID=\"\""));
+    assert!(script.contains("POLYMARKET_REQUIRED=0"));
+    assert!(script.contains("polymarket_research_enabled"));
+    assert!(script.contains("polymarket_assets_configured"));
+    assert!(script.contains("${BTC_ALPHA_PARENT_SESSION:-0}"));
+    assert!(script.contains("\"$BIN_PATH\" polymarket-probability --config \"$CONFIG_PATH\""));
+    assert!(!script.contains("cargo run --quiet -- polymarket-probability"));
+    assert!(script.contains("ui_self_check \"05\" \"POLY FEED\""));
+    assert!(script.contains("is_running \"$POLYMARKET_PID\""));
+    assert!(script.contains("stop_process_tree \"$POLYMARKET_PID\""));
+    assert!(script.contains("if [[ \"$POLYMARKET_REQUIRED\" == \"1\" ]]"));
+    assert!(script.contains("POLY_CHECK_RESULT=\"BYPASSED\""));
 }
 
 #[test]
@@ -146,7 +534,9 @@ fn clean_research_launcher_scopes_cleanup_and_targets_v3_data() {
     assert!(script.contains("scripts/start_services.sh"));
     assert!(script.contains("polymarket-probability"));
     assert!(script.contains("POLYMARKET_PID"));
-    assert!(script.contains("trap cleanup"));
+    assert!(script.contains("trap 'cleanup 130' INT"));
+    assert!(script.contains("stop_process_tree \"$SERVICE_PID\""));
+    assert!(script.contains("begin_process_cleanup"));
     assert!(script.contains("research_join_enabled"));
     assert!(script.contains("asset_id"));
     assert!(script.contains("event_slug_prefix"));
@@ -187,7 +577,9 @@ fn supervised_research_launcher_tracks_health_and_restarts_clean_runtime() {
     assert!(script.contains("mv \"$health_tmp\" \"$HEALTH_CACHE\""));
     assert!(script.contains("health_cache_mtime_epoch"));
     assert!(script.contains("supervisor_status.json"));
-    assert!(script.contains("trap cleanup"));
+    assert!(script.contains("trap 'cleanup 130' INT"));
+    assert!(script.contains("stop_process_tree \"$CHILD_PID\""));
+    assert!(script.contains("begin_process_cleanup"));
     assert!(script.contains("wait \"$CHILD_PID\""));
     assert!(script.contains("mv \"$status_tmp\" \"$STATUS_FILE\""));
 }
@@ -240,6 +632,39 @@ fn start_services_script_prints_current_module_data() {
     assert!(script.contains("Alpha context "));
     assert!(script.contains("Markouts  $(ui_repo_path"));
     assert!(!script.contains("tail -n 5 \"$paper_csv\""));
+}
+
+#[test]
+fn start_services_script_exposes_settlement_control_plane() {
+    let script = fs::read_to_string("scripts/start_services.sh")
+        .expect("scripts/start_services.sh should exist");
+
+    assert!(script.contains("print_settlement_control_plane"));
+    assert!(script.contains("settlement_control_v1.sqlite3"));
+    for lane in [
+        "ten_minute_pricing",
+        "poly_two_leg",
+        "cross_market_probability",
+        "alpha_context",
+        "alpha_paper",
+        "microstructure",
+    ] {
+        assert!(script.contains(lane), "missing settlement lane {lane}");
+    }
+    for field in [
+        "journal_mode",
+        "quick_check",
+        "pending",
+        "retry",
+        "quarantined",
+        "unacked",
+    ] {
+        assert!(
+            script.contains(field),
+            "missing settlement health field {field}"
+        );
+    }
+    assert!(script.contains("settlement-trace --id"));
 }
 
 #[test]
@@ -302,19 +727,275 @@ fn microstructure_edge_watch_script_has_valid_syntax_and_window_defaults() {
     assert!(script.contains("prune_compressed_reports"));
     assert!(script.contains("microstructure-freeze-update"));
     assert!(script.contains("FREEZE_STATE_PATH="));
+    assert!(script.contains("logs/frozen_microstructure_validation_v3.json"));
+    assert!(script.contains("frozen_validation_v3_{timestamp}.json"));
     assert!(script.contains("FROZEN_OUTPUT_DIR="));
     assert!(script.contains("FROZEN_REPORT_BUDGET_BYTES="));
     assert!(script.contains("gzip -f \"$frozen_output_json\""));
     assert!(script.contains("prune_frozen_reports"));
-    assert!(script.contains("if cargo run --quiet -- microstructure-freeze-update"));
+    assert!(script.contains("if write_frozen_validation_report"));
+    assert!(script.contains("poly-two-leg-report"));
+    assert!(script.contains("write_poly_two_leg_report"));
+    assert!(script.contains("cross-market-fusion-update"));
+    assert!(script.contains("--dataset auto"));
     assert!(
-        script.contains("[freeze][warn] validation update failed; discovery watcher continues")
+        script.contains("[poly-two-leg][warn] report/storage failure; discovery watcher continues")
     );
     assert!(
-        script.contains("[freeze][warn] report compression failed; discovery watcher continues")
+        script.contains(
+            "[freeze][warn] validation/report/storage failure; discovery watcher continues"
+        )
     );
     assert!(!script.contains("--recent-hours"));
     assert!(!script.contains("--window-hours"));
+}
+
+#[test]
+fn microstructure_edge_watcher_dry_run_loads_v3_freeze_paths_from_config() {
+    let root = std::env::temp_dir().join(format!(
+        "microstructure-edge-watcher-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let state_file = root.join("forward.state");
+    let output = Command::new("bash")
+        .args(["-x", "scripts/watch_microstructure_edge.sh"])
+        .env("DRY_SCHEDULE", "1")
+        .env("REQUIRE_HEALTH", "0")
+        .env("SCHEDULE_SEED", "42")
+        .env("STATE_FILE", &state_file)
+        .env("OUTPUT_DIR", root.join("edge"))
+        .env("FROZEN_OUTPUT_DIR", root.join("freeze"))
+        .output()
+        .expect("watcher dry schedule should run");
+
+    assert!(
+        output.status.success(),
+        "watcher failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let trace = String::from_utf8_lossy(&output.stderr);
+    assert!(trace.contains("FREEZE_STATE_PATH=logs/frozen_microstructure_validation_v3.json"));
+    assert!(trace.contains(
+        "artifacts/research_runs/frozen_validation/frozen_validation_v3_{timestamp}.json"
+    ));
+    assert!(state_file.exists());
+    let schedule = fs::read_to_string(&state_file).expect("read watcher schedule state");
+    let fields = schedule.trim().split(',').collect::<Vec<_>>();
+    let offset_minutes = fields[2].parse::<u64>().expect("offset minutes");
+    let window_start = fields[3].parse::<u64>().expect("window start");
+    let window_end = fields[4].parse::<u64>().expect("window end");
+    assert_eq!(offset_minutes % 10, 0);
+    assert_eq!(window_start % 600, 0);
+    assert_eq!(window_end % 600, 0);
+    fs::remove_dir_all(root).expect("remove watcher dry-run files");
+}
+
+#[test]
+fn microstructure_edge_watcher_updates_ten_minute_candidate_freeze_pipeline() {
+    let script =
+        std::fs::read_to_string("scripts/watch_microstructure_edge.sh").expect("watcher script");
+
+    assert!(script.contains("ten-minute-candidate-update"));
+    assert!(script.contains("ten_minute_candidate_mining"));
+    assert!(script.contains("write_ten_minute_candidate_report"));
+    assert!(script.contains("write_microstructure_edge_report"));
+    assert!(script.contains("write_frozen_validation_report"));
+    assert!(script.contains("write_poly_two_leg_report"));
+    assert!(script.contains("report/storage failure; watcher continues"));
+    assert!(script.contains("candidate mining/report/storage failure"));
+    assert!(script.contains("ten_minute_pricing_markouts_v4.csv"));
+    assert!(script.contains("ten_minute_candidate_validation_v6.json"));
+    assert!(script.contains("ten_minute_candidates_v6_"));
+    assert!(!script.contains("TEN_MINUTE_CANDIDATE_REPORT_PREFIX:-ten_minute_candidates_v3_"));
+
+    let candidate_update = script
+        .find("if [[ \"$TEN_MINUTE_CANDIDATE_ENABLED\"")
+        .expect("ten-minute candidate update block");
+    let asof_reversal = script
+        .find("asof_output_json=\"${ASOF_REPORT_TEMPLATE")
+        .expect("as-of reversal report block");
+    assert!(
+        candidate_update < asof_reversal,
+        "ten-minute governance must run before the expensive as-of reversal report"
+    );
+}
+
+#[test]
+fn ten_minute_display_reads_validation_target_from_config() {
+    let script = std::fs::read_to_string("scripts/start_ten_minute_pricing_display.sh")
+        .expect("read ten-minute display script");
+
+    assert!(script.contains(
+        "config_section_value ten_minute_candidate_mining model_validation_min_events 144"
+    ));
+    assert!(script.contains("\"$VALIDATION_TARGET\""));
+    assert!(script.contains("validation_target = int(sys.argv["));
+    assert!(!script.contains("validation_target = 200"));
+    assert!(!script.contains("validation_target = 288"));
+    assert!(!script.contains("validation_target = 300"));
+}
+
+#[test]
+fn microstructure_edge_watcher_emits_realized_and_asof_reversal_reports() {
+    let script =
+        fs::read_to_string("scripts/watch_microstructure_edge.sh").expect("watcher script");
+    assert!(script.contains("microstructure-asof-reversal"));
+    assert!(script.contains("forward_asof_reversal_report_template"));
+    assert!(script.contains("asof_reversal"));
+}
+
+#[test]
+fn microstructure_edge_watcher_queues_finalization_without_blocking_next_window() {
+    let script =
+        fs::read_to_string("scripts/watch_microstructure_edge.sh").expect("watcher script");
+
+    assert!(script.contains("REPORT_QUEUE_DIR="));
+    assert!(script.contains("enqueue_report_job()"));
+    assert!(script.contains("recover_orphaned_report_jobs()"));
+    assert!(script.contains("start_report_worker()"));
+    assert!(script.contains("claim_due_report_job()"));
+    assert!(script.contains("watcher_cleanup()"));
+    assert!(script.contains("trap watcher_cleanup EXIT"));
+    assert!(script.contains("trap 'exit 130' INT"));
+    assert!(script.contains("trap 'exit 143' TERM"));
+    assert!(script.contains("failed $(basename \"$destination\"); scheduler continues"));
+
+    let scheduler_loop = script
+        .rsplit_once("while true; do")
+        .map(|(_, loop_body)| loop_body)
+        .expect("watcher scheduler loop");
+    let finalization = scheduler_loop
+        .split_once("wait_until \"$window_end_epoch\" \"collecting\"")
+        .map(|(_, finalization)| finalization)
+        .expect("window finalization segment");
+    let enqueue = finalization
+        .find("enqueue_report_job")
+        .expect("completed window should be queued");
+    let advance = finalization
+        .find("advance_after_completed_window")
+        .expect("scheduler should immediately advance");
+    assert!(
+        enqueue < advance,
+        "the completed window must be persisted before the scheduler advances"
+    );
+    assert!(
+        !finalization.contains("window_end_epoch + SETTLEMENT_DELAY_SEC"),
+        "the scheduler must not wait for settlement before advancing"
+    );
+    assert!(
+        !finalization.contains("run_report"),
+        "report execution belongs to the background worker"
+    );
+}
+
+#[test]
+fn microstructure_edge_watcher_runs_asof_as_single_instance_background_work() {
+    let script =
+        fs::read_to_string("scripts/watch_microstructure_edge.sh").expect("watcher script");
+
+    assert!(script.contains("ASOF_LOCK_DIR="));
+    assert!(script.contains("launch_asof_report_if_idle()"));
+    assert!(script.contains("asof_lock_is_live()"));
+    assert!(script.contains("asof report already running; skipped"));
+    assert!(script.contains("launch_asof_report_if_idle \"$asof_output_json\""));
+
+    let report = script
+        .split_once("run_report_job()")
+        .map(|(_, report_body)| report_body)
+        .expect("background report job function");
+    let core_governance = report
+        .find("write_ten_minute_candidate_report")
+        .expect("ten-minute governance in core report job");
+    let asof = report
+        .find("launch_asof_report_if_idle")
+        .expect("as-of background launch");
+    assert!(
+        core_governance < asof,
+        "core ten-minute governance must be persisted before as-of starts"
+    );
+}
+
+#[test]
+fn microstructure_edge_watcher_queue_helpers_are_restart_recoverable() {
+    let root =
+        std::env::temp_dir().join(format!("trading-system-edge-queue-{}", std::process::id()));
+    let state_file = root.join("forward.state");
+    let queue_dir = root.join("queue");
+    fs::create_dir_all(&root).expect("create queue test directory");
+
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            r#"
+source scripts/watch_microstructure_edge.sh
+schedule_seed=42
+slot_start_epoch="$(date +%s)"
+random_offset_minutes=0
+window_start_epoch="$slot_start_epoch"
+window_end_epoch="$slot_start_epoch"
+SETTLEMENT_DELAY_SEC=0
+enqueue_report_job
+claimed="$(claim_due_report_job)"
+test -f "$claimed"
+recover_orphaned_report_jobs
+test -f "${REPORT_QUEUE_QUEUED_DIR}/$(basename "$claimed")"
+
+run_report_job() {
+  return 0
+}
+REPORT_WORKER_POLL_SEC=1
+start_report_worker
+completed="${REPORT_QUEUE_COMPLETED_DIR}/$(basename "$claimed")"
+for _ in 1 2 3 4 5; do
+  test -f "$completed" && break
+  sleep 1
+done
+test -f "$completed"
+stop_local_report_worker
+test ! -d "$REPORT_WORKER_LOCK_DIR"
+
+slot_sec=2
+window_sec=2
+OFFSET_MAX_MINUTES=0
+slot_start_epoch="$(( $(date +%s) - 2 ))"
+completed_window_end="$((slot_start_epoch + 2))"
+advance_after_completed_window "$completed_window_end"
+test "$window_status" = "collecting"
+printf 'queue-recovery=ok continuous-transition=ok\n'
+"#,
+        ])
+        .env("WATCHER_LIBRARY_ONLY", "1")
+        .env("DRY_SCHEDULE", "1")
+        .env("REPORT_QUEUE_DIR", &queue_dir)
+        .env("STATE_FILE", &state_file)
+        .output()
+        .expect("run watcher queue helper test");
+
+    assert!(
+        output.status.success(),
+        "queue helper test failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("queue-recovery=ok"),
+        "queue helper test did not complete"
+    );
+    fs::remove_dir_all(root).expect("remove queue test directory");
+}
+
+#[test]
+fn all_strategy_research_starts_poly_two_leg_shadow_pipeline() {
+    let script = fs::read_to_string("scripts/start_all_strategy_research.sh").unwrap();
+
+    assert!(script.contains("POLY 2x5M + BINANCE 10M"));
+    assert!(script.contains("POLY_TWO_LEG_REPORT_ENABLED=1"));
+    assert!(script.contains("Markov path + independent Binance fair + Bayesian fusion"));
+    assert!(script.contains("Research-only | manual promotion"));
+    assert!(script.contains("start_micro_watcher"));
+    assert!(script.contains("Discovery 主服务继续"));
+    assert!(script.contains("盘口/融合报告 watcher 已重启"));
 }
 
 #[test]
@@ -326,20 +1007,93 @@ fn alpha_strategy_test_script_has_ten_minute_and_compressed_report_defaults() {
     assert!(status.success());
     let script = fs::read_to_string("scripts/test_alpha_strategies.sh")
         .expect("alpha strategy test script should exist");
-    assert!(script.contains("HORIZON_SEC=\"${HORIZON_SEC:-600}\""));
-    assert!(script.contains("PAYOUT_R=\"${PAYOUT_R:-0.8}\""));
+    assert!(!script.contains("--horizon-sec"));
+    assert!(!script.contains("--payout-r"));
     assert!(script.contains("CLUSTER_GAP_SEC=\"${CLUSTER_GAP_SEC:-5}\""));
     assert!(script.contains("--cluster-gap-sec"));
     assert!(script.contains("RECENT_HOURS=\"${RECENT_HOURS:-6}\""));
     assert!(script.contains("MIN_SAMPLES=\"${MIN_SAMPLES:-10}\""));
     assert!(script.contains("--selected-only"));
     assert!(script.contains("--output-json"));
-    assert!(script.contains("gzip -f \"$output_json\""));
+    assert!(script.contains("archive_superseded_report"));
     assert!(script.contains("alpha_strategy_test_"));
     assert!(script.contains("LIVE=\"${LIVE:-0}\""));
     assert!(script.contains("POLL_SEC=\"${POLL_SEC:-60}\""));
     assert!(script.contains("REPORT_INTERVAL_SEC=\"${REPORT_INTERVAL_SEC:-600}\""));
     assert!(script.contains("while true"));
+}
+
+#[test]
+fn alpha_strategy_test_keeps_first_report_uncompressed() {
+    let root = std::env::temp_dir().join(format!(
+        "alpha-report-lifecycle-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let bin_dir = root.join("bin");
+    let report_dir = root.join("reports");
+    fs::create_dir_all(&bin_dir).expect("create fake binary directory");
+    fs::create_dir_all(&report_dir).expect("create report directory");
+
+    let fake_cargo = bin_dir.join("cargo");
+    fs::write(
+        &fake_cargo,
+        "#!/usr/bin/env bash\nset -euo pipefail\nwhile [[ $# -gt 0 ]]; do\n  if [[ \"$1\" == \"--output-json\" ]]; then\n    printf '{}' > \"$2\"\n    exit 0\n  fi\n  shift\ndone\nexit 2\n",
+    )
+    .expect("write fake cargo");
+    let mut permissions = fs::metadata(&fake_cargo)
+        .expect("fake cargo metadata")
+        .permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&fake_cargo, permissions).expect("make fake cargo executable");
+
+    let inherited_path = std::env::var("PATH").expect("PATH is set");
+    let output = Command::new("bash")
+        .arg("scripts/test_alpha_strategies.sh")
+        .env("CSV_PATH", "logs/alpha_context_markouts_v4.csv")
+        .env(
+            "REPORT_TEMPLATE",
+            report_dir.join("alpha_strategy_test_{timestamp}.json"),
+        )
+        .env("PATH", format!("{}:{inherited_path}", bin_dir.display()))
+        .output()
+        .expect("run alpha report script with fake cargo");
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let raw_reports = fs::read_dir(&report_dir)
+        .expect("read report directory")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .count();
+    let compressed_reports = fs::read_dir(&report_dir)
+        .expect("read report directory")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "gz")
+        })
+        .count();
+    assert_eq!(
+        raw_reports, 1,
+        "the first report must stay directly readable"
+    );
+    assert_eq!(
+        compressed_reports, 0,
+        "the first report must not be archived"
+    );
+
+    fs::remove_dir_all(root).expect("remove report lifecycle test directory");
 }
 
 #[test]
@@ -451,6 +1205,7 @@ fn terminal_ui_respects_plain_text_and_forced_color_modes() {
     let colored = String::from_utf8(colored.stdout).expect("colored output utf8");
     assert!(colored.contains("\u{1b}["));
     assert!(colored.contains("[OK]"));
+    assert!(colored.contains("\u{1b}[38;5;65m 服务已就绪\u{1b}[0m"));
     assert!(colored.contains("服务已就绪"));
 }
 
@@ -473,6 +1228,17 @@ fn terminal_ui_renders_service_panel_with_plain_text_fallback() {
         text.ends_with("+------------------------------------------------------------------+\n")
     );
     assert!(!text.contains('\u{1b}'));
+
+    let colored = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/terminal_ui.sh; FORCE_COLOR=1 ui_panel LIQUIDITY ready '127.0.0.1:8787' 'price 62841.6'",
+        ])
+        .output()
+        .expect("colored panel should run");
+    assert!(colored.status.success());
+    let colored = String::from_utf8(colored.stdout).expect("colored panel utf8");
+    assert!(colored.contains("\u{1b}[38;5;65m 127.0.0.1:8787"));
 }
 
 #[test]
@@ -481,16 +1247,17 @@ fn terminal_ui_renders_one_session_header_and_repository_relative_paths() {
         .env("BTC_ALPHA_ROOT", "/Users/dongqing/trading_system")
         .args([
             "-c",
-            "source scripts/lib/terminal_ui.sh; NO_COLOR=1 ui_session_header 'RESEARCH SESSION' 'BTCUSDT PERPETUAL | dry-run | config.yaml'; ui_repo_path '/Users/dongqing/trading_system/logs/alpha_context_markouts_v3.csv'",
+            "source scripts/lib/terminal_ui.sh; NO_COLOR=1 ui_session_header 'RESEARCH SESSION' 'BTCUSDT PERPETUAL | dry-run | config.yaml'; ui_repo_path '/Users/dongqing/trading_system/logs/alpha_context_markouts_v4.csv'",
         ])
         .output()
         .expect("session header should run");
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).expect("session header utf8");
-    assert_eq!(text.matches("BTC ALPHA").count(), 1);
+    assert_eq!(text.matches("FBCD").count(), 1);
+    assert!(text.contains("EVENT HORIZON"));
     assert!(text.contains("RESEARCH SESSION"));
     assert!(text.contains("BTCUSDT PERPETUAL | dry-run | config.yaml"));
-    assert!(text.ends_with("logs/alpha_context_markouts_v3.csv"));
+    assert!(text.ends_with("logs/alpha_context_markouts_v4.csv"));
     assert!(!text.contains("/Users/dongqing/trading_system/logs"));
 }
 
@@ -519,7 +1286,8 @@ fn terminal_ui_renders_large_ascii_banner_with_plain_fallback() {
     let plain = String::from_utf8(plain.stdout).expect("banner utf8");
     assert!(plain.lines().count() >= 9);
     assert!(plain.contains("____"));
-    assert!(plain.contains("BTC ALPHA PAPER"));
+    assert!(plain.contains("FBCD"));
+    assert!(plain.contains("EVENT HORIZON"));
     assert!(!plain.contains("BANNER"));
     assert!(!plain.contains('\u{1b}'));
 
@@ -539,10 +1307,26 @@ fn terminal_ui_renders_large_ascii_banner_with_plain_fallback() {
 }
 
 #[test]
+fn ten_minute_display_only_scores_calibrated_positive_ev_directions() {
+    let script = fs::read_to_string("scripts/start_ten_minute_pricing_display.sh")
+        .expect("ten-minute display script should exist");
+
+    assert!(script.contains("break_even = 1.0 / 1.8"));
+    assert!(script.contains("markout_calibrated"));
+    assert!(script.contains("markout_shadow_actionable"));
+    assert!(script.contains("model_direction = \"NO_TRADE\""));
+    assert!(script.contains("研究方向结果=NO_TRADE"));
+    assert!(script.contains("ten-minute-fair-model.v2"));
+    assert!(script.contains("actionable_sample_minutes"));
+    assert!(script.contains("model_protocol_ok"));
+}
+
+#[test]
 fn default_runtime_startup_hides_internal_sample_reference() {
     let app = fs::read_to_string("src/app.rs").expect("src/app.rs should exist");
 
-    assert!(app.contains("Live={} | Paper={} | Research={}"));
+    assert!(app.contains("[STRATEGY] LIVE {} · PAPER {} · RESEARCH {}"));
+    assert!(!app.contains("策略模式：实时 Alpha"));
     assert!(!app.contains("启动历史种子"));
     assert!(!app.contains("样本参考："));
 }

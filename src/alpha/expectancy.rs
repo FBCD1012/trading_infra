@@ -16,11 +16,11 @@ pub(crate) fn alpha_candidate(
     blockers: Vec<String>,
 ) -> AlphaCandidate {
     let (win_rate, expectancy_r, score, expectancy_grade) = if matched {
-        let (win_rate, expectancy_r) = realtime_expectancy(rule_id, features, None);
+        let (win_rate, expectancy_r) = baseline_expectancy(rule_id);
         (
             win_rate,
             expectancy_r,
-            expectancy_score(expectancy_r, win_rate),
+            realtime_ranking_score(rule_id, features),
             expectancy_grade(expectancy_r, win_rate),
         )
     } else {
@@ -35,42 +35,35 @@ pub(crate) fn alpha_candidate(
         expectancy_grade,
         win_rate,
         expectancy_r,
-        risk_bps: config.risk_bps,
-        payout_r: 0.8,
-        max_hold_minutes: config.max_hold_minutes,
         min_liquidity_score: config.min_liquidity_score,
         reasons,
         blockers: if matched { Vec::new() } else { blockers },
     }
 }
 
-pub(crate) fn apply_liquidity_expectancy(
+pub(crate) fn apply_liquidity_ranking(
     candidate: &AlphaCandidate,
     confirmation: &AlphaLiquidityConfirmation,
 ) -> AlphaCandidate {
     let mut adjusted = candidate.clone();
-    let mut expectancy_r = candidate.expectancy_r;
-    let mut win_rate = candidate.win_rate;
+    let mut score = candidate.score as f64;
 
     if confirmation.confirmed {
-        expectancy_r += 0.035;
-        win_rate += 0.018;
+        score += ranking_score_delta(0.035, 0.018);
     } else {
-        expectancy_r -= 0.02 * confirmation.blockers.len().min(4) as f64;
-        win_rate -= 0.01 * confirmation.blockers.len().min(4) as f64;
+        let blocker_count = confirmation.blockers.len().min(4) as f64;
+        score += ranking_score_delta(-0.02 * blocker_count, -0.01 * blocker_count);
     }
 
     if candidate.rule_id != AlphaRuleId::MsrRevLong {
         match (candidate.direction, confirmation.cvd_trend) {
             (MarketDirection::Long, Some(CvdTrend::Up))
             | (MarketDirection::Short, Some(CvdTrend::Down)) => {
-                expectancy_r += 0.018;
-                win_rate += 0.01;
+                score += ranking_score_delta(0.018, 0.01);
             }
             (MarketDirection::Long, Some(CvdTrend::Down))
             | (MarketDirection::Short, Some(CvdTrend::Up)) => {
-                expectancy_r -= 0.04;
-                win_rate -= 0.02;
+                score += ranking_score_delta(-0.04, -0.02);
             }
             _ => {}
         }
@@ -80,13 +73,11 @@ pub(crate) fn apply_liquidity_expectancy(
         match (candidate.direction, confirmation.depth_pressure) {
             (MarketDirection::Long, Some(DepthPressure::BuyStrengthening))
             | (MarketDirection::Short, Some(DepthPressure::SellStrengthening)) => {
-                expectancy_r += 0.018;
-                win_rate += 0.01;
+                score += ranking_score_delta(0.018, 0.01);
             }
             (MarketDirection::Long, Some(DepthPressure::SellStrengthening))
             | (MarketDirection::Short, Some(DepthPressure::BuyStrengthening)) => {
-                expectancy_r -= 0.035;
-                win_rate -= 0.018;
+                score += ranking_score_delta(-0.035, -0.018);
             }
             _ => {}
         }
@@ -96,30 +87,21 @@ pub(crate) fn apply_liquidity_expectancy(
         confirmation.supportive_wall_quality,
         Some(WallQuality::Confirmed | WallQuality::Absorbing | WallQuality::PossibleIceberg)
     ) {
-        expectancy_r += 0.012;
-        win_rate += 0.006;
+        score += ranking_score_delta(0.012, 0.006);
     }
     if confirmation.supportive_wall_quality == Some(WallQuality::SuspectSpoof) {
-        expectancy_r -= 0.05;
-        win_rate -= 0.025;
+        score += ranking_score_delta(-0.05, -0.025);
     }
 
-    adjusted.expectancy_r = clamp(expectancy_r, -0.25, 0.45);
-    adjusted.win_rate = clamp(win_rate, 0.35, 0.82);
-    adjusted.score = expectancy_score(adjusted.expectancy_r, adjusted.win_rate);
-    adjusted.expectancy_grade = expectancy_grade(adjusted.expectancy_r, adjusted.win_rate);
+    adjusted.score = clamp(score.round(), 0.0, 100.0) as u32;
     adjusted
 }
 
-fn realtime_expectancy(
-    rule_id: AlphaRuleId,
-    features: &FeatureSnapshot,
-    liquidity_boost: Option<f64>,
-) -> (f64, f64) {
+fn realtime_ranking_score(rule_id: AlphaRuleId, features: &FeatureSnapshot) -> u32 {
     let (mut win_rate, mut expectancy_r) = baseline_expectancy(rule_id);
 
     if rule_id == AlphaRuleId::MsrRevLong {
-        return (win_rate, expectancy_r);
+        return expectancy_score(expectancy_r, win_rate);
     }
 
     let quality_delta = (features.kline_structure.quality_score as f64 - 70.0) / 100.0;
@@ -229,20 +211,23 @@ fn realtime_expectancy(
         }
     }
 
-    if let Some(boost) = liquidity_boost {
-        expectancy_r += boost;
-        win_rate += boost * 0.4;
-    }
-
-    (
-        clamp(win_rate, 0.35, 0.82),
+    expectancy_score(
         clamp(expectancy_r, -0.25, 0.45),
+        clamp(win_rate, 0.35, 0.82),
     )
 }
 
 fn expectancy_score(expectancy_r: f64, win_rate: f64) -> u32 {
-    let raw = 50.0 + expectancy_r * 120.0 + (win_rate - 0.65) * 100.0;
+    let raw =
+        50.0 + expectancy_r * EXPECTANCY_SCORE_WEIGHT + (win_rate - 0.65) * WIN_RATE_SCORE_WEIGHT;
     clamp(raw.round(), 0.0, 100.0) as u32
+}
+
+const EXPECTANCY_SCORE_WEIGHT: f64 = 120.0;
+const WIN_RATE_SCORE_WEIGHT: f64 = 100.0;
+
+fn ranking_score_delta(expectancy_delta: f64, win_rate_delta: f64) -> f64 {
+    expectancy_delta * EXPECTANCY_SCORE_WEIGHT + win_rate_delta * WIN_RATE_SCORE_WEIGHT
 }
 
 fn expectancy_grade(expectancy_r: f64, win_rate: f64) -> AlphaExpectancyGrade {
@@ -274,4 +259,45 @@ fn min_supertrend_distance_bps(features: &FeatureSnapshot) -> Option<f64> {
 
 fn clamp(value: f64, min: f64, max: f64) -> f64 {
     value.max(min).min(max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::DataConfidence;
+
+    #[test]
+    fn liquidity_context_changes_rank_but_not_reference_expectancy() {
+        let candidate = AlphaCandidate {
+            rule_id: AlphaRuleId::R2sHq,
+            rule_label: AlphaRuleId::R2sHq.label().to_string(),
+            direction: MarketDirection::Short,
+            matched: true,
+            score: 60,
+            expectancy_grade: AlphaExpectancyGrade::C,
+            win_rate: 0.65,
+            expectancy_r: 0.17,
+            min_liquidity_score: 60,
+            reasons: Vec::new(),
+            blockers: Vec::new(),
+        };
+        let confirmation = AlphaLiquidityConfirmation {
+            confirmed: true,
+            score: 85,
+            data_confidence: DataConfidence::High,
+            execution_grade: true,
+            cvd_trend: Some(CvdTrend::Down),
+            depth_pressure: Some(DepthPressure::SellStrengthening),
+            supportive_wall_quality: None,
+            blockers: Vec::new(),
+            notes: Vec::new(),
+        };
+
+        let adjusted = apply_liquidity_ranking(&candidate, &confirmation);
+
+        assert_eq!(adjusted.win_rate, candidate.win_rate);
+        assert_eq!(adjusted.expectancy_r, candidate.expectancy_r);
+        assert_eq!(adjusted.expectancy_grade, candidate.expectancy_grade);
+        assert!(adjusted.score > candidate.score);
+    }
 }

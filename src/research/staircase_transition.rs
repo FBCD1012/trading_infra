@@ -73,16 +73,8 @@ pub struct StaircaseTransition {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum TransitionTouchOutcome {
-    Win,
-    Loss,
-    Timeout,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TransitionEventLabel {
     pub fixed_10m_win: bool,
-    pub touch: TransitionTouchOutcome,
 }
 
 pub fn label_transition_event(
@@ -98,36 +90,7 @@ pub fn label_transition_event(
         MarketDirection::Short => future[9].close < entry_price,
         MarketDirection::Range => false,
     };
-    let (target, stop) = match direction {
-        MarketDirection::Long => (entry_price * 1.0008, entry_price * 0.999),
-        MarketDirection::Short => (entry_price * 0.9992, entry_price * 1.001),
-        MarketDirection::Range => return None,
-    };
-    let mut touch = TransitionTouchOutcome::Timeout;
-    for candle in future.iter().take(10) {
-        let hit_target = match direction {
-            MarketDirection::Long => candle.high >= target,
-            MarketDirection::Short => candle.low <= target,
-            MarketDirection::Range => false,
-        };
-        let hit_stop = match direction {
-            MarketDirection::Long => candle.low <= stop,
-            MarketDirection::Short => candle.high >= stop,
-            MarketDirection::Range => false,
-        };
-        if hit_stop {
-            touch = TransitionTouchOutcome::Loss;
-            break;
-        }
-        if hit_target {
-            touch = TransitionTouchOutcome::Win;
-            break;
-        }
-    }
-    Some(TransitionEventLabel {
-        fixed_10m_win,
-        touch,
-    })
+    Some(TransitionEventLabel { fixed_10m_win })
 }
 
 #[derive(Debug, Clone, Default)]

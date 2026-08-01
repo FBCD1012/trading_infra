@@ -3,17 +3,28 @@ use super::helpers::*;
 
 #[test]
 fn terminal_pulse_style_is_optional_and_preserves_content() {
-    let text = "[保活] 22:56:59 | 当前价=60586.20 | 数据=就绪\n[Poly] 5m 最可能=Up 63.5% 最不可能=Down 36.5% 状态=实时 约束=通过\n[拥挤] 空73 > 多60";
+    let text = "[保活] 22:56:59 | BTC 60586.2 | 数据 OK | age K246ms/P0ms/L无 | 源 不可用 | 异常 OI过期 | Poly 换期\n[Poly] 5m 最可能=Up 63.5% 最不可能=Down 36.5% 状态=实时 约束=通过\n[拥挤] 空73 > 多60";
 
     assert_eq!(style_terminal_pulse(text, false), text);
     let styled = style_terminal_pulse(text, true);
-    assert!(styled.contains("\u{1b}["));
-    assert!(styled.contains("当前价=60586.20"));
-    assert!(styled.contains("数据=就绪"));
-    assert!(styled.contains("\u{1b}[1;34m[Poly]\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;32m状态=实时\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;32m约束=通过\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;35m[拥挤]\u{1b}[0m"));
+    assert!(styled.starts_with("\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[38;5;40m[保活]\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[38;5;65m 22:56:59 | BTC 60586.2"));
+    assert!(styled.contains("\u{1b}[38;5;40m数据 OK\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[38;5;179m源 不可用\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[1;38;5;203m异常 OI过期\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[38;5;179mPoly 换期\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[38;5;40m[Poly]\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[38;5;40m状态=实时\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[38;5;40m约束=通过\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[38;5;40m[拥挤]\u{1b}[38;5;65m"));
+    assert!(styled.ends_with("\u{1b}[0m"));
+    for old_code in ["\u{1b}[1;34m", "\u{1b}[1;35m", "\u{1b}[1;36m"] {
+        assert!(
+            !styled.contains(old_code),
+            "unexpected old color: {old_code:?}"
+        );
+    }
 }
 
 #[test]
@@ -23,14 +34,14 @@ fn signal_panel_style_distinguishes_candidate_and_executable_directions() {
     assert_eq!(style_terminal_pulse(text, false), text);
     let styled = style_terminal_pulse(text, true);
 
-    assert!(styled.contains("\u{1b}[1;33m[候选信号]\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;32m[执行做多]\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;31m[执行做空]\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;32m[结算WIN]\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;31m[结算LOSS]\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;33m[观察结算]\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;32m结果=WIN\u{1b}[0m"));
-    assert!(styled.contains("\u{1b}[1;31m结果=LOSS\u{1b}[0m"));
+    assert!(styled.contains("\u{1b}[38;5;179m[候选信号]\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[1;38;5;48m[执行做多]\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[1;38;5;48m[执行做空]\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[1;38;5;48m[结算WIN]\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[1;38;5;203m[结算LOSS]\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[38;5;40m[观察结算]\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[1;38;5;48m结果=WIN\u{1b}[38;5;65m"));
+    assert!(styled.contains("\u{1b}[1;38;5;203m结果=LOSS\u{1b}[38;5;65m"));
 }
 
 #[test]
@@ -46,7 +57,7 @@ fn alpha_signal_panel_marks_blocked_alpha_as_candidate() {
 
     assert!(text.starts_with("+-- [候选信号]"));
     assert!(text.contains("策略=R2S-HQ | 方向=偏空 | 执行=NO"));
-    assert!(text.contains("EV=+0.300R | 评分=92 | 盘口确认=未通过"));
+    assert!(text.contains("参考先验EV=+0.300R | 研究排序=92 | 盘口确认=未通过"));
     assert!(text.contains("卡点=waiting for alpha liquidity confirmation"));
 }
 
@@ -106,22 +117,29 @@ fn heartbeat_cn_reports_live_status_without_legacy_scan_hint() {
         format_strategy_heartbeat_cn(&config, &live_window, &health, now, None, None, None, None);
 
     assert!(text.contains("[保活]"));
-    assert!(text.contains("策略运行中"));
-    assert!(text.contains("第2分钟"));
-    assert!(text.contains("当前价=63700.00"));
-    assert!(text.contains("数据=就绪"));
-    assert!(text.contains("实时Alpha"));
-    assert!(text.contains("价格源=不可用"));
-    assert!(text.contains("K线背景=震荡(50)"));
-    assert!(text.contains("背景偏向=区间"));
-    assert!(text.contains("10m决策=等待首次评估"));
-    assert!(text.contains("Alpha=未命中"));
-    assert!(!text.contains(" | 市场="));
-    assert!(!text.contains(" | 方向="));
-    assert!(text.contains("K线age=246ms"));
-    assert!(text.contains("价格age=0ms"));
-    assert!(text.contains("盘口age=无"));
-    assert!(!text.contains("行情age="));
+    assert!(text.contains("W2 |"));
+    assert!(text.contains("BTC 63700.0"));
+    assert!(text.contains("背景 震荡50·中性"));
+    assert!(text.contains("10m 等待首次评估"));
+    assert!(!text.contains("A —"));
+    assert!(!text.contains("| A "));
+    assert!(text.contains("数据 OK"));
+    assert!(text.contains("age K246ms/P0ms/L无"));
+    assert!(text.contains("源 不可用"));
+    for verbose_label in [
+        "策略运行中",
+        "实时Alpha",
+        "当前价=",
+        "价格源=",
+        "K线背景=",
+        "背景偏向=",
+        "Alpha数据=",
+        "K线age=",
+        "价格age=",
+        "盘口age=",
+    ] {
+        assert!(!text.contains(verbose_label), "unexpected: {verbose_label}");
+    }
     assert!(!text.contains("旧扫描点"));
     assert!(!text.contains("老扫描点"));
     assert!(!text.contains("下个"));
@@ -156,12 +174,10 @@ fn heartbeat_cn_separates_fresh_alpha_data_from_stale_oi() {
     let text =
         format_strategy_heartbeat_cn(&config, &live_window, &health, now, None, None, None, None);
 
-    assert!(text.contains("Alpha数据=就绪"));
-    assert!(text.contains("OI=过期"));
-    assert!(!text.contains("Alpha数据=过期"));
-    assert!(text.contains("K线age=304ms"));
-    assert!(text.contains("价格age=406ms"));
-    assert!(text.contains("盘口age=406ms"));
+    assert!(text.contains("数据 OK"));
+    assert!(text.contains("异常 OI过期"));
+    assert!(text.contains("age K304ms/P406ms/L406ms"));
+    assert!(!text.contains("源 "));
 }
 
 #[test]
@@ -214,15 +230,32 @@ fn heartbeat_cn_separates_background_decision_and_alpha_direction() {
         Some(&decision),
     );
 
-    assert!(text.contains("K线背景=破位回抽(71)"));
-    assert!(text.contains("背景偏向=偏多"));
-    assert!(text.contains("10m决策=下行趋势/偏空"));
-    assert!(text.contains("Alpha=R2S-HQ/偏空"));
+    assert!(text.contains("背景 回抽71·多"));
+    assert!(text.contains("10m 下行·空"));
+    assert!(text.contains("A R2S-HQ·空"));
+    assert!(text.contains("age K0ms/P0ms/L0ms"));
 }
 
 #[test]
 fn quiet_runtime_heartbeat_is_one_minute() {
     assert_eq!(quiet_heartbeat_interval_secs(), 60);
+}
+
+#[test]
+fn simple_poly_rollover_state_stays_on_the_heartbeat_line() {
+    let text = append_polymarket_status_cn("[保活] core".to_string(), "[Poly] 状态=等待换期");
+
+    assert_eq!(text, "[保活] core | Poly 换期");
+}
+
+#[test]
+fn detailed_poly_status_keeps_its_own_line() {
+    let text = append_polymarket_status_cn(
+        "[保活] core".to_string(),
+        "[Poly] 5m 最可能=Up 63.5% 状态=实时",
+    );
+
+    assert_eq!(text, "[保活] core\n[Poly] 5m 最可能=Up 63.5% 状态=实时");
 }
 
 #[test]
@@ -268,10 +301,11 @@ fn heartbeat_cn_reports_warmup_progress_and_estimated_minutes() {
         None,
     );
 
-    assert!(text.contains("数据=就绪"));
-    assert!(text.contains(
-        "K线背景=合约1m 20/99, 现货1m 40/60, 预计约79分钟;仅提示,不阻断实时盘口/Alpha/样本收集"
-    ));
+    assert!(text.contains("数据 OK"));
+    assert!(text.contains("age K0ms/P0ms/L无"));
+    assert!(text.contains("源 不可用"));
+    assert!(text.contains("预热 合约1m 20/99, 现货1m 40/60, 预计约79分钟"));
+    assert!(!text.contains("仅提示,不阻断实时盘口/Alpha/样本收集"));
     assert!(!text.contains("样本="));
 }
 
@@ -293,19 +327,77 @@ fn quiet_startup_summary_uses_alpha_layers_without_legacy_seed_or_scan_language(
     app.config.alpha.paper = vec![crate::alpha::AlphaRuleId::R2sStFar.label().to_string()];
     app.config.alpha.research = vec![crate::alpha::AlphaRuleId::E3rShort.label().to_string()];
     app.config.cross_market_probability.enabled = true;
-    app.config.cross_market_probability.horizon_secs = 600;
 
     let text = format_quiet_startup_summary(&app);
 
-    assert!(text.contains("策略模式：实时 Alpha"));
-    assert!(text.contains("Live=R2S-HQ"));
-    assert!(text.contains("Paper=R2S-ST-FAR"));
-    assert!(text.contains("Research=1"));
-    assert!(text.contains("XPA-10M=Research/600s"));
+    assert!(text.starts_with("[STRATEGY]"));
+    assert!(text.contains("LIVE 1"));
+    assert!(text.contains("PAPER 1"));
+    assert!(text.contains("RESEARCH 1"));
+    assert!(text.contains("XPA 10m"));
+    assert!(text.contains("TMP aligned"));
+    assert!(text.contains("POLY 2x5m"));
+    assert!(!text.contains("R2S-ST-FAR"));
+    assert!(!text.contains("策略模式："));
     assert!(!text.contains("启动历史种子"));
     assert!(!text.contains("样本参考"));
     assert!(!text.contains("扫描点"));
     assert!(!text.contains("35K"));
+}
+
+#[test]
+fn quiet_startup_brief_is_four_compact_semantically_colored_lines() {
+    let live_window = LiveWindowState {
+        window_open: 64_000.0,
+        current_price: 64_000.0,
+        window_ret: 0.0,
+        window_cross_count: 0,
+        minute_in_window: 2,
+        last_update: Utc::now(),
+        price_last_update: Utc::now(),
+        price_source: CurrentPriceSource::AggTradeLast,
+        liquidity_last_update: Some(Utc::now()),
+    };
+    let app = test_app_with_live_window(live_window);
+    let lines = [
+        format_quiet_runtime_startup(&app.config),
+        format_quiet_settlement_startup_summary(&app).expect("compact settlement summary"),
+        format_quiet_startup_summary(&app),
+        super::super::runtime::format_quiet_market_startup().to_string(),
+    ];
+
+    for line in &lines {
+        assert!(!line.contains('\n'));
+        assert!(
+            line.chars().count() <= 100,
+            "startup line is too wide: {line}"
+        );
+    }
+    let brief = lines.join("\n");
+    for label in ["[RUNTIME]", "[SETTLEMENT]", "[STRATEGY]", "[MARKET]"] {
+        assert!(brief.contains(label));
+    }
+    for old in [
+        "策略服务启动：",
+        "结算控制面：",
+        "策略模式：",
+        "行情连接已启动：",
+        "settlement-trace --id",
+    ] {
+        assert!(!brief.contains(old), "compact brief retained {old:?}");
+    }
+
+    let styled = style_terminal_pulse(&brief, true);
+    assert!(styled.starts_with("\u{1b}[38;5;65m"));
+    for label in ["[RUNTIME]", "[SETTLEMENT]", "[STRATEGY]", "[MARKET]"] {
+        assert!(styled.contains(&format!("\u{1b}[38;5;40m{label}\u{1b}[38;5;65m")));
+    }
+    for healthy in ["LIQUIDITY LINKED", "WAL/OK", "LIVE ", "STREAMS ARMED"] {
+        assert!(styled.contains(&format!("\u{1b}[1;38;5;48m{healthy}\u{1b}[38;5;65m")));
+    }
+    for white in ["\u{1b}[37m", "\u{1b}[97m", "\u{1b}[38;5;15m"] {
+        assert!(!styled.contains(white));
+    }
 }
 
 #[test]
@@ -344,9 +436,6 @@ fn realtime_display_emits_live_alpha_candidates_and_throttles_same_minute() {
             expectancy_grade: crate::alpha::AlphaExpectancyGrade::B,
             win_rate: 0.66,
             expectancy_r: 0.19,
-            risk_bps: 12.0,
-            payout_r: 0.8,
-            max_hold_minutes: 10,
             min_liquidity_score: 60,
             matched: true,
             reasons: vec!["test b alpha".to_string()],
@@ -390,14 +479,34 @@ fn realtime_display_emits_live_alpha_candidates_and_throttles_same_minute() {
     assert!(alpha_text.contains("CUSUM向上"));
     assert!(alpha_text.contains("时间\n  捕获="));
     assert!(alpha_text.contains("延迟 捕获→确认="));
-    assert!(alpha_text.contains("质量=S(92/100)"));
-    assert!(alpha_text.contains("期望=+0.300R"));
+    assert!(alpha_text.contains("参考等级=S | 研究排序=92"));
+    assert!(alpha_text.contains("参考先验EV=+0.300R"));
     assert!(alpha_text.contains("执行\n  false"));
-    assert!(alpha_text.contains("位置\n"));
+    assert!(alpha_text.contains("事件合约\n"));
     assert!(alpha_text.contains("盘口诊断=无快照"));
     assert!(!alpha_text.contains("实时胜率"));
     assert!(!alpha_text.contains("回测基准"));
     assert!(!alpha_text.contains("原因："));
+}
+
+#[test]
+fn event_contract_alpha_display_uses_fixed_expiry_without_tp_sl() {
+    let mut decision = b_grade_decision();
+    let mut alpha = test_alpha_decision(MarketDirection::Short, true, Vec::new());
+    alpha.plan = Some(crate::alpha::AlphaPositionPlan {
+        entry_price: 63_000.0,
+        entry_zone_low: 62_998.0,
+        entry_zone_high: 63_002.0,
+    });
+    decision.alpha_decision = Some(alpha);
+
+    let text = format_scan_decision_cn(&decision);
+
+    assert!(text.contains("固定结算=10m"));
+    assert!(text.contains("参考先验EV="));
+    assert!(text.contains("研究排序="));
+    assert!(!text.contains("止损="));
+    assert!(!text.contains("目标="));
 }
 
 #[test]
@@ -483,6 +592,8 @@ fn scan_decision_cn_is_visible_without_tracing_logs() {
         reasons: vec!["盘口低可信，只允许观察".into()],
         alpha_decision: None,
         alpha_candidates: Vec::new(),
+        alpha_window_event: None,
+        alpha_triggered_now: Vec::new(),
         market_structure_context: None,
         liquidity_context: None,
         features: FeatureSnapshot::default(),
@@ -515,6 +626,8 @@ fn scan_decision_cn_hides_key_levels_below_b_grade() {
         reasons: vec!["质量不足".into()],
         alpha_decision: None,
         alpha_candidates: Vec::new(),
+        alpha_window_event: None,
+        alpha_triggered_now: Vec::new(),
         market_structure_context: Some(crate::market_structure::MarketStructureContext {
             setup_type: crate::market_structure::SetupType::UpperSweepFailureShort,
             phase: crate::market_structure::MarketStructurePhase::ObserveTrigger,
@@ -596,6 +709,8 @@ fn c_grade_waiting_for_high_confidence_reports_grade_gate_first() {
         ],
         alpha_decision: None,
         alpha_candidates: Vec::new(),
+        alpha_window_event: None,
+        alpha_triggered_now: Vec::new(),
         market_structure_context: None,
         liquidity_context: None,
         features: FeatureSnapshot::default(),
@@ -664,6 +779,8 @@ fn scan_decision_cn_shows_trade_location_fields() {
         reasons: vec!["下沿扫流动性失败，重新站回区间".into()],
         alpha_decision: None,
         alpha_candidates: Vec::new(),
+        alpha_window_event: None,
+        alpha_triggered_now: Vec::new(),
         market_structure_context: Some(crate::market_structure::MarketStructureContext {
             setup_type: crate::market_structure::SetupType::LowerSweepFailureLong,
             phase: crate::market_structure::MarketStructurePhase::EntryWindowOpen,
@@ -709,6 +826,8 @@ fn scan_decision_cn_reports_safety_buffer_before_generic_candidate_blocker() {
         reasons: vec!["10m window down with 5m confirmation".into()],
         alpha_decision: None,
         alpha_candidates: Vec::new(),
+        alpha_window_event: None,
+        alpha_triggered_now: Vec::new(),
         market_structure_context: Some(crate::market_structure::MarketStructureContext {
             setup_type: crate::market_structure::SetupType::UpperSweepFailureShort,
             phase: crate::market_structure::MarketStructurePhase::ObserveTrigger,
@@ -751,6 +870,8 @@ fn scan_decision_cn_displays_a_minus_label_and_key_levels() {
         reasons: vec!["A- 小仓试探；等待执行确认".into()],
         alpha_decision: None,
         alpha_candidates: Vec::new(),
+        alpha_window_event: None,
+        alpha_triggered_now: Vec::new(),
         market_structure_context: Some(crate::market_structure::MarketStructureContext {
             setup_type: crate::market_structure::SetupType::None,
             phase: crate::market_structure::MarketStructurePhase::ObserveTrigger,
@@ -792,6 +913,8 @@ fn scan_decision_cn_marks_unformed_b_grade_levels_explicitly() {
         reasons: vec!["fakeout rate is high".into()],
         alpha_decision: None,
         alpha_candidates: Vec::new(),
+        alpha_window_event: None,
+        alpha_triggered_now: Vec::new(),
         market_structure_context: Some(crate::market_structure::MarketStructureContext {
             setup_type: crate::market_structure::SetupType::None,
             phase: crate::market_structure::MarketStructurePhase::ObserveTrigger,

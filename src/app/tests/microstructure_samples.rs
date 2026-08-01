@@ -91,6 +91,199 @@ fn microstructure_sample_collector_writes_periodic_rows_in_five_hour_cycles() {
 }
 
 #[test]
+fn kernel_mode_registers_one_independent_task_per_microstructure_horizon() {
+    let now = Utc.timestamp_millis_opt(18_000_000).single().unwrap();
+    let mut config = isolated_test_config("microstructure_kernel_horizons");
+    config.microstructure_samples.markout_horizons_secs = vec![30, 60, 180, 600];
+    config.settlement.lanes.microstructure = crate::config::SettlementLaneMode::Kernel;
+    let pending_path = std::path::PathBuf::from(format!(
+        "{}.pending.json",
+        config.alert.microstructure_markouts_csv_path
+    ));
+    let _ = std::fs::remove_file(&pending_path);
+    let mut collector = microstructure_samples::MicrostructureSampleCollector::new(&config);
+    let mut kernel = crate::settlement::SettlementKernel::new(
+        crate::settlement::SqliteSettlementStore::open(
+            &config.settlement.database_path,
+            config.settlement.busy_timeout_ms,
+        )
+        .unwrap(),
+    );
+    let mut snapshot = high_confidence_liquidity_snapshot_with_entry_at(64_000.0);
+    snapshot.generated_at = now;
+
+    let refs = collector.observe_snapshot_with_kernel(&snapshot, &mut kernel);
+
+    assert_eq!(refs.len(), 1);
+    for horizon in [30, 60, 180, 600] {
+        let id = crate::settlement::SettlementId::new(
+            crate::config::SettlementLane::Microstructure,
+            format!("{}:{horizon}", refs[0].observation_id),
+        )
+        .unwrap();
+        let task = kernel.task(&id).unwrap().expect("registered task");
+        assert_eq!(
+            task.trace_id,
+            format!("microstructure:{}:{horizon}", refs[0].observation_id)
+        );
+        assert!(!kernel.trace(id.as_str()).unwrap().is_empty());
+        assert!(
+            task.payload_json
+                .get("sample")
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|sample| !sample.contains_key("next_horizon_index"))
+        );
+    }
+    assert!(!pending_path.exists());
+}
+
+#[test]
+fn kernel_microstructure_horizons_restart_and_ack_independently_with_exact_rows() {
+    let now_ms = 18_000_000;
+    let now = Utc.timestamp_millis_opt(now_ms).single().unwrap();
+    let mut config = isolated_test_config("microstructure_kernel_delivery");
+    config.microstructure_samples.markout_horizons_secs = vec![30, 60, 180, 600];
+    config.microstructure_samples.max_markout_lag_ms = 250;
+    config.settlement.lanes.microstructure = crate::config::SettlementLaneMode::Kernel;
+    let mut collector = microstructure_samples::MicrostructureSampleCollector::new(&config);
+    let mut registration_kernel = crate::settlement::SettlementKernel::new(
+        crate::settlement::SqliteSettlementStore::open(
+            &config.settlement.database_path,
+            config.settlement.busy_timeout_ms,
+        )
+        .unwrap(),
+    );
+    let mut snapshot = high_confidence_liquidity_snapshot_with_entry_at(100.0);
+    snapshot.generated_at = now;
+    snapshot.snapshot.liquidity_map.current_price = 100.0;
+    let refs = collector.observe_snapshot_with_kernel(&snapshot, &mut registration_kernel);
+    let observation_id = refs[0].observation_id.clone();
+    drop(registration_kernel);
+
+    for (index, (horizon, price)) in [(30, 101.0), (60, 102.0), (180, 103.0), (600, 104.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let actual_ts_ms = now_ms + horizon * 1_000;
+        let mut restarted_kernel = crate::settlement::SettlementKernel::new(
+            crate::settlement::SqliteSettlementStore::open(
+                &config.settlement.database_path,
+                config.settlement.busy_timeout_ms,
+            )
+            .unwrap(),
+        );
+        restarted_kernel
+            .observe_trades([crate::settlement::SettlementTrade {
+                aggregate_trade_id: index as i64 + 1,
+                event_ts_ms: actual_ts_ms,
+                price,
+                source: "AggTradeLast".into(),
+                aggressive_buy: None,
+            }])
+            .unwrap();
+
+        let mut registry = crate::settlement::AdapterRegistry::new();
+        registry
+            .register(Box::new(
+                super::super::microstructure_settlement::MicrostructureSettlementAdapter::new(
+                    &config,
+                    crate::config::SettlementLaneMode::Kernel,
+                ),
+            ))
+            .unwrap();
+        let mut dispatcher = crate::settlement::SettlementDispatcher::new(
+            crate::settlement::SqliteSettlementStore::open(
+                &config.settlement.database_path,
+                config.settlement.busy_timeout_ms,
+            )
+            .unwrap(),
+            registry,
+            1,
+            10,
+        );
+        let report = dispatcher.dispatch_due_report(actual_ts_ms).unwrap();
+        assert_eq!(report.acknowledged_results.len(), 1);
+        assert_eq!(
+            report.acknowledged_results[0].settlement_id,
+            crate::settlement::SettlementId::new(
+                crate::config::SettlementLane::Microstructure,
+                format!("{observation_id}:{horizon}"),
+            )
+            .unwrap()
+        );
+    }
+
+    let contents = std::fs::read_to_string(&config.alert.microstructure_markouts_csv_path).unwrap();
+    assert_eq!(contents.lines().count(), 5);
+    assert!(contents.contains(",30,PathSignal,false,600,100.00,101.00,100.0000,"));
+    assert!(contents.contains(",60,PathSignal,false,600,100.00,102.00,200.0000,"));
+    assert!(contents.contains(",180,PathSignal,false,600,100.00,103.00,300.0000,"));
+    assert!(contents.contains(",600,SettlementSignal,true,600,100.00,104.00,400.0000,"));
+}
+
+#[test]
+fn late_kernel_microstructure_horizon_is_acked_without_markout_row() {
+    let now_ms = 18_000_000;
+    let mut config = isolated_test_config("microstructure_kernel_late");
+    config.microstructure_samples.markout_horizons_secs = vec![30];
+    config.microstructure_samples.max_markout_lag_ms = 100;
+    config.settlement.lanes.microstructure = crate::config::SettlementLaneMode::Kernel;
+    let mut collector = microstructure_samples::MicrostructureSampleCollector::new(&config);
+    let mut kernel = crate::settlement::SettlementKernel::new(
+        crate::settlement::SqliteSettlementStore::open(
+            &config.settlement.database_path,
+            config.settlement.busy_timeout_ms,
+        )
+        .unwrap(),
+    );
+    let mut snapshot = high_confidence_liquidity_snapshot_with_entry_at(100.0);
+    snapshot.generated_at = Utc.timestamp_millis_opt(now_ms).single().unwrap();
+    let refs = collector.observe_snapshot_with_kernel(&snapshot, &mut kernel);
+    let late_ts_ms = now_ms + 30_101;
+    kernel
+        .observe_trades([crate::settlement::SettlementTrade {
+            aggregate_trade_id: 1,
+            event_ts_ms: late_ts_ms,
+            price: 101.0,
+            source: "AggTradeLast".into(),
+            aggressive_buy: None,
+        }])
+        .unwrap();
+
+    let mut registry = crate::settlement::AdapterRegistry::new();
+    registry
+        .register(Box::new(
+            super::super::microstructure_settlement::MicrostructureSettlementAdapter::new(
+                &config,
+                crate::config::SettlementLaneMode::Kernel,
+            ),
+        ))
+        .unwrap();
+    let mut dispatcher = crate::settlement::SettlementDispatcher::new(
+        crate::settlement::SqliteSettlementStore::open(
+            &config.settlement.database_path,
+            config.settlement.busy_timeout_ms,
+        )
+        .unwrap(),
+        registry,
+        1,
+        10,
+    );
+    let report = dispatcher.dispatch_due_report(late_ts_ms).unwrap();
+
+    assert_eq!(report.acknowledged_results.len(), 1);
+    let result: super::super::microstructure_settlement::MicrostructureAdapterResult =
+        serde_json::from_value(report.acknowledged_results[0].result_json.clone()).unwrap();
+    assert_eq!(result.observation_id, refs[0].observation_id);
+    assert!(!result.timely);
+    assert_eq!(result.compatibility.outcome, "INVALID_LATE");
+    assert!(!std::path::Path::new(&config.alert.microstructure_markouts_csv_path).exists());
+    let slo_path = std::path::Path::new(&config.slo.artifacts_dir)
+        .join("microstructure_markout_timeliness.jsonl");
+    assert!(slo_path.exists());
+}
+
+#[test]
 fn microstructure_sample_collector_writes_event_rows_between_periodic_ticks() {
     let now = Utc.timestamp_millis_opt(18_000_000).single().unwrap();
     let path = std::env::temp_dir().join(format!(

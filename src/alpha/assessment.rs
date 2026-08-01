@@ -300,6 +300,8 @@ mod tests {
             reasons: Vec::new(),
             alpha_decision: None,
             alpha_candidates: Vec::new(),
+            alpha_window_event: None,
+            alpha_triggered_now: Vec::new(),
             market_structure_context: None,
             liquidity_context: None,
             features: FeatureSnapshot {
@@ -326,9 +328,6 @@ mod tests {
             expectancy_grade: AlphaExpectancyGrade::A,
             win_rate: 0.70,
             expectancy_r: 0.28,
-            risk_bps: 8.0,
-            payout_r: 0.8,
-            max_hold_minutes: 10,
             min_liquidity_score: 60,
             matched: true,
             reasons: vec!["test alpha".to_string()],
@@ -348,9 +347,6 @@ mod tests {
             entry_price: 100.0,
             entry_zone_low: 99.0,
             entry_zone_high: 101.0,
-            stop_loss: 102.0,
-            take_profit: 98.0,
-            max_hold_minutes: 10,
         };
         AlphaDecision {
             signal,

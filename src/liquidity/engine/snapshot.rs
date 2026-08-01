@@ -446,10 +446,10 @@ fn find_window_extremes(
     found.then_some((high, low))
 }
 
-fn is_window_anchor(config: &Config, open_time: i64) -> bool {
-    ((open_time / 60_000) % config.event_window.length as i64) == 0
+fn is_window_anchor(_config: &Config, open_time: i64) -> bool {
+    ((open_time / 60_000) % crate::event_contract::EVENT_WINDOW_MINUTES as i64) == 0
 }
 
-fn window_index(config: &Config, open_time: i64) -> i64 {
-    open_time / 60_000 / config.event_window.length as i64
+fn window_index(_config: &Config, open_time: i64) -> i64 {
+    open_time / 60_000 / crate::event_contract::EVENT_WINDOW_MINUTES as i64
 }

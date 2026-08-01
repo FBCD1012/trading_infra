@@ -7,9 +7,13 @@ use std::{
 
 use anyhow::Context;
 
-use crate::storage::csv::parse_line;
+use crate::{
+    event_contract::{EventContractPayoff, SETTLEMENT_PRICE_PROTOCOL},
+    storage::csv::parse_line,
+};
 
-const SCHEMA: &str = "cross_market_probability.v1";
+const SCHEMA: &str = "cross_market_probability.v2";
+const SETTLEMENT_PRICE_SOURCE: &str = "AggTradeLast";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CrossMarketStateSummary {
@@ -65,7 +69,8 @@ pub fn build_report(path: &Path) -> anyhow::Result<CrossMarketProbabilityReport>
                 0
             };
             let win_rate = (trade_samples > 0).then(|| wins as f64 / trade_samples as f64);
-            let expectancy_r = win_rate.map(|rate| 1.8 * rate - 1.0);
+            let expectancy_r =
+                win_rate.map(|rate| EventContractPayoff::standard().expectancy_r(rate));
             CrossMarketStateSummary {
                 state,
                 action,
@@ -142,6 +147,11 @@ fn load_rows(path: &Path) -> anyhow::Result<Vec<SettledRow>> {
         if get("schema_version") != Some(SCHEMA) {
             continue;
         }
+        if get("settlement_price_source") != Some(SETTLEMENT_PRICE_SOURCE)
+            || get("settlement_price_protocol") != Some(SETTLEMENT_PRICE_PROTOCOL)
+        {
+            continue;
+        }
         let Some(state) = get("state") else {
             continue;
         };
@@ -179,11 +189,12 @@ mod tests {
         ));
         fs::write(
             &path,
-            "schema_version,state,action,timely,guidance_win\n\
-             cross_market_probability.v1,ConsensusFollow,Long,true,true\n\
-             cross_market_probability.v1,ConsensusFollow,Long,true,false\n\
-             cross_market_probability.v1,DivergenceWatch,NoTrade,true,true\n\
-             cross_market_probability.v1,ConsensusFollow,Long,false,true\n",
+            "schema_version,settlement_price_source,settlement_price_protocol,state,action,timely,guidance_win\n\
+             cross_market_probability.v2,AggTradeLast,first-post-boundary-agg-trade.v1,ConsensusFollow,Long,true,true\n\
+             cross_market_probability.v2,AggTradeLast,first-post-boundary-agg-trade.v1,ConsensusFollow,Long,true,false\n\
+             cross_market_probability.v2,AggTradeLast,first-post-boundary-agg-trade.v1,DivergenceWatch,NoTrade,true,true\n\
+             cross_market_probability.v2,AggTradeLast,first-post-boundary-agg-trade.v1,ConsensusFollow,Long,false,true\n\
+             cross_market_probability.v1,,,ConsensusFollow,Long,true,true\n",
         )
         .expect("write fixture");
 

@@ -14,8 +14,9 @@ use crate::config::{
     FrozenMicrostructureCandidateConfig, MicrostructureFreezeConfig,
     MicrostructureFreezeRejectionConfig, MicrostructureFreezeThresholdConfig,
 };
+use crate::event_contract::{SETTLEMENT_HORIZON_SECS, STANDARD_WIN_R};
 
-pub const FREEZE_STATE_SCHEMA_VERSION: &str = "microstructure-freeze.v2";
+pub const FREEZE_STATE_SCHEMA_VERSION: &str = "microstructure-freeze.v3";
 const BOOTSTRAP_ITERATIONS: usize = 1_000;
 const FREEZE_LOCK_STALE_AFTER: Duration = Duration::from_secs(30 * 60);
 
@@ -40,13 +41,15 @@ pub struct CandidateSignature {
     pub depth_pressure: String,
     pub trade_side: String,
     pub vp_10m_position: String,
+    pub market_session: String,
+    pub volatility_bucket: String,
     pub horizon_sec: u64,
     pub payout_r: f64,
 }
 
 impl CandidateSignature {
-    pub fn from_config(candidate: &FrozenMicrostructureCandidateConfig) -> Self {
-        Self {
+    pub fn from_config(candidate: &FrozenMicrostructureCandidateConfig) -> anyhow::Result<Self> {
+        Ok(Self {
             schema_version: candidate.schema_version.clone(),
             feature_version: candidate.feature_version.clone(),
             cluster_gap_sec: candidate.cluster_gap_sec,
@@ -55,13 +58,37 @@ impl CandidateSignature {
             depth_pressure: candidate.depth_pressure.clone(),
             trade_side: candidate.trade_side.clone(),
             vp_10m_position: candidate.vp_10m_position.clone(),
-            horizon_sec: candidate.horizon_sec,
-            payout_r: candidate.payout_r,
-        }
+            market_session: canonical_market_session(&candidate.market_session)?,
+            volatility_bucket: canonical_volatility_bucket(&candidate.volatility_bucket)?,
+            horizon_sec: SETTLEMENT_HORIZON_SECS,
+            payout_r: STANDARD_WIN_R,
+        })
     }
 
     pub fn canonical(&self) -> String {
         format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:.8}",
+            self.schema_version,
+            self.feature_version,
+            self.cluster_gap_sec,
+            self.flow_state,
+            self.cvd_trend,
+            self.depth_pressure,
+            self.trade_side,
+            self.vp_10m_position,
+            self.market_session,
+            self.volatility_bucket,
+            self.horizon_sec,
+            self.payout_r
+        )
+    }
+
+    pub fn condition_hash(&self) -> String {
+        stable_hash(&self.canonical())
+    }
+
+    fn family_hash(&self) -> String {
+        stable_hash(&format!(
             "{}|{}|{}|{}|{}|{}|{}|{}|{}|{:.8}",
             self.schema_version,
             self.feature_version,
@@ -73,16 +100,34 @@ impl CandidateSignature {
             self.vp_10m_position,
             self.horizon_sec,
             self.payout_r
-        )
+        ))
     }
+}
 
-    pub fn condition_hash(&self) -> String {
-        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-        for byte in self.canonical().as_bytes() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        format!("{hash:016x}")
+fn stable_hash(value: &str) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in value.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn canonical_market_session(value: &str) -> anyhow::Result<String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "asia" => Ok("Asia".to_string()),
+        "europe" => Ok("Europe".to_string()),
+        "us" => Ok("US".to_string()),
+        _ => anyhow::bail!("invalid market_session `{value}`; expected Asia, Europe, or US"),
+    }
+}
+
+fn canonical_volatility_bucket(value: &str) -> anyhow::Result<String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "low" => Ok("Low".to_string()),
+        "medium" => Ok("Medium".to_string()),
+        "high" => Ok("High".to_string()),
+        _ => anyhow::bail!("invalid volatility_bucket `{value}`; expected Low, Medium, or High"),
     }
 }
 
@@ -512,6 +557,10 @@ pub fn apply_freeze_window(
         update.window_end_ms > update.window_start_ms,
         "freeze window end must be after start"
     );
+    anyhow::ensure!(
+        config.max_active_contexts_per_family > 0,
+        "max_active_contexts_per_family must be greater than zero"
+    );
     ensure_configured_candidates(state, config, update.window_end_ms)?;
 
     if let Some(processed) = state.processed_windows.get(&update.window_id) {
@@ -617,9 +666,31 @@ pub fn apply_freeze_window(
             .then_with(|| right.aggregate.samples.cmp(&left.aggregate.samples))
             .then_with(|| left.condition_hash.cmp(&right.condition_hash))
     });
-    nominations.truncate(available_slots);
-    let mut newly_frozen = Vec::with_capacity(nominations.len());
+    let mut active_family_counts = BTreeMap::<String, usize>::new();
+    for candidate in state
+        .candidates
+        .values()
+        .filter(|candidate| candidate.status != FrozenCandidateStatus::RejectedByEvidence)
+    {
+        *active_family_counts
+            .entry(candidate.signature.family_hash())
+            .or_default() += 1;
+    }
+    let mut selected = Vec::with_capacity(available_slots);
     for discovery in nominations {
+        if selected.len() >= available_slots {
+            break;
+        }
+        let family_hash = discovery.signature.family_hash();
+        let family_count = active_family_counts.entry(family_hash).or_default();
+        if *family_count >= config.max_active_contexts_per_family {
+            continue;
+        }
+        *family_count += 1;
+        selected.push(discovery);
+    }
+    let mut newly_frozen = Vec::with_capacity(selected.len());
+    for discovery in selected {
         let id = format!(
             "MS-AUTO-{}",
             discovery.condition_hash[..12].to_ascii_uppercase()
@@ -665,7 +736,7 @@ fn ensure_configured_candidates(
     fallback_frozen_at_ms: i64,
 ) -> anyhow::Result<()> {
     for configured in &config.candidates {
-        let signature = CandidateSignature::from_config(configured);
+        let signature = CandidateSignature::from_config(configured)?;
         let condition_hash = signature.condition_hash();
         let frozen_at_ms = configured
             .frozen_at
@@ -674,6 +745,11 @@ fn ensure_configured_candidates(
             .transpose()?
             .unwrap_or(fallback_frozen_at_ms);
         if let Some(existing) = state.candidates.get(&configured.id) {
+            anyhow::ensure!(
+                existing.version == configured.version,
+                "immutable candidate version changed for {}",
+                configured.id
+            );
             anyhow::ensure!(
                 existing.condition_hash == condition_hash,
                 "immutable candidate signature changed for {}",

@@ -9,6 +9,7 @@ use crate::{
     buffer::rolling::RollingBuffer,
     config::Config,
     exchange::binance_rest::BinanceRestClient,
+    settlement::{AdapterRegistry, SettlementDispatcher, SettlementKernel, SqliteSettlementStore},
     state::classifier::{HealthStatus, HysteresisState},
     strategy::liquidity_link::StrategyLiquidityLink,
 };
@@ -163,9 +164,104 @@ impl App {
                 Some(sample_storage_maintenance.clone()),
             );
         let cross_market_probability = super::CrossMarketProbabilityCollector::new(&config);
-        let pending_alpha_paper_settlements = super::load_pending_alpha_paper_settlements(&config);
+        let ten_minute_pricing = super::TenMinutePricingCollector::new(&config);
+        let poly_two_leg_samples = super::PolyTwoLegSampleCollector::new(&config);
+        let alpha_paper_mode = config
+            .settlement
+            .mode(crate::config::SettlementLane::AlphaPaper);
+        let pending_alpha_paper_settlements =
+            if alpha_paper_mode == crate::config::SettlementLaneMode::Kernel {
+                Vec::new()
+            } else {
+                super::load_pending_alpha_paper_settlements(&config)
+            };
         let runtime_recorder =
             super::RuntimeRecorder::new_async(&config, sample_storage_maintenance.clone());
+        let (alpha_paper_settled, alpha_paper_wins) =
+            super::paper_settlement::load_alpha_paper_counters(&config);
+        let settlement_kernel = SettlementKernel::new(SqliteSettlementStore::open(
+            &config.settlement.database_path,
+            config.settlement.busy_timeout_ms,
+        )?);
+        let mut adapter_registry = AdapterRegistry::new();
+        let ten_minute_mode = config
+            .settlement
+            .mode(crate::config::SettlementLane::TenMinutePricing);
+        if ten_minute_mode != crate::config::SettlementLaneMode::Legacy {
+            adapter_registry.register(Box::new(
+                super::ten_minute_pricing_settlement::TenMinutePricingSettlementAdapter::new(
+                    std::path::PathBuf::from(&config.ten_minute_pricing.markouts_path),
+                    ten_minute_mode,
+                ),
+            ))?;
+        }
+        let poly_two_leg_mode = config
+            .settlement
+            .mode(crate::config::SettlementLane::PolyTwoLeg);
+        if poly_two_leg_mode != crate::config::SettlementLaneMode::Legacy {
+            adapter_registry.register(Box::new(
+                super::poly_two_leg_settlement::PolyTwoLegSettlementAdapter::new(
+                    &config,
+                    poly_two_leg_mode,
+                ),
+            ))?;
+        }
+        let cross_market_mode = config
+            .settlement
+            .mode(crate::config::SettlementLane::CrossMarketProbability);
+        if cross_market_mode != crate::config::SettlementLaneMode::Legacy {
+            adapter_registry.register(Box::new(
+                super::cross_market_probability_settlement::CrossMarketProbabilitySettlementAdapter::new(
+                    std::path::PathBuf::from(
+                        &config.cross_market_probability.signals_csv_path,
+                    ),
+                    cross_market_mode,
+                ),
+            ))?;
+        }
+        let alpha_context_mode = config
+            .settlement
+            .mode(crate::config::SettlementLane::AlphaContext);
+        if alpha_context_mode != crate::config::SettlementLaneMode::Legacy {
+            adapter_registry.register(Box::new(
+                super::alpha_context_settlement::AlphaContextSettlementAdapter::new(
+                    std::path::PathBuf::from(&config.alert.alpha_context_markouts_csv_path),
+                    crate::storage::StorageRetention {
+                        max_file_bytes: config.storage.max_file_bytes,
+                        max_archives: config.storage.max_archives,
+                    },
+                    alpha_context_mode,
+                ),
+            ))?;
+        }
+        if alpha_paper_mode != crate::config::SettlementLaneMode::Legacy {
+            adapter_registry.register(Box::new(
+                super::paper_settlement::AlphaPaperSettlementAdapter::new(
+                    &config,
+                    alpha_paper_mode,
+                ),
+            ))?;
+        }
+        let microstructure_mode = config
+            .settlement
+            .mode(crate::config::SettlementLane::Microstructure);
+        if microstructure_mode != crate::config::SettlementLaneMode::Legacy {
+            adapter_registry.register(Box::new(
+                super::microstructure_settlement::MicrostructureSettlementAdapter::new(
+                    &config,
+                    microstructure_mode,
+                ),
+            ))?;
+        }
+        let settlement_dispatcher = SettlementDispatcher::new(
+            SqliteSettlementStore::open(
+                &config.settlement.database_path,
+                config.settlement.busy_timeout_ms,
+            )?,
+            adapter_registry,
+            config.settlement.delivery_retry_base_ms,
+            config.settlement.delivery_retry_max_ms,
+        );
         Ok(Self {
             config,
             rest,
@@ -188,16 +284,20 @@ impl App {
             last_scan_key: None,
             last_idle_display_minute: None,
             pending_alpha_paper_settlements,
+            alpha_paper_kernel_registrations: Vec::new(),
             alpha_registration_ready_since: None,
             storage_maintenance: Some(sample_storage_maintenance),
             storage_maintenance_task: Some(sample_storage_maintenance_task),
             alpha_event_tape,
+            alpha_window_events: Default::default(),
             alpha_context_samples,
             microstructure_sample_collector,
             polymarket_research_context,
             cross_market_probability,
-            alpha_paper_settled: 0,
-            alpha_paper_wins: 0,
+            ten_minute_pricing,
+            poly_two_leg_samples,
+            alpha_paper_settled,
+            alpha_paper_wins,
             latest_estimated_liquidation_map: None,
             latest_market_regime: Default::default(),
             latest_heartbeat_decision: None,
@@ -207,6 +307,8 @@ impl App {
             long_liquidation_zone_tracker: Default::default(),
             short_liquidation_zone_tracker: Default::default(),
             quiet_startup,
+            settlement_kernel,
+            settlement_dispatcher,
         })
     }
 }

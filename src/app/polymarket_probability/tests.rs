@@ -7,9 +7,97 @@ use crate::exchange::polymarket_ws::{
 
 use super::{
     ProbabilityQuote, ProbabilityTape, RestBatchResult, RestRefreshScheduler, TapeRowKind,
-    format_disconnect_reason, handle_rest_batch_result, is_recoverable_websocket_disconnect,
-    p95_rest_latency_ms, preserve_active_targets_when_refresh_is_partial,
+    await_session_disconnect, discovery_delay_secs, format_disconnect_reason, gamma_retry_delay,
+    gamma_status_is_retryable, handle_rest_batch_result, is_recoverable_websocket_disconnect,
+    p95_rest_latency_ms, preserve_active_assets_when_refresh_is_partial,
+    websocket_disconnect_should_warn,
 };
+
+fn adaptive_discovery_config() -> crate::config::PolymarketConfig {
+    crate::config::PolymarketConfig {
+        auto_markets: vec![crate::config::PolymarketAutoMarketConfig {
+            event_slug_prefix: "btc-updown-5m".into(),
+            contract_horizon_secs: 300,
+        }],
+        discovery_refresh_secs: 60,
+        discovery_rollover_refresh_secs: 5,
+        discovery_rollover_lead_secs: 45,
+        discovery_rollover_grace_secs: 30,
+        ..crate::config::PolymarketConfig::default()
+    }
+}
+
+#[test]
+fn gamma_retry_uses_two_short_backoffs_for_three_attempts() {
+    assert_eq!(
+        gamma_retry_delay(1),
+        Some(std::time::Duration::from_millis(200))
+    );
+    assert_eq!(
+        gamma_retry_delay(2),
+        Some(std::time::Duration::from_millis(500))
+    );
+    assert_eq!(gamma_retry_delay(3), None);
+}
+
+#[test]
+fn gamma_retry_accepts_rate_limit_and_server_errors_only() {
+    assert!(gamma_status_is_retryable(
+        reqwest::StatusCode::TOO_MANY_REQUESTS
+    ));
+    assert!(gamma_status_is_retryable(reqwest::StatusCode::BAD_GATEWAY));
+    assert!(!gamma_status_is_retryable(reqwest::StatusCode::NOT_FOUND));
+}
+
+#[test]
+fn adaptive_discovery_uses_normal_interval_outside_rollover_window() {
+    assert_eq!(discovery_delay_secs(&adaptive_discovery_config(), 100), 60);
+    assert_eq!(discovery_delay_secs(&adaptive_discovery_config(), 331), 60);
+}
+
+#[test]
+fn adaptive_discovery_accelerates_before_and_after_rollover() {
+    let config = adaptive_discovery_config();
+
+    assert_eq!(discovery_delay_secs(&config, 255), 5);
+    assert_eq!(discovery_delay_secs(&config, 300), 5);
+    assert_eq!(discovery_delay_secs(&config, 330), 5);
+}
+
+#[test]
+fn adaptive_discovery_wakes_at_fast_window_without_oversleeping_rollover() {
+    let config = adaptive_discovery_config();
+
+    assert_eq!(discovery_delay_secs(&config, 240), 15);
+    assert_eq!(discovery_delay_secs(&config, 250), 5);
+    assert_eq!(discovery_delay_secs(&config, 254), 1);
+}
+
+#[test]
+fn adaptive_discovery_checks_every_configured_horizon() {
+    let mut config = adaptive_discovery_config();
+    config.auto_markets = vec![crate::config::PolymarketAutoMarketConfig {
+        event_slug_prefix: "btc-updown-15m".into(),
+        contract_horizon_secs: 900,
+    }];
+
+    assert_eq!(discovery_delay_secs(&config, 870), 5);
+}
+
+#[test]
+fn adaptive_discovery_can_disable_rollover_windows_and_clamps_intervals() {
+    let mut config = adaptive_discovery_config();
+    config.discovery_rollover_lead_secs = 0;
+    config.discovery_rollover_grace_secs = 0;
+    assert_eq!(discovery_delay_secs(&config, 299), 60);
+
+    config.discovery_refresh_secs = 1;
+    assert_eq!(discovery_delay_secs(&config, 100), 5);
+
+    config.discovery_rollover_lead_secs = 45;
+    config.discovery_rollover_refresh_secs = 1;
+    assert_eq!(discovery_delay_secs(&config, 299), 5);
+}
 
 fn rest_test_config() -> crate::config::PolymarketConfig {
     crate::config::PolymarketConfig {
@@ -414,8 +502,52 @@ fn websocket_protocol_parse_error_is_not_downgraded() {
     assert!(!is_recoverable_websocket_disconnect(&error));
 }
 
+#[tokio::test]
+async fn closed_event_channel_preserves_the_session_error() {
+    let mut session = tokio::spawn(async {
+        Err::<(), _>(anyhow::anyhow!(
+            "Polymarket market websocket closed by peer"
+        ))
+    });
+
+    let error = await_session_disconnect(&mut session)
+        .await
+        .expect_err("session error must be retained");
+
+    assert!(error.to_string().contains("closed by peer"));
+    assert!(!error.to_string().contains("event channel closed"));
+}
+
 #[test]
-fn partial_refresh_preserves_only_active_last_known_target_assets() {
+fn clean_remote_close_and_idle_timeout_are_recoverable() {
+    assert!(is_recoverable_websocket_disconnect(&anyhow::anyhow!(
+        "Polymarket market websocket closed"
+    )));
+    assert!(is_recoverable_websocket_disconnect(&anyhow::anyhow!(
+        "Polymarket market websocket idle for 30000ms"
+    )));
+}
+
+#[test]
+fn websocket_timeout_is_recoverable() {
+    let error = anyhow::Error::new(tokio_tungstenite::tungstenite::Error::Io(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "TLS handshake timed out",
+    )));
+
+    assert!(is_recoverable_websocket_disconnect(&error));
+}
+
+#[test]
+fn recoverable_websocket_startup_failures_warn_only_after_repeating() {
+    assert!(!websocket_disconnect_should_warn(true, 1));
+    assert!(!websocket_disconnect_should_warn(true, 2));
+    assert!(websocket_disconnect_should_warn(true, 3));
+    assert!(websocket_disconnect_should_warn(false, 1));
+}
+
+#[test]
+fn partial_refresh_preserves_active_last_known_assets() {
     let now_ms = 100_000;
     let previous = vec![
         crate::config::PolymarketAssetConfig {
@@ -438,7 +570,7 @@ fn partial_refresh_preserves_only_active_last_known_target_assets() {
         ..crate::config::PolymarketAssetConfig::default()
     }];
 
-    preserve_active_targets_when_refresh_is_partial(&mut refreshed, &previous, now_ms);
+    preserve_active_assets_when_refresh_is_partial(&mut refreshed, &previous, now_ms);
 
     assert!(
         refreshed
@@ -449,6 +581,39 @@ fn partial_refresh_preserves_only_active_last_known_target_assets() {
         !refreshed
             .iter()
             .any(|asset| asset.asset_id == "expired-target")
+    );
+}
+
+#[test]
+fn partial_refresh_preserves_active_directional_assets_but_drops_expired_ones() {
+    let now_ms = 100_000;
+    let previous = vec![
+        crate::config::PolymarketAssetConfig {
+            asset_id: "active-directional".into(),
+            contract_kind: crate::config::PolymarketContractKind::Directional,
+            contract_end_time_ms: Some(200_000),
+            ..crate::config::PolymarketAssetConfig::default()
+        },
+        crate::config::PolymarketAssetConfig {
+            asset_id: "expired-directional".into(),
+            contract_kind: crate::config::PolymarketContractKind::Directional,
+            contract_end_time_ms: Some(90_000),
+            ..crate::config::PolymarketAssetConfig::default()
+        },
+    ];
+    let mut refreshed = Vec::new();
+
+    preserve_active_assets_when_refresh_is_partial(&mut refreshed, &previous, now_ms);
+
+    assert!(
+        refreshed
+            .iter()
+            .any(|asset| asset.asset_id == "active-directional")
+    );
+    assert!(
+        !refreshed
+            .iter()
+            .any(|asset| asset.asset_id == "expired-directional")
     );
 }
 
@@ -471,7 +636,7 @@ fn partial_target_refresh_preserves_other_active_target_assets() {
     ];
     let mut refreshed = vec![previous[0].clone()];
 
-    preserve_active_targets_when_refresh_is_partial(&mut refreshed, &previous, now_ms);
+    preserve_active_assets_when_refresh_is_partial(&mut refreshed, &previous, now_ms);
 
     assert!(refreshed.iter().any(|asset| asset.asset_id == "target-a"));
     assert!(refreshed.iter().any(|asset| asset.asset_id == "target-b"));
@@ -495,7 +660,7 @@ fn partial_target_refresh_keeps_new_metadata_for_rediscovered_asset() {
         ..crate::config::PolymarketAssetConfig::default()
     }];
 
-    preserve_active_targets_when_refresh_is_partial(&mut refreshed, &previous, now_ms);
+    preserve_active_assets_when_refresh_is_partial(&mut refreshed, &previous, now_ms);
 
     assert_eq!(refreshed.len(), 1);
     assert_eq!(refreshed[0].label, "new label");
@@ -534,6 +699,28 @@ fn gamma_event_maps_up_down_tokens_and_contract_clock() {
     assert_eq!(assets[0].contract_horizon_secs, Some(300));
     assert_eq!(assets[0].contract_start_time_ms, Some(1_784_257_500_000));
     assert_eq!(assets[0].contract_end_time_ms, Some(1_784_257_800_000));
+}
+
+#[test]
+fn gamma_directional_event_rejects_clock_horizon_mismatch() {
+    let raw = r#"{
+            "slug":"btc-updown-5m-1784257500",
+            "active":true,
+            "closed":false,
+            "startTime":"2026-07-17T03:05:00Z",
+            "endDate":"2026-07-17T03:11:00Z",
+            "markets":[{
+                "outcomes":"[\"Up\", \"Down\"]",
+                "clobTokenIds":"[\"up-token\", \"down-token\"]",
+                "eventStartTime":"2026-07-17T03:05:00Z",
+                "endDate":"2026-07-17T03:11:00Z"
+            }]
+        }"#;
+
+    let error = super::parse_gamma_event_assets(raw, 300)
+        .expect_err("six minute metadata must not masquerade as a five minute contract");
+
+    assert!(error.to_string().contains("horizon mismatch"));
 }
 
 #[test]

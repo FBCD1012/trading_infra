@@ -4,6 +4,9 @@ use trading_system::research::microstructure::{
     HistoricalMicrostructureCache, HistoricalMicrostructureMinute, MicrostructureSourceCoverage,
     directional_factors,
 };
+use trading_system::research::microstructure_asof_reversal::{
+    AsOfReversalConfig, build_asof_reversal_report,
+};
 use trading_system::research::microstructure_edge::{
     EdgeBaselineConfig, ForwardWindowSpec, MarkoutSchema, MicrostructureMarkoutRecord, TradeSide,
     build_edge_baseline_report, build_forward_window_edge_report, build_out_of_sample_edge_report,
@@ -370,8 +373,6 @@ fn edge_baseline_report_compares_condition_ev_to_same_hour_market_baseline() {
     let report = build_edge_baseline_report(
         &rows,
         EdgeBaselineConfig {
-            horizon_sec: 600,
-            payout_r: 0.8,
             min_samples: 2,
             cluster_gap_sec: 15,
             high_confidence_only: true,
@@ -420,8 +421,6 @@ fn edge_report_clusters_overlapping_rows_and_reports_block_stability() {
     let report = build_edge_baseline_report(
         &rows,
         EdgeBaselineConfig {
-            horizon_sec: 600,
-            payout_r: 0.8,
             min_samples: 2,
             cluster_gap_sec: 15,
             high_confidence_only: true,
@@ -486,8 +485,6 @@ fn edge_report_marks_only_cross_window_positive_confident_groups_as_stable() {
     let report = build_edge_baseline_report(
         &rows,
         EdgeBaselineConfig {
-            horizon_sec: 600,
-            payout_r: 0.8,
             min_samples: 3,
             cluster_gap_sec: 15,
             high_confidence_only: true,
@@ -718,8 +715,6 @@ fn windowed_edge_reports_split_rows_into_fixed_utc_windows() {
     let reports = build_windowed_edge_baseline_reports(
         &rows,
         EdgeBaselineConfig {
-            horizon_sec: 600,
-            payout_r: 0.8,
             min_samples: 2,
             cluster_gap_sec: 15,
             high_confidence_only: true,
@@ -767,8 +762,6 @@ fn forward_window_report_uses_strict_range_and_records_schedule_metadata() {
     let report = build_forward_window_edge_report(
         &rows,
         EdgeBaselineConfig {
-            horizon_sec: 600,
-            payout_r: 0.8,
             min_samples: 2,
             cluster_gap_sec: 15,
             high_confidence_only: true,
@@ -788,6 +781,8 @@ fn forward_window_report_uses_strict_range_and_records_schedule_metadata() {
     .expect("valid forward window");
 
     assert_eq!(report.schedule.schedule_seed, 42);
+    assert_eq!(report.report_kind, "realized_edge_report");
+    assert_eq!(report.signal_time_field, "sample_time");
     assert_eq!(report.schedule.slot_start, "2026-07-10T00:00:00Z");
     assert_eq!(report.schedule.random_offset_minutes, 37);
     assert_eq!(report.schedule.window_start, "2026-07-10T00:37:00Z");
@@ -796,4 +791,128 @@ fn forward_window_report_uses_strict_range_and_records_schedule_metadata() {
     assert_eq!(report.schedule.finalized_at, "2026-07-10T02:47:00Z");
     assert_eq!(report.report.input_rows, 2);
     assert_eq!(report.report.evaluated_rows, 2);
+}
+
+fn settled_asof_markout(
+    sample_time: &str,
+    actual_markout_time: &str,
+    horizon_sec: u64,
+    raw_markout_bps: f64,
+    cvd_trend: &str,
+    flow_state: &str,
+) -> MicrostructureMarkoutRecord {
+    let mut row = markout(sample_time, raw_markout_bps, flow_state, cvd_trend, "Mixed");
+    row.schema = MarkoutSchema::V3;
+    row.schema_version = "microstructure.v3".to_string();
+    row.feature_version = "flow6w-depth-v1".to_string();
+    row.horizon_sec = horizon_sec;
+    row.actual_markout_time = actual_markout_time.to_string();
+    row.target_markout_time = actual_markout_time.to_string();
+    row
+}
+
+#[test]
+fn asof_reversal_report_excludes_future_same_hour_rows_from_prior_baseline() {
+    let rows = vec![
+        settled_asof_markout(
+            "2026-07-09T01:00:00Z",
+            "2026-07-09T01:10:00Z",
+            600,
+            -5.0,
+            "Up",
+            "MeanReversionRisk",
+        ),
+        settled_asof_markout(
+            "2026-07-09T01:20:00Z",
+            "2026-07-09T01:30:00Z",
+            600,
+            5.0,
+            "Up",
+            "MeanReversionRisk",
+        ),
+        settled_asof_markout(
+            "2026-07-09T01:40:00Z",
+            "2026-07-09T01:50:00Z",
+            600,
+            -5.0,
+            "Up",
+            "MeanReversionRisk",
+        ),
+    ];
+
+    let report = build_asof_reversal_report(
+        &rows,
+        AsOfReversalConfig {
+            min_samples: 1,
+            min_baseline_samples: 1,
+            horizons_sec: vec![600],
+            ..AsOfReversalConfig::default()
+        },
+    );
+
+    let group = report
+        .groups
+        .iter()
+        .find(|group| group.horizon_sec == 600)
+        .expect("reversal group should be reported");
+    assert_eq!(group.baseline_samples, 3);
+    assert_eq!(group.baseline_reversal_count, 2);
+    assert!((group.baseline_reversal_rate.unwrap() - (2.0 / 3.0)).abs() < f64::EPSILON);
+    assert_eq!(group.last_signal_time, "2026-07-09T01:40:00Z");
+}
+
+#[test]
+fn asof_reversal_report_maps_up_reverse_cvd_to_down_hypothesis() {
+    let row = settled_asof_markout(
+        "2026-07-09T01:00:00Z",
+        "2026-07-09T01:10:00Z",
+        600,
+        -5.0,
+        "Up",
+        "MeanReversionRisk",
+    );
+    let report = build_asof_reversal_report(
+        &[row],
+        AsOfReversalConfig {
+            min_samples: 1,
+            min_baseline_samples: 0,
+            horizons_sec: vec![600],
+            ..AsOfReversalConfig::default()
+        },
+    );
+
+    let group = report
+        .groups
+        .iter()
+        .find(|group| group.trade_side == TradeSide::ReverseCvd)
+        .expect("reverse CVD group should exist");
+    assert_eq!(group.implied_side, "Down");
+    assert_eq!(group.reversal_count, 1);
+    assert_eq!(group.first_signal_time, "2026-07-09T01:00:00Z");
+}
+
+#[test]
+fn asof_reversal_report_excludes_unsettled_horizons() {
+    let mut row = markout(
+        "2026-07-09T01:00:00Z",
+        -5.0,
+        "MeanReversionRisk",
+        "Up",
+        "Mixed",
+    );
+    row.schema = MarkoutSchema::V3;
+    row.horizon_sec = 600;
+    row.actual_markout_time.clear();
+    let report = build_asof_reversal_report(
+        &[row],
+        AsOfReversalConfig {
+            min_samples: 1,
+            min_baseline_samples: 1,
+            horizons_sec: vec![600],
+            ..AsOfReversalConfig::default()
+        },
+    );
+
+    assert_eq!(report.eligible_rows, 0);
+    assert!(report.groups.is_empty());
 }

@@ -134,7 +134,7 @@ mod tests {
             std::fs::read_to_string(&path).expect("read compact json"),
             r#"{"name":"new","value":2}"#
         );
-        std::fs::remove_dir_all(path.ancestors().nth(2).expect("test root")).ok();
+        std::fs::remove_dir_all(path.ancestors().nth(1).expect("test root")).ok();
     }
 
     #[test]
@@ -152,6 +152,6 @@ mod tests {
         let contents = std::fs::read_to_string(&path).expect("read pretty json");
         assert!(contents.contains("\n  \"name\": \"alpha\","));
         assert!(contents.ends_with("}\n"));
-        std::fs::remove_dir_all(path.ancestors().nth(2).expect("test root")).ok();
+        std::fs::remove_dir_all(path.ancestors().nth(1).expect("test root")).ok();
     }
 }

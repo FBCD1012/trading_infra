@@ -9,7 +9,10 @@ use reqwest::Client;
 use serde::Serialize;
 use serde_json::json;
 
-use crate::types::{LiquidityReadinessDiagnostics, MarketDecision};
+use crate::{
+    event_contract::{SETTLEMENT_HORIZON_MINUTES, STANDARD_WIN_R},
+    types::{LiquidityReadinessDiagnostics, MarketDecision},
+};
 
 pub fn format_alert(decision: &MarketDecision) -> String {
     if let Some(alpha) = decision.alpha_decision.as_ref() {
@@ -35,13 +38,12 @@ pub fn format_alert(decision: &MarketDecision) -> String {
             .as_ref()
             .map(|plan| {
                 format!(
-                    "\n入场: {:.2}\n开仓区: {:.2}-{:.2}\n止损: {:.2}\n目标: {:.2}\n持有: {}m",
+                    "\n入场参考: {:.2}\n观察区: {:.2}-{:.2}\n固定结算: {}m\n收益: WIN +{:.1}R / LOSS -1.0R",
                     plan.entry_price,
                     plan.entry_zone_low,
                     plan.entry_zone_high,
-                    plan.stop_loss,
-                    plan.take_profit,
-                    plan.max_hold_minutes
+                    SETTLEMENT_HORIZON_MINUTES,
+                    STANDARD_WIN_R,
                 )
             })
             .unwrap_or_default();
@@ -51,12 +53,13 @@ pub fn format_alert(decision: &MarketDecision) -> String {
             alpha.blockers.join("；")
         };
         return format!(
-            "BTCUSDT Alpha\n\n方向: {:?}\n规则: {}\n质量: {}({}/100)\n期望: {:+.3}R\n数据健康: {:?}\n盘口确认: {}\n执行: false\n卡点: {}{}",
+            "BTCUSDT Alpha\n\n方向: {:?}\n规则: {}\n参考等级: {}\n研究排序: {}/100\n参考先验EV: {:+.3}R\n参考胜率: {:.1}%\n数据健康: {:?}\n盘口确认: {}\n执行: false\n卡点: {}{}",
             alpha.signal.direction,
             alpha.signal.rule_label,
             alpha.signal.expectancy_grade.label(),
             alpha.signal.score,
             alpha.signal.expectancy_r,
+            alpha.signal.win_rate * 100.0,
             decision.data_health,
             liquidity,
             blockers,
@@ -198,6 +201,8 @@ mod tests {
             reasons: vec!["fakeout rate is high".into()],
             alpha_decision: None,
             alpha_candidates: Vec::new(),
+            alpha_window_event: None,
+            alpha_triggered_now: Vec::new(),
             market_structure_context: None,
             liquidity_context: None,
             features: FeatureSnapshot::default(),
@@ -227,6 +232,8 @@ mod tests {
             reasons: vec![],
             alpha_decision: None,
             alpha_candidates: Vec::new(),
+            alpha_window_event: None,
+            alpha_triggered_now: Vec::new(),
             market_structure_context: Some(crate::market_structure::MarketStructureContext {
                 setup_type: crate::market_structure::SetupType::LowerSweepFailureLong,
                 phase: crate::market_structure::MarketStructurePhase::EntryWindowOpen,

@@ -1,6 +1,9 @@
-use crate::types::MarketDirection;
+use crate::{event_contract::EventContractPayoff, types::MarketDirection};
 
 use super::{rule::AlphaRuleConfig, types::AlphaRuleId};
+
+pub const REFERENCE_EXPECTANCY_SOURCE: &str = "reference-prior-fixed-payoff-v2";
+pub const LEGACY_EXPECTANCY_SOURCE: &str = "legacy-heuristic-v0";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AlphaRuleMetadata {
@@ -9,7 +12,6 @@ pub struct AlphaRuleMetadata {
     pub direction: MarketDirection,
     pub default_config: AlphaRuleConfig,
     pub baseline_win_rate: f64,
-    pub baseline_expectancy_r: f64,
 }
 
 impl AlphaRuleMetadata {
@@ -25,121 +27,106 @@ pub fn alpha_rule_metadata(rule_id: AlphaRuleId) -> AlphaRuleMetadata {
             id: rule_id,
             label: rule_id.label(),
             direction: MarketDirection::Long,
-            default_config: AlphaRuleConfig::new(10.0, 10),
+            default_config: AlphaRuleConfig::new(),
             baseline_win_rate: 0.620,
-            baseline_expectancy_r: 0.116,
         },
         AlphaRuleId::E3rLongPbConfirm => AlphaRuleMetadata {
             id: rule_id,
             label: rule_id.label(),
             direction: MarketDirection::Long,
-            default_config: AlphaRuleConfig::new(12.0, 10),
+            default_config: AlphaRuleConfig::new(),
             baseline_win_rate: 0.800,
-            baseline_expectancy_r: 0.590,
         },
         AlphaRuleId::E3rShort => AlphaRuleMetadata {
             id: rule_id,
             label: rule_id.label(),
             direction: MarketDirection::Short,
-            default_config: AlphaRuleConfig::new(10.0, 10),
+            default_config: AlphaRuleConfig::new(),
             baseline_win_rate: 0.620,
-            baseline_expectancy_r: 0.116,
         },
         AlphaRuleId::E3rShortPbConfirm => AlphaRuleMetadata {
             id: rule_id,
             label: rule_id.label(),
             direction: MarketDirection::Short,
-            default_config: AlphaRuleConfig::new(10.0, 10),
+            default_config: AlphaRuleConfig::new(),
             baseline_win_rate: 0.870,
-            baseline_expectancy_r: 0.565,
         },
         AlphaRuleId::R2lHqPbDeep => AlphaRuleMetadata {
             id: rule_id,
             label: rule_id.label(),
             direction: MarketDirection::Long,
-            default_config: AlphaRuleConfig::new(13.0, 10),
+            default_config: AlphaRuleConfig::new(),
             baseline_win_rate: 0.714,
-            baseline_expectancy_r: 0.297,
         },
         AlphaRuleId::R2lHqPbDeepConfirm => AlphaRuleMetadata {
             id: rule_id,
             label: rule_id.label(),
             direction: MarketDirection::Long,
-            default_config: AlphaRuleConfig::new(13.0, 10),
+            default_config: AlphaRuleConfig::new(),
             baseline_win_rate: 0.667,
-            baseline_expectancy_r: 0.279,
         },
         AlphaRuleId::R2lHqStUpper => AlphaRuleMetadata {
             id: rule_id,
             label: rule_id.label(),
             direction: MarketDirection::Long,
-            default_config: AlphaRuleConfig::new(13.0, 15),
+            default_config: AlphaRuleConfig::new(),
             baseline_win_rate: 0.682,
-            baseline_expectancy_r: 0.288,
         },
         AlphaRuleId::R2lPbDeep => AlphaRuleMetadata {
             id: rule_id,
             label: rule_id.label(),
             direction: MarketDirection::Long,
-            default_config: AlphaRuleConfig::new(12.0, 10),
+            default_config: AlphaRuleConfig::new(),
             baseline_win_rate: 0.688,
-            baseline_expectancy_r: 0.239,
         },
         AlphaRuleId::R2lStFar => AlphaRuleMetadata {
             id: rule_id,
             label: rule_id.label(),
             direction: MarketDirection::Long,
-            default_config: AlphaRuleConfig::new(13.0, 10),
+            default_config: AlphaRuleConfig::new(),
             baseline_win_rate: 0.693,
-            baseline_expectancy_r: 0.248,
         },
         AlphaRuleId::MsrRevLong => AlphaRuleMetadata {
             id: rule_id,
             label: rule_id.label(),
             direction: MarketDirection::Long,
-            default_config: AlphaRuleConfig::new(10.0, 10),
+            default_config: AlphaRuleConfig::new(),
             baseline_win_rate: 0.635,
-            baseline_expectancy_r: 0.143,
         },
         AlphaRuleId::R2sHq => AlphaRuleMetadata {
             id: rule_id,
             label: rule_id.label(),
             direction: MarketDirection::Short,
-            default_config: AlphaRuleConfig::new(8.0, 10),
+            default_config: AlphaRuleConfig::new(),
             baseline_win_rate: 0.650,
-            baseline_expectancy_r: 0.220,
         },
         AlphaRuleId::R2sStFar => AlphaRuleMetadata {
             id: rule_id,
             label: rule_id.label(),
             direction: MarketDirection::Short,
-            default_config: AlphaRuleConfig::new(8.0, 10),
+            default_config: AlphaRuleConfig::new(),
             baseline_win_rate: 0.667,
-            baseline_expectancy_r: 0.220,
         },
         AlphaRuleId::S2cShortOiDepthCvd => AlphaRuleMetadata {
             id: rule_id,
             label: rule_id.label(),
             direction: MarketDirection::Short,
-            default_config: AlphaRuleConfig::new(20.0, 10),
+            default_config: AlphaRuleConfig::new(),
             baseline_win_rate: 0.8125,
-            baseline_expectancy_r: 0.4625,
         },
         AlphaRuleId::SseLongCont => AlphaRuleMetadata {
             id: rule_id,
             label: rule_id.label(),
             direction: MarketDirection::Long,
-            default_config: AlphaRuleConfig::new(10.0, 10),
+            default_config: AlphaRuleConfig::new(),
             baseline_win_rate: 0.4579,
-            baseline_expectancy_r: -0.176,
         },
         AlphaRuleId::SseShortBreak => AlphaRuleMetadata {
             id: rule_id,
             label: rule_id.label(),
             direction: MarketDirection::Short,
-            default_config: AlphaRuleConfig::new(10.0, 10),
+            default_config: AlphaRuleConfig::new(),
             baseline_win_rate: 0.5398,
-            baseline_expectancy_r: -0.028,
         },
     }
 }
@@ -150,7 +137,10 @@ pub fn default_rule_config(rule_id: AlphaRuleId) -> AlphaRuleConfig {
 
 pub fn baseline_expectancy(rule_id: AlphaRuleId) -> (f64, f64) {
     let metadata = alpha_rule_metadata(rule_id);
-    (metadata.baseline_win_rate, metadata.baseline_expectancy_r)
+    (
+        metadata.baseline_win_rate,
+        EventContractPayoff::standard().expectancy_r(metadata.baseline_win_rate),
+    )
 }
 
 #[cfg(test)]
@@ -163,17 +153,9 @@ mod tests {
             let metadata = alpha_rule_metadata(rule_id);
             assert_eq!(metadata.id, rule_id);
             assert_eq!(metadata.label, rule_id.label());
-            assert!(metadata.default_config.risk_bps > 0.0);
-            assert!(metadata.default_config.max_hold_minutes > 0);
+            assert!(metadata.default_config.min_liquidity_score > 0);
             assert!(metadata.baseline_win_rate > 0.0);
-            if matches!(
-                rule_id,
-                AlphaRuleId::SseLongCont | AlphaRuleId::SseShortBreak
-            ) {
-                assert!(metadata.baseline_expectancy_r.is_finite());
-            } else {
-                assert!(metadata.baseline_expectancy_r > 0.0);
-            }
+            assert!(baseline_expectancy(rule_id).1.is_finite());
         }
     }
 
@@ -182,10 +164,24 @@ mod tests {
         let hq = alpha_rule_metadata(AlphaRuleId::R2sHq);
         let st_far = alpha_rule_metadata(AlphaRuleId::R2sStFar);
 
-        assert_eq!(hq.default_config.max_hold_minutes, 10);
-        assert_eq!(st_far.default_config.risk_bps, 8.0);
-        assert_eq!(st_far.default_config.max_hold_minutes, 10);
+        assert_eq!(hq.default_config.min_liquidity_score, 60);
+        assert_eq!(st_far.default_config.min_liquidity_score, 60);
         assert_eq!(st_far.baseline_win_rate, 0.667);
-        assert_eq!(st_far.baseline_expectancy_r, 0.220);
+        assert!((baseline_expectancy(AlphaRuleId::R2sStFar).1 - 0.2006).abs() < 1e-12);
+    }
+
+    #[test]
+    fn every_baseline_expectancy_matches_the_fixed_event_payoff() {
+        let payoff = crate::event_contract::EventContractPayoff::standard();
+
+        for rule_id in AlphaRuleId::default_order() {
+            let (win_rate, expectancy_r) = baseline_expectancy(rule_id);
+            let expected = payoff.expectancy_r(win_rate);
+            assert!(
+                (expectancy_r - expected).abs() < 1e-12,
+                "{} expectancy mismatch: win_rate={win_rate:.4} expected={expected:+.4} actual={expectancy_r:+.4}",
+                rule_id.label()
+            );
+        }
     }
 }

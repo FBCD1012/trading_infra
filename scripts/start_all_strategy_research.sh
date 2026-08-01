@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 source scripts/lib/terminal_ui.sh
+source scripts/lib/process_tree.sh
 
 CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
 BIND_ADDR="${BIND_ADDR:-127.0.0.1:8787}"
@@ -27,22 +28,38 @@ is_running() {
 
 stop_child() {
   local pid="$1"
-  if is_running "$pid"; then
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-  fi
+  stop_process_tree "$pid" 2>/dev/null
+}
+
+start_micro_watcher() {
+  CONFIG_PATH="$CONFIG_PATH" \
+  HEALTH_URL="$HEALTH_URL" \
+  WINDOW_HOURS=2 \
+  SLOT_HOURS=2 \
+  OFFSET_MAX_MINUTES=0 \
+  SETTLEMENT_DELAY_SEC=600 \
+  MIN_SAMPLES="$MICRO_MIN_SAMPLES" \
+  RUN_ONCE=0 \
+  POLY_TWO_LEG_REPORT_ENABLED=1 \
+  STATE_FILE="${SESSION_DIR}/microstructure_forward.state" \
+    bash scripts/watch_microstructure_edge.sh &
+  MICRO_WATCH_PID=$!
 }
 
 cleanup() {
-  local status=$?
-  trap - EXIT INT TERM
-  stop_child "$ALPHA_WATCH_PID"
-  stop_child "$MICRO_WATCH_PID"
+  local status="${1:-$?}"
+  begin_process_cleanup
+  # Stop the supervisor first so it cannot restart the runtime while watcher
+  # cleanup is still in progress.
   stop_child "$SUPERVISOR_PID"
+  stop_child "$MICRO_WATCH_PID"
+  stop_child "$ALPHA_WATCH_PID"
   exit "$status"
 }
 
-trap cleanup EXIT INT TERM
+trap 'cleanup $?' EXIT
+trap 'cleanup 130' INT
+trap 'cleanup 143' TERM
 mkdir -p "$SESSION_DIR"
 
 listener_pid() {
@@ -61,6 +78,10 @@ ui_panel "DISCOVERY + FROZEN VALIDATION" research \
   "Discovery   continues searching on each completed 2h window" \
   "Frozen      immutable candidates use post-freeze samples only" \
   "Promotion   reports only | Paper/Live unchanged"
+ui_panel "POLY 2x5M + BINANCE 10M" research \
+  "Poly        C1/C2 exact clocks | M0/M3/M5/M8 as-of" \
+  "Models      Markov path + independent Binance fair + Bayesian fusion" \
+  "Safety      fixed +0.8/-1 | Research-only | manual promotion"
 
 CONFIG_PATH="$CONFIG_PATH" BIND_ADDR="$BIND_ADDR" STATUS_FILE="$SUPERVISOR_STATUS_FILE" \
   bash scripts/start_research_supervised.sh --config "$CONFIG_PATH" --bind "$BIND_ADDR" &
@@ -93,29 +114,15 @@ CONFIG_PATH="$CONFIG_PATH" \
 LIVE=1 \
 SELECTED_ONLY=0 \
 EXECUTION_ALLOWED_ONLY=0 \
-HORIZON_SEC=600 \
-PAYOUT_R=0.8 \
 MIN_SAMPLES="$ALPHA_MIN_SAMPLES" \
 POLL_SEC=60 \
 REPORT_INTERVAL_SEC=600 \
   bash scripts/test_alpha_strategies.sh &
 ALPHA_WATCH_PID=$!
 
-CONFIG_PATH="$CONFIG_PATH" \
-HEALTH_URL="$HEALTH_URL" \
-WINDOW_HOURS=2 \
-SLOT_HOURS=2 \
-OFFSET_MAX_MINUTES=0 \
-SETTLEMENT_DELAY_SEC=600 \
-HORIZON_SEC=600 \
-PAYOUT_R=0.8 \
-MIN_SAMPLES="$MICRO_MIN_SAMPLES" \
-RUN_ONCE=0 \
-STATE_FILE="${SESSION_DIR}/microstructure_forward.state" \
-  bash scripts/watch_microstructure_edge.sh &
-MICRO_WATCH_PID=$!
+start_micro_watcher
 
-ui_status ready "持续分析已启动 | Alpha收益=${ALPHA_WATCH_PID} | 盘口规律=${MICRO_WATCH_PID}"
+ui_status ready "持续分析已启动 | Alpha收益=${ALPHA_WATCH_PID} | 盘口/两腿概率=${MICRO_WATCH_PID}"
 ui_status info "按 Ctrl-C 停止本次会话；运行数据和报告继续按配置压缩轮转"
 
 while true; do
@@ -129,9 +136,12 @@ while true; do
     exit $?
   fi
   if ! is_running "$MICRO_WATCH_PID"; then
-    echo "[错误] 盘口规律分析器已退出" >&2
-    wait "$MICRO_WATCH_PID"
-    exit $?
+    watcher_status=0
+    wait "$MICRO_WATCH_PID" || watcher_status=$?
+    ui_status warn "盘口/融合报告 watcher 异常退出 status=${watcher_status} | Discovery 主服务继续"
+    sleep 5
+    start_micro_watcher
+    ui_status ready "盘口/融合报告 watcher 已重启 | pid=${MICRO_WATCH_PID}"
   fi
   sleep 5
 done

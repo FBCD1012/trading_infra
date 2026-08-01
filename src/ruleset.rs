@@ -5,13 +5,14 @@ use serde::Serialize;
 use crate::{
     alpha::AlphaRuleId,
     backtest::{BacktestOutcome, BacktestReport, BacktestSignalResult},
+    event_contract::{
+        EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_MINUTES, STANDARD_WIN_R,
+    },
     types::{KlineStructureSetup, MarketDirection, MarketGrade, WavePattern},
 };
 
 #[derive(Debug, Clone)]
 pub struct RulesetConfig {
-    pub horizons_minutes: Vec<usize>,
-    pub payout_odds: f64,
     pub min_samples: usize,
     pub min_win_rate: f64,
     pub min_payout_expectancy: f64,
@@ -20,8 +21,6 @@ pub struct RulesetConfig {
 impl Default for RulesetConfig {
     fn default() -> Self {
         Self {
-            horizons_minutes: vec![5, 8, 10],
-            payout_odds: 0.8,
             min_samples: 50,
             min_win_rate: 0.65,
             min_payout_expectancy: 0.0,
@@ -77,7 +76,7 @@ struct RuleAccumulator {
 }
 
 pub fn validate_rulesets(report: &BacktestReport, config: RulesetConfig) -> RulesetReport {
-    let horizons = normalized_horizons(config.horizons_minutes.clone());
+    let horizons = vec![SETTLEMENT_HORIZON_MINUTES];
     let mut summaries = Vec::new();
     for rule in candidate_rules() {
         for horizon in &horizons {
@@ -92,7 +91,7 @@ pub fn validate_rulesets(report: &BacktestReport, config: RulesetConfig) -> Rule
                     .iter()
                     .find(|outcome| outcome.horizon_minutes == *horizon)
                 {
-                    acc.push(outcome, config.payout_odds);
+                    acc.push(outcome);
                 }
             }
             if acc.samples == 0 {
@@ -111,7 +110,7 @@ pub fn validate_rulesets(report: &BacktestReport, config: RulesetConfig) -> Rule
 
     RulesetReport {
         horizons_minutes: horizons,
-        payout_odds: config.payout_odds,
+        payout_odds: STANDARD_WIN_R,
         total_signals: report.total_signals,
         summaries,
     }
@@ -411,17 +410,6 @@ fn rule_us_lower_reclaim_high_quality_long(signal: &BacktestSignalResult) -> boo
         && signal.consecutive_direction_scans >= 2
 }
 
-fn normalized_horizons(mut horizons: Vec<usize>) -> Vec<usize> {
-    horizons.retain(|horizon| *horizon > 0);
-    horizons.sort_unstable();
-    horizons.dedup();
-    if horizons.is_empty() {
-        vec![5, 8, 10]
-    } else {
-        horizons
-    }
-}
-
 fn recommendation_rank(recommendation: RulesetRecommendation) -> u8 {
     match recommendation {
         RulesetRecommendation::Keep => 0,
@@ -432,13 +420,13 @@ fn recommendation_rank(recommendation: RulesetRecommendation) -> u8 {
 }
 
 impl RuleAccumulator {
-    fn push(&mut self, outcome: &BacktestOutcome, payout_odds: f64) {
+    fn push(&mut self, outcome: &BacktestOutcome) {
         self.samples += 1;
         if outcome.directional_win {
             self.wins += 1;
-            self.payout_sum += payout_odds;
+            self.payout_sum += EventContractPayoff::standard().realized_r(EventOutcome::Win);
         } else {
-            self.payout_sum -= 1.0;
+            self.payout_sum += EventContractPayoff::standard().realized_r(EventOutcome::Loss);
         }
         self.terminal_sum += outcome.terminal_return_bps;
         self.favorable_sum += outcome.max_favorable_bps;
