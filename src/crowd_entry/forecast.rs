@@ -195,6 +195,7 @@ pub enum ForecastBookUpdate {
 #[derive(Debug, Default)]
 pub struct ForecastBook {
     records: HashMap<ForecastId, ForecastRecord>,
+    registered_by_zone: HashMap<ZoneId, ForecastId>,
     registration_count: usize,
 }
 
@@ -204,6 +205,12 @@ impl ForecastBook {
         draft: ForecastDraft,
         assessment: &IntentAssessment,
     ) -> ForecastBookUpdate {
+        if let Some(forecast_id) = self.registered_by_zone.get(&draft.zone_id).cloned() {
+            let direction = observed_direction(assessment);
+            let directional = directional_draft(&draft, assessment.scores, direction);
+            self.update_registered_from_draft(&forecast_id, directional);
+            return ForecastBookUpdate::PathUpdated { forecast_id };
+        }
         match assessment.disposition {
             IntentDisposition::Conflict => {
                 let mut forecast_ids = Vec::with_capacity(2);
@@ -243,7 +250,7 @@ impl ForecastBook {
                     .get(&forecast_id)
                     .is_some_and(|record| record.registered.is_some())
                 {
-                    self.update_registered_from_draft(directional);
+                    self.update_registered_from_draft(&forecast_id, directional);
                     ForecastBookUpdate::PathUpdated { forecast_id }
                 } else {
                     self.upsert_without_registration(directional, ForecastState::Watching);
@@ -300,7 +307,7 @@ impl ForecastBook {
             .get(&forecast_id)
             .is_some_and(|record| record.registered.is_some())
         {
-            self.update_registered_from_draft(draft);
+            self.update_registered_from_draft(&forecast_id, draft);
             return ForecastBookUpdate::PathUpdated { forecast_id };
         }
 
@@ -313,7 +320,7 @@ impl ForecastBook {
         let scores = draft.scores;
         let observed_at_ms = draft.signal_ts_ms;
         self.records.insert(
-            forecast_id,
+            forecast_id.clone(),
             ForecastRecord {
                 state: ForecastState::Registered,
                 latest_draft: draft,
@@ -325,6 +332,8 @@ impl ForecastBook {
                 registered: Some(registered.clone()),
             },
         );
+        self.registered_by_zone
+            .insert(registered.draft.zone_id.clone(), forecast_id);
         self.registration_count += 1;
         ForecastBookUpdate::Registered(registered)
     }
@@ -359,8 +368,13 @@ impl ForecastBook {
         }
     }
 
-    fn update_registered_from_draft(&mut self, draft: ForecastDraft) {
-        let Some(record) = self.records.get_mut(&draft.forecast_id) else {
+    fn update_registered_from_draft(
+        &mut self,
+        forecast_id: &ForecastId,
+        mut draft: ForecastDraft,
+    ) {
+        draft.forecast_id = forecast_id.clone();
+        let Some(record) = self.records.get_mut(forecast_id) else {
             return;
         };
         let observed_price = draft.entry_price;
@@ -371,6 +385,20 @@ impl ForecastBook {
         });
         record.latest_draft = draft;
         update_registered_extrema(record, observed_price);
+    }
+}
+
+fn observed_direction(assessment: &IntentAssessment) -> ForecastDirection {
+    match assessment.disposition {
+        IntentDisposition::Long => ForecastDirection::Long,
+        IntentDisposition::Short => ForecastDirection::Short,
+        IntentDisposition::Conflict | IntentDisposition::None => {
+            if assessment.scores.short > assessment.scores.long {
+                ForecastDirection::Short
+            } else {
+                ForecastDirection::Long
+            }
+        }
     }
 }
 
@@ -498,6 +526,42 @@ mod tests {
         ));
 
         assert_eq!(book.registration_count(), 1);
+    }
+
+    #[test]
+    fn direction_reversal_updates_path_without_second_registration() {
+        let mut book = ForecastBook::default();
+        let initial = draft(100_000.0, 80, 10, 100_000.0);
+        let frozen_id = initial.forecast_id.clone();
+        assert!(matches!(
+            book.observe(
+                initial.clone(),
+                &assessment(80, 10, IntentDisposition::Long)
+            ),
+            ForecastBookUpdate::Registered(_)
+        ));
+
+        let mut reversal = draft(100_000.0, 35, 95, 99_950.0);
+        reversal.signal_ts_ms += 1_500;
+        let update = book.observe(
+            reversal,
+            &assessment(35, 95, IntentDisposition::Short),
+        );
+
+        assert_eq!(
+            update,
+            ForecastBookUpdate::PathUpdated {
+                forecast_id: frozen_id.clone()
+            }
+        );
+        assert_eq!(book.registration_count(), 1);
+        assert_eq!(book.len(), 1);
+        let record = book.get(&frozen_id).expect("frozen zone record");
+        assert_eq!(
+            record.registered.as_ref().unwrap().draft.direction,
+            ForecastDirection::Long
+        );
+        assert_eq!(record.latest_draft.direction, ForecastDirection::Short);
     }
 
     #[test]
