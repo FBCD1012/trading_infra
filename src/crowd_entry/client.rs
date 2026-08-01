@@ -90,6 +90,26 @@ impl CrowdEntryLiquidityClient {
         Ok(health)
     }
 
+    pub async fn wait_until_healthy(
+        &self,
+        retry_interval: Duration,
+    ) -> anyhow::Result<LiquidityServiceHealthV1> {
+        let mut last_diagnostic = None;
+        loop {
+            match self.require_healthy().await {
+                Ok(health) => return Ok(health),
+                Err(error) => {
+                    let diagnostic = format!("{error:#}");
+                    if last_diagnostic.as_deref() != Some(diagnostic.as_str()) {
+                        eprintln!("[crowd-entry][waiting] {diagnostic}");
+                        last_diagnostic = Some(diagnostic);
+                    }
+                }
+            }
+            tokio::time::sleep(retry_interval).await;
+        }
+    }
+
     pub async fn fetch_snapshot(&self) -> anyhow::Result<LiquidityApiSnapshotV1> {
         let response = tokio::time::timeout(
             REQUEST_TIMEOUT,
@@ -222,9 +242,12 @@ pub fn classify_open_interest(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
     };
 
     use axum::{Json, Router, routing::get};
@@ -313,6 +336,38 @@ mod tests {
             .await
             .expect_err("degraded liquidity must block startup");
         assert!(error.to_string().contains("not execution ready"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn startup_waits_for_transiently_missing_feeds_instead_of_exiting() {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let request_counter = Arc::clone(&requests);
+        let app = Router::new().route(
+            "/v1/liquidity/health",
+            get(move || {
+                let request_counter = Arc::clone(&request_counter);
+                async move {
+                    let attempt = request_counter.fetch_add(1, Ordering::SeqCst);
+                    Json(health(attempt >= 2))
+                }
+            }),
+        );
+        let (base, server) = serve(app).await;
+        let client =
+            CrowdEntryLiquidityClient::new(format!("{base}/v1/liquidity/snapshot")).unwrap();
+
+        let ready = tokio::time::timeout(
+            Duration::from_secs(1),
+            client.wait_until_healthy(Duration::from_millis(5)),
+        )
+        .await
+        .expect("startup readiness wait should finish")
+        .expect("transiently degraded liquidity should recover");
+
+        assert!(ready.high_confidence_ready);
+        assert!(ready.latest_execution_grade);
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
         server.abort();
     }
 

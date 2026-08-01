@@ -54,7 +54,14 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     );
     let layout = CrowdEntryOutputLayout::resolve(&output_dir, &config)?;
     let client = CrowdEntryLiquidityClient::new(&liquidity_url)?;
-    let health = client.require_healthy().await?;
+    let health = tokio::select! {
+        result = client.wait_until_healthy(Duration::from_millis(500)) => result?,
+        signal = tokio::signal::ctrl_c() => {
+            signal.context("failed to listen for Ctrl-C")?;
+            println!("[crowd-entry][exit] first Ctrl-C received while waiting for liquidity");
+            return Ok(());
+        }
+    };
     let recorder = ForecastRecorder::open(&layout.forecasts_csv)?;
     let settlement = CrowdEntrySettlementRuntime::open(
         &layout.settlement_database,
