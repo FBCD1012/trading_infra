@@ -37,6 +37,7 @@ fn trade(id: i64, event_ts_ms: i64, price: f64) -> SettlementTrade {
         event_ts_ms,
         price,
         source: "AggTradeLast".into(),
+        aggressive_buy: None,
     }
 }
 

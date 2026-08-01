@@ -447,6 +447,7 @@ fn adapter_evidence(
         price,
         lag_ms: actual_ts_ms - 600_000,
         timely,
+        aggressive_buy: None,
         high_price: Some(high_price),
         high_ts_ms: Some(actual_ts_ms),
         low_price: Some(low_price),

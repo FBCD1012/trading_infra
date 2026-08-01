@@ -32,6 +32,7 @@ fn set_mode(config: &mut Config, lane: SettlementLane, mode: SettlementLaneMode)
         SettlementLane::AlphaContext => config.settlement.lanes.alpha_context = mode,
         SettlementLane::AlphaPaper => config.settlement.lanes.alpha_paper = mode,
         SettlementLane::Microstructure => config.settlement.lanes.microstructure = mode,
+        SettlementLane::CrowdEntryForecast => config.settlement.lanes.crowd_entry_forecast = mode,
     }
 }
 

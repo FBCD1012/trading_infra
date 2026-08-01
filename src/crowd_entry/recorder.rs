@@ -204,7 +204,7 @@ fn collect_configured_paths(
     }
 }
 
-fn normalize_path(path: &Path) -> anyhow::Result<PathBuf> {
+pub(crate) fn normalize_path(path: &Path) -> anyhow::Result<PathBuf> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {

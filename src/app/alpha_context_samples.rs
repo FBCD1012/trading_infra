@@ -866,6 +866,7 @@ mod tests {
             price,
             lag_ms: actual_ts_ms.saturating_sub(601_000),
             timely,
+            aggressive_buy: None,
             high_price: Some(high_price),
             high_ts_ms: Some(300_000),
             low_price: Some(low_price),

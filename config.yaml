@@ -192,6 +192,7 @@ settlement:
     alpha_context: kernel
     alpha_paper: kernel
     microstructure: kernel
+    crowd_entry_forecast: kernel
 microstructure_samples:
   enabled: true
   interval_secs: 5

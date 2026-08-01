@@ -994,6 +994,7 @@ mod tests {
             price,
             lag_ms: actual_ts_ms - 600_000,
             timely,
+            aggressive_buy: None,
             high_price,
             high_ts_ms: high_price.map(|_| actual_ts_ms),
             low_price,

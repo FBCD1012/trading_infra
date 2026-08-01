@@ -9,16 +9,18 @@ pub enum SettlementLane {
     AlphaContext,
     AlphaPaper,
     Microstructure,
+    CrowdEntryForecast,
 }
 
 impl SettlementLane {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::TenMinutePricing,
         Self::PolyTwoLeg,
         Self::CrossMarketProbability,
         Self::AlphaContext,
         Self::AlphaPaper,
         Self::Microstructure,
+        Self::CrowdEntryForecast,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -29,6 +31,7 @@ impl SettlementLane {
             Self::AlphaContext => "alpha_context",
             Self::AlphaPaper => "alpha_paper",
             Self::Microstructure => "microstructure",
+            Self::CrowdEntryForecast => "crowd_entry_forecast",
         }
     }
 
@@ -40,6 +43,7 @@ impl SettlementLane {
             "alpha_context" => Ok(Self::AlphaContext),
             "alpha_paper" => Ok(Self::AlphaPaper),
             "microstructure" => Ok(Self::Microstructure),
+            "crowd_entry_forecast" => Ok(Self::CrowdEntryForecast),
             _ => anyhow::bail!("unknown settlement lane `{value}`"),
         }
     }
@@ -68,6 +72,8 @@ pub struct SettlementLaneModes {
     pub alpha_paper: SettlementLaneMode,
     #[serde(default)]
     pub microstructure: SettlementLaneMode,
+    #[serde(default)]
+    pub crowd_entry_forecast: SettlementLaneMode,
 }
 
 impl SettlementLaneModes {
@@ -79,6 +85,7 @@ impl SettlementLaneModes {
             SettlementLane::AlphaContext => self.alpha_context,
             SettlementLane::AlphaPaper => self.alpha_paper,
             SettlementLane::Microstructure => self.microstructure,
+            SettlementLane::CrowdEntryForecast => self.crowd_entry_forecast,
         }
     }
 }

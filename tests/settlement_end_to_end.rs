@@ -146,24 +146,28 @@ fn trades() -> Vec<SettlementTrade> {
             event_ts_ms: TARGET_MS + 3,
             price: 103.0,
             source: "AggTradeLast".into(),
+            aggressive_buy: None,
         },
         SettlementTrade {
             aggregate_trade_id: 10,
             event_ts_ms: TARGET_MS + 1,
             price: 101.0,
             source: "AggTradeLast".into(),
+            aggressive_buy: None,
         },
         SettlementTrade {
             aggregate_trade_id: 10,
             event_ts_ms: TARGET_MS + 1,
             price: 101.0,
             source: "AggTradeLast".into(),
+            aggressive_buy: None,
         },
         SettlementTrade {
             aggregate_trade_id: 9,
             event_ts_ms: TARGET_MS + 1,
             price: 100.5,
             source: "AggTradeLast".into(),
+            aggressive_buy: None,
         },
     ]
 }
@@ -222,7 +226,7 @@ fn expected_rows() -> Vec<AcceptanceRow> {
 }
 
 #[test]
-fn six_lanes_preserve_compatibility_across_shadow_kernel_restarts_and_replays() {
+fn all_lanes_preserve_compatibility_across_shadow_kernel_restarts_and_replays() {
     let expected = expected_rows();
 
     let shadow_path = database_path("shadow");
@@ -238,7 +242,10 @@ fn six_lanes_preserve_compatibility_across_shadow_kernel_restarts_and_replays() 
     let shadow_report = shadow_dispatcher
         .dispatch_due_report(TARGET_MS + 10)
         .unwrap();
-    assert_eq!(shadow_report.acknowledged_results.len(), 6);
+    assert_eq!(
+        shadow_report.acknowledged_results.len(),
+        SettlementLane::ALL.len()
+    );
     for legacy in &expected {
         let stored = shadow_report
             .acknowledged_results
@@ -291,7 +298,10 @@ fn six_lanes_preserve_compatibility_across_shadow_kernel_restarts_and_replays() 
     let acknowledged = restarted_dispatcher
         .dispatch_due_report(TARGET_MS + 20)
         .unwrap();
-    assert_eq!(acknowledged.acknowledged_results.len(), 6);
+    assert_eq!(
+        acknowledged.acknowledged_results.len(),
+        SettlementLane::ALL.len()
+    );
 
     let mut rows = kernel_sink.lock().unwrap().clone();
     rows.sort_by_key(|row| row.lane.as_str());
@@ -307,7 +317,7 @@ fn six_lanes_preserve_compatibility_across_shadow_kernel_restarts_and_replays() 
             .map(|row| row.compatibility.settlement_id.clone())
             .collect::<HashSet<_>>()
             .len(),
-        6
+        SettlementLane::ALL.len()
     );
 
     let mut replay_kernel =
@@ -320,7 +330,7 @@ fn six_lanes_preserve_compatibility_across_shadow_kernel_restarts_and_replays() 
             .acknowledged_results
             .is_empty()
     );
-    assert_eq!(kernel_sink.lock().unwrap().len(), 6);
+    assert_eq!(kernel_sink.lock().unwrap().len(), SettlementLane::ALL.len());
 
     for lane in SettlementLane::ALL {
         let trace = load_trace(restarted_dispatcher.store(), settlement_id(lane).as_str()).unwrap();

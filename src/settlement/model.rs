@@ -170,6 +170,8 @@ pub struct SettlementTrade {
     pub event_ts_ms: i64,
     pub price: f64,
     pub source: String,
+    #[serde(default)]
+    pub aggressive_buy: Option<bool>,
 }
 
 impl SettlementTrade {
@@ -198,6 +200,8 @@ pub struct SettlementEvidence {
     pub price: f64,
     pub lag_ms: i64,
     pub timely: bool,
+    #[serde(default)]
+    pub aggressive_buy: Option<bool>,
     pub high_price: Option<f64>,
     pub high_ts_ms: Option<i64>,
     pub low_price: Option<f64>,

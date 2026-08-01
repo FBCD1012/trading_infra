@@ -257,6 +257,7 @@ impl App {
                         event_ts_ms: trade.ts.timestamp_millis(),
                         price: trade.price,
                         source: "AggTradeLast".into(),
+                        aggressive_buy: Some(trade.aggressive_buy),
                     })
                 })
                 .collect::<Vec<_>>();

@@ -18,6 +18,14 @@ fn production_config_routes_every_settlement_lane_through_kernel() {
 }
 
 #[test]
+fn settlement_lane_round_trips_all_variants() {
+    for lane in SettlementLane::ALL {
+        assert_eq!(SettlementLane::parse(lane.as_str()).unwrap(), lane);
+    }
+    assert!(SettlementLane::ALL.contains(&SettlementLane::CrowdEntryForecast));
+}
+
+#[test]
 fn default_scan_minutes_include_three_minute_checkpoint() {
     assert_eq!(Config::default().scan_minutes, vec![0, 3, 5, 8]);
 }

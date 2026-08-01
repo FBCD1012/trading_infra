@@ -57,6 +57,7 @@ fn invalid_tasks_and_trades_fail_closed() {
         event_ts_ms: 600_001,
         price: f64::NAN,
         source: "AggTradeLast".into(),
+        aggressive_buy: None,
     };
     assert!(
         trade.validate().is_err(),

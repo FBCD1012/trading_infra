@@ -6,7 +6,8 @@ pub mod client;
 pub mod features;
 pub mod forecast;
 pub mod intensity;
-pub(crate) mod recorder;
+pub mod recorder;
+pub mod settlement;
 pub mod zones;
 
 pub async fn run(

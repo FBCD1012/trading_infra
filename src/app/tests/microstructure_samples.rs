@@ -178,6 +178,7 @@ fn kernel_microstructure_horizons_restart_and_ack_independently_with_exact_rows(
                 event_ts_ms: actual_ts_ms,
                 price,
                 source: "AggTradeLast".into(),
+                aggressive_buy: None,
             }])
             .unwrap();
 
@@ -245,6 +246,7 @@ fn late_kernel_microstructure_horizon_is_acked_without_markout_row() {
             event_ts_ms: late_ts_ms,
             price: 101.0,
             source: "AggTradeLast".into(),
+            aggressive_buy: None,
         }])
         .unwrap();
 

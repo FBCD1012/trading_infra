@@ -77,6 +77,7 @@ fn completed_trace(label: &str) -> (PathBuf, SettlementId, String) {
             event_ts_ms: 600_001,
             price: 101.0,
             source: "AggTradeLast".into(),
+            aggressive_buy: None,
         }])
         .unwrap();
     drop(kernel);

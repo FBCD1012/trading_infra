@@ -49,6 +49,7 @@ fn resolved_database(label: &str, adapter_version: &str) -> (PathBuf, Settlement
             event_ts_ms: 600_001,
             price: 101.0,
             source: "AggTradeLast".into(),
+            aggressive_buy: None,
         }])
         .unwrap();
     drop(kernel);

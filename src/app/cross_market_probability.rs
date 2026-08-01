@@ -1234,6 +1234,7 @@ mod tests {
             price,
             lag_ms: actual_ts_ms.saturating_sub(601_000),
             timely,
+            aggressive_buy: None,
             high_price: None,
             high_ts_ms: None,
             low_price: None,

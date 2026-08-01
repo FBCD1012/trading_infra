@@ -802,6 +802,7 @@ fn resolve_due_task(
         price: trade.price,
         lag_ms,
         timely,
+        aggressive_buy: trade.aggressive_buy,
         high_price,
         high_ts_ms,
         low_price,

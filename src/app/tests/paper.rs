@@ -30,6 +30,7 @@ fn paper_evidence(
         price,
         lag_ms: actual_ts_ms.saturating_sub(target_ts_ms),
         timely,
+        aggressive_buy: None,
         high_price: Some(64_100.0),
         high_ts_ms: Some(signal_ts_ms + horizon_ms / 3),
         low_price: Some(63_900.0),
@@ -1005,6 +1006,7 @@ fn alpha_paper_settlement_records_mfe_mae_from_price_path() {
             .saturating_sub(kernel_sample.settle_due_ts)
             .max(0),
         timely: true,
+        aggressive_buy: None,
         high_price: Some(64_100.0),
         high_ts_ms: Some(adverse_ts),
         low_price: Some(63_900.0),
