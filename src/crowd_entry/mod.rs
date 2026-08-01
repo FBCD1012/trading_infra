@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use crate::config::Config;
 
+pub mod features;
 pub mod forecast;
+pub mod intensity;
 pub(crate) mod recorder;
 pub mod zones;
 
