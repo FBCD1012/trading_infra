@@ -43,8 +43,16 @@ struct RuntimeState {
     recorder: ForecastRecorder,
     settlement: CrowdEntrySettlementRuntime,
     forecasts: ForecastBook,
+    execution_grade: Option<bool>,
     previous_oi: Option<OpenInterestObservation>,
     latest_oi: Option<OpenInterestObservation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExecutionGradeTransition {
+    Unchanged,
+    Paused,
+    Resumed,
 }
 
 pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> anyhow::Result<()> {
@@ -86,6 +94,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         recorder,
         settlement,
         forecasts: ForecastBook::default(),
+        execution_grade: None,
         previous_oi: None,
         latest_oi: None,
     };
@@ -231,8 +240,17 @@ impl RuntimeState {
         self.settlement.observe_trades(trades)?;
         self.settlement.dispatch_due(observed_at_ms)?;
 
-        if !snapshot.snapshot.is_execution_grade {
-            println!("[crowd-entry][paused] snapshot is not execution grade");
+        let execution_grade = snapshot.snapshot.is_execution_grade;
+        match observe_execution_grade(&mut self.execution_grade, execution_grade) {
+            ExecutionGradeTransition::Paused => {
+                println!("[crowd-entry][paused] snapshot is not execution grade");
+            }
+            ExecutionGradeTransition::Resumed => {
+                println!("[crowd-entry][resumed] snapshot is execution grade");
+            }
+            ExecutionGradeTransition::Unchanged => {}
+        }
+        if !execution_grade {
             return Ok(());
         }
         let signal_ts_ms = snapshot.generated_at.timestamp_millis();
@@ -437,5 +455,48 @@ const fn confidence_label(confidence: DataConfidence) -> &'static str {
         DataConfidence::High => "high",
         DataConfidence::Medium => "medium",
         DataConfidence::Low => "low",
+    }
+}
+
+fn observe_execution_grade(previous: &mut Option<bool>, current: bool) -> ExecutionGradeTransition {
+    let transition = match (*previous, current) {
+        (Some(true), false) | (None, false) => ExecutionGradeTransition::Paused,
+        (Some(false), true) => ExecutionGradeTransition::Resumed,
+        (Some(false), false) | (Some(true), true) | (None, true) => {
+            ExecutionGradeTransition::Unchanged
+        }
+    };
+    *previous = Some(current);
+    transition
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ExecutionGradeTransition, observe_execution_grade};
+
+    #[test]
+    fn execution_grade_logging_only_changes_on_pause_and_resume() {
+        let mut previous = None;
+
+        assert_eq!(
+            observe_execution_grade(&mut previous, true),
+            ExecutionGradeTransition::Unchanged
+        );
+        assert_eq!(
+            observe_execution_grade(&mut previous, false),
+            ExecutionGradeTransition::Paused
+        );
+        assert_eq!(
+            observe_execution_grade(&mut previous, false),
+            ExecutionGradeTransition::Unchanged
+        );
+        assert_eq!(
+            observe_execution_grade(&mut previous, true),
+            ExecutionGradeTransition::Resumed
+        );
+        assert_eq!(
+            observe_execution_grade(&mut previous, true),
+            ExecutionGradeTransition::Unchanged
+        );
     }
 }

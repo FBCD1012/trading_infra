@@ -97,8 +97,7 @@ impl ForecastRecorder {
             "unsupported crowd-entry forecast schema {}",
             row.schema_version
         );
-        if self.delivered.contains(&row.forecast_id)
-            || self.delivered_zones.contains(&row.zone_id)
+        if self.delivered.contains(&row.forecast_id) || self.delivered_zones.contains(&row.zone_id)
         {
             return Ok(false);
         }

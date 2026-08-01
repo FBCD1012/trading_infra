@@ -372,11 +372,7 @@ impl ForecastBook {
         }
     }
 
-    fn update_registered_from_draft(
-        &mut self,
-        forecast_id: &ForecastId,
-        mut draft: ForecastDraft,
-    ) {
+    fn update_registered_from_draft(&mut self, forecast_id: &ForecastId, mut draft: ForecastDraft) {
         draft.forecast_id = forecast_id.clone();
         let Some(record) = self.records.get_mut(forecast_id) else {
             return;
@@ -547,10 +543,7 @@ mod tests {
 
         let mut reversal = draft(100_000.0, 35, 95, 99_950.0);
         reversal.signal_ts_ms += 1_500;
-        let update = book.observe(
-            reversal,
-            &assessment(35, 95, IntentDisposition::Short),
-        );
+        let update = book.observe(reversal, &assessment(35, 95, IntentDisposition::Short));
 
         assert_eq!(
             update,
