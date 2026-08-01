@@ -1032,8 +1032,10 @@ fn alpha_strategy_test_keeps_first_report_uncompressed() {
     ));
     let bin_dir = root.join("bin");
     let report_dir = root.join("reports");
+    let csv_path = root.join("alpha_context_markouts_v4.csv");
     fs::create_dir_all(&bin_dir).expect("create fake binary directory");
     fs::create_dir_all(&report_dir).expect("create report directory");
+    fs::write(&csv_path, "schema_version\n").expect("write isolated alpha csv fixture");
 
     let fake_cargo = bin_dir.join("cargo");
     fs::write(
@@ -1050,7 +1052,7 @@ fn alpha_strategy_test_keeps_first_report_uncompressed() {
     let inherited_path = std::env::var("PATH").expect("PATH is set");
     let output = Command::new("bash")
         .arg("scripts/test_alpha_strategies.sh")
-        .env("CSV_PATH", "logs/alpha_context_markouts_v4.csv")
+        .env("CSV_PATH", &csv_path)
         .env(
             "REPORT_TEMPLATE",
             report_dir.join("alpha_strategy_test_{timestamp}.json"),
