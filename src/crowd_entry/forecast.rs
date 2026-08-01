@@ -1,5 +1,9 @@
+use std::collections::HashMap;
+
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
+
+use crate::crowd_entry::intensity::{IntentAssessment, IntentDisposition};
 
 const WINDOW_MS: i64 = crate::event_contract::SETTLEMENT_HORIZON_SECS as i64 * 1_000;
 
@@ -165,9 +169,283 @@ pub struct RegisteredForecast {
     pub worst_price: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScoreSnapshot {
+    pub observed_at_ms: i64,
+    pub scores: IntentScores,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForecastRecord {
+    pub state: ForecastState,
+    pub latest_draft: ForecastDraft,
+    pub latest_scores: IntentScores,
+    pub score_history: Vec<ScoreSnapshot>,
+    pub registered: Option<RegisteredForecast>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ForecastBookUpdate {
+    Watching { forecast_id: ForecastId },
+    Conflict { forecast_ids: Vec<ForecastId> },
+    Registered(RegisteredForecast),
+    PathUpdated { forecast_id: ForecastId },
+}
+
+#[derive(Debug, Default)]
+pub struct ForecastBook {
+    records: HashMap<ForecastId, ForecastRecord>,
+    registration_count: usize,
+}
+
+impl ForecastBook {
+    pub fn observe(
+        &mut self,
+        draft: ForecastDraft,
+        assessment: &IntentAssessment,
+    ) -> ForecastBookUpdate {
+        match assessment.disposition {
+            IntentDisposition::Conflict => {
+                let mut forecast_ids = Vec::with_capacity(2);
+                for direction in [ForecastDirection::Long, ForecastDirection::Short] {
+                    let directional = directional_draft(&draft, assessment.scores, direction);
+                    let forecast_id = directional.forecast_id.clone();
+                    self.upsert_without_registration(directional, ForecastState::Conflict);
+                    forecast_ids.push(forecast_id);
+                }
+                ForecastBookUpdate::Conflict { forecast_ids }
+            }
+            IntentDisposition::Long | IntentDisposition::Short => {
+                let direction = match assessment.disposition {
+                    IntentDisposition::Long => ForecastDirection::Long,
+                    IntentDisposition::Short => ForecastDirection::Short,
+                    IntentDisposition::Conflict | IntentDisposition::None => unreachable!(),
+                };
+                let directional = directional_draft(&draft, assessment.scores, direction);
+                if assessment.registration_eligible {
+                    self.register_or_update_path(directional)
+                } else {
+                    let forecast_id = directional.forecast_id.clone();
+                    self.upsert_without_registration(directional, ForecastState::Watching);
+                    ForecastBookUpdate::Watching { forecast_id }
+                }
+            }
+            IntentDisposition::None => {
+                let direction = if assessment.scores.long >= assessment.scores.short {
+                    ForecastDirection::Long
+                } else {
+                    ForecastDirection::Short
+                };
+                let directional = directional_draft(&draft, assessment.scores, direction);
+                let forecast_id = directional.forecast_id.clone();
+                if self
+                    .records
+                    .get(&forecast_id)
+                    .is_some_and(|record| record.registered.is_some())
+                {
+                    self.update_registered_from_draft(directional);
+                    ForecastBookUpdate::PathUpdated { forecast_id }
+                } else {
+                    self.upsert_without_registration(directional, ForecastState::Watching);
+                    ForecastBookUpdate::Watching { forecast_id }
+                }
+            }
+        }
+    }
+
+    pub fn update_path(
+        &mut self,
+        forecast_id: &ForecastId,
+        observed_price: f64,
+        scores: IntentScores,
+    ) -> bool {
+        let Some(record) = self.records.get_mut(forecast_id) else {
+            return false;
+        };
+        record.latest_scores = scores;
+        let observed_at_ms = record
+            .score_history
+            .last()
+            .map_or(record.latest_draft.signal_ts_ms, |last| {
+                last.observed_at_ms.saturating_add(1)
+            });
+        record.score_history.push(ScoreSnapshot {
+            observed_at_ms,
+            scores,
+        });
+        update_registered_extrema(record, observed_price);
+        true
+    }
+
+    pub fn get(&self, forecast_id: &ForecastId) -> Option<&ForecastRecord> {
+        self.records.get(forecast_id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
+    pub fn registration_count(&self) -> usize {
+        self.registration_count
+    }
+
+    fn register_or_update_path(&mut self, draft: ForecastDraft) -> ForecastBookUpdate {
+        let forecast_id = draft.forecast_id.clone();
+        if self
+            .records
+            .get(&forecast_id)
+            .is_some_and(|record| record.registered.is_some())
+        {
+            self.update_registered_from_draft(draft);
+            return ForecastBookUpdate::PathUpdated { forecast_id };
+        }
+
+        let registered = RegisteredForecast {
+            best_price: draft.entry_price,
+            worst_price: draft.entry_price,
+            draft: draft.clone(),
+            state: ForecastState::Registered,
+        };
+        let scores = draft.scores;
+        let observed_at_ms = draft.signal_ts_ms;
+        self.records.insert(
+            forecast_id,
+            ForecastRecord {
+                state: ForecastState::Registered,
+                latest_draft: draft,
+                latest_scores: scores,
+                score_history: vec![ScoreSnapshot {
+                    observed_at_ms,
+                    scores,
+                }],
+                registered: Some(registered.clone()),
+            },
+        );
+        self.registration_count += 1;
+        ForecastBookUpdate::Registered(registered)
+    }
+
+    fn upsert_without_registration(&mut self, draft: ForecastDraft, state: ForecastState) {
+        let forecast_id = draft.forecast_id.clone();
+        let observed_price = draft.entry_price;
+        let snapshot = ScoreSnapshot {
+            observed_at_ms: draft.signal_ts_ms,
+            scores: draft.scores,
+        };
+        if let Some(record) = self.records.get_mut(&forecast_id) {
+            record.latest_scores = draft.scores;
+            record.latest_draft = draft;
+            record.score_history.push(snapshot);
+            if record.registered.is_none() {
+                record.state = state;
+            } else {
+                update_registered_extrema(record, observed_price);
+            }
+        } else {
+            self.records.insert(
+                forecast_id,
+                ForecastRecord {
+                    state,
+                    latest_scores: draft.scores,
+                    latest_draft: draft,
+                    score_history: vec![snapshot],
+                    registered: None,
+                },
+            );
+        }
+    }
+
+    fn update_registered_from_draft(&mut self, draft: ForecastDraft) {
+        let Some(record) = self.records.get_mut(&draft.forecast_id) else {
+            return;
+        };
+        let observed_price = draft.entry_price;
+        record.latest_scores = draft.scores;
+        record.score_history.push(ScoreSnapshot {
+            observed_at_ms: draft.signal_ts_ms,
+            scores: draft.scores,
+        });
+        record.latest_draft = draft;
+        update_registered_extrema(record, observed_price);
+    }
+}
+
+fn directional_draft(
+    source: &ForecastDraft,
+    scores: IntentScores,
+    direction: ForecastDirection,
+) -> ForecastDraft {
+    let mut draft = source.clone();
+    draft.forecast_id = ForecastId::new(&draft.zone_id, direction);
+    draft.direction = direction;
+    draft.scores = scores;
+    draft
+}
+
+fn update_registered_extrema(record: &mut ForecastRecord, observed_price: f64) {
+    if !observed_price.is_finite() || observed_price <= 0.0 {
+        return;
+    }
+    let Some(registered) = record.registered.as_mut() else {
+        return;
+    };
+    match registered.draft.direction {
+        ForecastDirection::Long => {
+            registered.best_price = registered.best_price.max(observed_price);
+            registered.worst_price = registered.worst_price.min(observed_price);
+        }
+        ForecastDirection::Short => {
+            registered.best_price = registered.best_price.min(observed_price);
+            registered.worst_price = registered.worst_price.max(observed_price);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ZoneBand, window_target_ms};
+    use crate::crowd_entry::intensity::{INTENSITY_VERSION, IntentAssessment, IntentDisposition};
+
+    use super::{
+        ForecastBook, ForecastBookUpdate, ForecastDirection, ForecastDraft, ForecastId,
+        ForecastState, IntentScores, ZoneBand, ZoneId, ZoneSource, window_target_ms,
+    };
+
+    fn draft(zone_center: f64, long: u8, short: u8, price: f64) -> ForecastDraft {
+        let zone = ZoneBand::normalized(zone_center, 5.0).unwrap();
+        let window_start_ms = 1_200_000;
+        let zone_id = ZoneId::new(window_start_ms, zone, ZoneSource::Round).unwrap();
+        ForecastDraft {
+            forecast_id: ForecastId::new(&zone_id, ForecastDirection::Long),
+            zone_id,
+            zone,
+            sources: vec![ZoneSource::Round],
+            direction: ForecastDirection::Long,
+            scores: IntentScores { long, short },
+            signal_ts_ms: 1_500_000,
+            window_start_ms,
+            target_ts_ms: 1_800_000,
+            entry_price: price,
+        }
+    }
+
+    fn assessment(long: u8, short: u8, disposition: IntentDisposition) -> IntentAssessment {
+        IntentAssessment {
+            intensity_version: INTENSITY_VERSION.to_owned(),
+            disposition,
+            scores: IntentScores { long, short },
+            long_contributions: Vec::new(),
+            short_contributions: Vec::new(),
+            blockers: Vec::new(),
+            registration_eligible: matches!(
+                disposition,
+                IntentDisposition::Long | IntentDisposition::Short
+            ),
+        }
+    }
 
     #[test]
     fn target_is_current_wall_clock_window_end() {
@@ -185,5 +463,115 @@ mod tests {
         let b = ZoneBand::normalized(68_200.2, 5.0).expect("valid zone");
 
         assert_eq!(a.id_component(), b.id_component());
+    }
+
+    #[test]
+    fn threshold_chatter_registers_same_forecast_once() {
+        let mut book = ForecastBook::default();
+        assert!(matches!(
+            book.observe(
+                draft(100_000.0, 69, 20, 100_000.0),
+                &assessment(69, 20, IntentDisposition::None)
+            ),
+            ForecastBookUpdate::Watching { .. }
+        ));
+        assert!(matches!(
+            book.observe(
+                draft(100_000.0, 72, 20, 100_010.0),
+                &assessment(72, 20, IntentDisposition::Long)
+            ),
+            ForecastBookUpdate::Registered(_)
+        ));
+        assert!(matches!(
+            book.observe(
+                draft(100_000.0, 68, 20, 99_980.0),
+                &assessment(68, 20, IntentDisposition::None)
+            ),
+            ForecastBookUpdate::PathUpdated { .. }
+        ));
+        assert!(matches!(
+            book.observe(
+                draft(100_000.0, 75, 20, 100_040.0),
+                &assessment(75, 20, IntentDisposition::Long)
+            ),
+            ForecastBookUpdate::PathUpdated { .. }
+        ));
+
+        assert_eq!(book.registration_count(), 1);
+    }
+
+    #[test]
+    fn distinct_zones_in_same_window_are_both_retained() {
+        let mut book = ForecastBook::default();
+        book.observe(
+            draft(100_000.0, 80, 10, 100_000.0),
+            &assessment(80, 10, IntentDisposition::Long),
+        );
+        book.observe(
+            draft(101_000.0, 82, 10, 101_000.0),
+            &assessment(82, 10, IntentDisposition::Long),
+        );
+
+        assert_eq!(book.registration_count(), 2);
+        assert_eq!(book.len(), 2);
+    }
+
+    #[test]
+    fn opposing_strong_sides_are_retained_as_conflict() {
+        let mut book = ForecastBook::default();
+        let update = book.observe(
+            draft(100_000.0, 78, 76, 100_000.0),
+            &assessment(78, 76, IntentDisposition::Conflict),
+        );
+
+        let ForecastBookUpdate::Conflict { forecast_ids } = update else {
+            panic!("expected conflict state");
+        };
+        assert_eq!(forecast_ids.len(), 2);
+        assert_eq!(book.len(), 2);
+        assert_eq!(book.registration_count(), 0);
+        assert!(forecast_ids.iter().all(|id| {
+            book.get(id)
+                .is_some_and(|record| record.state == ForecastState::Conflict)
+        }));
+    }
+
+    #[test]
+    fn registration_freezes_contract_but_path_keeps_updating() {
+        let mut book = ForecastBook::default();
+        let initial = draft(100_000.0, 80, 10, 100_000.0);
+        let id = initial.forecast_id.clone();
+        book.observe(
+            initial.clone(),
+            &assessment(80, 10, IntentDisposition::Long),
+        );
+
+        let mut later = draft(100_000.0, 92, 5, 100_150.0);
+        later.signal_ts_ms = 1_560_000;
+        later.target_ts_ms = 2_400_000;
+        book.observe(later, &assessment(92, 5, IntentDisposition::Long));
+        book.update_path(
+            &id,
+            99_850.0,
+            IntentScores {
+                long: 55,
+                short: 35,
+            },
+        );
+
+        let record = book.get(&id).unwrap();
+        let registered = record.registered.as_ref().unwrap();
+        assert_eq!(registered.draft, initial);
+        assert_eq!(registered.best_price, 100_150.0);
+        assert_eq!(registered.worst_price, 99_850.0);
+        assert_eq!(
+            record.latest_scores,
+            IntentScores {
+                long: 55,
+                short: 35
+            }
+        );
+        assert!(record.score_history.len() >= 3);
+        assert_eq!(book.registration_count(), 1);
     }
 }
