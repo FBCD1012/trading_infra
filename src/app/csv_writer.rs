@@ -9,13 +9,13 @@ use anyhow::Context;
 use chrono::Utc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum CsvHeaderPolicy {
+pub(crate) enum CsvHeaderPolicy {
     WriteIfMissing,
     RotateDotLegacyOnMismatch,
     RotateTimestampedLegacyExtensionOnMismatch,
 }
 
-pub(super) fn append_csv_row(
+pub(crate) fn append_csv_row(
     path: impl AsRef<Path>,
     header: &str,
     fields: &[String],
@@ -27,7 +27,7 @@ pub(super) fn append_csv_row(
     })
 }
 
-pub(super) fn prepare_csv_header(
+pub(crate) fn prepare_csv_header(
     path: impl AsRef<Path>,
     header: &str,
     policy: CsvHeaderPolicy,

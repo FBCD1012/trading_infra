@@ -1,8 +1,132 @@
-use std::path::{Component, Path, PathBuf};
+use std::{
+    collections::HashSet,
+    fs::File,
+    io::{BufRead, BufReader},
+    path::{Component, Path, PathBuf},
+};
 
 use anyhow::{Context, ensure};
 
-use crate::config::Config;
+use crate::{
+    app::csv_writer::{CsvHeaderPolicy, append_csv_row, prepare_csv_header},
+    config::Config,
+};
+
+pub const FORECAST_SCHEMA_VERSION: &str = "crowd_entry_forecast.v1";
+pub const FORECAST_CSV_HEADER: &str = "schema_version,feature_version,intensity_version,forecast_id,zone_id,signal_ts_ms,window_start_ms,target_ts_ms,entry_price,zone_center,zone_lower,zone_upper,zone_sources,direction,long_score,short_score,confidence,registration_blockers,long_reason_codes,short_reason_codes,feature_snapshot_json";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ForecastCsvRow {
+    pub schema_version: String,
+    pub feature_version: String,
+    pub intensity_version: String,
+    pub forecast_id: String,
+    pub zone_id: String,
+    pub signal_ts_ms: i64,
+    pub window_start_ms: i64,
+    pub target_ts_ms: i64,
+    pub entry_price: f64,
+    pub zone_center: f64,
+    pub zone_lower: f64,
+    pub zone_upper: f64,
+    pub zone_sources: String,
+    pub direction: String,
+    pub long_score: u8,
+    pub short_score: u8,
+    pub confidence: String,
+    pub registration_blockers: String,
+    pub long_reason_codes: String,
+    pub short_reason_codes: String,
+    pub feature_snapshot_json: String,
+}
+
+impl ForecastCsvRow {
+    fn fields(&self) -> Vec<String> {
+        vec![
+            self.schema_version.clone(),
+            self.feature_version.clone(),
+            self.intensity_version.clone(),
+            self.forecast_id.clone(),
+            self.zone_id.clone(),
+            self.signal_ts_ms.to_string(),
+            self.window_start_ms.to_string(),
+            self.target_ts_ms.to_string(),
+            self.entry_price.to_string(),
+            self.zone_center.to_string(),
+            self.zone_lower.to_string(),
+            self.zone_upper.to_string(),
+            self.zone_sources.clone(),
+            self.direction.clone(),
+            self.long_score.to_string(),
+            self.short_score.to_string(),
+            self.confidence.clone(),
+            self.registration_blockers.clone(),
+            self.long_reason_codes.clone(),
+            self.short_reason_codes.clone(),
+            self.feature_snapshot_json.clone(),
+        ]
+    }
+}
+
+#[derive(Debug)]
+pub struct ForecastRecorder {
+    path: PathBuf,
+    delivered: HashSet<String>,
+}
+
+impl ForecastRecorder {
+    pub fn open(path: impl AsRef<Path>) -> anyhow::Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        prepare_csv_header(
+            &path,
+            FORECAST_CSV_HEADER,
+            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+        )?;
+        let delivered = load_forecast_ids(&path)?;
+        Ok(Self { path, delivered })
+    }
+
+    pub fn append(&mut self, row: &ForecastCsvRow) -> anyhow::Result<bool> {
+        ensure!(
+            row.schema_version == FORECAST_SCHEMA_VERSION,
+            "unsupported crowd-entry forecast schema {}",
+            row.schema_version
+        );
+        if self.delivered.contains(&row.forecast_id) {
+            return Ok(false);
+        }
+        append_csv_row(
+            &self.path,
+            FORECAST_CSV_HEADER,
+            &row.fields(),
+            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+        )?;
+        self.delivered.insert(row.forecast_id.clone());
+        Ok(true)
+    }
+}
+
+fn load_forecast_ids(path: &Path) -> anyhow::Result<HashSet<String>> {
+    let Ok(file) = File::open(path) else {
+        return Ok(HashSet::new());
+    };
+    let mut lines = BufReader::new(file).lines();
+    let Some(header) = lines.next().transpose()? else {
+        return Ok(HashSet::new());
+    };
+    let headers = crate::storage::csv::parse_line(&header);
+    let Some(id_index) = headers.iter().position(|field| field == "forecast_id") else {
+        return Ok(HashSet::new());
+    };
+    let mut ids = HashSet::new();
+    for line in lines {
+        let fields = crate::storage::csv::parse_line(&line?);
+        if let Some(id) = fields.get(id_index).filter(|id| !id.is_empty()) {
+            ids.insert(id.clone());
+        }
+    }
+    Ok(ids)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrowdEntryOutputLayout {
@@ -119,11 +243,47 @@ fn normalize_path(path: &Path) -> anyhow::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::{fs, path::Path};
+
+    use chrono::Utc;
 
     use crate::config::Config;
 
-    use super::CrowdEntryOutputLayout;
+    use super::{CrowdEntryOutputLayout, FORECAST_CSV_HEADER, ForecastCsvRow, ForecastRecorder};
+
+    fn temp_csv(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "crowd-entry-{name}-{}-{}.csv",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ))
+    }
+
+    fn row(forecast_id: &str) -> ForecastCsvRow {
+        ForecastCsvRow {
+            schema_version: "crowd_entry_forecast.v1".to_owned(),
+            feature_version: "crowd_entry_features.v1".to_owned(),
+            intensity_version: "crowd_entry_intensity.v1".to_owned(),
+            forecast_id: forecast_id.to_owned(),
+            zone_id: "1200000:round:11517:5000".to_owned(),
+            signal_ts_ms: 1_500_000,
+            window_start_ms: 1_200_000,
+            target_ts_ms: 1_800_000,
+            entry_price: 100_000.0,
+            zone_center: 100_000.0,
+            zone_lower: 99_950.0,
+            zone_upper: 100_050.0,
+            zone_sources: "round|volume_poc".to_owned(),
+            direction: "long".to_owned(),
+            long_score: 82,
+            short_score: 25,
+            confidence: "high".to_owned(),
+            registration_blockers: String::new(),
+            long_reason_codes: "price_inside_zone|positive_cvd".to_owned(),
+            short_reason_codes: "price_inside_zone".to_owned(),
+            feature_snapshot_json: r#"{"inside_zone":true}"#.to_owned(),
+        }
+    }
 
     #[test]
     fn output_layout_rejects_existing_settlement_database() {
@@ -136,5 +296,80 @@ mod tests {
                 .to_string()
                 .contains("overlaps existing runtime output")
         );
+    }
+
+    #[test]
+    fn forecast_csv_writes_header_once_and_appends_distinct_ids() {
+        let path = temp_csv("append");
+        let mut recorder = ForecastRecorder::open(&path).unwrap();
+
+        assert!(recorder.append(&row("forecast-a")).unwrap());
+        assert!(recorder.append(&row("forecast-b")).unwrap());
+
+        let contents = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            contents
+                .lines()
+                .filter(|line| *line == FORECAST_CSV_HEADER)
+                .count(),
+            1
+        );
+        assert_eq!(contents.lines().count(), 3);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn forecast_csv_does_not_append_same_registration_twice() {
+        let path = temp_csv("idempotent");
+        let mut recorder = ForecastRecorder::open(&path).unwrap();
+
+        assert!(recorder.append(&row("forecast-a")).unwrap());
+        drop(recorder);
+        let mut recorder = ForecastRecorder::open(&path).unwrap();
+        assert!(!recorder.append(&row("forecast-a")).unwrap());
+
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn forecast_csv_rotates_incompatible_header() {
+        let path = temp_csv("rotate");
+        fs::write(&path, "legacy_alpha_header\nold-row\n").unwrap();
+
+        let mut recorder = ForecastRecorder::open(&path).unwrap();
+        recorder.append(&row("forecast-a")).unwrap();
+
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .starts_with(FORECAST_CSV_HEADER)
+        );
+        let prefix = format!("{}.", path.file_stem().unwrap().to_string_lossy());
+        let legacy_paths = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|candidate| {
+                candidate != &path
+                    && candidate
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+            })
+            .collect::<Vec<_>>();
+        assert!(!legacy_paths.is_empty());
+        fs::remove_file(path).unwrap();
+        for legacy in legacy_paths {
+            fs::remove_file(legacy).unwrap();
+        }
+    }
+
+    #[test]
+    fn forecast_schema_contains_no_alpha_paper_or_live_fields() {
+        let fields = FORECAST_CSV_HEADER.split(',').collect::<Vec<_>>();
+
+        for forbidden in ["alpha_rule", "rule", "stage", "paper", "live"] {
+            assert!(!fields.contains(&forbidden));
+        }
     }
 }
