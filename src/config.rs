@@ -4,12 +4,14 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 mod alert;
+mod crowd_entry;
 mod polymarket;
 mod research;
 mod settlement;
 mod strategy;
 
 pub use alert::{AlertConfig, HealthConfig};
+pub use crowd_entry::CrowdEntryForecastConfig;
 pub use polymarket::{
     CrossMarketProbabilityConfig, PolymarketAssetConfig, PolymarketAutoMarketConfig,
     PolymarketConfig, PolymarketContractKind, PolymarketSignalDirection,
@@ -93,6 +95,8 @@ pub struct Config {
     pub microstructure_freeze: MicrostructureFreezeConfig,
     #[serde(default)]
     pub settlement: SettlementConfig,
+    #[serde(default)]
+    pub crowd_entry_forecast: CrowdEntryForecastConfig,
     pub liquidity: LiquidityConfig,
     pub health: HealthConfig,
     pub alert: AlertConfig,
@@ -184,6 +188,7 @@ impl Default for Config {
             ten_minute_candidate_mining: TenMinuteCandidateMiningConfig::default(),
             microstructure_freeze: MicrostructureFreezeConfig::default(),
             settlement: SettlementConfig::default(),
+            crowd_entry_forecast: CrowdEntryForecastConfig::default(),
             liquidity: LiquidityConfig {
                 depth_speed: "100ms".into(),
                 max_signal_latency_ms: 2_000,

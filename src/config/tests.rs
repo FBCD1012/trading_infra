@@ -23,6 +23,16 @@ fn default_scan_minutes_include_three_minute_checkpoint() {
 }
 
 #[test]
+fn crowd_entry_defaults_are_research_only_and_isolated() {
+    let config = Config::default();
+    assert_eq!(config.crowd_entry_forecast.oi_poll_interval_secs, 5);
+    assert_eq!(config.crowd_entry_forecast.max_snapshot_age_ms, 2_000);
+    assert_eq!(config.crowd_entry_forecast.registration_score, 70);
+    assert!(!config.crowd_entry_forecast.allow_paper);
+    assert!(!config.crowd_entry_forecast.allow_live);
+}
+
+#[test]
 fn ten_minute_candidate_mining_defaults_to_research_only() {
     let default_config = Config::default();
     assert!(default_config.ten_minute_candidate_mining.enabled);
