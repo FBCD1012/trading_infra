@@ -4,6 +4,7 @@ use crate::config::Config;
 
 pub mod forecast;
 pub(crate) mod recorder;
+pub mod zones;
 
 pub async fn run(
     config: Config,
