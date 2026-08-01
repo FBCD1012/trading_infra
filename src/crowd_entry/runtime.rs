@@ -1,0 +1,429 @@
+use std::{path::PathBuf, time::Duration};
+
+use anyhow::{Context, ensure};
+use chrono::Utc;
+use tokio::sync::mpsc;
+
+use crate::{
+    config::Config,
+    crowd_entry::{
+        client::CrowdEntryLiquidityClient,
+        display::format_zone_line,
+        features::{
+            DepthObservationsV1, FeatureObservationsV1, FlowObservationsV1,
+            OpenInterestObservation, ZoneFeaturesV1, extract_zone_features,
+        },
+        forecast::{
+            ForecastBook, ForecastBookUpdate, ForecastDirection, ForecastDraft, ForecastId,
+            ForecastState, ZoneId, window_start_ms, window_target_ms,
+        },
+        intensity::{IntentAssessment, IntentDisposition, score_intent},
+        recorder::{
+            CrowdEntryOutputLayout, FORECAST_SCHEMA_VERSION, ForecastCsvRow, ForecastRecorder,
+        },
+        settlement::CrowdEntrySettlementRuntime,
+        zones::plan_zones,
+    },
+    exchange::binance_rest::BinanceRestClient,
+    liquidity::{
+        domain::types::DataConfidence,
+        service::{LiquidityApiEventPayloadV1, LiquidityApiEventV1, LiquidityApiSnapshotV1},
+    },
+    settlement::SettlementTrade,
+    types::OiPoint,
+};
+
+enum RuntimeMessage {
+    Event(LiquidityApiEventV1),
+    OpenInterest(OiPoint),
+}
+
+struct RuntimeState {
+    config: Config,
+    recorder: ForecastRecorder,
+    settlement: CrowdEntrySettlementRuntime,
+    forecasts: ForecastBook,
+    previous_oi: Option<OpenInterestObservation>,
+    latest_oi: Option<OpenInterestObservation>,
+}
+
+pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> anyhow::Result<()> {
+    ensure!(
+        !config.crowd_entry_forecast.allow_paper && !config.crowd_entry_forecast.allow_live,
+        "crowd-entry forecast is research-only; Paper/Live flags must remain false"
+    );
+    let layout = CrowdEntryOutputLayout::resolve(&output_dir, &config)?;
+    let client = CrowdEntryLiquidityClient::new(&liquidity_url)?;
+    let health = client.require_healthy().await?;
+    let recorder = ForecastRecorder::open(&layout.forecasts_csv)?;
+    let settlement = CrowdEntrySettlementRuntime::open(
+        &layout.settlement_database,
+        &layout.settlements_csv,
+        &config,
+    )?;
+    let bootstrap = client.fetch_snapshot().await?;
+    ensure!(
+        bootstrap.symbol == config.futures_pair,
+        "liquidity symbol {} does not match configured {}",
+        bootstrap.symbol,
+        config.futures_pair
+    );
+
+    println!(
+        "[crowd-entry][ready] symbol={} mode=RESEARCH health=READY output={}",
+        health.symbol,
+        layout.output_dir.display()
+    );
+    let mut state = RuntimeState {
+        config: config.clone(),
+        recorder,
+        settlement,
+        forecasts: ForecastBook::default(),
+        previous_oi: None,
+        latest_oi: None,
+    };
+    state.process_snapshot(bootstrap, Utc::now().timestamp_millis())?;
+
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    let event_task = spawn_event_forwarder(client, sender.clone());
+    let oi_task = spawn_oi_poller(config, sender);
+
+    loop {
+        tokio::select! {
+            signal = tokio::signal::ctrl_c() => {
+                signal.context("failed to listen for Ctrl-C")?;
+                event_task.abort();
+                oi_task.abort();
+                println!("[crowd-entry][exit] first Ctrl-C received");
+                return Ok(());
+            }
+            message = receiver.recv() => {
+                let Some(message) = message else {
+                    event_task.abort();
+                    oi_task.abort();
+                    anyhow::bail!("crowd-entry input tasks stopped unexpectedly");
+                };
+                match message {
+                    RuntimeMessage::Event(event) => {
+                        state.process_event(event, Utc::now().timestamp_millis())?;
+                    }
+                    RuntimeMessage::OpenInterest(point) => state.update_open_interest(point),
+                }
+            }
+        }
+    }
+}
+
+fn spawn_event_forwarder(
+    client: CrowdEntryLiquidityClient,
+    sender: mpsc::UnboundedSender<RuntimeMessage>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let stream_sender = sender.clone();
+            let result = client
+                .consume_events(move |event| {
+                    stream_sender
+                        .send(RuntimeMessage::Event(event))
+                        .map_err(|_| anyhow::anyhow!("crowd-entry runtime receiver closed"))
+                })
+                .await;
+            if sender.is_closed() {
+                return;
+            }
+            if let Err(error) = result {
+                eprintln!("[crowd-entry][paused] liquidity events unavailable: {error:#}");
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+}
+
+fn spawn_oi_poller(
+    config: Config,
+    sender: mpsc::UnboundedSender<RuntimeMessage>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let rest = BinanceRestClient::new();
+        let mut interval = tokio::time::interval(Duration::from_secs(
+            config.crowd_entry_forecast.oi_poll_interval_secs.max(1),
+        ));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            let fetch = rest.fetch_open_interest(&config.futures_pair);
+            match tokio::time::timeout(Duration::from_secs(3), fetch).await {
+                Ok(Ok(point)) => {
+                    if sender.send(RuntimeMessage::OpenInterest(point)).is_err() {
+                        return;
+                    }
+                }
+                Ok(Err(error)) => {
+                    eprintln!("[crowd-entry][oi-degraded] {error:#}");
+                }
+                Err(_) => eprintln!("[crowd-entry][oi-degraded] request timed out"),
+            }
+        }
+    })
+}
+
+impl RuntimeState {
+    fn process_event(
+        &mut self,
+        event: LiquidityApiEventV1,
+        observed_at_ms: i64,
+    ) -> anyhow::Result<()> {
+        if let LiquidityApiEventPayloadV1::SnapshotUpdated { snapshot } = event.payload {
+            self.process_snapshot(
+                LiquidityApiSnapshotV1 {
+                    schema_version: event.schema_version,
+                    generated_at: event.generated_at,
+                    symbol: event.symbol,
+                    refresh_ms: event.refresh_ms,
+                    snapshot,
+                },
+                observed_at_ms,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn update_open_interest(&mut self, point: OiPoint) {
+        if self
+            .latest_oi
+            .is_some_and(|latest| point.ts <= latest.observed_at_ms)
+        {
+            return;
+        }
+        self.previous_oi = self.latest_oi;
+        self.latest_oi = Some(OpenInterestObservation {
+            value: point.open_interest,
+            observed_at_ms: point.ts,
+        });
+    }
+
+    fn process_snapshot(
+        &mut self,
+        snapshot: LiquidityApiSnapshotV1,
+        observed_at_ms: i64,
+    ) -> anyhow::Result<()> {
+        let trades = snapshot
+            .snapshot
+            .recent_agg_trades
+            .iter()
+            .filter_map(|trade| {
+                Some(SettlementTrade {
+                    aggregate_trade_id: i64::try_from(trade.aggregate_trade_id?).ok()?,
+                    event_ts_ms: trade.ts.timestamp_millis(),
+                    price: trade.price,
+                    source: "binance_agg_trade".to_owned(),
+                    aggressive_buy: Some(trade.aggressive_buy),
+                })
+            })
+            .collect::<Vec<_>>();
+        self.settlement.observe_trades(trades)?;
+        self.settlement.dispatch_due(observed_at_ms)?;
+
+        if !snapshot.snapshot.is_execution_grade {
+            println!("[crowd-entry][paused] snapshot is not execution grade");
+            return Ok(());
+        }
+        let signal_ts_ms = snapshot.generated_at.timestamp_millis();
+        let target_ts_ms = window_target_ms(signal_ts_ms);
+        let feature_input = feature_observations(
+            &snapshot,
+            observed_at_ms,
+            target_ts_ms,
+            self.previous_oi,
+            self.latest_oi,
+        );
+        let zones = plan_zones(
+            &snapshot,
+            self.config.crowd_entry_forecast.zone_half_width_bps,
+        )?;
+        for candidate in zones {
+            let features = extract_zone_features(
+                &feature_input,
+                &candidate.band,
+                (self.config.crowd_entry_forecast.oi_stale_after_secs as i64).saturating_mul(1_000),
+                self.config.crowd_entry_forecast.max_snapshot_age_ms,
+            )?;
+            let assessment = score_intent(
+                &features,
+                self.config.crowd_entry_forecast.registration_score,
+                self.config.crowd_entry_forecast.conflict_score_gap,
+            );
+            let source = candidate
+                .sources
+                .first()
+                .copied()
+                .context("candidate zone has no source")?;
+            let zone_id = ZoneId::new(window_start_ms(signal_ts_ms), candidate.band, source)?;
+            let direction = leading_direction(&assessment);
+            let draft = ForecastDraft {
+                forecast_id: ForecastId::new(&zone_id, direction),
+                zone_id,
+                zone: candidate.band,
+                sources: candidate.sources,
+                direction,
+                scores: assessment.scores,
+                signal_ts_ms,
+                window_start_ms: window_start_ms(signal_ts_ms),
+                target_ts_ms,
+                entry_price: snapshot.snapshot.liquidity_map.current_price,
+            };
+            match self.forecasts.observe(draft, &assessment) {
+                ForecastBookUpdate::Registered(registered) => {
+                    self.settlement.register(
+                        &registered,
+                        observed_at_ms,
+                        self.config.crowd_entry_forecast.max_settlement_lag_ms,
+                    )?;
+                    let row = forecast_row(&registered, &assessment, &features, &snapshot)?;
+                    self.recorder.append(&row)?;
+                    println!(
+                        "{}",
+                        format_zone_line(
+                            &registered.draft.zone,
+                            registered.draft.direction,
+                            registered.draft.scores,
+                            ForecastState::Registered,
+                        )
+                    );
+                }
+                ForecastBookUpdate::Conflict { forecast_ids } => {
+                    for forecast_id in forecast_ids {
+                        if let Some(record) = self.forecasts.get(&forecast_id) {
+                            println!(
+                                "{}",
+                                format_zone_line(
+                                    &record.latest_draft.zone,
+                                    record.latest_draft.direction,
+                                    record.latest_scores,
+                                    ForecastState::Conflict,
+                                )
+                            );
+                        }
+                    }
+                }
+                ForecastBookUpdate::Watching { .. } | ForecastBookUpdate::PathUpdated { .. } => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+fn feature_observations(
+    snapshot: &LiquidityApiSnapshotV1,
+    observed_at_ms: i64,
+    target_ts_ms: i64,
+    previous_oi: Option<OpenInterestObservation>,
+    latest_oi: Option<OpenInterestObservation>,
+) -> FeatureObservationsV1 {
+    let map = &snapshot.snapshot.liquidity_map;
+    let monitor = snapshot.snapshot.monitor.as_ref().or(map.monitor.as_ref());
+    let trade_flow = monitor
+        .and_then(|monitor| monitor.trade_flow.as_ref())
+        .map(|flow| FlowObservationsV1 {
+            aggressive_buy_qty_10s: flow.window_10s.aggressive_buy_qty,
+            aggressive_sell_qty_10s: flow.window_10s.aggressive_sell_qty,
+            aggressive_buy_qty_60s: flow.window_60s.aggressive_buy_qty,
+            aggressive_sell_qty_60s: flow.window_60s.aggressive_sell_qty,
+            cvd_delta_60s: flow.cvd_delta_60s,
+            price_change_60s_bps: flow.price_change_60s_bps,
+        });
+    let depth = monitor.map(|monitor| {
+        let nearest = monitor
+            .depth_bands
+            .iter()
+            .min_by(|left, right| left.band_bps.total_cmp(&right.band_bps));
+        DepthObservationsV1 {
+            bid_change_pct_30s: nearest.and_then(|band| band.bid_change_pct_30s),
+            ask_change_pct_30s: nearest.and_then(|band| band.ask_change_pct_30s),
+            pressure: monitor.depth_pressure,
+        }
+    });
+    FeatureObservationsV1 {
+        observed_at_ms,
+        snapshot_generated_at_ms: snapshot.generated_at.timestamp_millis(),
+        target_ts_ms,
+        current_price: map.current_price,
+        trade_flow,
+        depth,
+        previous_oi,
+        latest_oi,
+    }
+}
+
+fn leading_direction(assessment: &IntentAssessment) -> ForecastDirection {
+    match assessment.disposition {
+        IntentDisposition::Short => ForecastDirection::Short,
+        IntentDisposition::Long | IntentDisposition::Conflict | IntentDisposition::None => {
+            if assessment.scores.short > assessment.scores.long {
+                ForecastDirection::Short
+            } else {
+                ForecastDirection::Long
+            }
+        }
+    }
+}
+
+fn forecast_row(
+    registered: &crate::crowd_entry::forecast::RegisteredForecast,
+    assessment: &IntentAssessment,
+    features: &ZoneFeaturesV1,
+    snapshot: &LiquidityApiSnapshotV1,
+) -> anyhow::Result<ForecastCsvRow> {
+    Ok(ForecastCsvRow {
+        schema_version: FORECAST_SCHEMA_VERSION.to_owned(),
+        feature_version: crate::crowd_entry::features::FEATURE_VERSION.to_owned(),
+        intensity_version: assessment.intensity_version.clone(),
+        forecast_id: registered.draft.forecast_id.as_str().to_owned(),
+        zone_id: registered.draft.zone_id.as_str().to_owned(),
+        signal_ts_ms: registered.draft.signal_ts_ms,
+        window_start_ms: registered.draft.window_start_ms,
+        target_ts_ms: registered.draft.target_ts_ms,
+        entry_price: registered.draft.entry_price,
+        zone_center: registered.draft.zone.center,
+        zone_lower: registered.draft.zone.lower,
+        zone_upper: registered.draft.zone.upper,
+        zone_sources: registered
+            .draft
+            .sources
+            .iter()
+            .map(|source| source.as_str())
+            .collect::<Vec<_>>()
+            .join("|"),
+        direction: registered.draft.direction.as_str().to_owned(),
+        long_score: assessment.scores.long,
+        short_score: assessment.scores.short,
+        confidence: confidence_label(snapshot.snapshot.data_confidence).to_owned(),
+        registration_blockers: assessment
+            .blockers
+            .iter()
+            .map(|blocker| blocker.as_str())
+            .collect::<Vec<_>>()
+            .join("|"),
+        long_reason_codes: assessment
+            .long_contributions
+            .iter()
+            .map(|item| item.reason.as_str())
+            .collect::<Vec<_>>()
+            .join("|"),
+        short_reason_codes: assessment
+            .short_contributions
+            .iter()
+            .map(|item| item.reason.as_str())
+            .collect::<Vec<_>>()
+            .join("|"),
+        feature_snapshot_json: serde_json::to_string(features)?,
+    })
+}
+
+const fn confidence_label(confidence: DataConfidence) -> &'static str {
+    match confidence {
+        DataConfidence::High => "high",
+        DataConfidence::Medium => "medium",
+        DataConfidence::Low => "low",
+    }
+}

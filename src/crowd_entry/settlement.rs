@@ -9,7 +9,7 @@ use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    app::csv_writer::{CsvHeaderPolicy, append_csv_row, prepare_csv_header},
+    app::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
     config::{Config, SettlementLane},
     crowd_entry::{
         forecast::{ForecastDirection, RegisteredForecast, window_start_ms, window_target_ms},
@@ -264,7 +264,7 @@ struct CrowdEntrySettlementAdapter {
 impl CrowdEntrySettlementAdapter {
     fn open(settlements_csv: impl AsRef<Path>) -> anyhow::Result<Self> {
         let settlements_csv = settlements_csv.as_ref().to_path_buf();
-        prepare_csv_header(
+        initialize_csv(
             &settlements_csv,
             SETTLEMENT_CSV_HEADER,
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,

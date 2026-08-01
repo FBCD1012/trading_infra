@@ -36,6 +36,27 @@ pub(crate) fn prepare_csv_header(
     crate::storage::with_managed_path_lock(path, || ensure_csv_header_policy(path, header, policy))
 }
 
+pub(crate) fn initialize_csv(
+    path: impl AsRef<Path>,
+    header: &str,
+    policy: CsvHeaderPolicy,
+) -> anyhow::Result<()> {
+    let path = path.as_ref();
+    crate::storage::with_managed_path_lock(path, || {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+        ensure_csv_header_policy(path, header, policy)?;
+        let needs_header = path.metadata().map(|meta| meta.len() == 0).unwrap_or(true);
+        if needs_header {
+            let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+            writeln!(file, "{header}")?;
+        }
+        Ok(())
+    })
+}
+
 fn append_csv_row_unlocked(
     path: &Path,
     header: &str,

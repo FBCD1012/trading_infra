@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context, ensure};
 
 use crate::{
-    app::csv_writer::{CsvHeaderPolicy, append_csv_row, prepare_csv_header},
+    app::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
     config::Config,
 };
 
@@ -77,7 +77,7 @@ pub struct ForecastRecorder {
 impl ForecastRecorder {
     pub fn open(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let path = path.as_ref().to_path_buf();
-        prepare_csv_header(
+        initialize_csv(
             &path,
             FORECAST_CSV_HEADER,
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
@@ -315,6 +315,19 @@ mod tests {
             1
         );
         assert_eq!(contents.lines().count(), 3);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn forecast_csv_is_initialized_before_first_registration() {
+        let path = temp_csv("initialize");
+
+        let _recorder = ForecastRecorder::open(&path).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("{FORECAST_CSV_HEADER}\n")
+        );
         fs::remove_file(path).unwrap();
     }
 
