@@ -266,6 +266,11 @@ impl RuntimeState {
                 .copied()
                 .context("candidate zone has no source")?;
             let zone_id = ZoneId::new(window_start_ms(signal_ts_ms), candidate.band, source)?;
+            if self.recorder.contains_zone_id(zone_id.as_str())
+                && !self.forecasts.contains_registered_zone(&zone_id)
+            {
+                continue;
+            }
             let direction = leading_direction(&assessment);
             let draft = ForecastDraft {
                 forecast_id: ForecastId::new(&zone_id, direction),

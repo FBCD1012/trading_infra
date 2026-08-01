@@ -72,6 +72,7 @@ impl ForecastCsvRow {
 pub struct ForecastRecorder {
     path: PathBuf,
     delivered: HashSet<String>,
+    delivered_zones: HashSet<String>,
 }
 
 impl ForecastRecorder {
@@ -82,8 +83,12 @@ impl ForecastRecorder {
             FORECAST_CSV_HEADER,
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
         )?;
-        let delivered = load_forecast_ids(&path)?;
-        Ok(Self { path, delivered })
+        let (delivered, delivered_zones) = load_forecast_identities(&path)?;
+        Ok(Self {
+            path,
+            delivered,
+            delivered_zones,
+        })
     }
 
     pub fn append(&mut self, row: &ForecastCsvRow) -> anyhow::Result<bool> {
@@ -92,7 +97,9 @@ impl ForecastRecorder {
             "unsupported crowd-entry forecast schema {}",
             row.schema_version
         );
-        if self.delivered.contains(&row.forecast_id) {
+        if self.delivered.contains(&row.forecast_id)
+            || self.delivered_zones.contains(&row.zone_id)
+        {
             return Ok(false);
         }
         append_csv_row(
@@ -102,30 +109,43 @@ impl ForecastRecorder {
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
         )?;
         self.delivered.insert(row.forecast_id.clone());
+        self.delivered_zones.insert(row.zone_id.clone());
         Ok(true)
+    }
+
+    pub fn contains_zone_id(&self, zone_id: &str) -> bool {
+        self.delivered_zones.contains(zone_id)
     }
 }
 
-fn load_forecast_ids(path: &Path) -> anyhow::Result<HashSet<String>> {
+fn load_forecast_identities(path: &Path) -> anyhow::Result<(HashSet<String>, HashSet<String>)> {
     let Ok(file) = File::open(path) else {
-        return Ok(HashSet::new());
+        return Ok((HashSet::new(), HashSet::new()));
     };
     let mut lines = BufReader::new(file).lines();
     let Some(header) = lines.next().transpose()? else {
-        return Ok(HashSet::new());
+        return Ok((HashSet::new(), HashSet::new()));
     };
     let headers = crate::storage::csv::parse_line(&header);
     let Some(id_index) = headers.iter().position(|field| field == "forecast_id") else {
-        return Ok(HashSet::new());
+        return Ok((HashSet::new(), HashSet::new()));
     };
+    let zone_index = headers.iter().position(|field| field == "zone_id");
     let mut ids = HashSet::new();
+    let mut zones = HashSet::new();
     for line in lines {
         let fields = crate::storage::csv::parse_line(&line?);
         if let Some(id) = fields.get(id_index).filter(|id| !id.is_empty()) {
             ids.insert(id.clone());
         }
+        if let Some(zone) = zone_index
+            .and_then(|index| fields.get(index))
+            .filter(|zone| !zone.is_empty())
+        {
+            zones.insert(zone.clone());
+        }
     }
-    Ok(ids)
+    Ok((ids, zones))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -299,12 +319,14 @@ mod tests {
     }
 
     #[test]
-    fn forecast_csv_writes_header_once_and_appends_distinct_ids() {
+    fn forecast_csv_writes_header_once_and_appends_distinct_zones() {
         let path = temp_csv("append");
         let mut recorder = ForecastRecorder::open(&path).unwrap();
+        let mut second_zone = row("forecast-b");
+        second_zone.zone_id = "1200000:round:11518:5000".to_owned();
 
         assert!(recorder.append(&row("forecast-a")).unwrap());
-        assert!(recorder.append(&row("forecast-b")).unwrap());
+        assert!(recorder.append(&second_zone).unwrap());
 
         let contents = fs::read_to_string(&path).unwrap();
         assert_eq!(
@@ -342,6 +364,24 @@ mod tests {
         assert!(!recorder.append(&row("forecast-a")).unwrap());
 
         assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn recorder_reloads_registered_zone_identity() {
+        let path = temp_csv("zone-reload");
+        let mut recorder = ForecastRecorder::open(&path).unwrap();
+        let existing = row("1200000:round:11517:5000:long");
+        assert!(recorder.append(&existing).unwrap());
+        drop(recorder);
+
+        let mut recorder = ForecastRecorder::open(&path).unwrap();
+
+        assert!(recorder.contains_zone_id(&existing.zone_id));
+        let mut opposite = existing.clone();
+        opposite.forecast_id = "1200000:round:11517:5000:short".to_owned();
+        opposite.direction = "short".to_owned();
+        assert!(!recorder.append(&opposite).unwrap());
         fs::remove_file(path).unwrap();
     }
 

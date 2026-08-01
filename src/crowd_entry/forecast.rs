@@ -300,6 +300,10 @@ impl ForecastBook {
         self.registration_count
     }
 
+    pub fn contains_registered_zone(&self, zone_id: &ZoneId) -> bool {
+        self.registered_by_zone.contains_key(zone_id)
+    }
+
     fn register_or_update_path(&mut self, draft: ForecastDraft) -> ForecastBookUpdate {
         let forecast_id = draft.forecast_id.clone();
         if self
