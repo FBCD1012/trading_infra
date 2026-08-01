@@ -8,6 +8,30 @@ use super::{
 };
 
 #[test]
+fn crowd_entry_forecast_cli_is_a_standalone_command() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "crowd-entry-forecast",
+        "--liquidity-url",
+        "http://127.0.0.1:8787/v1/liquidity/snapshot",
+        "--output-dir",
+        "logs/crowd_entry_forecast",
+    ])
+    .expect("crowd entry forecast CLI should parse");
+
+    assert!(matches!(
+        cli.command,
+        Command::CrowdEntryForecast {
+            config,
+            liquidity_url,
+            output_dir,
+        } if config == "config.yaml"
+            && liquidity_url == "http://127.0.0.1:8787/v1/liquidity/snapshot"
+            && output_dir == PathBuf::from("logs/crowd_entry_forecast")
+    ));
+}
+
+#[test]
 fn explicit_malformed_config_fails_closed() {
     let path = std::env::temp_dir().join(format!(
         "trading-system-invalid-config-{}.yaml",

@@ -8,6 +8,7 @@ use trading_system::{
     app,
     backtest::{self, BacktestEntryMode},
     config::Config,
+    crowd_entry,
     daily_report,
     event_contract::SETTLEMENT_HORIZON_MINUTES,
     features::poly_two_leg_time::SamplePhase,
@@ -55,6 +56,14 @@ fn parse_horizons(raw: &str) -> anyhow::Result<Vec<u64>> {
 
 pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
     match command {
+        Command::CrowdEntryForecast {
+            config,
+            liquidity_url,
+            output_dir,
+        } => {
+            let config = load_required_config(&config)?;
+            crowd_entry::run(config, liquidity_url, output_dir).await?;
+        }
         Command::Run {
             config,
             dry_run,

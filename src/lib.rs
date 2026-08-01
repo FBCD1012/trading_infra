@@ -4,6 +4,7 @@ pub mod app;
 pub mod backtest;
 pub mod buffer;
 pub mod config;
+pub mod crowd_entry;
 pub mod daily_report;
 pub mod event_contract;
 pub mod exchange;

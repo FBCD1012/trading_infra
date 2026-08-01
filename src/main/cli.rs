@@ -11,6 +11,17 @@ pub(super) struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Command {
+    CrowdEntryForecast {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(
+            long,
+            default_value = "http://127.0.0.1:8787/v1/liquidity/snapshot"
+        )]
+        liquidity_url: String,
+        #[arg(long, default_value = "logs/crowd_entry_forecast")]
+        output_dir: PathBuf,
+    },
     Run {
         #[arg(long, default_value = "config.yaml")]
         config: String,
