@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use crate::config::Config;
 
+pub mod forecast;
 pub(crate) mod recorder;
 
 pub async fn run(
