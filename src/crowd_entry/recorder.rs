@@ -71,9 +71,7 @@ fn collect_configured_paths(
         }
         serde_json::Value::String(path)
             if key.is_some_and(|key| {
-                key.ends_with("_path")
-                    || key.ends_with("_dir")
-                    || key.ends_with("_template")
+                key.ends_with("_path") || key.ends_with("_dir") || key.ends_with("_template")
             }) && !path.trim().is_empty() =>
         {
             output.push(PathBuf::from(path));
