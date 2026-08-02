@@ -11,8 +11,9 @@ use crate::{
         contract::{ContractBook, ContractBookUpdate, ContractCandidate, ContractCandidateBatch},
         contract_recorder::{ContractForecastCsvRow, ContractForecastRecorder},
         display::{
-            format_contract_card, format_contract_conflict_line, format_contract_settlement_line,
-            format_exit_line, format_paused_line, format_ready_line, format_resumed_line,
+            format_contract_card, format_contract_conflict_line, format_exit_line,
+            format_monte_carlo_settlement_line, format_paused_line, format_ready_line,
+            format_resumed_line,
         },
         features::{
             DepthObservationsV1, FeatureObservationsV1, FlowObservationsV1,
@@ -29,7 +30,7 @@ use crate::{
         monte_carlo_recorder::{MonteCarloProbabilityCsvRow, MonteCarloProbabilityRecorder},
         path_recorder::{PathCsvRow, PathRecorder, PathRole},
         recorder::CrowdEntryOutputLayout,
-        settlement::{CrowdEntryContractSettlementResult, CrowdEntryContractSettlementRuntime},
+        settlement::{CrowdEntryMonteCarloSettlementResult, CrowdEntryMonteCarloSettlementRuntime},
         zones::plan_zones,
     },
     exchange::binance_rest::BinanceRestClient,
@@ -48,7 +49,7 @@ struct RuntimeState {
     recorder: ContractForecastRecorder,
     monte_carlo_recorder: MonteCarloProbabilityRecorder,
     path_recorder: PathRecorder,
-    settlement: CrowdEntryContractSettlementRuntime,
+    settlement: CrowdEntryMonteCarloSettlementRuntime,
     contracts: ContractBook,
     execution_grade: Option<bool>,
     previous_oi: Option<OpenInterestObservation>,
@@ -81,10 +82,9 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     let monte_carlo_recorder =
         MonteCarloProbabilityRecorder::open(&layout.monte_carlo_probabilities_csv)?;
     let path_recorder = PathRecorder::open(&layout.paths_csv)?;
-    let settlement = CrowdEntryContractSettlementRuntime::open(
+    let settlement = CrowdEntryMonteCarloSettlementRuntime::open(
         &layout.settlement_database,
-        &layout.settlements_csv,
-        &layout.advice_settlements_csv,
+        &layout.monte_carlo_settlements_csv,
         &config,
     )?;
     let bootstrap = client.fetch_snapshot().await?;
@@ -262,10 +262,10 @@ impl RuntimeState {
         self.settlement.observe_trades(trades)?;
         let settlement_report = self.settlement.dispatch_due(observed_at_ms)?;
         for stored in settlement_report.acknowledged_results {
-            let result: CrowdEntryContractSettlementResult =
+            let result: CrowdEntryMonteCarloSettlementResult =
                 serde_json::from_value(stored.result_json)
-                    .context("invalid acknowledged crowd-entry contract result")?;
-            println!("{}", format_contract_settlement_line(&result));
+                    .context("invalid acknowledged Crowd Entry Monte Carlo result")?;
+            println!("{}", format_monte_carlo_settlement_line(&result));
         }
 
         let execution_grade = snapshot.snapshot.is_execution_grade;

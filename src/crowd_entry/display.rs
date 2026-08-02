@@ -9,7 +9,7 @@ use crate::{
         features::ZoneFeaturesV1,
         forecast::{ForecastDirection, ForecastDraft, ZoneSource},
         intensity::{IntentAssessment, IntentReason, ScoreContribution},
-        settlement::CrowdEntryContractSettlementResult,
+        settlement::{CrowdEntryContractSettlementResult, CrowdEntryMonteCarloSettlementResult},
     },
     liquidity::domain::types::DepthPressure,
 };
@@ -183,6 +183,30 @@ pub fn format_contract_settlement_line(result: &CrowdEntryContractSettlementResu
         "[结算] {} · 建议 {recommendation} · 实际 {actual} · {verdict} · 概率误差 {probability_error}",
         contract_window_label(base.window_start_ms, base.target_ts_ms)
     )
+}
+
+pub fn format_monte_carlo_settlement_line(result: &CrowdEntryMonteCarloSettlementResult) -> String {
+    let window = contract_window_label(result.window_start_ms, result.target_ts_ms);
+    if !result.timely {
+        return format!(
+            "[结算] {window} · 延迟 {}ms · 样本无效，不计概率",
+            result.lag_ms
+        );
+    }
+    let actual = result
+        .event_direction
+        .as_deref()
+        .map(str::to_ascii_uppercase)
+        .unwrap_or_else(|| "UNKNOWN".to_owned());
+    let probability = result.monte_carlo.p_up.map_or_else(
+        || "模拟概率 不可用".to_owned(),
+        |value| format!("模拟 UP {:.1}%", value * 100.0),
+    );
+    let brier = result.up_probability_squared_error.map_or_else(
+        || "概率误差 不可计算".to_owned(),
+        |value| format!("概率误差 {value:.4}"),
+    );
+    format!("[结算] {window} · 实际 {actual} · {probability} · {brier}")
 }
 
 fn contract_window_label(window_start_ms: i64, target_ts_ms: i64) -> String {
@@ -593,7 +617,11 @@ mod tests {
             INTENSITY_V2_VERSION, INTENSITY_VERSION, IntentAssessment, IntentDisposition,
             IntentReason, ScoreContribution,
         },
-        settlement::{contract_task_draft, resolve_crowd_entry_contract_payload},
+        monte_carlo::{MonteCarloEstimateV1, MonteCarloParameterSnapshotV1},
+        settlement::{
+            CrowdEntryMonteCarloSettlementPayload, contract_task_draft,
+            resolve_crowd_entry_contract_payload, resolve_crowd_entry_monte_carlo_payload,
+        },
     };
     use crate::liquidity::domain::types::DepthPressure;
     use crate::settlement::SettlementEvidence;
@@ -898,5 +926,65 @@ mod tests {
         assert!(settlement.contains("错误 -1R"));
         assert!(settlement.contains("概率误差"));
         assert!(!settlement.contains('\n'));
+    }
+
+    #[test]
+    fn monte_carlo_settlement_line_reports_frozen_probability_and_brier_error() {
+        let estimate = MonteCarloEstimateV1::ready(
+            77,
+            20_000,
+            100.0,
+            102.0,
+            0.70,
+            0.20,
+            0.10,
+            0.57,
+            0.43,
+            0.54,
+            0.61,
+            MonteCarloParameterSnapshotV1::default(),
+        )
+        .unwrap();
+        let payload = CrowdEntryMonteCarloSettlementPayload {
+            contract_id: "btc-10m:1200000:1800000".to_owned(),
+            forecast_id: "forecast-v3:1200000:1800000".to_owned(),
+            signal_ts_ms: 1_600_000,
+            window_start_ms: 1_200_000,
+            target_ts_ms: 1_800_000,
+            window_open_price: 100.0,
+            signal_price: 102.0,
+            monte_carlo: estimate,
+        };
+        let settlement_id = crate::settlement::SettlementId::new(
+            crate::config::SettlementLane::CrowdEntryForecast,
+            &payload.contract_id,
+        )
+        .unwrap();
+        let result = resolve_crowd_entry_monte_carlo_payload(
+            &payload,
+            &SettlementEvidence {
+                settlement_id,
+                aggregate_trade_id: 7,
+                source: "binance_agg_trade".to_owned(),
+                target_ts_ms: 1_800_000,
+                actual_ts_ms: 1_800_001,
+                price: 101.0,
+                lag_ms: 1,
+                timely: true,
+                aggressive_buy: Some(true),
+                high_price: Some(103.0),
+                high_ts_ms: Some(1_700_000),
+                low_price: Some(99.0),
+                low_ts_ms: Some(1_650_000),
+            },
+        )
+        .unwrap();
+
+        let line = super::format_monte_carlo_settlement_line(&result);
+
+        assert!(line.contains("实际 UP"));
+        assert!(line.contains("模拟 UP 57.0%"));
+        assert!(line.contains("概率误差 0.1849"));
+        assert!(!line.contains('\n'));
     }
 }
