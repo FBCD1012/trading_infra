@@ -57,13 +57,22 @@ pub fn build_monte_carlo_input(
     observed: MonteCarloInputObservationV1,
     min_recent_trades: usize,
 ) -> Result<MonteCarloInputV1> {
-    ensure!(!observed.contract_id.trim().is_empty(), "contract ID is empty");
-    ensure!(observed.observed_at_ms >= 0, "observation timestamp is negative");
+    ensure!(
+        !observed.contract_id.trim().is_empty(),
+        "contract ID is empty"
+    );
+    ensure!(
+        observed.observed_at_ms >= 0,
+        "observation timestamp is negative"
+    );
     ensure!(
         observed.target_ts_ms > observed.observed_at_ms,
         "Monte Carlo target must be in the future"
     );
-    ensure!(min_recent_trades >= 2, "minimum recent trades must be at least two");
+    ensure!(
+        min_recent_trades >= 2,
+        "minimum recent trades must be at least two"
+    );
 
     let mut recent_trades = observed
         .recent_trades
@@ -120,11 +129,17 @@ pub fn build_monte_carlo_input(
         aggressive_sell_qty_10s: nonnegative(observed.aggressive_sell_qty_10s),
         aggressive_buy_qty_60s: nonnegative(observed.aggressive_buy_qty_60s),
         aggressive_sell_qty_60s: nonnegative(observed.aggressive_sell_qty_60s),
-        price_change_60s_bps: observed.price_change_60s_bps.filter(|value| value.is_finite()),
+        price_change_60s_bps: observed
+            .price_change_60s_bps
+            .filter(|value| value.is_finite()),
         visible_bid_depth_qty: observed.visible_bid_depth_qty,
         visible_ask_depth_qty: observed.visible_ask_depth_qty,
-        bid_change_pct_30s: observed.bid_change_pct_30s.filter(|value| value.is_finite()),
-        ask_change_pct_30s: observed.ask_change_pct_30s.filter(|value| value.is_finite()),
+        bid_change_pct_30s: observed
+            .bid_change_pct_30s
+            .filter(|value| value.is_finite()),
+        ask_change_pct_30s: observed
+            .ask_change_pct_30s
+            .filter(|value| value.is_finite()),
         oi_change_pct: (!observed.oi_is_stale)
             .then_some(observed.oi_change_pct)
             .flatten()
@@ -151,11 +166,15 @@ fn nonnegative(value: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        MonteCarloInputObservationV1, MonteCarloTradeV1, build_monte_carlo_input,
-    };
+    use super::{MonteCarloInputObservationV1, MonteCarloTradeV1, build_monte_carlo_input};
 
-    fn trade(id: u64, ts_ms: i64, price: f64, quantity: f64, aggressive_buy: bool) -> MonteCarloTradeV1 {
+    fn trade(
+        id: u64,
+        ts_ms: i64,
+        price: f64,
+        quantity: f64,
+        aggressive_buy: bool,
+    ) -> MonteCarloTradeV1 {
         MonteCarloTradeV1 {
             aggregate_trade_id: id,
             ts_ms,
@@ -220,7 +239,11 @@ mod tests {
         observed.visible_bid_depth_qty = 0.0;
         let input = build_monte_carlo_input(observed, 3).unwrap();
 
-        assert!(input.blockers.contains(&"invalid_window_open_price".to_owned()));
+        assert!(
+            input
+                .blockers
+                .contains(&"invalid_window_open_price".to_owned())
+        );
         assert!(input.blockers.contains(&"invalid_bid_depth".to_owned()));
     }
 }

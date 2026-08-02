@@ -43,14 +43,7 @@ fn crowd_entry_defaults_are_research_only_and_isolated() {
         config.crowd_entry_forecast.monte_carlo_min_recent_trades,
         20
     );
-    assert!(
-        (config
-            .crowd_entry_forecast
-            .monte_carlo_advice_threshold
-            - 0.57)
-            .abs()
-            < 1e-12
-    );
+    assert!((config.crowd_entry_forecast.monte_carlo_advice_threshold - 0.57).abs() < 1e-12);
     assert!(!config.crowd_entry_forecast.allow_paper);
     assert!(!config.crowd_entry_forecast.allow_live);
 }
