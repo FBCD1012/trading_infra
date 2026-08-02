@@ -8,6 +8,7 @@ use crate::crowd_entry::{
     features::ZoneFeaturesV1,
     forecast::{ForecastDirection, ForecastDraft},
     intensity::IntentAssessment,
+    monte_carlo::MonteCarloEstimateV1,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -101,6 +102,8 @@ pub struct RegisteredContract {
     pub later_resonance: Vec<ContractCandidate>,
     pub later_conflicts: Vec<ContractCandidate>,
     pub advice: StructuralAdviceV1,
+    #[serde(default)]
+    pub monte_carlo: Option<MonteCarloEstimateV1>,
 }
 
 impl RegisteredContract {
@@ -141,6 +144,28 @@ impl ContractBook {
         &mut self,
         batch: ContractCandidateBatch,
     ) -> anyhow::Result<Vec<ContractBookUpdate>> {
+        self.observe_batch_with_optional_monte_carlo(batch, |_| Ok(None))
+    }
+
+    pub fn observe_batch_with_monte_carlo<F>(
+        &mut self,
+        batch: ContractCandidateBatch,
+        build: F,
+    ) -> anyhow::Result<Vec<ContractBookUpdate>>
+    where
+        F: FnOnce(&ContractCandidate) -> anyhow::Result<MonteCarloEstimateV1>,
+    {
+        self.observe_batch_with_optional_monte_carlo(batch, |primary| build(primary).map(Some))
+    }
+
+    fn observe_batch_with_optional_monte_carlo<F>(
+        &mut self,
+        batch: ContractCandidateBatch,
+        build: F,
+    ) -> anyhow::Result<Vec<ContractBookUpdate>>
+    where
+        F: FnOnce(&ContractCandidate) -> anyhow::Result<Option<MonteCarloEstimateV1>>,
+    {
         let mut eligible = batch
             .candidates
             .into_iter()
@@ -160,6 +185,7 @@ impl ContractBook {
         }
 
         let primary = eligible.remove(0);
+        let monte_carlo = build(&primary)?;
         let primary_direction = primary.draft.direction;
         let (resonance, initial_conflicts): (Vec<_>, Vec<_>) = eligible
             .into_iter()
@@ -188,6 +214,7 @@ impl ContractBook {
             later_resonance: Vec::new(),
             later_conflicts: Vec::new(),
             advice,
+            monte_carlo,
         };
         let update = ContractBookUpdate::Registered(Box::new(registered.clone()));
         self.states.insert(
@@ -274,6 +301,9 @@ mod tests {
                 ZoneSource,
             },
             intensity::{INTENSITY_V2_VERSION, IntentAssessment, IntentDisposition},
+            monte_carlo::{
+                MonteCarloEstimateV1, MonteCarloParameterSnapshotV1, MonteCarloReadiness,
+            },
         },
         liquidity::domain::types::DepthPressure,
     };
@@ -358,6 +388,24 @@ mod tests {
 
     fn batch(candidates: Vec<ContractCandidate>) -> ContractCandidateBatch {
         ContractCandidateBatch::new(candidates).unwrap()
+    }
+
+    fn monte_carlo(seed: u64) -> MonteCarloEstimateV1 {
+        MonteCarloEstimateV1::ready(
+            seed,
+            1_000,
+            99_900.0,
+            100_000.0,
+            0.65,
+            0.25,
+            0.10,
+            0.58,
+            0.42,
+            0.54,
+            0.62,
+            MonteCarloParameterSnapshotV1::default(),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -564,5 +612,111 @@ mod tests {
             [ContractBookUpdate::Registered(_)]
         ));
         assert_eq!(book.registration_count(), 2);
+    }
+
+    #[test]
+    fn monte_carlo_is_built_once_after_primary_selection_and_frozen() {
+        let price = 100_000.0;
+        let near = candidate(
+            100_000.0,
+            price,
+            ForecastDirection::Long,
+            1_500_000,
+            WINDOW_START_MS,
+        );
+        let far = candidate(
+            100_200.0,
+            price,
+            ForecastDirection::Long,
+            1_500_000,
+            WINDOW_START_MS,
+        );
+        let later = candidate(
+            99_800.0,
+            price,
+            ForecastDirection::Short,
+            1_510_000,
+            WINDOW_START_MS,
+        );
+        let near_id = near.draft.zone_id.as_str().to_owned();
+        let mut build_count = 0;
+        let mut book = ContractBook::default();
+
+        let updates = book
+            .observe_batch_with_monte_carlo(batch(vec![far, near]), |primary| {
+                build_count += 1;
+                assert_eq!(primary.draft.zone_id.as_str(), near_id);
+                Ok(monte_carlo(77))
+            })
+            .unwrap();
+        let ContractBookUpdate::Registered(registered) = &updates[0] else {
+            panic!("expected registration");
+        };
+        assert_eq!(registered.monte_carlo.as_ref().unwrap().seed, 77);
+
+        book.observe_batch_with_monte_carlo(batch(vec![later]), |_| {
+            build_count += 1;
+            Ok(monte_carlo(99))
+        })
+        .unwrap();
+
+        assert_eq!(build_count, 1);
+        assert_eq!(
+            book.get(WINDOW_START_MS)
+                .unwrap()
+                .monte_carlo
+                .as_ref()
+                .unwrap()
+                .seed,
+            77
+        );
+    }
+
+    #[test]
+    fn not_ready_monte_carlo_is_frozen_without_retrying_same_window() {
+        let initial = candidate(
+            100_000.0,
+            100_000.0,
+            ForecastDirection::Long,
+            1_500_000,
+            WINDOW_START_MS,
+        );
+        let later = candidate(
+            100_200.0,
+            100_000.0,
+            ForecastDirection::Long,
+            1_510_000,
+            WINDOW_START_MS,
+        );
+        let mut build_count = 0;
+        let mut book = ContractBook::default();
+        book.observe_batch_with_monte_carlo(batch(vec![initial]), |_| {
+            build_count += 1;
+            MonteCarloEstimateV1::not_ready(
+                88,
+                20_000,
+                99_900.0,
+                100_000.0,
+                vec!["insufficient_recent_trades".to_owned()],
+                MonteCarloParameterSnapshotV1::default(),
+            )
+        })
+        .unwrap();
+
+        book.observe_batch_with_monte_carlo(batch(vec![later]), |_| {
+            build_count += 1;
+            Ok(monte_carlo(99))
+        })
+        .unwrap();
+
+        let frozen = book
+            .get(WINDOW_START_MS)
+            .unwrap()
+            .monte_carlo
+            .as_ref()
+            .unwrap();
+        assert_eq!(build_count, 1);
+        assert_eq!(frozen.readiness, MonteCarloReadiness::NotReady);
+        assert_eq!(frozen.seed, 88);
     }
 }

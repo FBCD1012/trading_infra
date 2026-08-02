@@ -24,6 +24,10 @@ use crate::{
             ForecastDirection, ForecastDraft, ForecastId, ZoneId, window_start_ms, window_target_ms,
         },
         intensity::{IntentAssessment, IntentDisposition, score_crowd_intent_v2},
+        monte_carlo::{MonteCarloSimulationConfig, simulate_order_flow},
+        monte_carlo_input::{
+            MonteCarloInputObservationV1, MonteCarloTradeV1, build_monte_carlo_input,
+        },
         path_recorder::{PathCsvRow, PathRecorder, PathRole},
         recorder::CrowdEntryOutputLayout,
         settlement::{CrowdEntryContractSettlementResult, CrowdEntryContractSettlementRuntime},
@@ -334,7 +338,28 @@ impl RuntimeState {
                 features,
             });
         }
-        for update in commit_candidate_snapshot(&mut self.contracts, contract_candidates)? {
+        let batch = ContractCandidateBatch::new(contract_candidates)?;
+        let monte_carlo_config = MonteCarloSimulationConfig {
+            path_count: self.config.crowd_entry_forecast.monte_carlo_paths,
+            batch_count: self.config.crowd_entry_forecast.monte_carlo_batches,
+            step_secs: self.config.crowd_entry_forecast.monte_carlo_step_secs,
+            advice_threshold: self
+                .config
+                .crowd_entry_forecast
+                .monte_carlo_advice_threshold,
+        };
+        let min_recent_trades = self
+            .config
+            .crowd_entry_forecast
+            .monte_carlo_min_recent_trades;
+        for update in self
+            .contracts
+            .observe_batch_with_monte_carlo(batch, |primary| {
+                let observation = monte_carlo_observation(&snapshot, primary);
+                let input = build_monte_carlo_input(observation, min_recent_trades)?;
+                simulate_order_flow(&input, monte_carlo_config)
+            })?
+        {
             match update {
                 ContractBookUpdate::Registered(registered) => {
                     self.settlement.register(
@@ -405,6 +430,71 @@ impl RuntimeState {
             }
         }
         Ok(())
+    }
+}
+
+fn monte_carlo_observation(
+    snapshot: &LiquidityApiSnapshotV1,
+    primary: &ContractCandidate,
+) -> MonteCarloInputObservationV1 {
+    let map = &snapshot.snapshot.liquidity_map;
+    let monitor = snapshot.snapshot.monitor.as_ref().or(map.monitor.as_ref());
+    let flow = monitor.and_then(|monitor| monitor.trade_flow.as_ref());
+    let nearest_depth = monitor.and_then(|monitor| {
+        monitor
+            .depth_bands
+            .iter()
+            .min_by(|left, right| left.band_bps.total_cmp(&right.band_bps))
+    });
+    let summary = map.orderbook_summary.as_ref();
+    let price = map.current_price;
+    let fallback_depth_qty = |notional: f64| {
+        if price.is_finite() && price > 0.0 && notional.is_finite() && notional > 0.0 {
+            notional / price
+        } else {
+            0.0
+        }
+    };
+    MonteCarloInputObservationV1 {
+        contract_id: format!(
+            "btc-10m:{}:{}",
+            primary.draft.window_start_ms, primary.draft.target_ts_ms
+        ),
+        observed_at_ms: primary.features.observed_at_ms,
+        target_ts_ms: primary.draft.target_ts_ms,
+        window_open_price: map.window_open,
+        signal_price: primary.draft.entry_price,
+        recent_trades: snapshot
+            .snapshot
+            .recent_agg_trades
+            .iter()
+            .filter_map(|trade| {
+                Some(MonteCarloTradeV1 {
+                    aggregate_trade_id: trade.aggregate_trade_id?,
+                    ts_ms: trade.ts.timestamp_millis(),
+                    price: trade.price,
+                    quantity: trade.quantity,
+                    aggressive_buy: trade.aggressive_buy,
+                })
+            })
+            .collect(),
+        aggressive_buy_qty_10s: flow.map_or(0.0, |flow| flow.window_10s.aggressive_buy_qty),
+        aggressive_sell_qty_10s: flow.map_or(0.0, |flow| flow.window_10s.aggressive_sell_qty),
+        aggressive_buy_qty_60s: flow.map_or(0.0, |flow| flow.window_60s.aggressive_buy_qty),
+        aggressive_sell_qty_60s: flow.map_or(0.0, |flow| flow.window_60s.aggressive_sell_qty),
+        price_change_60s_bps: flow.and_then(|flow| flow.price_change_60s_bps),
+        visible_bid_depth_qty: summary.map_or_else(
+            || nearest_depth.map_or(0.0, |depth| fallback_depth_qty(depth.bid_notional_usdt)),
+            |summary| summary.visible_bid_quantity,
+        ),
+        visible_ask_depth_qty: summary.map_or_else(
+            || nearest_depth.map_or(0.0, |depth| fallback_depth_qty(depth.ask_notional_usdt)),
+            |summary| summary.visible_ask_quantity,
+        ),
+        bid_change_pct_30s: nearest_depth.and_then(|depth| depth.bid_change_pct_30s),
+        ask_change_pct_30s: nearest_depth.and_then(|depth| depth.ask_change_pct_30s),
+        oi_change_pct: primary.features.oi_change_pct,
+        oi_is_stale: primary.features.oi_is_stale,
     }
 }
 
