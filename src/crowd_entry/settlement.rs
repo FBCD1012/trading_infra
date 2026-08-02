@@ -13,6 +13,7 @@ use crate::{
     config::{Config, SettlementLane},
     crowd_entry::{
         advice::{EventContractDirection, StructuralAdviceV1},
+        contract::RegisteredContract,
         forecast::{ForecastDirection, RegisteredForecast, window_start_ms, window_target_ms},
         recorder::normalize_path,
     },
@@ -36,9 +37,17 @@ pub const RESULT_VERSION: &str = "crowd_entry_forecast_result.v2";
 pub const SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_settlement.v1";
 pub const ADVICE_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_advice_settlement.v1";
 pub const INTENT_OBSERVATION_PROTOCOL: &str = "first-post-boundary-agg-trade-side.v1";
+pub const CONTRACT_ADAPTER_VERSION: &str = "crowd_entry_contract_adapter.v2";
+pub const CONTRACT_PAYLOAD_VERSION: &str = "crowd_entry_contract_payload.v2";
+pub const CONTRACT_RESULT_VERSION: &str = "crowd_entry_contract_result.v2";
+pub const CONTRACT_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_contract_settlement.v2";
+pub const CONTRACT_ADVICE_SETTLEMENT_SCHEMA_VERSION: &str =
+    "crowd_entry_contract_advice_settlement.v2";
 
 const SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,forecast_id,direction,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,outcome,entry_price,settlement_price,intent_observation_protocol,observed_aggressive_direction,intent_prediction_correct,event_direction,follow_result_r,fade_result_r,mfe_bps,mae_bps,price_protocol";
 pub const ADVICE_SETTLEMENT_CSV_HEADER: &str = "schema_version,advice_version,settlement_id,forecast_id,signal_ts_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,action,recommended_direction,structural_up_probability,structural_down_probability,calibrated,event_direction,advice_correct,up_probability_squared_error,entry_price,settlement_price,price_protocol";
+pub const CONTRACT_SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,contract_id,forecast_id,primary_zone_id,resonance_zone_ids,initial_conflict_zone_ids,direction,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,outcome,entry_price,settlement_price,intent_observation_protocol,observed_aggressive_direction,intent_prediction_correct,event_direction,follow_result_r,fade_result_r,mfe_bps,mae_bps,price_protocol";
+pub const CONTRACT_ADVICE_SETTLEMENT_CSV_HEADER: &str = "schema_version,advice_version,settlement_id,contract_id,forecast_id,primary_zone_id,resonance_zone_ids,initial_conflict_zone_ids,signal_ts_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,action,recommended_direction,structural_up_probability,structural_down_probability,calibrated,event_direction,advice_correct,up_probability_squared_error,entry_price,settlement_price,price_protocol";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CrowdEntrySettlementPayload {
@@ -85,6 +94,33 @@ pub struct CrowdEntrySettlementResult {
     pub advice_correct: Option<bool>,
     #[serde(default)]
     pub up_probability_squared_error: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CrowdEntryContractSettlementPayload {
+    pub contract_id: String,
+    pub forecast_id: String,
+    pub direction: ForecastDirection,
+    pub signal_ts_ms: i64,
+    pub window_start_ms: i64,
+    pub target_ts_ms: i64,
+    pub entry_price: f64,
+    pub long_score: u8,
+    pub short_score: u8,
+    pub primary_zone_id: String,
+    pub resonance_zone_ids: Vec<String>,
+    pub initial_conflict_zone_ids: Vec<String>,
+    pub advice: StructuralAdviceV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CrowdEntryContractSettlementResult {
+    pub contract_id: String,
+    pub primary_zone_id: String,
+    pub resonance_zone_ids: Vec<String>,
+    pub initial_conflict_zone_ids: Vec<String>,
+    #[serde(flatten)]
+    pub base: CrowdEntrySettlementResult,
 }
 
 pub fn task_draft(
@@ -145,11 +181,81 @@ pub fn task_draft(
     })
 }
 
+pub fn contract_task_draft(
+    registered: &RegisteredContract,
+    max_lag_ms: i64,
+) -> anyhow::Result<SettlementTaskDraft> {
+    ensure!(
+        registered.target_ts_ms == window_target_ms(registered.signal_ts_ms),
+        "crowd-entry contract target is not the current wall-clock window boundary"
+    );
+    ensure!(
+        registered.window_start_ms == window_start_ms(registered.signal_ts_ms),
+        "crowd-entry contract window start does not match signal timestamp"
+    );
+    ensure!(
+        registered.advice.forecast_id == registered.forecast_id.as_str(),
+        "crowd-entry contract advice forecast identity does not match registration"
+    );
+    ensure!(
+        registered.advice.zone_id == registered.primary.draft.zone_id.as_str(),
+        "crowd-entry contract advice primary zone does not match registration"
+    );
+    ensure!(
+        !registered.advice.calibrated,
+        "crowd-entry contract advice must remain uncalibrated"
+    );
+    let payload = CrowdEntryContractSettlementPayload {
+        contract_id: registered.contract_id.as_str().to_owned(),
+        forecast_id: registered.forecast_id.as_str().to_owned(),
+        direction: registered.primary.draft.direction,
+        signal_ts_ms: registered.signal_ts_ms,
+        window_start_ms: registered.window_start_ms,
+        target_ts_ms: registered.target_ts_ms,
+        entry_price: registered.entry_price,
+        long_score: registered.primary.assessment.scores.long,
+        short_score: registered.primary.assessment.scores.short,
+        primary_zone_id: registered.primary.draft.zone_id.as_str().to_owned(),
+        resonance_zone_ids: registered
+            .resonance
+            .iter()
+            .map(|candidate| candidate.draft.zone_id.as_str().to_owned())
+            .collect(),
+        initial_conflict_zone_ids: registered
+            .initial_conflicts
+            .iter()
+            .map(|candidate| candidate.draft.zone_id.as_str().to_owned())
+            .collect(),
+        advice: registered.advice.clone(),
+    };
+    let contract_id = registered.contract_id.as_str();
+    Ok(SettlementTaskDraft {
+        settlement_id: SettlementId::new(SettlementLane::CrowdEntryForecast, contract_id)?,
+        trace_id: format!("crowd-entry-contract:{contract_id}"),
+        lane: SettlementLane::CrowdEntryForecast,
+        adapter_version: CONTRACT_ADAPTER_VERSION.to_owned(),
+        payload_version: CONTRACT_PAYLOAD_VERSION.to_owned(),
+        payload_json: serde_json::to_value(payload)?,
+        target_ts_ms: registered.target_ts_ms,
+        max_lag_ms,
+        price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_owned(),
+        track_extrema: true,
+    })
+}
+
 pub fn resolve_crowd_entry_payload(
     payload: &CrowdEntrySettlementPayload,
     evidence: &SettlementEvidence,
 ) -> anyhow::Result<CrowdEntrySettlementResult> {
-    let expected_id = SettlementId::new(SettlementLane::CrowdEntryForecast, &payload.forecast_id)?;
+    resolve_crowd_entry_payload_for_identity(payload, evidence, &payload.forecast_id)
+}
+
+fn resolve_crowd_entry_payload_for_identity(
+    payload: &CrowdEntrySettlementPayload,
+    evidence: &SettlementEvidence,
+    settlement_identity: &str,
+) -> anyhow::Result<CrowdEntrySettlementResult> {
+    let expected_id = SettlementId::new(SettlementLane::CrowdEntryForecast, settlement_identity)?;
     ensure!(
         evidence.settlement_id == expected_id,
         "crowd-entry evidence does not match payload"
@@ -223,6 +329,34 @@ pub fn resolve_crowd_entry_payload(
         advice: payload.advice.clone(),
         advice_correct,
         up_probability_squared_error,
+    })
+}
+
+pub fn resolve_crowd_entry_contract_payload(
+    payload: &CrowdEntryContractSettlementPayload,
+    evidence: &SettlementEvidence,
+) -> anyhow::Result<CrowdEntryContractSettlementResult> {
+    let legacy_shape = CrowdEntrySettlementPayload {
+        forecast_id: payload.forecast_id.clone(),
+        direction: payload.direction,
+        signal_ts_ms: payload.signal_ts_ms,
+        window_start_ms: payload.window_start_ms,
+        target_ts_ms: payload.target_ts_ms,
+        entry_price: payload.entry_price,
+        long_score: payload.long_score,
+        short_score: payload.short_score,
+        advice: Some(payload.advice.clone()),
+    };
+    let mut base =
+        resolve_crowd_entry_payload_for_identity(&legacy_shape, evidence, &payload.contract_id)?;
+    base.schema_version = CONTRACT_SETTLEMENT_SCHEMA_VERSION.to_owned();
+    base.result_version = CONTRACT_RESULT_VERSION.to_owned();
+    Ok(CrowdEntryContractSettlementResult {
+        contract_id: payload.contract_id.clone(),
+        primary_zone_id: payload.primary_zone_id.clone(),
+        resonance_zone_ids: payload.resonance_zone_ids.clone(),
+        initial_conflict_zone_ids: payload.initial_conflict_zone_ids.clone(),
+        base,
     })
 }
 
@@ -491,6 +625,167 @@ impl CrowdEntrySettlementRuntime {
     }
 }
 
+struct CrowdEntryContractSettlementAdapter {
+    settlements_csv: PathBuf,
+    delivered: HashSet<String>,
+    advice_settlements_csv: PathBuf,
+    advice_delivered: HashSet<String>,
+}
+
+impl CrowdEntryContractSettlementAdapter {
+    fn open(
+        settlements_csv: impl AsRef<Path>,
+        advice_settlements_csv: impl AsRef<Path>,
+    ) -> anyhow::Result<Self> {
+        let settlements_csv = settlements_csv.as_ref().to_path_buf();
+        let advice_settlements_csv = advice_settlements_csv.as_ref().to_path_buf();
+        initialize_csv(
+            &settlements_csv,
+            CONTRACT_SETTLEMENT_CSV_HEADER,
+            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+        )?;
+        let delivered = load_settlement_ids(&settlements_csv)?;
+        initialize_csv(
+            &advice_settlements_csv,
+            CONTRACT_ADVICE_SETTLEMENT_CSV_HEADER,
+            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+        )?;
+        let advice_delivered = load_settlement_ids(&advice_settlements_csv)?;
+        Ok(Self {
+            settlements_csv,
+            delivered,
+            advice_settlements_csv,
+            advice_delivered,
+        })
+    }
+}
+
+impl SettlementAdapter for CrowdEntryContractSettlementAdapter {
+    fn lane(&self) -> SettlementLane {
+        SettlementLane::CrowdEntryForecast
+    }
+
+    fn adapter_version(&self) -> &'static str {
+        CONTRACT_ADAPTER_VERSION
+    }
+
+    fn result_version(&self) -> &'static str {
+        CONTRACT_RESULT_VERSION
+    }
+
+    fn resolve(
+        &self,
+        task: &StoredSettlementTask,
+        evidence: &SettlementEvidence,
+    ) -> anyhow::Result<serde_json::Value> {
+        ensure!(
+            task.payload_version == CONTRACT_PAYLOAD_VERSION,
+            "unsupported crowd-entry contract payload version {}",
+            task.payload_version
+        );
+        let payload: CrowdEntryContractSettlementPayload =
+            serde_json::from_value(task.payload_json.clone())
+                .context("invalid crowd-entry contract settlement payload")?;
+        Ok(serde_json::to_value(resolve_crowd_entry_contract_payload(
+            &payload, evidence,
+        )?)?)
+    }
+
+    fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
+        let row: CrowdEntryContractSettlementResult =
+            serde_json::from_value(result.result_json.clone())
+                .context("invalid crowd-entry contract settlement result")?;
+        let settlement_id = &row.base.settlement_id;
+        let base_already_present = self.delivered.contains(settlement_id);
+        let advice_already_present = self.advice_delivered.contains(settlement_id);
+        if !base_already_present {
+            append_csv_row(
+                &self.settlements_csv,
+                CONTRACT_SETTLEMENT_CSV_HEADER,
+                &contract_settlement_fields(&row),
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+            )?;
+            self.delivered.insert(settlement_id.clone());
+        }
+        if !advice_already_present {
+            append_csv_row(
+                &self.advice_settlements_csv,
+                CONTRACT_ADVICE_SETTLEMENT_CSV_HEADER,
+                &contract_advice_settlement_fields(&row),
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+            )?;
+            self.advice_delivered.insert(settlement_id.clone());
+        }
+        Ok(DeliveryReceipt {
+            already_present: base_already_present && advice_already_present,
+            notification: None,
+        })
+    }
+}
+
+pub struct CrowdEntryContractSettlementRuntime {
+    kernel: SettlementKernel,
+    dispatcher: SettlementDispatcher,
+}
+
+impl std::fmt::Debug for CrowdEntryContractSettlementRuntime {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CrowdEntryContractSettlementRuntime")
+    }
+}
+
+impl CrowdEntryContractSettlementRuntime {
+    pub fn open(
+        database_path: impl AsRef<Path>,
+        settlements_csv: impl AsRef<Path>,
+        advice_settlements_csv: impl AsRef<Path>,
+        config: &Config,
+    ) -> anyhow::Result<Self> {
+        let database_path = database_path.as_ref();
+        ensure!(
+            normalize_path(database_path)?
+                != normalize_path(Path::new(&config.settlement.database_path))?,
+            "crowd-entry contract settlement database overlaps configured settlement database"
+        );
+        let adapter =
+            CrowdEntryContractSettlementAdapter::open(settlements_csv, advice_settlements_csv)?;
+        let kernel = SettlementKernel::new(SqliteSettlementStore::open(
+            database_path,
+            config.settlement.busy_timeout_ms,
+        )?);
+        let mut registry = AdapterRegistry::new();
+        registry.register(Box::new(adapter))?;
+        let dispatcher = SettlementDispatcher::new(
+            SqliteSettlementStore::open(database_path, config.settlement.busy_timeout_ms)?,
+            registry,
+            config.settlement.delivery_retry_base_ms,
+            config.settlement.delivery_retry_max_ms,
+        );
+        Ok(Self { kernel, dispatcher })
+    }
+
+    pub fn register(
+        &mut self,
+        registered: &RegisteredContract,
+        now_ms: i64,
+        max_lag_ms: i64,
+    ) -> anyhow::Result<Registration> {
+        self.kernel
+            .register(&contract_task_draft(registered, max_lag_ms)?, now_ms)
+    }
+
+    pub fn observe_trades(
+        &mut self,
+        trades: impl IntoIterator<Item = SettlementTrade>,
+    ) -> anyhow::Result<Vec<SettlementEvidence>> {
+        self.kernel.observe_trades(trades)
+    }
+
+    pub fn dispatch_due(&mut self, now_ms: i64) -> anyhow::Result<SettlementDispatchReport> {
+        self.dispatcher.dispatch_due_report(now_ms)
+    }
+}
+
 fn settlement_fields(row: &CrowdEntrySettlementResult) -> Vec<String> {
     vec![
         row.schema_version.clone(),
@@ -522,6 +817,20 @@ fn settlement_fields(row: &CrowdEntrySettlementResult) -> Vec<String> {
         optional_f64(row.mae_bps),
         row.price_protocol.clone(),
     ]
+}
+
+fn contract_settlement_fields(row: &CrowdEntryContractSettlementResult) -> Vec<String> {
+    let mut base = settlement_fields(&row.base);
+    let remaining = base.split_off(3);
+    base.extend([
+        row.contract_id.clone(),
+        row.base.forecast_id.clone(),
+        row.primary_zone_id.clone(),
+        row.resonance_zone_ids.join("|"),
+        row.initial_conflict_zone_ids.join("|"),
+    ]);
+    base.extend(remaining.into_iter().skip(1));
+    base
 }
 
 fn advice_settlement_fields(row: &CrowdEntrySettlementResult) -> Vec<String> {
@@ -557,6 +866,21 @@ fn advice_settlement_fields(row: &CrowdEntrySettlementResult) -> Vec<String> {
         row.settlement_price.to_string(),
         row.price_protocol.clone(),
     ]
+}
+
+fn contract_advice_settlement_fields(row: &CrowdEntryContractSettlementResult) -> Vec<String> {
+    let mut base = advice_settlement_fields(&row.base);
+    let remaining = base.split_off(3);
+    base.extend([
+        row.contract_id.clone(),
+        row.base.forecast_id.clone(),
+        row.primary_zone_id.clone(),
+        row.resonance_zone_ids.join("|"),
+        row.initial_conflict_zone_ids.join("|"),
+    ]);
+    base.extend(remaining.into_iter().skip(1));
+    base[0] = CONTRACT_ADVICE_SETTLEMENT_SCHEMA_VERSION.to_owned();
+    base
 }
 
 fn optional_f64(value: Option<f64>) -> String {
@@ -595,10 +919,16 @@ mod tests {
         config::Config,
         crowd_entry::{
             advice::{AdviceAction, EventContractDirection, StructuralAdviceV1},
+            contract::{
+                ContractBook, ContractBookUpdate, ContractCandidate, ContractCandidateBatch,
+                RegisteredContract,
+            },
+            features::ZoneFeaturesV1,
             forecast::{
                 ForecastDirection, ForecastDraft, ForecastId, ForecastState, IntentScores,
                 RegisteredForecast, ZoneBand, ZoneId, ZoneSource,
             },
+            intensity::{INTENSITY_V2_VERSION, IntentAssessment, IntentDisposition},
             settlement::{
                 ADAPTER_VERSION, ADVICE_SETTLEMENT_CSV_HEADER, CrowdEntrySettlementPayload,
                 CrowdEntrySettlementResult, CrowdEntrySettlementRuntime,
@@ -607,6 +937,7 @@ mod tests {
             },
         },
         event_contract::SETTLEMENT_PRICE_PROTOCOL,
+        liquidity::domain::types::DepthPressure,
         settlement::{SettlementEvidence, SettlementId, SettlementTrade},
     };
 
@@ -663,6 +994,71 @@ mod tests {
             draft,
             state: ForecastState::Registered,
         }
+    }
+
+    fn contract_candidate(center: f64) -> ContractCandidate {
+        let signal_ts_ms = 1_600_000;
+        let window_start_ms = 1_200_000;
+        let zone = ZoneBand::normalized(center, 5.0).unwrap();
+        let zone_id = ZoneId::new(window_start_ms, zone, ZoneSource::Round).unwrap();
+        let scores = IntentScores { long: 80, short: 0 };
+        ContractCandidate {
+            draft: ForecastDraft {
+                forecast_id: ForecastId::new(&zone_id, ForecastDirection::Long),
+                zone_id,
+                zone,
+                sources: vec![ZoneSource::Round],
+                direction: ForecastDirection::Long,
+                scores,
+                signal_ts_ms,
+                window_start_ms,
+                target_ts_ms: 1_800_000,
+                entry_price: 100_000.0,
+            },
+            assessment: IntentAssessment {
+                intensity_version: INTENSITY_V2_VERSION.to_owned(),
+                disposition: IntentDisposition::Long,
+                scores,
+                long_contributions: Vec::new(),
+                short_contributions: Vec::new(),
+                blockers: Vec::new(),
+                registration_eligible: true,
+            },
+            features: ZoneFeaturesV1 {
+                observed_at_ms: signal_ts_ms,
+                snapshot_age_ms: 100,
+                max_snapshot_age_ms: 2_000,
+                remaining_window_ms: 200_000,
+                current_price: 100_000.0,
+                zone_distance_bps: ((100_000.0 / zone.center) - 1.0) * 10_000.0,
+                inside_zone: true,
+                trade_flow_available: true,
+                aggressive_buy_acceleration: Some(2.0),
+                aggressive_sell_acceleration: Some(0.5),
+                cvd_delta_60s: Some(20.0),
+                price_change_60s_bps: Some(4.0),
+                oi_change_pct: None,
+                oi_age_ms: None,
+                oi_is_stale: true,
+                bid_change_pct_30s: Some(2.0),
+                ask_change_pct_30s: Some(-8.0),
+                depth_pressure: DepthPressure::BuyStrengthening,
+            },
+        }
+    }
+
+    fn registered_contract() -> RegisteredContract {
+        let mut book = ContractBook::default();
+        let batch = ContractCandidateBatch::new(vec![
+            contract_candidate(100_200.0),
+            contract_candidate(100_000.0),
+        ])
+        .unwrap();
+        let updates = book.observe_batch(batch).unwrap();
+        let ContractBookUpdate::Registered(contract) = updates.into_iter().next().unwrap() else {
+            panic!("expected contract registration");
+        };
+        contract
     }
 
     fn advice(
@@ -860,6 +1256,121 @@ mod tests {
             )
             .unwrap()
         );
+    }
+
+    #[test]
+    fn v2_task_is_owned_by_contract_and_carries_zone_evidence() {
+        let contract = registered_contract();
+        let task = super::contract_task_draft(&contract, 5_000).unwrap();
+        let payload: super::CrowdEntryContractSettlementPayload =
+            serde_json::from_value(task.payload_json.clone()).unwrap();
+
+        assert_eq!(
+            task.settlement_id,
+            SettlementId::new(
+                crate::config::SettlementLane::CrowdEntryForecast,
+                contract.contract_id.as_str(),
+            )
+            .unwrap()
+        );
+        assert!(!task.settlement_id.as_str().contains("round"));
+        assert_eq!(
+            payload.primary_zone_id,
+            contract.primary.draft.zone_id.as_str()
+        );
+        assert_eq!(payload.resonance_zone_ids.len(), 1);
+        assert_eq!(payload.advice, contract.advice);
+    }
+
+    #[test]
+    fn v2_runtime_registers_the_same_contract_only_once() {
+        let database = temp_path("contract-idempotent", "sqlite3");
+        let csv = temp_path("contract-idempotent", "csv");
+        let advice_csv = temp_path("contract-idempotent-advice", "csv");
+        let config = Config::default();
+        let contract = registered_contract();
+        let mut runtime =
+            super::CrowdEntryContractSettlementRuntime::open(&database, &csv, &advice_csv, &config)
+                .unwrap();
+
+        assert!(
+            runtime
+                .register(&contract, 1_600_000, 5_000)
+                .unwrap()
+                .inserted
+        );
+        assert!(
+            !runtime
+                .register(&contract, 1_600_001, 5_000)
+                .unwrap()
+                .inserted
+        );
+
+        drop(runtime);
+        let _ = fs::remove_file(database);
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(advice_csv);
+    }
+
+    #[test]
+    fn v2_timely_contract_writes_one_base_and_advice_row_across_restart() {
+        let database = temp_path("contract-timely", "sqlite3");
+        let csv = temp_path("contract-timely", "csv");
+        let advice_csv = temp_path("contract-timely-advice", "csv");
+        let config = Config::default();
+        let contract = registered_contract();
+        let mut runtime =
+            super::CrowdEntryContractSettlementRuntime::open(&database, &csv, &advice_csv, &config)
+                .unwrap();
+        runtime.register(&contract, 1_600_000, 5_000).unwrap();
+        runtime
+            .observe_trades([SettlementTrade {
+                aggregate_trade_id: 91,
+                event_ts_ms: 1_800_001,
+                price: 100_100.0,
+                source: "binance_agg_trade".to_owned(),
+                aggressive_buy: Some(true),
+            }])
+            .unwrap();
+
+        let report = runtime.dispatch_due(1_800_002).unwrap();
+        assert_eq!(report.acknowledged_results.len(), 1);
+        let result: super::CrowdEntryContractSettlementResult =
+            serde_json::from_value(report.acknowledged_results[0].result_json.clone()).unwrap();
+        assert_eq!(result.contract_id, contract.contract_id.as_str());
+        assert!(result.base.timely);
+        drop(runtime);
+
+        let mut reopened =
+            super::CrowdEntryContractSettlementRuntime::open(&database, &csv, &advice_csv, &config)
+                .unwrap();
+        reopened.dispatch_due(1_800_003).unwrap();
+        assert_eq!(fs::read_to_string(&csv).unwrap().lines().count(), 2);
+        assert_eq!(fs::read_to_string(&advice_csv).unwrap().lines().count(), 2);
+
+        drop(reopened);
+        let _ = fs::remove_file(database);
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(advice_csv);
+    }
+
+    #[test]
+    fn v2_late_contract_result_is_invalid_without_directional_scores() {
+        let contract = registered_contract();
+        let task = super::contract_task_draft(&contract, 5_000).unwrap();
+        let payload: super::CrowdEntryContractSettlementPayload =
+            serde_json::from_value(task.payload_json.clone()).unwrap();
+
+        let result = super::resolve_crowd_entry_contract_payload(
+            &payload,
+            &evidence(&task, 100_100.0, false),
+        )
+        .unwrap();
+
+        assert_eq!(result.base.outcome, "INVALID_LATE");
+        assert_eq!(result.base.advice_correct, None);
+        assert_eq!(result.base.up_probability_squared_error, None);
+        assert_eq!(result.base.follow_result_r, None);
     }
 
     #[test]
