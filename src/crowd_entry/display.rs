@@ -4,6 +4,7 @@ use chrono::{Local, TimeZone};
 
 use crate::{
     crowd_entry::{
+        advice::{AdviceAction, StructuralAdviceV1},
         features::ZoneFeaturesV1,
         forecast::{ForecastDirection, ForecastDraft, ZoneSource},
         intensity::{IntentAssessment, IntentReason, ScoreContribution},
@@ -15,6 +16,7 @@ pub struct CrowdEntryDisplayData<'a> {
     pub draft: &'a ForecastDraft,
     pub features: &'a ZoneFeaturesV1,
     pub assessment: &'a IntentAssessment,
+    pub advice: Option<&'a StructuralAdviceV1>,
     pub observed_at_ms: i64,
 }
 
@@ -46,12 +48,19 @@ pub fn format_registered_block(data: CrowdEntryDisplayData<'_>) -> String {
             data.draft.direction
         ))
     ));
+    if let Some(advice) = data.advice {
+        lines.extend(advice_lines(advice));
+    }
     lines.push(format!(
         "│ 结算       {} · 剩余{}秒 · 固定十分钟",
         local_time(data.draft.target_ts_ms),
         remaining_secs(data.draft.target_ts_ms, data.observed_at_ms),
     ));
-    lines.push("│ 状态       已登记 · 首次方向冻结 · 后续只记录路径".to_owned());
+    lines.push(if data.advice.is_some() {
+        "│ 状态       已登记 · 建议与结构概率冻结 · 后续只记录路径".to_owned()
+    } else {
+        "│ 状态       已登记 · 首次方向冻结 · 后续只记录路径".to_owned()
+    });
     lines.push("└────────────────────────────────────────".to_owned());
     lines.join("\n")
 }
@@ -82,7 +91,10 @@ pub fn format_reversal_block(data: CrowdEntryDisplayData<'_>, frozen: ForecastDi
         local_time(data.draft.target_ts_ms),
         remaining_secs(data.draft.target_ts_ms, data.observed_at_ms),
     ));
-    lines.push("│ 处理       只更新路径 · 不重复登记 · 结算时间不变".to_owned());
+    lines.push(
+        "│ 处理       只更新路径 · 不重复登记 · 建议与结构概率保持首次冻结 · 结算时间不变"
+            .to_owned(),
+    );
     lines.push("└────────────────────────────────────────".to_owned());
     lines.join("\n")
 }
@@ -169,6 +181,68 @@ fn market_evidence_lines(data: &CrowdEntryDisplayData<'_>) -> Vec<String> {
                 .join(" + ")
         ),
     ]
+}
+
+fn advice_lines(advice: &StructuralAdviceV1) -> Vec<String> {
+    vec![
+        format!("│ 研究建议   {}", advice_action_label(advice.action)),
+        format!(
+            "│ 结构概率   UP {:.1}% / DOWN {:.1}%",
+            advice.structural_up_probability * 100.0,
+            advice.structural_down_probability * 100.0,
+        ),
+        "│ 概率性质   当前区域结构测算 · 未经过历史校准".to_owned(),
+        format!(
+            "│ 触发依据   {}",
+            advice
+                .reason_codes
+                .iter()
+                .map(|reason| advice_reason_label(reason))
+                .collect::<Vec<_>>()
+                .join(" + ")
+        ),
+        format!("│ 数据折扣   {}", advice_missing_label(advice)),
+    ]
+}
+
+const fn advice_action_label(action: AdviceAction) -> &'static str {
+    match action {
+        AdviceAction::FollowUp => "UP · 跟随散户买方订单流",
+        AdviceAction::FollowDown => "DOWN · 跟随散户卖方订单流",
+        AdviceAction::FadeUp => "UP · 散户空单遭到吸收，反向处理",
+        AdviceAction::FadeDown => "DOWN · 散户多单遭到吸收，反向处理",
+        AdviceAction::Observe => "观望 · 当前结构不足以给出方向",
+    }
+}
+
+fn advice_reason_label(reason: &str) -> &str {
+    match reason {
+        "price_up" => "价格上移",
+        "price_down" => "价格下移",
+        "buy_depth_strengthening" => "买方深度增强",
+        "sell_depth_strengthening" => "卖方深度增强",
+        "ask_liquidity_withdrawal" => "卖盘撤出",
+        "bid_liquidity_withdrawal" => "买盘撤出",
+        "response_neutral" => "市场响应中性",
+        _ => reason,
+    }
+}
+
+fn advice_missing_label(advice: &StructuralAdviceV1) -> String {
+    if advice.missing_data_codes.is_empty() {
+        return "无 · 数据完整".to_owned();
+    }
+    let missing = advice
+        .missing_data_codes
+        .iter()
+        .map(|code| match code.as_str() {
+            "oi" => "OI不可用",
+            "depth" => "盘口深度不可用",
+            _ => code,
+        })
+        .collect::<Vec<_>>()
+        .join(" + ");
+    format!("{missing} · 概率已向50%收缩")
 }
 
 fn selected_contributions(
@@ -305,6 +379,7 @@ mod tests {
     use std::path::Path;
 
     use crate::crowd_entry::{
+        advice::estimate_structural_advice,
         display::{
             CrowdEntryDisplayData, format_conflict_block, format_exit_line, format_paused_line,
             format_ready_line, format_registered_block, format_resumed_line, format_reversal_block,
@@ -418,10 +493,12 @@ mod tests {
         let draft = draft(ForecastDirection::Long);
         let features = features();
         let assessment = assessment(IntentDisposition::Long);
+        let advice = estimate_structural_advice(&draft, &features).unwrap();
         let block = format_registered_block(CrowdEntryDisplayData {
             draft: &draft,
             features: &features,
             assessment: &assessment,
+            advice: Some(&advice),
             observed_at_ms: 1_650_000,
         });
 
@@ -435,6 +512,15 @@ mod tests {
         assert!(block.contains("买方加速"));
         assert!(block.contains("固定十分钟"));
         assert!(block.contains("后续只记录路径"));
+        assert!(block.contains("研究建议   UP · 跟随散户买方订单流"));
+        assert!(block.contains(&format!(
+            "结构概率   UP {:.1}% / DOWN {:.1}%",
+            advice.structural_up_probability * 100.0,
+            advice.structural_down_probability * 100.0,
+        )));
+        assert!(block.contains("当前区域结构测算 · 未经过历史校准"));
+        assert!(block.contains("价格上移 + 买方深度增强 + 卖盘撤出"));
+        assert!(block.contains("建议与结构概率冻结"));
     }
 
     #[test]
@@ -451,6 +537,7 @@ mod tests {
             draft: &draft,
             features: &features,
             assessment: &assessment,
+            advice: None,
             observed_at_ms: 1_650_000,
         };
         let reversal = format_reversal_block(data, ForecastDirection::Long);
@@ -459,6 +546,8 @@ mod tests {
         assert!(reversal.contains("冻结方向   疑似散户多单开仓"));
         assert!(reversal.contains("当前证据   激进卖方开仓意图更强"));
         assert!(reversal.contains("不重复登记"));
+        assert!(reversal.contains("建议与结构概率保持首次冻结"));
+        assert!(!reversal.contains("研究建议"));
 
         assessment.disposition = IntentDisposition::Conflict;
         assessment.scores = IntentScores {
@@ -469,6 +558,7 @@ mod tests {
             draft: &draft,
             features: &features,
             assessment: &assessment,
+            advice: None,
             observed_at_ms: 1_650_000,
         });
         assert!(conflict.contains("多空证据冲突"));
@@ -488,6 +578,7 @@ mod tests {
             draft: &draft,
             features: &missing,
             assessment: &assessment,
+            advice: None,
             observed_at_ms: 1_650_000,
         });
         assert!(missing_block.contains("OI         不可用"));
@@ -498,6 +589,7 @@ mod tests {
             draft: &draft,
             features: &missing,
             assessment: &assessment,
+            advice: None,
             observed_at_ms: 1_650_000,
         });
         assert!(stale_block.contains("OI         已过期 · 数据年龄 130.0s"));

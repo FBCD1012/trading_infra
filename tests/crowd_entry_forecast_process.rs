@@ -311,9 +311,10 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     );
 
     let forecasts = output_dir.join("forecasts_v1.csv");
+    let advice = output_dir.join("advice_v1.csv");
     let mut registered = false;
     for _ in 0..100 {
-        if csv_line_count(&forecasts) == 3 {
+        if csv_line_count(&forecasts) == 3 && csv_line_count(&advice) == 3 {
             if counts.oi.load(Ordering::SeqCst) >= 1 {
                 registered = true;
                 break;
@@ -361,6 +362,13 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     assert!(output.contains("证据分，非概率"), "{output}");
     assert!(output.contains("固定十分钟"), "{output}");
     assert!(output.contains("后续只记录路径"), "{output}");
+    assert!(output.contains("研究建议"), "{output}");
+    assert!(output.contains("结构概率   UP"), "{output}");
+    assert!(output.contains("DOWN"), "{output}");
+    assert!(output.contains("未经过历史校准"), "{output}");
+    assert!(output.contains("建议与结构概率冻结"), "{output}");
+    assert!(!output.contains("胜率"), "{output}");
+    assert!(!output.contains("模型概率"), "{output}");
     assert!(output.contains("[退出] Crowd Entry 已停止"), "{output}");
     assert!(!output.contains("[crowd-entry]"), "{output}");
     assert!(!output.contains("[翻转] 区域"), "{output}");
@@ -378,7 +386,9 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
 
     let allowed = [
         "forecasts_v1.csv",
+        "advice_v1.csv",
         "settlements_v1.csv",
+        "advice_settlements_v1.csv",
         "settlement_control_v1.sqlite3",
     ];
     let output_names = fs::read_dir(&output_dir)
@@ -392,7 +402,9 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
             .all(|name| allowed.contains(&name.as_str()))
     );
     assert!(output_names.contains(&"forecasts_v1.csv".to_owned()));
+    assert!(output_names.contains(&"advice_v1.csv".to_owned()));
     assert!(output_names.contains(&"settlements_v1.csv".to_owned()));
+    assert!(output_names.contains(&"advice_settlements_v1.csv".to_owned()));
     assert!(output_names.contains(&"settlement_control_v1.sqlite3".to_owned()));
     assert!(!configured_settlement_database.exists());
 

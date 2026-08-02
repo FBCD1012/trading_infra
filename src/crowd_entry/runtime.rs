@@ -7,6 +7,8 @@ use tokio::sync::mpsc;
 use crate::{
     config::Config,
     crowd_entry::{
+        advice::estimate_structural_advice,
+        advice_recorder::AdviceRecorder,
         client::CrowdEntryLiquidityClient,
         display::{
             CrowdEntryDisplayData, format_conflict_block, format_exit_line, format_paused_line,
@@ -44,6 +46,7 @@ enum RuntimeMessage {
 struct RuntimeState {
     config: Config,
     recorder: ForecastRecorder,
+    advice_recorder: AdviceRecorder,
     settlement: CrowdEntrySettlementRuntime,
     forecasts: ForecastBook,
     execution_grade: Option<bool>,
@@ -82,6 +85,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         }
     };
     let recorder = ForecastRecorder::open(&layout.forecasts_csv)?;
+    let advice_recorder = AdviceRecorder::open(&layout.advice_csv)?;
     let settlement = CrowdEntrySettlementRuntime::open(
         &layout.settlement_database,
         &layout.settlements_csv,
@@ -100,6 +104,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     let mut state = RuntimeState {
         config: config.clone(),
         recorder,
+        advice_recorder,
         settlement,
         forecasts: ForecastBook::default(),
         execution_grade: None,
@@ -328,14 +333,16 @@ impl RuntimeState {
             let display_draft = draft.clone();
             match self.forecasts.observe(draft, &assessment) {
                 ForecastBookUpdate::Registered(registered) => {
+                    let advice = estimate_structural_advice(&registered.draft, &features)?;
                     self.settlement.register(
                         &registered,
-                        None,
+                        Some(&advice),
                         observed_at_ms,
                         self.config.crowd_entry_forecast.max_settlement_lag_ms,
                     )?;
                     let row = forecast_row(&registered, &assessment, &features, &snapshot)?;
                     self.recorder.append(&row)?;
+                    self.advice_recorder.append(&advice)?;
                     let direction = registered.draft.direction;
                     mark_registered(&mut self.zone_display_states, &display_zone_id, direction);
                     println!(
@@ -344,6 +351,7 @@ impl RuntimeState {
                             draft: &registered.draft,
                             features: &features,
                             assessment: &assessment,
+                            advice: Some(&advice),
                             observed_at_ms,
                         })
                     );
@@ -356,6 +364,7 @@ impl RuntimeState {
                                 draft: &display_draft,
                                 features: &features,
                                 assessment: &assessment,
+                                advice: None,
                                 observed_at_ms,
                             })
                         );
@@ -380,6 +389,7 @@ impl RuntimeState {
                                         draft: &record.latest_draft,
                                         features: &features,
                                         assessment: &assessment,
+                                        advice: None,
                                         observed_at_ms,
                                     },
                                     frozen,
