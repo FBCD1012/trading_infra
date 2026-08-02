@@ -85,6 +85,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     let settlement = CrowdEntrySettlementRuntime::open(
         &layout.settlement_database,
         &layout.settlements_csv,
+        &layout.advice_settlements_csv,
         &config,
     )?;
     let bootstrap = client.fetch_snapshot().await?;
@@ -329,6 +330,7 @@ impl RuntimeState {
                 ForecastBookUpdate::Registered(registered) => {
                     self.settlement.register(
                         &registered,
+                        None,
                         observed_at_ms,
                         self.config.crowd_entry_forecast.max_settlement_lag_ms,
                     )?;

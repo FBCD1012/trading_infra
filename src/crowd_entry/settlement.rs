@@ -12,6 +12,7 @@ use crate::{
     app::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
     config::{Config, SettlementLane},
     crowd_entry::{
+        advice::{EventContractDirection, StructuralAdviceV1},
         forecast::{ForecastDirection, RegisteredForecast, window_start_ms, window_target_ms},
         recorder::normalize_path,
     },
@@ -29,12 +30,15 @@ use crate::{
 };
 
 pub const ADAPTER_VERSION: &str = "crowd_entry_forecast_adapter.v1";
-pub const PAYLOAD_VERSION: &str = "crowd_entry_forecast_payload.v1";
-pub const RESULT_VERSION: &str = "crowd_entry_forecast_result.v1";
+pub const LEGACY_PAYLOAD_VERSION: &str = "crowd_entry_forecast_payload.v1";
+pub const PAYLOAD_VERSION: &str = "crowd_entry_forecast_payload.v2";
+pub const RESULT_VERSION: &str = "crowd_entry_forecast_result.v2";
 pub const SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_settlement.v1";
+pub const ADVICE_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_advice_settlement.v1";
 pub const INTENT_OBSERVATION_PROTOCOL: &str = "first-post-boundary-agg-trade-side.v1";
 
 const SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,forecast_id,direction,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,outcome,entry_price,settlement_price,intent_observation_protocol,observed_aggressive_direction,intent_prediction_correct,event_direction,follow_result_r,fade_result_r,mfe_bps,mae_bps,price_protocol";
+pub const ADVICE_SETTLEMENT_CSV_HEADER: &str = "schema_version,advice_version,settlement_id,forecast_id,signal_ts_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,action,recommended_direction,structural_up_probability,structural_down_probability,calibrated,event_direction,advice_correct,up_probability_squared_error,entry_price,settlement_price,price_protocol";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CrowdEntrySettlementPayload {
@@ -46,6 +50,8 @@ pub struct CrowdEntrySettlementPayload {
     pub entry_price: f64,
     pub long_score: u8,
     pub short_score: u8,
+    #[serde(default)]
+    pub advice: Option<StructuralAdviceV1>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -73,10 +79,17 @@ pub struct CrowdEntrySettlementResult {
     pub mfe_bps: Option<f64>,
     pub mae_bps: Option<f64>,
     pub price_protocol: String,
+    #[serde(default)]
+    pub advice: Option<StructuralAdviceV1>,
+    #[serde(default)]
+    pub advice_correct: Option<bool>,
+    #[serde(default)]
+    pub up_probability_squared_error: Option<f64>,
 }
 
 pub fn task_draft(
     registered: &RegisteredForecast,
+    advice: Option<&StructuralAdviceV1>,
     max_lag_ms: i64,
 ) -> anyhow::Result<SettlementTaskDraft> {
     ensure!(
@@ -88,6 +101,25 @@ pub fn task_draft(
         "crowd-entry window start does not match signal timestamp"
     );
     let forecast_id = registered.draft.forecast_id.as_str();
+    if let Some(advice) = advice {
+        ensure!(
+            advice.forecast_id == forecast_id,
+            "crowd-entry advice forecast identity does not match registration"
+        );
+        ensure!(
+            advice.zone_id == registered.draft.zone_id.as_str(),
+            "crowd-entry advice zone identity does not match registration"
+        );
+        ensure!(
+            advice.signal_ts_ms == registered.draft.signal_ts_ms
+                && advice.target_ts_ms == registered.draft.target_ts_ms,
+            "crowd-entry advice timestamps do not match registration"
+        );
+        ensure!(
+            !advice.calibrated,
+            "crowd-entry structural advice must remain uncalibrated"
+        );
+    }
     let payload = CrowdEntrySettlementPayload {
         forecast_id: forecast_id.to_owned(),
         direction: registered.draft.direction,
@@ -97,6 +129,7 @@ pub fn task_draft(
         entry_price: registered.draft.entry_price,
         long_score: registered.draft.scores.long,
         short_score: registered.draft.scores.short,
+        advice: advice.cloned(),
     };
     Ok(SettlementTaskDraft {
         settlement_id: SettlementId::new(SettlementLane::CrowdEntryForecast, forecast_id)?,
@@ -147,6 +180,15 @@ pub fn resolve_crowd_entry_payload(
     );
     let up_outcome = up_contract_outcome(payload.entry_price, evidence.price);
     let timely = evidence.timely;
+    let event_direction = timely.then(|| match up_outcome {
+        EventOutcome::Win => "up".to_owned(),
+        EventOutcome::Loss => "down".to_owned(),
+        EventOutcome::Flat => "flat".to_owned(),
+    });
+    let advice_correct =
+        advice_correct(payload.advice.as_ref(), event_direction.as_deref(), timely);
+    let up_probability_squared_error =
+        up_probability_squared_error(payload.advice.as_ref(), event_direction.as_deref(), timely);
 
     Ok(CrowdEntrySettlementResult {
         schema_version: SETTLEMENT_SCHEMA_VERSION.to_owned(),
@@ -172,17 +214,47 @@ pub fn resolve_crowd_entry_payload(
         intent_prediction_correct: timely
             .then(|| observed_aggressive_direction.map(|observed| observed == payload.direction))
             .flatten(),
-        event_direction: timely.then(|| match up_outcome {
-            EventOutcome::Win => "up".to_owned(),
-            EventOutcome::Loss => "down".to_owned(),
-            EventOutcome::Flat => "flat".to_owned(),
-        }),
+        event_direction,
         follow_result_r: timely.then(|| EventContractPayoff::standard().realized_r(event_outcome)),
         fade_result_r: timely.then(|| EventContractPayoff::standard().realized_r(fade_outcome)),
         mfe_bps: favorable_extreme_bps(payload, evidence),
         mae_bps: adverse_extreme_bps(payload, evidence),
         price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_owned(),
+        advice: payload.advice.clone(),
+        advice_correct,
+        up_probability_squared_error,
     })
+}
+
+fn advice_correct(
+    advice: Option<&StructuralAdviceV1>,
+    event_direction: Option<&str>,
+    timely: bool,
+) -> Option<bool> {
+    if !timely {
+        return None;
+    }
+    match (advice?.recommended_direction?, event_direction?) {
+        (EventContractDirection::Up, "up") | (EventContractDirection::Down, "down") => Some(true),
+        (EventContractDirection::Up, "down") | (EventContractDirection::Down, "up") => Some(false),
+        (_, "flat") | (_, _) => None,
+    }
+}
+
+fn up_probability_squared_error(
+    advice: Option<&StructuralAdviceV1>,
+    event_direction: Option<&str>,
+    timely: bool,
+) -> Option<f64> {
+    if !timely {
+        return None;
+    }
+    let outcome = match event_direction? {
+        "up" => 1.0,
+        "down" => 0.0,
+        "flat" | _ => return None,
+    };
+    Some((advice?.structural_up_probability - outcome).powi(2))
 }
 
 fn directional_event_outcome(
@@ -259,20 +331,34 @@ fn directional_log_return_bps(
 struct CrowdEntrySettlementAdapter {
     settlements_csv: PathBuf,
     delivered: HashSet<String>,
+    advice_settlements_csv: PathBuf,
+    advice_delivered: HashSet<String>,
 }
 
 impl CrowdEntrySettlementAdapter {
-    fn open(settlements_csv: impl AsRef<Path>) -> anyhow::Result<Self> {
+    fn open(
+        settlements_csv: impl AsRef<Path>,
+        advice_settlements_csv: impl AsRef<Path>,
+    ) -> anyhow::Result<Self> {
         let settlements_csv = settlements_csv.as_ref().to_path_buf();
+        let advice_settlements_csv = advice_settlements_csv.as_ref().to_path_buf();
         initialize_csv(
             &settlements_csv,
             SETTLEMENT_CSV_HEADER,
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
         )?;
         let delivered = load_settlement_ids(&settlements_csv)?;
+        initialize_csv(
+            &advice_settlements_csv,
+            ADVICE_SETTLEMENT_CSV_HEADER,
+            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+        )?;
+        let advice_delivered = load_settlement_ids(&advice_settlements_csv)?;
         Ok(Self {
             settlements_csv,
             delivered,
+            advice_settlements_csv,
+            advice_delivered,
         })
     }
 }
@@ -296,7 +382,10 @@ impl SettlementAdapter for CrowdEntrySettlementAdapter {
         evidence: &SettlementEvidence,
     ) -> anyhow::Result<serde_json::Value> {
         ensure!(
-            task.payload_version == PAYLOAD_VERSION,
+            matches!(
+                task.payload_version.as_str(),
+                PAYLOAD_VERSION | LEGACY_PAYLOAD_VERSION
+            ),
             "unsupported crowd-entry settlement payload version {}",
             task.payload_version
         );
@@ -311,8 +400,10 @@ impl SettlementAdapter for CrowdEntrySettlementAdapter {
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
         let row: CrowdEntrySettlementResult = serde_json::from_value(result.result_json.clone())
             .context("invalid crowd-entry settlement result")?;
-        let already_present = self.delivered.contains(&row.settlement_id);
-        if !already_present {
+        let base_already_present = self.delivered.contains(&row.settlement_id);
+        let advice_already_present =
+            row.advice.is_none() || self.advice_delivered.contains(&row.settlement_id);
+        if !base_already_present {
             append_csv_row(
                 &self.settlements_csv,
                 SETTLEMENT_CSV_HEADER,
@@ -321,8 +412,17 @@ impl SettlementAdapter for CrowdEntrySettlementAdapter {
             )?;
             self.delivered.insert(row.settlement_id.clone());
         }
+        if row.advice.is_some() && !advice_already_present {
+            append_csv_row(
+                &self.advice_settlements_csv,
+                ADVICE_SETTLEMENT_CSV_HEADER,
+                &advice_settlement_fields(&row),
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+            )?;
+            self.advice_delivered.insert(row.settlement_id.clone());
+        }
         Ok(DeliveryReceipt {
-            already_present,
+            already_present: base_already_present && advice_already_present,
             notification: None,
         })
     }
@@ -343,6 +443,7 @@ impl CrowdEntrySettlementRuntime {
     pub fn open(
         database_path: impl AsRef<Path>,
         settlements_csv: impl AsRef<Path>,
+        advice_settlements_csv: impl AsRef<Path>,
         config: &Config,
     ) -> anyhow::Result<Self> {
         let database_path = database_path.as_ref();
@@ -351,7 +452,7 @@ impl CrowdEntrySettlementRuntime {
                 != normalize_path(Path::new(&config.settlement.database_path))?,
             "crowd-entry settlement database overlaps configured settlement database"
         );
-        let adapter = CrowdEntrySettlementAdapter::open(settlements_csv)?;
+        let adapter = CrowdEntrySettlementAdapter::open(settlements_csv, advice_settlements_csv)?;
         let kernel = SettlementKernel::new(SqliteSettlementStore::open(
             database_path,
             config.settlement.busy_timeout_ms,
@@ -370,11 +471,12 @@ impl CrowdEntrySettlementRuntime {
     pub fn register(
         &mut self,
         registered: &RegisteredForecast,
+        advice: Option<&StructuralAdviceV1>,
         now_ms: i64,
         max_lag_ms: i64,
     ) -> anyhow::Result<Registration> {
         self.kernel
-            .register(&task_draft(registered, max_lag_ms)?, now_ms)
+            .register(&task_draft(registered, advice, max_lag_ms)?, now_ms)
     }
 
     pub fn observe_trades(
@@ -422,6 +524,41 @@ fn settlement_fields(row: &CrowdEntrySettlementResult) -> Vec<String> {
     ]
 }
 
+fn advice_settlement_fields(row: &CrowdEntrySettlementResult) -> Vec<String> {
+    let advice = row
+        .advice
+        .as_ref()
+        .expect("advice settlement fields require frozen advice");
+    vec![
+        ADVICE_SETTLEMENT_SCHEMA_VERSION.to_owned(),
+        advice.advice_version.clone(),
+        row.settlement_id.clone(),
+        row.forecast_id.clone(),
+        row.signal_ts_ms.to_string(),
+        row.target_ts_ms.to_string(),
+        row.actual_ts_ms.to_string(),
+        row.lag_ms.to_string(),
+        row.timely.to_string(),
+        advice.action.as_str().to_owned(),
+        advice
+            .recommended_direction
+            .map(EventContractDirection::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        advice.structural_up_probability.to_string(),
+        advice.structural_down_probability.to_string(),
+        advice.calibrated.to_string(),
+        row.event_direction.clone().unwrap_or_default(),
+        row.advice_correct
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+        optional_f64(row.up_probability_squared_error),
+        row.entry_price.to_string(),
+        row.settlement_price.to_string(),
+        row.price_protocol.clone(),
+    ]
+}
+
 fn optional_f64(value: Option<f64>) -> String {
     value.map(|value| value.to_string()).unwrap_or_default()
 }
@@ -457,14 +594,16 @@ mod tests {
     use crate::{
         config::Config,
         crowd_entry::{
+            advice::{AdviceAction, EventContractDirection, StructuralAdviceV1},
             forecast::{
                 ForecastDirection, ForecastDraft, ForecastId, ForecastState, IntentScores,
                 RegisteredForecast, ZoneBand, ZoneId, ZoneSource,
             },
             settlement::{
-                ADAPTER_VERSION, CrowdEntrySettlementResult, CrowdEntrySettlementRuntime,
-                INTENT_OBSERVATION_PROTOCOL, PAYLOAD_VERSION, RESULT_VERSION,
-                resolve_crowd_entry_payload, task_draft,
+                ADAPTER_VERSION, ADVICE_SETTLEMENT_CSV_HEADER, CrowdEntrySettlementPayload,
+                CrowdEntrySettlementResult, CrowdEntrySettlementRuntime,
+                INTENT_OBSERVATION_PROTOCOL, LEGACY_PAYLOAD_VERSION, PAYLOAD_VERSION,
+                RESULT_VERSION, resolve_crowd_entry_payload, task_draft,
             },
         },
         event_contract::SETTLEMENT_PRICE_PROTOCOL,
@@ -526,9 +665,61 @@ mod tests {
         }
     }
 
+    fn advice(
+        registration: &RegisteredForecast,
+        action: AdviceAction,
+        recommended_direction: Option<EventContractDirection>,
+        structural_up_probability: f64,
+    ) -> StructuralAdviceV1 {
+        StructuralAdviceV1 {
+            advice_version: "crowd_entry_structural_advice.v1".to_owned(),
+            forecast_id: registration.draft.forecast_id.as_str().to_owned(),
+            zone_id: registration.draft.zone_id.as_str().to_owned(),
+            signal_ts_ms: registration.draft.signal_ts_ms,
+            target_ts_ms: registration.draft.target_ts_ms,
+            crowd_direction: registration.draft.direction,
+            crowd_strength: 0.8125,
+            price_response: 1.0,
+            depth_pressure_response: 1.0,
+            withdrawal_response: 1.0,
+            market_response: 1.0,
+            data_quality: 0.9,
+            structural_up_probability,
+            structural_down_probability: 1.0 - structural_up_probability,
+            calibrated: false,
+            action,
+            recommended_direction,
+            reason_codes: vec!["price_up".to_owned()],
+            missing_data_codes: vec!["oi".to_owned()],
+        }
+    }
+
+    fn evidence(
+        task: &crate::settlement::SettlementTaskDraft,
+        price: f64,
+        timely: bool,
+    ) -> SettlementEvidence {
+        SettlementEvidence {
+            settlement_id: task.settlement_id.clone(),
+            aggregate_trade_id: 7,
+            source: "binance_agg_trade".to_owned(),
+            target_ts_ms: 1_800_000,
+            actual_ts_ms: if timely { 1_800_001 } else { 1_805_001 },
+            price,
+            lag_ms: if timely { 1 } else { 5_001 },
+            timely,
+            aggressive_buy: Some(price >= 100_000.0),
+            high_price: Some(price.max(100_000.0)),
+            high_ts_ms: Some(1_700_000),
+            low_price: Some(price.min(100_000.0)),
+            low_ts_ms: Some(1_650_000),
+        }
+    }
+
     #[test]
     fn mid_window_forecast_targets_current_wall_clock_boundary() {
-        let task = task_draft(&registered("default", ForecastDirection::Long), 5_000).unwrap();
+        let task =
+            task_draft(&registered("default", ForecastDirection::Long), None, 5_000).unwrap();
 
         assert_eq!(task.target_ts_ms, 1_800_000);
         assert_ne!(task.target_ts_ms, 2_200_000);
@@ -539,7 +730,8 @@ mod tests {
 
     #[test]
     fn intent_correctness_is_separate_from_follow_and_fade_event_results() {
-        let task = task_draft(&registered("default", ForecastDirection::Long), 5_000).unwrap();
+        let task =
+            task_draft(&registered("default", ForecastDirection::Long), None, 5_000).unwrap();
         let payload = serde_json::from_value(task.payload_json).unwrap();
         let evidence = SettlementEvidence {
             settlement_id: task.settlement_id,
@@ -570,7 +762,12 @@ mod tests {
 
     #[test]
     fn late_evidence_is_invalid_without_win_or_r_values() {
-        let task = task_draft(&registered("default", ForecastDirection::Short), 5_000).unwrap();
+        let task = task_draft(
+            &registered("default", ForecastDirection::Short),
+            None,
+            5_000,
+        )
+        .unwrap();
         let payload = serde_json::from_value(task.payload_json).unwrap();
         let evidence = SettlementEvidence {
             settlement_id: task.settlement_id,
@@ -600,11 +797,15 @@ mod tests {
     fn timely_kernel_evidence_delivers_one_independent_csv_row() {
         let database = temp_path("timely", "sqlite3");
         let csv = temp_path("timely", "csv");
+        let advice_csv = temp_path("timely-advice", "csv");
         let config = Config::default();
-        let mut runtime = CrowdEntrySettlementRuntime::open(&database, &csv, &config).unwrap();
+        let mut runtime =
+            CrowdEntrySettlementRuntime::open(&database, &csv, &advice_csv, &config).unwrap();
         let registration = registered("default", ForecastDirection::Long);
 
-        runtime.register(&registration, 1_600_000, 5_000).unwrap();
+        runtime
+            .register(&registration, None, 1_600_000, 5_000)
+            .unwrap();
         runtime
             .observe_trades([SettlementTrade {
                 aggregate_trade_id: 9,
@@ -625,6 +826,7 @@ mod tests {
         drop(runtime);
         let _ = fs::remove_file(database);
         let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(advice_csv);
     }
 
     #[test]
@@ -635,6 +837,7 @@ mod tests {
         let error = CrowdEntrySettlementRuntime::open(
             PathBuf::from(&config.settlement.database_path),
             csv,
+            temp_path("overlap-advice", "csv"),
             &config,
         )
         .expect_err("crowd-entry runtime must not share the configured database");
@@ -644,7 +847,8 @@ mod tests {
 
     #[test]
     fn settlement_id_uses_only_the_crowd_entry_lane() {
-        let task = task_draft(&registered("default", ForecastDirection::Long), 5_000).unwrap();
+        let task =
+            task_draft(&registered("default", ForecastDirection::Long), None, 5_000).unwrap();
         assert_eq!(
             task.settlement_id,
             SettlementId::new(
@@ -656,5 +860,153 @@ mod tests {
             )
             .unwrap()
         );
+    }
+
+    #[test]
+    fn new_task_payload_carries_the_exact_frozen_advice() {
+        let registration = registered("default", ForecastDirection::Long);
+        let frozen = advice(
+            &registration,
+            AdviceAction::FollowUp,
+            Some(EventContractDirection::Up),
+            0.719375,
+        );
+
+        let task = task_draft(&registration, Some(&frozen), 5_000).unwrap();
+        let payload: CrowdEntrySettlementPayload =
+            serde_json::from_value(task.payload_json).unwrap();
+
+        assert_eq!(task.payload_version, PAYLOAD_VERSION);
+        assert_eq!(payload.advice, Some(frozen));
+    }
+
+    #[test]
+    fn timely_up_advice_records_correctness_and_squared_probability_error() {
+        let registration = registered("default", ForecastDirection::Long);
+        let frozen = advice(
+            &registration,
+            AdviceAction::FollowUp,
+            Some(EventContractDirection::Up),
+            0.72,
+        );
+        let task = task_draft(&registration, Some(&frozen), 5_000).unwrap();
+        let payload = serde_json::from_value(task.payload_json.clone()).unwrap();
+
+        let result =
+            resolve_crowd_entry_payload(&payload, &evidence(&task, 100_100.0, true)).unwrap();
+
+        assert_eq!(result.advice, Some(frozen));
+        assert_eq!(result.advice_correct, Some(true));
+        assert_eq!(
+            result.up_probability_squared_error,
+            Some((0.72_f64 - 1.0).powi(2))
+        );
+    }
+
+    #[test]
+    fn timely_down_event_scores_up_probability_against_zero() {
+        let registration = registered("default", ForecastDirection::Long);
+        let frozen = advice(
+            &registration,
+            AdviceAction::FadeDown,
+            Some(EventContractDirection::Down),
+            0.28,
+        );
+        let task = task_draft(&registration, Some(&frozen), 5_000).unwrap();
+        let payload = serde_json::from_value(task.payload_json.clone()).unwrap();
+
+        let result =
+            resolve_crowd_entry_payload(&payload, &evidence(&task, 99_900.0, true)).unwrap();
+
+        assert_eq!(result.advice_correct, Some(true));
+        assert_eq!(result.up_probability_squared_error, Some(0.28_f64.powi(2)));
+    }
+
+    #[test]
+    fn observe_has_probability_diagnostic_without_directional_correctness() {
+        let registration = registered("default", ForecastDirection::Long);
+        let frozen = advice(&registration, AdviceAction::Observe, None, 0.50);
+        let task = task_draft(&registration, Some(&frozen), 5_000).unwrap();
+        let payload = serde_json::from_value(task.payload_json.clone()).unwrap();
+
+        let result =
+            resolve_crowd_entry_payload(&payload, &evidence(&task, 100_100.0, true)).unwrap();
+
+        assert_eq!(result.advice_correct, None);
+        assert_eq!(result.up_probability_squared_error, Some(0.25));
+    }
+
+    #[test]
+    fn late_advice_settlement_has_no_correctness_or_probability_error() {
+        let registration = registered("default", ForecastDirection::Long);
+        let frozen = advice(
+            &registration,
+            AdviceAction::FollowUp,
+            Some(EventContractDirection::Up),
+            0.72,
+        );
+        let task = task_draft(&registration, Some(&frozen), 5_000).unwrap();
+        let payload = serde_json::from_value(task.payload_json.clone()).unwrap();
+
+        let result =
+            resolve_crowd_entry_payload(&payload, &evidence(&task, 100_100.0, false)).unwrap();
+
+        assert_eq!(result.advice_correct, None);
+        assert_eq!(result.up_probability_squared_error, None);
+    }
+
+    #[test]
+    fn legacy_payload_without_advice_remains_deserializable() {
+        let registration = registered("default", ForecastDirection::Long);
+        let task = task_draft(&registration, None, 5_000).unwrap();
+        let mut payload_json = task.payload_json;
+        payload_json.as_object_mut().unwrap().remove("advice");
+
+        let payload: CrowdEntrySettlementPayload = serde_json::from_value(payload_json).unwrap();
+
+        assert_eq!(LEGACY_PAYLOAD_VERSION, "crowd_entry_forecast_payload.v1");
+        assert_eq!(payload.advice, None);
+    }
+
+    #[test]
+    fn advice_settlement_csv_is_restart_idempotent() {
+        let database = temp_path("advice-idempotent", "sqlite3");
+        let csv = temp_path("advice-idempotent-base", "csv");
+        let advice_csv = temp_path("advice-idempotent", "csv");
+        let config = Config::default();
+        let registration = registered("default", ForecastDirection::Long);
+        let frozen = advice(
+            &registration,
+            AdviceAction::FollowUp,
+            Some(EventContractDirection::Up),
+            0.72,
+        );
+        let mut runtime =
+            CrowdEntrySettlementRuntime::open(&database, &csv, &advice_csv, &config).unwrap();
+        runtime
+            .register(&registration, Some(&frozen), 1_600_000, 5_000)
+            .unwrap();
+        runtime
+            .observe_trades([SettlementTrade {
+                aggregate_trade_id: 9,
+                event_ts_ms: 1_800_001,
+                price: 100_100.0,
+                source: "binance_agg_trade".to_owned(),
+                aggressive_buy: Some(true),
+            }])
+            .unwrap();
+        runtime.dispatch_due(1_800_002).unwrap();
+        drop(runtime);
+
+        let mut reopened =
+            CrowdEntrySettlementRuntime::open(&database, &csv, &advice_csv, &config).unwrap();
+        reopened.dispatch_due(1_800_003).unwrap();
+
+        let contents = fs::read_to_string(&advice_csv).unwrap();
+        assert_eq!(contents.lines().next(), Some(ADVICE_SETTLEMENT_CSV_HEADER));
+        assert_eq!(contents.lines().count(), 2);
+        let _ = fs::remove_file(database);
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(advice_csv);
     }
 }
