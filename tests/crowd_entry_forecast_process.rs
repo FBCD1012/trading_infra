@@ -351,11 +351,21 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     let output = child_output(&mut forecaster.0);
     assert!(status.success(), "graceful SIGINT failed: {output}");
     assert!(output.contains("[就绪] Crowd Entry"), "{output}");
-    assert!(output.contains("[登记] 区域"), "{output}");
+    assert!(output.contains("疑似散户多单开仓区"), "{output}");
+    assert!(output.contains("当前价格"), "{output}");
+    assert!(output.contains("订单流"), "{output}");
+    assert!(output.contains("CVD/价格"), "{output}");
+    assert!(output.contains("OI         不可用"), "{output}");
+    assert!(output.contains("盘口"), "{output}");
+    assert!(output.contains("区域来源"), "{output}");
+    assert!(output.contains("证据分，非概率"), "{output}");
+    assert!(output.contains("固定十分钟"), "{output}");
+    assert!(output.contains("后续只记录路径"), "{output}");
     assert!(output.contains("[退出] Crowd Entry 已停止"), "{output}");
     assert!(!output.contains("[crowd-entry]"), "{output}");
+    assert!(!output.contains("[翻转] 区域"), "{output}");
     assert!(!output.contains("direction="), "{output}");
-    assert!(!output.contains("state=REGISTERED"), "{output}");
+    assert!(!output.contains("state="), "{output}");
     assert!(!output.contains("SIGKILL"));
     assert!(!output.contains("[停止]"));
 
