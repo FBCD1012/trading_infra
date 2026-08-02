@@ -5,6 +5,7 @@ use crate::{
     crowd_entry::{
         features::ZoneFeaturesV1,
         forecast::{ForecastDirection, ForecastDraft},
+        intensity::{PRICE_CHANGE_THRESHOLD_BPS, WITHDRAWAL_THRESHOLD_PCT},
     },
     liquidity::domain::types::DepthPressure,
 };
@@ -13,8 +14,6 @@ pub const ADVICE_VERSION: &str = "crowd_entry_structural_advice.v1";
 
 const COMMON_ZONE_POINTS: u8 = 20;
 const MAX_DIRECTIONAL_MARGIN: f64 = 80.0;
-const PRICE_RESPONSE_THRESHOLD_BPS: f64 = 1.0;
-const WITHDRAWAL_THRESHOLD_PCT: f64 = -5.0;
 const BASE_DATA_QUALITY: f64 = 0.70;
 const DEPTH_QUALITY_INCREMENT: f64 = 0.20;
 const OI_QUALITY_INCREMENT: f64 = 0.10;
@@ -109,9 +108,9 @@ pub fn estimate_structural_advice(
         .clamp(0.0, 1.0);
 
     let price_response = features.price_change_60s_bps.map_or(0.0, |change| {
-        if change >= PRICE_RESPONSE_THRESHOLD_BPS {
+        if change >= PRICE_CHANGE_THRESHOLD_BPS {
             1.0
-        } else if change <= -PRICE_RESPONSE_THRESHOLD_BPS {
+        } else if change <= -PRICE_CHANGE_THRESHOLD_BPS {
             -1.0
         } else {
             0.0

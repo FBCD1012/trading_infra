@@ -16,9 +16,9 @@ const OI_EXPANSION_POINTS: u8 = 15;
 const LIQUIDITY_WITHDRAWAL_POINTS: u8 = 25;
 const DEPTH_PRESSURE_POINTS: u8 = 20;
 const FLOW_ACCELERATION_THRESHOLD: f64 = 1.25;
-const PRICE_CHANGE_THRESHOLD_BPS: f64 = 1.0;
+pub(crate) const PRICE_CHANGE_THRESHOLD_BPS: f64 = 1.0;
 const OI_EXPANSION_THRESHOLD_PCT: f64 = 0.01;
-const WITHDRAWAL_THRESHOLD_PCT: f64 = -5.0;
+pub(crate) const WITHDRAWAL_THRESHOLD_PCT: f64 = -5.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
