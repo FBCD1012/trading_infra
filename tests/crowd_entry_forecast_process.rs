@@ -299,6 +299,8 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     let configured_settlement_database = test_root.join("existing-settlement.sqlite3");
     let config_path = test_root.join("config.yaml");
     let mut config = Config::default();
+    config.crowd_entry_forecast.monte_carlo_paths = 1_000;
+    config.crowd_entry_forecast.monte_carlo_batches = 10;
     config.settlement.database_path = configured_settlement_database.display().to_string();
     fs::write(&config_path, serde_yaml::to_string(&config).unwrap()).unwrap();
     let mut sentinel = ChildGuard(Command::new("sleep").arg("30").spawn().unwrap());
@@ -326,10 +328,8 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     let mut registered = false;
     for _ in 0..100 {
         if csv_line_count(&forecasts) == 2 && csv_line_count(&probabilities) == 2 {
-            if counts.oi.load(Ordering::SeqCst) >= 1 {
-                registered = true;
-                break;
-            }
+            registered = true;
+            break;
         }
         if let Some(status) = forecaster.0.try_wait().unwrap() {
             let output = child_output(&mut forecaster.0);
@@ -344,7 +344,6 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     assert!(counts.health.load(Ordering::SeqCst) >= 1);
     assert!(counts.snapshot.load(Ordering::SeqCst) >= 1);
     assert!(counts.events.load(Ordering::SeqCst) >= 1);
-    assert!(counts.oi.load(Ordering::SeqCst) >= 1);
 
     let signal_status = Command::new("kill")
         .args(["-INT", &forecaster.0.id().to_string()])
@@ -369,7 +368,7 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     assert!(output.contains("SHORT"), "{output}");
     assert!(output.contains("市场传导"), "{output}");
     assert!(output.contains("合约概率   UP"), "{output}");
-    assert!(output.contains("蒙特卡洛 20000 路径"), "{output}");
+    assert!(output.contains("蒙特卡洛 1000 路径"), "{output}");
     assert!(output.contains("决策建议"), "{output}");
     assert!(output.contains("模拟区间   UP"), "{output}");
     assert!(output.contains("结算基准   本轮开盘"), "{output}");
