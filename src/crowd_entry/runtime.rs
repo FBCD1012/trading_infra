@@ -404,7 +404,14 @@ impl RuntimeState {
                     if is_new {
                         println!(
                             "{}",
-                            format_contract_card(&snapshot.symbol, &registered, observed_at_ms)
+                            format_contract_card(
+                                &snapshot.symbol,
+                                &registered,
+                                observed_at_ms,
+                                self.config
+                                    .crowd_entry_forecast
+                                    .monte_carlo_advice_threshold,
+                            )
                         );
                     }
                 }
@@ -436,7 +443,16 @@ impl RuntimeState {
                         PathRole::Conflict,
                     )?)?;
                     if first_for_contract {
-                        println!("{}", format_contract_conflict_line(&registered, &candidate));
+                        println!(
+                            "{}",
+                            format_contract_conflict_line(
+                                &registered,
+                                &candidate,
+                                self.config
+                                    .crowd_entry_forecast
+                                    .monte_carlo_advice_threshold,
+                            )
+                        );
                     }
                 }
             }

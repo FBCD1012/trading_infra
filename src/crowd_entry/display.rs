@@ -9,6 +9,7 @@ use crate::{
         features::ZoneFeaturesV1,
         forecast::{ForecastDirection, ForecastDraft, ZoneSource},
         intensity::{IntentAssessment, IntentReason, ScoreContribution},
+        monte_carlo::MonteCarloEstimateV1,
         settlement::{CrowdEntryContractSettlementResult, CrowdEntryMonteCarloSettlementResult},
     },
     liquidity::domain::types::DepthPressure,
@@ -41,10 +42,10 @@ pub fn format_contract_card(
     symbol: &str,
     contract: &RegisteredContract,
     observed_at_ms: i64,
+    advice_threshold: f64,
 ) -> String {
     let primary = &contract.primary;
     let features = &primary.features;
-    let advice = &contract.advice;
     let resonance_sources = contract
         .resonance
         .iter()
@@ -58,20 +59,56 @@ pub fn format_contract_card(
         "┌─ {symbol} 十分钟合约 · {} · 已冻结 ─────────",
         contract_window_label(contract.window_start_ms, contract.target_ts_ms)
     )];
+    if let Some(estimate) = contract.monte_carlo.as_ref() {
+        if let Some(probabilities) = ready_probabilities(estimate) {
+            let crowd_side = most_likely_crowd_side(probabilities.long, probabilities.short);
+            let decision =
+                monte_carlo_decision(probabilities.up, probabilities.down, advice_threshold);
+            lines.push(format!(
+                "│ 散户激活   {:.1}%",
+                (probabilities.long + probabilities.short) * 100.0
+            ));
+            lines.push(format!(
+                "│ 开仓方向   LONG {:.1}% / SHORT {:.1}% / 无效 {:.1}%",
+                probabilities.long * 100.0,
+                probabilities.short * 100.0,
+                probabilities.inactive * 100.0,
+            ));
+            lines.push(format_market_transmission(estimate, crowd_side));
+            lines.push(format!(
+                "│ 合约概率   UP {:.1}% / DOWN {:.1}% · 蒙特卡洛 {} 路径",
+                probabilities.up * 100.0,
+                probabilities.down * 100.0,
+                estimate.valid_path_count,
+            ));
+            lines.push(format!(
+                "│ 决策建议   {}",
+                monte_carlo_decision_label(decision, crowd_side, advice_threshold)
+            ));
+            lines.push(format!(
+                "│ 模拟区间   UP {:.1}%–{:.1}% · 未校准",
+                probabilities.ci_low * 100.0,
+                probabilities.ci_high * 100.0,
+            ));
+        } else {
+            append_not_ready_block(&mut lines, &estimate.blockers);
+        }
+    } else {
+        append_not_ready_block(&mut lines, &[]);
+    }
+    let window_open_price = contract
+        .monte_carlo
+        .as_ref()
+        .map_or(f64::NAN, |estimate| estimate.window_open_price);
     lines.push(format!(
-        "│ 散户开仓   {} · 证据 {}/{}（分数，非概率）",
+        "│ 结算基准   本轮开盘 {} · 固定十分钟",
+        finite_price(window_open_price)
+    ));
+    lines.push(format!(
+        "│ 触发证据   {} · 多{}/空{}（分数，非概率）",
         crowd_side_label(primary.draft.direction),
         primary.assessment.scores.long,
         primary.assessment.scores.short,
-    ));
-    lines.push(format!(
-        "│ 合约建议   {}",
-        compact_advice_action_label(advice.action)
-    ));
-    lines.push(format!(
-        "│ 结构概率   UP {:.1}% / DOWN {:.1}% · 未校准",
-        advice.structural_up_probability * 100.0,
-        advice.structural_down_probability * 100.0,
     ));
     lines.push(format!(
         "│ 主区域     {:.2}–{:.2} · {}",
@@ -111,14 +148,8 @@ pub fn format_contract_card(
     ));
     lines.push(format!("│ 持仓量     {}", oi_label(features)));
     lines.push(format!(
-        "│ 市场响应   价格 {} · {}",
+        "│ 市场响应   价格 {}",
         signed_value(features.price_change_60s_bps, 2, "bps"),
-        advice
-            .reason_codes
-            .iter()
-            .map(|reason| advice_reason_label(reason))
-            .collect::<Vec<_>>()
-            .join(" + ")
     ));
     lines.push(format!(
         "│ 盘口       买盘 {} · 卖盘 {} · {}",
@@ -139,16 +170,188 @@ pub fn format_contract_card(
 pub fn format_contract_conflict_line(
     contract: &RegisteredContract,
     candidate: &ContractCandidate,
+    advice_threshold: f64,
 ) -> String {
+    let frozen = contract
+        .monte_carlo
+        .as_ref()
+        .and_then(ready_probabilities)
+        .map_or_else(
+            || "OBSERVE/不可用".to_owned(),
+            |probabilities| {
+                let decision =
+                    monte_carlo_decision(probabilities.up, probabilities.down, advice_threshold);
+                format!(
+                    "{}/{:.1}%",
+                    decision.direction_label(),
+                    decision.probability(probabilities.up, probabilities.down) * 100.0
+                )
+            },
+        );
     format!(
-        "[路径冲突] {} · 出现{}开仓证据 {}/{} · 原建议 {}/{:.1}% 保持冻结",
+        "[路径冲突] {} · 出现{}开仓证据 {}/{} · 原建议 {frozen} 保持冻结",
         contract_window_label(contract.window_start_ms, contract.target_ts_ms),
         crowd_side_label(candidate.draft.direction),
         candidate.assessment.scores.long,
         candidate.assessment.scores.short,
-        recommended_direction_label(contract.advice.recommended_direction),
-        recommended_probability(&contract.advice) * 100.0,
     )
+}
+
+#[derive(Clone, Copy)]
+struct ReadyProbabilities {
+    long: f64,
+    short: f64,
+    inactive: f64,
+    up: f64,
+    down: f64,
+    ci_low: f64,
+    ci_high: f64,
+}
+
+fn ready_probabilities(estimate: &MonteCarloEstimateV1) -> Option<ReadyProbabilities> {
+    Some(ReadyProbabilities {
+        long: estimate.p_crowd_long?,
+        short: estimate.p_crowd_short?,
+        inactive: estimate.p_inactive?,
+        up: estimate.p_up?,
+        down: estimate.p_down?,
+        ci_low: estimate.p_up_ci_low?,
+        ci_high: estimate.p_up_ci_high?,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum SimulatedCrowdSide {
+    Long,
+    Short,
+}
+
+fn most_likely_crowd_side(long: f64, short: f64) -> SimulatedCrowdSide {
+    if long >= short {
+        SimulatedCrowdSide::Long
+    } else {
+        SimulatedCrowdSide::Short
+    }
+}
+
+fn format_market_transmission(
+    estimate: &MonteCarloEstimateV1,
+    crowd_side: SimulatedCrowdSide,
+) -> String {
+    let (side, follow, fade) = match crowd_side {
+        SimulatedCrowdSide::Long => (
+            "LONG",
+            estimate.p_follow_given_long,
+            estimate.p_fade_given_long,
+        ),
+        SimulatedCrowdSide::Short => (
+            "SHORT",
+            estimate.p_follow_given_short,
+            estimate.p_fade_given_short,
+        ),
+    };
+    match (follow, fade) {
+        (Some(follow), Some(fade)) => format!(
+            "│ 市场传导   {side} · 跟随 {:.1}% / 吸收反转 {:.1}%",
+            follow * 100.0,
+            fade * 100.0
+        ),
+        _ => format!("│ 市场传导   {side} · 条件路径不足"),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MonteCarloDecision {
+    Up,
+    Down,
+    Observe,
+}
+
+impl MonteCarloDecision {
+    const fn direction_label(self) -> &'static str {
+        match self {
+            Self::Up => "UP",
+            Self::Down => "DOWN",
+            Self::Observe => "OBSERVE",
+        }
+    }
+
+    fn probability(self, up: f64, down: f64) -> f64 {
+        match self {
+            Self::Up => up,
+            Self::Down => down,
+            Self::Observe => up.max(down),
+        }
+    }
+}
+
+fn monte_carlo_decision(up: f64, down: f64, threshold: f64) -> MonteCarloDecision {
+    if up >= threshold && up > down {
+        MonteCarloDecision::Up
+    } else if down >= threshold && down > up {
+        MonteCarloDecision::Down
+    } else {
+        MonteCarloDecision::Observe
+    }
+}
+
+fn monte_carlo_decision_label(
+    decision: MonteCarloDecision,
+    crowd_side: SimulatedCrowdSide,
+    threshold: f64,
+) -> String {
+    match (decision, crowd_side) {
+        (MonteCarloDecision::Up, SimulatedCrowdSide::Long) => "UP · Follow crowd LONG".to_owned(),
+        (MonteCarloDecision::Up, SimulatedCrowdSide::Short) => "UP · Fade crowd SHORT".to_owned(),
+        (MonteCarloDecision::Down, SimulatedCrowdSide::Long) => "DOWN · Fade crowd LONG".to_owned(),
+        (MonteCarloDecision::Down, SimulatedCrowdSide::Short) => {
+            "DOWN · Follow crowd SHORT".to_owned()
+        }
+        (MonteCarloDecision::Observe, _) => {
+            format!("OBSERVE · 未跨越 {:.1}% 阈值", threshold * 100.0)
+        }
+    }
+}
+
+fn append_not_ready_block(lines: &mut Vec<String>, blockers: &[String]) {
+    lines.push("│ 散户激活   蒙特卡洛未就绪".to_owned());
+    lines.push("│ 开仓方向   不可计算".to_owned());
+    lines.push("│ 市场传导   不可计算".to_owned());
+    lines.push("│ 合约概率   不可计算".to_owned());
+    lines.push("│ 决策建议   OBSERVE · 不生成占位概率".to_owned());
+    lines.push("│ 模拟区间   不可计算 · 未校准".to_owned());
+    lines.push(format!(
+        "│ 数据缺口   {}",
+        if blockers.is_empty() {
+            "冻结模拟结果缺失".to_owned()
+        } else {
+            blockers
+                .iter()
+                .map(|blocker| monte_carlo_blocker_label(blocker))
+                .collect::<Vec<_>>()
+                .join(" / ")
+        }
+    ));
+}
+
+fn monte_carlo_blocker_label(blocker: &str) -> &str {
+    match blocker {
+        "invalid_window_open_price" => "本轮开盘价无效",
+        "invalid_signal_price" => "信号价格无效",
+        "insufficient_recent_trades" => "近期逐笔成交不足",
+        "insufficient_return_history" => "收益残差历史不足",
+        "invalid_bid_depth" => "买盘深度不可用",
+        "invalid_ask_depth" => "卖盘深度不可用",
+        _ => blocker,
+    }
+}
+
+fn finite_price(price: f64) -> String {
+    if price.is_finite() && price > 0.0 {
+        format!("{price:.2}")
+    } else {
+        "不可用".to_owned()
+    }
 }
 
 pub fn format_contract_settlement_line(result: &CrowdEntryContractSettlementResult) -> String {
@@ -224,16 +427,6 @@ const fn crowd_side_label(direction: ForecastDirection) -> &'static str {
     }
 }
 
-const fn compact_advice_action_label(action: AdviceAction) -> &'static str {
-    match action {
-        AdviceAction::FollowUp => "UP · Follow",
-        AdviceAction::FollowDown => "DOWN · Follow",
-        AdviceAction::FadeUp => "UP · Fade",
-        AdviceAction::FadeDown => "DOWN · Fade",
-        AdviceAction::Observe => "观望 · Observe",
-    }
-}
-
 const fn recommended_direction_label(
     direction: Option<crate::crowd_entry::advice::EventContractDirection>,
 ) -> &'static str {
@@ -241,20 +434,6 @@ const fn recommended_direction_label(
         Some(crate::crowd_entry::advice::EventContractDirection::Up) => "UP",
         Some(crate::crowd_entry::advice::EventContractDirection::Down) => "DOWN",
         None => "OBSERVE",
-    }
-}
-
-fn recommended_probability(advice: &StructuralAdviceV1) -> f64 {
-    match advice.recommended_direction {
-        Some(crate::crowd_entry::advice::EventContractDirection::Up) => {
-            advice.structural_up_probability
-        }
-        Some(crate::crowd_entry::advice::EventContractDirection::Down) => {
-            advice.structural_down_probability
-        }
-        None => advice
-            .structural_up_probability
-            .max(advice.structural_down_probability),
     }
 }
 
@@ -740,7 +919,30 @@ mod tests {
         resonance.features.zone_distance_bps = -20.0;
         let mut book = ContractBook::default();
         let updates = book
-            .observe_batch(ContractCandidateBatch::new(vec![resonance, primary]).unwrap())
+            .observe_batch_with_monte_carlo(
+                ContractCandidateBatch::new(vec![resonance, primary]).unwrap(),
+                |_| {
+                    let mut estimate = MonteCarloEstimateV1::ready(
+                        77,
+                        20_000,
+                        99_900.0,
+                        100_000.0,
+                        0.70,
+                        0.20,
+                        0.10,
+                        0.63,
+                        0.37,
+                        0.60,
+                        0.66,
+                        MonteCarloParameterSnapshotV1::default(),
+                    )?;
+                    estimate.p_follow_given_long = Some(0.42);
+                    estimate.p_fade_given_long = Some(0.58);
+                    estimate.p_follow_given_short = Some(0.55);
+                    estimate.p_fade_given_short = Some(0.45);
+                    Ok(estimate)
+                },
+            )
             .unwrap();
         let ContractBookUpdate::Registered(contract) = updates.into_iter().next().unwrap() else {
             panic!("expected registration");
@@ -867,22 +1069,59 @@ mod tests {
     }
 
     #[test]
-    fn v2_contract_card_shows_one_frozen_decision_with_concrete_evidence() {
+    fn monte_carlo_contract_card_shows_frozen_probability_and_decision_evidence() {
         let contract = registered_contract();
 
-        let card = super::format_contract_card("BTCUSDT", &contract, 1_650_000);
+        let card = super::format_contract_card("BTCUSDT", &contract, 1_650_000, 0.57);
 
         assert!(card.contains("BTCUSDT 十分钟合约"));
         assert!(card.contains("已冻结"));
-        assert!(card.contains("散户开仓   多方 · 证据 80/0"));
-        assert!(card.contains("合约建议   UP · Follow"));
-        assert!(card.contains("结构概率   UP"));
+        assert!(card.contains("散户激活   90.0%"));
+        assert!(card.contains("开仓方向   LONG 70.0% / SHORT 20.0% / 无效 10.0%"));
+        assert!(card.contains("市场传导   LONG · 跟随 42.0% / 吸收反转 58.0%"));
+        assert!(card.contains("合约概率   UP 63.0% / DOWN 37.0% · 蒙特卡洛 20000 路径"));
+        assert!(card.contains("决策建议   UP · Follow crowd LONG"));
+        assert!(card.contains("模拟区间   UP 60.0%–66.0% · 未校准"));
+        assert!(card.contains("结算基准   本轮开盘 99900.00 · 固定十分钟"));
         assert!(card.contains("主区域"));
         assert!(card.contains("区域共振   1 个"));
         assert!(card.contains("买方加速 2.00x"));
         assert!(card.contains("CVD +30.00 BTC"));
+        assert!(card.contains("首次建议冻结"));
         assert!(card.contains("后续只记录路径"));
+        assert!(!card.contains("结构概率"));
+        assert!(!card.contains("模型概率"));
+        assert!(!card.contains("已校准"));
         assert_eq!(card.matches("┌─").count(), 1);
+    }
+
+    #[test]
+    fn not_ready_contract_card_lists_data_blockers_without_fake_probability() {
+        let mut contract = registered_contract();
+        contract.monte_carlo = Some(
+            MonteCarloEstimateV1::not_ready(
+                77,
+                20_000,
+                99_900.0,
+                100_000.0,
+                vec![
+                    "insufficient_recent_trades".to_owned(),
+                    "invalid_bid_depth".to_owned(),
+                ],
+                MonteCarloParameterSnapshotV1::default(),
+            )
+            .unwrap(),
+        );
+
+        let card = super::format_contract_card("BTCUSDT", &contract, 1_650_000, 0.57);
+
+        assert!(card.contains("蒙特卡洛未就绪"));
+        assert!(card.contains("近期逐笔成交不足"));
+        assert!(card.contains("买盘深度不可用"));
+        assert!(card.contains("决策建议   OBSERVE · 不生成占位概率"));
+        assert!(!card.contains("合约概率   UP"));
+        assert!(!card.contains("50.0% / DOWN 50.0%"));
+        assert!(!card.contains("结构概率"));
     }
 
     #[test]
@@ -892,7 +1131,7 @@ mod tests {
         opposite.draft.direction = ForecastDirection::Short;
         opposite.assessment.disposition = IntentDisposition::Short;
         opposite.assessment.scores = IntentScores { long: 0, short: 80 };
-        let conflict = super::format_contract_conflict_line(&contract, &opposite);
+        let conflict = super::format_contract_conflict_line(&contract, &opposite, 0.57);
         assert!(conflict.contains("[路径冲突]"));
         assert!(conflict.contains("空方开仓证据 0/80"));
         assert!(conflict.contains("原建议 UP"));
