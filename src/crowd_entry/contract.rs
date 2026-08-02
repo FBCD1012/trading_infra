@@ -8,7 +8,7 @@ use crate::crowd_entry::{
     features::ZoneFeaturesV1,
     forecast::{ForecastDirection, ForecastDraft},
     intensity::IntentAssessment,
-    monte_carlo::MonteCarloEstimateV1,
+    monte_carlo::{MonteCarloEstimateV1, MonteCarloReadiness},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -186,6 +186,12 @@ impl ContractBook {
 
         let primary = eligible.remove(0);
         let monte_carlo = build(&primary)?;
+        if matches!(
+            monte_carlo.as_ref().map(|estimate| estimate.readiness),
+            Some(MonteCarloReadiness::NotReady)
+        ) {
+            return Ok(Vec::new());
+        }
         let primary_direction = primary.draft.direction;
         let (resonance, initial_conflicts): (Vec<_>, Vec<_>) = eligible
             .into_iter()
@@ -673,7 +679,7 @@ mod tests {
     }
 
     #[test]
-    fn not_ready_monte_carlo_is_frozen_without_retrying_same_window() {
+    fn not_ready_monte_carlo_waits_then_freezes_first_ready_estimate() {
         let initial = candidate(
             100_000.0,
             100_000.0,
@@ -690,22 +696,46 @@ mod tests {
         );
         let mut build_count = 0;
         let mut book = ContractBook::default();
-        book.observe_batch_with_monte_carlo(batch(vec![initial]), |_| {
-            build_count += 1;
-            MonteCarloEstimateV1::not_ready(
-                88,
-                20_000,
-                99_900.0,
-                100_000.0,
-                vec!["insufficient_recent_trades".to_owned()],
-                MonteCarloParameterSnapshotV1::default(),
-            )
-        })
-        .unwrap();
+        let initial_updates = book
+            .observe_batch_with_monte_carlo(batch(vec![initial]), |_| {
+                build_count += 1;
+                MonteCarloEstimateV1::not_ready(
+                    88,
+                    20_000,
+                    99_900.0,
+                    100_000.0,
+                    vec!["insufficient_recent_trades".to_owned()],
+                    MonteCarloParameterSnapshotV1::default(),
+                )
+            })
+            .unwrap();
 
-        book.observe_batch_with_monte_carlo(batch(vec![later]), |_| {
+        assert!(initial_updates.is_empty());
+        assert!(book.get(WINDOW_START_MS).is_none());
+        assert_eq!(book.registration_count(), 0);
+
+        let ready_updates = book
+            .observe_batch_with_monte_carlo(batch(vec![later]), |_| {
+                build_count += 1;
+                Ok(monte_carlo(99))
+            })
+            .unwrap();
+
+        assert!(matches!(
+            ready_updates.as_slice(),
+            [ContractBookUpdate::Registered(_)]
+        ));
+
+        let frozen_path = candidate(
+            100_300.0,
+            100_000.0,
+            ForecastDirection::Short,
+            1_520_000,
+            WINDOW_START_MS,
+        );
+        book.observe_batch_with_monte_carlo(batch(vec![frozen_path]), |_| {
             build_count += 1;
-            Ok(monte_carlo(99))
+            Ok(monte_carlo(100))
         })
         .unwrap();
 
@@ -715,8 +745,9 @@ mod tests {
             .monte_carlo
             .as_ref()
             .unwrap();
-        assert_eq!(build_count, 1);
-        assert_eq!(frozen.readiness, MonteCarloReadiness::NotReady);
-        assert_eq!(frozen.seed, 88);
+        assert_eq!(build_count, 2);
+        assert_eq!(book.registration_count(), 1);
+        assert_eq!(frozen.readiness, MonteCarloReadiness::Ready);
+        assert_eq!(frozen.seed, 99);
     }
 }

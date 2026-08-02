@@ -110,6 +110,12 @@ pub fn build_monte_carlo_input(
     if residual_returns_bps.len() + 1 < min_recent_trades {
         blockers.push("insufficient_return_history".to_owned());
     }
+    if !recent_trades.iter().any(|trade| trade.aggressive_buy) {
+        blockers.push("missing_aggressive_buy_marks".to_owned());
+    }
+    if !recent_trades.iter().any(|trade| !trade.aggressive_buy) {
+        blockers.push("missing_aggressive_sell_marks".to_owned());
+    }
     if !valid_positive(observed.visible_bid_depth_qty) {
         blockers.push("invalid_bid_depth".to_owned());
     }
@@ -245,5 +251,41 @@ mod tests {
                 .contains(&"invalid_window_open_price".to_owned())
         );
         assert!(input.blockers.contains(&"invalid_bid_depth".to_owned()));
+    }
+
+    #[test]
+    fn one_sided_buy_history_reports_missing_aggressive_sell_marks() {
+        let mut observed = observation();
+        observed.recent_trades = vec![
+            trade(1, 57_000, 100.0, 1.0, true),
+            trade(2, 58_000, 100.5, 1.5, true),
+            trade(3, 59_000, 101.0, 2.0, true),
+        ];
+
+        let input = build_monte_carlo_input(observed, 3).unwrap();
+
+        assert!(
+            input
+                .blockers
+                .contains(&"missing_aggressive_sell_marks".to_owned())
+        );
+    }
+
+    #[test]
+    fn one_sided_sell_history_reports_missing_aggressive_buy_marks() {
+        let mut observed = observation();
+        observed.recent_trades = vec![
+            trade(1, 57_000, 100.0, 1.0, false),
+            trade(2, 58_000, 100.5, 1.5, false),
+            trade(3, 59_000, 101.0, 2.0, false),
+        ];
+
+        let input = build_monte_carlo_input(observed, 3).unwrap();
+
+        assert!(
+            input
+                .blockers
+                .contains(&"missing_aggressive_buy_marks".to_owned())
+        );
     }
 }

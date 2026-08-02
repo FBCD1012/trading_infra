@@ -22,7 +22,7 @@ use super::{
     FeedTiming, LiquidityEngineSnapshot, state::LiquidityEngineState, update_pinned_signal,
 };
 
-const RECENT_AGG_TRADES_WINDOW_MS: i64 = 2_000;
+const RECENT_AGG_TRADES_WINDOW_MS: i64 = 60_000;
 const MAX_RECENT_AGG_TRADES: usize = 4_096;
 
 pub fn build_engine_snapshot(
@@ -181,6 +181,45 @@ pub fn current_liquidity_map(
         window_high,
         window_low,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{Duration, TimeZone, Utc};
+
+    use crate::{buffer::rolling::RollingBuffer, liquidity::monitor::AggTradeSample};
+
+    use super::recent_agg_trade_snapshots;
+
+    fn trade(id: u64, ts: chrono::DateTime<Utc>) -> AggTradeSample {
+        AggTradeSample {
+            aggregate_trade_id: Some(id),
+            ts,
+            price: 100_000.0,
+            quantity: 1.0,
+            aggressive_buy: id % 2 == 0,
+            exchange_event_time: Some(ts),
+            transaction_time: Some(ts),
+            local_received_at: ts,
+        }
+    }
+
+    #[test]
+    fn recent_agg_trade_snapshot_uses_sixty_second_history() {
+        let now = Utc.timestamp_millis_opt(1_800_000).single().unwrap();
+        let mut buffer = RollingBuffer::new(8);
+        buffer.push(trade(1, now - Duration::seconds(61)));
+        buffer.push(trade(2, now - Duration::seconds(30)));
+        buffer.push(trade(3, now - Duration::seconds(1)));
+
+        let snapshots = recent_agg_trade_snapshots(&buffer, now);
+        let ids = snapshots
+            .iter()
+            .map(|trade| trade.aggregate_trade_id.unwrap())
+            .collect::<Vec<_>>();
+
+        assert_eq!(ids, vec![2, 3]);
+    }
 }
 
 pub fn apply_book_ticker_to_map(map: &mut LiquidityMap, book_ticker: Option<&BookTickerEvent>) {

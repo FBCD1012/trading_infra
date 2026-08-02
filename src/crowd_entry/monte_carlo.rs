@@ -704,4 +704,50 @@ mod tests {
         assert_eq!(estimate.readiness, MonteCarloReadiness::NotReady);
         assert_eq!(estimate.p_up, None);
     }
+
+    #[test]
+    fn one_sided_trade_history_returns_not_ready_without_error() {
+        let trades = (0..30)
+            .map(|index| MonteCarloTradeV1 {
+                aggregate_trade_id: index,
+                ts_ms: 30_000 + index as i64 * 1_000,
+                price: 100.0 + ((index % 5) as f64 - 2.0) * 0.02,
+                quantity: 1.0 + (index % 3) as f64,
+                aggressive_buy: true,
+            })
+            .collect();
+        let one_sided = build_monte_carlo_input(
+            MonteCarloInputObservationV1 {
+                contract_id: "btc-10m:0:600000".to_owned(),
+                observed_at_ms: 60_000,
+                target_ts_ms: 600_000,
+                window_open_price: 100.0,
+                signal_price: 100.0,
+                recent_trades: trades,
+                aggressive_buy_qty_10s: 30.0,
+                aggressive_sell_qty_10s: 0.0,
+                aggressive_buy_qty_60s: 90.0,
+                aggressive_sell_qty_60s: 0.0,
+                price_change_60s_bps: Some(4.0),
+                visible_bid_depth_qty: 100.0,
+                visible_ask_depth_qty: 40.0,
+                bid_change_pct_30s: Some(0.0),
+                ask_change_pct_30s: Some(0.0),
+                oi_change_pct: None,
+                oi_is_stale: true,
+            },
+            20,
+        )
+        .unwrap();
+
+        let estimate = simulate_order_flow(&one_sided, simulation_config()).unwrap();
+
+        assert_eq!(estimate.readiness, MonteCarloReadiness::NotReady);
+        assert_eq!(estimate.p_up, None);
+        assert!(
+            estimate
+                .blockers
+                .contains(&"missing_aggressive_sell_marks".to_owned())
+        );
+    }
 }
