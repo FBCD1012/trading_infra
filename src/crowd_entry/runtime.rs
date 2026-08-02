@@ -70,9 +70,11 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     );
     let layout = CrowdEntryOutputLayout::resolve(&output_dir, &config)?;
     let client = CrowdEntryLiquidityClient::new(&liquidity_url)?;
+    let shutdown = tokio::signal::ctrl_c();
+    tokio::pin!(shutdown);
     let health = tokio::select! {
         result = client.wait_until_healthy(Duration::from_millis(500)) => result?,
-        signal = tokio::signal::ctrl_c() => {
+        signal = &mut shutdown => {
             signal.context("failed to listen for Ctrl-C")?;
             println!("{}", format_exit_line());
             return Ok(());
@@ -115,7 +117,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
 
     loop {
         tokio::select! {
-            signal = tokio::signal::ctrl_c() => {
+            signal = &mut shutdown => {
                 signal.context("failed to listen for Ctrl-C")?;
                 event_task.abort();
                 oi_task.abort();
