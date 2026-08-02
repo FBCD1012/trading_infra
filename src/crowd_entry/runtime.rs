@@ -9,8 +9,8 @@ use crate::{
     crowd_entry::{
         client::CrowdEntryLiquidityClient,
         display::{
-            format_conflict_line, format_exit_line, format_paused_line, format_ready_line,
-            format_registered_line, format_resumed_line, format_reversal_line,
+            CrowdEntryDisplayData, format_conflict_block, format_exit_line, format_paused_line,
+            format_ready_line, format_registered_block, format_resumed_line, format_reversal_block,
         },
         features::{
             DepthObservationsV1, FeatureObservationsV1, FlowObservationsV1,
@@ -59,14 +59,11 @@ enum ExecutionGradeTransition {
     Resumed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ZoneDisplayState {
-    Watching,
-    Conflict,
-    Registered {
-        frozen: ForecastDirection,
-        latest: ForecastDirection,
-    },
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ZoneDisplayState {
+    conflict_reported: bool,
+    frozen: Option<ForecastDirection>,
+    reversal_reported: bool,
 }
 
 pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> anyhow::Result<()> {
@@ -327,6 +324,7 @@ impl RuntimeState {
                 target_ts_ms,
                 entry_price: snapshot.snapshot.liquidity_map.current_price,
             };
+            let display_draft = draft.clone();
             match self.forecasts.observe(draft, &assessment) {
                 ForecastBookUpdate::Registered(registered) => {
                     self.settlement.register(
@@ -337,61 +335,52 @@ impl RuntimeState {
                     let row = forecast_row(&registered, &assessment, &features, &snapshot)?;
                     self.recorder.append(&row)?;
                     let direction = registered.draft.direction;
-                    observe_zone_display(
-                        &mut self.zone_display_states,
-                        &display_zone_id,
-                        ZoneDisplayState::Registered {
-                            frozen: direction,
-                            latest: direction,
-                        },
-                    );
+                    mark_registered(&mut self.zone_display_states, &display_zone_id, direction);
                     println!(
                         "{}",
-                        format_registered_line(
-                            &registered.draft.zone,
-                            direction,
-                            registered.draft.scores,
-                        )
+                        format_registered_block(CrowdEntryDisplayData {
+                            draft: &registered.draft,
+                            features: &features,
+                            assessment: &assessment,
+                            observed_at_ms,
+                        })
                     );
                 }
                 ForecastBookUpdate::Conflict { .. } => {
-                    if observe_zone_display(
-                        &mut self.zone_display_states,
-                        &display_zone_id,
-                        ZoneDisplayState::Conflict,
-                    ) {
+                    if mark_conflict_once(&mut self.zone_display_states, &display_zone_id) {
                         println!(
                             "{}",
-                            format_conflict_line(&candidate.band, assessment.scores)
+                            format_conflict_block(CrowdEntryDisplayData {
+                                draft: &display_draft,
+                                features: &features,
+                                assessment: &assessment,
+                                observed_at_ms,
+                            })
                         );
                     }
                 }
-                ForecastBookUpdate::Watching { .. } => {
-                    observe_zone_display(
-                        &mut self.zone_display_states,
-                        &display_zone_id,
-                        ZoneDisplayState::Watching,
-                    );
-                }
+                ForecastBookUpdate::Watching { .. } => {}
                 ForecastBookUpdate::PathUpdated { forecast_id } => {
                     if let Some(record) = self.forecasts.get(&forecast_id)
                         && let Some(registered) = record.registered.as_ref()
                     {
                         let frozen = registered.draft.direction;
                         let latest = record.latest_draft.direction;
-                        if observe_zone_display(
+                        if mark_reversal_once(
                             &mut self.zone_display_states,
                             &display_zone_id,
-                            ZoneDisplayState::Registered { frozen, latest },
-                        ) && latest != frozen
-                        {
+                            latest,
+                        ) {
                             println!(
                                 "{}",
-                                format_reversal_line(
-                                    &record.latest_draft.zone,
+                                format_reversal_block(
+                                    CrowdEntryDisplayData {
+                                        draft: &record.latest_draft,
+                                        features: &features,
+                                        assessment: &assessment,
+                                        observed_at_ms,
+                                    },
                                     frozen,
-                                    latest,
-                                    record.latest_scores,
                                 )
                             );
                         }
@@ -530,18 +519,38 @@ fn observe_execution_grade(previous: &mut Option<bool>, current: bool) -> Execut
     transition
 }
 
-fn observe_zone_display(
-    states: &mut HashMap<ZoneId, ZoneDisplayState>,
-    zone_id: &ZoneId,
-    current: ZoneDisplayState,
-) -> bool {
-    if states
-        .get(zone_id)
-        .is_some_and(|previous| *previous == current)
-    {
+fn mark_conflict_once(states: &mut HashMap<ZoneId, ZoneDisplayState>, zone_id: &ZoneId) -> bool {
+    let state = states.entry(zone_id.clone()).or_default();
+    if state.conflict_reported {
         return false;
     }
-    states.insert(zone_id.clone(), current);
+    state.conflict_reported = true;
+    true
+}
+
+fn mark_registered(
+    states: &mut HashMap<ZoneId, ZoneDisplayState>,
+    zone_id: &ZoneId,
+    direction: ForecastDirection,
+) {
+    let state = states.entry(zone_id.clone()).or_default();
+    state.frozen = Some(direction);
+    state.reversal_reported = false;
+}
+
+fn mark_reversal_once(
+    states: &mut HashMap<ZoneId, ZoneDisplayState>,
+    zone_id: &ZoneId,
+    latest: ForecastDirection,
+) -> bool {
+    let state = states.entry(zone_id.clone()).or_default();
+    let Some(frozen) = state.frozen else {
+        return false;
+    };
+    if latest == frozen || state.reversal_reported {
+        return false;
+    }
+    state.reversal_reported = true;
     true
 }
 
@@ -552,7 +561,8 @@ mod tests {
     use crate::crowd_entry::forecast::{ForecastDirection, ZoneBand, ZoneId, ZoneSource};
 
     use super::{
-        ExecutionGradeTransition, ZoneDisplayState, observe_execution_grade, observe_zone_display,
+        ExecutionGradeTransition, mark_conflict_once, mark_registered, mark_reversal_once,
+        observe_execution_grade,
     };
 
     #[test]
@@ -582,34 +592,34 @@ mod tests {
     }
 
     #[test]
-    fn zone_display_only_emits_conflict_and_direction_state_changes_once() {
+    fn zone_display_only_emits_first_conflict_and_first_reversal() {
         let zone = ZoneBand::normalized(63_350.0, 5.0).unwrap();
         let zone_id = ZoneId::new(1_200_000, zone, ZoneSource::Round).unwrap();
         let mut states = HashMap::new();
 
-        assert!(observe_zone_display(
+        assert!(mark_conflict_once(&mut states, &zone_id));
+        assert!(!mark_conflict_once(&mut states, &zone_id));
+
+        mark_registered(&mut states, &zone_id, ForecastDirection::Long);
+        assert!(!mark_reversal_once(
             &mut states,
             &zone_id,
-            ZoneDisplayState::Conflict
+            ForecastDirection::Long,
         ));
-        assert!(!observe_zone_display(
+        assert!(mark_reversal_once(
             &mut states,
             &zone_id,
-            ZoneDisplayState::Conflict
+            ForecastDirection::Short,
         ));
-
-        let registered = ZoneDisplayState::Registered {
-            frozen: ForecastDirection::Long,
-            latest: ForecastDirection::Long,
-        };
-        assert!(observe_zone_display(&mut states, &zone_id, registered));
-        assert!(!observe_zone_display(&mut states, &zone_id, registered));
-
-        let reversed = ZoneDisplayState::Registered {
-            frozen: ForecastDirection::Long,
-            latest: ForecastDirection::Short,
-        };
-        assert!(observe_zone_display(&mut states, &zone_id, reversed));
-        assert!(!observe_zone_display(&mut states, &zone_id, reversed));
+        assert!(!mark_reversal_once(
+            &mut states,
+            &zone_id,
+            ForecastDirection::Long,
+        ));
+        assert!(!mark_reversal_once(
+            &mut states,
+            &zone_id,
+            ForecastDirection::Short,
+        ));
     }
 }

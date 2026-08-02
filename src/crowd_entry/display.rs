@@ -5,7 +5,7 @@ use chrono::{Local, TimeZone};
 use crate::{
     crowd_entry::{
         features::ZoneFeaturesV1,
-        forecast::{ForecastDirection, ForecastDraft, IntentScores, ZoneBand, ZoneSource},
+        forecast::{ForecastDirection, ForecastDraft, ZoneSource},
         intensity::{IntentAssessment, IntentReason, ScoreContribution},
     },
     liquidity::domain::types::DepthPressure,
@@ -56,19 +56,13 @@ pub fn format_registered_block(data: CrowdEntryDisplayData<'_>) -> String {
     lines.join("\n")
 }
 
-pub fn format_reversal_block(
-    data: CrowdEntryDisplayData<'_>,
-    frozen: ForecastDirection,
-) -> String {
+pub fn format_reversal_block(data: CrowdEntryDisplayData<'_>, frozen: ForecastDirection) -> String {
     let mut lines = vec!["┌─ 首次反向证据 ───────────────────────────".to_owned()];
     lines.push(format!(
         "│ 区域       {:.2}–{:.2}",
         data.draft.zone.lower, data.draft.zone.upper
     ));
-    lines.push(format!(
-        "│ 冻结方向   {}",
-        crowd_entry_label(frozen)
-    ));
+    lines.push(format!("│ 冻结方向   {}", crowd_entry_label(frozen)));
     lines.push(format!(
         "│ 当前证据   {} · 多{} / 空{}（证据分，非概率）",
         intent_strength_label(data.draft.direction),
@@ -302,54 +296,8 @@ const fn depth_pressure_label(pressure: DepthPressure) -> &'static str {
     }
 }
 
-pub fn format_registered_line(
-    zone: &ZoneBand,
-    direction: ForecastDirection,
-    scores: IntentScores,
-) -> String {
-    format!(
-        "[登记] 区域 {:.2}–{:.2} · 首次方向 {} · 多{}/空{} · 10分钟结算",
-        zone.lower,
-        zone.upper,
-        direction_label(direction),
-        scores.long,
-        scores.short,
-    )
-}
-
-pub fn format_conflict_line(zone: &ZoneBand, scores: IntentScores) -> String {
-    format!(
-        "[冲突] 区域 {:.2}–{:.2} · 多{}/空{} · 方向不明 · 不登记",
-        zone.lower, zone.upper, scores.long, scores.short,
-    )
-}
-
-pub fn format_reversal_line(
-    zone: &ZoneBand,
-    frozen: ForecastDirection,
-    latest: ForecastDirection,
-    scores: IntentScores,
-) -> String {
-    format!(
-        "[翻转] 区域 {:.2}–{:.2} · 首次{} → 当前{} · 多{}/空{} · 只更新路径",
-        zone.lower,
-        zone.upper,
-        direction_label(frozen),
-        direction_label(latest),
-        scores.long,
-        scores.short,
-    )
-}
-
 pub const fn format_exit_line() -> &'static str {
     "[退出] Crowd Entry 已停止"
-}
-
-const fn direction_label(direction: ForecastDirection) -> &'static str {
-    match direction {
-        ForecastDirection::Long => "多",
-        ForecastDirection::Short => "空",
-    }
 }
 
 #[cfg(test)]
@@ -359,8 +307,7 @@ mod tests {
     use crate::crowd_entry::{
         display::{
             CrowdEntryDisplayData, format_conflict_block, format_exit_line, format_paused_line,
-            format_ready_line, format_registered_block, format_resumed_line,
-            format_reversal_block,
+            format_ready_line, format_registered_block, format_resumed_line, format_reversal_block,
         },
         features::ZoneFeaturesV1,
         forecast::{
@@ -368,8 +315,7 @@ mod tests {
             ZoneSource,
         },
         intensity::{
-            INTENSITY_VERSION, IntentAssessment, IntentDisposition, IntentReason,
-            ScoreContribution,
+            INTENSITY_VERSION, IntentAssessment, IntentDisposition, IntentReason, ScoreContribution,
         },
     };
     use crate::liquidity::domain::types::DepthPressure;
