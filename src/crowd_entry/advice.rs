@@ -11,6 +11,7 @@ use crate::{
 };
 
 pub const ADVICE_VERSION: &str = "crowd_entry_structural_advice.v1";
+pub const ADVICE_V2_VERSION: &str = "crowd_entry_structural_advice.v2";
 
 const COMMON_ZONE_POINTS: u8 = 20;
 const MAX_DIRECTIONAL_MARGIN: f64 = 80.0;
@@ -88,6 +89,22 @@ pub fn estimate_structural_advice(
     draft: &ForecastDraft,
     features: &ZoneFeaturesV1,
 ) -> anyhow::Result<StructuralAdviceV1> {
+    estimate_structural_advice_with_version(draft, features, ADVICE_VERSION, false)
+}
+
+pub fn estimate_structural_advice_v2(
+    draft: &ForecastDraft,
+    features: &ZoneFeaturesV1,
+) -> anyhow::Result<StructuralAdviceV1> {
+    estimate_structural_advice_with_version(draft, features, ADVICE_V2_VERSION, true)
+}
+
+fn estimate_structural_advice_with_version(
+    draft: &ForecastDraft,
+    features: &ZoneFeaturesV1,
+    advice_version: &str,
+    use_independent_intent_score: bool,
+) -> anyhow::Result<StructuralAdviceV1> {
     ensure!(
         features.inside_zone,
         "structural advice requires price inside zone"
@@ -101,11 +118,14 @@ pub fn estimate_structural_advice(
         "structural advice requires a valid current price"
     );
 
-    let long_directional = draft.scores.long.saturating_sub(COMMON_ZONE_POINTS);
-    let short_directional = draft.scores.short.saturating_sub(COMMON_ZONE_POINTS);
-    let crowd_strength = (f64::from(long_directional.abs_diff(short_directional))
-        / MAX_DIRECTIONAL_MARGIN)
-        .clamp(0.0, 1.0);
+    let crowd_strength = if use_independent_intent_score {
+        (f64::from(draft.scores.long.abs_diff(draft.scores.short)) / 100.0).clamp(0.0, 1.0)
+    } else {
+        let long_directional = draft.scores.long.saturating_sub(COMMON_ZONE_POINTS);
+        let short_directional = draft.scores.short.saturating_sub(COMMON_ZONE_POINTS);
+        (f64::from(long_directional.abs_diff(short_directional)) / MAX_DIRECTIONAL_MARGIN)
+            .clamp(0.0, 1.0)
+    };
 
     let price_response = features.price_change_60s_bps.map_or(0.0, |change| {
         if change >= PRICE_CHANGE_THRESHOLD_BPS {
@@ -184,7 +204,7 @@ pub fn estimate_structural_advice(
     }
 
     Ok(StructuralAdviceV1 {
-        advice_version: ADVICE_VERSION.to_owned(),
+        advice_version: advice_version.to_owned(),
         forecast_id: draft.forecast_id.as_str().to_owned(),
         zone_id: draft.zone_id.as_str().to_owned(),
         signal_ts_ms: draft.signal_ts_ms,
@@ -456,5 +476,38 @@ mod tests {
 
         assert_close(bullish.structural_up_probability, 0.8);
         assert_close(bearish.structural_up_probability, 0.2);
+    }
+
+    #[test]
+    fn v2_long_crowd_with_opposite_market_response_reaches_fade_down() {
+        let advice = super::estimate_structural_advice_v2(
+            &draft(ForecastDirection::Long, 100, 0),
+            &bearish_features(),
+        )
+        .unwrap();
+
+        assert_eq!(advice.advice_version, super::ADVICE_V2_VERSION);
+        assert_eq!(advice.crowd_strength, 1.0);
+        assert_eq!(advice.action, AdviceAction::FadeDown);
+        assert_eq!(
+            advice.recommended_direction,
+            Some(EventContractDirection::Down)
+        );
+    }
+
+    #[test]
+    fn v2_short_crowd_with_opposite_market_response_reaches_fade_up() {
+        let advice = super::estimate_structural_advice_v2(
+            &draft(ForecastDirection::Short, 0, 100),
+            &bullish_features(),
+        )
+        .unwrap();
+
+        assert_eq!(advice.crowd_strength, 1.0);
+        assert_eq!(advice.action, AdviceAction::FadeUp);
+        assert_eq!(
+            advice.recommended_direction,
+            Some(EventContractDirection::Up)
+        );
     }
 }
