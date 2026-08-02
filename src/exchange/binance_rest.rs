@@ -144,6 +144,35 @@ impl BinanceRestClient {
         })
     }
 
+    pub async fn fetch_open_interest_once(&self, symbol: &str) -> anyhow::Result<OiPoint> {
+        #[derive(Deserialize)]
+        struct OpenInterestResponse {
+            #[serde(rename = "openInterest")]
+            open_interest: String,
+            time: i64,
+        }
+
+        let response = self
+            .client
+            .get(format!("{}/fapi/v1/openInterest", self.futures_base))
+            .query(&[("symbol", symbol)])
+            .send()
+            .await
+            .context("failed to request open interest")?
+            .error_for_status()
+            .context("open interest request failed")?
+            .json::<OpenInterestResponse>()
+            .await
+            .context("failed to parse open interest")?;
+        Ok(OiPoint {
+            ts: response.time,
+            open_interest: response
+                .open_interest
+                .parse()
+                .context("invalid open interest")?,
+        })
+    }
+
     pub async fn fetch_depth_snapshot(
         &self,
         symbol: &str,
@@ -589,6 +618,16 @@ fn parse_rest_candle(row: Vec<serde_json::Value>) -> anyhow::Result<Candle> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
     use super::*;
 
     #[test]
@@ -605,5 +644,37 @@ mod tests {
     fn retry_after_delay_falls_back_to_attempt_schedule() {
         assert_eq!(retry_after_delay_ms(2, None), 5_000);
         assert_eq!(retry_after_delay_ms(1, Some("not-a-number")), 2_000);
+    }
+
+    #[tokio::test]
+    async fn open_interest_once_does_not_enter_shared_retry_loop() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let server_requests = Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            while let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(Duration::from_millis(250), listener.accept()).await
+            {
+                server_requests.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0_u8; 1_024];
+                let _ = stream.read(&mut request).await;
+                stream
+                    .write_all(
+                        b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nRetry-After: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        let client = BinanceRestClient {
+            client: Client::builder().no_proxy().build().unwrap(),
+            futures_base: format!("http://{address}"),
+            spot_base: format!("http://{address}"),
+        };
+
+        assert!(client.fetch_open_interest_once("BTCUSDT").await.is_err());
+        server.await.unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
     }
 }

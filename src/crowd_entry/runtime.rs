@@ -185,7 +185,7 @@ fn spawn_oi_poller(
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            let fetch = rest.fetch_open_interest(&config.futures_pair);
+            let fetch = rest.fetch_open_interest_once(&config.futures_pair);
             match tokio::time::timeout(Duration::from_secs(3), fetch).await {
                 Ok(Ok(point)) => {
                     if degraded {
