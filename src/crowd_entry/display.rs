@@ -1,13 +1,15 @@
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use chrono::{Local, TimeZone};
 
 use crate::{
     crowd_entry::{
         advice::{AdviceAction, StructuralAdviceV1},
+        contract::{ContractCandidate, RegisteredContract},
         features::ZoneFeaturesV1,
         forecast::{ForecastDirection, ForecastDraft, ZoneSource},
         intensity::{IntentAssessment, IntentReason, ScoreContribution},
+        settlement::CrowdEntryContractSettlementResult,
     },
     liquidity::domain::types::DepthPressure,
 };
@@ -33,6 +35,203 @@ pub const fn format_paused_line() -> &'static str {
 
 pub const fn format_resumed_line() -> &'static str {
     "[恢复] 盘口数据恢复 · 继续观察"
+}
+
+pub fn format_contract_card(
+    symbol: &str,
+    contract: &RegisteredContract,
+    observed_at_ms: i64,
+) -> String {
+    let primary = &contract.primary;
+    let features = &primary.features;
+    let advice = &contract.advice;
+    let resonance_sources = contract
+        .resonance
+        .iter()
+        .flat_map(|candidate| candidate.draft.sources.iter().copied())
+        .map(zone_source_label)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let mut lines = vec![format!(
+        "┌─ {symbol} 十分钟合约 · {} · 已冻结 ─────────",
+        contract_window_label(contract.window_start_ms, contract.target_ts_ms)
+    )];
+    lines.push(format!(
+        "│ 散户开仓   {} · 证据 {}/{}（分数，非概率）",
+        crowd_side_label(primary.draft.direction),
+        primary.assessment.scores.long,
+        primary.assessment.scores.short,
+    ));
+    lines.push(format!(
+        "│ 合约建议   {}",
+        compact_advice_action_label(advice.action)
+    ));
+    lines.push(format!(
+        "│ 结构概率   UP {:.1}% / DOWN {:.1}% · 未校准",
+        advice.structural_up_probability * 100.0,
+        advice.structural_down_probability * 100.0,
+    ));
+    lines.push(format!(
+        "│ 主区域     {:.2}–{:.2} · {}",
+        primary.draft.zone.lower,
+        primary.draft.zone.upper,
+        primary
+            .draft
+            .sources
+            .iter()
+            .map(|source| zone_source_label(*source))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    ));
+    lines.push(if contract.resonance.is_empty() {
+        "│ 区域共振   0 个".to_owned()
+    } else {
+        format!(
+            "│ 区域共振   {} 个 · {resonance_sources}",
+            contract.resonance.len()
+        )
+    });
+    if !contract.initial_conflicts.is_empty() {
+        lines.push(format!(
+            "│ 同刻冲突   {} 个 · 已保留，主建议不被覆盖",
+            contract.initial_conflicts.len()
+        ));
+    }
+    lines.push(format!(
+        "│ 入场快照   价格 {:.2} · 距主区域中心 {:+.1}bps",
+        contract.entry_price, features.zone_distance_bps
+    ));
+    lines.push(format!(
+        "│ 订单流     买方加速 {} · 卖方加速 {} · CVD {}",
+        multiple(features.aggressive_buy_acceleration),
+        multiple(features.aggressive_sell_acceleration),
+        signed_value(features.cvd_delta_60s, 2, " BTC"),
+    ));
+    lines.push(format!("│ 持仓量     {}", oi_label(features)));
+    lines.push(format!(
+        "│ 市场响应   价格 {} · {}",
+        signed_value(features.price_change_60s_bps, 2, "bps"),
+        advice
+            .reason_codes
+            .iter()
+            .map(|reason| advice_reason_label(reason))
+            .collect::<Vec<_>>()
+            .join(" + ")
+    ));
+    lines.push(format!(
+        "│ 盘口       买盘 {} · 卖盘 {} · {}",
+        signed_value(features.bid_change_pct_30s, 1, "%"),
+        signed_value(features.ask_change_pct_30s, 1, "%"),
+        depth_pressure_label(features.depth_pressure),
+    ));
+    lines.push("│ 状态       首次建议冻结 · 后续只记录路径，不重新触发".to_owned());
+    lines.push(format!(
+        "│ 结算       {} · 剩余{}秒 · 固定十分钟",
+        local_time(contract.target_ts_ms),
+        remaining_secs(contract.target_ts_ms, observed_at_ms)
+    ));
+    lines.push("└──────────────────────────────────────────".to_owned());
+    lines.join("\n")
+}
+
+pub fn format_contract_conflict_line(
+    contract: &RegisteredContract,
+    candidate: &ContractCandidate,
+) -> String {
+    format!(
+        "[路径冲突] {} · 出现{}开仓证据 {}/{} · 原建议 {}/{:.1}% 保持冻结",
+        contract_window_label(contract.window_start_ms, contract.target_ts_ms),
+        crowd_side_label(candidate.draft.direction),
+        candidate.assessment.scores.long,
+        candidate.assessment.scores.short,
+        recommended_direction_label(contract.advice.recommended_direction),
+        recommended_probability(&contract.advice) * 100.0,
+    )
+}
+
+pub fn format_contract_settlement_line(result: &CrowdEntryContractSettlementResult) -> String {
+    let base = &result.base;
+    if !base.timely {
+        return format!(
+            "[结算] {} · 延迟 {}ms · 样本无效，不计胜负",
+            contract_window_label(base.window_start_ms, base.target_ts_ms),
+            base.lag_ms
+        );
+    }
+    let advice = base
+        .advice
+        .as_ref()
+        .expect("contract settlement always carries frozen advice");
+    let recommendation = recommended_direction_label(advice.recommended_direction);
+    let actual = base
+        .event_direction
+        .as_deref()
+        .map(str::to_ascii_uppercase)
+        .unwrap_or_else(|| "UNKNOWN".to_owned());
+    let verdict = match base.advice_correct {
+        Some(true) => "正确 +0.8R".to_owned(),
+        Some(false) => "错误 -1R".to_owned(),
+        None if advice.action == AdviceAction::Observe => "观望 · 不计方向胜负".to_owned(),
+        None => "平局 · 不计胜负".to_owned(),
+    };
+    let probability_error = base
+        .up_probability_squared_error
+        .map_or_else(|| "不可计算".to_owned(), |value| format!("{value:.4}"));
+    format!(
+        "[结算] {} · 建议 {recommendation} · 实际 {actual} · {verdict} · 概率误差 {probability_error}",
+        contract_window_label(base.window_start_ms, base.target_ts_ms)
+    )
+}
+
+fn contract_window_label(window_start_ms: i64, target_ts_ms: i64) -> String {
+    format!(
+        "{}–{}",
+        local_time(window_start_ms).trim_end_matches(":00"),
+        local_time(target_ts_ms).trim_end_matches(":00")
+    )
+}
+
+const fn crowd_side_label(direction: ForecastDirection) -> &'static str {
+    match direction {
+        ForecastDirection::Long => "多方",
+        ForecastDirection::Short => "空方",
+    }
+}
+
+const fn compact_advice_action_label(action: AdviceAction) -> &'static str {
+    match action {
+        AdviceAction::FollowUp => "UP · Follow",
+        AdviceAction::FollowDown => "DOWN · Follow",
+        AdviceAction::FadeUp => "UP · Fade",
+        AdviceAction::FadeDown => "DOWN · Fade",
+        AdviceAction::Observe => "观望 · Observe",
+    }
+}
+
+const fn recommended_direction_label(
+    direction: Option<crate::crowd_entry::advice::EventContractDirection>,
+) -> &'static str {
+    match direction {
+        Some(crate::crowd_entry::advice::EventContractDirection::Up) => "UP",
+        Some(crate::crowd_entry::advice::EventContractDirection::Down) => "DOWN",
+        None => "OBSERVE",
+    }
+}
+
+fn recommended_probability(advice: &StructuralAdviceV1) -> f64 {
+    match advice.recommended_direction {
+        Some(crate::crowd_entry::advice::EventContractDirection::Up) => {
+            advice.structural_up_probability
+        }
+        Some(crate::crowd_entry::advice::EventContractDirection::Down) => {
+            advice.structural_down_probability
+        }
+        None => advice
+            .structural_up_probability
+            .max(advice.structural_down_probability),
+    }
 }
 
 pub fn format_registered_block(data: CrowdEntryDisplayData<'_>) -> String {
@@ -380,6 +579,7 @@ mod tests {
 
     use crate::crowd_entry::{
         advice::estimate_structural_advice,
+        contract::{ContractBook, ContractBookUpdate, ContractCandidate, ContractCandidateBatch},
         display::{
             CrowdEntryDisplayData, format_conflict_block, format_exit_line, format_paused_line,
             format_ready_line, format_registered_block, format_resumed_line, format_reversal_block,
@@ -390,10 +590,13 @@ mod tests {
             ZoneSource,
         },
         intensity::{
-            INTENSITY_VERSION, IntentAssessment, IntentDisposition, IntentReason, ScoreContribution,
+            INTENSITY_V2_VERSION, INTENSITY_VERSION, IntentAssessment, IntentDisposition,
+            IntentReason, ScoreContribution,
         },
+        settlement::{contract_task_draft, resolve_crowd_entry_contract_payload},
     };
     use crate::liquidity::domain::types::DepthPressure;
+    use crate::settlement::SettlementEvidence;
 
     fn draft(direction: ForecastDirection) -> ForecastDraft {
         let zone = ZoneBand::normalized(100_000.0, 5.0).unwrap();
@@ -475,6 +678,46 @@ mod tests {
             blockers: Vec::new(),
             registration_eligible: !matches!(disposition, IntentDisposition::Conflict),
         }
+    }
+
+    fn registered_contract() -> crate::crowd_entry::contract::RegisteredContract {
+        let mut primary_draft = draft(ForecastDirection::Long);
+        primary_draft.scores = IntentScores { long: 80, short: 0 };
+        let mut primary_assessment = assessment(IntentDisposition::Long);
+        primary_assessment.intensity_version = INTENSITY_V2_VERSION.to_owned();
+        primary_assessment.scores = primary_draft.scores;
+        primary_assessment.long_contributions = vec![
+            ScoreContribution {
+                reason: IntentReason::AggressiveBuyAcceleration,
+                points: 45,
+            },
+            ScoreContribution {
+                reason: IntentReason::PositiveCvd,
+                points: 35,
+            },
+        ];
+        primary_assessment.short_contributions.clear();
+        let primary = ContractCandidate {
+            draft: primary_draft,
+            assessment: primary_assessment,
+            features: features(),
+        };
+        let mut resonance = primary.clone();
+        resonance.draft.zone = ZoneBand::normalized(100_200.0, 5.0).unwrap();
+        resonance.draft.zone_id =
+            ZoneId::new(1_200_000, resonance.draft.zone, ZoneSource::VolumePoc).unwrap();
+        resonance.draft.forecast_id =
+            ForecastId::new(&resonance.draft.zone_id, ForecastDirection::Long);
+        resonance.draft.sources = vec![ZoneSource::VolumePoc];
+        resonance.features.zone_distance_bps = -20.0;
+        let mut book = ContractBook::default();
+        let updates = book
+            .observe_batch(ContractCandidateBatch::new(vec![resonance, primary]).unwrap())
+            .unwrap();
+        let ContractBookUpdate::Registered(contract) = updates.into_iter().next().unwrap() else {
+            panic!("expected registration");
+        };
+        contract
     }
 
     #[test]
@@ -593,5 +836,67 @@ mod tests {
             observed_at_ms: 1_650_000,
         });
         assert!(stale_block.contains("OI         已过期 · 数据年龄 130.0s"));
+    }
+
+    #[test]
+    fn v2_contract_card_shows_one_frozen_decision_with_concrete_evidence() {
+        let contract = registered_contract();
+
+        let card = super::format_contract_card("BTCUSDT", &contract, 1_650_000);
+
+        assert!(card.contains("BTCUSDT 十分钟合约"));
+        assert!(card.contains("已冻结"));
+        assert!(card.contains("散户开仓   多方 · 证据 80/0"));
+        assert!(card.contains("合约建议   UP · Follow"));
+        assert!(card.contains("结构概率   UP"));
+        assert!(card.contains("主区域"));
+        assert!(card.contains("区域共振   1 个"));
+        assert!(card.contains("买方加速 2.00x"));
+        assert!(card.contains("CVD +30.00 BTC"));
+        assert!(card.contains("后续只记录路径"));
+        assert_eq!(card.matches("┌─").count(), 1);
+    }
+
+    #[test]
+    fn v2_conflict_and_settlement_are_single_information_dense_lines() {
+        let contract = registered_contract();
+        let mut opposite = contract.primary.clone();
+        opposite.draft.direction = ForecastDirection::Short;
+        opposite.assessment.disposition = IntentDisposition::Short;
+        opposite.assessment.scores = IntentScores { long: 0, short: 80 };
+        let conflict = super::format_contract_conflict_line(&contract, &opposite);
+        assert!(conflict.contains("[路径冲突]"));
+        assert!(conflict.contains("空方开仓证据 0/80"));
+        assert!(conflict.contains("原建议 UP"));
+        assert!(!conflict.contains('\n'));
+
+        let task = contract_task_draft(&contract, 5_000).unwrap();
+        let payload = serde_json::from_value(task.payload_json).unwrap();
+        let result = resolve_crowd_entry_contract_payload(
+            &payload,
+            &SettlementEvidence {
+                settlement_id: task.settlement_id,
+                aggregate_trade_id: 7,
+                source: "binance_agg_trade".to_owned(),
+                target_ts_ms: 1_800_000,
+                actual_ts_ms: 1_800_001,
+                price: 99_900.0,
+                lag_ms: 1,
+                timely: true,
+                aggressive_buy: Some(false),
+                high_price: Some(100_020.0),
+                high_ts_ms: Some(1_700_000),
+                low_price: Some(99_850.0),
+                low_ts_ms: Some(1_750_000),
+            },
+        )
+        .unwrap();
+        let settlement = super::format_contract_settlement_line(&result);
+        assert!(settlement.contains("[结算]"));
+        assert!(settlement.contains("建议 UP"));
+        assert!(settlement.contains("实际 DOWN"));
+        assert!(settlement.contains("错误 -1R"));
+        assert!(settlement.contains("概率误差"));
+        assert!(!settlement.contains('\n'));
     }
 }

@@ -13,8 +13,8 @@ use crate::{
             ContractAdviceRecorder, ContractForecastCsvRow, ContractForecastRecorder,
         },
         display::{
-            CrowdEntryDisplayData, format_exit_line, format_paused_line, format_ready_line,
-            format_registered_block, format_resumed_line, format_reversal_block,
+            format_contract_card, format_contract_conflict_line, format_contract_settlement_line,
+            format_exit_line, format_paused_line, format_ready_line, format_resumed_line,
         },
         features::{
             DepthObservationsV1, FeatureObservationsV1, FlowObservationsV1,
@@ -26,7 +26,7 @@ use crate::{
         intensity::{IntentAssessment, IntentDisposition, score_crowd_intent_v2},
         path_recorder::{PathCsvRow, PathRecorder, PathRole},
         recorder::CrowdEntryOutputLayout,
-        settlement::CrowdEntryContractSettlementRuntime,
+        settlement::{CrowdEntryContractSettlementResult, CrowdEntryContractSettlementRuntime},
         zones::plan_zones,
     },
     exchange::binance_rest::BinanceRestClient,
@@ -256,7 +256,13 @@ impl RuntimeState {
             })
             .collect::<Vec<_>>();
         self.settlement.observe_trades(trades)?;
-        self.settlement.dispatch_due(observed_at_ms)?;
+        let settlement_report = self.settlement.dispatch_due(observed_at_ms)?;
+        for stored in settlement_report.acknowledged_results {
+            let result: CrowdEntryContractSettlementResult =
+                serde_json::from_value(stored.result_json)
+                    .context("invalid acknowledged crowd-entry contract result")?;
+            println!("{}", format_contract_settlement_line(&result));
+        }
 
         let execution_grade = snapshot.snapshot.is_execution_grade;
         match observe_execution_grade(&mut self.execution_grade, execution_grade) {
@@ -361,13 +367,7 @@ impl RuntimeState {
                     if is_new {
                         println!(
                             "{}",
-                            format_registered_block(CrowdEntryDisplayData {
-                                draft: &registered.primary.draft,
-                                features: &registered.primary.features,
-                                assessment: &registered.primary.assessment,
-                                advice: Some(&registered.advice),
-                                observed_at_ms,
-                            })
+                            format_contract_card(&snapshot.symbol, &registered, observed_at_ms)
                         );
                     }
                 }
@@ -399,19 +399,7 @@ impl RuntimeState {
                         PathRole::Conflict,
                     )?)?;
                     if first_for_contract {
-                        println!(
-                            "{}",
-                            format_reversal_block(
-                                CrowdEntryDisplayData {
-                                    draft: &candidate.draft,
-                                    features: &candidate.features,
-                                    assessment: &candidate.assessment,
-                                    advice: None,
-                                    observed_at_ms,
-                                },
-                                registered.crowd_direction(),
-                            )
-                        );
+                        println!("{}", format_contract_conflict_line(&registered, &candidate));
                     }
                 }
             }

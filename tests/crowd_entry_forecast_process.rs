@@ -310,11 +310,11 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
             .unwrap(),
     );
 
-    let forecasts = output_dir.join("forecasts_v1.csv");
-    let advice = output_dir.join("advice_v1.csv");
+    let forecasts = output_dir.join("forecasts_v2.csv");
+    let advice = output_dir.join("advice_v2.csv");
     let mut registered = false;
     for _ in 0..100 {
-        if csv_line_count(&forecasts) == 3 && csv_line_count(&advice) == 3 {
+        if csv_line_count(&forecasts) == 2 && csv_line_count(&advice) == 2 {
             if counts.oi.load(Ordering::SeqCst) >= 1 {
                 registered = true;
                 break;
@@ -328,7 +328,7 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     }
     assert!(
         registered,
-        "two distinct zones should register exactly once each"
+        "all zones in one snapshot should register exactly one contract"
     );
     assert!(counts.health.load(Ordering::SeqCst) >= 1);
     assert!(counts.snapshot.load(Ordering::SeqCst) >= 1);
@@ -352,21 +352,24 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     let output = child_output(&mut forecaster.0);
     assert!(status.success(), "graceful SIGINT failed: {output}");
     assert!(output.contains("[就绪] Crowd Entry"), "{output}");
-    assert!(output.contains("疑似散户多单开仓区"), "{output}");
-    assert!(output.contains("当前价格"), "{output}");
+    assert!(output.contains("BTCUSDT 十分钟合约"), "{output}");
+    assert!(output.contains("散户开仓   多方"), "{output}");
+    assert!(output.contains("入场快照"), "{output}");
     assert!(output.contains("订单流"), "{output}");
-    assert!(output.contains("CVD/价格"), "{output}");
-    assert!(output.contains("OI         不可用"), "{output}");
+    assert!(output.contains("CVD"), "{output}");
+    assert!(output.contains("持仓量     不可用"), "{output}");
     assert!(output.contains("盘口"), "{output}");
-    assert!(output.contains("区域来源"), "{output}");
-    assert!(output.contains("证据分，非概率"), "{output}");
+    assert!(output.contains("主区域"), "{output}");
+    assert!(output.contains("区域共振"), "{output}");
+    assert!(output.contains("分数，非概率"), "{output}");
     assert!(output.contains("固定十分钟"), "{output}");
     assert!(output.contains("后续只记录路径"), "{output}");
-    assert!(output.contains("研究建议"), "{output}");
+    assert!(output.contains("合约建议"), "{output}");
     assert!(output.contains("结构概率   UP"), "{output}");
     assert!(output.contains("DOWN"), "{output}");
-    assert!(output.contains("未经过历史校准"), "{output}");
-    assert!(output.contains("建议与结构概率冻结"), "{output}");
+    assert!(output.contains("未校准"), "{output}");
+    assert!(output.contains("首次建议冻结"), "{output}");
+    assert_eq!(output.matches("BTCUSDT 十分钟合约").count(), 1, "{output}");
     assert!(!output.contains("胜率"), "{output}");
     assert!(!output.contains("模型概率"), "{output}");
     assert!(output.contains("[退出] Crowd Entry 已停止"), "{output}");
@@ -385,11 +388,12 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     assert!(!server.is_finished());
 
     let allowed = [
-        "forecasts_v1.csv",
-        "advice_v1.csv",
-        "settlements_v1.csv",
-        "advice_settlements_v1.csv",
-        "settlement_control_v1.sqlite3",
+        "forecasts_v2.csv",
+        "advice_v2.csv",
+        "paths_v1.csv",
+        "settlements_v2.csv",
+        "advice_settlements_v2.csv",
+        "settlement_control_v2.sqlite3",
     ];
     let output_names = fs::read_dir(&output_dir)
         .unwrap()
@@ -401,11 +405,12 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
             .iter()
             .all(|name| allowed.contains(&name.as_str()))
     );
-    assert!(output_names.contains(&"forecasts_v1.csv".to_owned()));
-    assert!(output_names.contains(&"advice_v1.csv".to_owned()));
-    assert!(output_names.contains(&"settlements_v1.csv".to_owned()));
-    assert!(output_names.contains(&"advice_settlements_v1.csv".to_owned()));
-    assert!(output_names.contains(&"settlement_control_v1.sqlite3".to_owned()));
+    assert!(output_names.contains(&"forecasts_v2.csv".to_owned()));
+    assert!(output_names.contains(&"advice_v2.csv".to_owned()));
+    assert!(output_names.contains(&"paths_v1.csv".to_owned()));
+    assert!(output_names.contains(&"settlements_v2.csv".to_owned()));
+    assert!(output_names.contains(&"advice_settlements_v2.csv".to_owned()));
+    assert!(output_names.contains(&"settlement_control_v2.sqlite3".to_owned()));
     assert!(!configured_settlement_database.exists());
 
     server.abort();
