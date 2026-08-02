@@ -526,6 +526,7 @@ fn monte_carlo_observation(
     }
 }
 
+#[cfg(test)]
 fn commit_candidate_snapshot(
     contracts: &mut ContractBook,
     candidates: Vec<ContractCandidate>,

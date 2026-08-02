@@ -88,6 +88,22 @@ fn snapshot(
     price: f64,
     trade_id: u64,
 ) -> LiquidityApiSnapshotV1 {
+    let recent_agg_trades = (0_u64..24)
+        .map(|offset| {
+            let age_ms = i64::try_from(24 - offset).unwrap() * 250;
+            let signed_step = i64::try_from(offset).unwrap() - 12;
+            AggTradeSnapshot {
+                aggregate_trade_id: Some(trade_id * 100 + offset),
+                ts: generated_at - chrono::Duration::milliseconds(age_ms),
+                price: price + signed_step as f64 * 0.25,
+                quantity: 1.0 + (offset % 4) as f64 * 0.25,
+                aggressive_buy: offset % 3 != 0,
+                exchange_event_time: Some(generated_at - chrono::Duration::milliseconds(age_ms)),
+                transaction_time: Some(generated_at - chrono::Duration::milliseconds(age_ms)),
+                local_received_at: generated_at - chrono::Duration::milliseconds(age_ms),
+            }
+        })
+        .collect();
     let flow = TradeFlowSummary {
         price_change_10s_bps: Some(3.0),
         price_change_60s_bps: Some(4.0),
@@ -173,16 +189,7 @@ fn snapshot(
                 engine_processed_at: generated_at,
                 emitted_at: generated_at,
             },
-            recent_agg_trades: vec![AggTradeSnapshot {
-                aggregate_trade_id: Some(trade_id),
-                ts: generated_at,
-                price,
-                quantity: 1.0,
-                aggressive_buy: true,
-                exchange_event_time: Some(generated_at),
-                transaction_time: Some(generated_at),
-                local_received_at: generated_at,
-            }],
+            recent_agg_trades,
             signal_age_ms: Some(20),
             is_execution_grade: true,
         },
@@ -214,9 +221,13 @@ async fn oi_handler(State(state): State<FakeState>) -> Json<serde_json::Value> {
 
 async fn start_fake_server() -> (String, Arc<RequestCounts>, tokio::task::JoinHandle<()>) {
     let actual_now = Utc::now();
-    let signal_now = actual_now + chrono::Duration::seconds(30);
+    let signal_now = actual_now - chrono::Duration::milliseconds(100);
     let initial = snapshot(signal_now, 100_000.0, 1);
-    let fresh_event_snapshot = snapshot(signal_now + chrono::Duration::seconds(1), 101_000.0, 2);
+    let fresh_event_snapshot = snapshot(
+        signal_now + chrono::Duration::milliseconds(50),
+        101_000.0,
+        2,
+    );
     let stale_event_snapshot = snapshot(actual_now - chrono::Duration::seconds(10), 102_000.0, 3);
     let events = [fresh_event_snapshot, stale_event_snapshot]
         .into_iter()
@@ -310,11 +321,11 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
             .unwrap(),
     );
 
-    let forecasts = output_dir.join("forecasts_v2.csv");
-    let advice = output_dir.join("advice_v2.csv");
+    let forecasts = output_dir.join("forecasts_v3.csv");
+    let probabilities = output_dir.join("monte_carlo_probabilities_v1.csv");
     let mut registered = false;
     for _ in 0..100 {
-        if csv_line_count(&forecasts) == 2 && csv_line_count(&advice) == 2 {
+        if csv_line_count(&forecasts) == 2 && csv_line_count(&probabilities) == 2 {
             if counts.oi.load(Ordering::SeqCst) >= 1 {
                 registered = true;
                 break;
@@ -353,7 +364,15 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     assert!(status.success(), "graceful SIGINT failed: {output}");
     assert!(output.contains("[就绪] Crowd Entry"), "{output}");
     assert!(output.contains("BTCUSDT 十分钟合约"), "{output}");
-    assert!(output.contains("散户开仓   多方"), "{output}");
+    assert!(output.contains("散户激活"), "{output}");
+    assert!(output.contains("开仓方向   LONG"), "{output}");
+    assert!(output.contains("SHORT"), "{output}");
+    assert!(output.contains("市场传导"), "{output}");
+    assert!(output.contains("合约概率   UP"), "{output}");
+    assert!(output.contains("蒙特卡洛 20000 路径"), "{output}");
+    assert!(output.contains("决策建议"), "{output}");
+    assert!(output.contains("模拟区间   UP"), "{output}");
+    assert!(output.contains("结算基准   本轮开盘"), "{output}");
     assert!(output.contains("入场快照"), "{output}");
     assert!(output.contains("订单流"), "{output}");
     assert!(output.contains("CVD"), "{output}");
@@ -364,14 +383,24 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     assert!(output.contains("分数，非概率"), "{output}");
     assert!(output.contains("固定十分钟"), "{output}");
     assert!(output.contains("后续只记录路径"), "{output}");
-    assert!(output.contains("合约建议"), "{output}");
-    assert!(output.contains("结构概率   UP"), "{output}");
-    assert!(output.contains("DOWN"), "{output}");
     assert!(output.contains("未校准"), "{output}");
     assert!(output.contains("首次建议冻结"), "{output}");
     assert_eq!(output.matches("BTCUSDT 十分钟合约").count(), 1, "{output}");
+    assert_eq!(csv_line_count(&probabilities), 2);
+    assert!(
+        fs::read_to_string(&probabilities)
+            .unwrap()
+            .lines()
+            .nth(1)
+            .is_some_and(|row| row.contains(",READY,"))
+    );
     assert!(!output.contains("胜率"), "{output}");
     assert!(!output.contains("模型概率"), "{output}");
+    assert!(!output.contains("结构概率"), "{output}");
+    assert!(
+        !output.to_ascii_lowercase().contains("polymarket"),
+        "{output}"
+    );
     assert!(output.contains("[退出] Crowd Entry 已停止"), "{output}");
     assert!(!output.contains("[crowd-entry]"), "{output}");
     assert!(!output.contains("[翻转] 区域"), "{output}");
@@ -388,12 +417,13 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     assert!(!server.is_finished());
 
     let allowed = [
-        "forecasts_v2.csv",
-        "advice_v2.csv",
-        "paths_v1.csv",
-        "settlements_v2.csv",
-        "advice_settlements_v2.csv",
-        "settlement_control_v2.sqlite3",
+        "forecasts_v3.csv",
+        "paths_v2.csv",
+        "monte_carlo_probabilities_v1.csv",
+        "monte_carlo_settlements_v1.csv",
+        "settlement_control_v3.sqlite3",
+        "settlement_control_v3.sqlite3-shm",
+        "settlement_control_v3.sqlite3-wal",
     ];
     let output_names = fs::read_dir(&output_dir)
         .unwrap()
@@ -405,16 +435,65 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
             .iter()
             .all(|name| allowed.contains(&name.as_str()))
     );
-    assert!(output_names.contains(&"forecasts_v2.csv".to_owned()));
-    assert!(output_names.contains(&"advice_v2.csv".to_owned()));
-    assert!(output_names.contains(&"paths_v1.csv".to_owned()));
-    assert!(output_names.contains(&"settlements_v2.csv".to_owned()));
-    assert!(output_names.contains(&"advice_settlements_v2.csv".to_owned()));
-    assert!(output_names.contains(&"settlement_control_v2.sqlite3".to_owned()));
+    assert!(output_names.contains(&"forecasts_v3.csv".to_owned()));
+    assert!(output_names.contains(&"paths_v2.csv".to_owned()));
+    assert!(output_names.contains(&"monte_carlo_probabilities_v1.csv".to_owned()));
+    assert!(output_names.contains(&"monte_carlo_settlements_v1.csv".to_owned()));
+    assert!(output_names.contains(&"settlement_control_v3.sqlite3".to_owned()));
+    assert!(!output_names.contains(&"advice_v2.csv".to_owned()));
+    assert!(!output_names.contains(&"settlements_v2.csv".to_owned()));
     assert!(!configured_settlement_database.exists());
+
+    let help = Command::new(env!("CARGO_BIN_EXE_trading_system"))
+        .args(["crowd-entry-forecast", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap().to_ascii_lowercase();
+    assert!(help.contains("--config"));
+    assert!(help.contains("--liquidity-url"));
+    assert!(help.contains("--output-dir"));
+    assert!(!help.contains("polymarket"));
+    assert!(!help.contains("asset-id"));
+    assert!(!help.contains("order"));
+    assert!(!help.contains("paper"));
+    assert!(!help.contains("live"));
 
     server.abort();
     drop(forecaster);
     drop(sentinel);
     fs::remove_dir_all(test_root).unwrap();
+}
+
+#[test]
+fn standalone_command_rejects_paper_or_live_configuration_before_connecting() {
+    for execution_mode in ["paper", "live"] {
+        let test_root = temp_output_dir().join(execution_mode);
+        fs::create_dir_all(&test_root).unwrap();
+        let config_path = test_root.join("config.yaml");
+        let mut config = Config::default();
+        config.crowd_entry_forecast.allow_paper = execution_mode == "paper";
+        config.crowd_entry_forecast.allow_live = execution_mode == "live";
+        fs::write(&config_path, serde_yaml::to_string(&config).unwrap()).unwrap();
+
+        let output = Command::new(env!("CARGO_BIN_EXE_trading_system"))
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args([
+                "crowd-entry-forecast",
+                "--config",
+                config_path.to_str().unwrap(),
+                "--liquidity-url",
+                "http://127.0.0.1:1/v1/liquidity/snapshot",
+                "--output-dir",
+                test_root.join("output").to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("research-only"), "{stderr}");
+        assert!(!test_root.join("output").exists());
+        fs::remove_dir_all(test_root).unwrap();
+    }
 }

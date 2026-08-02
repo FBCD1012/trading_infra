@@ -446,6 +446,48 @@ artifacts/research_runtime/supervisor_status.json
 
 缓存中的 `missing_feeds` 和 `latest_execution_grade=false` 不会被启动脚本修饰或隐藏；如果它们持续出现，说明当前盘口源确实缺失或延迟不满足执行级标准。
 
+## Crowd Entry 十分钟蒙特卡洛研究
+
+Crowd Entry 是隔离的 Research-only 命令。它只读取已有盘口服务，不读取 Polymarket，
+不注册 Alpha、Paper 或 Live 策略，也没有下单路径。它与正在运行的其他策略进程共享只读行情，
+但使用独立状态库和独立输出文件。
+
+首次或代码更新后编译一次：
+
+```bash
+cargo build --release
+```
+
+之后直接启动编译好的程序，不需要每次通过 `cargo run` 检查和编译依赖：
+
+```bash
+./target/release/trading_system crowd-entry-forecast \
+  --config config.yaml \
+  --liquidity-url http://127.0.0.1:8787/v1/liquidity/snapshot \
+  --output-dir logs/crowd_entry_forecast
+```
+
+每个固定十分钟窗口只在第一帧合格快照上运行一次订单流 Monte Carlo。模拟概率、随机种子、
+输入参数、结算基准和建议随合约冻结；后续同向共振或反向证据只记录路径，不重新计算本轮概率。
+`simulation_probability` 是未校准的模拟概率，不是历史胜率或已校准概率。输入不足时显示具体
+`NOT_READY` 原因，不生成 50/50 占位值。
+
+事件结果严格按本轮窗口开盘价结算：目标时刻价格高于开盘为 `UP`，低于开盘为 `DOWN`，
+相等为 `FLAT`。信号出现时的价格只用于记录人工观察路径，不作为事件合约 strike。
+
+独立输出文件：
+
+```text
+logs/crowd_entry_forecast/forecasts_v3.csv
+logs/crowd_entry_forecast/paths_v2.csv
+logs/crowd_entry_forecast/monte_carlo_probabilities_v1.csv
+logs/crowd_entry_forecast/monte_carlo_settlements_v1.csv
+logs/crowd_entry_forecast/settlement_control_v3.sqlite3
+```
+
+其中概率文件每个十分钟合约最多一行；结算文件记录实际 UP/DOWN/FLAT、及时性和 Brier 概率误差。
+这些 v3/Monte Carlo 文件不会与旧的 Crowd Entry v2 数据或系统共享结算数据库混写。
+
 ## 回测与研究命令
 
 方向类小回测：
