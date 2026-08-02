@@ -118,6 +118,7 @@ fn sources(candidate: &crate::crowd_entry::contract::ContractCandidate) -> Strin
 pub struct ContractForecastRecorder {
     path: PathBuf,
     delivered: HashSet<String>,
+    delivered_windows: HashSet<String>,
 }
 
 impl ContractForecastRecorder {
@@ -129,7 +130,12 @@ impl ContractForecastRecorder {
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
         )?;
         let delivered = load_column(&path, "forecast_id")?;
-        Ok(Self { path, delivered })
+        let delivered_windows = load_column(&path, "window_start_ms")?;
+        Ok(Self {
+            path,
+            delivered,
+            delivered_windows,
+        })
     }
 
     pub fn append(&mut self, row: &ContractForecastCsvRow) -> anyhow::Result<bool> {
@@ -148,7 +154,14 @@ impl ContractForecastRecorder {
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
         )?;
         self.delivered.insert(row.forecast_id.clone());
+        self.delivered_windows
+            .insert(row.window_start_ms.to_string());
         Ok(true)
+    }
+
+    pub fn contains_window(&self, window_start_ms: i64) -> bool {
+        self.delivered_windows
+            .contains(&window_start_ms.to_string())
     }
 }
 
@@ -320,6 +333,7 @@ mod tests {
         drop(recorder);
 
         let mut reopened = ContractForecastRecorder::open(&path).unwrap();
+        assert!(reopened.contains_window(1_200_000));
         assert!(!reopened.append(&row).unwrap());
 
         let contents = fs::read_to_string(&path).unwrap();

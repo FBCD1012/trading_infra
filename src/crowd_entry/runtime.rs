@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, ensure};
 use chrono::Utc;
@@ -7,33 +7,30 @@ use tokio::sync::mpsc;
 use crate::{
     config::Config,
     crowd_entry::{
-        advice::estimate_structural_advice,
-        advice_recorder::AdviceRecorder,
         client::CrowdEntryLiquidityClient,
+        contract::{ContractBook, ContractBookUpdate, ContractCandidate, ContractCandidateBatch},
+        contract_recorder::{
+            ContractAdviceRecorder, ContractForecastCsvRow, ContractForecastRecorder,
+        },
         display::{
-            CrowdEntryDisplayData, format_conflict_block, format_exit_line, format_paused_line,
-            format_ready_line, format_registered_block, format_resumed_line, format_reversal_block,
+            CrowdEntryDisplayData, format_exit_line, format_paused_line, format_ready_line,
+            format_registered_block, format_resumed_line, format_reversal_block,
         },
         features::{
             DepthObservationsV1, FeatureObservationsV1, FlowObservationsV1,
-            OpenInterestObservation, ZoneFeaturesV1, extract_zone_features,
+            OpenInterestObservation, extract_zone_features,
         },
         forecast::{
-            ForecastBook, ForecastBookUpdate, ForecastDirection, ForecastDraft, ForecastId, ZoneId,
-            window_start_ms, window_target_ms,
+            ForecastDirection, ForecastDraft, ForecastId, ZoneId, window_start_ms, window_target_ms,
         },
-        intensity::{IntentAssessment, IntentDisposition, score_intent},
-        recorder::{
-            CrowdEntryOutputLayout, FORECAST_SCHEMA_VERSION, ForecastCsvRow, ForecastRecorder,
-        },
-        settlement::CrowdEntrySettlementRuntime,
+        intensity::{IntentAssessment, IntentDisposition, score_crowd_intent_v2},
+        path_recorder::{PathCsvRow, PathRecorder, PathRole},
+        recorder::CrowdEntryOutputLayout,
+        settlement::CrowdEntryContractSettlementRuntime,
         zones::plan_zones,
     },
     exchange::binance_rest::BinanceRestClient,
-    liquidity::{
-        domain::types::DataConfidence,
-        service::{LiquidityApiEventPayloadV1, LiquidityApiEventV1, LiquidityApiSnapshotV1},
-    },
+    liquidity::service::{LiquidityApiEventPayloadV1, LiquidityApiEventV1, LiquidityApiSnapshotV1},
     settlement::SettlementTrade,
     types::OiPoint,
 };
@@ -45,12 +42,12 @@ enum RuntimeMessage {
 
 struct RuntimeState {
     config: Config,
-    recorder: ForecastRecorder,
-    advice_recorder: AdviceRecorder,
-    settlement: CrowdEntrySettlementRuntime,
-    forecasts: ForecastBook,
+    recorder: ContractForecastRecorder,
+    advice_recorder: ContractAdviceRecorder,
+    path_recorder: PathRecorder,
+    settlement: CrowdEntryContractSettlementRuntime,
+    contracts: ContractBook,
     execution_grade: Option<bool>,
-    zone_display_states: HashMap<ZoneId, ZoneDisplayState>,
     previous_oi: Option<OpenInterestObservation>,
     latest_oi: Option<OpenInterestObservation>,
 }
@@ -60,13 +57,6 @@ enum ExecutionGradeTransition {
     Unchanged,
     Paused,
     Resumed,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct ZoneDisplayState {
-    conflict_reported: bool,
-    frozen: Option<ForecastDirection>,
-    reversal_reported: bool,
 }
 
 pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> anyhow::Result<()> {
@@ -84,9 +74,10 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
             return Ok(());
         }
     };
-    let recorder = ForecastRecorder::open(&layout.forecasts_csv)?;
-    let advice_recorder = AdviceRecorder::open(&layout.advice_csv)?;
-    let settlement = CrowdEntrySettlementRuntime::open(
+    let recorder = ContractForecastRecorder::open(&layout.forecasts_csv)?;
+    let advice_recorder = ContractAdviceRecorder::open(&layout.advice_csv)?;
+    let path_recorder = PathRecorder::open(&layout.paths_csv)?;
+    let settlement = CrowdEntryContractSettlementRuntime::open(
         &layout.settlement_database,
         &layout.settlements_csv,
         &layout.advice_settlements_csv,
@@ -105,10 +96,10 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         config: config.clone(),
         recorder,
         advice_recorder,
+        path_recorder,
         settlement,
-        forecasts: ForecastBook::default(),
+        contracts: ContractBook::default(),
         execution_grade: None,
-        zone_display_states: HashMap::new(),
         previous_oi: None,
         latest_oi: None,
     };
@@ -293,6 +284,13 @@ impl RuntimeState {
             &snapshot,
             self.config.crowd_entry_forecast.zone_half_width_bps,
         )?;
+        let current_window_start_ms = window_start_ms(signal_ts_ms);
+        if self.recorder.contains_window(current_window_start_ms)
+            && self.contracts.get(current_window_start_ms).is_none()
+        {
+            return Ok(());
+        }
+        let mut contract_candidates = Vec::with_capacity(zones.len());
         for candidate in zones {
             let features = extract_zone_features(
                 &feature_input,
@@ -300,7 +298,7 @@ impl RuntimeState {
                 (self.config.crowd_entry_forecast.oi_stale_after_secs as i64).saturating_mul(1_000),
                 self.config.crowd_entry_forecast.max_snapshot_age_ms,
             )?;
-            let assessment = score_intent(
+            let assessment = score_crowd_intent_v2(
                 &features,
                 self.config.crowd_entry_forecast.registration_score,
                 self.config.crowd_entry_forecast.conflict_score_gap,
@@ -310,14 +308,8 @@ impl RuntimeState {
                 .first()
                 .copied()
                 .context("candidate zone has no source")?;
-            let zone_id = ZoneId::new(window_start_ms(signal_ts_ms), candidate.band, source)?;
-            if self.recorder.contains_zone_id(zone_id.as_str())
-                && !self.forecasts.contains_registered_zone(&zone_id)
-            {
-                continue;
-            }
+            let zone_id = ZoneId::new(current_window_start_ms, candidate.band, source)?;
             let direction = leading_direction(&assessment);
-            let display_zone_id = zone_id.clone();
             let draft = ForecastDraft {
                 forecast_id: ForecastId::new(&zone_id, direction),
                 zone_id,
@@ -326,82 +318,116 @@ impl RuntimeState {
                 direction,
                 scores: assessment.scores,
                 signal_ts_ms,
-                window_start_ms: window_start_ms(signal_ts_ms),
+                window_start_ms: current_window_start_ms,
                 target_ts_ms,
                 entry_price: snapshot.snapshot.liquidity_map.current_price,
             };
-            let display_draft = draft.clone();
-            match self.forecasts.observe(draft, &assessment) {
-                ForecastBookUpdate::Registered(registered) => {
-                    let advice = estimate_structural_advice(&registered.draft, &features)?;
+            contract_candidates.push(ContractCandidate {
+                draft,
+                assessment,
+                features,
+            });
+        }
+        for update in commit_candidate_snapshot(&mut self.contracts, contract_candidates)? {
+            match update {
+                ContractBookUpdate::Registered(registered) => {
                     self.settlement.register(
                         &registered,
-                        Some(&advice),
                         observed_at_ms,
                         self.config.crowd_entry_forecast.max_settlement_lag_ms,
                     )?;
-                    let row = forecast_row(&registered, &assessment, &features, &snapshot)?;
-                    self.recorder.append(&row)?;
-                    self.advice_recorder.append(&advice)?;
-                    let direction = registered.draft.direction;
-                    mark_registered(&mut self.zone_display_states, &display_zone_id, direction);
-                    println!(
-                        "{}",
-                        format_registered_block(CrowdEntryDisplayData {
-                            draft: &registered.draft,
-                            features: &features,
-                            assessment: &assessment,
-                            advice: Some(&advice),
-                            observed_at_ms,
-                        })
-                    );
-                }
-                ForecastBookUpdate::Conflict { .. } => {
-                    if mark_conflict_once(&mut self.zone_display_states, &display_zone_id) {
+                    let row = ContractForecastCsvRow::from_registered(&registered)?;
+                    let is_new = self.recorder.append(&row)?;
+                    self.advice_recorder.append(&registered.advice)?;
+                    self.path_recorder.append(&PathCsvRow::from_candidate(
+                        &registered,
+                        &registered.primary,
+                        PathRole::Primary,
+                    )?)?;
+                    for candidate in &registered.resonance {
+                        self.path_recorder.append(&PathCsvRow::from_candidate(
+                            &registered,
+                            candidate,
+                            PathRole::Resonance,
+                        )?)?;
+                    }
+                    for candidate in &registered.initial_conflicts {
+                        self.path_recorder.append(&PathCsvRow::from_candidate(
+                            &registered,
+                            candidate,
+                            PathRole::Conflict,
+                        )?)?;
+                    }
+                    if is_new {
                         println!(
                             "{}",
-                            format_conflict_block(CrowdEntryDisplayData {
-                                draft: &display_draft,
-                                features: &features,
-                                assessment: &assessment,
-                                advice: None,
+                            format_registered_block(CrowdEntryDisplayData {
+                                draft: &registered.primary.draft,
+                                features: &registered.primary.features,
+                                assessment: &registered.primary.assessment,
+                                advice: Some(&registered.advice),
                                 observed_at_ms,
                             })
                         );
                     }
                 }
-                ForecastBookUpdate::Watching { .. } => {}
-                ForecastBookUpdate::PathUpdated { forecast_id } => {
-                    if let Some(record) = self.forecasts.get(&forecast_id)
-                        && let Some(registered) = record.registered.as_ref()
-                    {
-                        let frozen = registered.draft.direction;
-                        let latest = record.latest_draft.direction;
-                        if mark_reversal_once(
-                            &mut self.zone_display_states,
-                            &display_zone_id,
-                            latest,
-                        ) {
-                            println!(
-                                "{}",
-                                format_reversal_block(
-                                    CrowdEntryDisplayData {
-                                        draft: &record.latest_draft,
-                                        features: &features,
-                                        assessment: &assessment,
-                                        advice: None,
-                                        observed_at_ms,
-                                    },
-                                    frozen,
-                                )
-                            );
-                        }
+                ContractBookUpdate::PathResonance { candidate, .. } => {
+                    let registered = self
+                        .contracts
+                        .get(candidate.draft.window_start_ms)
+                        .context("contract disappeared during resonance update")?
+                        .clone();
+                    self.path_recorder.append(&PathCsvRow::from_candidate(
+                        &registered,
+                        &candidate,
+                        PathRole::Resonance,
+                    )?)?;
+                }
+                ContractBookUpdate::PathConflict {
+                    candidate,
+                    first_for_contract,
+                    ..
+                } => {
+                    let registered = self
+                        .contracts
+                        .get(candidate.draft.window_start_ms)
+                        .context("contract disappeared during conflict update")?
+                        .clone();
+                    self.path_recorder.append(&PathCsvRow::from_candidate(
+                        &registered,
+                        &candidate,
+                        PathRole::Conflict,
+                    )?)?;
+                    if first_for_contract {
+                        println!(
+                            "{}",
+                            format_reversal_block(
+                                CrowdEntryDisplayData {
+                                    draft: &candidate.draft,
+                                    features: &candidate.features,
+                                    assessment: &candidate.assessment,
+                                    advice: None,
+                                    observed_at_ms,
+                                },
+                                registered.crowd_direction(),
+                            )
+                        );
                     }
                 }
             }
         }
         Ok(())
     }
+}
+
+fn commit_candidate_snapshot(
+    contracts: &mut ContractBook,
+    candidates: Vec<ContractCandidate>,
+) -> anyhow::Result<Vec<ContractBookUpdate>> {
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    contracts.observe_batch(ContractCandidateBatch::new(candidates)?)
 }
 
 fn feature_observations(
@@ -459,66 +485,6 @@ fn leading_direction(assessment: &IntentAssessment) -> ForecastDirection {
     }
 }
 
-fn forecast_row(
-    registered: &crate::crowd_entry::forecast::RegisteredForecast,
-    assessment: &IntentAssessment,
-    features: &ZoneFeaturesV1,
-    snapshot: &LiquidityApiSnapshotV1,
-) -> anyhow::Result<ForecastCsvRow> {
-    Ok(ForecastCsvRow {
-        schema_version: FORECAST_SCHEMA_VERSION.to_owned(),
-        feature_version: crate::crowd_entry::features::FEATURE_VERSION.to_owned(),
-        intensity_version: assessment.intensity_version.clone(),
-        forecast_id: registered.draft.forecast_id.as_str().to_owned(),
-        zone_id: registered.draft.zone_id.as_str().to_owned(),
-        signal_ts_ms: registered.draft.signal_ts_ms,
-        window_start_ms: registered.draft.window_start_ms,
-        target_ts_ms: registered.draft.target_ts_ms,
-        entry_price: registered.draft.entry_price,
-        zone_center: registered.draft.zone.center,
-        zone_lower: registered.draft.zone.lower,
-        zone_upper: registered.draft.zone.upper,
-        zone_sources: registered
-            .draft
-            .sources
-            .iter()
-            .map(|source| source.as_str())
-            .collect::<Vec<_>>()
-            .join("|"),
-        direction: registered.draft.direction.as_str().to_owned(),
-        long_score: assessment.scores.long,
-        short_score: assessment.scores.short,
-        confidence: confidence_label(snapshot.snapshot.data_confidence).to_owned(),
-        registration_blockers: assessment
-            .blockers
-            .iter()
-            .map(|blocker| blocker.as_str())
-            .collect::<Vec<_>>()
-            .join("|"),
-        long_reason_codes: assessment
-            .long_contributions
-            .iter()
-            .map(|item| item.reason.as_str())
-            .collect::<Vec<_>>()
-            .join("|"),
-        short_reason_codes: assessment
-            .short_contributions
-            .iter()
-            .map(|item| item.reason.as_str())
-            .collect::<Vec<_>>()
-            .join("|"),
-        feature_snapshot_json: serde_json::to_string(features)?,
-    })
-}
-
-const fn confidence_label(confidence: DataConfidence) -> &'static str {
-    match confidence {
-        DataConfidence::High => "high",
-        DataConfidence::Medium => "medium",
-        DataConfidence::Low => "low",
-    }
-}
-
 fn observe_execution_grade(previous: &mut Option<bool>, current: bool) -> ExecutionGradeTransition {
     let transition = match (*previous, current) {
         (Some(true), false) | (None, false) => ExecutionGradeTransition::Paused,
@@ -531,51 +497,71 @@ fn observe_execution_grade(previous: &mut Option<bool>, current: bool) -> Execut
     transition
 }
 
-fn mark_conflict_once(states: &mut HashMap<ZoneId, ZoneDisplayState>, zone_id: &ZoneId) -> bool {
-    let state = states.entry(zone_id.clone()).or_default();
-    if state.conflict_reported {
-        return false;
-    }
-    state.conflict_reported = true;
-    true
-}
-
-fn mark_registered(
-    states: &mut HashMap<ZoneId, ZoneDisplayState>,
-    zone_id: &ZoneId,
-    direction: ForecastDirection,
-) {
-    let state = states.entry(zone_id.clone()).or_default();
-    state.frozen = Some(direction);
-    state.reversal_reported = false;
-}
-
-fn mark_reversal_once(
-    states: &mut HashMap<ZoneId, ZoneDisplayState>,
-    zone_id: &ZoneId,
-    latest: ForecastDirection,
-) -> bool {
-    let state = states.entry(zone_id.clone()).or_default();
-    let Some(frozen) = state.frozen else {
-        return false;
-    };
-    if latest == frozen || state.reversal_reported {
-        return false;
-    }
-    state.reversal_reported = true;
-    true
-}
-
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
-    use crate::crowd_entry::forecast::{ForecastDirection, ZoneBand, ZoneId, ZoneSource};
-
-    use super::{
-        ExecutionGradeTransition, mark_conflict_once, mark_registered, mark_reversal_once,
-        observe_execution_grade,
+    use crate::{
+        crowd_entry::{
+            contract::{ContractBook, ContractBookUpdate, ContractCandidate},
+            features::ZoneFeaturesV1,
+            forecast::{
+                ForecastDirection, ForecastDraft, ForecastId, IntentScores, ZoneBand, ZoneId,
+                ZoneSource,
+            },
+            intensity::{INTENSITY_V2_VERSION, IntentAssessment, IntentDisposition},
+        },
+        liquidity::domain::types::DepthPressure,
     };
+
+    use super::{ExecutionGradeTransition, commit_candidate_snapshot, observe_execution_grade};
+
+    fn candidate(center: f64) -> ContractCandidate {
+        let zone = ZoneBand::normalized(center, 5.0).unwrap();
+        let zone_id = ZoneId::new(1_200_000, zone, ZoneSource::Round).unwrap();
+        let scores = IntentScores { long: 80, short: 0 };
+        ContractCandidate {
+            draft: ForecastDraft {
+                forecast_id: ForecastId::new(&zone_id, ForecastDirection::Long),
+                zone_id,
+                zone,
+                sources: vec![ZoneSource::Round],
+                direction: ForecastDirection::Long,
+                scores,
+                signal_ts_ms: 1_500_000,
+                window_start_ms: 1_200_000,
+                target_ts_ms: 1_800_000,
+                entry_price: 100_000.0,
+            },
+            assessment: IntentAssessment {
+                intensity_version: INTENSITY_V2_VERSION.to_owned(),
+                disposition: IntentDisposition::Long,
+                scores,
+                long_contributions: Vec::new(),
+                short_contributions: Vec::new(),
+                blockers: Vec::new(),
+                registration_eligible: true,
+            },
+            features: ZoneFeaturesV1 {
+                observed_at_ms: 1_500_000,
+                snapshot_age_ms: 100,
+                max_snapshot_age_ms: 2_000,
+                remaining_window_ms: 300_000,
+                current_price: 100_000.0,
+                zone_distance_bps: ((100_000.0 / zone.center) - 1.0) * 10_000.0,
+                inside_zone: true,
+                trade_flow_available: true,
+                aggressive_buy_acceleration: Some(2.0),
+                aggressive_sell_acceleration: Some(0.5),
+                cvd_delta_60s: Some(20.0),
+                price_change_60s_bps: Some(4.0),
+                oi_change_pct: None,
+                oi_age_ms: None,
+                oi_is_stale: true,
+                bid_change_pct_30s: Some(2.0),
+                ask_change_pct_30s: Some(-8.0),
+                depth_pressure: DepthPressure::BuyStrengthening,
+            },
+        }
+    }
 
     #[test]
     fn execution_grade_logging_only_changes_on_pause_and_resume() {
@@ -604,34 +590,27 @@ mod tests {
     }
 
     #[test]
-    fn zone_display_only_emits_first_conflict_and_first_reversal() {
-        let zone = ZoneBand::normalized(63_350.0, 5.0).unwrap();
-        let zone_id = ZoneId::new(1_200_000, zone, ZoneSource::Round).unwrap();
-        let mut states = HashMap::new();
+    fn snapshot_collects_all_zones_before_registering_one_contract() {
+        let mut book = ContractBook::default();
 
-        assert!(mark_conflict_once(&mut states, &zone_id));
-        assert!(!mark_conflict_once(&mut states, &zone_id));
+        let updates = commit_candidate_snapshot(
+            &mut book,
+            vec![
+                candidate(100_200.0),
+                candidate(100_000.0),
+                candidate(99_800.0),
+            ],
+        )
+        .unwrap();
 
-        mark_registered(&mut states, &zone_id, ForecastDirection::Long);
-        assert!(!mark_reversal_once(
-            &mut states,
-            &zone_id,
-            ForecastDirection::Long,
+        assert!(matches!(
+            updates.as_slice(),
+            [ContractBookUpdate::Registered(_)]
         ));
-        assert!(mark_reversal_once(
-            &mut states,
-            &zone_id,
-            ForecastDirection::Short,
-        ));
-        assert!(!mark_reversal_once(
-            &mut states,
-            &zone_id,
-            ForecastDirection::Long,
-        ));
-        assert!(!mark_reversal_once(
-            &mut states,
-            &zone_id,
-            ForecastDirection::Short,
-        ));
+        let ContractBookUpdate::Registered(registered) = &updates[0] else {
+            unreachable!();
+        };
+        assert_eq!(registered.resonance.len(), 2);
+        assert_eq!(book.registration_count(), 1);
     }
 }
