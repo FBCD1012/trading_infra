@@ -126,7 +126,7 @@ pub enum ContractBookUpdate {
 #[derive(Debug)]
 struct ContractState {
     registered: RegisteredContract,
-    seen_paths: HashSet<(String, ForecastDirection)>,
+    seen_paths: HashSet<(String, ForecastDirection, u8, u8)>,
     conflict_reported: bool,
 }
 
@@ -226,10 +226,12 @@ fn candidate_order(left: &ContractCandidate, right: &ContractCandidate) -> std::
         })
 }
 
-fn path_key(candidate: &ContractCandidate) -> (String, ForecastDirection) {
+fn path_key(candidate: &ContractCandidate) -> (String, ForecastDirection, u8, u8) {
     (
         candidate.draft.zone_id.as_str().to_owned(),
         candidate.draft.direction,
+        candidate.assessment.scores.long,
+        candidate.assessment.scores.short,
     )
 }
 
@@ -430,6 +432,41 @@ mod tests {
         ));
         assert!(repeated.is_empty());
         assert_eq!(book.registration_count(), 1);
+    }
+
+    #[test]
+    fn changed_scores_in_the_same_zone_update_path_without_retriggering_advice() {
+        let price = 100_000.0;
+        let initial = candidate(
+            100_000.0,
+            price,
+            ForecastDirection::Long,
+            1_500_000,
+            WINDOW_START_MS,
+        );
+        let mut changed = initial.clone();
+        changed.draft.signal_ts_ms = 1_510_000;
+        changed.features.observed_at_ms = 1_510_000;
+        changed.draft.scores = IntentScores {
+            long: 100,
+            short: 0,
+        };
+        changed.assessment.scores = changed.draft.scores;
+        let mut book = ContractBook::default();
+        let registration = book.observe_batch(batch(vec![initial])).unwrap();
+        let ContractBookUpdate::Registered(frozen) = &registration[0] else {
+            panic!("expected registration");
+        };
+        let frozen_advice = frozen.advice.clone();
+
+        let path = book.observe_batch(batch(vec![changed])).unwrap();
+
+        assert!(matches!(
+            path.as_slice(),
+            [ContractBookUpdate::PathResonance { .. }]
+        ));
+        assert_eq!(book.registration_count(), 1);
+        assert_eq!(book.get(WINDOW_START_MS).unwrap().advice, frozen_advice);
     }
 
     #[test]
