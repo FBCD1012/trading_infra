@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use crate::config::Config;
 
 pub mod advice;
+pub mod advice_recorder;
 pub mod client;
 pub mod display;
 pub mod features;

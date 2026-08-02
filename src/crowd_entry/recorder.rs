@@ -151,7 +151,9 @@ fn load_forecast_identities(path: &Path) -> anyhow::Result<(HashSet<String>, Has
 pub struct CrowdEntryOutputLayout {
     pub output_dir: PathBuf,
     pub forecasts_csv: PathBuf,
+    pub advice_csv: PathBuf,
     pub settlements_csv: PathBuf,
+    pub advice_settlements_csv: PathBuf,
     pub settlement_database: PathBuf,
 }
 
@@ -164,13 +166,17 @@ impl CrowdEntryOutputLayout {
         let layout = Self {
             output_dir: output_dir.to_path_buf(),
             forecasts_csv: output_dir.join("forecasts_v1.csv"),
+            advice_csv: output_dir.join("advice_v1.csv"),
             settlements_csv: output_dir.join("settlements_v1.csv"),
+            advice_settlements_csv: output_dir.join("advice_settlements_v1.csv"),
             settlement_database: output_dir.join("settlement_control_v1.sqlite3"),
         };
         let owned_paths = [
             &layout.output_dir,
             &layout.forecasts_csv,
+            &layout.advice_csv,
             &layout.settlements_csv,
+            &layout.advice_settlements_csv,
             &layout.settlement_database,
         ]
         .into_iter()
@@ -315,6 +321,26 @@ mod tests {
                 .to_string()
                 .contains("overlaps existing runtime output")
         );
+    }
+
+    #[test]
+    fn output_layout_owns_separate_advice_files() {
+        let config = Config::default();
+        let output = std::env::temp_dir().join(format!(
+            "crowd-entry-layout-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+
+        let layout = CrowdEntryOutputLayout::resolve(&output, &config).unwrap();
+
+        assert_eq!(layout.advice_csv, output.join("advice_v1.csv"));
+        assert_eq!(
+            layout.advice_settlements_csv,
+            output.join("advice_settlements_v1.csv")
+        );
+        assert_ne!(layout.advice_csv, layout.forecasts_csv);
+        assert_ne!(layout.advice_settlements_csv, layout.settlements_csv);
     }
 
     #[test]
