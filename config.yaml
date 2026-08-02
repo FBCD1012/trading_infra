@@ -193,6 +193,21 @@ settlement:
     alpha_paper: kernel
     microstructure: kernel
     crowd_entry_forecast: kernel
+crowd_entry_forecast:
+  oi_poll_interval_secs: 5
+  oi_stale_after_secs: 120
+  max_snapshot_age_ms: 2000
+  max_settlement_lag_ms: 5000
+  registration_score: 70
+  conflict_score_gap: 8
+  zone_half_width_bps: 5.0
+  monte_carlo_paths: 20000
+  monte_carlo_batches: 20
+  monte_carlo_step_secs: 5
+  monte_carlo_min_recent_trades: 20
+  monte_carlo_advice_threshold: 0.57
+  allow_paper: false
+  allow_live: false
 microstructure_samples:
   enabled: true
   interval_secs: 5

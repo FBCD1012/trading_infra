@@ -11,6 +11,7 @@ pub mod display;
 pub mod features;
 pub mod forecast;
 pub mod intensity;
+pub mod monte_carlo;
 pub mod path_recorder;
 pub mod recorder;
 pub mod runtime;

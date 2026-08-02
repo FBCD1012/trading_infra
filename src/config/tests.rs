@@ -36,6 +36,21 @@ fn crowd_entry_defaults_are_research_only_and_isolated() {
     assert_eq!(config.crowd_entry_forecast.oi_poll_interval_secs, 5);
     assert_eq!(config.crowd_entry_forecast.max_snapshot_age_ms, 2_000);
     assert_eq!(config.crowd_entry_forecast.registration_score, 70);
+    assert_eq!(config.crowd_entry_forecast.monte_carlo_paths, 20_000);
+    assert_eq!(config.crowd_entry_forecast.monte_carlo_batches, 20);
+    assert_eq!(config.crowd_entry_forecast.monte_carlo_step_secs, 5);
+    assert_eq!(
+        config.crowd_entry_forecast.monte_carlo_min_recent_trades,
+        20
+    );
+    assert!(
+        (config
+            .crowd_entry_forecast
+            .monte_carlo_advice_threshold
+            - 0.57)
+            .abs()
+            < 1e-12
+    );
     assert!(!config.crowd_entry_forecast.allow_paper);
     assert!(!config.crowd_entry_forecast.allow_live);
 }
