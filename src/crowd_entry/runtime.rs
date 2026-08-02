@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Duration};
+use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use anyhow::{Context, ensure};
 use chrono::Utc;
@@ -8,14 +8,17 @@ use crate::{
     config::Config,
     crowd_entry::{
         client::CrowdEntryLiquidityClient,
-        display::format_zone_line,
+        display::{
+            format_conflict_line, format_exit_line, format_paused_line, format_ready_line,
+            format_registered_line, format_resumed_line, format_reversal_line,
+        },
         features::{
             DepthObservationsV1, FeatureObservationsV1, FlowObservationsV1,
             OpenInterestObservation, ZoneFeaturesV1, extract_zone_features,
         },
         forecast::{
-            ForecastBook, ForecastBookUpdate, ForecastDirection, ForecastDraft, ForecastId,
-            ForecastState, ZoneId, window_start_ms, window_target_ms,
+            ForecastBook, ForecastBookUpdate, ForecastDirection, ForecastDraft, ForecastId, ZoneId,
+            window_start_ms, window_target_ms,
         },
         intensity::{IntentAssessment, IntentDisposition, score_intent},
         recorder::{
@@ -44,6 +47,7 @@ struct RuntimeState {
     settlement: CrowdEntrySettlementRuntime,
     forecasts: ForecastBook,
     execution_grade: Option<bool>,
+    zone_display_states: HashMap<ZoneId, ZoneDisplayState>,
     previous_oi: Option<OpenInterestObservation>,
     latest_oi: Option<OpenInterestObservation>,
 }
@@ -53,6 +57,16 @@ enum ExecutionGradeTransition {
     Unchanged,
     Paused,
     Resumed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ZoneDisplayState {
+    Watching,
+    Conflict,
+    Registered {
+        frozen: ForecastDirection,
+        latest: ForecastDirection,
+    },
 }
 
 pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> anyhow::Result<()> {
@@ -66,7 +80,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         result = client.wait_until_healthy(Duration::from_millis(500)) => result?,
         signal = tokio::signal::ctrl_c() => {
             signal.context("failed to listen for Ctrl-C")?;
-            println!("[crowd-entry][exit] first Ctrl-C received while waiting for liquidity");
+            println!("{}", format_exit_line());
             return Ok(());
         }
     };
@@ -84,17 +98,14 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         config.futures_pair
     );
 
-    println!(
-        "[crowd-entry][ready] symbol={} mode=RESEARCH health=READY output={}",
-        health.symbol,
-        layout.output_dir.display()
-    );
+    println!("{}", format_ready_line(&health.symbol, &layout.output_dir));
     let mut state = RuntimeState {
         config: config.clone(),
         recorder,
         settlement,
         forecasts: ForecastBook::default(),
         execution_grade: None,
+        zone_display_states: HashMap::new(),
         previous_oi: None,
         latest_oi: None,
     };
@@ -110,7 +121,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
                 signal.context("failed to listen for Ctrl-C")?;
                 event_task.abort();
                 oi_task.abort();
-                println!("[crowd-entry][exit] first Ctrl-C received");
+                println!("{}", format_exit_line());
                 return Ok(());
             }
             message = receiver.recv() => {
@@ -135,10 +146,15 @@ fn spawn_event_forwarder(
     sender: mpsc::UnboundedSender<RuntimeMessage>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mut unavailable = false;
         loop {
             let stream_sender = sender.clone();
-            let result = client
-                .consume_events(move |event| {
+            let _stream_exit = client
+                .consume_events(|event| {
+                    if unavailable {
+                        println!("[恢复] 行情事件流已恢复");
+                        unavailable = false;
+                    }
                     stream_sender
                         .send(RuntimeMessage::Event(event))
                         .map_err(|_| anyhow::anyhow!("crowd-entry runtime receiver closed"))
@@ -147,8 +163,9 @@ fn spawn_event_forwarder(
             if sender.is_closed() {
                 return;
             }
-            if let Err(error) = result {
-                eprintln!("[crowd-entry][paused] liquidity events unavailable: {error:#}");
+            if !unavailable {
+                eprintln!("[暂停] 行情事件流中断 · 正在重连");
+                unavailable = true;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
@@ -161,6 +178,7 @@ fn spawn_oi_poller(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let rest = BinanceRestClient::new();
+        let mut degraded = false;
         let mut interval = tokio::time::interval(Duration::from_secs(
             config.crowd_entry_forecast.oi_poll_interval_secs.max(1),
         ));
@@ -170,14 +188,20 @@ fn spawn_oi_poller(
             let fetch = rest.fetch_open_interest(&config.futures_pair);
             match tokio::time::timeout(Duration::from_secs(3), fetch).await {
                 Ok(Ok(point)) => {
+                    if degraded {
+                        println!("[恢复] 持仓量数据已恢复");
+                        degraded = false;
+                    }
                     if sender.send(RuntimeMessage::OpenInterest(point)).is_err() {
                         return;
                     }
                 }
-                Ok(Err(error)) => {
-                    eprintln!("[crowd-entry][oi-degraded] {error:#}");
+                Ok(Err(_)) | Err(_) => {
+                    if !degraded {
+                        eprintln!("[降级] 持仓量数据不可用 · 本轮忽略 OI");
+                        degraded = true;
+                    }
                 }
-                Err(_) => eprintln!("[crowd-entry][oi-degraded] request timed out"),
             }
         }
     })
@@ -243,10 +267,10 @@ impl RuntimeState {
         let execution_grade = snapshot.snapshot.is_execution_grade;
         match observe_execution_grade(&mut self.execution_grade, execution_grade) {
             ExecutionGradeTransition::Paused => {
-                println!("[crowd-entry][paused] snapshot is not execution grade");
+                println!("{}", format_paused_line());
             }
             ExecutionGradeTransition::Resumed => {
-                println!("[crowd-entry][resumed] snapshot is execution grade");
+                println!("{}", format_resumed_line());
             }
             ExecutionGradeTransition::Unchanged => {}
         }
@@ -290,6 +314,7 @@ impl RuntimeState {
                 continue;
             }
             let direction = leading_direction(&assessment);
+            let display_zone_id = zone_id.clone();
             let draft = ForecastDraft {
                 forecast_id: ForecastId::new(&zone_id, direction),
                 zone_id,
@@ -311,32 +336,67 @@ impl RuntimeState {
                     )?;
                     let row = forecast_row(&registered, &assessment, &features, &snapshot)?;
                     self.recorder.append(&row)?;
+                    let direction = registered.draft.direction;
+                    observe_zone_display(
+                        &mut self.zone_display_states,
+                        &display_zone_id,
+                        ZoneDisplayState::Registered {
+                            frozen: direction,
+                            latest: direction,
+                        },
+                    );
                     println!(
                         "{}",
-                        format_zone_line(
+                        format_registered_line(
                             &registered.draft.zone,
-                            registered.draft.direction,
+                            direction,
                             registered.draft.scores,
-                            ForecastState::Registered,
                         )
                     );
                 }
-                ForecastBookUpdate::Conflict { forecast_ids } => {
-                    for forecast_id in forecast_ids {
-                        if let Some(record) = self.forecasts.get(&forecast_id) {
+                ForecastBookUpdate::Conflict { .. } => {
+                    if observe_zone_display(
+                        &mut self.zone_display_states,
+                        &display_zone_id,
+                        ZoneDisplayState::Conflict,
+                    ) {
+                        println!(
+                            "{}",
+                            format_conflict_line(&candidate.band, assessment.scores)
+                        );
+                    }
+                }
+                ForecastBookUpdate::Watching { .. } => {
+                    observe_zone_display(
+                        &mut self.zone_display_states,
+                        &display_zone_id,
+                        ZoneDisplayState::Watching,
+                    );
+                }
+                ForecastBookUpdate::PathUpdated { forecast_id } => {
+                    if let Some(record) = self.forecasts.get(&forecast_id)
+                        && let Some(registered) = record.registered.as_ref()
+                    {
+                        let frozen = registered.draft.direction;
+                        let latest = record.latest_draft.direction;
+                        if observe_zone_display(
+                            &mut self.zone_display_states,
+                            &display_zone_id,
+                            ZoneDisplayState::Registered { frozen, latest },
+                        ) && latest != frozen
+                        {
                             println!(
                                 "{}",
-                                format_zone_line(
+                                format_reversal_line(
                                     &record.latest_draft.zone,
-                                    record.latest_draft.direction,
+                                    frozen,
+                                    latest,
                                     record.latest_scores,
-                                    ForecastState::Conflict,
                                 )
                             );
                         }
                     }
                 }
-                ForecastBookUpdate::Watching { .. } | ForecastBookUpdate::PathUpdated { .. } => {}
             }
         }
         Ok(())
@@ -470,9 +530,30 @@ fn observe_execution_grade(previous: &mut Option<bool>, current: bool) -> Execut
     transition
 }
 
+fn observe_zone_display(
+    states: &mut HashMap<ZoneId, ZoneDisplayState>,
+    zone_id: &ZoneId,
+    current: ZoneDisplayState,
+) -> bool {
+    if states
+        .get(zone_id)
+        .is_some_and(|previous| *previous == current)
+    {
+        return false;
+    }
+    states.insert(zone_id.clone(), current);
+    true
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ExecutionGradeTransition, observe_execution_grade};
+    use std::collections::HashMap;
+
+    use crate::crowd_entry::forecast::{ForecastDirection, ZoneBand, ZoneId, ZoneSource};
+
+    use super::{
+        ExecutionGradeTransition, ZoneDisplayState, observe_execution_grade, observe_zone_display,
+    };
 
     #[test]
     fn execution_grade_logging_only_changes_on_pause_and_resume() {
@@ -498,5 +579,37 @@ mod tests {
             observe_execution_grade(&mut previous, true),
             ExecutionGradeTransition::Unchanged
         );
+    }
+
+    #[test]
+    fn zone_display_only_emits_conflict_and_direction_state_changes_once() {
+        let zone = ZoneBand::normalized(63_350.0, 5.0).unwrap();
+        let zone_id = ZoneId::new(1_200_000, zone, ZoneSource::Round).unwrap();
+        let mut states = HashMap::new();
+
+        assert!(observe_zone_display(
+            &mut states,
+            &zone_id,
+            ZoneDisplayState::Conflict
+        ));
+        assert!(!observe_zone_display(
+            &mut states,
+            &zone_id,
+            ZoneDisplayState::Conflict
+        ));
+
+        let registered = ZoneDisplayState::Registered {
+            frozen: ForecastDirection::Long,
+            latest: ForecastDirection::Long,
+        };
+        assert!(observe_zone_display(&mut states, &zone_id, registered));
+        assert!(!observe_zone_display(&mut states, &zone_id, registered));
+
+        let reversed = ZoneDisplayState::Registered {
+            frozen: ForecastDirection::Long,
+            latest: ForecastDirection::Short,
+        };
+        assert!(observe_zone_display(&mut states, &zone_id, reversed));
+        assert!(!observe_zone_display(&mut states, &zone_id, reversed));
     }
 }

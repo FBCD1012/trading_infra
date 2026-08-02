@@ -101,7 +101,7 @@ impl CrowdEntryLiquidityClient {
                 Err(error) => {
                     let diagnostic = format!("{error:#}");
                     if last_diagnostic.as_deref() != Some(diagnostic.as_str()) {
-                        eprintln!("[crowd-entry][waiting] {diagnostic}");
+                        eprintln!("[等待] 盘口尚未就绪 · 正在重试 · {diagnostic}");
                         last_diagnostic = Some(diagnostic);
                     }
                 }

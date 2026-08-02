@@ -350,6 +350,12 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     let status = exit_status.expect("first SIGINT must stop the command within two seconds");
     let output = child_output(&mut forecaster.0);
     assert!(status.success(), "graceful SIGINT failed: {output}");
+    assert!(output.contains("[就绪] Crowd Entry"), "{output}");
+    assert!(output.contains("[登记] 区域"), "{output}");
+    assert!(output.contains("[退出] Crowd Entry 已停止"), "{output}");
+    assert!(!output.contains("[crowd-entry]"), "{output}");
+    assert!(!output.contains("direction="), "{output}");
+    assert!(!output.contains("state=REGISTERED"), "{output}");
     assert!(!output.contains("SIGKILL"));
     assert!(!output.contains("[停止]"));
 

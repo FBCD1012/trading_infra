@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::crowd_entry::forecast::{ForecastDirection, ForecastState, IntentScores, ZoneBand};
+use crate::crowd_entry::forecast::{ForecastDirection, IntentScores, ZoneBand};
 
 pub fn format_ready_line(symbol: &str, output_dir: &Path) -> String {
     format!(
@@ -67,32 +67,6 @@ const fn direction_label(direction: ForecastDirection) -> &'static str {
     }
 }
 
-pub fn format_zone_line(
-    zone: &ZoneBand,
-    direction: ForecastDirection,
-    scores: IntentScores,
-    state: ForecastState,
-) -> String {
-    format!(
-        "zone={:.2}-{:.2} direction={} long_score={} short_score={} state={}",
-        zone.lower,
-        zone.upper,
-        direction.as_str().to_ascii_uppercase(),
-        scores.long,
-        scores.short,
-        state_label(state),
-    )
-}
-
-const fn state_label(state: ForecastState) -> &'static str {
-    match state {
-        ForecastState::Watching => "WATCHING",
-        ForecastState::Conflict => "CONFLICT",
-        ForecastState::Registered => "REGISTERED",
-        ForecastState::Settled => "SETTLED",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -100,29 +74,10 @@ mod tests {
     use crate::crowd_entry::{
         display::{
             format_conflict_line, format_exit_line, format_paused_line, format_ready_line,
-            format_registered_line, format_resumed_line, format_reversal_line, format_zone_line,
+            format_registered_line, format_resumed_line, format_reversal_line,
         },
-        forecast::{ForecastDirection, ForecastState, IntentScores, ZoneBand},
+        forecast::{ForecastDirection, IntentScores, ZoneBand},
     };
-
-    #[test]
-    fn terminal_line_labels_values_as_scores_not_probabilities() {
-        let zone = ZoneBand::normalized(100_000.0, 5.0).unwrap();
-        let line = format_zone_line(
-            &zone,
-            ForecastDirection::Long,
-            IntentScores {
-                long: 82,
-                short: 25,
-            },
-            ForecastState::Registered,
-        );
-
-        assert!(line.contains("direction=LONG"));
-        assert!(line.contains("long_score=82"));
-        assert!(line.contains("short_score=25"));
-        assert!(!line.to_ascii_lowercase().contains("probability"));
-    }
 
     #[test]
     fn operational_events_are_concise_chinese_lines() {
@@ -136,16 +91,11 @@ mod tests {
             format_ready_line("BTCUSDT", Path::new("logs/crowd_entry_forecast")),
             "[就绪] Crowd Entry · BTCUSDT · 十分钟研究 · 输出 logs/crowd_entry_forecast"
         );
-        assert_eq!(
-            format_paused_line(),
-            "[暂停] 盘口数据不完整 · 不登记新样本"
+        assert_eq!(format_paused_line(), "[暂停] 盘口数据不完整 · 不登记新样本");
+        assert_eq!(format_resumed_line(), "[恢复] 盘口数据恢复 · 继续观察");
+        assert!(
+            format_registered_line(&zone, ForecastDirection::Long, scores).contains("[登记] 区域")
         );
-        assert_eq!(
-            format_resumed_line(),
-            "[恢复] 盘口数据恢复 · 继续观察"
-        );
-        assert!(format_registered_line(&zone, ForecastDirection::Long, scores)
-            .contains("[登记] 区域"));
         assert_eq!(format_exit_line(), "[退出] Crowd Entry 已停止");
     }
 
