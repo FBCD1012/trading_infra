@@ -5,6 +5,7 @@ use crate::config::Config;
 pub mod advice;
 pub mod advice_recorder;
 pub mod client;
+pub mod contract;
 pub mod display;
 pub mod features;
 pub mod forecast;
