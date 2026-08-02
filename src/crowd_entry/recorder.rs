@@ -155,6 +155,8 @@ pub struct CrowdEntryOutputLayout {
     pub paths_csv: PathBuf,
     pub settlements_csv: PathBuf,
     pub advice_settlements_csv: PathBuf,
+    pub monte_carlo_probabilities_csv: PathBuf,
+    pub monte_carlo_settlements_csv: PathBuf,
     pub settlement_database: PathBuf,
 }
 
@@ -166,12 +168,14 @@ impl CrowdEntryOutputLayout {
         );
         let layout = Self {
             output_dir: output_dir.to_path_buf(),
-            forecasts_csv: output_dir.join("forecasts_v2.csv"),
-            advice_csv: output_dir.join("advice_v2.csv"),
-            paths_csv: output_dir.join("paths_v1.csv"),
-            settlements_csv: output_dir.join("settlements_v2.csv"),
-            advice_settlements_csv: output_dir.join("advice_settlements_v2.csv"),
-            settlement_database: output_dir.join("settlement_control_v2.sqlite3"),
+            forecasts_csv: output_dir.join("forecasts_v3.csv"),
+            advice_csv: output_dir.join("advice_v3.csv"),
+            paths_csv: output_dir.join("paths_v2.csv"),
+            settlements_csv: output_dir.join("settlements_v3.csv"),
+            advice_settlements_csv: output_dir.join("advice_settlements_v3.csv"),
+            monte_carlo_probabilities_csv: output_dir.join("monte_carlo_probabilities_v1.csv"),
+            monte_carlo_settlements_csv: output_dir.join("monte_carlo_settlements_v1.csv"),
+            settlement_database: output_dir.join("settlement_control_v3.sqlite3"),
         };
         let owned_paths = [
             &layout.output_dir,
@@ -180,6 +184,8 @@ impl CrowdEntryOutputLayout {
             &layout.paths_csv,
             &layout.settlements_csv,
             &layout.advice_settlements_csv,
+            &layout.monte_carlo_probabilities_csv,
+            &layout.monte_carlo_settlements_csv,
             &layout.settlement_database,
         ]
         .into_iter()
@@ -316,7 +322,7 @@ mod tests {
     #[test]
     fn output_layout_rejects_existing_settlement_database() {
         let mut config = Config::default();
-        config.settlement.database_path = "logs/settlement_control_v2.sqlite3".to_owned();
+        config.settlement.database_path = "logs/settlement_control_v3.sqlite3".to_owned();
         let error = CrowdEntryOutputLayout::resolve(Path::new("logs"), &config)
             .expect_err("shared settlement path must be rejected");
 
@@ -338,17 +344,25 @@ mod tests {
 
         let layout = CrowdEntryOutputLayout::resolve(&output, &config).unwrap();
 
-        assert_eq!(layout.forecasts_csv, output.join("forecasts_v2.csv"));
-        assert_eq!(layout.advice_csv, output.join("advice_v2.csv"));
-        assert_eq!(layout.paths_csv, output.join("paths_v1.csv"));
-        assert_eq!(layout.settlements_csv, output.join("settlements_v2.csv"));
+        assert_eq!(layout.forecasts_csv, output.join("forecasts_v3.csv"));
+        assert_eq!(layout.advice_csv, output.join("advice_v3.csv"));
+        assert_eq!(layout.paths_csv, output.join("paths_v2.csv"));
+        assert_eq!(layout.settlements_csv, output.join("settlements_v3.csv"));
         assert_eq!(
             layout.advice_settlements_csv,
-            output.join("advice_settlements_v2.csv")
+            output.join("advice_settlements_v3.csv")
+        );
+        assert_eq!(
+            layout.monte_carlo_probabilities_csv,
+            output.join("monte_carlo_probabilities_v1.csv")
+        );
+        assert_eq!(
+            layout.monte_carlo_settlements_csv,
+            output.join("monte_carlo_settlements_v1.csv")
         );
         assert_eq!(
             layout.settlement_database,
-            output.join("settlement_control_v2.sqlite3")
+            output.join("settlement_control_v3.sqlite3")
         );
         assert_ne!(layout.advice_csv, layout.forecasts_csv);
         assert_ne!(layout.advice_settlements_csv, layout.settlements_csv);

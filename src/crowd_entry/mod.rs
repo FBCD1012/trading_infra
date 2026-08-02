@@ -13,6 +13,7 @@ pub mod forecast;
 pub mod intensity;
 pub mod monte_carlo;
 pub mod monte_carlo_input;
+pub mod monte_carlo_recorder;
 pub mod path_recorder;
 pub mod recorder;
 pub mod runtime;

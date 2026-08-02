@@ -9,9 +9,7 @@ use crate::{
     crowd_entry::{
         client::CrowdEntryLiquidityClient,
         contract::{ContractBook, ContractBookUpdate, ContractCandidate, ContractCandidateBatch},
-        contract_recorder::{
-            ContractAdviceRecorder, ContractForecastCsvRow, ContractForecastRecorder,
-        },
+        contract_recorder::{ContractForecastCsvRow, ContractForecastRecorder},
         display::{
             format_contract_card, format_contract_conflict_line, format_contract_settlement_line,
             format_exit_line, format_paused_line, format_ready_line, format_resumed_line,
@@ -28,6 +26,7 @@ use crate::{
         monte_carlo_input::{
             MonteCarloInputObservationV1, MonteCarloTradeV1, build_monte_carlo_input,
         },
+        monte_carlo_recorder::{MonteCarloProbabilityCsvRow, MonteCarloProbabilityRecorder},
         path_recorder::{PathCsvRow, PathRecorder, PathRole},
         recorder::CrowdEntryOutputLayout,
         settlement::{CrowdEntryContractSettlementResult, CrowdEntryContractSettlementRuntime},
@@ -47,7 +46,7 @@ enum RuntimeMessage {
 struct RuntimeState {
     config: Config,
     recorder: ContractForecastRecorder,
-    advice_recorder: ContractAdviceRecorder,
+    monte_carlo_recorder: MonteCarloProbabilityRecorder,
     path_recorder: PathRecorder,
     settlement: CrowdEntryContractSettlementRuntime,
     contracts: ContractBook,
@@ -79,7 +78,8 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         }
     };
     let recorder = ContractForecastRecorder::open(&layout.forecasts_csv)?;
-    let advice_recorder = ContractAdviceRecorder::open(&layout.advice_csv)?;
+    let monte_carlo_recorder =
+        MonteCarloProbabilityRecorder::open(&layout.monte_carlo_probabilities_csv)?;
     let path_recorder = PathRecorder::open(&layout.paths_csv)?;
     let settlement = CrowdEntryContractSettlementRuntime::open(
         &layout.settlement_database,
@@ -99,7 +99,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     let mut state = RuntimeState {
         config: config.clone(),
         recorder,
-        advice_recorder,
+        monte_carlo_recorder,
         path_recorder,
         settlement,
         contracts: ContractBook::default(),
@@ -369,7 +369,19 @@ impl RuntimeState {
                     )?;
                     let row = ContractForecastCsvRow::from_registered(&registered)?;
                     let is_new = self.recorder.append(&row)?;
-                    self.advice_recorder.append(&registered.advice)?;
+                    let estimate = registered
+                        .monte_carlo
+                        .as_ref()
+                        .context("registered contract is missing frozen Monte Carlo output")?;
+                    self.monte_carlo_recorder
+                        .append(&MonteCarloProbabilityCsvRow::new(
+                            registered.contract_id.as_str(),
+                            registered.forecast_id.as_str(),
+                            registered.signal_ts_ms,
+                            registered.window_start_ms,
+                            registered.target_ts_ms,
+                            estimate,
+                        )?)?;
                     self.path_recorder.append(&PathCsvRow::from_candidate(
                         &registered,
                         &registered.primary,
