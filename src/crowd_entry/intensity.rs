@@ -6,6 +6,7 @@ use crate::{
 };
 
 pub const INTENSITY_VERSION: &str = "crowd_entry_intensity.v1";
+pub const INTENSITY_V2_VERSION: &str = "crowd_entry_intensity.v2";
 pub const MIN_REMAINING_WINDOW_MS: i64 = 5_000;
 
 const ZONE_PROXIMITY_POINTS: u8 = 20;
@@ -16,6 +17,9 @@ const OI_EXPANSION_POINTS: u8 = 15;
 const LIQUIDITY_WITHDRAWAL_POINTS: u8 = 25;
 const DEPTH_PRESSURE_POINTS: u8 = 20;
 const FLOW_ACCELERATION_THRESHOLD: f64 = 1.25;
+const V2_FLOW_ACCELERATION_POINTS: u8 = 45;
+const V2_CVD_DIRECTION_POINTS: u8 = 35;
+const V2_OI_EXPANSION_POINTS: u8 = 20;
 pub(crate) const PRICE_CHANGE_THRESHOLD_BPS: f64 = 1.0;
 const OI_EXPANSION_THRESHOLD_PCT: f64 = 0.01;
 pub(crate) const WITHDRAWAL_THRESHOLD_PCT: f64 = -5.0;
@@ -243,6 +247,89 @@ pub fn score_intent(
     }
 }
 
+pub fn score_crowd_intent_v2(
+    features: &ZoneFeaturesV1,
+    registration_score: u8,
+    conflict_gap: u8,
+) -> IntentAssessment {
+    let mut long = Vec::new();
+    let mut short = Vec::new();
+
+    if features
+        .aggressive_buy_acceleration
+        .is_some_and(|value| value >= FLOW_ACCELERATION_THRESHOLD)
+    {
+        contribute(
+            &mut long,
+            IntentReason::AggressiveBuyAcceleration,
+            V2_FLOW_ACCELERATION_POINTS,
+        );
+    }
+    if features
+        .aggressive_sell_acceleration
+        .is_some_and(|value| value >= FLOW_ACCELERATION_THRESHOLD)
+    {
+        contribute(
+            &mut short,
+            IntentReason::AggressiveSellAcceleration,
+            V2_FLOW_ACCELERATION_POINTS,
+        );
+    }
+    if features.cvd_delta_60s.is_some_and(|value| value > 0.0) {
+        contribute(
+            &mut long,
+            IntentReason::PositiveCvd,
+            V2_CVD_DIRECTION_POINTS,
+        );
+    } else if features.cvd_delta_60s.is_some_and(|value| value < 0.0) {
+        contribute(
+            &mut short,
+            IntentReason::NegativeCvd,
+            V2_CVD_DIRECTION_POINTS,
+        );
+    }
+    if features
+        .oi_change_pct
+        .is_some_and(|value| value >= OI_EXPANSION_THRESHOLD_PCT)
+    {
+        if features.cvd_delta_60s.is_some_and(|value| value > 0.0) {
+            contribute(
+                &mut long,
+                IntentReason::OpenInterestExpansion,
+                V2_OI_EXPANSION_POINTS,
+            );
+        } else if features.cvd_delta_60s.is_some_and(|value| value < 0.0) {
+            contribute(
+                &mut short,
+                IntentReason::OpenInterestExpansion,
+                V2_OI_EXPANSION_POINTS,
+            );
+        }
+    }
+
+    let scores = IntentScores {
+        long: contribution_total(&long),
+        short: contribution_total(&short),
+    };
+    let disposition = disposition(scores, registration_score, conflict_gap);
+    let blockers = registration_blockers(features);
+    let registration_eligible = blockers.is_empty()
+        && matches!(
+            disposition,
+            IntentDisposition::Long | IntentDisposition::Short
+        );
+
+    IntentAssessment {
+        intensity_version: INTENSITY_V2_VERSION.to_owned(),
+        disposition,
+        scores,
+        long_contributions: long,
+        short_contributions: short,
+        blockers,
+        registration_eligible,
+    }
+}
+
 fn contribute(items: &mut Vec<ScoreContribution>, reason: IntentReason, points: u8) {
     items.push(ScoreContribution { reason, points });
 }
@@ -294,7 +381,10 @@ mod tests {
     use crate::{
         crowd_entry::{
             features::ZoneFeaturesV1,
-            intensity::{IntentDisposition, IntentReason, score_intent},
+            intensity::{
+                INTENSITY_V2_VERSION, IntentDisposition, IntentReason, score_crowd_intent_v2,
+                score_intent,
+            },
         },
         liquidity::domain::types::DepthPressure,
     };
@@ -435,5 +525,89 @@ mod tests {
                 .iter()
                 .all(|item| !item.reason.as_str().is_empty() && item.points > 0)
         );
+    }
+
+    #[test]
+    fn v2_buy_acceleration_and_positive_cvd_register_without_oi() {
+        let mut features = base_features();
+        features.oi_change_pct = None;
+        features.oi_is_stale = true;
+
+        let assessment = score_crowd_intent_v2(&features, 70, 8);
+
+        assert_eq!(assessment.intensity_version, INTENSITY_V2_VERSION);
+        assert_eq!(assessment.disposition, IntentDisposition::Long);
+        assert_eq!(assessment.scores.long, 80);
+        assert_eq!(assessment.scores.short, 0);
+        assert!(assessment.registration_eligible);
+    }
+
+    #[test]
+    fn v2_sell_acceleration_and_negative_cvd_register_short() {
+        let mut features = base_features();
+        features.aggressive_buy_acceleration = Some(0.8);
+        features.aggressive_sell_acceleration = Some(2.0);
+        features.cvd_delta_60s = Some(-30.0);
+        features.oi_change_pct = None;
+
+        let assessment = score_crowd_intent_v2(&features, 70, 8);
+
+        assert_eq!(assessment.disposition, IntentDisposition::Short);
+        assert_eq!(assessment.scores.long, 0);
+        assert_eq!(assessment.scores.short, 80);
+    }
+
+    #[test]
+    fn v2_oi_expansion_raises_only_the_cvd_aligned_side() {
+        let assessment = score_crowd_intent_v2(&base_features(), 70, 8);
+
+        assert_eq!(assessment.scores.long, 100);
+        assert!(assessment.long_contributions.iter().any(|item| {
+            item.reason == IntentReason::OpenInterestExpansion && item.points == 20
+        }));
+    }
+
+    #[test]
+    fn v2_price_depth_and_withdrawal_cannot_change_crowd_side() {
+        let baseline = score_crowd_intent_v2(&base_features(), 70, 8);
+        let mut opposite_response = base_features();
+        opposite_response.price_change_60s_bps = Some(-8.0);
+        opposite_response.bid_change_pct_30s = Some(-20.0);
+        opposite_response.ask_change_pct_30s = Some(10.0);
+        opposite_response.depth_pressure = DepthPressure::SellStrengthening;
+
+        let changed = score_crowd_intent_v2(&opposite_response, 70, 8);
+
+        assert_eq!(changed.scores, baseline.scores);
+        assert_eq!(changed.disposition, baseline.disposition);
+        for contribution in changed
+            .long_contributions
+            .iter()
+            .chain(&changed.short_contributions)
+        {
+            assert!(matches!(
+                contribution.reason,
+                IntentReason::AggressiveBuyAcceleration
+                    | IntentReason::AggressiveSellAcceleration
+                    | IntentReason::PositiveCvd
+                    | IntentReason::NegativeCvd
+                    | IntentReason::OpenInterestExpansion
+            ));
+        }
+    }
+
+    #[test]
+    fn v2_two_accelerating_sides_without_cvd_do_not_register() {
+        let mut features = base_features();
+        features.aggressive_sell_acceleration = Some(2.0);
+        features.cvd_delta_60s = Some(0.0);
+        features.oi_change_pct = None;
+
+        let assessment = score_crowd_intent_v2(&features, 70, 8);
+
+        assert_eq!(assessment.scores.long, 45);
+        assert_eq!(assessment.scores.short, 45);
+        assert_eq!(assessment.disposition, IntentDisposition::None);
+        assert!(!assessment.registration_eligible);
     }
 }
