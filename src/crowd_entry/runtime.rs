@@ -36,7 +36,7 @@ use crate::{
 };
 
 enum RuntimeMessage {
-    Event(LiquidityApiEventV1),
+    Event(Box<LiquidityApiEventV1>),
     OpenInterest(OiPoint),
 }
 
@@ -126,7 +126,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
                 };
                 match message {
                     RuntimeMessage::Event(event) => {
-                        state.process_event(event, Utc::now().timestamp_millis())?;
+                        state.process_event(*event, Utc::now().timestamp_millis())?;
                     }
                     RuntimeMessage::OpenInterest(point) => state.update_open_interest(point),
                 }
@@ -150,7 +150,7 @@ fn spawn_event_forwarder(
                         unavailable = false;
                     }
                     stream_sender
-                        .send(RuntimeMessage::Event(event))
+                        .send(RuntimeMessage::Event(Box::new(event)))
                         .map_err(|_| anyhow::anyhow!("crowd-entry runtime receiver closed"))
                 })
                 .await;

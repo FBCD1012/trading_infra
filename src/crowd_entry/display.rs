@@ -717,7 +717,7 @@ mod tests {
         let ContractBookUpdate::Registered(contract) = updates.into_iter().next().unwrap() else {
             panic!("expected registration");
         };
-        contract
+        *contract
     }
 
     #[test]

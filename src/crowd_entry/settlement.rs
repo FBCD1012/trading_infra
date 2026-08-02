@@ -386,7 +386,8 @@ fn up_probability_squared_error(
     let outcome = match event_direction? {
         "up" => 1.0,
         "down" => 0.0,
-        "flat" | _ => return None,
+        "flat" => return None,
+        _ => return None,
     };
     Some((advice?.structural_up_probability - outcome).powi(2))
 }
@@ -1058,7 +1059,7 @@ mod tests {
         let ContractBookUpdate::Registered(contract) = updates.into_iter().next().unwrap() else {
             panic!("expected contract registration");
         };
-        contract
+        *contract
     }
 
     fn advice(

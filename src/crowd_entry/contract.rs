@@ -111,7 +111,7 @@ impl RegisteredContract {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ContractBookUpdate {
-    Registered(RegisteredContract),
+    Registered(Box<RegisteredContract>),
     PathResonance {
         contract_id: ContractId,
         candidate: ContractCandidate,
@@ -189,7 +189,7 @@ impl ContractBook {
             later_conflicts: Vec::new(),
             advice,
         };
-        let update = ContractBookUpdate::Registered(registered.clone());
+        let update = ContractBookUpdate::Registered(Box::new(registered.clone()));
         self.states.insert(
             batch.window_start_ms,
             ContractState {
