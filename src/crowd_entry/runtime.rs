@@ -11,9 +11,9 @@ use crate::{
         contract::{ContractBook, ContractBookUpdate, ContractCandidate, ContractCandidateBatch},
         contract_recorder::{ContractForecastCsvRow, ContractForecastRecorder},
         display::{
-            format_contract_card, format_contract_conflict_line, format_exit_line,
-            format_monte_carlo_settlement_line, format_paused_line, format_ready_line,
-            format_resumed_line,
+            format_contract_card, format_contract_conflict_line, format_crowd_path_event,
+            format_exit_line, format_monte_carlo_settlement_line, format_paused_line,
+            format_ready_line, format_resumed_line,
         },
         features::{
             DepthObservationsV1, FeatureObservationsV1, FlowObservationsV1,
@@ -29,6 +29,9 @@ use crate::{
             MonteCarloInputObservationV1, MonteCarloTradeV1, build_monte_carlo_input,
         },
         monte_carlo_recorder::{MonteCarloProbabilityCsvRow, MonteCarloProbabilityRecorder},
+        path_display_state::{
+            CrowdPathDisplayBook, PathDisplayObservationV1, PathDisplayRegistrationV1,
+        },
         path_monte_carlo::CrowdPathContextV1,
         path_recorder::{PathCsvRow, PathRecorder, PathRole},
         recorder::CrowdEntryOutputLayout,
@@ -51,6 +54,7 @@ struct RuntimeState {
     recorder: ContractForecastRecorder,
     monte_carlo_recorder: MonteCarloProbabilityRecorder,
     path_recorder: PathRecorder,
+    path_display: CrowdPathDisplayBook,
     settlement: CrowdEntryMonteCarloSettlementRuntime,
     contracts: ContractBook,
     execution_grade: Option<bool>,
@@ -105,6 +109,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         recorder,
         monte_carlo_recorder,
         path_recorder,
+        path_display: CrowdPathDisplayBook::default(),
         settlement,
         contracts: ContractBook::default(),
         execution_grade: None,
@@ -466,6 +471,18 @@ impl RuntimeState {
                 }
             }
         }
+        if let Some(contract) = self.contracts.get(current_window_start_ms) {
+            if let Some(registration) = path_display_registration(contract)? {
+                self.path_display.register(registration)?;
+                let observation = path_display_observation(&snapshot);
+                for event in self
+                    .path_display
+                    .observe(contract.contract_id.as_str(), observation)?
+                {
+                    println!("{}", format_crowd_path_event(&event));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -479,6 +496,48 @@ fn crowd_path_context(
         primary.draft.zone,
         structural_zones,
     )
+}
+
+fn path_display_registration(
+    contract: &crate::crowd_entry::contract::RegisteredContract,
+) -> anyhow::Result<Option<PathDisplayRegistrationV1>> {
+    let Some(path) = contract
+        .monte_carlo
+        .as_ref()
+        .and_then(|estimate| estimate.crowd_path.as_ref())
+    else {
+        return Ok(None);
+    };
+    path.validate()?;
+    Ok(Some(PathDisplayRegistrationV1 {
+        contract_id: contract.contract_id.as_str().to_owned(),
+        primary_direction: path.primary_direction,
+        entry_zone: path.entry_zone,
+        adverse_liquidity_zone: path.adverse_liquidity_zone,
+        registered_at_ms: contract.signal_ts_ms,
+        signal_price: contract.entry_price,
+    }))
+}
+
+fn path_display_observation(snapshot: &LiquidityApiSnapshotV1) -> PathDisplayObservationV1 {
+    PathDisplayObservationV1 {
+        observed_at_ms: snapshot.generated_at.timestamp_millis(),
+        price: snapshot.snapshot.liquidity_map.current_price,
+        recent_trades: snapshot
+            .snapshot
+            .recent_agg_trades
+            .iter()
+            .filter_map(|trade| {
+                Some(MonteCarloTradeV1 {
+                    aggregate_trade_id: trade.aggregate_trade_id?,
+                    ts_ms: trade.ts.timestamp_millis(),
+                    price: trade.price,
+                    quantity: trade.quantity,
+                    aggressive_buy: trade.aggressive_buy,
+                })
+            })
+            .collect(),
+    }
 }
 
 fn monte_carlo_observation(
@@ -628,20 +687,24 @@ fn observe_execution_grade(previous: &mut Option<bool>, current: bool) -> Execut
 mod tests {
     use crate::{
         crowd_entry::{
-            contract::{ContractBook, ContractBookUpdate, ContractCandidate},
+            contract::{
+                ContractBook, ContractBookUpdate, ContractCandidate, ContractCandidateBatch,
+            },
             features::ZoneFeaturesV1,
             forecast::{
                 ForecastDirection, ForecastDraft, ForecastId, IntentScores, ZoneBand, ZoneId,
                 ZoneSource,
             },
             intensity::{INTENSITY_V2_VERSION, IntentAssessment, IntentDisposition},
+            monte_carlo::{MonteCarloEstimateV1, MonteCarloParameterSnapshotV1},
+            path_monte_carlo::{CrowdPathCounts, CrowdPathOutcome},
         },
         liquidity::domain::types::DepthPressure,
     };
 
     use super::{
         ExecutionGradeTransition, commit_candidate_snapshot, crowd_path_context,
-        observe_execution_grade,
+        observe_execution_grade, path_display_registration,
     };
 
     fn candidate(center: f64) -> ContractCandidate {
@@ -755,5 +818,49 @@ mod tests {
         assert_eq!(context.primary_direction, ForecastDirection::Long);
         assert_eq!(context.entry_zone, primary.draft.zone);
         assert_eq!(context.adverse_liquidity_zone, lower);
+    }
+
+    #[test]
+    fn path_display_registration_uses_only_frozen_contract_geometry() {
+        let primary = candidate(100_000.0);
+        let entry = primary.draft.zone;
+        let adverse = candidate(99_800.0).draft.zone;
+        let mut book = ContractBook::default();
+        let updates = book
+            .observe_batch_with_monte_carlo(
+                ContractCandidateBatch::new(vec![primary]).unwrap(),
+                |_| {
+                    let mut estimate = MonteCarloEstimateV1::ready(
+                        7,
+                        100,
+                        99_900.0,
+                        100_000.0,
+                        0.8,
+                        0.1,
+                        0.1,
+                        0.6,
+                        0.4,
+                        0.55,
+                        0.65,
+                        MonteCarloParameterSnapshotV1::default(),
+                    )?;
+                    let mut counts = CrowdPathCounts::default();
+                    counts.record(CrowdPathOutcome::Follow, true, true, false);
+                    estimate.crowd_path =
+                        Some(counts.into_estimate(ForecastDirection::Long, entry, adverse)?);
+                    Ok(estimate)
+                },
+            )
+            .unwrap();
+        let ContractBookUpdate::Registered(contract) = &updates[0] else {
+            panic!("expected registered contract");
+        };
+
+        let registration = path_display_registration(contract).unwrap().unwrap();
+
+        assert_eq!(registration.primary_direction, ForecastDirection::Long);
+        assert_eq!(registration.entry_zone, entry);
+        assert_eq!(registration.adverse_liquidity_zone, adverse);
+        assert_eq!(registration.signal_price, 100_000.0);
     }
 }

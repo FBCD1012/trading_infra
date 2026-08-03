@@ -10,6 +10,7 @@ use crate::{
         forecast::{ForecastDirection, ForecastDraft, ZoneSource},
         intensity::{IntentAssessment, IntentReason, ScoreContribution},
         monte_carlo::MonteCarloEstimateV1,
+        path_display_state::CrowdPathDisplayEvent,
         path_monte_carlo::{CrowdPathAdvice, CrowdPathEstimateV1, select_path_advice},
         settlement::{CrowdEntryContractSettlementResult, CrowdEntryMonteCarloSettlementResult},
     },
@@ -37,6 +38,55 @@ pub const fn format_paused_line() -> &'static str {
 
 pub const fn format_resumed_line() -> &'static str {
     "[恢复] 盘口数据恢复 · 继续观察"
+}
+
+pub fn format_crowd_path_event(event: &CrowdPathDisplayEvent) -> String {
+    match event {
+        CrowdPathDisplayEvent::EntryZoneTouched {
+            observed_at_ms,
+            price,
+            zone,
+            buy_qty,
+            sell_qty,
+        } => format!(
+            "[{}][触达主区] 价格{price:.2} · 区域{:.2}–{:.2} · 买{buy_qty:.2}/卖{sell_qty:.2} BTC",
+            local_time(*observed_at_ms),
+            zone.lower,
+            zone.upper,
+        ),
+        CrowdPathDisplayEvent::PrimaryDirectionActivated {
+            observed_at_ms,
+            price,
+            direction,
+            net_qty,
+            flow_share,
+        } => format!(
+            "[{}][方向激活] {} · 价格{price:.2} · 净主动量{net_qty:+.2} BTC · 占比{:.1}%",
+            local_time(*observed_at_ms),
+            forecast_direction_label(*direction),
+            flow_share * 100.0,
+        ),
+        CrowdPathDisplayEvent::AdverseZoneTouched {
+            observed_at_ms,
+            price,
+            zone,
+        } => format!(
+            "[{}][触达不利区] 价格{price:.2} · 区域{:.2}–{:.2}",
+            local_time(*observed_at_ms),
+            zone.lower,
+            zone.upper,
+        ),
+        CrowdPathDisplayEvent::EntryZoneReclaimed {
+            observed_at_ms,
+            price,
+            zone,
+        } => format!(
+            "[{}][收回主区] 价格{price:.2} · 区域{:.2}–{:.2}",
+            local_time(*observed_at_ms),
+            zone.lower,
+            zone.upper,
+        ),
+    }
 }
 
 pub fn format_contract_card(
@@ -929,6 +979,7 @@ mod tests {
             IntentReason, ScoreContribution,
         },
         monte_carlo::{MonteCarloEstimateV1, MonteCarloParameterSnapshotV1},
+        path_display_state::CrowdPathDisplayEvent,
         path_monte_carlo::{CROWD_PATH_VERSION, CrowdPathEstimateV1},
         settlement::{
             CrowdEntryMonteCarloSettlementPayload, contract_task_draft,
@@ -1248,6 +1299,52 @@ mod tests {
         assert!(!card.contains("开仓方向"));
         assert!(!card.contains("合约概率"));
         assert_eq!(card.matches("┌─").count(), 1);
+    }
+
+    #[test]
+    fn path_event_lines_show_concrete_price_zone_and_flow_data() {
+        let entry = ZoneBand::normalized(100_000.0, 5.0).unwrap();
+        let adverse = ZoneBand::normalized(99_800.0, 5.0).unwrap();
+        let touch = super::format_crowd_path_event(&CrowdPathDisplayEvent::EntryZoneTouched {
+            observed_at_ms: 1_650_000,
+            price: 100_010.0,
+            zone: entry,
+            buy_qty: 42.1,
+            sell_qty: 18.6,
+        });
+        let activation =
+            super::format_crowd_path_event(&CrowdPathDisplayEvent::PrimaryDirectionActivated {
+                observed_at_ms: 1_651_000,
+                price: 100_012.0,
+                direction: ForecastDirection::Long,
+                net_qty: 23.5,
+                flow_share: 0.387,
+            });
+        let adverse_touch =
+            super::format_crowd_path_event(&CrowdPathDisplayEvent::AdverseZoneTouched {
+                observed_at_ms: 1_652_000,
+                price: 99_805.0,
+                zone: adverse,
+            });
+        let reclaim = super::format_crowd_path_event(&CrowdPathDisplayEvent::EntryZoneReclaimed {
+            observed_at_ms: 1_653_000,
+            price: 99_960.0,
+            zone: entry,
+        });
+
+        assert!(touch.contains("[触达主区]"));
+        assert!(touch.contains("价格100010.00"));
+        assert!(touch.contains("买42.10/卖18.60 BTC"));
+        assert!(touch.contains(&format!("{:.2}–{:.2}", entry.lower, entry.upper)));
+        assert!(activation.contains("[方向激活] LONG"));
+        assert!(activation.contains("净主动量+23.50 BTC"));
+        assert!(activation.contains("占比38.7%"));
+        assert!(adverse_touch.contains("[触达不利区]"));
+        assert!(adverse_touch.contains(&format!("{:.2}–{:.2}", adverse.lower, adverse.upper)));
+        assert!(reclaim.contains("[收回主区]"));
+        assert!(reclaim.contains("价格99960.00"));
+        assert!(!touch.contains('\n'));
+        assert!(!activation.contains('\n'));
     }
 
     #[test]
