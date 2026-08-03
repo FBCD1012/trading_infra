@@ -739,6 +739,37 @@ pub fn select_path_advice(
     {
         return CrowdPathAdvice::Observe;
     }
+    if let Some(joint) = &estimate.joint_v2 {
+        let (Some(follow), Some(opposite)) = (
+            joint.p_follow_given_decisive_activation,
+            joint.p_opposite_given_decisive_activation,
+        ) else {
+            return CrowdPathAdvice::Observe;
+        };
+        if follow >= advice_threshold {
+            return CrowdPathAdvice::Follow;
+        }
+        if opposite < advice_threshold {
+            return CrowdPathAdvice::Observe;
+        }
+        let sweep = joint
+            .p_opposite_sweep_reclaim_given_opposite
+            .unwrap_or_default()
+            + joint
+                .p_opposite_sweep_no_reclaim_given_opposite
+                .unwrap_or_default();
+        if sweep >= advice_threshold {
+            return CrowdPathAdvice::SweepReverse;
+        }
+        if joint
+            .p_opposite_absorption_given_opposite
+            .unwrap_or_default()
+            >= advice_threshold
+        {
+            return CrowdPathAdvice::AbsorbReverse;
+        }
+        return CrowdPathAdvice::Opposite;
+    }
     let (Some(follow), Some(absorb), Some(sweep), Some(direct)) = (
         estimate.p_follow_given_activation,
         estimate.p_absorb_reverse_given_activation,
@@ -1203,6 +1234,55 @@ mod tests {
         }
     }
 
+    fn joint_advice_estimate(
+        follow: &[(PathMechanism, usize)],
+        opposite: &[(PathMechanism, usize)],
+        unresolved: usize,
+    ) -> CrowdPathEstimateV1 {
+        let mut counts = CrowdPathCounts::default();
+        for (mechanism, count) in follow {
+            for _ in 0..*count {
+                counts.record_joint(
+                    super::CrowdPathJointOutcome {
+                        settlement_relation: SettlementRelation::Follow,
+                        path_mechanism: *mechanism,
+                    },
+                    true,
+                    true,
+                );
+            }
+        }
+        for (mechanism, count) in opposite {
+            for _ in 0..*count {
+                counts.record_joint(
+                    super::CrowdPathJointOutcome {
+                        settlement_relation: SettlementRelation::Opposite,
+                        path_mechanism: *mechanism,
+                    },
+                    true,
+                    true,
+                );
+            }
+        }
+        for _ in 0..unresolved {
+            counts.record_joint(
+                super::CrowdPathJointOutcome {
+                    settlement_relation: SettlementRelation::Unresolved,
+                    path_mechanism: PathMechanism::None,
+                },
+                false,
+                false,
+            );
+        }
+        counts
+            .into_estimate(
+                ForecastDirection::Long,
+                ZoneBand::normalized(100.0, 10.0).unwrap(),
+                ZoneBand::normalized(99.0, 10.0).unwrap(),
+            )
+            .unwrap()
+    }
+
     #[test]
     fn advice_observes_when_unconditional_activation_is_too_low() {
         let estimate = advice_estimate(0.49, 0.60, 0.15, 0.15, 0.10);
@@ -1242,6 +1322,71 @@ mod tests {
         assert_eq!(
             select_path_advice(&estimate, 0.57),
             CrowdPathAdvice::Opposite
+        );
+    }
+
+    #[test]
+    fn v2_advice_selects_direction_before_mechanism() {
+        let estimate = joint_advice_estimate(
+            &[(PathMechanism::Direct, 40)],
+            &[
+                (PathMechanism::LiquiditySweepReclaim, 36),
+                (PathMechanism::Absorption, 12),
+                (PathMechanism::Direct, 12),
+            ],
+            0,
+        );
+
+        assert_eq!(
+            select_path_advice(&estimate, 0.57),
+            CrowdPathAdvice::SweepReverse
+        );
+    }
+
+    #[test]
+    fn v2_advice_keeps_direction_generic_when_mechanisms_are_split() {
+        let estimate = joint_advice_estimate(
+            &[(PathMechanism::Direct, 40)],
+            &[
+                (PathMechanism::Direct, 15),
+                (PathMechanism::Absorption, 15),
+                (PathMechanism::LiquiditySweepReclaim, 15),
+                (PathMechanism::LiquiditySweepNoReclaim, 15),
+            ],
+            0,
+        );
+
+        assert_eq!(
+            select_path_advice(&estimate, 0.57),
+            CrowdPathAdvice::Opposite
+        );
+    }
+
+    #[test]
+    fn v2_advice_observes_without_direction_threshold() {
+        let estimate = joint_advice_estimate(
+            &[(PathMechanism::Direct, 55)],
+            &[(PathMechanism::Direct, 45)],
+            0,
+        );
+
+        assert_eq!(
+            select_path_advice(&estimate, 0.57),
+            CrowdPathAdvice::Observe
+        );
+    }
+
+    #[test]
+    fn v2_advice_still_requires_half_of_all_paths_to_activate() {
+        let estimate = joint_advice_estimate(
+            &[(PathMechanism::Direct, 40)],
+            &[(PathMechanism::Direct, 9)],
+            51,
+        );
+
+        assert_eq!(
+            select_path_advice(&estimate, 0.57),
+            CrowdPathAdvice::Observe
         );
     }
 }
