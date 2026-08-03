@@ -20,9 +20,11 @@ pub mod path_display_state;
 pub mod path_monte_carlo;
 pub mod path_monte_carlo_recorder;
 pub mod path_recorder;
+pub mod probability;
 pub mod recorder;
 pub mod runtime;
 pub mod settlement;
+pub mod signal_lifecycle;
 pub mod trade_reservoir;
 pub mod zones;
 
