@@ -1043,6 +1043,49 @@ impl CrowdEntryMonteCarloSettlementRuntime {
     pub fn dispatch_due(&mut self, now_ms: i64) -> anyhow::Result<SettlementDispatchReport> {
         self.dispatcher.dispatch_due_report(now_ms)
     }
+
+    pub fn pending_payloads(&self) -> anyhow::Result<Vec<CrowdEntryMonteCarloSettlementPayload>> {
+        self.kernel
+            .store()
+            .nonterminal_tasks()?
+            .into_iter()
+            .filter(|task| task.payload_version == MONTE_CARLO_PAYLOAD_VERSION)
+            .map(|task| {
+                ensure!(
+                    task.lane == SettlementLane::CrowdEntryForecast,
+                    "pending Monte Carlo task is outside the Crowd Entry lane"
+                );
+                ensure!(
+                    task.adapter_version == MONTE_CARLO_ADAPTER_VERSION,
+                    "pending Monte Carlo task adapter changed"
+                );
+                let payload: CrowdEntryMonteCarloSettlementPayload =
+                    serde_json::from_value(task.payload_json.clone())
+                        .context("invalid pending Crowd Entry Monte Carlo payload")?;
+                let expected_id =
+                    SettlementId::new(SettlementLane::CrowdEntryForecast, &payload.contract_id)?;
+                ensure!(
+                    task.settlement_id == expected_id,
+                    "pending Crowd Entry Monte Carlo settlement identity changed"
+                );
+                ensure!(
+                    task.target_ts_ms == payload.target_ts_ms,
+                    "pending Crowd Entry Monte Carlo target changed"
+                );
+                ensure!(
+                    payload.window_start_ms == window_start_ms(payload.signal_ts_ms)
+                        && payload.target_ts_ms == window_target_ms(payload.signal_ts_ms),
+                    "pending Crowd Entry Monte Carlo window identity changed"
+                );
+                ensure!(
+                    payload.monte_carlo.signal_price == payload.signal_price
+                        && payload.monte_carlo.window_open_price == payload.window_open_price,
+                    "pending Crowd Entry Monte Carlo frozen prices changed"
+                );
+                Ok(payload)
+            })
+            .collect()
+    }
 }
 
 fn monte_carlo_settlement_fields(row: &CrowdEntryMonteCarloSettlementResult) -> Vec<String> {
@@ -2398,6 +2441,81 @@ mod tests {
         assert!(path_contents.contains("crowd_entry_path_mc.v2"));
         assert!(CROWD_PATH_SETTLEMENT_CSV_HEADER.contains("actual_settlement_relation"));
         assert!(CROWD_PATH_SETTLEMENT_CSV_HEADER.contains("actual_path_mechanism"));
+        let _ = fs::remove_file(database);
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(path_csv);
+    }
+
+    #[test]
+    fn pending_monte_carlo_payloads_survive_runtime_reopen() {
+        let database = temp_path("mc-pending-reopen", "sqlite3");
+        let csv = temp_path("mc-pending-reopen", "csv");
+        let path_csv = temp_path("mc-pending-reopen-path", "csv");
+        let config = Config::default();
+        let mut contract = registered_contract();
+        let mut estimate = MonteCarloEstimateV1::ready(
+            77,
+            20_000,
+            99_900.0,
+            contract.entry_price,
+            0.70,
+            0.20,
+            0.10,
+            0.57,
+            0.43,
+            0.54,
+            0.61,
+            MonteCarloParameterSnapshotV1::default(),
+        )
+        .unwrap();
+        let mut counts = CrowdPathCounts::default();
+        counts.record(CrowdPathOutcome::SweepReverse, true, true, true);
+        estimate.crowd_path = Some(
+            counts
+                .into_estimate(
+                    ForecastDirection::Long,
+                    contract.primary.draft.zone,
+                    ZoneBand::normalized(99_800.0, 5.0).unwrap(),
+                )
+                .unwrap(),
+        );
+        contract.monte_carlo = Some(estimate);
+        let expected = contract.monte_carlo.as_ref().unwrap();
+        let expected_path = expected.crowd_path.as_ref().unwrap();
+
+        let mut runtime =
+            CrowdEntryMonteCarloSettlementRuntime::open(&database, &csv, &path_csv, &config)
+                .unwrap();
+        runtime.register(&contract, 1_600_000, 5_000).unwrap();
+        drop(runtime);
+
+        let reopened =
+            CrowdEntryMonteCarloSettlementRuntime::open(&database, &csv, &path_csv, &config)
+                .unwrap();
+        let payloads = reopened.pending_payloads().unwrap();
+
+        assert_eq!(payloads.len(), 1);
+        let restored = &payloads[0];
+        let restored_path = restored.monte_carlo.crowd_path.as_ref().unwrap();
+        assert_eq!(restored.contract_id, contract.contract_id.as_str());
+        assert_eq!(restored.target_ts_ms, contract.target_ts_ms);
+        assert_eq!(restored.monte_carlo.seed, expected.seed);
+        assert!((restored_path.entry_zone.lower - expected_path.entry_zone.lower).abs() < 1e-9);
+        assert!((restored_path.entry_zone.upper - expected_path.entry_zone.upper).abs() < 1e-9);
+        assert!(
+            (restored_path.adverse_liquidity_zone.lower
+                - expected_path.adverse_liquidity_zone.lower)
+                .abs()
+                < 1e-9
+        );
+        assert!(
+            (restored_path.adverse_liquidity_zone.upper
+                - expected_path.adverse_liquidity_zone.upper)
+                .abs()
+                < 1e-9
+        );
+
+        drop(reopened);
         let _ = fs::remove_file(database);
         let _ = fs::remove_file(csv);
         let _ = fs::remove_file(path_csv);

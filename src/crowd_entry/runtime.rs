@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Duration};
+use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use anyhow::{Context, ensure};
 use chrono::Utc;
@@ -64,6 +64,7 @@ struct RuntimeState {
     crowd_path_probability_recorder: CrowdPathProbabilityRecorder,
     path_recorder: PathRecorder,
     path_display: CrowdPathDisplayBook,
+    restored_paths: HashMap<i64, String>,
     settlement: CrowdEntryMonteCarloSettlementRuntime,
     contracts: ContractBook,
     trade_reservoir: TradeReservoir,
@@ -151,6 +152,15 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         &layout.crowd_path_settlements_csv,
         &config,
     )?;
+    let pending_payloads = settlement.pending_payloads()?;
+    let mut path_display = CrowdPathDisplayBook::default();
+    let mut restored_paths = HashMap::new();
+    restore_pending_path_tracking(
+        &mut path_display,
+        &mut restored_paths,
+        pending_payloads,
+        Utc::now().timestamp_millis(),
+    )?;
     let bootstrap = client.fetch_snapshot().await?;
     ensure!(
         bootstrap.symbol == config.futures_pair,
@@ -167,7 +177,8 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         monte_carlo_recorder,
         crowd_path_probability_recorder,
         path_recorder,
-        path_display: CrowdPathDisplayBook::default(),
+        path_display,
+        restored_paths,
         settlement,
         contracts: ContractBook::default(),
         trade_reservoir: TradeReservoir::default(),
@@ -378,6 +389,17 @@ impl RuntimeState {
             }
             return Ok(());
         }
+        if let Some(contract_id) =
+            restored_path_contract(&self.restored_paths, current_window_start_ms).map(str::to_owned)
+        {
+            self.observe_path_display(&contract_id, &snapshot)?;
+            return Ok(());
+        }
+        if self.recorder.contains_window(current_window_start_ms)
+            && self.contracts.get(current_window_start_ms).is_none()
+        {
+            return Ok(());
+        }
         let target_ts_ms = window_target_ms(signal_ts_ms);
         let feature_input = feature_observations(
             &snapshot,
@@ -394,11 +416,6 @@ impl RuntimeState {
             .iter()
             .map(|candidate| candidate.band)
             .collect::<Vec<_>>();
-        if self.recorder.contains_window(current_window_start_ms)
-            && self.contracts.get(current_window_start_ms).is_none()
-        {
-            return Ok(());
-        }
         let mut contract_candidates = Vec::with_capacity(zones.len());
         for candidate in zones {
             let features = extract_zone_features(
@@ -611,13 +628,8 @@ impl RuntimeState {
         if let Some(contract) = self.contracts.get(current_window_start_ms) {
             if let Some(registration) = path_display_registration(contract)? {
                 self.path_display.register(registration)?;
-                let observation = path_display_observation(&snapshot);
-                for event in self
-                    .path_display
-                    .observe(contract.contract_id.as_str(), observation)?
-                {
-                    println!("{}", format_crowd_path_event(&event));
-                }
+                let contract_id = contract.contract_id.as_str().to_owned();
+                self.observe_path_display(&contract_id, &snapshot)?;
             }
         }
         Ok(())
@@ -646,6 +658,60 @@ impl RuntimeState {
             println!("{}", format_monte_carlo_warmup_line(&progress));
         }
     }
+
+    fn observe_path_display(
+        &mut self,
+        contract_id: &str,
+        snapshot: &LiquidityApiSnapshotV1,
+    ) -> anyhow::Result<()> {
+        let observation = path_display_observation(snapshot);
+        for event in self.path_display.observe(contract_id, observation)? {
+            println!("{}", format_crowd_path_event(&event));
+        }
+        Ok(())
+    }
+}
+
+fn restore_pending_path_tracking(
+    path_display: &mut CrowdPathDisplayBook,
+    restored_paths: &mut HashMap<i64, String>,
+    pending_payloads: Vec<crate::crowd_entry::settlement::CrowdEntryMonteCarloSettlementPayload>,
+    now_ms: i64,
+) -> anyhow::Result<usize> {
+    let mut restored_count = 0;
+    for payload in pending_payloads {
+        if payload.target_ts_ms <= now_ms {
+            continue;
+        }
+        let Some(path) = payload.monte_carlo.crowd_path.as_ref() else {
+            continue;
+        };
+        ensure!(
+            restored_paths
+                .get(&payload.window_start_ms)
+                .is_none_or(|existing| existing == &payload.contract_id),
+            "multiple restored Crowd Entry contracts share one window"
+        );
+        if path_display.register(PathDisplayRegistrationV1 {
+            contract_id: payload.contract_id.clone(),
+            primary_direction: path.primary_direction,
+            entry_zone: path.entry_zone,
+            adverse_liquidity_zone: path.adverse_liquidity_zone,
+            registered_at_ms: payload.signal_ts_ms,
+            signal_price: payload.signal_price,
+        })? {
+            restored_count += 1;
+        }
+        restored_paths.insert(payload.window_start_ms, payload.contract_id);
+    }
+    Ok(restored_count)
+}
+
+fn restored_path_contract(
+    restored_paths: &HashMap<i64, String>,
+    window_start_ms: i64,
+) -> Option<&str> {
+    restored_paths.get(&window_start_ms).map(String::as_str)
 }
 
 fn crowd_path_context(
@@ -896,6 +962,8 @@ fn warmup_progress(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use chrono::{TimeZone, Utc};
 
     use crate::{
@@ -911,7 +979,9 @@ mod tests {
             intensity::{INTENSITY_V2_VERSION, IntentAssessment, IntentDisposition},
             monte_carlo::{MonteCarloEstimateV1, MonteCarloParameterSnapshotV1},
             monte_carlo_input::{MonteCarloInputObservationV1, build_monte_carlo_input},
+            path_display_state::{CrowdPathDisplayBook, PathDisplayObservationV1},
             path_monte_carlo::{CrowdPathCounts, CrowdPathOutcome},
+            settlement::CrowdEntryMonteCarloSettlementPayload,
             trade_reservoir::TradeReservoir,
         },
         liquidity::domain::types::DepthPressure,
@@ -922,7 +992,8 @@ mod tests {
         AvailabilityTransition, ExecutionGradeTransition, WarmupLogGate,
         accumulate_snapshot_trades, commit_candidate_snapshot, crowd_path_context,
         observe_availability, observe_execution_grade, observe_stream_cycle,
-        path_display_registration, warmup_progress,
+        path_display_registration, restore_pending_path_tracking, restored_path_contract,
+        warmup_progress,
     };
 
     fn aggregate_trade(id: u64, ts_ms: i64, aggressive_buy: bool) -> AggTradeSnapshot {
@@ -1239,5 +1310,77 @@ mod tests {
         assert_eq!(registration.entry_zone, entry);
         assert_eq!(registration.adverse_liquidity_zone, adverse);
         assert_eq!(registration.signal_price, 100_000.0);
+    }
+
+    #[test]
+    fn restored_current_window_skips_resimulation_and_resumes_path_tracking() {
+        let mut estimate = MonteCarloEstimateV1::ready(
+            7,
+            100,
+            99_900.0,
+            100_000.0,
+            0.8,
+            0.1,
+            0.1,
+            0.6,
+            0.4,
+            0.55,
+            0.65,
+            MonteCarloParameterSnapshotV1::default(),
+        )
+        .unwrap();
+        let mut counts = CrowdPathCounts::default();
+        counts.record(CrowdPathOutcome::Follow, true, true, false);
+        estimate.crowd_path = Some(
+            counts
+                .into_estimate(
+                    ForecastDirection::Long,
+                    ZoneBand::normalized(100_000.0, 5.0).unwrap(),
+                    ZoneBand::normalized(99_800.0, 5.0).unwrap(),
+                )
+                .unwrap(),
+        );
+        let payload = CrowdEntryMonteCarloSettlementPayload {
+            contract_id: "btc-10m:1200000:1800000".to_owned(),
+            forecast_id: "forecast-v3:1200000:1800000".to_owned(),
+            signal_ts_ms: 1_500_000,
+            window_start_ms: 1_200_000,
+            target_ts_ms: 1_800_000,
+            window_open_price: 99_900.0,
+            signal_price: 100_000.0,
+            monte_carlo: estimate,
+        };
+        let mut displays = CrowdPathDisplayBook::default();
+        let mut restored = HashMap::new();
+
+        assert_eq!(
+            restore_pending_path_tracking(
+                &mut displays,
+                &mut restored,
+                vec![payload.clone()],
+                1_600_000,
+            )
+            .unwrap(),
+            1
+        );
+        let mut simulation_calls = 0;
+        if restored_path_contract(&restored, payload.window_start_ms).is_none() {
+            simulation_calls += 1;
+        }
+        assert_eq!(simulation_calls, 0);
+        assert_eq!(
+            restored_path_contract(&restored, payload.window_start_ms),
+            Some(payload.contract_id.as_str())
+        );
+        displays
+            .observe(
+                &payload.contract_id,
+                PathDisplayObservationV1 {
+                    observed_at_ms: 1_600_001,
+                    price: 100_001.0,
+                    recent_trades: Vec::new(),
+                },
+            )
+            .unwrap();
     }
 }
