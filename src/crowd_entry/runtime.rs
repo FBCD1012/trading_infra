@@ -11,9 +11,10 @@ use crate::{
         contract::{ContractBook, ContractBookUpdate, ContractCandidate, ContractCandidateBatch},
         contract_recorder::{ContractForecastCsvRow, ContractForecastRecorder},
         display::{
-            format_contract_card, format_contract_conflict_line, format_crowd_path_event,
+            MonteCarloWarmupDisplayV1, format_contract_card_with_input,
+            format_contract_conflict_line, format_crowd_path_event,
             format_crowd_path_settlement_card, format_exit_line,
-            format_monte_carlo_settlement_line, format_not_ready_line, format_paused_line,
+            format_monte_carlo_settlement_line, format_monte_carlo_warmup_line, format_paused_line,
             format_ready_line, format_resumed_line,
         },
         features::{
@@ -67,7 +68,7 @@ struct RuntimeState {
     contracts: ContractBook,
     trade_reservoir: TradeReservoir,
     execution_grade: Option<bool>,
-    last_monte_carlo_blockers: Vec<String>,
+    warmup_log_gate: WarmupLogGate,
     previous_oi: Option<OpenInterestObservation>,
     latest_oi: Option<OpenInterestObservation>,
 }
@@ -86,12 +87,38 @@ enum AvailabilityTransition {
     Recovered,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum BlockerTransition {
-    Unchanged,
-    Changed(Vec<String>),
-    Cleared,
+#[derive(Debug, Default)]
+struct WarmupLogGate {
+    last_emitted_at_ms: Option<i64>,
+    last_emitted: Option<MonteCarloWarmupDisplayV1>,
 }
+
+impl WarmupLogGate {
+    fn observe(
+        &mut self,
+        observed_at_ms: i64,
+        current: MonteCarloWarmupDisplayV1,
+    ) -> Option<MonteCarloWarmupDisplayV1> {
+        if self.last_emitted == Some(current) {
+            return None;
+        }
+        if self.last_emitted_at_ms.is_some_and(|last| {
+            observed_at_ms.saturating_sub(last) < MONTE_CARLO_WARMUP_LOG_INTERVAL_MS
+        }) {
+            return None;
+        }
+        self.last_emitted_at_ms = Some(observed_at_ms);
+        self.last_emitted = Some(current);
+        Some(current)
+    }
+
+    fn clear(&mut self) {
+        self.last_emitted_at_ms = None;
+        self.last_emitted = None;
+    }
+}
+
+const MONTE_CARLO_WARMUP_LOG_INTERVAL_MS: i64 = 5_000;
 
 pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> anyhow::Result<()> {
     ensure!(
@@ -145,7 +172,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         contracts: ContractBook::default(),
         trade_reservoir: TradeReservoir::default(),
         execution_grade: None,
-        last_monte_carlo_blockers: Vec::new(),
+        warmup_log_gate: WarmupLogGate::default(),
         previous_oi: None,
         latest_oi: None,
     };
@@ -341,10 +368,16 @@ impl RuntimeState {
             }
             ExecutionGradeTransition::Unchanged => {}
         }
+        let signal_ts_ms = snapshot.generated_at.timestamp_millis();
+        let current_window_start_ms = window_start_ms(signal_ts_ms);
+        let window_is_frozen = self.recorder.contains_window(current_window_start_ms)
+            || self.contracts.get(current_window_start_ms).is_some();
         if !execution_grade {
+            if !window_is_frozen {
+                self.emit_warmup_progress(observed_at_ms, &reservoir_snapshot.diagnostics, false);
+            }
             return Ok(());
         }
-        let signal_ts_ms = snapshot.generated_at.timestamp_millis();
         let target_ts_ms = window_target_ms(signal_ts_ms);
         let feature_input = feature_observations(
             &snapshot,
@@ -361,7 +394,6 @@ impl RuntimeState {
             .iter()
             .map(|candidate| candidate.band)
             .collect::<Vec<_>>();
-        let current_window_start_ms = window_start_ms(signal_ts_ms);
         if self.recorder.contains_window(current_window_start_ms)
             && self.contracts.get(current_window_start_ms).is_none()
         {
@@ -440,10 +472,10 @@ impl RuntimeState {
                 Ok(estimate)
             })?;
         if let Some(blockers) = observed_monte_carlo_blockers {
-            if let BlockerTransition::Changed(blockers) =
-                observe_blockers(&mut self.last_monte_carlo_blockers, blockers)
-            {
-                println!("{}", format_not_ready_line(&blockers));
+            if blockers.is_empty() {
+                self.warmup_log_gate.clear();
+            } else {
+                self.emit_warmup_progress(observed_at_ms, &reservoir_snapshot.diagnostics, true);
             }
         }
         for update in updates {
@@ -522,13 +554,14 @@ impl RuntimeState {
                     if is_new {
                         println!(
                             "{}",
-                            format_contract_card(
+                            format_contract_card_with_input(
                                 &snapshot.symbol,
                                 &registered,
                                 observed_at_ms,
                                 self.config
                                     .crowd_entry_forecast
                                     .monte_carlo_advice_threshold,
+                                frozen_diagnostics.as_ref(),
                             )
                         );
                     }
@@ -588,6 +621,30 @@ impl RuntimeState {
             }
         }
         Ok(())
+    }
+
+    fn emit_warmup_progress(
+        &mut self,
+        observed_at_ms: i64,
+        diagnostics: &TradeReservoirDiagnosticsV1,
+        execution_grade: bool,
+    ) {
+        let required_trades = self
+            .config
+            .crowd_entry_forecast
+            .monte_carlo_min_recent_trades;
+        let progress = warmup_progress(
+            diagnostics.retained_trade_count,
+            diagnostics.residual_count,
+            diagnostics.aggressive_buy_count,
+            diagnostics.aggressive_sell_count,
+            diagnostics.history_span_ms,
+            execution_grade,
+            required_trades,
+        );
+        if let Some(progress) = self.warmup_log_gate.observe(observed_at_ms, progress) {
+            println!("{}", format_monte_carlo_warmup_line(&progress));
+        }
     }
 }
 
@@ -816,17 +873,24 @@ fn observe_stream_cycle(unavailable: &mut bool, received_event: bool) -> Availab
     observe_availability(unavailable, received_event)
 }
 
-fn observe_blockers(previous: &mut Vec<String>, mut current: Vec<String>) -> BlockerTransition {
-    current.sort();
-    current.dedup();
-    if *previous == current {
-        return BlockerTransition::Unchanged;
-    }
-    *previous = current.clone();
-    if current.is_empty() {
-        BlockerTransition::Cleared
-    } else {
-        BlockerTransition::Changed(current)
+fn warmup_progress(
+    trade_count: usize,
+    residual_count: usize,
+    aggressive_buy_count: usize,
+    aggressive_sell_count: usize,
+    history_span_ms: i64,
+    execution_grade: bool,
+    required_trade_count: usize,
+) -> MonteCarloWarmupDisplayV1 {
+    MonteCarloWarmupDisplayV1 {
+        trade_count,
+        required_trade_count,
+        residual_count,
+        required_residual_count: required_trade_count.saturating_sub(1),
+        aggressive_buy_count,
+        aggressive_sell_count,
+        history_span_ms,
+        execution_grade,
     }
 }
 
@@ -855,10 +919,10 @@ mod tests {
     };
 
     use super::{
-        AvailabilityTransition, BlockerTransition, ExecutionGradeTransition,
+        AvailabilityTransition, ExecutionGradeTransition, WarmupLogGate,
         accumulate_snapshot_trades, commit_candidate_snapshot, crowd_path_context,
-        observe_availability, observe_blockers, observe_execution_grade, observe_stream_cycle,
-        path_display_registration,
+        observe_availability, observe_execution_grade, observe_stream_cycle,
+        path_display_registration, warmup_progress,
     };
 
     fn aggregate_trade(id: u64, ts_ms: i64, aggressive_buy: bool) -> AggTradeSnapshot {
@@ -1069,44 +1133,30 @@ mod tests {
     }
 
     #[test]
-    fn identical_not_ready_blockers_are_silent_until_the_set_changes() {
-        let mut previous = Vec::new();
+    fn warmup_log_gate_emits_first_concrete_progress_then_throttles_changes() {
+        let mut gate = WarmupLogGate::default();
+        let progress = warmup_progress(14, 13, 8, 6, 7_400, true, 20);
 
-        assert_eq!(
-            observe_blockers(
-                &mut previous,
-                vec!["missing_aggressive_sell_marks".to_owned()]
-            ),
-            BlockerTransition::Changed(vec!["missing_aggressive_sell_marks".to_owned()])
-        );
-        assert_eq!(
-            observe_blockers(
-                &mut previous,
-                vec!["missing_aggressive_sell_marks".to_owned()]
-            ),
-            BlockerTransition::Unchanged
-        );
-        assert_eq!(
-            observe_blockers(
-                &mut previous,
-                vec![
-                    "insufficient_recent_trades".to_owned(),
-                    "missing_aggressive_sell_marks".to_owned(),
-                ]
-            ),
-            BlockerTransition::Changed(vec![
-                "insufficient_recent_trades".to_owned(),
-                "missing_aggressive_sell_marks".to_owned(),
-            ])
-        );
-        assert_eq!(
-            observe_blockers(&mut previous, Vec::new()),
-            BlockerTransition::Cleared
-        );
-        assert_eq!(
-            observe_blockers(&mut previous, Vec::new()),
-            BlockerTransition::Unchanged
-        );
+        assert_eq!(gate.observe(1_000, progress), Some(progress));
+        assert_eq!(gate.observe(4_000, progress), None);
+        assert_eq!(gate.observe(7_000, progress), None);
+
+        let changed = warmup_progress(16, 15, 9, 7, 9_000, true, 20);
+        assert_eq!(gate.observe(7_001, changed), Some(changed));
+        assert_eq!(gate.observe(8_000, changed), None);
+
+        gate.clear();
+        assert_eq!(gate.observe(8_001, changed), Some(changed));
+    }
+
+    #[test]
+    fn warmup_progress_is_not_driven_by_alternating_blocker_names() {
+        let mut gate = WarmupLogGate::default();
+        let progress = warmup_progress(14, 13, 8, 6, 7_400, true, 20);
+
+        assert_eq!(gate.observe(1_000, progress), Some(progress));
+        assert_eq!(gate.observe(2_000, progress), None);
+        assert_eq!(gate.observe(3_000, progress), None);
     }
 
     #[test]

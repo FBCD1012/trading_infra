@@ -13,6 +13,7 @@ use crate::{
         path_display_state::CrowdPathDisplayEvent,
         path_monte_carlo::{CrowdPathAdvice, CrowdPathEstimateV1, select_path_advice},
         settlement::{CrowdEntryContractSettlementResult, CrowdEntryMonteCarloSettlementResult},
+        trade_reservoir::TradeReservoirDiagnosticsV1,
     },
     liquidity::domain::types::DepthPressure,
 };
@@ -40,17 +41,34 @@ pub const fn format_resumed_line() -> &'static str {
     "[恢复] 盘口数据恢复 · 继续观察"
 }
 
-pub fn format_not_ready_line(blockers: &[String]) -> String {
-    let details = if blockers.is_empty() {
-        "冻结模拟结果缺失".to_owned()
-    } else {
-        blockers
-            .iter()
-            .map(|blocker| monte_carlo_blocker_label(blocker))
-            .collect::<Vec<_>>()
-            .join(" / ")
-    };
-    format!("[等待] 蒙特卡洛输入不足 · {details} · 相同缺口不重复提示")
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MonteCarloWarmupDisplayV1 {
+    pub trade_count: usize,
+    pub required_trade_count: usize,
+    pub residual_count: usize,
+    pub required_residual_count: usize,
+    pub aggressive_buy_count: usize,
+    pub aggressive_sell_count: usize,
+    pub history_span_ms: i64,
+    pub execution_grade: bool,
+}
+
+pub fn format_monte_carlo_warmup_line(progress: &MonteCarloWarmupDisplayV1) -> String {
+    format!(
+        "[预热] 成交 {}/{} · 残差 {}/{} · 主动买 {} · 主动卖 {} · 历史 {:.1}s · {}",
+        progress.trade_count,
+        progress.required_trade_count,
+        progress.residual_count,
+        progress.required_residual_count,
+        progress.aggressive_buy_count,
+        progress.aggressive_sell_count,
+        progress.history_span_ms as f64 / 1_000.0,
+        if progress.execution_grade {
+            "盘口完整"
+        } else {
+            "盘口不完整"
+        },
+    )
 }
 
 pub fn format_crowd_path_event(event: &CrowdPathDisplayEvent) -> String {
@@ -108,12 +126,29 @@ pub fn format_contract_card(
     observed_at_ms: i64,
     advice_threshold: f64,
 ) -> String {
+    format_contract_card_with_input(symbol, contract, observed_at_ms, advice_threshold, None)
+}
+
+pub fn format_contract_card_with_input(
+    symbol: &str,
+    contract: &RegisteredContract,
+    observed_at_ms: i64,
+    advice_threshold: f64,
+    input_diagnostics: Option<&TradeReservoirDiagnosticsV1>,
+) -> String {
     if let Some((estimate, path)) = contract
         .monte_carlo
         .as_ref()
         .and_then(|estimate| estimate.crowd_path.as_ref().map(|path| (estimate, path)))
     {
-        return format_crowd_path_freeze_card(symbol, contract, estimate, path, advice_threshold);
+        return format_crowd_path_freeze_card(
+            symbol,
+            contract,
+            estimate,
+            path,
+            advice_threshold,
+            input_diagnostics,
+        );
     }
     let primary = &contract.primary;
     let features = &primary.features;
@@ -244,6 +279,7 @@ fn format_crowd_path_freeze_card(
     estimate: &MonteCarloEstimateV1,
     path: &CrowdPathEstimateV1,
     advice_threshold: f64,
+    input_diagnostics: Option<&TradeReservoirDiagnosticsV1>,
 ) -> String {
     let direction = forecast_direction_label(path.primary_direction);
     let mut lines = vec![format!(
@@ -325,10 +361,18 @@ fn format_crowd_path_freeze_card(
         "│ 判断依据       {}",
         path_advice_reason(advice, path)
     ));
-    lines.push(format!(
-        "│ 原始触发证据   多{}/空{}（分数，非概率）",
-        contract.primary.assessment.scores.long, contract.primary.assessment.scores.short
-    ));
+    if let Some(probability_line) = crowd_direction_probability_line(estimate) {
+        lines.push(probability_line);
+    }
+    if let Some(diagnostics) = input_diagnostics {
+        lines.push(format!(
+            "│ 输入样本       成交{} · 买{}/卖{} · 历史{:.1}s",
+            diagnostics.retained_trade_count,
+            diagnostics.aggressive_buy_count,
+            diagnostics.aggressive_sell_count,
+            diagnostics.history_span_ms as f64 / 1_000.0,
+        ));
+    }
     lines.push(format!(
         "│ 模拟说明       蒙特卡洛 {} 路径 · 未校准",
         path.path_count
@@ -343,6 +387,26 @@ fn format_crowd_path_freeze_card(
     ));
     lines.push("└──────────────────────────────────────────".to_owned());
     lines.join("\n")
+}
+
+fn crowd_direction_probability_line(estimate: &MonteCarloEstimateV1) -> Option<String> {
+    let long = estimate.p_crowd_long?;
+    let short = estimate.p_crowd_short?;
+    let inactive = estimate.p_inactive?;
+    let probabilities = [long, short, inactive];
+    if probabilities
+        .iter()
+        .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
+        || (probabilities.iter().sum::<f64>() - 1.0).abs() > 1e-6
+    {
+        return None;
+    }
+    Some(format!(
+        "│ 散户方向概率   多{:.1}% / 空{:.1}% / 未激活{:.1}% · 模拟未校准",
+        long * 100.0,
+        short * 100.0,
+        inactive * 100.0,
+    ))
 }
 
 const fn forecast_direction_label(direction: ForecastDirection) -> &'static str {
@@ -1430,11 +1494,17 @@ mod tests {
         assert_eq!(format_resumed_line(), "[恢复] 盘口数据恢复 · 继续观察");
         assert_eq!(format_exit_line(), "[退出] Crowd Entry 已停止");
         assert_eq!(
-            super::format_not_ready_line(&[
-                "insufficient_recent_trades".to_owned(),
-                "missing_aggressive_sell_marks".to_owned(),
-            ]),
-            "[等待] 蒙特卡洛输入不足 · 近期逐笔成交不足 / 缺少主动卖出成交样本 · 相同缺口不重复提示"
+            super::format_monte_carlo_warmup_line(&super::MonteCarloWarmupDisplayV1 {
+                trade_count: 14,
+                required_trade_count: 20,
+                residual_count: 13,
+                required_residual_count: 19,
+                aggressive_buy_count: 8,
+                aggressive_sell_count: 6,
+                history_span_ms: 7_400,
+                execution_grade: true,
+            }),
+            "[预热] 成交 14/20 · 残差 13/19 · 主动买 8 · 主动卖 6 · 历史 7.4s · 盘口完整"
         );
     }
 
@@ -1548,8 +1618,22 @@ mod tests {
     #[test]
     fn monte_carlo_contract_card_is_one_quiet_path_decision_snapshot() {
         let contract = registered_contract();
+        let diagnostics = crate::crowd_entry::trade_reservoir::TradeReservoirDiagnosticsV1 {
+            retained_trade_count: 24,
+            residual_count: 23,
+            aggressive_buy_count: 13,
+            aggressive_sell_count: 11,
+            history_span_ms: 18_400,
+            ..Default::default()
+        };
 
-        let card = super::format_contract_card("BTCUSDT", &contract, 1_650_000, 0.57);
+        let card = super::format_contract_card_with_input(
+            "BTCUSDT",
+            &contract,
+            1_650_000,
+            0.57,
+            Some(&diagnostics),
+        );
 
         assert!(card.contains("[首次冻结] BTCUSDT"));
         assert!(card.contains("疑似散户 LONG"));
@@ -1565,13 +1649,50 @@ mod tests {
         assert!(card.contains("反向路径       直接19.9% · 吸收20.1% · 扫后收回60.0%"));
         assert!(card.contains("人工建议       等待扫流动性后反向"));
         assert!(card.contains("判断依据       反向60.0% · 其中扫流动性60.0%"));
-        assert!(card.contains("原始触发证据   多80/空0（分数，非概率）"));
+        assert!(card.contains("散户方向概率   多70.0% / 空20.0% / 未激活10.0% · 模拟未校准"));
+        assert!(card.contains("输入样本       成交24 · 买13/卖11 · 历史18.4s"));
+        assert!(!card.contains("原始触发证据"));
+        assert!(!card.contains("分数，非概率"));
         assert!(card.contains("结算基准       本轮开盘 99900.00"));
         assert!(card.contains("固定结算"));
         assert!(!card.contains("散户激活"));
         assert!(!card.contains("开仓方向"));
         assert!(!card.contains("合约概率"));
         assert_eq!(card.matches("┌─").count(), 1);
+    }
+
+    #[test]
+    fn crowd_direction_probability_requires_one_valid_normalized_triple() {
+        let mut estimate = MonteCarloEstimateV1::ready(
+            77,
+            20_000,
+            99_900.0,
+            100_000.0,
+            0.2194,
+            0.3964,
+            0.3842,
+            0.63,
+            0.37,
+            0.60,
+            0.66,
+            MonteCarloParameterSnapshotV1::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            super::crowd_direction_probability_line(&estimate).as_deref(),
+            Some("│ 散户方向概率   多21.9% / 空39.6% / 未激活38.4% · 模拟未校准")
+        );
+
+        estimate.p_crowd_long = None;
+        assert!(super::crowd_direction_probability_line(&estimate).is_none());
+        estimate.p_crowd_long = Some(f64::NAN);
+        assert!(super::crowd_direction_probability_line(&estimate).is_none());
+        estimate.p_crowd_long = Some(1.1);
+        assert!(super::crowd_direction_probability_line(&estimate).is_none());
+        estimate.p_crowd_long = Some(0.2);
+        estimate.p_crowd_short = Some(0.2);
+        estimate.p_inactive = Some(0.2);
+        assert!(super::crowd_direction_probability_line(&estimate).is_none());
     }
 
     #[test]
