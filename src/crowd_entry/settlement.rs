@@ -16,6 +16,7 @@ use crate::{
         contract::RegisteredContract,
         forecast::{ForecastDirection, RegisteredForecast, window_start_ms, window_target_ms},
         monte_carlo::MonteCarloEstimateV1,
+        path_monte_carlo::{PathMechanism, SettlementRelation},
         recorder::normalize_path,
     },
     event_contract::{
@@ -48,14 +49,14 @@ pub const MONTE_CARLO_ADAPTER_VERSION: &str = "crowd_entry_monte_carlo_adapter.v
 pub const MONTE_CARLO_PAYLOAD_VERSION: &str = "crowd_entry_monte_carlo_payload.v1";
 pub const MONTE_CARLO_RESULT_VERSION: &str = "crowd_entry_monte_carlo_result.v1";
 pub const MONTE_CARLO_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_monte_carlo_settlement.v1";
-pub const CROWD_PATH_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_path_settlement.v1";
+pub const CROWD_PATH_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_path_settlement.v2";
 
 const SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,forecast_id,direction,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,outcome,entry_price,settlement_price,intent_observation_protocol,observed_aggressive_direction,intent_prediction_correct,event_direction,follow_result_r,fade_result_r,mfe_bps,mae_bps,price_protocol";
 pub const ADVICE_SETTLEMENT_CSV_HEADER: &str = "schema_version,advice_version,settlement_id,forecast_id,signal_ts_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,action,recommended_direction,structural_up_probability,structural_down_probability,calibrated,event_direction,advice_correct,up_probability_squared_error,entry_price,settlement_price,price_protocol";
 pub const CONTRACT_SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,contract_id,forecast_id,primary_zone_id,resonance_zone_ids,initial_conflict_zone_ids,direction,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,outcome,entry_price,settlement_price,intent_observation_protocol,observed_aggressive_direction,intent_prediction_correct,event_direction,follow_result_r,fade_result_r,mfe_bps,mae_bps,price_protocol";
 pub const CONTRACT_ADVICE_SETTLEMENT_CSV_HEADER: &str = "schema_version,advice_version,settlement_id,contract_id,forecast_id,primary_zone_id,resonance_zone_ids,initial_conflict_zone_ids,signal_ts_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,action,recommended_direction,structural_up_probability,structural_down_probability,calibrated,event_direction,advice_correct,up_probability_squared_error,entry_price,settlement_price,price_protocol";
 pub const MONTE_CARLO_SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,window_open_price,signal_price,settlement_price,event_direction,simulation_version,seed,path_count,p_up,p_down,p_up_ci_low,p_up_ci_high,up_probability_squared_error,parameter_snapshot_json,price_protocol";
-pub const CROWD_PATH_SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,path_version,primary_direction,entry_zone_lower,entry_zone_upper,adverse_zone_lower,adverse_zone_upper,p_entry_zone_touch,p_primary_activation,p_follow_given_activation,p_absorb_reverse_given_activation,p_sweep_reverse_given_activation,p_direct_opposite_given_activation,p_reclaim_given_sweep,actual_entry_zone_touched,actual_adverse_zone_touched,reclaimed_by_settlement,terminal_relation,event_direction,window_open_price,settlement_price,price_protocol";
+pub const CROWD_PATH_SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,path_version,primary_direction,entry_zone_lower,entry_zone_upper,adverse_zone_lower,adverse_zone_upper,p_entry_zone_touch,p_primary_activation,p_follow_given_activation,p_absorb_reverse_given_activation,p_sweep_reverse_given_activation,p_direct_opposite_given_activation,p_reclaim_given_sweep,p_follow_relation,p_opposite_relation,p_flat_relation,p_unresolved_relation,p_direct_mechanism,p_absorption_mechanism,p_sweep_reclaim_mechanism,p_sweep_no_reclaim_mechanism,p_none_mechanism,p_follow_direct,p_follow_absorption,p_follow_sweep_reclaim,p_follow_sweep_no_reclaim,p_opposite_direct,p_opposite_absorption,p_opposite_sweep_reclaim,p_opposite_sweep_no_reclaim,p_flat_none,p_unresolved_none,p_follow_given_decisive_activation,p_opposite_given_decisive_activation,p_follow_direct_given_follow,p_follow_absorption_given_follow,p_follow_sweep_reclaim_given_follow,p_follow_sweep_no_reclaim_given_follow,p_opposite_direct_given_opposite,p_opposite_absorption_given_opposite,p_opposite_sweep_reclaim_given_opposite,p_opposite_sweep_no_reclaim_given_opposite,actual_entry_zone_touched,actual_adverse_zone_touched,reclaimed_by_settlement,terminal_relation,actual_settlement_relation,actual_path_mechanism,event_direction,window_open_price,settlement_price,price_protocol";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CrowdEntrySettlementPayload {
@@ -173,6 +174,10 @@ pub struct CrowdPathSettlementObservationV1 {
     pub adverse_zone_touched: bool,
     pub reclaimed_by_settlement: bool,
     pub terminal_relation: String,
+    #[serde(default)]
+    pub settlement_relation: Option<SettlementRelation>,
+    #[serde(default)]
+    pub path_mechanism: Option<PathMechanism>,
 }
 
 pub fn resolve_crowd_entry_monte_carlo_payload(
@@ -283,11 +288,39 @@ fn crowd_path_settlement_observation(
         ForecastDirection::Short if evidence.price > payload.window_open_price => "opposite",
         ForecastDirection::Long | ForecastDirection::Short => "flat",
     };
+    let (settlement_relation, path_mechanism) = if path.joint_v2.is_some() {
+        let relation = if !entry_zone_touched {
+            SettlementRelation::Unresolved
+        } else {
+            match terminal_relation {
+                "same" => SettlementRelation::Follow,
+                "opposite" => SettlementRelation::Opposite,
+                _ => SettlementRelation::Flat,
+            }
+        };
+        let mechanism = match relation {
+            SettlementRelation::Flat | SettlementRelation::Unresolved => PathMechanism::None,
+            SettlementRelation::Follow | SettlementRelation::Opposite
+                if adverse_zone_touched && reclaimed_by_settlement =>
+            {
+                PathMechanism::LiquiditySweepReclaim
+            }
+            SettlementRelation::Follow | SettlementRelation::Opposite if adverse_zone_touched => {
+                PathMechanism::LiquiditySweepNoReclaim
+            }
+            SettlementRelation::Follow | SettlementRelation::Opposite => PathMechanism::Direct,
+        };
+        (Some(relation), Some(mechanism))
+    } else {
+        (None, None)
+    };
     Ok(CrowdPathSettlementObservationV1 {
         entry_zone_touched,
         adverse_zone_touched,
         reclaimed_by_settlement,
         terminal_relation: terminal_relation.to_owned(),
+        settlement_relation,
+        path_mechanism,
     })
 }
 
@@ -1055,7 +1088,7 @@ fn crowd_path_settlement_fields(
         .crowd_path_observation
         .as_ref()
         .context("crowd path settlement is missing observed path")?;
-    Ok(vec![
+    let mut fields = vec![
         CROWD_PATH_SETTLEMENT_SCHEMA_VERSION.to_owned(),
         row.result_version.clone(),
         row.settlement_id.clone(),
@@ -1080,15 +1113,82 @@ fn crowd_path_settlement_fields(
         optional_f64(path.p_sweep_reverse_given_activation),
         optional_f64(path.p_direct_opposite_given_activation),
         optional_f64(path.p_reclaim_given_sweep),
+    ];
+    if let Some(joint) = &path.joint_v2 {
+        fields.extend([
+            joint.p_follow.to_string(),
+            joint.p_opposite.to_string(),
+            joint.p_flat.to_string(),
+            joint.p_unresolved.to_string(),
+            joint.p_direct.to_string(),
+            joint.p_absorption.to_string(),
+            joint.p_sweep_reclaim.to_string(),
+            joint.p_sweep_no_reclaim.to_string(),
+            joint.p_none.to_string(),
+            joint.p_follow_direct.to_string(),
+            joint.p_follow_absorption.to_string(),
+            joint.p_follow_sweep_reclaim.to_string(),
+            joint.p_follow_sweep_no_reclaim.to_string(),
+            joint.p_opposite_direct.to_string(),
+            joint.p_opposite_absorption.to_string(),
+            joint.p_opposite_sweep_reclaim.to_string(),
+            joint.p_opposite_sweep_no_reclaim.to_string(),
+            joint.p_flat_none.to_string(),
+            joint.p_unresolved_none.to_string(),
+            optional_f64(joint.p_follow_given_decisive_activation),
+            optional_f64(joint.p_opposite_given_decisive_activation),
+            optional_f64(joint.p_follow_direct_given_follow),
+            optional_f64(joint.p_follow_absorption_given_follow),
+            optional_f64(joint.p_follow_sweep_reclaim_given_follow),
+            optional_f64(joint.p_follow_sweep_no_reclaim_given_follow),
+            optional_f64(joint.p_opposite_direct_given_opposite),
+            optional_f64(joint.p_opposite_absorption_given_opposite),
+            optional_f64(joint.p_opposite_sweep_reclaim_given_opposite),
+            optional_f64(joint.p_opposite_sweep_no_reclaim_given_opposite),
+        ]);
+    } else {
+        fields.extend(std::iter::repeat_n(String::new(), 29));
+    }
+    fields.extend([
         observed.entry_zone_touched.to_string(),
         observed.adverse_zone_touched.to_string(),
         observed.reclaimed_by_settlement.to_string(),
         observed.terminal_relation.clone(),
+        observed
+            .settlement_relation
+            .map(settlement_relation_label)
+            .unwrap_or_default()
+            .to_owned(),
+        observed
+            .path_mechanism
+            .map(path_mechanism_label)
+            .unwrap_or_default()
+            .to_owned(),
         row.event_direction.clone().unwrap_or_default(),
         row.window_open_price.to_string(),
         row.settlement_price.to_string(),
         row.price_protocol.clone(),
-    ])
+    ]);
+    Ok(fields)
+}
+
+const fn settlement_relation_label(relation: SettlementRelation) -> &'static str {
+    match relation {
+        SettlementRelation::Follow => "FOLLOW",
+        SettlementRelation::Opposite => "OPPOSITE",
+        SettlementRelation::Flat => "FLAT",
+        SettlementRelation::Unresolved => "UNRESOLVED",
+    }
+}
+
+const fn path_mechanism_label(mechanism: PathMechanism) -> &'static str {
+    match mechanism {
+        PathMechanism::Direct => "DIRECT",
+        PathMechanism::LiquiditySweepReclaim => "LIQUIDITY_SWEEP_RECLAIM",
+        PathMechanism::LiquiditySweepNoReclaim => "LIQUIDITY_SWEEP_NO_RECLAIM",
+        PathMechanism::Absorption => "ABSORPTION",
+        PathMechanism::None => "NONE",
+    }
 }
 
 struct CrowdEntryContractSettlementAdapter {
@@ -1396,7 +1496,9 @@ mod tests {
             },
             intensity::{INTENSITY_V2_VERSION, IntentAssessment, IntentDisposition},
             monte_carlo::{MonteCarloEstimateV1, MonteCarloParameterSnapshotV1},
-            path_monte_carlo::{CrowdPathCounts, CrowdPathOutcome},
+            path_monte_carlo::{
+                CrowdPathCounts, CrowdPathOutcome, PathMechanism, SettlementRelation,
+            },
             settlement::{
                 ADAPTER_VERSION, ADVICE_SETTLEMENT_CSV_HEADER, CROWD_PATH_SETTLEMENT_CSV_HEADER,
                 CrowdEntryMonteCarloSettlementPayload, CrowdEntryMonteCarloSettlementRuntime,
@@ -2128,6 +2230,14 @@ mod tests {
         assert!(observed.adverse_zone_touched);
         assert!(observed.reclaimed_by_settlement);
         assert_eq!(observed.terminal_relation, "opposite");
+        assert_eq!(
+            observed.settlement_relation,
+            Some(SettlementRelation::Opposite)
+        );
+        assert_eq!(
+            observed.path_mechanism,
+            Some(PathMechanism::LiquiditySweepReclaim)
+        );
     }
 
     #[test]
@@ -2192,6 +2302,38 @@ mod tests {
     }
 
     #[test]
+    fn legacy_v1_path_estimate_does_not_fabricate_two_axis_observation() {
+        let mut payload = path_payload(ForecastDirection::Long);
+        payload.monte_carlo.crowd_path.as_mut().unwrap().joint_v2 = None;
+        let evidence = SettlementEvidence {
+            settlement_id: SettlementId::new(
+                crate::config::SettlementLane::CrowdEntryForecast,
+                &payload.contract_id,
+            )
+            .unwrap(),
+            aggregate_trade_id: 12,
+            source: "binance_agg_trade".to_owned(),
+            target_ts_ms: payload.target_ts_ms,
+            actual_ts_ms: payload.target_ts_ms + 1,
+            price: 99.95,
+            lag_ms: 1,
+            timely: true,
+            aggressive_buy: Some(false),
+            high_price: Some(100.50),
+            high_ts_ms: Some(1_700_000),
+            low_price: Some(98.90),
+            low_ts_ms: Some(1_650_000),
+        };
+
+        let result = resolve_crowd_entry_monte_carlo_payload(&payload, &evidence).unwrap();
+        let observed = result.crowd_path_observation.unwrap();
+
+        assert_eq!(observed.settlement_relation, None);
+        assert_eq!(observed.path_mechanism, None);
+        assert_eq!(observed.terminal_relation, "opposite");
+    }
+
+    #[test]
     fn monte_carlo_settlement_csv_is_idempotent_across_restart() {
         let database = temp_path("mc-idempotent", "sqlite3");
         let csv = temp_path("mc-idempotent", "csv");
@@ -2253,7 +2395,9 @@ mod tests {
             Some(CROWD_PATH_SETTLEMENT_CSV_HEADER)
         );
         assert_eq!(path_contents.lines().count(), 2);
-        assert!(path_contents.contains("crowd_entry_path_mc.v1"));
+        assert!(path_contents.contains("crowd_entry_path_mc.v2"));
+        assert!(CROWD_PATH_SETTLEMENT_CSV_HEADER.contains("actual_settlement_relation"));
+        assert!(CROWD_PATH_SETTLEMENT_CSV_HEADER.contains("actual_path_mechanism"));
         let _ = fs::remove_file(database);
         let _ = fs::remove_file(csv);
         let _ = fs::remove_file(path_csv);

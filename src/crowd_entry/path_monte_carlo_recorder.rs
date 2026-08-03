@@ -15,8 +15,8 @@ use crate::{
     },
 };
 
-pub const CROWD_PATH_PROBABILITY_SCHEMA_VERSION: &str = "crowd_path_probability.v1";
-pub const CROWD_PATH_PROBABILITY_CSV_HEADER: &str = "schema_version,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,simulation_version,path_version,seed,path_count,primary_direction,entry_zone_lower,entry_zone_upper,adverse_zone_lower,adverse_zone_upper,p_entry_zone_touch,p_primary_activation,p_follow,p_absorb_reverse,p_sweep_reverse,p_direct_opposite,p_unresolved,p_follow_given_activation,p_absorb_reverse_given_activation,p_sweep_reverse_given_activation,p_direct_opposite_given_activation,p_reclaim_given_sweep,advice";
+pub const CROWD_PATH_PROBABILITY_SCHEMA_VERSION: &str = "crowd_path_probability.v2";
+pub const CROWD_PATH_PROBABILITY_CSV_HEADER: &str = "schema_version,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,simulation_version,path_version,seed,path_count,primary_direction,entry_zone_lower,entry_zone_upper,adverse_zone_lower,adverse_zone_upper,p_entry_zone_touch,p_primary_activation,p_follow,p_absorb_reverse,p_sweep_reverse,p_direct_opposite,p_unresolved,p_follow_given_activation,p_absorb_reverse_given_activation,p_sweep_reverse_given_activation,p_direct_opposite_given_activation,p_reclaim_given_sweep,p_follow_relation,p_opposite_relation,p_flat_relation,p_unresolved_relation,p_direct_mechanism,p_absorption_mechanism,p_sweep_reclaim_mechanism,p_sweep_no_reclaim_mechanism,p_none_mechanism,p_follow_direct,p_follow_absorption,p_follow_sweep_reclaim,p_follow_sweep_no_reclaim,p_opposite_direct,p_opposite_absorption,p_opposite_sweep_reclaim,p_opposite_sweep_no_reclaim,p_flat_none,p_unresolved_none,p_follow_given_decisive_activation,p_opposite_given_decisive_activation,p_follow_direct_given_follow,p_follow_absorption_given_follow,p_follow_sweep_reclaim_given_follow,p_follow_sweep_no_reclaim_given_follow,p_opposite_direct_given_opposite,p_opposite_absorption_given_opposite,p_opposite_sweep_reclaim_given_opposite,p_opposite_sweep_no_reclaim_given_opposite,advice";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CrowdPathProbabilityCsvRow {
@@ -64,6 +64,9 @@ impl CrowdPathProbabilityCsvRow {
             "unsupported crowd path version"
         );
         path.validate()?;
+        let joint = path.joint_v2.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("v2 crowd path estimate is missing joint probabilities")
+        })?;
         let advice = select_path_advice(path, advice_threshold);
         Ok(Self {
             contract_id: contract_id.to_owned(),
@@ -95,6 +98,35 @@ impl CrowdPathProbabilityCsvRow {
                 optional(path.p_sweep_reverse_given_activation),
                 optional(path.p_direct_opposite_given_activation),
                 optional(path.p_reclaim_given_sweep),
+                joint.p_follow.to_string(),
+                joint.p_opposite.to_string(),
+                joint.p_flat.to_string(),
+                joint.p_unresolved.to_string(),
+                joint.p_direct.to_string(),
+                joint.p_absorption.to_string(),
+                joint.p_sweep_reclaim.to_string(),
+                joint.p_sweep_no_reclaim.to_string(),
+                joint.p_none.to_string(),
+                joint.p_follow_direct.to_string(),
+                joint.p_follow_absorption.to_string(),
+                joint.p_follow_sweep_reclaim.to_string(),
+                joint.p_follow_sweep_no_reclaim.to_string(),
+                joint.p_opposite_direct.to_string(),
+                joint.p_opposite_absorption.to_string(),
+                joint.p_opposite_sweep_reclaim.to_string(),
+                joint.p_opposite_sweep_no_reclaim.to_string(),
+                joint.p_flat_none.to_string(),
+                joint.p_unresolved_none.to_string(),
+                optional(joint.p_follow_given_decisive_activation),
+                optional(joint.p_opposite_given_decisive_activation),
+                optional(joint.p_follow_direct_given_follow),
+                optional(joint.p_follow_absorption_given_follow),
+                optional(joint.p_follow_sweep_reclaim_given_follow),
+                optional(joint.p_follow_sweep_no_reclaim_given_follow),
+                optional(joint.p_opposite_direct_given_opposite),
+                optional(joint.p_opposite_absorption_given_opposite),
+                optional(joint.p_opposite_sweep_reclaim_given_opposite),
+                optional(joint.p_opposite_sweep_no_reclaim_given_opposite),
                 advice_label(advice).to_owned(),
             ],
         })
@@ -255,11 +287,44 @@ mod tests {
             Some(CROWD_PATH_PROBABILITY_CSV_HEADER)
         );
         assert_eq!(contents.lines().count(), 2);
-        assert!(contents.contains("crowd_entry_path_mc.v1"));
+        assert!(contents.contains("crowd_entry_path_mc.v2"));
         assert!(contents.contains("SWEEP_REVERSE"));
         assert!(CROWD_PATH_PROBABILITY_CSV_HEADER.contains("p_entry_zone_touch"));
-        assert!(CROWD_PATH_PROBABILITY_CSV_HEADER.contains("p_sweep_reverse_given_activation"));
+        assert!(CROWD_PATH_PROBABILITY_CSV_HEADER.contains("p_follow_sweep_reclaim"));
+        assert!(CROWD_PATH_PROBABILITY_CSV_HEADER.contains("p_opposite_sweep_reclaim"));
+        assert!(CROWD_PATH_PROBABILITY_CSV_HEADER.contains("p_follow_given_decisive_activation"));
         assert!(!CROWD_PATH_PROBABILITY_CSV_HEADER.contains("p_crowd_long"));
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn opening_v2_recorder_rotates_incompatible_v1_header() {
+        let path = temp_csv("rotate-v1");
+        let old_header = "schema_version,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,simulation_version,path_version,seed,path_count,primary_direction,entry_zone_lower,entry_zone_upper,adverse_zone_lower,adverse_zone_upper,p_entry_zone_touch,p_primary_activation,p_follow,p_absorb_reverse,p_sweep_reverse,p_direct_opposite,p_unresolved,p_follow_given_activation,p_absorb_reverse_given_activation,p_sweep_reverse_given_activation,p_direct_opposite_given_activation,p_reclaim_given_sweep,advice";
+        fs::write(&path, format!("{old_header}\nlegacy,row\n")).unwrap();
+
+        let recorder = CrowdPathProbabilityRecorder::open(&path).unwrap();
+        drop(recorder);
+
+        let contents = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            contents.lines().next(),
+            Some(CROWD_PATH_PROBABILITY_CSV_HEADER)
+        );
+        let stem = path.file_stem().unwrap().to_string_lossy();
+        let legacy = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|candidate| {
+                candidate.file_name().is_some_and(|name| {
+                    let name = name.to_string_lossy();
+                    name.starts_with(stem.as_ref()) && name.contains(".legacy.")
+                })
+            })
+            .expect("v1 probability CSV should be rotated");
+        assert!(fs::read_to_string(&legacy).unwrap().contains("legacy,row"));
+        fs::remove_file(path).unwrap();
+        fs::remove_file(legacy).unwrap();
     }
 }
