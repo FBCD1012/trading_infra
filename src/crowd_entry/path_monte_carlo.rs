@@ -1,0 +1,415 @@
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+
+use crate::crowd_entry::forecast::{ForecastDirection, ZoneBand};
+
+pub const CROWD_PATH_VERSION: &str = "crowd_entry_path_mc.v1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CrowdPathOutcome {
+    Follow,
+    AbsorbReverse,
+    SweepReverse,
+    DirectOpposite,
+    Unresolved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PathClassificationContext {
+    pub primary_direction: ForecastDirection,
+    pub entry_zone: ZoneBand,
+    pub absorption: f64,
+    pub opposing_depth_refill_pct: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CrowdPathTrace {
+    pub entry_zone_touched: bool,
+    pub primary_flow_activated: bool,
+    pub adverse_liquidity_touched: bool,
+    pub reclaimed_entry_zone: bool,
+    pub terminal_price: f64,
+    pub window_open_price: f64,
+    pub post_activation_buy_qty: f64,
+    pub post_activation_sell_qty: f64,
+    pub max_favorable_excursion_bps: f64,
+}
+
+pub fn classify_path(
+    context: &PathClassificationContext,
+    trace: &CrowdPathTrace,
+) -> CrowdPathOutcome {
+    if !trace.entry_zone_touched || !trace.primary_flow_activated {
+        return CrowdPathOutcome::Unresolved;
+    }
+    let terminal_relation = match context.primary_direction {
+        ForecastDirection::Long => trace.terminal_price.total_cmp(&trace.window_open_price),
+        ForecastDirection::Short => trace.window_open_price.total_cmp(&trace.terminal_price),
+    };
+    if terminal_relation.is_eq() {
+        return CrowdPathOutcome::Unresolved;
+    }
+    if terminal_relation.is_gt() {
+        return CrowdPathOutcome::Follow;
+    }
+    if trace.adverse_liquidity_touched {
+        return CrowdPathOutcome::SweepReverse;
+    }
+
+    let gross_flow = trace.post_activation_buy_qty + trace.post_activation_sell_qty;
+    let signed_flow = trace.post_activation_buy_qty - trace.post_activation_sell_qty;
+    let flow_dominance = gross_flow > 0.0
+        && match context.primary_direction {
+            ForecastDirection::Long => signed_flow / gross_flow >= 0.05,
+            ForecastDirection::Short => -signed_flow / gross_flow >= 0.05,
+        };
+    let entry_half_width_bps = (context.entry_zone.upper - context.entry_zone.lower)
+        / (2.0 * context.entry_zone.center)
+        * 10_000.0;
+    let weak_favorable_excursion = trace.max_favorable_excursion_bps <= entry_half_width_bps + 1e-9;
+    let opposing_mechanism = context.absorption >= 0.50 || context.opposing_depth_refill_pct >= 5.0;
+    if flow_dominance && weak_favorable_excursion && opposing_mechanism {
+        CrowdPathOutcome::AbsorbReverse
+    } else {
+        CrowdPathOutcome::DirectOpposite
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CrowdPathEstimateV1 {
+    pub version: String,
+    pub primary_direction: ForecastDirection,
+    pub entry_zone: ZoneBand,
+    pub adverse_liquidity_zone: ZoneBand,
+    pub path_count: usize,
+    pub p_entry_zone_touch: f64,
+    pub p_primary_activation: f64,
+    pub p_follow: f64,
+    pub p_absorb_reverse: f64,
+    pub p_sweep_reverse: f64,
+    pub p_direct_opposite: f64,
+    pub p_unresolved: f64,
+    pub p_follow_given_activation: Option<f64>,
+    pub p_absorb_reverse_given_activation: Option<f64>,
+    pub p_sweep_reverse_given_activation: Option<f64>,
+    pub p_direct_opposite_given_activation: Option<f64>,
+    pub p_reclaim_given_sweep: Option<f64>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CrowdPathCounts {
+    total: usize,
+    entry_zone_touch: usize,
+    primary_activation: usize,
+    follow: usize,
+    absorb_reverse: usize,
+    sweep_reverse: usize,
+    direct_opposite: usize,
+    unresolved: usize,
+    reclaimed_sweep: usize,
+}
+
+impl CrowdPathCounts {
+    pub fn record(
+        &mut self,
+        outcome: CrowdPathOutcome,
+        entry_zone_touched: bool,
+        primary_flow_activated: bool,
+        reclaimed_entry_zone: bool,
+    ) {
+        self.total += 1;
+        self.entry_zone_touch += usize::from(entry_zone_touched);
+        self.primary_activation += usize::from(primary_flow_activated);
+        match outcome {
+            CrowdPathOutcome::Follow => self.follow += 1,
+            CrowdPathOutcome::AbsorbReverse => self.absorb_reverse += 1,
+            CrowdPathOutcome::SweepReverse => {
+                self.sweep_reverse += 1;
+                self.reclaimed_sweep += usize::from(reclaimed_entry_zone);
+            }
+            CrowdPathOutcome::DirectOpposite => self.direct_opposite += 1,
+            CrowdPathOutcome::Unresolved => self.unresolved += 1,
+        }
+    }
+
+    pub fn into_estimate(
+        self,
+        primary_direction: ForecastDirection,
+        entry_zone: ZoneBand,
+        adverse_liquidity_zone: ZoneBand,
+    ) -> Result<CrowdPathEstimateV1> {
+        ensure!(self.total > 0, "crowd path count must be positive");
+        ensure!(valid_zone(entry_zone), "invalid crowd entry zone");
+        ensure!(
+            valid_zone(adverse_liquidity_zone),
+            "invalid adverse liquidity zone"
+        );
+        let outcome_total = self.follow
+            + self.absorb_reverse
+            + self.sweep_reverse
+            + self.direct_opposite
+            + self.unresolved;
+        ensure!(
+            outcome_total == self.total,
+            "crowd path outcomes must partition paths"
+        );
+        ensure!(
+            self.primary_activation <= self.entry_zone_touch,
+            "crowd path activation exceeds zone touches"
+        );
+        let total = self.total as f64;
+        let activation = self.primary_activation;
+        let estimate = CrowdPathEstimateV1 {
+            version: CROWD_PATH_VERSION.to_owned(),
+            primary_direction,
+            entry_zone,
+            adverse_liquidity_zone,
+            path_count: self.total,
+            p_entry_zone_touch: self.entry_zone_touch as f64 / total,
+            p_primary_activation: activation as f64 / total,
+            p_follow: self.follow as f64 / total,
+            p_absorb_reverse: self.absorb_reverse as f64 / total,
+            p_sweep_reverse: self.sweep_reverse as f64 / total,
+            p_direct_opposite: self.direct_opposite as f64 / total,
+            p_unresolved: self.unresolved as f64 / total,
+            p_follow_given_activation: ratio(self.follow, activation),
+            p_absorb_reverse_given_activation: ratio(self.absorb_reverse, activation),
+            p_sweep_reverse_given_activation: ratio(self.sweep_reverse, activation),
+            p_direct_opposite_given_activation: ratio(self.direct_opposite, activation),
+            p_reclaim_given_sweep: ratio(self.reclaimed_sweep, self.sweep_reverse),
+        };
+        estimate.validate()?;
+        Ok(estimate)
+    }
+}
+
+impl CrowdPathEstimateV1 {
+    pub fn validate(&self) -> Result<()> {
+        for probability in [
+            self.p_entry_zone_touch,
+            self.p_primary_activation,
+            self.p_follow,
+            self.p_absorb_reverse,
+            self.p_sweep_reverse,
+            self.p_direct_opposite,
+            self.p_unresolved,
+        ] {
+            ensure!(
+                valid_probability(probability),
+                "invalid crowd path probability"
+            );
+        }
+        for probability in [
+            self.p_follow_given_activation,
+            self.p_absorb_reverse_given_activation,
+            self.p_sweep_reverse_given_activation,
+            self.p_direct_opposite_given_activation,
+            self.p_reclaim_given_sweep,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            ensure!(
+                valid_probability(probability),
+                "invalid conditional crowd path probability"
+            );
+        }
+        let outcome_sum = self.p_follow
+            + self.p_absorb_reverse
+            + self.p_sweep_reverse
+            + self.p_direct_opposite
+            + self.p_unresolved;
+        ensure!(
+            approx_one(outcome_sum),
+            "crowd path outcomes must sum to one"
+        );
+        let conditional = [
+            self.p_follow_given_activation,
+            self.p_absorb_reverse_given_activation,
+            self.p_sweep_reverse_given_activation,
+            self.p_direct_opposite_given_activation,
+        ];
+        if conditional.iter().any(Option::is_some) {
+            ensure!(
+                conditional.iter().all(Option::is_some),
+                "conditional crowd path probabilities must be complete"
+            );
+            ensure!(
+                approx_one(conditional.into_iter().flatten().sum()),
+                "conditional crowd path probabilities must sum to one"
+            );
+        }
+        Ok(())
+    }
+}
+
+fn ratio(numerator: usize, denominator: usize) -> Option<f64> {
+    (denominator > 0).then_some(numerator as f64 / denominator as f64)
+}
+
+fn valid_probability(value: f64) -> bool {
+    value.is_finite() && (0.0..=1.0).contains(&value)
+}
+
+fn valid_zone(zone: ZoneBand) -> bool {
+    zone.lower.is_finite()
+        && zone.center.is_finite()
+        && zone.upper.is_finite()
+        && zone.lower > 0.0
+        && zone.lower < zone.center
+        && zone.center < zone.upper
+}
+
+fn approx_one(value: f64) -> bool {
+    (value - 1.0).abs() <= 1e-9
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::crowd_entry::forecast::{ForecastDirection, ZoneBand};
+
+    use super::{
+        CrowdPathCounts, CrowdPathOutcome, CrowdPathTrace, PathClassificationContext, classify_path,
+    };
+
+    fn context(direction: ForecastDirection) -> PathClassificationContext {
+        PathClassificationContext {
+            primary_direction: direction,
+            entry_zone: ZoneBand::normalized(100.0, 10.0).unwrap(),
+            absorption: 0.80,
+            opposing_depth_refill_pct: 8.0,
+        }
+    }
+
+    fn activated_trace(terminal_price: f64) -> CrowdPathTrace {
+        CrowdPathTrace {
+            entry_zone_touched: true,
+            primary_flow_activated: true,
+            adverse_liquidity_touched: false,
+            reclaimed_entry_zone: false,
+            terminal_price,
+            window_open_price: 100.0,
+            post_activation_buy_qty: 60.0,
+            post_activation_sell_qty: 40.0,
+            max_favorable_excursion_bps: 4.0,
+        }
+    }
+
+    #[test]
+    fn long_path_classifies_follow_at_fixed_settlement() {
+        assert_eq!(
+            classify_path(&context(ForecastDirection::Long), &activated_trace(101.0)),
+            CrowdPathOutcome::Follow
+        );
+    }
+
+    #[test]
+    fn short_path_classifies_follow_at_fixed_settlement() {
+        let mut trace = activated_trace(99.0);
+        trace.post_activation_buy_qty = 40.0;
+        trace.post_activation_sell_qty = 60.0;
+        assert_eq!(
+            classify_path(&context(ForecastDirection::Short), &trace),
+            CrowdPathOutcome::Follow
+        );
+    }
+
+    #[test]
+    fn adverse_zone_touch_has_priority_over_absorption_reversal() {
+        let mut trace = activated_trace(99.0);
+        trace.adverse_liquidity_touched = true;
+        trace.reclaimed_entry_zone = true;
+        assert_eq!(
+            classify_path(&context(ForecastDirection::Long), &trace),
+            CrowdPathOutcome::SweepReverse
+        );
+    }
+
+    #[test]
+    fn opposite_settlement_without_sweep_can_be_absorption_reversal() {
+        assert_eq!(
+            classify_path(&context(ForecastDirection::Long), &activated_trace(99.0)),
+            CrowdPathOutcome::AbsorbReverse
+        );
+    }
+
+    #[test]
+    fn opposite_settlement_without_mechanism_is_direct_opposite() {
+        let mut context = context(ForecastDirection::Long);
+        context.absorption = 0.10;
+        context.opposing_depth_refill_pct = 0.0;
+        let mut trace = activated_trace(99.0);
+        trace.max_favorable_excursion_bps = 20.0;
+        assert_eq!(
+            classify_path(&context, &trace),
+            CrowdPathOutcome::DirectOpposite
+        );
+    }
+
+    #[test]
+    fn path_without_zone_touch_or_activation_is_unresolved() {
+        let mut trace = activated_trace(101.0);
+        trace.entry_zone_touched = false;
+        trace.primary_flow_activated = false;
+        assert_eq!(
+            classify_path(&context(ForecastDirection::Long), &trace),
+            CrowdPathOutcome::Unresolved
+        );
+    }
+
+    #[test]
+    fn unconditional_and_activation_conditional_probabilities_are_conserved() {
+        let mut counts = CrowdPathCounts::default();
+        counts.record(CrowdPathOutcome::Follow, true, true, false);
+        counts.record(CrowdPathOutcome::AbsorbReverse, true, true, false);
+        counts.record(CrowdPathOutcome::SweepReverse, true, true, true);
+        counts.record(CrowdPathOutcome::DirectOpposite, true, true, false);
+        counts.record(CrowdPathOutcome::Unresolved, false, false, false);
+
+        let estimate = counts
+            .into_estimate(
+                ForecastDirection::Long,
+                ZoneBand::normalized(100.0, 10.0).unwrap(),
+                ZoneBand::normalized(99.0, 10.0).unwrap(),
+            )
+            .unwrap();
+
+        assert!((estimate.p_entry_zone_touch - 0.8).abs() < 1e-12);
+        assert!((estimate.p_primary_activation - 0.8).abs() < 1e-12);
+        assert!(
+            (estimate.p_follow
+                + estimate.p_absorb_reverse
+                + estimate.p_sweep_reverse
+                + estimate.p_direct_opposite
+                + estimate.p_unresolved
+                - 1.0)
+                .abs()
+                < 1e-12
+        );
+        assert_eq!(estimate.p_follow_given_activation, Some(0.25));
+        assert_eq!(estimate.p_absorb_reverse_given_activation, Some(0.25));
+        assert_eq!(estimate.p_sweep_reverse_given_activation, Some(0.25));
+        assert_eq!(estimate.p_direct_opposite_given_activation, Some(0.25));
+        assert_eq!(estimate.p_reclaim_given_sweep, Some(1.0));
+    }
+
+    #[test]
+    fn conditional_probabilities_stay_absent_without_activation() {
+        let mut counts = CrowdPathCounts::default();
+        counts.record(CrowdPathOutcome::Unresolved, false, false, false);
+        let estimate = counts
+            .into_estimate(
+                ForecastDirection::Short,
+                ZoneBand::normalized(100.0, 10.0).unwrap(),
+                ZoneBand::normalized(101.0, 10.0).unwrap(),
+            )
+            .unwrap();
+
+        assert_eq!(estimate.p_follow_given_activation, None);
+        assert_eq!(estimate.p_absorb_reverse_given_activation, None);
+        assert_eq!(estimate.p_sweep_reverse_given_activation, None);
+        assert_eq!(estimate.p_direct_opposite_given_activation, None);
+        assert_eq!(estimate.p_reclaim_given_sweep, None);
+    }
+}
