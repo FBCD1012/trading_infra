@@ -15,6 +15,42 @@ pub enum CrowdPathOutcome {
     Unresolved,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CrowdPathContextV1 {
+    pub primary_direction: ForecastDirection,
+    pub entry_zone: ZoneBand,
+    pub adverse_liquidity_zone: ZoneBand,
+}
+
+impl CrowdPathContextV1 {
+    pub fn from_structural_zones(
+        primary_direction: ForecastDirection,
+        entry_zone: ZoneBand,
+        structural_zones: &[ZoneBand],
+    ) -> Result<Self> {
+        ensure!(valid_zone(entry_zone), "invalid crowd entry zone");
+        let adverse_liquidity_zone = match primary_direction {
+            ForecastDirection::Long => structural_zones
+                .iter()
+                .copied()
+                .filter(|zone| valid_zone(*zone) && zone.upper < entry_zone.lower)
+                .max_by(|left, right| left.center.total_cmp(&right.center)),
+            ForecastDirection::Short => structural_zones
+                .iter()
+                .copied()
+                .filter(|zone| valid_zone(*zone) && zone.lower > entry_zone.upper)
+                .min_by(|left, right| left.center.total_cmp(&right.center)),
+        }
+        .map(Ok)
+        .unwrap_or_else(|| fallback_adverse_zone(primary_direction, entry_zone))?;
+        Ok(Self {
+            primary_direction,
+            entry_zone,
+            adverse_liquidity_zone,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PathClassificationContext {
     pub primary_direction: ForecastDirection,
@@ -248,6 +284,20 @@ fn ratio(numerator: usize, denominator: usize) -> Option<f64> {
     (denominator > 0).then_some(numerator as f64 / denominator as f64)
 }
 
+fn fallback_adverse_zone(
+    primary_direction: ForecastDirection,
+    entry_zone: ZoneBand,
+) -> Result<ZoneBand> {
+    let width = entry_zone.upper - entry_zone.lower;
+    let center = match primary_direction {
+        ForecastDirection::Long => entry_zone.center - width,
+        ForecastDirection::Short => entry_zone.center + width,
+    };
+    ensure!(center > 0.0, "fallback adverse liquidity zone is invalid");
+    let half_width_bps = width / (2.0 * entry_zone.center) * 10_000.0;
+    ZoneBand::normalized(center, half_width_bps)
+}
+
 fn valid_probability(value: f64) -> bool {
     value.is_finite() && (0.0..=1.0).contains(&value)
 }
@@ -270,7 +320,8 @@ mod tests {
     use crate::crowd_entry::forecast::{ForecastDirection, ZoneBand};
 
     use super::{
-        CrowdPathCounts, CrowdPathOutcome, CrowdPathTrace, PathClassificationContext, classify_path,
+        CrowdPathContextV1, CrowdPathCounts, CrowdPathOutcome, CrowdPathTrace,
+        PathClassificationContext, classify_path,
     };
 
     fn context(direction: ForecastDirection) -> PathClassificationContext {
@@ -411,5 +462,58 @@ mod tests {
         assert_eq!(estimate.p_sweep_reverse_given_activation, None);
         assert_eq!(estimate.p_direct_opposite_given_activation, None);
         assert_eq!(estimate.p_reclaim_given_sweep, None);
+    }
+
+    #[test]
+    fn long_context_selects_nearest_non_overlapping_lower_zone() {
+        let entry = ZoneBand::normalized(100.0, 10.0).unwrap();
+        let far_lower = ZoneBand::normalized(97.0, 10.0).unwrap();
+        let nearest_lower = ZoneBand::normalized(99.0, 10.0).unwrap();
+        let upper = ZoneBand::normalized(101.0, 10.0).unwrap();
+
+        let context = CrowdPathContextV1::from_structural_zones(
+            ForecastDirection::Long,
+            entry,
+            &[far_lower, upper, nearest_lower],
+        )
+        .unwrap();
+
+        assert_eq!(context.adverse_liquidity_zone, nearest_lower);
+    }
+
+    #[test]
+    fn short_context_selects_nearest_non_overlapping_upper_zone() {
+        let entry = ZoneBand::normalized(100.0, 10.0).unwrap();
+        let lower = ZoneBand::normalized(99.0, 10.0).unwrap();
+        let nearest_upper = ZoneBand::normalized(101.0, 10.0).unwrap();
+        let far_upper = ZoneBand::normalized(103.0, 10.0).unwrap();
+
+        let context = CrowdPathContextV1::from_structural_zones(
+            ForecastDirection::Short,
+            entry,
+            &[far_upper, lower, nearest_upper],
+        )
+        .unwrap();
+
+        assert_eq!(context.adverse_liquidity_zone, nearest_upper);
+    }
+
+    #[test]
+    fn missing_adverse_structure_uses_one_full_zone_width_fallback() {
+        let entry = ZoneBand::normalized(100.0, 10.0).unwrap();
+        let width = entry.upper - entry.lower;
+        let long_context =
+            CrowdPathContextV1::from_structural_zones(ForecastDirection::Long, entry, &[]).unwrap();
+        let short_context =
+            CrowdPathContextV1::from_structural_zones(ForecastDirection::Short, entry, &[])
+                .unwrap();
+
+        assert!((long_context.adverse_liquidity_zone.center - (entry.center - width)).abs() < 0.03);
+        assert!(
+            (short_context.adverse_liquidity_zone.center - (entry.center + width)).abs() < 0.03
+        );
+        let bucket_tolerance = entry.center * 1e-5;
+        assert!(long_context.adverse_liquidity_zone.upper <= entry.lower + bucket_tolerance);
+        assert!(short_context.adverse_liquidity_zone.lower >= entry.upper - bucket_tolerance);
     }
 }
