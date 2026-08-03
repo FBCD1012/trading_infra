@@ -270,20 +270,53 @@ fn format_crowd_path_freeze_card(
         path.p_primary_activation * 100.0
     ));
     lines.push("│".to_owned());
-    lines.push(format!("│ 条件机制（分母：已激活{direction}路径）"));
-    match (
-        path.p_follow_given_activation,
-        path.p_absorb_reverse_given_activation,
-        path.p_sweep_reverse_given_activation,
-        path.p_direct_opposite_given_activation,
-    ) {
-        (Some(follow), Some(absorb), Some(sweep), Some(direct)) => {
-            lines.push(format!("│ 顺势结算       {:.1}%", follow * 100.0));
-            lines.push(format!("│ 吸收直接反向   {:.1}%", absorb * 100.0));
-            lines.push(format!("│ 扫流动性反向   {:.1}%", sweep * 100.0));
-            lines.push(format!("│ 机制不明反向   {:.1}%", direct * 100.0));
+    if let Some(joint) = &path.joint_v2 {
+        lines.push("│ 条件方向（分母：已激活且有明确结算）".to_owned());
+        match (
+            joint.p_follow_given_decisive_activation,
+            joint.p_opposite_given_decisive_activation,
+        ) {
+            (Some(follow), Some(opposite)) => lines.push(format!(
+                "│ 方向概率       顺势{:.1}% · 反向{:.1}%",
+                follow * 100.0,
+                opposite * 100.0
+            )),
+            _ => lines.push("│ 方向概率       明确结算路径不足".to_owned()),
         }
-        _ => lines.push("│ 条件路径不足   不生成占位概率".to_owned()),
+        lines.push(format!(
+            "│ 顺势路径       {}",
+            mechanism_breakdown(
+                joint.p_follow_direct_given_follow,
+                joint.p_follow_absorption_given_follow,
+                joint.p_follow_sweep_reclaim_given_follow,
+                joint.p_follow_sweep_no_reclaim_given_follow,
+            )
+        ));
+        lines.push(format!(
+            "│ 反向路径       {}",
+            mechanism_breakdown(
+                joint.p_opposite_direct_given_opposite,
+                joint.p_opposite_absorption_given_opposite,
+                joint.p_opposite_sweep_reclaim_given_opposite,
+                joint.p_opposite_sweep_no_reclaim_given_opposite,
+            )
+        ));
+    } else {
+        lines.push(format!("│ 条件机制（分母：已激活{direction}路径）"));
+        match (
+            path.p_follow_given_activation,
+            path.p_absorb_reverse_given_activation,
+            path.p_sweep_reverse_given_activation,
+            path.p_direct_opposite_given_activation,
+        ) {
+            (Some(follow), Some(absorb), Some(sweep), Some(direct)) => {
+                lines.push(format!("│ 顺势结算       {:.1}%", follow * 100.0));
+                lines.push(format!("│ 吸收直接反向   {:.1}%", absorb * 100.0));
+                lines.push(format!("│ 扫流动性反向   {:.1}%", sweep * 100.0));
+                lines.push(format!("│ 机制不明反向   {:.1}%", direct * 100.0));
+            }
+            _ => lines.push("│ 条件路径不足   不生成占位概率".to_owned()),
+        }
     }
     lines.push("│".to_owned());
     let advice = select_path_advice(path, advice_threshold);
@@ -330,6 +363,42 @@ const fn path_advice_label(advice: CrowdPathAdvice) -> &'static str {
 }
 
 fn path_advice_reason(advice: CrowdPathAdvice, path: &CrowdPathEstimateV1) -> String {
+    if let Some(joint) = &path.joint_v2 {
+        let follow = joint.p_follow_given_decisive_activation.unwrap_or_default();
+        let opposite = joint
+            .p_opposite_given_decisive_activation
+            .unwrap_or_default();
+        let sweep = joint
+            .p_opposite_sweep_reclaim_given_opposite
+            .unwrap_or_default()
+            + joint
+                .p_opposite_sweep_no_reclaim_given_opposite
+                .unwrap_or_default();
+        let absorption = joint
+            .p_opposite_absorption_given_opposite
+            .unwrap_or_default();
+        return match advice {
+            CrowdPathAdvice::Follow => format!("顺势条件概率 {:.1}%", follow * 100.0),
+            CrowdPathAdvice::AbsorbReverse => format!(
+                "反向{:.1}% · 其中吸收{:.1}%",
+                opposite * 100.0,
+                absorption * 100.0
+            ),
+            CrowdPathAdvice::SweepReverse => format!(
+                "反向{:.1}% · 其中扫流动性{:.1}%",
+                opposite * 100.0,
+                sweep * 100.0
+            ),
+            CrowdPathAdvice::Opposite => {
+                format!("反向{:.1}% · 单一机制未过阈值", opposite * 100.0)
+            }
+            CrowdPathAdvice::Observe if path.p_primary_activation < 0.50 => format!(
+                "无条件激活概率仅 {:.1}%，不足以给方向建议",
+                path.p_primary_activation * 100.0
+            ),
+            CrowdPathAdvice::Observe => "顺势与反向均未形成可执行优势".to_owned(),
+        };
+    }
     match advice {
         CrowdPathAdvice::Follow => format!(
             "顺势条件概率达到 {:.1}%",
@@ -359,6 +428,24 @@ fn path_advice_reason(advice: CrowdPathAdvice, path: &CrowdPathEstimateV1) -> St
                 "条件机制没有形成可执行优势".to_owned()
             }
         }
+    }
+}
+
+fn mechanism_breakdown(
+    direct: Option<f64>,
+    absorption: Option<f64>,
+    sweep_reclaim: Option<f64>,
+    sweep_no_reclaim: Option<f64>,
+) -> String {
+    match (direct, absorption, sweep_reclaim, sweep_no_reclaim) {
+        (Some(direct), Some(absorption), Some(reclaim), Some(no_reclaim)) => format!(
+            "直接{:.1}% · 吸收{:.1}% · 扫后收回{:.1}% · 扫未收回{:.1}%",
+            direct * 100.0,
+            absorption * 100.0,
+            reclaim * 100.0,
+            no_reclaim * 100.0,
+        ),
+        _ => "无对应方向路径".to_owned(),
     }
 }
 
@@ -645,24 +732,53 @@ pub fn format_crowd_path_settlement_card(
             "结算前未收回"
         ),
     ));
-    lines.push(format!(
-        "│ 冻结散户方向   {direction} · 实际{}",
-        terminal_relation_label(&observed.terminal_relation)
-    ));
-    match (
-        path.p_follow_given_activation,
-        path.p_absorb_reverse_given_activation,
-        path.p_sweep_reverse_given_activation,
-        path.p_direct_opposite_given_activation,
-    ) {
-        (Some(follow), Some(absorb), Some(sweep), Some(direct)) => lines.push(format!(
-            "│ 冻结机制概率   顺势{:.1}% · 吸收直反{:.1}% · 扫区反向{:.1}% · 不明反向{:.1}%",
-            follow * 100.0,
-            absorb * 100.0,
-            sweep * 100.0,
-            direct * 100.0,
-        )),
-        _ => lines.push("│ 冻结机制概率   条件路径不足".to_owned()),
+    lines.push(format!("│ 冻结散户方向   {direction}"));
+    if let (Some(relation), Some(mechanism)) =
+        (observed.settlement_relation, observed.path_mechanism)
+    {
+        lines.push(format!(
+            "│ 二维结算       {} × {}",
+            settlement_relation_cn(relation),
+            path_mechanism_cn(mechanism)
+        ));
+    } else {
+        lines.push(format!(
+            "│ 实际相对方向   {} · v1路径无二维机制",
+            terminal_relation_label(&observed.terminal_relation)
+        ));
+    }
+    if let Some(joint) = &path.joint_v2 {
+        match (
+            joint.p_follow_given_decisive_activation,
+            joint.p_opposite_given_decisive_activation,
+        ) {
+            (Some(follow), Some(opposite)) => lines.push(format!(
+                "│ 冻结方向概率   顺势{:.1}% · 反向{:.1}%",
+                follow * 100.0,
+                opposite * 100.0
+            )),
+            _ => lines.push("│ 冻结方向概率   明确结算路径不足".to_owned()),
+        }
+        lines.push(format!(
+            "│ 冻结顺势路径   {}",
+            mechanism_breakdown(
+                joint.p_follow_direct_given_follow,
+                joint.p_follow_absorption_given_follow,
+                joint.p_follow_sweep_reclaim_given_follow,
+                joint.p_follow_sweep_no_reclaim_given_follow,
+            )
+        ));
+        lines.push(format!(
+            "│ 冻结反向路径   {}",
+            mechanism_breakdown(
+                joint.p_opposite_direct_given_opposite,
+                joint.p_opposite_absorption_given_opposite,
+                joint.p_opposite_sweep_reclaim_given_opposite,
+                joint.p_opposite_sweep_no_reclaim_given_opposite,
+            )
+        ));
+    } else {
+        lines.push("│ 冻结机制概率   v1路径无二维概率".to_owned());
     }
     let advice = select_path_advice(path, advice_threshold);
     lines.push(format!("│ 冻结建议       {}", path_advice_label(advice)));
@@ -685,6 +801,31 @@ fn terminal_relation_label(relation: &str) -> &'static str {
         "opposite" => "反向",
         "flat" => "持平",
         _ => "不可用",
+    }
+}
+
+const fn settlement_relation_cn(
+    relation: crate::crowd_entry::path_monte_carlo::SettlementRelation,
+) -> &'static str {
+    use crate::crowd_entry::path_monte_carlo::SettlementRelation;
+    match relation {
+        SettlementRelation::Follow => "顺势",
+        SettlementRelation::Opposite => "反向",
+        SettlementRelation::Flat => "持平",
+        SettlementRelation::Unresolved => "未解决",
+    }
+}
+
+const fn path_mechanism_cn(
+    mechanism: crate::crowd_entry::path_monte_carlo::PathMechanism,
+) -> &'static str {
+    use crate::crowd_entry::path_monte_carlo::PathMechanism;
+    match mechanism {
+        PathMechanism::Direct => "直接运行",
+        PathMechanism::LiquiditySweepReclaim => "扫后收回",
+        PathMechanism::LiquiditySweepNoReclaim => "扫未收回",
+        PathMechanism::Absorption => "吸收",
+        PathMechanism::None => "无机制",
     }
 }
 
@@ -1101,9 +1242,7 @@ mod tests {
         },
         monte_carlo::{MonteCarloEstimateV1, MonteCarloParameterSnapshotV1},
         path_display_state::CrowdPathDisplayEvent,
-        path_monte_carlo::{
-            CROWD_PATH_VERSION, CrowdPathCounts, CrowdPathEstimateV1, CrowdPathOutcome,
-        },
+        path_monte_carlo::{CrowdPathCounts, CrowdPathOutcome},
         settlement::{
             CrowdEntryMonteCarloSettlementPayload, contract_task_draft,
             resolve_crowd_entry_contract_payload, resolve_crowd_entry_monte_carlo_payload,
@@ -1247,26 +1386,30 @@ mod tests {
                     estimate.p_fade_given_long = Some(0.58);
                     estimate.p_follow_given_short = Some(0.55);
                     estimate.p_fade_given_short = Some(0.45);
-                    estimate.crowd_path = Some(CrowdPathEstimateV1 {
-                        version: CROWD_PATH_VERSION.to_owned(),
-                        primary_direction: ForecastDirection::Long,
-                        entry_zone: ZoneBand::normalized(100_000.0, 5.0).unwrap(),
-                        adverse_liquidity_zone: ZoneBand::normalized(99_800.0, 5.0).unwrap(),
-                        path_count: 20_000,
-                        p_entry_zone_touch: 0.82,
-                        p_primary_activation: 0.68,
-                        p_follow: 0.102,
-                        p_absorb_reverse: 0.102,
-                        p_sweep_reverse: 0.408,
-                        p_direct_opposite: 0.068,
-                        p_unresolved: 0.32,
-                        p_follow_given_activation: Some(0.15),
-                        p_absorb_reverse_given_activation: Some(0.15),
-                        p_sweep_reverse_given_activation: Some(0.60),
-                        p_direct_opposite_given_activation: Some(0.10),
-                        p_reclaim_given_sweep: Some(0.55),
-                        joint_v2: None,
-                    });
+                    let mut counts = CrowdPathCounts::default();
+                    for _ in 0..272 {
+                        counts.record(CrowdPathOutcome::Follow, true, true, false);
+                    }
+                    for _ in 0..82 {
+                        counts.record(CrowdPathOutcome::AbsorbReverse, true, true, false);
+                    }
+                    for _ in 0..245 {
+                        counts.record(CrowdPathOutcome::SweepReverse, true, true, true);
+                    }
+                    for _ in 0..81 {
+                        counts.record(CrowdPathOutcome::DirectOpposite, true, true, false);
+                    }
+                    for _ in 0..140 {
+                        counts.record(CrowdPathOutcome::Unresolved, true, false, false);
+                    }
+                    for _ in 0..180 {
+                        counts.record(CrowdPathOutcome::Unresolved, false, false, false);
+                    }
+                    estimate.crowd_path = Some(counts.into_estimate(
+                        ForecastDirection::Long,
+                        ZoneBand::normalized(100_000.0, 5.0).unwrap(),
+                        ZoneBand::normalized(99_800.0, 5.0).unwrap(),
+                    )?);
                     Ok(estimate)
                 },
             )
@@ -1416,13 +1559,12 @@ mod tests {
         assert!(card.contains("无条件概率（从当前状态出发）"));
         assert!(card.contains("触达主区       82.0%"));
         assert!(card.contains("触达并激活LONG 68.0%"));
-        assert!(card.contains("条件机制（分母：已激活LONG路径）"));
-        assert!(card.contains("顺势结算       15.0%"));
-        assert!(card.contains("吸收直接反向   15.0%"));
-        assert!(card.contains("扫流动性反向   60.0%"));
-        assert!(card.contains("机制不明反向   10.0%"));
+        assert!(card.contains("条件方向（分母：已激活且有明确结算）"));
+        assert!(card.contains("顺势40.0% · 反向60.0%"));
+        assert!(card.contains("顺势路径       直接100.0%"));
+        assert!(card.contains("反向路径       直接19.9% · 吸收20.1% · 扫后收回60.0%"));
         assert!(card.contains("人工建议       等待扫流动性后反向"));
-        assert!(card.contains("判断依据       扫流动性反向条件概率达到 60.0%"));
+        assert!(card.contains("判断依据       反向60.0% · 其中扫流动性60.0%"));
         assert!(card.contains("原始触发证据   多80/空0（分数，非概率）"));
         assert!(card.contains("结算基准       本轮开盘 99900.00"));
         assert!(card.contains("固定结算"));
@@ -1687,11 +1829,10 @@ mod tests {
         assert!(card.contains("主区已触达"));
         assert!(card.contains("不利区已触达"));
         assert!(card.contains("结算前已收回"));
-        assert!(card.contains("冻结散户方向   LONG · 实际反向"));
-        assert!(card.contains("顺势20.0%"));
-        assert!(card.contains("吸收直反10.0%"));
-        assert!(card.contains("扫区反向60.0%"));
-        assert!(card.contains("不明反向10.0%"));
+        assert!(card.contains("冻结散户方向   LONG"));
+        assert!(card.contains("二维结算       反向 × 扫后收回"));
+        assert!(card.contains("冻结方向概率   顺势20.0% · 反向80.0%"));
+        assert!(card.contains("冻结反向路径   直接12.5% · 吸收12.5% · 扫后收回75.0%"));
         assert!(card.contains("冻结建议       等待扫流动性后反向"));
         assert!(card.contains("结果核对       建议机制与可观测路径一致"));
         assert!(!card.contains("机构吸收"));

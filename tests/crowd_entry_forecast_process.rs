@@ -380,13 +380,13 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     assert!(output.contains("触达主区"), "{output}");
     assert!(output.contains("触达并激活LONG"), "{output}");
     assert!(
-        output.contains("条件机制（分母：已激活LONG路径）"),
+        output.contains("条件方向（分母：已激活且有明确结算）"),
         "{output}"
     );
-    assert!(output.contains("顺势结算"), "{output}");
-    assert!(output.contains("吸收直接反向"), "{output}");
-    assert!(output.contains("扫流动性反向"), "{output}");
-    assert!(output.contains("机制不明反向"), "{output}");
+    assert!(output.contains("顺势路径"), "{output}");
+    assert!(output.contains("反向路径"), "{output}");
+    assert!(output.contains("扫后收回"), "{output}");
+    assert!(output.contains("扫未收回"), "{output}");
     assert!(output.contains("人工建议"), "{output}");
     assert!(output.contains("判断依据"), "{output}");
     assert!(output.contains("分数，非概率"), "{output}");
@@ -410,7 +410,7 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
             .unwrap()
             .lines()
             .nth(1)
-            .is_some_and(|row| row.contains("crowd_entry_path_mc.v1"))
+            .is_some_and(|row| row.contains("crowd_entry_path_mc.v2"))
     );
     assert!(!output.contains("胜率"), "{output}");
     assert!(!output.contains("模型概率"), "{output}");
