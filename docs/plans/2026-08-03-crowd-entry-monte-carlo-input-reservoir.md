@@ -432,11 +432,11 @@ git add src/crowd_entry/runtime.rs src/crowd_entry/monte_carlo_input.rs
 git commit -m "fix: build Crowd Entry simulation from accumulated trades"
 ```
 
-### Task 5: Replace blocker spam with numeric readiness progress
+### Task 5: Show numeric readiness and simulated crowd probabilities
 
 **Files:**
 
-- Modify: `src/crowd_entry/display.rs:28-60`
+- Modify: `src/crowd_entry/display.rs:28-350`
 - Modify: `src/crowd_entry/display.rs:1219-1450`
 - Modify: `src/crowd_entry/runtime.rs`
 - Test: `src/crowd_entry/display.rs`
@@ -452,6 +452,23 @@ assert_eq!(
     "[预热] 成交 14/20 · 残差 13/19 · 主动买 8 · 主动卖 6 · 历史 7.4s · 盘口完整"
 );
 ```
+
+Require the frozen card to use the Monte Carlo crowd distribution rather than
+the raw intent scores:
+
+```rust
+let card = format_contract_card("BTCUSDT", &registered, 1_500_000, 0.57);
+assert!(card.contains(
+    "│ 散户方向概率   多21.9% / 空39.6% / 未激活38.4% · 模拟未校准"
+));
+assert!(!card.contains("原始触发证据"));
+assert!(!card.contains("分数，非概率"));
+```
+
+Add direct helper tests proving that an absent, non-finite, out-of-range, or
+non-normalized triple returns `None` and therefore cannot render a placeholder
+probability. Keep the event-contract `UP/DOWN` probability assertion on its
+separate existing line.
 
 Test a `WarmupLogGate` with these rules:
 
@@ -471,7 +488,8 @@ cargo test --lib crowd_entry::display::tests -- --nocapture
 cargo test --lib crowd_entry::runtime::tests -- --nocapture
 ```
 
-Expected: FAIL because the numeric formatter and log gate do not exist.
+Expected: FAIL because the numeric formatter and log gate do not exist and the
+frozen card still displays raw long/short scores.
 
 **Step 3: Implement progress formatting and throttling**
 
@@ -493,13 +511,44 @@ pub struct MonteCarloWarmupDisplayV1 {
 `format_monte_carlo_warmup_line` only formats this view. It must not evaluate
 readiness.
 
+Add a display-only helper:
+
+```rust
+fn crowd_direction_probability_line(
+    estimate: &MonteCarloEstimateV1,
+) -> Option<String> {
+    let long = estimate.p_crowd_long?;
+    let short = estimate.p_crowd_short?;
+    let inactive = estimate.p_inactive?;
+    let values = [long, short, inactive];
+    if values.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
+        || (values.iter().sum::<f64>() - 1.0).abs() > 1e-6
+    {
+        return None;
+    }
+    Some(format!(
+        "│ 散户方向概率   多{:.1}% / 空{:.1}% / 未激活{:.1}% · 模拟未校准",
+        long * 100.0,
+        short * 100.0,
+        inactive * 100.0,
+    ))
+}
+```
+
+In the frozen contract card, remove
+`原始触发证据 多X/空Y（分数，非概率）` and insert only the validated helper
+output. Do not normalize `long_score` and `short_score`, and do not use `p_up` or
+`p_down` for this line. Raw intent scores remain unchanged in
+`forecasts_v3.csv` and input audit data for future calibration.
+
 Replace `last_monte_carlo_blockers` and `format_not_ready_line` runtime emission
 with a gate that compares a normalized progress fingerprint and enforces a
 five-second minimum interval. Keep blockers in the audit/input data, not as
 repeated terminal prose.
 
 The frozen contract card must show retained trade count, bilateral counts,
-history span, path count, valid count, seed, UP/DOWN probability and confidence
+history span, path count, valid count, seed, the validated long/short/inactive
+crowd distribution, and the separate UP/DOWN probability and confidence
 interval. Extend its display input rather than letting display code inspect the
 reservoir.
 
@@ -513,7 +562,7 @@ Expected: PASS.
 
 ```bash
 git add src/crowd_entry/display.rs src/crowd_entry/runtime.rs
-git commit -m "fix: show stable Monte Carlo readiness progress"
+git commit -m "fix: show simulated Crowd Entry probabilities"
 ```
 
 ### Task 6: Restore frozen path tracking after restart
