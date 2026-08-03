@@ -238,12 +238,33 @@ When ready, the runtime prints one frozen card containing:
 
 - contract window and fixed target;
 - crowd direction and zones;
+- simulated crowd-direction probabilities for long, short, and inactive;
 - input sample counts and history span;
 - path count, valid count, seed, and confidence interval;
 - UP/DOWN probabilities;
 - settlement-relation and mechanism probabilities;
 - research advice and probability advantage;
 - explicit frozen/tracking status.
+
+The primary terminal must not relabel the deterministic intent scores as
+probabilities. Replace the raw score line with the existing Monte Carlo crowd
+distribution:
+
+```text
+│ 散户方向概率   多21.9% / 空39.6% / 未激活38.4% · 模拟未校准
+```
+
+The values come directly from `p_crowd_long`, `p_crowd_short`, and
+`p_inactive`. They are distinct from the event-contract `p_up` and `p_down`
+shown on a separate line. Before rendering, all three values must be finite,
+inside `[0, 1]`, and sum to one within the existing probability tolerance. An
+invalid or not-ready estimate shows no placeholder probability and remains in
+numeric warm-up output.
+
+The original long/short intent scores remain in the isolated forecast and audit
+records for later empirical calibration. Removing them from the primary card is
+a display-semantic change only; it cannot alter registration, Monte Carlo
+parameters, advice, path tracking, or settlement.
 
 After freezing, only meaningful one-time path transitions are printed: first
 entry-zone touch, first adverse-zone touch, first reclaim, and settlement.
@@ -286,6 +307,9 @@ Focused tests must prove:
 - invalid, future, and expired trades are rejected or removed correctly;
 - bilateral aggressive-side and residual gates remain enforced;
 - readiness output reports actual counts;
+- the frozen card displays Monte Carlo long/short/inactive crowd probabilities
+  and never labels raw intent scores as probabilities;
+- crowd probabilities are suppressed when absent, invalid, or not normalized;
 - 20,000 paths run exactly once per contract;
 - simultaneous candidates retain primary, resonance, and conflict zones;
 - later signal reversal cannot replace the frozen estimate;
