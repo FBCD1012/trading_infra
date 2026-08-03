@@ -155,6 +155,7 @@ pub struct CrowdEntryOutputLayout {
     pub paths_csv: PathBuf,
     pub settlements_csv: PathBuf,
     pub advice_settlements_csv: PathBuf,
+    pub monte_carlo_input_snapshots_csv: PathBuf,
     pub monte_carlo_probabilities_csv: PathBuf,
     pub monte_carlo_settlements_csv: PathBuf,
     pub crowd_path_probabilities_csv: PathBuf,
@@ -175,6 +176,7 @@ impl CrowdEntryOutputLayout {
             paths_csv: output_dir.join("paths_v2.csv"),
             settlements_csv: output_dir.join("settlements_v3.csv"),
             advice_settlements_csv: output_dir.join("advice_settlements_v3.csv"),
+            monte_carlo_input_snapshots_csv: output_dir.join("monte_carlo_input_snapshots_v1.csv"),
             monte_carlo_probabilities_csv: output_dir.join("monte_carlo_probabilities_v1.csv"),
             monte_carlo_settlements_csv: output_dir.join("monte_carlo_settlements_v1.csv"),
             crowd_path_probabilities_csv: output_dir.join("crowd_path_probabilities_v1.csv"),
@@ -188,6 +190,7 @@ impl CrowdEntryOutputLayout {
             &layout.paths_csv,
             &layout.settlements_csv,
             &layout.advice_settlements_csv,
+            &layout.monte_carlo_input_snapshots_csv,
             &layout.monte_carlo_probabilities_csv,
             &layout.monte_carlo_settlements_csv,
             &layout.crowd_path_probabilities_csv,
@@ -361,6 +364,10 @@ mod tests {
         assert_eq!(
             layout.monte_carlo_probabilities_csv,
             output.join("monte_carlo_probabilities_v1.csv")
+        );
+        assert_eq!(
+            layout.monte_carlo_input_snapshots_csv,
+            output.join("monte_carlo_input_snapshots_v1.csv")
         );
         assert_eq!(
             layout.monte_carlo_settlements_csv,

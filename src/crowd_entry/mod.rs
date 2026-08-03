@@ -10,6 +10,7 @@ pub mod contract_recorder;
 pub mod display;
 pub mod features;
 pub mod forecast;
+pub mod input_audit_recorder;
 pub mod intensity;
 pub mod monte_carlo;
 pub mod monte_carlo_input;
