@@ -373,9 +373,21 @@ fn format_crowd_path_freeze_card(
             diagnostics.history_span_ms as f64 / 1_000.0,
         ));
     }
+    if let Some(probabilities) = ready_probabilities(estimate) {
+        lines.push(format!(
+            "│ 合约概率       UP {:.1}% / DOWN {:.1}%",
+            probabilities.up * 100.0,
+            probabilities.down * 100.0,
+        ));
+        lines.push(format!(
+            "│ 置信区间       UP {:.1}%–{:.1}%",
+            probabilities.ci_low * 100.0,
+            probabilities.ci_high * 100.0,
+        ));
+    }
     lines.push(format!(
-        "│ 模拟说明       蒙特卡洛 {} 路径 · 未校准",
-        path.path_count
+        "│ 模拟说明       蒙特卡洛 {} 路径 · 有效{} · seed={} · 未校准",
+        estimate.path_count, estimate.valid_path_count, estimate.seed,
     ));
     lines.push(format!(
         "│ 结算基准       本轮开盘 {:.2}",
@@ -1651,13 +1663,15 @@ mod tests {
         assert!(card.contains("判断依据       反向60.0% · 其中扫流动性60.0%"));
         assert!(card.contains("散户方向概率   多70.0% / 空20.0% / 未激活10.0% · 模拟未校准"));
         assert!(card.contains("输入样本       成交24 · 买13/卖11 · 历史18.4s"));
+        assert!(card.contains("合约概率       UP 63.0% / DOWN 37.0%"));
+        assert!(card.contains("置信区间       UP 60.0%–66.0%"));
+        assert!(card.contains("模拟说明       蒙特卡洛 20000 路径 · 有效20000 · seed=77 · 未校准"));
         assert!(!card.contains("原始触发证据"));
         assert!(!card.contains("分数，非概率"));
         assert!(card.contains("结算基准       本轮开盘 99900.00"));
         assert!(card.contains("固定结算"));
         assert!(!card.contains("散户激活"));
         assert!(!card.contains("开仓方向"));
-        assert!(!card.contains("合约概率"));
         assert_eq!(card.matches("┌─").count(), 1);
     }
 
