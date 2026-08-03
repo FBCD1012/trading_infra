@@ -143,19 +143,19 @@ impl ProbabilityRuntimeController {
             opposite_event_id: None,
         };
 
-        if let (LifecycleStateV1::Candidate(candidate), Some(previous)) =
-            (self.lifecycle.state(), self.candidate_snapshot.as_ref())
+        if let Some((episode_id, original_direction, previous_probabilities)) =
+            self.opposite_reference()
         {
             let (previous_opposite_probability, opposite_probability, original_probability) =
                 crowd_side_probabilities(
-                    candidate.crowd_direction,
-                    previous.observation.crowd_probabilities,
+                    original_direction,
+                    previous_probabilities,
                     crowd_probabilities,
                 );
             let raw = input.raw_opposite_evidence;
             if let Some(event) = self.opposite_detector.observe(
-                &candidate.candidate_id,
-                candidate.crowd_direction,
+                &episode_id,
+                original_direction,
                 OppositeEvidenceV1 {
                     observed_at_ms: input.observed_at_ms,
                     previous_opposite_probability,
@@ -217,9 +217,18 @@ impl ProbabilityRuntimeController {
             | LifecycleUpdate::CandidateUpdated(candidate) => {
                 self.candidate_snapshot = Some(snapshot(candidate, input));
             }
-            LifecycleUpdate::FormalReleased(_)
-            | LifecycleUpdate::CandidateCancelled { .. }
-            | LifecycleUpdate::Settled(_) => self.candidate_snapshot = None,
+            LifecycleUpdate::FormalReleased(_) => {
+                self.candidate_snapshot = Some(CandidateSimulationSnapshotV1 {
+                    input: input.monte_carlo_input.clone(),
+                    path_context: input.path_context,
+                    observation: probability_observation(input).ok().unwrap_or_else(|| {
+                        unreachable!("formal release requires a ready probability observation")
+                    }),
+                });
+            }
+            LifecycleUpdate::CandidateCancelled { .. } | LifecycleUpdate::Settled(_) => {
+                self.candidate_snapshot = None
+            }
             LifecycleUpdate::None
             | LifecycleUpdate::ConflictReviewRequested(_)
             | LifecycleUpdate::DataHeld
@@ -227,6 +236,61 @@ impl ProbabilityRuntimeController {
             | LifecycleUpdate::PathEvent(_) => {}
         }
     }
+
+    fn opposite_reference(&self) -> Option<(String, ForecastDirection, CrowdProbabilitiesV1)> {
+        match self.lifecycle.state() {
+            LifecycleStateV1::Candidate(candidate) => Some((
+                candidate.candidate_id.clone(),
+                candidate.crowd_direction,
+                self.candidate_snapshot
+                    .as_ref()
+                    .map_or(candidate.latest.crowd_probabilities, |snapshot| {
+                        snapshot.observation.crowd_probabilities
+                    }),
+            )),
+            LifecycleStateV1::FormalFrozen(signal) => Some((
+                signal.signal_id.clone(),
+                signal.crowd_direction,
+                self.candidate_snapshot
+                    .as_ref()
+                    .map_or(signal.probabilities.crowd_probabilities, |snapshot| {
+                        snapshot.observation.crowd_probabilities
+                    }),
+            )),
+            LifecycleStateV1::Idle
+            | LifecycleStateV1::ConflictReview(_)
+            | LifecycleStateV1::DataHold(_)
+            | LifecycleStateV1::Cancelled(_)
+            | LifecycleStateV1::Settled(_) => None,
+        }
+    }
+}
+
+fn probability_observation(
+    input: &ProbabilityRuntimeInputV1,
+) -> anyhow::Result<ProbabilityObservationV1> {
+    Ok(ProbabilityObservationV1 {
+        observation_id: input.observation_id.clone(),
+        observed_at_ms: input.observed_at_ms,
+        entry_price: input.entry_price,
+        crowd_probabilities: CrowdProbabilitiesV1::from_monte_carlo(&input.estimate)?,
+        p_up: required(input.estimate.p_up, "p_up")?,
+        p_down: required(input.estimate.p_down, "p_down")?,
+        p_up_conservative: required(input.estimate.p_up_conservative, "p_up_conservative")?,
+        p_down_conservative: required(input.estimate.p_down_conservative, "p_down_conservative")?,
+        p_up_batch_agreement: required(
+            input.estimate.p_up_batch_agreement,
+            "p_up_batch_agreement",
+        )?,
+        p_down_batch_agreement: required(
+            input.estimate.p_down_batch_agreement,
+            "p_down_batch_agreement",
+        )?,
+        market_transmission: input.market_transmission,
+        data_ready: true,
+        structure_valid: input.structure_valid,
+        opposite_event_id: None,
+    })
 }
 
 fn snapshot(
@@ -362,6 +426,31 @@ mod tests {
             restored.lifecycle().formal_signal(),
             controller.lifecycle().formal_signal()
         );
+    }
+
+    #[test]
+    fn frozen_signal_emits_path_conflict_only_for_material_opposite_event() {
+        let mut controller = ProbabilityRuntimeController::new(config()).unwrap();
+        controller
+            .observe(runtime_input(1_000, estimate(0.64, 0.24, 0.12, 0.59)))
+            .unwrap();
+        let quiet = controller
+            .observe(runtime_input(2_000, estimate(0.48, 0.42, 0.10, 0.51)))
+            .unwrap();
+        assert!(matches!(
+            quiet,
+            RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::None)
+        ));
+
+        let mut opposite = runtime_input(3_000, estimate(0.22, 0.68, 0.10, 0.41));
+        opposite.raw_opposite_evidence.aggressive_flow_reversed = true;
+        opposite.raw_opposite_evidence.cvd_reversed_or_collapsed = true;
+        let event = controller.observe(opposite).unwrap();
+
+        assert!(matches!(
+            event,
+            RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::PathEvent(_))
+        ));
     }
 
     fn config() -> ProbabilityRuntimeConfigV1 {

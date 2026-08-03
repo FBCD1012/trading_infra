@@ -67,8 +67,9 @@ pub struct CrowdEntrySettlementPayload {
     pub window_start_ms: i64,
     pub target_ts_ms: i64,
     pub entry_price: f64,
-    pub long_score: u8,
-    pub short_score: u8,
+    pub p_crowd_long: f64,
+    pub p_crowd_short: f64,
+    pub p_crowd_inactive: f64,
     #[serde(default)]
     pub advice: Option<StructuralAdviceV1>,
 }
@@ -115,8 +116,9 @@ pub struct CrowdEntryContractSettlementPayload {
     pub window_start_ms: i64,
     pub target_ts_ms: i64,
     pub entry_price: f64,
-    pub long_score: u8,
-    pub short_score: u8,
+    pub p_crowd_long: f64,
+    pub p_crowd_short: f64,
+    pub p_crowd_inactive: f64,
     pub primary_zone_id: String,
     pub resonance_zone_ids: Vec<String>,
     pub initial_conflict_zone_ids: Vec<String>,
@@ -446,8 +448,9 @@ pub fn task_draft(
         window_start_ms: registered.draft.window_start_ms,
         target_ts_ms: registered.draft.target_ts_ms,
         entry_price: registered.draft.entry_price,
-        long_score: registered.draft.scores.long,
-        short_score: registered.draft.scores.short,
+        p_crowd_long: registered.draft.crowd_probabilities.p_long,
+        p_crowd_short: registered.draft.crowd_probabilities.p_short,
+        p_crowd_inactive: registered.draft.crowd_probabilities.p_inactive,
         advice: advice.cloned(),
     };
     Ok(SettlementTaskDraft {
@@ -496,8 +499,9 @@ pub fn contract_task_draft(
         window_start_ms: registered.window_start_ms,
         target_ts_ms: registered.target_ts_ms,
         entry_price: registered.entry_price,
-        long_score: registered.primary.assessment.scores.long,
-        short_score: registered.primary.assessment.scores.short,
+        p_crowd_long: registered.primary.draft.crowd_probabilities.p_long,
+        p_crowd_short: registered.primary.draft.crowd_probabilities.p_short,
+        p_crowd_inactive: registered.primary.draft.crowd_probabilities.p_inactive,
         primary_zone_id: registered.primary.draft.zone_id.as_str().to_owned(),
         resonance_zone_ids: registered
             .resonance
@@ -626,8 +630,9 @@ pub fn resolve_crowd_entry_contract_payload(
         window_start_ms: payload.window_start_ms,
         target_ts_ms: payload.target_ts_ms,
         entry_price: payload.entry_price,
-        long_score: payload.long_score,
-        short_score: payload.short_score,
+        p_crowd_long: payload.p_crowd_long,
+        p_crowd_short: payload.p_crowd_short,
+        p_crowd_inactive: payload.p_crowd_inactive,
         advice: Some(payload.advice.clone()),
     };
     let mut base =
@@ -1549,20 +1554,20 @@ mod tests {
         crowd_entry::{
             advice::{AdviceAction, EventContractDirection, StructuralAdviceV1},
             contract::{
-                ContractBook, ContractBookUpdate, ContractCandidate, ContractCandidateBatch,
-                RegisteredContract,
+                CandidateEligibilityV1, ContractBook, ContractBookUpdate, ContractCandidate,
+                ContractCandidateBatch, RegisteredContract,
             },
             features::ZoneFeaturesV1,
             forecast::{
-                ForecastDirection, ForecastDraft, ForecastId, ForecastState, IntentScores,
-                RegisteredForecast, ZoneBand, ZoneId, ZoneSource,
+                ForecastDirection, ForecastDraft, ForecastId, ForecastState, RegisteredForecast,
+                ZoneBand, ZoneId, ZoneSource,
             },
             horizon::SIGNAL_RELATIVE_HORIZON_PROTOCOL,
-            intensity::{INTENSITY_V2_VERSION, IntentAssessment, IntentDisposition},
             monte_carlo::{MonteCarloEstimateV1, MonteCarloParameterSnapshotV1},
             path_monte_carlo::{
                 CrowdPathCounts, CrowdPathOutcome, PathMechanism, SettlementRelation,
             },
+            probability::CrowdProbabilitiesV1,
             settlement::{
                 ADAPTER_VERSION, ADVICE_SETTLEMENT_CSV_HEADER, CROWD_PATH_SETTLEMENT_CSV_HEADER,
                 CrowdEntryMonteCarloSettlementPayload, CrowdEntryMonteCarloSettlementRuntime,
@@ -1608,17 +1613,9 @@ mod tests {
             zone,
             sources: vec![ZoneSource::Round],
             direction,
-            scores: IntentScores {
-                long: if direction == ForecastDirection::Long {
-                    82
-                } else {
-                    20
-                },
-                short: if direction == ForecastDirection::Short {
-                    82
-                } else {
-                    20
-                },
+            crowd_probabilities: match direction {
+                ForecastDirection::Long => CrowdProbabilitiesV1::new(0.7, 0.2, 0.1).unwrap(),
+                ForecastDirection::Short => CrowdProbabilitiesV1::new(0.2, 0.7, 0.1).unwrap(),
             },
             signal_ts_ms,
             window_start_ms,
@@ -1638,7 +1635,7 @@ mod tests {
         let window_start_ms = signal_ts_ms;
         let zone = ZoneBand::normalized(center, 5.0).unwrap();
         let zone_id = ZoneId::new(window_start_ms, zone, ZoneSource::Round).unwrap();
-        let scores = IntentScores { long: 80, short: 0 };
+        let probabilities = CrowdProbabilitiesV1::new(0.8, 0.1, 0.1).unwrap();
         ContractCandidate {
             draft: ForecastDraft {
                 forecast_id: ForecastId::new(&zone_id, ForecastDirection::Long),
@@ -1646,18 +1643,13 @@ mod tests {
                 zone,
                 sources: vec![ZoneSource::Round],
                 direction: ForecastDirection::Long,
-                scores,
+                crowd_probabilities: probabilities,
                 signal_ts_ms,
                 window_start_ms,
                 target_ts_ms: signal_ts_ms + 600_000,
                 entry_price: 100_000.0,
             },
-            assessment: IntentAssessment {
-                intensity_version: INTENSITY_V2_VERSION.to_owned(),
-                disposition: IntentDisposition::Long,
-                scores,
-                long_contributions: Vec::new(),
-                short_contributions: Vec::new(),
+            eligibility: CandidateEligibilityV1 {
                 blockers: Vec::new(),
                 registration_eligible: true,
             },
@@ -1691,7 +1683,24 @@ mod tests {
             contract_candidate(100_000.0),
         ])
         .unwrap();
-        let updates = book.observe_batch(batch).unwrap();
+        let updates = book
+            .observe_batch_with_monte_carlo(batch, |_| {
+                MonteCarloEstimateV1::ready(
+                    1,
+                    1_000,
+                    100_000.0,
+                    100_000.0,
+                    0.72,
+                    0.18,
+                    0.10,
+                    0.61,
+                    0.39,
+                    0.58,
+                    0.64,
+                    MonteCarloParameterSnapshotV1::default(),
+                )
+            })
+            .unwrap();
         let ContractBookUpdate::Registered(contract) = updates.into_iter().next().unwrap() else {
             panic!("expected contract registration");
         };

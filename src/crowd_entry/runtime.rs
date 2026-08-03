@@ -9,7 +9,10 @@ use crate::{
     crowd_entry::{
         client::CrowdEntryLiquidityClient,
         conflict_review::{ConflictDecisionConfigV1, OppositeEpisodeConfigV1},
-        contract::{ContractBook, ContractBookUpdate, ContractCandidate, ContractCandidateBatch},
+        contract::{
+            CandidateEligibilityV1, ContractBook, ContractBookUpdate, ContractCandidate,
+            ContractCandidateBatch, ProbabilityRegistrationV1,
+        },
         contract_recorder::{ContractForecastCsvRow, ContractForecastRecorder},
         display::{
             MonteCarloWarmupDisplayV1, format_contract_card_with_input,
@@ -25,10 +28,10 @@ use crate::{
         forecast::{ForecastDirection, ForecastDraft, ForecastId, ZoneBand, ZoneId},
         horizon::SignalHorizonV1,
         input_audit_recorder::{MonteCarloInputAuditCsvRow, MonteCarloInputAuditRecorder},
-        intensity::{IntentAssessment, IntentDisposition, score_crowd_intent_v2},
         journal::{EventJournal, RuntimeStateStore, VersionedJournalEventV1},
         monte_carlo::{
-            MonteCarloEstimateV1, MonteCarloSimulationConfig, simulate_order_flow_with_path,
+            MonteCarloEstimateV1, MonteCarloSimulationConfig, simulate_order_flow,
+            simulate_order_flow_with_path,
         },
         monte_carlo_input::{
             MonteCarloInputObservationV1, MonteCarloTradeV1, build_monte_carlo_input,
@@ -40,6 +43,7 @@ use crate::{
         path_monte_carlo::CrowdPathContextV1,
         path_monte_carlo_recorder::{CrowdPathProbabilityCsvRow, CrowdPathProbabilityRecorder},
         path_recorder::{PathCsvRow, PathRecorder, PathRole},
+        probability::CrowdProbabilitiesV1,
         recorder::CrowdEntryOutputLayout,
         runtime_probability::{
             ProbabilityRuntimeConfigV1, ProbabilityRuntimeController, ProbabilityRuntimeInputV1,
@@ -551,25 +555,24 @@ impl RuntimeState {
                 (self.config.crowd_entry_forecast.oi_stale_after_secs as i64).saturating_mul(1_000),
                 self.config.crowd_entry_forecast.max_snapshot_age_ms,
             )?;
-            let assessment = score_crowd_intent_v2(
-                &features,
-                self.config.crowd_entry_forecast.registration_score,
-                self.config.crowd_entry_forecast.conflict_score_gap,
-            );
+            let eligibility = CandidateEligibilityV1::from_features(&features);
             let source = candidate
                 .sources
                 .first()
                 .copied()
                 .context("candidate zone has no source")?;
             let zone_id = ZoneId::new(contract_start_ms, candidate.band, source)?;
-            let direction = leading_direction(&assessment);
+            // Candidate zones are intentionally directionless until Monte Carlo
+            // returns a valid probability distribution. This neutral value is
+            // never persisted or displayed; ContractBook replaces it at the gate.
+            let direction = ForecastDirection::Long;
             let draft = ForecastDraft {
                 forecast_id: ForecastId::new(&zone_id, direction),
                 zone_id,
                 zone: candidate.band,
                 sources: candidate.sources,
                 direction,
-                scores: assessment.scores,
+                crowd_probabilities: CrowdProbabilitiesV1::new(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)?,
                 signal_ts_ms,
                 window_start_ms: contract_start_ms,
                 target_ts_ms,
@@ -577,7 +580,7 @@ impl RuntimeState {
             };
             contract_candidates.push(ContractCandidate {
                 draft,
-                assessment,
+                eligibility,
                 features,
             });
         }
@@ -603,11 +606,21 @@ impl RuntimeState {
         let runtime_state_store = &self.runtime_state_store;
         let updates = self
             .contracts
-            .observe_batch_with_registration_gate(batch, |primary| {
+            .observe_batch_with_probability_gate(batch, |primary| {
                 let observation =
                     monte_carlo_observation(&snapshot, primary, reservoir_snapshot.trades.clone());
                 let input = build_monte_carlo_input(observation, min_recent_trades)?;
-                let path_context = crowd_path_context(primary, &structural_zones)?;
+                let base_estimate = simulate_order_flow(&input, monte_carlo_config)?;
+                observed_monte_carlo_blockers = Some(base_estimate.blockers.clone());
+                if base_estimate.readiness
+                    == crate::crowd_entry::monte_carlo::MonteCarloReadiness::NotReady
+                {
+                    return Ok(None);
+                }
+                let mut probability_primary = primary.clone();
+                probability_primary
+                    .apply_probabilities(CrowdProbabilitiesV1::from_monte_carlo(&base_estimate)?)?;
+                let path_context = crowd_path_context(&probability_primary, &structural_zones)?;
                 let estimate =
                     simulate_order_flow_with_path(&input, monte_carlo_config, &path_context)?;
                 observed_monte_carlo_blockers = Some(estimate.blockers.clone());
@@ -622,9 +635,15 @@ impl RuntimeState {
                     estimate: estimate.clone(),
                     monte_carlo_input: input.clone(),
                     path_context,
-                    market_transmission: probability_market_transmission(primary, &estimate),
-                    structure_valid: primary.features.inside_zone,
-                    raw_opposite_evidence: raw_opposite_evidence(probability_controller, primary),
+                    market_transmission: probability_market_transmission(
+                        &probability_primary,
+                        &estimate,
+                    ),
+                    structure_valid: probability_primary.features.inside_zone,
+                    raw_opposite_evidence: raw_opposite_evidence(
+                        probability_controller,
+                        &probability_primary,
+                    ),
                 })?;
                 record_probability_runtime_update(
                     probability_journals,
@@ -632,12 +651,27 @@ impl RuntimeState {
                     probability_controller.lifecycle().state(),
                     &runtime_update,
                 )?;
-                let formal_released = runtime_update_released_formal_signal(&runtime_update);
+                let formal_direction = runtime_update_released_formal_signal(&runtime_update)
+                    .map(|signal| signal.crowd_direction);
+                let formal_released = formal_direction.is_some();
+                let path_event = matches!(
+                    &runtime_update,
+                    RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::PathEvent(_))
+                        | RuntimeProbabilityUpdate::PairedReview {
+                            lifecycle: LifecycleUpdate::PathEvent(_),
+                            ..
+                        }
+                );
                 if formal_released {
                     frozen_input = Some(input);
                     frozen_diagnostics = Some(reservoir_snapshot.diagnostics.clone());
                 }
-                Ok(formal_released.then_some(estimate))
+                Ok(
+                    (formal_released || path_event).then_some(ProbabilityRegistrationV1 {
+                        estimate,
+                        formal_direction,
+                    }),
+                )
             })?;
         if let Some(blockers) = observed_monte_carlo_blockers {
             if blockers.is_empty() {
@@ -1034,7 +1068,22 @@ fn commit_candidate_snapshot(
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
-    contracts.observe_batch(ContractCandidateBatch::new(candidates)?)
+    contracts.observe_batch_with_monte_carlo(ContractCandidateBatch::new(candidates)?, |_| {
+        MonteCarloEstimateV1::ready(
+            1,
+            1_000,
+            100_000.0,
+            100_000.0,
+            0.72,
+            0.18,
+            0.10,
+            0.61,
+            0.39,
+            0.58,
+            0.64,
+            crate::crowd_entry::monte_carlo::MonteCarloParameterSnapshotV1::default(),
+        )
+    })
 }
 
 fn feature_observations(
@@ -1076,19 +1125,6 @@ fn feature_observations(
         depth,
         previous_oi,
         latest_oi,
-    }
-}
-
-fn leading_direction(assessment: &IntentAssessment) -> ForecastDirection {
-    match assessment.disposition {
-        IntentDisposition::Short => ForecastDirection::Short,
-        IntentDisposition::Long | IntentDisposition::Conflict | IntentDisposition::None => {
-            if assessment.scores.short > assessment.scores.long {
-                ForecastDirection::Short
-            } else {
-                ForecastDirection::Long
-            }
-        }
     }
 }
 
@@ -1249,16 +1285,18 @@ fn raw_opposite_evidence(
     }
 }
 
-fn runtime_update_released_formal_signal(update: &RuntimeProbabilityUpdate) -> bool {
+fn runtime_update_released_formal_signal(
+    update: &RuntimeProbabilityUpdate,
+) -> Option<&crate::crowd_entry::signal_lifecycle::FormalSignalV1> {
     match update {
-        RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::FormalReleased(_))
+        RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::FormalReleased(signal))
         | RuntimeProbabilityUpdate::PairedReview {
-            lifecycle: LifecycleUpdate::FormalReleased(_),
+            lifecycle: LifecycleUpdate::FormalReleased(signal),
             ..
-        } => true,
+        } => Some(signal),
         RuntimeProbabilityUpdate::NotReady(_)
         | RuntimeProbabilityUpdate::Lifecycle(_)
-        | RuntimeProbabilityUpdate::PairedReview { .. } => false,
+        | RuntimeProbabilityUpdate::PairedReview { .. } => None,
     }
 }
 
@@ -1363,18 +1401,18 @@ mod tests {
     use crate::{
         crowd_entry::{
             contract::{
-                ContractBook, ContractBookUpdate, ContractCandidate, ContractCandidateBatch,
+                CandidateEligibilityV1, ContractBook, ContractBookUpdate, ContractCandidate,
+                ContractCandidateBatch,
             },
             features::ZoneFeaturesV1,
             forecast::{
-                ForecastDirection, ForecastDraft, ForecastId, IntentScores, ZoneBand, ZoneId,
-                ZoneSource,
+                ForecastDirection, ForecastDraft, ForecastId, ZoneBand, ZoneId, ZoneSource,
             },
-            intensity::{INTENSITY_V2_VERSION, IntentAssessment, IntentDisposition},
             monte_carlo::{MonteCarloEstimateV1, MonteCarloParameterSnapshotV1},
             monte_carlo_input::{MonteCarloInputObservationV1, build_monte_carlo_input},
             path_display_state::{CrowdPathDisplayBook, PathDisplayObservationV1},
             path_monte_carlo::{CrowdPathCounts, CrowdPathOutcome},
+            probability::CrowdProbabilitiesV1,
             settlement::CrowdEntryMonteCarloSettlementPayload,
             trade_reservoir::TradeReservoir,
         },
@@ -1527,7 +1565,7 @@ mod tests {
     fn candidate(center: f64) -> ContractCandidate {
         let zone = ZoneBand::normalized(center, 5.0).unwrap();
         let zone_id = ZoneId::new(1_500_000, zone, ZoneSource::Round).unwrap();
-        let scores = IntentScores { long: 80, short: 0 };
+        let probabilities = CrowdProbabilitiesV1::new(0.8, 0.1, 0.1).unwrap();
         ContractCandidate {
             draft: ForecastDraft {
                 forecast_id: ForecastId::new(&zone_id, ForecastDirection::Long),
@@ -1535,18 +1573,13 @@ mod tests {
                 zone,
                 sources: vec![ZoneSource::Round],
                 direction: ForecastDirection::Long,
-                scores,
+                crowd_probabilities: probabilities,
                 signal_ts_ms: 1_500_000,
                 window_start_ms: 1_500_000,
                 target_ts_ms: 2_100_000,
                 entry_price: 100_000.0,
             },
-            assessment: IntentAssessment {
-                intensity_version: INTENSITY_V2_VERSION.to_owned(),
-                disposition: IntentDisposition::Long,
-                scores,
-                long_contributions: Vec::new(),
-                short_contributions: Vec::new(),
+            eligibility: CandidateEligibilityV1 {
                 blockers: Vec::new(),
                 registration_eligible: true,
             },
