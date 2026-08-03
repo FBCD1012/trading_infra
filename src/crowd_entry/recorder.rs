@@ -161,6 +161,12 @@ pub struct CrowdEntryOutputLayout {
     pub crowd_path_probabilities_csv: PathBuf,
     pub crowd_path_settlements_csv: PathBuf,
     pub settlement_database: PathBuf,
+    pub candidate_events_jsonl: PathBuf,
+    pub probability_paths_jsonl: PathBuf,
+    pub formal_signals_jsonl: PathBuf,
+    pub path_events_jsonl: PathBuf,
+    pub settlements_jsonl: PathBuf,
+    pub runtime_state_json: PathBuf,
 }
 
 impl CrowdEntryOutputLayout {
@@ -184,6 +190,12 @@ impl CrowdEntryOutputLayout {
             crowd_path_probabilities_csv: output_dir.join("signal_crowd_path_probabilities_v1.csv"),
             crowd_path_settlements_csv: output_dir.join("signal_crowd_path_settlements_v1.csv"),
             settlement_database: output_dir.join("signal_settlement_control_v1.sqlite3"),
+            candidate_events_jsonl: output_dir.join("candidate_events.jsonl"),
+            probability_paths_jsonl: output_dir.join("probability_paths.jsonl"),
+            formal_signals_jsonl: output_dir.join("formal_signals.jsonl"),
+            path_events_jsonl: output_dir.join("path_events.jsonl"),
+            settlements_jsonl: output_dir.join("settlements.jsonl"),
+            runtime_state_json: output_dir.join("runtime_state.json"),
         };
         let owned_paths = [
             &layout.output_dir,
@@ -198,6 +210,12 @@ impl CrowdEntryOutputLayout {
             &layout.crowd_path_probabilities_csv,
             &layout.crowd_path_settlements_csv,
             &layout.settlement_database,
+            &layout.candidate_events_jsonl,
+            &layout.probability_paths_jsonl,
+            &layout.formal_signals_jsonl,
+            &layout.path_events_jsonl,
+            &layout.settlements_jsonl,
+            &layout.runtime_state_json,
         ]
         .into_iter()
         .map(|path| normalize_path(path))

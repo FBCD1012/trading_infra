@@ -147,7 +147,7 @@ impl ContractBook {
         &mut self,
         batch: ContractCandidateBatch,
     ) -> anyhow::Result<Vec<ContractBookUpdate>> {
-        self.observe_batch_with_optional_monte_carlo(batch, |_| Ok(None))
+        self.observe_batch_with_optional_monte_carlo(batch, false, |_| Ok(None))
     }
 
     pub fn observe_batch_with_monte_carlo<F>(
@@ -158,12 +158,26 @@ impl ContractBook {
     where
         F: FnOnce(&ContractCandidate) -> anyhow::Result<MonteCarloEstimateV1>,
     {
-        self.observe_batch_with_optional_monte_carlo(batch, |primary| build(primary).map(Some))
+        self.observe_batch_with_optional_monte_carlo(batch, true, |primary| {
+            build(primary).map(Some)
+        })
+    }
+
+    pub fn observe_batch_with_registration_gate<F>(
+        &mut self,
+        batch: ContractCandidateBatch,
+        build: F,
+    ) -> anyhow::Result<Vec<ContractBookUpdate>>
+    where
+        F: FnOnce(&ContractCandidate) -> anyhow::Result<Option<MonteCarloEstimateV1>>,
+    {
+        self.observe_batch_with_optional_monte_carlo(batch, true, build)
     }
 
     fn observe_batch_with_optional_monte_carlo<F>(
         &mut self,
         batch: ContractCandidateBatch,
+        estimate_required: bool,
         build: F,
     ) -> anyhow::Result<Vec<ContractBookUpdate>>
     where
@@ -198,6 +212,9 @@ impl ContractBook {
         }
         .validate()?;
         let monte_carlo = build(&primary)?;
+        if estimate_required && monte_carlo.is_none() {
+            return Ok(Vec::new());
+        }
         if matches!(
             monte_carlo.as_ref().map(|estimate| estimate.readiness),
             Some(MonteCarloReadiness::NotReady)
@@ -813,5 +830,29 @@ mod tests {
         assert_eq!(book.registration_count(), 1);
         assert_eq!(frozen.readiness, MonteCarloReadiness::Ready);
         assert_eq!(frozen.seed, 99);
+    }
+
+    #[test]
+    fn external_probability_gate_can_wait_without_registering() {
+        let batch = ContractCandidateBatch::new(vec![candidate(
+            100_000.0,
+            100_000.0,
+            ForecastDirection::Long,
+            WINDOW_START_MS,
+            WINDOW_START_MS,
+        )])
+        .unwrap();
+        let mut book = ContractBook::default();
+
+        let waiting = book
+            .observe_batch_with_registration_gate(batch.clone(), |_| Ok(None))
+            .unwrap();
+        let released = book
+            .observe_batch_with_registration_gate(batch, |_| Ok(Some(monte_carlo(7))))
+            .unwrap();
+
+        assert!(waiting.is_empty());
+        assert_eq!(released.len(), 1);
+        assert_eq!(book.registration_count(), 1);
     }
 }

@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::crowd_entry::{
     advice::EventContractDirection,
+    conflict_review::ConflictReviewDecisionV1,
     forecast::ForecastDirection,
     horizon::SignalHorizonV1,
     probability::{CrowdProbabilitiesV1, ProbabilityDisposition},
@@ -196,6 +197,41 @@ impl SignalLifecycleEngine {
         })
     }
 
+    pub fn from_state(
+        config: SignalLifecycleConfigV1,
+        state: LifecycleStateV1,
+    ) -> anyhow::Result<Self> {
+        match &state {
+            LifecycleStateV1::Candidate(candidate) => {
+                candidate.initial.validate()?;
+                candidate.latest.validate()?;
+            }
+            LifecycleStateV1::ConflictReview(review) => {
+                review.candidate.initial.validate()?;
+                review.candidate.latest.validate()?;
+            }
+            LifecycleStateV1::DataHold(held) => {
+                held.candidate.initial.validate()?;
+                held.candidate.latest.validate()?;
+            }
+            LifecycleStateV1::FormalFrozen(signal) => {
+                signal.probabilities.validate()?;
+                SignalHorizonV1 {
+                    signal_ts_ms: signal.signal_ts_ms,
+                    target_ts_ms: signal.target_ts_ms,
+                }
+                .validate()?;
+            }
+            LifecycleStateV1::Idle
+            | LifecycleStateV1::Cancelled(_)
+            | LifecycleStateV1::Settled(_) => {}
+        }
+        Ok(Self {
+            config: config.validate()?,
+            state,
+        })
+    }
+
     pub fn state(&self) -> &LifecycleStateV1 {
         &self.state
     }
@@ -233,6 +269,48 @@ impl SignalLifecycleEngine {
                 }
             }
             LifecycleStateV1::Settled(_) => Ok(LifecycleUpdate::None),
+        }
+    }
+
+    pub fn resolve_conflict(
+        &mut self,
+        decision: ConflictReviewDecisionV1,
+        mut observation: ProbabilityObservationV1,
+    ) -> anyhow::Result<LifecycleUpdate> {
+        observation.validate()?;
+        let LifecycleStateV1::ConflictReview(review) = self.state.clone() else {
+            anyhow::bail!("no Crowd Entry conflict review is active");
+        };
+        observation.opposite_event_id = None;
+        match decision {
+            ConflictReviewDecisionV1::AcceptOriginal(direction) => {
+                self.release(review.candidate, observation, direction)
+            }
+            ConflictReviewDecisionV1::AcceptOpposite(direction) => {
+                let mut candidate = review.candidate;
+                candidate.crowd_direction = self
+                    .candidate_direction(&observation)?
+                    .ok_or_else(|| anyhow::anyhow!("opposite review has no crowd direction"))?;
+                self.release(candidate, observation, direction)
+            }
+            ConflictReviewDecisionV1::Unresolved => {
+                let mut candidate = review.candidate;
+                candidate.latest = observation;
+                self.state = LifecycleStateV1::Candidate(candidate.clone());
+                Ok(LifecycleUpdate::CandidateUpdated(candidate))
+            }
+            ConflictReviewDecisionV1::Cancel => {
+                let candidate_id = review.candidate.candidate_id;
+                let reason = "conflict_review_cancelled".to_owned();
+                self.state = LifecycleStateV1::Cancelled(CancelledCandidateV1 {
+                    candidate_id: candidate_id.clone(),
+                    reason: reason.clone(),
+                });
+                Ok(LifecycleUpdate::CandidateCancelled {
+                    candidate_id,
+                    reason,
+                })
+            }
         }
     }
 
@@ -390,8 +468,8 @@ mod tests {
         SignalLifecycleEngine,
     };
     use crate::crowd_entry::{
-        advice::EventContractDirection, forecast::ForecastDirection,
-        probability::CrowdProbabilitiesV1,
+        advice::EventContractDirection, conflict_review::ConflictReviewDecisionV1,
+        forecast::ForecastDirection, probability::CrowdProbabilitiesV1,
     };
 
     fn config() -> SignalLifecycleConfigV1 {
@@ -525,5 +603,51 @@ mod tests {
             LifecycleUpdate::PathEvent(_)
         ));
         assert_eq!(engine.formal_signal(), before.as_ref());
+    }
+
+    #[test]
+    fn accepted_opposite_review_releases_from_the_review_timestamp() {
+        let mut engine = SignalLifecycleEngine::new(config()).unwrap();
+        let mut unresolved = observation(1_000);
+        unresolved.p_up_conservative = 0.51;
+        unresolved.p_up_batch_agreement = 0.60;
+        engine.observe(unresolved.clone()).unwrap();
+        unresolved.observed_at_ms = 2_000;
+        unresolved.opposite_event_id = Some("reverse-1".to_owned());
+        engine.observe(unresolved).unwrap();
+
+        let mut reviewed = observation(3_000);
+        reviewed.crowd_probabilities = CrowdProbabilitiesV1::new(0.25, 0.65, 0.10).unwrap();
+        reviewed.p_up = 0.39;
+        reviewed.p_down = 0.61;
+        reviewed.p_up_conservative = 0.36;
+        reviewed.p_down_conservative = 0.58;
+        reviewed.p_up_batch_agreement = 0.10;
+        reviewed.p_down_batch_agreement = 0.90;
+
+        let update = engine
+            .resolve_conflict(
+                ConflictReviewDecisionV1::AcceptOpposite(EventContractDirection::Down),
+                reviewed,
+            )
+            .unwrap();
+
+        let LifecycleUpdate::FormalReleased(signal) = update else {
+            panic!("expected formal release after review");
+        };
+        assert_eq!(signal.recommended_direction, EventContractDirection::Down);
+        assert_eq!(signal.signal_ts_ms, 3_000);
+        assert_eq!(signal.target_ts_ms, 603_000);
+    }
+
+    #[test]
+    fn restored_formal_state_preserves_the_original_signal() {
+        let mut engine = SignalLifecycleEngine::new(config()).unwrap();
+        engine.observe(observation(1_000)).unwrap();
+        let frozen = engine.state().clone();
+
+        let restored = SignalLifecycleEngine::from_state(config(), frozen).unwrap();
+
+        assert_eq!(restored.formal_signal(), engine.formal_signal());
     }
 }

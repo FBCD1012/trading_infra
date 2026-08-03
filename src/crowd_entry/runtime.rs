@@ -8,6 +8,7 @@ use crate::{
     config::Config,
     crowd_entry::{
         client::CrowdEntryLiquidityClient,
+        conflict_review::{ConflictDecisionConfigV1, OppositeEpisodeConfigV1},
         contract::{ContractBook, ContractBookUpdate, ContractCandidate, ContractCandidateBatch},
         contract_recorder::{ContractForecastCsvRow, ContractForecastRecorder},
         display::{
@@ -25,7 +26,10 @@ use crate::{
         horizon::SignalHorizonV1,
         input_audit_recorder::{MonteCarloInputAuditCsvRow, MonteCarloInputAuditRecorder},
         intensity::{IntentAssessment, IntentDisposition, score_crowd_intent_v2},
-        monte_carlo::{MonteCarloSimulationConfig, simulate_order_flow_with_path},
+        journal::{EventJournal, RuntimeStateStore, VersionedJournalEventV1},
+        monte_carlo::{
+            MonteCarloEstimateV1, MonteCarloSimulationConfig, simulate_order_flow_with_path,
+        },
         monte_carlo_input::{
             MonteCarloInputObservationV1, MonteCarloTradeV1, build_monte_carlo_input,
         },
@@ -37,10 +41,15 @@ use crate::{
         path_monte_carlo_recorder::{CrowdPathProbabilityCsvRow, CrowdPathProbabilityRecorder},
         path_recorder::{PathCsvRow, PathRecorder, PathRole},
         recorder::CrowdEntryOutputLayout,
+        runtime_probability::{
+            ProbabilityRuntimeConfigV1, ProbabilityRuntimeController, ProbabilityRuntimeInputV1,
+            RawOppositeEvidenceV1, RuntimeProbabilityUpdate,
+        },
         settlement::{
             CrowdEntryMonteCarloSettlementResult, CrowdEntryMonteCarloSettlementRuntime,
             validate_signal_relative_payload,
         },
+        signal_lifecycle::{LifecycleStateV1, LifecycleUpdate, SignalLifecycleConfigV1},
         trade_reservoir::{TradeReservoir, TradeReservoirDiagnosticsV1, TradeReservoirSnapshotV1},
         zones::plan_zones,
     },
@@ -143,6 +152,17 @@ struct RuntimeState {
     warmup_log_gate: WarmupLogGate,
     previous_oi: Option<OpenInterestObservation>,
     latest_oi: Option<OpenInterestObservation>,
+    probability_controller: ProbabilityRuntimeController,
+    probability_journals: ProbabilityRuntimeJournals,
+    runtime_state_store: RuntimeStateStore,
+}
+
+struct ProbabilityRuntimeJournals {
+    candidate_events_journal: EventJournal,
+    probability_paths_journal: EventJournal,
+    formal_signals_journal: EventJournal,
+    path_events_journal: EventJournal,
+    settlements_journal: EventJournal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,7 +217,23 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         !config.crowd_entry_forecast.allow_paper && !config.crowd_entry_forecast.allow_live,
         "crowd-entry forecast is research-only; Paper/Live flags must remain false"
     );
+    config
+        .crowd_entry_forecast
+        .validate_probability_boundaries()?;
     let layout = CrowdEntryOutputLayout::resolve(&output_dir, &config)?;
+    let runtime_state_store = RuntimeStateStore::new(&layout.runtime_state_json)?;
+    let restored_lifecycle = runtime_state_store
+        .load()?
+        .unwrap_or(LifecycleStateV1::Idle);
+    let probability_controller = ProbabilityRuntimeController::from_state(
+        probability_runtime_config(&config),
+        restored_lifecycle,
+    )?;
+    let candidate_events_journal = EventJournal::open(&layout.candidate_events_jsonl)?;
+    let probability_paths_journal = EventJournal::open(&layout.probability_paths_jsonl)?;
+    let formal_signals_journal = EventJournal::open(&layout.formal_signals_jsonl)?;
+    let path_events_journal = EventJournal::open(&layout.path_events_jsonl)?;
+    let settlements_journal = EventJournal::open(&layout.settlements_jsonl)?;
     let client = CrowdEntryLiquidityClient::new(&liquidity_url)?;
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
@@ -261,6 +297,15 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         warmup_log_gate: WarmupLogGate::default(),
         previous_oi: None,
         latest_oi: None,
+        probability_controller,
+        probability_journals: ProbabilityRuntimeJournals {
+            candidate_events_journal,
+            probability_paths_journal,
+            formal_signals_journal,
+            path_events_journal,
+            settlements_journal,
+        },
+        runtime_state_store,
     };
     state.process_snapshot(bootstrap, Utc::now().timestamp_millis())?;
 
@@ -553,9 +598,12 @@ impl RuntimeState {
         let mut observed_monte_carlo_blockers = None;
         let mut frozen_input = None;
         let mut frozen_diagnostics: Option<TradeReservoirDiagnosticsV1> = None;
+        let probability_controller = &mut self.probability_controller;
+        let probability_journals = &mut self.probability_journals;
+        let runtime_state_store = &self.runtime_state_store;
         let updates = self
             .contracts
-            .observe_batch_with_monte_carlo(batch, |primary| {
+            .observe_batch_with_registration_gate(batch, |primary| {
                 let observation =
                     monte_carlo_observation(&snapshot, primary, reservoir_snapshot.trades.clone());
                 let input = build_monte_carlo_input(observation, min_recent_trades)?;
@@ -563,12 +611,33 @@ impl RuntimeState {
                 let estimate =
                     simulate_order_flow_with_path(&input, monte_carlo_config, &path_context)?;
                 observed_monte_carlo_blockers = Some(estimate.blockers.clone());
-                if estimate.readiness == crate::crowd_entry::monte_carlo::MonteCarloReadiness::Ready
-                {
+                let runtime_update = probability_controller.observe(ProbabilityRuntimeInputV1 {
+                    observation_id: format!(
+                        "{}:{}",
+                        primary.draft.zone_id.as_str(),
+                        input.observed_at_ms
+                    ),
+                    observed_at_ms: input.observed_at_ms,
+                    entry_price: primary.draft.entry_price,
+                    estimate: estimate.clone(),
+                    monte_carlo_input: input.clone(),
+                    path_context,
+                    market_transmission: probability_market_transmission(primary, &estimate),
+                    structure_valid: primary.features.inside_zone,
+                    raw_opposite_evidence: raw_opposite_evidence(probability_controller, primary),
+                })?;
+                record_probability_runtime_update(
+                    probability_journals,
+                    runtime_state_store,
+                    probability_controller.lifecycle().state(),
+                    &runtime_update,
+                )?;
+                let formal_released = runtime_update_released_formal_signal(&runtime_update);
+                if formal_released {
                     frozen_input = Some(input);
                     frozen_diagnostics = Some(reservoir_snapshot.diagnostics.clone());
                 }
-                Ok(estimate)
+                Ok(formal_released.then_some(estimate))
             })?;
         if let Some(blockers) = observed_monte_carlo_blockers {
             if blockers.is_empty() {
@@ -1072,6 +1141,217 @@ fn warmup_progress(
         history_span_ms,
         execution_grade,
     }
+}
+
+fn probability_runtime_config(config: &Config) -> ProbabilityRuntimeConfigV1 {
+    let crowd = &config.crowd_entry_forecast;
+    ProbabilityRuntimeConfigV1 {
+        lifecycle: SignalLifecycleConfigV1 {
+            candidate_min_crowd_probability: crowd.candidate_min_crowd_probability,
+            formal_min_conservative_probability: crowd.formal_min_conservative_probability,
+            min_probability_gap: crowd.min_probability_gap,
+            min_batch_direction_agreement: crowd.min_batch_direction_agreement,
+        },
+        opposite_episode: OppositeEpisodeConfigV1 {
+            min_opposite_probability: crowd.candidate_min_crowd_probability,
+            min_probability_migration: crowd.min_reverse_migration,
+            min_evidence_categories: 2,
+            recovery_original_probability: crowd.candidate_min_crowd_probability,
+            recovery_opposite_probability: 1.0 - crowd.candidate_min_crowd_probability,
+        },
+        conflict_decision: ConflictDecisionConfigV1 {
+            formal_min_conservative_probability: crowd.formal_min_conservative_probability,
+            min_probability_gap: crowd.min_probability_gap,
+            min_reverse_migration: crowd.min_reverse_migration,
+            min_batch_direction_agreement: crowd.min_batch_direction_agreement,
+        },
+        simulation: MonteCarloSimulationConfig {
+            path_count: crowd.monte_carlo_paths,
+            batch_count: crowd.monte_carlo_batches,
+            step_secs: crowd.monte_carlo_step_secs,
+            advice_threshold: crowd.monte_carlo_advice_threshold,
+        },
+    }
+}
+
+fn probability_market_transmission(
+    primary: &ContractCandidate,
+    estimate: &MonteCarloEstimateV1,
+) -> bool {
+    let Some(price_change_bps) = primary.features.price_change_60s_bps else {
+        return false;
+    };
+    match (estimate.p_up, estimate.p_down) {
+        (Some(up), Some(down)) if up > down => price_change_bps > 0.0,
+        (Some(up), Some(down)) if down > up => price_change_bps < 0.0,
+        _ => false,
+    }
+}
+
+fn raw_opposite_evidence(
+    controller: &ProbabilityRuntimeController,
+    primary: &ContractCandidate,
+) -> RawOppositeEvidenceV1 {
+    let original_direction = match controller.lifecycle().state() {
+        LifecycleStateV1::Candidate(candidate) => Some(candidate.crowd_direction),
+        LifecycleStateV1::ConflictReview(review) => Some(review.candidate.crowd_direction),
+        LifecycleStateV1::DataHold(held) => Some(held.candidate.crowd_direction),
+        LifecycleStateV1::Idle
+        | LifecycleStateV1::FormalFrozen(_)
+        | LifecycleStateV1::Cancelled(_)
+        | LifecycleStateV1::Settled(_) => None,
+    };
+    let Some(original_direction) = original_direction else {
+        return RawOppositeEvidenceV1::default();
+    };
+    let buy_acceleration = primary
+        .features
+        .aggressive_buy_acceleration
+        .unwrap_or_default();
+    let sell_acceleration = primary
+        .features
+        .aggressive_sell_acceleration
+        .unwrap_or_default();
+    let cvd = primary.features.cvd_delta_60s.unwrap_or_default();
+    let price_change = primary.features.price_change_60s_bps.unwrap_or_default();
+    let opposite_flow = match original_direction {
+        ForecastDirection::Long => sell_acceleration > buy_acceleration,
+        ForecastDirection::Short => buy_acceleration > sell_acceleration,
+    };
+    let opposite_cvd = match original_direction {
+        ForecastDirection::Long => cvd < 0.0,
+        ForecastDirection::Short => cvd > 0.0,
+    };
+    let opposite_depth = matches!(
+        (original_direction, primary.features.depth_pressure),
+        (
+            ForecastDirection::Long,
+            crate::liquidity::domain::types::DepthPressure::SellStrengthening
+        ) | (
+            ForecastDirection::Short,
+            crate::liquidity::domain::types::DepthPressure::BuyStrengthening
+        )
+    );
+    let original_transmission_failed = match original_direction {
+        ForecastDirection::Long => price_change <= 0.0,
+        ForecastDirection::Short => price_change >= 0.0,
+    };
+    RawOppositeEvidenceV1 {
+        aggressive_flow_reversed: opposite_flow,
+        cvd_reversed_or_collapsed: opposite_cvd,
+        zone_reclaimed_or_lost: !primary.features.inside_zone,
+        depth_absorption_or_migration: opposite_depth,
+        oi_price_support: primary
+            .features
+            .oi_change_pct
+            .is_some_and(|change| change > 0.0 && opposite_cvd),
+        original_transmission_failed,
+    }
+}
+
+fn runtime_update_released_formal_signal(update: &RuntimeProbabilityUpdate) -> bool {
+    match update {
+        RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::FormalReleased(_))
+        | RuntimeProbabilityUpdate::PairedReview {
+            lifecycle: LifecycleUpdate::FormalReleased(_),
+            ..
+        } => true,
+        RuntimeProbabilityUpdate::NotReady(_)
+        | RuntimeProbabilityUpdate::Lifecycle(_)
+        | RuntimeProbabilityUpdate::PairedReview { .. } => false,
+    }
+}
+
+fn record_probability_runtime_update(
+    journals: &mut ProbabilityRuntimeJournals,
+    state_store: &RuntimeStateStore,
+    state: &LifecycleStateV1,
+    update: &RuntimeProbabilityUpdate,
+) -> anyhow::Result<()> {
+    if let RuntimeProbabilityUpdate::NotReady(_) = update {
+        return Ok(());
+    }
+    if let RuntimeProbabilityUpdate::PairedReview { comparison, .. } = update {
+        append_probability_event(
+            &mut journals.probability_paths_journal,
+            &format!("paired-review:{}", comparison.seed),
+            "paired_conflict_review",
+            comparison.as_ref(),
+        )?;
+    }
+    let lifecycle = match update {
+        RuntimeProbabilityUpdate::Lifecycle(lifecycle)
+        | RuntimeProbabilityUpdate::PairedReview { lifecycle, .. } => lifecycle,
+        RuntimeProbabilityUpdate::NotReady(_) => unreachable!(),
+    };
+    match lifecycle {
+        LifecycleUpdate::CandidateCreated(candidate) => append_probability_event(
+            &mut journals.candidate_events_journal,
+            &format!("{}:created", candidate.candidate_id),
+            "candidate_created",
+            candidate,
+        )?,
+        LifecycleUpdate::CandidateUpdated(candidate) => append_probability_event(
+            &mut journals.candidate_events_journal,
+            &format!(
+                "{}:updated:{}",
+                candidate.candidate_id, candidate.latest.observation_id
+            ),
+            "candidate_updated",
+            candidate,
+        )?,
+        LifecycleUpdate::ConflictReviewRequested(request) => append_probability_event(
+            &mut journals.candidate_events_journal,
+            &request.reverse_event_id,
+            "conflict_review_requested",
+            request,
+        )?,
+        LifecycleUpdate::CandidateCancelled {
+            candidate_id,
+            reason,
+        } => append_probability_event(
+            &mut journals.candidate_events_journal,
+            &format!("{candidate_id}:cancelled"),
+            "candidate_cancelled",
+            &serde_json::json!({"candidate_id": candidate_id, "reason": reason}),
+        )?,
+        LifecycleUpdate::FormalReleased(signal) => append_probability_event(
+            &mut journals.formal_signals_journal,
+            &signal.signal_id,
+            "formal_signal_released",
+            signal,
+        )?,
+        LifecycleUpdate::PathEvent(event) => append_probability_event(
+            &mut journals.path_events_journal,
+            &format!("{}:{}", event.signal_id, event.reverse_event_id),
+            "formal_signal_path_event",
+            event,
+        )?,
+        LifecycleUpdate::Settled(settled) => append_probability_event(
+            &mut journals.settlements_journal,
+            &settled.settlement_id,
+            "formal_signal_settled",
+            settled,
+        )?,
+        LifecycleUpdate::None | LifecycleUpdate::DataHeld | LifecycleUpdate::DataRecovered => {}
+    }
+    state_store.save(state)?;
+    Ok(())
+}
+
+fn append_probability_event(
+    journal: &mut EventJournal,
+    event_id: &str,
+    event_type: &str,
+    payload: &impl serde::Serialize,
+) -> anyhow::Result<()> {
+    let event = VersionedJournalEventV1::new(
+        event_id,
+        event_type,
+        serde_json::to_value(payload).context("serialize probability lifecycle event")?,
+    )?;
+    journal.append(&event)?;
+    Ok(())
 }
 
 #[cfg(test)]
