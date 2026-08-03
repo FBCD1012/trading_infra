@@ -68,7 +68,10 @@ The estimate contains unconditional touch/activation/outcome probabilities, cond
 2. Verify RED.
 3. Implement FOLLOW, ABSORB_REVERSE, SWEEP_REVERSE, OPPOSITE and OBSERVE selection using the existing research threshold.
 4. Require sufficient unconditional activation before mechanism advice.
-5. Verify GREEN and commit.
+5. Replace the old registration layout with one quiet freeze card that explicitly separates unconditional probabilities from probabilities conditional on activation.
+6. Add deduplicated one-line events for entry-zone touch, primary-direction activation, adverse-zone touch and entry-zone reclaim. Do not redraw the full card on polling updates.
+7. Edge-trigger liquidity, OI and NOT_READY operational messages so unchanged technical state stays silent.
+8. Verify GREEN and commit.
 
 ### Task 5: Isolated path probability recorder
 
@@ -100,7 +103,8 @@ The estimate contains unconditional touch/activation/outcome probabilities, cond
 2. Verify RED.
 3. Add crowd_path_settlements_v1.csv driven by the existing acknowledged settlement result.
 4. Record only observable facts; do not label direct opposite as proven institutional absorption.
-5. Verify settlement/display/restart tests and commit.
+5. Print one final settlement card containing fixed-window result, actual zone/adverse-zone/reclaim facts, frozen mechanism probabilities and prediction/result agreement.
+6. Verify settlement/display/restart tests and commit.
 
 ### Task 7: Isolation and lifecycle integration
 
@@ -128,4 +132,3 @@ The estimate contains unconditional touch/activation/outcome probabilities, cond
 5. Run cargo build --release.
 6. Review output isolation and probability invariants.
 7. Commit verified changes and integrate only after explicit direction. Do not push or restart running services without separate authorization.
-
