@@ -207,9 +207,10 @@ pub fn format_contract_card_with_input(
         .as_ref()
         .map_or(f64::NAN, |estimate| estimate.window_open_price);
     lines.push(format!(
-        "│ 结算基准   本轮开盘 {} · 固定十分钟",
+        "│ 触发基准   价格 {}",
         finite_price(window_open_price)
     ));
+    lines.push("│ 观察周期   触发后完整十分钟".to_owned());
     lines.push(format!(
         "│ 触发证据   {} · 多{}/空{}（分数，非概率）",
         crowd_side_label(primary.draft.direction),
@@ -265,7 +266,7 @@ pub fn format_contract_card_with_input(
     ));
     lines.push("│ 状态       首次建议冻结 · 后续只记录路径，不重新触发".to_owned());
     lines.push(format!(
-        "│ 结算       {} · 剩余{}秒 · 固定十分钟",
+        "│ 固定结算   {} · 剩余{}秒 · T0+600秒",
         local_time(contract.target_ts_ms),
         remaining_secs(contract.target_ts_ms, observed_at_ms)
     ));
@@ -390,11 +391,12 @@ fn format_crowd_path_freeze_card(
         estimate.path_count, estimate.valid_path_count, estimate.seed,
     ));
     lines.push(format!(
-        "│ 结算基准       本轮开盘 {:.2}",
+        "│ 触发基准       价格 {:.2}",
         estimate.window_open_price
     ));
+    lines.push("│ 观察周期       触发后完整十分钟".to_owned());
     lines.push(format!(
-        "│ 固定结算       {} · 十分钟边界",
+        "│ 固定结算       {} · T0+600秒",
         local_time(contract.target_ts_ms)
     ));
     lines.push("└──────────────────────────────────────────".to_owned());
@@ -791,7 +793,7 @@ pub fn format_crowd_path_settlement_card(
     )];
     lines.push(format!("│ 实际结果       {actual}"));
     lines.push(format!(
-        "│ 结算价格       开盘{:.2} · 结算{:.2}",
+        "│ 结算价格       触发{:.2} · 结算{:.2}",
         result.window_open_price, result.settlement_price
     ));
     lines.push(format!(
@@ -1668,8 +1670,14 @@ mod tests {
         assert!(card.contains("模拟说明       蒙特卡洛 20000 路径 · 有效20000 · seed=77 · 未校准"));
         assert!(!card.contains("原始触发证据"));
         assert!(!card.contains("分数，非概率"));
-        assert!(card.contains("结算基准       本轮开盘 100000.00"));
-        assert!(card.contains("固定结算"));
+        assert!(card.contains("│ 触发基准       价格 100000.00"));
+        assert!(card.contains("│ 观察周期       触发后完整十分钟"));
+        assert!(card.contains(&format!(
+            "│ 固定结算       {} · T0+600秒",
+            super::local_time(contract.target_ts_ms)
+        )));
+        assert!(!card.contains("本轮开盘"));
+        assert!(!card.contains("十分钟边界"));
         assert!(!card.contains("散户激活"));
         assert!(!card.contains("开仓方向"));
         assert_eq!(card.matches("┌─").count(), 1);
@@ -1967,7 +1975,7 @@ mod tests {
 
         assert!(card.contains("[固定结算]"));
         assert!(card.contains("实际结果       DOWN"));
-        assert!(card.contains("开盘100.00 · 结算99.95"));
+        assert!(card.contains("触发100.00 · 结算99.95"));
         assert!(card.contains("主区已触达"));
         assert!(card.contains("不利区已触达"));
         assert!(card.contains("结算前已收回"));

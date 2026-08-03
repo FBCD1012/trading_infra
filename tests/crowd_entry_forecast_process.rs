@@ -318,10 +318,10 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
             .unwrap(),
     );
 
-    let forecasts = output_dir.join("forecasts_v3.csv");
-    let probabilities = output_dir.join("monte_carlo_probabilities_v1.csv");
-    let path_probabilities = output_dir.join("crowd_path_probabilities_v1.csv");
-    let path_settlements = output_dir.join("crowd_path_settlements_v1.csv");
+    let forecasts = output_dir.join("signal_forecasts_v1.csv");
+    let probabilities = output_dir.join("signal_monte_carlo_probabilities_v1.csv");
+    let path_probabilities = output_dir.join("signal_crowd_path_probabilities_v1.csv");
+    let path_settlements = output_dir.join("signal_crowd_path_settlements_v1.csv");
     let mut registered = false;
     for _ in 0..100 {
         if csv_line_count(&forecasts) == 2
@@ -352,6 +352,12 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     }
     assert!(counts.health.load(Ordering::SeqCst) >= 1);
     assert!(counts.snapshot.load(Ordering::SeqCst) >= 1);
+    for _ in 0..40 {
+        if counts.events.load(Ordering::SeqCst) >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert!(counts.events.load(Ordering::SeqCst) >= 1);
 
     let signal_status = Command::new("kill")
@@ -447,16 +453,16 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     assert!(!server.is_finished());
 
     let allowed = [
-        "forecasts_v3.csv",
-        "paths_v2.csv",
-        "monte_carlo_input_snapshots_v1.csv",
-        "monte_carlo_probabilities_v1.csv",
-        "crowd_path_probabilities_v1.csv",
-        "crowd_path_settlements_v1.csv",
-        "monte_carlo_settlements_v1.csv",
-        "settlement_control_v3.sqlite3",
-        "settlement_control_v3.sqlite3-shm",
-        "settlement_control_v3.sqlite3-wal",
+        "signal_forecasts_v1.csv",
+        "signal_paths_v1.csv",
+        "signal_monte_carlo_input_snapshots_v1.csv",
+        "signal_monte_carlo_probabilities_v1.csv",
+        "signal_crowd_path_probabilities_v1.csv",
+        "signal_crowd_path_settlements_v1.csv",
+        "signal_monte_carlo_settlements_v1.csv",
+        "signal_settlement_control_v1.sqlite3",
+        "signal_settlement_control_v1.sqlite3-shm",
+        "signal_settlement_control_v1.sqlite3-wal",
     ];
     let output_names = fs::read_dir(&output_dir)
         .unwrap()
@@ -468,15 +474,15 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
             .iter()
             .all(|name| allowed.contains(&name.as_str()))
     );
-    assert!(output_names.contains(&"forecasts_v3.csv".to_owned()));
-    assert!(output_names.contains(&"paths_v2.csv".to_owned()));
-    assert!(output_names.contains(&"monte_carlo_input_snapshots_v1.csv".to_owned()));
-    assert!(output_names.contains(&"monte_carlo_probabilities_v1.csv".to_owned()));
-    assert!(output_names.contains(&"crowd_path_probabilities_v1.csv".to_owned()));
-    assert!(output_names.contains(&"crowd_path_settlements_v1.csv".to_owned()));
+    assert!(output_names.contains(&"signal_forecasts_v1.csv".to_owned()));
+    assert!(output_names.contains(&"signal_paths_v1.csv".to_owned()));
+    assert!(output_names.contains(&"signal_monte_carlo_input_snapshots_v1.csv".to_owned()));
+    assert!(output_names.contains(&"signal_monte_carlo_probabilities_v1.csv".to_owned()));
+    assert!(output_names.contains(&"signal_crowd_path_probabilities_v1.csv".to_owned()));
+    assert!(output_names.contains(&"signal_crowd_path_settlements_v1.csv".to_owned()));
     assert_eq!(csv_line_count(&path_settlements), 1);
-    assert!(output_names.contains(&"monte_carlo_settlements_v1.csv".to_owned()));
-    assert!(output_names.contains(&"settlement_control_v3.sqlite3".to_owned()));
+    assert!(output_names.contains(&"signal_monte_carlo_settlements_v1.csv".to_owned()));
+    assert!(output_names.contains(&"signal_settlement_control_v1.sqlite3".to_owned()));
     assert!(!output_names.contains(&"advice_v2.csv".to_owned()));
     assert!(!output_names.contains(&"settlements_v2.csv".to_owned()));
     assert!(!configured_settlement_database.exists());
