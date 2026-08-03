@@ -16,6 +16,7 @@ pub mod monte_carlo_input;
 pub mod monte_carlo_recorder;
 pub mod path_display_state;
 pub mod path_monte_carlo;
+pub mod path_monte_carlo_recorder;
 pub mod path_recorder;
 pub mod recorder;
 pub mod runtime;

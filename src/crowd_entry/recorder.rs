@@ -157,6 +157,8 @@ pub struct CrowdEntryOutputLayout {
     pub advice_settlements_csv: PathBuf,
     pub monte_carlo_probabilities_csv: PathBuf,
     pub monte_carlo_settlements_csv: PathBuf,
+    pub crowd_path_probabilities_csv: PathBuf,
+    pub crowd_path_settlements_csv: PathBuf,
     pub settlement_database: PathBuf,
 }
 
@@ -175,6 +177,8 @@ impl CrowdEntryOutputLayout {
             advice_settlements_csv: output_dir.join("advice_settlements_v3.csv"),
             monte_carlo_probabilities_csv: output_dir.join("monte_carlo_probabilities_v1.csv"),
             monte_carlo_settlements_csv: output_dir.join("monte_carlo_settlements_v1.csv"),
+            crowd_path_probabilities_csv: output_dir.join("crowd_path_probabilities_v1.csv"),
+            crowd_path_settlements_csv: output_dir.join("crowd_path_settlements_v1.csv"),
             settlement_database: output_dir.join("settlement_control_v3.sqlite3"),
         };
         let owned_paths = [
@@ -186,6 +190,8 @@ impl CrowdEntryOutputLayout {
             &layout.advice_settlements_csv,
             &layout.monte_carlo_probabilities_csv,
             &layout.monte_carlo_settlements_csv,
+            &layout.crowd_path_probabilities_csv,
+            &layout.crowd_path_settlements_csv,
             &layout.settlement_database,
         ]
         .into_iter()
@@ -359,6 +365,14 @@ mod tests {
         assert_eq!(
             layout.monte_carlo_settlements_csv,
             output.join("monte_carlo_settlements_v1.csv")
+        );
+        assert_eq!(
+            layout.crowd_path_probabilities_csv,
+            output.join("crowd_path_probabilities_v1.csv")
+        );
+        assert_eq!(
+            layout.crowd_path_settlements_csv,
+            output.join("crowd_path_settlements_v1.csv")
         );
         assert_eq!(
             layout.settlement_database,

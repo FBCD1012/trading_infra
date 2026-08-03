@@ -320,9 +320,13 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
 
     let forecasts = output_dir.join("forecasts_v3.csv");
     let probabilities = output_dir.join("monte_carlo_probabilities_v1.csv");
+    let path_probabilities = output_dir.join("crowd_path_probabilities_v1.csv");
     let mut registered = false;
     for _ in 0..100 {
-        if csv_line_count(&forecasts) == 2 && csv_line_count(&probabilities) == 2 {
+        if csv_line_count(&forecasts) == 2
+            && csv_line_count(&probabilities) == 2
+            && csv_line_count(&path_probabilities) == 2
+        {
             registered = true;
             break;
         }
@@ -366,36 +370,46 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     let output = child_output(&mut forecaster.0);
     assert!(status.success(), "graceful SIGINT failed: {output}");
     assert!(output.contains("[就绪] Crowd Entry"), "{output}");
-    assert!(output.contains("BTCUSDT 十分钟合约"), "{output}");
-    assert!(output.contains("散户激活"), "{output}");
-    assert!(output.contains("开仓方向   LONG"), "{output}");
-    assert!(output.contains("SHORT"), "{output}");
-    assert!(output.contains("市场传导"), "{output}");
-    assert!(output.contains("合约概率   UP"), "{output}");
-    assert!(output.contains("蒙特卡洛 1000 路径"), "{output}");
-    assert!(output.contains("决策建议"), "{output}");
-    assert!(output.contains("模拟区间   UP"), "{output}");
-    assert!(output.contains("结算基准   本轮开盘"), "{output}");
-    assert!(output.contains("入场快照"), "{output}");
-    assert!(output.contains("订单流"), "{output}");
-    assert!(output.contains("CVD"), "{output}");
-    assert!(output.contains("持仓量     不可用"), "{output}");
-    assert!(output.contains("盘口"), "{output}");
-    assert!(output.contains("主区域"), "{output}");
-    assert!(output.contains("区域共振"), "{output}");
+    assert!(output.contains("[首次冻结] BTCUSDT"), "{output}");
+    assert!(output.contains("疑似散户 LONG"), "{output}");
+    assert!(output.contains("主开仓区"), "{output}");
+    assert!(output.contains("预计不利区"), "{output}");
+    assert!(output.contains("当前价格"), "{output}");
+    assert!(output.contains("无条件概率（从当前状态出发）"), "{output}");
+    assert!(output.contains("触达主区"), "{output}");
+    assert!(output.contains("触达并激活LONG"), "{output}");
+    assert!(
+        output.contains("条件机制（分母：已激活LONG路径）"),
+        "{output}"
+    );
+    assert!(output.contains("顺势结算"), "{output}");
+    assert!(output.contains("吸收直接反向"), "{output}");
+    assert!(output.contains("扫流动性反向"), "{output}");
+    assert!(output.contains("机制不明反向"), "{output}");
+    assert!(output.contains("人工建议"), "{output}");
+    assert!(output.contains("判断依据"), "{output}");
     assert!(output.contains("分数，非概率"), "{output}");
-    assert!(output.contains("固定十分钟"), "{output}");
-    assert!(output.contains("后续只记录路径"), "{output}");
+    assert!(output.contains("固定结算"), "{output}");
     assert!(output.contains("未校准"), "{output}");
-    assert!(output.contains("首次建议冻结"), "{output}");
-    assert_eq!(output.matches("BTCUSDT 十分钟合约").count(), 1, "{output}");
+    assert_eq!(output.matches("[首次冻结] BTCUSDT").count(), 1, "{output}");
+    assert!(!output.contains("散户激活"), "{output}");
+    assert!(!output.contains("开仓方向"), "{output}");
+    assert!(!output.contains("合约概率"), "{output}");
     assert_eq!(csv_line_count(&probabilities), 2);
+    assert_eq!(csv_line_count(&path_probabilities), 2);
     assert!(
         fs::read_to_string(&probabilities)
             .unwrap()
             .lines()
             .nth(1)
             .is_some_and(|row| row.contains(",READY,"))
+    );
+    assert!(
+        fs::read_to_string(&path_probabilities)
+            .unwrap()
+            .lines()
+            .nth(1)
+            .is_some_and(|row| row.contains("crowd_entry_path_mc.v1"))
     );
     assert!(!output.contains("胜率"), "{output}");
     assert!(!output.contains("模型概率"), "{output}");
@@ -423,6 +437,7 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
         "forecasts_v3.csv",
         "paths_v2.csv",
         "monte_carlo_probabilities_v1.csv",
+        "crowd_path_probabilities_v1.csv",
         "monte_carlo_settlements_v1.csv",
         "settlement_control_v3.sqlite3",
         "settlement_control_v3.sqlite3-shm",
@@ -441,6 +456,7 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     assert!(output_names.contains(&"forecasts_v3.csv".to_owned()));
     assert!(output_names.contains(&"paths_v2.csv".to_owned()));
     assert!(output_names.contains(&"monte_carlo_probabilities_v1.csv".to_owned()));
+    assert!(output_names.contains(&"crowd_path_probabilities_v1.csv".to_owned()));
     assert!(output_names.contains(&"monte_carlo_settlements_v1.csv".to_owned()));
     assert!(output_names.contains(&"settlement_control_v3.sqlite3".to_owned()));
     assert!(!output_names.contains(&"advice_v2.csv".to_owned()));

@@ -33,6 +33,7 @@ use crate::{
             CrowdPathDisplayBook, PathDisplayObservationV1, PathDisplayRegistrationV1,
         },
         path_monte_carlo::CrowdPathContextV1,
+        path_monte_carlo_recorder::{CrowdPathProbabilityCsvRow, CrowdPathProbabilityRecorder},
         path_recorder::{PathCsvRow, PathRecorder, PathRole},
         recorder::CrowdEntryOutputLayout,
         settlement::{CrowdEntryMonteCarloSettlementResult, CrowdEntryMonteCarloSettlementRuntime},
@@ -53,6 +54,7 @@ struct RuntimeState {
     config: Config,
     recorder: ContractForecastRecorder,
     monte_carlo_recorder: MonteCarloProbabilityRecorder,
+    crowd_path_probability_recorder: CrowdPathProbabilityRecorder,
     path_recorder: PathRecorder,
     path_display: CrowdPathDisplayBook,
     settlement: CrowdEntryMonteCarloSettlementRuntime,
@@ -104,6 +106,8 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     let recorder = ContractForecastRecorder::open(&layout.forecasts_csv)?;
     let monte_carlo_recorder =
         MonteCarloProbabilityRecorder::open(&layout.monte_carlo_probabilities_csv)?;
+    let crowd_path_probability_recorder =
+        CrowdPathProbabilityRecorder::open(&layout.crowd_path_probabilities_csv)?;
     let path_recorder = PathRecorder::open(&layout.paths_csv)?;
     let settlement = CrowdEntryMonteCarloSettlementRuntime::open(
         &layout.settlement_database,
@@ -123,6 +127,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         config: config.clone(),
         recorder,
         monte_carlo_recorder,
+        crowd_path_probability_recorder,
         path_recorder,
         path_display: CrowdPathDisplayBook::default(),
         settlement,
@@ -172,12 +177,10 @@ fn spawn_event_forwarder(
         let mut unavailable = false;
         loop {
             let stream_sender = sender.clone();
+            let mut received_event = false;
             let _stream_exit = client
                 .consume_events(|event| {
-                    if unavailable {
-                        println!("[恢复] 行情事件流已恢复");
-                        unavailable = false;
-                    }
+                    received_event = true;
                     stream_sender
                         .send(RuntimeMessage::Event(Box::new(event)))
                         .map_err(|_| anyhow::anyhow!("crowd-entry runtime receiver closed"))
@@ -186,9 +189,14 @@ fn spawn_event_forwarder(
             if sender.is_closed() {
                 return;
             }
-            if !unavailable {
-                eprintln!("[暂停] 行情事件流中断 · 正在重连");
-                unavailable = true;
+            match observe_stream_cycle(&mut unavailable, received_event) {
+                AvailabilityTransition::Degraded => {
+                    eprintln!("[暂停] 行情事件流中断 · 正在重连");
+                }
+                AvailabilityTransition::Recovered => {
+                    println!("[恢复] 行情事件流已恢复");
+                }
+                AvailabilityTransition::Unchanged => {}
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
@@ -427,6 +435,19 @@ impl RuntimeState {
                             registered.target_ts_ms,
                             estimate,
                         )?)?;
+                    self.crowd_path_probability_recorder.append(
+                        &CrowdPathProbabilityCsvRow::new(
+                            registered.contract_id.as_str(),
+                            registered.forecast_id.as_str(),
+                            registered.signal_ts_ms,
+                            registered.window_start_ms,
+                            registered.target_ts_ms,
+                            estimate,
+                            self.config
+                                .crowd_entry_forecast
+                                .monte_carlo_advice_threshold,
+                        )?,
+                    )?;
                     self.path_recorder.append(&PathCsvRow::from_candidate(
                         &registered,
                         &registered.primary,
@@ -728,6 +749,10 @@ fn observe_availability(unavailable: &mut bool, available: bool) -> Availability
     }
 }
 
+fn observe_stream_cycle(unavailable: &mut bool, received_event: bool) -> AvailabilityTransition {
+    observe_availability(unavailable, received_event)
+}
+
 fn observe_blockers(previous: &mut Vec<String>, mut current: Vec<String>) -> BlockerTransition {
     current.sort();
     current.dedup();
@@ -764,7 +789,7 @@ mod tests {
     use super::{
         AvailabilityTransition, BlockerTransition, ExecutionGradeTransition,
         commit_candidate_snapshot, crowd_path_context, observe_availability, observe_blockers,
-        observe_execution_grade, path_display_registration,
+        observe_execution_grade, observe_stream_cycle, path_display_registration,
     };
 
     fn candidate(center: f64) -> ContractCandidate {
@@ -865,6 +890,32 @@ mod tests {
         assert_eq!(
             observe_availability(&mut unavailable, true),
             AvailabilityTransition::Unchanged
+        );
+    }
+
+    #[test]
+    fn finite_stream_with_events_reconnects_silently() {
+        let mut unavailable = false;
+
+        assert_eq!(
+            observe_stream_cycle(&mut unavailable, true),
+            AvailabilityTransition::Unchanged
+        );
+        assert_eq!(
+            observe_stream_cycle(&mut unavailable, true),
+            AvailabilityTransition::Unchanged
+        );
+        assert_eq!(
+            observe_stream_cycle(&mut unavailable, false),
+            AvailabilityTransition::Degraded
+        );
+        assert_eq!(
+            observe_stream_cycle(&mut unavailable, false),
+            AvailabilityTransition::Unchanged
+        );
+        assert_eq!(
+            observe_stream_cycle(&mut unavailable, true),
+            AvailabilityTransition::Recovered
         );
     }
 
