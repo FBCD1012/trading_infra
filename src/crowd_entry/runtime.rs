@@ -20,14 +20,16 @@ use crate::{
             OpenInterestObservation, extract_zone_features,
         },
         forecast::{
-            ForecastDirection, ForecastDraft, ForecastId, ZoneId, window_start_ms, window_target_ms,
+            ForecastDirection, ForecastDraft, ForecastId, ZoneBand, ZoneId, window_start_ms,
+            window_target_ms,
         },
         intensity::{IntentAssessment, IntentDisposition, score_crowd_intent_v2},
-        monte_carlo::{MonteCarloSimulationConfig, simulate_order_flow},
+        monte_carlo::{MonteCarloSimulationConfig, simulate_order_flow_with_path},
         monte_carlo_input::{
             MonteCarloInputObservationV1, MonteCarloTradeV1, build_monte_carlo_input,
         },
         monte_carlo_recorder::{MonteCarloProbabilityCsvRow, MonteCarloProbabilityRecorder},
+        path_monte_carlo::CrowdPathContextV1,
         path_recorder::{PathCsvRow, PathRecorder, PathRole},
         recorder::CrowdEntryOutputLayout,
         settlement::{CrowdEntryMonteCarloSettlementResult, CrowdEntryMonteCarloSettlementRuntime},
@@ -296,6 +298,10 @@ impl RuntimeState {
             &snapshot,
             self.config.crowd_entry_forecast.zone_half_width_bps,
         )?;
+        let structural_zones = zones
+            .iter()
+            .map(|candidate| candidate.band)
+            .collect::<Vec<_>>();
         let current_window_start_ms = window_start_ms(signal_ts_ms);
         if self.recorder.contains_window(current_window_start_ms)
             && self.contracts.get(current_window_start_ms).is_none()
@@ -359,7 +365,8 @@ impl RuntimeState {
             .observe_batch_with_monte_carlo(batch, |primary| {
                 let observation = monte_carlo_observation(&snapshot, primary);
                 let input = build_monte_carlo_input(observation, min_recent_trades)?;
-                simulate_order_flow(&input, monte_carlo_config)
+                let path_context = crowd_path_context(primary, &structural_zones)?;
+                simulate_order_flow_with_path(&input, monte_carlo_config, &path_context)
             })?
         {
             match update {
@@ -461,6 +468,17 @@ impl RuntimeState {
         }
         Ok(())
     }
+}
+
+fn crowd_path_context(
+    primary: &ContractCandidate,
+    structural_zones: &[ZoneBand],
+) -> anyhow::Result<CrowdPathContextV1> {
+    CrowdPathContextV1::from_structural_zones(
+        primary.draft.direction,
+        primary.draft.zone,
+        structural_zones,
+    )
 }
 
 fn monte_carlo_observation(
@@ -621,7 +639,10 @@ mod tests {
         liquidity::domain::types::DepthPressure,
     };
 
-    use super::{ExecutionGradeTransition, commit_candidate_snapshot, observe_execution_grade};
+    use super::{
+        ExecutionGradeTransition, commit_candidate_snapshot, crowd_path_context,
+        observe_execution_grade,
+    };
 
     fn candidate(center: f64) -> ContractCandidate {
         let zone = ZoneBand::normalized(center, 5.0).unwrap();
@@ -721,5 +742,18 @@ mod tests {
         };
         assert_eq!(registered.resonance.len(), 2);
         assert_eq!(book.registration_count(), 1);
+    }
+
+    #[test]
+    fn frozen_primary_builds_path_context_from_the_complete_zone_snapshot() {
+        let primary = candidate(100_000.0);
+        let lower = candidate(99_800.0).draft.zone;
+        let upper = candidate(100_200.0).draft.zone;
+
+        let context = crowd_path_context(&primary, &[upper, lower]).unwrap();
+
+        assert_eq!(context.primary_direction, ForecastDirection::Long);
+        assert_eq!(context.entry_zone, primary.draft.zone);
+        assert_eq!(context.adverse_liquidity_zone, lower);
     }
 }

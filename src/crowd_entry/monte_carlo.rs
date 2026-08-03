@@ -2,6 +2,9 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::crowd_entry::monte_carlo_input::MonteCarloInputV1;
+use crate::crowd_entry::path_monte_carlo::{
+    CrowdPathContextV1, CrowdPathCounts, CrowdPathEstimateV1, CrowdPathTracker,
+};
 
 pub const MONTE_CARLO_VERSION: &str = "crowd_entry_order_flow_mc.v1";
 
@@ -98,6 +101,8 @@ pub struct MonteCarloEstimateV1 {
     pub p_follow_given_short: Option<f64>,
     pub p_fade_given_short: Option<f64>,
     pub parameter_snapshot: MonteCarloParameterSnapshotV1,
+    #[serde(default)]
+    pub crowd_path: Option<CrowdPathEstimateV1>,
 }
 
 impl MonteCarloEstimateV1 {
@@ -160,6 +165,7 @@ impl MonteCarloEstimateV1 {
             p_follow_given_short: None,
             p_fade_given_short: None,
             parameter_snapshot,
+            crowd_path: None,
         })
     }
 
@@ -194,6 +200,7 @@ impl MonteCarloEstimateV1 {
             p_follow_given_short: None,
             p_fade_given_short: None,
             parameter_snapshot,
+            crowd_path: None,
         })
     }
 }
@@ -201,6 +208,22 @@ impl MonteCarloEstimateV1 {
 pub fn simulate_order_flow(
     input: &MonteCarloInputV1,
     config: MonteCarloSimulationConfig,
+) -> Result<MonteCarloEstimateV1> {
+    simulate_order_flow_internal(input, config, None)
+}
+
+pub fn simulate_order_flow_with_path(
+    input: &MonteCarloInputV1,
+    config: MonteCarloSimulationConfig,
+    path_context: &CrowdPathContextV1,
+) -> Result<MonteCarloEstimateV1> {
+    simulate_order_flow_internal(input, config, Some(*path_context))
+}
+
+fn simulate_order_flow_internal(
+    input: &MonteCarloInputV1,
+    config: MonteCarloSimulationConfig,
+    path_context: Option<CrowdPathContextV1>,
 ) -> Result<MonteCarloEstimateV1> {
     let config = config.validate()?;
     let seed = stable_seed(&input.contract_id);
@@ -232,6 +255,7 @@ pub fn simulate_order_flow(
 
     let mut rng = DeterministicRng::new(seed);
     let mut counts = SimulationCounts::default();
+    let mut path_counts = path_context.map(|_| CrowdPathCounts::default());
     let mut batch_up = vec![0usize; config.batch_count];
     let mut batch_total = vec![0usize; config.batch_count];
     for path_index in 0..config.path_count {
@@ -239,6 +263,9 @@ pub fn simulate_order_flow(
         let mut impact_state_bps = 0.0;
         let mut cumulative_buy = 0.0;
         let mut cumulative_sell = 0.0;
+        let mut path_tracker =
+            path_context.map(|context| CrowdPathTracker::new(context, input.signal_price));
+        let mut previous_path_price = input.signal_price;
         let impact_uncertainty = 0.85 + 0.30 * rng.uniform();
         let resilience_uncertainty = 0.90 + 0.20 * rng.uniform();
         for step in 0..steps {
@@ -274,6 +301,11 @@ pub fn simulate_order_flow(
                 (0.55 + 0.35 * parameters.resilience * resilience_uncertainty).clamp(0.35, 0.95);
             impact_state_bps = impact_state_bps * retention + impact_bps;
             log_price += residual_bps / 10_000.0;
+            let current_path_price = (log_price + impact_state_bps / 10_000.0).exp();
+            if let Some(tracker) = &mut path_tracker {
+                tracker.observe_step(previous_path_price, current_path_price, buy_qty, sell_qty);
+            }
+            previous_path_price = current_path_price;
         }
         let terminal_price = (log_price + impact_state_bps / 10_000.0).exp();
         let gross_flow = cumulative_buy + cumulative_sell;
@@ -292,6 +324,31 @@ pub fn simulate_order_flow(
             counts.short_follow += usize::from(terminal_price < input.signal_price);
         } else {
             counts.inactive += 1;
+        }
+        if let (Some(tracker), Some(path_counts)) = (path_tracker, path_counts.as_mut()) {
+            let opposing_depth_refill_pct = match path_context
+                .expect("path tracker requires context")
+                .primary_direction
+            {
+                crate::crowd_entry::forecast::ForecastDirection::Long => {
+                    input.ask_change_pct_30s.unwrap_or(0.0)
+                }
+                crate::crowd_entry::forecast::ForecastDirection::Short => {
+                    input.bid_change_pct_30s.unwrap_or(0.0)
+                }
+            };
+            let (outcome, trace) = tracker.finish(
+                terminal_price,
+                input.window_open_price,
+                parameters.absorption,
+                opposing_depth_refill_pct,
+            );
+            path_counts.record(
+                outcome,
+                trace.entry_zone_touched,
+                trace.primary_flow_activated,
+                trace.reclaimed_entry_zone,
+            );
         }
         let batch = path_index * config.batch_count / config.path_count;
         batch_total[batch] += 1;
@@ -327,6 +384,13 @@ pub fn simulate_order_flow(
     estimate.p_fade_given_long = estimate.p_follow_given_long.map(|value| 1.0 - value);
     estimate.p_follow_given_short = ratio(counts.short_follow, counts.short);
     estimate.p_fade_given_short = estimate.p_follow_given_short.map(|value| 1.0 - value);
+    if let (Some(path_counts), Some(path_context)) = (path_counts, path_context) {
+        estimate.crowd_path = Some(path_counts.into_estimate(
+            path_context.primary_direction,
+            path_context.entry_zone,
+            path_context.adverse_liquidity_zone,
+        )?);
+    }
     Ok(estimate)
 }
 
@@ -507,10 +571,14 @@ fn approx_one(value: f64) -> bool {
 mod tests {
     use super::{
         MonteCarloEstimateV1, MonteCarloParameterSnapshotV1, MonteCarloReadiness,
-        MonteCarloSimulationConfig, simulate_order_flow,
+        MonteCarloSimulationConfig, simulate_order_flow, simulate_order_flow_with_path,
     };
-    use crate::crowd_entry::monte_carlo_input::{
-        MonteCarloInputObservationV1, MonteCarloTradeV1, build_monte_carlo_input,
+    use crate::crowd_entry::{
+        forecast::{ForecastDirection, ZoneBand},
+        monte_carlo_input::{
+            MonteCarloInputObservationV1, MonteCarloTradeV1, build_monte_carlo_input,
+        },
+        path_monte_carlo::CrowdPathContextV1,
     };
 
     fn snapshot() -> MonteCarloParameterSnapshotV1 {
@@ -580,6 +648,14 @@ mod tests {
             20,
         )
         .unwrap()
+    }
+
+    fn path_context(adverse_center: f64) -> CrowdPathContextV1 {
+        CrowdPathContextV1 {
+            primary_direction: ForecastDirection::Long,
+            entry_zone: ZoneBand::normalized(100.0, 10.0).unwrap(),
+            adverse_liquidity_zone: ZoneBand::normalized(adverse_center, 10.0).unwrap(),
+        }
     }
 
     #[test]
@@ -748,6 +824,85 @@ mod tests {
             estimate
                 .blockers
                 .contains(&"missing_aggressive_sell_marks".to_owned())
+        );
+    }
+
+    #[test]
+    fn path_simulation_is_deterministic_and_conserves_outcomes() {
+        let input = input(36.0, 4.0, 90.0, 50.0, 100.0, 40.0, 4.0, Some(0.02));
+        let context = path_context(99.5);
+        let first = simulate_order_flow_with_path(&input, simulation_config(), &context).unwrap();
+        let second = simulate_order_flow_with_path(&input, simulation_config(), &context).unwrap();
+        let path = first.crowd_path.as_ref().unwrap();
+
+        assert_eq!(first, second);
+        assert!(
+            (path.p_follow
+                + path.p_absorb_reverse
+                + path.p_sweep_reverse
+                + path.p_direct_opposite
+                + path.p_unresolved
+                - 1.0)
+                .abs()
+                < 1e-12
+        );
+    }
+
+    #[test]
+    fn same_side_buy_pressure_raises_long_follow_probability() {
+        let context = path_context(99.5);
+        let bullish = simulate_order_flow_with_path(
+            &input(40.0, 2.0, 120.0, 20.0, 100.0, 30.0, 6.0, None),
+            simulation_config(),
+            &context,
+        )
+        .unwrap();
+        let bearish = simulate_order_flow_with_path(
+            &input(2.0, 40.0, 20.0, 120.0, 30.0, 100.0, -6.0, None),
+            simulation_config(),
+            &context,
+        )
+        .unwrap();
+
+        assert!(
+            bullish.crowd_path.as_ref().unwrap().p_follow
+                > bearish.crowd_path.as_ref().unwrap().p_follow
+        );
+    }
+
+    #[test]
+    fn weak_response_with_absorption_raises_absorb_reverse_probability() {
+        let context = path_context(99.5);
+        let absorbed = simulate_order_flow_with_path(
+            &input(40.0, 2.0, 120.0, 20.0, 100.0, 40.0, 0.1, None),
+            simulation_config(),
+            &context,
+        )
+        .unwrap();
+        let responsive = simulate_order_flow_with_path(
+            &input(40.0, 2.0, 120.0, 20.0, 100.0, 40.0, 8.0, None),
+            simulation_config(),
+            &context,
+        )
+        .unwrap();
+
+        assert!(
+            absorbed.crowd_path.as_ref().unwrap().p_absorb_reverse
+                > responsive.crowd_path.as_ref().unwrap().p_absorb_reverse
+        );
+    }
+
+    #[test]
+    fn closer_adverse_zone_raises_sweep_reverse_probability() {
+        let input = input(34.0, 8.0, 90.0, 55.0, 70.0, 50.0, 2.0, None);
+        let near = simulate_order_flow_with_path(&input, simulation_config(), &path_context(99.8))
+            .unwrap();
+        let far = simulate_order_flow_with_path(&input, simulation_config(), &path_context(95.0))
+            .unwrap();
+
+        assert!(
+            near.crowd_path.as_ref().unwrap().p_sweep_reverse
+                > far.crowd_path.as_ref().unwrap().p_sweep_reverse
         );
     }
 }

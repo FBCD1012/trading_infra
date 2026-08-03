@@ -72,6 +72,122 @@ pub struct CrowdPathTrace {
     pub max_favorable_excursion_bps: f64,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct CrowdPathTracker {
+    context: CrowdPathContextV1,
+    entry_zone_touched: bool,
+    primary_flow_activated: bool,
+    adverse_liquidity_touched: bool,
+    reclaimed_entry_zone: bool,
+    post_touch_buy_qty: f64,
+    post_touch_sell_qty: f64,
+    activation_price: Option<f64>,
+    max_favorable_excursion_bps: f64,
+}
+
+impl CrowdPathTracker {
+    pub fn new(context: CrowdPathContextV1, initial_price: f64) -> Self {
+        Self {
+            context,
+            entry_zone_touched: point_in_zone(initial_price, context.entry_zone),
+            primary_flow_activated: false,
+            adverse_liquidity_touched: false,
+            reclaimed_entry_zone: false,
+            post_touch_buy_qty: 0.0,
+            post_touch_sell_qty: 0.0,
+            activation_price: None,
+            max_favorable_excursion_bps: 0.0,
+        }
+    }
+
+    pub fn observe_step(
+        &mut self,
+        previous_price: f64,
+        current_price: f64,
+        aggressive_buy_qty: f64,
+        aggressive_sell_qty: f64,
+    ) {
+        if !self.entry_zone_touched
+            && segment_crosses_zone(previous_price, current_price, self.context.entry_zone)
+        {
+            self.entry_zone_touched = true;
+        }
+        if !self.entry_zone_touched {
+            return;
+        }
+
+        self.post_touch_buy_qty += aggressive_buy_qty.max(0.0);
+        self.post_touch_sell_qty += aggressive_sell_qty.max(0.0);
+        if !self.primary_flow_activated && self.primary_flow_matches() {
+            self.primary_flow_activated = true;
+            self.activation_price = Some(current_price);
+        }
+        if !self.primary_flow_activated {
+            return;
+        }
+
+        if segment_crosses_zone(
+            previous_price,
+            current_price,
+            self.context.adverse_liquidity_zone,
+        ) {
+            self.adverse_liquidity_touched = true;
+        }
+        if self.adverse_liquidity_touched
+            && segment_crosses_zone(previous_price, current_price, self.context.entry_zone)
+        {
+            self.reclaimed_entry_zone = true;
+        }
+        if let Some(activation_price) = self.activation_price {
+            let favorable_bps = match self.context.primary_direction {
+                ForecastDirection::Long => (current_price / activation_price - 1.0) * 10_000.0,
+                ForecastDirection::Short => (activation_price / current_price - 1.0) * 10_000.0,
+            };
+            self.max_favorable_excursion_bps =
+                self.max_favorable_excursion_bps.max(favorable_bps.max(0.0));
+        }
+    }
+
+    pub fn finish(
+        self,
+        terminal_price: f64,
+        window_open_price: f64,
+        absorption: f64,
+        opposing_depth_refill_pct: f64,
+    ) -> (CrowdPathOutcome, CrowdPathTrace) {
+        let trace = CrowdPathTrace {
+            entry_zone_touched: self.entry_zone_touched,
+            primary_flow_activated: self.primary_flow_activated,
+            adverse_liquidity_touched: self.adverse_liquidity_touched,
+            reclaimed_entry_zone: self.reclaimed_entry_zone,
+            terminal_price,
+            window_open_price,
+            post_activation_buy_qty: self.post_touch_buy_qty,
+            post_activation_sell_qty: self.post_touch_sell_qty,
+            max_favorable_excursion_bps: self.max_favorable_excursion_bps,
+        };
+        let classification = PathClassificationContext {
+            primary_direction: self.context.primary_direction,
+            entry_zone: self.context.entry_zone,
+            absorption,
+            opposing_depth_refill_pct,
+        };
+        (classify_path(&classification, &trace), trace)
+    }
+
+    fn primary_flow_matches(&self) -> bool {
+        let gross = self.post_touch_buy_qty + self.post_touch_sell_qty;
+        if gross <= 0.0 {
+            return false;
+        }
+        let signed = self.post_touch_buy_qty - self.post_touch_sell_qty;
+        match self.context.primary_direction {
+            ForecastDirection::Long => signed / gross >= 0.05,
+            ForecastDirection::Short => -signed / gross >= 0.05,
+        }
+    }
+}
+
 pub fn classify_path(
     context: &PathClassificationContext,
     trace: &CrowdPathTrace,
@@ -296,6 +412,18 @@ fn fallback_adverse_zone(
     ensure!(center > 0.0, "fallback adverse liquidity zone is invalid");
     let half_width_bps = width / (2.0 * entry_zone.center) * 10_000.0;
     ZoneBand::normalized(center, half_width_bps)
+}
+
+fn point_in_zone(price: f64, zone: ZoneBand) -> bool {
+    price.is_finite() && price >= zone.lower && price <= zone.upper
+}
+
+fn segment_crosses_zone(previous_price: f64, current_price: f64, zone: ZoneBand) -> bool {
+    if !previous_price.is_finite() || !current_price.is_finite() {
+        return false;
+    }
+    previous_price.min(current_price) <= zone.upper
+        && previous_price.max(current_price) >= zone.lower
 }
 
 fn valid_probability(value: f64) -> bool {
