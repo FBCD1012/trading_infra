@@ -24,6 +24,7 @@ use crate::{
             ForecastDirection, ForecastDraft, ForecastId, ZoneBand, ZoneId, window_start_ms,
             window_target_ms,
         },
+        input_audit_recorder::{MonteCarloInputAuditCsvRow, MonteCarloInputAuditRecorder},
         intensity::{IntentAssessment, IntentDisposition, score_crowd_intent_v2},
         monte_carlo::{MonteCarloSimulationConfig, simulate_order_flow_with_path},
         monte_carlo_input::{
@@ -38,10 +39,13 @@ use crate::{
         path_recorder::{PathCsvRow, PathRecorder, PathRole},
         recorder::CrowdEntryOutputLayout,
         settlement::{CrowdEntryMonteCarloSettlementResult, CrowdEntryMonteCarloSettlementRuntime},
+        trade_reservoir::{TradeReservoir, TradeReservoirDiagnosticsV1, TradeReservoirSnapshotV1},
         zones::plan_zones,
     },
     exchange::binance_rest::BinanceRestClient,
-    liquidity::service::{LiquidityApiEventPayloadV1, LiquidityApiEventV1, LiquidityApiSnapshotV1},
+    liquidity::service::{
+        AggTradeSnapshot, LiquidityApiEventPayloadV1, LiquidityApiEventV1, LiquidityApiSnapshotV1,
+    },
     settlement::SettlementTrade,
     types::OiPoint,
 };
@@ -54,12 +58,14 @@ enum RuntimeMessage {
 struct RuntimeState {
     config: Config,
     recorder: ContractForecastRecorder,
+    input_audit_recorder: MonteCarloInputAuditRecorder,
     monte_carlo_recorder: MonteCarloProbabilityRecorder,
     crowd_path_probability_recorder: CrowdPathProbabilityRecorder,
     path_recorder: PathRecorder,
     path_display: CrowdPathDisplayBook,
     settlement: CrowdEntryMonteCarloSettlementRuntime,
     contracts: ContractBook,
+    trade_reservoir: TradeReservoir,
     execution_grade: Option<bool>,
     last_monte_carlo_blockers: Vec<String>,
     previous_oi: Option<OpenInterestObservation>,
@@ -105,6 +111,8 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         }
     };
     let recorder = ContractForecastRecorder::open(&layout.forecasts_csv)?;
+    let input_audit_recorder =
+        MonteCarloInputAuditRecorder::open(&layout.monte_carlo_input_snapshots_csv)?;
     let monte_carlo_recorder =
         MonteCarloProbabilityRecorder::open(&layout.monte_carlo_probabilities_csv)?;
     let crowd_path_probability_recorder =
@@ -128,12 +136,14 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     let mut state = RuntimeState {
         config: config.clone(),
         recorder,
+        input_audit_recorder,
         monte_carlo_recorder,
         crowd_path_probability_recorder,
         path_recorder,
         path_display: CrowdPathDisplayBook::default(),
         settlement,
         contracts: ContractBook::default(),
+        trade_reservoir: TradeReservoir::default(),
         execution_grade: None,
         last_monte_carlo_blockers: Vec::new(),
         previous_oi: None,
@@ -284,6 +294,11 @@ impl RuntimeState {
         snapshot: LiquidityApiSnapshotV1,
         observed_at_ms: i64,
     ) -> anyhow::Result<()> {
+        let reservoir_snapshot = accumulate_snapshot_trades(
+            &mut self.trade_reservoir,
+            observed_at_ms,
+            &snapshot.snapshot.recent_agg_trades,
+        );
         let trades = snapshot
             .snapshot
             .recent_agg_trades
@@ -405,15 +420,23 @@ impl RuntimeState {
             .crowd_entry_forecast
             .monte_carlo_min_recent_trades;
         let mut observed_monte_carlo_blockers = None;
+        let mut frozen_input = None;
+        let mut frozen_diagnostics: Option<TradeReservoirDiagnosticsV1> = None;
         let updates = self
             .contracts
             .observe_batch_with_monte_carlo(batch, |primary| {
-                let observation = monte_carlo_observation(&snapshot, primary);
+                let observation =
+                    monte_carlo_observation(&snapshot, primary, reservoir_snapshot.trades.clone());
                 let input = build_monte_carlo_input(observation, min_recent_trades)?;
                 let path_context = crowd_path_context(primary, &structural_zones)?;
                 let estimate =
                     simulate_order_flow_with_path(&input, monte_carlo_config, &path_context)?;
                 observed_monte_carlo_blockers = Some(estimate.blockers.clone());
+                if estimate.readiness == crate::crowd_entry::monte_carlo::MonteCarloReadiness::Ready
+                {
+                    frozen_input = Some(input);
+                    frozen_diagnostics = Some(reservoir_snapshot.diagnostics.clone());
+                }
                 Ok(estimate)
             })?;
         if let Some(blockers) = observed_monte_carlo_blockers {
@@ -437,6 +460,24 @@ impl RuntimeState {
                         .monte_carlo
                         .as_ref()
                         .context("registered contract is missing frozen Monte Carlo output")?;
+                    let input = frozen_input
+                        .as_ref()
+                        .context("registered contract is missing frozen Monte Carlo input")?;
+                    let diagnostics = frozen_diagnostics.as_ref().context(
+                        "registered contract is missing frozen trade reservoir diagnostics",
+                    )?;
+                    self.input_audit_recorder
+                        .append(&MonteCarloInputAuditCsvRow::new(
+                            registered.contract_id.as_str(),
+                            registered.forecast_id.as_str(),
+                            registered.signal_ts_ms,
+                            registered.window_start_ms,
+                            registered.target_ts_ms,
+                            input,
+                            diagnostics,
+                            !registered.primary.features.oi_is_stale
+                                && registered.primary.features.oi_change_pct.is_some(),
+                        )?)?;
                     self.monte_carlo_recorder
                         .append(&MonteCarloProbabilityCsvRow::new(
                             registered.contract_id.as_str(),
@@ -606,6 +647,7 @@ fn path_display_observation(snapshot: &LiquidityApiSnapshotV1) -> PathDisplayObs
 fn monte_carlo_observation(
     snapshot: &LiquidityApiSnapshotV1,
     primary: &ContractCandidate,
+    recent_trades: Vec<MonteCarloTradeV1>,
 ) -> MonteCarloInputObservationV1 {
     let map = &snapshot.snapshot.liquidity_map;
     let monitor = snapshot.snapshot.monitor.as_ref().or(map.monitor.as_ref());
@@ -634,20 +676,7 @@ fn monte_carlo_observation(
         target_ts_ms: primary.draft.target_ts_ms,
         window_open_price: map.window_open,
         signal_price: primary.draft.entry_price,
-        recent_trades: snapshot
-            .snapshot
-            .recent_agg_trades
-            .iter()
-            .filter_map(|trade| {
-                Some(MonteCarloTradeV1 {
-                    aggregate_trade_id: trade.aggregate_trade_id?,
-                    ts_ms: trade.ts.timestamp_millis(),
-                    price: trade.price,
-                    quantity: trade.quantity,
-                    aggressive_buy: trade.aggressive_buy,
-                })
-            })
-            .collect(),
+        recent_trades,
         aggressive_buy_qty_10s: flow.map_or(0.0, |flow| flow.window_10s.aggressive_buy_qty),
         aggressive_sell_qty_10s: flow.map_or(0.0, |flow| flow.window_10s.aggressive_sell_qty),
         aggressive_buy_qty_60s: flow.map_or(0.0, |flow| flow.window_60s.aggressive_buy_qty),
@@ -666,6 +695,29 @@ fn monte_carlo_observation(
         oi_change_pct: primary.features.oi_change_pct,
         oi_is_stale: primary.features.oi_is_stale,
     }
+}
+
+fn accumulate_snapshot_trades(
+    reservoir: &mut TradeReservoir,
+    observed_at_ms: i64,
+    trades: &[AggTradeSnapshot],
+) -> TradeReservoirSnapshotV1 {
+    reservoir.observe(observed_at_ms, monte_carlo_trades(trades))
+}
+
+fn monte_carlo_trades(trades: &[AggTradeSnapshot]) -> Vec<MonteCarloTradeV1> {
+    trades
+        .iter()
+        .filter_map(|trade| {
+            Some(MonteCarloTradeV1 {
+                aggregate_trade_id: trade.aggregate_trade_id?,
+                ts_ms: trade.ts.timestamp_millis(),
+                price: trade.price,
+                quantity: trade.quantity,
+                aggressive_buy: trade.aggressive_buy,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -780,6 +832,8 @@ fn observe_blockers(previous: &mut Vec<String>, mut current: Vec<String>) -> Blo
 
 #[cfg(test)]
 mod tests {
+    use chrono::{TimeZone, Utc};
+
     use crate::{
         crowd_entry::{
             contract::{
@@ -792,16 +846,100 @@ mod tests {
             },
             intensity::{INTENSITY_V2_VERSION, IntentAssessment, IntentDisposition},
             monte_carlo::{MonteCarloEstimateV1, MonteCarloParameterSnapshotV1},
+            monte_carlo_input::{MonteCarloInputObservationV1, build_monte_carlo_input},
             path_monte_carlo::{CrowdPathCounts, CrowdPathOutcome},
+            trade_reservoir::TradeReservoir,
         },
         liquidity::domain::types::DepthPressure,
+        liquidity::service::AggTradeSnapshot,
     };
 
     use super::{
         AvailabilityTransition, BlockerTransition, ExecutionGradeTransition,
-        commit_candidate_snapshot, crowd_path_context, observe_availability, observe_blockers,
-        observe_execution_grade, observe_stream_cycle, path_display_registration,
+        accumulate_snapshot_trades, commit_candidate_snapshot, crowd_path_context,
+        observe_availability, observe_blockers, observe_execution_grade, observe_stream_cycle,
+        path_display_registration,
     };
+
+    fn aggregate_trade(id: u64, ts_ms: i64, aggressive_buy: bool) -> AggTradeSnapshot {
+        let ts = Utc.timestamp_millis_opt(ts_ms).single().unwrap();
+        AggTradeSnapshot {
+            aggregate_trade_id: Some(id),
+            ts,
+            price: 100_000.0 + id as f64,
+            quantity: 1.0 + id as f64 / 100.0,
+            aggressive_buy,
+            exchange_event_time: Some(ts),
+            transaction_time: Some(ts),
+            local_received_at: ts,
+        }
+    }
+
+    #[test]
+    fn repeated_two_second_snapshots_reach_monte_carlo_readiness() {
+        let mut reservoir = TradeReservoir::default();
+        let mut retained = None;
+        for batch in 0_u64..4 {
+            let trades = (0_u64..6)
+                .map(|offset| {
+                    let id = batch * 6 + offset + 1;
+                    aggregate_trade(id, 10_000 + id as i64 * 100, id % 2 == 0)
+                })
+                .collect::<Vec<_>>();
+            retained = Some(accumulate_snapshot_trades(
+                &mut reservoir,
+                10_000 + (batch as i64 + 1) * 1_000,
+                &trades,
+            ));
+        }
+        let retained = retained.unwrap();
+        let input = build_monte_carlo_input(
+            MonteCarloInputObservationV1 {
+                contract_id: "btc-10m:0:600000".to_owned(),
+                observed_at_ms: 14_000,
+                target_ts_ms: 600_000,
+                window_open_price: 100_000.0,
+                signal_price: 100_010.0,
+                recent_trades: retained.trades,
+                aggressive_buy_qty_10s: 12.0,
+                aggressive_sell_qty_10s: 10.0,
+                aggressive_buy_qty_60s: 60.0,
+                aggressive_sell_qty_60s: 50.0,
+                price_change_60s_bps: Some(2.0),
+                visible_bid_depth_qty: 20.0,
+                visible_ask_depth_qty: 18.0,
+                bid_change_pct_30s: Some(1.0),
+                ask_change_pct_30s: Some(-1.0),
+                oi_change_pct: None,
+                oi_is_stale: true,
+            },
+            20,
+        )
+        .unwrap();
+
+        assert_eq!(input.recent_trades.len(), 24);
+        assert_eq!(input.residual_returns_bps.len(), 23);
+        assert!(input.blockers.is_empty());
+    }
+
+    #[test]
+    fn execution_grade_pause_does_not_clear_accumulated_trades() {
+        let mut reservoir = TradeReservoir::default();
+        let first = (1_u64..=12)
+            .map(|id| aggregate_trade(id, 10_000 + id as i64, id % 2 == 0))
+            .collect::<Vec<_>>();
+        let second = (13_u64..=24)
+            .map(|id| aggregate_trade(id, 11_000 + id as i64, id % 2 == 0))
+            .collect::<Vec<_>>();
+
+        let paused = accumulate_snapshot_trades(&mut reservoir, 11_000, &first);
+        assert_eq!(paused.diagnostics.retained_trade_count, 12);
+        let resumed = accumulate_snapshot_trades(&mut reservoir, 12_000, &second);
+
+        assert_eq!(resumed.diagnostics.retained_trade_count, 24);
+        assert_eq!(resumed.diagnostics.aggressive_buy_count, 12);
+        assert_eq!(resumed.diagnostics.aggressive_sell_count, 12);
+    }
 
     fn candidate(center: f64) -> ContractCandidate {
         let zone = ZoneBand::normalized(center, 5.0).unwrap();
