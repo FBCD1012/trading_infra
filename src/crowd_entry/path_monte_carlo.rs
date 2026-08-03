@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::crowd_entry::forecast::{ForecastDirection, ZoneBand};
 
-pub const CROWD_PATH_VERSION: &str = "crowd_entry_path_mc.v1";
+pub const CROWD_PATH_VERSION: &str = "crowd_entry_path_mc.v2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -189,7 +189,7 @@ impl CrowdPathTracker {
         window_open_price: f64,
         absorption: f64,
         opposing_depth_refill_pct: f64,
-    ) -> (CrowdPathOutcome, CrowdPathTrace) {
+    ) -> (CrowdPathJointOutcome, CrowdPathTrace) {
         let trace = CrowdPathTrace {
             entry_zone_touched: self.entry_zone_touched,
             primary_flow_activated: self.primary_flow_activated,
@@ -207,7 +207,7 @@ impl CrowdPathTracker {
             absorption,
             opposing_depth_refill_pct,
         };
-        (classify_path(&classification, &trace), trace)
+        (classify_path_joint(&classification, &trace), trace)
     }
 
     fn primary_flow_matches(&self) -> bool {
@@ -227,39 +227,21 @@ pub fn classify_path(
     context: &PathClassificationContext,
     trace: &CrowdPathTrace,
 ) -> CrowdPathOutcome {
-    if !trace.entry_zone_touched || !trace.primary_flow_activated {
-        return CrowdPathOutcome::Unresolved;
-    }
-    let terminal_relation = match context.primary_direction {
-        ForecastDirection::Long => trace.terminal_price.total_cmp(&trace.window_open_price),
-        ForecastDirection::Short => trace.window_open_price.total_cmp(&trace.terminal_price),
-    };
-    if terminal_relation.is_eq() {
-        return CrowdPathOutcome::Unresolved;
-    }
-    if terminal_relation.is_gt() {
-        return CrowdPathOutcome::Follow;
-    }
-    if trace.adverse_liquidity_touched {
-        return CrowdPathOutcome::SweepReverse;
-    }
-
-    let gross_flow = trace.post_activation_buy_qty + trace.post_activation_sell_qty;
-    let signed_flow = trace.post_activation_buy_qty - trace.post_activation_sell_qty;
-    let flow_dominance = gross_flow > 0.0
-        && match context.primary_direction {
-            ForecastDirection::Long => signed_flow / gross_flow >= 0.05,
-            ForecastDirection::Short => -signed_flow / gross_flow >= 0.05,
-        };
-    let entry_half_width_bps = (context.entry_zone.upper - context.entry_zone.lower)
-        / (2.0 * context.entry_zone.center)
-        * 10_000.0;
-    let weak_favorable_excursion = trace.max_favorable_excursion_bps <= entry_half_width_bps + 1e-9;
-    let opposing_mechanism = context.absorption >= 0.50 || context.opposing_depth_refill_pct >= 5.0;
-    if flow_dominance && weak_favorable_excursion && opposing_mechanism {
-        CrowdPathOutcome::AbsorbReverse
-    } else {
-        CrowdPathOutcome::DirectOpposite
+    let joint = classify_path_joint(context, trace);
+    match (joint.settlement_relation, joint.path_mechanism) {
+        (SettlementRelation::Follow, _) => CrowdPathOutcome::Follow,
+        (SettlementRelation::Opposite, PathMechanism::Absorption) => {
+            CrowdPathOutcome::AbsorbReverse
+        }
+        (
+            SettlementRelation::Opposite,
+            PathMechanism::LiquiditySweepReclaim | PathMechanism::LiquiditySweepNoReclaim,
+        ) => CrowdPathOutcome::SweepReverse,
+        (SettlementRelation::Opposite, PathMechanism::Direct) => CrowdPathOutcome::DirectOpposite,
+        (SettlementRelation::Flat | SettlementRelation::Unresolved, PathMechanism::None) => {
+            CrowdPathOutcome::Unresolved
+        }
+        _ => CrowdPathOutcome::Unresolved,
     }
 }
 
@@ -343,6 +325,160 @@ pub struct CrowdPathEstimateV1 {
     pub p_sweep_reverse_given_activation: Option<f64>,
     pub p_direct_opposite_given_activation: Option<f64>,
     pub p_reclaim_given_sweep: Option<f64>,
+    #[serde(default)]
+    pub joint_v2: Option<CrowdPathJointProbabilitiesV2>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CrowdPathJointProbabilitiesV2 {
+    pub p_follow_direct: f64,
+    pub p_follow_absorption: f64,
+    pub p_follow_sweep_reclaim: f64,
+    pub p_follow_sweep_no_reclaim: f64,
+    pub p_opposite_direct: f64,
+    pub p_opposite_absorption: f64,
+    pub p_opposite_sweep_reclaim: f64,
+    pub p_opposite_sweep_no_reclaim: f64,
+    pub p_flat_none: f64,
+    pub p_unresolved_none: f64,
+    pub p_follow: f64,
+    pub p_opposite: f64,
+    pub p_flat: f64,
+    pub p_unresolved: f64,
+    pub p_direct: f64,
+    pub p_absorption: f64,
+    pub p_sweep_reclaim: f64,
+    pub p_sweep_no_reclaim: f64,
+    pub p_none: f64,
+    pub p_follow_given_decisive_activation: Option<f64>,
+    pub p_opposite_given_decisive_activation: Option<f64>,
+    pub p_follow_direct_given_follow: Option<f64>,
+    pub p_follow_absorption_given_follow: Option<f64>,
+    pub p_follow_sweep_reclaim_given_follow: Option<f64>,
+    pub p_follow_sweep_no_reclaim_given_follow: Option<f64>,
+    pub p_opposite_direct_given_opposite: Option<f64>,
+    pub p_opposite_absorption_given_opposite: Option<f64>,
+    pub p_opposite_sweep_reclaim_given_opposite: Option<f64>,
+    pub p_opposite_sweep_no_reclaim_given_opposite: Option<f64>,
+}
+
+impl CrowdPathJointProbabilitiesV2 {
+    pub fn joint_probability_sum(&self) -> f64 {
+        self.p_follow_direct
+            + self.p_follow_absorption
+            + self.p_follow_sweep_reclaim
+            + self.p_follow_sweep_no_reclaim
+            + self.p_opposite_direct
+            + self.p_opposite_absorption
+            + self.p_opposite_sweep_reclaim
+            + self.p_opposite_sweep_no_reclaim
+            + self.p_flat_none
+            + self.p_unresolved_none
+    }
+
+    fn validate(&self) -> Result<()> {
+        for probability in [
+            self.p_follow_direct,
+            self.p_follow_absorption,
+            self.p_follow_sweep_reclaim,
+            self.p_follow_sweep_no_reclaim,
+            self.p_opposite_direct,
+            self.p_opposite_absorption,
+            self.p_opposite_sweep_reclaim,
+            self.p_opposite_sweep_no_reclaim,
+            self.p_flat_none,
+            self.p_unresolved_none,
+            self.p_follow,
+            self.p_opposite,
+            self.p_flat,
+            self.p_unresolved,
+            self.p_direct,
+            self.p_absorption,
+            self.p_sweep_reclaim,
+            self.p_sweep_no_reclaim,
+            self.p_none,
+        ] {
+            ensure!(
+                valid_probability(probability),
+                "invalid v2 crowd path probability"
+            );
+        }
+        for probability in [
+            self.p_follow_given_decisive_activation,
+            self.p_opposite_given_decisive_activation,
+            self.p_follow_direct_given_follow,
+            self.p_follow_absorption_given_follow,
+            self.p_follow_sweep_reclaim_given_follow,
+            self.p_follow_sweep_no_reclaim_given_follow,
+            self.p_opposite_direct_given_opposite,
+            self.p_opposite_absorption_given_opposite,
+            self.p_opposite_sweep_reclaim_given_opposite,
+            self.p_opposite_sweep_no_reclaim_given_opposite,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            ensure!(
+                valid_probability(probability),
+                "invalid v2 conditional crowd path probability"
+            );
+        }
+        ensure!(
+            approx_one(self.joint_probability_sum()),
+            "v2 crowd path joint probabilities must sum to one"
+        );
+        ensure!(
+            approx_equal(
+                self.p_follow,
+                self.p_follow_direct
+                    + self.p_follow_absorption
+                    + self.p_follow_sweep_reclaim
+                    + self.p_follow_sweep_no_reclaim
+            ) && approx_equal(
+                self.p_opposite,
+                self.p_opposite_direct
+                    + self.p_opposite_absorption
+                    + self.p_opposite_sweep_reclaim
+                    + self.p_opposite_sweep_no_reclaim
+            ) && approx_equal(self.p_flat, self.p_flat_none)
+                && approx_equal(self.p_unresolved, self.p_unresolved_none),
+            "v2 crowd path relation marginals do not match joint cells"
+        );
+        ensure!(
+            approx_equal(self.p_direct, self.p_follow_direct + self.p_opposite_direct)
+                && approx_equal(
+                    self.p_absorption,
+                    self.p_follow_absorption + self.p_opposite_absorption
+                )
+                && approx_equal(
+                    self.p_sweep_reclaim,
+                    self.p_follow_sweep_reclaim + self.p_opposite_sweep_reclaim
+                )
+                && approx_equal(
+                    self.p_sweep_no_reclaim,
+                    self.p_follow_sweep_no_reclaim + self.p_opposite_sweep_no_reclaim
+                )
+                && approx_equal(self.p_none, self.p_flat_none + self.p_unresolved_none),
+            "v2 crowd path mechanism marginals do not match joint cells"
+        );
+        validate_optional_partition(&[
+            self.p_follow_given_decisive_activation,
+            self.p_opposite_given_decisive_activation,
+        ])?;
+        validate_optional_partition(&[
+            self.p_follow_direct_given_follow,
+            self.p_follow_absorption_given_follow,
+            self.p_follow_sweep_reclaim_given_follow,
+            self.p_follow_sweep_no_reclaim_given_follow,
+        ])?;
+        validate_optional_partition(&[
+            self.p_opposite_direct_given_opposite,
+            self.p_opposite_absorption_given_opposite,
+            self.p_opposite_sweep_reclaim_given_opposite,
+            self.p_opposite_sweep_no_reclaim_given_opposite,
+        ])?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -350,12 +486,16 @@ pub struct CrowdPathCounts {
     total: usize,
     entry_zone_touch: usize,
     primary_activation: usize,
-    follow: usize,
-    absorb_reverse: usize,
-    sweep_reverse: usize,
-    direct_opposite: usize,
+    follow_direct: usize,
+    follow_absorption: usize,
+    follow_sweep_reclaim: usize,
+    follow_sweep_no_reclaim: usize,
+    opposite_direct: usize,
+    opposite_absorption: usize,
+    opposite_sweep_reclaim: usize,
+    opposite_sweep_no_reclaim: usize,
+    flat: usize,
     unresolved: usize,
-    reclaimed_sweep: usize,
 }
 
 impl CrowdPathCounts {
@@ -366,18 +506,66 @@ impl CrowdPathCounts {
         primary_flow_activated: bool,
         reclaimed_entry_zone: bool,
     ) {
+        let outcome = match outcome {
+            CrowdPathOutcome::Follow => CrowdPathJointOutcome {
+                settlement_relation: SettlementRelation::Follow,
+                path_mechanism: PathMechanism::Direct,
+            },
+            CrowdPathOutcome::AbsorbReverse => CrowdPathJointOutcome {
+                settlement_relation: SettlementRelation::Opposite,
+                path_mechanism: PathMechanism::Absorption,
+            },
+            CrowdPathOutcome::SweepReverse => CrowdPathJointOutcome {
+                settlement_relation: SettlementRelation::Opposite,
+                path_mechanism: if reclaimed_entry_zone {
+                    PathMechanism::LiquiditySweepReclaim
+                } else {
+                    PathMechanism::LiquiditySweepNoReclaim
+                },
+            },
+            CrowdPathOutcome::DirectOpposite => CrowdPathJointOutcome {
+                settlement_relation: SettlementRelation::Opposite,
+                path_mechanism: PathMechanism::Direct,
+            },
+            CrowdPathOutcome::Unresolved => CrowdPathJointOutcome {
+                settlement_relation: SettlementRelation::Unresolved,
+                path_mechanism: PathMechanism::None,
+            },
+        };
+        self.record_joint(outcome, entry_zone_touched, primary_flow_activated);
+    }
+
+    pub fn record_joint(
+        &mut self,
+        outcome: CrowdPathJointOutcome,
+        entry_zone_touched: bool,
+        primary_flow_activated: bool,
+    ) {
         self.total += 1;
         self.entry_zone_touch += usize::from(entry_zone_touched);
         self.primary_activation += usize::from(primary_flow_activated);
-        match outcome {
-            CrowdPathOutcome::Follow => self.follow += 1,
-            CrowdPathOutcome::AbsorbReverse => self.absorb_reverse += 1,
-            CrowdPathOutcome::SweepReverse => {
-                self.sweep_reverse += 1;
-                self.reclaimed_sweep += usize::from(reclaimed_entry_zone);
+        match (outcome.settlement_relation, outcome.path_mechanism) {
+            (SettlementRelation::Follow, PathMechanism::Direct) => self.follow_direct += 1,
+            (SettlementRelation::Follow, PathMechanism::Absorption) => self.follow_absorption += 1,
+            (SettlementRelation::Follow, PathMechanism::LiquiditySweepReclaim) => {
+                self.follow_sweep_reclaim += 1
             }
-            CrowdPathOutcome::DirectOpposite => self.direct_opposite += 1,
-            CrowdPathOutcome::Unresolved => self.unresolved += 1,
+            (SettlementRelation::Follow, PathMechanism::LiquiditySweepNoReclaim) => {
+                self.follow_sweep_no_reclaim += 1
+            }
+            (SettlementRelation::Opposite, PathMechanism::Direct) => self.opposite_direct += 1,
+            (SettlementRelation::Opposite, PathMechanism::Absorption) => {
+                self.opposite_absorption += 1
+            }
+            (SettlementRelation::Opposite, PathMechanism::LiquiditySweepReclaim) => {
+                self.opposite_sweep_reclaim += 1
+            }
+            (SettlementRelation::Opposite, PathMechanism::LiquiditySweepNoReclaim) => {
+                self.opposite_sweep_no_reclaim += 1
+            }
+            (SettlementRelation::Flat, PathMechanism::None) => self.flat += 1,
+            (SettlementRelation::Unresolved, PathMechanism::None) => self.unresolved += 1,
+            _ => panic!("invalid crowd path relation/mechanism combination"),
         }
     }
 
@@ -393,11 +581,17 @@ impl CrowdPathCounts {
             valid_zone(adverse_liquidity_zone),
             "invalid adverse liquidity zone"
         );
-        let outcome_total = self.follow
-            + self.absorb_reverse
-            + self.sweep_reverse
-            + self.direct_opposite
-            + self.unresolved;
+        let follow = self.follow_direct
+            + self.follow_absorption
+            + self.follow_sweep_reclaim
+            + self.follow_sweep_no_reclaim;
+        let opposite = self.opposite_direct
+            + self.opposite_absorption
+            + self.opposite_sweep_reclaim
+            + self.opposite_sweep_no_reclaim;
+        let sweep_reclaim = self.follow_sweep_reclaim + self.opposite_sweep_reclaim;
+        let sweep_no_reclaim = self.follow_sweep_no_reclaim + self.opposite_sweep_no_reclaim;
+        let outcome_total = follow + opposite + self.flat + self.unresolved;
         ensure!(
             outcome_total == self.total,
             "crowd path outcomes must partition paths"
@@ -408,6 +602,41 @@ impl CrowdPathCounts {
         );
         let total = self.total as f64;
         let activation = self.primary_activation;
+        let decisive = follow + opposite;
+        let joint_v2 = CrowdPathJointProbabilitiesV2 {
+            p_follow_direct: self.follow_direct as f64 / total,
+            p_follow_absorption: self.follow_absorption as f64 / total,
+            p_follow_sweep_reclaim: self.follow_sweep_reclaim as f64 / total,
+            p_follow_sweep_no_reclaim: self.follow_sweep_no_reclaim as f64 / total,
+            p_opposite_direct: self.opposite_direct as f64 / total,
+            p_opposite_absorption: self.opposite_absorption as f64 / total,
+            p_opposite_sweep_reclaim: self.opposite_sweep_reclaim as f64 / total,
+            p_opposite_sweep_no_reclaim: self.opposite_sweep_no_reclaim as f64 / total,
+            p_flat_none: self.flat as f64 / total,
+            p_unresolved_none: self.unresolved as f64 / total,
+            p_follow: follow as f64 / total,
+            p_opposite: opposite as f64 / total,
+            p_flat: self.flat as f64 / total,
+            p_unresolved: self.unresolved as f64 / total,
+            p_direct: (self.follow_direct + self.opposite_direct) as f64 / total,
+            p_absorption: (self.follow_absorption + self.opposite_absorption) as f64 / total,
+            p_sweep_reclaim: sweep_reclaim as f64 / total,
+            p_sweep_no_reclaim: sweep_no_reclaim as f64 / total,
+            p_none: (self.flat + self.unresolved) as f64 / total,
+            p_follow_given_decisive_activation: ratio(follow, decisive),
+            p_opposite_given_decisive_activation: ratio(opposite, decisive),
+            p_follow_direct_given_follow: ratio(self.follow_direct, follow),
+            p_follow_absorption_given_follow: ratio(self.follow_absorption, follow),
+            p_follow_sweep_reclaim_given_follow: ratio(self.follow_sweep_reclaim, follow),
+            p_follow_sweep_no_reclaim_given_follow: ratio(self.follow_sweep_no_reclaim, follow),
+            p_opposite_direct_given_opposite: ratio(self.opposite_direct, opposite),
+            p_opposite_absorption_given_opposite: ratio(self.opposite_absorption, opposite),
+            p_opposite_sweep_reclaim_given_opposite: ratio(self.opposite_sweep_reclaim, opposite),
+            p_opposite_sweep_no_reclaim_given_opposite: ratio(
+                self.opposite_sweep_no_reclaim,
+                opposite,
+            ),
+        };
         let estimate = CrowdPathEstimateV1 {
             version: CROWD_PATH_VERSION.to_owned(),
             primary_direction,
@@ -416,16 +645,21 @@ impl CrowdPathCounts {
             path_count: self.total,
             p_entry_zone_touch: self.entry_zone_touch as f64 / total,
             p_primary_activation: activation as f64 / total,
-            p_follow: self.follow as f64 / total,
-            p_absorb_reverse: self.absorb_reverse as f64 / total,
-            p_sweep_reverse: self.sweep_reverse as f64 / total,
-            p_direct_opposite: self.direct_opposite as f64 / total,
-            p_unresolved: self.unresolved as f64 / total,
-            p_follow_given_activation: ratio(self.follow, activation),
-            p_absorb_reverse_given_activation: ratio(self.absorb_reverse, activation),
-            p_sweep_reverse_given_activation: ratio(self.sweep_reverse, activation),
-            p_direct_opposite_given_activation: ratio(self.direct_opposite, activation),
-            p_reclaim_given_sweep: ratio(self.reclaimed_sweep, self.sweep_reverse),
+            p_follow: follow as f64 / total,
+            p_absorb_reverse: self.opposite_absorption as f64 / total,
+            p_sweep_reverse: (self.opposite_sweep_reclaim + self.opposite_sweep_no_reclaim) as f64
+                / total,
+            p_direct_opposite: self.opposite_direct as f64 / total,
+            p_unresolved: (self.flat + self.unresolved) as f64 / total,
+            p_follow_given_activation: ratio(follow, activation),
+            p_absorb_reverse_given_activation: ratio(self.opposite_absorption, activation),
+            p_sweep_reverse_given_activation: ratio(
+                self.opposite_sweep_reclaim + self.opposite_sweep_no_reclaim,
+                activation,
+            ),
+            p_direct_opposite_given_activation: ratio(self.opposite_direct, activation),
+            p_reclaim_given_sweep: ratio(sweep_reclaim, sweep_reclaim + sweep_no_reclaim),
+            joint_v2: Some(joint_v2),
         };
         estimate.validate()?;
         Ok(estimate)
@@ -484,9 +718,12 @@ impl CrowdPathEstimateV1 {
                 "conditional crowd path probabilities must be complete"
             );
             ensure!(
-                approx_one(conditional.into_iter().flatten().sum()),
-                "conditional crowd path probabilities must sum to one"
+                conditional.into_iter().flatten().sum::<f64>() <= 1.0 + 1e-9,
+                "legacy conditional crowd path probabilities exceed one"
             );
+        }
+        if let Some(joint_v2) = &self.joint_v2 {
+            joint_v2.validate()?;
         }
         Ok(())
     }
@@ -568,6 +805,25 @@ fn valid_zone(zone: ZoneBand) -> bool {
 
 fn approx_one(value: f64) -> bool {
     (value - 1.0).abs() <= 1e-9
+}
+
+fn approx_equal(left: f64, right: f64) -> bool {
+    (left - right).abs() <= 1e-9
+}
+
+fn validate_optional_partition(probabilities: &[Option<f64>]) -> Result<()> {
+    if probabilities.iter().all(Option::is_none) {
+        return Ok(());
+    }
+    ensure!(
+        probabilities.iter().all(Option::is_some),
+        "v2 conditional crowd path partition must be complete"
+    );
+    ensure!(
+        approx_one(probabilities.iter().flatten().sum()),
+        "v2 conditional crowd path partition must sum to one"
+    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -772,6 +1028,81 @@ mod tests {
     }
 
     #[test]
+    fn joint_probabilities_preserve_relation_and_mechanism_marginals() {
+        let mut counts = CrowdPathCounts::default();
+        for (settlement_relation, path_mechanism) in [
+            (SettlementRelation::Follow, PathMechanism::Direct),
+            (SettlementRelation::Follow, PathMechanism::Absorption),
+            (
+                SettlementRelation::Follow,
+                PathMechanism::LiquiditySweepReclaim,
+            ),
+            (
+                SettlementRelation::Follow,
+                PathMechanism::LiquiditySweepNoReclaim,
+            ),
+            (SettlementRelation::Opposite, PathMechanism::Direct),
+            (SettlementRelation::Opposite, PathMechanism::Absorption),
+            (
+                SettlementRelation::Opposite,
+                PathMechanism::LiquiditySweepReclaim,
+            ),
+            (
+                SettlementRelation::Opposite,
+                PathMechanism::LiquiditySweepNoReclaim,
+            ),
+            (SettlementRelation::Flat, PathMechanism::None),
+        ] {
+            counts.record_joint(
+                super::CrowdPathJointOutcome {
+                    settlement_relation,
+                    path_mechanism,
+                },
+                true,
+                true,
+            );
+        }
+        counts.record_joint(
+            super::CrowdPathJointOutcome {
+                settlement_relation: SettlementRelation::Unresolved,
+                path_mechanism: PathMechanism::None,
+            },
+            false,
+            false,
+        );
+
+        let estimate = counts
+            .into_estimate(
+                ForecastDirection::Long,
+                ZoneBand::normalized(100.0, 10.0).unwrap(),
+                ZoneBand::normalized(99.0, 10.0).unwrap(),
+            )
+            .unwrap();
+        let joint = estimate.joint_v2.as_ref().unwrap();
+
+        assert!((joint.joint_probability_sum() - 1.0).abs() < 1e-12);
+        assert_eq!(joint.p_follow, 0.4);
+        assert_eq!(joint.p_opposite, 0.4);
+        assert_eq!(joint.p_flat, 0.1);
+        assert_eq!(joint.p_unresolved, 0.1);
+        assert_eq!(joint.p_direct, 0.2);
+        assert_eq!(joint.p_absorption, 0.2);
+        assert_eq!(joint.p_sweep_reclaim, 0.2);
+        assert_eq!(joint.p_sweep_no_reclaim, 0.2);
+        assert_eq!(joint.p_none, 0.2);
+        assert_eq!(joint.p_follow_given_decisive_activation, Some(0.5));
+        assert_eq!(joint.p_opposite_given_decisive_activation, Some(0.5));
+        assert_eq!(joint.p_follow_direct_given_follow, Some(0.25));
+        assert_eq!(joint.p_follow_absorption_given_follow, Some(0.25));
+        assert_eq!(joint.p_follow_sweep_reclaim_given_follow, Some(0.25));
+        assert_eq!(joint.p_follow_sweep_no_reclaim_given_follow, Some(0.25));
+        assert_eq!(joint.p_opposite_direct_given_opposite, Some(0.25));
+        assert_eq!(joint.p_opposite_absorption_given_opposite, Some(0.25));
+        assert_eq!(joint.p_opposite_sweep_reclaim_given_opposite, Some(0.25));
+        assert_eq!(joint.p_opposite_sweep_no_reclaim_given_opposite, Some(0.25));
+    }
+
+    #[test]
     fn conditional_probabilities_stay_absent_without_activation() {
         let mut counts = CrowdPathCounts::default();
         counts.record(CrowdPathOutcome::Unresolved, false, false, false);
@@ -868,6 +1199,7 @@ mod tests {
             p_sweep_reverse_given_activation: Some(sweep),
             p_direct_opposite_given_activation: Some(direct),
             p_reclaim_given_sweep: Some(0.50),
+            joint_v2: None,
         }
     }
 

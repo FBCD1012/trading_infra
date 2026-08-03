@@ -343,11 +343,10 @@ fn simulate_order_flow_internal(
                 parameters.absorption,
                 opposing_depth_refill_pct,
             );
-            path_counts.record(
+            path_counts.record_joint(
                 outcome,
                 trace.entry_zone_touched,
                 trace.primary_flow_activated,
-                trace.reclaimed_entry_zone,
             );
         }
         let batch = path_index * config.batch_count / config.path_count;

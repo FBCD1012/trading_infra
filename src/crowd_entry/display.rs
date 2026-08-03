@@ -1265,6 +1265,7 @@ mod tests {
                         p_sweep_reverse_given_activation: Some(0.60),
                         p_direct_opposite_given_activation: Some(0.10),
                         p_reclaim_given_sweep: Some(0.55),
+                        joint_v2: None,
                     });
                     Ok(estimate)
                 },
