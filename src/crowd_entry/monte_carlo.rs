@@ -226,6 +226,10 @@ fn simulate_order_flow_internal(
     path_context: Option<CrowdPathContextV1>,
 ) -> Result<MonteCarloEstimateV1> {
     let config = config.validate()?;
+    ensure!(
+        input.window_open_price == input.signal_price,
+        "signal-relative Crowd Entry baseline changed"
+    );
     let seed = stable_seed(&input.contract_id);
     let parameters = estimate_parameters(input);
     if !input.blockers.is_empty() {
@@ -313,7 +317,7 @@ fn simulate_order_flow_internal(
         let active = gross_flow > 0.0 && signed_flow.abs() / gross_flow >= 0.05;
         let crowd_long = active && signed_flow > 0.0;
         let crowd_short = active && signed_flow < 0.0;
-        let up = terminal_price > input.window_open_price;
+        let up = terminal_is_up(terminal_price, input.signal_price);
         counts.total += 1;
         counts.up += usize::from(up);
         if crowd_long {
@@ -339,7 +343,7 @@ fn simulate_order_flow_internal(
             };
             let (outcome, trace) = tracker.finish(
                 terminal_price,
-                input.window_open_price,
+                input.signal_price,
                 parameters.absorption,
                 opposing_depth_refill_pct,
             );
@@ -391,6 +395,10 @@ fn simulate_order_flow_internal(
         )?);
     }
     Ok(estimate)
+}
+
+fn terminal_is_up(terminal_price: f64, signal_price: f64) -> bool {
+    terminal_price > signal_price
 }
 
 #[derive(Debug, Default)]
@@ -571,6 +579,7 @@ mod tests {
     use super::{
         MonteCarloEstimateV1, MonteCarloParameterSnapshotV1, MonteCarloReadiness,
         MonteCarloSimulationConfig, simulate_order_flow, simulate_order_flow_with_path,
+        terminal_is_up,
     };
     use crate::crowd_entry::{
         forecast::{ForecastDirection, ZoneBand},
@@ -706,6 +715,23 @@ mod tests {
 
         assert_eq!(first, second);
         assert_eq!(first.readiness, MonteCarloReadiness::Ready);
+    }
+
+    #[test]
+    fn terminal_above_legacy_open_but_below_trigger_is_down() {
+        assert!(!terminal_is_up(99_500.0, 100_000.0));
+    }
+
+    #[test]
+    fn simulation_rejects_a_non_signal_relative_baseline() {
+        let mut mismatched = input(30.0, 8.0, 90.0, 50.0, 100.0, 40.0, 4.0, Some(0.02));
+        mismatched.window_open_price = 99.0;
+        mismatched.signal_price = 100.0;
+
+        let error = simulate_order_flow(&mismatched, simulation_config())
+            .expect_err("signal-relative simulation must reject the legacy window baseline");
+
+        assert!(error.to_string().contains("signal-relative"));
     }
 
     #[test]

@@ -866,6 +866,8 @@ fn monte_carlo_observation(
     });
     let summary = map.orderbook_summary.as_ref();
     let price = map.current_price;
+    let (window_open_price, signal_price) =
+        signal_relative_price_geometry(map.window_open, primary);
     let fallback_depth_qty = |notional: f64| {
         if price.is_finite() && price > 0.0 && notional.is_finite() && notional > 0.0 {
             notional / price
@@ -875,13 +877,13 @@ fn monte_carlo_observation(
     };
     MonteCarloInputObservationV1 {
         contract_id: format!(
-            "btc-10m:{}:{}",
+            "crowd-entry-signal-10m:v1:{}:{}",
             primary.draft.window_start_ms, primary.draft.target_ts_ms
         ),
         observed_at_ms: primary.features.observed_at_ms,
         target_ts_ms: primary.draft.target_ts_ms,
-        window_open_price: map.window_open,
-        signal_price: primary.draft.entry_price,
+        window_open_price,
+        signal_price,
         recent_trades,
         aggressive_buy_qty_10s: flow.map_or(0.0, |flow| flow.window_10s.aggressive_buy_qty),
         aggressive_sell_qty_10s: flow.map_or(0.0, |flow| flow.window_10s.aggressive_sell_qty),
@@ -901,6 +903,14 @@ fn monte_carlo_observation(
         oi_change_pct: primary.features.oi_change_pct,
         oi_is_stale: primary.features.oi_is_stale,
     }
+}
+
+fn signal_relative_price_geometry(
+    _liquidity_window_open: f64,
+    primary: &ContractCandidate,
+) -> (f64, f64) {
+    let signal_price = primary.draft.entry_price;
+    (signal_price, signal_price)
 }
 
 fn accumulate_snapshot_trades(
@@ -1076,7 +1086,8 @@ mod tests {
         ExecutionGradeTransition, WarmupLogGate, accumulate_snapshot_trades,
         commit_candidate_snapshot, crowd_path_context, observe_availability,
         observe_execution_grade, observe_stream_cycle, path_display_registration,
-        restore_pending_path_tracking, restored_path_contract, warmup_progress,
+        restore_pending_path_tracking, restored_path_contract, signal_relative_price_geometry,
+        warmup_progress,
     };
 
     #[test]
@@ -1259,6 +1270,21 @@ mod tests {
                 depth_pressure: DepthPressure::BuyStrengthening,
             },
         }
+    }
+
+    #[test]
+    fn monte_carlo_price_geometry_is_frozen_to_the_trigger_price() {
+        let primary = candidate(100_000.0);
+
+        let (legacy_window_open_field, signal_price) =
+            signal_relative_price_geometry(99_000.0, &primary);
+
+        assert_eq!(legacy_window_open_field, 100_000.0);
+        assert_eq!(signal_price, 100_000.0);
+        assert_eq!(
+            primary.draft.target_ts_ms - primary.draft.signal_ts_ms,
+            600_000
+        );
     }
 
     #[test]
