@@ -7,6 +7,7 @@ use crate::crowd_entry::{
     advice::{StructuralAdviceV1, estimate_structural_advice_v2},
     features::ZoneFeaturesV1,
     forecast::{ForecastDirection, ForecastDraft},
+    horizon::SignalHorizonV1,
     intensity::IntentAssessment,
     monte_carlo::{MonteCarloEstimateV1, MonteCarloReadiness},
 };
@@ -16,8 +17,10 @@ use crate::crowd_entry::{
 pub struct ContractId(String);
 
 impl ContractId {
-    fn new(window_start_ms: i64, target_ts_ms: i64) -> Self {
-        Self(format!("btc-10m:{window_start_ms}:{target_ts_ms}"))
+    fn new(signal_ts_ms: i64, target_ts_ms: i64) -> Self {
+        Self(format!(
+            "crowd-entry-signal-10m:v1:{signal_ts_ms}:{target_ts_ms}"
+        ))
     }
 
     pub fn as_str(&self) -> &str {
@@ -30,9 +33,9 @@ impl ContractId {
 pub struct ContractForecastId(String);
 
 impl ContractForecastId {
-    fn new(window_start_ms: i64, target_ts_ms: i64) -> Self {
+    fn new(signal_ts_ms: i64, target_ts_ms: i64) -> Self {
         Self(format!(
-            "crowd-entry-contract-v2:{window_start_ms}:{target_ts_ms}"
+            "crowd-entry-contract-v3:{signal_ts_ms}:{target_ts_ms}"
         ))
     }
 
@@ -185,6 +188,15 @@ impl ContractBook {
         }
 
         let primary = eligible.remove(0);
+        ensure!(
+            batch.window_start_ms == primary.draft.signal_ts_ms,
+            "first Crowd Entry registration must start at its exact signal timestamp"
+        );
+        SignalHorizonV1 {
+            signal_ts_ms: primary.draft.signal_ts_ms,
+            target_ts_ms: batch.target_ts_ms,
+        }
+        .validate()?;
         let monte_carlo = build(&primary)?;
         if matches!(
             monte_carlo.as_ref().map(|estimate| estimate.readiness),
@@ -196,8 +208,9 @@ impl ContractBook {
         let (resonance, initial_conflicts): (Vec<_>, Vec<_>) = eligible
             .into_iter()
             .partition(|candidate| candidate.draft.direction == primary_direction);
-        let contract_id = ContractId::new(batch.window_start_ms, batch.target_ts_ms);
-        let forecast_id = ContractForecastId::new(batch.window_start_ms, batch.target_ts_ms);
+        let contract_id = ContractId::new(primary.draft.signal_ts_ms, batch.target_ts_ms);
+        let forecast_id =
+            ContractForecastId::new(primary.draft.signal_ts_ms, batch.target_ts_ms);
         let mut advice = estimate_structural_advice_v2(&primary.draft, &primary.features)?;
         advice.forecast_id = forecast_id.as_str().to_owned();
         let mut seen_paths = HashSet::new();
@@ -421,21 +434,21 @@ mod tests {
             100_000.0,
             price,
             ForecastDirection::Long,
-            1_500_000,
+            WINDOW_START_MS,
             WINDOW_START_MS,
         );
         let far = candidate(
             100_200.0,
             price,
             ForecastDirection::Long,
-            1_500_000,
+            WINDOW_START_MS,
             WINDOW_START_MS,
         );
         let middle = candidate(
             99_800.0,
             price,
             ForecastDirection::Long,
-            1_500_000,
+            WINDOW_START_MS,
             WINDOW_START_MS,
         );
         let near_zone_id = near.draft.zone_id.as_str().to_owned();
@@ -458,13 +471,64 @@ mod tests {
     }
 
     #[test]
+    fn first_registration_identity_is_anchored_to_its_exact_signal_horizon() {
+        let signal_ts_ms = 1_623_456;
+        let mut book = ContractBook::default();
+        let primary = candidate(
+            100_000.0,
+            100_000.0,
+            ForecastDirection::Long,
+            signal_ts_ms,
+            signal_ts_ms,
+        );
+
+        let updates = book.observe_batch(batch(vec![primary])).unwrap();
+        let ContractBookUpdate::Registered(registered) = &updates[0] else {
+            panic!("expected signal-relative contract registration");
+        };
+
+        assert_eq!(registered.signal_ts_ms, signal_ts_ms);
+        assert_eq!(registered.window_start_ms, registered.signal_ts_ms);
+        assert_eq!(registered.target_ts_ms - registered.signal_ts_ms, 600_000);
+        assert_eq!(
+            registered.contract_id.as_str(),
+            "crowd-entry-signal-10m:v1:1623456:2223456"
+        );
+        assert_eq!(
+            registered.forecast_id.as_str(),
+            "crowd-entry-contract-v3:1623456:2223456"
+        );
+    }
+
+    #[test]
+    fn first_registration_rejects_a_non_signal_relative_target() {
+        let signal_ts_ms = 1_623_456;
+        let mut invalid = candidate(
+            100_000.0,
+            100_000.0,
+            ForecastDirection::Long,
+            signal_ts_ms,
+            signal_ts_ms,
+        );
+        invalid.draft.target_ts_ms += 1;
+        let mut book = ContractBook::default();
+
+        let error = book
+            .observe_batch(batch(vec![invalid]))
+            .expect_err("invalid first-registration horizon must fail closed");
+
+        assert!(error.to_string().contains("600 seconds"));
+        assert_eq!(book.registration_count(), 0);
+    }
+
+    #[test]
     fn later_same_side_zone_is_path_only_and_deduplicated() {
         let price = 100_000.0;
         let initial = candidate(
             100_000.0,
             price,
             ForecastDirection::Long,
-            1_500_000,
+            WINDOW_START_MS,
             WINDOW_START_MS,
         );
         let later = candidate(
@@ -495,7 +559,7 @@ mod tests {
             100_000.0,
             price,
             ForecastDirection::Long,
-            1_500_000,
+            WINDOW_START_MS,
             WINDOW_START_MS,
         );
         let mut changed = initial.clone();
@@ -530,7 +594,7 @@ mod tests {
             100_000.0,
             price,
             ForecastDirection::Long,
-            1_500_000,
+            WINDOW_START_MS,
             WINDOW_START_MS,
         );
         let opposite = candidate(
@@ -569,14 +633,14 @@ mod tests {
             100_000.0,
             price,
             ForecastDirection::Long,
-            1_500_000,
+            WINDOW_START_MS,
             WINDOW_START_MS,
         );
         let opposite = candidate(
             100_200.0,
             price,
             ForecastDirection::Short,
-            1_500_000,
+            WINDOW_START_MS,
             WINDOW_START_MS,
         );
         let mut book = ContractBook::default();
@@ -599,14 +663,14 @@ mod tests {
             100_000.0,
             price,
             ForecastDirection::Long,
-            1_500_000,
+            WINDOW_START_MS,
             WINDOW_START_MS,
         );
         let second = candidate(
             100_000.0,
             price,
             ForecastDirection::Short,
-            1_900_000,
+            TARGET_TS_MS,
             TARGET_TS_MS,
         );
 
@@ -627,14 +691,14 @@ mod tests {
             100_000.0,
             price,
             ForecastDirection::Long,
-            1_500_000,
+            WINDOW_START_MS,
             WINDOW_START_MS,
         );
         let far = candidate(
             100_200.0,
             price,
             ForecastDirection::Long,
-            1_500_000,
+            WINDOW_START_MS,
             WINDOW_START_MS,
         );
         let later = candidate(
@@ -680,19 +744,20 @@ mod tests {
 
     #[test]
     fn not_ready_monte_carlo_waits_then_freezes_first_ready_estimate() {
+        const READY_SIGNAL_MS: i64 = 1_510_000;
         let initial = candidate(
             100_000.0,
             100_000.0,
             ForecastDirection::Long,
-            1_500_000,
+            WINDOW_START_MS,
             WINDOW_START_MS,
         );
         let later = candidate(
             100_200.0,
             100_000.0,
             ForecastDirection::Long,
-            1_510_000,
-            WINDOW_START_MS,
+            READY_SIGNAL_MS,
+            READY_SIGNAL_MS,
         );
         let mut build_count = 0;
         let mut book = ContractBook::default();
@@ -731,7 +796,7 @@ mod tests {
             100_000.0,
             ForecastDirection::Short,
             1_520_000,
-            WINDOW_START_MS,
+            READY_SIGNAL_MS,
         );
         book.observe_batch_with_monte_carlo(batch(vec![frozen_path]), |_| {
             build_count += 1;
@@ -740,7 +805,7 @@ mod tests {
         .unwrap();
 
         let frozen = book
-            .get(WINDOW_START_MS)
+            .get(READY_SIGNAL_MS)
             .unwrap()
             .monte_carlo
             .as_ref()
