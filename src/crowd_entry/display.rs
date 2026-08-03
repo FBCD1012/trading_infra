@@ -10,6 +10,7 @@ use crate::{
         forecast::{ForecastDirection, ForecastDraft, ZoneSource},
         intensity::{IntentAssessment, IntentReason, ScoreContribution},
         monte_carlo::MonteCarloEstimateV1,
+        path_monte_carlo::{CrowdPathAdvice, CrowdPathEstimateV1, select_path_advice},
         settlement::{CrowdEntryContractSettlementResult, CrowdEntryMonteCarloSettlementResult},
     },
     liquidity::domain::types::DepthPressure,
@@ -44,6 +45,13 @@ pub fn format_contract_card(
     observed_at_ms: i64,
     advice_threshold: f64,
 ) -> String {
+    if let Some((estimate, path)) = contract
+        .monte_carlo
+        .as_ref()
+        .and_then(|estimate| estimate.crowd_path.as_ref().map(|path| (estimate, path)))
+    {
+        return format_crowd_path_freeze_card(symbol, contract, estimate, path, advice_threshold);
+    }
     let primary = &contract.primary;
     let features = &primary.features;
     let resonance_sources = contract
@@ -165,6 +173,130 @@ pub fn format_contract_card(
     ));
     lines.push("└──────────────────────────────────────────".to_owned());
     lines.join("\n")
+}
+
+fn format_crowd_path_freeze_card(
+    symbol: &str,
+    contract: &RegisteredContract,
+    estimate: &MonteCarloEstimateV1,
+    path: &CrowdPathEstimateV1,
+    advice_threshold: f64,
+) -> String {
+    let direction = forecast_direction_label(path.primary_direction);
+    let mut lines = vec![format!(
+        "┌─ [首次冻结] {symbol} · {} · 疑似散户 {direction} ─────────",
+        contract_window_label(contract.window_start_ms, contract.target_ts_ms)
+    )];
+    lines.push(format!(
+        "│ 主开仓区       {:.2}–{:.2}",
+        path.entry_zone.lower, path.entry_zone.upper
+    ));
+    lines.push(format!(
+        "│ 预计不利区     {:.2}–{:.2}",
+        path.adverse_liquidity_zone.lower, path.adverse_liquidity_zone.upper
+    ));
+    lines.push(format!("│ 当前价格       {:.2}", contract.entry_price));
+    lines.push("│".to_owned());
+    lines.push("│ 无条件概率（从当前状态出发）".to_owned());
+    lines.push(format!(
+        "│ 触达主区       {:.1}%",
+        path.p_entry_zone_touch * 100.0
+    ));
+    lines.push(format!(
+        "│ 触达并激活{direction} {:.1}%",
+        path.p_primary_activation * 100.0
+    ));
+    lines.push("│".to_owned());
+    lines.push(format!("│ 条件机制（分母：已激活{direction}路径）"));
+    match (
+        path.p_follow_given_activation,
+        path.p_absorb_reverse_given_activation,
+        path.p_sweep_reverse_given_activation,
+        path.p_direct_opposite_given_activation,
+    ) {
+        (Some(follow), Some(absorb), Some(sweep), Some(direct)) => {
+            lines.push(format!("│ 顺势结算       {:.1}%", follow * 100.0));
+            lines.push(format!("│ 吸收直接反向   {:.1}%", absorb * 100.0));
+            lines.push(format!("│ 扫流动性反向   {:.1}%", sweep * 100.0));
+            lines.push(format!("│ 机制不明反向   {:.1}%", direct * 100.0));
+        }
+        _ => lines.push("│ 条件路径不足   不生成占位概率".to_owned()),
+    }
+    lines.push("│".to_owned());
+    let advice = select_path_advice(path, advice_threshold);
+    lines.push(format!("│ 人工建议       {}", path_advice_label(advice)));
+    lines.push(format!(
+        "│ 判断依据       {}",
+        path_advice_reason(advice, path)
+    ));
+    lines.push(format!(
+        "│ 原始触发证据   多{}/空{}（分数，非概率）",
+        contract.primary.assessment.scores.long, contract.primary.assessment.scores.short
+    ));
+    lines.push(format!(
+        "│ 模拟说明       蒙特卡洛 {} 路径 · 未校准",
+        path.path_count
+    ));
+    lines.push(format!(
+        "│ 结算基准       本轮开盘 {:.2}",
+        estimate.window_open_price
+    ));
+    lines.push(format!(
+        "│ 固定结算       {} · 十分钟边界",
+        local_time(contract.target_ts_ms)
+    ));
+    lines.push("└──────────────────────────────────────────".to_owned());
+    lines.join("\n")
+}
+
+const fn forecast_direction_label(direction: ForecastDirection) -> &'static str {
+    match direction {
+        ForecastDirection::Long => "LONG",
+        ForecastDirection::Short => "SHORT",
+    }
+}
+
+const fn path_advice_label(advice: CrowdPathAdvice) -> &'static str {
+    match advice {
+        CrowdPathAdvice::Follow => "顺势跟随疑似散户方向",
+        CrowdPathAdvice::AbsorbReverse => "等待吸收直接反向",
+        CrowdPathAdvice::SweepReverse => "等待扫流动性后反向",
+        CrowdPathAdvice::Opposite => "等待反向，机制尚未统一",
+        CrowdPathAdvice::Observe => "观望",
+    }
+}
+
+fn path_advice_reason(advice: CrowdPathAdvice, path: &CrowdPathEstimateV1) -> String {
+    match advice {
+        CrowdPathAdvice::Follow => format!(
+            "顺势条件概率达到 {:.1}%",
+            path.p_follow_given_activation.unwrap_or_default() * 100.0
+        ),
+        CrowdPathAdvice::AbsorbReverse => format!(
+            "吸收直接反向条件概率达到 {:.1}%",
+            path.p_absorb_reverse_given_activation.unwrap_or_default() * 100.0
+        ),
+        CrowdPathAdvice::SweepReverse => format!(
+            "扫流动性反向条件概率达到 {:.1}%",
+            path.p_sweep_reverse_given_activation.unwrap_or_default() * 100.0
+        ),
+        CrowdPathAdvice::Opposite => {
+            let reverse = path.p_absorb_reverse_given_activation.unwrap_or_default()
+                + path.p_sweep_reverse_given_activation.unwrap_or_default()
+                + path.p_direct_opposite_given_activation.unwrap_or_default();
+            format!("总反向条件概率 {:.1}%，单一机制未过阈值", reverse * 100.0)
+        }
+        CrowdPathAdvice::Observe => {
+            if path.p_primary_activation < 0.50 {
+                format!(
+                    "无条件激活概率仅 {:.1}%，不足以给方向建议",
+                    path.p_primary_activation * 100.0
+                )
+            } else {
+                "条件机制没有形成可执行优势".to_owned()
+            }
+        }
+    }
 }
 
 pub fn format_contract_conflict_line(
@@ -797,6 +929,7 @@ mod tests {
             IntentReason, ScoreContribution,
         },
         monte_carlo::{MonteCarloEstimateV1, MonteCarloParameterSnapshotV1},
+        path_monte_carlo::{CROWD_PATH_VERSION, CrowdPathEstimateV1},
         settlement::{
             CrowdEntryMonteCarloSettlementPayload, contract_task_draft,
             resolve_crowd_entry_contract_payload, resolve_crowd_entry_monte_carlo_payload,
@@ -940,6 +1073,25 @@ mod tests {
                     estimate.p_fade_given_long = Some(0.58);
                     estimate.p_follow_given_short = Some(0.55);
                     estimate.p_fade_given_short = Some(0.45);
+                    estimate.crowd_path = Some(CrowdPathEstimateV1 {
+                        version: CROWD_PATH_VERSION.to_owned(),
+                        primary_direction: ForecastDirection::Long,
+                        entry_zone: ZoneBand::normalized(100_000.0, 5.0).unwrap(),
+                        adverse_liquidity_zone: ZoneBand::normalized(99_800.0, 5.0).unwrap(),
+                        path_count: 20_000,
+                        p_entry_zone_touch: 0.82,
+                        p_primary_activation: 0.68,
+                        p_follow: 0.102,
+                        p_absorb_reverse: 0.102,
+                        p_sweep_reverse: 0.408,
+                        p_direct_opposite: 0.068,
+                        p_unresolved: 0.32,
+                        p_follow_given_activation: Some(0.15),
+                        p_absorb_reverse_given_activation: Some(0.15),
+                        p_sweep_reverse_given_activation: Some(0.60),
+                        p_direct_opposite_given_activation: Some(0.10),
+                        p_reclaim_given_sweep: Some(0.55),
+                    });
                     Ok(estimate)
                 },
             )
@@ -1069,29 +1221,32 @@ mod tests {
     }
 
     #[test]
-    fn monte_carlo_contract_card_shows_frozen_probability_and_decision_evidence() {
+    fn monte_carlo_contract_card_is_one_quiet_path_decision_snapshot() {
         let contract = registered_contract();
 
         let card = super::format_contract_card("BTCUSDT", &contract, 1_650_000, 0.57);
 
-        assert!(card.contains("BTCUSDT 十分钟合约"));
-        assert!(card.contains("已冻结"));
-        assert!(card.contains("散户激活   90.0%"));
-        assert!(card.contains("开仓方向   LONG 70.0% / SHORT 20.0% / 无效 10.0%"));
-        assert!(card.contains("市场传导   LONG · 跟随 42.0% / 吸收反转 58.0%"));
-        assert!(card.contains("合约概率   UP 63.0% / DOWN 37.0% · 蒙特卡洛 20000 路径"));
-        assert!(card.contains("决策建议   UP · Follow crowd LONG"));
-        assert!(card.contains("模拟区间   UP 60.0%–66.0% · 未校准"));
-        assert!(card.contains("结算基准   本轮开盘 99900.00 · 固定十分钟"));
-        assert!(card.contains("主区域"));
-        assert!(card.contains("区域共振   1 个"));
-        assert!(card.contains("买方加速 2.00x"));
-        assert!(card.contains("CVD +30.00 BTC"));
-        assert!(card.contains("首次建议冻结"));
-        assert!(card.contains("后续只记录路径"));
-        assert!(!card.contains("结构概率"));
-        assert!(!card.contains("模型概率"));
-        assert!(!card.contains("已校准"));
+        assert!(card.contains("[首次冻结] BTCUSDT"));
+        assert!(card.contains("疑似散户 LONG"));
+        assert!(card.contains("主开仓区"));
+        assert!(card.contains("预计不利区"));
+        assert!(card.contains("当前价格"));
+        assert!(card.contains("无条件概率（从当前状态出发）"));
+        assert!(card.contains("触达主区       82.0%"));
+        assert!(card.contains("触达并激活LONG 68.0%"));
+        assert!(card.contains("条件机制（分母：已激活LONG路径）"));
+        assert!(card.contains("顺势结算       15.0%"));
+        assert!(card.contains("吸收直接反向   15.0%"));
+        assert!(card.contains("扫流动性反向   60.0%"));
+        assert!(card.contains("机制不明反向   10.0%"));
+        assert!(card.contains("人工建议       等待扫流动性后反向"));
+        assert!(card.contains("判断依据       扫流动性反向条件概率达到 60.0%"));
+        assert!(card.contains("原始触发证据   多80/空0（分数，非概率）"));
+        assert!(card.contains("结算基准       本轮开盘 99900.00"));
+        assert!(card.contains("固定结算"));
+        assert!(!card.contains("散户激活"));
+        assert!(!card.contains("开仓方向"));
+        assert!(!card.contains("合约概率"));
         assert_eq!(card.matches("┌─").count(), 1);
     }
 
