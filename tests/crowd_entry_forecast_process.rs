@@ -420,8 +420,16 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
         "{output}"
     );
     assert!(output.contains("[退出] Crowd Entry 已停止"), "{output}");
-    assert_eq!(output.matches("[暂停] 行情事件流中断").count(), 0, "{output}");
-    assert_eq!(output.matches("[恢复] 行情事件流已恢复").count(), 0, "{output}");
+    assert_eq!(
+        output.matches("[暂停] 行情事件流中断").count(),
+        0,
+        "{output}"
+    );
+    assert_eq!(
+        output.matches("[恢复] 行情事件流已恢复").count(),
+        0,
+        "{output}"
+    );
     assert!(!output.contains("[crowd-entry]"), "{output}");
     assert!(!output.contains("[翻转] 区域"), "{output}");
     assert!(!output.contains("direction="), "{output}");
