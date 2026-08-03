@@ -22,7 +22,7 @@ use super::{
     FeedTiming, LiquidityEngineSnapshot, state::LiquidityEngineState, update_pinned_signal,
 };
 
-const RECENT_AGG_TRADES_WINDOW_MS: i64 = 60_000;
+const RECENT_AGG_TRADES_WINDOW_MS: i64 = 2_000;
 const MAX_RECENT_AGG_TRADES: usize = 4_096;
 
 pub fn build_engine_snapshot(
@@ -205,16 +205,15 @@ mod tests {
     }
 
     #[test]
-    fn recent_agg_trade_snapshot_uses_sixty_second_history() {
+    fn recent_agg_trade_snapshot_preserves_two_second_service_window() {
         let now = Utc.timestamp_millis_opt(1_800_000).single().unwrap();
         let mut buffer = RollingBuffer::new(8);
-        buffer.push(trade(1, now - Duration::seconds(61)));
-        buffer.push(trade(2, now - Duration::seconds(30)));
-        buffer.push(trade(3, now - Duration::seconds(1)));
+        buffer.push(trade(1, now - Duration::milliseconds(2_001)));
+        buffer.push(trade(2, now - Duration::milliseconds(2_000)));
+        buffer.push(trade(3, now - Duration::milliseconds(250)));
 
-        let snapshots = recent_agg_trade_snapshots(&buffer, now);
-        let ids = snapshots
-            .iter()
+        let ids = recent_agg_trade_snapshots(&buffer, now)
+            .into_iter()
             .map(|trade| trade.aggregate_trade_id.unwrap())
             .collect::<Vec<_>>();
 
