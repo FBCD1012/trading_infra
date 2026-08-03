@@ -21,10 +21,8 @@ use crate::{
             DepthObservationsV1, FeatureObservationsV1, FlowObservationsV1,
             OpenInterestObservation, extract_zone_features,
         },
-        forecast::{
-            ForecastDirection, ForecastDraft, ForecastId, ZoneBand, ZoneId, window_start_ms,
-            window_target_ms,
-        },
+        forecast::{ForecastDirection, ForecastDraft, ForecastId, ZoneBand, ZoneId},
+        horizon::SignalHorizonV1,
         input_audit_recorder::{MonteCarloInputAuditCsvRow, MonteCarloInputAuditRecorder},
         intensity::{IntentAssessment, IntentDisposition, score_crowd_intent_v2},
         monte_carlo::{MonteCarloSimulationConfig, simulate_order_flow_with_path},
@@ -56,6 +54,75 @@ enum RuntimeMessage {
     OpenInterest(OiPoint),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActiveCrowdContractV1 {
+    contract_id: String,
+    horizon: SignalHorizonV1,
+}
+
+#[derive(Debug, Default)]
+struct ActiveCrowdContractState {
+    current: Option<ActiveCrowdContractV1>,
+}
+
+impl ActiveCrowdContractState {
+    #[cfg(test)]
+    fn current(&self) -> Option<&ActiveCrowdContractV1> {
+        self.current.as_ref()
+    }
+
+    fn horizon_for_signal(&self, signal_ts_ms: i64) -> anyhow::Result<SignalHorizonV1> {
+        self.current
+            .as_ref()
+            .map(|active| Ok(active.horizon))
+            .unwrap_or_else(|| SignalHorizonV1::from_signal(signal_ts_ms))
+    }
+
+    fn arm(&mut self, contract_id: String, horizon: SignalHorizonV1) -> anyhow::Result<bool> {
+        horizon.validate()?;
+        match self.current.as_ref() {
+            None => {
+                self.current = Some(ActiveCrowdContractV1 {
+                    contract_id,
+                    horizon,
+                });
+                Ok(true)
+            }
+            Some(active) => {
+                ensure!(
+                    active.contract_id == contract_id && active.horizon == horizon,
+                    "cannot replace an active Crowd Entry contract before terminal release"
+                );
+                Ok(false)
+            }
+        }
+    }
+
+    fn release_if_terminal(&mut self, contract_id: &str, target_ts_ms: i64) -> bool {
+        let matches = self.current.as_ref().is_some_and(|active| {
+            active.contract_id == contract_id && active.horizon.target_ts_ms == target_ts_ms
+        });
+        if matches {
+            self.current = None;
+        }
+        matches
+    }
+
+    fn release_if_expired(&mut self, now_ms: i64, max_lag_ms: i64) -> bool {
+        let expired = self.current.as_ref().is_some_and(|active| {
+            now_ms
+                > active
+                    .horizon
+                    .target_ts_ms
+                    .saturating_add(max_lag_ms.max(0))
+        });
+        if expired {
+            self.current = None;
+        }
+        expired
+    }
+}
+
 struct RuntimeState {
     config: Config,
     recorder: ContractForecastRecorder,
@@ -67,6 +134,7 @@ struct RuntimeState {
     restored_paths: HashMap<i64, String>,
     settlement: CrowdEntryMonteCarloSettlementRuntime,
     contracts: ContractBook,
+    active_contract: ActiveCrowdContractState,
     trade_reservoir: TradeReservoir,
     execution_grade: Option<bool>,
     warmup_log_gate: WarmupLogGate,
@@ -181,6 +249,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         restored_paths,
         settlement,
         contracts: ContractBook::default(),
+        active_contract: ActiveCrowdContractState::default(),
         trade_reservoir: TradeReservoir::default(),
         execution_grade: None,
         warmup_log_gate: WarmupLogGate::default(),
@@ -357,6 +426,8 @@ impl RuntimeState {
             let result: CrowdEntryMonteCarloSettlementResult =
                 serde_json::from_value(stored.result_json)
                     .context("invalid acknowledged Crowd Entry Monte Carlo result")?;
+            self.active_contract
+                .release_if_terminal(&result.contract_id, result.target_ts_ms);
             if let Some(card) = format_crowd_path_settlement_card(
                 &result,
                 self.config
@@ -368,6 +439,10 @@ impl RuntimeState {
                 println!("{}", format_monte_carlo_settlement_line(&result));
             }
         }
+        self.active_contract.release_if_expired(
+            observed_at_ms,
+            self.config.crowd_entry_forecast.max_settlement_lag_ms,
+        );
 
         let execution_grade = snapshot.snapshot.is_execution_grade;
         match observe_execution_grade(&mut self.execution_grade, execution_grade) {
@@ -380,9 +455,11 @@ impl RuntimeState {
             ExecutionGradeTransition::Unchanged => {}
         }
         let signal_ts_ms = snapshot.generated_at.timestamp_millis();
-        let current_window_start_ms = window_start_ms(signal_ts_ms);
-        let window_is_frozen = self.recorder.contains_window(current_window_start_ms)
-            || self.contracts.get(current_window_start_ms).is_some();
+        let horizon = self.active_contract.horizon_for_signal(signal_ts_ms)?;
+        let contract_start_ms = horizon.signal_ts_ms;
+        let target_ts_ms = horizon.target_ts_ms;
+        let window_is_frozen = self.recorder.contains_window(contract_start_ms)
+            || self.contracts.get(contract_start_ms).is_some();
         if !execution_grade {
             if !window_is_frozen {
                 self.emit_warmup_progress(observed_at_ms, &reservoir_snapshot.diagnostics, false);
@@ -390,17 +467,16 @@ impl RuntimeState {
             return Ok(());
         }
         if let Some(contract_id) =
-            restored_path_contract(&self.restored_paths, current_window_start_ms).map(str::to_owned)
+            restored_path_contract(&self.restored_paths, contract_start_ms).map(str::to_owned)
         {
             self.observe_path_display(&contract_id, &snapshot)?;
             return Ok(());
         }
-        if self.recorder.contains_window(current_window_start_ms)
-            && self.contracts.get(current_window_start_ms).is_none()
+        if self.recorder.contains_window(contract_start_ms)
+            && self.contracts.get(contract_start_ms).is_none()
         {
             return Ok(());
         }
-        let target_ts_ms = window_target_ms(signal_ts_ms);
         let feature_input = feature_observations(
             &snapshot,
             observed_at_ms,
@@ -434,7 +510,7 @@ impl RuntimeState {
                 .first()
                 .copied()
                 .context("candidate zone has no source")?;
-            let zone_id = ZoneId::new(current_window_start_ms, candidate.band, source)?;
+            let zone_id = ZoneId::new(contract_start_ms, candidate.band, source)?;
             let direction = leading_direction(&assessment);
             let draft = ForecastDraft {
                 forecast_id: ForecastId::new(&zone_id, direction),
@@ -444,7 +520,7 @@ impl RuntimeState {
                 direction,
                 scores: assessment.scores,
                 signal_ts_ms,
-                window_start_ms: current_window_start_ms,
+                window_start_ms: contract_start_ms,
                 target_ts_ms,
                 entry_price: snapshot.snapshot.liquidity_map.current_price,
             };
@@ -502,6 +578,13 @@ impl RuntimeState {
                         &registered,
                         observed_at_ms,
                         self.config.crowd_entry_forecast.max_settlement_lag_ms,
+                    )?;
+                    self.active_contract.arm(
+                        registered.contract_id.as_str().to_owned(),
+                        SignalHorizonV1 {
+                            signal_ts_ms: registered.signal_ts_ms,
+                            target_ts_ms: registered.target_ts_ms,
+                        },
                     )?;
                     let row = ContractForecastCsvRow::from_registered(&registered)?;
                     let is_new = self.recorder.append(&row)?;
@@ -625,7 +708,7 @@ impl RuntimeState {
                 }
             }
         }
-        if let Some(contract) = self.contracts.get(current_window_start_ms) {
+        if let Some(contract) = self.contracts.get(contract_start_ms) {
             if let Some(registration) = path_display_registration(contract)? {
                 self.path_display.register(registration)?;
                 let contract_id = contract.contract_id.as_str().to_owned();
@@ -989,12 +1072,65 @@ mod tests {
     };
 
     use super::{
-        AvailabilityTransition, ExecutionGradeTransition, WarmupLogGate,
-        accumulate_snapshot_trades, commit_candidate_snapshot, crowd_path_context,
-        observe_availability, observe_execution_grade, observe_stream_cycle,
-        path_display_registration, restore_pending_path_tracking, restored_path_contract,
-        warmup_progress,
+        ActiveCrowdContractState, ActiveCrowdContractV1, AvailabilityTransition,
+        ExecutionGradeTransition, WarmupLogGate, accumulate_snapshot_trades,
+        commit_candidate_snapshot, crowd_path_context, observe_availability,
+        observe_execution_grade, observe_stream_cycle, path_display_registration,
+        restore_pending_path_tracking, restored_path_contract, warmup_progress,
     };
+
+    #[test]
+    fn first_signal_arms_one_active_crowd_contract() {
+        let mut state = ActiveCrowdContractState::default();
+        let horizon = crate::crowd_entry::horizon::SignalHorizonV1::from_signal(1_623_456).unwrap();
+
+        assert!(state.arm("contract-a".to_owned(), horizon).unwrap());
+        assert_eq!(
+            state.current(),
+            Some(&ActiveCrowdContractV1 {
+                contract_id: "contract-a".to_owned(),
+                horizon,
+            })
+        );
+    }
+
+    #[test]
+    fn later_signals_reuse_the_active_horizon_without_rearming() {
+        let mut state = ActiveCrowdContractState::default();
+        let horizon = crate::crowd_entry::horizon::SignalHorizonV1::from_signal(1_623_456).unwrap();
+        let mut arm_count = usize::from(state.arm("contract-a".to_owned(), horizon).unwrap());
+
+        let reused = state.horizon_for_signal(1_700_000).unwrap();
+        arm_count += usize::from(state.arm("contract-a".to_owned(), reused).unwrap());
+
+        assert_eq!(reused, horizon);
+        assert_eq!(arm_count, 1);
+    }
+
+    #[test]
+    fn only_the_matching_terminal_result_releases_the_active_contract() {
+        let mut state = ActiveCrowdContractState::default();
+        let horizon = crate::crowd_entry::horizon::SignalHorizonV1::from_signal(1_623_456).unwrap();
+        state.arm("contract-a".to_owned(), horizon).unwrap();
+
+        assert!(!state.release_if_terminal("other-contract", horizon.target_ts_ms));
+        assert!(!state.release_if_terminal("contract-a", horizon.target_ts_ms + 1));
+        assert!(state.current().is_some());
+        assert!(state.release_if_terminal("contract-a", horizon.target_ts_ms));
+        assert!(state.current().is_none());
+    }
+
+    #[test]
+    fn missing_evidence_releases_only_after_the_settlement_lag_deadline() {
+        let mut state = ActiveCrowdContractState::default();
+        let horizon = crate::crowd_entry::horizon::SignalHorizonV1::from_signal(1_623_456).unwrap();
+        state.arm("contract-a".to_owned(), horizon).unwrap();
+
+        assert!(!state.release_if_expired(horizon.target_ts_ms + 5_000, 5_000));
+        assert!(state.current().is_some());
+        assert!(state.release_if_expired(horizon.target_ts_ms + 5_001, 5_000));
+        assert!(state.current().is_none());
+    }
 
     fn aggregate_trade(id: u64, ts_ms: i64, aggressive_buy: bool) -> AggTradeSnapshot {
         let ts = Utc.timestamp_millis_opt(ts_ms).single().unwrap();
@@ -1078,7 +1214,7 @@ mod tests {
 
     fn candidate(center: f64) -> ContractCandidate {
         let zone = ZoneBand::normalized(center, 5.0).unwrap();
-        let zone_id = ZoneId::new(1_200_000, zone, ZoneSource::Round).unwrap();
+        let zone_id = ZoneId::new(1_500_000, zone, ZoneSource::Round).unwrap();
         let scores = IntentScores { long: 80, short: 0 };
         ContractCandidate {
             draft: ForecastDraft {
@@ -1089,8 +1225,8 @@ mod tests {
                 direction: ForecastDirection::Long,
                 scores,
                 signal_ts_ms: 1_500_000,
-                window_start_ms: 1_200_000,
-                target_ts_ms: 1_800_000,
+                window_start_ms: 1_500_000,
+                target_ts_ms: 2_100_000,
                 entry_price: 100_000.0,
             },
             assessment: IntentAssessment {

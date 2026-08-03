@@ -209,8 +209,7 @@ impl ContractBook {
             .into_iter()
             .partition(|candidate| candidate.draft.direction == primary_direction);
         let contract_id = ContractId::new(primary.draft.signal_ts_ms, batch.target_ts_ms);
-        let forecast_id =
-            ContractForecastId::new(primary.draft.signal_ts_ms, batch.target_ts_ms);
+        let forecast_id = ContractForecastId::new(primary.draft.signal_ts_ms, batch.target_ts_ms);
         let mut advice = estimate_structural_advice_v2(&primary.draft, &primary.features)?;
         advice.forecast_id = forecast_id.as_str().to_owned();
         let mut seen_paths = HashSet::new();
