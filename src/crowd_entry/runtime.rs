@@ -12,8 +12,8 @@ use crate::{
         contract_recorder::{ContractForecastCsvRow, ContractForecastRecorder},
         display::{
             format_contract_card, format_contract_conflict_line, format_crowd_path_event,
-            format_exit_line, format_monte_carlo_settlement_line, format_paused_line,
-            format_ready_line, format_resumed_line,
+            format_exit_line, format_monte_carlo_settlement_line, format_not_ready_line,
+            format_paused_line, format_ready_line, format_resumed_line,
         },
         features::{
             DepthObservationsV1, FeatureObservationsV1, FlowObservationsV1,
@@ -58,6 +58,7 @@ struct RuntimeState {
     settlement: CrowdEntryMonteCarloSettlementRuntime,
     contracts: ContractBook,
     execution_grade: Option<bool>,
+    last_monte_carlo_blockers: Vec<String>,
     previous_oi: Option<OpenInterestObservation>,
     latest_oi: Option<OpenInterestObservation>,
 }
@@ -67,6 +68,20 @@ enum ExecutionGradeTransition {
     Unchanged,
     Paused,
     Resumed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AvailabilityTransition {
+    Unchanged,
+    Degraded,
+    Recovered,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BlockerTransition {
+    Unchanged,
+    Changed(Vec<String>),
+    Cleared,
 }
 
 pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> anyhow::Result<()> {
@@ -113,6 +128,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         settlement,
         contracts: ContractBook::default(),
         execution_grade: None,
+        last_monte_carlo_blockers: Vec::new(),
         previous_oi: None,
         latest_oi: None,
     };
@@ -195,18 +211,22 @@ fn spawn_oi_poller(
             let fetch = rest.fetch_open_interest_once(&config.futures_pair);
             match tokio::time::timeout(Duration::from_secs(3), fetch).await {
                 Ok(Ok(point)) => {
-                    if degraded {
+                    if matches!(
+                        observe_availability(&mut degraded, true),
+                        AvailabilityTransition::Recovered
+                    ) {
                         println!("[恢复] 持仓量数据已恢复");
-                        degraded = false;
                     }
                     if sender.send(RuntimeMessage::OpenInterest(point)).is_err() {
                         return;
                     }
                 }
                 Ok(Err(_)) | Err(_) => {
-                    if !degraded {
+                    if matches!(
+                        observe_availability(&mut degraded, false),
+                        AvailabilityTransition::Degraded
+                    ) {
                         eprintln!("[降级] 持仓量数据不可用 · 本轮忽略 OI");
-                        degraded = true;
                     }
                 }
             }
@@ -365,15 +385,26 @@ impl RuntimeState {
             .config
             .crowd_entry_forecast
             .monte_carlo_min_recent_trades;
-        for update in self
+        let mut observed_monte_carlo_blockers = None;
+        let updates = self
             .contracts
             .observe_batch_with_monte_carlo(batch, |primary| {
                 let observation = monte_carlo_observation(&snapshot, primary);
                 let input = build_monte_carlo_input(observation, min_recent_trades)?;
                 let path_context = crowd_path_context(primary, &structural_zones)?;
-                simulate_order_flow_with_path(&input, monte_carlo_config, &path_context)
-            })?
-        {
+                let estimate =
+                    simulate_order_flow_with_path(&input, monte_carlo_config, &path_context)?;
+                observed_monte_carlo_blockers = Some(estimate.blockers.clone());
+                Ok(estimate)
+            })?;
+        if let Some(blockers) = observed_monte_carlo_blockers {
+            if let BlockerTransition::Changed(blockers) =
+                observe_blockers(&mut self.last_monte_carlo_blockers, blockers)
+            {
+                println!("{}", format_not_ready_line(&blockers));
+            }
+        }
+        for update in updates {
             match update {
                 ContractBookUpdate::Registered(registered) => {
                     self.settlement.register(
@@ -683,6 +714,34 @@ fn observe_execution_grade(previous: &mut Option<bool>, current: bool) -> Execut
     transition
 }
 
+fn observe_availability(unavailable: &mut bool, available: bool) -> AvailabilityTransition {
+    match (*unavailable, available) {
+        (false, false) => {
+            *unavailable = true;
+            AvailabilityTransition::Degraded
+        }
+        (true, true) => {
+            *unavailable = false;
+            AvailabilityTransition::Recovered
+        }
+        (false, true) | (true, false) => AvailabilityTransition::Unchanged,
+    }
+}
+
+fn observe_blockers(previous: &mut Vec<String>, mut current: Vec<String>) -> BlockerTransition {
+    current.sort();
+    current.dedup();
+    if *previous == current {
+        return BlockerTransition::Unchanged;
+    }
+    *previous = current.clone();
+    if current.is_empty() {
+        BlockerTransition::Cleared
+    } else {
+        BlockerTransition::Changed(current)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{
@@ -703,7 +762,8 @@ mod tests {
     };
 
     use super::{
-        ExecutionGradeTransition, commit_candidate_snapshot, crowd_path_context,
+        AvailabilityTransition, BlockerTransition, ExecutionGradeTransition,
+        commit_candidate_snapshot, crowd_path_context, observe_availability, observe_blockers,
         observe_execution_grade, path_display_registration,
     };
 
@@ -779,6 +839,73 @@ mod tests {
         assert_eq!(
             observe_execution_grade(&mut previous, true),
             ExecutionGradeTransition::Unchanged
+        );
+    }
+
+    #[test]
+    fn oi_availability_only_emits_on_degrade_and_recovery_edges() {
+        let mut unavailable = false;
+
+        assert_eq!(
+            observe_availability(&mut unavailable, true),
+            AvailabilityTransition::Unchanged
+        );
+        assert_eq!(
+            observe_availability(&mut unavailable, false),
+            AvailabilityTransition::Degraded
+        );
+        assert_eq!(
+            observe_availability(&mut unavailable, false),
+            AvailabilityTransition::Unchanged
+        );
+        assert_eq!(
+            observe_availability(&mut unavailable, true),
+            AvailabilityTransition::Recovered
+        );
+        assert_eq!(
+            observe_availability(&mut unavailable, true),
+            AvailabilityTransition::Unchanged
+        );
+    }
+
+    #[test]
+    fn identical_not_ready_blockers_are_silent_until_the_set_changes() {
+        let mut previous = Vec::new();
+
+        assert_eq!(
+            observe_blockers(
+                &mut previous,
+                vec!["missing_aggressive_sell_marks".to_owned()]
+            ),
+            BlockerTransition::Changed(vec!["missing_aggressive_sell_marks".to_owned()])
+        );
+        assert_eq!(
+            observe_blockers(
+                &mut previous,
+                vec!["missing_aggressive_sell_marks".to_owned()]
+            ),
+            BlockerTransition::Unchanged
+        );
+        assert_eq!(
+            observe_blockers(
+                &mut previous,
+                vec![
+                    "insufficient_recent_trades".to_owned(),
+                    "missing_aggressive_sell_marks".to_owned(),
+                ]
+            ),
+            BlockerTransition::Changed(vec![
+                "insufficient_recent_trades".to_owned(),
+                "missing_aggressive_sell_marks".to_owned(),
+            ])
+        );
+        assert_eq!(
+            observe_blockers(&mut previous, Vec::new()),
+            BlockerTransition::Cleared
+        );
+        assert_eq!(
+            observe_blockers(&mut previous, Vec::new()),
+            BlockerTransition::Unchanged
         );
     }
 

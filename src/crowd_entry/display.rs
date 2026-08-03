@@ -40,6 +40,19 @@ pub const fn format_resumed_line() -> &'static str {
     "[恢复] 盘口数据恢复 · 继续观察"
 }
 
+pub fn format_not_ready_line(blockers: &[String]) -> String {
+    let details = if blockers.is_empty() {
+        "冻结模拟结果缺失".to_owned()
+    } else {
+        blockers
+            .iter()
+            .map(|blocker| monte_carlo_blocker_label(blocker))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    };
+    format!("[等待] 蒙特卡洛输入不足 · {details} · 相同缺口不重复提示")
+}
+
 pub fn format_crowd_path_event(event: &CrowdPathDisplayEvent) -> String {
     match event {
         CrowdPathDisplayEvent::EntryZoneTouched {
@@ -522,6 +535,8 @@ fn monte_carlo_blocker_label(blocker: &str) -> &str {
         "invalid_signal_price" => "信号价格无效",
         "insufficient_recent_trades" => "近期逐笔成交不足",
         "insufficient_return_history" => "收益残差历史不足",
+        "missing_aggressive_buy_marks" => "缺少主动买入成交样本",
+        "missing_aggressive_sell_marks" => "缺少主动卖出成交样本",
         "invalid_bid_depth" => "买盘深度不可用",
         "invalid_ask_depth" => "卖盘深度不可用",
         _ => blocker,
@@ -1162,6 +1177,13 @@ mod tests {
         assert_eq!(format_paused_line(), "[暂停] 盘口数据不完整 · 不登记新样本");
         assert_eq!(format_resumed_line(), "[恢复] 盘口数据恢复 · 继续观察");
         assert_eq!(format_exit_line(), "[退出] Crowd Entry 已停止");
+        assert_eq!(
+            super::format_not_ready_line(&[
+                "insufficient_recent_trades".to_owned(),
+                "missing_aggressive_sell_marks".to_owned(),
+            ]),
+            "[等待] 蒙特卡洛输入不足 · 近期逐笔成交不足 / 缺少主动卖出成交样本 · 相同缺口不重复提示"
+        );
     }
 
     #[test]
