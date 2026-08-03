@@ -37,7 +37,10 @@ use crate::{
         path_monte_carlo_recorder::{CrowdPathProbabilityCsvRow, CrowdPathProbabilityRecorder},
         path_recorder::{PathCsvRow, PathRecorder, PathRole},
         recorder::CrowdEntryOutputLayout,
-        settlement::{CrowdEntryMonteCarloSettlementResult, CrowdEntryMonteCarloSettlementRuntime},
+        settlement::{
+            CrowdEntryMonteCarloSettlementResult, CrowdEntryMonteCarloSettlementRuntime,
+            validate_signal_relative_payload,
+        },
         trade_reservoir::{TradeReservoir, TradeReservoirDiagnosticsV1, TradeReservoirSnapshotV1},
         zones::plan_zones,
     },
@@ -223,11 +226,14 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     let pending_payloads = settlement.pending_payloads()?;
     let mut path_display = CrowdPathDisplayBook::default();
     let mut restored_paths = HashMap::new();
+    let mut active_contract = ActiveCrowdContractState::default();
     restore_pending_path_tracking(
+        &mut active_contract,
         &mut path_display,
         &mut restored_paths,
         pending_payloads,
         Utc::now().timestamp_millis(),
+        config.crowd_entry_forecast.max_settlement_lag_ms,
     )?;
     let bootstrap = client.fetch_snapshot().await?;
     ensure!(
@@ -249,7 +255,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         restored_paths,
         settlement,
         contracts: ContractBook::default(),
-        active_contract: ActiveCrowdContractState::default(),
+        active_contract,
         trade_reservoir: TradeReservoir::default(),
         execution_grade: None,
         warmup_log_gate: WarmupLogGate::default(),
@@ -756,33 +762,48 @@ impl RuntimeState {
 }
 
 fn restore_pending_path_tracking(
+    active_contract: &mut ActiveCrowdContractState,
     path_display: &mut CrowdPathDisplayBook,
     restored_paths: &mut HashMap<i64, String>,
     pending_payloads: Vec<crate::crowd_entry::settlement::CrowdEntryMonteCarloSettlementPayload>,
     now_ms: i64,
+    max_lag_ms: i64,
 ) -> anyhow::Result<usize> {
+    ensure!(
+        max_lag_ms >= 0,
+        "Crowd Entry maximum settlement lag is negative"
+    );
     let mut restored_count = 0;
     for payload in pending_payloads {
-        if payload.target_ts_ms <= now_ms {
+        validate_signal_relative_payload(&payload)?;
+        if now_ms > payload.target_ts_ms.saturating_add(max_lag_ms) {
             continue;
         }
-        let Some(path) = payload.monte_carlo.crowd_path.as_ref() else {
-            continue;
-        };
         ensure!(
             restored_paths
                 .get(&payload.window_start_ms)
                 .is_none_or(|existing| existing == &payload.contract_id),
             "multiple restored Crowd Entry contracts share one window"
         );
-        if path_display.register(PathDisplayRegistrationV1 {
-            contract_id: payload.contract_id.clone(),
-            primary_direction: path.primary_direction,
-            entry_zone: path.entry_zone,
-            adverse_liquidity_zone: path.adverse_liquidity_zone,
-            registered_at_ms: payload.signal_ts_ms,
-            signal_price: payload.signal_price,
-        })? {
+        let horizon = SignalHorizonV1 {
+            signal_ts_ms: payload.signal_ts_ms,
+            target_ts_ms: payload.target_ts_ms,
+        };
+        if let Some(path) = payload.monte_carlo.crowd_path.as_ref() {
+            path.validate()?;
+        }
+        let armed = active_contract.arm(payload.contract_id.clone(), horizon)?;
+        if let Some(path) = payload.monte_carlo.crowd_path.as_ref() {
+            path_display.register(PathDisplayRegistrationV1 {
+                contract_id: payload.contract_id.clone(),
+                primary_direction: path.primary_direction,
+                entry_zone: path.entry_zone,
+                adverse_liquidity_zone: path.adverse_liquidity_zone,
+                registered_at_ms: payload.signal_ts_ms,
+                signal_price: payload.signal_price,
+            })?;
+        }
+        if armed {
             restored_count += 1;
         }
         restored_paths.insert(payload.window_start_ms, payload.contract_id);
@@ -1474,8 +1495,7 @@ mod tests {
         assert_eq!(registration.signal_price, 100_000.0);
     }
 
-    #[test]
-    fn restored_current_window_skips_resimulation_and_resumes_path_tracking() {
+    fn restored_payload_with_path() -> CrowdEntryMonteCarloSettlementPayload {
         let mut estimate = MonteCarloEstimateV1::ready(
             7,
             100,
@@ -1502,7 +1522,7 @@ mod tests {
                 )
                 .unwrap(),
         );
-        let payload = CrowdEntryMonteCarloSettlementPayload {
+        CrowdEntryMonteCarloSettlementPayload {
             horizon_protocol: crate::crowd_entry::horizon::SIGNAL_RELATIVE_HORIZON_PROTOCOL
                 .to_owned(),
             contract_id: "crowd-entry-signal-10m:v1:1500000:2100000".to_owned(),
@@ -1513,19 +1533,49 @@ mod tests {
             window_open_price: 100_000.0,
             signal_price: 100_000.0,
             monte_carlo: estimate,
-        };
+        }
+    }
+
+    #[test]
+    fn restored_pending_payload_arms_the_same_contract_once() {
+        let payload = restored_payload_with_path();
         let mut displays = CrowdPathDisplayBook::default();
         let mut restored = HashMap::new();
+        let mut active = ActiveCrowdContractState::default();
 
         assert_eq!(
             restore_pending_path_tracking(
+                &mut active,
                 &mut displays,
                 &mut restored,
                 vec![payload.clone()],
                 1_600_000,
+                5_000,
             )
             .unwrap(),
             1
+        );
+        assert_eq!(
+            active.current(),
+            Some(&ActiveCrowdContractV1 {
+                contract_id: payload.contract_id.clone(),
+                horizon: crate::crowd_entry::horizon::SignalHorizonV1 {
+                    signal_ts_ms: payload.signal_ts_ms,
+                    target_ts_ms: payload.target_ts_ms,
+                },
+            })
+        );
+        assert_eq!(
+            restore_pending_path_tracking(
+                &mut active,
+                &mut displays,
+                &mut restored,
+                vec![payload.clone()],
+                1_600_001,
+                5_000,
+            )
+            .unwrap(),
+            0
         );
         let mut simulation_calls = 0;
         if restored_path_contract(&restored, payload.window_start_ms).is_none() {
@@ -1546,5 +1596,40 @@ mod tests {
                 },
             )
             .unwrap();
+    }
+
+    #[test]
+    fn expired_payload_does_not_rearm_runtime() {
+        let payload = restored_payload_with_path();
+        let mut displays = CrowdPathDisplayBook::default();
+        let mut restored = HashMap::new();
+        let mut active = ActiveCrowdContractState::default();
+
+        let restored_count = restore_pending_path_tracking(
+            &mut active,
+            &mut displays,
+            &mut restored,
+            vec![payload.clone()],
+            payload.target_ts_ms + 5_001,
+            5_000,
+        )
+        .unwrap();
+
+        assert_eq!(restored_count, 0);
+        assert!(active.current().is_none());
+        assert!(restored.is_empty());
+    }
+
+    #[test]
+    fn acknowledged_result_rearms_for_the_next_signal() {
+        let mut state = ActiveCrowdContractState::default();
+        let first = crate::crowd_entry::horizon::SignalHorizonV1::from_signal(1_623_456).unwrap();
+        state.arm("contract-a".to_owned(), first).unwrap();
+
+        assert!(state.release_if_terminal("contract-a", first.target_ts_ms));
+        let next = state.horizon_for_signal(2_300_123).unwrap();
+        assert_eq!(next.signal_ts_ms, 2_300_123);
+        assert_eq!(next.target_ts_ms, 2_900_123);
+        assert!(state.arm("contract-b".to_owned(), next).unwrap());
     }
 }

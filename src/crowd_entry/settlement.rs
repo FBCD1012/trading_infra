@@ -2604,8 +2604,14 @@ mod tests {
         assert_eq!(payloads.len(), 1);
         let restored = &payloads[0];
         let restored_path = restored.monte_carlo.crowd_path.as_ref().unwrap();
+        assert_eq!(restored.horizon_protocol, SIGNAL_RELATIVE_HORIZON_PROTOCOL);
         assert_eq!(restored.contract_id, contract.contract_id.as_str());
+        assert_eq!(restored.signal_ts_ms, contract.signal_ts_ms);
+        assert_eq!(restored.window_start_ms, restored.signal_ts_ms);
         assert_eq!(restored.target_ts_ms, contract.target_ts_ms);
+        assert_eq!(restored.target_ts_ms - restored.signal_ts_ms, 600_000);
+        assert_eq!(restored.signal_price, contract.entry_price);
+        assert_eq!(restored.window_open_price, restored.signal_price);
         assert_eq!(restored.monte_carlo.seed, expected.seed);
         assert!((restored_path.entry_zone.lower - expected_path.entry_zone.lower).abs() < 1e-9);
         assert!((restored_path.entry_zone.upper - expected_path.entry_zone.upper).abs() < 1e-9);
