@@ -5,6 +5,31 @@ use crate::crowd_entry::forecast::{ForecastDirection, ZoneBand};
 
 pub const CROWD_PATH_VERSION: &str = "crowd_entry_path_mc.v1";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SettlementRelation {
+    Follow,
+    Opposite,
+    Flat,
+    Unresolved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PathMechanism {
+    Direct,
+    LiquiditySweepReclaim,
+    LiquiditySweepNoReclaim,
+    Absorption,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CrowdPathJointOutcome {
+    pub settlement_relation: SettlementRelation,
+    pub path_mechanism: PathMechanism,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum CrowdPathOutcome {
@@ -236,6 +261,67 @@ pub fn classify_path(
     } else {
         CrowdPathOutcome::DirectOpposite
     }
+}
+
+pub fn classify_path_joint(
+    context: &PathClassificationContext,
+    trace: &CrowdPathTrace,
+) -> CrowdPathJointOutcome {
+    if !trace.entry_zone_touched || !trace.primary_flow_activated {
+        return CrowdPathJointOutcome {
+            settlement_relation: SettlementRelation::Unresolved,
+            path_mechanism: PathMechanism::None,
+        };
+    }
+    let terminal_relation = match context.primary_direction {
+        ForecastDirection::Long => trace.terminal_price.total_cmp(&trace.window_open_price),
+        ForecastDirection::Short => trace.window_open_price.total_cmp(&trace.terminal_price),
+    };
+    let settlement_relation = if terminal_relation.is_gt() {
+        SettlementRelation::Follow
+    } else if terminal_relation.is_lt() {
+        SettlementRelation::Opposite
+    } else {
+        SettlementRelation::Flat
+    };
+    if settlement_relation == SettlementRelation::Flat {
+        return CrowdPathJointOutcome {
+            settlement_relation,
+            path_mechanism: PathMechanism::None,
+        };
+    }
+
+    let path_mechanism = if trace.adverse_liquidity_touched {
+        if trace.reclaimed_entry_zone {
+            PathMechanism::LiquiditySweepReclaim
+        } else {
+            PathMechanism::LiquiditySweepNoReclaim
+        }
+    } else if has_absorption_mechanism(context, trace) {
+        PathMechanism::Absorption
+    } else {
+        PathMechanism::Direct
+    };
+    CrowdPathJointOutcome {
+        settlement_relation,
+        path_mechanism,
+    }
+}
+
+fn has_absorption_mechanism(context: &PathClassificationContext, trace: &CrowdPathTrace) -> bool {
+    let gross_flow = trace.post_activation_buy_qty + trace.post_activation_sell_qty;
+    let signed_flow = trace.post_activation_buy_qty - trace.post_activation_sell_qty;
+    let flow_dominance = gross_flow > 0.0
+        && match context.primary_direction {
+            ForecastDirection::Long => signed_flow / gross_flow >= 0.05,
+            ForecastDirection::Short => -signed_flow / gross_flow >= 0.05,
+        };
+    let entry_half_width_bps = (context.entry_zone.upper - context.entry_zone.lower)
+        / (2.0 * context.entry_zone.center)
+        * 10_000.0;
+    let weak_favorable_excursion = trace.max_favorable_excursion_bps <= entry_half_width_bps + 1e-9;
+    let opposing_mechanism = context.absorption >= 0.50 || context.opposing_depth_refill_pct >= 5.0;
+    flow_dominance && weak_favorable_excursion && opposing_mechanism
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -490,8 +576,8 @@ mod tests {
 
     use super::{
         CrowdPathAdvice, CrowdPathContextV1, CrowdPathCounts, CrowdPathEstimateV1,
-        CrowdPathOutcome, CrowdPathTrace, PathClassificationContext, classify_path,
-        select_path_advice,
+        CrowdPathOutcome, CrowdPathTrace, PathClassificationContext, PathMechanism,
+        SettlementRelation, classify_path, classify_path_joint, select_path_advice,
     };
 
     fn context(direction: ForecastDirection) -> PathClassificationContext {
@@ -523,6 +609,76 @@ mod tests {
             classify_path(&context(ForecastDirection::Long), &activated_trace(101.0)),
             CrowdPathOutcome::Follow
         );
+    }
+
+    #[test]
+    fn swept_reclaimed_path_can_still_settle_with_crowd() {
+        let mut trace = activated_trace(101.0);
+        trace.adverse_liquidity_touched = true;
+        trace.reclaimed_entry_zone = true;
+
+        let outcome = classify_path_joint(&context(ForecastDirection::Long), &trace);
+
+        assert_eq!(outcome.settlement_relation, SettlementRelation::Follow);
+        assert_eq!(outcome.path_mechanism, PathMechanism::LiquiditySweepReclaim);
+    }
+
+    #[test]
+    fn swept_unreclaimed_path_can_still_settle_with_crowd() {
+        let mut trace = activated_trace(101.0);
+        trace.adverse_liquidity_touched = true;
+
+        let outcome = classify_path_joint(&context(ForecastDirection::Long), &trace);
+
+        assert_eq!(outcome.settlement_relation, SettlementRelation::Follow);
+        assert_eq!(
+            outcome.path_mechanism,
+            PathMechanism::LiquiditySweepNoReclaim
+        );
+    }
+
+    #[test]
+    fn absorbed_path_keeps_opposite_settlement_separate_from_mechanism() {
+        let outcome =
+            classify_path_joint(&context(ForecastDirection::Long), &activated_trace(99.0));
+
+        assert_eq!(outcome.settlement_relation, SettlementRelation::Opposite);
+        assert_eq!(outcome.path_mechanism, PathMechanism::Absorption);
+    }
+
+    #[test]
+    fn unexplained_opposite_path_is_direct() {
+        let mut classification = context(ForecastDirection::Long);
+        classification.absorption = 0.10;
+        classification.opposing_depth_refill_pct = 0.0;
+        let mut trace = activated_trace(99.0);
+        trace.max_favorable_excursion_bps = 20.0;
+
+        let outcome = classify_path_joint(&classification, &trace);
+
+        assert_eq!(outcome.settlement_relation, SettlementRelation::Opposite);
+        assert_eq!(outcome.path_mechanism, PathMechanism::Direct);
+    }
+
+    #[test]
+    fn flat_path_has_no_invented_mechanism() {
+        let outcome =
+            classify_path_joint(&context(ForecastDirection::Long), &activated_trace(100.0));
+
+        assert_eq!(outcome.settlement_relation, SettlementRelation::Flat);
+        assert_eq!(outcome.path_mechanism, PathMechanism::None);
+    }
+
+    #[test]
+    fn inactive_path_is_unresolved_without_mechanism() {
+        let mut trace = activated_trace(101.0);
+        trace.entry_zone_touched = false;
+        trace.primary_flow_activated = false;
+
+        let outcome = classify_path_joint(&context(ForecastDirection::Long), &trace);
+
+        assert_eq!(outcome.settlement_relation, SettlementRelation::Unresolved);
+        assert_eq!(outcome.path_mechanism, PathMechanism::None);
     }
 
     #[test]
