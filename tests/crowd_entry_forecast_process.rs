@@ -40,8 +40,6 @@ struct RequestCounts {
 #[derive(Clone)]
 struct FakeState {
     health: LiquidityServiceHealthV1,
-    snapshot: LiquidityApiSnapshotV1,
-    event_body: String,
     oi_time_ms: i64,
     counts: Arc<RequestCounts>,
 }
@@ -203,33 +201,19 @@ async fn health_handler(State(state): State<FakeState>) -> Json<LiquidityService
 
 async fn snapshot_handler(State(state): State<FakeState>) -> Json<LiquidityApiSnapshotV1> {
     state.counts.snapshot.fetch_add(1, Ordering::SeqCst);
-    Json(state.snapshot)
+    Json(snapshot(
+        Utc::now() - chrono::Duration::milliseconds(100),
+        100_000.0,
+        1,
+    ))
 }
 
 async fn events_handler(State(state): State<FakeState>) -> impl IntoResponse {
     state.counts.events.fetch_add(1, Ordering::SeqCst);
-    ([("content-type", "application/x-ndjson")], state.event_body)
-}
-
-async fn oi_handler(State(state): State<FakeState>) -> Json<serde_json::Value> {
-    state.counts.oi.fetch_add(1, Ordering::SeqCst);
-    Json(serde_json::json!({
-        "openInterest": "10000.0",
-        "time": state.oi_time_ms,
-    }))
-}
-
-async fn start_fake_server() -> (String, Arc<RequestCounts>, tokio::task::JoinHandle<()>) {
-    let actual_now = Utc::now();
-    let signal_now = actual_now - chrono::Duration::milliseconds(100);
-    let initial = snapshot(signal_now, 100_000.0, 1);
-    let fresh_event_snapshot = snapshot(
-        signal_now + chrono::Duration::milliseconds(50),
-        101_000.0,
-        2,
-    );
-    let stale_event_snapshot = snapshot(actual_now - chrono::Duration::seconds(10), 102_000.0, 3);
-    let events = [fresh_event_snapshot, stale_event_snapshot]
+    let now = Utc::now();
+    let fresh = snapshot(now - chrono::Duration::milliseconds(50), 101_000.0, 2);
+    let stale = snapshot(now - chrono::Duration::seconds(10), 102_000.0, 3);
+    let event_body = [fresh, stale]
         .into_iter()
         .map(|snapshot| LiquidityApiEventV1 {
             schema_version: "v1".to_owned(),
@@ -243,11 +227,22 @@ async fn start_fake_server() -> (String, Arc<RequestCounts>, tokio::task::JoinHa
         })
         .map(|event| format!("{}\n", serde_json::to_string(&event).unwrap()))
         .collect::<String>();
+    ([("content-type", "application/x-ndjson")], event_body)
+}
+
+async fn oi_handler(State(state): State<FakeState>) -> Json<serde_json::Value> {
+    state.counts.oi.fetch_add(1, Ordering::SeqCst);
+    Json(serde_json::json!({
+        "openInterest": "10000.0",
+        "time": state.oi_time_ms,
+    }))
+}
+
+async fn start_fake_server() -> (String, Arc<RequestCounts>, tokio::task::JoinHandle<()>) {
+    let actual_now = Utc::now();
     let counts = Arc::new(RequestCounts::default());
     let state = FakeState {
         health: healthy(actual_now),
-        snapshot: initial,
-        event_body: events,
         oi_time_ms: actual_now.timestamp_millis(),
         counts: Arc::clone(&counts),
     };
@@ -337,10 +332,19 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(
-        registered,
-        "all zones in one snapshot should register exactly one contract"
-    );
+    if !registered {
+        let _ = Command::new("kill")
+            .args(["-INT", &forecaster.0.id().to_string()])
+            .status();
+        for _ in 0..40 {
+            if forecaster.0.try_wait().unwrap().is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let output = child_output(&mut forecaster.0);
+        panic!("all zones in one snapshot should register exactly one contract: {output}");
+    }
     assert!(counts.health.load(Ordering::SeqCst) >= 1);
     assert!(counts.snapshot.load(Ordering::SeqCst) >= 1);
     assert!(counts.events.load(Ordering::SeqCst) >= 1);
