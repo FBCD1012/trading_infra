@@ -321,6 +321,7 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     let forecasts = output_dir.join("forecasts_v3.csv");
     let probabilities = output_dir.join("monte_carlo_probabilities_v1.csv");
     let path_probabilities = output_dir.join("crowd_path_probabilities_v1.csv");
+    let path_settlements = output_dir.join("crowd_path_settlements_v1.csv");
     let mut registered = false;
     for _ in 0..100 {
         if csv_line_count(&forecasts) == 2
@@ -419,6 +420,8 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
         "{output}"
     );
     assert!(output.contains("[退出] Crowd Entry 已停止"), "{output}");
+    assert_eq!(output.matches("[暂停] 行情事件流中断").count(), 0, "{output}");
+    assert_eq!(output.matches("[恢复] 行情事件流已恢复").count(), 0, "{output}");
     assert!(!output.contains("[crowd-entry]"), "{output}");
     assert!(!output.contains("[翻转] 区域"), "{output}");
     assert!(!output.contains("direction="), "{output}");
@@ -438,6 +441,7 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
         "paths_v2.csv",
         "monte_carlo_probabilities_v1.csv",
         "crowd_path_probabilities_v1.csv",
+        "crowd_path_settlements_v1.csv",
         "monte_carlo_settlements_v1.csv",
         "settlement_control_v3.sqlite3",
         "settlement_control_v3.sqlite3-shm",
@@ -457,6 +461,8 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     assert!(output_names.contains(&"paths_v2.csv".to_owned()));
     assert!(output_names.contains(&"monte_carlo_probabilities_v1.csv".to_owned()));
     assert!(output_names.contains(&"crowd_path_probabilities_v1.csv".to_owned()));
+    assert!(output_names.contains(&"crowd_path_settlements_v1.csv".to_owned()));
+    assert_eq!(csv_line_count(&path_settlements), 1);
     assert!(output_names.contains(&"monte_carlo_settlements_v1.csv".to_owned()));
     assert!(output_names.contains(&"settlement_control_v3.sqlite3".to_owned()));
     assert!(!output_names.contains(&"advice_v2.csv".to_owned()));

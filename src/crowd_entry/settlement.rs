@@ -48,12 +48,14 @@ pub const MONTE_CARLO_ADAPTER_VERSION: &str = "crowd_entry_monte_carlo_adapter.v
 pub const MONTE_CARLO_PAYLOAD_VERSION: &str = "crowd_entry_monte_carlo_payload.v1";
 pub const MONTE_CARLO_RESULT_VERSION: &str = "crowd_entry_monte_carlo_result.v1";
 pub const MONTE_CARLO_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_monte_carlo_settlement.v1";
+pub const CROWD_PATH_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_path_settlement.v1";
 
 const SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,forecast_id,direction,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,outcome,entry_price,settlement_price,intent_observation_protocol,observed_aggressive_direction,intent_prediction_correct,event_direction,follow_result_r,fade_result_r,mfe_bps,mae_bps,price_protocol";
 pub const ADVICE_SETTLEMENT_CSV_HEADER: &str = "schema_version,advice_version,settlement_id,forecast_id,signal_ts_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,action,recommended_direction,structural_up_probability,structural_down_probability,calibrated,event_direction,advice_correct,up_probability_squared_error,entry_price,settlement_price,price_protocol";
 pub const CONTRACT_SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,contract_id,forecast_id,primary_zone_id,resonance_zone_ids,initial_conflict_zone_ids,direction,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,outcome,entry_price,settlement_price,intent_observation_protocol,observed_aggressive_direction,intent_prediction_correct,event_direction,follow_result_r,fade_result_r,mfe_bps,mae_bps,price_protocol";
 pub const CONTRACT_ADVICE_SETTLEMENT_CSV_HEADER: &str = "schema_version,advice_version,settlement_id,contract_id,forecast_id,primary_zone_id,resonance_zone_ids,initial_conflict_zone_ids,signal_ts_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,action,recommended_direction,structural_up_probability,structural_down_probability,calibrated,event_direction,advice_correct,up_probability_squared_error,entry_price,settlement_price,price_protocol";
 pub const MONTE_CARLO_SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,window_open_price,signal_price,settlement_price,event_direction,simulation_version,seed,path_count,p_up,p_down,p_up_ci_low,p_up_ci_high,up_probability_squared_error,parameter_snapshot_json,price_protocol";
+pub const CROWD_PATH_SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,path_version,primary_direction,entry_zone_lower,entry_zone_upper,adverse_zone_lower,adverse_zone_upper,p_entry_zone_touch,p_primary_activation,p_follow_given_activation,p_absorb_reverse_given_activation,p_sweep_reverse_given_activation,p_direct_opposite_given_activation,p_reclaim_given_sweep,actual_entry_zone_touched,actual_adverse_zone_touched,reclaimed_by_settlement,terminal_relation,event_direction,window_open_price,settlement_price,price_protocol";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CrowdEntrySettlementPayload {
@@ -161,6 +163,16 @@ pub struct CrowdEntryMonteCarloSettlementResult {
     pub up_probability_squared_error: Option<f64>,
     pub price_protocol: String,
     pub monte_carlo: MonteCarloEstimateV1,
+    #[serde(default)]
+    pub crowd_path_observation: Option<CrowdPathSettlementObservationV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CrowdPathSettlementObservationV1 {
+    pub entry_zone_touched: bool,
+    pub adverse_zone_touched: bool,
+    pub reclaimed_by_settlement: bool,
+    pub terminal_relation: String,
 }
 
 pub fn resolve_crowd_entry_monte_carlo_payload(
@@ -208,6 +220,16 @@ pub fn resolve_crowd_entry_monte_carlo_payload(
     } else {
         None
     };
+    let crowd_path_observation = if timely {
+        payload
+            .monte_carlo
+            .crowd_path
+            .as_ref()
+            .map(|path| crowd_path_settlement_observation(payload, evidence, path))
+            .transpose()?
+    } else {
+        None
+    };
     Ok(CrowdEntryMonteCarloSettlementResult {
         schema_version: MONTE_CARLO_SETTLEMENT_SCHEMA_VERSION.to_owned(),
         result_version: MONTE_CARLO_RESULT_VERSION.to_owned(),
@@ -227,7 +249,54 @@ pub fn resolve_crowd_entry_monte_carlo_payload(
         up_probability_squared_error,
         price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_owned(),
         monte_carlo: payload.monte_carlo.clone(),
+        crowd_path_observation,
     })
+}
+
+fn crowd_path_settlement_observation(
+    payload: &CrowdEntryMonteCarloSettlementPayload,
+    evidence: &SettlementEvidence,
+    path: &crate::crowd_entry::path_monte_carlo::CrowdPathEstimateV1,
+) -> anyhow::Result<CrowdPathSettlementObservationV1> {
+    path.validate()?;
+    let high = evidence
+        .high_price
+        .unwrap_or(evidence.price)
+        .max(evidence.price)
+        .max(payload.signal_price);
+    let low = evidence
+        .low_price
+        .unwrap_or(evidence.price)
+        .min(evidence.price)
+        .min(payload.signal_price);
+    let entry_zone_touched = range_intersects_zone(low, high, path.entry_zone);
+    let adverse_zone_touched = range_intersects_zone(low, high, path.adverse_liquidity_zone);
+    let reclaimed_by_settlement = adverse_zone_touched
+        && match path.primary_direction {
+            ForecastDirection::Long => evidence.price >= path.entry_zone.lower,
+            ForecastDirection::Short => evidence.price <= path.entry_zone.upper,
+        };
+    let terminal_relation = match path.primary_direction {
+        ForecastDirection::Long if evidence.price > payload.window_open_price => "same",
+        ForecastDirection::Long if evidence.price < payload.window_open_price => "opposite",
+        ForecastDirection::Short if evidence.price < payload.window_open_price => "same",
+        ForecastDirection::Short if evidence.price > payload.window_open_price => "opposite",
+        ForecastDirection::Long | ForecastDirection::Short => "flat",
+    };
+    Ok(CrowdPathSettlementObservationV1 {
+        entry_zone_touched,
+        adverse_zone_touched,
+        reclaimed_by_settlement,
+        terminal_relation: terminal_relation.to_owned(),
+    })
+}
+
+fn range_intersects_zone(
+    low: f64,
+    high: f64,
+    zone: crate::crowd_entry::forecast::ZoneBand,
+) -> bool {
+    low <= zone.upper && high >= zone.lower
 }
 
 pub fn monte_carlo_task_draft(
@@ -781,20 +850,34 @@ impl CrowdEntrySettlementRuntime {
 struct CrowdEntryMonteCarloSettlementAdapter {
     settlements_csv: PathBuf,
     delivered: HashSet<String>,
+    crowd_path_settlements_csv: PathBuf,
+    crowd_path_delivered: HashSet<String>,
 }
 
 impl CrowdEntryMonteCarloSettlementAdapter {
-    fn open(settlements_csv: impl AsRef<Path>) -> anyhow::Result<Self> {
+    fn open(
+        settlements_csv: impl AsRef<Path>,
+        crowd_path_settlements_csv: impl AsRef<Path>,
+    ) -> anyhow::Result<Self> {
         let settlements_csv = settlements_csv.as_ref().to_path_buf();
+        let crowd_path_settlements_csv = crowd_path_settlements_csv.as_ref().to_path_buf();
         initialize_csv(
             &settlements_csv,
             MONTE_CARLO_SETTLEMENT_CSV_HEADER,
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
         )?;
         let delivered = load_settlement_ids(&settlements_csv)?;
+        initialize_csv(
+            &crowd_path_settlements_csv,
+            CROWD_PATH_SETTLEMENT_CSV_HEADER,
+            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+        )?;
+        let crowd_path_delivered = load_settlement_ids(&crowd_path_settlements_csv)?;
         Ok(Self {
             settlements_csv,
             delivered,
+            crowd_path_settlements_csv,
+            crowd_path_delivered,
         })
     }
 }
@@ -844,8 +927,21 @@ impl SettlementAdapter for CrowdEntryMonteCarloSettlementAdapter {
             )?;
             self.delivered.insert(row.settlement_id.clone());
         }
+        let path_expected =
+            row.monte_carlo.crowd_path.is_some() && row.crowd_path_observation.is_some();
+        let path_already_present =
+            !path_expected || self.crowd_path_delivered.contains(&row.settlement_id);
+        if path_expected && !path_already_present {
+            append_csv_row(
+                &self.crowd_path_settlements_csv,
+                CROWD_PATH_SETTLEMENT_CSV_HEADER,
+                &crowd_path_settlement_fields(&row)?,
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+            )?;
+            self.crowd_path_delivered.insert(row.settlement_id.clone());
+        }
         Ok(DeliveryReceipt {
-            already_present,
+            already_present: already_present && path_already_present,
             notification: None,
         })
     }
@@ -866,6 +962,7 @@ impl CrowdEntryMonteCarloSettlementRuntime {
     pub fn open(
         database_path: impl AsRef<Path>,
         settlements_csv: impl AsRef<Path>,
+        crowd_path_settlements_csv: impl AsRef<Path>,
         config: &Config,
     ) -> anyhow::Result<Self> {
         let database_path = database_path.as_ref();
@@ -874,7 +971,10 @@ impl CrowdEntryMonteCarloSettlementRuntime {
                 != normalize_path(Path::new(&config.settlement.database_path))?,
             "Crowd Entry Monte Carlo database overlaps configured settlement database"
         );
-        let adapter = CrowdEntryMonteCarloSettlementAdapter::open(settlements_csv)?;
+        let adapter = CrowdEntryMonteCarloSettlementAdapter::open(
+            settlements_csv,
+            crowd_path_settlements_csv,
+        )?;
         let kernel = SettlementKernel::new(SqliteSettlementStore::open(
             database_path,
             config.settlement.busy_timeout_ms,
@@ -941,6 +1041,54 @@ fn monte_carlo_settlement_fields(row: &CrowdEntryMonteCarloSettlementResult) -> 
             .expect("Monte Carlo parameter snapshot is serializable"),
         row.price_protocol.clone(),
     ]
+}
+
+fn crowd_path_settlement_fields(
+    row: &CrowdEntryMonteCarloSettlementResult,
+) -> anyhow::Result<Vec<String>> {
+    let path = row
+        .monte_carlo
+        .crowd_path
+        .as_ref()
+        .context("crowd path settlement is missing frozen probabilities")?;
+    let observed = row
+        .crowd_path_observation
+        .as_ref()
+        .context("crowd path settlement is missing observed path")?;
+    Ok(vec![
+        CROWD_PATH_SETTLEMENT_SCHEMA_VERSION.to_owned(),
+        row.result_version.clone(),
+        row.settlement_id.clone(),
+        row.contract_id.clone(),
+        row.forecast_id.clone(),
+        row.signal_ts_ms.to_string(),
+        row.window_start_ms.to_string(),
+        row.target_ts_ms.to_string(),
+        row.actual_ts_ms.to_string(),
+        row.lag_ms.to_string(),
+        row.timely.to_string(),
+        path.version.clone(),
+        path.primary_direction.as_str().to_owned(),
+        path.entry_zone.lower.to_string(),
+        path.entry_zone.upper.to_string(),
+        path.adverse_liquidity_zone.lower.to_string(),
+        path.adverse_liquidity_zone.upper.to_string(),
+        path.p_entry_zone_touch.to_string(),
+        path.p_primary_activation.to_string(),
+        optional_f64(path.p_follow_given_activation),
+        optional_f64(path.p_absorb_reverse_given_activation),
+        optional_f64(path.p_sweep_reverse_given_activation),
+        optional_f64(path.p_direct_opposite_given_activation),
+        optional_f64(path.p_reclaim_given_sweep),
+        observed.entry_zone_touched.to_string(),
+        observed.adverse_zone_touched.to_string(),
+        observed.reclaimed_by_settlement.to_string(),
+        observed.terminal_relation.clone(),
+        row.event_direction.clone().unwrap_or_default(),
+        row.window_open_price.to_string(),
+        row.settlement_price.to_string(),
+        row.price_protocol.clone(),
+    ])
 }
 
 struct CrowdEntryContractSettlementAdapter {
@@ -1248,8 +1396,9 @@ mod tests {
             },
             intensity::{INTENSITY_V2_VERSION, IntentAssessment, IntentDisposition},
             monte_carlo::{MonteCarloEstimateV1, MonteCarloParameterSnapshotV1},
+            path_monte_carlo::{CrowdPathCounts, CrowdPathOutcome},
             settlement::{
-                ADAPTER_VERSION, ADVICE_SETTLEMENT_CSV_HEADER,
+                ADAPTER_VERSION, ADVICE_SETTLEMENT_CSV_HEADER, CROWD_PATH_SETTLEMENT_CSV_HEADER,
                 CrowdEntryMonteCarloSettlementPayload, CrowdEntryMonteCarloSettlementRuntime,
                 CrowdEntrySettlementPayload, CrowdEntrySettlementResult,
                 CrowdEntrySettlementRuntime, INTENT_OBSERVATION_PROTOCOL, LEGACY_PAYLOAD_VERSION,
@@ -1902,31 +2051,183 @@ mod tests {
         assert_eq!(result.monte_carlo.seed, 77);
     }
 
+    fn estimate_with_path(direction: ForecastDirection) -> MonteCarloEstimateV1 {
+        let mut estimate = MonteCarloEstimateV1::ready(
+            77,
+            20_000,
+            100.0,
+            100.0,
+            0.70,
+            0.20,
+            0.10,
+            0.57,
+            0.43,
+            0.54,
+            0.61,
+            MonteCarloParameterSnapshotV1::default(),
+        )
+        .unwrap();
+        let mut counts = CrowdPathCounts::default();
+        counts.record(CrowdPathOutcome::SweepReverse, true, true, true);
+        let adverse_center = match direction {
+            ForecastDirection::Long => 99.0,
+            ForecastDirection::Short => 101.0,
+        };
+        estimate.crowd_path = Some(
+            counts
+                .into_estimate(
+                    direction,
+                    ZoneBand::normalized(100.0, 10.0).unwrap(),
+                    ZoneBand::normalized(adverse_center, 10.0).unwrap(),
+                )
+                .unwrap(),
+        );
+        estimate
+    }
+
+    fn path_payload(direction: ForecastDirection) -> CrowdEntryMonteCarloSettlementPayload {
+        CrowdEntryMonteCarloSettlementPayload {
+            contract_id: "btc-10m:1200000:1800000".to_owned(),
+            forecast_id: "forecast-v3:1200000:1800000".to_owned(),
+            signal_ts_ms: 1_600_000,
+            window_start_ms: 1_200_000,
+            target_ts_ms: 1_800_000,
+            window_open_price: 100.0,
+            signal_price: 100.0,
+            monte_carlo: estimate_with_path(direction),
+        }
+    }
+
+    #[test]
+    fn long_path_settlement_observes_adverse_touch_reclaim_and_opposite_close() {
+        let payload = path_payload(ForecastDirection::Long);
+        let evidence = SettlementEvidence {
+            settlement_id: SettlementId::new(
+                crate::config::SettlementLane::CrowdEntryForecast,
+                &payload.contract_id,
+            )
+            .unwrap(),
+            aggregate_trade_id: 9,
+            source: "binance_agg_trade".to_owned(),
+            target_ts_ms: payload.target_ts_ms,
+            actual_ts_ms: payload.target_ts_ms + 1,
+            price: 99.95,
+            lag_ms: 1,
+            timely: true,
+            aggressive_buy: Some(false),
+            high_price: Some(100.50),
+            high_ts_ms: Some(1_700_000),
+            low_price: Some(98.90),
+            low_ts_ms: Some(1_650_000),
+        };
+
+        let result = resolve_crowd_entry_monte_carlo_payload(&payload, &evidence).unwrap();
+        let observed = result.crowd_path_observation.unwrap();
+
+        assert!(observed.entry_zone_touched);
+        assert!(observed.adverse_zone_touched);
+        assert!(observed.reclaimed_by_settlement);
+        assert_eq!(observed.terminal_relation, "opposite");
+    }
+
+    #[test]
+    fn short_path_settlement_uses_upper_adverse_zone_and_short_reclaim_boundary() {
+        let payload = path_payload(ForecastDirection::Short);
+        let evidence = SettlementEvidence {
+            settlement_id: SettlementId::new(
+                crate::config::SettlementLane::CrowdEntryForecast,
+                &payload.contract_id,
+            )
+            .unwrap(),
+            aggregate_trade_id: 10,
+            source: "binance_agg_trade".to_owned(),
+            target_ts_ms: payload.target_ts_ms,
+            actual_ts_ms: payload.target_ts_ms + 1,
+            price: 100.05,
+            lag_ms: 1,
+            timely: true,
+            aggressive_buy: Some(true),
+            high_price: Some(101.10),
+            high_ts_ms: Some(1_650_000),
+            low_price: Some(99.80),
+            low_ts_ms: Some(1_700_000),
+        };
+
+        let result = resolve_crowd_entry_monte_carlo_payload(&payload, &evidence).unwrap();
+        let observed = result.crowd_path_observation.unwrap();
+
+        assert!(observed.entry_zone_touched);
+        assert!(observed.adverse_zone_touched);
+        assert!(observed.reclaimed_by_settlement);
+        assert_eq!(observed.terminal_relation, "opposite");
+    }
+
+    #[test]
+    fn legacy_monte_carlo_payload_without_path_estimate_has_no_fake_path_observation() {
+        let mut payload = path_payload(ForecastDirection::Long);
+        payload.monte_carlo.crowd_path = None;
+        let legacy_evidence = SettlementEvidence {
+            settlement_id: SettlementId::new(
+                crate::config::SettlementLane::CrowdEntryForecast,
+                &payload.contract_id,
+            )
+            .unwrap(),
+            aggregate_trade_id: 11,
+            source: "binance_agg_trade".to_owned(),
+            target_ts_ms: payload.target_ts_ms,
+            actual_ts_ms: payload.target_ts_ms + 1,
+            price: 100.1,
+            lag_ms: 1,
+            timely: true,
+            aggressive_buy: Some(true),
+            high_price: Some(100.1),
+            high_ts_ms: Some(1_700_000),
+            low_price: Some(100.0),
+            low_ts_ms: Some(1_650_000),
+        };
+
+        let result = resolve_crowd_entry_monte_carlo_payload(&payload, &legacy_evidence).unwrap();
+
+        assert_eq!(result.crowd_path_observation, None);
+    }
+
     #[test]
     fn monte_carlo_settlement_csv_is_idempotent_across_restart() {
         let database = temp_path("mc-idempotent", "sqlite3");
         let csv = temp_path("mc-idempotent", "csv");
+        let path_csv = temp_path("crowd-path-idempotent", "csv");
         let config = Config::default();
         let mut contract = registered_contract();
-        contract.monte_carlo = Some(
-            MonteCarloEstimateV1::ready(
-                91,
-                20_000,
-                99_900.0,
-                contract.entry_price,
-                0.60,
-                0.30,
-                0.10,
-                0.57,
-                0.43,
-                0.54,
-                0.61,
-                MonteCarloParameterSnapshotV1::default(),
-            )
-            .unwrap(),
+        let mut estimate = MonteCarloEstimateV1::ready(
+            91,
+            20_000,
+            99_900.0,
+            contract.entry_price,
+            0.60,
+            0.30,
+            0.10,
+            0.57,
+            0.43,
+            0.54,
+            0.61,
+            MonteCarloParameterSnapshotV1::default(),
+        )
+        .unwrap();
+        let mut counts = CrowdPathCounts::default();
+        counts.record(CrowdPathOutcome::Follow, true, true, false);
+        estimate.crowd_path = Some(
+            counts
+                .into_estimate(
+                    ForecastDirection::Long,
+                    contract.primary.draft.zone,
+                    ZoneBand::normalized(99_800.0, 5.0).unwrap(),
+                )
+                .unwrap(),
         );
+        contract.monte_carlo = Some(estimate);
         let mut runtime =
-            CrowdEntryMonteCarloSettlementRuntime::open(&database, &csv, &config).unwrap();
+            CrowdEntryMonteCarloSettlementRuntime::open(&database, &csv, &path_csv, &config)
+                .unwrap();
         runtime.register(&contract, 1_600_000, 5_000).unwrap();
         runtime
             .observe_trades([SettlementTrade {
@@ -1941,11 +2242,20 @@ mod tests {
         drop(runtime);
 
         let mut reopened =
-            CrowdEntryMonteCarloSettlementRuntime::open(&database, &csv, &config).unwrap();
+            CrowdEntryMonteCarloSettlementRuntime::open(&database, &csv, &path_csv, &config)
+                .unwrap();
         reopened.dispatch_due(1_800_003).unwrap();
 
         assert_eq!(fs::read_to_string(&csv).unwrap().lines().count(), 2);
+        let path_contents = fs::read_to_string(&path_csv).unwrap();
+        assert_eq!(
+            path_contents.lines().next(),
+            Some(CROWD_PATH_SETTLEMENT_CSV_HEADER)
+        );
+        assert_eq!(path_contents.lines().count(), 2);
+        assert!(path_contents.contains("crowd_entry_path_mc.v1"));
         let _ = fs::remove_file(database);
         let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(path_csv);
     }
 }

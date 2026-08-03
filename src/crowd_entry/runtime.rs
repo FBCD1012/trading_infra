@@ -12,8 +12,9 @@ use crate::{
         contract_recorder::{ContractForecastCsvRow, ContractForecastRecorder},
         display::{
             format_contract_card, format_contract_conflict_line, format_crowd_path_event,
-            format_exit_line, format_monte_carlo_settlement_line, format_not_ready_line,
-            format_paused_line, format_ready_line, format_resumed_line,
+            format_crowd_path_settlement_card, format_exit_line,
+            format_monte_carlo_settlement_line, format_not_ready_line, format_paused_line,
+            format_ready_line, format_resumed_line,
         },
         features::{
             DepthObservationsV1, FeatureObservationsV1, FlowObservationsV1,
@@ -112,6 +113,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     let settlement = CrowdEntryMonteCarloSettlementRuntime::open(
         &layout.settlement_database,
         &layout.monte_carlo_settlements_csv,
+        &layout.crowd_path_settlements_csv,
         &config,
     )?;
     let bootstrap = client.fetch_snapshot().await?;
@@ -302,7 +304,16 @@ impl RuntimeState {
             let result: CrowdEntryMonteCarloSettlementResult =
                 serde_json::from_value(stored.result_json)
                     .context("invalid acknowledged Crowd Entry Monte Carlo result")?;
-            println!("{}", format_monte_carlo_settlement_line(&result));
+            if let Some(card) = format_crowd_path_settlement_card(
+                &result,
+                self.config
+                    .crowd_entry_forecast
+                    .monte_carlo_advice_threshold,
+            ) {
+                println!("{card}");
+            } else {
+                println!("{}", format_monte_carlo_settlement_line(&result));
+            }
         }
 
         let execution_grade = snapshot.snapshot.is_execution_grade;

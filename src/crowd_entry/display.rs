@@ -609,6 +609,112 @@ pub fn format_monte_carlo_settlement_line(result: &CrowdEntryMonteCarloSettlemen
     format!("[结算] {window} · 实际 {actual} · {probability} · {brier}")
 }
 
+pub fn format_crowd_path_settlement_card(
+    result: &CrowdEntryMonteCarloSettlementResult,
+    advice_threshold: f64,
+) -> Option<String> {
+    let path = result.monte_carlo.crowd_path.as_ref()?;
+    let observed = result.crowd_path_observation.as_ref()?;
+    let direction = forecast_direction_label(path.primary_direction);
+    let actual = result
+        .event_direction
+        .as_deref()
+        .unwrap_or("不可用")
+        .to_ascii_uppercase();
+    let mut lines = vec![format!(
+        "┌─ [固定结算] {} · {} ─────────",
+        contract_window_label(result.window_start_ms, result.target_ts_ms),
+        result.contract_id
+    )];
+    lines.push(format!("│ 实际结果       {actual}"));
+    lines.push(format!(
+        "│ 结算价格       开盘{:.2} · 结算{:.2}",
+        result.window_open_price, result.settlement_price
+    ));
+    lines.push(format!(
+        "│ 真实路径       {} · {} · {}",
+        yes_no(observed.entry_zone_touched, "主区已触达", "主区未触达"),
+        yes_no(
+            observed.adverse_zone_touched,
+            "不利区已触达",
+            "不利区未触达"
+        ),
+        yes_no(
+            observed.reclaimed_by_settlement,
+            "结算前已收回",
+            "结算前未收回"
+        ),
+    ));
+    lines.push(format!(
+        "│ 冻结散户方向   {direction} · 实际{}",
+        terminal_relation_label(&observed.terminal_relation)
+    ));
+    match (
+        path.p_follow_given_activation,
+        path.p_absorb_reverse_given_activation,
+        path.p_sweep_reverse_given_activation,
+        path.p_direct_opposite_given_activation,
+    ) {
+        (Some(follow), Some(absorb), Some(sweep), Some(direct)) => lines.push(format!(
+            "│ 冻结机制概率   顺势{:.1}% · 吸收直反{:.1}% · 扫区反向{:.1}% · 不明反向{:.1}%",
+            follow * 100.0,
+            absorb * 100.0,
+            sweep * 100.0,
+            direct * 100.0,
+        )),
+        _ => lines.push("│ 冻结机制概率   条件路径不足".to_owned()),
+    }
+    let advice = select_path_advice(path, advice_threshold);
+    lines.push(format!("│ 冻结建议       {}", path_advice_label(advice)));
+    lines.push(format!(
+        "│ 结果核对       {}",
+        settlement_agreement_label(advice, observed)
+    ));
+    lines.push("│ 说明           仅核对公开行情路径，不推断真实交易者身份".to_owned());
+    lines.push("└──────────────────────────────────────────".to_owned());
+    Some(lines.join("\n"))
+}
+
+const fn yes_no(value: bool, yes: &'static str, no: &'static str) -> &'static str {
+    if value { yes } else { no }
+}
+
+fn terminal_relation_label(relation: &str) -> &'static str {
+    match relation {
+        "same" => "同向",
+        "opposite" => "反向",
+        "flat" => "持平",
+        _ => "不可用",
+    }
+}
+
+fn settlement_agreement_label(
+    advice: CrowdPathAdvice,
+    observed: &crate::crowd_entry::settlement::CrowdPathSettlementObservationV1,
+) -> &'static str {
+    match advice {
+        CrowdPathAdvice::Follow if observed.terminal_relation == "same" => "建议方向与固定结算一致",
+        CrowdPathAdvice::SweepReverse
+            if observed.terminal_relation == "opposite" && observed.adverse_zone_touched =>
+        {
+            "建议机制与可观测路径一致"
+        }
+        CrowdPathAdvice::AbsorbReverse
+            if observed.terminal_relation == "opposite" && !observed.adverse_zone_touched =>
+        {
+            "未扫区且最终反向；吸收者身份不可验证"
+        }
+        CrowdPathAdvice::Opposite if observed.terminal_relation == "opposite" => {
+            "反向建议与固定结算一致，具体机制未确认"
+        }
+        CrowdPathAdvice::Observe => "观望建议仅记录路径，不判定输赢",
+        CrowdPathAdvice::Follow
+        | CrowdPathAdvice::AbsorbReverse
+        | CrowdPathAdvice::SweepReverse
+        | CrowdPathAdvice::Opposite => "建议与本轮可观测路径不一致",
+    }
+}
+
 fn contract_window_label(window_start_ms: i64, target_ts_ms: i64) -> String {
     format!(
         "{}–{}",
@@ -995,7 +1101,9 @@ mod tests {
         },
         monte_carlo::{MonteCarloEstimateV1, MonteCarloParameterSnapshotV1},
         path_display_state::CrowdPathDisplayEvent,
-        path_monte_carlo::{CROWD_PATH_VERSION, CrowdPathEstimateV1},
+        path_monte_carlo::{
+            CROWD_PATH_VERSION, CrowdPathCounts, CrowdPathEstimateV1, CrowdPathOutcome,
+        },
         settlement::{
             CrowdEntryMonteCarloSettlementPayload, contract_task_draft,
             resolve_crowd_entry_contract_payload, resolve_crowd_entry_monte_carlo_payload,
@@ -1499,5 +1607,93 @@ mod tests {
         assert!(line.contains("模拟 UP 57.0%"));
         assert!(line.contains("概率误差 0.1849"));
         assert!(!line.contains('\n'));
+    }
+
+    #[test]
+    fn crowd_path_settlement_is_one_observable_fact_card() {
+        let mut estimate = MonteCarloEstimateV1::ready(
+            77,
+            20_000,
+            100.0,
+            100.0,
+            0.70,
+            0.20,
+            0.10,
+            0.57,
+            0.43,
+            0.54,
+            0.61,
+            MonteCarloParameterSnapshotV1::default(),
+        )
+        .unwrap();
+        let mut counts = CrowdPathCounts::default();
+        for _ in 0..6 {
+            counts.record(CrowdPathOutcome::SweepReverse, true, true, true);
+        }
+        for _ in 0..2 {
+            counts.record(CrowdPathOutcome::Follow, true, true, false);
+        }
+        counts.record(CrowdPathOutcome::AbsorbReverse, true, true, false);
+        counts.record(CrowdPathOutcome::DirectOpposite, true, true, false);
+        estimate.crowd_path = Some(
+            counts
+                .into_estimate(
+                    ForecastDirection::Long,
+                    ZoneBand::normalized(100.0, 10.0).unwrap(),
+                    ZoneBand::normalized(99.0, 10.0).unwrap(),
+                )
+                .unwrap(),
+        );
+        let payload = CrowdEntryMonteCarloSettlementPayload {
+            contract_id: "btc-10m:1200000:1800000".to_owned(),
+            forecast_id: "forecast-v3:1200000:1800000".to_owned(),
+            signal_ts_ms: 1_600_000,
+            window_start_ms: 1_200_000,
+            target_ts_ms: 1_800_000,
+            window_open_price: 100.0,
+            signal_price: 100.0,
+            monte_carlo: estimate,
+        };
+        let result = resolve_crowd_entry_monte_carlo_payload(
+            &payload,
+            &SettlementEvidence {
+                settlement_id: crate::settlement::SettlementId::new(
+                    crate::config::SettlementLane::CrowdEntryForecast,
+                    &payload.contract_id,
+                )
+                .unwrap(),
+                aggregate_trade_id: 8,
+                source: "binance_agg_trade".to_owned(),
+                target_ts_ms: 1_800_000,
+                actual_ts_ms: 1_800_001,
+                price: 99.95,
+                lag_ms: 1,
+                timely: true,
+                aggressive_buy: Some(false),
+                high_price: Some(100.50),
+                high_ts_ms: Some(1_700_000),
+                low_price: Some(98.90),
+                low_ts_ms: Some(1_650_000),
+            },
+        )
+        .unwrap();
+
+        let card = super::format_crowd_path_settlement_card(&result, 0.57).unwrap();
+
+        assert!(card.contains("[固定结算]"));
+        assert!(card.contains("实际结果       DOWN"));
+        assert!(card.contains("开盘100.00 · 结算99.95"));
+        assert!(card.contains("主区已触达"));
+        assert!(card.contains("不利区已触达"));
+        assert!(card.contains("结算前已收回"));
+        assert!(card.contains("冻结散户方向   LONG · 实际反向"));
+        assert!(card.contains("顺势20.0%"));
+        assert!(card.contains("吸收直反10.0%"));
+        assert!(card.contains("扫区反向60.0%"));
+        assert!(card.contains("不明反向10.0%"));
+        assert!(card.contains("冻结建议       等待扫流动性后反向"));
+        assert!(card.contains("结果核对       建议机制与可观测路径一致"));
+        assert!(!card.contains("机构吸收"));
+        assert_eq!(card.matches("┌─").count(), 1);
     }
 }
