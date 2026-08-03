@@ -21,6 +21,7 @@ pub mod path_recorder;
 pub mod recorder;
 pub mod runtime;
 pub mod settlement;
+pub mod trade_reservoir;
 pub mod zones;
 
 pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> anyhow::Result<()> {
