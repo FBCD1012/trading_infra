@@ -1329,7 +1329,7 @@ mod tests {
 
     fn draft(direction: ForecastDirection) -> ForecastDraft {
         let zone = ZoneBand::normalized(100_000.0, 5.0).unwrap();
-        let zone_id = ZoneId::new(1_200_000, zone, ZoneSource::RangeHigh).unwrap();
+        let zone_id = ZoneId::new(1_650_000, zone, ZoneSource::RangeHigh).unwrap();
         ForecastDraft {
             forecast_id: ForecastId::new(&zone_id, direction),
             zone_id,
@@ -1345,8 +1345,8 @@ mod tests {
                 short: 20,
             },
             signal_ts_ms: 1_650_000,
-            window_start_ms: 1_200_000,
-            target_ts_ms: 1_800_000,
+            window_start_ms: 1_650_000,
+            target_ts_ms: 2_250_000,
             entry_price: 100_000.0,
         }
     }
@@ -1434,7 +1434,7 @@ mod tests {
         let mut resonance = primary.clone();
         resonance.draft.zone = ZoneBand::normalized(100_200.0, 5.0).unwrap();
         resonance.draft.zone_id =
-            ZoneId::new(1_200_000, resonance.draft.zone, ZoneSource::VolumePoc).unwrap();
+            ZoneId::new(1_650_000, resonance.draft.zone, ZoneSource::VolumePoc).unwrap();
         resonance.draft.forecast_id =
             ForecastId::new(&resonance.draft.zone_id, ForecastDirection::Long);
         resonance.draft.sources = vec![ZoneSource::VolumePoc];
@@ -1447,7 +1447,7 @@ mod tests {
                     let mut estimate = MonteCarloEstimateV1::ready(
                         77,
                         20_000,
-                        99_900.0,
+                        100_000.0,
                         100_000.0,
                         0.70,
                         0.20,
@@ -1668,7 +1668,7 @@ mod tests {
         assert!(card.contains("模拟说明       蒙特卡洛 20000 路径 · 有效20000 · seed=77 · 未校准"));
         assert!(!card.contains("原始触发证据"));
         assert!(!card.contains("分数，非概率"));
-        assert!(card.contains("结算基准       本轮开盘 99900.00"));
+        assert!(card.contains("结算基准       本轮开盘 100000.00"));
         assert!(card.contains("固定结算"));
         assert!(!card.contains("散户激活"));
         assert!(!card.contains("开仓方向"));
@@ -1786,7 +1786,10 @@ mod tests {
 
     #[test]
     fn v2_conflict_and_settlement_are_single_information_dense_lines() {
-        let contract = registered_contract();
+        let mut contract = registered_contract();
+        contract.signal_ts_ms = 1_600_000;
+        contract.window_start_ms = 1_200_000;
+        contract.target_ts_ms = 1_800_000;
         let mut opposite = contract.primary.clone();
         opposite.draft.direction = ForecastDirection::Short;
         opposite.assessment.disposition = IntentDisposition::Short;
@@ -1833,7 +1836,7 @@ mod tests {
             77,
             20_000,
             100.0,
-            102.0,
+            100.0,
             0.70,
             0.20,
             0.10,
@@ -1845,13 +1848,15 @@ mod tests {
         )
         .unwrap();
         let payload = CrowdEntryMonteCarloSettlementPayload {
-            contract_id: "btc-10m:1200000:1800000".to_owned(),
-            forecast_id: "forecast-v3:1200000:1800000".to_owned(),
+            horizon_protocol: crate::crowd_entry::horizon::SIGNAL_RELATIVE_HORIZON_PROTOCOL
+                .to_owned(),
+            contract_id: "crowd-entry-signal-10m:v1:1600000:2200000".to_owned(),
+            forecast_id: "crowd-entry-contract-v3:1600000:2200000".to_owned(),
             signal_ts_ms: 1_600_000,
-            window_start_ms: 1_200_000,
-            target_ts_ms: 1_800_000,
+            window_start_ms: 1_600_000,
+            target_ts_ms: 2_200_000,
             window_open_price: 100.0,
-            signal_price: 102.0,
+            signal_price: 100.0,
             monte_carlo: estimate,
         };
         let settlement_id = crate::settlement::SettlementId::new(
@@ -1865,8 +1870,8 @@ mod tests {
                 settlement_id,
                 aggregate_trade_id: 7,
                 source: "binance_agg_trade".to_owned(),
-                target_ts_ms: 1_800_000,
-                actual_ts_ms: 1_800_001,
+                target_ts_ms: 2_200_000,
+                actual_ts_ms: 2_200_001,
                 price: 101.0,
                 lag_ms: 1,
                 timely: true,
@@ -1923,11 +1928,13 @@ mod tests {
                 .unwrap(),
         );
         let payload = CrowdEntryMonteCarloSettlementPayload {
-            contract_id: "btc-10m:1200000:1800000".to_owned(),
-            forecast_id: "forecast-v3:1200000:1800000".to_owned(),
+            horizon_protocol: crate::crowd_entry::horizon::SIGNAL_RELATIVE_HORIZON_PROTOCOL
+                .to_owned(),
+            contract_id: "crowd-entry-signal-10m:v1:1600000:2200000".to_owned(),
+            forecast_id: "crowd-entry-contract-v3:1600000:2200000".to_owned(),
             signal_ts_ms: 1_600_000,
-            window_start_ms: 1_200_000,
-            target_ts_ms: 1_800_000,
+            window_start_ms: 1_600_000,
+            target_ts_ms: 2_200_000,
             window_open_price: 100.0,
             signal_price: 100.0,
             monte_carlo: estimate,
@@ -1942,8 +1949,8 @@ mod tests {
                 .unwrap(),
                 aggregate_trade_id: 8,
                 source: "binance_agg_trade".to_owned(),
-                target_ts_ms: 1_800_000,
-                actual_ts_ms: 1_800_001,
+                target_ts_ms: 2_200_000,
+                actual_ts_ms: 2_200_001,
                 price: 99.95,
                 lag_ms: 1,
                 timely: true,

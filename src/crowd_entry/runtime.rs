@@ -1479,7 +1479,7 @@ mod tests {
         let mut estimate = MonteCarloEstimateV1::ready(
             7,
             100,
-            99_900.0,
+            100_000.0,
             100_000.0,
             0.8,
             0.1,
@@ -1503,12 +1503,14 @@ mod tests {
                 .unwrap(),
         );
         let payload = CrowdEntryMonteCarloSettlementPayload {
-            contract_id: "btc-10m:1200000:1800000".to_owned(),
-            forecast_id: "forecast-v3:1200000:1800000".to_owned(),
+            horizon_protocol: crate::crowd_entry::horizon::SIGNAL_RELATIVE_HORIZON_PROTOCOL
+                .to_owned(),
+            contract_id: "crowd-entry-signal-10m:v1:1500000:2100000".to_owned(),
+            forecast_id: "crowd-entry-contract-v3:1500000:2100000".to_owned(),
             signal_ts_ms: 1_500_000,
-            window_start_ms: 1_200_000,
-            target_ts_ms: 1_800_000,
-            window_open_price: 99_900.0,
+            window_start_ms: 1_500_000,
+            target_ts_ms: 2_100_000,
+            window_open_price: 100_000.0,
             signal_price: 100_000.0,
             monte_carlo: estimate,
         };

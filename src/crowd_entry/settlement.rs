@@ -15,6 +15,7 @@ use crate::{
         advice::{EventContractDirection, StructuralAdviceV1},
         contract::RegisteredContract,
         forecast::{ForecastDirection, RegisteredForecast, window_start_ms, window_target_ms},
+        horizon::{SIGNAL_RELATIVE_HORIZON_PROTOCOL, SignalHorizonV1},
         monte_carlo::MonteCarloEstimateV1,
         path_monte_carlo::{PathMechanism, SettlementRelation},
         recorder::normalize_path,
@@ -45,9 +46,9 @@ pub const CONTRACT_RESULT_VERSION: &str = "crowd_entry_contract_result.v2";
 pub const CONTRACT_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_contract_settlement.v2";
 pub const CONTRACT_ADVICE_SETTLEMENT_SCHEMA_VERSION: &str =
     "crowd_entry_contract_advice_settlement.v2";
-pub const MONTE_CARLO_ADAPTER_VERSION: &str = "crowd_entry_monte_carlo_adapter.v3";
-pub const MONTE_CARLO_PAYLOAD_VERSION: &str = "crowd_entry_monte_carlo_payload.v1";
-pub const MONTE_CARLO_RESULT_VERSION: &str = "crowd_entry_monte_carlo_result.v1";
+pub const MONTE_CARLO_ADAPTER_VERSION: &str = "crowd_entry_monte_carlo_adapter.v4";
+pub const MONTE_CARLO_PAYLOAD_VERSION: &str = "crowd_entry_monte_carlo_payload.v2";
+pub const MONTE_CARLO_RESULT_VERSION: &str = "crowd_entry_monte_carlo_result.v2";
 pub const MONTE_CARLO_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_monte_carlo_settlement.v1";
 pub const CROWD_PATH_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_path_settlement.v2";
 
@@ -134,6 +135,7 @@ pub struct CrowdEntryContractSettlementResult {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CrowdEntryMonteCarloSettlementPayload {
+    pub horizon_protocol: String,
     pub contract_id: String,
     pub forecast_id: String,
     pub signal_ts_ms: i64,
@@ -184,6 +186,7 @@ pub fn resolve_crowd_entry_monte_carlo_payload(
     payload: &CrowdEntryMonteCarloSettlementPayload,
     evidence: &SettlementEvidence,
 ) -> anyhow::Result<CrowdEntryMonteCarloSettlementResult> {
+    validate_signal_relative_payload(payload)?;
     let expected_id = SettlementId::new(SettlementLane::CrowdEntryForecast, &payload.contract_id)?;
     ensure!(
         evidence.settlement_id == expected_id,
@@ -193,24 +196,11 @@ pub fn resolve_crowd_entry_monte_carlo_payload(
         payload.target_ts_ms == evidence.target_ts_ms,
         "crowd-entry Monte Carlo settlement target changed"
     );
-    ensure!(
-        payload.window_open_price.is_finite() && payload.window_open_price > 0.0,
-        "invalid Crowd Entry window open price"
-    );
-    ensure!(
-        payload.signal_price.is_finite() && payload.signal_price > 0.0,
-        "invalid Crowd Entry signal price"
-    );
-    ensure!(
-        payload.monte_carlo.window_open_price == payload.window_open_price
-            && payload.monte_carlo.signal_price == payload.signal_price,
-        "frozen Monte Carlo price geometry changed"
-    );
     let timely = evidence.timely;
     let event_direction = timely.then(|| {
-        if evidence.price > payload.window_open_price {
+        if evidence.price > payload.signal_price {
             "up".to_owned()
-        } else if evidence.price < payload.window_open_price {
+        } else if evidence.price < payload.signal_price {
             "down".to_owned()
         } else {
             "flat".to_owned()
@@ -258,6 +248,42 @@ pub fn resolve_crowd_entry_monte_carlo_payload(
     })
 }
 
+pub fn validate_signal_relative_payload(
+    payload: &CrowdEntryMonteCarloSettlementPayload,
+) -> anyhow::Result<()> {
+    ensure!(
+        payload.horizon_protocol == SIGNAL_RELATIVE_HORIZON_PROTOCOL,
+        "Crowd Entry payload is not signal-relative"
+    );
+    ensure!(
+        payload.window_start_ms == payload.signal_ts_ms,
+        "Crowd Entry signal-relative start changed"
+    );
+    SignalHorizonV1 {
+        signal_ts_ms: payload.signal_ts_ms,
+        target_ts_ms: payload.target_ts_ms,
+    }
+    .validate()?;
+    ensure!(
+        payload.window_open_price.is_finite() && payload.window_open_price > 0.0,
+        "invalid Crowd Entry window open price"
+    );
+    ensure!(
+        payload.signal_price.is_finite() && payload.signal_price > 0.0,
+        "invalid Crowd Entry signal price"
+    );
+    ensure!(
+        payload.window_open_price == payload.signal_price,
+        "Crowd Entry signal-relative baseline changed"
+    );
+    ensure!(
+        payload.monte_carlo.window_open_price == payload.signal_price
+            && payload.monte_carlo.signal_price == payload.signal_price,
+        "pending Crowd Entry signal-relative frozen prices changed"
+    );
+    Ok(())
+}
+
 fn crowd_path_settlement_observation(
     payload: &CrowdEntryMonteCarloSettlementPayload,
     evidence: &SettlementEvidence,
@@ -282,10 +308,10 @@ fn crowd_path_settlement_observation(
             ForecastDirection::Short => evidence.price <= path.entry_zone.upper,
         };
     let terminal_relation = match path.primary_direction {
-        ForecastDirection::Long if evidence.price > payload.window_open_price => "same",
-        ForecastDirection::Long if evidence.price < payload.window_open_price => "opposite",
-        ForecastDirection::Short if evidence.price < payload.window_open_price => "same",
-        ForecastDirection::Short if evidence.price > payload.window_open_price => "opposite",
+        ForecastDirection::Long if evidence.price > payload.signal_price => "same",
+        ForecastDirection::Long if evidence.price < payload.signal_price => "opposite",
+        ForecastDirection::Short if evidence.price < payload.signal_price => "same",
+        ForecastDirection::Short if evidence.price > payload.signal_price => "opposite",
         ForecastDirection::Long | ForecastDirection::Short => "flat",
     };
     let (settlement_relation, path_mechanism) = if path.joint_v2.is_some() {
@@ -337,22 +363,25 @@ pub fn monte_carlo_task_draft(
     max_lag_ms: i64,
 ) -> anyhow::Result<SettlementTaskDraft> {
     ensure!(
-        registered.target_ts_ms == window_target_ms(registered.signal_ts_ms),
-        "crowd-entry Monte Carlo target is not the current wall-clock boundary"
+        registered.window_start_ms == registered.signal_ts_ms,
+        "crowd-entry Monte Carlo signal-relative start changed"
     );
-    ensure!(
-        registered.window_start_ms == window_start_ms(registered.signal_ts_ms),
-        "crowd-entry Monte Carlo window start does not match signal timestamp"
-    );
+    SignalHorizonV1 {
+        signal_ts_ms: registered.signal_ts_ms,
+        target_ts_ms: registered.target_ts_ms,
+    }
+    .validate()?;
     let monte_carlo = registered
         .monte_carlo
         .as_ref()
         .context("registered contract has no frozen Monte Carlo output")?;
     ensure!(
-        monte_carlo.signal_price == registered.entry_price,
-        "frozen Monte Carlo signal price changed"
+        monte_carlo.signal_price == registered.entry_price
+            && monte_carlo.window_open_price == registered.entry_price,
+        "frozen signal-relative Monte Carlo baseline changed"
     );
     let payload = CrowdEntryMonteCarloSettlementPayload {
+        horizon_protocol: SIGNAL_RELATIVE_HORIZON_PROTOCOL.to_owned(),
         contract_id: registered.contract_id.as_str().to_owned(),
         forecast_id: registered.forecast_id.as_str().to_owned(),
         signal_ts_ms: registered.signal_ts_ms,
@@ -1072,16 +1101,7 @@ impl CrowdEntryMonteCarloSettlementRuntime {
                     task.target_ts_ms == payload.target_ts_ms,
                     "pending Crowd Entry Monte Carlo target changed"
                 );
-                ensure!(
-                    payload.window_start_ms == window_start_ms(payload.signal_ts_ms)
-                        && payload.target_ts_ms == window_target_ms(payload.signal_ts_ms),
-                    "pending Crowd Entry Monte Carlo window identity changed"
-                );
-                ensure!(
-                    payload.monte_carlo.signal_price == payload.signal_price
-                        && payload.monte_carlo.window_open_price == payload.window_open_price,
-                    "pending Crowd Entry Monte Carlo frozen prices changed"
-                );
+                validate_signal_relative_payload(&payload)?;
                 Ok(payload)
             })
             .collect()
@@ -1537,6 +1557,7 @@ mod tests {
                 ForecastDirection, ForecastDraft, ForecastId, ForecastState, IntentScores,
                 RegisteredForecast, ZoneBand, ZoneId, ZoneSource,
             },
+            horizon::SIGNAL_RELATIVE_HORIZON_PROTOCOL,
             intensity::{INTENSITY_V2_VERSION, IntentAssessment, IntentDisposition},
             monte_carlo::{MonteCarloEstimateV1, MonteCarloParameterSnapshotV1},
             path_monte_carlo::{
@@ -1547,8 +1568,9 @@ mod tests {
                 CrowdEntryMonteCarloSettlementPayload, CrowdEntryMonteCarloSettlementRuntime,
                 CrowdEntrySettlementPayload, CrowdEntrySettlementResult,
                 CrowdEntrySettlementRuntime, INTENT_OBSERVATION_PROTOCOL, LEGACY_PAYLOAD_VERSION,
-                PAYLOAD_VERSION, RESULT_VERSION, resolve_crowd_entry_monte_carlo_payload,
-                resolve_crowd_entry_payload, task_draft,
+                MONTE_CARLO_ADAPTER_VERSION, MONTE_CARLO_PAYLOAD_VERSION, PAYLOAD_VERSION,
+                RESULT_VERSION, monte_carlo_task_draft, resolve_crowd_entry_monte_carlo_payload,
+                resolve_crowd_entry_payload, task_draft, validate_signal_relative_payload,
             },
         },
         event_contract::SETTLEMENT_PRICE_PROTOCOL,
@@ -1612,8 +1634,8 @@ mod tests {
     }
 
     fn contract_candidate(center: f64) -> ContractCandidate {
-        let signal_ts_ms = 1_600_000;
-        let window_start_ms = 1_200_000;
+        let signal_ts_ms = 1_623_456;
+        let window_start_ms = signal_ts_ms;
         let zone = ZoneBand::normalized(center, 5.0).unwrap();
         let zone_id = ZoneId::new(window_start_ms, zone, ZoneSource::Round).unwrap();
         let scores = IntentScores { long: 80, short: 0 };
@@ -1627,7 +1649,7 @@ mod tests {
                 scores,
                 signal_ts_ms,
                 window_start_ms,
-                target_ts_ms: 1_800_000,
+                target_ts_ms: signal_ts_ms + 600_000,
                 entry_price: 100_000.0,
             },
             assessment: IntentAssessment {
@@ -1662,7 +1684,7 @@ mod tests {
         }
     }
 
-    fn registered_contract() -> RegisteredContract {
+    fn signal_relative_registered_contract() -> RegisteredContract {
         let mut book = ContractBook::default();
         let batch = ContractCandidateBatch::new(vec![
             contract_candidate(100_200.0),
@@ -1674,6 +1696,14 @@ mod tests {
             panic!("expected contract registration");
         };
         *contract
+    }
+
+    fn registered_contract() -> RegisteredContract {
+        let mut contract = signal_relative_registered_contract();
+        contract.signal_ts_ms = 1_600_000;
+        contract.window_start_ms = 1_200_000;
+        contract.target_ts_ms = 1_800_000;
+        contract
     }
 
     fn advice(
@@ -2136,13 +2166,12 @@ mod tests {
         let _ = fs::remove_file(advice_csv);
     }
 
-    #[test]
-    fn monte_carlo_settlement_uses_window_open_instead_of_signal_price() {
+    fn signal_relative_payload() -> CrowdEntryMonteCarloSettlementPayload {
         let estimate = MonteCarloEstimateV1::ready(
             77,
             20_000,
             100.0,
-            102.0,
+            100.0,
             0.70,
             0.20,
             0.10,
@@ -2153,17 +2182,25 @@ mod tests {
             MonteCarloParameterSnapshotV1::default(),
         )
         .unwrap();
-        let payload = CrowdEntryMonteCarloSettlementPayload {
-            contract_id: "btc-10m:1200000:1800000".to_owned(),
-            forecast_id: "forecast-v3:1200000:1800000".to_owned(),
-            signal_ts_ms: 1_600_000,
-            window_start_ms: 1_200_000,
-            target_ts_ms: 1_800_000,
+        CrowdEntryMonteCarloSettlementPayload {
+            horizon_protocol: SIGNAL_RELATIVE_HORIZON_PROTOCOL.to_owned(),
+            contract_id: "crowd-entry-signal-10m:v1:1623456:2223456".to_owned(),
+            forecast_id: "crowd-entry-contract-v3:1623456:2223456".to_owned(),
+            signal_ts_ms: 1_623_456,
+            window_start_ms: 1_623_456,
+            target_ts_ms: 2_223_456,
             window_open_price: 100.0,
-            signal_price: 102.0,
-            monte_carlo: estimate.clone(),
-        };
-        let evidence = SettlementEvidence {
+            signal_price: 100.0,
+            monte_carlo: estimate,
+        }
+    }
+
+    fn monte_carlo_evidence(
+        payload: &CrowdEntryMonteCarloSettlementPayload,
+        price: f64,
+        timely: bool,
+    ) -> SettlementEvidence {
+        SettlementEvidence {
             settlement_id: SettlementId::new(
                 crate::config::SettlementLane::CrowdEntryForecast,
                 &payload.contract_id,
@@ -2171,29 +2208,98 @@ mod tests {
             .unwrap(),
             aggregate_trade_id: 9,
             source: "binance_agg_trade".to_owned(),
-            target_ts_ms: 1_800_000,
-            actual_ts_ms: 1_800_001,
-            price: 101.0,
-            lag_ms: 1,
-            timely: true,
-            aggressive_buy: Some(true),
-            high_price: Some(103.0),
-            high_ts_ms: Some(1_700_000),
-            low_price: Some(99.0),
-            low_ts_ms: Some(1_650_000),
-        };
+            target_ts_ms: payload.target_ts_ms,
+            actual_ts_ms: payload.target_ts_ms + if timely { 1 } else { 5_001 },
+            price,
+            lag_ms: if timely { 1 } else { 5_001 },
+            timely,
+            aggressive_buy: Some(price >= payload.signal_price),
+            high_price: Some(price.max(payload.signal_price)),
+            high_ts_ms: Some(payload.signal_ts_ms + 300_000),
+            low_price: Some(price.min(payload.signal_price)),
+            low_ts_ms: Some(payload.signal_ts_ms + 200_000),
+        }
+    }
+
+    #[test]
+    fn monte_carlo_task_targets_signal_plus_six_hundred_seconds() {
+        let mut contract = signal_relative_registered_contract();
+        contract.monte_carlo = Some(
+            MonteCarloEstimateV1::ready(
+                77,
+                20_000,
+                contract.entry_price,
+                contract.entry_price,
+                0.70,
+                0.20,
+                0.10,
+                0.57,
+                0.43,
+                0.54,
+                0.61,
+                MonteCarloParameterSnapshotV1::default(),
+            )
+            .unwrap(),
+        );
+
+        let task = monte_carlo_task_draft(&contract, 5_000).unwrap();
+
+        assert_eq!(task.target_ts_ms, contract.signal_ts_ms + 600_000);
+        assert_eq!(task.payload_version, "crowd_entry_monte_carlo_payload.v2");
+        assert_eq!(task.adapter_version, "crowd_entry_monte_carlo_adapter.v4");
+        assert_eq!(task.payload_version, MONTE_CARLO_PAYLOAD_VERSION);
+        assert_eq!(task.adapter_version, MONTE_CARLO_ADAPTER_VERSION);
+        assert_eq!(
+            task.payload_json["horizon_protocol"],
+            crate::crowd_entry::horizon::SIGNAL_RELATIVE_HORIZON_PROTOCOL
+        );
+    }
+
+    #[test]
+    fn settlement_direction_compares_with_trigger_price() {
+        let payload = signal_relative_payload();
+        let evidence = monte_carlo_evidence(&payload, 99.0, true);
 
         let result = resolve_crowd_entry_monte_carlo_payload(&payload, &evidence).unwrap();
 
-        assert_eq!(result.event_direction.as_deref(), Some("up"));
+        assert_eq!(result.event_direction.as_deref(), Some("down"));
         assert_eq!(result.window_open_price, 100.0);
-        assert_eq!(result.signal_price, 102.0);
-        assert_eq!(result.settlement_price, 101.0);
-        assert_eq!(
-            result.up_probability_squared_error,
-            Some((0.57_f64 - 1.0).powi(2))
-        );
+        assert_eq!(result.signal_price, 100.0);
+        assert_eq!(result.settlement_price, 99.0);
+        assert_eq!(result.up_probability_squared_error, Some(0.57_f64.powi(2)));
         assert_eq!(result.monte_carlo.seed, 77);
+    }
+
+    #[test]
+    fn old_wall_clock_payload_is_not_signal_relative() {
+        let mut payload = signal_relative_payload();
+        payload.window_start_ms = 1_200_000;
+        payload.target_ts_ms = 1_800_000;
+
+        let error = validate_signal_relative_payload(&payload)
+            .expect_err("legacy wall-clock payload must not enter the signal protocol");
+
+        assert!(error.to_string().contains("signal-relative"));
+    }
+
+    #[test]
+    fn equal_price_is_flat_and_late_evidence_has_no_direction() {
+        let payload = signal_relative_payload();
+        let flat = resolve_crowd_entry_monte_carlo_payload(
+            &payload,
+            &monte_carlo_evidence(&payload, payload.signal_price, true),
+        )
+        .unwrap();
+        let late = resolve_crowd_entry_monte_carlo_payload(
+            &payload,
+            &monte_carlo_evidence(&payload, 99.0, false),
+        )
+        .unwrap();
+
+        assert_eq!(flat.event_direction.as_deref(), Some("flat"));
+        assert_eq!(flat.up_probability_squared_error, None);
+        assert_eq!(late.event_direction, None);
+        assert_eq!(late.up_probability_squared_error, None);
     }
 
     fn estimate_with_path(direction: ForecastDirection) -> MonteCarloEstimateV1 {
@@ -2232,11 +2338,12 @@ mod tests {
 
     fn path_payload(direction: ForecastDirection) -> CrowdEntryMonteCarloSettlementPayload {
         CrowdEntryMonteCarloSettlementPayload {
-            contract_id: "btc-10m:1200000:1800000".to_owned(),
-            forecast_id: "forecast-v3:1200000:1800000".to_owned(),
+            horizon_protocol: SIGNAL_RELATIVE_HORIZON_PROTOCOL.to_owned(),
+            contract_id: "crowd-entry-signal-10m:v1:1600000:2200000".to_owned(),
+            forecast_id: "crowd-entry-contract-v3:1600000:2200000".to_owned(),
             signal_ts_ms: 1_600_000,
-            window_start_ms: 1_200_000,
-            target_ts_ms: 1_800_000,
+            window_start_ms: 1_600_000,
+            target_ts_ms: 2_200_000,
             window_open_price: 100.0,
             signal_price: 100.0,
             monte_carlo: estimate_with_path(direction),
@@ -2382,11 +2489,11 @@ mod tests {
         let csv = temp_path("mc-idempotent", "csv");
         let path_csv = temp_path("crowd-path-idempotent", "csv");
         let config = Config::default();
-        let mut contract = registered_contract();
+        let mut contract = signal_relative_registered_contract();
         let mut estimate = MonteCarloEstimateV1::ready(
             91,
             20_000,
-            99_900.0,
+            contract.entry_price,
             contract.entry_price,
             0.60,
             0.30,
@@ -2417,19 +2524,19 @@ mod tests {
         runtime
             .observe_trades([SettlementTrade {
                 aggregate_trade_id: 11,
-                event_ts_ms: 1_800_001,
+                event_ts_ms: contract.target_ts_ms + 1,
                 price: 100_100.0,
                 source: "binance_agg_trade".to_owned(),
                 aggressive_buy: Some(true),
             }])
             .unwrap();
-        runtime.dispatch_due(1_800_002).unwrap();
+        runtime.dispatch_due(contract.target_ts_ms + 2).unwrap();
         drop(runtime);
 
         let mut reopened =
             CrowdEntryMonteCarloSettlementRuntime::open(&database, &csv, &path_csv, &config)
                 .unwrap();
-        reopened.dispatch_due(1_800_003).unwrap();
+        reopened.dispatch_due(contract.target_ts_ms + 3).unwrap();
 
         assert_eq!(fs::read_to_string(&csv).unwrap().lines().count(), 2);
         let path_contents = fs::read_to_string(&path_csv).unwrap();
@@ -2452,11 +2559,11 @@ mod tests {
         let csv = temp_path("mc-pending-reopen", "csv");
         let path_csv = temp_path("mc-pending-reopen-path", "csv");
         let config = Config::default();
-        let mut contract = registered_contract();
+        let mut contract = signal_relative_registered_contract();
         let mut estimate = MonteCarloEstimateV1::ready(
             77,
             20_000,
-            99_900.0,
+            contract.entry_price,
             contract.entry_price,
             0.70,
             0.20,
