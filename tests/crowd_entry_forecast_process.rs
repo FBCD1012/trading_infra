@@ -389,13 +389,15 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     assert!(output.contains("扫未收回"), "{output}");
     assert!(output.contains("人工建议"), "{output}");
     assert!(output.contains("判断依据"), "{output}");
-    assert!(output.contains("分数，非概率"), "{output}");
+    assert!(output.contains("散户方向概率"), "{output}");
+    assert!(output.contains("输入样本"), "{output}");
+    assert!(output.contains("合约概率"), "{output}");
+    assert!(output.contains("置信区间"), "{output}");
     assert!(output.contains("固定结算"), "{output}");
     assert!(output.contains("未校准"), "{output}");
     assert_eq!(output.matches("[首次冻结] BTCUSDT").count(), 1, "{output}");
     assert!(!output.contains("散户激活"), "{output}");
     assert!(!output.contains("开仓方向"), "{output}");
-    assert!(!output.contains("合约概率"), "{output}");
     assert_eq!(csv_line_count(&probabilities), 2);
     assert_eq!(csv_line_count(&path_probabilities), 2);
     assert!(
@@ -447,6 +449,7 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     let allowed = [
         "forecasts_v3.csv",
         "paths_v2.csv",
+        "monte_carlo_input_snapshots_v1.csv",
         "monte_carlo_probabilities_v1.csv",
         "crowd_path_probabilities_v1.csv",
         "crowd_path_settlements_v1.csv",
@@ -467,6 +470,7 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     );
     assert!(output_names.contains(&"forecasts_v3.csv".to_owned()));
     assert!(output_names.contains(&"paths_v2.csv".to_owned()));
+    assert!(output_names.contains(&"monte_carlo_input_snapshots_v1.csv".to_owned()));
     assert!(output_names.contains(&"monte_carlo_probabilities_v1.csv".to_owned()));
     assert!(output_names.contains(&"crowd_path_probabilities_v1.csv".to_owned()));
     assert!(output_names.contains(&"crowd_path_settlements_v1.csv".to_owned()));
