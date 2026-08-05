@@ -96,6 +96,14 @@ pub struct MonteCarloEstimateV1 {
     pub p_down: Option<f64>,
     pub p_up_ci_low: Option<f64>,
     pub p_up_ci_high: Option<f64>,
+    #[serde(default)]
+    pub p_up_batch_agreement: Option<f64>,
+    #[serde(default)]
+    pub p_down_batch_agreement: Option<f64>,
+    #[serde(default)]
+    pub p_up_conservative: Option<f64>,
+    #[serde(default)]
+    pub p_down_conservative: Option<f64>,
     pub p_follow_given_long: Option<f64>,
     pub p_fade_given_long: Option<f64>,
     pub p_follow_given_short: Option<f64>,
@@ -160,6 +168,10 @@ impl MonteCarloEstimateV1 {
             p_down: Some(p_down),
             p_up_ci_low: Some(p_up_ci_low),
             p_up_ci_high: Some(p_up_ci_high),
+            p_up_batch_agreement: None,
+            p_down_batch_agreement: None,
+            p_up_conservative: Some(p_up_ci_low),
+            p_down_conservative: Some(1.0 - p_up_ci_high),
             p_follow_given_long: None,
             p_fade_given_long: None,
             p_follow_given_short: None,
@@ -195,6 +207,10 @@ impl MonteCarloEstimateV1 {
             p_down: None,
             p_up_ci_low: None,
             p_up_ci_high: None,
+            p_up_batch_agreement: None,
+            p_down_batch_agreement: None,
+            p_up_conservative: None,
+            p_down_conservative: None,
             p_follow_given_long: None,
             p_fade_given_long: None,
             p_follow_given_short: None,
@@ -209,7 +225,15 @@ pub fn simulate_order_flow(
     input: &MonteCarloInputV1,
     config: MonteCarloSimulationConfig,
 ) -> Result<MonteCarloEstimateV1> {
-    simulate_order_flow_internal(input, config, None)
+    simulate_order_flow_internal(input, config, None, None)
+}
+
+pub fn simulate_order_flow_with_seed(
+    input: &MonteCarloInputV1,
+    config: MonteCarloSimulationConfig,
+    seed: u64,
+) -> Result<MonteCarloEstimateV1> {
+    simulate_order_flow_internal(input, config, None, Some(seed))
 }
 
 pub fn simulate_order_flow_with_path(
@@ -217,20 +241,30 @@ pub fn simulate_order_flow_with_path(
     config: MonteCarloSimulationConfig,
     path_context: &CrowdPathContextV1,
 ) -> Result<MonteCarloEstimateV1> {
-    simulate_order_flow_internal(input, config, Some(*path_context))
+    simulate_order_flow_internal(input, config, Some(*path_context), None)
+}
+
+pub fn simulate_order_flow_with_path_seed(
+    input: &MonteCarloInputV1,
+    config: MonteCarloSimulationConfig,
+    path_context: &CrowdPathContextV1,
+    seed: u64,
+) -> Result<MonteCarloEstimateV1> {
+    simulate_order_flow_internal(input, config, Some(*path_context), Some(seed))
 }
 
 fn simulate_order_flow_internal(
     input: &MonteCarloInputV1,
     config: MonteCarloSimulationConfig,
     path_context: Option<CrowdPathContextV1>,
+    seed_override: Option<u64>,
 ) -> Result<MonteCarloEstimateV1> {
     let config = config.validate()?;
     ensure!(
         input.window_open_price == input.signal_price,
         "signal-relative Crowd Entry baseline changed"
     );
-    let seed = stable_seed(&input.contract_id);
+    let seed = seed_override.unwrap_or_else(|| stable_seed(&input.contract_id));
     let parameters = estimate_parameters(input);
     if !input.blockers.is_empty() {
         return MonteCarloEstimateV1::not_ready(
@@ -369,6 +403,11 @@ fn simulate_order_flow_internal(
     batch_rates.sort_by(f64::total_cmp);
     let ci_low = percentile(&batch_rates, 0.025);
     let ci_high = percentile(&batch_rates, 0.975);
+    let non_empty_batch_count = batch_rates.len() as f64;
+    let p_up_batch_agreement =
+        batch_rates.iter().filter(|rate| **rate > 0.5).count() as f64 / non_empty_batch_count;
+    let p_down_batch_agreement =
+        batch_rates.iter().filter(|rate| **rate < 0.5).count() as f64 / non_empty_batch_count;
     let mut estimate = MonteCarloEstimateV1::ready(
         seed,
         config.path_count,
@@ -383,6 +422,8 @@ fn simulate_order_flow_internal(
         ci_high,
         parameters,
     )?;
+    estimate.p_up_batch_agreement = Some(p_up_batch_agreement);
+    estimate.p_down_batch_agreement = Some(p_down_batch_agreement);
     estimate.p_follow_given_long = ratio(counts.long_follow, counts.long);
     estimate.p_fade_given_long = estimate.p_follow_given_long.map(|value| 1.0 - value);
     estimate.p_follow_given_short = ratio(counts.short_follow, counts.short);
@@ -579,7 +620,7 @@ mod tests {
     use super::{
         MonteCarloEstimateV1, MonteCarloParameterSnapshotV1, MonteCarloReadiness,
         MonteCarloSimulationConfig, simulate_order_flow, simulate_order_flow_with_path,
-        terminal_is_up,
+        simulate_order_flow_with_seed, terminal_is_up,
     };
     use crate::crowd_entry::{
         forecast::{ForecastDirection, ZoneBand},
@@ -715,6 +756,37 @@ mod tests {
 
         assert_eq!(first, second);
         assert_eq!(first.readiness, MonteCarloReadiness::Ready);
+    }
+
+    #[test]
+    fn explicit_seed_ignores_contract_identity() {
+        let left = input(30.0, 8.0, 90.0, 50.0, 100.0, 40.0, 4.0, Some(0.02));
+        let mut right = left.clone();
+        right.contract_id = "different-candidate".to_owned();
+
+        let left = simulate_order_flow_with_seed(&left, simulation_config(), 42).unwrap();
+        let right = simulate_order_flow_with_seed(&right, simulation_config(), 42).unwrap();
+
+        assert_eq!(left.p_up, right.p_up);
+        assert_eq!(left.p_crowd_long, right.p_crowd_long);
+    }
+
+    #[test]
+    fn ready_estimate_reports_batch_direction_agreement() {
+        let estimate = simulate_order_flow_with_seed(
+            &input(36.0, 4.0, 90.0, 50.0, 100.0, 40.0, 4.0, None),
+            simulation_config(),
+            7,
+        )
+        .unwrap();
+
+        assert!((0.0..=1.0).contains(&estimate.p_up_batch_agreement.unwrap()));
+        assert!((0.0..=1.0).contains(&estimate.p_down_batch_agreement.unwrap()));
+        assert_eq!(estimate.p_up_conservative, estimate.p_up_ci_low);
+        assert_eq!(
+            estimate.p_down_conservative,
+            estimate.p_up_ci_high.map(|value| 1.0 - value)
+        );
     }
 
     #[test]

@@ -108,7 +108,7 @@ mod tests {
     use chrono::Utc;
 
     use crate::crowd_entry::{
-        advice::{AdviceAction, EventContractDirection, StructuralAdviceV1},
+        advice::{ADVICE_VERSION, AdviceAction, EventContractDirection, StructuralAdviceV1},
         advice_recorder::{ADVICE_CSV_HEADER, AdviceRecorder},
         forecast::ForecastDirection,
     };
@@ -123,7 +123,7 @@ mod tests {
 
     fn advice(forecast_id: &str) -> StructuralAdviceV1 {
         StructuralAdviceV1 {
-            advice_version: "crowd_entry_structural_advice.v1".to_owned(),
+            advice_version: ADVICE_VERSION.to_owned(),
             forecast_id: forecast_id.to_owned(),
             zone_id: "1200000:round:11517:5000".to_owned(),
             signal_ts_ms: 1_500_000,
@@ -170,7 +170,7 @@ mod tests {
         assert!(recorder.append(&advice("forecast-a")).unwrap());
 
         let contents = fs::read_to_string(&path).unwrap();
-        assert!(contents.contains("crowd_entry_structural_advice.v1"));
+        assert!(contents.contains(ADVICE_VERSION));
         assert!(contents.contains("forecast-a"));
         assert!(contents.contains("0.8125"));
         assert!(contents.contains("0.719375"));

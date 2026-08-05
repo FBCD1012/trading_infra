@@ -8,7 +8,6 @@ use crate::{
         contract::{ContractCandidate, RegisteredContract},
         features::ZoneFeaturesV1,
         forecast::{ForecastDirection, ForecastDraft, ZoneSource},
-        intensity::{IntentAssessment, IntentReason, ScoreContribution},
         monte_carlo::MonteCarloEstimateV1,
         path_display_state::CrowdPathDisplayEvent,
         path_monte_carlo::{CrowdPathAdvice, CrowdPathEstimateV1, select_path_advice},
@@ -21,7 +20,6 @@ use crate::{
 pub struct CrowdEntryDisplayData<'a> {
     pub draft: &'a ForecastDraft,
     pub features: &'a ZoneFeaturesV1,
-    pub assessment: &'a IntentAssessment,
     pub advice: Option<&'a StructuralAdviceV1>,
     pub observed_at_ms: i64,
 }
@@ -212,10 +210,11 @@ pub fn format_contract_card_with_input(
     ));
     lines.push("│ 观察周期   触发后完整十分钟".to_owned());
     lines.push(format!(
-        "│ 触发证据   {} · 多{}/空{}（分数，非概率）",
+        "│ 散户概率   {} · 多{:.1}% / 空{:.1}% / 未激活{:.1}%",
         crowd_side_label(primary.draft.direction),
-        primary.assessment.scores.long,
-        primary.assessment.scores.short,
+        primary.draft.crowd_probabilities.p_long * 100.0,
+        primary.draft.crowd_probabilities.p_short * 100.0,
+        primary.draft.crowd_probabilities.p_inactive * 100.0,
     ));
     lines.push(format!(
         "│ 主区域     {:.2}–{:.2} · {}",
@@ -549,11 +548,11 @@ pub fn format_contract_conflict_line(
             },
         );
     format!(
-        "[路径冲突] {} · 出现{}开仓证据 {}/{} · 原建议 {frozen} 保持冻结",
+        "[路径冲突] {} · 当前{}概率 多{:.1}%/空{:.1}% · 原建议 {frozen} 保持冻结",
         contract_window_label(contract.window_start_ms, contract.target_ts_ms),
         crowd_side_label(candidate.draft.direction),
-        candidate.assessment.scores.long,
-        candidate.assessment.scores.short,
+        candidate.draft.crowd_probabilities.p_long * 100.0,
+        candidate.draft.crowd_probabilities.p_short * 100.0,
     )
 }
 
@@ -965,13 +964,7 @@ pub fn format_registered_block(data: CrowdEntryDisplayData<'_>) -> String {
         crowd_zone_title(data.draft.direction)
     )];
     lines.extend(common_evidence_lines(&data));
-    lines.push(format!(
-        "│ 依据       {}",
-        contribution_labels(selected_contributions(
-            data.assessment,
-            data.draft.direction
-        ))
-    ));
+    lines.push("│ 依据       蒙特卡洛概率分布".to_owned());
     if let Some(advice) = data.advice {
         lines.extend(advice_lines(advice));
     }
@@ -997,19 +990,14 @@ pub fn format_reversal_block(data: CrowdEntryDisplayData<'_>, frozen: ForecastDi
     ));
     lines.push(format!("│ 冻结方向   {}", crowd_entry_label(frozen)));
     lines.push(format!(
-        "│ 当前证据   {} · 多{} / 空{}（证据分，非概率）",
+        "│ 当前概率   {} · 多{:.1}% / 空{:.1}% / 未激活{:.1}%",
         intent_strength_label(data.draft.direction),
-        data.assessment.scores.long,
-        data.assessment.scores.short,
+        data.draft.crowd_probabilities.p_long * 100.0,
+        data.draft.crowd_probabilities.p_short * 100.0,
+        data.draft.crowd_probabilities.p_inactive * 100.0,
     ));
     lines.extend(market_evidence_lines(&data));
-    lines.push(format!(
-        "│ 当前依据   {}",
-        contribution_labels(selected_contributions(
-            data.assessment,
-            data.draft.direction
-        ))
-    ));
+    lines.push("│ 当前依据   蒙特卡洛概率迁移".to_owned());
     lines.push(format!(
         "│ 结算       {} · 剩余{}秒 · 固定十分钟",
         local_time(data.draft.target_ts_ms),
@@ -1030,18 +1018,13 @@ pub fn format_conflict_block(data: CrowdEntryDisplayData<'_>) -> String {
         data.draft.zone.lower, data.draft.zone.upper
     ));
     lines.push(format!(
-        "│ 判断       多{} / 空{}（证据分，非概率） · 方向不明 · 不登记",
-        data.assessment.scores.long, data.assessment.scores.short,
+        "│ 判断       多{:.1}% / 空{:.1}% / 未激活{:.1}% · 方向不明 · 不登记",
+        data.draft.crowd_probabilities.p_long * 100.0,
+        data.draft.crowd_probabilities.p_short * 100.0,
+        data.draft.crowd_probabilities.p_inactive * 100.0,
     ));
     lines.extend(market_evidence_lines(&data));
-    lines.push(format!(
-        "│ 多方依据   {}",
-        contribution_labels(&data.assessment.long_contributions)
-    ));
-    lines.push(format!(
-        "│ 空方依据   {}",
-        contribution_labels(&data.assessment.short_contributions)
-    ));
+    lines.push("│ 依据       概率间隔不足".to_owned());
     lines.push(format!(
         "│ 结算窗口   {} · 剩余{}秒",
         local_time(data.draft.target_ts_ms),
@@ -1067,10 +1050,11 @@ fn common_evidence_lines(data: &CrowdEntryDisplayData<'_>) -> Vec<String> {
         data.features.zone_distance_bps,
     ));
     lines.push(format!(
-        "│ 判断       {} · 多{} / 空{}（证据分，非概率）",
+        "│ 判断       {} · 多{:.1}% / 空{:.1}% / 未激活{:.1}%",
         intent_strength_label(data.draft.direction),
-        data.assessment.scores.long,
-        data.assessment.scores.short,
+        data.draft.crowd_probabilities.p_long * 100.0,
+        data.draft.crowd_probabilities.p_short * 100.0,
+        data.draft.crowd_probabilities.p_inactive * 100.0,
     ));
     lines.extend(market_evidence_lines(data));
     lines
@@ -1169,27 +1153,6 @@ fn advice_missing_label(advice: &StructuralAdviceV1) -> String {
     format!("{missing} · 概率已向50%收缩")
 }
 
-fn selected_contributions(
-    assessment: &IntentAssessment,
-    direction: ForecastDirection,
-) -> &[ScoreContribution] {
-    match direction {
-        ForecastDirection::Long => &assessment.long_contributions,
-        ForecastDirection::Short => &assessment.short_contributions,
-    }
-}
-
-fn contribution_labels(contributions: &[ScoreContribution]) -> String {
-    if contributions.is_empty() {
-        return "无正向证据".to_owned();
-    }
-    contributions
-        .iter()
-        .map(|item| intent_reason_label(item.reason))
-        .collect::<Vec<_>>()
-        .join(" + ")
-}
-
 fn multiple(value: Option<f64>) -> String {
     value.map_or_else(|| "不可用".to_owned(), |value| format!("{value:.2}x"))
 }
@@ -1268,23 +1231,6 @@ const fn zone_source_label(source: ZoneSource) -> &'static str {
     }
 }
 
-const fn intent_reason_label(reason: IntentReason) -> &'static str {
-    match reason {
-        IntentReason::PriceInsideZone => "进入区域",
-        IntentReason::AggressiveBuyAcceleration => "买方加速",
-        IntentReason::AggressiveSellAcceleration => "卖方加速",
-        IntentReason::PositiveCvd => "CVD为正",
-        IntentReason::NegativeCvd => "CVD为负",
-        IntentReason::PositivePriceDisplacement => "价格上移",
-        IntentReason::NegativePriceDisplacement => "价格下移",
-        IntentReason::OpenInterestExpansion => "OI扩张",
-        IntentReason::AskLiquidityWithdrawal => "卖盘撤出",
-        IntentReason::BidLiquidityWithdrawal => "买盘撤出",
-        IntentReason::BuyDepthPressure => "买方深度增强",
-        IntentReason::SellDepthPressure => "卖方深度增强",
-    }
-}
-
 const fn depth_pressure_label(pressure: DepthPressure) -> &'static str {
     match pressure {
         DepthPressure::BuyStrengthening => "买方增强",
@@ -1303,24 +1249,20 @@ mod tests {
     use std::path::Path;
 
     use crate::crowd_entry::{
-        advice::estimate_structural_advice,
-        contract::{ContractBook, ContractBookUpdate, ContractCandidate, ContractCandidateBatch},
+        contract::{
+            CandidateEligibilityV1, ContractBook, ContractBookUpdate, ContractCandidate,
+            ContractCandidateBatch,
+        },
         display::{
             CrowdEntryDisplayData, format_conflict_block, format_exit_line, format_paused_line,
             format_ready_line, format_registered_block, format_resumed_line, format_reversal_block,
         },
         features::ZoneFeaturesV1,
-        forecast::{
-            ForecastDirection, ForecastDraft, ForecastId, IntentScores, ZoneBand, ZoneId,
-            ZoneSource,
-        },
-        intensity::{
-            INTENSITY_V2_VERSION, INTENSITY_VERSION, IntentAssessment, IntentDisposition,
-            IntentReason, ScoreContribution,
-        },
+        forecast::{ForecastDirection, ForecastDraft, ForecastId, ZoneBand, ZoneId, ZoneSource},
         monte_carlo::{MonteCarloEstimateV1, MonteCarloParameterSnapshotV1},
         path_display_state::CrowdPathDisplayEvent,
         path_monte_carlo::{CrowdPathCounts, CrowdPathOutcome},
+        probability::CrowdProbabilitiesV1,
         settlement::{
             CrowdEntryMonteCarloSettlementPayload, contract_task_draft,
             resolve_crowd_entry_contract_payload, resolve_crowd_entry_monte_carlo_payload,
@@ -1342,9 +1284,9 @@ mod tests {
                 ZoneSource::HighVolumeNode,
             ],
             direction,
-            scores: IntentScores {
-                long: 90,
-                short: 20,
+            crowd_probabilities: match direction {
+                ForecastDirection::Long => CrowdProbabilitiesV1::new(0.7, 0.2, 0.1).unwrap(),
+                ForecastDirection::Short => CrowdProbabilitiesV1::new(0.2, 0.7, 0.1).unwrap(),
             },
             signal_ts_ms: 1_650_000,
             window_start_ms: 1_650_000,
@@ -1376,61 +1318,14 @@ mod tests {
         }
     }
 
-    fn assessment(disposition: IntentDisposition) -> IntentAssessment {
-        IntentAssessment {
-            intensity_version: INTENSITY_VERSION.to_owned(),
-            disposition,
-            scores: IntentScores {
-                long: 90,
-                short: 20,
-            },
-            long_contributions: vec![
-                ScoreContribution {
-                    reason: IntentReason::PriceInsideZone,
-                    points: 20,
-                },
-                ScoreContribution {
-                    reason: IntentReason::AggressiveBuyAcceleration,
-                    points: 30,
-                },
-                ScoreContribution {
-                    reason: IntentReason::OpenInterestExpansion,
-                    points: 15,
-                },
-                ScoreContribution {
-                    reason: IntentReason::AskLiquidityWithdrawal,
-                    points: 25,
-                },
-            ],
-            short_contributions: vec![ScoreContribution {
-                reason: IntentReason::PriceInsideZone,
-                points: 20,
-            }],
-            blockers: Vec::new(),
-            registration_eligible: !matches!(disposition, IntentDisposition::Conflict),
-        }
-    }
-
     fn registered_contract() -> crate::crowd_entry::contract::RegisteredContract {
-        let mut primary_draft = draft(ForecastDirection::Long);
-        primary_draft.scores = IntentScores { long: 80, short: 0 };
-        let mut primary_assessment = assessment(IntentDisposition::Long);
-        primary_assessment.intensity_version = INTENSITY_V2_VERSION.to_owned();
-        primary_assessment.scores = primary_draft.scores;
-        primary_assessment.long_contributions = vec![
-            ScoreContribution {
-                reason: IntentReason::AggressiveBuyAcceleration,
-                points: 45,
-            },
-            ScoreContribution {
-                reason: IntentReason::PositiveCvd,
-                points: 35,
-            },
-        ];
-        primary_assessment.short_contributions.clear();
+        let primary_draft = draft(ForecastDirection::Long);
         let primary = ContractCandidate {
             draft: primary_draft,
-            assessment: primary_assessment,
+            eligibility: CandidateEligibilityV1 {
+                blockers: Vec::new(),
+                registration_eligible: true,
+            },
             features: features(),
         };
         let mut resonance = primary.clone();
@@ -1526,18 +1421,16 @@ mod tests {
     fn registration_block_explains_crowd_side_and_raw_evidence() {
         let draft = draft(ForecastDirection::Long);
         let features = features();
-        let assessment = assessment(IntentDisposition::Long);
-        let advice = estimate_structural_advice(&draft, &features).unwrap();
+        let advice = registered_contract().advice;
         let block = format_registered_block(CrowdEntryDisplayData {
             draft: &draft,
             features: &features,
-            assessment: &assessment,
             advice: Some(&advice),
             observed_at_ms: 1_650_000,
         });
 
         assert!(block.contains("疑似散户多单开仓区"));
-        assert!(block.contains("证据分，非概率"));
+        assert!(block.contains("多70.0% / 空20.0%"));
         assert!(block.contains("买方加速 2.00x"));
         assert!(block.contains("60秒CVD +30.00 BTC"));
         assert!(block.contains("OI         +0.200%"));
@@ -1553,24 +1446,18 @@ mod tests {
             advice.structural_down_probability * 100.0,
         )));
         assert!(block.contains("当前区域结构测算 · 未经过历史校准"));
-        assert!(block.contains("价格上移 + 买方深度增强 + 卖盘撤出"));
+        assert!(block.contains("蒙特卡洛概率"));
         assert!(block.contains("建议与结构概率冻结"));
     }
 
     #[test]
     fn short_reversal_and_conflict_are_explicit_data_blocks() {
         let mut draft = draft(ForecastDirection::Short);
-        draft.scores = IntentScores {
-            long: 35,
-            short: 95,
-        };
+        draft.crowd_probabilities = CrowdProbabilitiesV1::new(0.25, 0.65, 0.10).unwrap();
         let features = features();
-        let mut assessment = assessment(IntentDisposition::Short);
-        assessment.scores = draft.scores;
         let data = CrowdEntryDisplayData {
             draft: &draft,
             features: &features,
-            assessment: &assessment,
             advice: None,
             observed_at_ms: 1_650_000,
         };
@@ -1578,25 +1465,20 @@ mod tests {
 
         assert!(reversal.contains("首次反向证据"));
         assert!(reversal.contains("冻结方向   疑似散户多单开仓"));
-        assert!(reversal.contains("当前证据   激进卖方开仓意图更强"));
+        assert!(reversal.contains("当前概率   激进卖方开仓意图更强"));
         assert!(reversal.contains("不重复登记"));
         assert!(reversal.contains("建议与结构概率保持首次冻结"));
         assert!(!reversal.contains("研究建议"));
 
-        assessment.disposition = IntentDisposition::Conflict;
-        assessment.scores = IntentScores {
-            long: 75,
-            short: 75,
-        };
+        draft.crowd_probabilities = CrowdProbabilitiesV1::new(0.45, 0.45, 0.10).unwrap();
         let conflict = format_conflict_block(CrowdEntryDisplayData {
             draft: &draft,
             features: &features,
-            assessment: &assessment,
             advice: None,
             observed_at_ms: 1_650_000,
         });
         assert!(conflict.contains("多空证据冲突"));
-        assert!(conflict.contains("多75 / 空75"));
+        assert!(conflict.contains("多45.0% / 空45.0%"));
         assert!(conflict.contains("方向不明 · 不登记"));
         assert!(!conflict.contains("direction="));
     }
@@ -1604,14 +1486,12 @@ mod tests {
     #[test]
     fn unavailable_and_stale_oi_are_not_formatted_as_zero() {
         let draft = draft(ForecastDirection::Long);
-        let assessment = assessment(IntentDisposition::Long);
         let mut missing = features();
         missing.oi_change_pct = None;
         missing.oi_age_ms = None;
         let missing_block = format_registered_block(CrowdEntryDisplayData {
             draft: &draft,
             features: &missing,
-            assessment: &assessment,
             advice: None,
             observed_at_ms: 1_650_000,
         });
@@ -1622,7 +1502,6 @@ mod tests {
         let stale_block = format_registered_block(CrowdEntryDisplayData {
             draft: &draft,
             features: &missing,
-            assessment: &assessment,
             advice: None,
             observed_at_ms: 1_650_000,
         });
@@ -1669,7 +1548,7 @@ mod tests {
         assert!(card.contains("置信区间       UP 60.0%–66.0%"));
         assert!(card.contains("模拟说明       蒙特卡洛 20000 路径 · 有效20000 · seed=77 · 未校准"));
         assert!(!card.contains("原始触发证据"));
-        assert!(!card.contains("分数，非概率"));
+        assert!(!card.contains("原始打分"));
         assert!(card.contains("│ 触发基准       价格 100000.00"));
         assert!(card.contains("│ 观察周期       触发后完整十分钟"));
         assert!(card.contains(&format!(
@@ -1800,11 +1679,10 @@ mod tests {
         contract.target_ts_ms = 1_800_000;
         let mut opposite = contract.primary.clone();
         opposite.draft.direction = ForecastDirection::Short;
-        opposite.assessment.disposition = IntentDisposition::Short;
-        opposite.assessment.scores = IntentScores { long: 0, short: 80 };
+        opposite.draft.crowd_probabilities = CrowdProbabilitiesV1::new(0.1, 0.8, 0.1).unwrap();
         let conflict = super::format_contract_conflict_line(&contract, &opposite, 0.57);
         assert!(conflict.contains("[路径冲突]"));
-        assert!(conflict.contains("空方开仓证据 0/80"));
+        assert!(conflict.contains("空方概率 多10.0%/空80.0%"));
         assert!(conflict.contains("原建议 UP"));
         assert!(!conflict.contains('\n'));
 

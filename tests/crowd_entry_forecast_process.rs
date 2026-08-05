@@ -463,6 +463,12 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
         "signal_settlement_control_v1.sqlite3",
         "signal_settlement_control_v1.sqlite3-shm",
         "signal_settlement_control_v1.sqlite3-wal",
+        "candidate_events.jsonl",
+        "probability_paths.jsonl",
+        "formal_signals.jsonl",
+        "path_events.jsonl",
+        "settlements.jsonl",
+        "runtime_state.json",
     ];
     let output_names = fs::read_dir(&output_dir)
         .unwrap()

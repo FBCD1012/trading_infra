@@ -10,21 +10,21 @@ use anyhow::ensure;
 use crate::{
     app::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
     crowd_entry::{
-        advice::{ADVICE_V2_VERSION, StructuralAdviceV1},
+        advice::{ADVICE_VERSION, StructuralAdviceV1},
         advice_recorder::ADVICE_CSV_HEADER,
         contract::RegisteredContract,
         features::FEATURE_VERSION,
     },
 };
 
-pub const CONTRACT_FORECAST_SCHEMA_VERSION: &str = "crowd_entry_contract_forecast.v2";
-pub const CONTRACT_FORECAST_CSV_HEADER: &str = "schema_version,feature_version,intensity_version,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,entry_price,crowd_direction,long_score,short_score,primary_zone_id,primary_zone_lower,primary_zone_upper,primary_zone_sources,resonance_zone_ids,initial_conflict_zone_ids,primary_feature_snapshot_json";
+pub const CONTRACT_FORECAST_SCHEMA_VERSION: &str = "crowd_entry_contract_forecast.v3";
+pub const CONTRACT_FORECAST_CSV_HEADER: &str = "schema_version,feature_version,probability_version,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,entry_price,crowd_direction,p_crowd_long,p_crowd_short,p_crowd_inactive,primary_zone_id,primary_zone_lower,primary_zone_upper,primary_zone_sources,resonance_zone_ids,initial_conflict_zone_ids,primary_feature_snapshot_json";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ContractForecastCsvRow {
     pub schema_version: String,
     pub feature_version: String,
-    pub intensity_version: String,
+    pub probability_version: String,
     pub contract_id: String,
     pub forecast_id: String,
     pub signal_ts_ms: i64,
@@ -32,8 +32,9 @@ pub struct ContractForecastCsvRow {
     pub target_ts_ms: i64,
     pub entry_price: f64,
     pub crowd_direction: String,
-    pub long_score: u8,
-    pub short_score: u8,
+    pub p_crowd_long: f64,
+    pub p_crowd_short: f64,
+    pub p_crowd_inactive: f64,
     pub primary_zone_id: String,
     pub primary_zone_lower: f64,
     pub primary_zone_upper: f64,
@@ -49,7 +50,8 @@ impl ContractForecastCsvRow {
         Ok(Self {
             schema_version: CONTRACT_FORECAST_SCHEMA_VERSION.to_owned(),
             feature_version: FEATURE_VERSION.to_owned(),
-            intensity_version: primary.assessment.intensity_version.clone(),
+            probability_version: crate::crowd_entry::probability::CROWD_PROBABILITY_VERSION
+                .to_owned(),
             contract_id: contract.contract_id.as_str().to_owned(),
             forecast_id: contract.forecast_id.as_str().to_owned(),
             signal_ts_ms: contract.signal_ts_ms,
@@ -57,8 +59,9 @@ impl ContractForecastCsvRow {
             target_ts_ms: contract.target_ts_ms,
             entry_price: contract.entry_price,
             crowd_direction: primary.draft.direction.as_str().to_owned(),
-            long_score: primary.assessment.scores.long,
-            short_score: primary.assessment.scores.short,
+            p_crowd_long: primary.draft.crowd_probabilities.p_long,
+            p_crowd_short: primary.draft.crowd_probabilities.p_short,
+            p_crowd_inactive: primary.draft.crowd_probabilities.p_inactive,
             primary_zone_id: primary.draft.zone_id.as_str().to_owned(),
             primary_zone_lower: primary.draft.zone.lower,
             primary_zone_upper: primary.draft.zone.upper,
@@ -83,7 +86,7 @@ impl ContractForecastCsvRow {
         vec![
             self.schema_version.clone(),
             self.feature_version.clone(),
-            self.intensity_version.clone(),
+            self.probability_version.clone(),
             self.contract_id.clone(),
             self.forecast_id.clone(),
             self.signal_ts_ms.to_string(),
@@ -91,8 +94,9 @@ impl ContractForecastCsvRow {
             self.target_ts_ms.to_string(),
             self.entry_price.to_string(),
             self.crowd_direction.clone(),
-            self.long_score.to_string(),
-            self.short_score.to_string(),
+            self.p_crowd_long.to_string(),
+            self.p_crowd_short.to_string(),
+            self.p_crowd_inactive.to_string(),
             self.primary_zone_id.clone(),
             self.primary_zone_lower.to_string(),
             self.primary_zone_upper.to_string(),
@@ -185,7 +189,7 @@ impl ContractAdviceRecorder {
 
     pub fn append(&mut self, advice: &StructuralAdviceV1) -> anyhow::Result<bool> {
         ensure!(
-            advice.advice_version == ADVICE_V2_VERSION,
+            advice.advice_version == ADVICE_VERSION,
             "unsupported contract advice version {}",
             advice.advice_version
         );
@@ -259,7 +263,7 @@ mod tests {
     use chrono::Utc;
 
     use crate::crowd_entry::{
-        advice::{ADVICE_V2_VERSION, AdviceAction, EventContractDirection, StructuralAdviceV1},
+        advice::{ADVICE_VERSION, AdviceAction, EventContractDirection, StructuralAdviceV1},
         forecast::ForecastDirection,
     };
 
@@ -280,7 +284,7 @@ mod tests {
         ContractForecastCsvRow {
             schema_version: CONTRACT_FORECAST_SCHEMA_VERSION.to_owned(),
             feature_version: "crowd_entry_features.v1".to_owned(),
-            intensity_version: "crowd_entry_intensity.v2".to_owned(),
+            probability_version: "crowd_entry_probability.v1".to_owned(),
             contract_id: "btc-10m:1200000:1800000".to_owned(),
             forecast_id: forecast_id.to_owned(),
             signal_ts_ms: 1_500_000,
@@ -288,8 +292,9 @@ mod tests {
             target_ts_ms: 1_800_000,
             entry_price: 100_000.0,
             crowd_direction: "long".to_owned(),
-            long_score: 80,
-            short_score: 0,
+            p_crowd_long: 0.8,
+            p_crowd_short: 0.1,
+            p_crowd_inactive: 0.1,
             primary_zone_id: "primary-zone".to_owned(),
             primary_zone_lower: 99_950.0,
             primary_zone_upper: 100_050.0,
@@ -302,7 +307,7 @@ mod tests {
 
     fn advice(forecast_id: &str) -> StructuralAdviceV1 {
         StructuralAdviceV1 {
-            advice_version: ADVICE_V2_VERSION.to_owned(),
+            advice_version: ADVICE_VERSION.to_owned(),
             forecast_id: forecast_id.to_owned(),
             zone_id: "primary-zone".to_owned(),
             signal_ts_ms: 1_500_000,
