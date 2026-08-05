@@ -21,6 +21,10 @@ config_section_value() {
 }
 
 MARKOUT_CSV="${MARKOUT_CSV:-$(config_section_value alert microstructure_markouts_csv_path logs/microstructure_markouts_v4.csv)}"
+ALPHA_MARKOUT_CSV="${ALPHA_MARKOUT_CSV:-$(config_section_value alert alpha_context_markouts_csv_path logs/alpha_context_markouts_v4.csv)}"
+configured_alpha_template="$(config_section_value research_outputs alpha_context_edge_report_template artifacts/research_runs/alpha_strategy_test_{timestamp}.json)"
+ALPHA_OUTPUT_DIR="${ALPHA_OUTPUT_DIR:-$(dirname "$configured_alpha_template")}"
+ALPHA_REPORT_TEMPLATE="${ALPHA_REPORT_TEMPLATE:-${ALPHA_OUTPUT_DIR}/alpha_context_edge_{window_start}_{window_end}.json}"
 configured_forward_template="$(config_section_value research_outputs forward_edge_report_template artifacts/research_runs/microstructure_edge_forward_{window_start}_{window_end}.json)"
 OUTPUT_DIR="${OUTPUT_DIR:-$(dirname "$configured_forward_template")}"
 FORWARD_REPORT_TEMPLATE="${FORWARD_REPORT_TEMPLATE:-${OUTPUT_DIR}/$(basename "$configured_forward_template")}"
@@ -76,6 +80,12 @@ SETTLEMENT_DELAY_SEC="${SETTLEMENT_DELAY_SEC:-600}"
 HEARTBEAT_SEC="${HEARTBEAT_SEC:-300}"
 REPORT_BUDGET_BYTES="${REPORT_BUDGET_BYTES:-2147483648}"
 MIN_SAMPLES="${MIN_SAMPLES:-20}"
+ALPHA_MIN_SAMPLES="${ALPHA_MIN_SAMPLES:-10}"
+ALPHA_CLUSTER_GAP_SEC="${ALPHA_CLUSTER_GAP_SEC:-600}"
+ALPHA_TOP="${ALPHA_TOP:-100}"
+ALPHA_SELECTED_ONLY="${ALPHA_SELECTED_ONLY:-1}"
+ALPHA_EXECUTION_ALLOWED_ONLY="${ALPHA_EXECUTION_ALLOWED_ONLY:-0}"
+GENERATION_ID="${GENERATION_ID:-$(date -u '+%Y%m%dT%H%M%SZ')}"
 ASOF_MIN_BASELINE_SAMPLES="${ASOF_MIN_BASELINE_SAMPLES:-20}"
 ASOF_HISTORY_HOURS="${ASOF_HISTORY_HOURS:-72}"
 ASOF_HORIZONS_SEC="${ASOF_HORIZONS_SEC:-30,60,180,600}"
@@ -481,6 +491,51 @@ write_ten_minute_candidate_report() {
   prune_ten_minute_candidate_reports || return 1
 }
 
+write_alpha_context_edge_report() {
+  local output_json="$1"
+  local finalized_at_epoch="$2"
+  local staged_output="${output_json}.staged.$$"
+  local args=(
+    --config "$CONFIG_PATH"
+    --path "$ALPHA_MARKOUT_CSV"
+    --cluster-gap-sec "$ALPHA_CLUSTER_GAP_SEC"
+    --min-samples "$ALPHA_MIN_SAMPLES"
+    --top "$ALPHA_TOP"
+    --window-start-ms "$((window_start_epoch * 1000))"
+    --window-end-ms "$((window_end_epoch * 1000))"
+    --generation-id "$GENERATION_ID"
+    --finalized-at-ms "$((finalized_at_epoch * 1000))"
+    --skip-empty-output
+    --output-json "$staged_output"
+  )
+
+  if [[ "$ALPHA_SELECTED_ONLY" == "1" ]]; then
+    args+=(--selected-only)
+  fi
+  if [[ "$ALPHA_EXECUTION_ALLOWED_ONLY" == "1" ]]; then
+    args+=(--execution-allowed-only)
+  fi
+
+  mkdir -p "$ALPHA_OUTPUT_DIR" || return 1
+  rm -f -- "$staged_output" "${staged_output}.gz"
+  if ! cargo run --quiet -- alpha-context-edge "${args[@]}"; then
+    rm -f -- "$staged_output" "${staged_output}.gz"
+    return 1
+  fi
+  if [[ ! -f "$staged_output" ]]; then
+    echo "[alpha-edge][empty] no eligible groups | window=${window_start_epoch}_${window_end_epoch}"
+    return 0
+  fi
+  if ! gzip -f "$staged_output"; then
+    rm -f -- "$staged_output" "${staged_output}.gz"
+    return 1
+  fi
+  if ! mv "${staged_output}.gz" "${output_json}.gz"; then
+    rm -f -- "${staged_output}.gz"
+    return 1
+  fi
+}
+
 write_microstructure_edge_report() {
   local output_json="$1"
   local finalized_at_epoch="$2"
@@ -607,6 +662,7 @@ run_report_job() {
   local ready_at_epoch
   local finalized_at_epoch
   local output_json
+  local alpha_output_json
   local asof_output_json
   local frozen_output_json
   local candidate_output_json
@@ -645,6 +701,17 @@ run_report_job() {
     echo "[edge][done] wrote ${output_json}.gz"
   else
     echo "[edge][warn] report/storage failure; watcher continues" >&2
+    core_failed=1
+  fi
+
+  alpha_output_json="${ALPHA_REPORT_TEMPLATE//\{window_start\}/$window_start_epoch}"
+  alpha_output_json="${alpha_output_json//\{window_end\}/$window_end_epoch}"
+  if write_alpha_context_edge_report "$alpha_output_json" "$finalized_at_epoch"; then
+    if [[ -f "${alpha_output_json}.gz" ]]; then
+      echo "[alpha-edge][done] wrote ${alpha_output_json}.gz"
+    fi
+  else
+    echo "[alpha-edge][warn] report/storage failure; watcher continues" >&2
     core_failed=1
   fi
 

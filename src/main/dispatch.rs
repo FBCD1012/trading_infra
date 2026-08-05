@@ -1409,19 +1409,62 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             min_samples,
             top,
             recent_hours,
+            window_start_ms,
+            window_end_ms,
+            generation_id,
+            finalized_at_ms,
             selected_only,
             execution_allowed_only,
+            skip_empty_output,
             output_json,
         } => {
             let config = load_required_config(&config)?;
             let path = path
                 .unwrap_or_else(|| PathBuf::from(&config.alert.alpha_context_markouts_csv_path));
             let mut records = alpha_context::load_alpha_context_markouts_csv(&path)?;
+            anyhow::ensure!(
+                recent_hours.is_none() || (window_start_ms.is_none() && window_end_ms.is_none()),
+                "--recent-hours cannot be combined with an exact Alpha window"
+            );
             if let Some(recent_hours) = recent_hours {
                 records =
                     alpha_context::filter_recent_alpha_context_records(&records, recent_hours);
             }
-            let report = alpha_context::build_alpha_context_edge_report(
+            let window = match (window_start_ms, window_end_ms) {
+                (Some(window_start_ms), Some(window_end_ms)) => {
+                    let generation_id = generation_id
+                        .filter(|value| !value.trim().is_empty())
+                        .context("--generation-id is required for an exact Alpha window")?;
+                    let finalized_at_ms = finalized_at_ms
+                        .context("--finalized-at-ms is required for an exact Alpha window")?;
+                    anyhow::ensure!(
+                        finalized_at_ms >= window_end_ms,
+                        "Alpha window cannot be finalized before its end"
+                    );
+                    records = alpha_context::filter_alpha_context_records_by_window(
+                        &records,
+                        window_start_ms,
+                        window_end_ms,
+                    )?;
+                    Some(alpha_context::AlphaContextWindowFinalization {
+                        generation_id,
+                        window_start_ms,
+                        window_end_ms,
+                        finalized_at_ms,
+                    })
+                }
+                (None, None) => {
+                    anyhow::ensure!(
+                        generation_id.is_none() && finalized_at_ms.is_none(),
+                        "Alpha window provenance requires --window-start-ms and --window-end-ms"
+                    );
+                    None
+                }
+                _ => {
+                    anyhow::bail!("--window-start-ms and --window-end-ms must be provided together")
+                }
+            };
+            let mut report = alpha_context::build_alpha_context_edge_report(
                 &records,
                 alpha_context::AlphaContextEdgeConfig {
                     min_samples,
@@ -1431,27 +1474,35 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                     max_markout_lag_ms: config.microstructure_samples.max_markout_lag_ms,
                 },
             );
+            report.window = window;
             println!(
                 "{}",
                 alpha_context::format_alpha_context_edge_report(&report, top)
             );
-            let output_json = output_json.unwrap_or_else(|| {
-                render_research_output_path(
-                    &config.research_outputs.alpha_context_edge_report_template,
-                    None,
-                    None,
-                )
-            });
-            if let Some(parent) = output_json.parent() {
-                if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(parent).with_context(|| {
-                        format!("failed to create output dir {}", parent.display())
-                    })?;
+            if !alpha_context::alpha_context_edge_output_required(&report, skip_empty_output) {
+                eprintln!(
+                    "Alpha上下文窗口无合格 Edge；未写入 Edge JSON | input={} evaluated={}",
+                    report.input_rows, report.evaluated_rows
+                );
+            } else {
+                let output_json = output_json.unwrap_or_else(|| {
+                    render_research_output_path(
+                        &config.research_outputs.alpha_context_edge_report_template,
+                        None,
+                        None,
+                    )
+                });
+                if let Some(parent) = output_json.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent).with_context(|| {
+                            format!("failed to create output dir {}", parent.display())
+                        })?;
+                    }
                 }
+                std::fs::write(&output_json, serde_json::to_vec_pretty(&report)?)
+                    .with_context(|| format!("failed to write {}", output_json.display()))?;
+                eprintln!("Alpha上下文 Edge JSON 已写入 {}", output_json.display());
             }
-            std::fs::write(&output_json, serde_json::to_vec_pretty(&report)?)
-                .with_context(|| format!("failed to write {}", output_json.display()))?;
-            eprintln!("Alpha上下文 Edge JSON 已写入 {}", output_json.display());
         }
     }
     Ok(())
