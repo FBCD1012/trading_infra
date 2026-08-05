@@ -1,4 +1,4 @@
-use std::{convert::Infallible, net::SocketAddr, sync::Arc};
+use std::{convert::Infallible, future::Future, net::SocketAddr, sync::Arc};
 
 use anyhow::Context;
 use axum::{
@@ -22,14 +22,41 @@ struct HttpState {
 }
 
 pub async fn serve(handle: LiquidityEngineHandle, bind: SocketAddr) -> anyhow::Result<()> {
-    let app = app(handle);
-
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("failed to bind liquidity service on {bind}"))?;
-    axum::serve(listener, app)
+    let result = serve_on_listener_until(handle, listener, async {
+        match crate::shutdown::wait_for_shutdown().await {
+            Ok(reason) => {
+                tracing::info!(?reason, "liquidity shutdown signal received");
+                println!("[停止] 正在排空盘口记录器并关闭行情任务...");
+            }
+            Err(error) => tracing::warn!("failed to listen for liquidity shutdown: {error}"),
+        }
+    })
+    .await;
+    if result.is_ok() {
+        println!("[完成] 盘口服务已安全退出");
+    }
+    result
+}
+
+async fn serve_on_listener_until<F>(
+    handle: LiquidityEngineHandle,
+    listener: tokio::net::TcpListener,
+    shutdown: F,
+) -> anyhow::Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let shutdown_handle = handle.clone();
+    let server_result = axum::serve(listener, app(handle))
+        .with_graceful_shutdown(shutdown)
         .await
-        .context("liquidity http service stopped unexpectedly")
+        .context("liquidity http service stopped unexpectedly");
+    let drain_result = shutdown_handle.shutdown().await;
+    server_result?;
+    drain_result
 }
 
 pub(crate) fn app(handle: LiquidityEngineHandle) -> Router {
@@ -221,5 +248,20 @@ mod tests {
         assert!(!health.trade_flow_ready);
         assert!(!health.depth_pressure_ready);
         assert!(!health.book_ticker_ready);
+    }
+
+    #[tokio::test]
+    async fn http_server_stops_when_shutdown_future_completes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind disposable listener");
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            super::serve_on_listener_until(test_handle(), listener, async {}),
+        )
+        .await
+        .expect("server should honor shutdown")
+        .expect("server shutdown should drain the engine");
     }
 }

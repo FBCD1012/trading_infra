@@ -20,6 +20,7 @@ pub use contracts::AggTradeSnapshot;
 
 pub struct LiquidityEngine;
 
+#[derive(Clone)]
 pub struct LiquidityEngineHandle {
     inner: engine::LiquidityWatchHandle,
     started_at: chrono::DateTime<Utc>,
@@ -62,6 +63,10 @@ impl LiquidityEngineHandle {
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<LiquidityApiEventV1> {
         self.inner.event_receiver()
+    }
+
+    pub async fn shutdown(&self) -> anyhow::Result<()> {
+        self.inner.shutdown().await
     }
 
     pub fn health(&self) -> LiquidityServiceHealthV1 {

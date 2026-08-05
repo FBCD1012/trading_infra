@@ -41,6 +41,15 @@ fn polymarket_probability_script_allows_empty_asset_override_on_bash_3() {
     #[cfg(unix)]
     fs::set_permissions(&fake_cargo, fs::Permissions::from_mode(0o755))
         .expect("make fake cargo executable");
+    let fake_binary = root.join("trading_system");
+    fs::write(
+        &fake_binary,
+        "#!/usr/bin/env bash\nprintf 'fake-binary %s\\n' \"$*\"\n",
+    )
+    .expect("write fake trading_system binary");
+    #[cfg(unix)]
+    fs::set_permissions(&fake_binary, fs::Permissions::from_mode(0o755))
+        .expect("make fake trading_system binary executable");
     let path = format!(
         "{}:{}",
         root.display(),
@@ -55,6 +64,7 @@ fn polymarket_probability_script_allows_empty_asset_override_on_bash_3() {
         ])
         .env("PATH", path)
         .env("NO_COLOR", "1")
+        .env("TRADING_SYSTEM_BIN_PATH", &fake_binary)
         .env_remove("POLYMARKET_ASSET_IDS")
         .output()
         .expect("run collector launcher with empty override");
@@ -67,7 +77,8 @@ fn polymarket_probability_script_allows_empty_asset_override_on_bash_3() {
     let stdout = String::from_utf8(output.stdout).expect("launcher stdout UTF-8");
     assert!(stdout.contains("POLYMARKET"));
     assert!(stdout.contains("token config"));
-    assert!(stdout.contains("fake-cargo run --quiet -- polymarket-probability"));
+    assert!(stdout.contains("fake-binary polymarket-probability --config config.yaml"));
+    assert!(!stdout.contains("fake-cargo"));
     assert!(!stdout.contains("--asset-id"));
     fs::remove_dir_all(root).expect("remove fake bin directory");
 }

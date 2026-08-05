@@ -7,14 +7,13 @@ source "${SCRIPT_DIR}/lib/terminal_ui.sh"
 source "${SCRIPT_DIR}/lib/process_tree.sh"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 export BTC_ALPHA_ROOT="$ROOT_DIR"
-ORIGINAL_ARGS=("$@")
 DASHBOARD_RENDERER="${SCRIPT_DIR}/lib/terminal_dashboard.py"
 
 if [[ "${BTC_ALPHA_PARENT_SESSION:-0}" != "1" ]] \
   && [[ "${FBCD_DASHBOARD_CHILD:-0}" != "1" ]] \
   && terminal_dashboard_enabled; then
   if command -v python3 >/dev/null 2>&1 && [[ -r "$DASHBOARD_RENDERER" ]]; then
-    exec python3 "$DASHBOARD_RENDERER" -- bash "$SCRIPT_DIR/start_services.sh" "${ORIGINAL_ARGS[@]}"
+    exec python3 "$DASHBOARD_RENDERER" -- bash "$SCRIPT_DIR/start_services.sh" "$@"
   fi
   export FBCD_DISABLE_DASHBOARD=1
 fi
@@ -120,6 +119,8 @@ LIQUIDITY_PID=""
 STRATEGY_PID=""
 CACHE_REFRESH_PID=""
 POLYMARKET_PID=""
+CLEANUP_STARTED="0"
+EXIT_GRACE_SEC="${EXIT_GRACE_SEC:-35}"
 POLYMARKET_REQUIRED=0
 FEED_CHECK_STATE="wait"
 FEED_CHECK_RESULT="CHECK"
@@ -160,6 +161,10 @@ polymarket_assets_configured() {
 
 cleanup() {
   local status="${1:-$?}"
+  if [[ "$CLEANUP_STARTED" == "1" ]]; then
+    return
+  fi
+  CLEANUP_STARTED="1"
   begin_process_cleanup
   ui_restore_terminal
 
@@ -173,11 +178,20 @@ cleanup() {
     echo "[停止] Poly数据服务 pid=${POLYMARKET_PID}"
   fi
 
-  stop_process_tree "$CACHE_REFRESH_PID" 2>/dev/null
-  stop_process_tree "$STRATEGY_PID" 2>/dev/null
-  stop_process_tree "$LIQUIDITY_PID" 2>/dev/null
-  stop_process_tree "$POLYMARKET_PID" 2>/dev/null
+  # Runtime services drain independently. Request every stop before waiting so
+  # one slow recorder cannot delay another service's shutdown.
+  request_process_stop "$CACHE_REFRESH_PID"
+  request_process_stop "$STRATEGY_PID"
+  request_process_stop "$LIQUIDITY_PID"
+  request_process_stop "$POLYMARKET_PID"
 
+  wait_for_processes_stop "$EXIT_GRACE_SEC" \
+    "$CACHE_REFRESH_PID" "$STRATEGY_PID" "$LIQUIDITY_PID" "$POLYMARKET_PID" || true
+
+  force_and_reap_process "$CACHE_REFRESH_PID" "缓存刷新任务"
+  force_and_reap_process "$STRATEGY_PID" "策略服务"
+  force_and_reap_process "$LIQUIDITY_PID" "盘口服务"
+  force_and_reap_process "$POLYMARKET_PID" "Poly数据服务"
   exit "$status"
 }
 

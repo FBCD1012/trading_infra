@@ -1,4 +1,4 @@
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
 #[test]
 fn alpha_research_watcher_reports_csv_state_only_when_it_changes() {
@@ -212,7 +212,8 @@ fn terminal_dashboard_serializes_interactive_service_output_before_any_ui() {
     let terminal_ui =
         fs::read_to_string("scripts/lib/terminal_ui.sh").expect("terminal UI should exist");
 
-    assert!(services.contains("ORIGINAL_ARGS=(\"$@\")"));
+    assert!(!services.contains("ORIGINAL_ARGS"));
+    assert!(services.contains("start_services.sh\" \"$@\""));
     assert!(services.contains("FBCD_DASHBOARD_CHILD"));
     assert!(services.contains("lib/terminal_dashboard.py"));
     assert!(services.contains("python3 \"$DASHBOARD_RENDERER\" --"));
@@ -478,7 +479,7 @@ fn pure_all_research_launcher_starts_every_pipeline_without_archiving() {
     assert!(script.contains("CONFIG_PATH=\"$CONFIG_PATH\" BIND_ADDR=\"$BIND_ADDR\""));
     assert!(script.contains("exec bash scripts/start_all_strategy_research.sh"));
     assert!(!script.contains("archive"));
-    assert!(!script.contains("python3"));
+    assert!(!script.contains("signal_proxy.py"));
     assert!(!script.contains("rm "));
     assert!(!script.contains("mv "));
     assert!(!script.contains(": >"));
@@ -494,7 +495,9 @@ fn start_services_script_links_liquidity_service_to_strategy() {
     assert!(script.contains("--liquidity-snapshot-url"));
     assert!(script.contains("HEALTH_URL"));
     assert!(script.contains("trap 'cleanup 130' INT"));
-    assert!(script.contains("stop_process_tree"));
+    assert!(script.contains("request_process_stop"));
+    assert!(script.contains("wait_for_processes_stop"));
+    assert!(script.contains("force_and_reap_process"));
     assert!(script.contains("begin_process_cleanup"));
 }
 
@@ -512,9 +515,22 @@ fn start_services_script_supervises_poly_sidecar_without_parent_duplication() {
     assert!(!script.contains("cargo run --quiet -- polymarket-probability"));
     assert!(script.contains("ui_self_check \"05\" \"POLY FEED\""));
     assert!(script.contains("is_running \"$POLYMARKET_PID\""));
-    assert!(script.contains("stop_process_tree \"$POLYMARKET_PID\""));
+    assert!(script.contains("request_process_stop \"$POLYMARKET_PID\""));
+    assert!(script.contains("force_and_reap_process \"$POLYMARKET_PID\""));
     assert!(script.contains("if [[ \"$POLYMARKET_REQUIRED\" == \"1\" ]]"));
     assert!(script.contains("POLY_CHECK_RESULT=\"BYPASSED\""));
+}
+
+#[test]
+fn polymarket_launcher_execs_the_owned_binary_without_a_cargo_process_layer() {
+    let script = fs::read_to_string("scripts/start_polymarket_probability.sh")
+        .expect("Polymarket launcher should exist");
+
+    assert!(script.contains("cargo build"));
+    assert!(script.contains("BIN_PATH="));
+    assert!(script.contains("exec env RUST_LOG="));
+    assert!(script.contains("\"$BIN_PATH\""));
+    assert!(!script.contains("command=(cargo run"));
 }
 
 #[test]
@@ -535,7 +551,9 @@ fn clean_research_launcher_scopes_cleanup_and_targets_v3_data() {
     assert!(script.contains("polymarket-probability"));
     assert!(script.contains("POLYMARKET_PID"));
     assert!(script.contains("trap 'cleanup 130' INT"));
-    assert!(script.contains("stop_process_tree \"$SERVICE_PID\""));
+    assert!(script.contains("request_process_stop \"$SERVICE_PID\""));
+    assert!(script.contains("wait_for_processes_stop"));
+    assert!(script.contains("force_and_reap_process \"$SERVICE_PID\""));
     assert!(script.contains("begin_process_cleanup"));
     assert!(script.contains("research_join_enabled"));
     assert!(script.contains("asset_id"));
@@ -578,7 +596,9 @@ fn supervised_research_launcher_tracks_health_and_restarts_clean_runtime() {
     assert!(script.contains("health_cache_mtime_epoch"));
     assert!(script.contains("supervisor_status.json"));
     assert!(script.contains("trap 'cleanup 130' INT"));
-    assert!(script.contains("stop_process_tree \"$CHILD_PID\""));
+    assert!(script.contains("request_process_stop \"$CHILD_PID\""));
+    assert!(script.contains("wait_for_processes_stop"));
+    assert!(script.contains("force_and_reap_process \"$CHILD_PID\""));
     assert!(script.contains("begin_process_cleanup"));
     assert!(script.contains("wait \"$CHILD_PID\""));
     assert!(script.contains("mv \"$status_tmp\" \"$STATUS_FILE\""));
