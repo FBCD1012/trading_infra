@@ -234,7 +234,8 @@ fn emits_orderbook_status_and_wall_quality_changes_only_when_diff_detected() {
         AbsorptionSignal::Strong;
 
     let previous = snapshot(previous_map, None);
-    let current = snapshot(current_map, None);
+    let mut current = snapshot(current_map, None);
+    current.latency.max_total_latency_ms = Some(81);
     let events = build_api_events(Some(&previous), &current);
 
     assert!(
