@@ -1,6 +1,7 @@
 pub mod alert;
 pub mod alpha;
 pub mod app;
+pub mod archive;
 pub mod backtest;
 pub mod buffer;
 pub mod config;
@@ -21,6 +22,7 @@ pub mod research;
 pub mod risk_report;
 pub mod ruleset;
 pub mod settlement;
+pub mod shutdown;
 pub mod slo;
 pub mod state;
 pub mod storage;

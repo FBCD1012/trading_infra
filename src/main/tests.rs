@@ -2,8 +2,8 @@ use clap::Parser;
 use std::path::PathBuf;
 
 use super::{
-    Cli, Command, EntryModeArg, FusionDatasetArg, GovernanceCommand, LiquidityOutputMode,
-    ReplayCommand, RulesetCommand, SloCommand, load_required_config,
+    ArchiveGenerationCommand, Cli, Command, EntryModeArg, FusionDatasetArg, GovernanceCommand,
+    LiquidityOutputMode, ReplayCommand, RulesetCommand, SloCommand, load_required_config,
     research_paths_refer_same_location, validate_liquidity_output_mode,
 };
 
@@ -29,6 +29,40 @@ fn crowd_entry_forecast_cli_is_a_standalone_command() {
             && liquidity_url == "http://127.0.0.1:8787/v1/liquidity/snapshot"
             && output_dir == PathBuf::from("logs/crowd_entry_forecast")
     ));
+}
+
+#[test]
+fn archive_generation_cli_separates_plan_run_and_verify() {
+    let run = Cli::try_parse_from([
+        "trading_system",
+        "archive-generation",
+        "run",
+        "--run-id",
+        "engine-v7",
+        "--start-after",
+    ])
+    .expect("archive run should parse");
+    assert!(matches!(
+        run.command,
+        Command::ArchiveGeneration {
+            command: ArchiveGenerationCommand::Run {
+                run_id: Some(id),
+                start_after: true,
+                ..
+            }
+        } if id == "engine-v7"
+    ));
+
+    assert!(
+        Cli::try_parse_from([
+            "trading_system",
+            "archive-generation",
+            "plan",
+            "--start-after"
+        ])
+        .is_err(),
+        "plan must never accept the startup flag"
+    );
 }
 
 #[test]
@@ -706,6 +740,36 @@ fn alpha_context_edge_accepts_realtime_context_options() {
             top: 20,
             ..
         } if path == PathBuf::from("logs/alpha_context_markouts_v4.csv")
+    ));
+}
+
+#[test]
+fn alpha_context_edge_accepts_exact_window_finalization() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "alpha-context-edge",
+        "--window-start-ms",
+        "1785464400000",
+        "--window-end-ms",
+        "1785471600000",
+        "--generation-id",
+        "20260731T012000Z",
+        "--finalized-at-ms",
+        "1785472200000",
+        "--skip-empty-output",
+    ])
+    .expect("alpha-context-edge should accept exact finalized window metadata");
+
+    assert!(matches!(
+        cli.command,
+        Command::AlphaContextEdge {
+            window_start_ms: Some(1785464400000),
+            window_end_ms: Some(1785471600000),
+            generation_id: Some(generation_id),
+            finalized_at_ms: Some(1785472200000),
+            skip_empty_output: true,
+            ..
+        } if generation_id == "20260731T012000Z"
     ));
 }
 

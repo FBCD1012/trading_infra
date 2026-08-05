@@ -1,4 +1,4 @@
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
 #[test]
 fn alpha_research_watcher_reports_csv_state_only_when_it_changes() {
@@ -212,7 +212,8 @@ fn terminal_dashboard_serializes_interactive_service_output_before_any_ui() {
     let terminal_ui =
         fs::read_to_string("scripts/lib/terminal_ui.sh").expect("terminal UI should exist");
 
-    assert!(services.contains("ORIGINAL_ARGS=(\"$@\")"));
+    assert!(!services.contains("ORIGINAL_ARGS"));
+    assert!(services.contains("start_services.sh\" \"$@\""));
     assert!(services.contains("FBCD_DASHBOARD_CHILD"));
     assert!(services.contains("lib/terminal_dashboard.py"));
     assert!(services.contains("python3 \"$DASHBOARD_RENDERER\" --"));
@@ -425,7 +426,7 @@ fn research_session_script_has_reuse_and_cleanup_controls() {
 }
 
 #[test]
-fn all_strategy_research_launcher_runs_orderbook_alpha_and_forward_edge_watchers() {
+fn all_strategy_research_launcher_uses_one_window_finalizer() {
     let path = "scripts/start_all_strategy_research.sh";
     let status = Command::new("bash")
         .args(["-n", path])
@@ -435,24 +436,26 @@ fn all_strategy_research_launcher_runs_orderbook_alpha_and_forward_edge_watchers
 
     let script = fs::read_to_string(path).expect("all-strategy launcher should exist");
     assert!(script.contains("start_research_supervised.sh"));
-    assert!(script.contains("test_alpha_strategies.sh"));
-    assert!(script.contains("SELECTED_ONLY=0"));
+    assert!(!script.contains("test_alpha_strategies.sh"));
+    assert!(!script.contains("ALPHA_WATCH_PID"));
     assert!(script.contains("watch_microstructure_edge.sh"));
     assert!(script.contains("WINDOW_HOURS=2"));
     assert!(script.contains("SLOT_HOURS=2"));
+    assert!(script.contains("GENERATION_ID=\"$SESSION_ID\""));
     assert!(script.contains("SUPERVISOR_STATUS_FILE"));
     assert!(script.contains("\"state\":\"running\""));
     assert!(script.contains("OLD_LISTENER_PID"));
     assert!(script.contains("NEW_LISTENER_PID"));
     assert!(script.contains("trap 'cleanup 130' INT"));
     assert!(script.contains("source scripts/lib/process_tree.sh"));
-    assert!(script.contains("stop_process_tree \"$pid\""));
+    assert!(script.contains("request_process_stop \"$SUPERVISOR_PID\""));
+    assert!(script.contains("force_and_reap_process \"$SUPERVISOR_PID\""));
     assert!(script.contains("begin_process_cleanup"));
     let supervisor_stop = script
-        .find("stop_child \"$SUPERVISOR_PID\"")
+        .find("request_process_stop \"$SUPERVISOR_PID\"")
         .expect("supervisor stop must be present");
     let watcher_stop = script
-        .find("stop_child \"$MICRO_WATCH_PID\"")
+        .find("request_process_stop \"$MICRO_WATCH_PID\"")
         .expect("watcher stop must be present");
     assert!(
         supervisor_stop < watcher_stop,
@@ -460,6 +463,103 @@ fn all_strategy_research_launcher_runs_orderbook_alpha_and_forward_edge_watchers
     );
     assert!(script.contains("DISCOVERY + FROZEN VALIDATION"));
     assert!(script.contains("Paper/Live unchanged"));
+}
+
+#[test]
+fn runtime_launchers_own_ctrl_c_directly_without_a_signal_proxy() {
+    let public_launchers = [
+        "scripts/start_all_research.sh",
+        "scripts/start_all_strategy_research.sh",
+        "scripts/start_research_supervised.sh",
+        "scripts/start_clean_research.sh",
+        "scripts/start_services.sh",
+    ];
+    for path in public_launchers {
+        let script = fs::read_to_string(path).expect("runtime launcher should exist");
+        assert!(
+            !script.contains("BTC_ALPHA_SIGNAL_PROXY_CHILD"),
+            "{path} must receive Ctrl-C directly"
+        );
+        assert!(
+            !script.contains("signal_proxy.py"),
+            "{path} must not add a Python signal/session layer"
+        );
+    }
+    assert!(
+        !Path::new("scripts/lib/signal_proxy.py").exists(),
+        "the retired signal proxy must be removed"
+    );
+
+    let services = fs::read_to_string("scripts/start_services.sh").unwrap();
+    let request_strategy = services
+        .find("request_process_stop \"$STRATEGY_PID\"")
+        .expect("strategy stop must be requested");
+    let request_liquidity = services
+        .find("request_process_stop \"$LIQUIDITY_PID\"")
+        .expect("liquidity stop must be requested");
+    let shared_wait = services
+        .find("wait_for_processes_stop")
+        .expect("services must share one exit deadline");
+    let reap_strategy = services
+        .find("force_and_reap_process \"$STRATEGY_PID\"")
+        .expect("strategy must be reaped");
+    let reap_liquidity = services
+        .find("force_and_reap_process \"$LIQUIDITY_PID\"")
+        .expect("liquidity must be reaped");
+    assert!(request_strategy < shared_wait);
+    assert!(request_liquidity < shared_wait);
+    assert!(shared_wait < reap_strategy);
+    assert!(shared_wait < reap_liquidity);
+    assert!(
+        !services.contains("stop_process_tree \"$STRATEGY_PID\""),
+        "normal service shutdown must not traverse an overlapping process tree"
+    );
+
+    let all_strategy = fs::read_to_string("scripts/start_all_strategy_research.sh").unwrap();
+    assert!(all_strategy.contains("request_process_stop \"$SUPERVISOR_PID\""));
+    assert!(all_strategy.contains("wait_for_processes_stop"));
+    assert!(all_strategy.contains("force_and_reap_process \"$SUPERVISOR_PID\""));
+}
+
+#[test]
+fn runtime_launchers_allow_rust_drain_budget_at_every_owner_boundary() {
+    let services = fs::read_to_string("scripts/start_services.sh").unwrap();
+    assert!(services.contains("EXIT_GRACE_SEC=\"${EXIT_GRACE_SEC:-35}\""));
+
+    let clean = fs::read_to_string("scripts/start_clean_research.sh").unwrap();
+    assert!(clean.contains("SERVICE_EXIT_GRACE_SEC=\"${SERVICE_EXIT_GRACE_SEC:-35}\""));
+    assert!(clean.contains("EXIT_GRACE_SEC=\"${EXIT_GRACE_SEC:-40}\""));
+    assert!(clean.contains("EXIT_GRACE_SEC=\"$SERVICE_EXIT_GRACE_SEC\""));
+
+    let supervisor = fs::read_to_string("scripts/start_research_supervised.sh").unwrap();
+    assert!(supervisor.contains("CLEAN_EXIT_GRACE_SEC=\"${CLEAN_EXIT_GRACE_SEC:-40}\""));
+    assert!(supervisor.contains("EXIT_GRACE_SEC=\"${EXIT_GRACE_SEC:-45}\""));
+    assert!(supervisor.contains("EXIT_GRACE_SEC=\"$CLEAN_EXIT_GRACE_SEC\""));
+
+    let all_strategy = fs::read_to_string("scripts/start_all_strategy_research.sh").unwrap();
+    assert!(
+        all_strategy.contains("SUPERVISOR_EXIT_GRACE_SEC=\"${SUPERVISOR_EXIT_GRACE_SEC:-45}\"")
+    );
+    assert!(all_strategy.contains("EXIT_GRACE_SEC=\"${EXIT_GRACE_SEC:-50}\""));
+    assert!(all_strategy.contains("EXIT_GRACE_SEC=\"$SUPERVISOR_EXIT_GRACE_SEC\""));
+}
+
+#[test]
+fn public_launchers_do_not_create_empty_argument_arrays() {
+    let public_launchers = [
+        "scripts/start_all_research.sh",
+        "scripts/start_all_strategy_research.sh",
+        "scripts/start_research_supervised.sh",
+        "scripts/start_clean_research.sh",
+        "scripts/start_services.sh",
+    ];
+    for path in public_launchers {
+        let script = fs::read_to_string(path).expect("runtime launcher should exist");
+        assert!(
+            !script.contains("ORIGINAL_ARGS"),
+            "{path} must not expand an empty Bash array under set -u"
+        );
+    }
 }
 
 #[test]
@@ -478,7 +578,7 @@ fn pure_all_research_launcher_starts_every_pipeline_without_archiving() {
     assert!(script.contains("CONFIG_PATH=\"$CONFIG_PATH\" BIND_ADDR=\"$BIND_ADDR\""));
     assert!(script.contains("exec bash scripts/start_all_strategy_research.sh"));
     assert!(!script.contains("archive"));
-    assert!(!script.contains("python3"));
+    assert!(!script.contains("signal_proxy.py"));
     assert!(!script.contains("rm "));
     assert!(!script.contains("mv "));
     assert!(!script.contains(": >"));
@@ -494,7 +594,9 @@ fn start_services_script_links_liquidity_service_to_strategy() {
     assert!(script.contains("--liquidity-snapshot-url"));
     assert!(script.contains("HEALTH_URL"));
     assert!(script.contains("trap 'cleanup 130' INT"));
-    assert!(script.contains("stop_process_tree"));
+    assert!(script.contains("request_process_stop"));
+    assert!(script.contains("wait_for_processes_stop"));
+    assert!(script.contains("force_and_reap_process"));
     assert!(script.contains("begin_process_cleanup"));
 }
 
@@ -512,9 +614,22 @@ fn start_services_script_supervises_poly_sidecar_without_parent_duplication() {
     assert!(!script.contains("cargo run --quiet -- polymarket-probability"));
     assert!(script.contains("ui_self_check \"05\" \"POLY FEED\""));
     assert!(script.contains("is_running \"$POLYMARKET_PID\""));
-    assert!(script.contains("stop_process_tree \"$POLYMARKET_PID\""));
+    assert!(script.contains("request_process_stop \"$POLYMARKET_PID\""));
+    assert!(script.contains("force_and_reap_process \"$POLYMARKET_PID\""));
     assert!(script.contains("if [[ \"$POLYMARKET_REQUIRED\" == \"1\" ]]"));
     assert!(script.contains("POLY_CHECK_RESULT=\"BYPASSED\""));
+}
+
+#[test]
+fn polymarket_launcher_execs_the_owned_binary_without_a_cargo_process_layer() {
+    let script = fs::read_to_string("scripts/start_polymarket_probability.sh")
+        .expect("Polymarket launcher should exist");
+
+    assert!(script.contains("cargo build"));
+    assert!(script.contains("BIN_PATH="));
+    assert!(script.contains("exec env RUST_LOG="));
+    assert!(script.contains("\"$BIN_PATH\""));
+    assert!(!script.contains("command=(cargo run"));
 }
 
 #[test]
@@ -535,7 +650,9 @@ fn clean_research_launcher_scopes_cleanup_and_targets_v3_data() {
     assert!(script.contains("polymarket-probability"));
     assert!(script.contains("POLYMARKET_PID"));
     assert!(script.contains("trap 'cleanup 130' INT"));
-    assert!(script.contains("stop_process_tree \"$SERVICE_PID\""));
+    assert!(script.contains("request_process_stop \"$SERVICE_PID\""));
+    assert!(script.contains("wait_for_processes_stop"));
+    assert!(script.contains("force_and_reap_process \"$SERVICE_PID\""));
     assert!(script.contains("begin_process_cleanup"));
     assert!(script.contains("research_join_enabled"));
     assert!(script.contains("asset_id"));
@@ -578,7 +695,9 @@ fn supervised_research_launcher_tracks_health_and_restarts_clean_runtime() {
     assert!(script.contains("health_cache_mtime_epoch"));
     assert!(script.contains("supervisor_status.json"));
     assert!(script.contains("trap 'cleanup 130' INT"));
-    assert!(script.contains("stop_process_tree \"$CHILD_PID\""));
+    assert!(script.contains("request_process_stop \"$CHILD_PID\""));
+    assert!(script.contains("wait_for_processes_stop"));
+    assert!(script.contains("force_and_reap_process \"$CHILD_PID\""));
     assert!(script.contains("begin_process_cleanup"));
     assert!(script.contains("wait \"$CHILD_PID\""));
     assert!(script.contains("mv \"$status_tmp\" \"$STATUS_FILE\""));
@@ -886,6 +1005,47 @@ fn microstructure_edge_watcher_queues_finalization_without_blocking_next_window(
     assert!(
         !finalization.contains("run_report"),
         "report execution belongs to the background worker"
+    );
+}
+
+#[test]
+fn microstructure_edge_watcher_finalizes_alpha_from_the_settled_window_job() {
+    let script =
+        fs::read_to_string("scripts/watch_microstructure_edge.sh").expect("watcher script");
+    let report_job = script
+        .split_once("run_report_job()")
+        .map(|(_, body)| body)
+        .expect("shared finalized report job");
+    let alpha_call = report_job
+        .find("write_alpha_context_edge_report")
+        .expect("settled report job must finalize Alpha");
+    let asof_call = report_job
+        .find("launch_asof_report_if_idle")
+        .expect("existing as-of report remains in the shared job");
+    assert!(
+        alpha_call < asof_call,
+        "Alpha must be finalized as core window work before optional as-of analysis"
+    );
+    for argument in [
+        "--window-start-ms",
+        "--window-end-ms",
+        "--generation-id",
+        "--finalized-at-ms",
+        "--skip-empty-output",
+    ] {
+        assert!(
+            script.contains(argument),
+            "Alpha finalized window command is missing {argument}"
+        );
+    }
+
+    let scheduler_loop = script
+        .rsplit_once("while true; do")
+        .map(|(_, body)| body)
+        .expect("watcher scheduler loop");
+    assert!(
+        !scheduler_loop.contains("alpha-context-edge"),
+        "the scheduler must never run Alpha analysis before the queued settlement job"
     );
 }
 

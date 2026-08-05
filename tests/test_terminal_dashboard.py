@@ -3,6 +3,7 @@ import io
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "scripts/lib/terminal_dashboard.py"
@@ -47,6 +48,18 @@ class LineBufferTests(unittest.TestCase):
 
 
 class DashboardWriterTests(unittest.TestCase):
+    def test_signal_forwarding_targets_only_the_child_owner_pid(self):
+        process = mock.Mock()
+        process.pid = 4242
+        process.poll.return_value = None
+
+        with mock.patch.object(terminal_dashboard.os, "kill") as kill:
+            with mock.patch.object(terminal_dashboard.os, "killpg") as killpg:
+                terminal_dashboard._forward_signal(process, terminal_dashboard.signal.SIGINT)
+
+        kill.assert_called_once_with(4242, terminal_dashboard.signal.SIGINT)
+        killpg.assert_not_called()
+
     def test_runtime_records_are_never_written_inside_brand_frames(self):
         output = io.BytesIO()
         writer = terminal_dashboard.DashboardWriter(output, rows=32, columns=120)

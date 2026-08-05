@@ -13,7 +13,60 @@ use crate::liquidity::{
     },
 };
 use chrono::{Duration, Utc};
-use std::time::Duration as StdDuration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration as StdDuration,
+};
+
+#[tokio::test]
+async fn liquidity_task_set_notifies_drain_task_and_joins_every_owner() {
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let drained = Arc::new(AtomicBool::new(false));
+    let drained_by_task = Arc::clone(&drained);
+    let drain_task = tokio::spawn(async move {
+        shutdown_rx.changed().await.unwrap();
+        drained_by_task.store(true, Ordering::SeqCst);
+    });
+    let abort_task = tokio::spawn(std::future::pending::<()>());
+    let tasks = super::LiquidityTaskSet {
+        shutdown_tx,
+        abort_tasks: vec![abort_task],
+        drain_tasks: vec![drain_task],
+    };
+
+    tasks.shutdown().await.unwrap();
+
+    assert!(drained.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn liquidity_task_set_joins_remaining_drains_after_one_task_fails() {
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let second_drained = Arc::new(AtomicBool::new(false));
+    let second_drained_by_task = Arc::clone(&second_drained);
+    let failed_task = tokio::spawn(async move {
+        panic!("injected liquidity drain failure");
+    });
+    let remaining_task = tokio::spawn(async move {
+        shutdown_rx.changed().await.unwrap();
+        tokio::time::sleep(StdDuration::from_millis(50)).await;
+        second_drained_by_task.store(true, Ordering::SeqCst);
+    });
+    let tasks = super::LiquidityTaskSet {
+        shutdown_tx,
+        abort_tasks: Vec::new(),
+        drain_tasks: vec![failed_task, remaining_task],
+    };
+
+    assert!(tasks.shutdown().await.is_err());
+    assert!(
+        second_drained.load(Ordering::SeqCst),
+        "one failed task must not skip the remaining drain joins"
+    );
+}
 
 fn base_map() -> LiquidityMap {
     LiquidityMap {

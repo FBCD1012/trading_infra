@@ -14,6 +14,9 @@ VERBOSE="${VERBOSE:-0}"
 EXTRA_ARGS=()
 SERVICE_PID=""
 POLYMARKET_PID=""
+CLEANUP_STARTED="0"
+SERVICE_EXIT_GRACE_SEC="${SERVICE_EXIT_GRACE_SEC:-35}"
+EXIT_GRACE_SEC="${EXIT_GRACE_SEC:-40}"
 
 usage() {
   cat <<'USAGE'
@@ -179,12 +182,19 @@ config_section_value() {
 
 cleanup() {
   local status="${1:-$?}"
+  if [[ "$CLEANUP_STARTED" == "1" ]]; then
+    return
+  fi
+  CLEANUP_STARTED="1"
   begin_process_cleanup
   if is_running "$POLYMARKET_PID"; then
     ui_status info "停止 Polymarket 研究 sidecar pid=${POLYMARKET_PID}"
   fi
-  stop_process_tree "$SERVICE_PID" 2>/dev/null
-  stop_process_tree "$POLYMARKET_PID" 2>/dev/null
+  request_process_stop "$SERVICE_PID"
+  request_process_stop "$POLYMARKET_PID"
+  wait_for_processes_stop "$EXIT_GRACE_SEC" "$SERVICE_PID" "$POLYMARKET_PID" || true
+  force_and_reap_process "$SERVICE_PID" "服务运行组"
+  force_and_reap_process "$POLYMARKET_PID" "Polymarket研究服务"
   exit "$status"
 }
 
@@ -217,7 +227,8 @@ if ((${#EXTRA_ARGS[@]} > 0)); then
   service_args+=("${EXTRA_ARGS[@]}")
 fi
 
-bash scripts/start_services.sh "${service_args[@]}" &
+EXIT_GRACE_SEC="$SERVICE_EXIT_GRACE_SEC" \
+  bash scripts/start_services.sh "${service_args[@]}" &
 SERVICE_PID=$!
 
 if polymarket_research_enabled && polymarket_assets_configured; then

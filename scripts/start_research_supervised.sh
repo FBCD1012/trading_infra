@@ -27,6 +27,9 @@ HEALTH_OK="false"
 LAST_START=""
 LAST_EXIT=""
 STATUS_STATE="starting"
+CLEANUP_STARTED="0"
+CLEAN_EXIT_GRACE_SEC="${CLEAN_EXIT_GRACE_SEC:-40}"
+EXIT_GRACE_SEC="${EXIT_GRACE_SEC:-45}"
 
 usage() {
   cat <<'USAGE'
@@ -148,9 +151,15 @@ refresh_health_cache() {
 
 cleanup() {
   local status="${1:-$?}"
+  if [[ "$CLEANUP_STARTED" == "1" ]]; then
+    return
+  fi
+  CLEANUP_STARTED="1"
   begin_process_cleanup
   STOP_REQUESTED="1"
-  stop_process_tree "$CHILD_PID" 2>/dev/null
+  request_process_stop "$CHILD_PID"
+  wait_for_processes_stop "$EXIT_GRACE_SEC" "$CHILD_PID" || true
+  force_and_reap_process "$CHILD_PID" "研究运行组"
   CHILD_PID=""
   STATUS_STATE="stopped"
   write_status "$STATUS_STATE" "$status" || true
@@ -175,7 +184,8 @@ run_runtime() {
   if [[ "$VERBOSE" != "1" ]]; then
     clean_args+=(--quiet)
   fi
-  VERBOSE="$VERBOSE" bash scripts/start_clean_research.sh "${clean_args[@]}" &
+  EXIT_GRACE_SEC="$CLEAN_EXIT_GRACE_SEC" \
+    VERBOSE="$VERBOSE" bash scripts/start_clean_research.sh "${clean_args[@]}" &
   CHILD_PID=$!
   write_status "$STATUS_STATE" 0
 

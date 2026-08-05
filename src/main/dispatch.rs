@@ -6,6 +6,7 @@ use std::{
 };
 use trading_system::{
     app,
+    archive::{self, ArchiveOptions},
     backtest::{self, BacktestEntryMode},
     config::Config,
     crowd_entry, daily_report,
@@ -63,6 +64,64 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             let config = load_required_config(&config)?;
             crowd_entry::run(config, liquidity_url, output_dir).await?;
         }
+        Command::ArchiveGeneration { command } => match command {
+            ArchiveGenerationCommand::Plan {
+                root,
+                config,
+                archive_root,
+                run_id,
+            } => {
+                let plan = archive::plan_generation(&ArchiveOptions {
+                    root,
+                    config_path: config,
+                    archive_root,
+                    run_id,
+                })?;
+                println!("ENGINE GENERATION ARCHIVE PLAN");
+                println!("generation: {}", plan.generation_id);
+                println!("archive:    {}", plan.archive_path.display());
+                println!("files:      {}", plan.file_count);
+                println!("bytes:      {}", plan.total_bytes);
+                println!("inventory:");
+                for file in plan.files {
+                    println!("  {}  ({} bytes)", file.source, file.size);
+                }
+            }
+            ArchiveGenerationCommand::Run {
+                root,
+                config,
+                archive_root,
+                run_id,
+                start_after,
+            } => {
+                let options = ArchiveOptions {
+                    root,
+                    config_path: config,
+                    archive_root,
+                    run_id,
+                };
+                let result = archive::archive_generation(&options)?;
+                println!("ENGINE GENERATION ARCHIVE VERIFIED");
+                println!("generation: {}", result.generation_id);
+                println!("archive:    {}", result.archive_path.display());
+                println!("files:      {}", result.file_count);
+                println!("bytes:      {}", result.total_bytes);
+                println!("tarball:    {}", result.tarball_path.display());
+                println!("sha256:     {}", result.tarball_sha256);
+                if start_after {
+                    start_fresh_research(&options.root, &options.config_path)?;
+                }
+            }
+            ArchiveGenerationCommand::Verify { archive } => {
+                let verified = archive::verify_archive(&archive)?;
+                println!("ENGINE GENERATION ARCHIVE VERIFIED");
+                println!("generation: {}", verified.generation_id);
+                println!("archive:    {}", verified.archive_path.display());
+                println!("files:      {}", verified.file_count);
+                println!("bytes:      {}", verified.total_bytes);
+                println!("sha256:     {}", verified.tarball_sha256);
+            }
+        },
         Command::Run {
             config,
             dry_run,
@@ -1350,19 +1409,62 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             min_samples,
             top,
             recent_hours,
+            window_start_ms,
+            window_end_ms,
+            generation_id,
+            finalized_at_ms,
             selected_only,
             execution_allowed_only,
+            skip_empty_output,
             output_json,
         } => {
             let config = load_required_config(&config)?;
             let path = path
                 .unwrap_or_else(|| PathBuf::from(&config.alert.alpha_context_markouts_csv_path));
             let mut records = alpha_context::load_alpha_context_markouts_csv(&path)?;
+            anyhow::ensure!(
+                recent_hours.is_none() || (window_start_ms.is_none() && window_end_ms.is_none()),
+                "--recent-hours cannot be combined with an exact Alpha window"
+            );
             if let Some(recent_hours) = recent_hours {
                 records =
                     alpha_context::filter_recent_alpha_context_records(&records, recent_hours);
             }
-            let report = alpha_context::build_alpha_context_edge_report(
+            let window = match (window_start_ms, window_end_ms) {
+                (Some(window_start_ms), Some(window_end_ms)) => {
+                    let generation_id = generation_id
+                        .filter(|value| !value.trim().is_empty())
+                        .context("--generation-id is required for an exact Alpha window")?;
+                    let finalized_at_ms = finalized_at_ms
+                        .context("--finalized-at-ms is required for an exact Alpha window")?;
+                    anyhow::ensure!(
+                        finalized_at_ms >= window_end_ms,
+                        "Alpha window cannot be finalized before its end"
+                    );
+                    records = alpha_context::filter_alpha_context_records_by_window(
+                        &records,
+                        window_start_ms,
+                        window_end_ms,
+                    )?;
+                    Some(alpha_context::AlphaContextWindowFinalization {
+                        generation_id,
+                        window_start_ms,
+                        window_end_ms,
+                        finalized_at_ms,
+                    })
+                }
+                (None, None) => {
+                    anyhow::ensure!(
+                        generation_id.is_none() && finalized_at_ms.is_none(),
+                        "Alpha window provenance requires --window-start-ms and --window-end-ms"
+                    );
+                    None
+                }
+                _ => {
+                    anyhow::bail!("--window-start-ms and --window-end-ms must be provided together")
+                }
+            };
+            let mut report = alpha_context::build_alpha_context_edge_report(
                 &records,
                 alpha_context::AlphaContextEdgeConfig {
                     min_samples,
@@ -1372,30 +1474,73 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                     max_markout_lag_ms: config.microstructure_samples.max_markout_lag_ms,
                 },
             );
+            report.window = window;
             println!(
                 "{}",
                 alpha_context::format_alpha_context_edge_report(&report, top)
             );
-            let output_json = output_json.unwrap_or_else(|| {
-                render_research_output_path(
-                    &config.research_outputs.alpha_context_edge_report_template,
-                    None,
-                    None,
-                )
-            });
-            if let Some(parent) = output_json.parent() {
-                if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(parent).with_context(|| {
-                        format!("failed to create output dir {}", parent.display())
-                    })?;
+            if !alpha_context::alpha_context_edge_output_required(&report, skip_empty_output) {
+                eprintln!(
+                    "Alpha上下文窗口无合格 Edge；未写入 Edge JSON | input={} evaluated={}",
+                    report.input_rows, report.evaluated_rows
+                );
+            } else {
+                let output_json = output_json.unwrap_or_else(|| {
+                    render_research_output_path(
+                        &config.research_outputs.alpha_context_edge_report_template,
+                        None,
+                        None,
+                    )
+                });
+                if let Some(parent) = output_json.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent).with_context(|| {
+                            format!("failed to create output dir {}", parent.display())
+                        })?;
+                    }
                 }
+                std::fs::write(&output_json, serde_json::to_vec_pretty(&report)?)
+                    .with_context(|| format!("failed to write {}", output_json.display()))?;
+                eprintln!("Alpha上下文 Edge JSON 已写入 {}", output_json.display());
             }
-            std::fs::write(&output_json, serde_json::to_vec_pretty(&report)?)
-                .with_context(|| format!("failed to write {}", output_json.display()))?;
-            eprintln!("Alpha上下文 Edge JSON 已写入 {}", output_json.display());
         }
     }
     Ok(())
+}
+
+fn start_fresh_research(root: &Path, config_path: &Path) -> anyhow::Result<()> {
+    let root = std::fs::canonicalize(root)
+        .with_context(|| format!("failed to resolve repository root {}", root.display()))?;
+    let launcher = root.join("scripts/start_all_research.sh");
+    anyhow::ensure!(
+        launcher.is_file(),
+        "fresh research launcher does not exist: {}",
+        launcher.display()
+    );
+    println!("归档验证完成，正在启动新一轮研究：{}", launcher.display());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let error = std::process::Command::new("bash")
+            .arg(&launcher)
+            .arg("--config")
+            .arg(config_path)
+            .current_dir(&root)
+            .exec();
+        Err(error).with_context(|| format!("failed to execute {}", launcher.display()))
+    }
+    #[cfg(not(unix))]
+    {
+        let status = std::process::Command::new("bash")
+            .arg(&launcher)
+            .arg("--config")
+            .arg(config_path)
+            .current_dir(&root)
+            .status()
+            .with_context(|| format!("failed to execute {}", launcher.display()))?;
+        anyhow::ensure!(status.success(), "fresh research launcher failed");
+        Ok(())
+    }
 }
 
 pub(super) fn validate_liquidity_output_mode(

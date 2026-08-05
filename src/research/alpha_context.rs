@@ -71,10 +71,20 @@ pub struct AlphaContextEdgeGroup {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct AlphaContextEdgeReport {
     pub config: AlphaContextEdgeConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<AlphaContextWindowFinalization>,
     pub input_rows: usize,
     pub evaluated_rows: usize,
     pub excluded_late_markout_rows: usize,
     pub groups: Vec<AlphaContextEdgeGroup>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct AlphaContextWindowFinalization {
+    pub generation_id: String,
+    pub window_start_ms: i64,
+    pub window_end_ms: i64,
+    pub finalized_at_ms: i64,
 }
 
 pub fn load_alpha_context_markouts_csv(
@@ -191,6 +201,27 @@ pub fn filter_recent_alpha_context_records(
         .filter(|record| parse_time(&record.sample_time).is_some_and(|time| time >= cutoff))
         .cloned()
         .collect()
+}
+
+pub fn filter_alpha_context_records_by_window(
+    records: &[AlphaContextMarkoutRecord],
+    window_start_ms: i64,
+    window_end_ms: i64,
+) -> anyhow::Result<Vec<AlphaContextMarkoutRecord>> {
+    anyhow::ensure!(
+        window_end_ms > window_start_ms,
+        "alpha context window end must be greater than start"
+    );
+    Ok(records
+        .iter()
+        .filter(|record| {
+            parse_time(&record.sample_time).is_some_and(|time| {
+                let sample_time_ms = time.timestamp_millis();
+                sample_time_ms >= window_start_ms && sample_time_ms < window_end_ms
+            })
+        })
+        .cloned()
+        .collect())
 }
 
 pub fn build_alpha_context_edge_report(
@@ -318,11 +349,19 @@ pub fn build_alpha_context_edge_report(
     });
     AlphaContextEdgeReport {
         config,
+        window: None,
         input_rows: records.len(),
         evaluated_rows: eligible.len(),
         excluded_late_markout_rows,
         groups: output,
     }
+}
+
+pub fn alpha_context_edge_output_required(
+    report: &AlphaContextEdgeReport,
+    skip_empty_output: bool,
+) -> bool {
+    !skip_empty_output || !report.groups.is_empty()
 }
 
 fn alpha_markout_is_timely(
@@ -538,6 +577,103 @@ mod tests {
 
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].event_result_r, 0.8);
+    }
+
+    #[test]
+    fn filters_alpha_context_records_to_half_open_window() {
+        let rows = vec![
+            record(
+                "R2S-HQ",
+                "AbsorbedFlow",
+                0.8,
+                true,
+                "2026-07-13T00:09:59.999Z",
+            ),
+            record(
+                "R2S-HQ",
+                "AbsorbedFlow",
+                0.8,
+                true,
+                "2026-07-13T00:10:00.000Z",
+            ),
+            record(
+                "R2S-HQ",
+                "AbsorbedFlow",
+                -1.0,
+                false,
+                "2026-07-13T02:09:59.999Z",
+            ),
+            record(
+                "R2S-HQ",
+                "AbsorbedFlow",
+                -1.0,
+                false,
+                "2026-07-13T02:10:00.000Z",
+            ),
+        ];
+        let start = parse_time("2026-07-13T00:10:00.000Z")
+            .unwrap()
+            .timestamp_millis();
+        let end = parse_time("2026-07-13T02:10:00.000Z")
+            .unwrap()
+            .timestamp_millis();
+
+        let filtered =
+            filter_alpha_context_records_by_window(&rows, start, end).expect("valid window");
+
+        assert_eq!(filtered.len(), 2);
+        assert_eq!(filtered[0].sample_time, "2026-07-13T00:10:00.000Z");
+        assert_eq!(filtered[1].sample_time, "2026-07-13T02:09:59.999Z");
+    }
+
+    #[test]
+    fn serializes_window_provenance() {
+        let mut report = build_alpha_context_edge_report(
+            &[record(
+                "R2S-HQ",
+                "AbsorbedFlow",
+                0.8,
+                true,
+                "2026-07-13T00:10:00.000Z",
+            )],
+            AlphaContextEdgeConfig {
+                min_samples: 1,
+                selected_only: false,
+                execution_allowed_only: false,
+                cluster_gap_sec: 600,
+                max_markout_lag_ms: 5_000,
+            },
+        );
+        report.window = Some(AlphaContextWindowFinalization {
+            generation_id: "generation-7".to_string(),
+            window_start_ms: 1_784_092_200_000,
+            window_end_ms: 1_784_099_400_000,
+            finalized_at_ms: 1_784_100_000_000,
+        });
+
+        let json = serde_json::to_value(report).expect("serialize report");
+
+        assert_eq!(json["window"]["generation_id"], "generation-7");
+        assert_eq!(json["window"]["window_start_ms"], 1_784_092_200_000_i64);
+        assert_eq!(json["window"]["window_end_ms"], 1_784_099_400_000_i64);
+        assert_eq!(json["window"]["finalized_at_ms"], 1_784_100_000_000_i64);
+    }
+
+    #[test]
+    fn empty_alpha_window_does_not_require_an_edge_artifact() {
+        let report = build_alpha_context_edge_report(
+            &[],
+            AlphaContextEdgeConfig {
+                min_samples: 5,
+                selected_only: false,
+                execution_allowed_only: false,
+                cluster_gap_sec: 600,
+                max_markout_lag_ms: 5_000,
+            },
+        );
+
+        assert!(!alpha_context_edge_output_required(&report, true));
+        assert!(alpha_context_edge_output_required(&report, false));
     }
 
     #[test]
