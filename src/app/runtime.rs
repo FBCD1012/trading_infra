@@ -102,6 +102,8 @@ impl App {
             Instant::now() + Duration::from_secs(quiet_heartbeat_first_tick_delay_secs()),
             heartbeat_period,
         );
+        let shutdown = crate::shutdown::wait_for_shutdown();
+        tokio::pin!(shutdown);
         loop {
             tokio::select! {
                 maybe_msg = rx.recv() => {
@@ -180,9 +182,9 @@ impl App {
                         style_terminal_pulse(&heartbeat, terminal_effects_enabled())
                     );
                 }
-                signal = tokio::signal::ctrl_c() => {
-                    signal?;
-                    info!("shutdown signal received; draining runtime recorders");
+                signal = &mut shutdown => {
+                    let reason = signal?;
+                    info!(?reason, "shutdown signal received; draining runtime recorders");
                     if self.quiet_startup {
                         println!("[停止] 正在刷新研究数据并关闭后台维护任务...");
                     }
@@ -190,7 +192,11 @@ impl App {
                 }
             }
         }
-        self.shutdown_runtime_services().await
+        let result = self.shutdown_runtime_services().await;
+        if result.is_ok() && self.quiet_startup {
+            println!("[完成] 策略服务已安全退出");
+        }
+        result
     }
 
     pub(super) async fn shutdown_runtime_services(&mut self) -> anyhow::Result<()> {

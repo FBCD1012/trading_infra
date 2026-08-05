@@ -141,7 +141,7 @@ def _forward_signal(process: subprocess.Popen[bytes], signum: int) -> None:
     if process.poll() is not None:
         return
     try:
-        os.killpg(process.pid, signum)
+        os.kill(process.pid, signum)
     except ProcessLookupError:
         pass
 

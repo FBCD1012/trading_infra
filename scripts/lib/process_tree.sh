@@ -4,7 +4,10 @@
 
 process_is_running() {
   local pid="${1:-}"
-  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+  local state
+  [[ -n "$pid" ]] || return 1
+  state="$(ps -p "$pid" -o stat= 2>/dev/null | awk 'NF { print $1; exit }')"
+  [[ -n "$state" && "$state" != Z* ]]
 }
 
 begin_process_cleanup() {
@@ -50,6 +53,79 @@ process_list_is_running() {
     fi
   done
   return 1
+}
+
+request_process_stop() {
+  local pid="${1:-}"
+  local signal_name="${2:-TERM}"
+
+  process_is_running "$pid" || return 0
+  kill "-${signal_name}" "$pid" 2>/dev/null || true
+}
+
+wait_for_processes_stop() {
+  local grace_sec="${1:-${PROCESS_STOP_GRACE_SEC:-2}}"
+  local attempts attempt pid
+  shift || true
+
+  attempts="$(awk -v seconds="$grace_sec" 'BEGIN {
+    count = int((seconds / 0.05) + 0.999)
+    if (count < 1) count = 1
+    print count
+  }')"
+  for ((attempt = 0; attempt < attempts; attempt++)); do
+    local any_running="0"
+    for pid in "$@"; do
+      if process_is_running "$pid"; then
+        any_running="1"
+        break
+      fi
+    done
+    if [[ "$any_running" == "0" ]]; then
+      return 0
+    fi
+    sleep 0.05
+  done
+  return 1
+}
+
+force_and_reap_process() {
+  local pid="${1:-}"
+  local label="${2:-process}"
+
+  [[ -n "$pid" ]] || return 0
+  if process_is_running "$pid"; then
+    echo "[强制] ${label} 未及时退出，发送 SIGKILL pid=${pid}" >&2
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
+  wait "$pid" 2>/dev/null || true
+}
+
+finish_process_stop() {
+  local pid="${1:-}"
+  local label="${2:-process}"
+  local grace_sec="${3:-${PROCESS_STOP_GRACE_SEC:-70}}"
+  local attempts attempt
+
+  [[ -n "$pid" ]] || return 0
+  attempts="$(awk -v seconds="$grace_sec" 'BEGIN {
+    count = int((seconds / 0.05) + 0.999)
+    if (count < 1) count = 1
+    print count
+  }')"
+  for ((attempt = 0; attempt < attempts; attempt++)); do
+    if ! process_is_running "$pid"; then
+      wait "$pid" 2>/dev/null || true
+      return 0
+    fi
+    sleep 0.05
+  done
+
+  if process_is_running "$pid"; then
+    echo "[强制] ${label} 超过 ${grace_sec}s 未退出，发送 SIGKILL pid=${pid}" >&2
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
+  wait "$pid" 2>/dev/null || true
 }
 
 stop_process_tree() {

@@ -72,11 +72,17 @@ if [[ ${#ASSET_IDS[@]} -eq 0 && -n "${POLYMARKET_ASSET_IDS:-}" ]]; then
   IFS=',' read -r -a ASSET_IDS <<<"$POLYMARKET_ASSET_IDS"
 fi
 
-command=(cargo run --quiet)
-if [[ "$RELEASE" == "1" ]]; then
-  command=(cargo run --release --quiet)
+BIN_PATH="${TRADING_SYSTEM_BIN_PATH:-}"
+if [[ -z "$BIN_PATH" ]]; then
+  if [[ "$RELEASE" == "1" ]]; then
+    cargo build --release --quiet
+    BIN_PATH="target/release/trading_system"
+  else
+    cargo build --quiet
+    BIN_PATH="target/debug/trading_system"
+  fi
 fi
-command+=(-- polymarket-probability --config "$CONFIG_PATH")
+command=("$BIN_PATH" polymarket-probability --config "$CONFIG_PATH")
 if ((${#ASSET_IDS[@]} > 0)); then
   for asset_id in "${ASSET_IDS[@]}"; do
     if [[ -n "$asset_id" ]]; then
@@ -98,5 +104,4 @@ if [[ "${BTC_ALPHA_PARENT_SESSION:-0}" != "1" ]]; then
     "Config  $(ui_repo_path "$CONFIG_PATH")" \
     "No API key | Binance Alpha unchanged"
 fi
-export RUST_LOG="${RUST_LOG:-warn}"
-exec "${command[@]}"
+exec env RUST_LOG="${RUST_LOG:-warn}" "${command[@]}"

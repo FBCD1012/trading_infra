@@ -22,6 +22,7 @@ pub mod research;
 pub mod risk_report;
 pub mod ruleset;
 pub mod settlement;
+pub mod shutdown;
 pub mod slo;
 pub mod state;
 pub mod storage;

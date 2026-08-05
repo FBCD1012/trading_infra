@@ -6,12 +6,54 @@ use crate::exchange::polymarket_ws::{
 };
 
 use super::{
-    ProbabilityQuote, ProbabilityTape, RestBatchResult, RestRefreshScheduler, TapeRowKind,
-    await_session_disconnect, discovery_delay_secs, format_disconnect_reason, gamma_retry_delay,
-    gamma_status_is_retryable, handle_rest_batch_result, is_recoverable_websocket_disconnect,
-    p95_rest_latency_ms, preserve_active_assets_when_refresh_is_partial,
-    websocket_disconnect_should_warn,
+    ProbabilityQuote, ProbabilityTape, ProbabilityTapeRow, RestBatchResult, RestRefreshScheduler,
+    TapeRowKind, await_session_disconnect, discovery_delay_secs, drain_probability_storage,
+    format_disconnect_reason, gamma_retry_delay, gamma_status_is_retryable,
+    handle_rest_batch_result, is_recoverable_websocket_disconnect, p95_rest_latency_ms,
+    preserve_active_assets_when_refresh_is_partial, websocket_disconnect_should_warn,
 };
+
+#[tokio::test]
+async fn shutdown_drain_flushes_pending_probability_rows_and_maintenance() {
+    let path = std::env::temp_dir().join(format!(
+        "polymarket-shutdown-drain-{}-{}.csv",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let mut pending_rows = vec![
+        ProbabilityTapeRow {
+            received_at_ms: 2,
+            event_at_ms: 1,
+            lag_ms: 1,
+            kind: TapeRowKind::Quote,
+            market: "btc".into(),
+            asset_id: "asset".into(),
+            label: "up".into(),
+            side: "buy".into(),
+            probability: Some(0.6),
+            size: Some(10.0),
+            best_bid: Some(0.59),
+            best_ask: Some(0.61),
+            mid_probability: Some(0.6),
+            spread: Some(0.02),
+            trade_side: String::new(),
+            fee_rate_bps: None,
+            book_hash: "book".into(),
+        }
+        .fields(),
+    ];
+    let (maintenance, maintenance_worker) = crate::storage::StorageMaintenance::start(2);
+
+    drain_probability_storage(&path, &mut pending_rows, maintenance, maintenance_worker)
+        .await
+        .unwrap();
+
+    assert!(pending_rows.is_empty());
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(written.contains(ProbabilityTapeRow::HEADER));
+    assert!(written.contains(",quote,btc,asset,up,buy,"));
+    let _ = std::fs::remove_file(path);
+}
 
 fn adaptive_discovery_config() -> crate::config::PolymarketConfig {
     crate::config::PolymarketConfig {

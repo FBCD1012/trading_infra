@@ -270,7 +270,7 @@ pub async fn run_polymarket_probability_collector(
         max_file_bytes: config.storage.max_file_bytes,
         max_archives: config.storage.max_archives,
     };
-    let (maintenance, _maintenance_worker) = StorageMaintenance::start(8);
+    let (maintenance, maintenance_worker) = StorageMaintenance::start(8);
     let mut tape = ProbabilityTape::new_with_snapshot_interval(
         asset_labels(&assets),
         config.polymarket.record_depth_levels,
@@ -288,13 +288,15 @@ pub async fn run_polymarket_probability_collector(
     let auto_discovery_enabled =
         !config.polymarket.auto_markets.is_empty() || config.polymarket.target_discovery_enabled;
     let (discovery_sender, mut discovery_receiver) = tokio::sync::mpsc::channel(1);
-    let _discovery_worker = auto_discovery_enabled.then(|| {
+    let discovery_worker = auto_discovery_enabled.then(|| {
         tokio::spawn(run_discovery_worker(
             config.clone(),
             gamma_client.clone(),
             discovery_sender,
         ))
     });
+    let shutdown = crate::shutdown::wait_for_shutdown();
+    tokio::pin!(shutdown);
     let rest_client = reqwest::Client::builder()
         .timeout(Duration::from_millis(
             config.polymarket.rest_timeout_ms.max(250),
@@ -347,6 +349,24 @@ pub async fn run_polymarket_probability_collector(
 
         let disconnect = loop {
             tokio::select! {
+                signal = &mut shutdown => {
+                    let reason = signal?;
+                    info!(?reason, "Polymarket shutdown signal received");
+                    session.abort();
+                    let _ = session.await;
+                    if let Some(worker) = &discovery_worker {
+                        worker.abort();
+                    }
+                    drain_probability_storage(
+                        &output_path,
+                        &mut pending_csv_rows,
+                        maintenance,
+                        maintenance_worker,
+                    )
+                    .await?;
+                    println!("[完成] Polymarket 数据服务已安全退出");
+                    return Ok(());
+                }
                 result = &mut session => {
                     break match result {
                         Ok(result) => result,
@@ -646,6 +666,25 @@ pub async fn run_polymarket_probability_collector(
             .saturating_mul(2)
             .min(config.polymarket.reconnect_max_secs.max(1));
     }
+}
+
+async fn drain_probability_storage(
+    output_path: &std::path::Path,
+    pending_csv_rows: &mut Vec<Vec<String>>,
+    maintenance: StorageMaintenance,
+    maintenance_worker: tokio::task::JoinHandle<()>,
+) -> anyhow::Result<()> {
+    let mut first_error = flush_probability_rows(output_path, pending_csv_rows).err();
+    if let Err(error) = maintenance.shutdown().await {
+        first_error.get_or_insert(error);
+    }
+    if let Err(error) = maintenance_worker.await {
+        first_error.get_or_insert_with(|| anyhow::Error::from(error));
+    }
+    if let Some(error) = first_error {
+        return Err(error);
+    }
+    Ok(())
 }
 
 async fn await_session_disconnect(
