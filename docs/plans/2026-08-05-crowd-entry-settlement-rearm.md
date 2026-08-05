@@ -111,4 +111,3 @@ Expected: exit 0 with no failed tests.
 **Step 5: Review**
 
 Run `git diff --check`, inspect `git diff`, and confirm no strategy threshold, Monte Carlo, 600-second horizon, price protocol, or Paper/Live behavior changed.
-
