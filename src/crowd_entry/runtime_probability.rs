@@ -1,0 +1,590 @@
+use anyhow::ensure;
+
+use crate::crowd_entry::{
+    advice::EventContractDirection,
+    conflict_review::{
+        ConflictDecisionConfigV1, OppositeEpisodeConfigV1, OppositeEpisodeDetector,
+        OppositeEvidenceV1, PairedMonteCarloComparisonV1, decide_review, review_pair,
+    },
+    forecast::ForecastDirection,
+    monte_carlo::{MonteCarloEstimateV1, MonteCarloReadiness, MonteCarloSimulationConfig},
+    monte_carlo_input::MonteCarloInputV1,
+    path_monte_carlo::CrowdPathContextV1,
+    probability::CrowdProbabilitiesV1,
+    signal_lifecycle::{
+        CandidateStateV1, LifecycleStateV1, LifecycleUpdate, ProbabilityObservationV1,
+        SignalLifecycleConfigV1, SignalLifecycleEngine,
+    },
+};
+
+#[derive(Debug, Clone, Copy)]
+pub struct ProbabilityRuntimeConfigV1 {
+    pub lifecycle: SignalLifecycleConfigV1,
+    pub opposite_episode: OppositeEpisodeConfigV1,
+    pub conflict_decision: ConflictDecisionConfigV1,
+    pub simulation: MonteCarloSimulationConfig,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RawOppositeEvidenceV1 {
+    pub aggressive_flow_reversed: bool,
+    pub cvd_reversed_or_collapsed: bool,
+    pub zone_reclaimed_or_lost: bool,
+    pub depth_absorption_or_migration: bool,
+    pub oi_price_support: bool,
+    pub original_transmission_failed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProbabilityRuntimeInputV1 {
+    pub observation_id: String,
+    pub observed_at_ms: i64,
+    pub entry_price: f64,
+    pub estimate: MonteCarloEstimateV1,
+    pub monte_carlo_input: MonteCarloInputV1,
+    pub path_context: CrowdPathContextV1,
+    pub market_transmission: bool,
+    pub structure_valid: bool,
+    pub raw_opposite_evidence: RawOppositeEvidenceV1,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RuntimeProbabilityUpdate {
+    NotReady(Vec<String>),
+    Lifecycle(LifecycleUpdate),
+    PairedReview {
+        comparison: Box<PairedMonteCarloComparisonV1>,
+        lifecycle: LifecycleUpdate,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct CandidateSimulationSnapshotV1 {
+    input: MonteCarloInputV1,
+    path_context: CrowdPathContextV1,
+    observation: ProbabilityObservationV1,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProbabilityRuntimeController {
+    config: ProbabilityRuntimeConfigV1,
+    lifecycle: SignalLifecycleEngine,
+    opposite_detector: OppositeEpisodeDetector,
+    candidate_snapshot: Option<CandidateSimulationSnapshotV1>,
+}
+
+impl ProbabilityRuntimeController {
+    pub fn new(config: ProbabilityRuntimeConfigV1) -> anyhow::Result<Self> {
+        Ok(Self {
+            lifecycle: SignalLifecycleEngine::new(config.lifecycle)?,
+            opposite_detector: OppositeEpisodeDetector::new(config.opposite_episode)?,
+            config,
+            candidate_snapshot: None,
+        })
+    }
+
+    pub fn from_state(
+        config: ProbabilityRuntimeConfigV1,
+        state: LifecycleStateV1,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            lifecycle: SignalLifecycleEngine::from_state(config.lifecycle, state)?,
+            opposite_detector: OppositeEpisodeDetector::new(config.opposite_episode)?,
+            config,
+            candidate_snapshot: None,
+        })
+    }
+
+    pub fn lifecycle(&self) -> &SignalLifecycleEngine {
+        &self.lifecycle
+    }
+
+    pub fn settle(
+        &mut self,
+        settlement_id: impl Into<String>,
+    ) -> anyhow::Result<RuntimeProbabilityUpdate> {
+        let update = self.lifecycle.settle(settlement_id)?;
+        self.candidate_snapshot = None;
+        Ok(RuntimeProbabilityUpdate::Lifecycle(update))
+    }
+
+    pub fn observe(
+        &mut self,
+        input: ProbabilityRuntimeInputV1,
+    ) -> anyhow::Result<RuntimeProbabilityUpdate> {
+        ensure!(
+            input.observed_at_ms == input.monte_carlo_input.observed_at_ms,
+            "runtime probability timestamp differs from Monte Carlo input"
+        );
+        if input.estimate.readiness == MonteCarloReadiness::NotReady {
+            ensure!(
+                !input.estimate.blockers.is_empty(),
+                "NOT_READY runtime estimate requires blockers"
+            );
+            return Ok(RuntimeProbabilityUpdate::NotReady(
+                input.estimate.blockers.clone(),
+            ));
+        }
+        let crowd_probabilities = CrowdProbabilitiesV1::from_monte_carlo(&input.estimate)?;
+        let mut observation = ProbabilityObservationV1 {
+            observation_id: input.observation_id.clone(),
+            observed_at_ms: input.observed_at_ms,
+            entry_price: input.entry_price,
+            crowd_probabilities,
+            p_up: required(input.estimate.p_up, "p_up")?,
+            p_down: required(input.estimate.p_down, "p_down")?,
+            p_up_conservative: required(input.estimate.p_up_conservative, "p_up_conservative")?,
+            p_down_conservative: required(
+                input.estimate.p_down_conservative,
+                "p_down_conservative",
+            )?,
+            p_up_batch_agreement: required(
+                input.estimate.p_up_batch_agreement,
+                "p_up_batch_agreement",
+            )?,
+            p_down_batch_agreement: required(
+                input.estimate.p_down_batch_agreement,
+                "p_down_batch_agreement",
+            )?,
+            market_transmission: input.market_transmission,
+            data_ready: true,
+            structure_valid: input.structure_valid,
+            opposite_event_id: None,
+        };
+
+        if let Some((episode_id, original_direction, previous_probabilities)) =
+            self.opposite_reference()
+        {
+            let (previous_opposite_probability, opposite_probability, original_probability) =
+                crowd_side_probabilities(
+                    original_direction,
+                    previous_probabilities,
+                    crowd_probabilities,
+                );
+            let raw = input.raw_opposite_evidence;
+            if let Some(event) = self.opposite_detector.observe(
+                &episode_id,
+                original_direction,
+                OppositeEvidenceV1 {
+                    observed_at_ms: input.observed_at_ms,
+                    previous_opposite_probability,
+                    opposite_probability,
+                    original_probability,
+                    aggressive_flow_reversed: raw.aggressive_flow_reversed,
+                    cvd_reversed_or_collapsed: raw.cvd_reversed_or_collapsed,
+                    zone_reclaimed_or_lost: raw.zone_reclaimed_or_lost,
+                    depth_absorption_or_migration: raw.depth_absorption_or_migration,
+                    oi_price_support: raw.oi_price_support,
+                    original_transmission_failed: raw.original_transmission_failed,
+                },
+            )? {
+                observation.opposite_event_id = Some(event.reverse_event_id);
+            }
+        }
+
+        let lifecycle_update = self.lifecycle.observe(observation.clone())?;
+        if let LifecycleUpdate::ConflictReviewRequested(request) = &lifecycle_update {
+            let before = self
+                .candidate_snapshot
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("conflict review has no before snapshot"))?;
+            let seed = stable_seed(&request.reverse_event_id);
+            let comparison = review_pair(
+                &before.input,
+                &input.monte_carlo_input,
+                self.config.simulation,
+                &before.path_context,
+                &input.path_context,
+                seed,
+            )?;
+            let original_direction = preferred_event_direction(&before.observation);
+            let decision = decide_review(
+                &comparison,
+                original_direction,
+                input.market_transmission,
+                input.structure_valid,
+                self.config.conflict_decision,
+            )?;
+            let resolved = self.lifecycle.resolve_conflict(decision, observation)?;
+            self.remember_candidate_snapshot(&resolved, &input);
+            return Ok(RuntimeProbabilityUpdate::PairedReview {
+                comparison: Box::new(comparison),
+                lifecycle: resolved,
+            });
+        }
+        self.remember_candidate_snapshot(&lifecycle_update, &input);
+        Ok(RuntimeProbabilityUpdate::Lifecycle(lifecycle_update))
+    }
+
+    fn remember_candidate_snapshot(
+        &mut self,
+        update: &LifecycleUpdate,
+        input: &ProbabilityRuntimeInputV1,
+    ) {
+        match update {
+            LifecycleUpdate::CandidateCreated(candidate)
+            | LifecycleUpdate::CandidateUpdated(candidate) => {
+                self.candidate_snapshot = Some(snapshot(candidate, input));
+            }
+            LifecycleUpdate::FormalReleased(_) => {
+                self.candidate_snapshot = Some(CandidateSimulationSnapshotV1 {
+                    input: input.monte_carlo_input.clone(),
+                    path_context: input.path_context,
+                    observation: probability_observation(input).ok().unwrap_or_else(|| {
+                        unreachable!("formal release requires a ready probability observation")
+                    }),
+                });
+            }
+            LifecycleUpdate::CandidateCancelled { .. } | LifecycleUpdate::Settled(_) => {
+                self.candidate_snapshot = None
+            }
+            LifecycleUpdate::None
+            | LifecycleUpdate::ConflictReviewRequested(_)
+            | LifecycleUpdate::DataHeld
+            | LifecycleUpdate::DataRecovered
+            | LifecycleUpdate::PathEvent(_) => {}
+        }
+    }
+
+    fn opposite_reference(&self) -> Option<(String, ForecastDirection, CrowdProbabilitiesV1)> {
+        match self.lifecycle.state() {
+            LifecycleStateV1::Candidate(candidate) => Some((
+                candidate.candidate_id.clone(),
+                candidate.crowd_direction,
+                self.candidate_snapshot
+                    .as_ref()
+                    .map_or(candidate.latest.crowd_probabilities, |snapshot| {
+                        snapshot.observation.crowd_probabilities
+                    }),
+            )),
+            LifecycleStateV1::FormalFrozen(signal) => Some((
+                signal.signal_id.clone(),
+                signal.crowd_direction,
+                self.candidate_snapshot
+                    .as_ref()
+                    .map_or(signal.probabilities.crowd_probabilities, |snapshot| {
+                        snapshot.observation.crowd_probabilities
+                    }),
+            )),
+            LifecycleStateV1::Idle
+            | LifecycleStateV1::ConflictReview(_)
+            | LifecycleStateV1::DataHold(_)
+            | LifecycleStateV1::Cancelled(_)
+            | LifecycleStateV1::Settled(_) => None,
+        }
+    }
+}
+
+fn probability_observation(
+    input: &ProbabilityRuntimeInputV1,
+) -> anyhow::Result<ProbabilityObservationV1> {
+    Ok(ProbabilityObservationV1 {
+        observation_id: input.observation_id.clone(),
+        observed_at_ms: input.observed_at_ms,
+        entry_price: input.entry_price,
+        crowd_probabilities: CrowdProbabilitiesV1::from_monte_carlo(&input.estimate)?,
+        p_up: required(input.estimate.p_up, "p_up")?,
+        p_down: required(input.estimate.p_down, "p_down")?,
+        p_up_conservative: required(input.estimate.p_up_conservative, "p_up_conservative")?,
+        p_down_conservative: required(input.estimate.p_down_conservative, "p_down_conservative")?,
+        p_up_batch_agreement: required(
+            input.estimate.p_up_batch_agreement,
+            "p_up_batch_agreement",
+        )?,
+        p_down_batch_agreement: required(
+            input.estimate.p_down_batch_agreement,
+            "p_down_batch_agreement",
+        )?,
+        market_transmission: input.market_transmission,
+        data_ready: true,
+        structure_valid: input.structure_valid,
+        opposite_event_id: None,
+    })
+}
+
+fn snapshot(
+    candidate: &CandidateStateV1,
+    input: &ProbabilityRuntimeInputV1,
+) -> CandidateSimulationSnapshotV1 {
+    CandidateSimulationSnapshotV1 {
+        input: input.monte_carlo_input.clone(),
+        path_context: input.path_context,
+        observation: candidate.latest.clone(),
+    }
+}
+
+fn crowd_side_probabilities(
+    original_direction: ForecastDirection,
+    previous: CrowdProbabilitiesV1,
+    current: CrowdProbabilitiesV1,
+) -> (f64, f64, f64) {
+    match original_direction {
+        ForecastDirection::Long => (previous.p_short, current.p_short, current.p_long),
+        ForecastDirection::Short => (previous.p_long, current.p_long, current.p_short),
+    }
+}
+
+fn preferred_event_direction(observation: &ProbabilityObservationV1) -> EventContractDirection {
+    if observation.p_up >= observation.p_down {
+        EventContractDirection::Up
+    } else {
+        EventContractDirection::Down
+    }
+}
+
+fn required(value: Option<f64>, field: &str) -> anyhow::Result<f64> {
+    value.ok_or_else(|| anyhow::anyhow!("ready runtime estimate is missing {field}"))
+}
+
+fn stable_seed(value: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in value.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash.max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ProbabilityRuntimeConfigV1, ProbabilityRuntimeController, ProbabilityRuntimeInputV1,
+        RawOppositeEvidenceV1, RuntimeProbabilityUpdate,
+    };
+    use crate::crowd_entry::{
+        conflict_review::{ConflictDecisionConfigV1, OppositeEpisodeConfigV1},
+        forecast::{ForecastDirection, ZoneBand},
+        monte_carlo::{
+            MonteCarloEstimateV1, MonteCarloParameterSnapshotV1, MonteCarloSimulationConfig,
+        },
+        monte_carlo_input::{
+            MonteCarloInputObservationV1, MonteCarloTradeV1, build_monte_carlo_input,
+        },
+        path_monte_carlo::CrowdPathContextV1,
+        signal_lifecycle::{LifecycleUpdate, SignalLifecycleConfigV1},
+    };
+
+    #[test]
+    fn decisive_ready_estimate_releases_a_formal_signal_immediately() {
+        let mut controller = ProbabilityRuntimeController::new(config()).unwrap();
+
+        let update = controller
+            .observe(runtime_input(1_000, estimate(0.64, 0.24, 0.12, 0.59)))
+            .unwrap();
+
+        let RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::FormalReleased(signal)) = update
+        else {
+            panic!("expected formal release");
+        };
+        assert_eq!(signal.signal_ts_ms, 1_000);
+        assert_eq!(signal.target_ts_ms, 601_000);
+    }
+
+    #[test]
+    fn unresolved_ready_estimate_creates_a_candidate_without_settlement() {
+        let mut controller = ProbabilityRuntimeController::new(config()).unwrap();
+        let mut estimate = estimate(0.64, 0.24, 0.12, 0.53);
+        estimate.p_up_ci_low = Some(0.50);
+        estimate.p_up_ci_high = Some(0.56);
+        estimate.p_up_conservative = Some(0.50);
+        estimate.p_down_conservative = Some(0.44);
+        estimate.p_up_batch_agreement = Some(0.60);
+        estimate.p_down_batch_agreement = Some(0.40);
+
+        let update = controller.observe(runtime_input(1_000, estimate)).unwrap();
+
+        assert!(matches!(
+            update,
+            RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::CandidateCreated(_))
+        ));
+        assert!(controller.lifecycle().formal_signal().is_none());
+    }
+
+    #[test]
+    fn not_ready_estimate_returns_blockers_without_probability() {
+        let mut controller = ProbabilityRuntimeController::new(config()).unwrap();
+        let estimate = MonteCarloEstimateV1::not_ready(
+            7,
+            1_000,
+            100.0,
+            100.0,
+            vec!["insufficient_recent_trades".to_owned()],
+            MonteCarloParameterSnapshotV1::default(),
+        )
+        .unwrap();
+
+        let update = controller.observe(runtime_input(1_000, estimate)).unwrap();
+
+        assert_eq!(
+            update,
+            RuntimeProbabilityUpdate::NotReady(vec!["insufficient_recent_trades".to_owned()])
+        );
+    }
+
+    #[test]
+    fn controller_restores_a_frozen_lifecycle_without_releasing_again() {
+        let mut controller = ProbabilityRuntimeController::new(config()).unwrap();
+        controller
+            .observe(runtime_input(1_000, estimate(0.64, 0.24, 0.12, 0.59)))
+            .unwrap();
+        let state = controller.lifecycle().state().clone();
+
+        let restored = ProbabilityRuntimeController::from_state(config(), state).unwrap();
+
+        assert_eq!(
+            restored.lifecycle().formal_signal(),
+            controller.lifecycle().formal_signal()
+        );
+    }
+
+    #[test]
+    fn settlement_rearms_probability_runtime() {
+        let mut controller = ProbabilityRuntimeController::new(config()).unwrap();
+        controller
+            .observe(runtime_input(1_000, estimate(0.64, 0.24, 0.12, 0.59)))
+            .unwrap();
+
+        let settled = controller.settle("settlement-1").unwrap();
+
+        assert!(matches!(
+            settled,
+            RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::Settled(_))
+        ));
+        let next = controller
+            .observe(runtime_input(700_000, estimate(0.64, 0.24, 0.12, 0.59)))
+            .unwrap();
+        assert!(matches!(
+            next,
+            RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::FormalReleased(_))
+        ));
+    }
+
+    #[test]
+    fn frozen_signal_emits_path_conflict_only_for_material_opposite_event() {
+        let mut controller = ProbabilityRuntimeController::new(config()).unwrap();
+        controller
+            .observe(runtime_input(1_000, estimate(0.64, 0.24, 0.12, 0.59)))
+            .unwrap();
+        let quiet = controller
+            .observe(runtime_input(2_000, estimate(0.48, 0.42, 0.10, 0.51)))
+            .unwrap();
+        assert!(matches!(
+            quiet,
+            RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::None)
+        ));
+
+        let mut opposite = runtime_input(3_000, estimate(0.22, 0.68, 0.10, 0.41));
+        opposite.raw_opposite_evidence.aggressive_flow_reversed = true;
+        opposite.raw_opposite_evidence.cvd_reversed_or_collapsed = true;
+        let event = controller.observe(opposite).unwrap();
+
+        assert!(matches!(
+            event,
+            RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::PathEvent(_))
+        ));
+    }
+
+    fn config() -> ProbabilityRuntimeConfigV1 {
+        ProbabilityRuntimeConfigV1 {
+            lifecycle: SignalLifecycleConfigV1 {
+                candidate_min_crowd_probability: 0.55,
+                formal_min_conservative_probability: 0.55,
+                min_probability_gap: 0.08,
+                min_batch_direction_agreement: 0.80,
+            },
+            opposite_episode: OppositeEpisodeConfigV1 {
+                min_opposite_probability: 0.55,
+                min_probability_migration: 0.08,
+                min_evidence_categories: 2,
+                recovery_original_probability: 0.55,
+                recovery_opposite_probability: 0.45,
+            },
+            conflict_decision: ConflictDecisionConfigV1 {
+                formal_min_conservative_probability: 0.55,
+                min_probability_gap: 0.08,
+                min_reverse_migration: 0.08,
+                min_batch_direction_agreement: 0.80,
+            },
+            simulation: MonteCarloSimulationConfig {
+                path_count: 1_000,
+                batch_count: 10,
+                step_secs: 5,
+                advice_threshold: 0.57,
+            },
+        }
+    }
+
+    fn estimate(p_long: f64, p_short: f64, p_inactive: f64, p_up: f64) -> MonteCarloEstimateV1 {
+        let mut estimate = MonteCarloEstimateV1::ready(
+            7,
+            1_000,
+            100.0,
+            100.0,
+            p_long,
+            p_short,
+            p_inactive,
+            p_up,
+            1.0 - p_up,
+            p_up - 0.03,
+            p_up + 0.03,
+            MonteCarloParameterSnapshotV1::default(),
+        )
+        .unwrap();
+        estimate.p_up_batch_agreement = Some(if p_up > 0.5 { 0.90 } else { 0.10 });
+        estimate.p_down_batch_agreement = Some(if p_up < 0.5 { 0.90 } else { 0.10 });
+        estimate
+    }
+
+    fn runtime_input(
+        observed_at_ms: i64,
+        estimate: MonteCarloEstimateV1,
+    ) -> ProbabilityRuntimeInputV1 {
+        let recent_trades = (0..30)
+            .map(|index| MonteCarloTradeV1 {
+                aggregate_trade_id: index,
+                ts_ms: observed_at_ms - 30_000 + index as i64 * 1_000,
+                price: 100.0 + ((index % 5) as f64 - 2.0) * 0.02,
+                quantity: 1.0 + (index % 3) as f64,
+                aggressive_buy: index % 2 == 0,
+            })
+            .collect();
+        let monte_carlo_input = build_monte_carlo_input(
+            MonteCarloInputObservationV1 {
+                contract_id: format!("candidate-{observed_at_ms}"),
+                observed_at_ms,
+                target_ts_ms: observed_at_ms + 600_000,
+                window_open_price: 100.0,
+                signal_price: 100.0,
+                recent_trades,
+                aggressive_buy_qty_10s: 36.0,
+                aggressive_sell_qty_10s: 4.0,
+                aggressive_buy_qty_60s: 90.0,
+                aggressive_sell_qty_60s: 50.0,
+                price_change_60s_bps: Some(2.0),
+                visible_bid_depth_qty: 100.0,
+                visible_ask_depth_qty: 100.0,
+                bid_change_pct_30s: Some(0.0),
+                ask_change_pct_30s: Some(0.0),
+                oi_change_pct: None,
+                oi_is_stale: true,
+            },
+            20,
+        )
+        .unwrap();
+        ProbabilityRuntimeInputV1 {
+            observation_id: format!("observation-{observed_at_ms}"),
+            observed_at_ms,
+            entry_price: 100.0,
+            estimate,
+            monte_carlo_input,
+            path_context: CrowdPathContextV1 {
+                primary_direction: ForecastDirection::Long,
+                entry_zone: ZoneBand::normalized(100.0, 10.0).unwrap(),
+                adverse_liquidity_zone: ZoneBand::normalized(99.5, 10.0).unwrap(),
+            },
+            market_transmission: true,
+            structure_valid: true,
+            raw_opposite_evidence: RawOppositeEvidenceV1::default(),
+        }
+    }
+}

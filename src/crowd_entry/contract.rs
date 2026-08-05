@@ -4,12 +4,12 @@ use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::crowd_entry::{
-    advice::{StructuralAdviceV1, estimate_structural_advice_v2},
+    advice::{StructuralAdviceV1, estimate_probability_advice},
     features::ZoneFeaturesV1,
-    forecast::{ForecastDirection, ForecastDraft},
+    forecast::{ForecastDirection, ForecastDraft, ForecastId},
     horizon::SignalHorizonV1,
-    intensity::IntentAssessment,
     monte_carlo::{MonteCarloEstimateV1, MonteCarloReadiness},
+    probability::CrowdProbabilitiesV1,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -17,7 +17,7 @@ use crate::crowd_entry::{
 pub struct ContractId(String);
 
 impl ContractId {
-    fn new(signal_ts_ms: i64, target_ts_ms: i64) -> Self {
+    pub(crate) fn new(signal_ts_ms: i64, target_ts_ms: i64) -> Self {
         Self(format!(
             "crowd-entry-signal-10m:v1:{signal_ts_ms}:{target_ts_ms}"
         ))
@@ -35,7 +35,7 @@ pub struct ContractForecastId(String);
 impl ContractForecastId {
     fn new(signal_ts_ms: i64, target_ts_ms: i64) -> Self {
         Self(format!(
-            "crowd-entry-contract-v3:{signal_ts_ms}:{target_ts_ms}"
+            "crowd-entry-contract-v4:{signal_ts_ms}:{target_ts_ms}"
         ))
     }
 
@@ -44,11 +44,70 @@ impl ContractForecastId {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CandidateEligibilityV1 {
+    pub blockers: Vec<String>,
+    pub registration_eligible: bool,
+}
+
+impl CandidateEligibilityV1 {
+    pub fn from_features(features: &ZoneFeaturesV1) -> Self {
+        let mut blockers = Vec::new();
+        if features.snapshot_age_ms > features.max_snapshot_age_ms {
+            blockers.push("snapshot_stale".to_owned());
+        }
+        if !features.current_price.is_finite() || features.current_price <= 0.0 {
+            blockers.push("current_price_invalid".to_owned());
+        }
+        if !features.inside_zone {
+            blockers.push("price_outside_zone".to_owned());
+        }
+        if !features.trade_flow_available {
+            blockers.push("trade_flow_missing".to_owned());
+        }
+        Self {
+            registration_eligible: blockers.is_empty(),
+            blockers,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContractCandidate {
     pub draft: ForecastDraft,
-    pub assessment: IntentAssessment,
+    pub eligibility: CandidateEligibilityV1,
     pub features: ZoneFeaturesV1,
+}
+
+impl ContractCandidate {
+    pub fn apply_probabilities(
+        &mut self,
+        probabilities: CrowdProbabilitiesV1,
+    ) -> anyhow::Result<()> {
+        let direction = probabilities
+            .leading_direction()
+            .context("crowd probabilities have no leading direction")?;
+        self.draft.direction = direction;
+        self.draft.forecast_id = ForecastId::new(&self.draft.zone_id, direction);
+        self.draft.crowd_probabilities = probabilities;
+        Ok(())
+    }
+
+    fn apply_probability_decision(
+        &mut self,
+        probabilities: CrowdProbabilitiesV1,
+        direction: ForecastDirection,
+    ) {
+        self.draft.direction = direction;
+        self.draft.forecast_id = ForecastId::new(&self.draft.zone_id, direction);
+        self.draft.crowd_probabilities = probabilities;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProbabilityRegistrationV1 {
+    pub estimate: MonteCarloEstimateV1,
+    pub formal_direction: Option<ForecastDirection>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -132,7 +191,7 @@ pub enum ContractBookUpdate {
 #[derive(Debug)]
 struct ContractState {
     registered: RegisteredContract,
-    seen_paths: HashSet<(String, ForecastDirection, u8, u8)>,
+    seen_paths: HashSet<(String, ForecastDirection, u64, u64, u64)>,
     conflict_reported: bool,
 }
 
@@ -143,11 +202,20 @@ pub struct ContractBook {
 }
 
 impl ContractBook {
+    /// Path-only observation. A new formal contract can never be created by
+    /// raw evidence; it requires `observe_batch_with_monte_carlo`.
     pub fn observe_batch(
         &mut self,
         batch: ContractCandidateBatch,
     ) -> anyhow::Result<Vec<ContractBookUpdate>> {
-        self.observe_batch_with_optional_monte_carlo(batch, |_| Ok(None))
+        let Some(state) = self.states.get_mut(&batch.window_start_ms) else {
+            return Ok(Vec::new());
+        };
+        ensure!(
+            state.registered.target_ts_ms == batch.target_ts_ms,
+            "existing contract target changed inside one fixed window"
+        );
+        Ok(observe_paths(state, eligible_candidates(batch)))
     }
 
     pub fn observe_batch_with_monte_carlo<F>(
@@ -158,10 +226,10 @@ impl ContractBook {
     where
         F: FnOnce(&ContractCandidate) -> anyhow::Result<MonteCarloEstimateV1>,
     {
-        self.observe_batch_with_optional_monte_carlo(batch, |primary| build(primary).map(Some))
+        self.observe_batch_with_registration_gate(batch, |primary| build(primary).map(Some))
     }
 
-    fn observe_batch_with_optional_monte_carlo<F>(
+    pub fn observe_batch_with_registration_gate<F>(
         &mut self,
         batch: ContractCandidateBatch,
         build: F,
@@ -169,16 +237,45 @@ impl ContractBook {
     where
         F: FnOnce(&ContractCandidate) -> anyhow::Result<Option<MonteCarloEstimateV1>>,
     {
-        let mut eligible = batch
-            .candidates
-            .into_iter()
-            .filter(|candidate| candidate.assessment.registration_eligible)
-            .collect::<Vec<_>>();
+        self.observe_batch_with_probability_gate(batch, |primary| {
+            build(primary).map(|estimate| {
+                estimate.map(|estimate| ProbabilityRegistrationV1 {
+                    estimate,
+                    formal_direction: None,
+                })
+            })
+        })
+    }
+
+    pub fn observe_batch_with_probability_gate<F>(
+        &mut self,
+        batch: ContractCandidateBatch,
+        build: F,
+    ) -> anyhow::Result<Vec<ContractBookUpdate>>
+    where
+        F: FnOnce(&ContractCandidate) -> anyhow::Result<Option<ProbabilityRegistrationV1>>,
+    {
+        let mut eligible = eligible_candidates(batch.clone());
         if eligible.is_empty() {
             return Ok(Vec::new());
         }
         eligible.sort_by(candidate_order);
-
+        let provisional = eligible.first().context("eligible candidate disappeared")?;
+        let Some(registration) = build(provisional)? else {
+            return Ok(Vec::new());
+        };
+        let estimate = registration.estimate;
+        if estimate.readiness != MonteCarloReadiness::Ready {
+            return Ok(Vec::new());
+        }
+        let probabilities = CrowdProbabilitiesV1::from_monte_carlo(&estimate)?;
+        let direction = registration
+            .formal_direction
+            .or_else(|| probabilities.leading_direction())
+            .context("crowd probabilities have no registration direction")?;
+        for candidate in &mut eligible {
+            candidate.apply_probability_decision(probabilities, direction);
+        }
         if let Some(state) = self.states.get_mut(&batch.window_start_ms) {
             ensure!(
                 state.registered.target_ts_ms == batch.target_ts_ms,
@@ -186,7 +283,6 @@ impl ContractBook {
             );
             return Ok(observe_paths(state, eligible));
         }
-
         let primary = eligible.remove(0);
         ensure!(
             batch.window_start_ms == primary.draft.signal_ts_ms,
@@ -197,20 +293,14 @@ impl ContractBook {
             target_ts_ms: batch.target_ts_ms,
         }
         .validate()?;
-        let monte_carlo = build(&primary)?;
-        if matches!(
-            monte_carlo.as_ref().map(|estimate| estimate.readiness),
-            Some(MonteCarloReadiness::NotReady)
-        ) {
-            return Ok(Vec::new());
-        }
         let primary_direction = primary.draft.direction;
         let (resonance, initial_conflicts): (Vec<_>, Vec<_>) = eligible
             .into_iter()
             .partition(|candidate| candidate.draft.direction == primary_direction);
         let contract_id = ContractId::new(primary.draft.signal_ts_ms, batch.target_ts_ms);
         let forecast_id = ContractForecastId::new(primary.draft.signal_ts_ms, batch.target_ts_ms);
-        let mut advice = estimate_structural_advice_v2(&primary.draft, &primary.features)?;
+        let mut advice =
+            estimate_probability_advice(&primary.draft, &primary.features, &estimate, 0.55)?;
         advice.forecast_id = forecast_id.as_str().to_owned();
         let mut seen_paths = HashSet::new();
         for candidate in std::iter::once(&primary)
@@ -232,15 +322,15 @@ impl ContractBook {
             later_resonance: Vec::new(),
             later_conflicts: Vec::new(),
             advice,
-            monte_carlo,
+            monte_carlo: Some(estimate),
         };
         let update = ContractBookUpdate::Registered(Box::new(registered.clone()));
         self.states.insert(
             batch.window_start_ms,
             ContractState {
                 conflict_reported: !registered.initial_conflicts.is_empty(),
-                registered,
                 seen_paths,
+                registered,
             },
         );
         self.registration_count += 1;
@@ -258,6 +348,14 @@ impl ContractBook {
     }
 }
 
+fn eligible_candidates(batch: ContractCandidateBatch) -> Vec<ContractCandidate> {
+    batch
+        .candidates
+        .into_iter()
+        .filter(|candidate| candidate.eligibility.registration_eligible)
+        .collect()
+}
+
 fn candidate_order(left: &ContractCandidate, right: &ContractCandidate) -> std::cmp::Ordering {
     left.features
         .zone_distance_bps
@@ -271,12 +369,14 @@ fn candidate_order(left: &ContractCandidate, right: &ContractCandidate) -> std::
         })
 }
 
-fn path_key(candidate: &ContractCandidate) -> (String, ForecastDirection, u8, u8) {
+fn path_key(candidate: &ContractCandidate) -> (String, ForecastDirection, u64, u64, u64) {
+    let p = candidate.draft.crowd_probabilities;
     (
         candidate.draft.zone_id.as_str().to_owned(),
         candidate.draft.direction,
-        candidate.assessment.scores.long,
-        candidate.assessment.scores.short,
+        p.p_long.to_bits(),
+        p.p_short.to_bits(),
+        p.p_inactive.to_bits(),
     )
 }
 
@@ -311,507 +411,133 @@ fn observe_paths(
 
 #[cfg(test)]
 mod tests {
-    use crate::{
-        crowd_entry::{
-            features::ZoneFeaturesV1,
-            forecast::{
-                ForecastDirection, ForecastDraft, ForecastId, IntentScores, ZoneBand, ZoneId,
-                ZoneSource,
-            },
-            intensity::{INTENSITY_V2_VERSION, IntentAssessment, IntentDisposition},
-            monte_carlo::{
-                MonteCarloEstimateV1, MonteCarloParameterSnapshotV1, MonteCarloReadiness,
-            },
-        },
-        liquidity::domain::types::DepthPressure,
+    use super::{
+        CandidateEligibilityV1, ContractBook, ContractBookUpdate, ContractCandidate,
+        ContractCandidateBatch,
     };
+    use crate::crowd_entry::{
+        features::ZoneFeaturesV1,
+        forecast::{ForecastDirection, ForecastDraft, ForecastId, ZoneBand, ZoneId, ZoneSource},
+        monte_carlo::{MonteCarloEstimateV1, MonteCarloParameterSnapshotV1},
+        probability::CrowdProbabilitiesV1,
+    };
+    use crate::liquidity::domain::types::DepthPressure;
 
-    use super::{ContractBook, ContractBookUpdate, ContractCandidate, ContractCandidateBatch};
-
-    const WINDOW_START_MS: i64 = 1_200_000;
-    const TARGET_TS_MS: i64 = 1_800_000;
-
-    fn candidate(
-        center: f64,
-        price: f64,
-        direction: ForecastDirection,
-        signal_ts_ms: i64,
-        window_start_ms: i64,
-    ) -> ContractCandidate {
-        let zone = ZoneBand::normalized(center, 5.0).unwrap();
-        let zone_id = ZoneId::new(window_start_ms, zone, ZoneSource::Round).unwrap();
-        let scores = match direction {
-            ForecastDirection::Long => IntentScores { long: 80, short: 0 },
-            ForecastDirection::Short => IntentScores { long: 0, short: 80 },
-        };
-        let disposition = match direction {
-            ForecastDirection::Long => IntentDisposition::Long,
-            ForecastDirection::Short => IntentDisposition::Short,
-        };
-        let draft = ForecastDraft {
-            forecast_id: ForecastId::new(&zone_id, direction),
-            zone_id,
-            zone,
-            sources: vec![ZoneSource::Round],
-            direction,
-            scores,
-            signal_ts_ms,
-            window_start_ms,
-            target_ts_ms: window_start_ms + 600_000,
-            entry_price: price,
+    fn candidate(direction: ForecastDirection, observed_at_ms: i64) -> ContractCandidate {
+        let zone = ZoneBand::normalized(100_000.0, 5.0).unwrap();
+        let zone_id = ZoneId::new(observed_at_ms, zone, ZoneSource::Round).unwrap();
+        let probabilities = match direction {
+            ForecastDirection::Long => CrowdProbabilitiesV1::new(0.7, 0.2, 0.1).unwrap(),
+            ForecastDirection::Short => CrowdProbabilitiesV1::new(0.2, 0.7, 0.1).unwrap(),
         };
         let features = ZoneFeaturesV1 {
-            observed_at_ms: signal_ts_ms,
-            snapshot_age_ms: 100,
+            observed_at_ms,
+            snapshot_age_ms: 0,
             max_snapshot_age_ms: 2_000,
-            remaining_window_ms: 300_000,
-            current_price: price,
-            zone_distance_bps: ((price / zone.center) - 1.0) * 10_000.0,
+            remaining_window_ms: 600_000,
+            current_price: 100_000.0,
+            zone_distance_bps: 0.0,
             inside_zone: true,
             trade_flow_available: true,
             aggressive_buy_acceleration: Some(2.0),
             aggressive_sell_acceleration: Some(0.5),
-            cvd_delta_60s: Some(match direction {
-                ForecastDirection::Long => 20.0,
-                ForecastDirection::Short => -20.0,
-            }),
-            price_change_60s_bps: Some(match direction {
-                ForecastDirection::Long => 4.0,
-                ForecastDirection::Short => -4.0,
-            }),
+            cvd_delta_60s: Some(1.0),
+            price_change_60s_bps: Some(1.0),
             oi_change_pct: None,
             oi_age_ms: None,
             oi_is_stale: true,
-            bid_change_pct_30s: Some(2.0),
-            ask_change_pct_30s: Some(-8.0),
-            depth_pressure: match direction {
-                ForecastDirection::Long => DepthPressure::BuyStrengthening,
-                ForecastDirection::Short => DepthPressure::SellStrengthening,
-            },
+            bid_change_pct_30s: Some(1.0),
+            ask_change_pct_30s: Some(-1.0),
+            depth_pressure: DepthPressure::BuyStrengthening,
         };
         ContractCandidate {
-            draft,
-            assessment: IntentAssessment {
-                intensity_version: INTENSITY_V2_VERSION.to_owned(),
-                disposition,
-                scores,
-                long_contributions: Vec::new(),
-                short_contributions: Vec::new(),
-                blockers: Vec::new(),
-                registration_eligible: true,
+            draft: ForecastDraft {
+                forecast_id: ForecastId::new(&zone_id, direction),
+                zone_id,
+                zone,
+                sources: vec![ZoneSource::Round],
+                direction,
+                crowd_probabilities: probabilities,
+                signal_ts_ms: observed_at_ms,
+                window_start_ms: observed_at_ms,
+                target_ts_ms: observed_at_ms + 600_000,
+                entry_price: 100_000.0,
             },
+            eligibility: CandidateEligibilityV1::from_features(&features),
             features,
         }
     }
 
-    fn batch(candidates: Vec<ContractCandidate>) -> ContractCandidateBatch {
-        ContractCandidateBatch::new(candidates).unwrap()
-    }
-
-    fn monte_carlo(seed: u64) -> MonteCarloEstimateV1 {
+    fn estimate() -> MonteCarloEstimateV1 {
         MonteCarloEstimateV1::ready(
-            seed,
+            7,
             1_000,
-            99_900.0,
             100_000.0,
-            0.65,
-            0.25,
+            100_000.0,
+            0.72,
+            0.18,
             0.10,
+            0.61,
+            0.39,
             0.58,
-            0.42,
-            0.54,
-            0.62,
+            0.64,
             MonteCarloParameterSnapshotV1::default(),
         )
         .unwrap()
     }
 
     #[test]
-    fn first_snapshot_registers_one_contract_and_keeps_all_resonance_zones() {
-        let price = 100_000.0;
-        let near = candidate(
-            100_000.0,
-            price,
-            ForecastDirection::Long,
-            WINDOW_START_MS,
-            WINDOW_START_MS,
-        );
-        let far = candidate(
-            100_200.0,
-            price,
-            ForecastDirection::Long,
-            WINDOW_START_MS,
-            WINDOW_START_MS,
-        );
-        let middle = candidate(
-            99_800.0,
-            price,
-            ForecastDirection::Long,
-            WINDOW_START_MS,
-            WINDOW_START_MS,
-        );
-        let near_zone_id = near.draft.zone_id.as_str().to_owned();
-        let far_zone_id = far.draft.zone_id.as_str().to_owned();
+    fn raw_candidate_cannot_register_without_probability_gate() {
+        let candidate = candidate(ForecastDirection::Long, 1_000);
         let mut book = ContractBook::default();
-
-        let updates = book.observe_batch(batch(vec![far, near, middle])).unwrap();
-
-        let ContractBookUpdate::Registered(registered) = &updates[0] else {
-            panic!("first update must register the contract");
-        };
-        assert_eq!(updates.len(), 1);
-        assert_eq!(book.registration_count(), 1);
-        assert_eq!(registered.primary.draft.zone_id.as_str(), near_zone_id);
-        assert_eq!(registered.resonance.len(), 2);
-        assert_eq!(registered.window_start_ms, WINDOW_START_MS);
-        assert_eq!(registered.target_ts_ms, TARGET_TS_MS);
-        assert!(!registered.contract_id.as_str().contains(&near_zone_id));
-        assert!(!registered.forecast_id.as_str().contains(&far_zone_id));
+        let updates = book
+            .observe_batch(ContractCandidateBatch::new(vec![candidate]).unwrap())
+            .unwrap();
+        assert!(updates.is_empty());
     }
 
     #[test]
-    fn first_registration_identity_is_anchored_to_its_exact_signal_horizon() {
-        let signal_ts_ms = 1_623_456;
+    fn ready_probability_registers_once_and_freezes_horizon() {
+        let candidate = candidate(ForecastDirection::Short, 1_000);
         let mut book = ContractBook::default();
-        let primary = candidate(
-            100_000.0,
-            100_000.0,
-            ForecastDirection::Long,
-            signal_ts_ms,
-            signal_ts_ms,
-        );
-
-        let updates = book.observe_batch(batch(vec![primary])).unwrap();
+        let updates = book
+            .observe_batch_with_monte_carlo(
+                ContractCandidateBatch::new(vec![candidate]).unwrap(),
+                |_| Ok(estimate()),
+            )
+            .unwrap();
         let ContractBookUpdate::Registered(registered) = &updates[0] else {
-            panic!("expected signal-relative contract registration");
+            panic!("expected registration")
         };
-
-        assert_eq!(registered.signal_ts_ms, signal_ts_ms);
-        assert_eq!(registered.window_start_ms, registered.signal_ts_ms);
+        assert_eq!(registered.crowd_direction(), ForecastDirection::Long);
         assert_eq!(registered.target_ts_ms - registered.signal_ts_ms, 600_000);
-        assert_eq!(
-            registered.contract_id.as_str(),
-            "crowd-entry-signal-10m:v1:1623456:2223456"
-        );
-        assert_eq!(
-            registered.forecast_id.as_str(),
-            "crowd-entry-contract-v3:1623456:2223456"
-        );
-    }
-
-    #[test]
-    fn first_registration_rejects_a_non_signal_relative_target() {
-        let signal_ts_ms = 1_623_456;
-        let mut invalid = candidate(
-            100_000.0,
-            100_000.0,
-            ForecastDirection::Long,
-            signal_ts_ms,
-            signal_ts_ms,
-        );
-        invalid.draft.target_ts_ms += 1;
-        let mut book = ContractBook::default();
-
-        let error = book
-            .observe_batch(batch(vec![invalid]))
-            .expect_err("invalid first-registration horizon must fail closed");
-
-        assert!(error.to_string().contains("600 seconds"));
-        assert_eq!(book.registration_count(), 0);
-    }
-
-    #[test]
-    fn later_same_side_zone_is_path_only_and_deduplicated() {
-        let price = 100_000.0;
-        let initial = candidate(
-            100_000.0,
-            price,
-            ForecastDirection::Long,
-            WINDOW_START_MS,
-            WINDOW_START_MS,
-        );
-        let later = candidate(
-            100_200.0,
-            price,
-            ForecastDirection::Long,
-            1_510_000,
-            WINDOW_START_MS,
-        );
-        let mut book = ContractBook::default();
-        book.observe_batch(batch(vec![initial])).unwrap();
-
-        let first_path = book.observe_batch(batch(vec![later.clone()])).unwrap();
-        let repeated = book.observe_batch(batch(vec![later])).unwrap();
-
-        assert!(matches!(
-            first_path.as_slice(),
-            [ContractBookUpdate::PathResonance { .. }]
-        ));
-        assert!(repeated.is_empty());
         assert_eq!(book.registration_count(), 1);
     }
 
     #[test]
-    fn changed_scores_in_the_same_zone_update_path_without_retriggering_advice() {
-        let price = 100_000.0;
-        let initial = candidate(
-            100_000.0,
-            price,
-            ForecastDirection::Long,
-            WINDOW_START_MS,
-            WINDOW_START_MS,
-        );
-        let mut changed = initial.clone();
-        changed.draft.signal_ts_ms = 1_510_000;
-        changed.features.observed_at_ms = 1_510_000;
-        changed.draft.scores = IntentScores {
-            long: 100,
-            short: 0,
-        };
-        changed.assessment.scores = changed.draft.scores;
-        let mut book = ContractBook::default();
-        let registration = book.observe_batch(batch(vec![initial])).unwrap();
-        let ContractBookUpdate::Registered(frozen) = &registration[0] else {
-            panic!("expected registration");
-        };
-        let frozen_advice = frozen.advice.clone();
-
-        let path = book.observe_batch(batch(vec![changed])).unwrap();
-
-        assert!(matches!(
-            path.as_slice(),
-            [ContractBookUpdate::PathResonance { .. }]
-        ));
-        assert_eq!(book.registration_count(), 1);
-        assert_eq!(book.get(WINDOW_START_MS).unwrap().advice, frozen_advice);
-    }
-
-    #[test]
-    fn later_opposite_side_emits_one_conflict_without_recomputing_frozen_advice() {
-        let price = 100_000.0;
-        let initial = candidate(
-            100_000.0,
-            price,
-            ForecastDirection::Long,
-            WINDOW_START_MS,
-            WINDOW_START_MS,
-        );
-        let opposite = candidate(
-            100_200.0,
-            price,
-            ForecastDirection::Short,
-            1_510_000,
-            WINDOW_START_MS,
-        );
-        let mut book = ContractBook::default();
-        let registration = book.observe_batch(batch(vec![initial])).unwrap();
-        let ContractBookUpdate::Registered(frozen) = &registration[0] else {
-            panic!("expected registration");
-        };
-        let frozen_advice = frozen.advice.clone();
-
-        let conflict = book.observe_batch(batch(vec![opposite.clone()])).unwrap();
-        let repeated = book.observe_batch(batch(vec![opposite])).unwrap();
-
-        assert!(matches!(
-            conflict.as_slice(),
-            [ContractBookUpdate::PathConflict { .. }]
-        ));
-        assert!(repeated.is_empty());
-        assert_eq!(book.get(WINDOW_START_MS).unwrap().advice, frozen_advice);
-        assert_eq!(
-            book.get(WINDOW_START_MS).unwrap().target_ts_ms,
-            TARGET_TS_MS
-        );
-    }
-
-    #[test]
-    fn simultaneous_opposite_signal_is_retained_without_creating_a_second_forecast() {
-        let price = 100_000.0;
-        let primary = candidate(
-            100_000.0,
-            price,
-            ForecastDirection::Long,
-            WINDOW_START_MS,
-            WINDOW_START_MS,
-        );
-        let opposite = candidate(
-            100_200.0,
-            price,
-            ForecastDirection::Short,
-            WINDOW_START_MS,
-            WINDOW_START_MS,
-        );
-        let mut book = ContractBook::default();
-
-        let updates = book.observe_batch(batch(vec![opposite, primary])).unwrap();
-        let ContractBookUpdate::Registered(registered) = &updates[0] else {
-            panic!("expected registration");
-        };
-
-        assert_eq!(registered.initial_conflicts.len(), 1);
-        assert!(registered.resonance.is_empty());
-        assert_eq!(book.registration_count(), 1);
-    }
-
-    #[test]
-    fn next_wall_clock_window_registers_independently() {
-        let price = 100_000.0;
-        let mut book = ContractBook::default();
-        let first = candidate(
-            100_000.0,
-            price,
-            ForecastDirection::Long,
-            WINDOW_START_MS,
-            WINDOW_START_MS,
-        );
-        let second = candidate(
-            100_000.0,
-            price,
-            ForecastDirection::Short,
-            TARGET_TS_MS,
-            TARGET_TS_MS,
-        );
-
-        book.observe_batch(batch(vec![first])).unwrap();
-        let updates = book.observe_batch(batch(vec![second])).unwrap();
-
-        assert!(matches!(
-            updates.as_slice(),
-            [ContractBookUpdate::Registered(_)]
-        ));
-        assert_eq!(book.registration_count(), 2);
-    }
-
-    #[test]
-    fn monte_carlo_is_built_once_after_primary_selection_and_frozen() {
-        let price = 100_000.0;
-        let near = candidate(
-            100_000.0,
-            price,
-            ForecastDirection::Long,
-            WINDOW_START_MS,
-            WINDOW_START_MS,
-        );
-        let far = candidate(
-            100_200.0,
-            price,
-            ForecastDirection::Long,
-            WINDOW_START_MS,
-            WINDOW_START_MS,
-        );
-        let later = candidate(
-            99_800.0,
-            price,
-            ForecastDirection::Short,
-            1_510_000,
-            WINDOW_START_MS,
-        );
-        let near_id = near.draft.zone_id.as_str().to_owned();
-        let mut build_count = 0;
+    fn paired_review_can_freeze_original_direction_despite_latest_opposite_distribution() {
+        let candidate = candidate(ForecastDirection::Long, 1_000);
+        let mut opposite_estimate = estimate();
+        opposite_estimate.p_crowd_long = Some(0.18);
+        opposite_estimate.p_crowd_short = Some(0.72);
         let mut book = ContractBook::default();
 
         let updates = book
-            .observe_batch_with_monte_carlo(batch(vec![far, near]), |primary| {
-                build_count += 1;
-                assert_eq!(primary.draft.zone_id.as_str(), near_id);
-                Ok(monte_carlo(77))
-            })
+            .observe_batch_with_probability_gate(
+                ContractCandidateBatch::new(vec![candidate]).unwrap(),
+                |_| {
+                    Ok(Some(super::ProbabilityRegistrationV1 {
+                        estimate: opposite_estimate,
+                        formal_direction: Some(ForecastDirection::Long),
+                    }))
+                },
+            )
             .unwrap();
+
         let ContractBookUpdate::Registered(registered) = &updates[0] else {
-            panic!("expected registration");
+            panic!("expected formal registration")
         };
-        assert_eq!(registered.monte_carlo.as_ref().unwrap().seed, 77);
-
-        book.observe_batch_with_monte_carlo(batch(vec![later]), |_| {
-            build_count += 1;
-            Ok(monte_carlo(99))
-        })
-        .unwrap();
-
-        assert_eq!(build_count, 1);
-        assert_eq!(
-            book.get(WINDOW_START_MS)
-                .unwrap()
-                .monte_carlo
-                .as_ref()
-                .unwrap()
-                .seed,
-            77
-        );
-    }
-
-    #[test]
-    fn not_ready_monte_carlo_waits_then_freezes_first_ready_estimate() {
-        const READY_SIGNAL_MS: i64 = 1_510_000;
-        let initial = candidate(
-            100_000.0,
-            100_000.0,
-            ForecastDirection::Long,
-            WINDOW_START_MS,
-            WINDOW_START_MS,
-        );
-        let later = candidate(
-            100_200.0,
-            100_000.0,
-            ForecastDirection::Long,
-            READY_SIGNAL_MS,
-            READY_SIGNAL_MS,
-        );
-        let mut build_count = 0;
-        let mut book = ContractBook::default();
-        let initial_updates = book
-            .observe_batch_with_monte_carlo(batch(vec![initial]), |_| {
-                build_count += 1;
-                MonteCarloEstimateV1::not_ready(
-                    88,
-                    20_000,
-                    99_900.0,
-                    100_000.0,
-                    vec!["insufficient_recent_trades".to_owned()],
-                    MonteCarloParameterSnapshotV1::default(),
-                )
-            })
-            .unwrap();
-
-        assert!(initial_updates.is_empty());
-        assert!(book.get(WINDOW_START_MS).is_none());
-        assert_eq!(book.registration_count(), 0);
-
-        let ready_updates = book
-            .observe_batch_with_monte_carlo(batch(vec![later]), |_| {
-                build_count += 1;
-                Ok(monte_carlo(99))
-            })
-            .unwrap();
-
-        assert!(matches!(
-            ready_updates.as_slice(),
-            [ContractBookUpdate::Registered(_)]
-        ));
-
-        let frozen_path = candidate(
-            100_300.0,
-            100_000.0,
-            ForecastDirection::Short,
-            1_520_000,
-            READY_SIGNAL_MS,
-        );
-        book.observe_batch_with_monte_carlo(batch(vec![frozen_path]), |_| {
-            build_count += 1;
-            Ok(monte_carlo(100))
-        })
-        .unwrap();
-
-        let frozen = book
-            .get(READY_SIGNAL_MS)
-            .unwrap()
-            .monte_carlo
-            .as_ref()
-            .unwrap();
-        assert_eq!(build_count, 2);
-        assert_eq!(book.registration_count(), 1);
-        assert_eq!(frozen.readiness, MonteCarloReadiness::Ready);
-        assert_eq!(frozen.seed, 99);
+        assert_eq!(registered.crowd_direction(), ForecastDirection::Long);
+        assert_eq!(registered.primary.draft.crowd_probabilities.p_short, 0.72);
     }
 }

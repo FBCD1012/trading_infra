@@ -13,8 +13,8 @@ use crate::{
     crowd_entry::contract::{ContractCandidate, RegisteredContract},
 };
 
-pub const PATH_SCHEMA_VERSION: &str = "crowd_entry_path.v1";
-pub const PATH_CSV_HEADER: &str = "schema_version,contract_id,forecast_id,observed_at_ms,role,zone_id,zone_lower,zone_upper,zone_sources,direction,long_score,short_score,intensity_version,feature_snapshot_json";
+pub const PATH_SCHEMA_VERSION: &str = "crowd_entry_path.v2";
+pub const PATH_CSV_HEADER: &str = "schema_version,contract_id,forecast_id,observed_at_ms,role,zone_id,zone_lower,zone_upper,zone_sources,direction,p_crowd_long,p_crowd_short,p_crowd_inactive,probability_version,feature_snapshot_json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -46,9 +46,10 @@ pub struct PathCsvRow {
     pub zone_upper: f64,
     pub zone_sources: String,
     pub direction: String,
-    pub long_score: u8,
-    pub short_score: u8,
-    pub intensity_version: String,
+    pub p_crowd_long: f64,
+    pub p_crowd_short: f64,
+    pub p_crowd_inactive: f64,
+    pub probability_version: String,
     pub feature_snapshot_json: String,
 }
 
@@ -75,9 +76,11 @@ impl PathCsvRow {
                 .collect::<Vec<_>>()
                 .join("|"),
             direction: candidate.draft.direction.as_str().to_owned(),
-            long_score: candidate.assessment.scores.long,
-            short_score: candidate.assessment.scores.short,
-            intensity_version: candidate.assessment.intensity_version.clone(),
+            p_crowd_long: candidate.draft.crowd_probabilities.p_long,
+            p_crowd_short: candidate.draft.crowd_probabilities.p_short,
+            p_crowd_inactive: candidate.draft.crowd_probabilities.p_inactive,
+            probability_version: crate::crowd_entry::probability::CROWD_PROBABILITY_VERSION
+                .to_owned(),
             feature_snapshot_json: serde_json::to_string(&candidate.features)?,
         })
     }
@@ -89,9 +92,9 @@ impl PathCsvRow {
             self.role.as_str(),
             self.zone_id,
             self.direction,
-            self.long_score,
-            self.short_score,
-            self.intensity_version
+            self.p_crowd_long,
+            self.p_crowd_short,
+            self.probability_version
         )
     }
 
@@ -107,9 +110,10 @@ impl PathCsvRow {
             self.zone_upper.to_string(),
             self.zone_sources.clone(),
             self.direction.clone(),
-            self.long_score.to_string(),
-            self.short_score.to_string(),
-            self.intensity_version.clone(),
+            self.p_crowd_long.to_string(),
+            self.p_crowd_short.to_string(),
+            self.p_crowd_inactive.to_string(),
+            self.probability_version.clone(),
             self.feature_snapshot_json.clone(),
         ]
     }
@@ -163,12 +167,12 @@ fn load_material_keys(path: &Path) -> anyhow::Result<HashSet<String>> {
     let mut keys = HashSet::new();
     for line in lines {
         let fields = crate::storage::csv::parse_line(&line?);
-        if fields.len() < 13 {
+        if fields.len() < 15 {
             continue;
         }
         keys.insert(format!(
             "{}|{}|{}|{}|{}|{}|{}",
-            fields[1], fields[4], fields[5], fields[9], fields[10], fields[11], fields[12]
+            fields[1], fields[4], fields[5], fields[9], fields[10], fields[11], fields[13]
         ));
     }
     Ok(keys)
@@ -202,9 +206,10 @@ mod tests {
             zone_upper: 100_050.0,
             zone_sources: "round".to_owned(),
             direction: "long".to_owned(),
-            long_score: 80,
-            short_score: 0,
-            intensity_version: "crowd_entry_intensity.v2".to_owned(),
+            p_crowd_long: 0.8,
+            p_crowd_short: 0.1,
+            p_crowd_inactive: 0.1,
+            probability_version: "crowd_entry_probability.v1".to_owned(),
             feature_snapshot_json: r#"{"inside_zone":true}"#.to_owned(),
         }
     }
