@@ -1,4 +1,6 @@
 /target
+/output/
+/tmp/
 /.cache
 /logs
 /artifacts/daily_reports/

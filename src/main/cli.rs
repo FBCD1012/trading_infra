@@ -315,9 +315,19 @@ pub(super) enum Command {
         #[arg(long)]
         recent_hours: Option<u64>,
         #[arg(long)]
+        window_start_ms: Option<i64>,
+        #[arg(long)]
+        window_end_ms: Option<i64>,
+        #[arg(long)]
+        generation_id: Option<String>,
+        #[arg(long)]
+        finalized_at_ms: Option<i64>,
+        #[arg(long)]
         selected_only: bool,
         #[arg(long)]
         execution_allowed_only: bool,
+        #[arg(long)]
+        skip_empty_output: bool,
         #[arg(long)]
         output_json: Option<PathBuf>,
     },

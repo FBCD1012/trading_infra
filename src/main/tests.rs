@@ -720,6 +720,36 @@ fn alpha_context_edge_accepts_realtime_context_options() {
 }
 
 #[test]
+fn alpha_context_edge_accepts_exact_window_finalization() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "alpha-context-edge",
+        "--window-start-ms",
+        "1785464400000",
+        "--window-end-ms",
+        "1785471600000",
+        "--generation-id",
+        "20260731T012000Z",
+        "--finalized-at-ms",
+        "1785472200000",
+        "--skip-empty-output",
+    ])
+    .expect("alpha-context-edge should accept exact finalized window metadata");
+
+    assert!(matches!(
+        cli.command,
+        Command::AlphaContextEdge {
+            window_start_ms: Some(1785464400000),
+            window_end_ms: Some(1785471600000),
+            generation_id: Some(generation_id),
+            finalized_at_ms: Some(1785472200000),
+            skip_empty_output: true,
+            ..
+        } if generation_id == "20260731T012000Z"
+    ));
+}
+
+#[test]
 fn risk_report_accepts_paper_source_and_path() {
     let cli = Cli::try_parse_from([
         "trading_system",

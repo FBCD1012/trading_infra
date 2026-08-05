@@ -18,17 +18,14 @@ SUPERVISOR_STATUS_FILE="${SESSION_DIR}/supervisor_status.json"
 PORT="${BIND_ADDR##*:}"
 
 SUPERVISOR_PID=""
-ALPHA_WATCH_PID=""
 MICRO_WATCH_PID=""
+CLEANUP_STARTED="0"
+SUPERVISOR_EXIT_GRACE_SEC="${SUPERVISOR_EXIT_GRACE_SEC:-45}"
+EXIT_GRACE_SEC="${EXIT_GRACE_SEC:-50}"
 
 is_running() {
   local pid="$1"
   [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
-}
-
-stop_child() {
-  local pid="$1"
-  stop_process_tree "$pid" 2>/dev/null
 }
 
 start_micro_watcher() {
@@ -39,21 +36,34 @@ start_micro_watcher() {
   OFFSET_MAX_MINUTES=0 \
   SETTLEMENT_DELAY_SEC=600 \
   MIN_SAMPLES="$MICRO_MIN_SAMPLES" \
+  ALPHA_MIN_SAMPLES="$ALPHA_MIN_SAMPLES" \
+  ALPHA_SELECTED_ONLY=0 \
+  ALPHA_EXECUTION_ALLOWED_ONLY=0 \
+  GENERATION_ID="$SESSION_ID" \
   RUN_ONCE=0 \
   POLY_TWO_LEG_REPORT_ENABLED=1 \
   STATE_FILE="${SESSION_DIR}/microstructure_forward.state" \
+  REPORT_QUEUE_DIR="${SESSION_DIR}/report_queue" \
     bash scripts/watch_microstructure_edge.sh &
   MICRO_WATCH_PID=$!
 }
 
 cleanup() {
   local status="${1:-$?}"
+  if [[ "$CLEANUP_STARTED" == "1" ]]; then
+    return
+  fi
+  CLEANUP_STARTED="1"
   begin_process_cleanup
-  # Stop the supervisor first so it cannot restart the runtime while watcher
-  # cleanup is still in progress.
-  stop_child "$SUPERVISOR_PID"
-  stop_child "$MICRO_WATCH_PID"
-  stop_child "$ALPHA_WATCH_PID"
+  # The supervisor receives its stop request first, which disables restart.
+  # Watchers receive their requests before any wait so all direct children can
+  # drain concurrently.
+  request_process_stop "$SUPERVISOR_PID"
+  request_process_stop "$MICRO_WATCH_PID"
+  wait_for_processes_stop "$EXIT_GRACE_SEC" \
+    "$SUPERVISOR_PID" "$MICRO_WATCH_PID" || true
+  force_and_reap_process "$SUPERVISOR_PID" "研究监督器"
+  force_and_reap_process "$MICRO_WATCH_PID" "盘口研究观察器"
   exit "$status"
 }
 
@@ -83,7 +93,8 @@ ui_panel "POLY 2x5M + BINANCE 10M" research \
   "Models      Markov path + independent Binance fair + Bayesian fusion" \
   "Safety      fixed +0.8/-1 | Research-only | manual promotion"
 
-CONFIG_PATH="$CONFIG_PATH" BIND_ADDR="$BIND_ADDR" STATUS_FILE="$SUPERVISOR_STATUS_FILE" \
+EXIT_GRACE_SEC="$SUPERVISOR_EXIT_GRACE_SEC" \
+  CONFIG_PATH="$CONFIG_PATH" BIND_ADDR="$BIND_ADDR" STATUS_FILE="$SUPERVISOR_STATUS_FILE" \
   bash scripts/start_research_supervised.sh --config "$CONFIG_PATH" --bind "$BIND_ADDR" &
 SUPERVISOR_PID=$!
 
@@ -110,29 +121,14 @@ while true; do
 done
 ui_status ready "盘口与全策略实时采样已就绪 | health=${HEALTH_URL}"
 
-CONFIG_PATH="$CONFIG_PATH" \
-LIVE=1 \
-SELECTED_ONLY=0 \
-EXECUTION_ALLOWED_ONLY=0 \
-MIN_SAMPLES="$ALPHA_MIN_SAMPLES" \
-POLL_SEC=60 \
-REPORT_INTERVAL_SEC=600 \
-  bash scripts/test_alpha_strategies.sh &
-ALPHA_WATCH_PID=$!
-
 start_micro_watcher
 
-ui_status ready "持续分析已启动 | Alpha收益=${ALPHA_WATCH_PID} | 盘口/两腿概率=${MICRO_WATCH_PID}"
+ui_status ready "统一窗口分析已启动 | Alpha/盘口/两腿概率=${MICRO_WATCH_PID}"
 ui_status info "按 Ctrl-C 停止本次会话；运行数据和报告继续按配置压缩轮转"
 
 while true; do
   if ! is_running "$SUPERVISOR_PID"; then
     wait "$SUPERVISOR_PID"
-    exit $?
-  fi
-  if ! is_running "$ALPHA_WATCH_PID"; then
-    echo "[错误] Alpha 收益分析器已退出" >&2
-    wait "$ALPHA_WATCH_PID"
     exit $?
   fi
   if ! is_running "$MICRO_WATCH_PID"; then
