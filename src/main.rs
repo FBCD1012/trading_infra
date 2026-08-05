@@ -9,8 +9,8 @@ use tracing_subscriber::{EnvFilter, fmt::format::FmtSpan};
 
 #[cfg(test)]
 use cli::{
-    Command, EntryModeArg, FusionDatasetArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand,
-    RulesetCommand, SloCommand,
+    ArchiveGenerationCommand, Command, EntryModeArg, FusionDatasetArg, GovernanceCommand,
+    LiquidityOutputMode, ReplayCommand, RulesetCommand, SloCommand,
 };
 #[cfg(test)]
 use dispatch::{

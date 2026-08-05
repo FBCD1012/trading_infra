@@ -2,10 +2,44 @@ use clap::Parser;
 use std::path::PathBuf;
 
 use super::{
-    Cli, Command, EntryModeArg, FusionDatasetArg, GovernanceCommand, LiquidityOutputMode,
-    ReplayCommand, RulesetCommand, SloCommand, load_required_config,
+    ArchiveGenerationCommand, Cli, Command, EntryModeArg, FusionDatasetArg, GovernanceCommand,
+    LiquidityOutputMode, ReplayCommand, RulesetCommand, SloCommand, load_required_config,
     research_paths_refer_same_location, validate_liquidity_output_mode,
 };
+
+#[test]
+fn archive_generation_cli_separates_plan_run_and_verify() {
+    let run = Cli::try_parse_from([
+        "trading_system",
+        "archive-generation",
+        "run",
+        "--run-id",
+        "engine-v7",
+        "--start-after",
+    ])
+    .expect("archive run should parse");
+    assert!(matches!(
+        run.command,
+        Command::ArchiveGeneration {
+            command: ArchiveGenerationCommand::Run {
+                run_id: Some(id),
+                start_after: true,
+                ..
+            }
+        } if id == "engine-v7"
+    ));
+
+    assert!(
+        Cli::try_parse_from([
+            "trading_system",
+            "archive-generation",
+            "plan",
+            "--start-after"
+        ])
+        .is_err(),
+        "plan must never accept the startup flag"
+    );
+}
 
 #[test]
 fn explicit_malformed_config_fails_closed() {

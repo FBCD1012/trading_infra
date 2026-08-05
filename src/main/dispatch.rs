@@ -6,6 +6,7 @@ use std::{
 };
 use trading_system::{
     app,
+    archive::{self, ArchiveOptions},
     backtest::{self, BacktestEntryMode},
     config::Config,
     daily_report,
@@ -55,6 +56,64 @@ fn parse_horizons(raw: &str) -> anyhow::Result<Vec<u64>> {
 
 pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
     match command {
+        Command::ArchiveGeneration { command } => match command {
+            ArchiveGenerationCommand::Plan {
+                root,
+                config,
+                archive_root,
+                run_id,
+            } => {
+                let plan = archive::plan_generation(&ArchiveOptions {
+                    root,
+                    config_path: config,
+                    archive_root,
+                    run_id,
+                })?;
+                println!("ENGINE GENERATION ARCHIVE PLAN");
+                println!("generation: {}", plan.generation_id);
+                println!("archive:    {}", plan.archive_path.display());
+                println!("files:      {}", plan.file_count);
+                println!("bytes:      {}", plan.total_bytes);
+                println!("inventory:");
+                for file in plan.files {
+                    println!("  {}  ({} bytes)", file.source, file.size);
+                }
+            }
+            ArchiveGenerationCommand::Run {
+                root,
+                config,
+                archive_root,
+                run_id,
+                start_after,
+            } => {
+                let options = ArchiveOptions {
+                    root,
+                    config_path: config,
+                    archive_root,
+                    run_id,
+                };
+                let result = archive::archive_generation(&options)?;
+                println!("ENGINE GENERATION ARCHIVE VERIFIED");
+                println!("generation: {}", result.generation_id);
+                println!("archive:    {}", result.archive_path.display());
+                println!("files:      {}", result.file_count);
+                println!("bytes:      {}", result.total_bytes);
+                println!("tarball:    {}", result.tarball_path.display());
+                println!("sha256:     {}", result.tarball_sha256);
+                if start_after {
+                    start_fresh_research(&options.root, &options.config_path)?;
+                }
+            }
+            ArchiveGenerationCommand::Verify { archive } => {
+                let verified = archive::verify_archive(&archive)?;
+                println!("ENGINE GENERATION ARCHIVE VERIFIED");
+                println!("generation: {}", verified.generation_id);
+                println!("archive:    {}", verified.archive_path.display());
+                println!("files:      {}", verified.file_count);
+                println!("bytes:      {}", verified.total_bytes);
+                println!("sha256:     {}", verified.tarball_sha256);
+            }
+        },
         Command::Run {
             config,
             dry_run,
@@ -1388,6 +1447,41 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn start_fresh_research(root: &Path, config_path: &Path) -> anyhow::Result<()> {
+    let root = std::fs::canonicalize(root)
+        .with_context(|| format!("failed to resolve repository root {}", root.display()))?;
+    let launcher = root.join("scripts/start_all_research.sh");
+    anyhow::ensure!(
+        launcher.is_file(),
+        "fresh research launcher does not exist: {}",
+        launcher.display()
+    );
+    println!("归档验证完成，正在启动新一轮研究：{}", launcher.display());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let error = std::process::Command::new("bash")
+            .arg(&launcher)
+            .arg("--config")
+            .arg(config_path)
+            .current_dir(&root)
+            .exec();
+        Err(error).with_context(|| format!("failed to execute {}", launcher.display()))
+    }
+    #[cfg(not(unix))]
+    {
+        let status = std::process::Command::new("bash")
+            .arg(&launcher)
+            .arg("--config")
+            .arg(config_path)
+            .current_dir(&root)
+            .status()
+            .with_context(|| format!("failed to execute {}", launcher.display()))?;
+        anyhow::ensure!(status.success(), "fresh research launcher failed");
+        Ok(())
+    }
 }
 
 pub(super) fn validate_liquidity_output_mode(

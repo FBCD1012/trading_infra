@@ -11,6 +11,10 @@ pub(super) struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Command {
+    ArchiveGeneration {
+        #[command(subcommand)]
+        command: ArchiveGenerationCommand,
+    },
     Run {
         #[arg(long, default_value = "config.yaml")]
         config: String,
@@ -316,6 +320,36 @@ pub(super) enum Command {
         execution_allowed_only: bool,
         #[arg(long)]
         output_json: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum ArchiveGenerationCommand {
+    Plan {
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        #[arg(long, default_value = "config.yaml")]
+        config: PathBuf,
+        #[arg(long, default_value = "artifacts/runtime_resets/fresh_research")]
+        archive_root: PathBuf,
+        #[arg(long)]
+        run_id: Option<String>,
+    },
+    Run {
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        #[arg(long, default_value = "config.yaml")]
+        config: PathBuf,
+        #[arg(long, default_value = "artifacts/runtime_resets/fresh_research")]
+        archive_root: PathBuf,
+        #[arg(long)]
+        run_id: Option<String>,
+        #[arg(long)]
+        start_after: bool,
+    },
+    Verify {
+        #[arg(long)]
+        archive: PathBuf,
     },
 }
 

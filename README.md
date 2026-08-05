@@ -720,6 +720,41 @@ microstructure、discovery 和 frozen validation，并持续监督全部子进�
 这个启动入口不会归档、移动、删除、截断或重置任何已有数据。旧数据归档属于独立维护操作，
 不会被启动脚本隐式执行。
 
+底层引擎或数据协议换代时，先预览完整活动代：
+
+```bash
+cargo run --release -- archive-generation plan --run-id <generation>
+```
+
+确认后执行：
+
+```bash
+cargo run --release -- archive-generation run --run-id <generation>
+```
+
+如果需要在验证成功后直接开始新一轮：
+
+```bash
+cargo run --release -- archive-generation run \
+  --run-id <generation> \
+  --start-after
+```
+
+`--start-after` 只存在于 `run`；归档或完整性校验失败时不会启动研究服务。已有归档可以独立复验：
+
+```bash
+cargo run --release -- archive-generation verify \
+  --archive artifacts/runtime_resets/fresh_research/<generation>
+```
+
+归档范围包括结算数据库、正式样本/markout/
+pending/状态/报告，以及当前决策日志、Alpha shadow、盘口深度带、Poly 概率带、流动性
+墙和运行快照；不会移动 `.legacy`、离线回填源、replay 输入和未被当前配置引用的历史
+候选输入。归档保存在
+`artifacts/runtime_resets/fresh_research/<generation>/`，同时保留逐文件 SHA-256
+清单、未压缩原件和重新读取校验后的 `research-generation.tar.gz`。该归档链路已由
+Rust 强类型配置和模块化事务实现，不再依赖 Python。
+
 ## Alpha 治理与复盘工具
 
 新增策略不要只看几笔高光。先用纸面 CSV 做风险报告，再跑治理评估：
