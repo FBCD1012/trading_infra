@@ -99,6 +99,15 @@ impl ProbabilityRuntimeController {
         &self.lifecycle
     }
 
+    pub fn settle(
+        &mut self,
+        settlement_id: impl Into<String>,
+    ) -> anyhow::Result<RuntimeProbabilityUpdate> {
+        let update = self.lifecycle.settle(settlement_id)?;
+        self.candidate_snapshot = None;
+        Ok(RuntimeProbabilityUpdate::Lifecycle(update))
+    }
+
     pub fn observe(
         &mut self,
         input: ProbabilityRuntimeInputV1,
@@ -426,6 +435,28 @@ mod tests {
             restored.lifecycle().formal_signal(),
             controller.lifecycle().formal_signal()
         );
+    }
+
+    #[test]
+    fn settlement_rearms_probability_runtime() {
+        let mut controller = ProbabilityRuntimeController::new(config()).unwrap();
+        controller
+            .observe(runtime_input(1_000, estimate(0.64, 0.24, 0.12, 0.59)))
+            .unwrap();
+
+        let settled = controller.settle("settlement-1").unwrap();
+
+        assert!(matches!(
+            settled,
+            RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::Settled(_))
+        ));
+        let next = controller
+            .observe(runtime_input(700_000, estimate(0.64, 0.24, 0.12, 0.59)))
+            .unwrap();
+        assert!(matches!(
+            next,
+            RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::FormalReleased(_))
+        ));
     }
 
     #[test]

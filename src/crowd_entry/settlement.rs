@@ -13,7 +13,7 @@ use crate::{
     config::{Config, SettlementLane},
     crowd_entry::{
         advice::{EventContractDirection, StructuralAdviceV1},
-        contract::RegisteredContract,
+        contract::{ContractId, RegisteredContract},
         forecast::{ForecastDirection, RegisteredForecast, window_start_ms, window_target_ms},
         horizon::{SIGNAL_RELATIVE_HORIZON_PROTOCOL, SignalHorizonV1},
         monte_carlo::MonteCarloEstimateV1,
@@ -1110,6 +1110,19 @@ impl CrowdEntryMonteCarloSettlementRuntime {
                 Ok(payload)
             })
             .collect()
+    }
+
+    pub fn acknowledged_result(
+        &self,
+        contract_id: &ContractId,
+    ) -> anyhow::Result<Option<StoredSettlementResult>> {
+        let settlement_id =
+            SettlementId::new(SettlementLane::CrowdEntryForecast, contract_id.as_str())?;
+        Ok(self
+            .dispatcher
+            .store()
+            .result(&settlement_id)?
+            .filter(|result| result.acknowledged_at_ms.is_some()))
     }
 }
 
@@ -2546,8 +2559,17 @@ mod tests {
             CrowdEntryMonteCarloSettlementRuntime::open(&database, &csv, &path_csv, &config)
                 .unwrap();
         reopened.dispatch_due(contract.target_ts_ms + 3).unwrap();
+        let acknowledged = reopened
+            .acknowledged_result(&contract.contract_id)
+            .unwrap()
+            .expect("acknowledged result should remain queryable after restart");
 
         assert_eq!(fs::read_to_string(&csv).unwrap().lines().count(), 2);
+        assert_eq!(
+            acknowledged.settlement_id.as_str(),
+            format!("crowd_entry_forecast:{}", contract.contract_id.as_str())
+        );
+        assert!(acknowledged.acknowledged_at_ms.is_some());
         let path_contents = fs::read_to_string(&path_csv).unwrap();
         assert_eq!(
             path_contents.lines().next(),

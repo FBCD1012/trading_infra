@@ -243,6 +243,23 @@ impl SignalLifecycleEngine {
         }
     }
 
+    pub fn settle(&mut self, settlement_id: impl Into<String>) -> anyhow::Result<LifecycleUpdate> {
+        let settlement_id = settlement_id.into();
+        ensure!(
+            !settlement_id.trim().is_empty(),
+            "Crowd Entry settlement ID is empty"
+        );
+        let LifecycleStateV1::FormalFrozen(signal) = self.state.clone() else {
+            anyhow::bail!("no frozen Crowd Entry signal is active");
+        };
+        let settled = SettledSignalV1 {
+            signal_id: signal.signal_id,
+            settlement_id,
+        };
+        self.state = LifecycleStateV1::Settled(settled.clone());
+        Ok(LifecycleUpdate::Settled(settled))
+    }
+
     pub fn observe(
         &mut self,
         observation: ProbabilityObservationV1,
@@ -268,7 +285,7 @@ impl SignalLifecycleEngine {
                     Ok(LifecycleUpdate::None)
                 }
             }
-            LifecycleStateV1::Settled(_) => Ok(LifecycleUpdate::None),
+            LifecycleStateV1::Settled(_) => self.observe_idle(observation),
         }
     }
 
@@ -649,5 +666,32 @@ mod tests {
         let restored = SignalLifecycleEngine::from_state(config(), frozen).unwrap();
 
         assert_eq!(restored.formal_signal(), engine.formal_signal());
+    }
+
+    #[test]
+    fn settled_signal_rearms_on_the_next_observation() {
+        let mut engine = SignalLifecycleEngine::new(config()).unwrap();
+        let LifecycleUpdate::FormalReleased(first) = engine.observe(observation(1_000)).unwrap()
+        else {
+            panic!("expected first formal release");
+        };
+
+        let settlement = engine.settle("settlement-1").unwrap();
+
+        assert_eq!(
+            settlement,
+            LifecycleUpdate::Settled(super::SettledSignalV1 {
+                signal_id: first.signal_id.clone(),
+                settlement_id: "settlement-1".to_owned(),
+            })
+        );
+        assert!(matches!(engine.state(), LifecycleStateV1::Settled(_)));
+
+        let LifecycleUpdate::FormalReleased(second) = engine.observe(observation(700_000)).unwrap()
+        else {
+            panic!("expected a new formal release after settlement");
+        };
+        assert_ne!(second.signal_id, first.signal_id);
+        assert_eq!(second.signal_ts_ms, 700_000);
     }
 }

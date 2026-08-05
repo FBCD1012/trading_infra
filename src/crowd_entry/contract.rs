@@ -17,7 +17,7 @@ use crate::crowd_entry::{
 pub struct ContractId(String);
 
 impl ContractId {
-    fn new(signal_ts_ms: i64, target_ts_ms: i64) -> Self {
+    pub(crate) fn new(signal_ts_ms: i64, target_ts_ms: i64) -> Self {
         Self(format!(
             "crowd-entry-signal-10m:v1:{signal_ts_ms}:{target_ts_ms}"
         ))

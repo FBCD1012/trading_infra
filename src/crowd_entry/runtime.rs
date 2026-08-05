@@ -11,7 +11,7 @@ use crate::{
         conflict_review::{ConflictDecisionConfigV1, OppositeEpisodeConfigV1},
         contract::{
             CandidateEligibilityV1, ContractBook, ContractBookUpdate, ContractCandidate,
-            ContractCandidateBatch, ProbabilityRegistrationV1,
+            ContractCandidateBatch, ContractId, ProbabilityRegistrationV1,
         },
         contract_recorder::{ContractForecastCsvRow, ContractForecastRecorder},
         display::{
@@ -229,15 +229,17 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     let restored_lifecycle = runtime_state_store
         .load()?
         .unwrap_or(LifecycleStateV1::Idle);
-    let probability_controller = ProbabilityRuntimeController::from_state(
+    let mut probability_controller = ProbabilityRuntimeController::from_state(
         probability_runtime_config(&config),
         restored_lifecycle,
     )?;
-    let candidate_events_journal = EventJournal::open(&layout.candidate_events_jsonl)?;
-    let probability_paths_journal = EventJournal::open(&layout.probability_paths_jsonl)?;
-    let formal_signals_journal = EventJournal::open(&layout.formal_signals_jsonl)?;
-    let path_events_journal = EventJournal::open(&layout.path_events_jsonl)?;
-    let settlements_journal = EventJournal::open(&layout.settlements_jsonl)?;
+    let mut probability_journals = ProbabilityRuntimeJournals {
+        candidate_events_journal: EventJournal::open(&layout.candidate_events_jsonl)?,
+        probability_paths_journal: EventJournal::open(&layout.probability_paths_jsonl)?,
+        formal_signals_journal: EventJournal::open(&layout.formal_signals_jsonl)?,
+        path_events_journal: EventJournal::open(&layout.path_events_jsonl)?,
+        settlements_journal: EventJournal::open(&layout.settlements_jsonl)?,
+    };
     let client = CrowdEntryLiquidityClient::new(&liquidity_url)?;
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
@@ -263,6 +265,26 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         &layout.crowd_path_settlements_csv,
         &config,
     )?;
+    let restored_formal_signal = match probability_controller.lifecycle().state() {
+        LifecycleStateV1::FormalFrozen(signal) => Some(signal.clone()),
+        LifecycleStateV1::Idle
+        | LifecycleStateV1::Candidate(_)
+        | LifecycleStateV1::ConflictReview(_)
+        | LifecycleStateV1::DataHold(_)
+        | LifecycleStateV1::Cancelled(_)
+        | LifecycleStateV1::Settled(_) => None,
+    };
+    if let Some(signal) = restored_formal_signal {
+        let contract_id = ContractId::new(signal.signal_ts_ms, signal.target_ts_ms);
+        if let Some(result) = settlement.acknowledged_result(&contract_id)? {
+            record_acknowledged_probability_settlement(
+                &mut probability_controller,
+                &mut probability_journals,
+                &runtime_state_store,
+                result.settlement_id.as_str(),
+            )?;
+        }
+    }
     let pending_payloads = settlement.pending_payloads()?;
     let mut path_display = CrowdPathDisplayBook::default();
     let mut restored_paths = HashMap::new();
@@ -302,13 +324,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         previous_oi: None,
         latest_oi: None,
         probability_controller,
-        probability_journals: ProbabilityRuntimeJournals {
-            candidate_events_journal,
-            probability_paths_journal,
-            formal_signals_journal,
-            path_events_journal,
-            settlements_journal,
-        },
+        probability_journals,
         runtime_state_store,
     };
     state.process_snapshot(bootstrap, Utc::now().timestamp_millis())?;
@@ -478,6 +494,12 @@ impl RuntimeState {
         self.settlement.observe_trades(trades)?;
         let settlement_report = self.settlement.dispatch_due(observed_at_ms)?;
         for stored in settlement_report.acknowledged_results {
+            record_acknowledged_probability_settlement(
+                &mut self.probability_controller,
+                &mut self.probability_journals,
+                &self.runtime_state_store,
+                stored.settlement_id.as_str(),
+            )?;
             let result: CrowdEntryMonteCarloSettlementResult =
                 serde_json::from_value(stored.result_json)
                     .context("invalid acknowledged Crowd Entry Monte Carlo result")?;
@@ -1300,6 +1322,22 @@ fn runtime_update_released_formal_signal(
     }
 }
 
+fn record_acknowledged_probability_settlement(
+    controller: &mut ProbabilityRuntimeController,
+    journals: &mut ProbabilityRuntimeJournals,
+    state_store: &RuntimeStateStore,
+    settlement_id: &str,
+) -> anyhow::Result<RuntimeProbabilityUpdate> {
+    let update = controller.settle(settlement_id)?;
+    record_probability_runtime_update(
+        journals,
+        state_store,
+        controller.lifecycle().state(),
+        &update,
+    )?;
+    Ok(update)
+}
+
 fn record_probability_runtime_update(
     journals: &mut ProbabilityRuntimeJournals,
     state_store: &RuntimeStateStore,
@@ -1394,12 +1432,14 @@ fn append_probability_event(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::{collections::HashMap, fs};
 
     use chrono::{TimeZone, Utc};
 
     use crate::{
+        config::Config,
         crowd_entry::{
+            advice::EventContractDirection,
             contract::{
                 CandidateEligibilityV1, ContractBook, ContractBookUpdate, ContractCandidate,
                 ContractCandidateBatch,
@@ -1408,12 +1448,17 @@ mod tests {
             forecast::{
                 ForecastDirection, ForecastDraft, ForecastId, ZoneBand, ZoneId, ZoneSource,
             },
+            journal::{EventJournal, RuntimeStateStore},
             monte_carlo::{MonteCarloEstimateV1, MonteCarloParameterSnapshotV1},
             monte_carlo_input::{MonteCarloInputObservationV1, build_monte_carlo_input},
             path_display_state::{CrowdPathDisplayBook, PathDisplayObservationV1},
             path_monte_carlo::{CrowdPathCounts, CrowdPathOutcome},
             probability::CrowdProbabilitiesV1,
+            runtime_probability::{ProbabilityRuntimeController, RuntimeProbabilityUpdate},
             settlement::CrowdEntryMonteCarloSettlementPayload,
+            signal_lifecycle::{
+                FormalSignalV1, LifecycleStateV1, LifecycleUpdate, ProbabilityObservationV1,
+            },
             trade_reservoir::TradeReservoir,
         },
         liquidity::domain::types::DepthPressure,
@@ -1422,11 +1467,12 @@ mod tests {
 
     use super::{
         ActiveCrowdContractState, ActiveCrowdContractV1, AvailabilityTransition,
-        ExecutionGradeTransition, WarmupLogGate, accumulate_snapshot_trades,
-        commit_candidate_snapshot, crowd_path_context, observe_availability,
-        observe_execution_grade, observe_stream_cycle, path_display_registration,
-        restore_pending_path_tracking, restored_path_contract, signal_relative_price_geometry,
-        warmup_progress,
+        ExecutionGradeTransition, ProbabilityRuntimeJournals, WarmupLogGate,
+        accumulate_snapshot_trades, commit_candidate_snapshot, crowd_path_context,
+        observe_availability, observe_execution_grade, observe_stream_cycle,
+        path_display_registration, probability_runtime_config,
+        record_acknowledged_probability_settlement, restore_pending_path_tracking,
+        restored_path_contract, signal_relative_price_geometry, warmup_progress,
     };
 
     #[test]
@@ -1468,6 +1514,79 @@ mod tests {
         assert!(state.current().is_some());
         assert!(state.release_if_terminal("contract-a", horizon.target_ts_ms));
         assert!(state.current().is_none());
+    }
+
+    #[test]
+    fn acknowledged_settlement_persists_the_terminal_probability_state() {
+        let root = std::env::temp_dir().join(format!(
+            "crowd-entry-lifecycle-settlement-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let probabilities = ProbabilityObservationV1 {
+            observation_id: "observation-1000".to_owned(),
+            observed_at_ms: 1_000,
+            entry_price: 100_000.0,
+            crowd_probabilities: CrowdProbabilitiesV1::new(0.64, 0.24, 0.12).unwrap(),
+            p_up: 0.59,
+            p_down: 0.41,
+            p_up_conservative: 0.56,
+            p_down_conservative: 0.38,
+            p_up_batch_agreement: 0.90,
+            p_down_batch_agreement: 0.10,
+            market_transmission: true,
+            data_ready: true,
+            structure_valid: true,
+            opposite_event_id: None,
+        };
+        let state = LifecycleStateV1::FormalFrozen(FormalSignalV1 {
+            lifecycle_version: "crowd_entry_signal_lifecycle.v1".to_owned(),
+            signal_id: "formal-1".to_owned(),
+            candidate_id: "candidate-1".to_owned(),
+            crowd_direction: ForecastDirection::Long,
+            recommended_direction: EventContractDirection::Up,
+            signal_ts_ms: 1_000,
+            target_ts_ms: 601_000,
+            entry_price: 100_000.0,
+            probabilities,
+        });
+        let mut controller = ProbabilityRuntimeController::from_state(
+            probability_runtime_config(&Config::default()),
+            state,
+        )
+        .unwrap();
+        let mut journals = ProbabilityRuntimeJournals {
+            candidate_events_journal: EventJournal::open(&root.join("candidate.jsonl")).unwrap(),
+            probability_paths_journal: EventJournal::open(&root.join("paths.jsonl")).unwrap(),
+            formal_signals_journal: EventJournal::open(&root.join("signals.jsonl")).unwrap(),
+            path_events_journal: EventJournal::open(&root.join("path-events.jsonl")).unwrap(),
+            settlements_journal: EventJournal::open(&root.join("settlements.jsonl")).unwrap(),
+        };
+        let state_store = RuntimeStateStore::new(&root.join("runtime-state.json")).unwrap();
+
+        let update = record_acknowledged_probability_settlement(
+            &mut controller,
+            &mut journals,
+            &state_store,
+            "settlement-1",
+        )
+        .unwrap();
+
+        assert!(matches!(
+            update,
+            RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::Settled(_))
+        ));
+        assert!(matches!(
+            state_store.load().unwrap(),
+            Some(LifecycleStateV1::Settled(_))
+        ));
+        assert!(
+            fs::read_to_string(root.join("settlements.jsonl"))
+                .unwrap()
+                .contains("formal_signal_settled")
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
