@@ -82,6 +82,10 @@ fn healthy(now: chrono::DateTime<Utc>) -> LiquidityServiceHealthV1 {
         trade_flow_ready: true,
         depth_pressure_ready: true,
         book_ticker_ready: true,
+        open_interest_observed: false,
+        open_interest_fresh: false,
+        open_interest_age_ms: None,
+        open_interest_last_error: None,
     }
 }
 
@@ -192,6 +196,7 @@ fn snapshot(
                 emitted_at: generated_at,
             },
             recent_agg_trades,
+            open_interest: trading_system::open_interest::OpenInterestSnapshotV1::default(),
             signal_age_ms: Some(20),
             is_execution_grade: true,
         },

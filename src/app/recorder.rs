@@ -19,15 +19,13 @@ use tracing::warn;
 use crate::{
     config::Config,
     exchange::binance_ws::MarketStreamMessage,
+    open_interest::OiRefreshOutcome,
     replay::{ReplayEventEnvelope, ReplayEventType},
     slo::FeedObservation,
     storage::{StorageMaintenance, StorageRetention, rotate_compressed_if_needed},
 };
 
-use super::{
-    csv_writer::{CsvHeaderPolicy, append_csv_row, append_csv_rows},
-    oi::OiRefreshOutcome,
-};
+use super::csv_writer::{CsvHeaderPolicy, append_csv_row, append_csv_rows};
 
 pub(super) struct RuntimeRecorder {
     replay_path: PathBuf,

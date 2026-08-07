@@ -33,4 +33,5 @@ pub struct LiquidityEngineState {
     pub depth_behavior_windows: DepthBehaviorWindowAccumulator,
     pub pinned_signal: Option<PinnedHighSignal>,
     pub latest_book_ticker: Option<BookTickerEvent>,
+    pub open_interest: crate::open_interest::OpenInterestFeedState,
 }

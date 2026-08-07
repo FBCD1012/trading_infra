@@ -57,18 +57,12 @@ use crate::{
         trade_reservoir::{TradeReservoir, TradeReservoirDiagnosticsV1, TradeReservoirSnapshotV1},
         zones::plan_zones,
     },
-    exchange::binance_rest::BinanceRestClient,
     liquidity::service::{
         AggTradeSnapshot, LiquidityApiEventPayloadV1, LiquidityApiEventV1, LiquidityApiSnapshotV1,
     },
+    open_interest::OpenInterestSnapshotV1,
     settlement::SettlementTrade,
-    types::OiPoint,
 };
-
-enum RuntimeMessage {
-    Event(Box<LiquidityApiEventV1>),
-    OpenInterest(OiPoint),
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ActiveCrowdContractV1 {
@@ -329,30 +323,22 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     state.process_snapshot(bootstrap, Utc::now().timestamp_millis())?;
 
     let (sender, mut receiver) = mpsc::unbounded_channel();
-    let event_task = spawn_event_forwarder(client, sender.clone());
-    let oi_task = spawn_oi_poller(config, sender);
+    let event_task = spawn_event_forwarder(client, sender);
 
     loop {
         tokio::select! {
             signal = &mut shutdown => {
                 signal.context("failed to listen for Ctrl-C")?;
                 event_task.abort();
-                oi_task.abort();
                 println!("{}", format_exit_line());
                 return Ok(());
             }
             message = receiver.recv() => {
                 let Some(message) = message else {
                     event_task.abort();
-                    oi_task.abort();
-                    anyhow::bail!("crowd-entry input tasks stopped unexpectedly");
+                    anyhow::bail!("crowd-entry event input stopped unexpectedly");
                 };
-                match message {
-                    RuntimeMessage::Event(event) => {
-                        state.process_event(*event, Utc::now().timestamp_millis())?;
-                    }
-                    RuntimeMessage::OpenInterest(point) => state.update_open_interest(point),
-                }
+                state.process_event(*message, Utc::now().timestamp_millis())?;
             }
         }
     }
@@ -360,7 +346,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
 
 fn spawn_event_forwarder(
     client: CrowdEntryLiquidityClient,
-    sender: mpsc::UnboundedSender<RuntimeMessage>,
+    sender: mpsc::UnboundedSender<Box<LiquidityApiEventV1>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut unavailable = false;
@@ -371,7 +357,7 @@ fn spawn_event_forwarder(
                 .consume_events(|event| {
                     received_event = true;
                     stream_sender
-                        .send(RuntimeMessage::Event(Box::new(event)))
+                        .send(Box::new(event))
                         .map_err(|_| anyhow::anyhow!("crowd-entry runtime receiver closed"))
                 })
                 .await;
@@ -388,45 +374,6 @@ fn spawn_event_forwarder(
                 AvailabilityTransition::Unchanged => {}
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-    })
-}
-
-fn spawn_oi_poller(
-    config: Config,
-    sender: mpsc::UnboundedSender<RuntimeMessage>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let rest = BinanceRestClient::new();
-        let mut degraded = false;
-        let mut interval = tokio::time::interval(Duration::from_secs(
-            config.crowd_entry_forecast.oi_poll_interval_secs.max(1),
-        ));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            interval.tick().await;
-            let fetch = rest.fetch_open_interest_once(&config.futures_pair);
-            match tokio::time::timeout(Duration::from_secs(3), fetch).await {
-                Ok(Ok(point)) => {
-                    if matches!(
-                        observe_availability(&mut degraded, true),
-                        AvailabilityTransition::Recovered
-                    ) {
-                        println!("[恢复] 持仓量数据已恢复");
-                    }
-                    if sender.send(RuntimeMessage::OpenInterest(point)).is_err() {
-                        return;
-                    }
-                }
-                Ok(Err(_)) | Err(_) => {
-                    if matches!(
-                        observe_availability(&mut degraded, false),
-                        AvailabilityTransition::Degraded
-                    ) {
-                        eprintln!("[降级] 持仓量数据不可用 · 本轮忽略 OI");
-                    }
-                }
-            }
         }
     })
 }
@@ -452,25 +399,37 @@ impl RuntimeState {
         Ok(())
     }
 
-    fn update_open_interest(&mut self, point: OiPoint) {
-        if self
-            .latest_oi
-            .is_some_and(|latest| point.ts <= latest.observed_at_ms)
-        {
-            return;
-        }
-        self.previous_oi = self.latest_oi;
-        self.latest_oi = Some(OpenInterestObservation {
-            value: point.open_interest,
-            observed_at_ms: point.ts,
-        });
+    fn update_open_interest(&mut self, snapshot: &OpenInterestSnapshotV1) {
+        update_open_interest_history(&mut self.previous_oi, &mut self.latest_oi, snapshot);
     }
+}
 
+fn update_open_interest_history(
+    previous: &mut Option<OpenInterestObservation>,
+    latest: &mut Option<OpenInterestObservation>,
+    snapshot: &OpenInterestSnapshotV1,
+) {
+    let (Some(value), Some(observed_at)) = (snapshot.value, snapshot.observed_at) else {
+        return;
+    };
+    let observed_at_ms = observed_at.timestamp_millis();
+    if latest.is_some_and(|latest| observed_at_ms <= latest.observed_at_ms) {
+        return;
+    }
+    *previous = *latest;
+    *latest = Some(OpenInterestObservation {
+        value,
+        observed_at_ms,
+    });
+}
+
+impl RuntimeState {
     fn process_snapshot(
         &mut self,
         snapshot: LiquidityApiSnapshotV1,
         observed_at_ms: i64,
     ) -> anyhow::Result<()> {
+        self.update_open_interest(&snapshot.snapshot.open_interest);
         let reservoir_snapshot = accumulate_snapshot_trades(
             &mut self.trade_reservoir,
             observed_at_ms,
@@ -1525,8 +1484,42 @@ mod tests {
         path_display_registration, probability_observation_identity, probability_runtime_config,
         record_acknowledged_probability_settlement, restore_pending_path_tracking,
         restored_formal_contract_ids, restored_path_contract, signal_relative_price_geometry,
-        warmup_progress,
+        update_open_interest_history, warmup_progress,
     };
+
+    #[test]
+    fn shared_snapshot_advances_local_oi_history_once_per_new_point() {
+        let first_at = Utc.timestamp_millis_opt(1_800_000).single().unwrap();
+        let second_at = Utc.timestamp_millis_opt(1_805_000).single().unwrap();
+        let mut previous = None;
+        let mut latest = None;
+
+        update_open_interest_history(
+            &mut previous,
+            &mut latest,
+            &crate::open_interest::OpenInterestSnapshotV1 {
+                value: Some(10_000.0),
+                observed_at: Some(first_at),
+                age_ms: Some(500),
+                fresh: true,
+                last_error: None,
+            },
+        );
+        update_open_interest_history(
+            &mut previous,
+            &mut latest,
+            &crate::open_interest::OpenInterestSnapshotV1 {
+                value: Some(10_050.0),
+                observed_at: Some(second_at),
+                age_ms: Some(500),
+                fresh: true,
+                last_error: None,
+            },
+        );
+
+        assert_eq!(previous.unwrap().value, 10_000.0);
+        assert_eq!(latest.unwrap().value, 10_050.0);
+    }
 
     #[test]
     fn first_signal_arms_one_active_crowd_contract() {

@@ -141,6 +141,8 @@ pub struct LiquiditySnapshotPayloadV1 {
     pub market_clock: MarketClockSnapshot,
     #[serde(default)]
     pub recent_agg_trades: Vec<AggTradeSnapshot>,
+    #[serde(default)]
+    pub open_interest: crate::open_interest::OpenInterestSnapshotV1,
     pub signal_age_ms: Option<i64>,
     pub is_execution_grade: bool,
 }

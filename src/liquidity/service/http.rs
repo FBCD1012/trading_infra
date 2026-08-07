@@ -177,6 +177,7 @@ mod tests {
             is_execution_grade: false,
             book_ticker: None,
             recent_agg_trades: Vec::new(),
+            open_interest: crate::open_interest::OpenInterestSnapshotV1::default(),
         }
     }
 

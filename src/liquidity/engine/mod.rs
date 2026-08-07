@@ -58,6 +58,9 @@ use crate::{
         tape_recorder::{DepthTapeRecorder, DepthTapeRecorderConfig},
         wall_state::WallStateStore,
     },
+    open_interest::{
+        OiRefreshOutcome, oi_refresh_retry_delays, oi_refresh_timeout, spawn_open_interest_refresh,
+    },
 };
 use state::LiquidityEngineState;
 
@@ -110,6 +113,7 @@ pub struct LiquidityEngineSnapshot {
     pub is_execution_grade: bool,
     pub book_ticker: Option<BookTickerSnapshot>,
     pub recent_agg_trades: Vec<AggTradeSnapshot>,
+    pub open_interest: crate::open_interest::OpenInterestSnapshotV1,
 }
 
 pub struct LiquidityWatchHandle {
@@ -268,6 +272,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
     let (agg_trade_rest_tx, mut agg_trade_rest_rx) = mpsc::channel::<AggTradeRestFallbackResult>(8);
     let (book_ticker_rest_tx, mut book_ticker_rest_rx) =
         mpsc::channel::<BookTickerRestFallbackResult>(8);
+    let (oi_refresh_tx, mut oi_refresh_rx) = mpsc::channel::<OiRefreshOutcome>(1);
 
     let urls = build_liquidity_stream_urls(&config);
 
@@ -357,6 +362,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
         ),
         pinned_signal: None,
         latest_book_ticker: None,
+        open_interest: crate::open_interest::OpenInterestFeedState::default(),
     };
     state.needs_orderbook_resync = state.orderbook.is_none();
 
@@ -386,6 +392,11 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
         let mut book_ticker_rest_failures: u32 = 0;
         let mut agg_trade_rest_retry_delay = REST_FALLBACK_MIN_INTERVAL;
         let mut book_ticker_rest_retry_delay = REST_FALLBACK_MIN_INTERVAL;
+        let mut oi_refresh_tick = time::interval(Duration::from_secs(
+            driver_config.oi.refresh_interval_secs.max(1),
+        ));
+        oi_refresh_tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+        let mut oi_refresh_in_flight = false;
 
         loop {
             tokio::select! {
@@ -393,6 +404,41 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
                     if changed.is_err() || *shutdown_rx.borrow() {
                         break;
                     }
+                }
+                _ = oi_refresh_tick.tick() => {
+                    if !oi_refresh_in_flight {
+                        oi_refresh_in_flight = true;
+                        spawn_open_interest_refresh(
+                            rest.clone(),
+                            driver_config.futures_pair.clone(),
+                            oi_refresh_timeout(&driver_config),
+                            oi_refresh_retry_delays(&driver_config),
+                            oi_refresh_tx.clone(),
+                        );
+                    }
+                }
+                Some(outcome) = oi_refresh_rx.recv() => {
+                    oi_refresh_in_flight = false;
+                    let attempts = outcome.attempts;
+                    let error = outcome.error.clone();
+                    let recovered = outcome.point.is_some() && attempts > 1;
+                    state.open_interest.apply(outcome);
+                    if recovered {
+                        debug!(attempts, "shared open interest refresh recovered");
+                    } else if let Some(error) = error {
+                        warn!(attempts, "shared open interest refresh failed; retaining last good point: {error}");
+                    }
+                    let next_snapshot = build_engine_snapshot(
+                        &driver_config,
+                        refresh_ms,
+                        &mut state,
+                    );
+                    emit_engine_snapshot(
+                        &snapshot_tx,
+                        &event_tx_driver,
+                        &mut previous_snapshot,
+                        next_snapshot,
+                    );
                 }
                 Some(seed) = futures_seed_rx.recv() => {
                     merge_closed_candle_seed(&mut state.futures_1m, seed);
@@ -1015,6 +1061,7 @@ impl LiquidityEngineSnapshot {
                 latency: self.latency.clone(),
                 market_clock: self.market_clock.clone(),
                 recent_agg_trades: self.recent_agg_trades.clone(),
+                open_interest: self.open_interest.clone(),
                 signal_age_ms: self.signal_age_ms,
                 is_execution_grade: self.is_execution_grade,
             },

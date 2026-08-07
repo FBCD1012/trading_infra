@@ -686,6 +686,7 @@ mod tests {
                     emitted_at: now,
                 },
                 recent_agg_trades: Vec::new(),
+                open_interest: crate::open_interest::OpenInterestSnapshotV1::default(),
                 signal_age_ms: Some(20),
                 is_execution_grade: execution_grade,
             },
