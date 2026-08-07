@@ -2,6 +2,7 @@
 /output/
 /tmp/
 /.cache
+/.worktrees/
 /logs
 /artifacts/daily_reports/
 /artifacts/research_runtime/
