@@ -66,6 +66,9 @@ POLY_TWO_LEG_REPORT_ENABLED="${POLY_TWO_LEG_REPORT_ENABLED:-$(config_section_val
 POLY_TWO_LEG_MARKOUT_CSV="${POLY_TWO_LEG_MARKOUT_CSV:-$(config_section_value poly_two_leg_research markouts_path logs/poly_two_leg_markouts_v4.csv)}"
 configured_poly_two_leg_template="$(config_section_value research_outputs poly_two_leg_report_template artifacts/research_runs/poly_two_leg_report_{timestamp}.json.gz)"
 POLY_TWO_LEG_REPORT_TEMPLATE="${POLY_TWO_LEG_REPORT_TEMPLATE:-$configured_poly_two_leg_template}"
+DAILY_REPORT_DIR="${DAILY_REPORT_DIR:-$(config_section_value daily_report artifacts_dir artifacts/daily_reports)}"
+RISK_REPORT_DIR="${RISK_REPORT_DIR:-$(config_section_value risk_reporting artifacts_dir artifacts/risk_reports)}"
+REPORT_FAILURE_DIR="${REPORT_FAILURE_DIR:-${OUTPUT_DIR}/report_failures}"
 REPORT_BASENAME="$(basename "$FORWARD_REPORT_TEMPLATE")"
 REPORT_PREFIX="${REPORT_BASENAME%%\{window_start\}*}"
 if [[ "$REPORT_PREFIX" == "$REPORT_BASENAME" ]]; then
@@ -608,6 +611,88 @@ write_poly_two_leg_report() {
     --output-json "$poly_output_json" || return 1
 }
 
+report_failure_path() {
+  local stage="$1"
+  printf '%s/%s_%s_%s.error\n' \
+    "$REPORT_FAILURE_DIR" "$window_start_epoch" "$window_end_epoch" "$stage"
+}
+
+record_report_failure() {
+  local stage="$1"
+  local exit_status
+  local stderr_path
+  local reason=""
+  if (($# >= 3)); then
+    exit_status="$2"
+    stderr_path="$3"
+    shift 3
+  else
+    exit_status="unknown"
+    stderr_path=""
+    reason="${2:-report failed}"
+    shift "$#"
+  fi
+  mkdir -p "$REPORT_FAILURE_DIR" || return 0
+  local failure_path
+  failure_path="$(report_failure_path "$stage")"
+  {
+    printf 'failed_at=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    printf 'stage=%s\n' "$stage"
+    printf 'window_start=%s\nwindow_end=%s\n' "$window_start_epoch" "$window_end_epoch"
+    printf 'exit_status=%s\n' "$exit_status"
+    if [[ -n "$reason" ]]; then
+      printf 'reason=%s\n' "$reason"
+    fi
+    if (($# > 0)); then
+      printf 'command='
+      printf '%q ' "$@"
+      printf '\n'
+    fi
+    printf 'stderr:\n'
+    if [[ -f "$stderr_path" ]]; then
+      sed -n '1,200p' "$stderr_path"
+    fi
+  } >"$failure_path" || true
+  echo "[report][failure] stage=${stage} exit=${exit_status} file=${failure_path}" >&2
+}
+
+run_runtime_report() {
+  local stage="$1"
+  shift
+  local failure_path
+  local stderr_path
+  local status
+  mkdir -p "$REPORT_FAILURE_DIR" || return 1
+  failure_path="$(report_failure_path "$stage")"
+  stderr_path="${REPORT_FAILURE_DIR}/.${window_start_epoch}_${window_end_epoch}_${stage}.$$.stderr"
+  if "$@" 2>"$stderr_path"; then
+    rm -f "$failure_path" "$stderr_path"
+    return 0
+  else
+    status=$?
+  fi
+  record_report_failure "$stage" "$status" "$stderr_path" "$@"
+  rm -f "$stderr_path"
+  return "$status"
+}
+
+write_runtime_reports() {
+  local daily_status=0
+  local risk_status=0
+  local daily_output
+  local risk_output
+  mkdir -p "$DAILY_REPORT_DIR" "$RISK_REPORT_DIR" || return 1
+  daily_output="${DAILY_REPORT_DIR}/${window_start_epoch}_${window_end_epoch}.json"
+  risk_output="${RISK_REPORT_DIR}/${window_start_epoch}_${window_end_epoch}.txt"
+  run_runtime_report "daily-report" \
+    cargo run --quiet -- daily-report --config "$CONFIG_PATH" --output "$daily_output" \
+    || daily_status=$?
+  run_runtime_report "risk-report" \
+    cargo run --quiet -- risk-report --config "$CONFIG_PATH" --output "$risk_output" \
+    || risk_status=$?
+  ((daily_status == 0 && risk_status == 0))
+}
+
 update_cross_market_fusion_state() {
   local governance_output_json="$1"
   local finalized_at_epoch="$2"
@@ -701,6 +786,19 @@ run_report_job() {
     echo "[edge][done] wrote ${output_json}.gz"
   else
     echo "[edge][warn] report/storage failure; watcher continues" >&2
+    record_report_failure "microstructure-edge" "report_or_storage_failure"
+    core_failed=1
+  fi
+
+  alpha_output_json="${ALPHA_REPORT_TEMPLATE//\{window_start\}/$window_start_epoch}"
+  alpha_output_json="${alpha_output_json//\{window_end\}/$window_end_epoch}"
+  if write_alpha_context_edge_report "$alpha_output_json" "$finalized_at_epoch"; then
+    if [[ -f "${alpha_output_json}.gz" ]]; then
+      echo "[alpha-edge][done] wrote ${alpha_output_json}.gz"
+    fi
+  else
+    echo "[alpha-edge][warn] report/storage failure; watcher continues" >&2
+    record_report_failure "alpha-context-edge" "report_or_storage_failure"
     core_failed=1
   fi
 
@@ -721,6 +819,7 @@ run_report_job() {
       echo "[tmp-candidate][done] wrote ${candidate_output_json}.gz | Paper/Live=unchanged"
     else
       echo "[tmp-candidate][warn] candidate mining/report/storage failure; discovery watcher continues" >&2
+      record_report_failure "ten-minute-candidate" "report_or_storage_failure"
       core_failed=1
     fi
   fi
@@ -731,6 +830,7 @@ run_report_job() {
       echo "[freeze][done] wrote ${frozen_output_json}.gz | Paper/Live=unchanged"
     else
       echo "[freeze][warn] validation/report/storage failure; discovery watcher continues" >&2
+      record_report_failure "microstructure-freeze" "report_or_storage_failure"
       core_failed=1
     fi
   fi
@@ -742,6 +842,7 @@ run_report_job() {
       echo "[poly-two-leg][done] wrote ${poly_output_json} | Paper/Live=unchanged"
     else
       echo "[poly-two-leg][warn] report/storage failure; discovery watcher continues" >&2
+      record_report_failure "poly-two-leg" "report_or_storage_failure"
       core_failed=1
     fi
     governance_output_json="${poly_output_json%.json.gz}_governance.json"
@@ -750,8 +851,13 @@ run_report_job() {
       echo "[poly-two-leg][governance] updated | Paper/Live=unchanged"
     else
       echo "[poly-two-leg][warn] governance update failed; discovery watcher continues" >&2
+      record_report_failure "cross-market-fusion" "governance_update_failure"
       core_failed=1
     fi
+  fi
+
+  if ! write_runtime_reports; then
+    echo "[ops-report][warn] daily/risk report generation failed; core research continues" >&2
   fi
 
   asof_output_json="${ASOF_REPORT_TEMPLATE//\{window_start\}/$window_start_epoch}"

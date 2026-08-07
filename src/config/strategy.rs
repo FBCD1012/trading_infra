@@ -200,6 +200,8 @@ pub struct LiquidityConfig {
     pub book_ticker_ws_idle_timeout_ms: u64,
     #[serde(default = "default_agg_trade_ws_idle_timeout_ms")]
     pub agg_trade_ws_idle_timeout_ms: u64,
+    #[serde(default = "default_liquidation_ws_idle_timeout_ms")]
+    pub liquidation_ws_idle_timeout_ms: u64,
     #[serde(default = "default_agg_trade_rest_fallback_timeout_ms")]
     pub agg_trade_rest_fallback_timeout_ms: u64,
     #[serde(default = "default_book_ticker_rest_fallback_timeout_ms")]
@@ -263,6 +265,10 @@ pub(super) fn default_agg_trade_rest_fallback_timeout_ms() -> u64 {
 
 pub(super) fn default_agg_trade_ws_idle_timeout_ms() -> u64 {
     30_000
+}
+
+pub(super) fn default_liquidation_ws_idle_timeout_ms() -> u64 {
+    600_000
 }
 
 pub(super) fn default_depth_ws_idle_timeout_ms() -> u64 {

@@ -4,7 +4,9 @@ use std::{
 };
 
 use anyhow::{Context, ensure};
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+};
 use serde::{Deserialize, Serialize};
 
 use super::SettlementShadowComparison;
@@ -73,7 +75,17 @@ pub(super) struct SettlementHealthCounts {
     pub overdue: u64,
     pub retryable_error: u64,
     pub quarantined: u64,
-    pub unacknowledged: u64,
+    pub unacknowledged: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SettlementCleanupStats {
+    pub tasks_deleted: u64,
+    pub shadow_comparisons_deleted: u64,
+    pub more_remaining: bool,
+    pub skipped_missing_indexes: bool,
+    pub checkpoint_attempted: bool,
+    pub skipped_busy: bool,
 }
 
 pub struct SqliteSettlementStore {
@@ -119,13 +131,109 @@ impl SqliteSettlementStore {
             .connection
             .pragma_query_value(None, "foreign_keys", |row| row.get::<_, i64>(0))?
             == 1;
-        let quick_check = self
-            .connection
-            .pragma_query_value(None, "quick_check", |row| row.get(0))?;
         Ok(SettlementStoreDiagnostics {
             journal_mode,
             foreign_keys,
-            quick_check,
+            quick_check: "deferred".to_string(),
+        })
+    }
+
+    pub fn integrity_check(&self) -> anyhow::Result<String> {
+        let quick_check: String = self
+            .connection
+            .pragma_query_value(None, "quick_check", |row| row.get(0))
+            .context("failed to run settlement database quick_check")?;
+        ensure!(
+            quick_check.eq_ignore_ascii_case("ok"),
+            "settlement database quick_check failed: {quick_check}"
+        );
+        Ok(quick_check)
+    }
+
+    /// Remove only terminal, acknowledged settlement history older than the
+    /// supplied cutoff. The caller runs this from a background maintenance
+    /// connection so the live settlement connection never waits on cleanup.
+    pub fn cleanup_acknowledged_before(
+        &mut self,
+        cutoff_ms: i64,
+        batch_size: u64,
+    ) -> anyhow::Result<SettlementCleanupStats> {
+        ensure!(
+            cutoff_ms >= 0,
+            "settlement cleanup cutoff must be non-negative"
+        );
+        ensure!(batch_size > 0, "settlement cleanup batch must be positive");
+        let retention_index_count: u64 = self.connection.query_row(
+            "SELECT COUNT(*)
+             FROM sqlite_master
+             WHERE type = 'index'
+               AND name IN (
+                   'settlement_results_acknowledged_at',
+                   'settlement_shadow_compared_at'
+               )",
+            [],
+            |row| row.get(0),
+        )?;
+        if retention_index_count != 2 {
+            return Ok(SettlementCleanupStats {
+                skipped_missing_indexes: true,
+                ..SettlementCleanupStats::default()
+            });
+        }
+        let batch_size =
+            i64::try_from(batch_size).context("settlement cleanup batch is too large")?;
+        let transaction = match self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+        {
+            Ok(transaction) => transaction,
+            Err(error) if is_busy_error(&error) => {
+                return Ok(SettlementCleanupStats {
+                    skipped_busy: true,
+                    ..SettlementCleanupStats::default()
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let shadow_comparisons_deleted = transaction.execute(
+            "DELETE FROM settlement_shadow_comparisons
+             WHERE comparison_id IN (
+                 SELECT comparison_id
+                 FROM settlement_shadow_comparisons
+                 WHERE compared_at_ms < ?1
+                 ORDER BY compared_at_ms, comparison_id
+                 LIMIT ?2
+             )",
+            params![cutoff_ms, batch_size],
+        )? as u64;
+        let tasks_deleted = transaction.execute(
+            "DELETE FROM settlement_tasks
+             WHERE settlement_id IN (
+                   SELECT results.settlement_id
+                   FROM settlement_results AS results
+                   JOIN settlement_tasks AS tasks
+                     ON tasks.settlement_id = results.settlement_id
+                   WHERE tasks.state = 'acknowledged'
+                     AND results.acknowledged_at_ms IS NOT NULL
+                     AND results.acknowledged_at_ms < ?1
+                   ORDER BY results.acknowledged_at_ms, results.settlement_id
+                   LIMIT ?2
+               )",
+            params![cutoff_ms, batch_size],
+        )? as u64;
+        transaction.commit()?;
+        let checkpoint_attempted = self
+            .connection
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))
+            .is_ok();
+        let batch_size = batch_size as u64;
+        Ok(SettlementCleanupStats {
+            tasks_deleted,
+            shadow_comparisons_deleted,
+            more_remaining: tasks_deleted == batch_size || shadow_comparisons_deleted == batch_size,
+            skipped_missing_indexes: false,
+            checkpoint_attempted,
+            skipped_busy: false,
         })
     }
 
@@ -349,15 +457,28 @@ impl SqliteSettlementStore {
             [],
             |row| row.get(0),
         )?;
-        let unacknowledged = self.connection.query_row(
-            "
-            SELECT COUNT(*)
-            FROM settlement_results
-            WHERE acknowledged_at_ms IS NULL
-            ",
+        let has_unacknowledged_index: bool = self.connection.query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM sqlite_master
+                 WHERE type = 'index'
+                   AND name = 'settlement_results_unacknowledged'
+             )",
             [],
             |row| row.get(0),
         )?;
+        let unacknowledged = if has_unacknowledged_index {
+            Some(self.connection.query_row(
+                "
+                SELECT COUNT(*)
+                FROM settlement_results
+                WHERE acknowledged_at_ms IS NULL
+                ",
+                [],
+                |row| row.get(0),
+            )?)
+        } else {
+            None
+        };
         Ok(SettlementHealthCounts {
             pending,
             overdue,
@@ -1121,4 +1242,12 @@ fn parse_sql<T>(
             )),
         )
     })
+}
+
+fn is_busy_error(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(code, _)
+            if matches!(code.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+    )
 }

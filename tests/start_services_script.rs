@@ -408,6 +408,30 @@ fn clean_research_launcher_composes_one_service_panel_dashboard() {
 }
 
 #[test]
+fn clean_research_launcher_builds_once_and_reuses_one_binary() {
+    let clean = fs::read_to_string("scripts/start_clean_research.sh")
+        .expect("clean research launcher should exist");
+    let services =
+        fs::read_to_string("scripts/start_services.sh").expect("service launcher should exist");
+
+    assert!(clean.contains("SHARED_BIN_PATH"));
+    assert!(clean.contains("cargo build"));
+    assert!(clean.contains("TRADING_SYSTEM_BIN_PATH=\"$SHARED_BIN_PATH\""));
+    let shared_build = clean.find("cargo build").expect("shared build");
+    let services_start = clean
+        .find("bash scripts/start_services.sh")
+        .expect("services start");
+    let poly_start = clean
+        .find("bash scripts/start_polymarket_probability.sh")
+        .expect("Polymarket start");
+    assert!(shared_build < services_start);
+    assert!(shared_build < poly_start);
+
+    assert!(services.contains("TRADING_SYSTEM_BIN_PATH"));
+    assert!(services.contains("复用已构建 trading_system"));
+}
+
+#[test]
 fn research_session_script_has_reuse_and_cleanup_controls() {
     let status = Command::new("bash")
         .args(["-n", "scripts/start_research_session.sh"])
@@ -466,6 +490,64 @@ fn all_strategy_research_launcher_uses_one_window_finalizer() {
 }
 
 #[test]
+fn all_strategy_research_launcher_refuses_a_second_live_session() {
+    let script = fs::read_to_string("scripts/start_all_strategy_research.sh")
+        .expect("all-strategy launcher should exist");
+    assert!(script.contains("source scripts/lib/single_instance.sh"));
+    assert!(script.contains("ALL_STRATEGY_LOCK_DIR"));
+    assert!(script.contains("acquire_single_instance_lock"));
+    assert!(script.contains("release_single_instance_lock"));
+
+    let root = std::env::temp_dir().join(format!(
+        "trading-system-all-strategy-lock-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("temporary lock root");
+    let lock_dir = root.join("all-strategy.lock");
+    let probe = format!(
+        r#"source scripts/lib/single_instance.sh
+mkdir -p "{lock}"
+printf '%s\n' "$$" > "{lock}/pid"
+if acquire_single_instance_lock "{lock}" bash; then
+  exit 9
+else
+  status=$?
+fi
+[[ "$status" == "2" ]]
+[[ "$(cat "{lock}/pid")" == "$$" ]]
+"#,
+        lock = lock_dir.display()
+    );
+    let status = Command::new("bash")
+        .args(["-c", &probe])
+        .status()
+        .expect("single-instance probe should run");
+    assert!(status.success(), "a live owner must keep the lock");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn all_strategy_research_builds_before_starting_health_supervision() {
+    let script = fs::read_to_string("scripts/start_all_strategy_research.sh")
+        .expect("all-strategy launcher should exist");
+    let build = script.find("cargo build --release --quiet").expect("build");
+    let supervisor = script
+        .find("bash scripts/start_research_supervised.sh")
+        .expect("supervisor start");
+    assert!(
+        build < supervisor,
+        "build must finish before health polling"
+    );
+    assert!(script.contains("TRADING_SYSTEM_BIN_PATH=\"$SHARED_BIN_PATH\""));
+
+    let clean = fs::read_to_string("scripts/start_clean_research.sh")
+        .expect("clean research launcher should exist");
+    assert!(clean.contains("if [[ -n \"${TRADING_SYSTEM_BIN_PATH:-}\" ]]"));
+    assert!(clean.contains("复用上层已构建 trading_system"));
+}
+
+#[test]
 fn runtime_launchers_own_ctrl_c_directly_without_a_signal_proxy() {
     let public_launchers = [
         "scripts/start_all_research.sh",
@@ -519,6 +601,31 @@ fn runtime_launchers_own_ctrl_c_directly_without_a_signal_proxy() {
     assert!(all_strategy.contains("request_process_stop \"$SUPERVISOR_PID\""));
     assert!(all_strategy.contains("wait_for_processes_stop"));
     assert!(all_strategy.contains("force_and_reap_process \"$SUPERVISOR_PID\""));
+}
+
+#[test]
+fn repeated_ctrl_c_forces_remaining_runtime_children_to_exit() {
+    let helper = fs::read_to_string("scripts/lib/process_tree.sh")
+        .expect("process cleanup helper should exist");
+    assert!(helper.contains("arm_force_cleanup_on_second_signal()"));
+    assert!(helper.contains("force_process_cleanup_now()"));
+    assert!(helper.contains("stop_process_tree \"$pid\" 0"));
+
+    for path in [
+        "scripts/start_all_strategy_research.sh",
+        "scripts/start_research_supervised.sh",
+        "scripts/start_clean_research.sh",
+        "scripts/start_services.sh",
+    ] {
+        let script = fs::read_to_string(path).expect("runtime launcher should exist");
+        let begin = script
+            .find("begin_process_cleanup")
+            .expect("graceful cleanup should begin");
+        let arm = script
+            .find("arm_force_cleanup_on_second_signal")
+            .expect("second signal should be armed");
+        assert!(begin < arm, "{path} must arm force-exit during cleanup");
+    }
 }
 
 #[test]
@@ -784,6 +891,9 @@ fn start_services_script_exposes_settlement_control_plane() {
         );
     }
     assert!(script.contains("settlement-trace --id"));
+    assert!(script.contains("settlement-check"));
+    assert!(script.contains("quick_check = \"deferred\""));
+    assert!(!script.contains("connection.execute(\"pragma quick_check\")"));
 }
 
 #[test]
@@ -1074,6 +1184,132 @@ fn microstructure_edge_watcher_runs_asof_as_single_instance_background_work() {
         core_governance < asof,
         "core ten-minute governance must be persisted before as-of starts"
     );
+}
+
+#[test]
+fn microstructure_edge_watcher_persists_ops_report_failures_and_runs_daily_risk_reports() {
+    let script =
+        fs::read_to_string("scripts/watch_microstructure_edge.sh").expect("watcher script");
+
+    assert!(script.contains("record_report_failure()"));
+    assert!(script.contains("write_runtime_reports()"));
+    assert!(script.contains("daily-report --config"));
+    assert!(script.contains("risk-report --config"));
+    assert!(script.contains("report_failures"));
+}
+
+#[test]
+fn microstructure_edge_watcher_executes_reports_with_explicit_outputs_and_error_capture() {
+    let root = std::env::temp_dir().join(format!(
+        "trading-system-runtime-reports-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let bin_dir = root.join("bin");
+    let daily_dir = root.join("daily");
+    let risk_dir = root.join("risk");
+    let failure_dir = root.join("failures");
+    let argv_log = root.join("argv.log");
+    fs::create_dir_all(&bin_dir).expect("create fake bin directory");
+    let fake_cargo = bin_dir.join("cargo");
+    fs::write(
+        &fake_cargo,
+        r#"#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FAKE_ARGV_LOG"
+stage=""
+output=""
+previous=""
+for arg in "$@"; do
+  if [[ "$previous" == "--output" ]]; then output="$arg"; fi
+  if [[ "$arg" == "daily-report" || "$arg" == "risk-report" ]]; then stage="$arg"; fi
+  previous="$arg"
+done
+if [[ "$stage" == "${FAKE_FAIL_STAGE:-}" ]]; then
+  printf 'injected %s stderr\n' "$stage" >&2
+  exit 17
+fi
+if [[ -n "$output" ]]; then
+  mkdir -p "$(dirname "$output")"
+  printf '{"stage":"%s"}\n' "$stage" >"$output"
+fi
+"#,
+    )
+    .expect("write fake cargo");
+    let mut permissions = fs::metadata(&fake_cargo).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&fake_cargo, permissions).unwrap();
+
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let run = |fail_stage: &str| {
+        Command::new("bash")
+            .args([
+                "-c",
+                "export WATCHER_LIBRARY_ONLY=1; source scripts/watch_microstructure_edge.sh; write_runtime_reports",
+            ])
+            .env("PATH", &path)
+            .env("NO_COLOR", "1")
+            .env("FAKE_ARGV_LOG", &argv_log)
+            .env("FAKE_FAIL_STAGE", fail_stage)
+            .env("DAILY_REPORT_DIR", &daily_dir)
+            .env("RISK_REPORT_DIR", &risk_dir)
+            .env("REPORT_FAILURE_DIR", &failure_dir)
+            .output()
+            .expect("runtime report helper should execute")
+    };
+
+    let failed = run("risk-report");
+    assert!(!failed.status.success());
+    let argv = fs::read_to_string(&argv_log).expect("read recorded report argv");
+    assert!(argv.contains("daily-report --config config.yaml --output"));
+    assert!(argv.contains("risk-report --config config.yaml --output"));
+    assert!(fs::read_dir(&daily_dir).unwrap().next().is_some());
+    let failure_path = failure_dir.join("0_0_risk-report.error");
+    let failure = fs::read_to_string(&failure_path).expect("risk failure artifact");
+    assert!(failure.contains("exit_status=17"));
+    assert!(failure.contains("injected risk-report stderr"));
+
+    let recovered = run("");
+    assert!(recovered.status.success());
+    assert!(
+        !failure_path.exists(),
+        "successful rerun clears stale failure"
+    );
+    assert!(fs::read_dir(&risk_dir).unwrap().next().is_some());
+
+    fs::remove_dir_all(root).expect("remove runtime report fixture");
+}
+
+#[test]
+fn microstructure_edge_watcher_keeps_legacy_failure_call_compatible() {
+    let root = std::env::temp_dir().join(format!(
+        "trading-system-legacy-report-failure-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            "export WATCHER_LIBRARY_ONLY=1; source scripts/watch_microstructure_edge.sh; record_report_failure microstructure-edge report_or_storage_failure",
+        ])
+        .env("NO_COLOR", "1")
+        .env("REPORT_FAILURE_DIR", &root)
+        .output()
+        .expect("legacy failure helper should execute");
+
+    assert!(
+        output.status.success(),
+        "legacy failure helper broke: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let failure = fs::read_to_string(root.join("0_0_microstructure-edge.error"))
+        .expect("legacy failure artifact");
+    assert!(failure.contains("reason=report_or_storage_failure"));
+
+    fs::remove_dir_all(root).expect("remove legacy report failure fixture");
 }
 
 #[test]

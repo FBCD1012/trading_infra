@@ -392,7 +392,7 @@ fn quiet_startup_brief_is_four_compact_semantically_colored_lines() {
     for label in ["[RUNTIME]", "[SETTLEMENT]", "[STRATEGY]", "[MARKET]"] {
         assert!(styled.contains(&format!("\u{1b}[38;5;40m{label}\u{1b}[38;5;65m")));
     }
-    for healthy in ["LIQUIDITY LINKED", "WAL/OK", "LIVE ", "STREAMS ARMED"] {
+    for healthy in ["LIQUIDITY LINKED", "WAL/DEFERRED", "LIVE ", "STREAMS ARMED"] {
         assert!(styled.contains(&format!("\u{1b}[1;38;5;48m{healthy}\u{1b}[38;5;65m")));
     }
     for white in ["\u{1b}[37m", "\u{1b}[97m", "\u{1b}[38;5;15m"] {

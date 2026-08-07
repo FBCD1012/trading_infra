@@ -22,6 +22,7 @@ use super::{
         OiRefreshOutcome, format_oi_age, oi_refresh_retry_delays, oi_refresh_timeout,
         spawn_open_interest_refresh,
     },
+    seed_recovery::{SeedRecoveryUpdate, spawn_seed_recovery},
 };
 use crate::{
     exchange::binance_ws::{build_continuous_stream_name, build_spot_stream_name},
@@ -86,6 +87,9 @@ impl App {
             run_market_stream_with_reconnect(spot_urls, sender, false, quiet_startup)
         });
 
+        let (seed_recovery_tx, mut seed_recovery_rx) = mpsc::channel::<SeedRecoveryUpdate>(16);
+        spawn_seed_recovery(self.config.clone(), self.rest.clone(), seed_recovery_tx);
+
         let (oi_refresh_tx, mut oi_refresh_rx) = mpsc::channel::<OiRefreshOutcome>(8);
         let (liquidity_event_tx, mut liquidity_event_rx) =
             mpsc::channel::<RealtimeLiquidityUpdate>(256);
@@ -116,6 +120,9 @@ impl App {
                     oi_refresh_in_flight = false;
                     self.runtime_recorder.record_open_interest_outcome(&outcome, Utc::now());
                     self.handle_open_interest_refresh_outcome(outcome);
+                }
+                Some(update) = seed_recovery_rx.recv() => {
+                    self.apply_seed_recovery(update);
                 }
                 Some(update) = liquidity_event_rx.recv() => {
                     let snapshot = self.apply_realtime_price_update(update);
@@ -201,6 +208,11 @@ impl App {
 
     pub(super) async fn shutdown_runtime_services(&mut self) -> anyhow::Result<()> {
         let mut first_error = self.runtime_recorder.shutdown().await.err();
+
+        if let Some(task) = self.settlement_maintenance_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
 
         if let Some(maintenance) = self.storage_maintenance.take()
             && let Err(err) = maintenance.shutdown().await

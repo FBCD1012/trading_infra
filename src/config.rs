@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
 mod alert;
@@ -42,10 +42,10 @@ use alert::{
 use strategy::{
     default_agg_trade_rest_fallback_timeout_ms, default_agg_trade_ws_idle_timeout_ms,
     default_book_ticker_rest_fallback_timeout_ms, default_book_ticker_ws_idle_timeout_ms,
-    default_depth_ws_idle_timeout_ms, default_observation_latch_secs,
-    default_observation_poll_interval_ms, default_oi_refresh_interval_secs,
-    default_oi_refresh_retry_delays_ms, default_oi_refresh_timeout_ms,
-    default_wall_state_save_interval_secs,
+    default_depth_ws_idle_timeout_ms, default_liquidation_ws_idle_timeout_ms,
+    default_observation_latch_secs, default_observation_poll_interval_ms,
+    default_oi_refresh_interval_secs, default_oi_refresh_retry_delays_ms,
+    default_oi_refresh_timeout_ms, default_wall_state_save_interval_secs,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,9 +107,120 @@ impl Config {
         let path = path.as_ref();
         let raw = fs::read_to_string(path)
             .with_context(|| format!("failed to read config at {}", path.display()))?;
-        let config = serde_yaml::from_str(&raw)
+        let config: Self = serde_yaml::from_str(&raw)
             .with_context(|| format!("failed to parse config at {}", path.display()))?;
+        config
+            .validate()
+            .with_context(|| format!("invalid configuration at {}", path.display()))?;
         Ok(config)
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        ensure!(
+            !self.futures_pair.trim().is_empty(),
+            "futures_pair is empty"
+        );
+        ensure!(
+            !self.futures_contract_type.trim().is_empty(),
+            "futures_contract_type is empty"
+        );
+        ensure!(!self.spot_symbol.trim().is_empty(), "spot_symbol is empty");
+        ensure!(
+            !self.scan_minutes.is_empty(),
+            "scan_minutes must not be empty"
+        );
+        ensure!(
+            self.scan_minutes
+                .iter()
+                .all(|minute| *minute <= self.event_window.no_trade_after_minute),
+            "scan_minutes contains a value after event_window.no_trade_after_minute"
+        );
+        ensure!(
+            self.lookback.kline_1m > 0
+                && self.lookback.kline_5m > 0
+                && self.lookback.kline_15m > 0
+                && self.lookback.spot_1m > 0
+                && self.lookback.oi_5m > 0,
+            "all lookback lengths must be positive"
+        );
+        ensure!(
+            self.alpha.evaluation_interval_ms > 0,
+            "alpha.evaluation_interval_ms must be positive"
+        );
+
+        let stages = [
+            ("live", self.alpha.live.as_slice()),
+            ("paper", self.alpha.paper.as_slice()),
+            ("research", self.alpha.research.as_slice()),
+        ];
+        for (stage, labels) in stages {
+            ensure!(
+                labels.iter().all(|label| !label.trim().is_empty()),
+                "Alpha {stage} contains an empty rule label"
+            );
+            for (other_stage, other_labels) in stages {
+                if stage >= other_stage {
+                    continue;
+                }
+                if let Some(label) = labels.iter().find(|label| other_labels.contains(label)) {
+                    anyhow::bail!(
+                        "Alpha rule `{label}` is assigned to multiple Alpha stages ({stage}, {other_stage})"
+                    );
+                }
+            }
+        }
+
+        ensure!(
+            self.storage.max_file_bytes > 0
+                && self.storage.max_archives > 0
+                && self.storage.research_budget_bytes > 0,
+            "storage limits must be positive"
+        );
+        ensure!(
+            !self.settlement.database_path.trim().is_empty(),
+            "settlement.database_path is empty"
+        );
+        ensure!(
+            self.settlement.retention_days > 0,
+            "settlement.retention_days must be positive"
+        );
+        ensure!(
+            self.settlement.retention_days <= (i64::MAX as u64) / 86_400_000,
+            "settlement.retention_days is too large"
+        );
+        ensure!(
+            self.settlement.maintenance_interval_secs > 0,
+            "settlement.maintenance_interval_secs must be positive"
+        );
+        ensure!(
+            (1..=100_000).contains(&self.settlement.cleanup_batch_size),
+            "settlement.cleanup_batch_size must be between 1 and 100000"
+        );
+        ensure!(
+            self.settlement.busy_timeout_ms > 0
+                && self.settlement.delivery_retry_base_ms > 0
+                && self.settlement.delivery_retry_max_ms >= self.settlement.delivery_retry_base_ms,
+            "settlement timeouts and retry limits must be valid positive values"
+        );
+        ensure!(
+            self.liquidity.max_signal_latency_ms > 0
+                && self.liquidity.max_orderbook_age_ms > 0
+                && self.liquidity.depth_ws_idle_timeout_ms > 0
+                && self.liquidity.book_ticker_ws_idle_timeout_ms > 0
+                && self.liquidity.agg_trade_ws_idle_timeout_ms > 0
+                && self.liquidity.liquidation_ws_idle_timeout_ms > 0,
+            "liquidity latency and idle timeouts must be positive"
+        );
+        ensure!(
+            !self.daily_report.artifacts_dir.trim().is_empty()
+                && !self.risk_reporting.artifacts_dir.trim().is_empty(),
+            "daily/risk report artifact directories must not be empty"
+        );
+        ensure!(
+            self.daily_report.pending_overdue_minutes >= 0,
+            "daily_report.pending_overdue_minutes must be non-negative"
+        );
+        Ok(())
     }
 }
 
@@ -197,6 +308,7 @@ impl Default for Config {
                 depth_ws_idle_timeout_ms: default_depth_ws_idle_timeout_ms(),
                 book_ticker_ws_idle_timeout_ms: default_book_ticker_ws_idle_timeout_ms(),
                 agg_trade_ws_idle_timeout_ms: default_agg_trade_ws_idle_timeout_ms(),
+                liquidation_ws_idle_timeout_ms: default_liquidation_ws_idle_timeout_ms(),
                 agg_trade_rest_fallback_timeout_ms: default_agg_trade_rest_fallback_timeout_ms(),
                 book_ticker_rest_fallback_timeout_ms: default_book_ticker_rest_fallback_timeout_ms(
                 ),

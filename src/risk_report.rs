@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use anyhow::Context;
+use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::event_contract::{EventContractPayoff, EventOutcome};
@@ -218,6 +219,27 @@ pub fn format_strategy_risk_report(outcomes: &[StrategyOutcome]) -> String {
         ));
     }
     output
+}
+
+pub fn write_strategy_risk_report(outcomes: &[StrategyOutcome], path: &Path) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create risk report dir {}", parent.display()))?;
+    }
+    fs::write(path, format_strategy_risk_report(outcomes))
+        .with_context(|| format!("failed to write risk report {}", path.display()))
+}
+
+pub fn default_risk_report_output_path(
+    artifacts_dir: &Path,
+    now: DateTime<Utc>,
+) -> std::path::PathBuf {
+    artifacts_dir.join(format!(
+        "{:04}-{:02}-{:02}.txt",
+        now.year(),
+        now.month(),
+        now.day()
+    ))
 }
 
 pub fn classify_paper_loss(

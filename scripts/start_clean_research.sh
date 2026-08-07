@@ -12,6 +12,7 @@ BIND_ADDR="${BIND_ADDR:-127.0.0.1:8787}"
 RELEASE="${RELEASE:-1}"
 VERBOSE="${VERBOSE:-0}"
 EXTRA_ARGS=()
+SHARED_BIN_PATH=""
 SERVICE_PID=""
 POLYMARKET_PID=""
 CLEANUP_STARTED="0"
@@ -70,6 +71,14 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ -n "${TRADING_SYSTEM_BIN_PATH:-}" ]]; then
+  SHARED_BIN_PATH="$TRADING_SYSTEM_BIN_PATH"
+elif [[ "$RELEASE" == "1" ]]; then
+  SHARED_BIN_PATH="target/release/trading_system"
+else
+  SHARED_BIN_PATH="target/debug/trading_system"
+fi
 
 port="${BIND_ADDR##*:}"
 
@@ -187,6 +196,7 @@ cleanup() {
   fi
   CLEANUP_STARTED="1"
   begin_process_cleanup
+  arm_force_cleanup_on_second_signal "$SERVICE_PID" "$POLYMARKET_PID"
   if is_running "$POLYMARKET_PID"; then
     ui_status info "停止 Polymarket 研究 sidecar pid=${POLYMARKET_PID}"
   fi
@@ -206,6 +216,21 @@ ui_session_header "RESEARCH SESSION" "BTCUSDT PERPETUAL | research runtime | ${C
 ui_status info "清理旧进程 | liquidity=${BIND_ADDR}"
 stop_old_project_processes
 ui_status ready "旧 trading_system 进程已清理"
+if [[ -n "${TRADING_SYSTEM_BIN_PATH:-}" ]]; then
+  if [[ ! -x "$SHARED_BIN_PATH" ]]; then
+    echo "[错误] 上层指定的 trading_system 二进制不可执行：${SHARED_BIN_PATH}" >&2
+    exit 1
+  fi
+  ui_status info "复用上层已构建 trading_system | ${SHARED_BIN_PATH}"
+else
+  ui_status wait "统一构建 trading_system | release=${RELEASE}"
+  if [[ "$RELEASE" == "1" ]]; then
+    cargo build --release --quiet
+  else
+    cargo build --quiet
+  fi
+  ui_status ready "统一构建完成 | binary=${SHARED_BIN_PATH}"
+fi
 xpa_signals_path="$(config_section_value cross_market_probability signals_csv_path logs/cross_market_probability_signals_v4.csv)"
 xpa_pending_path="$(config_section_value cross_market_probability pending_path logs/cross_market_probability_pending_v1.json)"
 xpa_history_seed="$(config_section_value cross_market_probability seed_fair_from_alpha_history false)"
@@ -228,6 +253,7 @@ if ((${#EXTRA_ARGS[@]} > 0)); then
 fi
 
 EXIT_GRACE_SEC="$SERVICE_EXIT_GRACE_SEC" \
+  TRADING_SYSTEM_BIN_PATH="$SHARED_BIN_PATH" \
   bash scripts/start_services.sh "${service_args[@]}" &
 SERVICE_PID=$!
 
@@ -236,7 +262,8 @@ if polymarket_research_enabled && polymarket_assets_configured; then
   if [[ "$RELEASE" == "1" ]]; then
     polymarket_args+=(--release)
   fi
-  bash scripts/start_polymarket_probability.sh "${polymarket_args[@]}" &
+  TRADING_SYSTEM_BIN_PATH="$SHARED_BIN_PATH" \
+    bash scripts/start_polymarket_probability.sh "${polymarket_args[@]}" &
   POLYMARKET_PID=$!
   ui_status ready "Polymarket 研究上下文已启动 | 严格 as-of 匹配 | pid=${POLYMARKET_PID}"
 else

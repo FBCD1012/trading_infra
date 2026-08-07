@@ -173,6 +173,20 @@ pub fn push_closed_candle(buffer: &mut RollingBuffer<Candle>, candle: Candle) {
     buffer.push(candle);
 }
 
+pub fn merge_closed_candle_seed(buffer: &mut RollingBuffer<Candle>, seed: Vec<Candle>) {
+    let mut candles = buffer.values();
+    candles.extend(seed.into_iter().filter(|candle| candle.is_closed));
+    candles.sort_by_key(|candle| candle.close_time);
+    candles.dedup_by_key(|candle| candle.close_time);
+
+    let keep_from = candles.len().saturating_sub(buffer.cap());
+    let mut merged = RollingBuffer::new(buffer.cap());
+    for candle in candles.into_iter().skip(keep_from) {
+        merged.push(candle);
+    }
+    *buffer = merged;
+}
+
 pub fn apply_futures_message(
     buffer: &mut RollingBuffer<Candle>,
     live_candle: &mut Option<Candle>,
@@ -223,10 +237,63 @@ pub fn liquidation_sample_from_event(
 
 #[cfg(test)]
 mod tests {
-    use super::{ReconnectBackoff, liquidation_sample_from_event, reconnect_delay_for_attempt};
+    use super::{
+        ReconnectBackoff, liquidation_sample_from_event, merge_closed_candle_seed,
+        reconnect_delay_for_attempt,
+    };
     use crate::exchange::binance_ws::{LiquidationOrderEvent, LiquidationOrderPayload};
+    use crate::types::Candle;
     use chrono::Utc;
     use std::time::Duration;
+
+    #[test]
+    fn deferred_candle_seed_merges_without_reordering_live_candles() {
+        let mut buffer = crate::buffer::rolling::RollingBuffer::new(3);
+        buffer.push(Candle {
+            open_time: 3,
+            close_time: 3,
+            open: 103.0,
+            high: 103.0,
+            low: 103.0,
+            close: 103.0,
+            volume: 1.0,
+            is_closed: true,
+        });
+        merge_closed_candle_seed(
+            &mut buffer,
+            vec![
+                Candle {
+                    open_time: 1,
+                    close_time: 1,
+                    open: 101.0,
+                    high: 101.0,
+                    low: 101.0,
+                    close: 101.0,
+                    volume: 1.0,
+                    is_closed: true,
+                },
+                Candle {
+                    open_time: 2,
+                    close_time: 2,
+                    open: 102.0,
+                    high: 102.0,
+                    low: 102.0,
+                    close: 102.0,
+                    volume: 1.0,
+                    is_closed: true,
+                },
+            ],
+        );
+
+        assert_eq!(
+            buffer
+                .values()
+                .iter()
+                .map(|candle| candle.close_time)
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+    }
 
     #[test]
     fn websocket_reconnect_delay_uses_capped_exponential_backoff() {

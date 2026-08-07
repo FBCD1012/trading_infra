@@ -84,6 +84,16 @@ impl LiquidityEngineHandle {
             .liquidity_map
             .monitor
             .as_ref());
+        let liquidation_flow = monitor.and_then(|monitor| monitor.liquidation_flow.as_ref());
+        let last_liquidation_age_ms = liquidation_flow.and_then(|flow| flow.last_age_ms);
+        let liquidation_feed_observed = last_liquidation_age_ms.is_some();
+        let liquidation_feed_fresh = last_liquidation_age_ms
+            .is_some_and(|age| age <= self.config.liquidity.liquidation_ws_idle_timeout_ms as i64);
+        let liquidation_status_reason = match last_liquidation_age_ms {
+            None => "never_observed",
+            Some(_) if liquidation_feed_fresh => "fresh",
+            Some(_) => "idle_timeout_elapsed",
+        };
         let trade_flow_ready = monitor
             .and_then(|monitor| monitor.trade_flow.as_ref())
             .is_some_and(|flow| flow.cvd_trend != CvdTrend::Unavailable);
@@ -138,6 +148,10 @@ impl LiquidityEngineHandle {
             last_depth_age_ms,
             last_agg_trade_age_ms,
             last_book_ticker_age_ms,
+            liquidation_feed_observed,
+            liquidation_feed_fresh,
+            last_liquidation_age_ms,
+            liquidation_status_reason: liquidation_status_reason.to_string(),
             trade_flow_ready,
             depth_pressure_ready,
             book_ticker_ready,

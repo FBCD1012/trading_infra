@@ -174,13 +174,19 @@ pub fn build_daily_report(input: DailyReportInput) -> DailyReport {
         thresholds: input.thresholds,
     });
     let mut health_notes = Vec::new();
+    let unacknowledged = input
+        .settlement_health
+        .unacknowledged
+        .map(|count| count.to_string())
+        .unwrap_or_else(|| "unknown".to_string());
     health_notes.push(format!(
-        "pending={} overdue={} retry={} quarantined={} unacked={} degraded={}",
+        "pending={} overdue={} retry={} quarantined={} unacked={} stats={} degraded={}",
         input.settlement_health.pending,
         input.settlement_health.overdue,
         input.settlement_health.retryable_error,
         input.settlement_health.quarantined,
-        input.settlement_health.unacknowledged,
+        unacknowledged,
+        input.settlement_health.statistics_status,
         input.settlement_health.degraded
     ));
     health_notes.push(format!(
@@ -196,7 +202,11 @@ pub fn build_daily_report(input: DailyReportInput) -> DailyReport {
     if input.settlement_health.quarantined > 0 {
         health_notes.push("settlement quarantine requires operator review".into());
     }
-    if input.settlement_health.unacknowledged > 0 {
+    if input
+        .settlement_health
+        .unacknowledged
+        .is_some_and(|count| count > 0)
+    {
         health_notes.push("settlement result is awaiting acknowledgement".into());
     }
     for summary in &ops.slo_summaries {
@@ -251,15 +261,21 @@ pub fn default_daily_report_output_path(artifacts_dir: &Path, now: DateTime<Utc>
 
 pub fn format_daily_report(report: &DailyReport) -> String {
     let mut output = String::new();
+    let unacknowledged = report
+        .settlement_health
+        .unacknowledged
+        .map(|count| count.to_string())
+        .unwrap_or_else(|| "unknown".to_string());
     output.push_str("系统日报\n");
     output.push_str(&format!(
-        "生成={} | pending={} overdue={} retry={} quarantined={} unacked={} degraded={} | legacy_pending={}\n",
+        "生成={} | pending={} overdue={} retry={} quarantined={} unacked={} stats={} degraded={} | legacy_pending={}\n",
         report.generated_at,
         report.settlement_health.pending,
         report.settlement_health.overdue,
         report.settlement_health.retryable_error,
         report.settlement_health.quarantined,
-        report.settlement_health.unacknowledged,
+        unacknowledged,
+        report.settlement_health.statistics_status,
         report.settlement_health.degraded,
         report.pending_settlements.pending_count,
     ));

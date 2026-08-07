@@ -22,6 +22,36 @@ use std::{
 };
 
 #[tokio::test]
+async fn liquidity_watch_does_not_wait_for_remote_bootstrap() {
+    let previous_futures_rest = std::env::var("BINANCE_FUTURES_REST").ok();
+    unsafe {
+        std::env::set_var("BINANCE_FUTURES_REST", "http://127.0.0.1:9");
+    }
+
+    let result = tokio::time::timeout(
+        StdDuration::from_millis(500),
+        super::watch(Config::default(), 500),
+    )
+    .await;
+
+    unsafe {
+        if let Some(value) = previous_futures_rest {
+            std::env::set_var("BINANCE_FUTURES_REST", value);
+        } else {
+            std::env::remove_var("BINANCE_FUTURES_REST");
+        }
+    }
+
+    let handle = result
+        .expect("liquidity watch must not block on REST bootstrap")
+        .expect("liquidity watch should start in degraded mode");
+    handle
+        .shutdown()
+        .await
+        .expect("degraded liquidity watch should shut down cleanly");
+}
+
+#[tokio::test]
 async fn liquidity_task_set_notifies_drain_task_and_joins_every_owner() {
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let drained = Arc::new(AtomicBool::new(false));
@@ -447,6 +477,17 @@ fn agg_trade_websocket_idle_timeout_is_not_the_execution_latency_gate() {
 }
 
 #[test]
+fn configured_liquidation_timeout_drives_stream_reconnect() {
+    let mut config = crate::config::Config::default();
+    config.liquidity.liquidation_ws_idle_timeout_ms = 12_345;
+
+    assert_eq!(
+        super::liquidation_websocket_idle_timeout(&config),
+        StdDuration::from_millis(12_345)
+    );
+}
+
+#[test]
 fn liquidity_websocket_idle_timeouts_are_not_the_execution_latency_gate() {
     let config = crate::config::Config::default();
 
@@ -554,4 +595,24 @@ fn liquidity_book_ticker_uses_public_routed_endpoint() {
     assert!(urls.trade.contains("/market/stream?"));
     assert!(urls.book_ticker.contains("/public/ws/"));
     assert!(urls.book_ticker.contains("btcusdt@bookTicker"));
+}
+
+#[test]
+fn futures_seed_retry_delay_is_bounded_and_backing_off() {
+    assert_eq!(
+        super::futures_seed_retry_delay(0),
+        StdDuration::from_secs(1)
+    );
+    assert_eq!(
+        super::futures_seed_retry_delay(1),
+        StdDuration::from_secs(5)
+    );
+    assert_eq!(
+        super::futures_seed_retry_delay(2),
+        StdDuration::from_secs(15)
+    );
+    assert_eq!(
+        super::futures_seed_retry_delay(20),
+        StdDuration::from_secs(60)
+    );
 }

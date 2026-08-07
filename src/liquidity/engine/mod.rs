@@ -23,8 +23,8 @@ use self::{
     events::build_api_events,
     ingest::{
         agg_trade_sample_from_event, apply_futures_message, liquidation_sample_from_event,
-        run_agg_trade_stream, run_book_ticker_stream, run_depth_stream, run_futures_stream,
-        run_liquidation_order_stream,
+        merge_closed_candle_seed, run_agg_trade_stream, run_book_ticker_stream, run_depth_stream,
+        run_futures_stream, run_liquidation_order_stream,
     },
     signals::{detect_high_signal, update_pinned_signal},
     snapshot::build_engine_snapshot,
@@ -47,7 +47,7 @@ use crate::{
             DepthBehaviorWindowAccumulator, DepthDeltaTapeMetadata, DepthDeltaTapeRow, DepthLevel,
             PriceBucketSide, classify_depth_delta_levels,
         },
-        monitor::AggTradeSample,
+        monitor::{AggTradeSample, MinuteVolumeBuckets},
         orderbook::OrderBook,
         service::contracts::{
             AggTradeSnapshot, BookTickerSnapshot, HighSignalDisplayMode, HighSignalSnapshot,
@@ -69,11 +69,22 @@ const ORDERBOOK_RESYNC_SECOND_BACKOFF: Duration = Duration::from_secs(2);
 const ORDERBOOK_RESYNC_MAX_BACKOFF: Duration = Duration::from_secs(5);
 const REST_FALLBACK_MIN_INTERVAL: Duration = Duration::from_secs(1);
 const REST_FALLBACK_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
-const LIQUIDATION_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 const LIQUIDITY_SCHEMA_VERSION: &str = "v1";
+const FUTURES_SEED_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
 
 type AggTradeRestFallbackResult = Result<AggTradeEvent, String>;
 type BookTickerRestFallbackResult = Result<BookTickerEvent, String>;
+
+pub(crate) fn futures_seed_retry_delay(attempt: u32) -> Duration {
+    let delay_secs = match attempt {
+        0 => 1,
+        1 => 5,
+        2 => 15,
+        3 => 30,
+        _ => FUTURES_SEED_RETRY_MAX_DELAY.as_secs(),
+    };
+    Duration::from_secs(delay_secs).min(FUTURES_SEED_RETRY_MAX_DELAY)
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FeedTiming {
@@ -240,31 +251,13 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
     let refresh_ms = interval_ms.clamp(250, 3_000);
     let rest = BinanceRestClient::new();
 
-    let futures_seed = rest
-        .fetch_continuous_klines(
-            &config.futures_pair,
-            &config.futures_contract_type,
-            "1m",
-            config.lookback.kline_1m,
-        )
-        .await
-        .unwrap_or_default();
-
-    let mut futures_1m = RollingBuffer::new(config.lookback.kline_1m);
-    for candle in futures_seed {
-        futures_1m.push(candle);
-    }
-
-    let orderbook = match rest
-        .fetch_depth_snapshot(&config.futures_pair, DEPTH_LIMIT)
-        .await
-    {
-        Ok(snapshot) => Some(OrderBook::from_snapshot(snapshot)),
-        Err(err) => {
-            warn!("depth snapshot unavailable when starting liquidity watch: {err:#}");
-            None
-        }
-    };
+    // Do not make the HTTP service wait for Binance REST warmup. DNS or REST
+    // outages are expected to degrade readiness temporarily, not prevent the
+    // service from binding its health/snapshot endpoints. The driver retries
+    // the depth snapshot, while the historical candle seed is merged when it
+    // eventually arrives.
+    let futures_1m = RollingBuffer::new(config.lookback.kline_1m);
+    let orderbook = None;
     let state_last_resync_attempt = Instant::now();
 
     let (futures_tx, mut futures_rx) = mpsc::channel(256);
@@ -278,7 +271,40 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
 
     let urls = build_liquidity_stream_urls(&config);
 
+    let (futures_seed_tx, mut futures_seed_rx) = mpsc::channel(1);
+    let seed_rest = rest.clone();
+    let seed_pair = config.futures_pair.clone();
+    let seed_contract_type = config.futures_contract_type.clone();
+    let seed_limit = config.lookback.kline_1m;
+    let bootstrap_task = tokio::spawn(async move {
+        let mut attempt = 0u32;
+        loop {
+            match seed_rest
+                .fetch_continuous_klines(&seed_pair, &seed_contract_type, "1m", seed_limit)
+                .await
+            {
+                Ok(seed) if !seed.is_empty() => {
+                    if futures_seed_tx.send(seed).await.is_err() {
+                        break;
+                    }
+                    break;
+                }
+                Ok(_) => warn!(
+                    "deferred futures 1m seed returned no candles; retrying in {}s",
+                    futures_seed_retry_delay(attempt).as_secs()
+                ),
+                Err(err) => warn!(
+                    "deferred futures 1m seed unavailable; retrying in {}s: {err:#}",
+                    futures_seed_retry_delay(attempt).as_secs()
+                ),
+            }
+            time::sleep(futures_seed_retry_delay(attempt)).await;
+            attempt = attempt.saturating_add(1);
+        }
+    });
+
     let mut tasks = vec![
+        bootstrap_task,
         tokio::spawn(run_futures_stream(urls.futures, futures_tx)),
         tokio::spawn(run_depth_stream(
             urls.depth,
@@ -293,7 +319,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
         tokio::spawn(run_liquidation_order_stream(
             urls.liquidation,
             liquidation_tx,
-            LIQUIDATION_STREAM_IDLE_TIMEOUT,
+            liquidation_websocket_idle_timeout(&config),
         )),
     ];
     let (storage_maintenance, storage_maintenance_task) =
@@ -319,6 +345,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
             - Duration::from_secs(config.liquidity.wall_state_save_interval_secs),
         wall_state: WallStateStore::load(&config.liquidity.wall_state_path),
         trade_buffer: RollingBuffer::new(20_000),
+        minute_volume_buckets: MinuteVolumeBuckets::new(24 * 60 + 1),
         liquidation_buffer: RollingBuffer::new(2_000),
         depth_history: RollingBuffer::new(600),
         last_depth_delta_tape_at: None,
@@ -366,6 +393,20 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
                     if changed.is_err() || *shutdown_rx.borrow() {
                         break;
                     }
+                }
+                Some(seed) = futures_seed_rx.recv() => {
+                    merge_closed_candle_seed(&mut state.futures_1m, seed);
+                    let next_snapshot = build_engine_snapshot(
+                        &driver_config,
+                        refresh_ms,
+                        &mut state,
+                    );
+                    emit_engine_snapshot(
+                        &snapshot_tx,
+                        &event_tx_driver,
+                        &mut previous_snapshot,
+                        next_snapshot,
+                    );
                 }
                 Some(message) = futures_rx.recv() => {
                     match apply_futures_message(&mut state.futures_1m, &mut state.live_candle, message) {
@@ -479,6 +520,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
                 }
                 Some(trade) = trade_rx.recv() => {
                     if let Some(sample) = agg_trade_sample_from_event(&trade) {
+                        state.minute_volume_buckets.push(sample.clone());
                         state.trade_buffer.push(sample);
                     }
                     if driver_config.liquidity.event_driven_signals {
@@ -522,6 +564,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
                             agg_trade_rest_failures = 0;
                             agg_trade_rest_retry_delay = REST_FALLBACK_MIN_INTERVAL;
                             if let Some(sample) = agg_trade_sample_from_event(&trade) {
+                                state.minute_volume_buckets.push(sample.clone());
                                 state.trade_buffer.push(sample);
                             } else {
                                 warn!("agg trade REST fallback returned an unparsable trade sample");
@@ -888,6 +931,10 @@ fn book_ticker_websocket_idle_timeout(config: &Config) -> Duration {
 
 fn agg_trade_websocket_idle_timeout(config: &Config) -> Duration {
     Duration::from_millis(config.liquidity.agg_trade_ws_idle_timeout_ms)
+}
+
+fn liquidation_websocket_idle_timeout(config: &Config) -> Duration {
+    Duration::from_millis(config.liquidity.liquidation_ws_idle_timeout_ms)
 }
 
 pub(crate) fn rest_fallback_retry_delay_for_failures(failures: u32) -> Duration {

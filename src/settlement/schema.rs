@@ -1,4 +1,4 @@
-use anyhow::{Context, ensure};
+use anyhow::ensure;
 use rusqlite::Connection;
 
 const SCHEMA_VERSION: i64 = 2;
@@ -67,6 +67,14 @@ pub(super) fn initialize(connection: &mut Connection) -> anyhow::Result<()> {
                 acknowledged_at_ms INTEGER
             );
 
+            CREATE INDEX settlement_results_unacknowledged
+            ON settlement_results(acknowledged_at_ms)
+            WHERE acknowledged_at_ms IS NULL;
+
+            CREATE INDEX settlement_results_acknowledged_at
+            ON settlement_results(acknowledged_at_ms, settlement_id)
+            WHERE acknowledged_at_ms IS NOT NULL;
+
             CREATE TABLE settlement_delivery_attempts (
                 attempt_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 settlement_id TEXT NOT NULL
@@ -104,6 +112,9 @@ pub(super) fn initialize(connection: &mut Connection) -> anyhow::Result<()> {
 
             CREATE INDEX settlement_shadow_by_settlement_id
             ON settlement_shadow_comparisons(settlement_id, comparison_id);
+
+            CREATE INDEX settlement_shadow_compared_at
+            ON settlement_shadow_comparisons(compared_at_ms, comparison_id);
             ",
         )?;
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -132,12 +143,5 @@ pub(super) fn initialize(connection: &mut Connection) -> anyhow::Result<()> {
         transaction.commit()?;
     }
 
-    let quick_check: String = connection
-        .pragma_query_value(None, "quick_check", |row| row.get(0))
-        .context("failed to run settlement database quick_check")?;
-    ensure!(
-        quick_check.eq_ignore_ascii_case("ok"),
-        "settlement database quick_check failed: {quick_check}"
-    );
     Ok(())
 }

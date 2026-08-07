@@ -162,6 +162,8 @@ pub(super) enum Command {
         source: String,
         #[arg(long)]
         path: Option<PathBuf>,
+        #[arg(long)]
+        output: Option<PathBuf>,
         #[arg(long, default_value = "config.yaml")]
         config: String,
     },
@@ -194,6 +196,27 @@ pub(super) enum Command {
         database: Option<PathBuf>,
         #[arg(long)]
         json: bool,
+    },
+    SettlementCheck {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        database: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Offline Settlement retention/index maintenance. Stop live services first.
+    SettlementMaintain {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        database: Option<PathBuf>,
+        #[arg(long, default_value_t = 7)]
+        retention_days: u64,
+        #[arg(long, default_value_t = 1_000)]
+        batch_size: u64,
+        #[arg(long)]
+        compact: bool,
     },
     DailyReport {
         #[arg(long, default_value = "config.yaml")]

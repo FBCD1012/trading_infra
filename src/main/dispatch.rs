@@ -26,8 +26,8 @@ use trading_system::{
     },
     risk_report, ruleset,
     settlement::{
-        SqliteSettlementStore, archive_kernel_legacy_pending_files, format_trace,
-        known_legacy_pending_files, load_health, load_trace,
+        SettlementMaintenance, SqliteSettlementStore, archive_kernel_legacy_pending_files,
+        format_trace, known_legacy_pending_files, load_health, load_trace,
     },
     slo,
     strategy::liquidity_link::StrategyLiquidityLink,
@@ -824,6 +824,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
         Command::RiskReport {
             source,
             path,
+            output,
             config,
         } => {
             if source != "paper" {
@@ -833,8 +834,17 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             let path = path
                 .unwrap_or_else(|| PathBuf::from(&config.alert.alpha_paper_settlement_csv_path));
             let outcomes = risk_report::load_paper_outcomes_from_csv(&path)?;
-            println!("{}", risk_report::format_strategy_risk_report(&outcomes));
+            let report = risk_report::format_strategy_risk_report(&outcomes);
+            println!("{report}");
             println!("{}", risk_report::format_r2s_hq_diagnostic_report(&path)?);
+            let output = output.unwrap_or_else(|| {
+                risk_report::default_risk_report_output_path(
+                    &PathBuf::from(&config.risk_reporting.artifacts_dir),
+                    chrono::Utc::now(),
+                )
+            });
+            risk_report::write_strategy_risk_report(&outcomes, &output)?;
+            println!("风险报告已写入 {}", output.display());
         }
         Command::Governance { command } => match command {
             GovernanceCommand::Evaluate {
@@ -932,6 +942,115 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 println!("{}", format_trace(&report));
+            }
+        }
+        Command::SettlementCheck {
+            config,
+            database,
+            json,
+        } => {
+            let (database, busy_timeout_ms) = if let Some(database) = database {
+                (database, Config::default().settlement.busy_timeout_ms)
+            } else {
+                let config = load_required_config(&config)?;
+                (
+                    PathBuf::from(&config.settlement.database_path),
+                    config.settlement.busy_timeout_ms,
+                )
+            };
+            let store = SqliteSettlementStore::open(&database, busy_timeout_ms)?;
+            let quick_check = store.integrity_check()?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "database": database,
+                        "quick_check": quick_check,
+                    }))?
+                );
+            } else {
+                println!("SETTLEMENT INTEGRITY CHECK");
+                println!("database={}", database.display());
+                println!("quick_check={quick_check}");
+            }
+        }
+        Command::SettlementMaintain {
+            config,
+            database,
+            retention_days,
+            batch_size,
+            compact,
+        } => {
+            anyhow::ensure!(retention_days > 0, "--retention-days must be positive");
+            anyhow::ensure!(batch_size > 0, "--batch-size must be positive");
+            let (database, busy_timeout_ms) = if let Some(database) = database {
+                (database, Config::default().settlement.busy_timeout_ms)
+            } else {
+                let config = load_required_config(&config)?;
+                (
+                    PathBuf::from(&config.settlement.database_path),
+                    config.settlement.busy_timeout_ms,
+                )
+            };
+            let retention_ms = retention_days
+                .checked_mul(86_400_000)
+                .and_then(|value| i64::try_from(value).ok())
+                .context("--retention-days is too large")?;
+            let cutoff_ms = chrono::Utc::now()
+                .timestamp_millis()
+                .saturating_sub(retention_ms);
+            let database_bytes = std::fs::metadata(&database)
+                .with_context(|| format!("failed to stat {}", database.display()))?
+                .len();
+
+            println!("SETTLEMENT OFFLINE MAINTENANCE");
+            println!("database={}", database.display());
+            println!("requirement=stop all live services before running this command");
+            if compact {
+                println!(
+                    "compact=enabled required_free_bytes_at_least={} (approximately current database size)",
+                    database_bytes
+                );
+            } else {
+                println!("compact=disabled (VACUUM will not run)");
+            }
+
+            let mut maintenance = SettlementMaintenance::open(&database, busy_timeout_ms)?;
+            let indexes = maintenance.prepare_indexes()?;
+            println!("indexes_created={}", indexes.created.join(","));
+
+            let mut store = SqliteSettlementStore::open(&database, busy_timeout_ms)?;
+            let mut tasks_deleted = 0_u64;
+            let mut shadow_comparisons_deleted = 0_u64;
+            loop {
+                let batch = store.cleanup_acknowledged_before(cutoff_ms, batch_size)?;
+                anyhow::ensure!(
+                    !batch.skipped_missing_indexes,
+                    "retention indexes are unavailable after offline preparation"
+                );
+                tasks_deleted = tasks_deleted.saturating_add(batch.tasks_deleted);
+                shadow_comparisons_deleted =
+                    shadow_comparisons_deleted.saturating_add(batch.shadow_comparisons_deleted);
+                println!(
+                    "cleanup_progress tasks_deleted={} shadow_deleted={}",
+                    tasks_deleted, shadow_comparisons_deleted
+                );
+                if !batch.more_remaining {
+                    break;
+                }
+            }
+            drop(store);
+
+            let quick_check = maintenance.integrity_check()?;
+            println!("quick_check={quick_check}");
+            let checkpoint = maintenance.checkpoint()?;
+            println!(
+                "checkpoint busy={} log_frames={} checkpointed_frames={}",
+                checkpoint.busy_frames, checkpoint.log_frames, checkpoint.checkpointed_frames
+            );
+            if compact {
+                maintenance.compact()?;
+                println!("compact=completed");
             }
         }
         Command::DailyReport {

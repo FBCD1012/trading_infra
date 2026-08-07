@@ -150,6 +150,65 @@ fn settlement_trace_cli_accepts_id_and_database_override() {
 }
 
 #[test]
+fn settlement_check_cli_accepts_database_override() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "settlement-check",
+        "--database",
+        "logs/test.sqlite3",
+        "--json",
+    ])
+    .expect("settlement check arguments should parse");
+
+    assert!(matches!(
+        cli.command,
+        Command::SettlementCheck {
+            database: Some(path),
+            json: true,
+            ..
+        } if path == PathBuf::from("logs/test.sqlite3")
+    ));
+}
+
+#[test]
+fn settlement_maintain_cli_requires_explicit_compaction() {
+    let cleanup = Cli::try_parse_from([
+        "trading_system",
+        "settlement-maintain",
+        "--database",
+        "logs/test.sqlite3",
+        "--retention-days",
+        "7",
+        "--batch-size",
+        "1000",
+    ])
+    .expect("settlement maintenance arguments should parse");
+    assert!(matches!(
+        cleanup.command,
+        Command::SettlementMaintain {
+            database: Some(path),
+            retention_days: 7,
+            batch_size: 1_000,
+            compact: false,
+            ..
+        } if path == PathBuf::from("logs/test.sqlite3")
+    ));
+
+    let compact = Cli::try_parse_from([
+        "trading_system",
+        "settlement-maintain",
+        "--database",
+        "logs/test.sqlite3",
+        "--compact",
+    ])
+    .expect("explicit settlement compaction should parse");
+    assert!(matches!(
+        compact.command,
+        Command::SettlementMaintain { compact: true, .. }
+    ));
+}
+
+#[test]
 fn polymarket_probability_accepts_asset_and_output_overrides() {
     let cli = Cli::try_parse_from([
         "trading_system",
@@ -782,6 +841,8 @@ fn risk_report_accepts_paper_source_and_path() {
         "paper",
         "--path",
         "logs/alpha_paper_settlements.csv",
+        "--output",
+        "artifacts/risk_reports/2026-08-07.txt",
     ])
     .expect("risk-report should accept paper source");
 
@@ -790,9 +851,11 @@ fn risk_report_accepts_paper_source_and_path() {
         Command::RiskReport {
             source,
             path,
+            output,
             ..
         } if source == "paper"
             && path == Some(PathBuf::from("logs/alpha_paper_settlements.csv"))
+            && output == Some(PathBuf::from("artifacts/risk_reports/2026-08-07.txt"))
     ));
 }
 

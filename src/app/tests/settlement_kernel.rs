@@ -168,7 +168,7 @@ fn startup_summary_exposes_settlement_modes_wal_health_and_trace_hint() {
     assert!(summary.contains("settlement_control_v1.sqlite3"));
     assert!(summary.contains("journal_mode=wal"));
     assert!(summary.contains("foreign_keys=true"));
-    assert!(summary.contains("quick_check=ok"));
+    assert!(summary.contains("quick_check=deferred"));
     for lane in SettlementLane::ALL {
         assert!(summary.contains(&format!("{}=legacy", lane.as_str())));
     }
@@ -179,7 +179,7 @@ fn startup_summary_exposes_settlement_modes_wal_health_and_trace_hint() {
     assert!(summary.contains("settlement-trace --id"));
 
     let quiet = super::super::format_quiet_settlement_startup_summary(&app).unwrap();
-    assert!(quiet.starts_with("[SETTLEMENT] WAL/OK"));
+    assert!(quiet.starts_with("[SETTLEMENT] WAL/DEFERRED"));
     assert!(quiet.contains("pending 0"));
     assert!(quiet.contains("overdue 0"));
     assert!(quiet.contains("retry 0"));

@@ -1,6 +1,22 @@
 use super::helpers::*;
 
 #[tokio::test]
+async fn bootstrap_does_not_wait_for_market_rest_seeds() {
+    let config = isolated_test_config("bootstrap_without_rest_seed_wait");
+    let mut app = tokio::time::timeout(
+        Duration::from_millis(500),
+        App::bootstrap(config, StrategyLiquidityLink::disabled(), true),
+    )
+    .await
+    .expect("bootstrap must not wait for Binance REST")
+    .expect("bootstrap should enter warming-up mode");
+
+    assert!(app.futures_1m.is_empty());
+    assert!(app.spot_1m.is_empty());
+    app.shutdown_runtime_services().await.unwrap();
+}
+
+#[tokio::test]
 async fn runtime_service_shutdown_drains_recorder_and_maintenance_worker() {
     let mut app = test_app_with_live_window(live_window_at(100.0));
     let (maintenance, maintenance_worker) = crate::storage::StorageMaintenance::start(8);

@@ -113,7 +113,7 @@ fi
 if [[ "$VERBOSE" == "1" ]]; then
   BUILD_QUIET_FLAG=""
 fi
-BIN_PATH="target/${TARGET_DIR}/trading_system"
+BIN_PATH="${TRADING_SYSTEM_BIN_PATH:-target/${TARGET_DIR}/trading_system}"
 
 LIQUIDITY_PID=""
 STRATEGY_PID=""
@@ -166,6 +166,8 @@ cleanup() {
   fi
   CLEANUP_STARTED="1"
   begin_process_cleanup
+  arm_force_cleanup_on_second_signal \
+    "$CACHE_REFRESH_PID" "$STRATEGY_PID" "$LIQUIDITY_PID" "$POLYMARKET_PID"
   ui_restore_terminal
 
   if is_running "$STRATEGY_PID"; then
@@ -414,11 +416,11 @@ PY
 
 print_settlement_control_plane() {
   local settlement_fields settlement_state settlement_database settlement_modes
-  local settlement_health settlement_trace
+  local settlement_health settlement_trace settlement_integrity
   settlement_database="logs/settlement_control_v1.sqlite3"
   settlement_modes="ten_minute_pricing=legacy,poly_two_leg=legacy,cross_market_probability=legacy,alpha_context=legacy,alpha_paper=legacy,microstructure=legacy"
   settlement_state="warming"
-  settlement_health="open=waiting | journal_mode=- | quick_check=- | pending=0 overdue=0 retry=0 quarantined=0 unacked=0"
+  settlement_health="open=waiting | journal_mode=- | quick_check=deferred | pending=0 overdue=0 retry=0 quarantined=0 unacked=0"
 
   if command -v python3 >/dev/null 2>&1; then
     settlement_fields="$(python3 - "$CONFIG_PATH" <<'PY'
@@ -474,7 +476,7 @@ for raw in lines:
 
 open_state = "waiting"
 journal_mode = "-"
-quick_check = "-"
+quick_check = "deferred"
 pending = overdue = retry = quarantined = unacked = 0
 db_path = Path(database)
 if db_path.is_file():
@@ -482,7 +484,6 @@ if db_path.is_file():
         connection = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
         open_state = "ready"
         journal_mode = connection.execute("pragma journal_mode").fetchone()[0]
-        quick_check = connection.execute("pragma quick_check").fetchone()[0]
         has_tasks = connection.execute(
             "select count(*) from sqlite_master where type='table' and name='settlement_tasks'"
         ).fetchone()[0] == 1
@@ -512,12 +513,11 @@ if db_path.is_file():
         connection.close()
     except Exception:
         open_state = "error"
-        quick_check = "error"
 
 degraded = (
     open_state == "error"
     or (journal_mode not in ("-", "wal"))
-    or quick_check not in ("-", "ok")
+    or quick_check not in ("-", "ok", "deferred")
     or overdue > 0
     or retry > 0
     or quarantined > 0
@@ -539,6 +539,7 @@ PY
   fi
 
   settlement_trace="Trace: ${BIN_PATH} settlement-trace --id <settlement-or-trace-id>"
+  settlement_integrity="Integrity: ${BIN_PATH} settlement-check --config ${CONFIG_PATH}"
   SETTLEMENT_CHECK_STATE="$settlement_state"
   case "$settlement_state" in
     ready) SETTLEMENT_CHECK_RESULT="READY" ;;
@@ -549,7 +550,8 @@ PY
     "DB $(ui_repo_path "$settlement_database")" \
     "$settlement_modes" \
     "$settlement_health" \
-    "$settlement_trace"
+    "$settlement_trace" \
+    "$settlement_integrity"
 }
 
 exit_with_process_status() {
@@ -560,8 +562,16 @@ exit_with_process_status() {
   exit "$status"
 }
 
-ui_status wait "构建 trading_system ${CARGO_RELEASE_FLAG}"
-cargo build ${BUILD_QUIET_FLAG:+$BUILD_QUIET_FLAG} ${CARGO_RELEASE_FLAG:+$CARGO_RELEASE_FLAG}
+if [[ -n "${TRADING_SYSTEM_BIN_PATH:-}" ]]; then
+  if [[ ! -x "$BIN_PATH" ]]; then
+    echo "[错误] 指定的 trading_system 二进制不可执行：${BIN_PATH}" >&2
+    exit 1
+  fi
+  ui_status info "复用已构建 trading_system | ${BIN_PATH}"
+else
+  ui_status wait "构建 trading_system ${CARGO_RELEASE_FLAG}"
+  cargo build ${BUILD_QUIET_FLAG:+$BUILD_QUIET_FLAG} ${CARGO_RELEASE_FLAG:+$CARGO_RELEASE_FLAG}
+fi
 
 if "$BIN_PATH" --help 2>&1 | grep -q 'settlement-trace'; then
   TRACE_CHECK_STATE="ready"

@@ -4,7 +4,7 @@ use crate::{
     buffer::rolling::RollingBuffer,
     liquidity::{
         microstructure::DepthBehaviorWindowAccumulator,
-        monitor::{AggTradeSample, DepthSample, LiquidationSample},
+        monitor::{AggTradeSample, DepthSample, LiquidationSample, MinuteVolumeBuckets},
         orderbook::OrderBook,
         wall_state::WallStateStore,
     },
@@ -26,6 +26,7 @@ pub struct LiquidityEngineState {
     pub last_wall_state_save_attempt: Instant,
     pub wall_state: WallStateStore,
     pub trade_buffer: RollingBuffer<AggTradeSample>,
+    pub minute_volume_buckets: MinuteVolumeBuckets,
     pub liquidation_buffer: RollingBuffer<LiquidationSample>,
     pub depth_history: RollingBuffer<DepthSample>,
     pub last_depth_delta_tape_at: Option<chrono::DateTime<chrono::Utc>>,

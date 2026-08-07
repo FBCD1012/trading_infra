@@ -17,6 +17,26 @@ begin_process_cleanup() {
   trap '' INT TERM HUP
 }
 
+FORCE_CLEANUP_PIDS=""
+FORCE_CLEANUP_ACTIVE="0"
+
+force_process_cleanup_now() {
+  local pid
+  [[ "$FORCE_CLEANUP_ACTIVE" == "0" ]] || return
+  FORCE_CLEANUP_ACTIVE="1"
+  trap - INT TERM HUP EXIT
+  echo "[强制] 再次收到退出信号，立即结束剩余后台任务" >&2
+  for pid in $FORCE_CLEANUP_PIDS; do
+    stop_process_tree "$pid" 0
+  done
+  exit 130
+}
+
+arm_force_cleanup_on_second_signal() {
+  FORCE_CLEANUP_PIDS="$*"
+  trap 'force_process_cleanup_now' INT TERM HUP
+}
+
 process_tree_snapshot() {
   local root_pid="${1:-}"
   local snapshot known frontier next_frontier

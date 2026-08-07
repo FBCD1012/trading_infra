@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 source scripts/lib/terminal_ui.sh
 source scripts/lib/process_tree.sh
+source scripts/lib/single_instance.sh
 
 CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
 BIND_ADDR="${BIND_ADDR:-127.0.0.1:8787}"
@@ -16,6 +17,8 @@ SESSION_ID="${SESSION_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
 SESSION_DIR="${SESSION_DIR:-artifacts/research_runs/sessions/all_strategy_${SESSION_ID}}"
 SUPERVISOR_STATUS_FILE="${SESSION_DIR}/supervisor_status.json"
 PORT="${BIND_ADDR##*:}"
+ALL_STRATEGY_LOCK_DIR="${ALL_STRATEGY_LOCK_DIR:-artifacts/research_runtime/all_strategy.lock}"
+SHARED_BIN_PATH="${TRADING_SYSTEM_BIN_PATH:-target/release/trading_system}"
 
 SUPERVISOR_PID=""
 MICRO_WATCH_PID=""
@@ -55,6 +58,7 @@ cleanup() {
   fi
   CLEANUP_STARTED="1"
   begin_process_cleanup
+  arm_force_cleanup_on_second_signal "$SUPERVISOR_PID" "$MICRO_WATCH_PID"
   # The supervisor receives its stop request first, which disables restart.
   # Watchers receive their requests before any wait so all direct children can
   # drain concurrently.
@@ -64,13 +68,38 @@ cleanup() {
     "$SUPERVISOR_PID" "$MICRO_WATCH_PID" || true
   force_and_reap_process "$SUPERVISOR_PID" "研究监督器"
   force_and_reap_process "$MICRO_WATCH_PID" "盘口研究观察器"
+  release_single_instance_lock "$ALL_STRATEGY_LOCK_DIR"
   exit "$status"
 }
 
 trap 'cleanup $?' EXIT
 trap 'cleanup 130' INT
 trap 'cleanup 143' TERM
+mkdir -p "$(dirname "$ALL_STRATEGY_LOCK_DIR")"
+lock_status=0
+acquire_single_instance_lock \
+  "$ALL_STRATEGY_LOCK_DIR" "scripts/start_all_strategy_research.sh" || lock_status=$?
+if [[ "$lock_status" == "2" ]]; then
+  owner_pid="$(tr -d '[:space:]' < "${ALL_STRATEGY_LOCK_DIR}/pid")"
+  echo "[INFO] 完整策略会话已在运行 pid=${owner_pid}；请先在原会话按 Ctrl-C 停止" >&2
+  exit 2
+elif [[ "$lock_status" != "0" ]]; then
+  echo "[错误] 无法获取完整策略会话锁：${ALL_STRATEGY_LOCK_DIR}" >&2
+  exit 1
+fi
 mkdir -p "$SESSION_DIR"
+
+if [[ -n "${TRADING_SYSTEM_BIN_PATH:-}" ]]; then
+  if [[ ! -x "$SHARED_BIN_PATH" ]]; then
+    echo "[错误] 上层指定的 trading_system 二进制不可执行：${SHARED_BIN_PATH}" >&2
+    exit 1
+  fi
+  ui_status info "复用上层已构建 trading_system | ${SHARED_BIN_PATH}"
+else
+  ui_status wait "在健康监督启动前构建 trading_system --release"
+  cargo build --release --quiet
+  ui_status ready "统一构建完成 | binary=${SHARED_BIN_PATH}"
+fi
 
 listener_pid() {
   lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -n 1 || true
@@ -95,6 +124,7 @@ ui_panel "POLY 2x5M + BINANCE 10M" research \
 
 EXIT_GRACE_SEC="$SUPERVISOR_EXIT_GRACE_SEC" \
   CONFIG_PATH="$CONFIG_PATH" BIND_ADDR="$BIND_ADDR" STATUS_FILE="$SUPERVISOR_STATUS_FILE" \
+  TRADING_SYSTEM_BIN_PATH="$SHARED_BIN_PATH" \
   bash scripts/start_research_supervised.sh --config "$CONFIG_PATH" --bind "$BIND_ADDR" &
 SUPERVISOR_PID=$!
 
