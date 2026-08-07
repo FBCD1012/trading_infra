@@ -95,7 +95,9 @@ fn store_enables_wal_and_foreign_keys_without_running_integrity_scan() {
     assert!(diagnostics.foreign_keys);
     assert_eq!(diagnostics.quick_check, "deferred");
     assert_eq!(
-        store.integrity_check().expect("run explicit integrity check"),
+        store
+            .integrity_check()
+            .expect("run explicit integrity check"),
         "ok"
     );
 

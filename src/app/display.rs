@@ -107,7 +107,7 @@ pub(super) fn style_terminal_pulse(text: &str, enabled: bool) -> String {
         ("价格源=不可用", "38;5;179"),
         ("数据=过期", "1;38;5;203"),
         ("LIQUIDITY LINKED", "1;38;5;48"),
-        ("WAL/OK", "1;38;5;48"),
+        ("WAL/DEFERRED", "1;38;5;48"),
         ("LIVE ", "1;38;5;48"),
         ("STREAMS ARMED", "1;38;5;48"),
         ("REALTIME ALPHA", "38;5;40"),
