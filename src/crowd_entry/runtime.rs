@@ -275,8 +275,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         | LifecycleStateV1::Settled(_) => None,
     };
     if let Some(signal) = restored_formal_signal {
-        let contract_id = ContractId::new(signal.signal_ts_ms, signal.target_ts_ms);
-        if let Some(result) = settlement.acknowledged_result(&contract_id)? {
+        if let Some(result) = acknowledged_restored_result(&settlement, &signal)? {
             record_acknowledged_probability_settlement(
                 &mut probability_controller,
                 &mut probability_journals,
@@ -646,13 +645,11 @@ impl RuntimeState {
                 let estimate =
                     simulate_order_flow_with_path(&input, monte_carlo_config, &path_context)?;
                 observed_monte_carlo_blockers = Some(estimate.blockers.clone());
+                let (observation_id, probability_observed_at_ms) =
+                    probability_observation_identity(primary, input.observed_at_ms);
                 let runtime_update = probability_controller.observe(ProbabilityRuntimeInputV1 {
-                    observation_id: format!(
-                        "{}:{}",
-                        primary.draft.zone_id.as_str(),
-                        input.observed_at_ms
-                    ),
-                    observed_at_ms: input.observed_at_ms,
+                    observation_id,
+                    observed_at_ms: probability_observed_at_ms,
                     entry_price: primary.draft.entry_price,
                     estimate: estimate.clone(),
                     monte_carlo_input: input.clone(),
@@ -1026,7 +1023,8 @@ fn monte_carlo_observation(
             "crowd-entry-signal-10m:v1:{}:{}",
             primary.draft.window_start_ms, primary.draft.target_ts_ms
         ),
-        observed_at_ms: primary.features.observed_at_ms,
+        observed_at_ms: probability_observation_identity(primary, primary.features.observed_at_ms)
+            .1,
         target_ts_ms: primary.draft.target_ts_ms,
         window_open_price,
         signal_price,
@@ -1199,6 +1197,57 @@ fn warmup_progress(
         history_span_ms,
         execution_grade,
     }
+}
+
+fn probability_observation_identity(
+    primary: &ContractCandidate,
+    _processing_observed_at_ms: i64,
+) -> (String, i64) {
+    let signal_ts_ms = primary.draft.signal_ts_ms;
+    (
+        format!("{}:{signal_ts_ms}", primary.draft.zone_id.as_str()),
+        signal_ts_ms,
+    )
+}
+
+fn restored_formal_contract_ids(
+    signal: &crate::crowd_entry::signal_lifecycle::FormalSignalV1,
+) -> Vec<ContractId> {
+    let direct = ContractId::new(signal.signal_ts_ms, signal.target_ts_ms);
+    let mut ids = vec![direct.clone()];
+    let observation_id = signal.probabilities.observation_id.as_str();
+    if signal.candidate_id != format!("crowd-entry-candidate:{observation_id}") {
+        return ids;
+    }
+    let Some(legacy_signal_ts_ms) = observation_id
+        .split(':')
+        .next()
+        .and_then(|value| value.parse::<i64>().ok())
+    else {
+        return ids;
+    };
+    let Ok(legacy_horizon) =
+        crate::crowd_entry::horizon::SignalHorizonV1::from_signal(legacy_signal_ts_ms)
+    else {
+        return ids;
+    };
+    let legacy = ContractId::new(legacy_horizon.signal_ts_ms, legacy_horizon.target_ts_ms);
+    if legacy != direct {
+        ids.push(legacy);
+    }
+    ids
+}
+
+fn acknowledged_restored_result(
+    settlement: &CrowdEntryMonteCarloSettlementRuntime,
+    signal: &crate::crowd_entry::signal_lifecycle::FormalSignalV1,
+) -> anyhow::Result<Option<crate::settlement::StoredSettlementResult>> {
+    for contract_id in restored_formal_contract_ids(signal) {
+        if let Some(result) = settlement.acknowledged_result(&contract_id)? {
+            return Ok(Some(result));
+        }
+    }
+    Ok(None)
 }
 
 fn probability_runtime_config(config: &Config) -> ProbabilityRuntimeConfigV1 {
@@ -1442,7 +1491,7 @@ mod tests {
             advice::EventContractDirection,
             contract::{
                 CandidateEligibilityV1, ContractBook, ContractBookUpdate, ContractCandidate,
-                ContractCandidateBatch,
+                ContractCandidateBatch, ContractId,
             },
             features::ZoneFeaturesV1,
             forecast::{
@@ -1455,7 +1504,9 @@ mod tests {
             path_monte_carlo::{CrowdPathCounts, CrowdPathOutcome},
             probability::CrowdProbabilitiesV1,
             runtime_probability::{ProbabilityRuntimeController, RuntimeProbabilityUpdate},
-            settlement::CrowdEntryMonteCarloSettlementPayload,
+            settlement::{
+                CrowdEntryMonteCarloSettlementPayload, CrowdEntryMonteCarloSettlementRuntime,
+            },
             signal_lifecycle::{
                 FormalSignalV1, LifecycleStateV1, LifecycleUpdate, ProbabilityObservationV1,
             },
@@ -1463,16 +1514,18 @@ mod tests {
         },
         liquidity::domain::types::DepthPressure,
         liquidity::service::AggTradeSnapshot,
+        settlement::SettlementTrade,
     };
 
     use super::{
         ActiveCrowdContractState, ActiveCrowdContractV1, AvailabilityTransition,
         ExecutionGradeTransition, ProbabilityRuntimeJournals, WarmupLogGate,
-        accumulate_snapshot_trades, commit_candidate_snapshot, crowd_path_context,
-        observe_availability, observe_execution_grade, observe_stream_cycle,
-        path_display_registration, probability_runtime_config,
+        accumulate_snapshot_trades, acknowledged_restored_result, commit_candidate_snapshot,
+        crowd_path_context, observe_availability, observe_execution_grade, observe_stream_cycle,
+        path_display_registration, probability_observation_identity, probability_runtime_config,
         record_acknowledged_probability_settlement, restore_pending_path_tracking,
-        restored_path_contract, signal_relative_price_geometry, warmup_progress,
+        restored_formal_contract_ids, restored_path_contract, signal_relative_price_geometry,
+        warmup_progress,
     };
 
     #[test]
@@ -1585,6 +1638,126 @@ mod tests {
             fs::read_to_string(root.join("settlements.jsonl"))
                 .unwrap()
                 .contains("formal_signal_settled")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn frozen_signal_with_identity(
+        formal_signal_ts_ms: i64,
+        formal_target_ts_ms: i64,
+        observation_id: &str,
+    ) -> FormalSignalV1 {
+        let probabilities = ProbabilityObservationV1 {
+            observation_id: observation_id.to_owned(),
+            observed_at_ms: formal_signal_ts_ms,
+            entry_price: 100_000.0,
+            crowd_probabilities: CrowdProbabilitiesV1::new(0.64, 0.24, 0.12).unwrap(),
+            p_up: 0.59,
+            p_down: 0.41,
+            p_up_conservative: 0.56,
+            p_down_conservative: 0.38,
+            p_up_batch_agreement: 0.90,
+            p_down_batch_agreement: 0.10,
+            market_transmission: true,
+            data_ready: true,
+            structure_valid: true,
+            opposite_event_id: None,
+        };
+        FormalSignalV1 {
+            lifecycle_version: "crowd_entry_signal_lifecycle.v1".to_owned(),
+            signal_id: format!("crowd-entry-formal:v1:{formal_signal_ts_ms}:{formal_target_ts_ms}"),
+            candidate_id: format!("crowd-entry-candidate:{observation_id}"),
+            crowd_direction: ForecastDirection::Long,
+            recommended_direction: EventContractDirection::Up,
+            signal_ts_ms: formal_signal_ts_ms,
+            target_ts_ms: formal_target_ts_ms,
+            entry_price: 100_000.0,
+            probabilities,
+        }
+    }
+
+    #[test]
+    fn legacy_frozen_signal_recovers_exact_contract_identity() {
+        let signal = frozen_signal_with_identity(
+            1_500_078,
+            2_100_078,
+            "1500000:high_volume_node:11051:5000:1500078",
+        );
+
+        let ids = restored_formal_contract_ids(&signal);
+
+        assert_eq!(
+            ids,
+            vec![
+                ContractId::new(1_500_078, 2_100_078),
+                ContractId::new(1_500_000, 2_100_000),
+            ]
+        );
+    }
+
+    #[test]
+    fn malformed_legacy_identity_does_not_create_fallback_contract() {
+        let signal = frozen_signal_with_identity(1_500_078, 2_100_078, "malformed-observation-id");
+
+        assert_eq!(
+            restored_formal_contract_ids(&signal),
+            vec![ContractId::new(1_500_078, 2_100_078)]
+        );
+    }
+
+    #[test]
+    fn legacy_frozen_state_finds_its_acknowledged_settlement() {
+        let root = std::env::temp_dir().join(format!(
+            "crowd-entry-legacy-recovery-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let mut book = ContractBook::default();
+        let mut updates = commit_candidate_snapshot(&mut book, vec![candidate(100_000.0)]).unwrap();
+        let ContractBookUpdate::Registered(registered) = updates.remove(0) else {
+            panic!("expected registered contract");
+        };
+        let config = Config::default();
+        let mut settlement = CrowdEntryMonteCarloSettlementRuntime::open(
+            root.join("settlement.sqlite3"),
+            root.join("settlements.csv"),
+            root.join("path-settlements.csv"),
+            &config,
+        )
+        .unwrap();
+        settlement
+            .register(&registered, registered.signal_ts_ms, 5_000)
+            .unwrap();
+        settlement
+            .observe_trades([SettlementTrade {
+                aggregate_trade_id: 1,
+                event_ts_ms: registered.target_ts_ms + 1,
+                price: registered.entry_price + 100.0,
+                source: "binance_agg_trade".to_owned(),
+                aggressive_buy: Some(true),
+            }])
+            .unwrap();
+        settlement
+            .dispatch_due(registered.target_ts_ms + 2)
+            .unwrap();
+        let signal = frozen_signal_with_identity(
+            registered.signal_ts_ms + 78,
+            registered.target_ts_ms + 78,
+            &format!(
+                "{}:{}",
+                registered.primary.draft.zone_id.as_str(),
+                registered.signal_ts_ms + 78
+            ),
+        );
+
+        let result = acknowledged_restored_result(&settlement, &signal)
+            .unwrap()
+            .expect("legacy frozen state should find acknowledged settlement");
+
+        assert_eq!(
+            result.settlement_id.as_str(),
+            format!("crowd_entry_forecast:{}", registered.contract_id.as_str())
         );
         fs::remove_dir_all(root).unwrap();
     }
@@ -1723,6 +1896,24 @@ mod tests {
                 depth_pressure: DepthPressure::BuyStrengthening,
             },
         }
+    }
+
+    #[test]
+    fn probability_observation_uses_contract_signal_identity() {
+        let primary = candidate(100_000.0);
+
+        let (observation_id, observed_at_ms) =
+            probability_observation_identity(&primary, 1_500_078);
+
+        assert_eq!(observed_at_ms, primary.draft.signal_ts_ms);
+        assert_eq!(
+            observation_id,
+            format!(
+                "{}:{}",
+                primary.draft.zone_id.as_str(),
+                primary.draft.signal_ts_ms
+            )
+        );
     }
 
     #[test]
