@@ -31,14 +31,6 @@ pub fn format_ready_line(symbol: &str, output_dir: &Path) -> String {
     )
 }
 
-pub const fn format_paused_line() -> &'static str {
-    "[暂停] 盘口数据不完整 · 不登记新样本"
-}
-
-pub const fn format_resumed_line() -> &'static str {
-    "[恢复] 盘口数据恢复 · 继续观察"
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MonteCarloWarmupDisplayV1 {
     pub trade_count: usize,
@@ -75,14 +67,23 @@ pub fn format_crowd_path_event(event: &CrowdPathDisplayEvent) -> String {
             observed_at_ms,
             price,
             zone,
-            buy_qty,
-            sell_qty,
-        } => format!(
-            "[{}][触达主区] 价格{price:.2} · 区域{:.2}–{:.2} · 买{buy_qty:.2}/卖{sell_qty:.2} BTC",
-            local_time(*observed_at_ms),
-            zone.lower,
-            zone.upper,
-        ),
+            buy_qty_10s,
+            sell_qty_10s,
+        } => {
+            let flow = match (buy_qty_10s, sell_qty_10s) {
+                (Some(buy), Some(sell)) if buy + sell > 0.0 => {
+                    format!("近10秒主动买{buy:.2}/主动卖{sell:.2} BTC")
+                }
+                (Some(_), Some(_)) => "近10秒无主动成交".to_owned(),
+                _ => "近10秒主动成交数据暂不可用".to_owned(),
+            };
+            format!(
+                "[{}][触达主区] 价格{price:.2} · 区域{:.2}–{:.2} · {flow}",
+                local_time(*observed_at_ms),
+                zone.lower,
+                zone.upper,
+            )
+        }
         CrowdPathDisplayEvent::PrimaryDirectionActivated {
             observed_at_ms,
             price,
@@ -1288,8 +1289,8 @@ mod tests {
             ContractCandidateBatch,
         },
         display::{
-            CrowdEntryDisplayData, format_conflict_block, format_exit_line, format_paused_line,
-            format_ready_line, format_registered_block, format_resumed_line, format_reversal_block,
+            CrowdEntryDisplayData, format_conflict_block, format_exit_line, format_ready_line,
+            format_registered_block, format_reversal_block,
         },
         features::ZoneFeaturesV1,
         forecast::{ForecastDirection, ForecastDraft, ForecastId, ZoneBand, ZoneId, ZoneSource},
@@ -1433,8 +1434,6 @@ mod tests {
             format_ready_line("BTCUSDT", Path::new("logs/crowd_entry_forecast")),
             "[就绪] Crowd Entry · BTCUSDT · 十分钟研究 · 输出 logs/crowd_entry_forecast"
         );
-        assert_eq!(format_paused_line(), "[暂停] 盘口数据不完整 · 不登记新样本");
-        assert_eq!(format_resumed_line(), "[恢复] 盘口数据恢复 · 继续观察");
         assert_eq!(format_exit_line(), "[退出] Crowd Entry 已停止");
         assert_eq!(
             super::format_monte_carlo_warmup_line(&super::MonteCarloWarmupDisplayV1 {
@@ -1659,8 +1658,8 @@ mod tests {
             observed_at_ms: 1_650_000,
             price: 100_010.0,
             zone: entry,
-            buy_qty: 42.1,
-            sell_qty: 18.6,
+            buy_qty_10s: Some(42.1),
+            sell_qty_10s: Some(18.6),
         });
         let activation =
             super::format_crowd_path_event(&CrowdPathDisplayEvent::PrimaryDirectionActivated {
@@ -1684,7 +1683,7 @@ mod tests {
 
         assert!(touch.contains("[触达主区]"));
         assert!(touch.contains("价格100010.00"));
-        assert!(touch.contains("买42.10/卖18.60 BTC"));
+        assert!(touch.contains("近10秒主动买42.10/主动卖18.60 BTC"));
         assert!(touch.contains(&format!("{:.2}–{:.2}", entry.lower, entry.upper)));
         assert!(activation.contains("[方向激活] LONG"));
         assert!(activation.contains("净主动量+23.50 BTC"));
@@ -1695,6 +1694,34 @@ mod tests {
         assert!(reclaim.contains("价格99960.00"));
         assert!(!touch.contains('\n'));
         assert!(!activation.contains('\n'));
+    }
+
+    #[test]
+    fn zero_touch_flow_is_described_instead_of_printed_as_fake_quantity() {
+        let touch = super::format_crowd_path_event(&CrowdPathDisplayEvent::EntryZoneTouched {
+            observed_at_ms: 1_650_000,
+            price: 100_010.0,
+            zone: ZoneBand::normalized(100_000.0, 5.0).unwrap(),
+            buy_qty_10s: Some(0.0),
+            sell_qty_10s: Some(0.0),
+        });
+
+        assert!(touch.contains("近10秒无主动成交"));
+        assert!(!touch.contains("买0.00/卖0.00 BTC"));
+    }
+
+    #[test]
+    fn unavailable_touch_flow_is_not_presented_as_zero() {
+        let touch = super::format_crowd_path_event(&CrowdPathDisplayEvent::EntryZoneTouched {
+            observed_at_ms: 1_650_000,
+            price: 100_010.0,
+            zone: ZoneBand::normalized(100_000.0, 5.0).unwrap(),
+            buy_qty_10s: None,
+            sell_qty_10s: None,
+        });
+
+        assert!(touch.contains("近10秒主动成交数据暂不可用"));
+        assert!(!touch.contains("0.00/"));
     }
 
     #[test]

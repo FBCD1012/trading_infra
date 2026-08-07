@@ -18,8 +18,7 @@ use crate::{
             MonteCarloWarmupDisplayV1, format_contract_card_with_input,
             format_contract_conflict_line, format_crowd_path_event,
             format_crowd_path_settlement_card, format_exit_line,
-            format_monte_carlo_settlement_line, format_monte_carlo_warmup_line, format_paused_line,
-            format_ready_line, format_resumed_line,
+            format_monte_carlo_settlement_line, format_monte_carlo_warmup_line, format_ready_line,
         },
         features::{
             DepthObservationsV1, FeatureObservationsV1, FlowObservationsV1,
@@ -146,7 +145,6 @@ struct RuntimeState {
     contracts: ContractBook,
     active_contract: ActiveCrowdContractState,
     trade_reservoir: TradeReservoir,
-    execution_grade: Option<bool>,
     warmup_log_gate: WarmupLogGate,
     previous_oi: Option<OpenInterestObservation>,
     latest_oi: Option<OpenInterestObservation>,
@@ -161,13 +159,6 @@ struct ProbabilityRuntimeJournals {
     formal_signals_journal: EventJournal,
     path_events_journal: EventJournal,
     settlements_journal: EventJournal,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExecutionGradeTransition {
-    Unchanged,
-    Paused,
-    Resumed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -312,7 +303,6 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         contracts: ContractBook::default(),
         active_contract,
         trade_reservoir: TradeReservoir::default(),
-        execution_grade: None,
         warmup_log_gate: WarmupLogGate::default(),
         previous_oi: None,
         latest_oi: None,
@@ -480,15 +470,6 @@ impl RuntimeState {
         );
 
         let execution_grade = snapshot.snapshot.is_execution_grade;
-        match observe_execution_grade(&mut self.execution_grade, execution_grade) {
-            ExecutionGradeTransition::Paused => {
-                println!("{}", format_paused_line());
-            }
-            ExecutionGradeTransition::Resumed => {
-                println!("{}", format_resumed_line());
-            }
-            ExecutionGradeTransition::Unchanged => {}
-        }
         let signal_ts_ms = snapshot.generated_at.timestamp_millis();
         let horizon = self.active_contract.horizon_for_signal(signal_ts_ms)?;
         let contract_start_ms = horizon.signal_ts_ms;
@@ -932,6 +913,18 @@ fn path_display_registration(
 }
 
 fn path_display_observation(snapshot: &LiquidityApiSnapshotV1) -> PathDisplayObservationV1 {
+    let monitor = snapshot.snapshot.monitor.as_ref().or(snapshot
+        .snapshot
+        .liquidity_map
+        .monitor
+        .as_ref());
+    let flow = monitor.and_then(|monitor| monitor.trade_flow.as_ref());
+    let buy_qty_10s = flow
+        .map(|flow| flow.window_10s.aggressive_buy_qty)
+        .filter(|qty| qty.is_finite() && *qty >= 0.0);
+    let sell_qty_10s = flow
+        .map(|flow| flow.window_10s.aggressive_sell_qty)
+        .filter(|qty| qty.is_finite() && *qty >= 0.0);
     PathDisplayObservationV1 {
         observed_at_ms: snapshot.generated_at.timestamp_millis(),
         price: snapshot.snapshot.liquidity_map.current_price,
@@ -949,6 +942,8 @@ fn path_display_observation(snapshot: &LiquidityApiSnapshotV1) -> PathDisplayObs
                 })
             })
             .collect(),
+        aggressive_buy_qty_10s: buy_qty_10s,
+        aggressive_sell_qty_10s: sell_qty_10s,
     }
 }
 
@@ -1105,18 +1100,6 @@ fn feature_observations(
         previous_oi,
         latest_oi,
     }
-}
-
-fn observe_execution_grade(previous: &mut Option<bool>, current: bool) -> ExecutionGradeTransition {
-    let transition = match (*previous, current) {
-        (Some(true), false) | (None, false) => ExecutionGradeTransition::Paused,
-        (Some(false), true) => ExecutionGradeTransition::Resumed,
-        (Some(false), false) | (Some(true), true) | (None, true) => {
-            ExecutionGradeTransition::Unchanged
-        }
-    };
-    *previous = Some(current);
-    transition
 }
 
 fn observe_availability(unavailable: &mut bool, available: bool) -> AvailabilityTransition {
@@ -1478,10 +1461,10 @@ mod tests {
 
     use super::{
         ActiveCrowdContractState, ActiveCrowdContractV1, AvailabilityTransition,
-        ExecutionGradeTransition, ProbabilityRuntimeJournals, WarmupLogGate,
-        accumulate_snapshot_trades, acknowledged_restored_result, commit_candidate_snapshot,
-        crowd_path_context, observe_availability, observe_execution_grade, observe_stream_cycle,
-        path_display_registration, probability_observation_identity, probability_runtime_config,
+        ProbabilityRuntimeJournals, WarmupLogGate, accumulate_snapshot_trades,
+        acknowledged_restored_result, commit_candidate_snapshot, crowd_path_context,
+        observe_availability, observe_stream_cycle, path_display_registration,
+        probability_observation_identity, probability_runtime_config,
         record_acknowledged_probability_settlement, restore_pending_path_tracking,
         restored_formal_contract_ids, restored_path_contract, signal_relative_price_geometry,
         update_open_interest_history, warmup_progress,
@@ -1925,32 +1908,6 @@ mod tests {
     }
 
     #[test]
-    fn execution_grade_logging_only_changes_on_pause_and_resume() {
-        let mut previous = None;
-
-        assert_eq!(
-            observe_execution_grade(&mut previous, true),
-            ExecutionGradeTransition::Unchanged
-        );
-        assert_eq!(
-            observe_execution_grade(&mut previous, false),
-            ExecutionGradeTransition::Paused
-        );
-        assert_eq!(
-            observe_execution_grade(&mut previous, false),
-            ExecutionGradeTransition::Unchanged
-        );
-        assert_eq!(
-            observe_execution_grade(&mut previous, true),
-            ExecutionGradeTransition::Resumed
-        );
-        assert_eq!(
-            observe_execution_grade(&mut previous, true),
-            ExecutionGradeTransition::Unchanged
-        );
-    }
-
-    #[test]
     fn oi_availability_only_emits_on_degrade_and_recovery_edges() {
         let mut unavailable = false;
 
@@ -2209,6 +2166,8 @@ mod tests {
                     observed_at_ms: 1_600_001,
                     price: 100_001.0,
                     recent_trades: Vec::new(),
+                    aggressive_buy_qty_10s: None,
+                    aggressive_sell_qty_10s: None,
                 },
             )
             .unwrap();
