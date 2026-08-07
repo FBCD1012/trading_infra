@@ -82,6 +82,10 @@ fn healthy(now: chrono::DateTime<Utc>) -> LiquidityServiceHealthV1 {
         trade_flow_ready: true,
         depth_pressure_ready: true,
         book_ticker_ready: true,
+        open_interest_observed: false,
+        open_interest_fresh: false,
+        open_interest_age_ms: None,
+        open_interest_last_error: None,
     }
 }
 
@@ -192,6 +196,7 @@ fn snapshot(
                 emitted_at: generated_at,
             },
             recent_agg_trades,
+            open_interest: trading_system::open_interest::OpenInterestSnapshotV1::default(),
             signal_age_ms: Some(20),
             is_execution_grade: true,
         },
@@ -390,7 +395,7 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     assert!(output.contains("触达主区"), "{output}");
     assert!(output.contains("触达并激活LONG"), "{output}");
     assert!(
-        output.contains("条件方向（分母：已激活且有明确结算）"),
+        output.contains("条件路径概率（非最终结算概率）"),
         "{output}"
     );
     assert!(output.contains("顺势路径"), "{output}");
@@ -399,14 +404,24 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     assert!(output.contains("扫未收回"), "{output}");
     assert!(output.contains("人工建议"), "{output}");
     assert!(output.contains("判断依据"), "{output}");
-    assert!(output.contains("散户方向概率"), "{output}");
+    assert!(output.contains("散户激活分布"), "{output}");
     assert!(output.contains("输入样本"), "{output}");
-    assert!(output.contains("合约概率"), "{output}");
-    assert!(output.contains("置信区间"), "{output}");
+    assert!(
+        output.contains("★ 蒙特卡洛结算概率（十分钟固定结算）"),
+        "{output}"
+    );
+    assert!(output.contains("主方向"), "{output}");
+    assert!(output.contains("对手方向"), "{output}");
+    assert!(output.contains("主方向置信区间"), "{output}");
+    assert!(
+        output.contains("研究概率 · 未校准 · 非实盘指令"),
+        "{output}"
+    );
+    assert!(!output.contains("散户方向概率"), "{output}");
     assert!(output.contains("固定结算"), "{output}");
     assert!(output.contains("未校准"), "{output}");
     assert_eq!(output.matches("[首次冻结] BTCUSDT").count(), 1, "{output}");
-    assert!(!output.contains("散户激活"), "{output}");
+    assert!(!output.contains("│ 散户激活   "), "{output}");
     assert!(!output.contains("开仓方向"), "{output}");
     assert_eq!(csv_line_count(&probabilities), 2);
     assert_eq!(csv_line_count(&path_probabilities), 2);

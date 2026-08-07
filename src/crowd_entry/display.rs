@@ -31,14 +31,6 @@ pub fn format_ready_line(symbol: &str, output_dir: &Path) -> String {
     )
 }
 
-pub const fn format_paused_line() -> &'static str {
-    "[暂停] 盘口数据不完整 · 不登记新样本"
-}
-
-pub const fn format_resumed_line() -> &'static str {
-    "[恢复] 盘口数据恢复 · 继续观察"
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MonteCarloWarmupDisplayV1 {
     pub trade_count: usize,
@@ -75,14 +67,23 @@ pub fn format_crowd_path_event(event: &CrowdPathDisplayEvent) -> String {
             observed_at_ms,
             price,
             zone,
-            buy_qty,
-            sell_qty,
-        } => format!(
-            "[{}][触达主区] 价格{price:.2} · 区域{:.2}–{:.2} · 买{buy_qty:.2}/卖{sell_qty:.2} BTC",
-            local_time(*observed_at_ms),
-            zone.lower,
-            zone.upper,
-        ),
+            buy_qty_10s,
+            sell_qty_10s,
+        } => {
+            let flow = match (buy_qty_10s, sell_qty_10s) {
+                (Some(buy), Some(sell)) if buy + sell > 0.0 => {
+                    format!("近10秒主动买{buy:.2}/主动卖{sell:.2} BTC")
+                }
+                (Some(_), Some(_)) => "近10秒无主动成交".to_owned(),
+                _ => "近10秒主动成交数据暂不可用".to_owned(),
+            };
+            format!(
+                "[{}][触达主区] 价格{price:.2} · 区域{:.2}–{:.2} · {flow}",
+                local_time(*observed_at_ms),
+                zone.lower,
+                zone.upper,
+            )
+        }
         CrowdPathDisplayEvent::PrimaryDirectionActivated {
             observed_at_ms,
             price,
@@ -179,20 +180,10 @@ pub fn format_contract_card_with_input(
                 probabilities.inactive * 100.0,
             ));
             lines.push(format_market_transmission(estimate, crowd_side));
-            lines.push(format!(
-                "│ 合约概率   UP {:.1}% / DOWN {:.1}% · 蒙特卡洛 {} 路径",
-                probabilities.up * 100.0,
-                probabilities.down * 100.0,
-                estimate.valid_path_count,
-            ));
+            lines.extend(monte_carlo_settlement_probability_lines(probabilities));
             lines.push(format!(
                 "│ 决策建议   {}",
                 monte_carlo_decision_label(decision, crowd_side, advice_threshold)
-            ));
-            lines.push(format!(
-                "│ 模拟区间   UP {:.1}%–{:.1}% · 未校准",
-                probabilities.ci_low * 100.0,
-                probabilities.ci_high * 100.0,
             ));
         } else {
             append_not_ready_block(&mut lines, &estimate.blockers);
@@ -307,17 +298,18 @@ fn format_crowd_path_freeze_card(
     ));
     lines.push("│".to_owned());
     if let Some(joint) = &path.joint_v2 {
-        lines.push("│ 条件方向（分母：已激活且有明确结算）".to_owned());
+        lines.push("│ 条件路径概率（非最终结算概率）".to_owned());
+        lines.push("│ 统计范围       仅限已激活且有明确结算的模拟路径".to_owned());
         match (
             joint.p_follow_given_decisive_activation,
             joint.p_opposite_given_decisive_activation,
         ) {
             (Some(follow), Some(opposite)) => lines.push(format!(
-                "│ 方向概率       顺势{:.1}% · 反向{:.1}%",
+                "│ 路径方向       顺势{:.1}% · 反向{:.1}%",
                 follow * 100.0,
                 opposite * 100.0
             )),
-            _ => lines.push("│ 方向概率       明确结算路径不足".to_owned()),
+            _ => lines.push("│ 路径方向       明确结算路径不足".to_owned()),
         }
         lines.push(format!(
             "│ 顺势路径       {}",
@@ -374,16 +366,7 @@ fn format_crowd_path_freeze_card(
         ));
     }
     if let Some(probabilities) = ready_probabilities(estimate) {
-        lines.push(format!(
-            "│ 合约概率       UP {:.1}% / DOWN {:.1}%",
-            probabilities.up * 100.0,
-            probabilities.down * 100.0,
-        ));
-        lines.push(format!(
-            "│ 置信区间       UP {:.1}%–{:.1}%",
-            probabilities.ci_low * 100.0,
-            probabilities.ci_high * 100.0,
-        ));
+        lines.extend(monte_carlo_settlement_probability_lines(probabilities));
     }
     lines.push(format!(
         "│ 模拟说明       蒙特卡洛 {} 路径 · 有效{} · seed={} · 未校准",
@@ -415,11 +398,63 @@ fn crowd_direction_probability_line(estimate: &MonteCarloEstimateV1) -> Option<S
         return None;
     }
     Some(format!(
-        "│ 散户方向概率   多{:.1}% / 空{:.1}% / 未激活{:.1}% · 模拟未校准",
+        "│ 散户激活分布   做多{:.1}% / 做空{:.1}% / 未激活{:.1}% · 非结算概率",
         long * 100.0,
         short * 100.0,
         inactive * 100.0,
     ))
+}
+
+fn monte_carlo_settlement_probability_lines(probabilities: ReadyProbabilities) -> Vec<String> {
+    let (
+        main_side,
+        main_label,
+        main_probability,
+        opponent_side,
+        opponent_label,
+        opponent_probability,
+        interval_low,
+        interval_high,
+    ) = if probabilities.up >= probabilities.down {
+        (
+            "UP",
+            "看涨",
+            probabilities.up,
+            "DOWN",
+            "看跌",
+            probabilities.down,
+            probabilities.ci_low,
+            probabilities.ci_high,
+        )
+    } else {
+        (
+            "DOWN",
+            "看跌",
+            probabilities.down,
+            "UP",
+            "看涨",
+            probabilities.up,
+            (1.0 - probabilities.ci_high).clamp(0.0, 1.0),
+            (1.0 - probabilities.ci_low).clamp(0.0, 1.0),
+        )
+    };
+    vec![
+        "│ ★ 蒙特卡洛结算概率（十分钟固定结算）".to_owned(),
+        format!(
+            "│   主方向           {main_side}（{main_label}）{:.1}%",
+            main_probability * 100.0
+        ),
+        format!(
+            "│   对手方向         {opponent_side}（{opponent_label}）{:.1}%",
+            opponent_probability * 100.0
+        ),
+        format!(
+            "│   主方向置信区间   {main_side} {:.1}%–{:.1}%",
+            interval_low * 100.0,
+            interval_high * 100.0
+        ),
+        "│   概率状态         研究概率 · 未校准 · 非实盘指令".to_owned(),
+    ]
 }
 
 const fn forecast_direction_label(direction: ForecastDirection) -> &'static str {
@@ -1254,8 +1289,8 @@ mod tests {
             ContractCandidateBatch,
         },
         display::{
-            CrowdEntryDisplayData, format_conflict_block, format_exit_line, format_paused_line,
-            format_ready_line, format_registered_block, format_resumed_line, format_reversal_block,
+            CrowdEntryDisplayData, format_conflict_block, format_exit_line, format_ready_line,
+            format_registered_block, format_reversal_block,
         },
         features::ZoneFeaturesV1,
         forecast::{ForecastDirection, ForecastDraft, ForecastId, ZoneBand, ZoneId, ZoneSource},
@@ -1399,8 +1434,6 @@ mod tests {
             format_ready_line("BTCUSDT", Path::new("logs/crowd_entry_forecast")),
             "[就绪] Crowd Entry · BTCUSDT · 十分钟研究 · 输出 logs/crowd_entry_forecast"
         );
-        assert_eq!(format_paused_line(), "[暂停] 盘口数据不完整 · 不登记新样本");
-        assert_eq!(format_resumed_line(), "[恢复] 盘口数据恢复 · 继续观察");
         assert_eq!(format_exit_line(), "[退出] Crowd Entry 已停止");
         assert_eq!(
             super::format_monte_carlo_warmup_line(&super::MonteCarloWarmupDisplayV1 {
@@ -1536,16 +1569,20 @@ mod tests {
         assert!(card.contains("无条件概率（从当前状态出发）"));
         assert!(card.contains("触达主区       82.0%"));
         assert!(card.contains("触达并激活LONG 68.0%"));
-        assert!(card.contains("条件方向（分母：已激活且有明确结算）"));
+        assert!(card.contains("条件路径概率（非最终结算概率）"));
         assert!(card.contains("顺势40.0% · 反向60.0%"));
         assert!(card.contains("顺势路径       直接100.0%"));
         assert!(card.contains("反向路径       直接19.9% · 吸收20.1% · 扫后收回60.0%"));
         assert!(card.contains("人工建议       等待扫流动性后反向"));
         assert!(card.contains("判断依据       反向60.0% · 其中扫流动性60.0%"));
-        assert!(card.contains("散户方向概率   多70.0% / 空20.0% / 未激活10.0% · 模拟未校准"));
+        assert!(card.contains("散户激活分布   做多70.0% / 做空20.0% / 未激活10.0% · 非结算概率"));
         assert!(card.contains("输入样本       成交24 · 买13/卖11 · 历史18.4s"));
-        assert!(card.contains("合约概率       UP 63.0% / DOWN 37.0%"));
-        assert!(card.contains("置信区间       UP 60.0%–66.0%"));
+        assert!(card.contains("★ 蒙特卡洛结算概率（十分钟固定结算）"));
+        assert!(card.contains("主方向           UP（看涨）63.0%"));
+        assert!(card.contains("对手方向         DOWN（看跌）37.0%"));
+        assert!(card.contains("主方向置信区间   UP 60.0%–66.0%"));
+        assert!(card.contains("概率状态         研究概率 · 未校准 · 非实盘指令"));
+        assert!(!card.contains("散户方向概率"));
         assert!(card.contains("模拟说明       蒙特卡洛 20000 路径 · 有效20000 · seed=77 · 未校准"));
         assert!(!card.contains("原始触发证据"));
         assert!(!card.contains("原始打分"));
@@ -1557,9 +1594,26 @@ mod tests {
         )));
         assert!(!card.contains("本轮开盘"));
         assert!(!card.contains("十分钟边界"));
-        assert!(!card.contains("散户激活"));
+        assert!(!card.contains("│ 散户激活   "));
         assert!(!card.contains("开仓方向"));
         assert_eq!(card.matches("┌─").count(), 1);
+    }
+
+    #[test]
+    fn monte_carlo_card_marks_down_as_bearish_dominant_side() {
+        let mut contract = registered_contract();
+        let estimate = contract.monte_carlo.as_mut().expect("monte carlo");
+        estimate.p_up = Some(0.41);
+        estimate.p_down = Some(0.59);
+        estimate.p_up_ci_low = Some(0.371);
+        estimate.p_up_ci_high = Some(0.439);
+
+        let card = super::format_contract_card("BTCUSDT", &contract, 1_650_000, 0.57);
+
+        assert!(card.contains("主方向           DOWN（看跌）59.0%"));
+        assert!(card.contains("对手方向         UP（看涨）41.0%"));
+        assert!(card.contains("主方向置信区间   DOWN 56.1%–62.9%"));
+        assert!(card.contains("概率状态         研究概率 · 未校准 · 非实盘指令"));
     }
 
     #[test]
@@ -1581,7 +1635,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             super::crowd_direction_probability_line(&estimate).as_deref(),
-            Some("│ 散户方向概率   多21.9% / 空39.6% / 未激活38.4% · 模拟未校准")
+            Some("│ 散户激活分布   做多21.9% / 做空39.6% / 未激活38.4% · 非结算概率")
         );
 
         estimate.p_crowd_long = None;
@@ -1604,8 +1658,8 @@ mod tests {
             observed_at_ms: 1_650_000,
             price: 100_010.0,
             zone: entry,
-            buy_qty: 42.1,
-            sell_qty: 18.6,
+            buy_qty_10s: Some(42.1),
+            sell_qty_10s: Some(18.6),
         });
         let activation =
             super::format_crowd_path_event(&CrowdPathDisplayEvent::PrimaryDirectionActivated {
@@ -1629,7 +1683,7 @@ mod tests {
 
         assert!(touch.contains("[触达主区]"));
         assert!(touch.contains("价格100010.00"));
-        assert!(touch.contains("买42.10/卖18.60 BTC"));
+        assert!(touch.contains("近10秒主动买42.10/主动卖18.60 BTC"));
         assert!(touch.contains(&format!("{:.2}–{:.2}", entry.lower, entry.upper)));
         assert!(activation.contains("[方向激活] LONG"));
         assert!(activation.contains("净主动量+23.50 BTC"));
@@ -1640,6 +1694,34 @@ mod tests {
         assert!(reclaim.contains("价格99960.00"));
         assert!(!touch.contains('\n'));
         assert!(!activation.contains('\n'));
+    }
+
+    #[test]
+    fn zero_touch_flow_is_described_instead_of_printed_as_fake_quantity() {
+        let touch = super::format_crowd_path_event(&CrowdPathDisplayEvent::EntryZoneTouched {
+            observed_at_ms: 1_650_000,
+            price: 100_010.0,
+            zone: ZoneBand::normalized(100_000.0, 5.0).unwrap(),
+            buy_qty_10s: Some(0.0),
+            sell_qty_10s: Some(0.0),
+        });
+
+        assert!(touch.contains("近10秒无主动成交"));
+        assert!(!touch.contains("买0.00/卖0.00 BTC"));
+    }
+
+    #[test]
+    fn unavailable_touch_flow_is_not_presented_as_zero() {
+        let touch = super::format_crowd_path_event(&CrowdPathDisplayEvent::EntryZoneTouched {
+            observed_at_ms: 1_650_000,
+            price: 100_010.0,
+            zone: ZoneBand::normalized(100_000.0, 5.0).unwrap(),
+            buy_qty_10s: None,
+            sell_qty_10s: None,
+        });
+
+        assert!(touch.contains("近10秒主动成交数据暂不可用"));
+        assert!(!touch.contains("0.00/"));
     }
 
     #[test]

@@ -34,4 +34,12 @@ pub struct LiquidityServiceHealthV1 {
     pub trade_flow_ready: bool,
     pub depth_pressure_ready: bool,
     pub book_ticker_ready: bool,
+    #[serde(default)]
+    pub open_interest_observed: bool,
+    #[serde(default)]
+    pub open_interest_fresh: bool,
+    #[serde(default)]
+    pub open_interest_age_ms: Option<i64>,
+    #[serde(default)]
+    pub open_interest_last_error: Option<String>,
 }

@@ -66,6 +66,8 @@ use warmup::WarmupStatus;
 use warmup::{futures_1m_warmup_required, spot_1m_warmup_required};
 
 #[cfg(test)]
+use crate::open_interest::fetch_open_interest_with_retries;
+#[cfg(test)]
 #[allow(unused_imports)]
 use display::{
     append_polymarket_status_cn, cn_data_health, cn_direction,
@@ -89,8 +91,6 @@ use liquidity_readiness::{
 use market_stream::market_stream_reconnect_delay_for_attempt;
 #[cfg(test)]
 use market_stream::market_stream_urls;
-#[cfg(test)]
-use oi::fetch_open_interest_with_retries;
 #[cfg(test)]
 use paper::{
     alpha_paper_outcome, format_alpha_paper_terminal_settlement,

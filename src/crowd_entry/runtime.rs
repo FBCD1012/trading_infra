@@ -5,7 +5,7 @@ use chrono::Utc;
 use tokio::sync::mpsc;
 
 use crate::{
-    config::Config,
+    config::{Config, SettlementLane},
     crowd_entry::{
         client::CrowdEntryLiquidityClient,
         conflict_review::{ConflictDecisionConfigV1, OppositeEpisodeConfigV1},
@@ -18,8 +18,7 @@ use crate::{
             MonteCarloWarmupDisplayV1, format_contract_card_with_input,
             format_contract_conflict_line, format_crowd_path_event,
             format_crowd_path_settlement_card, format_exit_line,
-            format_monte_carlo_settlement_line, format_monte_carlo_warmup_line, format_paused_line,
-            format_ready_line, format_resumed_line,
+            format_monte_carlo_settlement_line, format_monte_carlo_warmup_line, format_ready_line,
         },
         features::{
             DepthObservationsV1, FeatureObservationsV1, FlowObservationsV1,
@@ -53,22 +52,18 @@ use crate::{
             CrowdEntryMonteCarloSettlementResult, CrowdEntryMonteCarloSettlementRuntime,
             validate_signal_relative_payload,
         },
-        signal_lifecycle::{LifecycleStateV1, LifecycleUpdate, SignalLifecycleConfigV1},
+        signal_lifecycle::{
+            LifecycleStateV1, LifecycleUpdate, SettledSignalV1, SignalLifecycleConfigV1,
+        },
         trade_reservoir::{TradeReservoir, TradeReservoirDiagnosticsV1, TradeReservoirSnapshotV1},
         zones::plan_zones,
     },
-    exchange::binance_rest::BinanceRestClient,
     liquidity::service::{
         AggTradeSnapshot, LiquidityApiEventPayloadV1, LiquidityApiEventV1, LiquidityApiSnapshotV1,
     },
-    settlement::SettlementTrade,
-    types::OiPoint,
+    open_interest::OpenInterestSnapshotV1,
+    settlement::{SettlementId, SettlementTrade},
 };
-
-enum RuntimeMessage {
-    Event(Box<LiquidityApiEventV1>),
-    OpenInterest(OiPoint),
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ActiveCrowdContractV1 {
@@ -124,18 +119,15 @@ impl ActiveCrowdContractState {
         matches
     }
 
-    fn release_if_expired(&mut self, now_ms: i64, max_lag_ms: i64) -> bool {
-        let expired = self.current.as_ref().is_some_and(|active| {
-            now_ms
-                > active
-                    .horizon
-                    .target_ts_ms
-                    .saturating_add(max_lag_ms.max(0))
-        });
-        if expired {
+    fn release_if_due(&mut self, observed_at_ms: i64) -> bool {
+        let due = self
+            .current
+            .as_ref()
+            .is_some_and(|active| observed_at_ms >= active.horizon.target_ts_ms);
+        if due {
             self.current = None;
         }
-        expired
+        due
     }
 }
 
@@ -152,7 +144,6 @@ struct RuntimeState {
     contracts: ContractBook,
     active_contract: ActiveCrowdContractState,
     trade_reservoir: TradeReservoir,
-    execution_grade: Option<bool>,
     warmup_log_gate: WarmupLogGate,
     previous_oi: Option<OpenInterestObservation>,
     latest_oi: Option<OpenInterestObservation>,
@@ -167,13 +158,6 @@ struct ProbabilityRuntimeJournals {
     formal_signals_journal: EventJournal,
     path_events_journal: EventJournal,
     settlements_journal: EventJournal,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExecutionGradeTransition {
-    Unchanged,
-    Paused,
-    Resumed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,16 +259,24 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         | LifecycleStateV1::Settled(_) => None,
     };
     if let Some(signal) = restored_formal_signal {
-        let contract_id = ContractId::new(signal.signal_ts_ms, signal.target_ts_ms);
-        if let Some(result) = settlement.acknowledged_result(&contract_id)? {
+        if let Some(stored) = acknowledged_restored_result(&settlement, &signal)? {
+            let result: CrowdEntryMonteCarloSettlementResult =
+                serde_json::from_value(stored.result_json)
+                    .context("invalid restored Crowd Entry Monte Carlo result")?;
             record_acknowledged_probability_settlement(
                 &mut probability_controller,
                 &mut probability_journals,
                 &runtime_state_store,
-                result.settlement_id.as_str(),
+                &result,
             )?;
         }
     }
+    handoff_due_probability_signal(
+        &mut probability_controller,
+        &mut probability_journals,
+        &runtime_state_store,
+        Utc::now().timestamp_millis(),
+    )?;
     let pending_payloads = settlement.pending_payloads()?;
     let mut path_display = CrowdPathDisplayBook::default();
     let mut restored_paths = HashMap::new();
@@ -295,7 +287,6 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         &mut restored_paths,
         pending_payloads,
         Utc::now().timestamp_millis(),
-        config.crowd_entry_forecast.max_settlement_lag_ms,
     )?;
     let bootstrap = client.fetch_snapshot().await?;
     ensure!(
@@ -319,7 +310,6 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         contracts: ContractBook::default(),
         active_contract,
         trade_reservoir: TradeReservoir::default(),
-        execution_grade: None,
         warmup_log_gate: WarmupLogGate::default(),
         previous_oi: None,
         latest_oi: None,
@@ -330,30 +320,22 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     state.process_snapshot(bootstrap, Utc::now().timestamp_millis())?;
 
     let (sender, mut receiver) = mpsc::unbounded_channel();
-    let event_task = spawn_event_forwarder(client, sender.clone());
-    let oi_task = spawn_oi_poller(config, sender);
+    let event_task = spawn_event_forwarder(client, sender);
 
     loop {
         tokio::select! {
             signal = &mut shutdown => {
                 signal.context("failed to listen for Ctrl-C")?;
                 event_task.abort();
-                oi_task.abort();
                 println!("{}", format_exit_line());
                 return Ok(());
             }
             message = receiver.recv() => {
                 let Some(message) = message else {
                     event_task.abort();
-                    oi_task.abort();
-                    anyhow::bail!("crowd-entry input tasks stopped unexpectedly");
+                    anyhow::bail!("crowd-entry event input stopped unexpectedly");
                 };
-                match message {
-                    RuntimeMessage::Event(event) => {
-                        state.process_event(*event, Utc::now().timestamp_millis())?;
-                    }
-                    RuntimeMessage::OpenInterest(point) => state.update_open_interest(point),
-                }
+                state.process_event(*message, Utc::now().timestamp_millis())?;
             }
         }
     }
@@ -361,7 +343,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
 
 fn spawn_event_forwarder(
     client: CrowdEntryLiquidityClient,
-    sender: mpsc::UnboundedSender<RuntimeMessage>,
+    sender: mpsc::UnboundedSender<Box<LiquidityApiEventV1>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut unavailable = false;
@@ -372,7 +354,7 @@ fn spawn_event_forwarder(
                 .consume_events(|event| {
                     received_event = true;
                     stream_sender
-                        .send(RuntimeMessage::Event(Box::new(event)))
+                        .send(Box::new(event))
                         .map_err(|_| anyhow::anyhow!("crowd-entry runtime receiver closed"))
                 })
                 .await;
@@ -389,45 +371,6 @@ fn spawn_event_forwarder(
                 AvailabilityTransition::Unchanged => {}
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-    })
-}
-
-fn spawn_oi_poller(
-    config: Config,
-    sender: mpsc::UnboundedSender<RuntimeMessage>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let rest = BinanceRestClient::new();
-        let mut degraded = false;
-        let mut interval = tokio::time::interval(Duration::from_secs(
-            config.crowd_entry_forecast.oi_poll_interval_secs.max(1),
-        ));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            interval.tick().await;
-            let fetch = rest.fetch_open_interest_once(&config.futures_pair);
-            match tokio::time::timeout(Duration::from_secs(3), fetch).await {
-                Ok(Ok(point)) => {
-                    if matches!(
-                        observe_availability(&mut degraded, true),
-                        AvailabilityTransition::Recovered
-                    ) {
-                        println!("[恢复] 持仓量数据已恢复");
-                    }
-                    if sender.send(RuntimeMessage::OpenInterest(point)).is_err() {
-                        return;
-                    }
-                }
-                Ok(Err(_)) | Err(_) => {
-                    if matches!(
-                        observe_availability(&mut degraded, false),
-                        AvailabilityTransition::Degraded
-                    ) {
-                        eprintln!("[降级] 持仓量数据不可用 · 本轮忽略 OI");
-                    }
-                }
-            }
         }
     })
 }
@@ -453,25 +396,37 @@ impl RuntimeState {
         Ok(())
     }
 
-    fn update_open_interest(&mut self, point: OiPoint) {
-        if self
-            .latest_oi
-            .is_some_and(|latest| point.ts <= latest.observed_at_ms)
-        {
-            return;
-        }
-        self.previous_oi = self.latest_oi;
-        self.latest_oi = Some(OpenInterestObservation {
-            value: point.open_interest,
-            observed_at_ms: point.ts,
-        });
+    fn update_open_interest(&mut self, snapshot: &OpenInterestSnapshotV1) {
+        update_open_interest_history(&mut self.previous_oi, &mut self.latest_oi, snapshot);
     }
+}
 
+fn update_open_interest_history(
+    previous: &mut Option<OpenInterestObservation>,
+    latest: &mut Option<OpenInterestObservation>,
+    snapshot: &OpenInterestSnapshotV1,
+) {
+    let (Some(value), Some(observed_at)) = (snapshot.value, snapshot.observed_at) else {
+        return;
+    };
+    let observed_at_ms = observed_at.timestamp_millis();
+    if latest.is_some_and(|latest| observed_at_ms <= latest.observed_at_ms) {
+        return;
+    }
+    *previous = *latest;
+    *latest = Some(OpenInterestObservation {
+        value,
+        observed_at_ms,
+    });
+}
+
+impl RuntimeState {
     fn process_snapshot(
         &mut self,
         snapshot: LiquidityApiSnapshotV1,
         observed_at_ms: i64,
     ) -> anyhow::Result<()> {
+        self.update_open_interest(&snapshot.snapshot.open_interest);
         let reservoir_snapshot = accumulate_snapshot_trades(
             &mut self.trade_reservoir,
             observed_at_ms,
@@ -494,15 +449,15 @@ impl RuntimeState {
         self.settlement.observe_trades(trades)?;
         let settlement_report = self.settlement.dispatch_due(observed_at_ms)?;
         for stored in settlement_report.acknowledged_results {
+            let result: CrowdEntryMonteCarloSettlementResult =
+                serde_json::from_value(stored.result_json)
+                    .context("invalid acknowledged Crowd Entry Monte Carlo result")?;
             record_acknowledged_probability_settlement(
                 &mut self.probability_controller,
                 &mut self.probability_journals,
                 &self.runtime_state_store,
-                stored.settlement_id.as_str(),
+                &result,
             )?;
-            let result: CrowdEntryMonteCarloSettlementResult =
-                serde_json::from_value(stored.result_json)
-                    .context("invalid acknowledged Crowd Entry Monte Carlo result")?;
             self.active_contract
                 .release_if_terminal(&result.contract_id, result.target_ts_ms);
             if let Some(card) = format_crowd_path_settlement_card(
@@ -516,21 +471,16 @@ impl RuntimeState {
                 println!("{}", format_monte_carlo_settlement_line(&result));
             }
         }
-        self.active_contract.release_if_expired(
-            observed_at_ms,
-            self.config.crowd_entry_forecast.max_settlement_lag_ms,
-        );
+        let lifecycle_clock_ms = observed_at_ms.max(snapshot.generated_at.timestamp_millis());
+        handoff_due_probability_signal(
+            &mut self.probability_controller,
+            &mut self.probability_journals,
+            &self.runtime_state_store,
+            lifecycle_clock_ms,
+        )?;
+        self.active_contract.release_if_due(lifecycle_clock_ms);
 
         let execution_grade = snapshot.snapshot.is_execution_grade;
-        match observe_execution_grade(&mut self.execution_grade, execution_grade) {
-            ExecutionGradeTransition::Paused => {
-                println!("{}", format_paused_line());
-            }
-            ExecutionGradeTransition::Resumed => {
-                println!("{}", format_resumed_line());
-            }
-            ExecutionGradeTransition::Unchanged => {}
-        }
         let signal_ts_ms = snapshot.generated_at.timestamp_millis();
         let horizon = self.active_contract.horizon_for_signal(signal_ts_ms)?;
         let contract_start_ms = horizon.signal_ts_ms;
@@ -646,13 +596,11 @@ impl RuntimeState {
                 let estimate =
                     simulate_order_flow_with_path(&input, monte_carlo_config, &path_context)?;
                 observed_monte_carlo_blockers = Some(estimate.blockers.clone());
+                let (observation_id, probability_observed_at_ms) =
+                    probability_observation_identity(primary, input.observed_at_ms);
                 let runtime_update = probability_controller.observe(ProbabilityRuntimeInputV1 {
-                    observation_id: format!(
-                        "{}:{}",
-                        primary.draft.zone_id.as_str(),
-                        input.observed_at_ms
-                    ),
-                    observed_at_ms: input.observed_at_ms,
+                    observation_id,
+                    observed_at_ms: probability_observed_at_ms,
                     entry_price: primary.draft.entry_price,
                     estimate: estimate.clone(),
                     monte_carlo_input: input.clone(),
@@ -892,16 +840,11 @@ fn restore_pending_path_tracking(
     restored_paths: &mut HashMap<i64, String>,
     pending_payloads: Vec<crate::crowd_entry::settlement::CrowdEntryMonteCarloSettlementPayload>,
     now_ms: i64,
-    max_lag_ms: i64,
 ) -> anyhow::Result<usize> {
-    ensure!(
-        max_lag_ms >= 0,
-        "Crowd Entry maximum settlement lag is negative"
-    );
     let mut restored_count = 0;
     for payload in pending_payloads {
         validate_signal_relative_payload(&payload)?;
-        if now_ms > payload.target_ts_ms.saturating_add(max_lag_ms) {
+        if now_ms >= payload.target_ts_ms {
             continue;
         }
         ensure!(
@@ -976,6 +919,18 @@ fn path_display_registration(
 }
 
 fn path_display_observation(snapshot: &LiquidityApiSnapshotV1) -> PathDisplayObservationV1 {
+    let monitor = snapshot.snapshot.monitor.as_ref().or(snapshot
+        .snapshot
+        .liquidity_map
+        .monitor
+        .as_ref());
+    let flow = monitor.and_then(|monitor| monitor.trade_flow.as_ref());
+    let buy_qty_10s = flow
+        .map(|flow| flow.window_10s.aggressive_buy_qty)
+        .filter(|qty| qty.is_finite() && *qty >= 0.0);
+    let sell_qty_10s = flow
+        .map(|flow| flow.window_10s.aggressive_sell_qty)
+        .filter(|qty| qty.is_finite() && *qty >= 0.0);
     PathDisplayObservationV1 {
         observed_at_ms: snapshot.generated_at.timestamp_millis(),
         price: snapshot.snapshot.liquidity_map.current_price,
@@ -993,6 +948,8 @@ fn path_display_observation(snapshot: &LiquidityApiSnapshotV1) -> PathDisplayObs
                 })
             })
             .collect(),
+        aggressive_buy_qty_10s: buy_qty_10s,
+        aggressive_sell_qty_10s: sell_qty_10s,
     }
 }
 
@@ -1026,7 +983,8 @@ fn monte_carlo_observation(
             "crowd-entry-signal-10m:v1:{}:{}",
             primary.draft.window_start_ms, primary.draft.target_ts_ms
         ),
-        observed_at_ms: primary.features.observed_at_ms,
+        observed_at_ms: probability_observation_identity(primary, primary.features.observed_at_ms)
+            .1,
         target_ts_ms: primary.draft.target_ts_ms,
         window_open_price,
         signal_price,
@@ -1150,18 +1108,6 @@ fn feature_observations(
     }
 }
 
-fn observe_execution_grade(previous: &mut Option<bool>, current: bool) -> ExecutionGradeTransition {
-    let transition = match (*previous, current) {
-        (Some(true), false) | (None, false) => ExecutionGradeTransition::Paused,
-        (Some(false), true) => ExecutionGradeTransition::Resumed,
-        (Some(false), false) | (Some(true), true) | (None, true) => {
-            ExecutionGradeTransition::Unchanged
-        }
-    };
-    *previous = Some(current);
-    transition
-}
-
 fn observe_availability(unavailable: &mut bool, available: bool) -> AvailabilityTransition {
     match (*unavailable, available) {
         (false, false) => {
@@ -1199,6 +1145,57 @@ fn warmup_progress(
         history_span_ms,
         execution_grade,
     }
+}
+
+fn probability_observation_identity(
+    primary: &ContractCandidate,
+    _processing_observed_at_ms: i64,
+) -> (String, i64) {
+    let signal_ts_ms = primary.draft.signal_ts_ms;
+    (
+        format!("{}:{signal_ts_ms}", primary.draft.zone_id.as_str()),
+        signal_ts_ms,
+    )
+}
+
+fn restored_formal_contract_ids(
+    signal: &crate::crowd_entry::signal_lifecycle::FormalSignalV1,
+) -> Vec<ContractId> {
+    let direct = ContractId::new(signal.signal_ts_ms, signal.target_ts_ms);
+    let mut ids = vec![direct.clone()];
+    let observation_id = signal.probabilities.observation_id.as_str();
+    if signal.candidate_id != format!("crowd-entry-candidate:{observation_id}") {
+        return ids;
+    }
+    let Some(legacy_signal_ts_ms) = observation_id
+        .split(':')
+        .next()
+        .and_then(|value| value.parse::<i64>().ok())
+    else {
+        return ids;
+    };
+    let Ok(legacy_horizon) =
+        crate::crowd_entry::horizon::SignalHorizonV1::from_signal(legacy_signal_ts_ms)
+    else {
+        return ids;
+    };
+    let legacy = ContractId::new(legacy_horizon.signal_ts_ms, legacy_horizon.target_ts_ms);
+    if legacy != direct {
+        ids.push(legacy);
+    }
+    ids
+}
+
+fn acknowledged_restored_result(
+    settlement: &CrowdEntryMonteCarloSettlementRuntime,
+    signal: &crate::crowd_entry::signal_lifecycle::FormalSignalV1,
+) -> anyhow::Result<Option<crate::settlement::StoredSettlementResult>> {
+    for contract_id in restored_formal_contract_ids(signal) {
+        if let Some(result) = settlement.acknowledged_result(&contract_id)? {
+            return Ok(Some(result));
+        }
+    }
+    Ok(None)
 }
 
 fn probability_runtime_config(config: &Config) -> ProbabilityRuntimeConfigV1 {
@@ -1326,9 +1323,41 @@ fn record_acknowledged_probability_settlement(
     controller: &mut ProbabilityRuntimeController,
     journals: &mut ProbabilityRuntimeJournals,
     state_store: &RuntimeStateStore,
-    settlement_id: &str,
+    result: &CrowdEntryMonteCarloSettlementResult,
 ) -> anyhow::Result<RuntimeProbabilityUpdate> {
-    let update = controller.settle(settlement_id)?;
+    let expected_contract_id = ContractId::new(result.signal_ts_ms, result.target_ts_ms);
+    ensure!(
+        result.contract_id == expected_contract_id.as_str(),
+        "acknowledged Crowd Entry contract identity changed"
+    );
+    let expected_settlement_id = SettlementId::new(
+        SettlementLane::CrowdEntryForecast,
+        expected_contract_id.as_str(),
+    )?;
+    ensure!(
+        result.settlement_id == expected_settlement_id.as_str(),
+        "acknowledged Crowd Entry settlement identity changed"
+    );
+    let expected_signal_id = format!(
+        "crowd-entry-formal:v1:{}:{}",
+        result.signal_ts_ms, result.target_ts_ms
+    );
+    let matches_current = controller
+        .lifecycle()
+        .formal_signal()
+        .is_some_and(|signal| {
+            signal.signal_id == expected_signal_id
+                && signal.signal_ts_ms == result.signal_ts_ms
+                && signal.target_ts_ms == result.target_ts_ms
+        });
+    let update = if matches_current {
+        controller.settle(result.settlement_id.as_str())?
+    } else {
+        RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::Settled(SettledSignalV1 {
+            signal_id: expected_signal_id,
+            settlement_id: result.settlement_id.clone(),
+        }))
+    };
     record_probability_runtime_update(
         journals,
         state_store,
@@ -1336,6 +1365,29 @@ fn record_acknowledged_probability_settlement(
         &update,
     )?;
     Ok(update)
+}
+
+fn handoff_due_probability_signal(
+    controller: &mut ProbabilityRuntimeController,
+    journals: &mut ProbabilityRuntimeJournals,
+    state_store: &RuntimeStateStore,
+    observed_at_ms: i64,
+) -> anyhow::Result<bool> {
+    let due = controller
+        .lifecycle()
+        .formal_signal()
+        .is_some_and(|signal| observed_at_ms >= signal.target_ts_ms);
+    if !due {
+        return Ok(false);
+    }
+    let update = controller.handoff_to_settlement(observed_at_ms)?;
+    record_probability_runtime_update(
+        journals,
+        state_store,
+        controller.lifecycle().state(),
+        &update,
+    )?;
+    Ok(true)
 }
 
 fn record_probability_runtime_update(
@@ -1403,6 +1455,12 @@ fn record_probability_runtime_update(
             "formal_signal_path_event",
             event,
         )?,
+        LifecycleUpdate::SettlementHandedOff(handoff) => append_probability_event(
+            &mut journals.formal_signals_journal,
+            &format!("{}:settlement-handoff", handoff.signal_id),
+            "formal_signal_handed_off_to_settlement",
+            handoff,
+        )?,
         LifecycleUpdate::Settled(settled) => append_probability_event(
             &mut journals.settlements_journal,
             &settled.settlement_id,
@@ -1437,12 +1495,12 @@ mod tests {
     use chrono::{TimeZone, Utc};
 
     use crate::{
-        config::Config,
+        config::{Config, SettlementLane},
         crowd_entry::{
             advice::EventContractDirection,
             contract::{
                 CandidateEligibilityV1, ContractBook, ContractBookUpdate, ContractCandidate,
-                ContractCandidateBatch,
+                ContractCandidateBatch, ContractId,
             },
             features::ZoneFeaturesV1,
             forecast::{
@@ -1455,7 +1513,10 @@ mod tests {
             path_monte_carlo::{CrowdPathCounts, CrowdPathOutcome},
             probability::CrowdProbabilitiesV1,
             runtime_probability::{ProbabilityRuntimeController, RuntimeProbabilityUpdate},
-            settlement::CrowdEntryMonteCarloSettlementPayload,
+            settlement::{
+                CrowdEntryMonteCarloSettlementPayload, CrowdEntryMonteCarloSettlementRuntime,
+                resolve_crowd_entry_monte_carlo_payload,
+            },
             signal_lifecycle::{
                 FormalSignalV1, LifecycleStateV1, LifecycleUpdate, ProbabilityObservationV1,
             },
@@ -1463,17 +1524,53 @@ mod tests {
         },
         liquidity::domain::types::DepthPressure,
         liquidity::service::AggTradeSnapshot,
+        settlement::{SettlementEvidence, SettlementId, SettlementTrade},
     };
 
     use super::{
         ActiveCrowdContractState, ActiveCrowdContractV1, AvailabilityTransition,
-        ExecutionGradeTransition, ProbabilityRuntimeJournals, WarmupLogGate,
-        accumulate_snapshot_trades, commit_candidate_snapshot, crowd_path_context,
-        observe_availability, observe_execution_grade, observe_stream_cycle,
-        path_display_registration, probability_runtime_config,
+        ProbabilityRuntimeJournals, WarmupLogGate, accumulate_snapshot_trades,
+        acknowledged_restored_result, commit_candidate_snapshot, crowd_path_context,
+        handoff_due_probability_signal, observe_availability, observe_stream_cycle,
+        path_display_registration, probability_observation_identity, probability_runtime_config,
         record_acknowledged_probability_settlement, restore_pending_path_tracking,
-        restored_path_contract, signal_relative_price_geometry, warmup_progress,
+        restored_formal_contract_ids, restored_path_contract, signal_relative_price_geometry,
+        update_open_interest_history, warmup_progress,
     };
+
+    #[test]
+    fn shared_snapshot_advances_local_oi_history_once_per_new_point() {
+        let first_at = Utc.timestamp_millis_opt(1_800_000).single().unwrap();
+        let second_at = Utc.timestamp_millis_opt(1_805_000).single().unwrap();
+        let mut previous = None;
+        let mut latest = None;
+
+        update_open_interest_history(
+            &mut previous,
+            &mut latest,
+            &crate::open_interest::OpenInterestSnapshotV1 {
+                value: Some(10_000.0),
+                observed_at: Some(first_at),
+                age_ms: Some(500),
+                fresh: true,
+                last_error: None,
+            },
+        );
+        update_open_interest_history(
+            &mut previous,
+            &mut latest,
+            &crate::open_interest::OpenInterestSnapshotV1 {
+                value: Some(10_050.0),
+                observed_at: Some(second_at),
+                age_ms: Some(500),
+                fresh: true,
+                last_error: None,
+            },
+        );
+
+        assert_eq!(previous.unwrap().value, 10_000.0);
+        assert_eq!(latest.unwrap().value, 10_050.0);
+    }
 
     #[test]
     fn first_signal_arms_one_active_crowd_contract() {
@@ -1524,33 +1621,12 @@ mod tests {
             Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
         fs::create_dir_all(&root).unwrap();
-        let probabilities = ProbabilityObservationV1 {
-            observation_id: "observation-1000".to_owned(),
-            observed_at_ms: 1_000,
-            entry_price: 100_000.0,
-            crowd_probabilities: CrowdProbabilitiesV1::new(0.64, 0.24, 0.12).unwrap(),
-            p_up: 0.59,
-            p_down: 0.41,
-            p_up_conservative: 0.56,
-            p_down_conservative: 0.38,
-            p_up_batch_agreement: 0.90,
-            p_down_batch_agreement: 0.10,
-            market_transmission: true,
-            data_ready: true,
-            structure_valid: true,
-            opposite_event_id: None,
-        };
-        let state = LifecycleStateV1::FormalFrozen(FormalSignalV1 {
-            lifecycle_version: "crowd_entry_signal_lifecycle.v1".to_owned(),
-            signal_id: "formal-1".to_owned(),
-            candidate_id: "candidate-1".to_owned(),
-            crowd_direction: ForecastDirection::Long,
-            recommended_direction: EventContractDirection::Up,
-            signal_ts_ms: 1_000,
-            target_ts_ms: 601_000,
-            entry_price: 100_000.0,
-            probabilities,
-        });
+        let payload = restored_payload_with_path();
+        let state = LifecycleStateV1::FormalFrozen(frozen_signal_with_identity(
+            payload.signal_ts_ms,
+            payload.target_ts_ms,
+            "1500000:high_volume_node:11051:5000:1500000",
+        ));
         let mut controller = ProbabilityRuntimeController::from_state(
             probability_runtime_config(&Config::default()),
             state,
@@ -1565,11 +1641,12 @@ mod tests {
         };
         let state_store = RuntimeStateStore::new(&root.join("runtime-state.json")).unwrap();
 
+        let result = settlement_result_for_payload(&payload);
         let update = record_acknowledged_probability_settlement(
             &mut controller,
             &mut journals,
             &state_store,
-            "settlement-1",
+            &result,
         )
         .unwrap();
 
@@ -1590,14 +1667,240 @@ mod tests {
     }
 
     #[test]
-    fn missing_evidence_releases_only_after_the_settlement_lag_deadline() {
+    fn old_acknowledgement_does_not_settle_the_current_frozen_signal() {
+        let root = std::env::temp_dir().join(format!(
+            "crowd-entry-old-ack-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let current = frozen_signal_with_identity(
+            2_200_000,
+            2_800_000,
+            "2200000:high_volume_node:11051:5000:2200000",
+        );
+        let mut controller = ProbabilityRuntimeController::from_state(
+            probability_runtime_config(&Config::default()),
+            LifecycleStateV1::FormalFrozen(current.clone()),
+        )
+        .unwrap();
+        let mut journals = ProbabilityRuntimeJournals {
+            candidate_events_journal: EventJournal::open(&root.join("candidate.jsonl")).unwrap(),
+            probability_paths_journal: EventJournal::open(&root.join("paths.jsonl")).unwrap(),
+            formal_signals_journal: EventJournal::open(&root.join("signals.jsonl")).unwrap(),
+            path_events_journal: EventJournal::open(&root.join("path-events.jsonl")).unwrap(),
+            settlements_journal: EventJournal::open(&root.join("settlements.jsonl")).unwrap(),
+        };
+        let state_store = RuntimeStateStore::new(&root.join("runtime-state.json")).unwrap();
+        let old_result = settlement_result_for_payload(&restored_payload_with_path());
+
+        record_acknowledged_probability_settlement(
+            &mut controller,
+            &mut journals,
+            &state_store,
+            &old_result,
+        )
+        .unwrap();
+
+        assert_eq!(controller.lifecycle().formal_signal(), Some(&current));
+        assert_eq!(
+            state_store.load().unwrap(),
+            Some(LifecycleStateV1::FormalFrozen(current))
+        );
+        assert!(
+            fs::read_to_string(root.join("settlements.jsonl"))
+                .unwrap()
+                .contains(&old_result.settlement_id)
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn due_signal_handoff_persists_idle_state_and_keeps_settlement_pending() {
+        let root = std::env::temp_dir().join(format!(
+            "crowd-entry-handoff-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let signal = frozen_signal_with_identity(
+            1_500_000,
+            2_100_000,
+            "1500000:high_volume_node:11051:5000:1500000",
+        );
+        let mut controller = ProbabilityRuntimeController::from_state(
+            probability_runtime_config(&Config::default()),
+            LifecycleStateV1::FormalFrozen(signal),
+        )
+        .unwrap();
+        let mut journals = ProbabilityRuntimeJournals {
+            candidate_events_journal: EventJournal::open(&root.join("candidate.jsonl")).unwrap(),
+            probability_paths_journal: EventJournal::open(&root.join("paths.jsonl")).unwrap(),
+            formal_signals_journal: EventJournal::open(&root.join("signals.jsonl")).unwrap(),
+            path_events_journal: EventJournal::open(&root.join("path-events.jsonl")).unwrap(),
+            settlements_journal: EventJournal::open(&root.join("settlements.jsonl")).unwrap(),
+        };
+        let state_store = RuntimeStateStore::new(&root.join("runtime-state.json")).unwrap();
+
+        assert!(
+            !handoff_due_probability_signal(
+                &mut controller,
+                &mut journals,
+                &state_store,
+                2_099_999,
+            )
+            .unwrap()
+        );
+        assert!(
+            handoff_due_probability_signal(
+                &mut controller,
+                &mut journals,
+                &state_store,
+                2_100_000,
+            )
+            .unwrap()
+        );
+
+        assert!(matches!(
+            controller.lifecycle().state(),
+            LifecycleStateV1::Idle
+        ));
+        assert_eq!(state_store.load().unwrap(), Some(LifecycleStateV1::Idle));
+        let handoffs = fs::read_to_string(root.join("signals.jsonl")).unwrap();
+        assert!(handoffs.contains("formal_signal_handed_off_to_settlement"));
+        assert!(!root.join("settlements.jsonl").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn frozen_signal_with_identity(
+        formal_signal_ts_ms: i64,
+        formal_target_ts_ms: i64,
+        observation_id: &str,
+    ) -> FormalSignalV1 {
+        let probabilities = ProbabilityObservationV1 {
+            observation_id: observation_id.to_owned(),
+            observed_at_ms: formal_signal_ts_ms,
+            entry_price: 100_000.0,
+            crowd_probabilities: CrowdProbabilitiesV1::new(0.64, 0.24, 0.12).unwrap(),
+            p_up: 0.59,
+            p_down: 0.41,
+            p_up_conservative: 0.56,
+            p_down_conservative: 0.38,
+            p_up_batch_agreement: 0.90,
+            p_down_batch_agreement: 0.10,
+            market_transmission: true,
+            data_ready: true,
+            structure_valid: true,
+            opposite_event_id: None,
+        };
+        FormalSignalV1 {
+            lifecycle_version: "crowd_entry_signal_lifecycle.v1".to_owned(),
+            signal_id: format!("crowd-entry-formal:v1:{formal_signal_ts_ms}:{formal_target_ts_ms}"),
+            candidate_id: format!("crowd-entry-candidate:{observation_id}"),
+            crowd_direction: ForecastDirection::Long,
+            recommended_direction: EventContractDirection::Up,
+            signal_ts_ms: formal_signal_ts_ms,
+            target_ts_ms: formal_target_ts_ms,
+            entry_price: 100_000.0,
+            probabilities,
+        }
+    }
+
+    #[test]
+    fn legacy_frozen_signal_recovers_exact_contract_identity() {
+        let signal = frozen_signal_with_identity(
+            1_500_078,
+            2_100_078,
+            "1500000:high_volume_node:11051:5000:1500078",
+        );
+
+        let ids = restored_formal_contract_ids(&signal);
+
+        assert_eq!(
+            ids,
+            vec![
+                ContractId::new(1_500_078, 2_100_078),
+                ContractId::new(1_500_000, 2_100_000),
+            ]
+        );
+    }
+
+    #[test]
+    fn malformed_legacy_identity_does_not_create_fallback_contract() {
+        let signal = frozen_signal_with_identity(1_500_078, 2_100_078, "malformed-observation-id");
+
+        assert_eq!(
+            restored_formal_contract_ids(&signal),
+            vec![ContractId::new(1_500_078, 2_100_078)]
+        );
+    }
+
+    #[test]
+    fn legacy_frozen_state_finds_its_acknowledged_settlement() {
+        let root = std::env::temp_dir().join(format!(
+            "crowd-entry-legacy-recovery-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let mut book = ContractBook::default();
+        let mut updates = commit_candidate_snapshot(&mut book, vec![candidate(100_000.0)]).unwrap();
+        let ContractBookUpdate::Registered(registered) = updates.remove(0) else {
+            panic!("expected registered contract");
+        };
+        let config = Config::default();
+        let mut settlement = CrowdEntryMonteCarloSettlementRuntime::open(
+            root.join("settlement.sqlite3"),
+            root.join("settlements.csv"),
+            root.join("path-settlements.csv"),
+            &config,
+        )
+        .unwrap();
+        settlement
+            .register(&registered, registered.signal_ts_ms, 5_000)
+            .unwrap();
+        settlement
+            .observe_trades([SettlementTrade {
+                aggregate_trade_id: 1,
+                event_ts_ms: registered.target_ts_ms + 1,
+                price: registered.entry_price + 100.0,
+                source: "binance_agg_trade".to_owned(),
+                aggressive_buy: Some(true),
+            }])
+            .unwrap();
+        settlement
+            .dispatch_due(registered.target_ts_ms + 2)
+            .unwrap();
+        let signal = frozen_signal_with_identity(
+            registered.signal_ts_ms + 78,
+            registered.target_ts_ms + 78,
+            &format!(
+                "{}:{}",
+                registered.primary.draft.zone_id.as_str(),
+                registered.signal_ts_ms + 78
+            ),
+        );
+
+        let result = acknowledged_restored_result(&settlement, &signal)
+            .unwrap()
+            .expect("legacy frozen state should find acknowledged settlement");
+
+        assert_eq!(
+            result.settlement_id.as_str(),
+            format!("crowd_entry_forecast:{}", registered.contract_id.as_str())
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn observation_window_releases_at_target_without_waiting_for_evidence() {
         let mut state = ActiveCrowdContractState::default();
         let horizon = crate::crowd_entry::horizon::SignalHorizonV1::from_signal(1_623_456).unwrap();
         state.arm("contract-a".to_owned(), horizon).unwrap();
 
-        assert!(!state.release_if_expired(horizon.target_ts_ms + 5_000, 5_000));
+        assert!(!state.release_if_due(horizon.target_ts_ms - 1));
         assert!(state.current().is_some());
-        assert!(state.release_if_expired(horizon.target_ts_ms + 5_001, 5_000));
+        assert!(state.release_if_due(horizon.target_ts_ms));
         assert!(state.current().is_none());
     }
 
@@ -1726,6 +2029,24 @@ mod tests {
     }
 
     #[test]
+    fn probability_observation_uses_contract_signal_identity() {
+        let primary = candidate(100_000.0);
+
+        let (observation_id, observed_at_ms) =
+            probability_observation_identity(&primary, 1_500_078);
+
+        assert_eq!(observed_at_ms, primary.draft.signal_ts_ms);
+        assert_eq!(
+            observation_id,
+            format!(
+                "{}:{}",
+                primary.draft.zone_id.as_str(),
+                primary.draft.signal_ts_ms
+            )
+        );
+    }
+
+    #[test]
     fn monte_carlo_price_geometry_is_frozen_to_the_trigger_price() {
         let primary = candidate(100_000.0);
 
@@ -1737,32 +2058,6 @@ mod tests {
         assert_eq!(
             primary.draft.target_ts_ms - primary.draft.signal_ts_ms,
             600_000
-        );
-    }
-
-    #[test]
-    fn execution_grade_logging_only_changes_on_pause_and_resume() {
-        let mut previous = None;
-
-        assert_eq!(
-            observe_execution_grade(&mut previous, true),
-            ExecutionGradeTransition::Unchanged
-        );
-        assert_eq!(
-            observe_execution_grade(&mut previous, false),
-            ExecutionGradeTransition::Paused
-        );
-        assert_eq!(
-            observe_execution_grade(&mut previous, false),
-            ExecutionGradeTransition::Unchanged
-        );
-        assert_eq!(
-            observe_execution_grade(&mut previous, true),
-            ExecutionGradeTransition::Resumed
-        );
-        assert_eq!(
-            observe_execution_grade(&mut previous, true),
-            ExecutionGradeTransition::Unchanged
         );
     }
 
@@ -1968,6 +2263,34 @@ mod tests {
         }
     }
 
+    fn settlement_result_for_payload(
+        payload: &CrowdEntryMonteCarloSettlementPayload,
+    ) -> crate::crowd_entry::settlement::CrowdEntryMonteCarloSettlementResult {
+        resolve_crowd_entry_monte_carlo_payload(
+            payload,
+            &SettlementEvidence {
+                settlement_id: SettlementId::new(
+                    SettlementLane::CrowdEntryForecast,
+                    &payload.contract_id,
+                )
+                .unwrap(),
+                aggregate_trade_id: 42,
+                source: "binance_agg_trade".to_owned(),
+                target_ts_ms: payload.target_ts_ms,
+                actual_ts_ms: payload.target_ts_ms + 1,
+                price: payload.signal_price + 10.0,
+                lag_ms: 1,
+                timely: true,
+                aggressive_buy: Some(true),
+                high_price: Some(payload.signal_price + 10.0),
+                high_ts_ms: Some(payload.target_ts_ms + 1),
+                low_price: Some(payload.signal_price),
+                low_ts_ms: Some(payload.signal_ts_ms),
+            },
+        )
+        .unwrap()
+    }
+
     #[test]
     fn restored_pending_payload_arms_the_same_contract_once() {
         let payload = restored_payload_with_path();
@@ -1982,7 +2305,6 @@ mod tests {
                 &mut restored,
                 vec![payload.clone()],
                 1_600_000,
-                5_000,
             )
             .unwrap(),
             1
@@ -2004,7 +2326,6 @@ mod tests {
                 &mut restored,
                 vec![payload.clone()],
                 1_600_001,
-                5_000,
             )
             .unwrap(),
             0
@@ -2025,13 +2346,15 @@ mod tests {
                     observed_at_ms: 1_600_001,
                     price: 100_001.0,
                     recent_trades: Vec::new(),
+                    aggressive_buy_qty_10s: None,
+                    aggressive_sell_qty_10s: None,
                 },
             )
             .unwrap();
     }
 
     #[test]
-    fn expired_payload_does_not_rearm_runtime() {
+    fn due_payload_stays_in_settlement_queue_without_rearming_observation() {
         let payload = restored_payload_with_path();
         let mut displays = CrowdPathDisplayBook::default();
         let mut restored = HashMap::new();
@@ -2042,8 +2365,7 @@ mod tests {
             &mut displays,
             &mut restored,
             vec![payload.clone()],
-            payload.target_ts_ms + 5_001,
-            5_000,
+            payload.target_ts_ms,
         )
         .unwrap();
 

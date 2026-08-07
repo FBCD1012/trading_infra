@@ -149,6 +149,13 @@ pub struct SettledSignalV1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettlementHandoffV1 {
+    pub signal_id: String,
+    pub target_ts_ms: i64,
+    pub handed_off_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PathLifecycleEventV1 {
     pub signal_id: String,
     pub reverse_event_id: String,
@@ -180,6 +187,7 @@ pub enum LifecycleUpdate {
     },
     FormalReleased(FormalSignalV1),
     PathEvent(PathLifecycleEventV1),
+    SettlementHandedOff(SettlementHandoffV1),
     Settled(SettledSignalV1),
 }
 
@@ -258,6 +266,26 @@ impl SignalLifecycleEngine {
         };
         self.state = LifecycleStateV1::Settled(settled.clone());
         Ok(LifecycleUpdate::Settled(settled))
+    }
+
+    pub fn handoff_to_settlement(
+        &mut self,
+        observed_at_ms: i64,
+    ) -> anyhow::Result<LifecycleUpdate> {
+        let LifecycleStateV1::FormalFrozen(signal) = self.state.clone() else {
+            anyhow::bail!("no frozen Crowd Entry signal is active");
+        };
+        ensure!(
+            observed_at_ms >= signal.target_ts_ms,
+            "cannot hand off a Crowd Entry signal before its target"
+        );
+        let handoff = SettlementHandoffV1 {
+            signal_id: signal.signal_id,
+            target_ts_ms: signal.target_ts_ms,
+            handed_off_at_ms: observed_at_ms,
+        };
+        self.state = LifecycleStateV1::Idle;
+        Ok(LifecycleUpdate::SettlementHandedOff(handoff))
     }
 
     pub fn observe(
@@ -693,5 +721,41 @@ mod tests {
         };
         assert_ne!(second.signal_id, first.signal_id);
         assert_eq!(second.signal_ts_ms, 700_000);
+    }
+
+    #[test]
+    fn frozen_signal_cannot_handoff_before_its_target() {
+        let mut engine = SignalLifecycleEngine::new(config()).unwrap();
+        let LifecycleUpdate::FormalReleased(signal) = engine.observe(observation(1_000)).unwrap()
+        else {
+            panic!("expected formal release");
+        };
+
+        let error = engine
+            .handoff_to_settlement(signal.target_ts_ms - 1)
+            .unwrap_err();
+
+        assert!(error.to_string().contains("before its target"));
+        assert!(matches!(engine.state(), LifecycleStateV1::FormalFrozen(_)));
+    }
+
+    #[test]
+    fn target_handoff_rearms_discovery_without_claiming_settlement() {
+        let mut engine = SignalLifecycleEngine::new(config()).unwrap();
+        let LifecycleUpdate::FormalReleased(first) = engine.observe(observation(1_000)).unwrap()
+        else {
+            panic!("expected first formal release");
+        };
+
+        let handoff = engine.handoff_to_settlement(first.target_ts_ms).unwrap();
+
+        assert!(matches!(handoff, LifecycleUpdate::SettlementHandedOff(_)));
+        assert!(matches!(engine.state(), LifecycleStateV1::Idle));
+        let LifecycleUpdate::FormalReleased(second) =
+            engine.observe(observation(first.target_ts_ms + 1)).unwrap()
+        else {
+            panic!("expected a new formal release after handoff");
+        };
+        assert_ne!(second.signal_id, first.signal_id);
     }
 }

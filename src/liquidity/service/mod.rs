@@ -155,6 +155,10 @@ impl LiquidityEngineHandle {
             trade_flow_ready,
             depth_pressure_ready,
             book_ticker_ready,
+            open_interest_observed: snapshot.snapshot.open_interest.value.is_some(),
+            open_interest_fresh: snapshot.snapshot.open_interest.fresh,
+            open_interest_age_ms: snapshot.snapshot.open_interest.age_ms,
+            open_interest_last_error: snapshot.snapshot.open_interest.last_error.clone(),
         }
     }
 

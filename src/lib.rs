@@ -15,6 +15,7 @@ pub mod liquidation_map;
 pub mod liquidity;
 pub mod market_structure;
 pub mod observation;
+pub mod open_interest;
 pub mod ops_report;
 pub mod optimization;
 pub mod replay;

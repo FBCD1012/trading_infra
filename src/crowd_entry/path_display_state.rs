@@ -22,6 +22,8 @@ pub struct PathDisplayObservationV1 {
     pub observed_at_ms: i64,
     pub price: f64,
     pub recent_trades: Vec<MonteCarloTradeV1>,
+    pub aggressive_buy_qty_10s: Option<f64>,
+    pub aggressive_sell_qty_10s: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -30,8 +32,8 @@ pub enum CrowdPathDisplayEvent {
         observed_at_ms: i64,
         price: f64,
         zone: ZoneBand,
-        buy_qty: f64,
-        sell_qty: f64,
+        buy_qty_10s: Option<f64>,
+        sell_qty_10s: Option<f64>,
     },
     PrimaryDirectionActivated {
         observed_at_ms: i64,
@@ -149,8 +151,8 @@ impl CrowdPathDisplayBook {
                 observed_at_ms: observation.observed_at_ms,
                 price: observation.price,
                 zone: state.registration.entry_zone,
-                buy_qty: new_buy_qty,
-                sell_qty: new_sell_qty,
+                buy_qty_10s: observation.aggressive_buy_qty_10s,
+                sell_qty_10s: observation.aggressive_sell_qty_10s,
             });
         }
         if was_touched || state.entry_touched {
@@ -274,6 +276,8 @@ mod tests {
             observed_at_ms,
             price,
             recent_trades: trades,
+            aggressive_buy_qty_10s: Some(6.0),
+            aggressive_sell_qty_10s: Some(4.0),
         }
     }
 
@@ -281,23 +285,22 @@ mod tests {
     fn entry_touch_and_activation_are_emitted_once_with_concrete_flow() {
         let mut book = CrowdPathDisplayBook::default();
         book.register(registration()).unwrap();
-        let events = book
-            .observe(
-                "btc-10m:0:600000",
-                observation(
-                    20_000,
-                    100.05,
-                    vec![trade(1, 15_000, true, 6.0), trade(2, 16_000, false, 4.0)],
-                ),
-            )
-            .unwrap();
+        let mut first_observation = observation(
+            20_000,
+            100.05,
+            vec![trade(1, 15_000, true, 6.0), trade(2, 16_000, false, 4.0)],
+        );
+        first_observation.aggressive_buy_qty_10s = Some(42.0);
+        first_observation.aggressive_sell_qty_10s = Some(18.0);
+        let events = book.observe("btc-10m:0:600000", first_observation).unwrap();
 
         assert!(matches!(
             events.as_slice(),
             [
-                CrowdPathDisplayEvent::EntryZoneTouched { buy_qty, sell_qty, .. },
+                CrowdPathDisplayEvent::EntryZoneTouched { buy_qty_10s, sell_qty_10s, .. },
                 CrowdPathDisplayEvent::PrimaryDirectionActivated { net_qty, flow_share, .. }
-            ] if (*buy_qty, *sell_qty, *net_qty, *flow_share) == (6.0, 4.0, 2.0, 0.20)
+            ] if (*buy_qty_10s, *sell_qty_10s, *net_qty, *flow_share)
+                == (Some(42.0), Some(18.0), 2.0, 0.20)
         ));
 
         let repeated = book

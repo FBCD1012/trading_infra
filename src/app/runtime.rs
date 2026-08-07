@@ -18,15 +18,15 @@ use super::{
         market_stream_urls, run_market_stream_with_reconnect,
     },
     microstructure::enrich_features_with_realtime_microstructure,
-    oi::{
-        OiRefreshOutcome, format_oi_age, oi_refresh_retry_delays, oi_refresh_timeout,
-        spawn_open_interest_refresh,
-    },
     seed_recovery::{SeedRecoveryUpdate, spawn_seed_recovery},
 };
 use crate::{
     exchange::binance_ws::{build_continuous_stream_name, build_spot_stream_name},
     features::engine::build_feature_snapshot,
+    open_interest::{
+        OiRefreshOutcome, format_oi_age, oi_refresh_retry_delays, oi_refresh_timeout,
+        spawn_open_interest_refresh,
+    },
 };
 
 impl App {
@@ -93,6 +93,7 @@ impl App {
         let (oi_refresh_tx, mut oi_refresh_rx) = mpsc::channel::<OiRefreshOutcome>(8);
         let (liquidity_event_tx, mut liquidity_event_rx) =
             mpsc::channel::<RealtimeLiquidityUpdate>(256);
+        let shared_oi_enabled = self.liquidity_link.events_endpoint().is_some();
         if let Some(events_endpoint) = self.liquidity_link.events_endpoint() {
             spawn_liquidity_event_stream(events_endpoint, liquidity_event_tx, self.quiet_startup);
         }
@@ -125,6 +126,7 @@ impl App {
                     self.apply_seed_recovery(update);
                 }
                 Some(update) = liquidity_event_rx.recv() => {
+                    self.handle_shared_open_interest(&update.snapshot.snapshot.open_interest);
                     let snapshot = self.apply_realtime_price_update(update);
                     self.runtime_recorder.record_liquidity_snapshot(&snapshot, Utc::now());
                     let now = Utc::now();
@@ -138,7 +140,7 @@ impl App {
                     self.maybe_scan_with_snapshot(Some(snapshot)).await?;
                     self.alpha_event_tape.flush_completed(Utc::now());
                 }
-                _ = oi_interval.tick() => {
+                _ = oi_interval.tick(), if !shared_oi_enabled => {
                     if oi_refresh_in_flight {
                         warn!(
                             "open interest refresh skipped because previous refresh is still running; oi_age={}",

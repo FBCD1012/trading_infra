@@ -297,6 +297,10 @@ mod tests {
             trade_flow_ready: ready,
             depth_pressure_ready: ready,
             book_ticker_ready: ready,
+            open_interest_observed: false,
+            open_interest_fresh: false,
+            open_interest_age_ms: None,
+            open_interest_last_error: None,
         }
     }
 

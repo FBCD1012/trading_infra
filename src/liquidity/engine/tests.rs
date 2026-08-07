@@ -191,6 +191,7 @@ fn snapshot(map: LiquidityMap, high_signal: Option<HighSignalSnapshot>) -> Liqui
         is_execution_grade: true,
         book_ticker: None,
         recent_agg_trades: Vec::new(),
+        open_interest: crate::open_interest::OpenInterestSnapshotV1::default(),
     }
 }
 
@@ -219,6 +220,28 @@ fn api_snapshot_contains_required_top_level_fields() {
         HighSignalDisplayMode::Live
     );
     assert!(api.snapshot.pinned_high_signal.is_none());
+    assert_eq!(
+        api.snapshot.open_interest,
+        crate::open_interest::OpenInterestSnapshotV1::default()
+    );
+}
+
+#[test]
+fn api_snapshot_accepts_recorded_v1_payload_without_open_interest() {
+    let api = snapshot(base_map(), None).to_api_snapshot();
+    let mut value = serde_json::to_value(api).expect("snapshot serializes");
+    value["snapshot"]
+        .as_object_mut()
+        .expect("snapshot object")
+        .remove("open_interest");
+
+    let restored: crate::liquidity::service::LiquidityApiSnapshotV1 =
+        serde_json::from_value(value).expect("legacy v1 snapshot remains readable");
+
+    assert_eq!(
+        restored.snapshot.open_interest,
+        crate::open_interest::OpenInterestSnapshotV1::default()
+    );
 }
 
 #[test]
