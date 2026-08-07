@@ -108,6 +108,15 @@ impl ProbabilityRuntimeController {
         Ok(RuntimeProbabilityUpdate::Lifecycle(update))
     }
 
+    pub fn handoff_to_settlement(
+        &mut self,
+        observed_at_ms: i64,
+    ) -> anyhow::Result<RuntimeProbabilityUpdate> {
+        let update = self.lifecycle.handoff_to_settlement(observed_at_ms)?;
+        self.candidate_snapshot = None;
+        Ok(RuntimeProbabilityUpdate::Lifecycle(update))
+    }
+
     pub fn observe(
         &mut self,
         input: ProbabilityRuntimeInputV1,
@@ -235,9 +244,9 @@ impl ProbabilityRuntimeController {
                     }),
                 });
             }
-            LifecycleUpdate::CandidateCancelled { .. } | LifecycleUpdate::Settled(_) => {
-                self.candidate_snapshot = None
-            }
+            LifecycleUpdate::CandidateCancelled { .. }
+            | LifecycleUpdate::SettlementHandedOff(_)
+            | LifecycleUpdate::Settled(_) => self.candidate_snapshot = None,
             LifecycleUpdate::None
             | LifecycleUpdate::ConflictReviewRequested(_)
             | LifecycleUpdate::DataHeld
@@ -452,6 +461,29 @@ mod tests {
         ));
         let next = controller
             .observe(runtime_input(700_000, estimate(0.64, 0.24, 0.12, 0.59)))
+            .unwrap();
+        assert!(matches!(
+            next,
+            RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::FormalReleased(_))
+        ));
+    }
+
+    #[test]
+    fn target_handoff_rearms_probability_runtime_without_a_result() {
+        let mut controller = ProbabilityRuntimeController::new(config()).unwrap();
+        controller
+            .observe(runtime_input(1_000, estimate(0.64, 0.24, 0.12, 0.59)))
+            .unwrap();
+        let target = controller.lifecycle().formal_signal().unwrap().target_ts_ms;
+
+        let handed_off = controller.handoff_to_settlement(target).unwrap();
+
+        assert!(matches!(
+            handed_off,
+            RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::SettlementHandedOff(_))
+        ));
+        let next = controller
+            .observe(runtime_input(target + 1, estimate(0.64, 0.24, 0.12, 0.59)))
             .unwrap();
         assert!(matches!(
             next,

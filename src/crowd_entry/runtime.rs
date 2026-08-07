@@ -5,7 +5,7 @@ use chrono::Utc;
 use tokio::sync::mpsc;
 
 use crate::{
-    config::Config,
+    config::{Config, SettlementLane},
     crowd_entry::{
         client::CrowdEntryLiquidityClient,
         conflict_review::{ConflictDecisionConfigV1, OppositeEpisodeConfigV1},
@@ -52,7 +52,9 @@ use crate::{
             CrowdEntryMonteCarloSettlementResult, CrowdEntryMonteCarloSettlementRuntime,
             validate_signal_relative_payload,
         },
-        signal_lifecycle::{LifecycleStateV1, LifecycleUpdate, SignalLifecycleConfigV1},
+        signal_lifecycle::{
+            LifecycleStateV1, LifecycleUpdate, SettledSignalV1, SignalLifecycleConfigV1,
+        },
         trade_reservoir::{TradeReservoir, TradeReservoirDiagnosticsV1, TradeReservoirSnapshotV1},
         zones::plan_zones,
     },
@@ -60,7 +62,7 @@ use crate::{
         AggTradeSnapshot, LiquidityApiEventPayloadV1, LiquidityApiEventV1, LiquidityApiSnapshotV1,
     },
     open_interest::OpenInterestSnapshotV1,
-    settlement::SettlementTrade,
+    settlement::{SettlementId, SettlementTrade},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,18 +119,15 @@ impl ActiveCrowdContractState {
         matches
     }
 
-    fn release_if_expired(&mut self, now_ms: i64, max_lag_ms: i64) -> bool {
-        let expired = self.current.as_ref().is_some_and(|active| {
-            now_ms
-                > active
-                    .horizon
-                    .target_ts_ms
-                    .saturating_add(max_lag_ms.max(0))
-        });
-        if expired {
+    fn release_if_due(&mut self, observed_at_ms: i64) -> bool {
+        let due = self
+            .current
+            .as_ref()
+            .is_some_and(|active| observed_at_ms >= active.horizon.target_ts_ms);
+        if due {
             self.current = None;
         }
-        expired
+        due
     }
 }
 
@@ -260,15 +259,24 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         | LifecycleStateV1::Settled(_) => None,
     };
     if let Some(signal) = restored_formal_signal {
-        if let Some(result) = acknowledged_restored_result(&settlement, &signal)? {
+        if let Some(stored) = acknowledged_restored_result(&settlement, &signal)? {
+            let result: CrowdEntryMonteCarloSettlementResult =
+                serde_json::from_value(stored.result_json)
+                    .context("invalid restored Crowd Entry Monte Carlo result")?;
             record_acknowledged_probability_settlement(
                 &mut probability_controller,
                 &mut probability_journals,
                 &runtime_state_store,
-                result.settlement_id.as_str(),
+                &result,
             )?;
         }
     }
+    handoff_due_probability_signal(
+        &mut probability_controller,
+        &mut probability_journals,
+        &runtime_state_store,
+        Utc::now().timestamp_millis(),
+    )?;
     let pending_payloads = settlement.pending_payloads()?;
     let mut path_display = CrowdPathDisplayBook::default();
     let mut restored_paths = HashMap::new();
@@ -279,7 +287,6 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         &mut restored_paths,
         pending_payloads,
         Utc::now().timestamp_millis(),
-        config.crowd_entry_forecast.max_settlement_lag_ms,
     )?;
     let bootstrap = client.fetch_snapshot().await?;
     ensure!(
@@ -442,15 +449,15 @@ impl RuntimeState {
         self.settlement.observe_trades(trades)?;
         let settlement_report = self.settlement.dispatch_due(observed_at_ms)?;
         for stored in settlement_report.acknowledged_results {
+            let result: CrowdEntryMonteCarloSettlementResult =
+                serde_json::from_value(stored.result_json)
+                    .context("invalid acknowledged Crowd Entry Monte Carlo result")?;
             record_acknowledged_probability_settlement(
                 &mut self.probability_controller,
                 &mut self.probability_journals,
                 &self.runtime_state_store,
-                stored.settlement_id.as_str(),
+                &result,
             )?;
-            let result: CrowdEntryMonteCarloSettlementResult =
-                serde_json::from_value(stored.result_json)
-                    .context("invalid acknowledged Crowd Entry Monte Carlo result")?;
             self.active_contract
                 .release_if_terminal(&result.contract_id, result.target_ts_ms);
             if let Some(card) = format_crowd_path_settlement_card(
@@ -464,10 +471,14 @@ impl RuntimeState {
                 println!("{}", format_monte_carlo_settlement_line(&result));
             }
         }
-        self.active_contract.release_if_expired(
-            observed_at_ms,
-            self.config.crowd_entry_forecast.max_settlement_lag_ms,
-        );
+        let lifecycle_clock_ms = observed_at_ms.max(snapshot.generated_at.timestamp_millis());
+        handoff_due_probability_signal(
+            &mut self.probability_controller,
+            &mut self.probability_journals,
+            &self.runtime_state_store,
+            lifecycle_clock_ms,
+        )?;
+        self.active_contract.release_if_due(lifecycle_clock_ms);
 
         let execution_grade = snapshot.snapshot.is_execution_grade;
         let signal_ts_ms = snapshot.generated_at.timestamp_millis();
@@ -829,16 +840,11 @@ fn restore_pending_path_tracking(
     restored_paths: &mut HashMap<i64, String>,
     pending_payloads: Vec<crate::crowd_entry::settlement::CrowdEntryMonteCarloSettlementPayload>,
     now_ms: i64,
-    max_lag_ms: i64,
 ) -> anyhow::Result<usize> {
-    ensure!(
-        max_lag_ms >= 0,
-        "Crowd Entry maximum settlement lag is negative"
-    );
     let mut restored_count = 0;
     for payload in pending_payloads {
         validate_signal_relative_payload(&payload)?;
-        if now_ms > payload.target_ts_ms.saturating_add(max_lag_ms) {
+        if now_ms >= payload.target_ts_ms {
             continue;
         }
         ensure!(
@@ -1317,9 +1323,41 @@ fn record_acknowledged_probability_settlement(
     controller: &mut ProbabilityRuntimeController,
     journals: &mut ProbabilityRuntimeJournals,
     state_store: &RuntimeStateStore,
-    settlement_id: &str,
+    result: &CrowdEntryMonteCarloSettlementResult,
 ) -> anyhow::Result<RuntimeProbabilityUpdate> {
-    let update = controller.settle(settlement_id)?;
+    let expected_contract_id = ContractId::new(result.signal_ts_ms, result.target_ts_ms);
+    ensure!(
+        result.contract_id == expected_contract_id.as_str(),
+        "acknowledged Crowd Entry contract identity changed"
+    );
+    let expected_settlement_id = SettlementId::new(
+        SettlementLane::CrowdEntryForecast,
+        expected_contract_id.as_str(),
+    )?;
+    ensure!(
+        result.settlement_id == expected_settlement_id.as_str(),
+        "acknowledged Crowd Entry settlement identity changed"
+    );
+    let expected_signal_id = format!(
+        "crowd-entry-formal:v1:{}:{}",
+        result.signal_ts_ms, result.target_ts_ms
+    );
+    let matches_current = controller
+        .lifecycle()
+        .formal_signal()
+        .is_some_and(|signal| {
+            signal.signal_id == expected_signal_id
+                && signal.signal_ts_ms == result.signal_ts_ms
+                && signal.target_ts_ms == result.target_ts_ms
+        });
+    let update = if matches_current {
+        controller.settle(result.settlement_id.as_str())?
+    } else {
+        RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::Settled(SettledSignalV1 {
+            signal_id: expected_signal_id,
+            settlement_id: result.settlement_id.clone(),
+        }))
+    };
     record_probability_runtime_update(
         journals,
         state_store,
@@ -1327,6 +1365,29 @@ fn record_acknowledged_probability_settlement(
         &update,
     )?;
     Ok(update)
+}
+
+fn handoff_due_probability_signal(
+    controller: &mut ProbabilityRuntimeController,
+    journals: &mut ProbabilityRuntimeJournals,
+    state_store: &RuntimeStateStore,
+    observed_at_ms: i64,
+) -> anyhow::Result<bool> {
+    let due = controller
+        .lifecycle()
+        .formal_signal()
+        .is_some_and(|signal| observed_at_ms >= signal.target_ts_ms);
+    if !due {
+        return Ok(false);
+    }
+    let update = controller.handoff_to_settlement(observed_at_ms)?;
+    record_probability_runtime_update(
+        journals,
+        state_store,
+        controller.lifecycle().state(),
+        &update,
+    )?;
+    Ok(true)
 }
 
 fn record_probability_runtime_update(
@@ -1394,6 +1455,12 @@ fn record_probability_runtime_update(
             "formal_signal_path_event",
             event,
         )?,
+        LifecycleUpdate::SettlementHandedOff(handoff) => append_probability_event(
+            &mut journals.formal_signals_journal,
+            &format!("{}:settlement-handoff", handoff.signal_id),
+            "formal_signal_handed_off_to_settlement",
+            handoff,
+        )?,
         LifecycleUpdate::Settled(settled) => append_probability_event(
             &mut journals.settlements_journal,
             &settled.settlement_id,
@@ -1428,7 +1495,7 @@ mod tests {
     use chrono::{TimeZone, Utc};
 
     use crate::{
-        config::Config,
+        config::{Config, SettlementLane},
         crowd_entry::{
             advice::EventContractDirection,
             contract::{
@@ -1448,6 +1515,7 @@ mod tests {
             runtime_probability::{ProbabilityRuntimeController, RuntimeProbabilityUpdate},
             settlement::{
                 CrowdEntryMonteCarloSettlementPayload, CrowdEntryMonteCarloSettlementRuntime,
+                resolve_crowd_entry_monte_carlo_payload,
             },
             signal_lifecycle::{
                 FormalSignalV1, LifecycleStateV1, LifecycleUpdate, ProbabilityObservationV1,
@@ -1456,15 +1524,15 @@ mod tests {
         },
         liquidity::domain::types::DepthPressure,
         liquidity::service::AggTradeSnapshot,
-        settlement::SettlementTrade,
+        settlement::{SettlementEvidence, SettlementId, SettlementTrade},
     };
 
     use super::{
         ActiveCrowdContractState, ActiveCrowdContractV1, AvailabilityTransition,
         ProbabilityRuntimeJournals, WarmupLogGate, accumulate_snapshot_trades,
         acknowledged_restored_result, commit_candidate_snapshot, crowd_path_context,
-        observe_availability, observe_stream_cycle, path_display_registration,
-        probability_observation_identity, probability_runtime_config,
+        handoff_due_probability_signal, observe_availability, observe_stream_cycle,
+        path_display_registration, probability_observation_identity, probability_runtime_config,
         record_acknowledged_probability_settlement, restore_pending_path_tracking,
         restored_formal_contract_ids, restored_path_contract, signal_relative_price_geometry,
         update_open_interest_history, warmup_progress,
@@ -1553,33 +1621,12 @@ mod tests {
             Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
         fs::create_dir_all(&root).unwrap();
-        let probabilities = ProbabilityObservationV1 {
-            observation_id: "observation-1000".to_owned(),
-            observed_at_ms: 1_000,
-            entry_price: 100_000.0,
-            crowd_probabilities: CrowdProbabilitiesV1::new(0.64, 0.24, 0.12).unwrap(),
-            p_up: 0.59,
-            p_down: 0.41,
-            p_up_conservative: 0.56,
-            p_down_conservative: 0.38,
-            p_up_batch_agreement: 0.90,
-            p_down_batch_agreement: 0.10,
-            market_transmission: true,
-            data_ready: true,
-            structure_valid: true,
-            opposite_event_id: None,
-        };
-        let state = LifecycleStateV1::FormalFrozen(FormalSignalV1 {
-            lifecycle_version: "crowd_entry_signal_lifecycle.v1".to_owned(),
-            signal_id: "formal-1".to_owned(),
-            candidate_id: "candidate-1".to_owned(),
-            crowd_direction: ForecastDirection::Long,
-            recommended_direction: EventContractDirection::Up,
-            signal_ts_ms: 1_000,
-            target_ts_ms: 601_000,
-            entry_price: 100_000.0,
-            probabilities,
-        });
+        let payload = restored_payload_with_path();
+        let state = LifecycleStateV1::FormalFrozen(frozen_signal_with_identity(
+            payload.signal_ts_ms,
+            payload.target_ts_ms,
+            "1500000:high_volume_node:11051:5000:1500000",
+        ));
         let mut controller = ProbabilityRuntimeController::from_state(
             probability_runtime_config(&Config::default()),
             state,
@@ -1594,11 +1641,12 @@ mod tests {
         };
         let state_store = RuntimeStateStore::new(&root.join("runtime-state.json")).unwrap();
 
+        let result = settlement_result_for_payload(&payload);
         let update = record_acknowledged_probability_settlement(
             &mut controller,
             &mut journals,
             &state_store,
-            "settlement-1",
+            &result,
         )
         .unwrap();
 
@@ -1615,6 +1663,112 @@ mod tests {
                 .unwrap()
                 .contains("formal_signal_settled")
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn old_acknowledgement_does_not_settle_the_current_frozen_signal() {
+        let root = std::env::temp_dir().join(format!(
+            "crowd-entry-old-ack-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let current = frozen_signal_with_identity(
+            2_200_000,
+            2_800_000,
+            "2200000:high_volume_node:11051:5000:2200000",
+        );
+        let mut controller = ProbabilityRuntimeController::from_state(
+            probability_runtime_config(&Config::default()),
+            LifecycleStateV1::FormalFrozen(current.clone()),
+        )
+        .unwrap();
+        let mut journals = ProbabilityRuntimeJournals {
+            candidate_events_journal: EventJournal::open(&root.join("candidate.jsonl")).unwrap(),
+            probability_paths_journal: EventJournal::open(&root.join("paths.jsonl")).unwrap(),
+            formal_signals_journal: EventJournal::open(&root.join("signals.jsonl")).unwrap(),
+            path_events_journal: EventJournal::open(&root.join("path-events.jsonl")).unwrap(),
+            settlements_journal: EventJournal::open(&root.join("settlements.jsonl")).unwrap(),
+        };
+        let state_store = RuntimeStateStore::new(&root.join("runtime-state.json")).unwrap();
+        let old_result = settlement_result_for_payload(&restored_payload_with_path());
+
+        record_acknowledged_probability_settlement(
+            &mut controller,
+            &mut journals,
+            &state_store,
+            &old_result,
+        )
+        .unwrap();
+
+        assert_eq!(controller.lifecycle().formal_signal(), Some(&current));
+        assert_eq!(
+            state_store.load().unwrap(),
+            Some(LifecycleStateV1::FormalFrozen(current))
+        );
+        assert!(
+            fs::read_to_string(root.join("settlements.jsonl"))
+                .unwrap()
+                .contains(&old_result.settlement_id)
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn due_signal_handoff_persists_idle_state_and_keeps_settlement_pending() {
+        let root = std::env::temp_dir().join(format!(
+            "crowd-entry-handoff-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let signal = frozen_signal_with_identity(
+            1_500_000,
+            2_100_000,
+            "1500000:high_volume_node:11051:5000:1500000",
+        );
+        let mut controller = ProbabilityRuntimeController::from_state(
+            probability_runtime_config(&Config::default()),
+            LifecycleStateV1::FormalFrozen(signal),
+        )
+        .unwrap();
+        let mut journals = ProbabilityRuntimeJournals {
+            candidate_events_journal: EventJournal::open(&root.join("candidate.jsonl")).unwrap(),
+            probability_paths_journal: EventJournal::open(&root.join("paths.jsonl")).unwrap(),
+            formal_signals_journal: EventJournal::open(&root.join("signals.jsonl")).unwrap(),
+            path_events_journal: EventJournal::open(&root.join("path-events.jsonl")).unwrap(),
+            settlements_journal: EventJournal::open(&root.join("settlements.jsonl")).unwrap(),
+        };
+        let state_store = RuntimeStateStore::new(&root.join("runtime-state.json")).unwrap();
+
+        assert!(
+            !handoff_due_probability_signal(
+                &mut controller,
+                &mut journals,
+                &state_store,
+                2_099_999,
+            )
+            .unwrap()
+        );
+        assert!(
+            handoff_due_probability_signal(
+                &mut controller,
+                &mut journals,
+                &state_store,
+                2_100_000,
+            )
+            .unwrap()
+        );
+
+        assert!(matches!(
+            controller.lifecycle().state(),
+            LifecycleStateV1::Idle
+        ));
+        assert_eq!(state_store.load().unwrap(), Some(LifecycleStateV1::Idle));
+        let handoffs = fs::read_to_string(root.join("signals.jsonl")).unwrap();
+        assert!(handoffs.contains("formal_signal_handed_off_to_settlement"));
+        assert!(!root.join("settlements.jsonl").exists());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1739,14 +1893,14 @@ mod tests {
     }
 
     #[test]
-    fn missing_evidence_releases_only_after_the_settlement_lag_deadline() {
+    fn observation_window_releases_at_target_without_waiting_for_evidence() {
         let mut state = ActiveCrowdContractState::default();
         let horizon = crate::crowd_entry::horizon::SignalHorizonV1::from_signal(1_623_456).unwrap();
         state.arm("contract-a".to_owned(), horizon).unwrap();
 
-        assert!(!state.release_if_expired(horizon.target_ts_ms + 5_000, 5_000));
+        assert!(!state.release_if_due(horizon.target_ts_ms - 1));
         assert!(state.current().is_some());
-        assert!(state.release_if_expired(horizon.target_ts_ms + 5_001, 5_000));
+        assert!(state.release_if_due(horizon.target_ts_ms));
         assert!(state.current().is_none());
     }
 
@@ -2109,6 +2263,34 @@ mod tests {
         }
     }
 
+    fn settlement_result_for_payload(
+        payload: &CrowdEntryMonteCarloSettlementPayload,
+    ) -> crate::crowd_entry::settlement::CrowdEntryMonteCarloSettlementResult {
+        resolve_crowd_entry_monte_carlo_payload(
+            payload,
+            &SettlementEvidence {
+                settlement_id: SettlementId::new(
+                    SettlementLane::CrowdEntryForecast,
+                    &payload.contract_id,
+                )
+                .unwrap(),
+                aggregate_trade_id: 42,
+                source: "binance_agg_trade".to_owned(),
+                target_ts_ms: payload.target_ts_ms,
+                actual_ts_ms: payload.target_ts_ms + 1,
+                price: payload.signal_price + 10.0,
+                lag_ms: 1,
+                timely: true,
+                aggressive_buy: Some(true),
+                high_price: Some(payload.signal_price + 10.0),
+                high_ts_ms: Some(payload.target_ts_ms + 1),
+                low_price: Some(payload.signal_price),
+                low_ts_ms: Some(payload.signal_ts_ms),
+            },
+        )
+        .unwrap()
+    }
+
     #[test]
     fn restored_pending_payload_arms_the_same_contract_once() {
         let payload = restored_payload_with_path();
@@ -2123,7 +2305,6 @@ mod tests {
                 &mut restored,
                 vec![payload.clone()],
                 1_600_000,
-                5_000,
             )
             .unwrap(),
             1
@@ -2145,7 +2326,6 @@ mod tests {
                 &mut restored,
                 vec![payload.clone()],
                 1_600_001,
-                5_000,
             )
             .unwrap(),
             0
@@ -2174,7 +2354,7 @@ mod tests {
     }
 
     #[test]
-    fn expired_payload_does_not_rearm_runtime() {
+    fn due_payload_stays_in_settlement_queue_without_rearming_observation() {
         let payload = restored_payload_with_path();
         let mut displays = CrowdPathDisplayBook::default();
         let mut restored = HashMap::new();
@@ -2185,8 +2365,7 @@ mod tests {
             &mut displays,
             &mut restored,
             vec![payload.clone()],
-            payload.target_ts_ms + 5_001,
-            5_000,
+            payload.target_ts_ms,
         )
         .unwrap();
 
