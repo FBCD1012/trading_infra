@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 use crate::{
     config::{Config, SettlementLane},
     crowd_entry::{
-        client::CrowdEntryLiquidityClient,
+        client::{CrowdEntryLiquidityClient, open_interest_compatibility_warning},
         conflict_review::{ConflictDecisionConfigV1, OppositeEpisodeConfigV1},
         contract::{
             CandidateEligibilityV1, ContractBook, ContractBookUpdate, ContractCandidate,
@@ -235,6 +235,9 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
             return Ok(());
         }
     };
+    if let Some(warning) = open_interest_compatibility_warning(&health) {
+        eprintln!("[OI兼容] {warning}");
+    }
     let recorder = ContractForecastRecorder::open(&layout.forecasts_csv)?;
     let input_audit_recorder =
         MonteCarloInputAuditRecorder::open(&layout.monte_carlo_input_snapshots_csv)?;
@@ -1554,6 +1557,7 @@ mod tests {
                 age_ms: Some(500),
                 fresh: true,
                 last_error: None,
+                ..Default::default()
             },
         );
         update_open_interest_history(
@@ -1565,6 +1569,7 @@ mod tests {
                 age_ms: Some(500),
                 fresh: true,
                 last_error: None,
+                ..Default::default()
             },
         );
 

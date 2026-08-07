@@ -82,10 +82,20 @@ fn healthy(now: chrono::DateTime<Utc>) -> LiquidityServiceHealthV1 {
         trade_flow_ready: true,
         depth_pressure_ready: true,
         book_ticker_ready: true,
+        open_interest_contract_version:
+            trading_system::open_interest::OPEN_INTEREST_CONTRACT_VERSION,
+        open_interest_availability:
+            trading_system::open_interest::OpenInterestAvailabilityV1::Unavailable,
         open_interest_observed: false,
         open_interest_fresh: false,
         open_interest_age_ms: None,
         open_interest_last_error: None,
+        open_interest_last_error_kind: None,
+        open_interest_last_attempt_at: None,
+        open_interest_last_success_at: None,
+        open_interest_last_refresh_latency_ms: None,
+        open_interest_last_attempts: 0,
+        open_interest_consecutive_failures: 0,
     }
 }
 

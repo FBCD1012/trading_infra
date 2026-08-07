@@ -10,6 +10,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::liquidity::domain::types::{DataConfidence, OrderBookStatus};
+use crate::open_interest::{OpenInterestAvailabilityV1, OpenInterestErrorKindV1};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LiquidityServiceHealthV1 {
@@ -35,6 +36,10 @@ pub struct LiquidityServiceHealthV1 {
     pub depth_pressure_ready: bool,
     pub book_ticker_ready: bool,
     #[serde(default)]
+    pub open_interest_contract_version: u32,
+    #[serde(default)]
+    pub open_interest_availability: OpenInterestAvailabilityV1,
+    #[serde(default)]
     pub open_interest_observed: bool,
     #[serde(default)]
     pub open_interest_fresh: bool,
@@ -42,4 +47,16 @@ pub struct LiquidityServiceHealthV1 {
     pub open_interest_age_ms: Option<i64>,
     #[serde(default)]
     pub open_interest_last_error: Option<String>,
+    #[serde(default)]
+    pub open_interest_last_error_kind: Option<OpenInterestErrorKindV1>,
+    #[serde(default)]
+    pub open_interest_last_attempt_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub open_interest_last_success_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub open_interest_last_refresh_latency_ms: Option<u64>,
+    #[serde(default)]
+    pub open_interest_last_attempts: usize,
+    #[serde(default)]
+    pub open_interest_consecutive_failures: u64,
 }

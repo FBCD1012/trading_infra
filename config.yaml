@@ -35,8 +35,8 @@ oi:
   accel_window: 2
   stale_after_secs: 120
   refresh_interval_secs: 60
-  refresh_timeout_ms: 2000
-  refresh_retry_delays_ms: [200, 800]
+  refresh_timeout_ms: 8000
+  refresh_retry_delays_ms: [1000, 2000, 5000]
 event_window:
   no_trade_after_minute: 9
 kline_structure:
@@ -197,7 +197,6 @@ settlement:
     microstructure: kernel
     crowd_entry_forecast: kernel
 crowd_entry_forecast:
-  oi_poll_interval_secs: 5
   oi_stale_after_secs: 120
   max_snapshot_age_ms: 2000
   max_settlement_lag_ms: 5000

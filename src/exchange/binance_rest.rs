@@ -144,7 +144,11 @@ impl BinanceRestClient {
         })
     }
 
-    pub async fn fetch_open_interest_once(&self, symbol: &str) -> anyhow::Result<OiPoint> {
+    pub async fn fetch_open_interest_once(
+        &self,
+        symbol: &str,
+        request_timeout: Duration,
+    ) -> anyhow::Result<OiPoint> {
         #[derive(Deserialize)]
         struct OpenInterestResponse {
             #[serde(rename = "openInterest")]
@@ -156,6 +160,7 @@ impl BinanceRestClient {
             .client
             .get(format!("{}/fapi/v1/openInterest", self.futures_base))
             .query(&[("symbol", symbol)])
+            .timeout(request_timeout)
             .send()
             .await
             .context("failed to request open interest")?
@@ -673,8 +678,47 @@ mod tests {
             spot_base: format!("http://{address}"),
         };
 
-        assert!(client.fetch_open_interest_once("BTCUSDT").await.is_err());
+        assert!(
+            client
+                .fetch_open_interest_once("BTCUSDT", Duration::from_secs(1))
+                .await
+                .is_err()
+        );
         server.await.unwrap();
         assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn open_interest_once_honors_its_explicit_request_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 1_024];
+            let _ = stream.read(&mut request).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 64\r\nConnection: close\r\n\r\n{\"openInterest\":\"12345.0\",\"symbol\":\"BTCUSDT\",\"time\":1800000}",
+                )
+                .await;
+        });
+        let client = BinanceRestClient {
+            client: Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap(),
+            futures_base: format!("http://{address}"),
+            spot_base: format!("http://{address}"),
+        };
+
+        let error = client
+            .fetch_open_interest_once("BTCUSDT", Duration::from_millis(20))
+            .await
+            .expect_err("OI-specific timeout must override the shared client default");
+
+        assert!(format!("{error:#}").contains("timed out"));
+        server.await.unwrap();
     }
 }

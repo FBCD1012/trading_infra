@@ -253,6 +253,20 @@ mod tests {
         assert!(!health.trade_flow_ready);
         assert!(!health.depth_pressure_ready);
         assert!(!health.book_ticker_ready);
+        assert_eq!(
+            health.open_interest_contract_version,
+            crate::open_interest::OPEN_INTEREST_CONTRACT_VERSION
+        );
+        assert_eq!(
+            health.open_interest_availability,
+            crate::open_interest::OpenInterestAvailabilityV1::Unavailable
+        );
+        assert_eq!(health.open_interest_last_error_kind, None);
+        assert_eq!(health.open_interest_last_attempt_at, None);
+        assert_eq!(health.open_interest_last_success_at, None);
+        assert_eq!(health.open_interest_last_refresh_latency_ms, None);
+        assert_eq!(health.open_interest_last_attempts, 0);
+        assert_eq!(health.open_interest_consecutive_failures, 0);
     }
 
     #[tokio::test]

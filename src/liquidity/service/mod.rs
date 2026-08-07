@@ -155,10 +155,24 @@ impl LiquidityEngineHandle {
             trade_flow_ready,
             depth_pressure_ready,
             book_ticker_ready,
+            open_interest_contract_version: snapshot.snapshot.open_interest.contract_version,
+            open_interest_availability: snapshot.snapshot.open_interest.availability,
             open_interest_observed: snapshot.snapshot.open_interest.value.is_some(),
             open_interest_fresh: snapshot.snapshot.open_interest.fresh,
             open_interest_age_ms: snapshot.snapshot.open_interest.age_ms,
             open_interest_last_error: snapshot.snapshot.open_interest.last_error.clone(),
+            open_interest_last_error_kind: snapshot.snapshot.open_interest.last_error_kind,
+            open_interest_last_attempt_at: snapshot.snapshot.open_interest.last_attempt_at,
+            open_interest_last_success_at: snapshot.snapshot.open_interest.last_success_at,
+            open_interest_last_refresh_latency_ms: snapshot
+                .snapshot
+                .open_interest
+                .last_refresh_latency_ms,
+            open_interest_last_attempts: snapshot.snapshot.open_interest.last_attempts,
+            open_interest_consecutive_failures: snapshot
+                .snapshot
+                .open_interest
+                .consecutive_failures,
         }
     }
 

@@ -699,7 +699,10 @@ mod tests {
             &OiRefreshOutcome {
                 point: None,
                 error: Some("timeout".to_string()),
+                error_kind: Some(crate::open_interest::OpenInterestErrorKindV1::Timeout),
                 attempts: 3,
+                completed_at: Utc.timestamp_millis_opt(2_000).single().unwrap(),
+                latency_ms: 3_000,
             },
             Utc.timestamp_millis_opt(2_000).single().unwrap(),
         );

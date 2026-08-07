@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CrowdEntryForecastConfig {
-    pub oi_poll_interval_secs: u64,
     pub oi_stale_after_secs: u64,
     pub max_snapshot_age_ms: i64,
     pub max_settlement_lag_ms: i64,
@@ -25,7 +24,6 @@ pub struct CrowdEntryForecastConfig {
 impl Default for CrowdEntryForecastConfig {
     fn default() -> Self {
         Self {
-            oi_poll_interval_secs: 5,
             oi_stale_after_secs: 120,
             max_snapshot_age_ms: 2_000,
             max_settlement_lag_ms: 5_000,
@@ -105,5 +103,13 @@ mod tests {
         };
 
         assert!(config.validate_probability_boundaries().is_err());
+    }
+
+    #[test]
+    fn crowd_entry_config_does_not_advertise_a_local_oi_poller() {
+        let value =
+            serde_json::to_value(CrowdEntryForecastConfig::default()).expect("config serializes");
+
+        assert!(value.get("oi_poll_interval_secs").is_none());
     }
 }

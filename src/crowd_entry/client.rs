@@ -240,6 +240,17 @@ pub fn classify_open_interest(
     }
 }
 
+pub fn open_interest_compatibility_warning(health: &LiquidityServiceHealthV1) -> Option<String> {
+    match health.open_interest_contract_version {
+        0 => Some("盘口服务版本过旧，不支持共享 OI；基础盘口继续运行".to_string()),
+        crate::open_interest::OPEN_INTEREST_CONTRACT_VERSION => None,
+        version => Some(format!(
+            "盘口服务 OI 契约版本不兼容（收到 v{version}，当前支持 v{}）；基础盘口继续运行",
+            crate::open_interest::OPEN_INTEREST_CONTRACT_VERSION
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -257,7 +268,7 @@ mod tests {
     use crate::{
         crowd_entry::client::{
             CrowdEntryLiquidityClient, LiquidityEndpoints, NdjsonDecoder, StreamExit,
-            classify_open_interest,
+            classify_open_interest, open_interest_compatibility_warning,
         },
         liquidity::{
             domain::types::{DataConfidence, OrderBookStatus},
@@ -297,10 +308,19 @@ mod tests {
             trade_flow_ready: ready,
             depth_pressure_ready: ready,
             book_ticker_ready: ready,
+            open_interest_contract_version: crate::open_interest::OPEN_INTEREST_CONTRACT_VERSION,
+            open_interest_availability:
+                crate::open_interest::OpenInterestAvailabilityV1::Unavailable,
             open_interest_observed: false,
             open_interest_fresh: false,
             open_interest_age_ms: None,
             open_interest_last_error: None,
+            open_interest_last_error_kind: None,
+            open_interest_last_attempt_at: None,
+            open_interest_last_success_at: None,
+            open_interest_last_refresh_latency_ms: None,
+            open_interest_last_attempts: 0,
+            open_interest_consecutive_failures: 0,
         }
     }
 
@@ -431,5 +451,23 @@ mod tests {
 
         assert!(classified.stale);
         assert_eq!(classified.age_ms, 130_001);
+    }
+
+    #[test]
+    fn legacy_health_payload_reports_old_oi_producer_without_blocking_liquidity() {
+        let mut payload = serde_json::to_value(health(true)).expect("health serializes");
+        payload
+            .as_object_mut()
+            .expect("health object")
+            .remove("open_interest_contract_version");
+        let restored: LiquidityServiceHealthV1 =
+            serde_json::from_value(payload).expect("legacy health remains readable");
+
+        assert_eq!(restored.open_interest_contract_version, 0);
+        assert!(restored.high_confidence_ready);
+        assert_eq!(
+            open_interest_compatibility_warning(&restored).as_deref(),
+            Some("盘口服务版本过旧，不支持共享 OI；基础盘口继续运行")
+        );
     }
 }

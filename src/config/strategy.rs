@@ -284,9 +284,9 @@ pub(super) fn default_oi_refresh_interval_secs() -> u64 {
 }
 
 pub(super) fn default_oi_refresh_timeout_ms() -> u64 {
-    2_000
+    8_000
 }
 
 pub(super) fn default_oi_refresh_retry_delays_ms() -> Vec<u64> {
-    vec![200, 800]
+    vec![1_000, 2_000, 5_000]
 }

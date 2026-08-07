@@ -75,7 +75,6 @@ fn default_scan_minutes_include_three_minute_checkpoint() {
 #[test]
 fn crowd_entry_defaults_are_research_only_and_isolated() {
     let config = Config::default();
-    assert_eq!(config.crowd_entry_forecast.oi_poll_interval_secs, 5);
     assert_eq!(config.crowd_entry_forecast.max_snapshot_age_ms, 2_000);
     assert_eq!(config.crowd_entry_forecast.monte_carlo_paths, 20_000);
     assert_eq!(config.crowd_entry_forecast.monte_carlo_batches, 20);
@@ -473,13 +472,19 @@ fn liquidity_snapshots_are_coalesced_on_refresh_tick_by_default() {
 fn open_interest_refresh_uses_background_retry_defaults() {
     let default_config = Config::default();
     assert_eq!(default_config.oi.refresh_interval_secs, 60);
-    assert_eq!(default_config.oi.refresh_timeout_ms, 2_000);
-    assert_eq!(default_config.oi.refresh_retry_delays_ms, vec![200, 800]);
+    assert_eq!(default_config.oi.refresh_timeout_ms, 8_000);
+    assert_eq!(
+        default_config.oi.refresh_retry_delays_ms,
+        vec![1_000, 2_000, 5_000]
+    );
 
     let sample_config = Config::load("config.yaml").expect("config.yaml should load");
     assert_eq!(sample_config.oi.refresh_interval_secs, 60);
-    assert_eq!(sample_config.oi.refresh_timeout_ms, 2_000);
-    assert_eq!(sample_config.oi.refresh_retry_delays_ms, vec![200, 800]);
+    assert_eq!(sample_config.oi.refresh_timeout_ms, 8_000);
+    assert_eq!(
+        sample_config.oi.refresh_retry_delays_ms,
+        vec![1_000, 2_000, 5_000]
+    );
 }
 
 #[test]
