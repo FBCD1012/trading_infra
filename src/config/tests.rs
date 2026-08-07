@@ -18,6 +18,48 @@ fn production_config_routes_every_settlement_lane_through_kernel() {
 }
 
 #[test]
+fn default_config_passes_semantic_validation() {
+    Config::default()
+        .validate()
+        .expect("default config is valid");
+}
+
+#[test]
+fn semantic_validation_rejects_alpha_stage_overlap() {
+    let mut config = Config::default();
+    config.alpha.live = vec!["R2S-HQ".into()];
+    config.alpha.paper = vec!["R2S-HQ".into()];
+
+    let error = config
+        .validate()
+        .expect_err("stage overlap must fail closed");
+    assert!(error.to_string().contains("multiple Alpha stages"));
+}
+
+#[test]
+fn semantic_validation_rejects_invalid_settlement_maintenance() {
+    let mut config = Config::default();
+    config.settlement.retention_days = 0;
+    config.settlement.maintenance_interval_secs = 0;
+
+    let error = config
+        .validate()
+        .expect_err("zero settlement maintenance values must fail closed");
+    assert!(error.to_string().contains("retention_days"));
+}
+
+#[test]
+fn semantic_validation_rejects_zero_settlement_cleanup_batch() {
+    let mut config = Config::default();
+    config.settlement.cleanup_batch_size = 0;
+
+    let error = config
+        .validate()
+        .expect_err("zero settlement cleanup batch must fail closed");
+    assert!(error.to_string().contains("cleanup_batch_size"));
+}
+
+#[test]
 fn default_scan_minutes_include_three_minute_checkpoint() {
     assert_eq!(Config::default().scan_minutes, vec![0, 3, 5, 8]);
 }

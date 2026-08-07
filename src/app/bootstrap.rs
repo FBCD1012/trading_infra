@@ -1,10 +1,8 @@
 use chrono::{TimeZone, Utc};
+use tokio::time::{self, Duration};
 use tracing::warn;
 
-use super::{
-    App, alpha_event_tape::AlphaEventLiquidityTape, market_data::initialize_live_window,
-    warmup::closed_recent_seed,
-};
+use super::{App, alpha_event_tape::AlphaEventLiquidityTape, market_data::initialize_live_window};
 use crate::{
     buffer::rolling::RollingBuffer,
     config::Config,
@@ -14,6 +12,57 @@ use crate::{
     strategy::liquidity_link::StrategyLiquidityLink,
 };
 
+fn spawn_settlement_maintenance(config: &Config) -> tokio::task::JoinHandle<()> {
+    let database_path = config.settlement.database_path.clone();
+    let busy_timeout_ms = config.settlement.busy_timeout_ms;
+    let retention_ms = config
+        .settlement
+        .retention_days
+        .min((i64::MAX as u64) / 86_400_000)
+        .saturating_mul(86_400_000) as i64;
+    let interval_secs = config.settlement.maintenance_interval_secs;
+    let cleanup_batch_size = config.settlement.cleanup_batch_size;
+    tokio::spawn(async move {
+        let mut ticker = time::interval(Duration::from_secs(interval_secs));
+        // Do not compete with startup settlement registration. The first pass
+        // is deliberately delayed and then runs on its own SQLite connection.
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            let database_path = database_path.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let mut store = SqliteSettlementStore::open(&database_path, busy_timeout_ms)?;
+                let cutoff_ms = Utc::now().timestamp_millis().saturating_sub(retention_ms);
+                store.cleanup_acknowledged_before(cutoff_ms, cleanup_batch_size)
+            })
+            .await;
+            match result {
+                Ok(Ok(stats)) if stats.skipped_missing_indexes => warn!(
+                    "settlement retention skipped: maintenance indexes are missing; stop services and run settlement-maintain"
+                ),
+                Ok(Ok(stats)) if stats.skipped_busy => {
+                    tracing::debug!("settlement retention skipped: database writer is busy");
+                }
+                Ok(Ok(stats))
+                    if stats.tasks_deleted > 0 || stats.shadow_comparisons_deleted > 0 =>
+                {
+                    tracing::info!(
+                        tasks_deleted = stats.tasks_deleted,
+                        shadow_comparisons_deleted = stats.shadow_comparisons_deleted,
+                        "settlement retention maintenance completed"
+                    );
+                    if !stats.checkpoint_attempted {
+                        warn!("settlement passive WAL checkpoint could not be completed");
+                    }
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => warn!("settlement retention maintenance failed: {error:#}"),
+                Err(error) => warn!("settlement retention maintenance task failed: {error}"),
+            }
+        }
+    })
+}
+
 impl App {
     pub(super) async fn bootstrap(
         config: Config,
@@ -22,119 +71,19 @@ impl App {
     ) -> anyhow::Result<Self> {
         let rest = BinanceRestClient::new();
         if !quiet_startup {
-            println!("[bootstrap] fetching futures 1m seed...");
+            println!("[bootstrap] market REST seeds scheduled for background recovery");
         }
-        let seed_now = Utc::now();
-        let futures_seed = match rest
-            .fetch_continuous_klines(
-                &config.futures_pair,
-                &config.futures_contract_type,
-                "1m",
-                config.lookback.kline_1m.saturating_add(1),
-            )
-            .await
-        {
-            Ok(candles) => closed_recent_seed(candles, config.lookback.kline_1m, seed_now),
-            Err(err) => {
-                warn!("failed to seed futures 1m candles: {err:#}");
-                if !quiet_startup {
-                    println!(
-                        "[bootstrap] futures 1m seed unavailable; continuing in warming-up mode"
-                    );
-                }
-                Vec::new()
-            }
-        };
-        let (futures_seed_5m, futures_seed_15m, spot_seed, oi_seed, funding_points) =
-            if futures_seed.is_empty() {
-                if !quiet_startup {
-                    println!(
-                        "[bootstrap] skipping remaining REST seeds because primary futures seed failed"
-                    );
-                }
-                (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
-            } else {
-                if !quiet_startup {
-                    println!("[bootstrap] fetching futures 5m seed...");
-                }
-                let futures_seed_5m = rest
-                    .fetch_continuous_klines(
-                        &config.futures_pair,
-                        &config.futures_contract_type,
-                        "5m",
-                        config.lookback.kline_5m.saturating_add(1),
-                    )
-                    .await
-                    .map(|candles| closed_recent_seed(candles, config.lookback.kline_5m, seed_now))
-                    .unwrap_or_default();
-                if !quiet_startup {
-                    println!("[bootstrap] fetching futures 15m seed...");
-                }
-                let futures_seed_15m = rest
-                    .fetch_continuous_klines(
-                        &config.futures_pair,
-                        &config.futures_contract_type,
-                        "15m",
-                        config.lookback.kline_15m.saturating_add(1),
-                    )
-                    .await
-                    .map(|candles| closed_recent_seed(candles, config.lookback.kline_15m, seed_now))
-                    .unwrap_or_default();
-                if !quiet_startup {
-                    println!("[bootstrap] fetching spot 1m seed...");
-                }
-                let spot_seed = rest
-                    .fetch_spot_klines(
-                        &config.spot_symbol,
-                        "1m",
-                        config.lookback.spot_1m.saturating_add(1),
-                    )
-                    .await
-                    .map(|candles| closed_recent_seed(candles, config.lookback.spot_1m, seed_now))
-                    .unwrap_or_default();
-                if !quiet_startup {
-                    println!("[bootstrap] fetching OI history...");
-                }
-                let oi_seed = rest
-                    .fetch_open_interest_hist(&config.futures_pair, "5m", config.lookback.oi_5m)
-                    .await
-                    .unwrap_or_default();
-                if !quiet_startup {
-                    println!("[bootstrap] fetching funding history...");
-                }
-                let funding_points = rest
-                    .fetch_funding_rate(&config.futures_pair, 21)
-                    .await
-                    .unwrap_or_default();
-                (
-                    futures_seed_5m,
-                    futures_seed_15m,
-                    spot_seed,
-                    oi_seed,
-                    funding_points,
-                )
-            };
-
-        let mut futures_1m = RollingBuffer::new(config.lookback.kline_1m);
-        for candle in futures_seed {
-            futures_1m.push(candle);
-        }
-        let mut futures_5m = RollingBuffer::new(config.lookback.kline_5m);
-        for candle in futures_seed_5m {
-            futures_5m.push(candle);
-        }
-        let mut futures_15m = RollingBuffer::new(config.lookback.kline_15m);
-        for candle in futures_seed_15m {
-            futures_15m.push(candle);
-        }
-        let mut spot_1m = RollingBuffer::new(config.lookback.spot_1m);
-        for candle in spot_seed {
-            spot_1m.push(candle);
-        }
-        let mut oi_points = RollingBuffer::new(config.lookback.oi_5m);
-        for point in oi_seed {
-            oi_points.push(point);
-        }
+        let futures_1m: RollingBuffer<crate::types::Candle> =
+            RollingBuffer::new(config.lookback.kline_1m);
+        let futures_5m: RollingBuffer<crate::types::Candle> =
+            RollingBuffer::new(config.lookback.kline_5m);
+        let futures_15m: RollingBuffer<crate::types::Candle> =
+            RollingBuffer::new(config.lookback.kline_15m);
+        let spot_1m: RollingBuffer<crate::types::Candle> =
+            RollingBuffer::new(config.lookback.spot_1m);
+        let oi_points: RollingBuffer<crate::types::OiPoint> =
+            RollingBuffer::new(config.lookback.oi_5m);
+        let funding_points = Vec::new();
 
         let current_time = futures_1m
             .last()
@@ -262,6 +211,7 @@ impl App {
             config.settlement.delivery_retry_base_ms,
             config.settlement.delivery_retry_max_ms,
         );
+        let settlement_maintenance_task = spawn_settlement_maintenance(&config);
         Ok(Self {
             config,
             rest,
@@ -309,6 +259,7 @@ impl App {
             quiet_startup,
             settlement_kernel,
             settlement_dispatcher,
+            settlement_maintenance_task: Some(settlement_maintenance_task),
         })
     }
 }

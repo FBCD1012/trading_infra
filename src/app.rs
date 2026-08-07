@@ -43,6 +43,7 @@ mod recorder;
 mod retail_crowding;
 mod runtime;
 mod scan;
+mod seed_recovery;
 mod settlement_reconciliation;
 mod ten_minute_pricing;
 mod ten_minute_pricing_settlement;
@@ -188,6 +189,7 @@ struct App {
     quiet_startup: bool,
     settlement_kernel: SettlementKernel,
     settlement_dispatcher: SettlementDispatcher,
+    settlement_maintenance_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl App {
@@ -696,8 +698,12 @@ fn format_settlement_startup_summary(app: &App) -> anyhow::Result<String> {
         })
         .collect::<Vec<_>>()
         .join(",");
+    let unacknowledged = health
+        .unacknowledged
+        .map(|count| count.to_string())
+        .unwrap_or_else(|| "unknown".to_string());
     Ok(format!(
-        "结算控制面：db={} | journal_mode={} foreign_keys={} quick_check={} | {} | pending={} overdue={} retry={} quarantined={} unacked={} degraded={} | trace: cargo run -- settlement-trace --id <settlement-or-trace-id>",
+        "结算控制面：db={} | journal_mode={} foreign_keys={} quick_check={} | {} | pending={} overdue={} retry={} quarantined={} unacked={} stats={} degraded={} | trace: cargo run -- settlement-trace --id <settlement-or-trace-id>",
         app.config.settlement.database_path,
         diagnostics.journal_mode,
         diagnostics.foreign_keys,
@@ -707,7 +713,8 @@ fn format_settlement_startup_summary(app: &App) -> anyhow::Result<String> {
         health.overdue,
         health.retryable_error,
         health.quarantined,
-        health.unacknowledged,
+        unacknowledged,
+        health.statistics_status,
         health.degraded,
     ))
 }

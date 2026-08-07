@@ -418,7 +418,7 @@ fn volume_profile_usable_for_alpha(profile: &TickVolumeProfileSnapshot) -> bool 
     profile.ready
         && profile.total_volume > 0.0
         && profile.trade_count >= 100
-        && profile.coverage_secs >= profile.window_secs.min(600) / 2
+        && profile.coverage_secs.saturating_add(60) >= profile.window_secs
 }
 
 fn volume_profile_supports_short(profile: &TickVolumeProfileSnapshot) -> bool {

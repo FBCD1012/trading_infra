@@ -184,6 +184,9 @@ settlement:
   busy_timeout_ms: 5000
   delivery_retry_base_ms: 100
   delivery_retry_max_ms: 30000
+  retention_days: 7
+  maintenance_interval_secs: 300
+  cleanup_batch_size: 1000
   # Clean research generation: the shared kernel owns every settlement lane.
   lanes:
     ten_minute_pricing: kernel
@@ -347,6 +350,7 @@ liquidity:
   depth_ws_idle_timeout_ms: 30000
   book_ticker_ws_idle_timeout_ms: 30000
   agg_trade_ws_idle_timeout_ms: 30000
+  liquidation_ws_idle_timeout_ms: 600000
   agg_trade_rest_fallback_timeout_ms: 3000
   book_ticker_rest_fallback_timeout_ms: 3000
   event_driven_signals: false

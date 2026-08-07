@@ -6,7 +6,9 @@ use crate::{
     config::Config,
     exchange::binance_rest::BinanceRestClient,
     liquidity::{
-        monitor::build_monitor_snapshot, orderbook::OrderBook, wall_state::WallStateStore,
+        monitor::{MinuteVolumeBuckets, build_monitor_snapshot},
+        orderbook::OrderBook,
+        wall_state::WallStateStore,
     },
 };
 
@@ -58,6 +60,7 @@ pub async fn snapshot_once_detailed(
         now,
     );
     let trade_buffer = RollingBuffer::new(1);
+    let minute_volume_buckets = MinuteVolumeBuckets::new(24 * 60 + 1);
     let liquidation_buffer = RollingBuffer::new(1);
     let depth_history = RollingBuffer::new(1);
     map.monitor = Some(build_monitor_snapshot(
@@ -65,6 +68,7 @@ pub async fn snapshot_once_detailed(
         &map,
         orderbook.as_ref(),
         &trade_buffer,
+        &minute_volume_buckets,
         &liquidation_buffer,
         &depth_history,
         now,
@@ -134,6 +138,7 @@ pub fn build_initial_snapshot(
         &initial_map,
         state.orderbook.as_ref(),
         &state.trade_buffer,
+        &state.minute_volume_buckets,
         &state.liquidation_buffer,
         &state.depth_history,
         initial_now,

@@ -245,6 +245,10 @@ mod tests {
         assert_eq!(health.last_depth_age_ms, None);
         assert_eq!(health.last_agg_trade_age_ms, None);
         assert_eq!(health.last_book_ticker_age_ms, None);
+        assert!(!health.liquidation_feed_observed);
+        assert!(!health.liquidation_feed_fresh);
+        assert_eq!(health.last_liquidation_age_ms, None);
+        assert_eq!(health.liquidation_status_reason, "never_observed");
         assert!(!health.trade_flow_ready);
         assert!(!health.depth_pressure_ready);
         assert!(!health.book_ticker_ready);

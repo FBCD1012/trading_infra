@@ -337,7 +337,8 @@ fn six_lanes_preserve_compatibility_across_shadow_kernel_restarts_and_replays() 
     assert_eq!(health.overdue, 0);
     assert_eq!(health.retryable_error, 0);
     assert_eq!(health.quarantined, 0);
-    assert_eq!(health.unacknowledged, 0);
+    assert_eq!(health.unacknowledged, Some(0));
+    assert_eq!(health.statistics_status, "indexed");
     assert!(!health.degraded);
 
     drop(replay_kernel);

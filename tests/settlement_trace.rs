@@ -157,7 +157,8 @@ fn health_snapshot_counts_pending_and_overdue_tasks() {
     assert_eq!(health.overdue, 1);
     assert_eq!(health.retryable_error, 0);
     assert_eq!(health.quarantined, 0);
-    assert_eq!(health.unacknowledged, 0);
+    assert_eq!(health.unacknowledged, Some(0));
+    assert_eq!(health.statistics_status, "indexed");
     assert!(health.degraded);
 
     drop(store);

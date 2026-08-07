@@ -67,6 +67,7 @@ pub fn build_monitor_snapshot(
     map: &LiquidityMap,
     orderbook: Option<&OrderBook>,
     trade_buffer: &RollingBuffer<AggTradeSample>,
+    minute_volume_buckets: &MinuteVolumeBuckets,
     liquidation_buffer: &RollingBuffer<LiquidationSample>,
     depth_history: &RollingBuffer<DepthSample>,
     now: DateTime<Utc>,
@@ -79,7 +80,8 @@ pub fn build_monitor_snapshot(
         Duration::milliseconds(config.liquidity.agg_trade_ws_idle_timeout_ms as i64),
     );
     let liquidation_flow = build_liquidation_flow_summary(liquidation_buffer, now);
-    let volume_profiles = build_tick_volume_profiles(trade_buffer, now, map.current_price);
+    let volume_profiles =
+        build_tick_volume_profiles_from_buckets(minute_volume_buckets, now, map.current_price);
     let tick_volume_profile = volume_profiles.first().cloned();
     let depth_bands = build_depth_band_trends(depth_history, now);
     let depth_pressure = classify_depth_pressure(&depth_bands);
@@ -108,6 +110,69 @@ struct VolumeBucket {
     sell_volume: f64,
 }
 
+#[derive(Debug, Clone, Default)]
+struct MinuteVolumeBucket {
+    oldest_trade_at: Option<DateTime<Utc>>,
+    trade_count: usize,
+    price_levels: BTreeMap<i64, VolumeBucket>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MinuteVolumeBuckets {
+    max_minutes: usize,
+    minutes: BTreeMap<i64, MinuteVolumeBucket>,
+}
+
+impl MinuteVolumeBuckets {
+    pub fn new(max_minutes: usize) -> Self {
+        Self {
+            max_minutes: max_minutes.max(1),
+            minutes: BTreeMap::new(),
+        }
+    }
+
+    pub fn push(&mut self, trade: AggTradeSample) {
+        if trade.price <= 0.0
+            || !trade.price.is_finite()
+            || trade.quantity <= 0.0
+            || !trade.quantity.is_finite()
+        {
+            return;
+        }
+        const PRICE_SCALE: f64 = 1_000_000.0;
+        let minute_key = trade.ts.timestamp().div_euclid(60);
+        let price_key = (trade.price * PRICE_SCALE).round() as i64;
+        let minute = self.minutes.entry(minute_key).or_default();
+        minute.oldest_trade_at = Some(
+            minute
+                .oldest_trade_at
+                .map_or(trade.ts, |oldest| oldest.min(trade.ts)),
+        );
+        minute.trade_count = minute.trade_count.saturating_add(1);
+        let level = minute.price_levels.entry(price_key).or_default();
+        level.volume += trade.quantity;
+        if trade.aggressive_buy {
+            level.buy_volume += trade.quantity;
+        } else {
+            level.sell_volume += trade.quantity;
+        }
+        while self.minutes.len() > self.max_minutes {
+            let Some(oldest) = self.minutes.keys().next().copied() else {
+                break;
+            };
+            self.minutes.remove(&oldest);
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.minutes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.minutes.is_empty()
+    }
+}
+
 pub fn build_tick_volume_profiles(
     trades: &RollingBuffer<AggTradeSample>,
     now: DateTime<Utc>,
@@ -119,6 +184,84 @@ pub fn build_tick_volume_profiles(
             build_tick_volume_profile(trades, now, current_price, window_secs, 5.0, 0.70, 5)
         })
         .collect()
+}
+
+pub fn build_tick_volume_profiles_from_buckets(
+    buckets: &MinuteVolumeBuckets,
+    now: DateTime<Utc>,
+    current_price: f64,
+) -> Vec<TickVolumeProfileSnapshot> {
+    [600, 3_600, 14_400, 86_400]
+        .into_iter()
+        .filter_map(|window_secs| {
+            build_tick_volume_profile_from_buckets(
+                buckets,
+                now,
+                current_price,
+                window_secs,
+                5.0,
+                0.70,
+                5,
+            )
+        })
+        .collect()
+}
+
+fn build_tick_volume_profile_from_buckets(
+    minute_buckets: &MinuteVolumeBuckets,
+    now: DateTime<Utc>,
+    current_price: f64,
+    window_secs: u64,
+    bucket_bps: f64,
+    value_area_pct: f64,
+    top_nodes: usize,
+) -> Option<TickVolumeProfileSnapshot> {
+    if minute_buckets.is_empty()
+        || current_price <= 0.0
+        || bucket_bps <= 0.0
+        || window_secs == 0
+        || top_nodes == 0
+    {
+        return None;
+    }
+    let bucket_size = current_price * bucket_bps / 10_000.0;
+    if bucket_size <= f64::EPSILON || !bucket_size.is_finite() {
+        return None;
+    }
+
+    const PRICE_SCALE: f64 = 1_000_000.0;
+    let cutoff = now - Duration::seconds(window_secs as i64);
+    let cutoff_minute = cutoff.timestamp().div_euclid(60);
+    let mut buckets: BTreeMap<i64, VolumeBucket> = BTreeMap::new();
+    let mut trade_count = 0usize;
+    let mut oldest_included_trade = None;
+    for (_, minute) in minute_buckets.minutes.range(cutoff_minute..) {
+        trade_count = trade_count.saturating_add(minute.trade_count);
+        if let Some(oldest) = minute.oldest_trade_at {
+            oldest_included_trade = Some(
+                oldest_included_trade.map_or(oldest, |current: DateTime<Utc>| current.min(oldest)),
+            );
+        }
+        for (price_key, volume) in &minute.price_levels {
+            let price = *price_key as f64 / PRICE_SCALE;
+            let target_key = (price / bucket_size).floor() as i64;
+            let target = buckets.entry(target_key).or_default();
+            target.volume += volume.volume;
+            target.buy_volume += volume.buy_volume;
+            target.sell_volume += volume.sell_volume;
+        }
+    }
+    build_tick_volume_profile_snapshot(
+        buckets,
+        trade_count,
+        oldest_included_trade,
+        now,
+        current_price,
+        window_secs,
+        bucket_size,
+        value_area_pct,
+        top_nodes,
+    )
 }
 
 pub fn build_tick_volume_profile(
@@ -165,10 +308,34 @@ pub fn build_tick_volume_profile(
             bucket.sell_volume += trade.quantity;
         }
     }
+    build_tick_volume_profile_snapshot(
+        buckets,
+        trade_count,
+        oldest_included_trade,
+        now,
+        current_price,
+        window_secs,
+        bucket_size,
+        value_area_pct,
+        top_nodes,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_tick_volume_profile_snapshot(
+    buckets: BTreeMap<i64, VolumeBucket>,
+    trade_count: usize,
+    oldest_included_trade: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    current_price: f64,
+    window_secs: u64,
+    bucket_size: f64,
+    value_area_pct: f64,
+    top_nodes: usize,
+) -> Option<TickVolumeProfileSnapshot> {
     if buckets.is_empty() {
         return None;
     }
-
     let mut nodes: Vec<VolumeProfileNode> = buckets
         .iter()
         .map(|(bucket, volume)| volume_profile_node(*bucket, *volume, bucket_size, current_price))
@@ -202,12 +369,16 @@ pub fn build_tick_volume_profile(
         .max_by(|a, b| a.delta_volume.abs().total_cmp(&b.delta_volume.abs()))
         .map(|node| node.price);
 
+    let coverage_secs = oldest_included_trade
+        .map(|oldest| (now - oldest).num_seconds().max(0) as u64)
+        .unwrap_or(0);
     Some(TickVolumeProfileSnapshot {
-        ready: trade_count > 0,
+        // A long profile is not an independent confirmation until its own
+        // requested horizon is covered. Allow one candle interval for the
+        // timestamp boundary, but never substitute a shorter window.
+        ready: trade_count > 0 && coverage_secs.saturating_add(60) >= window_secs,
         window_secs,
-        coverage_secs: oldest_included_trade
-            .map(|oldest| (now - oldest).num_seconds().max(0) as u64)
-            .unwrap_or(0),
+        coverage_secs,
         bucket_size,
         trade_count,
         total_volume,
@@ -819,9 +990,9 @@ fn distance_bps(target: f64, current: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        AggTradeSample, DepthSample, LiquidationSample, build_liquidation_flow_summary,
-        build_tick_volume_profile, build_tick_volume_profiles, build_trade_flow_summary,
-        classify_wall_quality,
+        AggTradeSample, DepthSample, LiquidationSample, MinuteVolumeBuckets,
+        build_liquidation_flow_summary, build_tick_volume_profile, build_tick_volume_profiles,
+        build_tick_volume_profiles_from_buckets, build_trade_flow_summary, classify_wall_quality,
     };
     use crate::buffer::rolling::RollingBuffer;
     use crate::config::Config;
@@ -1006,6 +1177,76 @@ mod tests {
         assert_eq!(profiles[2].trade_count, 4);
         assert_eq!(profiles[3].trade_count, 4);
         assert_eq!(profiles[3].coverage_secs, 10_000);
+    }
+
+    #[test]
+    fn long_volume_profiles_are_not_ready_during_short_warmup() {
+        let now = Utc::now();
+        let mut trades = RollingBuffer::new(1024);
+        for offset in (0..600).rev() {
+            trades.push(AggTradeSample {
+                aggregate_trade_id: None,
+                ts: now - Duration::seconds(offset),
+                price: 100.0,
+                quantity: 1.0,
+                aggressive_buy: offset % 2 == 0,
+                exchange_event_time: None,
+                transaction_time: None,
+                local_received_at: now - Duration::seconds(offset),
+            });
+        }
+
+        let profiles = build_tick_volume_profiles(&trades, now, 100.0);
+        assert!(
+            profiles
+                .iter()
+                .any(|profile| profile.window_secs == 600 && profile.ready)
+        );
+        assert!(
+            profiles
+                .iter()
+                .any(|profile| profile.window_secs == 3_600 && !profile.ready)
+        );
+    }
+
+    #[test]
+    fn minute_volume_buckets_keep_independent_profile_coverage() {
+        let now = Utc::now();
+        let mut buckets = MinuteVolumeBuckets::new(24 * 60 + 1);
+        for offset in [3_600, 1_800, 0] {
+            buckets.push(AggTradeSample {
+                aggregate_trade_id: None,
+                ts: now - Duration::seconds(offset),
+                price: 100.0,
+                quantity: 2.0,
+                aggressive_buy: offset != 1_800,
+                exchange_event_time: None,
+                transaction_time: None,
+                local_received_at: now - Duration::seconds(offset),
+            });
+        }
+
+        let profiles = build_tick_volume_profiles_from_buckets(&buckets, now, 100.0);
+        let profile_1h = profiles
+            .iter()
+            .find(|profile| profile.window_secs == 3_600)
+            .unwrap();
+        let profile_4h = profiles
+            .iter()
+            .find(|profile| profile.window_secs == 14_400)
+            .unwrap();
+        let profile_24h = profiles
+            .iter()
+            .find(|profile| profile.window_secs == 86_400)
+            .unwrap();
+
+        assert!(profile_1h.ready);
+        assert_eq!(profile_1h.coverage_secs, 3_600);
+        assert!(!profile_4h.ready);
+        assert!(!profile_24h.ready);
+        assert_eq!(profile_1h.trade_count, 3);
+        assert_eq!(profile_1h.buy_volume, 4.0);
+        assert_eq!(profile_1h.sell_volume, 2.0);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use trading_system::{
     risk_report::{StrategyOutcome, calculate_strategy_risk_metrics},
     risk_report::{
         classify_paper_loss, format_r2s_hq_diagnostic_report, format_strategy_risk_report,
-        load_paper_outcomes_from_csv,
+        load_paper_outcomes_from_csv, write_strategy_risk_report,
     },
     settlement::SettlementHealth,
     slo::{FeedObservation, FeedSloSummary, load_feed_observations_jsonl, summarize_feed_slo},
@@ -388,6 +388,20 @@ fn risk_report_format_groups_by_alpha_rule() {
 }
 
 #[test]
+fn risk_report_can_be_persisted_to_the_configured_artifact_dir() {
+    let root =
+        std::env::temp_dir().join(format!("trading-system-risk-report-{}", std::process::id()));
+    let path = root.join("2026-08-07.txt");
+    let outcomes = vec![StrategyOutcome::new("R2S-HQ", 0.8, 0.0, 0.0)];
+
+    write_strategy_risk_report(&outcomes, &path).expect("write risk report");
+
+    let output = std::fs::read_to_string(&path).expect("read risk report");
+    assert!(output.contains("纸面风险报告"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn ops_report_combines_risk_governance_and_slo_summaries() {
     let outcomes = vec![
         StrategyOutcome::new("R2S-HQ", 0.8, 0.0, 0.0),
@@ -508,7 +522,8 @@ fn daily_report_combines_ops_slo_pending_and_writes_json_artifact() {
             overdue: 1,
             retryable_error: 2,
             quarantined: 1,
-            unacknowledged: 4,
+            unacknowledged: Some(4),
+            statistics_status: "indexed".into(),
             degraded: true,
         },
         slo_latency_warn_ms: 2_000,
@@ -530,7 +545,7 @@ fn daily_report_combines_ops_slo_pending_and_writes_json_artifact() {
     assert!(raw.contains("\"feed\": \"price\""));
     assert!(raw.contains("\"retryable_error\": 2"));
     assert!(report.health_notes.iter().any(|note| {
-        note == "pending=3 overdue=1 retry=2 quarantined=1 unacked=4 degraded=true"
+        note == "pending=3 overdue=1 retry=2 quarantined=1 unacked=4 stats=indexed degraded=true"
     }));
     assert!(
         report

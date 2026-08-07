@@ -113,7 +113,7 @@ fi
 if [[ "$VERBOSE" == "1" ]]; then
   BUILD_QUIET_FLAG=""
 fi
-BIN_PATH="target/${TARGET_DIR}/trading_system"
+BIN_PATH="${TRADING_SYSTEM_BIN_PATH:-target/${TARGET_DIR}/trading_system}"
 
 LIQUIDITY_PID=""
 STRATEGY_PID=""
@@ -166,6 +166,8 @@ cleanup() {
   fi
   CLEANUP_STARTED="1"
   begin_process_cleanup
+  arm_force_cleanup_on_second_signal \
+    "$CACHE_REFRESH_PID" "$STRATEGY_PID" "$LIQUIDITY_PID" "$POLYMARKET_PID"
   ui_restore_terminal
 
   if is_running "$STRATEGY_PID"; then
@@ -560,8 +562,16 @@ exit_with_process_status() {
   exit "$status"
 }
 
-ui_status wait "构建 trading_system ${CARGO_RELEASE_FLAG}"
-cargo build ${BUILD_QUIET_FLAG:+$BUILD_QUIET_FLAG} ${CARGO_RELEASE_FLAG:+$CARGO_RELEASE_FLAG}
+if [[ -n "${TRADING_SYSTEM_BIN_PATH:-}" ]]; then
+  if [[ ! -x "$BIN_PATH" ]]; then
+    echo "[错误] 指定的 trading_system 二进制不可执行：${BIN_PATH}" >&2
+    exit 1
+  fi
+  ui_status info "复用已构建 trading_system | ${BIN_PATH}"
+else
+  ui_status wait "构建 trading_system ${CARGO_RELEASE_FLAG}"
+  cargo build ${BUILD_QUIET_FLAG:+$BUILD_QUIET_FLAG} ${CARGO_RELEASE_FLAG:+$CARGO_RELEASE_FLAG}
+fi
 
 if "$BIN_PATH" --help 2>&1 | grep -q 'settlement-trace'; then
   TRACE_CHECK_STATE="ready"

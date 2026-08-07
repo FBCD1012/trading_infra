@@ -519,6 +519,7 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         alpha_registration_ready_since,
         storage_maintenance: None,
         storage_maintenance_task: None,
+        settlement_maintenance_task: None,
         alpha_event_tape,
         alpha_window_events: Default::default(),
         alpha_context_samples,

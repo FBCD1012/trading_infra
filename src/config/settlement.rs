@@ -93,6 +93,12 @@ pub struct SettlementConfig {
     pub delivery_retry_base_ms: u64,
     #[serde(default = "default_delivery_retry_max_ms")]
     pub delivery_retry_max_ms: u64,
+    #[serde(default = "default_retention_days")]
+    pub retention_days: u64,
+    #[serde(default = "default_maintenance_interval_secs")]
+    pub maintenance_interval_secs: u64,
+    #[serde(default = "default_cleanup_batch_size")]
+    pub cleanup_batch_size: u64,
     #[serde(default)]
     pub lanes: SettlementLaneModes,
 }
@@ -110,6 +116,9 @@ impl Default for SettlementConfig {
             busy_timeout_ms: default_busy_timeout_ms(),
             delivery_retry_base_ms: default_delivery_retry_base_ms(),
             delivery_retry_max_ms: default_delivery_retry_max_ms(),
+            retention_days: default_retention_days(),
+            maintenance_interval_secs: default_maintenance_interval_secs(),
+            cleanup_batch_size: default_cleanup_batch_size(),
             lanes: SettlementLaneModes::default(),
         }
     }
@@ -129,4 +138,16 @@ const fn default_delivery_retry_base_ms() -> u64 {
 
 const fn default_delivery_retry_max_ms() -> u64 {
     30_000
+}
+
+fn default_retention_days() -> u64 {
+    7
+}
+
+const fn default_maintenance_interval_secs() -> u64 {
+    300
+}
+
+const fn default_cleanup_batch_size() -> u64 {
+    1_000
 }

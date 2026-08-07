@@ -156,6 +156,7 @@ cleanup() {
   fi
   CLEANUP_STARTED="1"
   begin_process_cleanup
+  arm_force_cleanup_on_second_signal "$CHILD_PID"
   STOP_REQUESTED="1"
   request_process_stop "$CHILD_PID"
   wait_for_processes_stop "$EXIT_GRACE_SEC" "$CHILD_PID" || true
