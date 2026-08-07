@@ -1,4 +1,11 @@
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn alpha_research_watcher_reports_csv_state_only_when_it_changes() {
@@ -626,6 +633,56 @@ fn repeated_ctrl_c_forces_remaining_runtime_children_to_exit() {
             .expect("second signal should be armed");
         assert!(begin < arm, "{path} must arm force-exit during cleanup");
     }
+}
+
+#[test]
+fn interruptible_sleep_wakes_a_trapped_shell_after_term() {
+    let mut child = Command::new("bash")
+        .args([
+            "-c",
+            "source scripts/lib/process_tree.sh; trap 'exit 143' TERM; interruptible_sleep 30",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("interruptible sleep probe should start");
+    thread::sleep(Duration::from_millis(100));
+    assert!(
+        child.try_wait().expect("probe status").is_none(),
+        "probe must still be waiting before TERM"
+    );
+
+    let signal_status = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .expect("TERM command should run");
+    assert!(signal_status.success());
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(status) = child.try_wait().expect("probe status after TERM") {
+            assert_eq!(status.code(), Some(143));
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("trapped shell did not wake within two seconds");
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn runtime_long_waits_use_interruptible_sleep_and_cache_term_is_normal() {
+    let watcher = fs::read_to_string("scripts/watch_microstructure_edge.sh")
+        .expect("microstructure watcher should exist");
+    assert!(watcher.contains("interruptible_sleep \"$sleep_for\""));
+
+    let services =
+        fs::read_to_string("scripts/start_services.sh").expect("service launcher should exist");
+    assert!(services.contains("trap 'exit 0' INT TERM HUP"));
+    assert!(services.contains("interruptible_sleep \"$CACHE_REFRESH_INTERVAL_SEC\""));
 }
 
 #[test]

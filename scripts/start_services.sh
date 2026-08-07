@@ -218,9 +218,10 @@ refresh_module_cache_once() {
 }
 
 refresh_module_cache_loop() {
+  trap 'exit 0' INT TERM HUP
   while is_running "$LIQUIDITY_PID"; do
     refresh_module_cache_once >/dev/null 2>&1 || true
-    sleep "$CACHE_REFRESH_INTERVAL_SEC"
+    interruptible_sleep "$CACHE_REFRESH_INTERVAL_SEC"
   done
 }
 

@@ -10,6 +10,15 @@ process_is_running() {
   [[ -n "$state" && "$state" != Z* ]]
 }
 
+interruptible_sleep() {
+  local remaining="${1:-0}"
+  [[ "$remaining" =~ ^[0-9]+$ ]] || return 2
+  while ((remaining > 0)); do
+    sleep 1
+    remaining=$((remaining - 1))
+  done
+}
+
 begin_process_cleanup() {
   # EXIT must not call cleanup recursively. Repeated terminal signals must be
   # ignored until the coordinator has reaped every child.

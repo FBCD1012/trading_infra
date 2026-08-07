@@ -3,6 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source scripts/lib/terminal_ui.sh
+source scripts/lib/process_tree.sh
 ui_logo research
 
 CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
@@ -261,7 +262,7 @@ wait_until() {
       sleep_for="$remaining"
     fi
     echo "[edge][$phase] remaining=${remaining}s | target=$(format_epoch "$target_epoch")"
-    sleep "$sleep_for"
+    interruptible_sleep "$sleep_for"
   done
 }
 
