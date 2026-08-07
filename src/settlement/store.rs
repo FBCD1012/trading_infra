@@ -119,14 +119,23 @@ impl SqliteSettlementStore {
             .connection
             .pragma_query_value(None, "foreign_keys", |row| row.get::<_, i64>(0))?
             == 1;
-        let quick_check = self
-            .connection
-            .pragma_query_value(None, "quick_check", |row| row.get(0))?;
         Ok(SettlementStoreDiagnostics {
             journal_mode,
             foreign_keys,
-            quick_check,
+            quick_check: "deferred".to_string(),
         })
+    }
+
+    pub fn integrity_check(&self) -> anyhow::Result<String> {
+        let quick_check: String = self
+            .connection
+            .pragma_query_value(None, "quick_check", |row| row.get(0))
+            .context("failed to run settlement database quick_check")?;
+        ensure!(
+            quick_check.eq_ignore_ascii_case("ok"),
+            "settlement database quick_check failed: {quick_check}"
+        );
+        Ok(quick_check)
     }
 
     pub fn register(

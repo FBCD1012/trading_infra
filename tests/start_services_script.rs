@@ -784,6 +784,9 @@ fn start_services_script_exposes_settlement_control_plane() {
         );
     }
     assert!(script.contains("settlement-trace --id"));
+    assert!(script.contains("settlement-check"));
+    assert!(script.contains("quick_check = \"deferred\""));
+    assert!(!script.contains("connection.execute(\"pragma quick_check\")"));
 }
 
 #[test]

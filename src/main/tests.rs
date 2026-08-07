@@ -126,6 +126,27 @@ fn settlement_trace_cli_accepts_id_and_database_override() {
 }
 
 #[test]
+fn settlement_check_cli_accepts_database_override() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "settlement-check",
+        "--database",
+        "logs/test.sqlite3",
+        "--json",
+    ])
+    .expect("settlement check arguments should parse");
+
+    assert!(matches!(
+        cli.command,
+        Command::SettlementCheck {
+            database: Some(path),
+            json: true,
+            ..
+        } if path == PathBuf::from("logs/test.sqlite3")
+    ));
+}
+
+#[test]
 fn polymarket_probability_accepts_asset_and_output_overrides() {
     let cli = Cli::try_parse_from([
         "trading_system",

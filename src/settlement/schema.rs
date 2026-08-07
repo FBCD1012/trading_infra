@@ -132,12 +132,14 @@ pub(super) fn initialize(connection: &mut Connection) -> anyhow::Result<()> {
         transaction.commit()?;
     }
 
-    let quick_check: String = connection
-        .pragma_query_value(None, "quick_check", |row| row.get(0))
-        .context("failed to run settlement database quick_check")?;
-    ensure!(
-        quick_check.eq_ignore_ascii_case("ok"),
-        "settlement database quick_check failed: {quick_check}"
-    );
+    if current_version < SCHEMA_VERSION {
+        let quick_check: String = connection
+            .pragma_query_value(None, "quick_check", |row| row.get(0))
+            .context("failed to validate the changed settlement database schema")?;
+        ensure!(
+            quick_check.eq_ignore_ascii_case("ok"),
+            "settlement database quick_check failed after schema change: {quick_check}"
+        );
+    }
     Ok(())
 }

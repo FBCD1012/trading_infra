@@ -187,6 +187,14 @@ pub(super) enum Command {
         #[arg(long)]
         json: bool,
     },
+    SettlementCheck {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        database: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     DailyReport {
         #[arg(long, default_value = "config.yaml")]
         config: String,

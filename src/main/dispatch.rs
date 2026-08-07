@@ -926,6 +926,36 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 println!("{}", format_trace(&report));
             }
         }
+        Command::SettlementCheck {
+            config,
+            database,
+            json,
+        } => {
+            let (database, busy_timeout_ms) = if let Some(database) = database {
+                (database, Config::default().settlement.busy_timeout_ms)
+            } else {
+                let config = load_required_config(&config)?;
+                (
+                    PathBuf::from(&config.settlement.database_path),
+                    config.settlement.busy_timeout_ms,
+                )
+            };
+            let store = SqliteSettlementStore::open(&database, busy_timeout_ms)?;
+            let quick_check = store.integrity_check()?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "database": database,
+                        "quick_check": quick_check,
+                    }))?
+                );
+            } else {
+                println!("SETTLEMENT INTEGRITY CHECK");
+                println!("database={}", database.display());
+                println!("quick_check={quick_check}");
+            }
+        }
         Command::DailyReport {
             config,
             paper_csv,
