@@ -333,12 +333,17 @@ fn simulate_order_flow_internal(
                 * impact_uncertainty
                 * persistence
                 * signed_pressure;
+            let permanent_share = ((0.05 + 0.15 * (1.0 - parameters.resilience))
+                * (1.0 - parameters.absorption))
+                .clamp(0.0, 0.25);
+            let permanent_impact_bps = impact_bps * permanent_share;
+            let transient_impact_bps = impact_bps - permanent_impact_bps;
             let residual_bps =
                 residuals[rng.index(residuals.len())] * (0.75 + 0.50 * rng.uniform());
             let retention =
                 (0.55 + 0.35 * parameters.resilience * resilience_uncertainty).clamp(0.35, 0.95);
-            impact_state_bps = impact_state_bps * retention + impact_bps;
-            log_price += residual_bps / 10_000.0;
+            impact_state_bps = impact_state_bps * retention + transient_impact_bps;
+            log_price += (residual_bps + permanent_impact_bps) / 10_000.0;
             let current_path_price = (log_price + impact_state_bps / 10_000.0).exp();
             if let Some(tracker) = &mut path_tracker {
                 tracker.observe_step(previous_path_price, current_path_price, buy_qty, sell_qty);
@@ -459,18 +464,24 @@ fn estimate_parameters(input: &MonteCarloInputV1) -> MonteCarloParameterSnapshot
     let buy_burst = burst(input.aggressive_buy_qty_10s, input.aggressive_buy_qty_60s);
     let sell_burst = burst(input.aggressive_sell_qty_10s, input.aggressive_sell_qty_60s);
     let gross = input.aggressive_buy_qty_60s + input.aggressive_sell_qty_60s;
-    let dominance = if gross > 0.0 {
-        (input.aggressive_buy_qty_60s - input.aggressive_sell_qty_60s).abs() / gross
+    let signed_imbalance = if gross > 0.0 {
+        (input.aggressive_buy_qty_60s - input.aggressive_sell_qty_60s) / gross
     } else {
         0.0
     };
-    let observed_response = input.price_change_60s_bps.unwrap_or(0.0).abs();
+    let dominance = signed_imbalance.abs();
+    let signed_response = input.price_change_60s_bps.unwrap_or(0.0);
+    let aligned_response = signed_response * signed_imbalance.signum();
     let expected_response = (dominance * 10.0).max(0.5);
-    let absorption = (1.0 - observed_response / expected_response).clamp(0.0, 1.0);
-    let impact_elasticity_bps = if dominance > 0.01 {
-        (observed_response / dominance).clamp(0.5, 12.0)
-    } else {
+    let absorption = if aligned_response <= 0.0 {
         1.0
+    } else {
+        (1.0 - aligned_response / expected_response).clamp(0.0, 1.0)
+    };
+    let impact_elasticity_bps = if dominance > 0.01 && aligned_response > 0.0 {
+        (aligned_response / dominance).clamp(0.5, 12.0)
+    } else {
+        0.5
     };
     let withdrawal = [input.bid_change_pct_30s, input.ask_change_pct_30s]
         .into_iter()
@@ -665,11 +676,11 @@ mod tests {
         price_change_bps: f64,
         oi_change_pct: Option<f64>,
     ) -> crate::crowd_entry::monte_carlo_input::MonteCarloInputV1 {
-        let trades = (0..30)
+        let trades = (0..40)
             .map(|index| MonteCarloTradeV1 {
                 aggregate_trade_id: index,
-                ts_ms: 30_000 + index as i64 * 1_000,
-                price: 100.0 + ((index % 5) as f64 - 2.0) * 0.02,
+                ts_ms: 20_000 + index as i64 * 1_000,
+                price: 100.0 + ((index % 7) as f64 - 3.0) * 0.02,
                 quantity: 1.0 + (index % 3) as f64,
                 aggressive_buy: index % 2 == 0,
             })
@@ -824,6 +835,51 @@ mod tests {
     }
 
     #[test]
+    fn persistent_buy_pressure_materially_raises_terminal_up_probability() {
+        let estimate = simulate_order_flow_with_seed(
+            &input(40.0, 2.0, 120.0, 20.0, 100.0, 40.0, 8.0, None),
+            simulation_config(),
+            41,
+        )
+        .unwrap();
+
+        assert!(
+            estimate.p_up.unwrap() >= 0.60,
+            "estimate={estimate:?}"
+        );
+    }
+
+    #[test]
+    fn persistent_sell_pressure_materially_lowers_terminal_up_probability() {
+        let estimate = simulate_order_flow_with_seed(
+            &input(2.0, 40.0, 20.0, 120.0, 40.0, 100.0, -8.0, None),
+            simulation_config(),
+            41,
+        )
+        .unwrap();
+
+        assert!(
+            estimate.p_up.unwrap() <= 0.40,
+            "estimate={estimate:?}"
+        );
+    }
+
+    #[test]
+    fn balanced_flow_remains_near_neutral() {
+        let estimate = simulate_order_flow_with_seed(
+            &input(10.0, 10.0, 60.0, 60.0, 100.0, 100.0, 0.0, None),
+            simulation_config(),
+            41,
+        )
+        .unwrap();
+
+        assert!(
+            (estimate.p_up.unwrap() - 0.50).abs() <= 0.05,
+            "estimate={estimate:?}"
+        );
+    }
+
+    #[test]
     fn thinner_ask_depth_increases_bullish_terminal_probability() {
         let thin = simulate_order_flow(
             &input(36.0, 4.0, 90.0, 50.0, 100.0, 20.0, 4.0, None),
@@ -863,6 +919,27 @@ mod tests {
             "absorbed={:?} responsive={:?}",
             absorbed.p_follow_given_long,
             responsive.p_follow_given_long
+        );
+    }
+
+    #[test]
+    fn opposed_price_response_is_absorbed_not_transmitted() {
+        let aligned = simulate_order_flow(
+            &input(40.0, 2.0, 120.0, 20.0, 100.0, 40.0, 8.0, None),
+            simulation_config(),
+        )
+        .unwrap();
+        let opposed = simulate_order_flow(
+            &input(40.0, 2.0, 120.0, 20.0, 100.0, 40.0, -8.0, None),
+            simulation_config(),
+        )
+        .unwrap();
+
+        assert!(
+            opposed.parameter_snapshot.absorption > aligned.parameter_snapshot.absorption,
+            "aligned={:?} opposed={:?}",
+            aligned.parameter_snapshot,
+            opposed.parameter_snapshot
         );
     }
 

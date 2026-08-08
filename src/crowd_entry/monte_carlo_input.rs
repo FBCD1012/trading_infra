@@ -1,6 +1,9 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+const RETURN_BUCKET_MS: i64 = 5_000;
+const MIN_FIVE_SECOND_RETURNS: usize = 6;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MonteCarloTradeV1 {
     pub aggregate_trade_id: u64,
@@ -89,13 +92,7 @@ pub fn build_monte_carlo_input(
     recent_trades.sort_by_key(|trade| (trade.ts_ms, trade.aggregate_trade_id));
     recent_trades.dedup_by_key(|trade| (trade.ts_ms, trade.aggregate_trade_id));
 
-    let residual_returns_bps = recent_trades
-        .windows(2)
-        .filter_map(|pair| {
-            let value = (pair[1].price / pair[0].price).ln() * 10_000.0;
-            value.is_finite().then_some(value)
-        })
-        .collect::<Vec<_>>();
+    let residual_returns_bps = five_second_returns_bps(&recent_trades);
 
     let mut blockers = Vec::new();
     if !valid_price(observed.window_open_price) {
@@ -107,8 +104,8 @@ pub fn build_monte_carlo_input(
     if recent_trades.len() < min_recent_trades {
         blockers.push("insufficient_recent_trades".to_owned());
     }
-    if residual_returns_bps.len() + 1 < min_recent_trades {
-        blockers.push("insufficient_return_history".to_owned());
+    if residual_returns_bps.len() < MIN_FIVE_SECOND_RETURNS {
+        blockers.push("insufficient_five_second_return_history".to_owned());
     }
     if !recent_trades.iter().any(|trade| trade.aggressive_buy) {
         blockers.push("missing_aggressive_buy_marks".to_owned());
@@ -152,6 +149,27 @@ pub fn build_monte_carlo_input(
             .filter(|value| value.is_finite()),
         blockers,
     })
+}
+
+fn five_second_returns_bps(trades: &[MonteCarloTradeV1]) -> Vec<f64> {
+    let mut closes = Vec::<(i64, f64)>::new();
+    for trade in trades {
+        let bucket = trade.ts_ms.div_euclid(RETURN_BUCKET_MS);
+        match closes.last_mut() {
+            Some((last_bucket, close)) if *last_bucket == bucket => *close = trade.price,
+            _ => closes.push((bucket, trade.price)),
+        }
+    }
+    closes
+        .windows(2)
+        .filter_map(|pair| {
+            if pair[1].0 != pair[0].0 + 1 {
+                return None;
+            }
+            let value = (pair[1].1 / pair[0].1).ln() * 10_000.0;
+            value.is_finite().then_some(value)
+        })
+        .collect()
 }
 
 fn valid_price(value: f64) -> bool {
@@ -225,8 +243,38 @@ mod tests {
         assert_eq!(input.recent_trades.len(), 3);
         assert_eq!(input.recent_trades[0].aggregate_trade_id, 1);
         assert_eq!(input.recent_trades[2].aggregate_trade_id, 3);
+        assert!(
+            input
+                .blockers
+                .contains(&"insufficient_five_second_return_history".to_owned())
+        );
+    }
+
+    #[test]
+    fn residual_returns_match_five_second_simulation_steps() {
+        let mut observed = observation();
+        observed.observed_at_ms = 15_000;
+        observed.target_ts_ms = 615_000;
+        observed.recent_trades = vec![
+            trade(1, 1_000, 100.0, 1.0, true),
+            trade(2, 2_000, 101.0, 1.0, false),
+            trade(3, 5_100, 103.0, 1.0, true),
+            trade(4, 9_000, 102.0, 1.0, false),
+            trade(5, 10_100, 103.0, 1.0, true),
+            trade(6, 14_000, 104.0, 1.0, false),
+        ];
+
+        let input = build_monte_carlo_input(observed, 3).unwrap();
+
         assert_eq!(input.residual_returns_bps.len(), 2);
-        assert!(input.blockers.is_empty());
+        assert!(
+            (input.residual_returns_bps[0] - (102.0_f64 / 101.0).ln() * 10_000.0).abs()
+                < 1e-9
+        );
+        assert!(
+            (input.residual_returns_bps[1] - (104.0_f64 / 102.0).ln() * 10_000.0).abs()
+                < 1e-9
+        );
     }
 
     #[test]
