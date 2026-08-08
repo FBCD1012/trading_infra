@@ -1,8 +1,8 @@
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, ensure};
 use chrono::Utc;
-use tokio::sync::mpsc;
+use tokio::sync::watch;
 
 use crate::{
     config::{Config, SettlementLane},
@@ -382,7 +382,10 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     };
     state.process_snapshot(bootstrap, Utc::now().timestamp_millis())?;
 
-    let (sender, mut receiver) = mpsc::unbounded_channel();
+    // Crowd Entry only needs the newest complete liquidity snapshot.  A FIFO here
+    // can never recover after an expensive Monte Carlo cycle because snapshots
+    // arrive faster than stale ones can be drained.
+    let (sender, mut receiver) = watch::channel(None);
     let event_task = spawn_event_forwarder(client, sender);
 
     loop {
@@ -393,20 +396,28 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
                 println!("{}", format_exit_line());
                 return Ok(());
             }
-            message = receiver.recv() => {
-                let Some(message) = message else {
+            changed = receiver.changed() => {
+                if changed.is_err() {
                     event_task.abort();
                     anyhow::bail!("crowd-entry event input stopped unexpectedly");
+                }
+                let message = receiver.borrow_and_update().clone();
+                let Some(message) = message else {
+                    continue;
                 };
-                state.process_event(*message, Utc::now().timestamp_millis())?;
+                state.process_event((*message).clone(), Utc::now().timestamp_millis())?;
             }
         }
     }
 }
 
+fn replace_latest_event<T>(sender: &watch::Sender<Option<Arc<T>>>, event: T) {
+    sender.send_replace(Some(Arc::new(event)));
+}
+
 fn spawn_event_forwarder(
     client: CrowdEntryLiquidityClient,
-    sender: mpsc::UnboundedSender<Box<LiquidityApiEventV1>>,
+    sender: watch::Sender<Option<Arc<LiquidityApiEventV1>>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut unavailable = false;
@@ -416,9 +427,13 @@ fn spawn_event_forwarder(
             let _stream_exit = client
                 .consume_events(|event| {
                     received_event = true;
-                    stream_sender
-                        .send(Box::new(event))
-                        .map_err(|_| anyhow::anyhow!("crowd-entry runtime receiver closed"))
+                    if matches!(
+                        &event.payload,
+                        LiquidityApiEventPayloadV1::SnapshotUpdated { .. }
+                    ) {
+                        replace_latest_event(&stream_sender, event);
+                    }
+                    Ok(())
                 })
                 .await;
             if sender.is_closed() {
@@ -1617,10 +1632,21 @@ mod tests {
         crowd_path_context, directional_probability_primary, handoff_due_probability_signal,
         observe_availability, observe_stream_cycle, path_display_registration,
         probability_observation_identity, probability_runtime_config,
-        record_acknowledged_probability_settlement, restore_pending_path_tracking,
-        restored_formal_contract_ids, restored_path_contract, signal_relative_price_geometry,
-        update_open_interest_history, warmup_progress,
+        record_acknowledged_probability_settlement, replace_latest_event,
+        restore_pending_path_tracking, restored_formal_contract_ids, restored_path_contract,
+        signal_relative_price_geometry, update_open_interest_history, warmup_progress,
     };
+
+    #[test]
+    fn latest_event_mailbox_discards_superseded_backlog() {
+        let (sender, receiver) = tokio::sync::watch::channel(None);
+
+        replace_latest_event(&sender, 1_u64);
+        replace_latest_event(&sender, 2_u64);
+        replace_latest_event(&sender, 3_u64);
+
+        assert_eq!(receiver.borrow().as_deref(), Some(&3));
+    }
 
     #[test]
     fn shared_snapshot_advances_local_oi_history_once_per_new_point() {
