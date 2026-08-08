@@ -211,6 +211,12 @@ impl Config {
                 && self.liquidity.liquidation_ws_idle_timeout_ms > 0,
             "liquidity latency and idle timeouts must be positive"
         );
+        if let Some(proxy_url) = self.liquidity.binance_proxy_url.as_deref() {
+            ensure!(
+                proxy_url.starts_with("http://") && proxy_url.len() > "http://".len(),
+                "liquidity.binance_proxy_url must be an http:// URL for HTTP CONNECT"
+            );
+        }
         ensure!(
             !self.daily_report.artifacts_dir.trim().is_empty()
                 && !self.risk_reporting.artifacts_dir.trim().is_empty(),
@@ -301,6 +307,7 @@ impl Default for Config {
             settlement: SettlementConfig::default(),
             crowd_entry_forecast: CrowdEntryForecastConfig::default(),
             liquidity: LiquidityConfig {
+                binance_proxy_url: None,
                 depth_speed: "100ms".into(),
                 max_signal_latency_ms: 2_000,
                 max_orderbook_age_ms: 5_000,

@@ -79,12 +79,14 @@ impl App {
         tokio::spawn({
             let sender = tx.clone();
             let quiet_startup = self.quiet_startup;
-            run_market_stream_with_reconnect(futures_urls, sender, true, quiet_startup)
+            let proxy_url = self.config.liquidity.binance_proxy_url.clone();
+            run_market_stream_with_reconnect(futures_urls, sender, true, quiet_startup, proxy_url)
         });
         tokio::spawn({
             let sender = tx.clone();
             let quiet_startup = self.quiet_startup;
-            run_market_stream_with_reconnect(spot_urls, sender, false, quiet_startup)
+            let proxy_url = self.config.liquidity.binance_proxy_url.clone();
+            run_market_stream_with_reconnect(spot_urls, sender, false, quiet_startup, proxy_url)
         });
 
         let (seed_recovery_tx, mut seed_recovery_rx) = mpsc::channel::<SeedRecoveryUpdate>(16);

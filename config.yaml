@@ -356,6 +356,8 @@ microstructure_freeze:
       volatility_bucket: Low
       frozen_at: 2026-07-22T00:45:00Z
 liquidity:
+  # Local Clash HTTP CONNECT proxy for all Binance REST and WebSocket traffic.
+  binance_proxy_url: http://127.0.0.1:7897
   depth_speed: 100ms
   max_signal_latency_ms: 2000
   max_orderbook_age_ms: 5000

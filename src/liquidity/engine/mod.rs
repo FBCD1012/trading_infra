@@ -253,7 +253,7 @@ pub async fn snapshot_once_detailed(
 
 pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<LiquidityWatchHandle> {
     let refresh_ms = interval_ms.clamp(250, 3_000);
-    let rest = BinanceRestClient::new();
+    let rest = BinanceRestClient::with_proxy(config.liquidity.binance_proxy_url.as_deref());
 
     // Do not make the HTTP service wait for Binance REST warmup. DNS or REST
     // outages are expected to degrade readiness temporarily, not prevent the
@@ -275,6 +275,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
     let (oi_refresh_tx, mut oi_refresh_rx) = mpsc::channel::<OiRefreshOutcome>(1);
 
     let urls = build_liquidity_stream_urls(&config);
+    let binance_proxy_url = config.liquidity.binance_proxy_url.clone();
 
     let (futures_seed_tx, mut futures_seed_rx) = mpsc::channel(1);
     let seed_rest = rest.clone();
@@ -310,21 +311,28 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
 
     let mut tasks = vec![
         bootstrap_task,
-        tokio::spawn(run_futures_stream(urls.futures, futures_tx)),
+        tokio::spawn(run_futures_stream(
+            urls.futures,
+            futures_tx,
+            binance_proxy_url.clone(),
+        )),
         tokio::spawn(run_depth_stream(
             urls.depth,
             depth_tx,
             depth_websocket_idle_timeout(&config),
+            binance_proxy_url.clone(),
         )),
         tokio::spawn(run_agg_trade_stream(
             urls.trade,
             trade_tx,
             agg_trade_websocket_idle_timeout(&config),
+            binance_proxy_url.clone(),
         )),
         tokio::spawn(run_liquidation_order_stream(
             urls.liquidation,
             liquidation_tx,
             liquidation_websocket_idle_timeout(&config),
+            binance_proxy_url.clone(),
         )),
     ];
     let (storage_maintenance, storage_maintenance_task) =
@@ -334,6 +342,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
             urls.book_ticker,
             book_ticker_tx,
             book_ticker_websocket_idle_timeout(&config),
+            binance_proxy_url.clone(),
         )));
     }
 

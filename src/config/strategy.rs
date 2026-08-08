@@ -190,6 +190,8 @@ pub struct KlineStructureConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiquidityConfig {
+    #[serde(default)]
+    pub binance_proxy_url: Option<String>,
     pub depth_speed: String,
     pub max_signal_latency_ms: i64,
     pub max_orderbook_age_ms: i64,

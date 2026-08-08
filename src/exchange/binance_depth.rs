@@ -3,13 +3,15 @@ use chrono::Utc;
 use futures_util::SinkExt;
 use serde::Deserialize;
 use tokio::sync::mpsc;
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, warn};
 
 use std::time::Duration;
 
 use crate::{
-    exchange::binance_ws::next_message_with_timeout,
+    exchange::{
+        binance_transport::connect_binance_websocket, binance_ws::next_message_with_timeout,
+    },
     liquidity::orderbook::{DepthSnapshot, DepthUpdate, OrderBookLevel},
 };
 
@@ -89,8 +91,9 @@ pub async fn subscribe_depth_stream(
     url: String,
     sender: mpsc::Sender<DepthUpdate>,
     idle_timeout: Duration,
+    proxy_url: Option<&str>,
 ) -> anyhow::Result<()> {
-    let (mut socket, _) = connect_async(url)
+    let (mut socket, _) = connect_binance_websocket(&url, proxy_url)
         .await
         .context("failed to connect depth websocket")?;
     while let Some(message) = next_message_with_timeout(&mut socket, "depth", idle_timeout).await? {

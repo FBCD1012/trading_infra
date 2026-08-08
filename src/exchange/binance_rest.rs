@@ -37,8 +37,12 @@ pub struct BinanceRestClient {
 
 impl BinanceRestClient {
     pub fn new() -> Self {
+        Self::with_proxy(None)
+    }
+
+    pub fn with_proxy(proxy_url: Option<&str>) -> Self {
         Self {
-            client: build_rest_client_from_env().expect("reqwest client should build"),
+            client: build_rest_client(proxy_url).expect("reqwest client should build"),
             futures_base: std::env::var("BINANCE_FUTURES_REST")
                 .unwrap_or_else(|_| "https://fapi.binance.com".into()),
             spot_base: std::env::var("BINANCE_SPOT_REST")
@@ -445,7 +449,7 @@ impl BinanceRestClient {
     }
 }
 
-fn build_rest_client_from_env() -> anyhow::Result<Client> {
+fn build_rest_client(configured_proxy_url: Option<&str>) -> anyhow::Result<Client> {
     let connect_timeout = Duration::from_millis(env_u64("BINANCE_REST_CONNECT_TIMEOUT_MS", 2_000));
     let request_timeout = Duration::from_millis(env_u64("BINANCE_REST_TIMEOUT_MS", 6_000));
     let pool_idle_timeout = Duration::from_millis(env_u64("BINANCE_REST_POOL_IDLE_MS", 90_000));
@@ -458,15 +462,21 @@ fn build_rest_client_from_env() -> anyhow::Result<Client> {
         .pool_max_idle_per_host(pool_max_idle_per_host)
         .tcp_nodelay(true);
 
-    if let Some(proxy_url) = first_nonempty_env(&[
-        "BINANCE_PROXY",
-        "HTTPS_PROXY",
-        "https_proxy",
-        "HTTP_PROXY",
-        "http_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-    ]) {
+    let proxy_url = configured_proxy_url
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            first_nonempty_env(&[
+                "BINANCE_PROXY",
+                "HTTPS_PROXY",
+                "https_proxy",
+                "HTTP_PROXY",
+                "http_proxy",
+                "ALL_PROXY",
+                "all_proxy",
+            ])
+        });
+    if let Some(proxy_url) = proxy_url {
         builder = builder.proxy(Proxy::all(&proxy_url)?);
     }
 

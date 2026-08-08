@@ -23,7 +23,7 @@ pub async fn snapshot_once_detailed(
     refresh_ms: u64,
     depth_limit: usize,
 ) -> anyhow::Result<LiquidityEngineSnapshot> {
-    let rest = BinanceRestClient::new();
+    let rest = BinanceRestClient::with_proxy(config.liquidity.binance_proxy_url.as_deref());
     let futures_seed = rest
         .fetch_continuous_klines(
             &config.futures_pair,

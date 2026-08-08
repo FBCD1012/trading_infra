@@ -42,6 +42,7 @@ pub(super) async fn run_market_stream_with_reconnect(
     sender: mpsc::Sender<MarketStreamMessage>,
     is_futures: bool,
     quiet_startup: bool,
+    proxy_url: Option<String>,
 ) {
     if urls.is_empty() {
         warn!("market websocket has no endpoints configured");
@@ -57,8 +58,14 @@ pub(super) async fn run_market_stream_with_reconnect(
         } else {
             SPOT_MARKET_STREAM_IDLE_TIMEOUT
         };
-        let result =
-            subscribe_market_stream(url.clone(), sender.clone(), is_futures, idle_timeout).await;
+        let result = subscribe_market_stream(
+            url.clone(),
+            sender.clone(),
+            is_futures,
+            idle_timeout,
+            proxy_url.as_deref(),
+        )
+        .await;
         if connected_for.elapsed() >= Duration::from_secs(30) {
             failures = 0;
             url_index = 0;

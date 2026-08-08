@@ -15,7 +15,11 @@ use crate::{
     types::Candle,
 };
 
-pub async fn run_futures_stream(url: String, sender: mpsc::Sender<MarketStreamMessage>) {
+pub async fn run_futures_stream(
+    url: String,
+    sender: mpsc::Sender<MarketStreamMessage>,
+    proxy_url: Option<String>,
+) {
     let mut backoff = ReconnectBackoff::new();
     loop {
         let connected_for = Instant::now();
@@ -24,6 +28,7 @@ pub async fn run_futures_stream(url: String, sender: mpsc::Sender<MarketStreamMe
             sender.clone(),
             true,
             FUTURES_MARKET_STREAM_IDLE_TIMEOUT,
+            proxy_url.as_deref(),
         )
         .await
         {
@@ -43,6 +48,7 @@ pub async fn run_depth_stream(
     url: String,
     sender: mpsc::Sender<crate::liquidity::orderbook::DepthUpdate>,
     idle_timeout: Duration,
+    proxy_url: Option<String>,
 ) {
     let mut backoff = ReconnectBackoff::new();
     loop {
@@ -51,6 +57,7 @@ pub async fn run_depth_stream(
             url.clone(),
             sender.clone(),
             idle_timeout,
+            proxy_url.as_deref(),
         )
         .await
         {
@@ -70,12 +77,18 @@ pub async fn run_agg_trade_stream(
     url: String,
     sender: mpsc::Sender<AggTradeEvent>,
     idle_timeout: Duration,
+    proxy_url: Option<String>,
 ) {
     let mut backoff = ReconnectBackoff::new();
     loop {
         let connected_for = Instant::now();
-        if let Err(err) =
-            subscribe_agg_trade_stream(url.clone(), sender.clone(), idle_timeout).await
+        if let Err(err) = subscribe_agg_trade_stream(
+            url.clone(),
+            sender.clone(),
+            idle_timeout,
+            proxy_url.as_deref(),
+        )
+        .await
         {
             let delay = backoff.record_failure(connected_for.elapsed());
             if backoff.should_log_warning() {
@@ -93,12 +106,18 @@ pub async fn run_book_ticker_stream(
     url: String,
     sender: mpsc::Sender<BookTickerEvent>,
     idle_timeout: Duration,
+    proxy_url: Option<String>,
 ) {
     let mut backoff = ReconnectBackoff::new();
     loop {
         let connected_for = Instant::now();
-        if let Err(err) =
-            subscribe_book_ticker_stream(url.clone(), sender.clone(), idle_timeout).await
+        if let Err(err) = subscribe_book_ticker_stream(
+            url.clone(),
+            sender.clone(),
+            idle_timeout,
+            proxy_url.as_deref(),
+        )
+        .await
         {
             let delay = backoff.record_failure(connected_for.elapsed());
             if backoff.should_log_warning() {
@@ -116,12 +135,18 @@ pub async fn run_liquidation_order_stream(
     url: String,
     sender: mpsc::Sender<crate::exchange::binance_ws::LiquidationOrderEvent>,
     idle_timeout: Duration,
+    proxy_url: Option<String>,
 ) {
     let mut backoff = ReconnectBackoff::new();
     loop {
         let connected_for = Instant::now();
-        if let Err(err) =
-            subscribe_liquidation_order_stream(url.clone(), sender.clone(), idle_timeout).await
+        if let Err(err) = subscribe_liquidation_order_stream(
+            url.clone(),
+            sender.clone(),
+            idle_timeout,
+            proxy_url.as_deref(),
+        )
+        .await
         {
             let delay = backoff.record_failure(connected_for.elapsed());
             if backoff.should_log_warning() {

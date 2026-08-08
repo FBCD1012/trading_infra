@@ -69,7 +69,7 @@ impl App {
         liquidity_link: StrategyLiquidityLink,
         quiet_startup: bool,
     ) -> anyhow::Result<Self> {
-        let rest = BinanceRestClient::new();
+        let rest = BinanceRestClient::with_proxy(config.liquidity.binance_proxy_url.as_deref());
         if !quiet_startup {
             println!("[bootstrap] market REST seeds scheduled for background recovery");
         }
