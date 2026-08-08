@@ -241,7 +241,7 @@ pub async fn run_polymarket_probability_collector(
         config.polymarket.auto_markets.clear();
     }
     let mut reconnect_delay = config.polymarket.reconnect_initial_secs.max(1);
-    let gamma_client = build_gamma_client()?;
+    let gamma_client = build_gamma_client(config.polymarket.proxy_url.as_deref())?;
     let mut assets = loop {
         match resolve_runtime_assets(&config, &gamma_client).await {
             Ok(assets) => break assets,
@@ -297,10 +297,18 @@ pub async fn run_polymarket_probability_collector(
     });
     let shutdown = crate::shutdown::wait_for_shutdown();
     tokio::pin!(shutdown);
-    let rest_client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(
-            config.polymarket.rest_timeout_ms.max(250),
-        ))
+    let mut rest_client_builder = reqwest::Client::builder().timeout(Duration::from_millis(
+        config.polymarket.rest_timeout_ms.max(250),
+    ));
+    if let Some(proxy_url) = config
+        .polymarket
+        .proxy_url
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        rest_client_builder = rest_client_builder.proxy(reqwest::Proxy::all(proxy_url)?);
+    }
+    let rest_client = rest_client_builder
         .build()
         .context("failed to build Polymarket CLOB REST client")?;
     let (rest_sender, mut rest_receiver) = tokio::sync::mpsc::channel(
@@ -335,8 +343,16 @@ pub async fn run_polymarket_probability_collector(
         let websocket_url = config.polymarket.websocket_url.clone();
         let session_asset_ids = asset_ids.clone();
         let idle_timeout = Duration::from_millis(config.polymarket.idle_timeout_ms.max(1_000));
+        let proxy_url = config.polymarket.proxy_url.clone();
         let mut session = tokio::spawn(async move {
-            run_market_session(&websocket_url, &session_asset_ids, sender, idle_timeout).await
+            run_market_session(
+                &websocket_url,
+                &session_asset_ids,
+                sender,
+                idle_timeout,
+                proxy_url.as_deref(),
+            )
+            .await
         });
         let mut received_event = false;
         let mut assets_rotated = false;

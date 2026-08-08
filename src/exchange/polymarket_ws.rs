@@ -5,8 +5,10 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::{sync::mpsc, time::Instant};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::tungstenite::Message;
 use tracing::debug;
+
+use crate::exchange::binance_transport::connect_websocket;
 
 pub const MARKET_WEBSOCKET_URL: &str = "wss://ws-subscriptions-clob.polymarket.com/ws/market";
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
@@ -179,12 +181,13 @@ pub async fn run_market_session(
     asset_ids: &[String],
     sender: mpsc::Sender<MarketEvent>,
     idle_timeout: Duration,
+    proxy_url: Option<&str>,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
         !asset_ids.is_empty(),
         "Polymarket asset_ids cannot be empty"
     );
-    let (mut socket, _) = connect_async(websocket_url)
+    let (mut socket, _) = connect_websocket("Polymarket", websocket_url, proxy_url)
         .await
         .context("failed to connect Polymarket market websocket")?;
     socket

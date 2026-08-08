@@ -42,6 +42,15 @@ fn sample_config_routes_binance_through_local_proxy() {
 }
 
 #[test]
+fn sample_config_routes_polymarket_through_local_proxy() {
+    let config = Config::load("config.yaml").expect("config.yaml should load");
+    assert_eq!(
+        config.polymarket.proxy_url.as_deref(),
+        Some("http://127.0.0.1:7897")
+    );
+}
+
+#[test]
 fn semantic_validation_rejects_alpha_stage_overlap() {
     let mut config = Config::default();
     config.alpha.live = vec!["R2S-HQ".into()];

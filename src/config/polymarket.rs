@@ -51,6 +51,8 @@ pub struct PolymarketAutoMarketConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolymarketConfig {
+    #[serde(default)]
+    pub proxy_url: Option<String>,
     #[serde(default = "default_polymarket_websocket_url")]
     pub websocket_url: String,
     #[serde(default)]
@@ -130,6 +132,7 @@ pub struct PolymarketConfig {
 impl Default for PolymarketConfig {
     fn default() -> Self {
         Self {
+            proxy_url: None,
             websocket_url: default_polymarket_websocket_url(),
             assets: Vec::new(),
             auto_markets: Vec::new(),

@@ -217,6 +217,12 @@ impl Config {
                 "liquidity.binance_proxy_url must be an http:// URL for HTTP CONNECT"
             );
         }
+        if let Some(proxy_url) = self.polymarket.proxy_url.as_deref() {
+            ensure!(
+                proxy_url.starts_with("http://") && proxy_url.len() > "http://".len(),
+                "polymarket.proxy_url must be an http:// URL for HTTP CONNECT"
+            );
+        }
         ensure!(
             !self.daily_report.artifacts_dir.trim().is_empty()
                 && !self.risk_reporting.artifacts_dir.trim().is_empty(),

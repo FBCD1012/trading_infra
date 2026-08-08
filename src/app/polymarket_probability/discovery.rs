@@ -314,11 +314,15 @@ pub(super) async fn resolve_runtime_assets(
     normalized_assets(&assets)
 }
 
-pub(super) fn build_gamma_client() -> anyhow::Result<reqwest::Client> {
-    reqwest::Client::builder()
+pub(super) fn build_gamma_client(proxy_url: Option<&str>) -> anyhow::Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .pool_idle_timeout(Duration::from_secs(90))
-        .tcp_keepalive(Duration::from_secs(30))
+        .tcp_keepalive(Duration::from_secs(30));
+    if let Some(proxy_url) = proxy_url.filter(|value| !value.trim().is_empty()) {
+        builder = builder.proxy(reqwest::Proxy::all(proxy_url)?);
+    }
+    builder
         .build()
         .context("failed to build Polymarket Gamma client")
 }

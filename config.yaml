@@ -116,6 +116,8 @@ research_outputs:
   forward_asof_reversal_report_template: artifacts/research_runs/microstructure_asof_reversal_{window_start}_{window_end}.json
   forward_edge_state_path: artifacts/research_runs/microstructure_edge_forward.state
 polymarket:
+  # Local Clash HTTP CONNECT proxy for Gamma, CLOB REST and market WebSocket.
+  proxy_url: http://127.0.0.1:7897
   websocket_url: wss://ws-subscriptions-clob.polymarket.com/ws/market
   assets: []
   auto_markets:

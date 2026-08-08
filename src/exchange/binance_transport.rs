@@ -18,19 +18,27 @@ pub async fn connect_binance_websocket(
     url: &str,
     proxy_url: Option<&str>,
 ) -> anyhow::Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response)> {
+    connect_websocket("Binance", url, proxy_url).await
+}
+
+pub async fn connect_websocket(
+    service: &str,
+    url: &str,
+    proxy_url: Option<&str>,
+) -> anyhow::Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response)> {
     let Some(proxy_url) = proxy_url.filter(|value| !value.trim().is_empty()) else {
         return connect_async(url)
             .await
-            .context("failed to connect Binance websocket directly");
+            .with_context(|| format!("failed to connect {service} websocket directly"));
     };
 
     let request = url
         .into_client_request()
-        .context("invalid Binance websocket URL")?;
+        .with_context(|| format!("invalid {service} websocket URL"))?;
     let target_host = request
         .uri()
         .host()
-        .context("Binance websocket URL has no host")?;
+        .with_context(|| format!("{service} websocket URL has no host"))?;
     let target_port = request.uri().port_u16().unwrap_or(443);
     let proxy = parse_http_proxy(proxy_url)?;
 
@@ -39,8 +47,8 @@ pub async fn connect_binance_websocket(
         TcpStream::connect((proxy.host.as_str(), proxy.port)),
     )
     .await
-    .context("timed out connecting to Binance HTTP proxy")?
-    .with_context(|| format!("failed to connect Binance HTTP proxy {proxy_url}"))?;
+    .with_context(|| format!("timed out connecting {service} to HTTP proxy"))?
+    .with_context(|| format!("failed to connect {service} HTTP proxy {proxy_url}"))?;
     stream.set_nodelay(true)?;
 
     let connect_request = format!(
@@ -51,14 +59,14 @@ pub async fn connect_binance_websocket(
         stream.write_all(connect_request.as_bytes()),
     )
     .await
-    .context("timed out writing Binance proxy CONNECT request")??;
+    .with_context(|| format!("timed out writing {service} proxy CONNECT request"))??;
 
     let response = read_connect_response(&mut stream).await?;
     validate_connect_response(&response)?;
 
     client_async_tls_with_config(request, stream, None, None)
         .await
-        .context("failed Binance websocket TLS handshake through HTTP proxy")
+        .with_context(|| format!("failed {service} websocket TLS handshake through HTTP proxy"))
 }
 
 #[derive(Debug, PartialEq, Eq)]
