@@ -601,11 +601,11 @@ mod tests {
         buy_qty_60s: f64,
         sell_qty_60s: f64,
     ) -> crate::crowd_entry::monte_carlo_input::MonteCarloInputV1 {
-        let recent_trades = (0..30)
+        let recent_trades = (0..40)
             .map(|index| MonteCarloTradeV1 {
                 aggregate_trade_id: index,
-                ts_ms: observed_at_ms - 30_000 + index as i64 * 1_000,
-                price: 100.0 + ((index % 5) as f64 - 2.0) * 0.02,
+                ts_ms: observed_at_ms - 40_000 + index as i64 * 1_000,
+                price: 100.0 + ((index % 7) as f64 - 3.0) * 0.02,
                 quantity: 1.0 + (index % 3) as f64,
                 aggressive_buy: index % 2 == 0,
             })

@@ -267,14 +267,8 @@ mod tests {
         let input = build_monte_carlo_input(observed, 3).unwrap();
 
         assert_eq!(input.residual_returns_bps.len(), 2);
-        assert!(
-            (input.residual_returns_bps[0] - (102.0_f64 / 101.0).ln() * 10_000.0).abs()
-                < 1e-9
-        );
-        assert!(
-            (input.residual_returns_bps[1] - (104.0_f64 / 102.0).ln() * 10_000.0).abs()
-                < 1e-9
-        );
+        assert!((input.residual_returns_bps[0] - (102.0_f64 / 101.0).ln() * 10_000.0).abs() < 1e-9);
+        assert!((input.residual_returns_bps[1] - (104.0_f64 / 102.0).ln() * 10_000.0).abs() < 1e-9);
     }
 
     #[test]

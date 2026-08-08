@@ -108,6 +108,21 @@ impl ProbabilityRuntimeController {
         &self.lifecycle
     }
 
+    pub fn simulation_seed(&self, fallback_observation_id: &str) -> u64 {
+        let episode_observation_id = match self.lifecycle.state() {
+            LifecycleStateV1::Candidate(candidate) => candidate.initial.observation_id.as_str(),
+            LifecycleStateV1::ConflictReview(review) => {
+                review.candidate.initial.observation_id.as_str()
+            }
+            LifecycleStateV1::DataHold(held) => held.candidate.initial.observation_id.as_str(),
+            LifecycleStateV1::FormalFrozen(signal) => signal.probabilities.observation_id.as_str(),
+            LifecycleStateV1::Idle
+            | LifecycleStateV1::Cancelled(_)
+            | LifecycleStateV1::Settled(_) => fallback_observation_id,
+        };
+        stable_seed(episode_observation_id)
+    }
+
     pub fn settle(
         &mut self,
         settlement_id: impl Into<String>,
@@ -433,6 +448,24 @@ mod tests {
             RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::CandidateCreated(_))
         ));
         assert!(controller.lifecycle().formal_signal().is_none());
+    }
+
+    #[test]
+    fn candidate_episode_reuses_seed_across_adjacent_observations() {
+        let mut controller = ProbabilityRuntimeController::new(config()).unwrap();
+        let first_seed = controller.simulation_seed("observation-1000");
+        let mut estimate = estimate(0.64, 0.24, 0.12, 0.53);
+        estimate.p_up_ci_low = Some(0.50);
+        estimate.p_up_ci_high = Some(0.56);
+        estimate.p_up_conservative = Some(0.50);
+        estimate.p_down_conservative = Some(0.44);
+        estimate.p_up_batch_agreement = Some(0.60);
+        estimate.p_down_batch_agreement = Some(0.40);
+        controller.observe(runtime_input(1_000, estimate)).unwrap();
+
+        let next_seed = controller.simulation_seed("observation-2000");
+
+        assert_eq!(first_seed, next_seed);
     }
 
     #[test]

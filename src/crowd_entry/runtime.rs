@@ -29,8 +29,8 @@ use crate::{
         input_audit_recorder::{MonteCarloInputAuditCsvRow, MonteCarloInputAuditRecorder},
         journal::{EventJournal, RuntimeStateStore, VersionedJournalEventV1},
         monte_carlo::{
-            MonteCarloEstimateV1, MonteCarloSimulationConfig, simulate_order_flow,
-            simulate_order_flow_with_path,
+            MonteCarloEstimateV1, MonteCarloSimulationConfig, simulate_order_flow_with_path_seed,
+            simulate_order_flow_with_seed,
         },
         monte_carlo_input::{
             MonteCarloInputObservationV1, MonteCarloTradeV1, build_monte_carlo_input,
@@ -652,10 +652,14 @@ impl RuntimeState {
         let updates = self
             .contracts
             .observe_batch_with_probability_gate(batch, |primary| {
+                let (observation_id, probability_observed_at_ms) =
+                    probability_observation_identity(primary, primary.features.observed_at_ms);
+                let simulation_seed = probability_controller.simulation_seed(&observation_id);
                 let observation =
                     monte_carlo_observation(&snapshot, primary, reservoir_snapshot.trades.clone());
                 let input = build_monte_carlo_input(observation, min_recent_trades)?;
-                let base_estimate = simulate_order_flow(&input, monte_carlo_config)?;
+                let base_estimate =
+                    simulate_order_flow_with_seed(&input, monte_carlo_config, simulation_seed)?;
                 if base_estimate.readiness
                     == crate::crowd_entry::monte_carlo::MonteCarloReadiness::NotReady
                 {
@@ -667,10 +671,12 @@ impl RuntimeState {
                     return Ok(None);
                 };
                 let path_context = crowd_path_context(&probability_primary, &structural_zones)?;
-                let estimate =
-                    simulate_order_flow_with_path(&input, monte_carlo_config, &path_context)?;
-                let (observation_id, probability_observed_at_ms) =
-                    probability_observation_identity(primary, input.observed_at_ms);
+                let estimate = simulate_order_flow_with_path_seed(
+                    &input,
+                    monte_carlo_config,
+                    &path_context,
+                    simulation_seed,
+                )?;
                 let runtime_update = probability_controller.observe(ProbabilityRuntimeInputV1 {
                     observation_id,
                     observed_at_ms: probability_observed_at_ms,
@@ -2030,19 +2036,24 @@ mod tests {
     }
 
     #[test]
-    fn repeated_two_second_snapshots_reach_monte_carlo_readiness() {
+    fn thirty_second_snapshot_history_reaches_monte_carlo_readiness() {
         let mut reservoir = TradeReservoir::default();
         let mut retained = None;
         for batch in 0_u64..4 {
+            let batch_end_ms = 20_000 + batch as i64 * 10_000;
             let trades = (0_u64..6)
                 .map(|offset| {
                     let id = batch * 6 + offset + 1;
-                    aggregate_trade(id, 10_000 + id as i64 * 100, id % 2 == 0)
+                    aggregate_trade(
+                        id,
+                        batch_end_ms - 9_000 + offset as i64 * 1_500,
+                        id % 2 == 0,
+                    )
                 })
                 .collect::<Vec<_>>();
             retained = Some(accumulate_snapshot_trades(
                 &mut reservoir,
-                10_000 + (batch as i64 + 1) * 1_000,
+                batch_end_ms,
                 &trades,
             ));
         }
@@ -2050,7 +2061,7 @@ mod tests {
         let input = build_monte_carlo_input(
             MonteCarloInputObservationV1 {
                 contract_id: "btc-10m:0:600000".to_owned(),
-                observed_at_ms: 14_000,
+                observed_at_ms: 50_000,
                 target_ts_ms: 600_000,
                 window_open_price: 100_000.0,
                 signal_price: 100_010.0,
@@ -2072,7 +2083,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(input.recent_trades.len(), 24);
-        assert_eq!(input.residual_returns_bps.len(), 23);
+        assert_eq!(input.residual_returns_bps.len(), 7);
         assert!(input.blockers.is_empty());
     }
 

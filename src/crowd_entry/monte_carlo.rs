@@ -6,7 +6,7 @@ use crate::crowd_entry::path_monte_carlo::{
     CrowdPathContextV1, CrowdPathCounts, CrowdPathEstimateV1, CrowdPathTracker,
 };
 
-pub const MONTE_CARLO_VERSION: &str = "crowd_entry_order_flow_mc.v1";
+pub const MONTE_CARLO_VERSION: &str = "crowd_entry_order_flow_mc.v2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -742,6 +742,53 @@ mod tests {
     }
 
     #[test]
+    fn new_estimates_use_v2_protocol() {
+        let estimate = MonteCarloEstimateV1::ready(
+            7,
+            100,
+            100.0,
+            100.0,
+            0.60,
+            0.30,
+            0.10,
+            0.57,
+            0.43,
+            0.52,
+            0.62,
+            snapshot(),
+        )
+        .unwrap();
+
+        assert_eq!(estimate.version, "crowd_entry_order_flow_mc.v2");
+    }
+
+    #[test]
+    fn v1_estimate_json_remains_deserializable() {
+        let mut estimate = MonteCarloEstimateV1::ready(
+            7,
+            100,
+            100.0,
+            100.0,
+            0.60,
+            0.30,
+            0.10,
+            0.57,
+            0.43,
+            0.52,
+            0.62,
+            snapshot(),
+        )
+        .unwrap();
+        estimate.version = "crowd_entry_order_flow_mc.v1".to_owned();
+
+        let encoded = serde_json::to_string(&estimate).unwrap();
+        let restored: MonteCarloEstimateV1 = serde_json::from_str(&encoded).unwrap();
+
+        assert_eq!(restored.version, "crowd_entry_order_flow_mc.v1");
+        assert_eq!(restored.p_up, Some(0.57));
+    }
+
+    #[test]
     fn not_ready_estimate_never_invents_fifty_fifty() {
         let estimate = MonteCarloEstimateV1::not_ready(
             9,
@@ -843,10 +890,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(
-            estimate.p_up.unwrap() >= 0.60,
-            "estimate={estimate:?}"
-        );
+        assert!(estimate.p_up.unwrap() >= 0.60, "estimate={estimate:?}");
     }
 
     #[test]
@@ -858,10 +902,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(
-            estimate.p_up.unwrap() <= 0.40,
-            "estimate={estimate:?}"
-        );
+        assert!(estimate.p_up.unwrap() <= 0.40, "estimate={estimate:?}");
     }
 
     #[test]
