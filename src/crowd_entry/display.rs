@@ -76,23 +76,76 @@ pub struct MonteCarloPendingDisplayV1 {
 }
 
 pub fn format_monte_carlo_pending_line(progress: &MonteCarloPendingDisplayV1) -> String {
+    let gap = (progress.p_up - progress.p_down).abs();
+    let (
+        primary_label,
+        secondary_label,
+        primary_probability,
+        secondary_probability,
+        conservative,
+        agreement,
+    ) = if progress.p_up >= progress.p_down {
+        (
+            if gap < progress.min_probability_gap {
+                "UP（弱偏多）"
+            } else {
+                "UP（偏多）"
+            },
+            "DOWN",
+            progress.p_up,
+            progress.p_down,
+            progress.p_up_conservative,
+            progress.p_up_batch_agreement,
+        )
+    } else {
+        (
+            if gap < progress.min_probability_gap {
+                "DOWN（弱偏空）"
+            } else {
+                "DOWN（偏空）"
+            },
+            "UP",
+            progress.p_down,
+            progress.p_up,
+            progress.p_down_conservative,
+            progress.p_down_batch_agreement,
+        )
+    };
+    let mut blockers = Vec::new();
+    if gap < progress.min_probability_gap {
+        blockers.push(format!(
+            "概率差{:.1}%<{:.1}%",
+            gap * 100.0,
+            progress.min_probability_gap * 100.0
+        ));
+    }
+    if conservative < progress.formal_min_conservative_probability {
+        blockers.push(format!(
+            "主方向保守概率{:.1}%<{:.1}%",
+            conservative * 100.0,
+            progress.formal_min_conservative_probability * 100.0
+        ));
+    }
+    if agreement < progress.min_batch_direction_agreement {
+        blockers.push(format!(
+            "主方向批次一致{:.1}%<{:.1}%",
+            agreement * 100.0,
+            progress.min_batch_direction_agreement * 100.0
+        ));
+    }
+    if !progress.market_transmission {
+        blockers.push("市场传导未确认".to_owned());
+    }
+
     format!(
-        "[观察] 尚未冻结 · UP {:.1}% / DOWN {:.1}% · 概率差 {:.1}%/要求{:.1}% · 保守概率 UP {:.1}% / DOWN {:.1}%/要求{:.1}% · 批次一致 UP {:.1}% / DOWN {:.1}%/要求{:.1}% · 市场传导{}",
-        progress.p_up * 100.0,
-        progress.p_down * 100.0,
-        (progress.p_up - progress.p_down).abs() * 100.0,
-        progress.min_probability_gap * 100.0,
-        progress.p_up_conservative * 100.0,
-        progress.p_down_conservative * 100.0,
-        progress.formal_min_conservative_probability * 100.0,
-        progress.p_up_batch_agreement * 100.0,
-        progress.p_down_batch_agreement * 100.0,
-        progress.min_batch_direction_agreement * 100.0,
-        if progress.market_transmission {
-            "已确认"
+        "[研究结论] {primary_label}{:.1}% · {secondary_label} {:.1}% · 当前不可开仓 · 未通过：{}",
+        primary_probability * 100.0,
+        secondary_probability * 100.0,
+        if blockers.is_empty() {
+            "等待生命周期确认".to_owned()
         } else {
-            "未确认"
-        },
+            blockers.join("、")
+        }
     )
 }
 
@@ -1395,7 +1448,28 @@ mod tests {
 
         assert_eq!(
             line,
-            "[观察] 尚未冻结 · UP 50.7% / DOWN 49.3% · 概率差 1.4%/要求8.0% · 保守概率 UP 48.6% / DOWN 47.7%/要求55.0% · 批次一致 UP 75.0% / DOWN 25.0%/要求80.0% · 市场传导未确认"
+            "[研究结论] UP（弱偏多）50.7% · DOWN 49.3% · 当前不可开仓 · 未通过：概率差1.4%<8.0%、主方向保守概率48.6%<55.0%、主方向批次一致75.0%<80.0%、市场传导未确认"
+        );
+    }
+
+    #[test]
+    fn pending_probability_line_still_publishes_a_down_research_conclusion() {
+        let line = super::format_monte_carlo_pending_line(&super::MonteCarloPendingDisplayV1 {
+            p_up: 0.458,
+            p_down: 0.542,
+            p_up_conservative: 0.426,
+            p_down_conservative: 0.510,
+            p_up_batch_agreement: 0.0,
+            p_down_batch_agreement: 1.0,
+            market_transmission: true,
+            formal_min_conservative_probability: 0.55,
+            min_probability_gap: 0.08,
+            min_batch_direction_agreement: 0.80,
+        });
+
+        assert_eq!(
+            line,
+            "[研究结论] DOWN（偏空）54.2% · UP 45.8% · 当前不可开仓 · 未通过：主方向保守概率51.0%<55.0%"
         );
     }
 
