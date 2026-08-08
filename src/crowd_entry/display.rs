@@ -61,92 +61,34 @@ pub fn format_monte_carlo_warmup_line(progress: &MonteCarloWarmupDisplayV1) -> S
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MonteCarloPendingDisplayV1 {
-    pub p_up: f64,
-    pub p_down: f64,
-    pub p_up_conservative: f64,
-    pub p_down_conservative: f64,
-    pub p_up_batch_agreement: f64,
-    pub p_down_batch_agreement: f64,
-    pub market_transmission: bool,
-    pub formal_min_conservative_probability: f64,
-    pub min_probability_gap: f64,
-    pub min_batch_direction_agreement: f64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonteCarloHeartbeatStatusV1 {
+    WarmingUp,
+    Observing,
+    FrozenAwaitingSettlement,
 }
 
-pub fn format_monte_carlo_pending_line(progress: &MonteCarloPendingDisplayV1) -> String {
-    let gap = (progress.p_up - progress.p_down).abs();
-    let (
-        primary_label,
-        secondary_label,
-        primary_probability,
-        secondary_probability,
-        conservative,
-        agreement,
-    ) = if progress.p_up >= progress.p_down {
-        (
-            if gap < progress.min_probability_gap {
-                "UP（弱偏多）"
-            } else {
-                "UP（偏多）"
-            },
-            "DOWN",
-            progress.p_up,
-            progress.p_down,
-            progress.p_up_conservative,
-            progress.p_up_batch_agreement,
-        )
-    } else {
-        (
-            if gap < progress.min_probability_gap {
-                "DOWN（弱偏空）"
-            } else {
-                "DOWN（偏空）"
-            },
-            "UP",
-            progress.p_down,
-            progress.p_up,
-            progress.p_down_conservative,
-            progress.p_down_batch_agreement,
-        )
-    };
-    let mut blockers = Vec::new();
-    if gap < progress.min_probability_gap {
-        blockers.push(format!(
-            "概率差{:.1}%<{:.1}%",
-            gap * 100.0,
-            progress.min_probability_gap * 100.0
-        ));
-    }
-    if conservative < progress.formal_min_conservative_probability {
-        blockers.push(format!(
-            "主方向保守概率{:.1}%<{:.1}%",
-            conservative * 100.0,
-            progress.formal_min_conservative_probability * 100.0
-        ));
-    }
-    if agreement < progress.min_batch_direction_agreement {
-        blockers.push(format!(
-            "主方向批次一致{:.1}%<{:.1}%",
-            agreement * 100.0,
-            progress.min_batch_direction_agreement * 100.0
-        ));
-    }
-    if !progress.market_transmission {
-        blockers.push("市场传导未确认".to_owned());
-    }
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MonteCarloHeartbeatDisplayV1 {
+    pub p_up: Option<f64>,
+    pub p_down: Option<f64>,
+    pub status: MonteCarloHeartbeatStatusV1,
+}
 
-    format!(
-        "[研究结论] {primary_label}{:.1}% · {secondary_label} {:.1}% · 当前不可开仓 · 未通过：{}",
-        primary_probability * 100.0,
-        secondary_probability * 100.0,
-        if blockers.is_empty() {
-            "等待生命周期确认".to_owned()
-        } else {
-            blockers.join("、")
-        }
-    )
+pub fn format_monte_carlo_heartbeat_line(progress: &MonteCarloHeartbeatDisplayV1) -> String {
+    let status = match progress.status {
+        MonteCarloHeartbeatStatusV1::WarmingUp => "数据预热中",
+        MonteCarloHeartbeatStatusV1::Observing => "观察中",
+        MonteCarloHeartbeatStatusV1::FrozenAwaitingSettlement => "冻结待结算",
+    };
+    match (progress.p_up, progress.p_down) {
+        (Some(p_up), Some(p_down)) => format!(
+            "[保活] MC UP {:.1}% / DOWN {:.1}% · 状态={status}",
+            p_up * 100.0,
+            p_down * 100.0,
+        ),
+        _ => format!("[保活] MC 未就绪 · 状态={status}"),
+    }
 }
 
 pub fn format_crowd_path_event(event: &CrowdPathDisplayEvent) -> String {
@@ -1432,45 +1374,47 @@ mod tests {
     }
 
     #[test]
-    fn pending_probability_line_explains_every_formal_gate() {
-        let line = super::format_monte_carlo_pending_line(&super::MonteCarloPendingDisplayV1 {
-            p_up: 0.507,
-            p_down: 0.493,
-            p_up_conservative: 0.486,
-            p_down_conservative: 0.477,
-            p_up_batch_agreement: 0.75,
-            p_down_batch_agreement: 0.25,
-            market_transmission: false,
-            formal_min_conservative_probability: 0.55,
-            min_probability_gap: 0.08,
-            min_batch_direction_agreement: 0.80,
+    fn pending_probability_line_is_a_compact_monte_carlo_heartbeat() {
+        let line = super::format_monte_carlo_heartbeat_line(&super::MonteCarloHeartbeatDisplayV1 {
+            p_up: Some(0.507),
+            p_down: Some(0.493),
+            status: super::MonteCarloHeartbeatStatusV1::Observing,
         });
 
-        assert_eq!(
-            line,
-            "[研究结论] UP（弱偏多）50.7% · DOWN 49.3% · 当前不可开仓 · 未通过：概率差1.4%<8.0%、主方向保守概率48.6%<55.0%、主方向批次一致75.0%<80.0%、市场传导未确认"
-        );
+        assert_eq!(line, "[保活] MC UP 50.7% / DOWN 49.3% · 状态=观察中");
     }
 
     #[test]
-    fn pending_probability_line_still_publishes_a_down_research_conclusion() {
-        let line = super::format_monte_carlo_pending_line(&super::MonteCarloPendingDisplayV1 {
-            p_up: 0.458,
-            p_down: 0.542,
-            p_up_conservative: 0.426,
-            p_down_conservative: 0.510,
-            p_up_batch_agreement: 0.0,
-            p_down_batch_agreement: 1.0,
-            market_transmission: true,
-            formal_min_conservative_probability: 0.55,
-            min_probability_gap: 0.08,
-            min_batch_direction_agreement: 0.80,
+    fn frozen_probability_heartbeat_marks_awaiting_settlement() {
+        let line = super::format_monte_carlo_heartbeat_line(&super::MonteCarloHeartbeatDisplayV1 {
+            p_up: Some(0.34),
+            p_down: Some(0.66),
+            status: super::MonteCarloHeartbeatStatusV1::FrozenAwaitingSettlement,
         });
 
-        assert_eq!(
-            line,
-            "[研究结论] DOWN（偏空）54.2% · UP 45.8% · 当前不可开仓 · 未通过：主方向保守概率51.0%<55.0%"
-        );
+        assert_eq!(line, "[保活] MC UP 34.0% / DOWN 66.0% · 状态=冻结待结算");
+    }
+
+    #[test]
+    fn not_ready_heartbeat_does_not_invent_probabilities() {
+        let line = super::format_monte_carlo_heartbeat_line(&super::MonteCarloHeartbeatDisplayV1 {
+            p_up: None,
+            p_down: None,
+            status: super::MonteCarloHeartbeatStatusV1::WarmingUp,
+        });
+
+        assert_eq!(line, "[保活] MC 未就绪 · 状态=数据预热中");
+    }
+
+    #[test]
+    fn pending_probability_heartbeat_keeps_up_down_order() {
+        let line = super::format_monte_carlo_heartbeat_line(&super::MonteCarloHeartbeatDisplayV1 {
+            p_up: Some(0.458),
+            p_down: Some(0.542),
+            status: super::MonteCarloHeartbeatStatusV1::Observing,
+        });
+
+        assert_eq!(line, "[保活] MC UP 45.8% / DOWN 54.2% · 状态=观察中");
     }
 
     #[test]

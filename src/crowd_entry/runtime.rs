@@ -15,10 +15,10 @@ use crate::{
         },
         contract_recorder::{ContractForecastCsvRow, ContractForecastRecorder},
         display::{
-            MonteCarloPendingDisplayV1, MonteCarloWarmupDisplayV1, format_contract_card_with_input,
-            format_contract_conflict_line, format_crowd_path_event,
-            format_crowd_path_settlement_card, format_exit_line, format_monte_carlo_pending_line,
-            format_monte_carlo_settlement_line, format_monte_carlo_warmup_line, format_ready_line,
+            MonteCarloHeartbeatDisplayV1, MonteCarloHeartbeatStatusV1,
+            format_contract_card_with_input, format_crowd_path_settlement_card, format_exit_line,
+            format_monte_carlo_heartbeat_line, format_monte_carlo_settlement_line,
+            format_ready_line,
         },
         features::{
             DepthObservationsV1, FeatureObservationsV1, FlowObservationsV1,
@@ -148,9 +148,8 @@ struct RuntimeState {
     contracts: ContractBook,
     active_contract: ActiveCrowdContractState,
     trade_reservoir: TradeReservoir,
-    warmup_log_gate: WarmupLogGate,
     monte_carlo_evaluation_gate: EvaluationGate,
-    pending_probability_log_gate: EvaluationGate,
+    heartbeat_log_gate: EvaluationGate,
     previous_oi: Option<OpenInterestObservation>,
     latest_oi: Option<OpenInterestObservation>,
     probability_controller: ProbabilityRuntimeController,
@@ -229,40 +228,8 @@ impl CrowdEntryMarketReadiness {
     }
 }
 
-#[derive(Debug, Default)]
-struct WarmupLogGate {
-    last_emitted_at_ms: Option<i64>,
-    last_emitted: Option<MonteCarloWarmupDisplayV1>,
-}
-
-impl WarmupLogGate {
-    fn observe(
-        &mut self,
-        observed_at_ms: i64,
-        current: MonteCarloWarmupDisplayV1,
-    ) -> Option<MonteCarloWarmupDisplayV1> {
-        if self.last_emitted == Some(current) {
-            return None;
-        }
-        if self.last_emitted_at_ms.is_some_and(|last| {
-            observed_at_ms.saturating_sub(last) < MONTE_CARLO_WARMUP_LOG_INTERVAL_MS
-        }) {
-            return None;
-        }
-        self.last_emitted_at_ms = Some(observed_at_ms);
-        self.last_emitted = Some(current);
-        Some(current)
-    }
-
-    fn clear(&mut self) {
-        self.last_emitted_at_ms = None;
-        self.last_emitted = None;
-    }
-}
-
-const MONTE_CARLO_WARMUP_LOG_INTERVAL_MS: i64 = 5_000;
 const MONTE_CARLO_EVALUATION_INTERVAL_MS: i64 = 5_000;
-const MONTE_CARLO_PENDING_LOG_INTERVAL_MS: i64 = 30_000;
+const MONTE_CARLO_HEARTBEAT_INTERVAL_MS: i64 = 30_000;
 
 #[derive(Debug, Default)]
 struct EvaluationGate {
@@ -394,9 +361,8 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         contracts: ContractBook::default(),
         active_contract,
         trade_reservoir: TradeReservoir::default(),
-        warmup_log_gate: WarmupLogGate::default(),
         monte_carlo_evaluation_gate: EvaluationGate::default(),
-        pending_probability_log_gate: EvaluationGate::default(),
+        heartbeat_log_gate: EvaluationGate::default(),
         previous_oi: None,
         latest_oi: None,
         probability_controller,
@@ -588,15 +554,11 @@ impl RuntimeState {
                 self.config.crowd_entry_forecast.max_snapshot_age_ms,
             );
         let signal_ts_ms = snapshot.generated_at.timestamp_millis();
+        self.emit_monte_carlo_heartbeat(signal_ts_ms);
         let horizon = self.active_contract.horizon_for_signal(signal_ts_ms)?;
         let contract_start_ms = horizon.signal_ts_ms;
         let target_ts_ms = horizon.target_ts_ms;
-        let window_is_frozen = self.recorder.contains_window(contract_start_ms)
-            || self.contracts.get(contract_start_ms).is_some();
         if !market_data_ready {
-            if !window_is_frozen {
-                self.emit_warmup_progress(observed_at_ms, &reservoir_snapshot.diagnostics, false);
-            }
             return Ok(());
         }
         if let Some(contract_id) =
@@ -682,7 +644,6 @@ impl RuntimeState {
             .config
             .crowd_entry_forecast
             .monte_carlo_min_recent_trades;
-        let mut observed_monte_carlo_blockers = None;
         let mut frozen_input = None;
         let mut frozen_diagnostics: Option<TradeReservoirDiagnosticsV1> = None;
         let probability_controller = &mut self.probability_controller;
@@ -695,7 +656,6 @@ impl RuntimeState {
                     monte_carlo_observation(&snapshot, primary, reservoir_snapshot.trades.clone());
                 let input = build_monte_carlo_input(observation, min_recent_trades)?;
                 let base_estimate = simulate_order_flow(&input, monte_carlo_config)?;
-                observed_monte_carlo_blockers = Some(base_estimate.blockers.clone());
                 if base_estimate.readiness
                     == crate::crowd_entry::monte_carlo::MonteCarloReadiness::NotReady
                 {
@@ -709,7 +669,6 @@ impl RuntimeState {
                 let path_context = crowd_path_context(&probability_primary, &structural_zones)?;
                 let estimate =
                     simulate_order_flow_with_path(&input, monte_carlo_config, &path_context)?;
-                observed_monte_carlo_blockers = Some(estimate.blockers.clone());
                 let (observation_id, probability_observed_at_ms) =
                     probability_observation_identity(primary, input.observed_at_ms);
                 let runtime_update = probability_controller.observe(ProbabilityRuntimeInputV1 {
@@ -757,45 +716,6 @@ impl RuntimeState {
                     }),
                 )
             })?;
-        if let Some(blockers) = observed_monte_carlo_blockers {
-            if blockers.is_empty() {
-                self.warmup_log_gate.clear();
-            } else {
-                self.emit_warmup_progress(observed_at_ms, &reservoir_snapshot.diagnostics, true);
-            }
-        }
-        if updates.is_empty()
-            && self
-                .pending_probability_log_gate
-                .should_run(signal_ts_ms, MONTE_CARLO_PENDING_LOG_INTERVAL_MS)
-        {
-            if let LifecycleStateV1::Candidate(candidate) =
-                self.probability_controller.lifecycle().state()
-            {
-                let latest = &candidate.latest;
-                println!(
-                    "{}",
-                    format_monte_carlo_pending_line(&MonteCarloPendingDisplayV1 {
-                        p_up: latest.p_up,
-                        p_down: latest.p_down,
-                        p_up_conservative: latest.p_up_conservative,
-                        p_down_conservative: latest.p_down_conservative,
-                        p_up_batch_agreement: latest.p_up_batch_agreement,
-                        p_down_batch_agreement: latest.p_down_batch_agreement,
-                        market_transmission: latest.market_transmission,
-                        formal_min_conservative_probability: self
-                            .config
-                            .crowd_entry_forecast
-                            .formal_min_conservative_probability,
-                        min_probability_gap: self.config.crowd_entry_forecast.min_probability_gap,
-                        min_batch_direction_agreement: self
-                            .config
-                            .crowd_entry_forecast
-                            .min_batch_direction_agreement,
-                    })
-                );
-            }
-        }
         for update in updates {
             match update {
                 ContractBookUpdate::Registered(registered) => {
@@ -903,11 +823,7 @@ impl RuntimeState {
                         PathRole::Resonance,
                     )?)?;
                 }
-                ContractBookUpdate::PathConflict {
-                    candidate,
-                    first_for_contract,
-                    ..
-                } => {
+                ContractBookUpdate::PathConflict { candidate, .. } => {
                     let registered = self
                         .contracts
                         .get(candidate.draft.window_start_ms)
@@ -918,18 +834,6 @@ impl RuntimeState {
                         &candidate,
                         PathRole::Conflict,
                     )?)?;
-                    if first_for_contract {
-                        println!(
-                            "{}",
-                            format_contract_conflict_line(
-                                &registered,
-                                &candidate,
-                                self.config
-                                    .crowd_entry_forecast
-                                    .monte_carlo_advice_threshold,
-                            )
-                        );
-                    }
                 }
             }
         }
@@ -943,27 +847,17 @@ impl RuntimeState {
         Ok(())
     }
 
-    fn emit_warmup_progress(
-        &mut self,
-        observed_at_ms: i64,
-        diagnostics: &TradeReservoirDiagnosticsV1,
-        execution_grade: bool,
-    ) {
-        let required_trades = self
-            .config
-            .crowd_entry_forecast
-            .monte_carlo_min_recent_trades;
-        let progress = warmup_progress(
-            diagnostics.retained_trade_count,
-            diagnostics.residual_count,
-            diagnostics.aggressive_buy_count,
-            diagnostics.aggressive_sell_count,
-            diagnostics.history_span_ms,
-            execution_grade,
-            required_trades,
-        );
-        if let Some(progress) = self.warmup_log_gate.observe(observed_at_ms, progress) {
-            println!("{}", format_monte_carlo_warmup_line(&progress));
+    fn emit_monte_carlo_heartbeat(&mut self, observed_at_ms: i64) {
+        if self
+            .heartbeat_log_gate
+            .should_run(observed_at_ms, MONTE_CARLO_HEARTBEAT_INTERVAL_MS)
+        {
+            println!(
+                "{}",
+                format_monte_carlo_heartbeat_line(&monte_carlo_heartbeat_display(
+                    self.probability_controller.lifecycle().state(),
+                ))
+            );
         }
     }
 
@@ -973,10 +867,37 @@ impl RuntimeState {
         snapshot: &LiquidityApiSnapshotV1,
     ) -> anyhow::Result<()> {
         let observation = path_display_observation(snapshot);
-        for event in self.path_display.observe(contract_id, observation)? {
-            println!("{}", format_crowd_path_event(&event));
-        }
+        let _ = self.path_display.observe(contract_id, observation)?;
         Ok(())
+    }
+}
+
+fn monte_carlo_heartbeat_display(state: &LifecycleStateV1) -> MonteCarloHeartbeatDisplayV1 {
+    let (probabilities, status) = match state {
+        LifecycleStateV1::Candidate(candidate) => (
+            Some(&candidate.latest),
+            MonteCarloHeartbeatStatusV1::Observing,
+        ),
+        LifecycleStateV1::ConflictReview(review) => (
+            Some(&review.candidate.latest),
+            MonteCarloHeartbeatStatusV1::Observing,
+        ),
+        LifecycleStateV1::DataHold(held) => (
+            Some(&held.candidate.latest),
+            MonteCarloHeartbeatStatusV1::Observing,
+        ),
+        LifecycleStateV1::FormalFrozen(signal) => (
+            Some(&signal.probabilities),
+            MonteCarloHeartbeatStatusV1::FrozenAwaitingSettlement,
+        ),
+        LifecycleStateV1::Idle | LifecycleStateV1::Cancelled(_) | LifecycleStateV1::Settled(_) => {
+            (None, MonteCarloHeartbeatStatusV1::WarmingUp)
+        }
+    };
+    MonteCarloHeartbeatDisplayV1 {
+        p_up: probabilities.map(|value| value.p_up),
+        p_down: probabilities.map(|value| value.p_down),
+        status,
     }
 }
 
@@ -1283,27 +1204,6 @@ fn observe_availability(unavailable: &mut bool, available: bool) -> Availability
 
 fn observe_stream_cycle(unavailable: &mut bool, received_event: bool) -> AvailabilityTransition {
     observe_availability(unavailable, received_event)
-}
-
-fn warmup_progress(
-    trade_count: usize,
-    residual_count: usize,
-    aggressive_buy_count: usize,
-    aggressive_sell_count: usize,
-    history_span_ms: i64,
-    execution_grade: bool,
-    required_trade_count: usize,
-) -> MonteCarloWarmupDisplayV1 {
-    MonteCarloWarmupDisplayV1 {
-        trade_count,
-        required_trade_count,
-        residual_count,
-        required_residual_count: required_trade_count.saturating_sub(1),
-        aggressive_buy_count,
-        aggressive_sell_count,
-        history_span_ms,
-        execution_grade,
-    }
 }
 
 fn probability_observation_identity(
@@ -1688,14 +1588,14 @@ mod tests {
 
     use super::{
         ActiveCrowdContractState, ActiveCrowdContractV1, AvailabilityTransition,
-        CrowdEntryMarketReadiness, EvaluationGate, ProbabilityRuntimeJournals, WarmupLogGate,
+        CrowdEntryMarketReadiness, EvaluationGate, ProbabilityRuntimeJournals,
         accumulate_snapshot_trades, acknowledged_restored_result, commit_candidate_snapshot,
         crowd_path_context, directional_probability_primary, handoff_due_probability_signal,
-        observe_availability, observe_stream_cycle, path_display_registration,
-        probability_observation_identity, probability_runtime_config,
+        monte_carlo_heartbeat_display, observe_availability, observe_stream_cycle,
+        path_display_registration, probability_observation_identity, probability_runtime_config,
         record_acknowledged_probability_settlement, replace_latest_event,
         restore_pending_path_tracking, restored_formal_contract_ids, restored_path_contract,
-        signal_relative_price_geometry, update_open_interest_history, warmup_progress,
+        signal_relative_price_geometry, update_open_interest_history,
     };
 
     #[test]
@@ -1718,6 +1618,33 @@ mod tests {
         assert!(gate.should_run(6_000, 5_000));
         assert!(!gate.should_run(6_001, 5_000));
         assert!(gate.should_run(500, 5_000));
+    }
+
+    #[test]
+    fn monte_carlo_heartbeat_gate_emits_at_thirty_second_intervals() {
+        let mut gate = EvaluationGate::default();
+
+        assert!(gate.should_run(1_000, 30_000));
+        assert!(!gate.should_run(30_999, 30_000));
+        assert!(gate.should_run(31_000, 30_000));
+    }
+
+    #[test]
+    fn frozen_lifecycle_heartbeat_uses_frozen_probabilities() {
+        let state = LifecycleStateV1::FormalFrozen(frozen_signal_with_identity(
+            1_500_000,
+            2_100_000,
+            "1500000:high_volume_node:11051:5000:1500000",
+        ));
+
+        let display = monte_carlo_heartbeat_display(&state);
+
+        assert_eq!(display.p_up, Some(0.59));
+        assert_eq!(display.p_down, Some(0.41));
+        assert_eq!(
+            display.status,
+            crate::crowd_entry::display::MonteCarloHeartbeatStatusV1::FrozenAwaitingSettlement
+        );
     }
 
     #[test]
@@ -2365,33 +2292,6 @@ mod tests {
             observe_stream_cycle(&mut unavailable, true),
             AvailabilityTransition::Recovered
         );
-    }
-
-    #[test]
-    fn warmup_log_gate_emits_first_concrete_progress_then_throttles_changes() {
-        let mut gate = WarmupLogGate::default();
-        let progress = warmup_progress(14, 13, 8, 6, 7_400, true, 20);
-
-        assert_eq!(gate.observe(1_000, progress), Some(progress));
-        assert_eq!(gate.observe(4_000, progress), None);
-        assert_eq!(gate.observe(7_000, progress), None);
-
-        let changed = warmup_progress(16, 15, 9, 7, 9_000, true, 20);
-        assert_eq!(gate.observe(7_001, changed), Some(changed));
-        assert_eq!(gate.observe(8_000, changed), None);
-
-        gate.clear();
-        assert_eq!(gate.observe(8_001, changed), Some(changed));
-    }
-
-    #[test]
-    fn warmup_progress_is_not_driven_by_alternating_blocker_names() {
-        let mut gate = WarmupLogGate::default();
-        let progress = warmup_progress(14, 13, 8, 6, 7_400, true, 20);
-
-        assert_eq!(gate.observe(1_000, progress), Some(progress));
-        assert_eq!(gate.observe(2_000, progress), None);
-        assert_eq!(gate.observe(3_000, progress), None);
     }
 
     #[test]
