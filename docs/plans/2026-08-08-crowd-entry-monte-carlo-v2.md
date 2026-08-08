@@ -27,7 +27,7 @@ Expected: failure because residuals are still computed per trade.
 
 **Step 3: Implement the minimal code**
 
-Create a five-second close series from sorted valid trades and calculate log returns between consecutive bucket closes. Keep trade records unchanged for empirical size marks.
+Create a five-second close series from sorted valid trades and calculate log returns between consecutive bucket closes. Keep trade records unchanged for empirical size marks and require at least six five-second returns independently of the twenty-trade minimum.
 
 **Step 4: Run test to verify it passes**
 

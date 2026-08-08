@@ -21,7 +21,7 @@ Introduce `crowd_entry_order_flow_mc.v2` in place for new simulations. Keep v1 C
 
 Aggregate recent trades into non-overlapping five-second price buckets. Calculate one log return per completed five-second interval, then center those interval returns before resampling. The simulation step remains five seconds, so one sampled residual and one simulated step use the same unit.
 
-If fewer than the configured minimum number of usable five-second returns exist, the estimate is not ready. Trade-count readiness remains necessary for empirical buy/sell marks but no longer substitutes for time coverage.
+Require at least six usable five-second returns, representing about thirty seconds of time coverage. The existing twenty-trade minimum remains necessary for empirical buy/sell marks but no longer substitutes for time coverage. This threshold is deliberately separate because a roughly sixty-second reservoir cannot contain twenty non-overlapping five-second returns.
 
 ### Signed price response
 
