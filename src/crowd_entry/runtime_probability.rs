@@ -71,6 +71,7 @@ pub struct ProbabilityRuntimeController {
     lifecycle: SignalLifecycleEngine,
     opposite_detector: OppositeEpisodeDetector,
     candidate_snapshot: Option<CandidateSimulationSnapshotV1>,
+    candidate_snapshot_needs_rehydration: bool,
 }
 
 impl ProbabilityRuntimeController {
@@ -80,6 +81,7 @@ impl ProbabilityRuntimeController {
             opposite_detector: OppositeEpisodeDetector::new(config.opposite_episode)?,
             config,
             candidate_snapshot: None,
+            candidate_snapshot_needs_rehydration: false,
         })
     }
 
@@ -87,11 +89,18 @@ impl ProbabilityRuntimeController {
         config: ProbabilityRuntimeConfigV1,
         state: LifecycleStateV1,
     ) -> anyhow::Result<Self> {
+        let candidate_snapshot_needs_rehydration = matches!(
+            &state,
+            LifecycleStateV1::Candidate(_)
+                | LifecycleStateV1::DataHold(_)
+                | LifecycleStateV1::FormalFrozen(_)
+        );
         Ok(Self {
             lifecycle: SignalLifecycleEngine::from_state(config.lifecycle, state)?,
             opposite_detector: OppositeEpisodeDetector::new(config.opposite_episode)?,
             config,
             candidate_snapshot: None,
+            candidate_snapshot_needs_rehydration,
         })
     }
 
@@ -105,6 +114,7 @@ impl ProbabilityRuntimeController {
     ) -> anyhow::Result<RuntimeProbabilityUpdate> {
         let update = self.lifecycle.settle(settlement_id)?;
         self.candidate_snapshot = None;
+        self.candidate_snapshot_needs_rehydration = false;
         Ok(RuntimeProbabilityUpdate::Lifecycle(update))
     }
 
@@ -114,6 +124,7 @@ impl ProbabilityRuntimeController {
     ) -> anyhow::Result<RuntimeProbabilityUpdate> {
         let update = self.lifecycle.handoff_to_settlement(observed_at_ms)?;
         self.candidate_snapshot = None;
+        self.candidate_snapshot_needs_rehydration = false;
         Ok(RuntimeProbabilityUpdate::Lifecycle(update))
     }
 
@@ -160,6 +171,16 @@ impl ProbabilityRuntimeController {
             structure_valid: input.structure_valid,
             opposite_event_id: None,
         };
+
+        if self.candidate_snapshot_needs_rehydration {
+            self.candidate_snapshot = Some(CandidateSimulationSnapshotV1 {
+                input: input.monte_carlo_input.clone(),
+                path_context: input.path_context,
+                observation,
+            });
+            self.candidate_snapshot_needs_rehydration = false;
+            return Ok(RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::None));
+        }
 
         if let Some((episode_id, original_direction, previous_probabilities)) =
             self.opposite_reference()
@@ -234,6 +255,7 @@ impl ProbabilityRuntimeController {
             LifecycleUpdate::CandidateCreated(candidate)
             | LifecycleUpdate::CandidateUpdated(candidate) => {
                 self.candidate_snapshot = Some(snapshot(candidate, input));
+                self.candidate_snapshot_needs_rehydration = false;
             }
             LifecycleUpdate::FormalReleased(_) => {
                 self.candidate_snapshot = Some(CandidateSimulationSnapshotV1 {
@@ -243,10 +265,14 @@ impl ProbabilityRuntimeController {
                         unreachable!("formal release requires a ready probability observation")
                     }),
                 });
+                self.candidate_snapshot_needs_rehydration = false;
             }
             LifecycleUpdate::CandidateCancelled { .. }
             | LifecycleUpdate::SettlementHandedOff(_)
-            | LifecycleUpdate::Settled(_) => self.candidate_snapshot = None,
+            | LifecycleUpdate::Settled(_) => {
+                self.candidate_snapshot = None;
+                self.candidate_snapshot_needs_rehydration = false;
+            }
             LifecycleUpdate::None
             | LifecycleUpdate::ConflictReviewRequested(_)
             | LifecycleUpdate::DataHeld
@@ -370,7 +396,7 @@ mod tests {
             MonteCarloInputObservationV1, MonteCarloTradeV1, build_monte_carlo_input,
         },
         path_monte_carlo::CrowdPathContextV1,
-        signal_lifecycle::{LifecycleUpdate, SignalLifecycleConfigV1},
+        signal_lifecycle::{LifecycleStateV1, LifecycleUpdate, SignalLifecycleConfigV1},
     };
 
     #[test]
@@ -444,6 +470,46 @@ mod tests {
             restored.lifecycle().formal_signal(),
             controller.lifecycle().formal_signal()
         );
+    }
+
+    #[test]
+    fn restored_candidate_rehydrates_before_running_conflict_review() {
+        let mut controller = ProbabilityRuntimeController::new(config()).unwrap();
+        let mut initial = estimate(0.64, 0.24, 0.12, 0.53);
+        initial.p_up_ci_low = Some(0.50);
+        initial.p_up_ci_high = Some(0.56);
+        initial.p_up_conservative = Some(0.50);
+        initial.p_down_conservative = Some(0.44);
+        initial.p_up_batch_agreement = Some(0.60);
+        initial.p_down_batch_agreement = Some(0.40);
+        controller.observe(runtime_input(61_000, initial)).unwrap();
+        let LifecycleStateV1::Candidate(_) = controller.lifecycle().state() else {
+            panic!("expected candidate before restart");
+        };
+
+        let mut restored = ProbabilityRuntimeController::from_state(
+            config(),
+            controller.lifecycle().state().clone(),
+        )
+        .unwrap();
+        let mut first = runtime_input(62_000, estimate(0.34, 0.56, 0.10, 0.47));
+        first.raw_opposite_evidence.aggressive_flow_reversed = true;
+        first.raw_opposite_evidence.cvd_reversed_or_collapsed = true;
+
+        let rehydrated = restored.observe(first).unwrap();
+
+        assert!(matches!(
+            rehydrated,
+            RuntimeProbabilityUpdate::Lifecycle(LifecycleUpdate::None)
+        ));
+        let mut second = runtime_input(63_000, estimate(0.18, 0.72, 0.10, 0.41));
+        second.raw_opposite_evidence.aggressive_flow_reversed = true;
+        second.raw_opposite_evidence.cvd_reversed_or_collapsed = true;
+
+        assert!(matches!(
+            restored.observe(second).unwrap(),
+            RuntimeProbabilityUpdate::PairedReview { .. }
+        ));
     }
 
     #[test]

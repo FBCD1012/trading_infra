@@ -58,8 +58,12 @@ use crate::{
         trade_reservoir::{TradeReservoir, TradeReservoirDiagnosticsV1, TradeReservoirSnapshotV1},
         zones::plan_zones,
     },
-    liquidity::service::{
-        AggTradeSnapshot, LiquidityApiEventPayloadV1, LiquidityApiEventV1, LiquidityApiSnapshotV1,
+    liquidity::{
+        domain::types::OrderBookStatus,
+        service::{
+            AggTradeSnapshot, LiquidityApiEventPayloadV1, LiquidityApiEventV1,
+            LiquidityApiSnapshotV1,
+        },
     },
     open_interest::OpenInterestSnapshotV1,
     settlement::{SettlementId, SettlementTrade},
@@ -165,6 +169,62 @@ enum AvailabilityTransition {
     Unchanged,
     Degraded,
     Recovered,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CrowdEntryMarketReadiness {
+    composite_execution_grade: bool,
+    orderbook_status: OrderBookStatus,
+    orderbook_summary_available: bool,
+    orderbook_age_ms: Option<i64>,
+    depth_total_latency_ms: Option<i64>,
+    snapshot_age_ms: i64,
+    current_price: f64,
+}
+
+impl CrowdEntryMarketReadiness {
+    fn from_snapshot(snapshot: &LiquidityApiSnapshotV1, observed_at_ms: i64) -> Self {
+        Self {
+            composite_execution_grade: snapshot.snapshot.is_execution_grade,
+            orderbook_status: snapshot.snapshot.orderbook_status,
+            orderbook_summary_available: snapshot
+                .snapshot
+                .liquidity_map
+                .orderbook_summary
+                .is_some(),
+            orderbook_age_ms: snapshot.snapshot.latency.max_orderbook_age_ms,
+            depth_total_latency_ms: snapshot
+                .snapshot
+                .latency
+                .depth
+                .as_ref()
+                .and_then(|depth| depth.total_latency_ms),
+            snapshot_age_ms: observed_at_ms
+                .saturating_sub(snapshot.generated_at.timestamp_millis())
+                .max(0),
+            current_price: snapshot.snapshot.liquidity_map.current_price,
+        }
+    }
+
+    fn is_ready(
+        self,
+        max_signal_latency_ms: i64,
+        max_orderbook_age_ms: i64,
+        max_snapshot_age_ms: i64,
+    ) -> bool {
+        let valid_snapshot = self.snapshot_age_ms <= max_snapshot_age_ms
+            && self.current_price.is_finite()
+            && self.current_price > 0.0;
+        let independently_ready_orderbook = self.orderbook_status == OrderBookStatus::Ready
+            && self.orderbook_summary_available
+            && self
+                .orderbook_age_ms
+                .is_some_and(|age| age <= max_orderbook_age_ms)
+            && self
+                .depth_total_latency_ms
+                .is_some_and(|latency| latency <= max_signal_latency_ms);
+        valid_snapshot && (self.composite_execution_grade || independently_ready_orderbook)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -483,14 +543,19 @@ impl RuntimeState {
         )?;
         self.active_contract.release_if_due(lifecycle_clock_ms);
 
-        let execution_grade = snapshot.snapshot.is_execution_grade;
+        let market_data_ready = CrowdEntryMarketReadiness::from_snapshot(&snapshot, observed_at_ms)
+            .is_ready(
+                self.config.liquidity.max_signal_latency_ms,
+                self.config.liquidity.max_orderbook_age_ms,
+                self.config.crowd_entry_forecast.max_snapshot_age_ms,
+            );
         let signal_ts_ms = snapshot.generated_at.timestamp_millis();
         let horizon = self.active_contract.horizon_for_signal(signal_ts_ms)?;
         let contract_start_ms = horizon.signal_ts_ms;
         let target_ts_ms = horizon.target_ts_ms;
         let window_is_frozen = self.recorder.contains_window(contract_start_ms)
             || self.contracts.get(contract_start_ms).is_some();
-        if !execution_grade {
+        if !market_data_ready {
             if !window_is_frozen {
                 self.emit_warmup_progress(observed_at_ms, &reservoir_snapshot.diagnostics, false);
             }
@@ -1540,20 +1605,21 @@ mod tests {
             },
             trade_reservoir::TradeReservoir,
         },
-        liquidity::domain::types::DepthPressure,
+        liquidity::domain::types::{DepthPressure, OrderBookStatus},
         liquidity::service::AggTradeSnapshot,
         settlement::{SettlementEvidence, SettlementId, SettlementTrade},
     };
 
     use super::{
         ActiveCrowdContractState, ActiveCrowdContractV1, AvailabilityTransition,
-        ProbabilityRuntimeJournals, WarmupLogGate, accumulate_snapshot_trades,
-        acknowledged_restored_result, commit_candidate_snapshot, crowd_path_context,
-        directional_probability_primary, handoff_due_probability_signal, observe_availability,
-        observe_stream_cycle, path_display_registration, probability_observation_identity,
-        probability_runtime_config, record_acknowledged_probability_settlement,
-        restore_pending_path_tracking, restored_formal_contract_ids, restored_path_contract,
-        signal_relative_price_geometry, update_open_interest_history, warmup_progress,
+        CrowdEntryMarketReadiness, ProbabilityRuntimeJournals, WarmupLogGate,
+        accumulate_snapshot_trades, acknowledged_restored_result, commit_candidate_snapshot,
+        crowd_path_context, directional_probability_primary, handoff_due_probability_signal,
+        observe_availability, observe_stream_cycle, path_display_registration,
+        probability_observation_identity, probability_runtime_config,
+        record_acknowledged_probability_settlement, restore_pending_path_tracking,
+        restored_formal_contract_ids, restored_path_contract, signal_relative_price_geometry,
+        update_open_interest_history, warmup_progress,
     };
 
     #[test]
@@ -2002,6 +2068,50 @@ mod tests {
         assert_eq!(resumed.diagnostics.retained_trade_count, 24);
         assert_eq!(resumed.diagnostics.aggressive_buy_count, 12);
         assert_eq!(resumed.diagnostics.aggressive_sell_count, 12);
+    }
+
+    #[test]
+    fn fresh_orderbook_is_ready_when_quiet_trades_lower_composite_grade() {
+        let ready = CrowdEntryMarketReadiness {
+            composite_execution_grade: false,
+            orderbook_status: OrderBookStatus::Ready,
+            orderbook_summary_available: true,
+            orderbook_age_ms: Some(100),
+            depth_total_latency_ms: Some(120),
+            snapshot_age_ms: 80,
+            current_price: 100_000.0,
+        };
+
+        assert!(ready.is_ready(2_000, 5_000, 2_000));
+
+        let rejected = [
+            CrowdEntryMarketReadiness {
+                composite_execution_grade: false,
+                orderbook_status: OrderBookStatus::Stale,
+                ..ready
+            },
+            CrowdEntryMarketReadiness {
+                orderbook_summary_available: false,
+                ..ready
+            },
+            CrowdEntryMarketReadiness {
+                orderbook_age_ms: Some(5_001),
+                ..ready
+            },
+            CrowdEntryMarketReadiness {
+                depth_total_latency_ms: Some(2_001),
+                ..ready
+            },
+            CrowdEntryMarketReadiness {
+                snapshot_age_ms: 2_001,
+                ..ready
+            },
+        ];
+        assert!(
+            rejected
+                .into_iter()
+                .all(|input| !input.is_ready(2_000, 5_000, 2_000))
+        );
     }
 
     fn candidate(center: f64) -> ContractCandidate {
