@@ -1,6 +1,7 @@
 use trading_system::research::{
     cross_market_fusion_training::{
-        persist_cross_market_model_suite, train_cross_market_model_suite,
+        cross_market_model_suite_readiness, persist_cross_market_model_suite,
+        train_cross_market_model_suite,
     },
     poly_two_leg_report::PolyTwoLegReportRow,
 };
@@ -68,6 +69,47 @@ fn suite_rejects_rows_without_raw_replay_features() {
         error
             .to_string()
             .contains("missing complete raw phase, probability, volatility, or z_to_strike")
+    );
+}
+
+#[test]
+fn suite_ignores_settled_events_that_lack_complete_raw_replay_features() {
+    let mut input = rows();
+    let mut incomplete = rows();
+    for row in &mut incomplete {
+        row.event_cluster_id = format!("incomplete-{}", row.event_cluster_id);
+        row.sample_time_ms -= 20_000_000;
+        row.target_markout_ms -= 20_000_000;
+        row.z_to_strike = None;
+    }
+    incomplete.extend(input);
+    input = incomplete;
+
+    let suite = train_cross_market_model_suite(&input, 0.70)
+        .expect("incomplete legacy events must not poison eligible training events");
+
+    assert_eq!(suite.markov_training_events, 8);
+    assert_eq!(suite.fusion_training_events, 3);
+}
+
+#[test]
+fn readiness_reports_missing_binance_fair_events_without_training() {
+    let mut input = rows();
+    for row in &mut input {
+        row.binance_ready = false;
+        row.binance_fair_up_probability = None;
+        row.binance_model_version.clear();
+    }
+
+    let readiness = cross_market_model_suite_readiness(&input, 0.70)
+        .expect("readiness inspection must not require model training");
+
+    assert!(readiness.raw_complete_events >= 4);
+    assert_eq!(readiness.fusion_complete_events, 0);
+    assert!(
+        readiness
+            .blockers
+            .contains(&"binance_fair_training_events_missing".to_string())
     );
 }
 

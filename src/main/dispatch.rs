@@ -370,7 +370,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 observations.len() == rows.len(),
                 "fusion window contains an unsupported sample phase"
             );
-            let versions = cross_market_fusion_state::FusionVersionBinding {
+            let mut versions = cross_market_fusion_state::FusionVersionBinding {
                 markov_model_version: single_channel_version(&rows, |row| {
                     &row.markov_model_version
                 }),
@@ -391,9 +391,12 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             let mut state = cross_market_fusion_state::load_fusion_state(&state_path)?;
             let dataset = match dataset {
                 FusionDatasetArg::Auto => {
-                    if state.stage
-                        == cross_market_fusion_state::FusionGovernanceStage::CollectingCalibration
-                    {
+                    if matches!(
+                        state.stage,
+                        cross_market_fusion_state::FusionGovernanceStage::CollectingCalibration
+                            | cross_market_fusion_state::FusionGovernanceStage::MarkovFrozen
+                            | cross_market_fusion_state::FusionGovernanceStage::FusionTraining
+                    ) {
                         cross_market_fusion_state::FusionDataset::Calibration
                     } else {
                         cross_market_fusion_state::FusionDataset::FutureValidation
@@ -406,6 +409,13 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                     cross_market_fusion_state::FusionDataset::FutureValidation
                 }
             };
+            if dataset == cross_market_fusion_state::FusionDataset::Calibration
+                && let Some(binding) = &state.version_binding
+            {
+                versions.markov_model_version = binding.markov_model_version.clone();
+                versions.binance_model_version = binding.binance_model_version.clone();
+                versions.fusion_model_version = binding.fusion_model_version.clone();
+            }
             let mut calibration_ids = state
                 .calibration_events
                 .keys()
@@ -525,32 +535,49 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                     .filter(|row| state.calibration_events.contains_key(&row.event_cluster_id))
                     .cloned()
                     .collect::<Vec<_>>();
-                let suite = cross_market_fusion_training::train_cross_market_model_suite(
+                let readiness = cross_market_fusion_training::cross_market_model_suite_readiness(
                     &calibration_rows,
                     0.70,
                 )?;
-                cross_market_fusion_training::persist_cross_market_model_suite(
-                    &suite,
-                    Path::new(&config.poly_two_leg_research.markov_model_path),
-                    Path::new(&config.poly_two_leg_research.fusion_model_path),
-                )?;
-                let binance_model_version =
-                    single_channel_version(&calibration_rows, |row| &row.binance_model_version);
-                anyhow::ensure!(
-                    binance_model_version != "unavailable"
-                        && !binance_model_version.starts_with("mixed:"),
-                    "calibration rows do not bind one frozen Binance fair model"
-                );
-                report = cross_market_fusion_state::activate_frozen_fusion_models(
-                    &mut state,
-                    suite.markov.model_version.clone(),
-                    binance_model_version,
-                    suite.fusion.model_version.clone(),
-                )?;
-                println!(
-                    "[融合训练] Markov事件={} | Fusion事件={} | models=Research-only",
-                    suite.markov_training_events, suite.fusion_training_events
-                );
+                if !readiness.blockers.is_empty() {
+                    println!(
+                        "[融合训练][等待] Markov原始事件={} | Fusion完整事件={} | blockers={}",
+                        readiness.raw_complete_events,
+                        readiness.fusion_complete_events,
+                        readiness.blockers.join(";")
+                    );
+                    report = cross_market_fusion_state::wait_for_fusion_training_inputs(
+                        &mut state,
+                        readiness.blockers,
+                    )?;
+                } else {
+                    let suite = cross_market_fusion_training::train_cross_market_model_suite(
+                        &calibration_rows,
+                        0.70,
+                    )?;
+                    cross_market_fusion_training::persist_cross_market_model_suite(
+                        &suite,
+                        Path::new(&config.poly_two_leg_research.markov_model_path),
+                        Path::new(&config.poly_two_leg_research.fusion_model_path),
+                    )?;
+                    let binance_model_version =
+                        single_channel_version(&calibration_rows, |row| &row.binance_model_version);
+                    anyhow::ensure!(
+                        binance_model_version != "unavailable"
+                            && !binance_model_version.starts_with("mixed:"),
+                        "calibration rows do not bind one frozen Binance fair model"
+                    );
+                    report = cross_market_fusion_state::activate_frozen_fusion_models(
+                        &mut state,
+                        suite.markov.model_version.clone(),
+                        binance_model_version,
+                        suite.fusion.model_version.clone(),
+                    )?;
+                    println!(
+                        "[融合训练] Markov事件={} | Fusion事件={} | models=Research-only",
+                        suite.markov_training_events, suite.fusion_training_events
+                    );
+                }
             }
             cross_market_fusion_state::persist_fusion_state_atomic(&state_path, &state)?;
             if let Some(output_json) = output_json {

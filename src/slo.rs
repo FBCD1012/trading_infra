@@ -27,13 +27,17 @@ pub struct FeedObservation {
 pub fn load_feed_observations_jsonl(path: &Path) -> anyhow::Result<Vec<FeedObservation>> {
     let raw = fs::read_to_string(path)
         .with_context(|| format!("failed to read feed slo observations {}", path.display()))?;
-    raw.lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            serde_json::from_str::<FeedObservation>(line)
-                .with_context(|| format!("failed to parse feed slo observation line: {line}"))
-        })
-        .collect()
+    let mut observations = Vec::new();
+    for line in raw.lines().filter(|line| !line.trim().is_empty()) {
+        for observation in serde_json::Deserializer::from_str(line).into_iter::<FeedObservation>() {
+            observations.push(
+                observation.with_context(|| {
+                    format!("failed to parse feed slo observation line: {line}")
+                })?,
+            );
+        }
+    }
+    Ok(observations)
 }
 
 impl FeedObservation {

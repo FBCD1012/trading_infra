@@ -803,17 +803,6 @@ run_report_job() {
     core_failed=1
   fi
 
-  alpha_output_json="${ALPHA_REPORT_TEMPLATE//\{window_start\}/$window_start_epoch}"
-  alpha_output_json="${alpha_output_json//\{window_end\}/$window_end_epoch}"
-  if write_alpha_context_edge_report "$alpha_output_json" "$finalized_at_epoch"; then
-    if [[ -f "${alpha_output_json}.gz" ]]; then
-      echo "[alpha-edge][done] wrote ${alpha_output_json}.gz"
-    fi
-  else
-    echo "[alpha-edge][warn] report/storage failure; watcher continues" >&2
-    core_failed=1
-  fi
-
   if [[ "$TEN_MINUTE_CANDIDATE_ENABLED" == "true" || "$TEN_MINUTE_CANDIDATE_ENABLED" == "1" ]]; then
     candidate_output_json="${TEN_MINUTE_CANDIDATE_OUTPUT_DIR}/${TEN_MINUTE_CANDIDATE_REPORT_PREFIX}${window_start_epoch}_${window_end_epoch}.json"
     if write_ten_minute_candidate_report "$candidate_output_json" "$finalized_at_epoch"; then

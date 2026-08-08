@@ -281,6 +281,21 @@ pub fn activate_frozen_fusion_models(
     Ok(report(state))
 }
 
+pub fn wait_for_fusion_training_inputs(
+    state: &mut CrossMarketFusionState,
+    blockers: Vec<String>,
+) -> anyhow::Result<FusionGovernanceReport> {
+    ensure!(
+        !blockers.is_empty(),
+        "fusion training waiting state requires at least one blocker"
+    );
+    state.stage = FusionGovernanceStage::FusionTraining;
+    state.blockers = blockers;
+    state.paper_eligible = false;
+    state.live_eligible = false;
+    Ok(report(state))
+}
+
 pub fn load_fusion_state(path: &Path) -> anyhow::Result<CrossMarketFusionState> {
     if !path.exists() {
         return Ok(CrossMarketFusionState::default());

@@ -371,6 +371,31 @@ fn slo_observations_load_from_jsonl_for_daily_reports() {
 }
 
 #[test]
+fn slo_observations_recover_adjacent_complete_json_values() {
+    let path = std::env::temp_dir().join(format!(
+        "slo_adjacent_observations_{}_{}.jsonl",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    std::fs::write(
+        &path,
+        concat!(
+            "{\"latency_ms\":18,\"disconnected\":false,\"dropped_events\":0}",
+            "{\"latency_ms\":25,\"disconnected\":false,\"dropped_events\":0}\n"
+        ),
+    )
+    .expect("write adjacent slo json values");
+
+    let observations = load_feed_observations_jsonl(&path).expect("recover adjacent slo values");
+
+    assert_eq!(
+        observations,
+        vec![FeedObservation::ok(18), FeedObservation::ok(25)]
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn risk_report_format_groups_by_alpha_rule() {
     let outcomes = vec![
         StrategyOutcome::new("R2S-HQ", 0.8, 0.0, 0.0),

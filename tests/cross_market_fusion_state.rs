@@ -7,7 +7,7 @@ use trading_system::{
         CrossMarketFusionState, FusionDataset, FusionGovernanceObservation, FusionGovernanceStage,
         FusionValidationEvidence, FusionVersionBinding, FusionWindowUpdate,
         acquire_fusion_state_lock, apply_fusion_window, fusion_state_hash, load_fusion_state,
-        persist_fusion_state_atomic,
+        persist_fusion_state_atomic, wait_for_fusion_training_inputs,
     },
 };
 
@@ -158,6 +158,25 @@ fn calibration_requires_event_time_and_all_utc_sessions() {
     assert_eq!(report.stage, FusionGovernanceStage::MarkovFrozen);
     assert!(report.blockers.is_empty());
     assert_eq!(state.calibration_events.len(), 4);
+}
+
+#[test]
+fn missing_model_inputs_are_persisted_as_fusion_training_blockers() {
+    let mut state = CrossMarketFusionState::default();
+
+    let report = wait_for_fusion_training_inputs(
+        &mut state,
+        vec!["binance_fair_training_events_missing".to_string()],
+    )
+    .expect("missing training inputs are a waiting state, not a pipeline failure");
+
+    assert_eq!(report.stage, FusionGovernanceStage::FusionTraining);
+    assert_eq!(
+        report.blockers,
+        vec!["binance_fair_training_events_missing".to_string()]
+    );
+    assert!(!report.paper_eligible);
+    assert!(!report.live_eligible);
 }
 
 #[test]

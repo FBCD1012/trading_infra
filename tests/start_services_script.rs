@@ -1186,6 +1186,13 @@ fn microstructure_edge_watcher_finalizes_alpha_from_the_settled_window_job() {
     let alpha_call = report_job
         .find("write_alpha_context_edge_report")
         .expect("settled report job must finalize Alpha");
+    assert_eq!(
+        report_job
+            .matches("write_alpha_context_edge_report")
+            .count(),
+        1,
+        "each settled window must finalize Alpha exactly once"
+    );
     let asof_call = report_job
         .find("launch_asof_report_if_idle")
         .expect("existing as-of report remains in the shared job");
