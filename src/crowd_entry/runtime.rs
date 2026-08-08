@@ -592,9 +592,11 @@ impl RuntimeState {
                 {
                     return Ok(None);
                 }
-                let mut probability_primary = primary.clone();
-                probability_primary
-                    .apply_probabilities(CrowdProbabilitiesV1::from_monte_carlo(&base_estimate)?)?;
+                let Some(probability_primary) =
+                    directional_probability_primary(primary, &base_estimate)?
+                else {
+                    return Ok(None);
+                };
                 let path_context = crowd_path_context(&probability_primary, &structural_zones)?;
                 let estimate =
                     simulate_order_flow_with_path(&input, monte_carlo_config, &path_context)?;
@@ -1018,6 +1020,19 @@ fn signal_relative_price_geometry(
 ) -> (f64, f64) {
     let signal_price = primary.draft.entry_price;
     (signal_price, signal_price)
+}
+
+fn directional_probability_primary(
+    primary: &ContractCandidate,
+    estimate: &MonteCarloEstimateV1,
+) -> anyhow::Result<Option<ContractCandidate>> {
+    let probabilities = CrowdProbabilitiesV1::from_monte_carlo(estimate)?;
+    if probabilities.leading_direction().is_none() {
+        return Ok(None);
+    }
+    let mut probability_primary = primary.clone();
+    probability_primary.apply_probabilities(probabilities)?;
+    Ok(Some(probability_primary))
 }
 
 fn accumulate_snapshot_trades(
@@ -1534,11 +1549,11 @@ mod tests {
         ActiveCrowdContractState, ActiveCrowdContractV1, AvailabilityTransition,
         ProbabilityRuntimeJournals, WarmupLogGate, accumulate_snapshot_trades,
         acknowledged_restored_result, commit_candidate_snapshot, crowd_path_context,
-        handoff_due_probability_signal, observe_availability, observe_stream_cycle,
-        path_display_registration, probability_observation_identity, probability_runtime_config,
-        record_acknowledged_probability_settlement, restore_pending_path_tracking,
-        restored_formal_contract_ids, restored_path_contract, signal_relative_price_geometry,
-        update_open_interest_history, warmup_progress,
+        directional_probability_primary, handoff_due_probability_signal, observe_availability,
+        observe_stream_cycle, path_display_registration, probability_observation_identity,
+        probability_runtime_config, record_acknowledged_probability_settlement,
+        restore_pending_path_tracking, restored_formal_contract_ids, restored_path_contract,
+        signal_relative_price_geometry, update_open_interest_history, warmup_progress,
     };
 
     #[test]
@@ -2048,6 +2063,32 @@ mod tests {
                 primary.draft.zone_id.as_str(),
                 primary.draft.signal_ts_ms
             )
+        );
+    }
+
+    #[test]
+    fn tied_base_crowd_probabilities_skip_directional_path_simulation() {
+        let primary = candidate(100_000.0);
+        let estimate = MonteCarloEstimateV1::ready(
+            7,
+            20_000,
+            100_000.0,
+            100_000.0,
+            0.40,
+            0.40,
+            0.20,
+            0.50,
+            0.50,
+            0.48,
+            0.52,
+            MonteCarloParameterSnapshotV1::default(),
+        )
+        .unwrap();
+
+        assert!(
+            directional_probability_primary(&primary, &estimate)
+                .unwrap()
+                .is_none()
         );
     }
 
