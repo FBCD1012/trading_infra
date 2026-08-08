@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 
-use crate::crowd_entry::monte_carlo_input::MonteCarloTradeV1;
+use crate::crowd_entry::monte_carlo_input::{MonteCarloTradeV1, five_second_returns_bps};
 
 pub const TRADE_RESERVOIR_RETENTION_MS: i64 = 60_000;
 pub const TRADE_RESERVOIR_CAPACITY: usize = 4_096;
@@ -130,7 +130,7 @@ impl TradeReservoir {
             observed_at_ms,
             diagnostics: TradeReservoirDiagnosticsV1 {
                 retained_trade_count: trades.len(),
-                residual_count: trades.len().saturating_sub(1),
+                residual_count: five_second_returns_bps(&trades).len(),
                 aggressive_buy_count,
                 aggressive_sell_count,
                 aggressive_buy_quantity,
@@ -221,7 +221,7 @@ mod tests {
             vec![1, 2, 3]
         );
         assert_eq!(snapshot.diagnostics.retained_trade_count, 3);
-        assert_eq!(snapshot.diagnostics.residual_count, 2);
+        assert_eq!(snapshot.diagnostics.residual_count, 1);
         assert_eq!(snapshot.diagnostics.aggressive_buy_count, 1);
         assert_eq!(snapshot.diagnostics.aggressive_sell_count, 2);
         assert_eq!(snapshot.diagnostics.aggressive_buy_quantity, 2.0);

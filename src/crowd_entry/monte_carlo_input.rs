@@ -151,7 +151,7 @@ pub fn build_monte_carlo_input(
     })
 }
 
-fn five_second_returns_bps(trades: &[MonteCarloTradeV1]) -> Vec<f64> {
+pub(crate) fn five_second_returns_bps(trades: &[MonteCarloTradeV1]) -> Vec<f64> {
     let mut closes = Vec::<(i64, f64)>::new();
     for trade in trades {
         let bucket = trade.ts_ms.div_euclid(RETURN_BUCKET_MS);

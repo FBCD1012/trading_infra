@@ -6,7 +6,11 @@ use crate::crowd_entry::path_monte_carlo::{
     CrowdPathContextV1, CrowdPathCounts, CrowdPathEstimateV1, CrowdPathTracker,
 };
 
-pub const MONTE_CARLO_VERSION: &str = "crowd_entry_order_flow_mc.v2";
+pub const MONTE_CARLO_VERSION: &str = "crowd_entry_order_flow_mc.v3";
+
+const RECENT_PRICE_DRIFT_CARRY: f64 = 0.25;
+const RECENT_PRICE_DRIFT_MAX_BPS_60S: f64 = 12.0;
+const RECENT_PRICE_DRIFT_DECAY_SECS: f64 = 60.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -59,6 +63,8 @@ pub struct MonteCarloParameterSnapshotV1 {
     pub resilience: f64,
     pub oi_persistence: f64,
     pub residual_volatility_bps: f64,
+    #[serde(default)]
+    pub recent_price_drift_bps_per_sec: f64,
 }
 
 impl Default for MonteCarloParameterSnapshotV1 {
@@ -75,6 +81,7 @@ impl Default for MonteCarloParameterSnapshotV1 {
             resilience: 0.0,
             oi_persistence: 1.0,
             residual_volatility_bps: 0.0,
+            recent_price_drift_bps_per_sec: 0.0,
         }
     }
 }
@@ -308,6 +315,7 @@ fn simulate_order_flow_internal(
         let resilience_uncertainty = 0.90 + 0.20 * rng.uniform();
         for step in 0..steps {
             let elapsed_ratio = step as f64 / steps as f64;
+            let elapsed_secs = step as f64 * step_secs;
             let burst_decay = (-3.0 * elapsed_ratio).exp();
             let buy_burst = 1.0 + (parameters.buy_burst - 1.0) * burst_decay;
             let sell_burst = 1.0 + (parameters.sell_burst - 1.0) * burst_decay;
@@ -340,10 +348,13 @@ fn simulate_order_flow_internal(
             let transient_impact_bps = impact_bps - permanent_impact_bps;
             let residual_bps =
                 residuals[rng.index(residuals.len())] * (0.75 + 0.50 * rng.uniform());
+            let recent_price_drift_bps = parameters.recent_price_drift_bps_per_sec
+                * step_secs
+                * (-elapsed_secs / RECENT_PRICE_DRIFT_DECAY_SECS).exp();
             let retention =
                 (0.55 + 0.35 * parameters.resilience * resilience_uncertainty).clamp(0.35, 0.95);
             impact_state_bps = impact_state_bps * retention + transient_impact_bps;
-            log_price += (residual_bps + permanent_impact_bps) / 10_000.0;
+            log_price += (residual_bps + permanent_impact_bps + recent_price_drift_bps) / 10_000.0;
             let current_path_price = (log_price + impact_state_bps / 10_000.0).exp();
             if let Some(tracker) = &mut path_tracker {
                 tracker.observe_step(previous_path_price, current_path_price, buy_qty, sell_qty);
@@ -495,6 +506,11 @@ fn estimate_parameters(input: &MonteCarloInputV1) -> MonteCarloParameterSnapshot
         .filter(|value| *value > 0.0)
         .map_or(1.0, |value| 1.0 + (value / 0.10).clamp(0.0, 1.0) * 0.15);
     let residual_volatility_bps = standard_deviation(&input.residual_returns_bps);
+    let recent_price_drift_bps_per_sec = input.price_change_60s_bps.unwrap_or(0.0).clamp(
+        -RECENT_PRICE_DRIFT_MAX_BPS_60S,
+        RECENT_PRICE_DRIFT_MAX_BPS_60S,
+    ) / 60.0
+        * RECENT_PRICE_DRIFT_CARRY;
     MonteCarloParameterSnapshotV1 {
         buy_rate_per_sec,
         sell_rate_per_sec,
@@ -507,6 +523,7 @@ fn estimate_parameters(input: &MonteCarloInputV1) -> MonteCarloParameterSnapshot
         resilience,
         oi_persistence,
         residual_volatility_bps,
+        recent_price_drift_bps_per_sec,
     }
 }
 
@@ -654,6 +671,7 @@ mod tests {
             resilience: 0.5,
             oi_persistence: 1.0,
             residual_volatility_bps: 1.0,
+            recent_price_drift_bps_per_sec: 0.0,
         }
     }
 
@@ -710,6 +728,43 @@ mod tests {
         .unwrap()
     }
 
+    fn live_scale_input(
+        price_change_bps: f64,
+    ) -> crate::crowd_entry::monte_carlo_input::MonteCarloInputV1 {
+        let trades = (0..40)
+            .map(|index| MonteCarloTradeV1 {
+                aggregate_trade_id: index,
+                ts_ms: 20_000 + index as i64 * 1_000,
+                price: 65_000.0 + ((index % 7) as f64 - 3.0) * 0.5,
+                quantity: 0.05 + (index % 3) as f64 * 0.02,
+                aggressive_buy: index % 2 == 0,
+            })
+            .collect();
+        build_monte_carlo_input(
+            MonteCarloInputObservationV1 {
+                contract_id: "btc-10m:0:600000".to_owned(),
+                observed_at_ms: 60_000,
+                target_ts_ms: 600_000,
+                window_open_price: 65_000.0,
+                signal_price: 65_000.0,
+                recent_trades: trades,
+                aggressive_buy_qty_10s: 20.0,
+                aggressive_sell_qty_10s: 5.0,
+                aggressive_buy_qty_60s: 80.0,
+                aggressive_sell_qty_60s: 30.0,
+                price_change_60s_bps: Some(price_change_bps),
+                visible_bid_depth_qty: 2_500.0,
+                visible_ask_depth_qty: 3_000.0,
+                bid_change_pct_30s: Some(0.0),
+                ask_change_pct_30s: Some(0.0),
+                oi_change_pct: None,
+                oi_is_stale: true,
+            },
+            20,
+        )
+        .unwrap()
+    }
+
     fn path_context(adverse_center: f64) -> CrowdPathContextV1 {
         CrowdPathContextV1 {
             primary_direction: ForecastDirection::Long,
@@ -742,7 +797,7 @@ mod tests {
     }
 
     #[test]
-    fn new_estimates_use_v2_protocol() {
+    fn new_estimates_use_v3_protocol() {
         let estimate = MonteCarloEstimateV1::ready(
             7,
             100,
@@ -759,11 +814,11 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(estimate.version, "crowd_entry_order_flow_mc.v2");
+        assert_eq!(estimate.version, "crowd_entry_order_flow_mc.v3");
     }
 
     #[test]
-    fn v1_estimate_json_remains_deserializable() {
+    fn legacy_estimate_without_recent_price_drift_remains_deserializable() {
         let mut estimate = MonteCarloEstimateV1::ready(
             7,
             100,
@@ -781,11 +836,19 @@ mod tests {
         .unwrap();
         estimate.version = "crowd_entry_order_flow_mc.v1".to_owned();
 
-        let encoded = serde_json::to_string(&estimate).unwrap();
-        let restored: MonteCarloEstimateV1 = serde_json::from_str(&encoded).unwrap();
+        let mut encoded = serde_json::to_value(&estimate).unwrap();
+        encoded["parameter_snapshot"]
+            .as_object_mut()
+            .unwrap()
+            .remove("recent_price_drift_bps_per_sec");
+        let restored: MonteCarloEstimateV1 = serde_json::from_value(encoded).unwrap();
 
         assert_eq!(restored.version, "crowd_entry_order_flow_mc.v1");
         assert_eq!(restored.p_up, Some(0.57));
+        assert_eq!(
+            restored.parameter_snapshot.recent_price_drift_bps_per_sec,
+            0.0
+        );
     }
 
     #[test]
@@ -903,6 +966,19 @@ mod tests {
         .unwrap();
 
         assert!(estimate.p_up.unwrap() <= 0.40, "estimate={estimate:?}");
+    }
+
+    #[test]
+    fn live_scale_aligned_price_response_materially_moves_terminal_probability() {
+        let aligned =
+            simulate_order_flow_with_seed(&live_scale_input(6.0), simulation_config(), 41).unwrap();
+        let no_response =
+            simulate_order_flow_with_seed(&live_scale_input(0.0), simulation_config(), 41).unwrap();
+
+        assert!(
+            aligned.p_up.unwrap() >= no_response.p_up.unwrap() + 0.08,
+            "aligned={aligned:?} no_response={no_response:?}"
+        );
     }
 
     #[test]

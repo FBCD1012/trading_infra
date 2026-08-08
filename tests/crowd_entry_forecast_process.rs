@@ -106,7 +106,7 @@ fn snapshot(
 ) -> LiquidityApiSnapshotV1 {
     let recent_agg_trades = (0_u64..24)
         .map(|offset| {
-            let age_ms = i64::try_from(24 - offset).unwrap() * 250;
+            let age_ms = i64::try_from(24 - offset).unwrap() * 1_500;
             let signed_step = i64::try_from(offset).unwrap() - 12;
             AggTradeSnapshot {
                 aggregate_trade_id: Some(trade_id * 100 + offset),

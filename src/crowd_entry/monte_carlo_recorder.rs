@@ -202,8 +202,9 @@ mod tests {
 
         let contents = fs::read_to_string(&path).unwrap();
         assert_eq!(contents.lines().count(), 2);
-        assert!(contents.contains("crowd_entry_order_flow_mc.v2"));
+        assert!(contents.contains("crowd_entry_order_flow_mc.v3"));
         assert!(contents.contains("impact_elasticity_bps"));
+        assert!(contents.contains("recent_price_drift_bps_per_sec"));
         fs::remove_file(path).unwrap();
     }
 }

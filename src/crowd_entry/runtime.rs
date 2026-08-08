@@ -1044,13 +1044,6 @@ fn monte_carlo_observation(
     let price = map.current_price;
     let (window_open_price, signal_price) =
         signal_relative_price_geometry(map.window_open, primary);
-    let fallback_depth_qty = |notional: f64| {
-        if price.is_finite() && price > 0.0 && notional.is_finite() && notional > 0.0 {
-            notional / price
-        } else {
-            0.0
-        }
-    };
     MonteCarloInputObservationV1 {
         contract_id: format!(
             "crowd-entry-signal-10m:v1:{}:{}",
@@ -1067,19 +1060,39 @@ fn monte_carlo_observation(
         aggressive_buy_qty_60s: flow.map_or(0.0, |flow| flow.window_60s.aggressive_buy_qty),
         aggressive_sell_qty_60s: flow.map_or(0.0, |flow| flow.window_60s.aggressive_sell_qty),
         price_change_60s_bps: flow.and_then(|flow| flow.price_change_60s_bps),
-        visible_bid_depth_qty: summary.map_or_else(
-            || nearest_depth.map_or(0.0, |depth| fallback_depth_qty(depth.bid_notional_usdt)),
-            |summary| summary.visible_bid_quantity,
+        visible_bid_depth_qty: executable_depth_qty(
+            summary.map_or(0.0, |summary| summary.visible_bid_quantity),
+            nearest_depth.map(|depth| depth.bid_notional_usdt),
+            price,
         ),
-        visible_ask_depth_qty: summary.map_or_else(
-            || nearest_depth.map_or(0.0, |depth| fallback_depth_qty(depth.ask_notional_usdt)),
-            |summary| summary.visible_ask_quantity,
+        visible_ask_depth_qty: executable_depth_qty(
+            summary.map_or(0.0, |summary| summary.visible_ask_quantity),
+            nearest_depth.map(|depth| depth.ask_notional_usdt),
+            price,
         ),
         bid_change_pct_30s: nearest_depth.and_then(|depth| depth.bid_change_pct_30s),
         ask_change_pct_30s: nearest_depth.and_then(|depth| depth.ask_change_pct_30s),
         oi_change_pct: primary.features.oi_change_pct,
         oi_is_stale: primary.features.oi_is_stale,
     }
+}
+
+fn executable_depth_qty(
+    full_book_quantity: f64,
+    nearest_band_notional: Option<f64>,
+    price: f64,
+) -> f64 {
+    let nearest_band_quantity = nearest_band_notional.and_then(|notional| {
+        (price.is_finite() && price > 0.0 && notional.is_finite() && notional > 0.0)
+            .then_some(notional / price)
+    });
+    nearest_band_quantity.unwrap_or_else(|| {
+        if full_book_quantity.is_finite() && full_book_quantity > 0.0 {
+            full_book_quantity
+        } else {
+            0.0
+        }
+    })
 }
 
 fn signal_relative_price_geometry(
@@ -1596,12 +1609,12 @@ mod tests {
         ActiveCrowdContractState, ActiveCrowdContractV1, AvailabilityTransition,
         CrowdEntryMarketReadiness, EvaluationGate, ProbabilityRuntimeJournals,
         accumulate_snapshot_trades, acknowledged_restored_result, commit_candidate_snapshot,
-        crowd_path_context, directional_probability_primary, handoff_due_probability_signal,
-        monte_carlo_heartbeat_display, observe_availability, observe_stream_cycle,
-        path_display_registration, probability_observation_identity, probability_runtime_config,
-        record_acknowledged_probability_settlement, replace_latest_event,
-        restore_pending_path_tracking, restored_formal_contract_ids, restored_path_contract,
-        signal_relative_price_geometry, update_open_interest_history,
+        crowd_path_context, directional_probability_primary, executable_depth_qty,
+        handoff_due_probability_signal, monte_carlo_heartbeat_display, observe_availability,
+        observe_stream_cycle, path_display_registration, probability_observation_identity,
+        probability_runtime_config, record_acknowledged_probability_settlement,
+        replace_latest_event, restore_pending_path_tracking, restored_formal_contract_ids,
+        restored_path_contract, signal_relative_price_geometry, update_open_interest_history,
     };
 
     #[test]
@@ -2085,6 +2098,13 @@ mod tests {
         assert_eq!(input.recent_trades.len(), 24);
         assert_eq!(input.residual_returns_bps.len(), 7);
         assert!(input.blockers.is_empty());
+    }
+
+    #[test]
+    fn monte_carlo_prefers_nearest_executable_depth_over_full_book_depth() {
+        let selected = executable_depth_qty(2_500.0, Some(650_000.0), 65_000.0);
+
+        assert_eq!(selected, 10.0);
     }
 
     #[test]
