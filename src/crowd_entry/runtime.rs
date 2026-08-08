@@ -15,9 +15,9 @@ use crate::{
         },
         contract_recorder::{ContractForecastCsvRow, ContractForecastRecorder},
         display::{
-            MonteCarloWarmupDisplayV1, format_contract_card_with_input,
+            MonteCarloPendingDisplayV1, MonteCarloWarmupDisplayV1, format_contract_card_with_input,
             format_contract_conflict_line, format_crowd_path_event,
-            format_crowd_path_settlement_card, format_exit_line,
+            format_crowd_path_settlement_card, format_exit_line, format_monte_carlo_pending_line,
             format_monte_carlo_settlement_line, format_monte_carlo_warmup_line, format_ready_line,
         },
         features::{
@@ -149,6 +149,8 @@ struct RuntimeState {
     active_contract: ActiveCrowdContractState,
     trade_reservoir: TradeReservoir,
     warmup_log_gate: WarmupLogGate,
+    monte_carlo_evaluation_gate: EvaluationGate,
+    pending_probability_log_gate: EvaluationGate,
     previous_oi: Option<OpenInterestObservation>,
     latest_oi: Option<OpenInterestObservation>,
     probability_controller: ProbabilityRuntimeController,
@@ -259,6 +261,25 @@ impl WarmupLogGate {
 }
 
 const MONTE_CARLO_WARMUP_LOG_INTERVAL_MS: i64 = 5_000;
+const MONTE_CARLO_EVALUATION_INTERVAL_MS: i64 = 5_000;
+const MONTE_CARLO_PENDING_LOG_INTERVAL_MS: i64 = 30_000;
+
+#[derive(Debug, Default)]
+struct EvaluationGate {
+    last_run_at_ms: Option<i64>,
+}
+
+impl EvaluationGate {
+    fn should_run(&mut self, observed_at_ms: i64, interval_ms: i64) -> bool {
+        let should_run = self.last_run_at_ms.is_none_or(|last| {
+            observed_at_ms < last || observed_at_ms.saturating_sub(last) >= interval_ms
+        });
+        if should_run {
+            self.last_run_at_ms = Some(observed_at_ms);
+        }
+        should_run
+    }
+}
 
 pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> anyhow::Result<()> {
     ensure!(
@@ -374,6 +395,8 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         active_contract,
         trade_reservoir: TradeReservoir::default(),
         warmup_log_gate: WarmupLogGate::default(),
+        monte_carlo_evaluation_gate: EvaluationGate::default(),
+        pending_probability_log_gate: EvaluationGate::default(),
         previous_oi: None,
         latest_oi: None,
         probability_controller,
@@ -587,6 +610,12 @@ impl RuntimeState {
         {
             return Ok(());
         }
+        if !self
+            .monte_carlo_evaluation_gate
+            .should_run(signal_ts_ms, MONTE_CARLO_EVALUATION_INTERVAL_MS)
+        {
+            return Ok(());
+        }
         let feature_input = feature_observations(
             &snapshot,
             observed_at_ms,
@@ -733,6 +762,38 @@ impl RuntimeState {
                 self.warmup_log_gate.clear();
             } else {
                 self.emit_warmup_progress(observed_at_ms, &reservoir_snapshot.diagnostics, true);
+            }
+        }
+        if updates.is_empty()
+            && self
+                .pending_probability_log_gate
+                .should_run(signal_ts_ms, MONTE_CARLO_PENDING_LOG_INTERVAL_MS)
+        {
+            if let LifecycleStateV1::Candidate(candidate) =
+                self.probability_controller.lifecycle().state()
+            {
+                let latest = &candidate.latest;
+                println!(
+                    "{}",
+                    format_monte_carlo_pending_line(&MonteCarloPendingDisplayV1 {
+                        p_up: latest.p_up,
+                        p_down: latest.p_down,
+                        p_up_conservative: latest.p_up_conservative,
+                        p_down_conservative: latest.p_down_conservative,
+                        p_up_batch_agreement: latest.p_up_batch_agreement,
+                        p_down_batch_agreement: latest.p_down_batch_agreement,
+                        market_transmission: latest.market_transmission,
+                        formal_min_conservative_probability: self
+                            .config
+                            .crowd_entry_forecast
+                            .formal_min_conservative_probability,
+                        min_probability_gap: self.config.crowd_entry_forecast.min_probability_gap,
+                        min_batch_direction_agreement: self
+                            .config
+                            .crowd_entry_forecast
+                            .min_batch_direction_agreement,
+                    })
+                );
             }
         }
         for update in updates {
@@ -1627,7 +1688,7 @@ mod tests {
 
     use super::{
         ActiveCrowdContractState, ActiveCrowdContractV1, AvailabilityTransition,
-        CrowdEntryMarketReadiness, ProbabilityRuntimeJournals, WarmupLogGate,
+        CrowdEntryMarketReadiness, EvaluationGate, ProbabilityRuntimeJournals, WarmupLogGate,
         accumulate_snapshot_trades, acknowledged_restored_result, commit_candidate_snapshot,
         crowd_path_context, directional_probability_primary, handoff_due_probability_signal,
         observe_availability, observe_stream_cycle, path_display_registration,
@@ -1646,6 +1707,17 @@ mod tests {
         replace_latest_event(&sender, 3_u64);
 
         assert_eq!(receiver.borrow().as_deref(), Some(&3));
+    }
+
+    #[test]
+    fn monte_carlo_evaluation_gate_limits_recalculation_frequency() {
+        let mut gate = EvaluationGate::default();
+
+        assert!(gate.should_run(1_000, 5_000));
+        assert!(!gate.should_run(5_999, 5_000));
+        assert!(gate.should_run(6_000, 5_000));
+        assert!(!gate.should_run(6_001, 5_000));
+        assert!(gate.should_run(500, 5_000));
     }
 
     #[test]

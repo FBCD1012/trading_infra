@@ -387,6 +387,10 @@ impl SignalLifecycleEngine {
         mut candidate: CandidateStateV1,
         observation: ProbabilityObservationV1,
     ) -> anyhow::Result<LifecycleUpdate> {
+        if candidate_horizon_expired(&candidate, observation.observed_at_ms)? {
+            self.state = LifecycleStateV1::Idle;
+            return self.observe_idle(observation);
+        }
         if !observation.structure_valid {
             let reason = "market_structure_invalid".to_owned();
             let candidate_id = candidate.candidate_id;
@@ -430,6 +434,10 @@ impl SignalLifecycleEngine {
         mut candidate: CandidateStateV1,
         observation: ProbabilityObservationV1,
     ) -> anyhow::Result<LifecycleUpdate> {
+        if candidate_horizon_expired(&candidate, observation.observed_at_ms)? {
+            self.state = LifecycleStateV1::Idle;
+            return self.observe_idle(observation);
+        }
         if !observation.data_ready {
             candidate.latest = observation;
             self.state = LifecycleStateV1::DataHold(HeldCandidateStateV1 { candidate });
@@ -504,6 +512,14 @@ impl SignalLifecycleEngine {
         self.state = LifecycleStateV1::FormalFrozen(signal.clone());
         Ok(LifecycleUpdate::FormalReleased(signal))
     }
+}
+
+fn candidate_horizon_expired(
+    candidate: &CandidateStateV1,
+    observed_at_ms: i64,
+) -> anyhow::Result<bool> {
+    Ok(observed_at_ms
+        >= SignalHorizonV1::from_signal(candidate.initial.observed_at_ms)?.target_ts_ms)
 }
 
 #[cfg(test)]
@@ -594,6 +610,28 @@ mod tests {
 
         assert!(matches!(update, LifecycleUpdate::CandidateUpdated(_)));
         assert!(matches!(engine.state(), LifecycleStateV1::Candidate(_)));
+    }
+
+    #[test]
+    fn unresolved_candidate_expires_after_its_ten_minute_horizon() {
+        let mut engine = SignalLifecycleEngine::new(config()).unwrap();
+        let mut unresolved = observation(1_000);
+        unresolved.p_up_conservative = 0.51;
+        unresolved.p_up_batch_agreement = 0.60;
+        let LifecycleUpdate::CandidateCreated(first) = engine.observe(unresolved).unwrap() else {
+            panic!("expected first candidate");
+        };
+
+        let mut next_window = observation(601_000);
+        next_window.observation_id = "next-window".to_owned();
+        next_window.p_up_conservative = 0.51;
+        next_window.p_up_batch_agreement = 0.60;
+        let LifecycleUpdate::CandidateCreated(second) = engine.observe(next_window).unwrap() else {
+            panic!("expired candidate should be replaced");
+        };
+
+        assert_ne!(second.candidate_id, first.candidate_id);
+        assert_eq!(second.initial.observed_at_ms, 601_000);
     }
 
     #[test]

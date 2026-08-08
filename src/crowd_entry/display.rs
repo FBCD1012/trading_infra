@@ -61,6 +61,41 @@ pub fn format_monte_carlo_warmup_line(progress: &MonteCarloWarmupDisplayV1) -> S
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MonteCarloPendingDisplayV1 {
+    pub p_up: f64,
+    pub p_down: f64,
+    pub p_up_conservative: f64,
+    pub p_down_conservative: f64,
+    pub p_up_batch_agreement: f64,
+    pub p_down_batch_agreement: f64,
+    pub market_transmission: bool,
+    pub formal_min_conservative_probability: f64,
+    pub min_probability_gap: f64,
+    pub min_batch_direction_agreement: f64,
+}
+
+pub fn format_monte_carlo_pending_line(progress: &MonteCarloPendingDisplayV1) -> String {
+    format!(
+        "[观察] 尚未冻结 · UP {:.1}% / DOWN {:.1}% · 概率差 {:.1}%/要求{:.1}% · 保守概率 UP {:.1}% / DOWN {:.1}%/要求{:.1}% · 批次一致 UP {:.1}% / DOWN {:.1}%/要求{:.1}% · 市场传导{}",
+        progress.p_up * 100.0,
+        progress.p_down * 100.0,
+        (progress.p_up - progress.p_down).abs() * 100.0,
+        progress.min_probability_gap * 100.0,
+        progress.p_up_conservative * 100.0,
+        progress.p_down_conservative * 100.0,
+        progress.formal_min_conservative_probability * 100.0,
+        progress.p_up_batch_agreement * 100.0,
+        progress.p_down_batch_agreement * 100.0,
+        progress.min_batch_direction_agreement * 100.0,
+        if progress.market_transmission {
+            "已确认"
+        } else {
+            "未确认"
+        },
+    )
+}
+
 pub fn format_crowd_path_event(event: &CrowdPathDisplayEvent) -> String {
     match event {
         CrowdPathDisplayEvent::EntryZoneTouched {
@@ -1340,6 +1375,27 @@ mod tests {
                 execution_grade: true,
             }),
             "[预热] 成交 14/20 · 残差 13/19 · 主动买 8 · 主动卖 6 · 历史 7.4s · 盘口完整"
+        );
+    }
+
+    #[test]
+    fn pending_probability_line_explains_every_formal_gate() {
+        let line = super::format_monte_carlo_pending_line(&super::MonteCarloPendingDisplayV1 {
+            p_up: 0.507,
+            p_down: 0.493,
+            p_up_conservative: 0.486,
+            p_down_conservative: 0.477,
+            p_up_batch_agreement: 0.75,
+            p_down_batch_agreement: 0.25,
+            market_transmission: false,
+            formal_min_conservative_probability: 0.55,
+            min_probability_gap: 0.08,
+            min_batch_direction_agreement: 0.80,
+        });
+
+        assert_eq!(
+            line,
+            "[观察] 尚未冻结 · UP 50.7% / DOWN 49.3% · 概率差 1.4%/要求8.0% · 保守概率 UP 48.6% / DOWN 47.7%/要求55.0% · 批次一致 UP 75.0% / DOWN 25.0%/要求80.0% · 市场传导未确认"
         );
     }
 
