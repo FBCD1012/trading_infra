@@ -147,6 +147,39 @@ fn runtime_seed_changes_with_artifact_candidate_or_evaluation_time() {
     );
 }
 
+#[test]
+fn restored_formal_v6_freeze_is_immutable_until_its_settlement_is_acknowledged() {
+    let now_ms = 1_800_000_000_000;
+    let artifact = accepted_artifact(now_ms);
+    let mut source = JointPathRuntimeControllerV1::new(
+        CrowdEntryJointPathMode::Formal,
+        Some(artifact.clone()),
+        now_ms,
+    )
+    .unwrap();
+    let JointPathRuntimeUpdateV1::FormalFrozen(frozen) = source
+        .observe(runtime_input(now_ms, estimate(0.58, 29)))
+        .unwrap()
+    else {
+        panic!("expected a formal freeze");
+    };
+    let mut restored =
+        JointPathRuntimeControllerV1::new(CrowdEntryJointPathMode::Formal, Some(artifact), now_ms)
+            .unwrap();
+
+    restored.restore_frozen(frozen.clone()).unwrap();
+    let update = restored
+        .observe(runtime_input(now_ms + 5_000, estimate(0.91, 31)))
+        .unwrap();
+    assert_eq!(
+        update,
+        JointPathRuntimeUpdateV1::AlreadyFrozen(frozen.clone())
+    );
+    assert!(restored.acknowledge_settlement("wrong-signal").is_err());
+    restored.acknowledge_settlement(&frozen.signal_id).unwrap();
+    assert!(restored.frozen_signal().is_none());
+}
+
 fn runtime_input(observed_at_ms: i64, estimate: JointPathEstimateV1) -> JointPathRuntimeInputV1 {
     JointPathRuntimeInputV1 {
         candidate_id: format!("candidate-{observed_at_ms}"),

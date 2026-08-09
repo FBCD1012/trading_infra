@@ -22,7 +22,8 @@ use crate::{
         display::{
             MonteCarloHeartbeatDisplayV1, MonteCarloHeartbeatStatusV1,
             format_contract_card_with_input, format_exit_line, format_failure_review,
-            format_final_probability_heartbeat_line, format_monte_carlo_settlement_line,
+            format_final_probability_heartbeat_line, format_joint_path_freeze_card,
+            format_joint_path_settlement_line, format_monte_carlo_settlement_line,
             format_ready_line, format_restored_freeze_card,
         },
         failure_analysis::{
@@ -41,7 +42,10 @@ use crate::{
         },
         joint_path_model::CrowdEntryJointPathArtifactV1,
         joint_path_monte_carlo::{JointPathSimulationConfig, simulate_joint_paths},
-        journal::{EventJournal, RuntimeStateStore, VersionedJournalEventV1},
+        joint_path_recorder::JointPathRecorder,
+        journal::{
+            EventJournal, JointPathRuntimeStateStore, RuntimeStateStore, VersionedJournalEventV1,
+        },
         monte_carlo::{
             MONTE_CARLO_VERSION, MonteCarloEstimateV1, MonteCarloSimulationConfig,
             simulate_order_flow_with_path_seed, simulate_order_flow_with_seed,
@@ -60,13 +64,15 @@ use crate::{
         probability::CrowdProbabilitiesV1,
         recorder::CrowdEntryOutputLayout,
         runtime_probability::{
-            JointPathLegacyGateSnapshotV1, JointPathRuntimeControllerV1, JointPathRuntimeInputV1,
-            ProbabilityRuntimeConfigV1, ProbabilityRuntimeController, ProbabilityRuntimeInputV1,
-            RawOppositeEvidenceV1, RuntimeProbabilityUpdate, joint_path_runtime_seed,
+            JointPathFrozenSignalV1, JointPathLegacyGateSnapshotV1, JointPathRuntimeControllerV1,
+            JointPathRuntimeInputV1, JointPathRuntimeUpdateV1, ProbabilityRuntimeConfigV1,
+            ProbabilityRuntimeController, ProbabilityRuntimeInputV1, RawOppositeEvidenceV1,
+            RuntimeProbabilityUpdate, joint_path_runtime_seed,
         },
         settlement::{
-            CrowdEntryMonteCarloSettlementPayload, CrowdEntryMonteCarloSettlementResult,
-            CrowdEntryMonteCarloSettlementRuntime, validate_signal_relative_payload,
+            CrowdEntryJointPathSettlementResultV1, CrowdEntryMonteCarloSettlementPayload,
+            CrowdEntryMonteCarloSettlementResult, CrowdEntryMonteCarloSettlementRuntime,
+            JOINT_PATH_RESULT_VERSION, validate_signal_relative_payload,
         },
         signal_lifecycle::{
             LifecycleStateV1, LifecycleUpdate, SettledSignalV1, SignalLifecycleConfigV1,
@@ -158,6 +164,8 @@ struct RuntimeState {
     joint_path_frame_recorder: JointPathFrameRecorder,
     joint_path_live_adapter: JointPathLiveAdapterV1,
     joint_path_probability_controller: JointPathRuntimeControllerV1,
+    joint_path_recorder: JointPathRecorder,
+    joint_path_runtime_state_store: JointPathRuntimeStateStore,
     monte_carlo_recorder: MonteCarloProbabilityRecorder,
     crowd_path_probability_recorder: CrowdPathProbabilityRecorder,
     path_recorder: PathRecorder,
@@ -321,6 +329,57 @@ fn load_joint_path_probability_controller(
     }
 }
 
+fn restore_joint_path_runtime(
+    mode: CrowdEntryJointPathMode,
+    controller: &mut JointPathRuntimeControllerV1,
+    settlement: &mut CrowdEntryMonteCarloSettlementRuntime,
+    state_store: &JointPathRuntimeStateStore,
+    now_ms: i64,
+    max_lag_ms: i64,
+) -> anyhow::Result<Option<JointPathFrozenSignalV1>> {
+    let stored = state_store.load()?;
+    let mut pending = settlement.pending_joint_path_signals()?;
+    ensure!(
+        pending.len() <= 1,
+        "multiple Crowd Entry v6 freezes are pending simultaneously"
+    );
+    let pending = pending.pop();
+    if mode != CrowdEntryJointPathMode::Formal {
+        ensure!(
+            stored.is_none() && pending.is_none(),
+            "a pending Crowd Entry v6 formal freeze requires joint_path_mode=formal"
+        );
+        return Ok(None);
+    }
+    let signal = match (stored, pending) {
+        (Some(stored), Some(pending)) => {
+            ensure!(
+                stored == pending,
+                "joint-path runtime state disagrees with the settlement kernel"
+            );
+            stored
+        }
+        (Some(stored), None) => {
+            if settlement
+                .acknowledged_joint_path_result(&stored.signal_id)?
+                .is_some()
+            {
+                state_store.save(None)?;
+                return Ok(None);
+            }
+            settlement.register_joint_path(&stored, now_ms, max_lag_ms)?;
+            stored
+        }
+        (None, Some(pending)) => {
+            state_store.save(Some(&pending))?;
+            pending
+        }
+        (None, None) => return Ok(None),
+    };
+    controller.restore_frozen(signal.clone())?;
+    Ok(Some(signal))
+}
+
 pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> anyhow::Result<()> {
     ensure!(
         !config.crowd_entry_forecast.allow_paper && !config.crowd_entry_forecast.allow_live,
@@ -329,10 +388,12 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     config
         .crowd_entry_forecast
         .validate_probability_boundaries()?;
-    let joint_path_probability_controller =
+    let mut joint_path_probability_controller =
         load_joint_path_probability_controller(&config, Utc::now().timestamp_millis())?;
     let layout = CrowdEntryOutputLayout::resolve(&output_dir, &config)?;
     let runtime_state_store = RuntimeStateStore::new(&layout.runtime_state_json)?;
+    let joint_path_runtime_state_store =
+        JointPathRuntimeStateStore::new(&layout.joint_path_runtime_state_json)?;
     let restored_lifecycle = runtime_state_store
         .load()?
         .unwrap_or(LifecycleStateV1::Idle);
@@ -365,6 +426,10 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     let input_audit_recorder =
         MonteCarloInputAuditRecorder::open(&layout.monte_carlo_input_snapshots_csv)?;
     let joint_path_frame_recorder = JointPathFrameRecorder::open(&layout.joint_market_frames_csv)?;
+    let mut joint_path_recorder = JointPathRecorder::open(
+        &layout.joint_path_estimates_csv,
+        &layout.joint_path_settlements_csv,
+    )?;
     let monte_carlo_recorder =
         MonteCarloProbabilityRecorder::open(&layout.monte_carlo_probabilities_csv)?;
     let crowd_path_probability_recorder =
@@ -390,12 +455,26 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     if let Some(model) = calibration_model.as_ref() {
         persist_probability_calibration_model(&layout.probability_calibration_json, model)?;
     }
-    let settlement = CrowdEntryMonteCarloSettlementRuntime::open(
+    let mut settlement = CrowdEntryMonteCarloSettlementRuntime::open_with_joint_path(
         &layout.settlement_database,
         &layout.monte_carlo_settlements_csv,
         &layout.crowd_path_settlements_csv,
+        &layout.joint_path_estimates_csv,
+        &layout.joint_path_settlements_csv,
         &config,
     )?;
+    let bootstrap_now_ms = Utc::now().timestamp_millis();
+    let restored_joint_path_signal = restore_joint_path_runtime(
+        config.crowd_entry_forecast.joint_path_mode,
+        &mut joint_path_probability_controller,
+        &mut settlement,
+        &joint_path_runtime_state_store,
+        bootstrap_now_ms,
+        config.crowd_entry_forecast.max_settlement_lag_ms,
+    )?;
+    if let Some(signal) = restored_joint_path_signal.as_ref() {
+        joint_path_recorder.append_frozen(signal)?;
+    }
     let restored_formal_signal = match probability_controller.lifecycle().state() {
         LifecycleStateV1::FormalFrozen(signal) => Some(signal.clone()),
         LifecycleStateV1::Idle
@@ -418,7 +497,6 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
             &result,
         )?;
     }
-    let bootstrap_now_ms = Utc::now().timestamp_millis();
     handoff_due_probability_signal(
         &mut probability_controller,
         &mut probability_journals,
@@ -464,6 +542,9 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     {
         println!("{card}");
     }
+    if let Some(signal) = restored_joint_path_signal.as_ref() {
+        println!("{}", format_joint_path_freeze_card(&health.symbol, signal));
+    }
     let mut state = RuntimeState {
         config: config.clone(),
         recorder,
@@ -475,6 +556,8 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
             std::process::id()
         ))?,
         joint_path_probability_controller,
+        joint_path_recorder,
+        joint_path_runtime_state_store,
         monte_carlo_recorder,
         crowd_path_probability_recorder,
         path_recorder,
@@ -661,6 +744,16 @@ impl RuntimeState {
         self.settlement.observe_trades(trades)?;
         let settlement_report = self.settlement.dispatch_due(observed_at_ms)?;
         for stored in settlement_report.acknowledged_results {
+            if stored.result_version == JOINT_PATH_RESULT_VERSION {
+                let result: CrowdEntryJointPathSettlementResultV1 =
+                    serde_json::from_value(stored.result_json)
+                        .context("invalid acknowledged Crowd Entry joint-path result")?;
+                self.joint_path_probability_controller
+                    .acknowledge_settlement(&result.signal.signal_id)?;
+                self.joint_path_runtime_state_store.save(None)?;
+                println!("{}", format_joint_path_settlement_line(&result));
+                continue;
+            }
             let result: CrowdEntryMonteCarloSettlementResult =
                 serde_json::from_value(stored.result_json)
                     .context("invalid acknowledged Crowd Entry Monte Carlo result")?;
@@ -1046,10 +1139,10 @@ impl RuntimeState {
             },
             seed,
         )?;
-        let _ = self
+        let update = self
             .joint_path_probability_controller
             .observe(JointPathRuntimeInputV1 {
-                candidate_id,
+                candidate_id: candidate_id.clone(),
                 observed_at_ms: frame.end_ts_ms,
                 entry_price: frame.mid_price,
                 estimate,
@@ -1064,6 +1157,48 @@ impl RuntimeState {
                     batch_direction_agreement: 0.0,
                 },
             })?;
+        match update {
+            JointPathRuntimeUpdateV1::Shadow(snapshot) => {
+                self.joint_path_recorder.append_snapshot(
+                    &artifact.protocol_version,
+                    &candidate_id,
+                    frame.end_ts_ms,
+                    frame.mid_price,
+                    artifact.calibration.state,
+                    "shadow",
+                    &snapshot,
+                )?;
+            }
+            JointPathRuntimeUpdateV1::PendingTie(snapshot) => {
+                self.joint_path_recorder.append_snapshot(
+                    &artifact.protocol_version,
+                    &candidate_id,
+                    frame.end_ts_ms,
+                    frame.mid_price,
+                    artifact.calibration.state,
+                    "pending_tie",
+                    &snapshot,
+                )?;
+            }
+            JointPathRuntimeUpdateV1::FormalFrozen(signal) => {
+                self.settlement.register_joint_path(
+                    &signal,
+                    frame.end_ts_ms,
+                    self.config.crowd_entry_forecast.max_settlement_lag_ms,
+                )?;
+                let is_new = self.joint_path_recorder.append_frozen(&signal)?;
+                self.joint_path_runtime_state_store.save(Some(&signal))?;
+                if is_new {
+                    println!(
+                        "{}",
+                        format_joint_path_freeze_card(&self.config.futures_pair, &signal)
+                    );
+                }
+            }
+            JointPathRuntimeUpdateV1::Off
+            | JointPathRuntimeUpdateV1::NotReady(_)
+            | JointPathRuntimeUpdateV1::AlreadyFrozen(_) => {}
+        }
         Ok(())
     }
 

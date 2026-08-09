@@ -65,6 +65,7 @@ pub struct JointPathFrozenSignalV1 {
     pub entry_price: f64,
     pub artifact_id: String,
     pub artifact_cutoff_ms: i64,
+    pub oos_validation_state: JointPathCalibrationStateV1,
     pub raw_p_up: f64,
     pub raw_p_down: f64,
     pub calibrated_p_up: f64,
@@ -126,6 +127,53 @@ impl JointPathRuntimeControllerV1 {
 
     pub fn artifact(&self) -> Option<&CrowdEntryJointPathArtifactV1> {
         self.artifact.as_ref()
+    }
+
+    pub fn restore_frozen(&mut self, signal: JointPathFrozenSignalV1) -> anyhow::Result<()> {
+        ensure!(
+            self.mode == CrowdEntryJointPathMode::Formal,
+            "only formal joint-path mode may restore a frozen signal"
+        );
+        let artifact = self
+            .artifact
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("cannot restore joint-path freeze without artifact"))?;
+        ensure!(
+            signal.protocol_version == artifact.protocol_version
+                && signal.artifact_id == artifact.artifact_id
+                && signal.artifact_cutoff_ms == artifact.training_cutoff_ms,
+            "restored joint-path freeze does not match the active artifact"
+        );
+        ensure!(
+            signal.oos_validation_state == JointPathCalibrationStateV1::Accepted,
+            "restored joint-path freeze is not OOS accepted"
+        );
+        ensure!(
+            signal.target_ts_ms == signal.signal_ts_ms.saturating_add(600_000),
+            "restored joint-path freeze target is not T0+600 seconds"
+        );
+        if let Some(existing) = self.frozen.as_ref() {
+            ensure!(
+                existing == &signal,
+                "cannot replace an existing joint-path freeze"
+            );
+        } else {
+            self.frozen = Some(signal);
+        }
+        Ok(())
+    }
+
+    pub fn acknowledge_settlement(&mut self, signal_id: &str) -> anyhow::Result<()> {
+        let frozen = self
+            .frozen
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("no joint-path freeze is awaiting settlement"))?;
+        ensure!(
+            frozen.signal_id == signal_id,
+            "joint-path settlement identity does not match the frozen signal"
+        );
+        self.frozen = None;
+        Ok(())
     }
 
     pub fn observe(
@@ -228,6 +276,7 @@ impl JointPathRuntimeControllerV1 {
             entry_price: input.entry_price,
             artifact_id: snapshot.artifact_id,
             artifact_cutoff_ms: snapshot.artifact_cutoff_ms,
+            oos_validation_state: artifact.calibration.state,
             raw_p_up,
             raw_p_down,
             calibrated_p_up,

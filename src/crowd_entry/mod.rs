@@ -20,6 +20,7 @@ pub mod joint_path_frame_recorder;
 pub mod joint_path_input;
 pub mod joint_path_model;
 pub mod joint_path_monte_carlo;
+pub mod joint_path_recorder;
 pub mod journal;
 pub mod monte_carlo;
 pub mod monte_carlo_input;

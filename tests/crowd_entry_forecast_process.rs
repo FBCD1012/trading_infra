@@ -473,6 +473,9 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
         "signal_paths_v1.csv",
         "signal_monte_carlo_input_snapshots_v1.csv",
         "joint_market_frames_v1.csv",
+        "joint_path_estimates_v1.csv",
+        "joint_path_settlements_v1.csv",
+        "joint_path_runtime_state_v1.json",
         "signal_monte_carlo_probabilities_v1.csv",
         "signal_crowd_path_probabilities_v1.csv",
         "signal_crowd_path_settlements_v1.csv",
@@ -504,6 +507,8 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     assert!(output_names.contains(&"signal_paths_v1.csv".to_owned()));
     assert!(output_names.contains(&"signal_monte_carlo_input_snapshots_v1.csv".to_owned()));
     assert!(output_names.contains(&"joint_market_frames_v1.csv".to_owned()));
+    assert!(output_names.contains(&"joint_path_estimates_v1.csv".to_owned()));
+    assert!(output_names.contains(&"joint_path_settlements_v1.csv".to_owned()));
     assert!(output_names.contains(&"signal_monte_carlo_probabilities_v1.csv".to_owned()));
     assert!(output_names.contains(&"signal_crowd_path_probabilities_v1.csv".to_owned()));
     assert!(output_names.contains(&"signal_crowd_path_settlements_v1.csv".to_owned()));

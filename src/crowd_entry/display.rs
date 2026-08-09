@@ -4,7 +4,7 @@ use chrono::{Local, TimeZone};
 
 use crate::{
     crowd_entry::{
-        advice::{AdviceAction, StructuralAdviceV1},
+        advice::{AdviceAction, EventContractDirection, StructuralAdviceV1},
         calibration::{FinalProbabilityEstimateV1, ProbabilityCalibrationStatusV1},
         contract::{ContractCandidate, RegisteredContract},
         failure_analysis::{
@@ -16,9 +16,10 @@ use crate::{
         monte_carlo::MonteCarloEstimateV1,
         path_display_state::CrowdPathDisplayEvent,
         path_monte_carlo::{CrowdPathAdvice, CrowdPathEstimateV1, select_path_advice},
+        runtime_probability::JointPathFrozenSignalV1,
         settlement::{
-            CrowdEntryContractSettlementResult, CrowdEntryMonteCarloSettlementPayload,
-            CrowdEntryMonteCarloSettlementResult,
+            CrowdEntryContractSettlementResult, CrowdEntryJointPathSettlementResultV1,
+            CrowdEntryMonteCarloSettlementPayload, CrowdEntryMonteCarloSettlementResult,
         },
         trade_reservoir::TradeReservoirDiagnosticsV1,
     },
@@ -1026,6 +1027,78 @@ pub fn format_monte_carlo_settlement_line(result: &CrowdEntryMonteCarloSettlemen
          价格 {:.2} → 结算价 {:.2}（{price_change:+.2} / {price_change_bps:+.2} bps）\n\
          概率评分 Brier {brier}（越低越好）",
         result.signal_price, result.settlement_price,
+    )
+}
+
+pub fn format_joint_path_settlement_line(result: &CrowdEntryJointPathSettlementResultV1) -> String {
+    let signal = &result.signal;
+    let window = format!(
+        "{}–{}",
+        local_time(signal.signal_ts_ms),
+        local_time(signal.target_ts_ms)
+    );
+    if !result.timely {
+        return format!(
+            "[结算] {window} · 延迟 {}ms · 样本无效，不计概率",
+            result.lag_ms
+        );
+    }
+    let (prediction, probability) = match signal.recommended_direction {
+        crate::crowd_entry::advice::EventContractDirection::Up => ("UP", signal.calibrated_p_up),
+        crate::crowd_entry::advice::EventContractDirection::Down => {
+            ("DOWN", signal.calibrated_p_down)
+        }
+    };
+    let actual = result
+        .actual_direction
+        .map(|direction| direction.as_str().to_ascii_uppercase())
+        .unwrap_or_else(|| "FLAT".to_owned());
+    let verdict = match result.prediction_correct {
+        Some(true) => "预测正确",
+        Some(false) => "预测错误",
+        None => "价格持平 · 不计方向胜负",
+    };
+    let brier = result
+        .brier_score
+        .map_or_else(|| "不可计算".to_owned(), |value| format!("{value:.4}"));
+    format!(
+        "[结算] {window} · 预测 {prediction} {:.1}% · 实际 {actual} · {verdict}\n\
+         概率评分 Brier {brier}（越低越好；单次结果不是“误差百分比”）",
+        probability * 100.0
+    )
+}
+
+pub fn format_joint_path_freeze_card(symbol: &str, signal: &JointPathFrozenSignalV1) -> String {
+    let direction = match signal.recommended_direction {
+        EventContractDirection::Up => "UP",
+        EventContractDirection::Down => "DOWN",
+    };
+    format!(
+        "┌─ [首次冻结 v6] {symbol} · {}–{} ─────────\n\
+         │ 预测方向       {direction}\n\
+         │ 校准概率       UP {:.1}% / DOWN {:.1}%\n\
+         │ 原始概率       UP {:.1}% / DOWN {:.1}%\n\
+         │ 固定结算       T0={} · T0+600秒={}\n\
+         │ OOS验收        accepted · artifact={} · cutoff={}\n\
+         │ 模拟质量       有效路径 {}/{} · 有效邻居 {:.2} · 延迟 {}ms\n\
+         │ 不可变seed     {}\n\
+         │ 概率状态       研究概率 · 已校准 · 非实盘指令\n\
+         └──────────────────────────────────────────",
+        local_time(signal.signal_ts_ms),
+        local_time(signal.target_ts_ms),
+        signal.calibrated_p_up * 100.0,
+        signal.calibrated_p_down * 100.0,
+        signal.raw_p_up * 100.0,
+        signal.raw_p_down * 100.0,
+        local_time(signal.signal_ts_ms),
+        local_time(signal.target_ts_ms),
+        signal.artifact_id,
+        signal.artifact_cutoff_ms,
+        signal.valid_paths,
+        signal.requested_paths,
+        signal.effective_neighbor_count,
+        signal.evaluation_latency_ms,
+        signal.seed,
     )
 }
 

@@ -17,9 +17,13 @@ use crate::{
         contract::{ContractId, RegisteredContract},
         forecast::{ForecastDirection, RegisteredForecast, window_start_ms, window_target_ms},
         horizon::{SIGNAL_RELATIVE_HORIZON_PROTOCOL, SignalHorizonV1},
+        joint_path::JOINT_PATH_PROTOCOL_VERSION,
+        joint_path_model::JointPathCalibrationStateV1,
+        joint_path_recorder::{JOINT_PATH_SETTLEMENT_SCHEMA_VERSION, JointPathRecorder},
         monte_carlo::MonteCarloEstimateV1,
         path_monte_carlo::{PathMechanism, SettlementRelation},
         recorder::normalize_path,
+        runtime_probability::JointPathFrozenSignalV1,
     },
     event_contract::{
         EventContractPayoff, EventOutcome, SETTLEMENT_PRICE_PROTOCOL, directional_outcome,
@@ -53,6 +57,9 @@ pub const MONTE_CARLO_PAYLOAD_VERSION: &str = "crowd_entry_monte_carlo_payload.v
 pub const MONTE_CARLO_RESULT_VERSION: &str = "crowd_entry_monte_carlo_result.v3";
 pub const MONTE_CARLO_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_monte_carlo_settlement.v1";
 pub const CROWD_PATH_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_path_settlement.v2";
+pub const JOINT_PATH_ADAPTER_VERSION: &str = "crowd_entry_joint_path_adapter.v1";
+pub const JOINT_PATH_PAYLOAD_VERSION: &str = "crowd_entry_joint_path_payload.v1";
+pub const JOINT_PATH_RESULT_VERSION: &str = "crowd_entry_joint_path_result.v1";
 
 const SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,forecast_id,direction,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,outcome,entry_price,settlement_price,intent_observation_protocol,observed_aggressive_direction,intent_prediction_correct,event_direction,follow_result_r,fade_result_r,mfe_bps,mae_bps,price_protocol";
 pub const ADVICE_SETTLEMENT_CSV_HEADER: &str = "schema_version,advice_version,settlement_id,forecast_id,signal_ts_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,action,recommended_direction,structural_up_probability,structural_down_probability,calibrated,event_direction,advice_correct,up_probability_squared_error,entry_price,settlement_price,price_protocol";
@@ -179,6 +186,27 @@ pub struct CrowdEntryMonteCarloSettlementResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CrowdEntryJointPathSettlementPayloadV1 {
+    pub signal: JointPathFrozenSignalV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CrowdEntryJointPathSettlementResultV1 {
+    pub schema_version: String,
+    pub result_version: String,
+    pub settlement_id: String,
+    pub signal: JointPathFrozenSignalV1,
+    pub actual_ts_ms: i64,
+    pub lag_ms: i64,
+    pub timely: bool,
+    pub settlement_price: f64,
+    pub actual_direction: Option<EventContractDirection>,
+    pub prediction_correct: Option<bool>,
+    pub brier_score: Option<f64>,
+    pub price_protocol: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CrowdPathSettlementObservationV1 {
     pub entry_zone_touched: bool,
     pub adverse_zone_touched: bool,
@@ -259,6 +287,73 @@ pub fn resolve_crowd_entry_monte_carlo_payload(
         monte_carlo: payload.monte_carlo.clone(),
         final_probability: payload.final_probability.clone(),
         crowd_path_observation,
+    })
+}
+
+pub fn resolve_crowd_entry_joint_path_payload(
+    payload: &CrowdEntryJointPathSettlementPayloadV1,
+    evidence: &SettlementEvidence,
+) -> anyhow::Result<CrowdEntryJointPathSettlementResultV1> {
+    let signal = &payload.signal;
+    ensure!(
+        signal.protocol_version == JOINT_PATH_PROTOCOL_VERSION,
+        "unsupported Crowd Entry joint-path settlement protocol"
+    );
+    ensure!(
+        signal.oos_validation_state == JointPathCalibrationStateV1::Accepted,
+        "Crowd Entry joint-path settlement requires accepted OOS validation"
+    );
+    ensure!(
+        signal.target_ts_ms == signal.signal_ts_ms.saturating_add(600_000),
+        "Crowd Entry joint-path target is not exactly T0+600 seconds"
+    );
+    let expected_id = SettlementId::new(SettlementLane::CrowdEntryForecast, &signal.signal_id)?;
+    ensure!(
+        evidence.settlement_id == expected_id,
+        "Crowd Entry joint-path settlement identity changed"
+    );
+    ensure!(
+        evidence.target_ts_ms == signal.target_ts_ms,
+        "Crowd Entry joint-path settlement target changed"
+    );
+    let actual_direction = evidence
+        .timely
+        .then(|| {
+            if evidence.price > signal.entry_price {
+                Some(EventContractDirection::Up)
+            } else if evidence.price < signal.entry_price {
+                Some(EventContractDirection::Down)
+            } else {
+                None
+            }
+        })
+        .flatten();
+    let prediction_correct = actual_direction.map(|actual| actual == signal.recommended_direction);
+    let brier_score = if evidence.timely {
+        actual_direction.map(|actual| {
+            let outcome = if actual == EventContractDirection::Up {
+                1.0
+            } else {
+                0.0
+            };
+            (signal.calibrated_p_up - outcome).powi(2)
+        })
+    } else {
+        None
+    };
+    Ok(CrowdEntryJointPathSettlementResultV1 {
+        schema_version: JOINT_PATH_SETTLEMENT_SCHEMA_VERSION.to_owned(),
+        result_version: JOINT_PATH_RESULT_VERSION.to_owned(),
+        settlement_id: expected_id.as_str().to_owned(),
+        signal: signal.clone(),
+        actual_ts_ms: evidence.actual_ts_ms,
+        lag_ms: evidence.lag_ms,
+        timely: evidence.timely,
+        settlement_price: evidence.price,
+        actual_direction,
+        prediction_correct,
+        brier_score,
+        price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_owned(),
     })
 }
 
@@ -377,6 +472,39 @@ pub fn monte_carlo_task_draft(
     max_lag_ms: i64,
 ) -> anyhow::Result<SettlementTaskDraft> {
     monte_carlo_task_draft_with_probability(registered, None, max_lag_ms)
+}
+
+pub fn joint_path_task_draft(
+    signal: &JointPathFrozenSignalV1,
+    max_lag_ms: i64,
+) -> anyhow::Result<SettlementTaskDraft> {
+    ensure!(
+        signal.protocol_version == JOINT_PATH_PROTOCOL_VERSION,
+        "unsupported Crowd Entry joint-path task protocol"
+    );
+    ensure!(
+        signal.oos_validation_state == JointPathCalibrationStateV1::Accepted,
+        "Crowd Entry joint-path task requires accepted OOS validation"
+    );
+    ensure!(
+        signal.target_ts_ms == signal.signal_ts_ms.saturating_add(600_000),
+        "Crowd Entry joint-path task target is not exactly T0+600 seconds"
+    );
+    let payload = CrowdEntryJointPathSettlementPayloadV1 {
+        signal: signal.clone(),
+    };
+    Ok(SettlementTaskDraft {
+        settlement_id: SettlementId::new(SettlementLane::CrowdEntryForecast, &signal.signal_id)?,
+        trace_id: format!("crowd-entry-joint-path:{}", signal.signal_id),
+        lane: SettlementLane::CrowdEntryForecast,
+        adapter_version: JOINT_PATH_ADAPTER_VERSION.to_owned(),
+        payload_version: JOINT_PATH_PAYLOAD_VERSION.to_owned(),
+        payload_json: serde_json::to_value(payload)?,
+        target_ts_ms: signal.target_ts_ms,
+        max_lag_ms,
+        price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_owned(),
+        track_extrema: true,
+    })
 }
 
 pub fn monte_carlo_task_draft_with_probability(
@@ -942,6 +1070,64 @@ struct CrowdEntryMonteCarloSettlementAdapter {
     crowd_path_delivered: HashSet<String>,
 }
 
+struct CrowdEntryJointPathSettlementAdapter {
+    recorder: JointPathRecorder,
+}
+
+impl CrowdEntryJointPathSettlementAdapter {
+    fn open(
+        estimates_csv: impl AsRef<Path>,
+        settlements_csv: impl AsRef<Path>,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            recorder: JointPathRecorder::open(estimates_csv, settlements_csv)?,
+        })
+    }
+}
+
+impl SettlementAdapter for CrowdEntryJointPathSettlementAdapter {
+    fn lane(&self) -> SettlementLane {
+        SettlementLane::CrowdEntryForecast
+    }
+
+    fn adapter_version(&self) -> &'static str {
+        JOINT_PATH_ADAPTER_VERSION
+    }
+
+    fn result_version(&self) -> &'static str {
+        JOINT_PATH_RESULT_VERSION
+    }
+
+    fn resolve(
+        &self,
+        task: &StoredSettlementTask,
+        evidence: &SettlementEvidence,
+    ) -> anyhow::Result<serde_json::Value> {
+        ensure!(
+            task.payload_version == JOINT_PATH_PAYLOAD_VERSION,
+            "unsupported Crowd Entry joint-path payload version {}",
+            task.payload_version
+        );
+        let payload: CrowdEntryJointPathSettlementPayloadV1 =
+            serde_json::from_value(task.payload_json.clone())
+                .context("invalid Crowd Entry joint-path settlement payload")?;
+        Ok(serde_json::to_value(
+            resolve_crowd_entry_joint_path_payload(&payload, evidence)?,
+        )?)
+    }
+
+    fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
+        let row: CrowdEntryJointPathSettlementResultV1 =
+            serde_json::from_value(result.result_json.clone())
+                .context("invalid Crowd Entry joint-path settlement result")?;
+        let appended = self.recorder.append_settlement(&row)?;
+        Ok(DeliveryReceipt {
+            already_present: !appended,
+            notification: None,
+        })
+    }
+}
+
 impl CrowdEntryMonteCarloSettlementAdapter {
     fn open(
         settlements_csv: impl AsRef<Path>,
@@ -1054,6 +1240,42 @@ impl CrowdEntryMonteCarloSettlementRuntime {
         crowd_path_settlements_csv: impl AsRef<Path>,
         config: &Config,
     ) -> anyhow::Result<Self> {
+        Self::open_internal(
+            database_path,
+            settlements_csv,
+            crowd_path_settlements_csv,
+            None,
+            config,
+        )
+    }
+
+    pub fn open_with_joint_path(
+        database_path: impl AsRef<Path>,
+        settlements_csv: impl AsRef<Path>,
+        crowd_path_settlements_csv: impl AsRef<Path>,
+        joint_path_estimates_csv: impl AsRef<Path>,
+        joint_path_settlements_csv: impl AsRef<Path>,
+        config: &Config,
+    ) -> anyhow::Result<Self> {
+        Self::open_internal(
+            database_path,
+            settlements_csv,
+            crowd_path_settlements_csv,
+            Some((
+                joint_path_estimates_csv.as_ref().to_path_buf(),
+                joint_path_settlements_csv.as_ref().to_path_buf(),
+            )),
+            config,
+        )
+    }
+
+    fn open_internal(
+        database_path: impl AsRef<Path>,
+        settlements_csv: impl AsRef<Path>,
+        crowd_path_settlements_csv: impl AsRef<Path>,
+        joint_path_paths: Option<(PathBuf, PathBuf)>,
+        config: &Config,
+    ) -> anyhow::Result<Self> {
         let database_path = database_path.as_ref();
         ensure!(
             normalize_path(database_path)?
@@ -1070,6 +1292,12 @@ impl CrowdEntryMonteCarloSettlementRuntime {
         )?);
         let mut registry = AdapterRegistry::new();
         registry.register(Box::new(adapter))?;
+        if let Some((estimates_csv, settlements_csv)) = joint_path_paths {
+            registry.register(Box::new(CrowdEntryJointPathSettlementAdapter::open(
+                estimates_csv,
+                settlements_csv,
+            )?))?;
+        }
         let dispatcher = SettlementDispatcher::new(
             SqliteSettlementStore::open(database_path, config.settlement.busy_timeout_ms)?,
             registry,
@@ -1104,6 +1332,16 @@ impl CrowdEntryMonteCarloSettlementRuntime {
             )?,
             now_ms,
         )
+    }
+
+    pub fn register_joint_path(
+        &mut self,
+        signal: &JointPathFrozenSignalV1,
+        now_ms: i64,
+        max_lag_ms: i64,
+    ) -> anyhow::Result<Registration> {
+        self.kernel
+            .register(&joint_path_task_draft(signal, max_lag_ms)?, now_ms)
     }
 
     pub fn observe_trades(
@@ -1154,6 +1392,30 @@ impl CrowdEntryMonteCarloSettlementRuntime {
             .collect()
     }
 
+    pub fn pending_joint_path_signals(&self) -> anyhow::Result<Vec<JointPathFrozenSignalV1>> {
+        self.kernel
+            .store()
+            .nonterminal_tasks()?
+            .into_iter()
+            .filter(|task| task.payload_version == JOINT_PATH_PAYLOAD_VERSION)
+            .map(|task| {
+                ensure!(
+                    task.lane == SettlementLane::CrowdEntryForecast
+                        && task.adapter_version == JOINT_PATH_ADAPTER_VERSION,
+                    "pending joint-path task identity changed"
+                );
+                let payload: CrowdEntryJointPathSettlementPayloadV1 =
+                    serde_json::from_value(task.payload_json)
+                        .context("invalid pending Crowd Entry joint-path payload")?;
+                ensure!(
+                    task.target_ts_ms == payload.signal.target_ts_ms,
+                    "pending Crowd Entry joint-path target changed"
+                );
+                Ok(payload.signal)
+            })
+            .collect()
+    }
+
     pub fn acknowledged_result(
         &self,
         contract_id: &ContractId,
@@ -1165,6 +1427,21 @@ impl CrowdEntryMonteCarloSettlementRuntime {
             .store()
             .result(&settlement_id)?
             .filter(|result| result.acknowledged_at_ms.is_some()))
+    }
+
+    pub fn acknowledged_joint_path_result(
+        &self,
+        signal_id: &str,
+    ) -> anyhow::Result<Option<StoredSettlementResult>> {
+        let settlement_id = SettlementId::new(SettlementLane::CrowdEntryForecast, signal_id)?;
+        Ok(self
+            .dispatcher
+            .store()
+            .result(&settlement_id)?
+            .filter(|result| {
+                result.acknowledged_at_ms.is_some()
+                    && result.result_version == JOINT_PATH_RESULT_VERSION
+            }))
     }
 }
 

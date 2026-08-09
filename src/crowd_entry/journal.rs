@@ -8,9 +8,12 @@ use std::{
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::crowd_entry::signal_lifecycle::LifecycleStateV1;
+use crate::crowd_entry::{
+    runtime_probability::JointPathFrozenSignalV1, signal_lifecycle::LifecycleStateV1,
+};
 
 pub const JOURNAL_SCHEMA_VERSION: &str = "crowd_entry_probability_journal.v1";
+pub const JOINT_PATH_RUNTIME_STATE_SCHEMA_VERSION: &str = "crowd_entry_joint_path_runtime_state.v1";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VersionedJournalEventV1 {
@@ -151,6 +154,83 @@ impl RuntimeStateStore {
         )
         .context("parse Crowd Entry runtime state")?;
         Ok(Some(state))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct JointPathRuntimeStateV1 {
+    schema_version: String,
+    frozen_signal: Option<JointPathFrozenSignalV1>,
+}
+
+#[derive(Debug, Clone)]
+pub struct JointPathRuntimeStateStore {
+    path: PathBuf,
+    temporary_path: PathBuf,
+}
+
+impl JointPathRuntimeStateStore {
+    pub fn new(path: &Path) -> anyhow::Result<Self> {
+        validate_owned_file(path)?;
+        let temporary_path = PathBuf::from(format!("{}.tmp", path.display()));
+        validate_owned_file(&temporary_path)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            temporary_path,
+        })
+    }
+
+    pub fn save(&self, frozen_signal: Option<&JointPathFrozenSignalV1>) -> anyhow::Result<()> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent).with_context(|| {
+                format!("create joint-path state directory {}", parent.display())
+            })?;
+        }
+        validate_owned_file(&self.path)?;
+        validate_owned_file(&self.temporary_path)?;
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&self.temporary_path)
+            .context("open temporary Crowd Entry joint-path state")?;
+        let mut writer = BufWriter::new(file);
+        serde_json::to_writer_pretty(
+            &mut writer,
+            &JointPathRuntimeStateV1 {
+                schema_version: JOINT_PATH_RUNTIME_STATE_SCHEMA_VERSION.to_owned(),
+                frozen_signal: frozen_signal.cloned(),
+            },
+        )
+        .context("serialize Crowd Entry joint-path runtime state")?;
+        writer
+            .write_all(b"\n")
+            .context("terminate Crowd Entry joint-path runtime state")?;
+        writer.flush().context("flush joint-path runtime state")?;
+        writer
+            .get_ref()
+            .sync_all()
+            .context("sync joint-path runtime state")?;
+        fs::rename(&self.temporary_path, &self.path)
+            .context("atomically replace Crowd Entry joint-path runtime state")?;
+        Ok(())
+    }
+
+    pub fn load(&self) -> anyhow::Result<Option<JointPathFrozenSignalV1>> {
+        if !self.path.exists() {
+            return Ok(None);
+        }
+        validate_owned_file(&self.path)?;
+        let state: JointPathRuntimeStateV1 = serde_json::from_reader(
+            File::open(&self.path).context("open Crowd Entry joint-path runtime state")?,
+        )
+        .context("parse Crowd Entry joint-path runtime state")?;
+        ensure!(
+            state.schema_version == JOINT_PATH_RUNTIME_STATE_SCHEMA_VERSION,
+            "unsupported Crowd Entry joint-path runtime state schema {}",
+            state.schema_version
+        );
+        Ok(state.frozen_signal)
     }
 }
 
