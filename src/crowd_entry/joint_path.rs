@@ -1,0 +1,185 @@
+use anyhow::ensure;
+use serde::{Deserialize, Serialize};
+
+pub const JOINT_FRAME_SCHEMA_VERSION: &str = "crowd_entry_joint_frame.v1";
+pub const JOINT_PATH_PROTOCOL_VERSION: &str = "crowd_entry_joint_path_mc.v6";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JointMarketFrameV1 {
+    pub schema_version: String,
+    pub sequence_id: String,
+    pub frame_index: u64,
+    pub end_ts_ms: i64,
+    pub mid_price: f64,
+    pub log_return_5s: f64,
+    pub return_10s: f64,
+    pub return_30s: f64,
+    pub return_60s: f64,
+    pub aggressive_buy_qty: f64,
+    pub aggressive_sell_qty: f64,
+    pub trade_qty: f64,
+    pub cvd_60s: f64,
+    pub flow_imbalance: f64,
+    pub bid_depth_near: f64,
+    pub ask_depth_near: f64,
+    pub depth_pressure: f64,
+    pub spread_bps: f64,
+    pub order_book_age_ms: i64,
+    pub realized_volatility: f64,
+    pub jump_score: f64,
+    pub data_quality: f64,
+    pub open_interest: Option<f64>,
+    pub open_interest_change: Option<f64>,
+    pub liquidation_buy_qty: Option<f64>,
+    pub liquidation_sell_qty: Option<f64>,
+}
+
+impl JointMarketFrameV1 {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        ensure!(
+            self.schema_version == JOINT_FRAME_SCHEMA_VERSION,
+            "unsupported joint frame schema {}",
+            self.schema_version
+        );
+        ensure!(!self.sequence_id.trim().is_empty(), "sequence_id is empty");
+        ensure!(self.end_ts_ms > 0, "end_ts_ms must be positive");
+        ensure!(
+            self.mid_price.is_finite() && self.mid_price > 0.0,
+            "mid_price must be finite and positive"
+        );
+
+        for (name, value) in [
+            ("log_return_5s", self.log_return_5s),
+            ("return_10s", self.return_10s),
+            ("return_30s", self.return_30s),
+            ("return_60s", self.return_60s),
+            ("cvd_60s", self.cvd_60s),
+            ("flow_imbalance", self.flow_imbalance),
+            ("depth_pressure", self.depth_pressure),
+            ("jump_score", self.jump_score),
+        ] {
+            ensure!(value.is_finite(), "{name} must be finite");
+        }
+
+        for (name, value) in [
+            ("aggressive_buy_qty", self.aggressive_buy_qty),
+            ("aggressive_sell_qty", self.aggressive_sell_qty),
+            ("trade_qty", self.trade_qty),
+            ("bid_depth_near", self.bid_depth_near),
+            ("ask_depth_near", self.ask_depth_near),
+            ("spread_bps", self.spread_bps),
+            ("realized_volatility", self.realized_volatility),
+        ] {
+            ensure!(
+                value.is_finite() && value >= 0.0,
+                "{name} must be finite and non-negative"
+            );
+        }
+
+        ensure!(
+            (-1.0..=1.0).contains(&self.flow_imbalance),
+            "flow_imbalance must be within [-1, 1]"
+        );
+        ensure!(
+            (-1.0..=1.0).contains(&self.depth_pressure),
+            "depth_pressure must be within [-1, 1]"
+        );
+        ensure!(
+            self.data_quality.is_finite() && (0.0..=1.0).contains(&self.data_quality),
+            "data_quality must be within [0, 1]"
+        );
+        ensure!(
+            self.order_book_age_ms >= 0,
+            "order_book_age_ms must be non-negative"
+        );
+        validate_optional_positive("open_interest", self.open_interest)?;
+        validate_optional_finite("open_interest_change", self.open_interest_change)?;
+        validate_optional_non_negative("liquidation_buy_qty", self.liquidation_buy_qty)?;
+        validate_optional_non_negative("liquidation_sell_qty", self.liquidation_sell_qty)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JointPathFeatureSpecV1 {
+    pub names: Vec<String>,
+    pub centers: Vec<f64>,
+    pub scales: Vec<f64>,
+    pub weights: Vec<f64>,
+}
+
+impl JointPathFeatureSpecV1 {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        let feature_count = self.names.len();
+        ensure!(feature_count > 0, "feature spec is empty");
+        ensure!(
+            self.centers.len() == feature_count
+                && self.scales.len() == feature_count
+                && self.weights.len() == feature_count,
+            "feature spec vector lengths do not match"
+        );
+        ensure!(
+            self.names.iter().all(|name| !name.trim().is_empty()),
+            "feature name is empty"
+        );
+        for (index, value) in self.centers.iter().enumerate() {
+            ensure!(value.is_finite(), "feature center {index} is not finite");
+        }
+        for (index, value) in self.scales.iter().enumerate() {
+            ensure!(
+                value.is_finite() && *value > 0.0,
+                "feature scale {index} must be finite and positive"
+            );
+        }
+        for (index, value) in self.weights.iter().enumerate() {
+            ensure!(
+                value.is_finite() && *value >= 0.0,
+                "feature weight {index} must be finite and non-negative"
+            );
+        }
+        ensure!(
+            self.weights.iter().any(|weight| *weight > 0.0),
+            "at least one feature weight must be positive"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JointPathStepV1 {
+    pub source_frame_index: u64,
+    pub source_end_ts_ms: i64,
+    pub log_return_5s: f64,
+    pub next_state_features: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JointPathBlockV1 {
+    pub block_id: String,
+    pub sequence_id: String,
+    pub anchor_features: Vec<f64>,
+    pub steps: Vec<JointPathStepV1>,
+}
+
+fn validate_optional_finite(name: &str, value: Option<f64>) -> anyhow::Result<()> {
+    if let Some(value) = value {
+        ensure!(value.is_finite(), "{name} must be finite when present");
+    }
+    Ok(())
+}
+
+fn validate_optional_positive(name: &str, value: Option<f64>) -> anyhow::Result<()> {
+    validate_optional_finite(name, value)?;
+    if let Some(value) = value {
+        ensure!(value > 0.0, "{name} must be positive when present");
+    }
+    Ok(())
+}
+
+fn validate_optional_non_negative(name: &str, value: Option<f64>) -> anyhow::Result<()> {
+    validate_optional_finite(name, value)?;
+    if let Some(value) = value {
+        ensure!(value >= 0.0, "{name} must be non-negative when present");
+    }
+    Ok(())
+}

@@ -15,6 +15,8 @@ pub mod features;
 pub mod forecast;
 pub mod horizon;
 pub mod input_audit_recorder;
+pub mod joint_path;
+pub mod joint_path_model;
 pub mod journal;
 pub mod monte_carlo;
 pub mod monte_carlo_input;
