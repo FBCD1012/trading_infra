@@ -331,6 +331,14 @@ pub struct MultiWindowFlowProfile {
 pub struct TradeFlowSummary {
     pub price_change_10s_bps: Option<f64>,
     pub price_change_60s_bps: Option<f64>,
+    #[serde(default)]
+    pub realized_volatility_60s_bps: Option<f64>,
+    #[serde(default)]
+    pub realized_volatility_180s_bps: Option<f64>,
+    #[serde(default)]
+    pub realized_volatility_600s_bps: Option<f64>,
+    #[serde(default)]
+    pub realized_volatility: crate::liquidity::volatility::RealizedVolatilitySnapshot,
     pub window_10s: TradeWindowFlow,
     pub window_60s: TradeWindowFlow,
     pub cvd_delta_10s: f64,

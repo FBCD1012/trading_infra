@@ -359,6 +359,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
             - Duration::from_secs(config.liquidity.wall_state_save_interval_secs),
         wall_state: WallStateStore::load(&config.liquidity.wall_state_path),
         trade_buffer: RollingBuffer::new(20_000),
+        realized_volatility: crate::liquidity::volatility::RealizedVolatilityTracker::default(),
         minute_volume_buckets: MinuteVolumeBuckets::new(24 * 60 + 1),
         liquidation_buffer: RollingBuffer::new(2_000),
         depth_history: RollingBuffer::new(600),
@@ -575,6 +576,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
                 }
                 Some(trade) = trade_rx.recv() => {
                     if let Some(sample) = agg_trade_sample_from_event(&trade) {
+                        state.realized_volatility.observe(sample.ts, sample.price);
                         state.minute_volume_buckets.push(sample.clone());
                         state.trade_buffer.push(sample);
                     }
@@ -619,6 +621,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
                             agg_trade_rest_failures = 0;
                             agg_trade_rest_retry_delay = REST_FALLBACK_MIN_INTERVAL;
                             if let Some(sample) = agg_trade_sample_from_event(&trade) {
+                                state.realized_volatility.observe(sample.ts, sample.price);
                                 state.minute_volume_buckets.push(sample.clone());
                                 state.trade_buffer.push(sample);
                             } else {

@@ -8,6 +8,7 @@ use crate::{
     liquidity::{
         monitor::{MinuteVolumeBuckets, build_monitor_snapshot},
         orderbook::OrderBook,
+        volatility::RealizedVolatilityTracker,
         wall_state::WallStateStore,
     },
 };
@@ -60,6 +61,7 @@ pub async fn snapshot_once_detailed(
         now,
     );
     let trade_buffer = RollingBuffer::new(1);
+    let realized_volatility = RealizedVolatilityTracker::default();
     let minute_volume_buckets = MinuteVolumeBuckets::new(24 * 60 + 1);
     let liquidation_buffer = RollingBuffer::new(1);
     let depth_history = RollingBuffer::new(1);
@@ -68,6 +70,7 @@ pub async fn snapshot_once_detailed(
         &map,
         orderbook.as_ref(),
         &trade_buffer,
+        &realized_volatility,
         &minute_volume_buckets,
         &liquidation_buffer,
         &depth_history,
@@ -139,6 +142,7 @@ pub fn build_initial_snapshot(
         &initial_map,
         state.orderbook.as_ref(),
         &state.trade_buffer,
+        &state.realized_volatility,
         &state.minute_volume_buckets,
         &state.liquidation_buffer,
         &state.depth_history,

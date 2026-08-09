@@ -99,6 +99,7 @@ RUN_ONCE="${RUN_ONCE:-0}"
 DRY_SCHEDULE="${DRY_SCHEDULE:-0}"
 REQUIRE_HEALTH="${REQUIRE_HEALTH:-1}"
 REPORT_WORKER_POLL_SEC="${REPORT_WORKER_POLL_SEC:-5}"
+REPORT_WORKER_EXIT_GRACE_SEC="${REPORT_WORKER_EXIT_GRACE_SEC:-5}"
 REPORT_QUEUE_COMPLETED_LIMIT="${REPORT_QUEUE_COMPLETED_LIMIT:-200}"
 WINDOW_TRANSITION_GRACE_SEC="${WINDOW_TRANSITION_GRACE_SEC:-5}"
 
@@ -935,9 +936,13 @@ stop_local_report_worker() {
   if [[ "$REPORT_WORKER_EXTERNAL" == "0" \
     && -n "$REPORT_WORKER_PID" ]] \
     && kill -0 "$REPORT_WORKER_PID" 2>/dev/null; then
-    kill "$REPORT_WORKER_PID" 2>/dev/null || true
-    wait "$REPORT_WORKER_PID" 2>/dev/null || true
+    request_process_stop "$REPORT_WORKER_PID"
+    if ! wait_for_processes_stop "$REPORT_WORKER_EXIT_GRACE_SEC" "$REPORT_WORKER_PID"; then
+      stop_process_tree "$REPORT_WORKER_PID" "$REPORT_WORKER_EXIT_GRACE_SEC"
+    fi
+    force_and_reap_process "$REPORT_WORKER_PID" "研究报告 worker"
   fi
+  REPORT_WORKER_PID=""
 }
 
 watcher_cleanup() {

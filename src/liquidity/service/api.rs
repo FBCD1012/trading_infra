@@ -33,6 +33,10 @@ pub struct LiquidityServiceHealthV1 {
     pub last_liquidation_age_ms: Option<i64>,
     pub liquidation_status_reason: String,
     pub trade_flow_ready: bool,
+    #[serde(default)]
+    pub realized_volatility_ready: bool,
+    #[serde(default)]
+    pub realized_volatility: crate::liquidity::volatility::RealizedVolatilitySnapshot,
     pub depth_pressure_ready: bool,
     pub book_ticker_ready: bool,
     #[serde(default)]

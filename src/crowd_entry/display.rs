@@ -5,13 +5,21 @@ use chrono::{Local, TimeZone};
 use crate::{
     crowd_entry::{
         advice::{AdviceAction, StructuralAdviceV1},
+        calibration::{FinalProbabilityEstimateV1, ProbabilityCalibrationStatusV1},
         contract::{ContractCandidate, RegisteredContract},
+        failure_analysis::{
+            FailurePatternIdV1, FailurePatternReportV1, FailurePatternStatusV1,
+            ProbabilityAnalysisSampleV1, matched_patterns,
+        },
         features::ZoneFeaturesV1,
         forecast::{ForecastDirection, ForecastDraft, ZoneSource},
         monte_carlo::MonteCarloEstimateV1,
         path_display_state::CrowdPathDisplayEvent,
         path_monte_carlo::{CrowdPathAdvice, CrowdPathEstimateV1, select_path_advice},
-        settlement::{CrowdEntryContractSettlementResult, CrowdEntryMonteCarloSettlementResult},
+        settlement::{
+            CrowdEntryContractSettlementResult, CrowdEntryMonteCarloSettlementPayload,
+            CrowdEntryMonteCarloSettlementResult,
+        },
         trade_reservoir::TradeReservoirDiagnosticsV1,
     },
     liquidity::domain::types::DepthPressure,
@@ -88,6 +96,166 @@ pub fn format_monte_carlo_heartbeat_line(progress: &MonteCarloHeartbeatDisplayV1
             p_down * 100.0,
         ),
         _ => format!("[保活] MC 未就绪 · 状态={status}"),
+    }
+}
+
+pub fn format_final_probability_heartbeat_line(
+    estimate: Option<&FinalProbabilityEstimateV1>,
+    lifecycle_status: MonteCarloHeartbeatStatusV1,
+) -> String {
+    let phase = match lifecycle_status {
+        MonteCarloHeartbeatStatusV1::WarmingUp => "数据预热中",
+        MonteCarloHeartbeatStatusV1::Observing => "观察中",
+        MonteCarloHeartbeatStatusV1::FrozenAwaitingSettlement => "冻结待结算",
+    };
+    let Some(estimate) = estimate else {
+        return format!("[保活] 十分钟结算概率不可用 · 状态={phase}");
+    };
+    let probability_status = match estimate.status {
+        ProbabilityCalibrationStatusV1::Structural => "结构概率·尚未经验校准",
+        ProbabilityCalibrationStatusV1::EmpiricallyCalibrated => "经验校准概率",
+    };
+    format!(
+        "[保活] 十分钟结算概率 UP {:.1}% / DOWN {:.1}% · 状态={probability_status} · 有效结算{} · 阶段={phase}",
+        estimate.final_up * 100.0,
+        estimate.final_down * 100.0,
+        estimate.eligible_settlement_count,
+    )
+}
+
+pub fn format_restored_freeze_card(
+    symbol: &str,
+    payload: &CrowdEntryMonteCarloSettlementPayload,
+    now_ms: i64,
+) -> Option<String> {
+    if now_ms >= payload.target_ts_ms {
+        return None;
+    }
+    let (probabilities, probability_status, eligible_settlements) =
+        match payload.final_probability.as_ref() {
+            Some(probability) => {
+                let status = match probability.status {
+                    ProbabilityCalibrationStatusV1::Structural => "结构概率 · 尚未经验校准",
+                    ProbabilityCalibrationStatusV1::EmpiricallyCalibrated => "经验校准概率",
+                };
+                let samples = match probability.status {
+                    ProbabilityCalibrationStatusV1::Structural => {
+                        format!("{} · 当前不足以校准", probability.eligible_settlement_count)
+                    }
+                    ProbabilityCalibrationStatusV1::EmpiricallyCalibrated => {
+                        format!("{} · 已用于经验校准", probability.eligible_settlement_count)
+                    }
+                };
+                (
+                    Some((probability.final_up, probability.final_down)),
+                    status,
+                    samples,
+                )
+            }
+            None => (
+                payload.monte_carlo.p_up.zip(payload.monte_carlo.p_down),
+                "研究概率 · 未校准",
+                "不可用 · 历史任务未保存校准计数".to_owned(),
+            ),
+        };
+    let (frozen_probability, primary_direction) = probabilities.map_or_else(
+        || ("不可用".to_owned(), "不可用".to_owned()),
+        |(up, down)| {
+            let frozen = format!("UP {:.1}% / DOWN {:.1}%", up * 100.0, down * 100.0);
+            let primary = if up > down {
+                format!("UP {:.1}%", up * 100.0)
+            } else if down > up {
+                format!("DOWN {:.1}%", down * 100.0)
+            } else {
+                "无明确方向 · UP/DOWN 各50.0%".to_owned()
+            };
+            (frozen, primary)
+        },
+    );
+    let remaining_ms = payload.target_ts_ms.saturating_sub(now_ms);
+    let remaining_secs = remaining_ms.saturating_add(999).div_euclid(1_000);
+    Some(
+        [
+            format!(
+                "┌─ [恢复冻结] {symbol} · {} ─────────",
+                contract_window_label(payload.window_start_ms, payload.target_ts_ms)
+            ),
+            format!("│ 冻结预测       {frozen_probability}"),
+            format!("│ 当前主方向     {primary_direction}"),
+            format!("│ 概率状态       {probability_status}"),
+            format!("│ 有效结算       {eligible_settlements}"),
+            format!("│ 触发价格       {}", finite_price(payload.signal_price)),
+            format!(
+                "│ 固定结算       {} · 剩余{remaining_secs}秒",
+                local_time(payload.target_ts_ms)
+            ),
+            "│ 恢复原因       程序重启 · 延续原冻结信号 · 不重新计算".to_owned(),
+            "└──────────────────────────────────────────".to_owned(),
+        ]
+        .join("\n"),
+    )
+}
+
+pub fn format_failure_review(
+    sample: &ProbabilityAnalysisSampleV1,
+    report: &FailurePatternReportV1,
+) -> Option<String> {
+    if sample.failed() != Some(true) {
+        return None;
+    }
+    let predicted = if sample.final_p_up > 0.5 {
+        "UP"
+    } else {
+        "DOWN"
+    };
+    let actual = if sample.event_up? { "UP" } else { "DOWN" };
+    let mut lines = vec![format!(
+        "[失败复盘] 预测 {predicted} {:.1}% · 实际 {actual}",
+        sample.final_p_up.max(1.0 - sample.final_p_up) * 100.0
+    )];
+    let matched = matched_patterns(sample);
+    if matched.is_empty() {
+        lines.push("匹配规律：暂无预定义规律".to_owned());
+        return Some(lines.join("\n"));
+    }
+    for pattern_id in matched.into_iter().take(3) {
+        let Some(stats) = report
+            .patterns
+            .iter()
+            .find(|stats| stats.pattern_id == pattern_id)
+        else {
+            continue;
+        };
+        lines.push(format!(
+            "匹配规律：{} · 样本{} · 失败率{:.1}% · 状态={}",
+            failure_pattern_label(pattern_id),
+            stats.sample_count,
+            stats.failure_rate * 100.0,
+            failure_pattern_status_label(stats.status),
+        ));
+    }
+    Some(lines.join("\n"))
+}
+
+fn failure_pattern_label(pattern: FailurePatternIdV1) -> &'static str {
+    match pattern {
+        FailurePatternIdV1::HighAbsorption => "高吸收",
+        FailurePatternIdV1::FlowPriceConflict => "订单流与价格冲突",
+        FailurePatternIdV1::OiDecline => "OI下降",
+        FailurePatternIdV1::DepthAgainstPrediction => "盘口深度反向",
+        FailurePatternIdV1::FlowReversal => "短长周期流量反转",
+        FailurePatternIdV1::HighConfidenceLowVolatility => "高概率但低波动",
+        FailurePatternIdV1::RapidRearm => "结算后快速重启",
+        FailurePatternIdV1::HighAbsorptionAndOiDecline => "高吸收＋OI下降",
+        FailurePatternIdV1::FlowPriceConflictAndDepthAgainst => "流价冲突＋盘口反向",
+    }
+}
+
+fn failure_pattern_status_label(status: FailurePatternStatusV1) -> &'static str {
+    match status {
+        FailurePatternStatusV1::Insufficient => "样本不足",
+        FailurePatternStatusV1::Candidate => "候选规律",
+        FailurePatternStatusV1::InitiallyConfirmed => "初步确认",
     }
 }
 
@@ -827,15 +995,38 @@ pub fn format_monte_carlo_settlement_line(result: &CrowdEntryMonteCarloSettlemen
         .as_deref()
         .map(str::to_ascii_uppercase)
         .unwrap_or_else(|| "UNKNOWN".to_owned());
-    let probability = result.monte_carlo.p_up.map_or_else(
-        || "模拟概率 不可用".to_owned(),
-        |value| format!("模拟 UP {:.1}%", value * 100.0),
+    let probabilities = result
+        .final_probability
+        .as_ref()
+        .map(|probability| (probability.final_up, probability.final_down))
+        .or_else(|| result.monte_carlo.p_up.zip(result.monte_carlo.p_down));
+    let prediction = match probabilities {
+        Some((up, down)) if up > down => Some(("UP", up)),
+        Some((up, down)) if down > up => Some(("DOWN", down)),
+        _ => None,
+    };
+    let verdict = match (prediction.map(|(direction, _)| direction), actual.as_str()) {
+        (Some("UP"), "UP") | (Some("DOWN"), "DOWN") => "命中",
+        (Some("UP"), "DOWN") | (Some("DOWN"), "UP") => "失败",
+        (_, "FLAT") => "持平 · 不计输赢",
+        _ => "不可评价",
+    };
+    let prediction = prediction.map_or_else(
+        || "不可用".to_owned(),
+        |(direction, probability)| format!("{direction} {:.1}%", probability * 100.0),
     );
-    let brier = result.up_probability_squared_error.map_or_else(
-        || "概率误差 不可计算".to_owned(),
-        |value| format!("概率误差 {value:.4}"),
-    );
-    format!("[结算] {window} · 实际 {actual} · {probability} · {brier}")
+    let price_change = result.settlement_price - result.signal_price;
+    let price_change_bps = price_change / result.signal_price * 10_000.0;
+    let brier = result
+        .up_probability_squared_error
+        .map_or_else(|| "不可计算".to_owned(), |value| format!("{value:.4}"));
+    format!(
+        "[结算：{verdict}] {window}\n\
+         预测 {prediction} · 实际 {actual}\n\
+         价格 {:.2} → 结算价 {:.2}（{price_change:+.2} / {price_change_bps:+.2} bps）\n\
+         概率评分 Brier {brier}（越低越好）",
+        result.signal_price, result.settlement_price,
+    )
 }
 
 pub fn format_crowd_path_settlement_card(
@@ -1207,6 +1398,7 @@ mod tests {
     use std::path::Path;
 
     use crate::crowd_entry::{
+        calibration::{FinalProbabilityEstimateV1, ProbabilityCalibrationStatusV1},
         contract::{
             CandidateEligibilityV1, ContractBook, ContractBookUpdate, ContractCandidate,
             ContractCandidateBatch,
@@ -1222,8 +1414,9 @@ mod tests {
         path_monte_carlo::{CrowdPathCounts, CrowdPathOutcome},
         probability::CrowdProbabilitiesV1,
         settlement::{
-            CrowdEntryMonteCarloSettlementPayload, contract_task_draft,
-            resolve_crowd_entry_contract_payload, resolve_crowd_entry_monte_carlo_payload,
+            CrowdEntryMonteCarloSettlementPayload, CrowdEntryMonteCarloSettlementResult,
+            contract_task_draft, resolve_crowd_entry_contract_payload,
+            resolve_crowd_entry_monte_carlo_payload,
         },
     };
     use crate::liquidity::domain::types::DepthPressure;
@@ -1765,8 +1958,10 @@ mod tests {
         assert!(!settlement.contains('\n'));
     }
 
-    #[test]
-    fn monte_carlo_settlement_line_reports_frozen_probability_and_brier_error() {
+    fn monte_carlo_settlement_result(
+        settlement_price: f64,
+        timely: bool,
+    ) -> CrowdEntryMonteCarloSettlementResult {
         let estimate = MonteCarloEstimateV1::ready(
             77,
             20_000,
@@ -1793,13 +1988,22 @@ mod tests {
             window_open_price: 100.0,
             signal_price: 100.0,
             monte_carlo: estimate,
+            final_probability: Some(FinalProbabilityEstimateV1 {
+                raw_up: 0.57,
+                final_up: 0.3051,
+                final_down: 0.6949,
+                status: ProbabilityCalibrationStatusV1::EmpiricallyCalibrated,
+                simulation_version: crate::crowd_entry::monte_carlo::MONTE_CARLO_VERSION.to_owned(),
+                calibration_version: Some("crowd_entry_probability_calibration.v1".to_owned()),
+                eligible_settlement_count: 80,
+            }),
         };
         let settlement_id = crate::settlement::SettlementId::new(
             crate::config::SettlementLane::CrowdEntryForecast,
             &payload.contract_id,
         )
         .unwrap();
-        let result = resolve_crowd_entry_monte_carlo_payload(
+        resolve_crowd_entry_monte_carlo_payload(
             &payload,
             &SettlementEvidence {
                 settlement_id,
@@ -1807,9 +2011,9 @@ mod tests {
                 source: "binance_agg_trade".to_owned(),
                 target_ts_ms: 2_200_000,
                 actual_ts_ms: 2_200_001,
-                price: 101.0,
+                price: settlement_price,
                 lag_ms: 1,
-                timely: true,
+                timely,
                 aggressive_buy: Some(true),
                 high_price: Some(103.0),
                 high_ts_ms: Some(1_700_000),
@@ -1817,14 +2021,121 @@ mod tests {
                 low_ts_ms: Some(1_650_000),
             },
         )
+        .unwrap()
+    }
+
+    #[test]
+    fn restored_freeze_card_explains_recovered_pending_signal() {
+        let estimate = MonteCarloEstimateV1::ready(
+            77,
+            20_000,
+            64_787.20,
+            64_787.20,
+            0.0,
+            1.0,
+            0.0,
+            0.578,
+            0.422,
+            0.55,
+            0.61,
+            MonteCarloParameterSnapshotV1::default(),
+        )
         .unwrap();
+        let payload = CrowdEntryMonteCarloSettlementPayload {
+            horizon_protocol: crate::crowd_entry::horizon::SIGNAL_RELATIVE_HORIZON_PROTOCOL
+                .to_owned(),
+            contract_id: "crowd-entry-signal-10m:v1:1420000:2020000".to_owned(),
+            forecast_id: "crowd-entry-contract-v3:1420000:2020000".to_owned(),
+            signal_ts_ms: 1_420_000,
+            window_start_ms: 1_420_000,
+            target_ts_ms: 2_020_000,
+            window_open_price: 64_787.20,
+            signal_price: 64_787.20,
+            monte_carlo: estimate,
+            final_probability: Some(FinalProbabilityEstimateV1 {
+                raw_up: 0.578,
+                final_up: 0.578,
+                final_down: 0.422,
+                status: ProbabilityCalibrationStatusV1::Structural,
+                simulation_version: crate::crowd_entry::monte_carlo::MONTE_CARLO_VERSION.to_owned(),
+                calibration_version: None,
+                eligible_settlement_count: 8,
+            }),
+        };
 
-        let line = super::format_monte_carlo_settlement_line(&result);
+        let card = super::format_restored_freeze_card("BTCUSDT", &payload, 1_600_000)
+            .expect("unexpired restored payload should be displayed");
 
-        assert!(line.contains("实际 UP"));
-        assert!(line.contains("模拟 UP 57.0%"));
-        assert!(line.contains("概率误差 0.1849"));
-        assert!(!line.contains('\n'));
+        assert!(card.contains("[恢复冻结] BTCUSDT"), "{card}");
+        assert!(
+            card.contains("冻结预测       UP 57.8% / DOWN 42.2%"),
+            "{card}"
+        );
+        assert!(card.contains("当前主方向     UP 57.8%"), "{card}");
+        assert!(
+            card.contains("概率状态       结构概率 · 尚未经验校准"),
+            "{card}"
+        );
+        assert!(card.contains("有效结算       8 · 当前不足以校准"), "{card}");
+        assert!(card.contains("触发价格       64787.20"), "{card}");
+        assert!(card.contains("剩余420秒"), "{card}");
+        assert!(
+            card.contains("恢复原因       程序重启 · 延续原冻结信号 · 不重新计算"),
+            "{card}"
+        );
+    }
+
+    #[test]
+    fn monte_carlo_settlement_card_makes_a_down_hit_auditable() {
+        let result = monte_carlo_settlement_result(99.0, true);
+
+        let card = super::format_monte_carlo_settlement_line(&result);
+
+        assert!(card.contains("[结算：命中]"), "{card}");
+        assert!(card.contains("预测 DOWN 69.5% · 实际 DOWN"), "{card}");
+        assert!(
+            card.contains("价格 100.00 → 结算价 99.00（-1.00 / -100.00 bps）"),
+            "{card}"
+        );
+        assert!(card.contains("概率评分 Brier 0.0931（越低越好）"), "{card}");
+        assert_eq!(card.lines().count(), 4, "{card}");
+        assert!(!card.contains("最终 UP"), "{card}");
+        assert!(!card.contains("概率误差"), "{card}");
+    }
+
+    #[test]
+    fn monte_carlo_settlement_card_marks_a_wrong_direction_as_failed() {
+        let result = monte_carlo_settlement_result(101.0, true);
+
+        let card = super::format_monte_carlo_settlement_line(&result);
+
+        assert!(card.contains("[结算：失败]"), "{card}");
+        assert!(card.contains("预测 DOWN 69.5% · 实际 UP"), "{card}");
+    }
+
+    #[test]
+    fn monte_carlo_settlement_card_labels_non_evaluable_results() {
+        let mut flat = monte_carlo_settlement_result(100.0, true);
+        flat.event_direction = Some("flat".to_owned());
+        flat.up_probability_squared_error = None;
+        let flat_card = super::format_monte_carlo_settlement_line(&flat);
+        assert!(flat_card.contains("[结算：持平 · 不计输赢]"), "{flat_card}");
+
+        let mut missing_probability = monte_carlo_settlement_result(99.0, true);
+        missing_probability.final_probability = None;
+        missing_probability.monte_carlo.p_up = None;
+        missing_probability.monte_carlo.p_down = None;
+        missing_probability.up_probability_squared_error = None;
+        let missing_card = super::format_monte_carlo_settlement_line(&missing_probability);
+        assert!(missing_card.contains("[结算：不可评价]"), "{missing_card}");
+        assert!(
+            missing_card.contains("预测 不可用 · 实际 DOWN"),
+            "{missing_card}"
+        );
+
+        let late = monte_carlo_settlement_result(99.0, false);
+        let late_line = super::format_monte_carlo_settlement_line(&late);
+        assert!(late_line.contains("样本无效，不计概率"), "{late_line}");
     }
 
     #[test]
@@ -1873,6 +2184,7 @@ mod tests {
             window_open_price: 64_941.80,
             signal_price: 64_941.80,
             monte_carlo: estimate,
+            final_probability: None,
         };
         let result = resolve_crowd_entry_monte_carlo_payload(
             &payload,

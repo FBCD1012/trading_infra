@@ -19,6 +19,7 @@ use super::{
 #[derive(Clone)]
 struct HttpState {
     handle: Arc<LiquidityEngineHandle>,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
 }
 
 pub async fn serve(handle: LiquidityEngineHandle, bind: SocketAddr) -> anyhow::Result<()> {
@@ -50,8 +51,13 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     let shutdown_handle = handle.clone();
-    let server_result = axum::serve(listener, app(handle))
-        .with_graceful_shutdown(shutdown)
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let coordinated_shutdown = async move {
+        shutdown.await;
+        let _ = shutdown_tx.send(true);
+    };
+    let server_result = axum::serve(listener, app_with_shutdown(handle, shutdown_rx))
+        .with_graceful_shutdown(coordinated_shutdown)
         .await
         .context("liquidity http service stopped unexpectedly");
     let drain_result = shutdown_handle.shutdown().await;
@@ -59,9 +65,19 @@ where
     drain_result
 }
 
+#[cfg(test)]
 pub(crate) fn app(handle: LiquidityEngineHandle) -> Router {
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    app_with_shutdown(handle, shutdown_rx)
+}
+
+fn app_with_shutdown(
+    handle: LiquidityEngineHandle,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> Router {
     let state = HttpState {
         handle: Arc::new(handle),
+        shutdown_rx,
     };
     Router::new()
         .route("/v1/liquidity/snapshot", get(snapshot))
@@ -80,18 +96,32 @@ async fn health(State(state): State<HttpState>) -> Json<LiquidityServiceHealthV1
 
 async fn events(State(state): State<HttpState>) -> impl IntoResponse {
     let rx = state.handle.subscribe_events();
+    let shutdown_rx = state.shutdown_rx.clone();
     let stream = BroadcastStream::new(rx).filter_map(|result| async move {
         match result {
             Ok(event) => Some(Ok::<Bytes, Infallible>(serialize_event_line(&event))),
             Err(_) => None,
         }
     });
+    let stream = stream.take_until(wait_for_http_shutdown(shutdown_rx));
 
     (
         StatusCode::OK,
         [("content-type", "application/x-ndjson")],
         Body::from_stream(stream),
     )
+}
+
+async fn wait_for_http_shutdown(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) {
+    if *shutdown_rx.borrow() {
+        return;
+    }
+    while shutdown_rx.changed().await.is_ok() {
+        if *shutdown_rx.borrow() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
 }
 
 fn serialize_event_line(event: &LiquidityApiEventV1) -> Bytes {
@@ -251,6 +281,14 @@ mod tests {
         assert_eq!(health.last_liquidation_age_ms, None);
         assert_eq!(health.liquidation_status_reason, "never_observed");
         assert!(!health.trade_flow_ready);
+        assert!(!health.realized_volatility_ready);
+        assert_eq!(health.realized_volatility.window_60s.window_secs, 60);
+        assert_eq!(health.realized_volatility.window_180s.window_secs, 180);
+        assert_eq!(health.realized_volatility.window_600s.window_secs, 600);
+        assert_eq!(
+            health.realized_volatility.window_600s.reason,
+            crate::liquidity::volatility::VolatilityReadinessReason::InsufficientPrices
+        );
         assert!(!health.depth_pressure_ready);
         assert!(!health.book_ticker_ready);
         assert_eq!(
@@ -282,5 +320,38 @@ mod tests {
         .await
         .expect("server should honor shutdown")
         .expect("server shutdown should drain the engine");
+    }
+
+    #[tokio::test]
+    async fn http_server_stops_with_an_active_event_stream() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind disposable listener");
+        let address = listener.local_addr().expect("listener address");
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(super::serve_on_listener_until(
+            test_handle(),
+            listener,
+            async move {
+                let _ = shutdown_rx.await;
+            },
+        ));
+
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            reqwest::get(format!("http://{address}/v1/liquidity/events")),
+        )
+        .await
+        .expect("event stream should return response headers")
+        .expect("event stream request");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+
+        shutdown_tx.send(()).expect("send shutdown");
+        tokio::time::timeout(std::time::Duration::from_secs(1), server)
+            .await
+            .expect("active event stream must not block server shutdown")
+            .expect("server task")
+            .expect("server shutdown should drain the engine");
+        drop(response);
     }
 }

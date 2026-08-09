@@ -25,6 +25,7 @@ MICRO_WATCH_PID=""
 CLEANUP_STARTED="0"
 SUPERVISOR_EXIT_GRACE_SEC="${SUPERVISOR_EXIT_GRACE_SEC:-45}"
 EXIT_GRACE_SEC="${EXIT_GRACE_SEC:-50}"
+TAKEOVER_GRACE_SEC="${TAKEOVER_GRACE_SEC:-60}"
 
 is_running() {
   local pid="$1"
@@ -77,16 +78,15 @@ trap 'cleanup 130' INT
 trap 'cleanup 143' TERM
 mkdir -p "$(dirname "$ALL_STRATEGY_LOCK_DIR")"
 lock_status=0
-acquire_single_instance_lock \
-  "$ALL_STRATEGY_LOCK_DIR" "scripts/start_all_strategy_research.sh" || lock_status=$?
-if [[ "$lock_status" == "2" ]]; then
-  owner_pid="$(tr -d '[:space:]' < "${ALL_STRATEGY_LOCK_DIR}/pid")"
-  echo "[INFO] 完整策略会话已在运行 pid=${owner_pid}；请先在原会话按 Ctrl-C 停止" >&2
-  exit 2
-elif [[ "$lock_status" != "0" ]]; then
-  echo "[错误] 无法获取完整策略会话锁：${ALL_STRATEGY_LOCK_DIR}" >&2
+replace_live_single_instance_lock \
+  "$ALL_STRATEGY_LOCK_DIR" \
+  "scripts/start_all_strategy_research.sh" \
+  "$TAKEOVER_GRACE_SEC" || lock_status=$?
+if [[ "$lock_status" != "0" ]]; then
+  echo "[错误] 无法安全接管完整策略会话 status=${lock_status} lock=${ALL_STRATEGY_LOCK_DIR}" >&2
   exit 1
 fi
+ui_status ready "完整策略会话锁已取得 | 重复启动自动接管"
 mkdir -p "$SESSION_DIR"
 
 if [[ -n "${TRADING_SYSTEM_BIN_PATH:-}" ]]; then
@@ -165,9 +165,9 @@ while true; do
     watcher_status=0
     wait "$MICRO_WATCH_PID" || watcher_status=$?
     ui_status warn "盘口/融合报告 watcher 异常退出 status=${watcher_status} | Discovery 主服务继续"
-    sleep 5
+    interruptible_sleep 5
     start_micro_watcher
     ui_status ready "盘口/融合报告 watcher 已重启 | pid=${MICRO_WATCH_PID}"
   fi
-  sleep 5
+  interruptible_sleep 5
 done

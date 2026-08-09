@@ -478,7 +478,8 @@ for raw in lines:
 open_state = "waiting"
 journal_mode = "-"
 quick_check = "deferred"
-pending = overdue = retry = quarantined = unacked = 0
+pending = overdue = retry = quarantined = 0
+unacked = "-"
 db_path = Path(database)
 if db_path.is_file():
     try:
@@ -508,9 +509,14 @@ if db_path.is_file():
                 "select count(*) from settlement_tasks where state='quarantined'"
             ).fetchone()[0]
         if has_results:
-            unacked = connection.execute(
-                "select count(*) from settlement_results where acknowledged_at_ms is null"
-            ).fetchone()[0]
+            has_unacknowledged_index = connection.execute(
+                "select exists(select 1 from sqlite_master "
+                "where type='index' and name='settlement_results_unacknowledged')"
+            ).fetchone()[0] == 1
+            if has_unacknowledged_index:
+                unacked = connection.execute(
+                    "select count(*) from settlement_results where acknowledged_at_ms is null"
+                ).fetchone()[0]
         connection.close()
     except Exception:
         open_state = "error"
@@ -522,7 +528,7 @@ degraded = (
     or overdue > 0
     or retry > 0
     or quarantined > 0
-    or unacked > 0
+    or (isinstance(unacked, int) and unacked > 0)
 )
 state = "degraded" if degraded else ("ready" if open_state == "ready" else "warming")
 mode_text = ",".join(f"{lane}={modes[lane]}" for lane in lane_names)

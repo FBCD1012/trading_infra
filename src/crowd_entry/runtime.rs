@@ -7,6 +7,11 @@ use tokio::sync::watch;
 use crate::{
     config::{Config, SettlementLane},
     crowd_entry::{
+        calibration::{
+            CalibrationSampleV1, FinalProbabilityEstimateV1, ProbabilityCalibrationModelV1,
+            apply_probability_calibration, fit_probability_calibration,
+            load_probability_calibration_model, persist_probability_calibration_model,
+        },
         client::{CrowdEntryLiquidityClient, open_interest_compatibility_warning},
         conflict_review::{ConflictDecisionConfigV1, OppositeEpisodeConfigV1},
         contract::{
@@ -16,9 +21,12 @@ use crate::{
         contract_recorder::{ContractForecastCsvRow, ContractForecastRecorder},
         display::{
             MonteCarloHeartbeatDisplayV1, MonteCarloHeartbeatStatusV1,
-            format_contract_card_with_input, format_crowd_path_settlement_card, format_exit_line,
-            format_monte_carlo_heartbeat_line, format_monte_carlo_settlement_line,
-            format_ready_line,
+            format_contract_card_with_input, format_exit_line, format_failure_review,
+            format_final_probability_heartbeat_line, format_monte_carlo_settlement_line,
+            format_ready_line, format_restored_freeze_card,
+        },
+        failure_analysis::{
+            FailureFeatureSnapshotV1, ProbabilityAnalysisSampleV1, ProbabilityAnalysisStoreV1,
         },
         features::{
             DepthObservationsV1, FeatureObservationsV1, FlowObservationsV1,
@@ -29,11 +37,12 @@ use crate::{
         input_audit_recorder::{MonteCarloInputAuditCsvRow, MonteCarloInputAuditRecorder},
         journal::{EventJournal, RuntimeStateStore, VersionedJournalEventV1},
         monte_carlo::{
-            MonteCarloEstimateV1, MonteCarloSimulationConfig, simulate_order_flow_with_path_seed,
-            simulate_order_flow_with_seed,
+            MONTE_CARLO_VERSION, MonteCarloEstimateV1, MonteCarloSimulationConfig,
+            simulate_order_flow_with_path_seed, simulate_order_flow_with_seed,
         },
         monte_carlo_input::{
-            MonteCarloInputObservationV1, MonteCarloTradeV1, build_monte_carlo_input,
+            MonteCarloFlowWindowV1, MonteCarloInputObservationV1, MonteCarloTradeV1,
+            build_monte_carlo_input,
         },
         monte_carlo_recorder::{MonteCarloProbabilityCsvRow, MonteCarloProbabilityRecorder},
         path_display_state::{
@@ -49,8 +58,8 @@ use crate::{
             RawOppositeEvidenceV1, RuntimeProbabilityUpdate,
         },
         settlement::{
-            CrowdEntryMonteCarloSettlementResult, CrowdEntryMonteCarloSettlementRuntime,
-            validate_signal_relative_payload,
+            CrowdEntryMonteCarloSettlementPayload, CrowdEntryMonteCarloSettlementResult,
+            CrowdEntryMonteCarloSettlementRuntime, validate_signal_relative_payload,
         },
         signal_lifecycle::{
             LifecycleStateV1, LifecycleUpdate, SettledSignalV1, SignalLifecycleConfigV1,
@@ -155,6 +164,11 @@ struct RuntimeState {
     probability_controller: ProbabilityRuntimeController,
     probability_journals: ProbabilityRuntimeJournals,
     runtime_state_store: RuntimeStateStore,
+    analysis_store: ProbabilityAnalysisStoreV1,
+    calibration_model: Option<ProbabilityCalibrationModelV1>,
+    calibration_model_path: PathBuf,
+    latest_probability: Option<FinalProbabilityEstimateV1>,
+    frozen_probability: Option<FinalProbabilityEstimateV1>,
 }
 
 struct ProbabilityRuntimeJournals {
@@ -294,6 +308,26 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     let crowd_path_probability_recorder =
         CrowdPathProbabilityRecorder::open(&layout.crowd_path_probabilities_csv)?;
     let path_recorder = PathRecorder::open(&layout.paths_csv)?;
+    let analysis_store = ProbabilityAnalysisStoreV1::open(
+        &layout.probability_analysis_samples_csv,
+        &layout.failure_patterns_json,
+    )?;
+    let calibration_samples = calibration_samples(analysis_store.samples());
+    let fitted_calibration = fit_probability_calibration(&calibration_samples)?;
+    let persisted_calibration =
+        match load_probability_calibration_model(&layout.probability_calibration_json) {
+            Ok(model) => {
+                model.filter(|model| model.eligible_settlement_count <= calibration_samples.len())
+            }
+            Err(error) => {
+                eprintln!("[校准] 已忽略不可用的历史校准模型 · {error:#}");
+                None
+            }
+        };
+    let calibration_model = fitted_calibration.or(persisted_calibration);
+    if let Some(model) = calibration_model.as_ref() {
+        persist_probability_calibration_model(&layout.probability_calibration_json, model)?;
+    }
     let settlement = CrowdEntryMonteCarloSettlementRuntime::open(
         &layout.settlement_database,
         &layout.monte_carlo_settlements_csv,
@@ -309,26 +343,40 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         | LifecycleStateV1::Cancelled(_)
         | LifecycleStateV1::Settled(_) => None,
     };
-    if let Some(signal) = restored_formal_signal {
-        if let Some(stored) = acknowledged_restored_result(&settlement, &signal)? {
-            let result: CrowdEntryMonteCarloSettlementResult =
-                serde_json::from_value(stored.result_json)
-                    .context("invalid restored Crowd Entry Monte Carlo result")?;
-            record_acknowledged_probability_settlement(
-                &mut probability_controller,
-                &mut probability_journals,
-                &runtime_state_store,
-                &result,
-            )?;
-        }
+    if let Some(signal) = restored_formal_signal
+        && let Some(stored) = acknowledged_restored_result(&settlement, &signal)?
+    {
+        let result: CrowdEntryMonteCarloSettlementResult =
+            serde_json::from_value(stored.result_json)
+                .context("invalid restored Crowd Entry Monte Carlo result")?;
+        record_acknowledged_probability_settlement(
+            &mut probability_controller,
+            &mut probability_journals,
+            &runtime_state_store,
+            &result,
+        )?;
     }
+    let bootstrap_now_ms = Utc::now().timestamp_millis();
     handoff_due_probability_signal(
         &mut probability_controller,
         &mut probability_journals,
         &runtime_state_store,
-        Utc::now().timestamp_millis(),
+        bootstrap_now_ms,
     )?;
     let pending_payloads = settlement.pending_payloads()?;
+    let restored_display_payload =
+        select_newest_unexpired_payload(&pending_payloads, bootstrap_now_ms).cloned();
+    let restored_frozen_probability = pending_payloads
+        .iter()
+        .filter_map(|payload| {
+            payload
+                .final_probability
+                .as_ref()
+                .filter(|probability| probability.simulation_version == MONTE_CARLO_VERSION)
+                .map(|probability| (payload.signal_ts_ms, probability.clone()))
+        })
+        .max_by_key(|(signal_ts_ms, _)| *signal_ts_ms)
+        .map(|(_, probability)| probability);
     let mut path_display = CrowdPathDisplayBook::default();
     let mut restored_paths = HashMap::new();
     let mut active_contract = ActiveCrowdContractState::default();
@@ -337,7 +385,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         &mut path_display,
         &mut restored_paths,
         pending_payloads,
-        Utc::now().timestamp_millis(),
+        bootstrap_now_ms,
     )?;
     let bootstrap = client.fetch_snapshot().await?;
     ensure!(
@@ -348,6 +396,12 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     );
 
     println!("{}", format_ready_line(&health.symbol, &layout.output_dir));
+    if let Some(payload) = restored_display_payload.as_ref()
+        && let Some(card) =
+            format_restored_freeze_card(&health.symbol, payload, Utc::now().timestamp_millis())
+    {
+        println!("{card}");
+    }
     let mut state = RuntimeState {
         config: config.clone(),
         recorder,
@@ -368,6 +422,11 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         probability_controller,
         probability_journals,
         runtime_state_store,
+        analysis_store,
+        calibration_model,
+        calibration_model_path: layout.probability_calibration_json.clone(),
+        latest_probability: None,
+        frozen_probability: restored_frozen_probability,
     };
     state.process_snapshot(bootstrap, Utc::now().timestamp_millis())?;
 
@@ -527,15 +586,10 @@ impl RuntimeState {
             )?;
             self.active_contract
                 .release_if_terminal(&result.contract_id, result.target_ts_ms);
-            if let Some(card) = format_crowd_path_settlement_card(
-                &result,
-                self.config
-                    .crowd_entry_forecast
-                    .monte_carlo_advice_threshold,
-            ) {
-                println!("{card}");
-            } else {
-                println!("{}", format_monte_carlo_settlement_line(&result));
+            let failure_review = self.record_probability_analysis(&result)?;
+            println!("{}", format_monte_carlo_settlement_line(&result));
+            if let Some(review) = failure_review {
+                println!("{review}");
             }
         }
         let lifecycle_clock_ms = observed_at_ms.max(snapshot.generated_at.timestamp_millis());
@@ -646,6 +700,11 @@ impl RuntimeState {
             .monte_carlo_min_recent_trades;
         let mut frozen_input = None;
         let mut frozen_diagnostics: Option<TradeReservoirDiagnosticsV1> = None;
+        let mut frozen_final_probability: Option<FinalProbabilityEstimateV1> = None;
+        let calibration_model = self.calibration_model.as_ref();
+        let eligible_settlement_count = calibration_samples(self.analysis_store.samples()).len();
+        self.latest_probability = None;
+        let latest_probability = &mut self.latest_probability;
         let probability_controller = &mut self.probability_controller;
         let probability_journals = &mut self.probability_journals;
         let runtime_state_store = &self.runtime_state_store;
@@ -665,6 +724,14 @@ impl RuntimeState {
                 {
                     return Ok(None);
                 }
+                let final_probability = apply_probability_calibration(
+                    base_estimate
+                        .p_up
+                        .context("ready Monte Carlo estimate is missing UP probability")?,
+                    calibration_model,
+                    eligible_settlement_count,
+                )?;
+                *latest_probability = Some(final_probability.clone());
                 let Some(probability_primary) =
                     directional_probability_primary(primary, &base_estimate)?
                 else {
@@ -714,6 +781,7 @@ impl RuntimeState {
                 if formal_released {
                     frozen_input = Some(input);
                     frozen_diagnostics = Some(reservoir_snapshot.diagnostics.clone());
+                    frozen_final_probability = Some(final_probability);
                 }
                 Ok(
                     (formal_released || path_event).then_some(ProbabilityRegistrationV1 {
@@ -725,8 +793,13 @@ impl RuntimeState {
         for update in updates {
             match update {
                 ContractBookUpdate::Registered(registered) => {
-                    self.settlement.register(
+                    let final_probability = frozen_final_probability
+                        .as_ref()
+                        .context("registered contract is missing frozen final probability")?;
+                    self.frozen_probability = Some(final_probability.clone());
+                    self.settlement.register_with_probability(
                         &registered,
+                        final_probability,
                         observed_at_ms,
                         self.config.crowd_entry_forecast.max_settlement_lag_ms,
                     )?;
@@ -806,13 +879,13 @@ impl RuntimeState {
                         println!(
                             "{}",
                             format_contract_card_with_input(
-                                &snapshot.symbol,
+                                &self.config.futures_pair,
                                 &registered,
                                 observed_at_ms,
                                 self.config
                                     .crowd_entry_forecast
                                     .monte_carlo_advice_threshold,
-                                frozen_diagnostics.as_ref(),
+                                Some(diagnostics),
                             )
                         );
                     }
@@ -843,12 +916,12 @@ impl RuntimeState {
                 }
             }
         }
-        if let Some(contract) = self.contracts.get(contract_start_ms) {
-            if let Some(registration) = path_display_registration(contract)? {
-                self.path_display.register(registration)?;
-                let contract_id = contract.contract_id.as_str().to_owned();
-                self.observe_path_display(&contract_id, &snapshot)?;
-            }
+        if let Some(contract) = self.contracts.get(contract_start_ms)
+            && let Some(registration) = path_display_registration(contract)?
+        {
+            self.path_display.register(registration)?;
+            let contract_id = contract.contract_id.as_str().to_owned();
+            self.observe_path_display(&contract_id, &snapshot)?;
         }
         Ok(())
     }
@@ -860,11 +933,41 @@ impl RuntimeState {
         {
             println!(
                 "{}",
-                format_monte_carlo_heartbeat_line(&monte_carlo_heartbeat_display(
+                format_runtime_probability_heartbeat_line(
                     self.probability_controller.lifecycle().state(),
-                ))
+                    self.latest_probability.as_ref(),
+                    self.frozen_probability.as_ref(),
+                )
             );
         }
+    }
+
+    fn record_probability_analysis(
+        &mut self,
+        result: &CrowdEntryMonteCarloSettlementResult,
+    ) -> anyhow::Result<Option<String>> {
+        let previous_target = self
+            .analysis_store
+            .samples()
+            .iter()
+            .filter(|sample| sample.target_ts_ms < result.target_ts_ms)
+            .map(|sample| sample.target_ts_ms)
+            .max();
+        let Some(sample) = probability_analysis_sample(result, previous_target) else {
+            return Ok(None);
+        };
+        if !self.analysis_store.append(sample.clone())? {
+            return Ok(None);
+        }
+        let samples = calibration_samples(self.analysis_store.samples());
+        if samples.len() >= 50
+            && samples.len() % 10 == 0
+            && let Some(model) = fit_probability_calibration(&samples)?
+        {
+            persist_probability_calibration_model(&self.calibration_model_path, &model)?;
+            self.calibration_model = Some(model);
+        }
+        Ok(format_failure_review(&sample, self.analysis_store.report()))
     }
 
     fn observe_path_display(
@@ -905,6 +1008,44 @@ fn monte_carlo_heartbeat_display(state: &LifecycleStateV1) -> MonteCarloHeartbea
         p_down: probabilities.map(|value| value.p_down),
         status,
     }
+}
+
+fn heartbeat_probability<'a>(
+    state: &LifecycleStateV1,
+    latest_probability: Option<&'a FinalProbabilityEstimateV1>,
+    frozen_probability: Option<&'a FinalProbabilityEstimateV1>,
+) -> Option<&'a FinalProbabilityEstimateV1> {
+    match state {
+        LifecycleStateV1::FormalFrozen(_) => frozen_probability,
+        LifecycleStateV1::Idle
+        | LifecycleStateV1::Candidate(_)
+        | LifecycleStateV1::ConflictReview(_)
+        | LifecycleStateV1::DataHold(_)
+        | LifecycleStateV1::Cancelled(_)
+        | LifecycleStateV1::Settled(_) => latest_probability,
+    }
+}
+
+fn format_runtime_probability_heartbeat_line(
+    state: &LifecycleStateV1,
+    latest_probability: Option<&FinalProbabilityEstimateV1>,
+    frozen_probability: Option<&FinalProbabilityEstimateV1>,
+) -> String {
+    let lifecycle = monte_carlo_heartbeat_display(state);
+    format_final_probability_heartbeat_line(
+        heartbeat_probability(state, latest_probability, frozen_probability),
+        lifecycle.status,
+    )
+}
+
+fn select_newest_unexpired_payload(
+    payloads: &[CrowdEntryMonteCarloSettlementPayload],
+    now_ms: i64,
+) -> Option<&CrowdEntryMonteCarloSettlementPayload> {
+    payloads
+        .iter()
+        .filter(|payload| payload.target_ts_ms > now_ms)
+        .max_by_key(|payload| payload.signal_ts_ms)
 }
 
 fn restore_pending_path_tracking(
@@ -1059,7 +1200,18 @@ fn monte_carlo_observation(
         aggressive_sell_qty_10s: flow.map_or(0.0, |flow| flow.window_10s.aggressive_sell_qty),
         aggressive_buy_qty_60s: flow.map_or(0.0, |flow| flow.window_60s.aggressive_buy_qty),
         aggressive_sell_qty_60s: flow.map_or(0.0, |flow| flow.window_60s.aggressive_sell_qty),
+        flow_windows: flow.map_or_else(Vec::new, |flow| {
+            flow.flow_windows
+                .iter()
+                .map(|window| {
+                    MonteCarloFlowWindowV1::new(window.window_secs, window.buy_qty, window.sell_qty)
+                })
+                .collect()
+        }),
         price_change_60s_bps: flow.and_then(|flow| flow.price_change_60s_bps),
+        realized_volatility_60s_bps: flow.and_then(|flow| flow.realized_volatility_60s_bps),
+        realized_volatility_180s_bps: flow.and_then(|flow| flow.realized_volatility_180s_bps),
+        realized_volatility_600s_bps: flow.and_then(|flow| flow.realized_volatility_600s_bps),
         visible_bid_depth_qty: executable_depth_qty(
             summary.map_or(0.0, |summary| summary.visible_bid_quantity),
             nearest_depth.map(|depth| depth.bid_notional_usdt),
@@ -1319,6 +1471,62 @@ fn probability_market_transmission(
         (Some(up), Some(down)) if down > up => price_change_bps < 0.0,
         _ => false,
     }
+}
+
+fn calibration_samples(samples: &[ProbabilityAnalysisSampleV1]) -> Vec<CalibrationSampleV1> {
+    samples
+        .iter()
+        .filter(|sample| {
+            sample.simulation_version == MONTE_CARLO_VERSION
+                && sample.timely
+                && sample.event_up.is_some()
+                && sample.raw_p_up.is_finite()
+                && (0.0..=1.0).contains(&sample.raw_p_up)
+        })
+        .map(|sample| CalibrationSampleV1 {
+            settlement_id: sample.settlement_id.clone(),
+            target_ts_ms: sample.target_ts_ms,
+            simulation_version: sample.simulation_version.clone(),
+            timely: sample.timely,
+            event_up: sample.event_up,
+            raw_p_up: sample.raw_p_up,
+        })
+        .collect()
+}
+
+fn probability_analysis_sample(
+    result: &CrowdEntryMonteCarloSettlementResult,
+    previous_settlement_target_ts_ms: Option<i64>,
+) -> Option<ProbabilityAnalysisSampleV1> {
+    let final_probability = result.final_probability.as_ref()?;
+    let raw_p_up = result.monte_carlo.p_up?;
+    let event_up = match result.event_direction.as_deref() {
+        Some("up") => Some(true),
+        Some("down") => Some(false),
+        _ => None,
+    };
+    let parameters = &result.monte_carlo.parameter_snapshot;
+    Some(ProbabilityAnalysisSampleV1 {
+        settlement_id: result.settlement_id.clone(),
+        signal_ts_ms: result.signal_ts_ms,
+        target_ts_ms: result.target_ts_ms,
+        timely: result.timely,
+        simulation_version: result.monte_carlo.version.clone(),
+        raw_p_up,
+        final_p_up: final_probability.final_up,
+        event_up,
+        features: FailureFeatureSnapshotV1 {
+            absorption: parameters.absorption,
+            oi_change_pct: parameters.oi_change_pct,
+            price_change_60s_bps: parameters.price_change_60s_bps,
+            short_flow_net_qty: parameters.short_flow_net_qty,
+            long_flow_net_qty: parameters.long_flow_net_qty,
+            bid_change_pct_30s: parameters.bid_change_pct_30s,
+            ask_change_pct_30s: parameters.ask_change_pct_30s,
+            remaining_volatility_bps: parameters.remaining_volatility_bps,
+            previous_settlement_target_ts_ms,
+        },
+    })
 }
 
 fn raw_opposite_evidence(
@@ -1614,7 +1822,8 @@ mod tests {
         observe_stream_cycle, path_display_registration, probability_observation_identity,
         probability_runtime_config, record_acknowledged_probability_settlement,
         replace_latest_event, restore_pending_path_tracking, restored_formal_contract_ids,
-        restored_path_contract, signal_relative_price_geometry, update_open_interest_history,
+        restored_path_contract, select_newest_unexpired_payload, signal_relative_price_geometry,
+        update_open_interest_history,
     };
 
     #[test]
@@ -1664,6 +1873,26 @@ mod tests {
             display.status,
             crate::crowd_entry::display::MonteCarloHeartbeatStatusV1::FrozenAwaitingSettlement
         );
+    }
+
+    #[test]
+    fn frozen_runtime_heartbeat_ignores_newer_live_probability() {
+        let state = LifecycleStateV1::FormalFrozen(frozen_signal_with_identity(
+            1_500_000,
+            2_100_000,
+            "1500000:high_volume_node:11051:5000:1500000",
+        ));
+        let live =
+            crate::crowd_entry::calibration::apply_probability_calibration(0.52, None, 4).unwrap();
+        let frozen =
+            crate::crowd_entry::calibration::apply_probability_calibration(0.94, None, 4).unwrap();
+
+        let line =
+            super::format_runtime_probability_heartbeat_line(&state, Some(&live), Some(&frozen));
+
+        assert!(line.contains("UP 94.0% / DOWN 6.0%"), "{line}");
+        assert!(line.contains("阶段=冻结待结算"), "{line}");
+        assert!(!line.contains("UP 52.0%"), "{line}");
     }
 
     #[test]
@@ -2049,7 +2278,7 @@ mod tests {
     }
 
     #[test]
-    fn thirty_second_snapshot_history_reaches_monte_carlo_readiness() {
+    fn thirty_second_snapshot_history_with_external_volatility_reaches_monte_carlo_readiness() {
         let mut reservoir = TradeReservoir::default();
         let mut retained = None;
         for batch in 0_u64..4 {
@@ -2083,7 +2312,11 @@ mod tests {
                 aggressive_sell_qty_10s: 10.0,
                 aggressive_buy_qty_60s: 60.0,
                 aggressive_sell_qty_60s: 50.0,
+                flow_windows: Vec::new(),
                 price_change_60s_bps: Some(2.0),
+                realized_volatility_60s_bps: Some(2.0),
+                realized_volatility_180s_bps: None,
+                realized_volatility_600s_bps: Some(6.0),
                 visible_bid_depth_qty: 20.0,
                 visible_ask_depth_qty: 18.0,
                 bid_change_pct_30s: Some(1.0),
@@ -2445,7 +2678,28 @@ mod tests {
             window_open_price: 100_000.0,
             signal_price: 100_000.0,
             monte_carlo: estimate,
+            final_probability: None,
         }
+    }
+
+    #[test]
+    fn newest_unexpired_payload_selects_the_restored_signal() {
+        let mut expired = restored_payload_with_path();
+        expired.signal_ts_ms = 900_000;
+        expired.window_start_ms = 900_000;
+        expired.target_ts_ms = 1_500_000;
+        expired.contract_id = "expired".to_owned();
+        let mut newest = restored_payload_with_path();
+        newest.signal_ts_ms = 1_600_000;
+        newest.window_start_ms = 1_600_000;
+        newest.target_ts_ms = 2_200_000;
+        newest.contract_id = "newest".to_owned();
+        let payloads = vec![newest, expired];
+
+        let selected = select_newest_unexpired_payload(&payloads, 1_700_000)
+            .expect("one payload is still pending");
+
+        assert_eq!(selected.contract_id, "newest");
     }
 
     fn settlement_result_for_payload(

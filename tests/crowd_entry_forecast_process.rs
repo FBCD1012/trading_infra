@@ -80,6 +80,8 @@ fn healthy(now: chrono::DateTime<Utc>) -> LiquidityServiceHealthV1 {
         last_liquidation_age_ms: Some(20),
         liquidation_status_reason: "fresh".to_owned(),
         trade_flow_ready: true,
+        realized_volatility_ready: true,
+        realized_volatility: Default::default(),
         depth_pressure_ready: true,
         book_ticker_ready: true,
         open_interest_contract_version:
@@ -123,6 +125,10 @@ fn snapshot(
     let flow = TradeFlowSummary {
         price_change_10s_bps: Some(3.0),
         price_change_60s_bps: Some(4.0),
+        realized_volatility_60s_bps: Some(4.0),
+        realized_volatility_180s_bps: Some(8.0),
+        realized_volatility_600s_bps: Some(16.0),
+        realized_volatility: Default::default(),
         window_10s: TradeWindowFlow {
             aggressive_buy_qty: 30.0,
             aggressive_sell_qty: 2.0,
@@ -396,42 +402,24 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     let output = child_output(&mut forecaster.0);
     assert!(status.success(), "graceful SIGINT failed: {output}");
     assert!(output.contains("[就绪] Crowd Entry"), "{output}");
+    assert!(output.contains("[保活] 十分钟结算概率不可用"), "{output}");
+    assert!(output.contains("[保活] 十分钟结算概率 UP"), "{output}");
+    assert!(output.contains("结构概率·尚未经验校准"), "{output}");
+    assert!(output.contains("阶段=冻结待结算"), "{output}");
     assert!(output.contains("[首次冻结] BTCUSDT"), "{output}");
-    assert!(output.contains("疑似散户 LONG"), "{output}");
-    assert!(output.contains("主开仓区"), "{output}");
-    assert!(output.contains("预计不利区"), "{output}");
-    assert!(output.contains("当前价格"), "{output}");
     assert!(output.contains("无条件概率（从当前状态出发）"), "{output}");
-    assert!(output.contains("触达主区"), "{output}");
-    assert!(output.contains("触达并激活LONG"), "{output}");
     assert!(
         output.contains("条件路径概率（非最终结算概率）"),
         "{output}"
     );
-    assert!(output.contains("顺势路径"), "{output}");
-    assert!(output.contains("反向路径"), "{output}");
-    assert!(output.contains("扫后收回"), "{output}");
-    assert!(output.contains("扫未收回"), "{output}");
     assert!(output.contains("人工建议"), "{output}");
-    assert!(output.contains("判断依据"), "{output}");
-    assert!(output.contains("散户激活分布"), "{output}");
-    assert!(output.contains("输入样本"), "{output}");
     assert!(
         output.contains("★ 蒙特卡洛结算概率（十分钟固定结算）"),
         "{output}"
     );
-    assert!(output.contains("主方向"), "{output}");
-    assert!(output.contains("对手方向"), "{output}");
-    assert!(output.contains("主方向置信区间"), "{output}");
-    assert!(
-        output.contains("研究概率 · 未校准 · 非实盘指令"),
-        "{output}"
-    );
-    assert!(!output.contains("散户方向概率"), "{output}");
+    assert!(output.contains("输入样本"), "{output}");
+    assert!(output.contains("模拟说明"), "{output}");
     assert!(output.contains("固定结算"), "{output}");
-    assert!(output.contains("未校准"), "{output}");
-    assert_eq!(output.matches("[首次冻结] BTCUSDT").count(), 1, "{output}");
-    assert!(!output.contains("│ 散户激活   "), "{output}");
     assert!(!output.contains("开仓方向"), "{output}");
     assert_eq!(csv_line_count(&probabilities), 2);
     assert_eq!(csv_line_count(&path_probabilities), 2);
@@ -451,7 +439,6 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     );
     assert!(!output.contains("胜率"), "{output}");
     assert!(!output.contains("模型概率"), "{output}");
-    assert!(!output.contains("结构概率"), "{output}");
     assert!(
         !output.to_ascii_lowercase().contains("polymarket"),
         "{output}"
@@ -498,6 +485,9 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
         "path_events.jsonl",
         "settlements.jsonl",
         "runtime_state.json",
+        "probability_analysis_samples_v1.csv",
+        "probability_calibration_v1.json",
+        "failure_patterns_v1.json",
     ];
     let output_names = fs::read_dir(&output_dir)
         .unwrap()

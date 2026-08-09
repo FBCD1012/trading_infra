@@ -53,6 +53,7 @@ pub fn build_engine_snapshot(
         &map,
         state.orderbook.as_ref(),
         &state.trade_buffer,
+        &state.realized_volatility,
         &state.minute_volume_buckets,
         &state.liquidation_buffer,
         &state.depth_history,

@@ -654,6 +654,10 @@ fn scan_decision_cn_hides_key_levels_below_b_grade() {
         .trade_flow = Some(crate::liquidity::domain::types::TradeFlowSummary {
         price_change_10s_bps: Some(1.0),
         price_change_60s_bps: Some(3.0),
+        realized_volatility_60s_bps: None,
+        realized_volatility_180s_bps: None,
+        realized_volatility_600s_bps: None,
+        realized_volatility: Default::default(),
         cvd_delta_10s: 2.0,
         cvd_delta_60s: 5.0,
         cvd_trend: crate::liquidity::domain::types::CvdTrend::Up,

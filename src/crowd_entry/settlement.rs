@@ -13,6 +13,7 @@ use crate::{
     config::{Config, SettlementLane},
     crowd_entry::{
         advice::{EventContractDirection, StructuralAdviceV1},
+        calibration::FinalProbabilityEstimateV1,
         contract::{ContractId, RegisteredContract},
         forecast::{ForecastDirection, RegisteredForecast, window_start_ms, window_target_ms},
         horizon::{SIGNAL_RELATIVE_HORIZON_PROTOCOL, SignalHorizonV1},
@@ -47,8 +48,9 @@ pub const CONTRACT_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_contract_settl
 pub const CONTRACT_ADVICE_SETTLEMENT_SCHEMA_VERSION: &str =
     "crowd_entry_contract_advice_settlement.v2";
 pub const MONTE_CARLO_ADAPTER_VERSION: &str = "crowd_entry_monte_carlo_adapter.v4";
-pub const MONTE_CARLO_PAYLOAD_VERSION: &str = "crowd_entry_monte_carlo_payload.v2";
-pub const MONTE_CARLO_RESULT_VERSION: &str = "crowd_entry_monte_carlo_result.v2";
+pub const LEGACY_MONTE_CARLO_PAYLOAD_VERSION: &str = "crowd_entry_monte_carlo_payload.v2";
+pub const MONTE_CARLO_PAYLOAD_VERSION: &str = "crowd_entry_monte_carlo_payload.v3";
+pub const MONTE_CARLO_RESULT_VERSION: &str = "crowd_entry_monte_carlo_result.v3";
 pub const MONTE_CARLO_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_monte_carlo_settlement.v1";
 pub const CROWD_PATH_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_path_settlement.v2";
 
@@ -146,6 +148,8 @@ pub struct CrowdEntryMonteCarloSettlementPayload {
     pub window_open_price: f64,
     pub signal_price: f64,
     pub monte_carlo: MonteCarloEstimateV1,
+    #[serde(default)]
+    pub final_probability: Option<FinalProbabilityEstimateV1>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -168,6 +172,8 @@ pub struct CrowdEntryMonteCarloSettlementResult {
     pub up_probability_squared_error: Option<f64>,
     pub price_protocol: String,
     pub monte_carlo: MonteCarloEstimateV1,
+    #[serde(default)]
+    pub final_probability: Option<FinalProbabilityEstimateV1>,
     #[serde(default)]
     pub crowd_path_observation: Option<CrowdPathSettlementObservationV1>,
 }
@@ -208,8 +214,13 @@ pub fn resolve_crowd_entry_monte_carlo_payload(
             "flat".to_owned()
         }
     });
+    let scored_up_probability = payload
+        .final_probability
+        .as_ref()
+        .map(|probability| probability.final_up)
+        .or(payload.monte_carlo.p_up);
     let up_probability_squared_error = if timely {
-        match (payload.monte_carlo.p_up, event_direction.as_deref()) {
+        match (scored_up_probability, event_direction.as_deref()) {
             (Some(probability), Some("up")) => Some((probability - 1.0).powi(2)),
             (Some(probability), Some("down")) => Some(probability.powi(2)),
             _ => None,
@@ -246,6 +257,7 @@ pub fn resolve_crowd_entry_monte_carlo_payload(
         up_probability_squared_error,
         price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_owned(),
         monte_carlo: payload.monte_carlo.clone(),
+        final_probability: payload.final_probability.clone(),
         crowd_path_observation,
     })
 }
@@ -364,6 +376,14 @@ pub fn monte_carlo_task_draft(
     registered: &RegisteredContract,
     max_lag_ms: i64,
 ) -> anyhow::Result<SettlementTaskDraft> {
+    monte_carlo_task_draft_with_probability(registered, None, max_lag_ms)
+}
+
+pub fn monte_carlo_task_draft_with_probability(
+    registered: &RegisteredContract,
+    final_probability: Option<&FinalProbabilityEstimateV1>,
+    max_lag_ms: i64,
+) -> anyhow::Result<SettlementTaskDraft> {
     ensure!(
         registered.window_start_ms == registered.signal_ts_ms,
         "crowd-entry Monte Carlo signal-relative start changed"
@@ -392,6 +412,7 @@ pub fn monte_carlo_task_draft(
         window_open_price: monte_carlo.window_open_price,
         signal_price: registered.entry_price,
         monte_carlo: monte_carlo.clone(),
+        final_probability: final_probability.cloned(),
     };
     let contract_id = registered.contract_id.as_str();
     Ok(SettlementTaskDraft {
@@ -968,7 +989,8 @@ impl SettlementAdapter for CrowdEntryMonteCarloSettlementAdapter {
         evidence: &SettlementEvidence,
     ) -> anyhow::Result<serde_json::Value> {
         ensure!(
-            task.payload_version == MONTE_CARLO_PAYLOAD_VERSION,
+            task.payload_version == MONTE_CARLO_PAYLOAD_VERSION
+                || task.payload_version == LEGACY_MONTE_CARLO_PAYLOAD_VERSION,
             "unsupported Crowd Entry Monte Carlo payload version {}",
             task.payload_version
         );
@@ -1067,6 +1089,23 @@ impl CrowdEntryMonteCarloSettlementRuntime {
             .register(&monte_carlo_task_draft(registered, max_lag_ms)?, now_ms)
     }
 
+    pub fn register_with_probability(
+        &mut self,
+        registered: &RegisteredContract,
+        final_probability: &FinalProbabilityEstimateV1,
+        now_ms: i64,
+        max_lag_ms: i64,
+    ) -> anyhow::Result<Registration> {
+        self.kernel.register(
+            &monte_carlo_task_draft_with_probability(
+                registered,
+                Some(final_probability),
+                max_lag_ms,
+            )?,
+            now_ms,
+        )
+    }
+
     pub fn observe_trades(
         &mut self,
         trades: impl IntoIterator<Item = SettlementTrade>,
@@ -1083,7 +1122,10 @@ impl CrowdEntryMonteCarloSettlementRuntime {
             .store()
             .nonterminal_tasks()?
             .into_iter()
-            .filter(|task| task.payload_version == MONTE_CARLO_PAYLOAD_VERSION)
+            .filter(|task| {
+                task.payload_version == MONTE_CARLO_PAYLOAD_VERSION
+                    || task.payload_version == LEGACY_MONTE_CARLO_PAYLOAD_VERSION
+            })
             .map(|task| {
                 ensure!(
                     task.lane == SettlementLane::CrowdEntryForecast,
@@ -2214,6 +2256,7 @@ mod tests {
             window_open_price: 100.0,
             signal_price: 100.0,
             monte_carlo: estimate,
+            final_probability: None,
         }
     }
 
@@ -2267,7 +2310,7 @@ mod tests {
         let task = monte_carlo_task_draft(&contract, 5_000).unwrap();
 
         assert_eq!(task.target_ts_ms, contract.signal_ts_ms + 600_000);
-        assert_eq!(task.payload_version, "crowd_entry_monte_carlo_payload.v2");
+        assert_eq!(task.payload_version, "crowd_entry_monte_carlo_payload.v3");
         assert_eq!(task.adapter_version, "crowd_entry_monte_carlo_adapter.v4");
         assert_eq!(task.payload_version, MONTE_CARLO_PAYLOAD_VERSION);
         assert_eq!(task.adapter_version, MONTE_CARLO_ADAPTER_VERSION);
@@ -2369,6 +2412,7 @@ mod tests {
             window_open_price: 100.0,
             signal_price: 100.0,
             monte_carlo: estimate_with_path(direction),
+            final_probability: None,
         }
     }
 

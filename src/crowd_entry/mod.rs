@@ -4,11 +4,13 @@ use crate::config::Config;
 
 pub mod advice;
 pub mod advice_recorder;
+pub mod calibration;
 pub mod client;
 pub mod conflict_review;
 pub mod contract;
 pub mod contract_recorder;
 pub mod display;
+pub mod failure_analysis;
 pub mod features;
 pub mod forecast;
 pub mod horizon;

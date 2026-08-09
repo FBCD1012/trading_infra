@@ -497,12 +497,13 @@ fn all_strategy_research_launcher_uses_one_window_finalizer() {
 }
 
 #[test]
-fn all_strategy_research_launcher_refuses_a_second_live_session() {
+fn all_strategy_research_launcher_safely_replaces_a_second_live_session() {
     let script = fs::read_to_string("scripts/start_all_strategy_research.sh")
         .expect("all-strategy launcher should exist");
     assert!(script.contains("source scripts/lib/single_instance.sh"));
     assert!(script.contains("ALL_STRATEGY_LOCK_DIR"));
-    assert!(script.contains("acquire_single_instance_lock"));
+    assert!(script.contains("replace_live_single_instance_lock"));
+    assert!(script.contains("TAKEOVER_GRACE_SEC"));
     assert!(script.contains("release_single_instance_lock"));
 
     let root = std::env::temp_dir().join(format!(
@@ -683,6 +684,20 @@ fn runtime_long_waits_use_interruptible_sleep_and_cache_term_is_normal() {
         fs::read_to_string("scripts/start_services.sh").expect("service launcher should exist");
     assert!(services.contains("trap 'exit 0' INT TERM HUP"));
     assert!(services.contains("interruptible_sleep \"$CACHE_REFRESH_INTERVAL_SEC\""));
+
+    let supervisor = fs::read_to_string("scripts/start_research_supervised.sh")
+        .expect("research supervisor should exist");
+    assert!(supervisor.contains("interruptible_sleep \"$backoff\""));
+    assert!(
+        !supervisor
+            .lines()
+            .any(|line| line.trim() == "sleep \"$backoff\"")
+    );
+
+    let all_strategy = fs::read_to_string("scripts/start_all_strategy_research.sh")
+        .expect("all-strategy launcher should exist");
+    assert!(all_strategy.contains("interruptible_sleep 5"));
+    assert!(!all_strategy.lines().any(|line| line.trim() == "sleep 5"));
 }
 
 #[test]
@@ -806,8 +821,11 @@ fn clean_research_launcher_scopes_cleanup_and_targets_v3_data() {
 
     let script = fs::read_to_string("scripts/start_clean_research.sh")
         .expect("clean research launcher should exist");
+    let cleanup = fs::read_to_string("scripts/lib/project_process_cleanup.sh")
+        .expect("project cleanup helper should exist");
+    assert!(script.contains("source scripts/lib/project_process_cleanup.sh"));
     assert!(script.contains("lsof"));
-    assert!(script.contains("-d cwd"));
+    assert!(cleanup.contains("-d cwd"));
     assert!(script.contains("trading_s"));
     assert!(script.contains("target/(debug|release)/trading_system"));
     assert!(script.contains("scripts/start_services.sh"));
@@ -850,6 +868,9 @@ fn supervised_research_launcher_tracks_health_and_restarts_clean_runtime() {
     assert!(script.contains("start_clean_research.sh"));
     assert!(script.contains("MAX_RESTARTS"));
     assert!(script.contains("HEALTH_INTERVAL_SEC"));
+    assert!(script.contains("STARTUP_HEALTH_INTERVAL_SEC"));
+    assert!(script.contains("if [[ \"$STATUS_STATE\" == \"running\" ]]"));
+    assert!(script.contains("interruptible_sleep \"$health_sleep_sec\""));
     assert!(script.contains("health_ok"));
     assert!(script.contains("refresh_health_cache"));
     assert!(script.contains("SNAPSHOT_URL"));
@@ -951,6 +972,18 @@ fn start_services_script_exposes_settlement_control_plane() {
     assert!(script.contains("settlement-check"));
     assert!(script.contains("quick_check = \"deferred\""));
     assert!(!script.contains("connection.execute(\"pragma quick_check\")"));
+    assert!(script.contains("settlement_results_unacknowledged"));
+    assert!(script.contains("unacked = \"-\""));
+    let index_probe = script
+        .find("settlement_results_unacknowledged")
+        .expect("startup health must probe the unacknowledged-result index");
+    let unacked_count = script
+        .find("select count(*) from settlement_results where acknowledged_at_ms is null")
+        .expect("indexed startup health may count unacknowledged results");
+    assert!(
+        index_probe < unacked_count,
+        "the index probe must guard the potentially expensive result count"
+    );
 }
 
 #[test]
@@ -992,6 +1025,11 @@ fn microstructure_edge_watch_script_has_valid_syntax_and_window_defaults() {
     assert!(script.contains("SETTLEMENT_DELAY_SEC=\"${SETTLEMENT_DELAY_SEC:-600}\""));
     assert!(script.contains("HEARTBEAT_SEC=\"${HEARTBEAT_SEC:-300}\""));
     assert!(script.contains("REPORT_BUDGET_BYTES=\"${REPORT_BUDGET_BYTES:-2147483648}\""));
+    assert!(script.contains("REPORT_WORKER_EXIT_GRACE_SEC"));
+    assert!(
+        script
+            .contains("stop_process_tree \"$REPORT_WORKER_PID\" \"$REPORT_WORKER_EXIT_GRACE_SEC\"")
+    );
     assert!(script.contains("MIN_SAMPLES=\"${MIN_SAMPLES:-20}\""));
     assert!(script.contains("STATE_FILE="));
     assert!(script.contains("HEALTH_URL="));

@@ -6,10 +6,8 @@ use crate::crowd_entry::path_monte_carlo::{
     CrowdPathContextV1, CrowdPathCounts, CrowdPathEstimateV1, CrowdPathTracker,
 };
 
-pub const MONTE_CARLO_VERSION: &str = "crowd_entry_order_flow_mc.v3";
+pub const MONTE_CARLO_VERSION: &str = "crowd_entry_order_flow_mc.v5";
 
-const RECENT_PRICE_DRIFT_CARRY: f64 = 0.25;
-const RECENT_PRICE_DRIFT_MAX_BPS_60S: f64 = 12.0;
 const RECENT_PRICE_DRIFT_DECAY_SECS: f64 = 60.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +52,12 @@ impl MonteCarloSimulationConfig {
 pub struct MonteCarloParameterSnapshotV1 {
     pub buy_rate_per_sec: f64,
     pub sell_rate_per_sec: f64,
+    #[serde(default)]
+    pub long_buy_rate_per_sec: f64,
+    #[serde(default)]
+    pub long_sell_rate_per_sec: f64,
+    #[serde(default = "default_flow_half_life_secs")]
+    pub flow_half_life_secs: f64,
     pub buy_burst: f64,
     pub sell_burst: f64,
     pub usable_bid_depth_qty: f64,
@@ -64,6 +68,20 @@ pub struct MonteCarloParameterSnapshotV1 {
     pub oi_persistence: f64,
     pub residual_volatility_bps: f64,
     #[serde(default)]
+    pub remaining_volatility_bps: f64,
+    #[serde(default)]
+    pub oi_change_pct: Option<f64>,
+    #[serde(default)]
+    pub price_change_60s_bps: Option<f64>,
+    #[serde(default)]
+    pub bid_change_pct_30s: Option<f64>,
+    #[serde(default)]
+    pub ask_change_pct_30s: Option<f64>,
+    #[serde(default)]
+    pub short_flow_net_qty: f64,
+    #[serde(default)]
+    pub long_flow_net_qty: f64,
+    #[serde(default)]
     pub recent_price_drift_bps_per_sec: f64,
 }
 
@@ -72,6 +90,9 @@ impl Default for MonteCarloParameterSnapshotV1 {
         Self {
             buy_rate_per_sec: 0.0,
             sell_rate_per_sec: 0.0,
+            long_buy_rate_per_sec: 0.0,
+            long_sell_rate_per_sec: 0.0,
+            flow_half_life_secs: default_flow_half_life_secs(),
             buy_burst: 1.0,
             sell_burst: 1.0,
             usable_bid_depth_qty: 0.0,
@@ -81,9 +102,20 @@ impl Default for MonteCarloParameterSnapshotV1 {
             resilience: 0.0,
             oi_persistence: 1.0,
             residual_volatility_bps: 0.0,
+            remaining_volatility_bps: 0.0,
+            oi_change_pct: None,
+            price_change_60s_bps: None,
+            bid_change_pct_30s: None,
+            ask_change_pct_30s: None,
+            short_flow_net_qty: 0.0,
+            long_flow_net_qty: 0.0,
             recent_price_drift_bps_per_sec: 0.0,
         }
     }
+}
+
+const fn default_flow_half_life_secs() -> f64 {
+    60.0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -273,13 +305,23 @@ fn simulate_order_flow_internal(
     );
     let seed = seed_override.unwrap_or_else(|| stable_seed(&input.contract_id));
     let parameters = estimate_parameters(input);
-    if !input.blockers.is_empty() {
+    let mut blockers = input.blockers.clone();
+    if input.realized_volatility_60s_bps.is_none()
+        && input.realized_volatility_180s_bps.is_none()
+        && input.realized_volatility_600s_bps.is_none()
+        && !blockers
+            .iter()
+            .any(|blocker| blocker == "missing_realized_volatility")
+    {
+        blockers.push("missing_realized_volatility".to_owned());
+    }
+    if !blockers.is_empty() {
         return MonteCarloEstimateV1::not_ready(
             seed,
             config.path_count,
             input.window_open_price,
             input.signal_price,
-            input.blockers.clone(),
+            blockers,
             parameters,
         );
     }
@@ -313,20 +355,26 @@ fn simulate_order_flow_internal(
         let mut previous_path_price = input.signal_price;
         let impact_uncertainty = 0.85 + 0.30 * rng.uniform();
         let resilience_uncertainty = 0.90 + 0.20 * rng.uniform();
+        let volatility_uncertainty = 0.90 + 0.20 * rng.uniform();
         for step in 0..steps {
             let elapsed_ratio = step as f64 / steps as f64;
             let elapsed_secs = step as f64 * step_secs;
             let burst_decay = (-3.0 * elapsed_ratio).exp();
             let buy_burst = 1.0 + (parameters.buy_burst - 1.0) * burst_decay;
             let sell_burst = 1.0 + (parameters.sell_burst - 1.0) * burst_decay;
+            let flow_decay = (-elapsed_secs / parameters.flow_half_life_secs.max(1.0)).exp();
+            let buy_rate = parameters.long_buy_rate_per_sec
+                + (parameters.buy_rate_per_sec - parameters.long_buy_rate_per_sec) * flow_decay;
+            let sell_rate = parameters.long_sell_rate_per_sec
+                + (parameters.sell_rate_per_sec - parameters.long_sell_rate_per_sec) * flow_decay;
             let buy_qty = sampled_step_quantity(
                 &mut rng,
-                parameters.buy_rate_per_sec * step_secs * buy_burst,
+                buy_rate.max(0.0) * step_secs * buy_burst,
                 &buy_marks,
             );
             let sell_qty = sampled_step_quantity(
                 &mut rng,
-                parameters.sell_rate_per_sec * step_secs * sell_burst,
+                sell_rate.max(0.0) * step_secs * sell_burst,
                 &sell_marks,
             );
             cumulative_buy += buy_qty;
@@ -346,8 +394,13 @@ fn simulate_order_flow_internal(
                 .clamp(0.0, 0.25);
             let permanent_impact_bps = impact_bps * permanent_share;
             let transient_impact_bps = impact_bps - permanent_impact_bps;
-            let residual_bps =
-                residuals[rng.index(residuals.len())] * (0.75 + 0.50 * rng.uniform());
+            let residual_bps = scaled_residual_bps(
+                &mut rng,
+                &residuals,
+                parameters.remaining_volatility_bps,
+                steps,
+                volatility_uncertainty,
+            );
             let recent_price_drift_bps = parameters.recent_price_drift_bps_per_sec
                 * step_secs
                 * (-elapsed_secs / RECENT_PRICE_DRIFT_DECAY_SECS).exp();
@@ -503,17 +556,32 @@ fn estimate_parameters(input: &MonteCarloInputV1) -> MonteCarloParameterSnapshot
     let resilience = (0.65 - withdrawal * 0.20).clamp(0.25, 0.95);
     let oi_persistence = input
         .oi_change_pct
-        .filter(|value| *value > 0.0)
-        .map_or(1.0, |value| 1.0 + (value / 0.10).clamp(0.0, 1.0) * 0.15);
+        .map_or(1.0, |value| 1.0 + (value / 0.10).clamp(-1.0, 1.0) * 0.15);
     let residual_volatility_bps = standard_deviation(&input.residual_returns_bps);
-    let recent_price_drift_bps_per_sec = input.price_change_60s_bps.unwrap_or(0.0).clamp(
-        -RECENT_PRICE_DRIFT_MAX_BPS_60S,
-        RECENT_PRICE_DRIFT_MAX_BPS_60S,
-    ) / 60.0
-        * RECENT_PRICE_DRIFT_CARRY;
+    let (long_buy_rate_per_sec, long_sell_rate_per_sec) =
+        long_run_flow_rates(input).unwrap_or((buy_rate_per_sec, sell_rate_per_sec));
+    let flow_half_life_secs = estimate_flow_half_life_secs(
+        buy_rate_per_sec - sell_rate_per_sec,
+        long_buy_rate_per_sec - long_sell_rate_per_sec,
+    );
+    let short_flow_net_qty = input.aggressive_buy_qty_60s - input.aggressive_sell_qty_60s;
+    let long_flow_net_qty = input
+        .flow_windows
+        .iter()
+        .filter(|window| window.window_secs >= 180)
+        .max_by_key(|window| window.window_secs)
+        .map_or(short_flow_net_qty, |window| {
+            window.buy_qty - window.sell_qty
+        });
+    let remaining_secs = (input.target_ts_ms - input.observed_at_ms).max(1) as f64 / 1_000.0;
+    let remaining_volatility_bps = target_remaining_volatility_bps(input, remaining_secs);
+    let recent_price_drift_bps_per_sec = 0.0;
     MonteCarloParameterSnapshotV1 {
         buy_rate_per_sec,
         sell_rate_per_sec,
+        long_buy_rate_per_sec,
+        long_sell_rate_per_sec,
+        flow_half_life_secs,
         buy_burst,
         sell_burst,
         usable_bid_depth_qty: input.visible_bid_depth_qty.max(f64::MIN_POSITIVE),
@@ -523,8 +591,68 @@ fn estimate_parameters(input: &MonteCarloInputV1) -> MonteCarloParameterSnapshot
         resilience,
         oi_persistence,
         residual_volatility_bps,
+        remaining_volatility_bps,
+        oi_change_pct: input.oi_change_pct,
+        price_change_60s_bps: input.price_change_60s_bps,
+        bid_change_pct_30s: input.bid_change_pct_30s,
+        ask_change_pct_30s: input.ask_change_pct_30s,
+        short_flow_net_qty,
+        long_flow_net_qty,
         recent_price_drift_bps_per_sec,
     }
+}
+
+fn long_run_flow_rates(input: &MonteCarloInputV1) -> Option<(f64, f64)> {
+    input
+        .flow_windows
+        .iter()
+        .filter(|window| window.window_secs >= 180)
+        .max_by_key(|window| window.window_secs)
+        .map(|window| {
+            let seconds = window.window_secs as f64;
+            (window.buy_qty / seconds, window.sell_qty / seconds)
+        })
+}
+
+fn estimate_flow_half_life_secs(short_net_rate: f64, long_net_rate: f64) -> f64 {
+    if short_net_rate.abs() <= 1e-9 {
+        return 60.0;
+    }
+    if short_net_rate.signum() != long_net_rate.signum() && long_net_rate.abs() > 1e-9 {
+        return 15.0;
+    }
+    let ratio = short_net_rate.abs() / long_net_rate.abs().max(1e-6);
+    if ratio <= 1.05 {
+        300.0
+    } else {
+        (60.0 / ratio.ln()).clamp(15.0, 300.0)
+    }
+}
+
+fn target_remaining_volatility_bps(input: &MonteCarloInputV1, remaining_secs: f64) -> f64 {
+    let selected = [
+        (input.realized_volatility_600s_bps, 600.0),
+        (input.realized_volatility_180s_bps, 180.0),
+        (input.realized_volatility_60s_bps, 60.0),
+    ]
+    .into_iter()
+    .find_map(|(value, coverage_secs)| value.map(|value| (value, coverage_secs)));
+    selected.map_or(0.0, |(volatility, coverage_secs)| {
+        (volatility * (remaining_secs / coverage_secs).sqrt()).max(0.01)
+    })
+}
+
+fn scaled_residual_bps(
+    rng: &mut DeterministicRng,
+    residuals: &[f64],
+    remaining_volatility_bps: f64,
+    steps: usize,
+    volatility_uncertainty: f64,
+) -> f64 {
+    let empirical_scale = standard_deviation(residuals).max(1e-9);
+    let standardized = residuals[rng.index(residuals.len())] / empirical_scale;
+    let target_step_scale = remaining_volatility_bps / (steps as f64).sqrt();
+    standardized * target_step_scale * volatility_uncertainty
 }
 
 fn burst(short_qty: f64, long_qty: f64) -> f64 {
@@ -648,12 +776,13 @@ mod tests {
     use super::{
         MonteCarloEstimateV1, MonteCarloParameterSnapshotV1, MonteCarloReadiness,
         MonteCarloSimulationConfig, simulate_order_flow, simulate_order_flow_with_path,
-        simulate_order_flow_with_seed, terminal_is_up,
+        simulate_order_flow_with_path_seed, simulate_order_flow_with_seed, terminal_is_up,
     };
     use crate::crowd_entry::{
         forecast::{ForecastDirection, ZoneBand},
         monte_carlo_input::{
-            MonteCarloInputObservationV1, MonteCarloTradeV1, build_monte_carlo_input,
+            MonteCarloFlowWindowV1, MonteCarloInputObservationV1, MonteCarloTradeV1,
+            build_monte_carlo_input,
         },
         path_monte_carlo::CrowdPathContextV1,
     };
@@ -662,6 +791,9 @@ mod tests {
         MonteCarloParameterSnapshotV1 {
             buy_rate_per_sec: 1.0,
             sell_rate_per_sec: 1.0,
+            long_buy_rate_per_sec: 1.0,
+            long_sell_rate_per_sec: 1.0,
+            flow_half_life_secs: 60.0,
             buy_burst: 1.0,
             sell_burst: 1.0,
             usable_bid_depth_qty: 10.0,
@@ -671,6 +803,13 @@ mod tests {
             resilience: 0.5,
             oi_persistence: 1.0,
             residual_volatility_bps: 1.0,
+            remaining_volatility_bps: 10.0,
+            oi_change_pct: None,
+            price_change_60s_bps: None,
+            bid_change_pct_30s: None,
+            ask_change_pct_30s: None,
+            short_flow_net_qty: 0.0,
+            long_flow_net_qty: 0.0,
             recent_price_drift_bps_per_sec: 0.0,
         }
     }
@@ -715,7 +854,11 @@ mod tests {
                 aggressive_sell_qty_10s: sell_qty_10s,
                 aggressive_buy_qty_60s: buy_qty_60s,
                 aggressive_sell_qty_60s: sell_qty_60s,
+                flow_windows: Vec::new(),
                 price_change_60s_bps: Some(price_change_bps),
+                realized_volatility_60s_bps: Some(2.0),
+                realized_volatility_180s_bps: None,
+                realized_volatility_600s_bps: Some(6.0),
                 visible_bid_depth_qty: bid_depth,
                 visible_ask_depth_qty: ask_depth,
                 bid_change_pct_30s: Some(0.0),
@@ -752,7 +895,11 @@ mod tests {
                 aggressive_sell_qty_10s: 5.0,
                 aggressive_buy_qty_60s: 80.0,
                 aggressive_sell_qty_60s: 30.0,
+                flow_windows: Vec::new(),
                 price_change_60s_bps: Some(price_change_bps),
+                realized_volatility_60s_bps: Some(2.0),
+                realized_volatility_180s_bps: None,
+                realized_volatility_600s_bps: Some(6.0),
                 visible_bid_depth_qty: 2_500.0,
                 visible_ask_depth_qty: 3_000.0,
                 bid_change_pct_30s: Some(0.0),
@@ -797,7 +944,7 @@ mod tests {
     }
 
     #[test]
-    fn new_estimates_use_v3_protocol() {
+    fn new_estimates_use_v5_protocol() {
         let estimate = MonteCarloEstimateV1::ready(
             7,
             100,
@@ -814,7 +961,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(estimate.version, "crowd_entry_order_flow_mc.v3");
+        assert_eq!(estimate.version, "crowd_entry_order_flow_mc.v5");
     }
 
     #[test]
@@ -870,6 +1017,38 @@ mod tests {
     }
 
     #[test]
+    fn missing_realized_volatility_blocks_probability_output() {
+        let mut input = input(30.0, 8.0, 90.0, 50.0, 100.0, 40.0, 4.0, Some(0.02));
+        input.realized_volatility_60s_bps = None;
+        input.realized_volatility_180s_bps = None;
+        input.realized_volatility_600s_bps = None;
+
+        let estimate = simulate_order_flow(&input, simulation_config()).unwrap();
+
+        assert_eq!(estimate.readiness, MonteCarloReadiness::NotReady);
+        assert_eq!(estimate.p_up, None);
+        assert!(
+            estimate
+                .blockers
+                .iter()
+                .any(|blocker| blocker == "missing_realized_volatility")
+        );
+    }
+
+    #[test]
+    fn cold_start_model_does_not_carry_one_minute_price_drift() {
+        let input = input(30.0, 8.0, 90.0, 50.0, 100.0, 40.0, 8.0, Some(0.02));
+
+        let estimate = simulate_order_flow(&input, simulation_config()).unwrap();
+
+        assert_eq!(estimate.readiness, MonteCarloReadiness::Ready);
+        assert_eq!(
+            estimate.parameter_snapshot.recent_price_drift_bps_per_sec,
+            0.0
+        );
+    }
+
+    #[test]
     fn simulation_is_deterministic_for_the_same_contract_and_input() {
         let input = input(30.0, 8.0, 90.0, 50.0, 100.0, 40.0, 4.0, Some(0.02));
         let first = simulate_order_flow(&input, simulation_config()).unwrap();
@@ -877,6 +1056,78 @@ mod tests {
 
         assert_eq!(first, second);
         assert_eq!(first.readiness, MonteCarloReadiness::Ready);
+    }
+
+    #[test]
+    fn ten_minute_volatility_prevents_tiny_residuals_from_creating_extreme_probability() {
+        let mut low_vol = input(40.0, 2.0, 120.0, 20.0, 100.0, 40.0, 8.0, None);
+        low_vol.realized_volatility_600s_bps = Some(2.0);
+        let mut realistic_vol = low_vol.clone();
+        realistic_vol.realized_volatility_600s_bps = Some(35.0);
+
+        let low = simulate_order_flow_with_seed(&low_vol, simulation_config(), 91).unwrap();
+        let realistic =
+            simulate_order_flow_with_seed(&realistic_vol, simulation_config(), 91).unwrap();
+
+        assert!(
+            (realistic.p_up.unwrap() - 0.5).abs() < (low.p_up.unwrap() - 0.5).abs(),
+            "low={low:?} realistic={realistic:?}"
+        );
+        assert!(
+            realistic.parameter_snapshot.remaining_volatility_bps >= 30.0,
+            "realistic={realistic:?}"
+        );
+    }
+
+    #[test]
+    fn multi_window_flow_decays_a_short_impulse_toward_long_context() {
+        let mut impulse_only = input(40.0, 2.0, 120.0, 20.0, 100.0, 40.0, 8.0, None);
+        impulse_only.flow_windows = vec![
+            MonteCarloFlowWindowV1::new(10, 40.0, 2.0),
+            MonteCarloFlowWindowV1::new(60, 120.0, 20.0),
+            MonteCarloFlowWindowV1::new(600, 220.0, 210.0),
+        ];
+        let mut persistent = impulse_only.clone();
+        persistent.flow_windows = vec![
+            MonteCarloFlowWindowV1::new(10, 40.0, 2.0),
+            MonteCarloFlowWindowV1::new(60, 120.0, 20.0),
+            MonteCarloFlowWindowV1::new(600, 900.0, 300.0),
+        ];
+
+        let decayed =
+            simulate_order_flow_with_seed(&impulse_only, simulation_config(), 92).unwrap();
+        let sustained =
+            simulate_order_flow_with_seed(&persistent, simulation_config(), 92).unwrap();
+
+        assert!(
+            decayed.p_up.unwrap() < sustained.p_up.unwrap(),
+            "decayed={decayed:?} sustained={sustained:?}"
+        );
+        assert!(
+            decayed.parameter_snapshot.flow_half_life_secs
+                < sustained.parameter_snapshot.flow_half_life_secs
+        );
+    }
+
+    #[test]
+    fn frozen_parameters_preserve_pre_settlement_failure_features() {
+        let mut observed = input(30.0, 10.0, 90.0, 60.0, 100.0, 80.0, -2.0, Some(-0.04));
+        observed.bid_change_pct_30s = Some(-5.0);
+        observed.ask_change_pct_30s = Some(8.0);
+        observed.flow_windows = vec![
+            MonteCarloFlowWindowV1::new(60, 90.0, 60.0),
+            MonteCarloFlowWindowV1::new(600, 400.0, 500.0),
+        ];
+
+        let estimate = simulate_order_flow_with_seed(&observed, simulation_config(), 93).unwrap();
+        let frozen = estimate.parameter_snapshot;
+
+        assert_eq!(frozen.oi_change_pct, Some(-0.04));
+        assert_eq!(frozen.price_change_60s_bps, Some(-2.0));
+        assert_eq!(frozen.bid_change_pct_30s, Some(-5.0));
+        assert_eq!(frozen.ask_change_pct_30s, Some(8.0));
+        assert!(frozen.short_flow_net_qty > 0.0);
+        assert!(frozen.long_flow_net_qty < 0.0);
     }
 
     #[test]
@@ -969,14 +1220,14 @@ mod tests {
     }
 
     #[test]
-    fn live_scale_aligned_price_response_materially_moves_terminal_probability() {
+    fn one_minute_price_response_does_not_create_directional_carry() {
         let aligned =
             simulate_order_flow_with_seed(&live_scale_input(6.0), simulation_config(), 41).unwrap();
         let no_response =
             simulate_order_flow_with_seed(&live_scale_input(0.0), simulation_config(), 41).unwrap();
 
         assert!(
-            aligned.p_up.unwrap() >= no_response.p_up.unwrap() + 0.08,
+            (aligned.p_up.unwrap() - no_response.p_up.unwrap()).abs() <= 0.03,
             "aligned={aligned:?} no_response={no_response:?}"
         );
     }
@@ -1095,7 +1346,11 @@ mod tests {
                 aggressive_sell_qty_10s: 0.0,
                 aggressive_buy_qty_60s: 90.0,
                 aggressive_sell_qty_60s: 0.0,
+                flow_windows: Vec::new(),
                 price_change_60s_bps: Some(4.0),
+                realized_volatility_60s_bps: None,
+                realized_volatility_180s_bps: None,
+                realized_volatility_600s_bps: None,
                 visible_bid_depth_qty: 100.0,
                 visible_ask_depth_qty: 40.0,
                 bid_change_pct_30s: Some(0.0),
@@ -1185,15 +1440,29 @@ mod tests {
 
     #[test]
     fn closer_adverse_zone_raises_sweep_reverse_probability() {
-        let input = input(34.0, 8.0, 90.0, 55.0, 70.0, 50.0, 2.0, None);
-        let near = simulate_order_flow_with_path(&input, simulation_config(), &path_context(99.8))
-            .unwrap();
-        let far = simulate_order_flow_with_path(&input, simulation_config(), &path_context(95.0))
-            .unwrap();
+        let mut input = input(34.0, 8.0, 90.0, 55.0, 70.0, 50.0, 2.0, None);
+        input.realized_volatility_600s_bps = Some(30.0);
+        let near = simulate_order_flow_with_path_seed(
+            &input,
+            simulation_config(),
+            &path_context(99.8),
+            41,
+        )
+        .unwrap();
+        let far = simulate_order_flow_with_path_seed(
+            &input,
+            simulation_config(),
+            &path_context(95.0),
+            41,
+        )
+        .unwrap();
 
         assert!(
             near.crowd_path.as_ref().unwrap().p_sweep_reverse
-                > far.crowd_path.as_ref().unwrap().p_sweep_reverse
+                > far.crowd_path.as_ref().unwrap().p_sweep_reverse,
+            "near={:?} far={:?}",
+            near.crowd_path,
+            far.crowd_path
         );
     }
 }

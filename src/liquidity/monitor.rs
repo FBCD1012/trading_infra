@@ -15,6 +15,7 @@ use crate::{
         },
         microstructure::classify_multi_window_flow,
         orderbook::OrderBook,
+        volatility::RealizedVolatilityTracker,
     },
 };
 
@@ -67,6 +68,7 @@ pub fn build_monitor_snapshot(
     map: &LiquidityMap,
     orderbook: Option<&OrderBook>,
     trade_buffer: &RollingBuffer<AggTradeSample>,
+    realized_volatility: &RealizedVolatilityTracker,
     minute_volume_buckets: &MinuteVolumeBuckets,
     liquidation_buffer: &RollingBuffer<LiquidationSample>,
     depth_history: &RollingBuffer<DepthSample>,
@@ -76,6 +78,7 @@ pub fn build_monitor_snapshot(
         orderbook.map(|book| (now - book.updated_at()).num_milliseconds().max(0));
     let trade_flow = build_trade_flow_summary(
         trade_buffer,
+        realized_volatility,
         now,
         Duration::milliseconds(config.liquidity.agg_trade_ws_idle_timeout_ms as i64),
     );
@@ -535,6 +538,7 @@ fn side_notional_within_bps(
 
 fn build_trade_flow_summary(
     trades: &RollingBuffer<AggTradeSample>,
+    realized_volatility: &RealizedVolatilityTracker,
     now: DateTime<Utc>,
     max_trade_age: Duration,
 ) -> Option<TradeFlowSummary> {
@@ -563,9 +567,14 @@ fn build_trade_flow_summary(
     let last_10s = summarize_trade_window(trades, now, 10);
     let last_60s = summarize_trade_window(trades, now, 60);
 
+    let realized_volatility = realized_volatility.all_windows(now);
     Some(TradeFlowSummary {
         price_change_10s_bps: price_change_bps(trades, now, 10),
         price_change_60s_bps: price_change_bps(trades, now, 60),
+        realized_volatility_60s_bps: realized_volatility.window_60s.value_bps,
+        realized_volatility_180s_bps: realized_volatility.window_180s.value_bps,
+        realized_volatility_600s_bps: realized_volatility.window_600s.value_bps,
+        realized_volatility,
         cvd_delta_10s: last_10s.net_qty,
         cvd_delta_60s: last_60s.net_qty,
         cvd_trend: classify_cvd_trend(last_10s.net_qty, last_60s.net_qty),
@@ -1001,6 +1010,7 @@ mod tests {
         MultiWindowFlowState, NeighborhoodBandProfile, SpoofRisk, StructureLiquidityProfile,
         SweepRisk, VolumeProfilePosition, WallPersistenceState, WallQuality,
     };
+    use crate::liquidity::volatility::RealizedVolatilityTracker;
     use chrono::{Duration, Utc};
 
     #[test]
@@ -1038,8 +1048,9 @@ mod tests {
             local_received_at: now - Duration::seconds(1),
         });
 
-        let summary =
-            build_trade_flow_summary(&buffer, now, Duration::seconds(10)).expect("summary");
+        let tracker = RealizedVolatilityTracker::default();
+        let summary = build_trade_flow_summary(&buffer, &tracker, now, Duration::seconds(10))
+            .expect("summary");
         assert_eq!(summary.window_10s.aggressive_buy_qty, 5.0);
         assert_eq!(summary.window_10s.aggressive_sell_qty, 1.0);
         assert!(summary.price_change_10s_bps.expect("bps") > 0.0);
@@ -1071,8 +1082,15 @@ mod tests {
             });
         }
 
-        let summary =
-            build_trade_flow_summary(&buffer, now, Duration::seconds(10)).expect("summary");
+        let mut tracker = RealizedVolatilityTracker::default();
+        for offset in (0..=120).rev().map(|step| step * 5) {
+            tracker.observe(
+                now - Duration::seconds(offset),
+                100.0 + offset as f64 * 0.001,
+            );
+        }
+        let summary = build_trade_flow_summary(&buffer, &tracker, now, Duration::seconds(10))
+            .expect("summary");
 
         assert_eq!(
             summary
@@ -1088,6 +1106,69 @@ mod tests {
         );
         assert!(summary.flow_decay_score < 0.0);
         assert_eq!(summary.window_60s.net_qty, summary.cvd_delta_60s);
+        assert!(summary.realized_volatility_60s_bps.is_some());
+        assert!(summary.realized_volatility_180s_bps.is_some());
+        assert!(summary.realized_volatility_600s_bps.is_some());
+    }
+
+    #[test]
+    fn realized_volatility_requires_its_own_window_coverage() {
+        let now = Utc::now();
+        let mut buffer = RollingBuffer::new(32);
+        for step in (0..=11).rev() {
+            let offset = step * 5;
+            buffer.push(AggTradeSample {
+                aggregate_trade_id: Some(offset as u64),
+                ts: now - Duration::seconds(offset),
+                price: 100.0 + offset as f64 * 0.001,
+                quantity: 1.0,
+                aggressive_buy: offset % 10 == 0,
+                exchange_event_time: None,
+                transaction_time: None,
+                local_received_at: now - Duration::seconds(offset),
+            });
+        }
+
+        let mut tracker = RealizedVolatilityTracker::default();
+        for trade in buffer.iter() {
+            tracker.observe(trade.ts, trade.price);
+        }
+        let summary = build_trade_flow_summary(&buffer, &tracker, now, Duration::seconds(10))
+            .expect("summary");
+
+        assert!(summary.realized_volatility_60s_bps.is_some());
+        assert_eq!(summary.realized_volatility_180s_bps, None);
+        assert_eq!(summary.realized_volatility_600s_bps, None);
+    }
+
+    #[test]
+    fn trade_flow_uses_time_bucket_tracker_when_raw_buffer_only_contains_recent_trades() {
+        let now = Utc::now();
+        let mut tracker = RealizedVolatilityTracker::default();
+        for offset in (0..=120).rev().map(|step| step * 5) {
+            tracker.observe(
+                now - Duration::seconds(offset),
+                100.0 + offset as f64 * 0.001,
+            );
+        }
+        let mut buffer = RollingBuffer::new(2);
+        for offset in [1, 0] {
+            buffer.push(AggTradeSample {
+                aggregate_trade_id: Some(offset as u64),
+                ts: now - Duration::seconds(offset),
+                price: 100.0,
+                quantity: 1.0,
+                aggressive_buy: true,
+                exchange_event_time: None,
+                transaction_time: None,
+                local_received_at: now - Duration::seconds(offset),
+            });
+        }
+
+        let summary = build_trade_flow_summary(&buffer, &tracker, now, Duration::seconds(10))
+            .expect("summary");
+
+        assert!(summary.realized_volatility_600s_bps.is_some());
     }
 
     #[test]
@@ -1264,7 +1345,8 @@ mod tests {
             local_received_at: now - Duration::seconds(30),
         });
 
-        let summary = build_trade_flow_summary(&buffer, now, Duration::seconds(10));
+        let tracker = RealizedVolatilityTracker::default();
+        let summary = build_trade_flow_summary(&buffer, &tracker, now, Duration::seconds(10));
 
         assert!(summary.is_none());
     }

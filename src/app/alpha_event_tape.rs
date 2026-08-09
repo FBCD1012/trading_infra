@@ -486,6 +486,10 @@ mod tests {
             trade_flow: Some(TradeFlowSummary {
                 price_change_10s_bps: Some(2.0),
                 price_change_60s_bps: Some(7.0),
+                realized_volatility_60s_bps: None,
+                realized_volatility_180s_bps: None,
+                realized_volatility_600s_bps: None,
+                realized_volatility: Default::default(),
                 window_10s: TradeWindowFlow {
                     aggressive_buy_qty: 20.0,
                     aggressive_sell_qty: 5.0,

@@ -9,4 +9,5 @@ pub mod presentation;
 pub mod runtime;
 pub mod service;
 pub mod tape_recorder;
+pub mod volatility;
 pub mod wall_state;

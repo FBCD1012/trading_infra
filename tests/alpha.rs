@@ -1318,6 +1318,10 @@ fn liquidity_snapshot(
                     trade_flow: Some(TradeFlowSummary {
                         price_change_10s_bps: Some(1.0),
                         price_change_60s_bps: Some(3.0),
+                        realized_volatility_60s_bps: None,
+                        realized_volatility_180s_bps: None,
+                        realized_volatility_600s_bps: None,
+                        realized_volatility: Default::default(),
                         window_10s: TradeWindowFlow {
                             aggressive_buy_qty: 10.0,
                             aggressive_sell_qty: 6.0,
@@ -1548,6 +1552,10 @@ fn set_trade_flow(
     monitor.trade_flow = Some(TradeFlowSummary {
         price_change_10s_bps,
         price_change_60s_bps,
+        realized_volatility_60s_bps: None,
+        realized_volatility_180s_bps: None,
+        realized_volatility_600s_bps: None,
+        realized_volatility: Default::default(),
         window_10s: TradeWindowFlow {
             aggressive_buy_qty: aggressive_buy_qty_60s / 6.0,
             aggressive_sell_qty: aggressive_sell_qty_60s / 6.0,

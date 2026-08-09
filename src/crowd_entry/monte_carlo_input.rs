@@ -13,6 +13,23 @@ pub struct MonteCarloTradeV1 {
     pub aggressive_buy: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MonteCarloFlowWindowV1 {
+    pub window_secs: u64,
+    pub buy_qty: f64,
+    pub sell_qty: f64,
+}
+
+impl MonteCarloFlowWindowV1 {
+    pub fn new(window_secs: u64, buy_qty: f64, sell_qty: f64) -> Self {
+        Self {
+            window_secs,
+            buy_qty,
+            sell_qty,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct MonteCarloInputObservationV1 {
     pub contract_id: String,
@@ -25,7 +42,11 @@ pub struct MonteCarloInputObservationV1 {
     pub aggressive_sell_qty_10s: f64,
     pub aggressive_buy_qty_60s: f64,
     pub aggressive_sell_qty_60s: f64,
+    pub flow_windows: Vec<MonteCarloFlowWindowV1>,
     pub price_change_60s_bps: Option<f64>,
+    pub realized_volatility_60s_bps: Option<f64>,
+    pub realized_volatility_180s_bps: Option<f64>,
+    pub realized_volatility_600s_bps: Option<f64>,
     pub visible_bid_depth_qty: f64,
     pub visible_ask_depth_qty: f64,
     pub bid_change_pct_30s: Option<f64>,
@@ -47,7 +68,15 @@ pub struct MonteCarloInputV1 {
     pub aggressive_sell_qty_10s: f64,
     pub aggressive_buy_qty_60s: f64,
     pub aggressive_sell_qty_60s: f64,
+    #[serde(default)]
+    pub flow_windows: Vec<MonteCarloFlowWindowV1>,
     pub price_change_60s_bps: Option<f64>,
+    #[serde(default)]
+    pub realized_volatility_60s_bps: Option<f64>,
+    #[serde(default)]
+    pub realized_volatility_180s_bps: Option<f64>,
+    #[serde(default)]
+    pub realized_volatility_600s_bps: Option<f64>,
     pub visible_bid_depth_qty: f64,
     pub visible_ask_depth_qty: f64,
     pub bid_change_pct_30s: Option<f64>,
@@ -119,6 +148,29 @@ pub fn build_monte_carlo_input(
     if !valid_positive(observed.visible_ask_depth_qty) {
         blockers.push("invalid_ask_depth".to_owned());
     }
+    let realized_volatility_60s_bps = valid_nonnegative(observed.realized_volatility_60s_bps);
+    let realized_volatility_180s_bps = valid_nonnegative(observed.realized_volatility_180s_bps);
+    let realized_volatility_600s_bps = valid_nonnegative(observed.realized_volatility_600s_bps);
+    if realized_volatility_60s_bps.is_none()
+        && realized_volatility_180s_bps.is_none()
+        && realized_volatility_600s_bps.is_none()
+    {
+        blockers.push("missing_realized_volatility".to_owned());
+    }
+
+    let mut flow_windows = observed
+        .flow_windows
+        .into_iter()
+        .filter(|window| {
+            window.window_secs > 0
+                && window.buy_qty.is_finite()
+                && window.buy_qty >= 0.0
+                && window.sell_qty.is_finite()
+                && window.sell_qty >= 0.0
+        })
+        .collect::<Vec<_>>();
+    flow_windows.sort_by_key(|window| window.window_secs);
+    flow_windows.dedup_by_key(|window| window.window_secs);
 
     Ok(MonteCarloInputV1 {
         contract_id: observed.contract_id,
@@ -132,9 +184,13 @@ pub fn build_monte_carlo_input(
         aggressive_sell_qty_10s: nonnegative(observed.aggressive_sell_qty_10s),
         aggressive_buy_qty_60s: nonnegative(observed.aggressive_buy_qty_60s),
         aggressive_sell_qty_60s: nonnegative(observed.aggressive_sell_qty_60s),
+        flow_windows,
         price_change_60s_bps: observed
             .price_change_60s_bps
             .filter(|value| value.is_finite()),
+        realized_volatility_60s_bps,
+        realized_volatility_180s_bps,
+        realized_volatility_600s_bps,
         visible_bid_depth_qty: observed.visible_bid_depth_qty,
         visible_ask_depth_qty: observed.visible_ask_depth_qty,
         bid_change_pct_30s: observed
@@ -149,6 +205,10 @@ pub fn build_monte_carlo_input(
             .filter(|value| value.is_finite()),
         blockers,
     })
+}
+
+fn valid_nonnegative(value: Option<f64>) -> Option<f64> {
+    value.filter(|value| value.is_finite() && *value >= 0.0)
 }
 
 pub(crate) fn five_second_returns_bps(trades: &[MonteCarloTradeV1]) -> Vec<f64> {
@@ -226,7 +286,11 @@ mod tests {
             aggressive_sell_qty_10s: 1.0,
             aggressive_buy_qty_60s: 12.0,
             aggressive_sell_qty_60s: 8.0,
+            flow_windows: Vec::new(),
             price_change_60s_bps: Some(4.0),
+            realized_volatility_60s_bps: None,
+            realized_volatility_180s_bps: None,
+            realized_volatility_600s_bps: None,
             visible_bid_depth_qty: 20.0,
             visible_ask_depth_qty: 10.0,
             bid_change_pct_30s: Some(2.0),

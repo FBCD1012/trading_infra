@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 source scripts/lib/terminal_ui.sh
 source scripts/lib/process_tree.sh
+source scripts/lib/project_process_cleanup.sh
 export BTC_ALPHA_ROOT="$ROOT_DIR"
 
 CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
@@ -94,15 +95,7 @@ project_command() {
 
 is_project_binary() {
   local pid="$1"
-  local command_line process_cwd
-  command_line="$(project_command "$pid")"
-  if [[ "$command_line" == *"$ROOT_DIR/target/debug/trading_system"* ]] \
-    || [[ "$command_line" == *"$ROOT_DIR/target/release/trading_system"* ]]; then
-    return 0
-  fi
-  process_cwd="$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)"
-  [[ "$process_cwd" == "$ROOT_DIR" ]] \
-    && [[ "$command_line" == *"target/debug/trading_system"* || "$command_line" == *"target/release/trading_system"* ]]
+  verified_project_binary "$pid" "$ROOT_DIR"
 }
 
 stop_pid() {
@@ -110,16 +103,7 @@ stop_pid() {
   if ! is_running "$pid"; then
     return 0
   fi
-  echo "[清理] 停止旧 trading_system pid=${pid}"
-  kill "$pid" 2>/dev/null || true
-  for _ in {1..20}; do
-    if ! is_running "$pid"; then
-      return 0
-    fi
-    sleep 0.25
-  done
-  echo "[错误] 旧 trading_system pid=${pid} 未能在 5s 内退出" >&2
-  return 1
+  stop_verified_project_process_tree "$pid" "$ROOT_DIR" 5
 }
 
 stop_old_project_processes() {

@@ -97,6 +97,11 @@ impl LiquidityEngineHandle {
         let trade_flow_ready = monitor
             .and_then(|monitor| monitor.trade_flow.as_ref())
             .is_some_and(|flow| flow.cvd_trend != CvdTrend::Unavailable);
+        let realized_volatility = monitor
+            .and_then(|monitor| monitor.trade_flow.as_ref())
+            .map(|flow| flow.realized_volatility.clone())
+            .unwrap_or_else(crate::liquidity::volatility::RealizedVolatilitySnapshot::unavailable);
+        let realized_volatility_ready = realized_volatility.all_ready();
         let depth_pressure_ready = monitor
             .map(|monitor| monitor.depth_pressure != DepthPressure::Unavailable)
             .unwrap_or(false);
@@ -153,6 +158,8 @@ impl LiquidityEngineHandle {
             last_liquidation_age_ms,
             liquidation_status_reason: liquidation_status_reason.to_string(),
             trade_flow_ready,
+            realized_volatility_ready,
+            realized_volatility,
             depth_pressure_ready,
             book_ticker_ready,
             open_interest_contract_version: snapshot.snapshot.open_interest.contract_version,

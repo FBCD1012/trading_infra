@@ -88,7 +88,8 @@ request_process_stop() {
   local pid="${1:-}"
   local signal_name="${2:-TERM}"
 
-  process_is_running "$pid" || return 0
+  [[ -n "$pid" ]] || return 0
+  kill -0 "$pid" 2>/dev/null || return 0
   kill "-${signal_name}" "$pid" 2>/dev/null || true
 }
 

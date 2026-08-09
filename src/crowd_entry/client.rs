@@ -306,6 +306,25 @@ mod tests {
             last_liquidation_age_ms: None,
             liquidation_status_reason: "never_observed".to_owned(),
             trade_flow_ready: ready,
+            realized_volatility_ready: ready,
+            realized_volatility: if ready {
+                crate::liquidity::volatility::RealizedVolatilitySnapshot {
+                    window_60s: crate::liquidity::volatility::VolatilityWindowSnapshot {
+                        ready: true,
+                        ..crate::liquidity::volatility::VolatilityWindowSnapshot::unavailable(60)
+                    },
+                    window_180s: crate::liquidity::volatility::VolatilityWindowSnapshot {
+                        ready: true,
+                        ..crate::liquidity::volatility::VolatilityWindowSnapshot::unavailable(180)
+                    },
+                    window_600s: crate::liquidity::volatility::VolatilityWindowSnapshot {
+                        ready: true,
+                        ..crate::liquidity::volatility::VolatilityWindowSnapshot::unavailable(600)
+                    },
+                }
+            } else {
+                crate::liquidity::volatility::RealizedVolatilitySnapshot::unavailable()
+            },
             depth_pressure_ready: ready,
             book_ticker_ready: ready,
             open_interest_contract_version: crate::open_interest::OPEN_INTEREST_CONTRACT_VERSION,

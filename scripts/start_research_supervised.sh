@@ -10,6 +10,7 @@ CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
 BIND_ADDR="${BIND_ADDR:-127.0.0.1:8787}"
 MAX_RESTARTS="${MAX_RESTARTS:-20}"
 HEALTH_INTERVAL_SEC="${HEALTH_INTERVAL_SEC:-30}"
+STARTUP_HEALTH_INTERVAL_SEC="${STARTUP_HEALTH_INTERVAL_SEC:-1}"
 HEALTH_FAILURE_LIMIT="${HEALTH_FAILURE_LIMIT:-3}"
 RESTART_BACKOFF_SEC="${RESTART_BACKOFF_SEC:-10}"
 VERBOSE="${VERBOSE:-0}"
@@ -175,7 +176,7 @@ ui_status info "研究监督器已启动 | 盘口=$BIND_ADDR | health=$HEALTH_UR
 write_status "$STATUS_STATE" 0
 
 run_runtime() {
-  local child_status
+  local child_status health_sleep_sec
   LAST_START="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   HEALTH_FAILURES="0"
   HEALTH_OK="false"
@@ -206,7 +207,12 @@ run_runtime() {
       fi
     fi
     write_status "$STATUS_STATE" 0
-    sleep "$HEALTH_INTERVAL_SEC"
+    if [[ "$STATUS_STATE" == "running" ]]; then
+      health_sleep_sec="$HEALTH_INTERVAL_SEC"
+    else
+      health_sleep_sec="$STARTUP_HEALTH_INTERVAL_SEC"
+    fi
+    interruptible_sleep "$health_sleep_sec"
   done
 
   set +e
@@ -239,7 +245,7 @@ while [[ "$STOP_REQUESTED" == "0" ]]; do
   echo "[监督] 采集器已退出，${backoff}s 后第 ${RESTART_COUNT} 次重启" >&2
   STATUS_STATE="backoff"
   write_status "$STATUS_STATE" 0
-  sleep "$backoff"
+  interruptible_sleep "$backoff"
   if ((RESTART_BACKOFF_SEC < 300)); then
     RESTART_BACKOFF_SEC=$((RESTART_BACKOFF_SEC * 2))
   fi
