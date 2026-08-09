@@ -15,6 +15,13 @@ use crate::{
         advice::{EventContractDirection, StructuralAdviceV1},
         calibration::FinalProbabilityEstimateV1,
         contract::{ContractId, RegisteredContract},
+        dual_shadow::{
+            DUAL_SHADOW_HORIZON_MS, ShadowComparisonFreezeV1, ShadowModelKindV1,
+            ShadowProbabilityFreezeV1,
+        },
+        dual_shadow_recorder::{
+            DUAL_SHADOW_SETTLEMENT_SCHEMA_VERSION, DualShadowRecorder, DualShadowSettlementRecordV1,
+        },
         forecast::{ForecastDirection, RegisteredForecast, window_start_ms, window_target_ms},
         horizon::{SIGNAL_RELATIVE_HORIZON_PROTOCOL, SignalHorizonV1},
         joint_path::JOINT_PATH_PROTOCOL_VERSION,
@@ -22,7 +29,7 @@ use crate::{
         joint_path_recorder::{JOINT_PATH_SETTLEMENT_SCHEMA_VERSION, JointPathRecorder},
         monte_carlo::MonteCarloEstimateV1,
         path_monte_carlo::{PathMechanism, SettlementRelation},
-        recorder::normalize_path,
+        recorder::{CrowdEntryOutputLayout, normalize_path},
         runtime_probability::JointPathFrozenSignalV1,
     },
     event_contract::{
@@ -60,6 +67,9 @@ pub const CROWD_PATH_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_path_settlement.v2
 pub const JOINT_PATH_ADAPTER_VERSION: &str = "crowd_entry_joint_path_adapter.v1";
 pub const JOINT_PATH_PAYLOAD_VERSION: &str = "crowd_entry_joint_path_payload.v1";
 pub const JOINT_PATH_RESULT_VERSION: &str = "crowd_entry_joint_path_result.v1";
+pub const DUAL_SHADOW_ADAPTER_VERSION: &str = "crowd_entry_dual_shadow_adapter.v1";
+pub const DUAL_SHADOW_PAYLOAD_VERSION: &str = "crowd_entry_dual_shadow_payload.v1";
+pub const DUAL_SHADOW_RESULT_VERSION: &str = "crowd_entry_dual_shadow_result.v1";
 
 const SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,forecast_id,direction,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,outcome,entry_price,settlement_price,intent_observation_protocol,observed_aggressive_direction,intent_prediction_correct,event_direction,follow_result_r,fade_result_r,mfe_bps,mae_bps,price_protocol";
 pub const ADVICE_SETTLEMENT_CSV_HEADER: &str = "schema_version,advice_version,settlement_id,forecast_id,signal_ts_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,action,recommended_direction,structural_up_probability,structural_down_probability,calibrated,event_direction,advice_correct,up_probability_squared_error,entry_price,settlement_price,price_protocol";
@@ -204,6 +214,72 @@ pub struct CrowdEntryJointPathSettlementResultV1 {
     pub prediction_correct: Option<bool>,
     pub brier_score: Option<f64>,
     pub price_protocol: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "freeze_kind", rename_all = "snake_case")]
+pub enum CrowdEntryDualShadowSettlementPayloadV1 {
+    FirstReady {
+        freeze: ShadowProbabilityFreezeV1,
+    },
+    Comparison {
+        comparison: ShadowComparisonFreezeV1,
+    },
+}
+
+impl CrowdEntryDualShadowSettlementPayloadV1 {
+    pub fn comparison(&self) -> Option<&ShadowComparisonFreezeV1> {
+        match self {
+            Self::FirstReady { .. } => None,
+            Self::Comparison { comparison } => Some(comparison),
+        }
+    }
+
+    fn settlement_key(&self) -> &str {
+        match self {
+            Self::FirstReady { freeze } => &freeze.settlement_id,
+            Self::Comparison { comparison } => &comparison.settlement_id,
+        }
+    }
+
+    fn settlement_values(&self) -> (&str, &str, i64, i64, f64, Option<f64>, Option<f64>) {
+        match self {
+            Self::FirstReady { freeze } => {
+                let (v5_p_up, v6_p_up) = match freeze.model {
+                    ShadowModelKindV1::V5 => (Some(freeze.p_up), None),
+                    ShadowModelKindV1::V6 => (None, Some(freeze.p_up)),
+                };
+                (
+                    &freeze.opportunity_id,
+                    match freeze.model {
+                        ShadowModelKindV1::V5 => "v5_first_ready",
+                        ShadowModelKindV1::V6 => "v6_first_ready",
+                    },
+                    freeze.signal_ts_ms,
+                    freeze.target_ts_ms,
+                    freeze.trigger_price,
+                    v5_p_up,
+                    v6_p_up,
+                )
+            }
+            Self::Comparison { comparison } => (
+                &comparison.opportunity_id,
+                "comparison",
+                comparison.signal_ts_ms,
+                comparison.target_ts_ms,
+                comparison.trigger_price,
+                Some(comparison.v5.p_up),
+                Some(comparison.v6.p_up),
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CrowdEntryDualShadowSettlementResultV1 {
+    pub schema_version: String,
+    pub result_version: String,
+    pub record: DualShadowSettlementRecordV1,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -357,6 +433,140 @@ pub fn resolve_crowd_entry_joint_path_payload(
     })
 }
 
+pub fn resolve_crowd_entry_dual_shadow_payload(
+    payload: &CrowdEntryDualShadowSettlementPayloadV1,
+    evidence: &SettlementEvidence,
+) -> anyhow::Result<CrowdEntryDualShadowSettlementResultV1> {
+    validate_dual_shadow_payload(payload)?;
+    let expected_id =
+        SettlementId::new(SettlementLane::CrowdEntryForecast, payload.settlement_key())?;
+    ensure!(
+        evidence.settlement_id == expected_id,
+        "Crowd Entry dual-shadow settlement identity changed"
+    );
+    let (opportunity_id, freeze_kind, signal_ts_ms, target_ts_ms, trigger_price, v5_p_up, v6_p_up) =
+        payload.settlement_values();
+    ensure!(
+        evidence.target_ts_ms == target_ts_ms,
+        "Crowd Entry dual-shadow settlement target changed"
+    );
+    let actual_up = if evidence.timely {
+        if evidence.price > trigger_price {
+            Some(true)
+        } else if evidence.price < trigger_price {
+            Some(false)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let brier = |probability: Option<f64>| {
+        probability.zip(actual_up).map(|(probability, actual_up)| {
+            let outcome = if actual_up { 1.0 } else { 0.0 };
+            (probability - outcome).powi(2)
+        })
+    };
+    Ok(CrowdEntryDualShadowSettlementResultV1 {
+        schema_version: DUAL_SHADOW_SETTLEMENT_SCHEMA_VERSION.to_owned(),
+        result_version: DUAL_SHADOW_RESULT_VERSION.to_owned(),
+        record: DualShadowSettlementRecordV1 {
+            settlement_id: payload.settlement_key().to_owned(),
+            opportunity_id: opportunity_id.to_owned(),
+            freeze_kind: freeze_kind.to_owned(),
+            signal_ts_ms,
+            target_ts_ms,
+            actual_ts_ms: evidence.actual_ts_ms,
+            lag_ms: evidence.lag_ms,
+            timely: evidence.timely,
+            trigger_price,
+            settlement_price: evidence.price,
+            actual_up,
+            v5_p_up,
+            v6_p_up,
+            v5_brier: brier(v5_p_up),
+            v6_brier: brier(v6_p_up),
+            price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_owned(),
+        },
+    })
+}
+
+fn validate_dual_shadow_payload(
+    payload: &CrowdEntryDualShadowSettlementPayloadV1,
+) -> anyhow::Result<()> {
+    let validate_probability = |probability: f64| {
+        ensure!(
+            probability.is_finite() && (0.0..=1.0).contains(&probability),
+            "Crowd Entry dual-shadow probability is invalid"
+        );
+        Ok(())
+    };
+    let validate_common = |settlement_id: &str,
+                           opportunity_id: &str,
+                           signal_ts_ms: i64,
+                           target_ts_ms: i64,
+                           trigger_price: f64| {
+        ensure!(
+            !settlement_id.trim().is_empty() && !opportunity_id.trim().is_empty(),
+            "Crowd Entry dual-shadow identity is empty"
+        );
+        ensure!(
+            target_ts_ms == signal_ts_ms.saturating_add(DUAL_SHADOW_HORIZON_MS),
+            "Crowd Entry dual-shadow target is not exactly T0+600 seconds"
+        );
+        ensure!(
+            trigger_price.is_finite() && trigger_price > 0.0,
+            "Crowd Entry dual-shadow trigger price is invalid"
+        );
+        Ok(())
+    };
+    match payload {
+        CrowdEntryDualShadowSettlementPayloadV1::FirstReady { freeze } => {
+            ensure!(
+                !freeze.freeze_id.trim().is_empty(),
+                "Crowd Entry dual-shadow freeze ID is empty"
+            );
+            validate_common(
+                &freeze.settlement_id,
+                &freeze.opportunity_id,
+                freeze.signal_ts_ms,
+                freeze.target_ts_ms,
+                freeze.trigger_price,
+            )?;
+            validate_probability(freeze.p_up)?;
+        }
+        CrowdEntryDualShadowSettlementPayloadV1::Comparison { comparison } => {
+            ensure!(
+                !comparison.comparison_id.trim().is_empty(),
+                "Crowd Entry dual-shadow comparison ID is empty"
+            );
+            validate_common(
+                &comparison.settlement_id,
+                &comparison.opportunity_id,
+                comparison.signal_ts_ms,
+                comparison.target_ts_ms,
+                comparison.trigger_price,
+            )?;
+            ensure!(
+                comparison.v5.model == ShadowModelKindV1::V5
+                    && comparison.v6.model == ShadowModelKindV1::V6,
+                "Crowd Entry dual-shadow comparison legs changed model"
+            );
+            for leg in [&comparison.v5, &comparison.v6] {
+                ensure!(
+                    leg.opportunity_id == comparison.opportunity_id
+                        && leg.signal_ts_ms == comparison.signal_ts_ms
+                        && leg.target_ts_ms == comparison.target_ts_ms
+                        && leg.trigger_price == comparison.trigger_price,
+                    "Crowd Entry dual-shadow comparison legs are not from one frame"
+                );
+                validate_probability(leg.p_up)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_signal_relative_payload(
     payload: &CrowdEntryMonteCarloSettlementPayload,
 ) -> anyhow::Result<()> {
@@ -504,6 +714,51 @@ pub fn joint_path_task_draft(
         max_lag_ms,
         price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_owned(),
         track_extrema: true,
+    })
+}
+
+pub fn dual_shadow_first_ready_task_draft(
+    freeze: &ShadowProbabilityFreezeV1,
+    max_lag_ms: i64,
+) -> anyhow::Result<SettlementTaskDraft> {
+    dual_shadow_task_draft(
+        CrowdEntryDualShadowSettlementPayloadV1::FirstReady {
+            freeze: freeze.clone(),
+        },
+        max_lag_ms,
+    )
+}
+
+pub fn dual_shadow_comparison_task_draft(
+    comparison: &ShadowComparisonFreezeV1,
+    max_lag_ms: i64,
+) -> anyhow::Result<SettlementTaskDraft> {
+    dual_shadow_task_draft(
+        CrowdEntryDualShadowSettlementPayloadV1::Comparison {
+            comparison: comparison.clone(),
+        },
+        max_lag_ms,
+    )
+}
+
+fn dual_shadow_task_draft(
+    payload: CrowdEntryDualShadowSettlementPayloadV1,
+    max_lag_ms: i64,
+) -> anyhow::Result<SettlementTaskDraft> {
+    validate_dual_shadow_payload(&payload)?;
+    let settlement_key = payload.settlement_key().to_owned();
+    let (_, freeze_kind, _signal_ts_ms, target_ts_ms, _, _, _) = payload.settlement_values();
+    Ok(SettlementTaskDraft {
+        settlement_id: SettlementId::new(SettlementLane::CrowdEntryForecast, &settlement_key)?,
+        trace_id: format!("crowd-entry-dual-shadow:{freeze_kind}:{settlement_key}"),
+        lane: SettlementLane::CrowdEntryForecast,
+        adapter_version: DUAL_SHADOW_ADAPTER_VERSION.to_owned(),
+        payload_version: DUAL_SHADOW_PAYLOAD_VERSION.to_owned(),
+        payload_json: serde_json::to_value(payload)?,
+        target_ts_ms,
+        max_lag_ms,
+        price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_owned(),
+        track_extrema: false,
     })
 }
 
@@ -1074,6 +1329,10 @@ struct CrowdEntryJointPathSettlementAdapter {
     recorder: JointPathRecorder,
 }
 
+struct CrowdEntryDualShadowSettlementAdapter {
+    recorder: DualShadowRecorder,
+}
+
 impl CrowdEntryJointPathSettlementAdapter {
     fn open(
         estimates_csv: impl AsRef<Path>,
@@ -1121,6 +1380,62 @@ impl SettlementAdapter for CrowdEntryJointPathSettlementAdapter {
             serde_json::from_value(result.result_json.clone())
                 .context("invalid Crowd Entry joint-path settlement result")?;
         let appended = self.recorder.append_settlement(&row)?;
+        Ok(DeliveryReceipt {
+            already_present: !appended,
+            notification: None,
+        })
+    }
+}
+
+impl CrowdEntryDualShadowSettlementAdapter {
+    fn open(layout: &CrowdEntryOutputLayout) -> anyhow::Result<Self> {
+        Ok(Self {
+            recorder: DualShadowRecorder::open(layout)?,
+        })
+    }
+}
+
+impl SettlementAdapter for CrowdEntryDualShadowSettlementAdapter {
+    fn lane(&self) -> SettlementLane {
+        SettlementLane::CrowdEntryForecast
+    }
+
+    fn adapter_version(&self) -> &'static str {
+        DUAL_SHADOW_ADAPTER_VERSION
+    }
+
+    fn result_version(&self) -> &'static str {
+        DUAL_SHADOW_RESULT_VERSION
+    }
+
+    fn resolve(
+        &self,
+        task: &StoredSettlementTask,
+        evidence: &SettlementEvidence,
+    ) -> anyhow::Result<serde_json::Value> {
+        ensure!(
+            task.payload_version == DUAL_SHADOW_PAYLOAD_VERSION,
+            "unsupported Crowd Entry dual-shadow payload version {}",
+            task.payload_version
+        );
+        let payload: CrowdEntryDualShadowSettlementPayloadV1 =
+            serde_json::from_value(task.payload_json.clone())
+                .context("invalid Crowd Entry dual-shadow settlement payload")?;
+        Ok(serde_json::to_value(
+            resolve_crowd_entry_dual_shadow_payload(&payload, evidence)?,
+        )?)
+    }
+
+    fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
+        let result: CrowdEntryDualShadowSettlementResultV1 =
+            serde_json::from_value(result.result_json.clone())
+                .context("invalid Crowd Entry dual-shadow settlement result")?;
+        ensure!(
+            result.schema_version == DUAL_SHADOW_SETTLEMENT_SCHEMA_VERSION
+                && result.result_version == DUAL_SHADOW_RESULT_VERSION,
+            "unsupported Crowd Entry dual-shadow settlement result"
+        );
+        let appended = self.recorder.append_settlement(&result.record)?;
         Ok(DeliveryReceipt {
             already_present: !appended,
             notification: None,
@@ -1245,6 +1560,7 @@ impl CrowdEntryMonteCarloSettlementRuntime {
             settlements_csv,
             crowd_path_settlements_csv,
             None,
+            None,
             config,
         )
     }
@@ -1265,6 +1581,46 @@ impl CrowdEntryMonteCarloSettlementRuntime {
                 joint_path_estimates_csv.as_ref().to_path_buf(),
                 joint_path_settlements_csv.as_ref().to_path_buf(),
             )),
+            None,
+            config,
+        )
+    }
+
+    pub fn open_with_dual_shadow(
+        database_path: impl AsRef<Path>,
+        settlements_csv: impl AsRef<Path>,
+        crowd_path_settlements_csv: impl AsRef<Path>,
+        dual_shadow_layout: &CrowdEntryOutputLayout,
+        config: &Config,
+    ) -> anyhow::Result<Self> {
+        Self::open_internal(
+            database_path,
+            settlements_csv,
+            crowd_path_settlements_csv,
+            None,
+            Some(dual_shadow_layout.clone()),
+            config,
+        )
+    }
+
+    pub fn open_with_joint_path_and_dual_shadow(
+        database_path: impl AsRef<Path>,
+        settlements_csv: impl AsRef<Path>,
+        crowd_path_settlements_csv: impl AsRef<Path>,
+        joint_path_estimates_csv: impl AsRef<Path>,
+        joint_path_settlements_csv: impl AsRef<Path>,
+        dual_shadow_layout: &CrowdEntryOutputLayout,
+        config: &Config,
+    ) -> anyhow::Result<Self> {
+        Self::open_internal(
+            database_path,
+            settlements_csv,
+            crowd_path_settlements_csv,
+            Some((
+                joint_path_estimates_csv.as_ref().to_path_buf(),
+                joint_path_settlements_csv.as_ref().to_path_buf(),
+            )),
+            Some(dual_shadow_layout.clone()),
             config,
         )
     }
@@ -1274,6 +1630,7 @@ impl CrowdEntryMonteCarloSettlementRuntime {
         settlements_csv: impl AsRef<Path>,
         crowd_path_settlements_csv: impl AsRef<Path>,
         joint_path_paths: Option<(PathBuf, PathBuf)>,
+        dual_shadow_layout: Option<CrowdEntryOutputLayout>,
         config: &Config,
     ) -> anyhow::Result<Self> {
         let database_path = database_path.as_ref();
@@ -1296,6 +1653,11 @@ impl CrowdEntryMonteCarloSettlementRuntime {
             registry.register(Box::new(CrowdEntryJointPathSettlementAdapter::open(
                 estimates_csv,
                 settlements_csv,
+            )?))?;
+        }
+        if let Some(layout) = dual_shadow_layout.as_ref() {
+            registry.register(Box::new(CrowdEntryDualShadowSettlementAdapter::open(
+                layout,
             )?))?;
         }
         let dispatcher = SettlementDispatcher::new(
@@ -1342,6 +1704,30 @@ impl CrowdEntryMonteCarloSettlementRuntime {
     ) -> anyhow::Result<Registration> {
         self.kernel
             .register(&joint_path_task_draft(signal, max_lag_ms)?, now_ms)
+    }
+
+    pub fn register_dual_shadow_first_ready(
+        &mut self,
+        freeze: &ShadowProbabilityFreezeV1,
+        now_ms: i64,
+        max_lag_ms: i64,
+    ) -> anyhow::Result<Registration> {
+        self.kernel.register(
+            &dual_shadow_first_ready_task_draft(freeze, max_lag_ms)?,
+            now_ms,
+        )
+    }
+
+    pub fn register_dual_shadow_comparison(
+        &mut self,
+        comparison: &ShadowComparisonFreezeV1,
+        now_ms: i64,
+        max_lag_ms: i64,
+    ) -> anyhow::Result<Registration> {
+        self.kernel.register(
+            &dual_shadow_comparison_task_draft(comparison, max_lag_ms)?,
+            now_ms,
+        )
     }
 
     pub fn observe_trades(
