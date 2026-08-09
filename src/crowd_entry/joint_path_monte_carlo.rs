@@ -98,7 +98,7 @@ pub fn simulate_joint_paths(
     config.validate()?;
     artifact.validate_structure()?;
     state.validate()?;
-    let initial_features = frame_features(state, &artifact.feature_spec)?;
+    let initial_features = joint_path_feature_values(state, &artifact.feature_spec)?;
     let candidate_blocks = artifact
         .blocks
         .iter()
@@ -324,7 +324,7 @@ fn sample_neighbor<'a>(
     neighbors.last()
 }
 
-fn frame_features(
+pub fn joint_path_feature_values(
     state: &JointMarketFrameV1,
     spec: &JointPathFeatureSpecV1,
 ) -> anyhow::Result<Vec<f64>> {

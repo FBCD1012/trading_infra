@@ -30,12 +30,12 @@ pub struct JointPathCalibrationV1 {
 pub struct JointPathValidationMetricsV1 {
     pub fold_count: usize,
     pub scored_sample_count: usize,
-    pub raw_brier: f64,
-    pub calibrated_brier: f64,
-    pub raw_log_loss: f64,
-    pub calibrated_log_loss: f64,
-    pub v5_brier: f64,
-    pub v5_log_loss: f64,
+    pub raw_brier: Option<f64>,
+    pub calibrated_brier: Option<f64>,
+    pub raw_log_loss: Option<f64>,
+    pub calibrated_log_loss: Option<f64>,
+    pub v5_brier: Option<f64>,
+    pub v5_log_loss: Option<f64>,
     pub baseline_brier: f64,
 }
 
@@ -210,12 +210,14 @@ fn validate_metrics(metrics: &JointPathValidationMetricsV1) -> anyhow::Result<()
         ("calibrated_log_loss", metrics.calibrated_log_loss),
         ("v5_brier", metrics.v5_brier),
         ("v5_log_loss", metrics.v5_log_loss),
-        ("baseline_brier", metrics.baseline_brier),
+        ("baseline_brier", Some(metrics.baseline_brier)),
     ] {
-        ensure!(
-            value.is_finite() && value >= 0.0,
-            "validation metric {name} must be finite and non-negative"
-        );
+        if let Some(value) = value {
+            ensure!(
+                value.is_finite() && value >= 0.0,
+                "validation metric {name} must be finite and non-negative"
+            );
+        }
     }
     Ok(())
 }

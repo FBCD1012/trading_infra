@@ -84,12 +84,12 @@ fn accepted_artifact_fixture() -> CrowdEntryJointPathArtifactV1 {
         validation: JointPathValidationMetricsV1 {
             fold_count: 4,
             scored_sample_count: 400,
-            raw_brier: 0.23,
-            calibrated_brier: 0.22,
-            raw_log_loss: 0.66,
-            calibrated_log_loss: 0.64,
-            v5_brier: 0.31,
-            v5_log_loss: 0.79,
+            raw_brier: Some(0.23),
+            calibrated_brier: Some(0.22),
+            raw_log_loss: Some(0.66),
+            calibrated_log_loss: Some(0.64),
+            v5_brier: Some(0.31),
+            v5_log_loss: Some(0.79),
             baseline_brier: 0.25,
         },
     }
