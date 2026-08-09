@@ -20,15 +20,18 @@ fn valid_frame() -> JointMarketFrameV1 {
         return_10s: 0.0002,
         return_30s: 0.0003,
         return_60s: 0.0004,
-        aggressive_buy_qty: 12.0,
-        aggressive_sell_qty: 8.0,
-        trade_qty: 20.0,
+        aggressive_buy_qty: Some(12.0),
+        aggressive_sell_qty: Some(8.0),
+        trade_qty: Some(20.0),
         cvd_60s: 4.0,
-        flow_imbalance: 0.2,
-        bid_depth_near: 120.0,
-        ask_depth_near: 100.0,
+        flow_imbalance: Some(0.2),
+        flow_state: "AbsorbedFlow".to_owned(),
+        flow_decay_score: 0.4,
+        cvd_trend: "Up".to_owned(),
+        bid_depth_near: Some(120.0),
+        ask_depth_near: Some(100.0),
         depth_pressure: 0.090_909,
-        spread_bps: 0.3,
+        spread_bps: Some(0.3),
         order_book_age_ms: 50,
         realized_volatility: 0.0012,
         jump_score: 0.4,
@@ -100,6 +103,14 @@ fn joint_frame_rejects_non_finite_required_features() {
     let error = frame.validate().unwrap_err();
 
     assert!(error.to_string().contains("log_return_5s"));
+}
+
+#[test]
+fn joint_frame_accepts_signed_flow_decay_score_from_v4_history() {
+    let mut frame = valid_frame();
+    frame.flow_decay_score = -0.4;
+
+    frame.validate().unwrap();
 }
 
 #[test]

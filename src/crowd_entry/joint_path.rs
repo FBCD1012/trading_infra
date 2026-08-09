@@ -15,15 +15,18 @@ pub struct JointMarketFrameV1 {
     pub return_10s: f64,
     pub return_30s: f64,
     pub return_60s: f64,
-    pub aggressive_buy_qty: f64,
-    pub aggressive_sell_qty: f64,
-    pub trade_qty: f64,
+    pub aggressive_buy_qty: Option<f64>,
+    pub aggressive_sell_qty: Option<f64>,
+    pub trade_qty: Option<f64>,
     pub cvd_60s: f64,
-    pub flow_imbalance: f64,
-    pub bid_depth_near: f64,
-    pub ask_depth_near: f64,
+    pub flow_imbalance: Option<f64>,
+    pub flow_state: String,
+    pub flow_decay_score: f64,
+    pub cvd_trend: String,
+    pub bid_depth_near: Option<f64>,
+    pub ask_depth_near: Option<f64>,
     pub depth_pressure: f64,
-    pub spread_bps: f64,
+    pub spread_bps: Option<f64>,
     pub order_book_age_ms: i64,
     pub realized_volatility: f64,
     pub jump_score: f64,
@@ -54,22 +57,14 @@ impl JointMarketFrameV1 {
             ("return_30s", self.return_30s),
             ("return_60s", self.return_60s),
             ("cvd_60s", self.cvd_60s),
-            ("flow_imbalance", self.flow_imbalance),
+            ("flow_decay_score", self.flow_decay_score),
             ("depth_pressure", self.depth_pressure),
             ("jump_score", self.jump_score),
         ] {
             ensure!(value.is_finite(), "{name} must be finite");
         }
 
-        for (name, value) in [
-            ("aggressive_buy_qty", self.aggressive_buy_qty),
-            ("aggressive_sell_qty", self.aggressive_sell_qty),
-            ("trade_qty", self.trade_qty),
-            ("bid_depth_near", self.bid_depth_near),
-            ("ask_depth_near", self.ask_depth_near),
-            ("spread_bps", self.spread_bps),
-            ("realized_volatility", self.realized_volatility),
-        ] {
+        for (name, value) in [("realized_volatility", self.realized_volatility)] {
             ensure!(
                 value.is_finite() && value >= 0.0,
                 "{name} must be finite and non-negative"
@@ -77,8 +72,16 @@ impl JointMarketFrameV1 {
         }
 
         ensure!(
-            (-1.0..=1.0).contains(&self.flow_imbalance),
-            "flow_imbalance must be within [-1, 1]"
+            !self.flow_state.trim().is_empty(),
+            "flow_state must not be empty"
+        );
+        ensure!(
+            (-1.0..=1.0).contains(&self.flow_decay_score),
+            "flow_decay_score must be within [-1, 1]"
+        );
+        ensure!(
+            !self.cvd_trend.trim().is_empty(),
+            "cvd_trend must not be empty"
         );
         ensure!(
             (-1.0..=1.0).contains(&self.depth_pressure),
@@ -92,6 +95,13 @@ impl JointMarketFrameV1 {
             self.order_book_age_ms >= 0,
             "order_book_age_ms must be non-negative"
         );
+        validate_optional_range("flow_imbalance", self.flow_imbalance, -1.0, 1.0)?;
+        validate_optional_non_negative("aggressive_buy_qty", self.aggressive_buy_qty)?;
+        validate_optional_non_negative("aggressive_sell_qty", self.aggressive_sell_qty)?;
+        validate_optional_non_negative("trade_qty", self.trade_qty)?;
+        validate_optional_non_negative("bid_depth_near", self.bid_depth_near)?;
+        validate_optional_non_negative("ask_depth_near", self.ask_depth_near)?;
+        validate_optional_non_negative("spread_bps", self.spread_bps)?;
         validate_optional_positive("open_interest", self.open_interest)?;
         validate_optional_finite("open_interest_change", self.open_interest_change)?;
         validate_optional_non_negative("liquidation_buy_qty", self.liquidation_buy_qty)?;
@@ -180,6 +190,22 @@ fn validate_optional_non_negative(name: &str, value: Option<f64>) -> anyhow::Res
     validate_optional_finite(name, value)?;
     if let Some(value) = value {
         ensure!(value >= 0.0, "{name} must be non-negative when present");
+    }
+    Ok(())
+}
+
+fn validate_optional_range(
+    name: &str,
+    value: Option<f64>,
+    lower: f64,
+    upper: f64,
+) -> anyhow::Result<()> {
+    validate_optional_finite(name, value)?;
+    if let Some(value) = value {
+        ensure!(
+            (lower..=upper).contains(&value),
+            "{name} must be within [{lower}, {upper}] when present"
+        );
     }
     Ok(())
 }
