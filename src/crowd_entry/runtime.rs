@@ -35,6 +35,10 @@ use crate::{
         forecast::{ForecastDirection, ForecastDraft, ForecastId, ZoneBand, ZoneId},
         horizon::SignalHorizonV1,
         input_audit_recorder::{MonteCarloInputAuditCsvRow, MonteCarloInputAuditRecorder},
+        joint_path_frame_recorder::JointPathFrameRecorder,
+        joint_path_input::{
+            JointPathInputLimitsV1, JointPathLiveAdapterV1, JointPathLiveFrameStatusV1,
+        },
         journal::{EventJournal, RuntimeStateStore, VersionedJournalEventV1},
         monte_carlo::{
             MONTE_CARLO_VERSION, MonteCarloEstimateV1, MonteCarloSimulationConfig,
@@ -148,6 +152,8 @@ struct RuntimeState {
     config: Config,
     recorder: ContractForecastRecorder,
     input_audit_recorder: MonteCarloInputAuditRecorder,
+    joint_path_frame_recorder: JointPathFrameRecorder,
+    joint_path_live_adapter: JointPathLiveAdapterV1,
     monte_carlo_recorder: MonteCarloProbabilityRecorder,
     crowd_path_probability_recorder: CrowdPathProbabilityRecorder,
     path_recorder: PathRecorder,
@@ -303,6 +309,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     let recorder = ContractForecastRecorder::open(&layout.forecasts_csv)?;
     let input_audit_recorder =
         MonteCarloInputAuditRecorder::open(&layout.monte_carlo_input_snapshots_csv)?;
+    let joint_path_frame_recorder = JointPathFrameRecorder::open(&layout.joint_market_frames_csv)?;
     let monte_carlo_recorder =
         MonteCarloProbabilityRecorder::open(&layout.monte_carlo_probabilities_csv)?;
     let crowd_path_probability_recorder =
@@ -406,6 +413,12 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         config: config.clone(),
         recorder,
         input_audit_recorder,
+        joint_path_frame_recorder,
+        joint_path_live_adapter: JointPathLiveAdapterV1::new(format!(
+            "crowd-entry-live-{}-{}",
+            bootstrap.generated_at.timestamp_millis(),
+            std::process::id()
+        ))?,
         monte_carlo_recorder,
         crowd_path_probability_recorder,
         path_recorder,
@@ -558,6 +571,18 @@ impl RuntimeState {
             observed_at_ms,
             &snapshot.snapshot.recent_agg_trades,
         );
+        if let JointPathLiveFrameStatusV1::Ready(frame) = self.joint_path_live_adapter.observe(
+            &snapshot,
+            &reservoir_snapshot,
+            observed_at_ms,
+            JointPathInputLimitsV1 {
+                max_snapshot_age_ms: self.config.crowd_entry_forecast.max_snapshot_age_ms,
+                max_orderbook_age_ms: self.config.liquidity.max_orderbook_age_ms,
+                max_trade_age_ms: self.config.liquidity.max_signal_latency_ms,
+            },
+        )? {
+            self.joint_path_frame_recorder.append(&frame)?;
+        }
         let trades = snapshot
             .snapshot
             .recent_agg_trades

@@ -13,6 +13,7 @@ pub struct CrowdEntryOutputLayout {
     pub settlements_csv: PathBuf,
     pub advice_settlements_csv: PathBuf,
     pub monte_carlo_input_snapshots_csv: PathBuf,
+    pub joint_market_frames_csv: PathBuf,
     pub monte_carlo_probabilities_csv: PathBuf,
     pub monte_carlo_settlements_csv: PathBuf,
     pub probability_analysis_samples_csv: PathBuf,
@@ -44,6 +45,7 @@ impl CrowdEntryOutputLayout {
             advice_settlements_csv: output_dir.join("signal_advice_settlements_v1.csv"),
             monte_carlo_input_snapshots_csv: output_dir
                 .join("signal_monte_carlo_input_snapshots_v1.csv"),
+            joint_market_frames_csv: output_dir.join("joint_market_frames_v1.csv"),
             monte_carlo_probabilities_csv: output_dir
                 .join("signal_monte_carlo_probabilities_v1.csv"),
             monte_carlo_settlements_csv: output_dir.join("signal_monte_carlo_settlements_v1.csv"),
@@ -69,6 +71,7 @@ impl CrowdEntryOutputLayout {
             &layout.settlements_csv,
             &layout.advice_settlements_csv,
             &layout.monte_carlo_input_snapshots_csv,
+            &layout.joint_market_frames_csv,
             &layout.monte_carlo_probabilities_csv,
             &layout.monte_carlo_settlements_csv,
             &layout.probability_analysis_samples_csv,

@@ -17,6 +17,20 @@ const MIN_CONTIGUOUS_GAP_MS: i64 = 4_000;
 const MAX_CONTIGUOUS_GAP_MS: i64 = 7_500;
 const MAX_MARKOUT_LAG_MS: i64 = 5_000;
 
+pub const HISTORICAL_JOINT_PATH_FEATURE_NAMES_V1: &[&str] = &[
+    "log_return_5s",
+    "return_10s",
+    "return_30s",
+    "return_60s",
+    "cvd_60s",
+    "flow_decay_score",
+    "depth_pressure",
+    "order_book_age_ms",
+    "realized_volatility",
+    "jump_score",
+    "data_quality",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JointFrameOutcomeV1 {
