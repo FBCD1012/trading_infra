@@ -1387,6 +1387,7 @@ fn liquidity_snapshot(
                 emitted_at: now,
             },
             recent_agg_trades: Vec::new(),
+            depth_behavior: None,
             open_interest: trading_system::open_interest::OpenInterestSnapshotV1::default(),
             signal_age_ms: Some(100),
             is_execution_grade: execution_grade,

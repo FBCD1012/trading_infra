@@ -1,12 +1,38 @@
 use trading_system::liquidity::{
     domain::types::{MultiWindowFlowState, PriceVolumeRelation},
     microstructure::{
-        DepthBehaviorWindowAccumulator, DepthDeltaTapeRetention, DepthDeltaTapeRow, DepthLevel,
-        PriceBucketSide, ShadowOrderMode, ShadowOrderSide, ShadowQueueOrder,
-        append_depth_delta_tape_csv, append_depth_delta_tape_csv_with_retention,
-        classify_depth_delta_levels, classify_multi_window_flow,
+        DepthBehaviorSnapshotV1, DepthBehaviorWindowAccumulator, DepthBehaviorWindowRow,
+        DepthDeltaTapeRetention, DepthDeltaTapeRow, DepthLevel, PriceBucketSide, ShadowOrderMode,
+        ShadowOrderSide, ShadowQueueOrder, append_depth_delta_tape_csv,
+        append_depth_delta_tape_csv_with_retention, classify_depth_delta_levels,
+        classify_multi_window_flow,
     },
 };
+
+#[test]
+fn depth_behavior_snapshot_preserves_cancellation_and_rapid_execution_facts() {
+    let behavior = DepthBehaviorSnapshotV1::from_window(&DepthBehaviorWindowRow {
+        window_start_ms: 1_700_000_000_000,
+        window_secs: 5,
+        row_count: 4,
+        bid_pulling_count: 1,
+        ask_pulling_count: 0,
+        bid_refill_count: 0,
+        ask_refill_count: 1,
+        execute_count: 1,
+        cancel_qty_est: 4.0,
+        add_qty: 1.5,
+        execute_qty_est: 2.0,
+        max_churn_score: 0.4,
+        max_vacuum_score: 0.4,
+    });
+
+    assert_eq!(behavior.cancel_qty_est, 4.0);
+    assert_eq!(behavior.execute_qty_est, 2.0);
+    assert!(behavior.rapid_execution);
+    assert!(behavior.suspected_spoof_liquidity);
+    assert_eq!(behavior.observed_at_ms, 1_700_000_005_000);
+}
 use trading_system::storage::{
     StorageRetention, enforce_managed_storage_budget, rotate_compressed_if_needed,
 };

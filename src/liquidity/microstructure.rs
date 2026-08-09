@@ -533,6 +533,64 @@ pub struct DepthBehaviorWindowRow {
     pub max_vacuum_score: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DepthBehaviorSnapshotV1 {
+    pub observed_at_ms: i64,
+    pub source_window_start_ms: i64,
+    pub source_window_secs: u64,
+    pub row_count: usize,
+    pub bid_pulling_count: usize,
+    pub ask_pulling_count: usize,
+    pub bid_refill_count: usize,
+    pub ask_refill_count: usize,
+    pub execute_count: usize,
+    pub cancel_qty_est: f64,
+    pub add_qty: f64,
+    pub execute_qty_est: f64,
+    pub max_churn_score: f64,
+    pub max_vacuum_score: f64,
+    pub rapid_execution: bool,
+    pub suspected_spoof_liquidity: bool,
+}
+
+impl DepthBehaviorSnapshotV1 {
+    pub fn from_window(row: &DepthBehaviorWindowRow) -> Self {
+        let rapid_execution = row.window_secs <= 5
+            && row.execute_count > 0
+            && row.execute_qty_est.is_finite()
+            && row.execute_qty_est > 0.0;
+        let pulling_count = row.bid_pulling_count + row.ask_pulling_count;
+        let suspected_spoof_liquidity = pulling_count > 0
+            && row.cancel_qty_est.is_finite()
+            && row.execute_qty_est.is_finite()
+            && row.max_vacuum_score.is_finite()
+            && row.cancel_qty_est > row.execute_qty_est * 1.5
+            && row.max_vacuum_score >= 0.25;
+        Self {
+            observed_at_ms: row.window_start_ms.saturating_add(
+                i64::try_from(row.window_secs)
+                    .unwrap_or(i64::MAX)
+                    .saturating_mul(1_000),
+            ),
+            source_window_start_ms: row.window_start_ms,
+            source_window_secs: row.window_secs,
+            row_count: row.row_count,
+            bid_pulling_count: row.bid_pulling_count,
+            ask_pulling_count: row.ask_pulling_count,
+            bid_refill_count: row.bid_refill_count,
+            ask_refill_count: row.ask_refill_count,
+            execute_count: row.execute_count,
+            cancel_qty_est: row.cancel_qty_est,
+            add_qty: row.add_qty,
+            execute_qty_est: row.execute_qty_est,
+            max_churn_score: row.max_churn_score,
+            max_vacuum_score: row.max_vacuum_score,
+            rapid_execution,
+            suspected_spoof_liquidity,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DepthBehaviorWindowAccumulator {
     windows: Vec<DepthBehaviorWindowState>,

@@ -341,6 +341,7 @@ fn snapshot(at_ms: i64, price: f64) -> LiquidityApiSnapshotV1 {
                 emitted_at: now,
             },
             recent_agg_trades: Vec::new(),
+            depth_behavior: None,
             open_interest: Default::default(),
             signal_age_ms: Some(0),
             is_execution_grade: true,

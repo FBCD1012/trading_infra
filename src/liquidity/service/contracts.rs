@@ -141,6 +141,8 @@ pub struct LiquiditySnapshotPayloadV1 {
     pub market_clock: MarketClockSnapshot,
     #[serde(default)]
     pub recent_agg_trades: Vec<AggTradeSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_behavior: Option<crate::liquidity::microstructure::DepthBehaviorSnapshotV1>,
     #[serde(default)]
     pub open_interest: crate::open_interest::OpenInterestSnapshotV1,
     pub signal_age_ms: Option<i64>,
