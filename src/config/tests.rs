@@ -93,6 +93,14 @@ fn default_scan_minutes_include_three_minute_checkpoint() {
 #[test]
 fn crowd_entry_defaults_are_research_only_and_isolated() {
     let config = Config::default();
+    assert_eq!(
+        config.crowd_entry_forecast.joint_path_mode,
+        crate::config::CrowdEntryJointPathMode::Shadow
+    );
+    assert_eq!(
+        config.crowd_entry_forecast.joint_path_artifact_path,
+        "artifacts/crowd_entry/joint_path_v6.json"
+    );
     assert_eq!(config.crowd_entry_forecast.max_snapshot_age_ms, 2_000);
     assert_eq!(config.crowd_entry_forecast.monte_carlo_paths, 20_000);
     assert_eq!(config.crowd_entry_forecast.monte_carlo_batches, 20);

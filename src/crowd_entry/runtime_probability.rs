@@ -1,5 +1,6 @@
 use anyhow::ensure;
 
+use crate::config::CrowdEntryJointPathMode;
 use crate::crowd_entry::{
     advice::EventContractDirection,
     conflict_review::{
@@ -7,6 +8,8 @@ use crate::crowd_entry::{
         OppositeEvidenceV1, PairedMonteCarloComparisonV1, decide_review, review_pair,
     },
     forecast::ForecastDirection,
+    joint_path_model::{CrowdEntryJointPathArtifactV1, JointPathCalibrationStateV1},
+    joint_path_monte_carlo::{JointPathEstimateV1, JointPathReadinessV1},
     monte_carlo::{MonteCarloEstimateV1, MonteCarloReadiness, MonteCarloSimulationConfig},
     monte_carlo_input::MonteCarloInputV1,
     path_monte_carlo::CrowdPathContextV1,
@@ -16,6 +19,281 @@ use crate::crowd_entry::{
         SignalLifecycleConfigV1, SignalLifecycleEngine,
     },
 };
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JointPathLegacyGateSnapshotV1 {
+    pub market_transmission: bool,
+    pub probability_gap: f64,
+    pub conservative_probability: f64,
+    pub batch_direction_agreement: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct JointPathRuntimeInputV1 {
+    pub candidate_id: String,
+    pub observed_at_ms: i64,
+    pub entry_price: f64,
+    pub estimate: JointPathEstimateV1,
+    pub input_fresh: bool,
+    pub frame_valid: bool,
+    pub legacy_gates: JointPathLegacyGateSnapshotV1,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct JointPathProbabilitySnapshotV1 {
+    pub artifact_id: String,
+    pub artifact_cutoff_ms: i64,
+    pub raw_p_up: f64,
+    pub raw_p_down: f64,
+    pub calibrated_p_up: Option<f64>,
+    pub calibrated_p_down: Option<f64>,
+    pub seed: u64,
+    pub requested_paths: usize,
+    pub valid_paths: usize,
+    pub effective_neighbor_count: f64,
+    pub evaluation_latency_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct JointPathFrozenSignalV1 {
+    pub protocol_version: String,
+    pub signal_id: String,
+    pub candidate_id: String,
+    pub recommended_direction: EventContractDirection,
+    pub signal_ts_ms: i64,
+    pub target_ts_ms: i64,
+    pub entry_price: f64,
+    pub artifact_id: String,
+    pub artifact_cutoff_ms: i64,
+    pub raw_p_up: f64,
+    pub raw_p_down: f64,
+    pub calibrated_p_up: f64,
+    pub calibrated_p_down: f64,
+    pub seed: u64,
+    pub requested_paths: usize,
+    pub valid_paths: usize,
+    pub effective_neighbor_count: f64,
+    pub evaluation_latency_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum JointPathRuntimeUpdateV1 {
+    Off,
+    NotReady(Vec<String>),
+    Shadow(JointPathProbabilitySnapshotV1),
+    PendingTie(JointPathProbabilitySnapshotV1),
+    FormalFrozen(JointPathFrozenSignalV1),
+    AlreadyFrozen(JointPathFrozenSignalV1),
+}
+
+#[derive(Debug, Clone)]
+pub struct JointPathRuntimeControllerV1 {
+    mode: CrowdEntryJointPathMode,
+    artifact: Option<CrowdEntryJointPathArtifactV1>,
+    frozen: Option<JointPathFrozenSignalV1>,
+}
+
+impl JointPathRuntimeControllerV1 {
+    pub fn new(
+        mode: CrowdEntryJointPathMode,
+        artifact: Option<CrowdEntryJointPathArtifactV1>,
+        now_ms: i64,
+    ) -> anyhow::Result<Self> {
+        match mode {
+            CrowdEntryJointPathMode::Off => {}
+            CrowdEntryJointPathMode::Shadow => {
+                if let Some(artifact) = artifact.as_ref() {
+                    artifact.validate_structure()?;
+                }
+            }
+            CrowdEntryJointPathMode::Formal => {
+                artifact
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("formal joint-path artifact is missing"))?
+                    .validate_for_runtime(now_ms)?;
+            }
+        }
+        Ok(Self {
+            mode,
+            artifact,
+            frozen: None,
+        })
+    }
+
+    pub fn frozen_signal(&self) -> Option<&JointPathFrozenSignalV1> {
+        self.frozen.as_ref()
+    }
+
+    pub fn artifact(&self) -> Option<&CrowdEntryJointPathArtifactV1> {
+        self.artifact.as_ref()
+    }
+
+    pub fn observe(
+        &mut self,
+        input: JointPathRuntimeInputV1,
+    ) -> anyhow::Result<JointPathRuntimeUpdateV1> {
+        validate_joint_path_runtime_input(&input)?;
+        if let Some(frozen) = self.frozen.as_ref() {
+            return Ok(JointPathRuntimeUpdateV1::AlreadyFrozen(frozen.clone()));
+        }
+        if self.mode == CrowdEntryJointPathMode::Off {
+            return Ok(JointPathRuntimeUpdateV1::Off);
+        }
+        let Some(artifact) = self.artifact.as_ref() else {
+            return Ok(JointPathRuntimeUpdateV1::NotReady(vec![
+                "joint-path artifact is unavailable".to_owned(),
+            ]));
+        };
+        let mut blockers = Vec::new();
+        if !input.input_fresh {
+            blockers.push("joint-path input is stale".to_owned());
+        }
+        if !input.frame_valid {
+            blockers.push("joint-path frame is invalid".to_owned());
+        }
+        if input.estimate.readiness != JointPathReadinessV1::Ready {
+            blockers.push(format!(
+                "joint-path estimate is not ready: {:?}",
+                input.estimate.readiness
+            ));
+        }
+        if input.estimate.valid_paths < artifact.min_valid_paths {
+            blockers.push(format!(
+                "valid paths {}/{}",
+                input.estimate.valid_paths, artifact.min_valid_paths
+            ));
+        }
+        if input.estimate.effective_neighbor_count < artifact.min_effective_neighbors {
+            blockers.push(format!(
+                "effective neighbors {:.3}/{:.3}",
+                input.estimate.effective_neighbor_count, artifact.min_effective_neighbors
+            ));
+        }
+        if !blockers.is_empty() {
+            return Ok(JointPathRuntimeUpdateV1::NotReady(blockers));
+        }
+        let raw_p_up = input
+            .estimate
+            .raw_p_up
+            .ok_or_else(|| anyhow::anyhow!("ready joint-path estimate is missing raw UP"))?;
+        let raw_p_down = input
+            .estimate
+            .raw_p_down
+            .ok_or_else(|| anyhow::anyhow!("ready joint-path estimate is missing raw DOWN"))?;
+        ensure!(
+            (raw_p_up + raw_p_down - 1.0).abs() <= 1e-9,
+            "joint-path raw probabilities must sum to one"
+        );
+        let calibrated_p_up = (artifact.calibration.state == JointPathCalibrationStateV1::Accepted)
+            .then(|| calibrate_joint_path_probability(raw_p_up, artifact));
+        let calibrated_p_down = calibrated_p_up.map(|value| 1.0 - value);
+        let snapshot = JointPathProbabilitySnapshotV1 {
+            artifact_id: artifact.artifact_id.clone(),
+            artifact_cutoff_ms: artifact.training_cutoff_ms,
+            raw_p_up,
+            raw_p_down,
+            calibrated_p_up,
+            calibrated_p_down,
+            seed: input.estimate.seed,
+            requested_paths: input.estimate.requested_paths,
+            valid_paths: input.estimate.valid_paths,
+            effective_neighbor_count: input.estimate.effective_neighbor_count,
+            evaluation_latency_ms: input.estimate.elapsed_ms,
+        };
+        if self.mode == CrowdEntryJointPathMode::Shadow {
+            return Ok(JointPathRuntimeUpdateV1::Shadow(snapshot));
+        }
+        let calibrated_p_up = snapshot
+            .calibrated_p_up
+            .ok_or_else(|| anyhow::anyhow!("formal joint-path calibration is unavailable"))?;
+        if (calibrated_p_up - 0.5).abs() <= f64::EPSILON {
+            return Ok(JointPathRuntimeUpdateV1::PendingTie(snapshot));
+        }
+        let signal_ts_ms = input.observed_at_ms;
+        let target_ts_ms = signal_ts_ms
+            .checked_add(600_000)
+            .ok_or_else(|| anyhow::anyhow!("joint-path target timestamp overflow"))?;
+        let recommended_direction = if calibrated_p_up > 0.5 {
+            EventContractDirection::Up
+        } else {
+            EventContractDirection::Down
+        };
+        let signal = JointPathFrozenSignalV1 {
+            protocol_version: artifact.protocol_version.clone(),
+            signal_id: format!("crowd-entry-joint-path-formal:v6:{signal_ts_ms}:{target_ts_ms}"),
+            candidate_id: input.candidate_id,
+            recommended_direction,
+            signal_ts_ms,
+            target_ts_ms,
+            entry_price: input.entry_price,
+            artifact_id: snapshot.artifact_id,
+            artifact_cutoff_ms: snapshot.artifact_cutoff_ms,
+            raw_p_up,
+            raw_p_down,
+            calibrated_p_up,
+            calibrated_p_down: 1.0 - calibrated_p_up,
+            seed: snapshot.seed,
+            requested_paths: snapshot.requested_paths,
+            valid_paths: snapshot.valid_paths,
+            effective_neighbor_count: snapshot.effective_neighbor_count,
+            evaluation_latency_ms: snapshot.evaluation_latency_ms,
+        };
+        self.frozen = Some(signal.clone());
+        Ok(JointPathRuntimeUpdateV1::FormalFrozen(signal))
+    }
+}
+
+fn validate_joint_path_runtime_input(input: &JointPathRuntimeInputV1) -> anyhow::Result<()> {
+    ensure!(
+        !input.candidate_id.trim().is_empty(),
+        "joint-path candidate ID is empty"
+    );
+    ensure!(
+        input.observed_at_ms >= 0,
+        "joint-path observation timestamp is negative"
+    );
+    ensure!(
+        input.entry_price.is_finite() && input.entry_price > 0.0,
+        "joint-path entry price is invalid"
+    );
+    Ok(())
+}
+
+fn calibrate_joint_path_probability(
+    raw_p_up: f64,
+    artifact: &CrowdEntryJointPathArtifactV1,
+) -> f64 {
+    let probability = raw_p_up.clamp(1e-6, 1.0 - 1e-6);
+    let logit = (probability / (1.0 - probability)).ln();
+    let value = artifact.calibration.intercept + artifact.calibration.slope * logit;
+    let calibrated = if value >= 0.0 {
+        1.0 / (1.0 + (-value).exp())
+    } else {
+        let exponential = value.exp();
+        exponential / (1.0 + exponential)
+    };
+    calibrated.clamp(1e-6, 1.0 - 1e-6)
+}
+
+pub fn joint_path_runtime_seed(
+    protocol: &str,
+    artifact_id: &str,
+    candidate_id: &str,
+    evaluation_ts_ms: i64,
+) -> u64 {
+    let mut hash = 0xcbf29ce484222325_u64;
+    for part in [protocol, artifact_id, candidate_id] {
+        for byte in part.as_bytes().iter().chain(std::iter::once(&0xff)) {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    for byte in evaluation_ts_ms.to_le_bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash.max(1)
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct ProbabilityRuntimeConfigV1 {

@@ -1,11 +1,11 @@
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::HashMap, fs, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, ensure};
 use chrono::Utc;
 use tokio::sync::watch;
 
 use crate::{
-    config::{Config, SettlementLane},
+    config::{Config, CrowdEntryJointPathMode, SettlementLane},
     crowd_entry::{
         calibration::{
             CalibrationSampleV1, FinalProbabilityEstimateV1, ProbabilityCalibrationModelV1,
@@ -39,6 +39,8 @@ use crate::{
         joint_path_input::{
             JointPathInputLimitsV1, JointPathLiveAdapterV1, JointPathLiveFrameStatusV1,
         },
+        joint_path_model::CrowdEntryJointPathArtifactV1,
+        joint_path_monte_carlo::{JointPathSimulationConfig, simulate_joint_paths},
         journal::{EventJournal, RuntimeStateStore, VersionedJournalEventV1},
         monte_carlo::{
             MONTE_CARLO_VERSION, MonteCarloEstimateV1, MonteCarloSimulationConfig,
@@ -58,8 +60,9 @@ use crate::{
         probability::CrowdProbabilitiesV1,
         recorder::CrowdEntryOutputLayout,
         runtime_probability::{
+            JointPathLegacyGateSnapshotV1, JointPathRuntimeControllerV1, JointPathRuntimeInputV1,
             ProbabilityRuntimeConfigV1, ProbabilityRuntimeController, ProbabilityRuntimeInputV1,
-            RawOppositeEvidenceV1, RuntimeProbabilityUpdate,
+            RawOppositeEvidenceV1, RuntimeProbabilityUpdate, joint_path_runtime_seed,
         },
         settlement::{
             CrowdEntryMonteCarloSettlementPayload, CrowdEntryMonteCarloSettlementResult,
@@ -154,6 +157,7 @@ struct RuntimeState {
     input_audit_recorder: MonteCarloInputAuditRecorder,
     joint_path_frame_recorder: JointPathFrameRecorder,
     joint_path_live_adapter: JointPathLiveAdapterV1,
+    joint_path_probability_controller: JointPathRuntimeControllerV1,
     monte_carlo_recorder: MonteCarloProbabilityRecorder,
     crowd_path_probability_recorder: CrowdPathProbabilityRecorder,
     path_recorder: PathRecorder,
@@ -268,6 +272,55 @@ impl EvaluationGate {
     }
 }
 
+fn load_joint_path_probability_controller(
+    config: &Config,
+    now_ms: i64,
+) -> anyhow::Result<JointPathRuntimeControllerV1> {
+    let mode = config.crowd_entry_forecast.joint_path_mode;
+    if mode == CrowdEntryJointPathMode::Off {
+        return JointPathRuntimeControllerV1::new(mode, None, now_ms);
+    }
+    let artifact_path = PathBuf::from(config.crowd_entry_forecast.joint_path_artifact_path.trim());
+    let artifact = fs::read(&artifact_path)
+        .with_context(|| {
+            format!(
+                "failed to read Crowd Entry joint-path artifact at {}",
+                artifact_path.display()
+            )
+        })
+        .and_then(|bytes| {
+            serde_json::from_slice::<CrowdEntryJointPathArtifactV1>(&bytes).with_context(|| {
+                format!(
+                    "failed to decode Crowd Entry joint-path artifact at {}",
+                    artifact_path.display()
+                )
+            })
+        });
+    match (mode, artifact) {
+        (CrowdEntryJointPathMode::Shadow, Ok(artifact)) => {
+            match JointPathRuntimeControllerV1::new(mode, Some(artifact), now_ms) {
+                Ok(controller) => Ok(controller),
+                Err(error) => {
+                    eprintln!("[v6影子] 联合路径模型不可用 · {error:#}");
+                    JointPathRuntimeControllerV1::new(mode, None, now_ms)
+                }
+            }
+        }
+        (CrowdEntryJointPathMode::Shadow, Err(error)) => {
+            eprintln!("[v6影子] 联合路径模型未加载 · {error:#}");
+            JointPathRuntimeControllerV1::new(mode, None, now_ms)
+        }
+        (CrowdEntryJointPathMode::Formal, Ok(artifact)) => {
+            JointPathRuntimeControllerV1::new(mode, Some(artifact), now_ms)
+                .context("Crowd Entry v6 formal mode rejected the configured artifact")
+        }
+        (CrowdEntryJointPathMode::Formal, Err(error)) => Err(error).context(
+            "Crowd Entry v6 formal mode requires one accepted, compatible artifact; v5 fallback is disabled",
+        ),
+        (CrowdEntryJointPathMode::Off, _) => unreachable!("off mode returned before artifact load"),
+    }
+}
+
 pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> anyhow::Result<()> {
     ensure!(
         !config.crowd_entry_forecast.allow_paper && !config.crowd_entry_forecast.allow_live,
@@ -276,6 +329,8 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     config
         .crowd_entry_forecast
         .validate_probability_boundaries()?;
+    let joint_path_probability_controller =
+        load_joint_path_probability_controller(&config, Utc::now().timestamp_millis())?;
     let layout = CrowdEntryOutputLayout::resolve(&output_dir, &config)?;
     let runtime_state_store = RuntimeStateStore::new(&layout.runtime_state_json)?;
     let restored_lifecycle = runtime_state_store
@@ -419,6 +474,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
             bootstrap.generated_at.timestamp_millis(),
             std::process::id()
         ))?,
+        joint_path_probability_controller,
         monte_carlo_recorder,
         crowd_path_probability_recorder,
         path_recorder,
@@ -571,7 +627,7 @@ impl RuntimeState {
             observed_at_ms,
             &snapshot.snapshot.recent_agg_trades,
         );
-        if let JointPathLiveFrameStatusV1::Ready(frame) = self.joint_path_live_adapter.observe(
+        let joint_path_frame = match self.joint_path_live_adapter.observe(
             &snapshot,
             &reservoir_snapshot,
             observed_at_ms,
@@ -581,8 +637,13 @@ impl RuntimeState {
                 max_trade_age_ms: self.config.liquidity.max_signal_latency_ms,
             },
         )? {
-            self.joint_path_frame_recorder.append(&frame)?;
-        }
+            JointPathLiveFrameStatusV1::Ready(frame) => {
+                self.joint_path_frame_recorder.append(&frame)?;
+                Some(frame)
+            }
+            JointPathLiveFrameStatusV1::NotReady { .. }
+            | JointPathLiveFrameStatusV1::DuplicateSlot => None,
+        };
         let trades = snapshot
             .snapshot
             .recent_agg_trades
@@ -634,6 +695,14 @@ impl RuntimeState {
             );
         let signal_ts_ms = snapshot.generated_at.timestamp_millis();
         self.emit_monte_carlo_heartbeat(signal_ts_ms);
+        if let Some(frame) = joint_path_frame.as_ref() {
+            self.evaluate_joint_path_frame(frame)?;
+        }
+        if self.config.crowd_entry_forecast.joint_path_mode == CrowdEntryJointPathMode::Formal {
+            // Formal v6 is fail-closed: regardless of whether this slot was ready,
+            // the legacy v5 contract path is never used as an implicit fallback.
+            return Ok(());
+        }
         let horizon = self.active_contract.horizon_for_signal(signal_ts_ms)?;
         let contract_start_ms = horizon.signal_ts_ms;
         let target_ts_ms = horizon.target_ts_ms;
@@ -948,6 +1017,53 @@ impl RuntimeState {
             let contract_id = contract.contract_id.as_str().to_owned();
             self.observe_path_display(&contract_id, &snapshot)?;
         }
+        Ok(())
+    }
+
+    fn evaluate_joint_path_frame(
+        &mut self,
+        frame: &crate::crowd_entry::joint_path::JointMarketFrameV1,
+    ) -> anyhow::Result<()> {
+        let Some(artifact) = self.joint_path_probability_controller.artifact().cloned() else {
+            return Ok(());
+        };
+        let candidate_id = format!(
+            "{}:{}:{}",
+            frame.sequence_id, frame.frame_index, frame.end_ts_ms
+        );
+        let seed = joint_path_runtime_seed(
+            &artifact.protocol_version,
+            &artifact.artifact_id,
+            &candidate_id,
+            frame.end_ts_ms,
+        );
+        let estimate = simulate_joint_paths(
+            &artifact,
+            frame,
+            JointPathSimulationConfig {
+                paths: self.config.crowd_entry_forecast.monte_carlo_paths,
+                ..JointPathSimulationConfig::default()
+            },
+            seed,
+        )?;
+        let _ = self
+            .joint_path_probability_controller
+            .observe(JointPathRuntimeInputV1 {
+                candidate_id,
+                observed_at_ms: frame.end_ts_ms,
+                entry_price: frame.mid_price,
+                estimate,
+                input_fresh: true,
+                frame_valid: true,
+                // These values document that v6 release does not consult the
+                // legacy confirmation gates. They are intentionally pessimistic.
+                legacy_gates: JointPathLegacyGateSnapshotV1 {
+                    market_transmission: false,
+                    probability_gap: 0.0,
+                    conservative_probability: 0.0,
+                    batch_direction_agreement: 0.0,
+                },
+            })?;
         Ok(())
     }
 

@@ -1,8 +1,19 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrowdEntryJointPathMode {
+    Off,
+    #[default]
+    Shadow,
+    Formal,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CrowdEntryForecastConfig {
+    pub joint_path_mode: CrowdEntryJointPathMode,
+    pub joint_path_artifact_path: String,
     pub oi_stale_after_secs: u64,
     pub max_snapshot_age_ms: i64,
     pub max_settlement_lag_ms: i64,
@@ -24,6 +35,8 @@ pub struct CrowdEntryForecastConfig {
 impl Default for CrowdEntryForecastConfig {
     fn default() -> Self {
         Self {
+            joint_path_mode: CrowdEntryJointPathMode::Shadow,
+            joint_path_artifact_path: "artifacts/crowd_entry/joint_path_v6.json".to_owned(),
             oi_stale_after_secs: 120,
             max_snapshot_age_ms: 2_000,
             max_settlement_lag_ms: 5_000,
@@ -46,6 +59,10 @@ impl Default for CrowdEntryForecastConfig {
 
 impl CrowdEntryForecastConfig {
     pub fn validate_probability_boundaries(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.joint_path_artifact_path.trim().is_empty(),
+            "Crowd Entry joint-path artifact path is empty"
+        );
         for (name, value) in [
             (
                 "candidate_min_crowd_probability",

@@ -199,6 +199,8 @@ settlement:
     microstructure: kernel
     crowd_entry_forecast: kernel
 crowd_entry_forecast:
+  joint_path_mode: shadow
+  joint_path_artifact_path: artifacts/crowd_entry/joint_path_v6.json
   oi_stale_after_secs: 120
   max_snapshot_age_ms: 2000
   max_settlement_lag_ms: 5000

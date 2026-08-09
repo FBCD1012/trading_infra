@@ -11,7 +11,7 @@ mod settlement;
 mod strategy;
 
 pub use alert::{AlertConfig, HealthConfig};
-pub use crowd_entry::CrowdEntryForecastConfig;
+pub use crowd_entry::{CrowdEntryForecastConfig, CrowdEntryJointPathMode};
 pub use polymarket::{
     CrossMarketProbabilityConfig, PolymarketAssetConfig, PolymarketAutoMarketConfig,
     PolymarketConfig, PolymarketContractKind, PolymarketSignalDirection,

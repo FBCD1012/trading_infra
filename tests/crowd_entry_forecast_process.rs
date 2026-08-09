@@ -13,7 +13,7 @@ use std::{
 use axum::{Json, Router, extract::State, response::IntoResponse, routing::get};
 use chrono::Utc;
 use trading_system::{
-    config::Config,
+    config::{Config, CrowdEntryJointPathMode},
     liquidity::{
         domain::types::{
             CurrentPriceSource, CvdTrend, DataConfidence, DepthBandTrend, DepthPressure,
@@ -566,4 +566,39 @@ fn standalone_command_rejects_paper_or_live_configuration_before_connecting() {
         assert!(!test_root.join("output").exists());
         fs::remove_dir_all(test_root).unwrap();
     }
+}
+
+#[test]
+fn formal_joint_path_mode_rejects_a_missing_artifact_without_v5_fallback() {
+    let test_root = temp_output_dir().join("formal-missing-artifact");
+    fs::create_dir_all(&test_root).unwrap();
+    let config_path = test_root.join("config.yaml");
+    let mut config = Config::default();
+    config.crowd_entry_forecast.joint_path_mode = CrowdEntryJointPathMode::Formal;
+    config.crowd_entry_forecast.joint_path_artifact_path = test_root
+        .join("missing-joint-path-v6.json")
+        .display()
+        .to_string();
+    fs::write(&config_path, serde_yaml::to_string(&config).unwrap()).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_trading_system"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "crowd-entry-forecast",
+            "--config",
+            config_path.to_str().unwrap(),
+            "--liquidity-url",
+            "http://127.0.0.1:1/v1/liquidity/snapshot",
+            "--output-dir",
+            test_root.join("output").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("v5 fallback is disabled"), "{stderr}");
+    assert!(stderr.contains("missing-joint-path-v6.json"), "{stderr}");
+    assert!(!test_root.join("output").exists());
+    fs::remove_dir_all(test_root).unwrap();
 }
