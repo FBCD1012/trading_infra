@@ -210,6 +210,11 @@ crowd_entry_forecast:
   monte_carlo_step_secs: 5
   monte_carlo_min_recent_trades: 20
   monte_carlo_advice_threshold: 0.57
+  # Research-only aligned v5/v6 sampling. This never enables Paper or Live execution.
+  dual_shadow_sampling_enabled: true
+  dual_shadow_opportunity_ttl_secs: 60
+  dual_shadow_min_data_quality: 0.75
+  dual_shadow_max_evaluation_latency_ms: 2000
   allow_paper: false
   allow_live: false
 microstructure_samples:

@@ -576,6 +576,7 @@ fn standalone_command_rejects_paper_or_live_configuration_before_connecting() {
         fs::create_dir_all(&test_root).unwrap();
         let config_path = test_root.join("config.yaml");
         let mut config = Config::default();
+        config.crowd_entry_forecast.dual_shadow_sampling_enabled = true;
         config.crowd_entry_forecast.allow_paper = execution_mode == "paper";
         config.crowd_entry_forecast.allow_live = execution_mode == "live";
         fs::write(&config_path, serde_yaml::to_string(&config).unwrap()).unwrap();

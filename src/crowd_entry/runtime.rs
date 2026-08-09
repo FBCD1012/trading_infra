@@ -1,4 +1,10 @@
-use std::{collections::HashMap, fs, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    fs,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, ensure};
 use chrono::Utc;
@@ -26,6 +32,11 @@ use crate::{
             format_joint_path_settlement_line, format_monte_carlo_settlement_line,
             format_ready_line, format_restored_freeze_card,
         },
+        dual_shadow::{
+            DualShadowCandidateV1, DualShadowOpportunityStatusV1, DualShadowStateV1,
+            ShadowModelKindV1,
+        },
+        dual_shadow_recorder::DualShadowRecorder,
         failure_analysis::{
             FailureFeatureSnapshotV1, ProbabilityAnalysisSampleV1, ProbabilityAnalysisStoreV1,
         },
@@ -44,7 +55,8 @@ use crate::{
         joint_path_monte_carlo::{JointPathSimulationConfig, simulate_joint_paths},
         joint_path_recorder::JointPathRecorder,
         journal::{
-            EventJournal, JointPathRuntimeStateStore, RuntimeStateStore, VersionedJournalEventV1,
+            DualShadowRuntimeStateStore, EventJournal, JointPathRuntimeStateStore,
+            RuntimeStateStore, VersionedJournalEventV1,
         },
         monte_carlo::{
             MONTE_CARLO_VERSION, MonteCarloEstimateV1, MonteCarloSimulationConfig,
@@ -64,15 +76,18 @@ use crate::{
         probability::CrowdProbabilitiesV1,
         recorder::CrowdEntryOutputLayout,
         runtime_probability::{
+            DualShadowRuntimeControllerV1, DualShadowRuntimeFrameV1, DualShadowRuntimeModelInputV1,
             JointPathFrozenSignalV1, JointPathLegacyGateSnapshotV1, JointPathRuntimeControllerV1,
             JointPathRuntimeInputV1, JointPathRuntimeUpdateV1, ProbabilityRuntimeConfigV1,
             ProbabilityRuntimeController, ProbabilityRuntimeInputV1, RawOppositeEvidenceV1,
             RuntimeProbabilityUpdate, joint_path_runtime_seed,
+            validate_dual_shadow_sampling_config,
         },
         settlement::{
             CrowdEntryJointPathSettlementResultV1, CrowdEntryMonteCarloSettlementPayload,
             CrowdEntryMonteCarloSettlementResult, CrowdEntryMonteCarloSettlementRuntime,
-            JOINT_PATH_RESULT_VERSION, validate_signal_relative_payload,
+            DUAL_SHADOW_RESULT_VERSION, JOINT_PATH_RESULT_VERSION,
+            validate_signal_relative_payload,
         },
         signal_lifecycle::{
             LifecycleStateV1, LifecycleUpdate, SettledSignalV1, SignalLifecycleConfigV1,
@@ -166,6 +181,9 @@ struct RuntimeState {
     joint_path_probability_controller: JointPathRuntimeControllerV1,
     joint_path_recorder: JointPathRecorder,
     joint_path_runtime_state_store: JointPathRuntimeStateStore,
+    dual_shadow_controller: Option<DualShadowRuntimeControllerV1>,
+    dual_shadow_recorder: Option<DualShadowRecorder>,
+    dual_shadow_runtime_state_store: Option<DualShadowRuntimeStateStore>,
     monte_carlo_recorder: MonteCarloProbabilityRecorder,
     crowd_path_probability_recorder: CrowdPathProbabilityRecorder,
     path_recorder: PathRecorder,
@@ -187,6 +205,14 @@ struct RuntimeState {
     calibration_model_path: PathBuf,
     latest_probability: Option<FinalProbabilityEstimateV1>,
     frozen_probability: Option<FinalProbabilityEstimateV1>,
+}
+
+#[derive(Debug, Clone)]
+struct DualShadowV5ReuseV1 {
+    observation_id: String,
+    input: crate::crowd_entry::monte_carlo_input::MonteCarloInputV1,
+    estimate: MonteCarloEstimateV1,
+    final_probability: Option<FinalProbabilityEstimateV1>,
 }
 
 struct ProbabilityRuntimeJournals {
@@ -262,6 +288,25 @@ impl CrowdEntryMarketReadiness {
 
 const MONTE_CARLO_EVALUATION_INTERVAL_MS: i64 = 5_000;
 const MONTE_CARLO_HEARTBEAT_INTERVAL_MS: i64 = 30_000;
+
+fn dual_shadow_session(timestamp_ms: i64) -> &'static str {
+    let hour = timestamp_ms.div_euclid(3_600_000).rem_euclid(24);
+    match hour {
+        0..=7 => "asia",
+        8..=15 => "europe",
+        _ => "us",
+    }
+}
+
+fn dual_shadow_volatility_bucket(realized_volatility: f64) -> &'static str {
+    if realized_volatility < 0.001 {
+        "low"
+    } else if realized_volatility < 0.003 {
+        "medium"
+    } else {
+        "high"
+    }
+}
 
 #[derive(Debug, Default)]
 struct EvaluationGate {
@@ -380,6 +425,27 @@ fn restore_joint_path_runtime(
     Ok(Some(signal))
 }
 
+fn reconcile_dual_shadow_runtime(
+    state: &DualShadowStateV1,
+    recorder: &mut DualShadowRecorder,
+    settlement: &mut CrowdEntryMonteCarloSettlementRuntime,
+    now_ms: i64,
+    max_lag_ms: i64,
+) -> anyhow::Result<()> {
+    for freeze in [state.v5_first_ready.as_ref(), state.v6_first_ready.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        recorder.append_first_ready(freeze)?;
+        settlement.register_dual_shadow_first_ready(freeze, now_ms, max_lag_ms)?;
+    }
+    if let Some(comparison) = state.comparison.as_ref() {
+        recorder.append_comparison(comparison)?;
+        settlement.register_dual_shadow_comparison(comparison, now_ms, max_lag_ms)?;
+    }
+    Ok(())
+}
+
 pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> anyhow::Result<()> {
     ensure!(
         !config.crowd_entry_forecast.allow_paper && !config.crowd_entry_forecast.allow_live,
@@ -388,12 +454,24 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     config
         .crowd_entry_forecast
         .validate_probability_boundaries()?;
+    validate_dual_shadow_sampling_config(&config.crowd_entry_forecast)?;
     let mut joint_path_probability_controller =
         load_joint_path_probability_controller(&config, Utc::now().timestamp_millis())?;
     let layout = CrowdEntryOutputLayout::resolve(&output_dir, &config)?;
     let runtime_state_store = RuntimeStateStore::new(&layout.runtime_state_json)?;
     let joint_path_runtime_state_store =
         JointPathRuntimeStateStore::new(&layout.joint_path_runtime_state_json)?;
+    let dual_shadow_runtime_state_store = config
+        .crowd_entry_forecast
+        .dual_shadow_sampling_enabled
+        .then(|| DualShadowRuntimeStateStore::new(&layout.dual_shadow_runtime_state_json))
+        .transpose()?;
+    let dual_shadow_controller = dual_shadow_runtime_state_store
+        .as_ref()
+        .map(|store| {
+            DualShadowRuntimeControllerV1::new(&config.crowd_entry_forecast, store.load()?)
+        })
+        .transpose()?;
     let restored_lifecycle = runtime_state_store
         .load()?
         .unwrap_or(LifecycleStateV1::Idle);
@@ -430,6 +508,11 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         &layout.joint_path_estimates_csv,
         &layout.joint_path_settlements_csv,
     )?;
+    let mut dual_shadow_recorder = config
+        .crowd_entry_forecast
+        .dual_shadow_sampling_enabled
+        .then(|| DualShadowRecorder::open(&layout))
+        .transpose()?;
     let monte_carlo_recorder =
         MonteCarloProbabilityRecorder::open(&layout.monte_carlo_probabilities_csv)?;
     let crowd_path_probability_recorder =
@@ -455,15 +538,39 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     if let Some(model) = calibration_model.as_ref() {
         persist_probability_calibration_model(&layout.probability_calibration_json, model)?;
     }
-    let mut settlement = CrowdEntryMonteCarloSettlementRuntime::open_with_joint_path(
-        &layout.settlement_database,
-        &layout.monte_carlo_settlements_csv,
-        &layout.crowd_path_settlements_csv,
-        &layout.joint_path_estimates_csv,
-        &layout.joint_path_settlements_csv,
-        &config,
-    )?;
+    let mut settlement = if config.crowd_entry_forecast.dual_shadow_sampling_enabled {
+        CrowdEntryMonteCarloSettlementRuntime::open_with_joint_path_and_dual_shadow(
+            &layout.settlement_database,
+            &layout.monte_carlo_settlements_csv,
+            &layout.crowd_path_settlements_csv,
+            &layout.joint_path_estimates_csv,
+            &layout.joint_path_settlements_csv,
+            &layout,
+            &config,
+        )?
+    } else {
+        CrowdEntryMonteCarloSettlementRuntime::open_with_joint_path(
+            &layout.settlement_database,
+            &layout.monte_carlo_settlements_csv,
+            &layout.crowd_path_settlements_csv,
+            &layout.joint_path_estimates_csv,
+            &layout.joint_path_settlements_csv,
+            &config,
+        )?
+    };
     let bootstrap_now_ms = Utc::now().timestamp_millis();
+    if let (Some(controller), Some(recorder)) = (
+        dual_shadow_controller.as_ref(),
+        dual_shadow_recorder.as_mut(),
+    ) {
+        reconcile_dual_shadow_runtime(
+            controller.state(),
+            recorder,
+            &mut settlement,
+            bootstrap_now_ms,
+            config.crowd_entry_forecast.max_settlement_lag_ms,
+        )?;
+    }
     let restored_joint_path_signal = restore_joint_path_runtime(
         config.crowd_entry_forecast.joint_path_mode,
         &mut joint_path_probability_controller,
@@ -558,6 +665,9 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         joint_path_probability_controller,
         joint_path_recorder,
         joint_path_runtime_state_store,
+        dual_shadow_controller,
+        dual_shadow_recorder,
+        dual_shadow_runtime_state_store,
         monte_carlo_recorder,
         crowd_path_probability_recorder,
         path_recorder,
@@ -744,6 +854,11 @@ impl RuntimeState {
         self.settlement.observe_trades(trades)?;
         let settlement_report = self.settlement.dispatch_due(observed_at_ms)?;
         for stored in settlement_report.acknowledged_results {
+            if stored.result_version == DUAL_SHADOW_RESULT_VERSION {
+                // The dual-shadow adapter has already delivered the versioned row.
+                // It is research-only and must not mutate either production lifecycle.
+                continue;
+            }
             if stored.result_version == JOINT_PATH_RESULT_VERSION {
                 let result: CrowdEntryJointPathSettlementResultV1 =
                     serde_json::from_value(stored.result_json)
@@ -788,9 +903,25 @@ impl RuntimeState {
             );
         let signal_ts_ms = snapshot.generated_at.timestamp_millis();
         self.emit_monte_carlo_heartbeat(signal_ts_ms);
-        if let Some(frame) = joint_path_frame.as_ref() {
-            self.evaluate_joint_path_frame(frame)?;
-        }
+        let dual_shadow_v6 = joint_path_frame
+            .as_ref()
+            .map(|frame| self.evaluate_joint_path_frame(frame))
+            .transpose()?
+            .flatten();
+        let dual_shadow_v5_reuse = if market_data_ready
+            && self.dual_shadow_controller.is_some()
+            && let (Some(frame), Some(v6)) = (joint_path_frame.as_ref(), dual_shadow_v6)
+        {
+            self.evaluate_dual_shadow_frame(
+                &snapshot,
+                frame,
+                &reservoir_snapshot,
+                observed_at_ms,
+                v6,
+            )?
+        } else {
+            None
+        };
         if self.config.crowd_entry_forecast.joint_path_mode == CrowdEntryJointPathMode::Formal {
             // Formal v6 is fail-closed: regardless of whether this slot was ready,
             // the legacy v5 contract path is never used as an implicit fallback.
@@ -901,23 +1032,39 @@ impl RuntimeState {
                 let (observation_id, probability_observed_at_ms) =
                     probability_observation_identity(primary, primary.features.observed_at_ms);
                 let simulation_seed = probability_controller.simulation_seed(&observation_id);
-                let observation =
-                    monte_carlo_observation(&snapshot, primary, reservoir_snapshot.trades.clone());
-                let input = build_monte_carlo_input(observation, min_recent_trades)?;
-                let base_estimate =
-                    simulate_order_flow_with_seed(&input, monte_carlo_config, simulation_seed)?;
+                let reusable = dual_shadow_v5_reuse
+                    .as_ref()
+                    .filter(|cached| cached.observation_id == observation_id);
+                let (input, base_estimate) = if let Some(cached) = reusable {
+                    (cached.input.clone(), cached.estimate.clone())
+                } else {
+                    let observation = monte_carlo_observation(
+                        &snapshot,
+                        primary,
+                        reservoir_snapshot.trades.clone(),
+                    );
+                    let input = build_monte_carlo_input(observation, min_recent_trades)?;
+                    let estimate =
+                        simulate_order_flow_with_seed(&input, monte_carlo_config, simulation_seed)?;
+                    (input, estimate)
+                };
                 if base_estimate.readiness
                     == crate::crowd_entry::monte_carlo::MonteCarloReadiness::NotReady
                 {
                     return Ok(None);
                 }
-                let final_probability = apply_probability_calibration(
-                    base_estimate
-                        .p_up
-                        .context("ready Monte Carlo estimate is missing UP probability")?,
-                    calibration_model,
-                    eligible_settlement_count,
-                )?;
+                let final_probability = reusable
+                    .and_then(|cached| cached.final_probability.clone())
+                    .map(Ok)
+                    .unwrap_or_else(|| {
+                        apply_probability_calibration(
+                            base_estimate
+                                .p_up
+                                .context("ready Monte Carlo estimate is missing UP probability")?,
+                            calibration_model,
+                            eligible_settlement_count,
+                        )
+                    })?;
                 *latest_probability = Some(final_probability.clone());
                 let Some(probability_primary) =
                     directional_probability_primary(primary, &base_estimate)?
@@ -1116,9 +1263,17 @@ impl RuntimeState {
     fn evaluate_joint_path_frame(
         &mut self,
         frame: &crate::crowd_entry::joint_path::JointMarketFrameV1,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Option<DualShadowRuntimeModelInputV1>> {
         let Some(artifact) = self.joint_path_probability_controller.artifact().cloned() else {
-            return Ok(());
+            return Ok(self.dual_shadow_controller.as_ref().map(|_| {
+                DualShadowRuntimeModelInputV1::not_ready(
+                    ShadowModelKindV1::V6,
+                    vec!["joint-path artifact is unavailable".to_owned()],
+                    None,
+                    None,
+                    0,
+                )
+            }));
         };
         let candidate_id = format!(
             "{}:{}:{}",
@@ -1157,6 +1312,45 @@ impl RuntimeState {
                     batch_direction_agreement: 0.0,
                 },
             })?;
+        let dual_evaluation = self.dual_shadow_controller.as_ref().map(|_| match &update {
+            JointPathRuntimeUpdateV1::Shadow(snapshot)
+            | JointPathRuntimeUpdateV1::PendingTie(snapshot) => {
+                DualShadowRuntimeModelInputV1::ready(
+                    ShadowModelKindV1::V6,
+                    snapshot.raw_p_up,
+                    snapshot.calibrated_p_up,
+                    Some(snapshot.artifact_id.clone()),
+                    Some(artifact.calibration.state),
+                    snapshot.evaluation_latency_ms,
+                )
+            }
+            JointPathRuntimeUpdateV1::NotReady(blockers) => {
+                DualShadowRuntimeModelInputV1::not_ready(
+                    ShadowModelKindV1::V6,
+                    blockers.clone(),
+                    Some(artifact.artifact_id.clone()),
+                    Some(artifact.calibration.state),
+                    0,
+                )
+            }
+            JointPathRuntimeUpdateV1::Off => DualShadowRuntimeModelInputV1::not_ready(
+                ShadowModelKindV1::V6,
+                vec!["joint-path runtime is off".to_owned()],
+                Some(artifact.artifact_id.clone()),
+                Some(artifact.calibration.state),
+                0,
+            ),
+            JointPathRuntimeUpdateV1::FormalFrozen(_)
+            | JointPathRuntimeUpdateV1::AlreadyFrozen(_) => {
+                DualShadowRuntimeModelInputV1::not_ready(
+                    ShadowModelKindV1::V6,
+                    vec!["joint-path runtime is not in shadow evaluation state".to_owned()],
+                    Some(artifact.artifact_id.clone()),
+                    Some(artifact.calibration.state),
+                    0,
+                )
+            }
+        });
         match update {
             JointPathRuntimeUpdateV1::Shadow(snapshot) => {
                 self.joint_path_recorder.append_snapshot(
@@ -1199,7 +1393,204 @@ impl RuntimeState {
             | JointPathRuntimeUpdateV1::NotReady(_)
             | JointPathRuntimeUpdateV1::AlreadyFrozen(_) => {}
         }
-        Ok(())
+        Ok(dual_evaluation)
+    }
+
+    fn evaluate_dual_shadow_frame(
+        &mut self,
+        snapshot: &LiquidityApiSnapshotV1,
+        frame: &crate::crowd_entry::joint_path::JointMarketFrameV1,
+        reservoir: &TradeReservoirSnapshotV1,
+        observed_at_ms: i64,
+        v6: DualShadowRuntimeModelInputV1,
+    ) -> anyhow::Result<Option<DualShadowV5ReuseV1>> {
+        let zones = plan_zones(
+            snapshot,
+            self.config.crowd_entry_forecast.zone_half_width_bps,
+        )?;
+        let Some(zone) = zones.iter().min_by(|left, right| {
+            (left.band.center - frame.mid_price)
+                .abs()
+                .total_cmp(&(right.band.center - frame.mid_price).abs())
+        }) else {
+            return Ok(None);
+        };
+        let target_ts_ms = frame
+            .end_ts_ms
+            .checked_add(600_000)
+            .context("dual-shadow target timestamp overflow")?;
+        let feature_input = feature_observations(
+            snapshot,
+            observed_at_ms,
+            target_ts_ms,
+            self.previous_oi,
+            self.latest_oi,
+        );
+        let features = extract_zone_features(
+            &feature_input,
+            &zone.band,
+            (self.config.crowd_entry_forecast.oi_stale_after_secs as i64).saturating_mul(1_000),
+            self.config.crowd_entry_forecast.max_snapshot_age_ms,
+        )?;
+        let source = zone
+            .sources
+            .first()
+            .copied()
+            .context("dual-shadow structural zone has no source")?;
+        let zone_id = ZoneId::new(frame.end_ts_ms, zone.band, source)?;
+        let primary = ContractCandidate {
+            draft: ForecastDraft {
+                forecast_id: ForecastId::new(&zone_id, ForecastDirection::Long),
+                zone_id,
+                zone: zone.band,
+                sources: zone.sources.clone(),
+                direction: ForecastDirection::Long,
+                crowd_probabilities: CrowdProbabilitiesV1::new(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)?,
+                signal_ts_ms: frame.end_ts_ms,
+                window_start_ms: frame.end_ts_ms,
+                target_ts_ms,
+                entry_price: frame.mid_price,
+            },
+            eligibility: CandidateEligibilityV1::from_features(&features),
+            features,
+        };
+        let input = build_monte_carlo_input(
+            monte_carlo_observation(snapshot, &primary, reservoir.trades.clone()),
+            self.config
+                .crowd_entry_forecast
+                .monte_carlo_min_recent_trades,
+        )?;
+        let (observation_id, _) = probability_observation_identity(&primary, frame.end_ts_ms);
+        let seed = self.probability_controller.simulation_seed(&observation_id);
+        let started = Instant::now();
+        let estimate = simulate_order_flow_with_seed(
+            &input,
+            MonteCarloSimulationConfig {
+                path_count: self.config.crowd_entry_forecast.monte_carlo_paths,
+                batch_count: self.config.crowd_entry_forecast.monte_carlo_batches,
+                step_secs: self.config.crowd_entry_forecast.monte_carlo_step_secs,
+                advice_threshold: self
+                    .config
+                    .crowd_entry_forecast
+                    .monte_carlo_advice_threshold,
+            },
+            seed,
+        )?;
+        let evaluation_latency_ms =
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let mut reusable_final_probability = None;
+        let v5 =
+            if estimate.readiness == crate::crowd_entry::monte_carlo::MonteCarloReadiness::Ready {
+                let raw_p_up = estimate
+                    .p_up
+                    .context("ready dual-shadow v5 estimate is missing UP probability")?;
+                let final_probability = apply_probability_calibration(
+                    raw_p_up,
+                    self.calibration_model.as_ref(),
+                    calibration_samples(self.analysis_store.samples()).len(),
+                )?;
+                reusable_final_probability = Some(final_probability.clone());
+                DualShadowRuntimeModelInputV1::ready(
+                    ShadowModelKindV1::V5,
+                    raw_p_up,
+                    Some(final_probability.final_up),
+                    Some(
+                        final_probability
+                            .calibration_version
+                            .clone()
+                            .unwrap_or_else(|| final_probability.simulation_version.clone()),
+                    ),
+                    None,
+                    evaluation_latency_ms,
+                )
+            } else {
+                DualShadowRuntimeModelInputV1::not_ready(
+                    ShadowModelKindV1::V5,
+                    estimate.blockers.clone(),
+                    Some(estimate.version.clone()),
+                    None,
+                    evaluation_latency_ms,
+                )
+            };
+        let ttl_ms = i64::try_from(
+            self.config
+                .crowd_entry_forecast
+                .dual_shadow_opportunity_ttl_secs,
+        )
+        .unwrap_or(i64::MAX)
+        .saturating_mul(1_000);
+        let controller = self
+            .dual_shadow_controller
+            .as_ref()
+            .context("dual-shadow controller disappeared")?;
+        let episode_id = controller
+            .state()
+            .opportunity
+            .as_ref()
+            .filter(|opportunity| {
+                opportunity.status == DualShadowOpportunityStatusV1::Active
+                    && frame.end_ts_ms < opportunity.expires_at_ms
+            })
+            .map(|opportunity| opportunity.episode_id.clone())
+            .unwrap_or_else(|| format!("{}:{}", frame.sequence_id, frame.end_ts_ms));
+        let runtime_frame = DualShadowRuntimeFrameV1 {
+            candidate: DualShadowCandidateV1 {
+                episode_id,
+                symbol: self.config.futures_pair.clone(),
+                observed_at_ms: frame.end_ts_ms,
+                expires_at_ms: frame.end_ts_ms.saturating_add(ttl_ms),
+                trigger_price: frame.mid_price,
+            },
+            v5,
+            v6,
+            session: dual_shadow_session(frame.end_ts_ms).to_owned(),
+            volatility_bucket: dual_shadow_volatility_bucket(frame.realized_volatility).to_owned(),
+            data_quality: frame.data_quality,
+            depth_behavior: snapshot.snapshot.depth_behavior.clone(),
+        };
+        let update = self
+            .dual_shadow_controller
+            .as_mut()
+            .context("dual-shadow controller disappeared")?
+            .observe(runtime_frame)?;
+        let state = self
+            .dual_shadow_controller
+            .as_ref()
+            .context("dual-shadow controller disappeared")?
+            .state();
+        self.dual_shadow_runtime_state_store
+            .as_ref()
+            .context("dual-shadow state store disappeared")?
+            .save(state)?;
+        let recorder = self
+            .dual_shadow_recorder
+            .as_mut()
+            .context("dual-shadow recorder disappeared")?;
+        for evaluation in &update.evaluations {
+            recorder.append_evaluation(evaluation)?;
+        }
+        for freeze in &update.state_update.new_model_freezes {
+            recorder.append_first_ready(freeze)?;
+            self.settlement.register_dual_shadow_first_ready(
+                freeze,
+                observed_at_ms,
+                self.config.crowd_entry_forecast.max_settlement_lag_ms,
+            )?;
+        }
+        if let Some(comparison) = update.state_update.new_comparison.as_ref() {
+            recorder.append_comparison(comparison)?;
+            self.settlement.register_dual_shadow_comparison(
+                comparison,
+                observed_at_ms,
+                self.config.crowd_entry_forecast.max_settlement_lag_ms,
+            )?;
+        }
+        Ok(Some(DualShadowV5ReuseV1 {
+            observation_id,
+            input,
+            estimate,
+            final_probability: reusable_final_probability,
+        }))
     }
 
     fn emit_monte_carlo_heartbeat(&mut self, observed_at_ms: i64) {
