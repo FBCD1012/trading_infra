@@ -80,6 +80,7 @@ pub fn train_joint_path_candidate(
     let protocol_hash = compute_training_protocol_hash(&config);
     let mut oos_predictions = Vec::new();
     let mut replay_observations = Vec::new();
+    let mut replay_event_clusters = HashSet::new();
     let mut fold_reports = Vec::new();
     for fold in &folds {
         let feature_spec = build_feature_spec(
@@ -142,8 +143,19 @@ pub fn train_joint_path_candidate(
                 .as_ref()
                 .map(|model| apply_platt(raw_p_up, model))
                 .transpose()?;
-            if let Some(calibrated_p_up) = calibrated_p_up {
+            let replay_event_key = if sample.event_cluster_id.trim().is_empty() {
+                format!(
+                    "legacy:{}:{}",
+                    sample.frame.end_ts_ms, sample.target.target_ts_ms
+                )
+            } else {
+                sample.event_cluster_id.clone()
+            };
+            if let Some(calibrated_p_up) = calibrated_p_up
+                && replay_event_clusters.insert(replay_event_key)
+            {
                 replay_observations.push(ReplayObservationV1 {
+                    event_cluster_id: sample.event_cluster_id.clone(),
                     fold_index: fold.fold_index,
                     signal_ts_ms: sample.frame.end_ts_ms,
                     target_ts_ms: sample.target.target_ts_ms,
@@ -183,42 +195,38 @@ pub fn train_joint_path_candidate(
         oos_predictions.extend(fold_predictions);
     }
 
-    let scored = oos_predictions
-        .iter()
-        .filter_map(|prediction| {
-            prediction
-                .calibrated_p_up
-                .map(|calibrated| (prediction, calibrated))
-        })
-        .collect::<Vec<_>>();
     let raw_metrics = probability_metrics(
-        scored
+        replay_observations
             .iter()
-            .map(|(prediction, _)| (prediction.raw_p_up, prediction.event_up)),
+            .map(|observation| (observation.raw_p_up, observation.event_up)),
     );
     let calibrated_metrics = probability_metrics(
-        scored
+        replay_observations
             .iter()
-            .map(|(prediction, calibrated)| (*calibrated, prediction.event_up)),
+            .map(|observation| (observation.calibrated_p_up, observation.event_up)),
     );
     let v5_by_key = v5_samples
         .iter()
         .map(|sample| ((sample.signal_ts_ms, sample.target_ts_ms), sample))
         .collect::<HashMap<_, _>>();
-    let aligned_v5 = scored
+    let aligned_v5 = replay_observations
         .iter()
-        .filter_map(|(prediction, _)| {
+        .filter_map(|observation| {
             v5_by_key
-                .get(&(prediction.signal_ts_ms, prediction.target_ts_ms))
-                .filter(|sample| sample.event_up == prediction.event_up)
+                .get(&(observation.signal_ts_ms, observation.target_ts_ms))
+                .filter(|sample| sample.event_up == observation.event_up)
                 .map(|sample| (sample.p_up, sample.event_up))
         })
         .collect::<Vec<_>>();
-    let v5_metrics = (aligned_v5.len() == scored.len())
+    let v5_metrics = (aligned_v5.len() == replay_observations.len())
         .then(|| probability_metrics(aligned_v5))
         .flatten();
+    let effective_scored_fold_count = fold_reports
+        .iter()
+        .filter(|fold| fold.calibrated_prediction_count > 0)
+        .count();
     let validation = JointPathValidationMetricsV1 {
-        fold_count: folds.len(),
+        fold_count: effective_scored_fold_count,
         scored_sample_count: calibrated_metrics.map_or(0, |metrics| metrics.2),
         raw_brier: raw_metrics.map(|metrics| metrics.0),
         calibrated_brier: calibrated_metrics.map(|metrics| metrics.0),
@@ -283,6 +291,7 @@ pub fn train_joint_path_candidate(
     let replay = build_replay_analysis(&replay_observations, v5_samples);
     let report = JointPathTrainingReportV1 {
         protocol_hash,
+        configured_fold_count: folds.len(),
         fold_reports,
         oos_predictions,
         validation,

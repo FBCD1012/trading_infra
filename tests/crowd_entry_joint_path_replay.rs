@@ -16,6 +16,7 @@ fn observation(
     event_up: bool,
 ) -> ReplayObservationV1 {
     ReplayObservationV1 {
+        event_cluster_id: format!("cluster-{signal_ts_ms}"),
         fold_index,
         signal_ts_ms,
         target_ts_ms: signal_ts_ms + 600_000,
@@ -29,6 +30,38 @@ fn observation(
         valid_paths: 19_500 + fold_index,
         model_ready_delay_ms: 40 + fold_index as u64,
     }
+}
+
+#[test]
+fn repeated_frames_from_one_cluster_count_as_one_independent_event() {
+    let base_ts_ms = 1_800_000_000_000;
+    let mut rows = vec![
+        observation(0, base_ts_ms, 0.8, true),
+        observation(0, base_ts_ms + 5_000, 0.7, true),
+        observation(0, base_ts_ms + 10_000, 0.6, true),
+    ];
+    for row in &mut rows {
+        row.event_cluster_id = "shared-cluster".to_owned();
+        row.session = "asia".to_owned();
+        row.realized_volatility = 0.0005;
+    }
+    let v5 = rows
+        .iter()
+        .map(|row| V5ComparisonSampleV1 {
+            signal_ts_ms: row.signal_ts_ms,
+            target_ts_ms: row.target_ts_ms,
+            p_up: 0.55,
+            event_up: row.event_up,
+        })
+        .collect::<Vec<_>>();
+
+    let report = build_replay_analysis(&rows, &v5);
+
+    assert_eq!(report.coverage.independent_event_count, 1);
+    assert_eq!(report.coverage.distinct_utc_days, 1);
+    assert_eq!(report.coverage.session_counts.get("asia"), Some(&1));
+    assert_eq!(report.coverage.volatility_counts.get("low"), Some(&1));
+    assert_eq!(report.coverage.exact_pair_count, 1);
 }
 
 #[test]
@@ -138,7 +171,7 @@ fn every_failed_hard_criterion_prevents_promotion_and_is_reported() {
         JointPathCalibrationStateV1::InsufficientData
     );
     for fragment in [
-        "walk-forward folds",
+        "effective scored folds",
         "scored samples",
         "calibration model",
         "Brier is worse",

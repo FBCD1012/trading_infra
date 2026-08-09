@@ -183,6 +183,37 @@ fn candidate_training_runs_simulation_and_uses_only_prior_fold_calibration() {
 }
 
 #[test]
+fn configured_folds_do_not_substitute_for_effective_scored_folds() {
+    let dataset = synthetic_dataset();
+    let mut config = synthetic_training_config();
+    config.min_calibration_samples = 20;
+
+    let output = train_joint_path_candidate(&dataset, &[], config).unwrap();
+
+    assert_eq!(output.report.configured_fold_count, 4);
+    assert_eq!(output.report.validation.fold_count, 2);
+    assert_eq!(
+        output
+            .report
+            .fold_reports
+            .iter()
+            .filter(|fold| fold.calibrated_prediction_count > 0)
+            .count(),
+        2
+    );
+    assert!(
+        output
+            .report
+            .calibration
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("effective scored folds")),
+        "configured folds must not satisfy the effective-fold gate: {:?}",
+        output.report.calibration.blockers
+    );
+}
+
+#[test]
 fn partial_v5_timestamp_coverage_is_not_reported_as_a_comparison() {
     let dataset = synthetic_dataset();
     let config = synthetic_training_config();

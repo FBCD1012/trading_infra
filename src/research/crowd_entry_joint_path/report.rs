@@ -29,6 +29,8 @@ pub struct JointPathFoldReportV1 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JointPathTrainingReportV1 {
     pub protocol_hash: String,
+    #[serde(default)]
+    pub configured_fold_count: usize,
     pub fold_reports: Vec<JointPathFoldReportV1>,
     pub oos_predictions: Vec<FoldPredictionV1>,
     pub validation: JointPathValidationMetricsV1,
@@ -48,6 +50,8 @@ pub struct ProbabilityMetricsReportV1 {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReplayObservationV1 {
+    #[serde(default)]
+    pub event_cluster_id: String,
     pub fold_index: usize,
     pub signal_ts_ms: i64,
     pub target_ts_ms: i64,
@@ -106,6 +110,15 @@ pub struct DistributionSummaryV1 {
     pub max: Option<f64>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayCoverageV1 {
+    pub independent_event_count: usize,
+    pub distinct_utc_days: usize,
+    pub session_counts: BTreeMap<String, usize>,
+    pub volatility_counts: BTreeMap<String, usize>,
+    pub exact_pair_count: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReplayAnalysisV1 {
     pub baseline_brier: f64,
@@ -120,6 +133,8 @@ pub struct ReplayAnalysisV1 {
     pub effective_neighbor_count: DistributionSummaryV1,
     pub valid_paths: DistributionSummaryV1,
     pub model_ready_to_freeze_delay_ms: DistributionSummaryV1,
+    #[serde(default)]
+    pub coverage: ReplayCoverageV1,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +150,8 @@ pub fn build_replay_analysis(
     rows: &[ReplayObservationV1],
     v5_samples: &[V5ComparisonSampleV1],
 ) -> ReplayAnalysisV1 {
+    let rows = independent_replay_rows(rows);
+    let rows = rows.as_slice();
     let raw_v6 = metrics_report(rows.iter().map(|row| (row.raw_p_up, row.event_up)));
     let calibrated_v6 = metrics_report(rows.iter().map(|row| (row.calibrated_p_up, row.event_up)));
     let exact_v5 = v5_samples
@@ -175,6 +192,7 @@ pub fn build_replay_analysis(
     let v5_same_timestamp = comparison_complete
         .then(|| metrics_report(aligned_v5))
         .flatten();
+    let coverage = replay_coverage(rows, matched_rows);
     let reliability_bins = reliability_bins(rows);
     let expected_calibration_error = (!rows.is_empty()).then(|| {
         reliability_bins
@@ -207,6 +225,50 @@ pub fn build_replay_analysis(
         model_ready_to_freeze_delay_ms: distribution(
             rows.iter().map(|row| row.model_ready_delay_ms as f64),
         ),
+        coverage,
+    }
+}
+
+fn independent_replay_rows(rows: &[ReplayObservationV1]) -> Vec<ReplayObservationV1> {
+    let mut earliest = BTreeMap::<String, &ReplayObservationV1>::new();
+    for row in rows {
+        let key = replay_event_key(row);
+        match earliest.get_mut(&key) {
+            Some(current) if row.signal_ts_ms < current.signal_ts_ms => *current = row,
+            Some(_) => {}
+            None => {
+                earliest.insert(key, row);
+            }
+        }
+    }
+    earliest.into_values().cloned().collect()
+}
+
+fn replay_event_key(row: &ReplayObservationV1) -> String {
+    if row.event_cluster_id.trim().is_empty() {
+        format!("legacy:{}:{}", row.signal_ts_ms, row.target_ts_ms)
+    } else {
+        row.event_cluster_id.clone()
+    }
+}
+
+fn replay_coverage(rows: &[ReplayObservationV1], exact_pair_count: usize) -> ReplayCoverageV1 {
+    let mut utc_days = BTreeMap::<i64, ()>::new();
+    let mut session_counts = BTreeMap::<String, usize>::new();
+    let mut volatility_counts = BTreeMap::<String, usize>::new();
+    for row in rows {
+        utc_days.insert(row.signal_ts_ms.div_euclid(86_400_000), ());
+        *session_counts.entry(row.session.clone()).or_default() += 1;
+        *volatility_counts
+            .entry(volatility_bucket(row.realized_volatility).to_owned())
+            .or_default() += 1;
+    }
+    ReplayCoverageV1 {
+        independent_event_count: rows.len(),
+        distinct_utc_days: utc_days.len(),
+        session_counts,
+        volatility_counts,
+        exact_pair_count,
     }
 }
 
@@ -363,7 +425,7 @@ pub fn evaluate_artifact_acceptance(
         || metrics.calibrated_log_loss.is_none();
     if metrics.fold_count < config.min_folds {
         blockers.push(format!(
-            "walk-forward folds {}/{}",
+            "effective scored folds {}/{}",
             metrics.fold_count, config.min_folds
         ));
     }
