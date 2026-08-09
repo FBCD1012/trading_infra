@@ -8,7 +8,8 @@ use trading_system::crowd_entry::{
         JointPathCalibrationV1, JointPathValidationMetricsV1,
     },
     joint_path_monte_carlo::{
-        JointPathReadinessV1, JointPathSimulationConfig, simulate_joint_paths,
+        JointPathNeighborCacheV1, JointPathReadinessV1, JointPathSimulationConfig,
+        simulate_joint_paths, simulate_joint_paths_with_cache,
     },
 };
 
@@ -150,6 +151,32 @@ fn same_artifact_state_and_seed_are_bit_reproducible() {
     assert_eq!(
         first.first_path_source_frame_indices,
         second.first_path_source_frame_indices
+    );
+}
+
+#[test]
+fn shared_neighbor_cache_preserves_exact_seeded_result() {
+    let artifact = artifact();
+    let expected = simulate_joint_paths(&artifact, &state(0.8), config(), 142).unwrap();
+    let mut cache = JointPathNeighborCacheV1::default();
+
+    let first =
+        simulate_joint_paths_with_cache(&artifact, &state(0.8), config(), 142, &mut cache).unwrap();
+    let cached_transitions = cache.transition_count();
+    let second =
+        simulate_joint_paths_with_cache(&artifact, &state(0.8), config(), 142, &mut cache).unwrap();
+
+    assert!(cached_transitions > 0);
+    assert_eq!(cache.transition_count(), cached_transitions);
+    assert_eq!(first.raw_p_up, expected.raw_p_up);
+    assert_eq!(
+        first.block_selection_counts,
+        expected.block_selection_counts
+    );
+    assert_eq!(second.raw_p_up, expected.raw_p_up);
+    assert_eq!(
+        second.block_selection_counts,
+        expected.block_selection_counts
     );
 }
 

@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, time::Instant};
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::Instant,
+};
 
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
@@ -88,27 +91,73 @@ pub struct JointPathEstimateV1 {
     pub elapsed_ms: u64,
 }
 
+#[derive(Debug, Default)]
+pub struct JointPathNeighborCacheV1 {
+    cache_key: String,
+    transitions: HashMap<usize, Vec<WeightedNeighbor>>,
+}
+
+impl JointPathNeighborCacheV1 {
+    pub fn transition_count(&self) -> usize {
+        self.transitions.len()
+    }
+
+    fn prepare(
+        &mut self,
+        artifact: &CrowdEntryJointPathArtifactV1,
+        config: JointPathSimulationConfig,
+    ) {
+        let cache_key = format!(
+            "{}:{}:{}:{}:{:016x}",
+            artifact.artifact_id,
+            config.min_block_steps,
+            config.max_block_steps,
+            config.max_neighbors,
+            config.distance_temperature.to_bits()
+        );
+        if self.cache_key != cache_key {
+            self.cache_key = cache_key;
+            self.transitions.clear();
+        }
+    }
+}
+
 pub fn simulate_joint_paths(
     artifact: &CrowdEntryJointPathArtifactV1,
     state: &JointMarketFrameV1,
     config: JointPathSimulationConfig,
     seed: u64,
 ) -> anyhow::Result<JointPathEstimateV1> {
+    let mut cache = JointPathNeighborCacheV1::default();
+    simulate_joint_paths_with_cache(artifact, state, config, seed, &mut cache)
+}
+
+pub fn simulate_joint_paths_with_cache(
+    artifact: &CrowdEntryJointPathArtifactV1,
+    state: &JointMarketFrameV1,
+    config: JointPathSimulationConfig,
+    seed: u64,
+    cache: &mut JointPathNeighborCacheV1,
+) -> anyhow::Result<JointPathEstimateV1> {
     let started_at = Instant::now();
     config.validate()?;
     artifact.validate_structure()?;
     state.validate()?;
+    cache.prepare(artifact, config);
     let initial_features = joint_path_feature_values(state, &artifact.feature_spec)?;
     let candidate_blocks = artifact
         .blocks
         .iter()
-        .filter(|block| {
-            (config.min_block_steps..=config.max_block_steps).contains(&block.steps.len())
+        .enumerate()
+        .filter_map(|(index, block)| {
+            (config.min_block_steps..=config.max_block_steps)
+                .contains(&block.steps.len())
+                .then_some((index, block))
         })
         .collect::<Vec<_>>();
     let mut selection_counts = candidate_blocks
         .iter()
-        .map(|block| (block.block_id.clone(), 0_usize))
+        .map(|(_, block)| (block.block_id.clone(), 0_usize))
         .collect::<BTreeMap<_, _>>();
     let initial_neighbors = nearest_neighbors(
         &candidate_blocks,
@@ -137,31 +186,41 @@ pub fn simulate_joint_paths(
     let mut first_path_source_frame_indices = Vec::new();
     for path_index in 0..config.paths {
         let mut current_features = initial_features.clone();
+        let mut transition_key: Option<usize> = None;
         let mut accumulated_log_return = 0.0;
         let mut completed_steps = 0_usize;
         let mut path_valid = true;
         while completed_steps < config.horizon_steps {
-            let neighbors = nearest_neighbors(
-                &candidate_blocks,
-                &current_features,
-                &artifact.feature_spec,
-                config,
-            );
-            if effective_sample_size(&neighbors) < artifact.min_effective_neighbors {
+            if let Some(key) = transition_key {
+                if !cache.transitions.contains_key(&key) {
+                    let neighbors = nearest_neighbors(
+                        &candidate_blocks,
+                        &current_features,
+                        &artifact.feature_spec,
+                        config,
+                    );
+                    cache.transitions.insert(key, neighbors);
+                }
+            }
+            let neighbors = transition_key
+                .and_then(|key| cache.transitions.get(&key))
+                .unwrap_or(&initial_neighbors);
+            if effective_sample_size(neighbors) < artifact.min_effective_neighbors {
                 path_valid = false;
                 break;
             }
-            let Some(selected) = sample_neighbor(&neighbors, &mut rng) else {
+            let Some(selected) = sample_neighbor(neighbors, &mut rng) else {
                 path_valid = false;
                 break;
             };
+            let selected_block = &artifact.blocks[selected.block_index];
             *selection_counts
-                .entry(selected.block.block_id.clone())
+                .entry(selected_block.block_id.clone())
                 .or_default() += 1;
             if path_index == 0 {
-                first_path_block_ids.push(selected.block.block_id.clone());
+                first_path_block_ids.push(selected_block.block_id.clone());
             }
-            for step in &selected.block.steps {
+            for step in &selected_block.steps {
                 if completed_steps >= config.horizon_steps {
                     break;
                 }
@@ -172,6 +231,7 @@ pub fn simulate_joint_paths(
                     first_path_source_frame_indices.push(step.source_frame_index);
                 }
             }
+            transition_key = Some(selected.block_index);
             if !accumulated_log_return.is_finite() {
                 path_valid = false;
                 break;
@@ -233,43 +293,45 @@ pub fn simulate_joint_paths(
     })
 }
 
-struct WeightedNeighbor<'a> {
-    block: &'a JointPathBlockV1,
+#[derive(Debug, Clone)]
+struct WeightedNeighbor {
+    block_index: usize,
     weight: f64,
 }
 
-fn nearest_neighbors<'a>(
-    blocks: &[&'a JointPathBlockV1],
+fn nearest_neighbors(
+    blocks: &[(usize, &JointPathBlockV1)],
     state_features: &[f64],
     feature_spec: &JointPathFeatureSpecV1,
     config: JointPathSimulationConfig,
-) -> Vec<WeightedNeighbor<'a>> {
+) -> Vec<WeightedNeighbor> {
     let mut distances = blocks
         .iter()
-        .map(|block| {
+        .map(|(index, block)| {
             (
+                *index,
                 *block,
                 squared_distance(state_features, &block.anchor_features, feature_spec),
             )
         })
-        .filter(|(_, distance)| distance.is_finite())
+        .filter(|(_, _, distance)| distance.is_finite())
         .collect::<Vec<_>>();
     distances.sort_by(
-        |(left_block, left_distance), (right_block, right_distance)| {
+        |(_, left_block, left_distance), (_, right_block, right_distance)| {
             left_distance
                 .total_cmp(right_distance)
                 .then(left_block.block_id.cmp(&right_block.block_id))
         },
     );
     distances.truncate(config.max_neighbors);
-    let Some(minimum_distance) = distances.first().map(|(_, distance)| *distance) else {
+    let Some(minimum_distance) = distances.first().map(|(_, _, distance)| *distance) else {
         return Vec::new();
     };
     let denominator = 2.0 * config.distance_temperature.powi(2);
     distances
         .into_iter()
-        .map(|(block, distance)| WeightedNeighbor {
-            block,
+        .map(|(block_index, _, distance)| WeightedNeighbor {
+            block_index,
             weight: (-(distance - minimum_distance) / denominator).exp(),
         })
         .filter(|neighbor| neighbor.weight.is_finite() && neighbor.weight > 0.0)
@@ -287,7 +349,7 @@ fn squared_distance(left: &[f64], right: &[f64], feature_spec: &JointPathFeature
         / total_weight
 }
 
-fn effective_sample_size(neighbors: &[WeightedNeighbor<'_>]) -> f64 {
+fn effective_sample_size(neighbors: &[WeightedNeighbor]) -> f64 {
     let weight_sum = neighbors
         .iter()
         .map(|neighbor| neighbor.weight)
@@ -304,9 +366,9 @@ fn effective_sample_size(neighbors: &[WeightedNeighbor<'_>]) -> f64 {
 }
 
 fn sample_neighbor<'a>(
-    neighbors: &'a [WeightedNeighbor<'a>],
+    neighbors: &'a [WeightedNeighbor],
     rng: &mut DeterministicRng,
-) -> Option<&'a WeightedNeighbor<'a>> {
+) -> Option<&'a WeightedNeighbor> {
     let weight_sum = neighbors
         .iter()
         .map(|neighbor| neighbor.weight)

@@ -1,11 +1,14 @@
 use anyhow::Context;
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Write},
     path::{Component, Path, PathBuf},
+    process::Command as ProcessCommand,
     sync::atomic::{AtomicU64, Ordering},
+    time::Instant,
 };
 use trading_system::{
     app,
@@ -28,7 +31,9 @@ use trading_system::{
         cross_market_probability,
         crowd_entry_joint_path::{
             dataset::build_joint_frame_dataset,
-            report::{ArtifactAcceptanceConfigV1, JointPathTrainingReportV1},
+            report::{
+                ArtifactAcceptanceConfigV1, JointPathReportProvenanceV1, JointPathTrainingReportV1,
+            },
             training::{
                 JointPathTrainingConfigV1, V5ComparisonSampleV1, train_joint_path_candidate,
             },
@@ -67,6 +72,7 @@ fn build_crowd_entry_joint_path(
     report_path: &Path,
     paths: usize,
 ) -> anyhow::Result<()> {
+    let build_started = Instant::now();
     validate_joint_path_build_paths(
         states,
         markouts,
@@ -80,7 +86,7 @@ fn build_crowd_entry_joint_path(
         !dataset.samples.is_empty(),
         "joint-path dataset contains no eligible frames"
     );
-    let v5_samples = load_v5_comparison_samples(v5_samples)?;
+    let v5_comparison_samples = load_v5_comparison_samples(v5_samples)?;
     let now_ms = chrono::Utc::now().timestamp_millis();
     anyhow::ensure!(paths > 0, "joint-path paths must be positive");
     let simulation = JointPathSimulationConfig {
@@ -89,7 +95,7 @@ fn build_crowd_entry_joint_path(
     };
     let mut output = train_joint_path_candidate(
         &dataset,
-        &v5_samples,
+        &v5_comparison_samples,
         JointPathTrainingConfigV1 {
             walk_forward: PurgedWalkForwardConfigV1 {
                 fold_count: 4,
@@ -134,6 +140,13 @@ fn build_crowd_entry_joint_path(
         ));
         output.report.calibration = output.artifact.calibration.clone();
     }
+    output.report.provenance = Some(collect_joint_path_provenance(
+        states,
+        markouts,
+        v5_samples,
+        &output.artifact,
+        build_started.elapsed().as_millis() as u64,
+    )?);
     validate_joint_path_publication(&output.artifact, &output.report)?;
     write_joint_path_json_atomic(candidate_artifact, &output.artifact)?;
     write_joint_path_json_atomic(report_path, &output.report)?;
@@ -148,6 +161,55 @@ fn build_crowd_entry_joint_path(
         println!("promoted:   unchanged (candidate was not accepted)");
     }
     Ok(())
+}
+
+fn collect_joint_path_provenance(
+    states: &Path,
+    markouts: &Path,
+    v5_samples: &Path,
+    artifact: &CrowdEntryJointPathArtifactV1,
+    wall_time_ms: u64,
+) -> anyhow::Result<JointPathReportProvenanceV1> {
+    let source_sha256 = [
+        ("states", states),
+        ("markouts", markouts),
+        ("v5_samples", v5_samples),
+    ]
+    .into_iter()
+    .map(|(label, path)| {
+        Ok((
+            label.to_owned(),
+            format!("sha256:{}", sha256_bytes(&fs::read(path)?)),
+        ))
+    })
+    .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
+    let mut candidate_bytes = serde_json::to_vec_pretty(artifact)?;
+    candidate_bytes.push(b'\n');
+    let git_output = ProcessCommand::new("git")
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .context("failed to obtain git commit for joint-path report")?;
+    anyhow::ensure!(
+        git_output.status.success(),
+        "git rev-parse HEAD failed while recording joint-path provenance"
+    );
+    let git_commit = String::from_utf8(git_output.stdout)?.trim().to_owned();
+    anyhow::ensure!(!git_commit.is_empty(), "joint-path git commit is empty");
+    let command = std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    Ok(JointPathReportProvenanceV1 {
+        command,
+        wall_time_ms,
+        candidate_artifact_sha256: format!("sha256:{}", sha256_bytes(&candidate_bytes)),
+        source_sha256,
+        git_commit,
+    })
+}
+
+fn sha256_bytes(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn validate_crowd_entry_joint_path_artifact(path: &Path) -> anyhow::Result<()> {
@@ -295,9 +357,15 @@ fn load_v5_comparison_samples(path: &Path) -> anyhow::Result<Vec<V5ComparisonSam
     let probability_index = indexes
         .get("final_p_up")
         .or_else(|| indexes.get("raw_p_up"))
+        .or_else(|| indexes.get("p_up"))
         .copied()
-        .context("missing v5 csv probability column final_p_up/raw_p_up")?;
-    let event_index = index("event_up")?;
+        .context("missing v5 csv probability column final_p_up/raw_p_up/p_up")?;
+    let event_up_index = indexes.get("event_up").copied();
+    let event_direction_index = indexes.get("event_direction").copied();
+    anyhow::ensure!(
+        event_up_index.is_some() || event_direction_index.is_some(),
+        "missing v5 csv outcome column event_up/event_direction"
+    );
     let timely_index = indexes.get("timely").copied();
     let mut samples = Vec::new();
     let mut seen = BTreeSet::new();
@@ -329,12 +397,31 @@ fn load_v5_comparison_samples(path: &Path) -> anyhow::Result<Vec<V5ComparisonSam
         let signal_ts_ms: i64 = field(signal_index)?.parse()?;
         let target_ts_ms: i64 = field(target_index)?.parse()?;
         let p_up: f64 = field(probability_index)?.parse()?;
-        let event_up = parse_joint_path_bool(field(event_index)?).with_context(|| {
-            format!(
-                "invalid event_up value in {} line {line_number}",
-                path.display()
-            )
-        })?;
+        let event_up = if let Some(event_index) = event_up_index {
+            Some(parse_joint_path_bool(field(event_index)?).with_context(|| {
+                format!(
+                    "invalid event_up value in {} line {line_number}",
+                    path.display()
+                )
+            })?)
+        } else {
+            match field(event_direction_index.expect("checked above"))?
+                .trim()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "up" => Some(true),
+                "down" => Some(false),
+                "flat" | "tie" => None,
+                value => anyhow::bail!(
+                    "invalid event_direction value `{value}` in {} line {line_number}",
+                    path.display()
+                ),
+            }
+        };
+        let Some(event_up) = event_up else {
+            continue;
+        };
         anyhow::ensure!(
             target_ts_ms - signal_ts_ms == 600_000,
             "v5 sample line {line_number} is not a ten-minute target"
@@ -2315,6 +2402,27 @@ mod tests {
 
         fs::remove_file(path).unwrap();
         assert!(error.to_string().contains("event_up"));
+    }
+
+    #[test]
+    fn v5_comparison_loader_accepts_settlement_direction_and_skips_flat_rows() {
+        let path = std::env::temp_dir().join(format!(
+            "joint-path-v5-settlement-{}-{}.csv",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        fs::write(
+            &path,
+            "signal_ts_ms,target_ts_ms,timely,p_up,event_direction\n1000,601000,true,0.6,up\n2000,602000,true,0.5,flat\n3000,603000,false,0.4,down\n4000,604000,true,0.3,down\n",
+        )
+        .unwrap();
+
+        let samples = load_v5_comparison_samples(&path).unwrap();
+
+        fs::remove_file(path).unwrap();
+        assert_eq!(samples.len(), 2);
+        assert!(samples[0].event_up);
+        assert!(!samples[1].event_up);
     }
 
     #[test]

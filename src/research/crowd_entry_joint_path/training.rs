@@ -14,8 +14,8 @@ use crate::crowd_entry::{
         JointPathCalibrationV1, JointPathValidationMetricsV1,
     },
     joint_path_monte_carlo::{
-        JointPathReadinessV1, JointPathSimulationConfig, joint_path_feature_values,
-        simulate_joint_paths,
+        JointPathNeighborCacheV1, JointPathReadinessV1, JointPathSimulationConfig,
+        joint_path_feature_values, simulate_joint_paths_with_cache,
     },
 };
 
@@ -24,7 +24,7 @@ use super::{
     dataset::{JointFrameDatasetV1, JointFrameOutcomeV1},
     report::{
         ArtifactAcceptanceConfigV1, JointPathFoldReportV1, JointPathTrainingReportV1,
-        evaluate_artifact_acceptance,
+        ReplayObservationV1, build_replay_analysis, evaluate_artifact_acceptance,
     },
     walk_forward::{PurgedWalkForwardConfigV1, build_purged_walk_forward},
 };
@@ -79,6 +79,7 @@ pub fn train_joint_path_candidate(
     let folds = build_purged_walk_forward(&dataset.samples, config.walk_forward)?;
     let protocol_hash = compute_training_protocol_hash(&config);
     let mut oos_predictions = Vec::new();
+    let mut replay_observations = Vec::new();
     let mut fold_reports = Vec::new();
     for fold in &folds {
         let feature_spec = build_feature_spec(
@@ -114,6 +115,7 @@ pub fn train_joint_path_candidate(
             fold.fold_index,
             config.min_calibration_samples,
         )?;
+        let mut neighbor_cache = JointPathNeighborCacheV1::default();
         let mut fold_predictions = Vec::new();
         for &sample_index in &fold.validation_indices {
             let sample = &dataset.samples[sample_index];
@@ -123,8 +125,13 @@ pub fn train_joint_path_candidate(
             let seed = config.seed
                 ^ (fold.fold_index as u64).rotate_left(17)
                 ^ (sample.frame.end_ts_ms as u64).rotate_left(31);
-            let estimate =
-                simulate_joint_paths(&fold_artifact, &sample.frame, config.simulation, seed)?;
+            let estimate = simulate_joint_paths_with_cache(
+                &fold_artifact,
+                &sample.frame,
+                config.simulation,
+                seed,
+                &mut neighbor_cache,
+            )?;
             if estimate.readiness != JointPathReadinessV1::Ready {
                 continue;
             }
@@ -135,6 +142,22 @@ pub fn train_joint_path_candidate(
                 .as_ref()
                 .map(|model| apply_platt(raw_p_up, model))
                 .transpose()?;
+            if let Some(calibrated_p_up) = calibrated_p_up {
+                replay_observations.push(ReplayObservationV1 {
+                    fold_index: fold.fold_index,
+                    signal_ts_ms: sample.frame.end_ts_ms,
+                    target_ts_ms: sample.target.target_ts_ms,
+                    raw_p_up,
+                    calibrated_p_up,
+                    event_up: sample.target.outcome == JointFrameOutcomeV1::Up,
+                    realized_volatility: sample.frame.realized_volatility,
+                    session: utc_session(sample.frame.end_ts_ms).to_owned(),
+                    data_quality: sample.frame.data_quality,
+                    effective_neighbor_count: estimate.effective_neighbor_count,
+                    valid_paths: estimate.valid_paths,
+                    model_ready_delay_ms: estimate.elapsed_ms,
+                });
+            }
             fold_predictions.push(FoldPredictionV1 {
                 fold_index: fold.fold_index,
                 signal_ts_ms: sample.frame.end_ts_ms,
@@ -257,6 +280,7 @@ pub fn train_joint_path_candidate(
         validation: validation.clone(),
     };
     artifact.validate_structure()?;
+    let replay = build_replay_analysis(&replay_observations, v5_samples);
     let report = JointPathTrainingReportV1 {
         protocol_hash,
         fold_reports,
@@ -264,8 +288,19 @@ pub fn train_joint_path_candidate(
         validation,
         calibration,
         final_block_count: artifact.blocks.len(),
+        replay,
+        provenance: None,
     };
     Ok(JointPathTrainingOutputV1 { artifact, report })
+}
+
+fn utc_session(timestamp_ms: i64) -> &'static str {
+    let hour = timestamp_ms.rem_euclid(86_400_000) / 3_600_000;
+    match hour {
+        0..=7 => "asia",
+        8..=15 => "europe",
+        _ => "us",
+    }
 }
 
 fn validate_training_config(config: &JointPathTrainingConfigV1) -> anyhow::Result<()> {
