@@ -10,6 +10,7 @@ pub mod conflict_review;
 pub mod contract;
 pub mod contract_recorder;
 pub mod display;
+pub mod dual_shadow;
 pub mod failure_analysis;
 pub mod features;
 pub mod forecast;
