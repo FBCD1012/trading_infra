@@ -2,14 +2,22 @@ use anyhow::Context;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
+    fs::{self, File, OpenOptions},
+    io::{BufRead, BufReader, Write},
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 use trading_system::{
     app,
     archive::{self, ArchiveOptions},
     backtest::{self, BacktestEntryMode},
     config::Config,
-    crowd_entry, daily_report,
+    crowd_entry::{
+        self,
+        joint_path_model::{CrowdEntryJointPathArtifactV1, JointPathCalibrationStateV1},
+        joint_path_monte_carlo::JointPathSimulationConfig,
+    },
+    daily_report,
     event_contract::SETTLEMENT_HORIZON_MINUTES,
     features::poly_two_leg_time::SamplePhase,
     governance::{self, GovernanceThresholds},
@@ -17,8 +25,17 @@ use trading_system::{
     ops_report, optimization, replay,
     research::{
         alpha_context, cross_market_fusion_state, cross_market_fusion_training,
-        cross_market_probability, microstructure_asof_reversal, microstructure_edge,
-        microstructure_freeze, poly_two_leg_report,
+        cross_market_probability,
+        crowd_entry_joint_path::{
+            dataset::build_joint_frame_dataset,
+            report::{ArtifactAcceptanceConfigV1, JointPathTrainingReportV1},
+            training::{
+                JointPathTrainingConfigV1, V5ComparisonSampleV1, train_joint_path_candidate,
+            },
+            walk_forward::PurgedWalkForwardConfigV1,
+        },
+        microstructure_asof_reversal, microstructure_edge, microstructure_freeze,
+        poly_two_leg_report,
         ten_minute_candidates::{
             calibration::MarketSession, features as candidate_features, state as candidate_state,
         },
@@ -35,8 +52,406 @@ use trading_system::{
 
 use super::cli::*;
 
+static JOINT_PATH_TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
 pub(super) fn load_required_config(path: &str) -> anyhow::Result<Config> {
     Config::load(path).with_context(|| format!("failed to load config {path}"))
+}
+
+fn build_crowd_entry_joint_path(
+    states: &Path,
+    markouts: &Path,
+    v5_samples: &Path,
+    candidate_artifact: &Path,
+    promoted_artifact: &Path,
+    report_path: &Path,
+    paths: usize,
+) -> anyhow::Result<()> {
+    validate_joint_path_build_paths(
+        states,
+        markouts,
+        v5_samples,
+        candidate_artifact,
+        promoted_artifact,
+        report_path,
+    )?;
+    let dataset = build_joint_frame_dataset(states, markouts)?;
+    anyhow::ensure!(
+        !dataset.samples.is_empty(),
+        "joint-path dataset contains no eligible frames"
+    );
+    let v5_samples = load_v5_comparison_samples(v5_samples)?;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    anyhow::ensure!(paths > 0, "joint-path paths must be positive");
+    let simulation = JointPathSimulationConfig {
+        paths,
+        ..JointPathSimulationConfig::default()
+    };
+    let mut output = train_joint_path_candidate(
+        &dataset,
+        &v5_samples,
+        JointPathTrainingConfigV1 {
+            walk_forward: PurgedWalkForwardConfigV1 {
+                fold_count: 4,
+                purge_ms: 600_000,
+                max_block_ms: 60_000,
+                min_training_samples: 100,
+                min_validation_samples: 50,
+            },
+            simulation,
+            block_steps: 12,
+            feature_names: vec![
+                "log_return_5s".to_owned(),
+                "return_10s".to_owned(),
+                "return_30s".to_owned(),
+                "return_60s".to_owned(),
+                "cvd_60s".to_owned(),
+                "flow_decay_score".to_owned(),
+                "depth_pressure".to_owned(),
+                "order_book_age_ms".to_owned(),
+                "realized_volatility".to_owned(),
+                "jump_score".to_owned(),
+                "data_quality".to_owned(),
+            ],
+            min_effective_neighbors: 8.0,
+            min_valid_paths: (simulation.paths * 9 / 10).max(1),
+            min_calibration_samples: 200,
+            artifact_validity_ms: 7 * 86_400_000,
+            acceptance: ArtifactAcceptanceConfigV1 {
+                min_folds: 4,
+                min_scored_samples: 200,
+                material_improvement: 0.001,
+            },
+            seed: 0x4352_4f57_4456_3601,
+            built_at_ms: now_ms,
+        },
+    )?;
+    if paths < 20_000 {
+        output.artifact.calibration.state = JointPathCalibrationStateV1::Rejected;
+        output.artifact.calibration.accepted_reason = None;
+        output.artifact.calibration.blockers.push(format!(
+            "simulation path budget {paths} is below the 20,000-path promotion minimum"
+        ));
+        output.report.calibration = output.artifact.calibration.clone();
+    }
+    validate_joint_path_publication(&output.artifact, &output.report)?;
+    write_joint_path_json_atomic(candidate_artifact, &output.artifact)?;
+    write_joint_path_json_atomic(report_path, &output.report)?;
+    print_joint_path_artifact(&output.artifact);
+    println!("candidate:  {}", candidate_artifact.display());
+    println!("report:     {}", report_path.display());
+    if output.artifact.calibration.state == JointPathCalibrationStateV1::Accepted {
+        output.artifact.validate_for_runtime(now_ms)?;
+        write_joint_path_json_atomic(promoted_artifact, &output.artifact)?;
+        println!("promoted:   {}", promoted_artifact.display());
+    } else {
+        println!("promoted:   unchanged (candidate was not accepted)");
+    }
+    Ok(())
+}
+
+fn validate_crowd_entry_joint_path_artifact(path: &Path) -> anyhow::Result<()> {
+    let bytes = fs::read(path)
+        .with_context(|| format!("failed to read joint-path artifact {}", path.display()))?;
+    let artifact: CrowdEntryJointPathArtifactV1 = serde_json::from_slice(&bytes)
+        .with_context(|| format!("failed to parse joint-path artifact {}", path.display()))?;
+    artifact.validate_structure()?;
+    print_joint_path_artifact(&artifact);
+    artifact.validate_for_runtime(chrono::Utc::now().timestamp_millis())?;
+    Ok(())
+}
+
+fn print_joint_path_artifact(artifact: &CrowdEntryJointPathArtifactV1) {
+    let metrics = &artifact.validation;
+    println!("Crowd Entry joint-path artifact");
+    println!("version:    {}", artifact.protocol_version);
+    println!("artifact:   {}", artifact.artifact_id);
+    println!("protocol:   {}", artifact.protocol_hash);
+    println!("cutoff_ms:  {}", artifact.training_cutoff_ms);
+    println!("folds:      {}", metrics.fold_count);
+    println!("samples:    {}", metrics.scored_sample_count);
+    println!(
+        "Brier:     raw={} calibrated={} v5={}",
+        format_metric(metrics.raw_brier),
+        format_metric(metrics.calibrated_brier),
+        format_metric(metrics.v5_brier)
+    );
+    println!(
+        "log loss:  raw={} calibrated={} v5={}",
+        format_metric(metrics.raw_log_loss),
+        format_metric(metrics.calibrated_log_loss),
+        format_metric(metrics.v5_log_loss)
+    );
+    println!(
+        "acceptance: {}",
+        match artifact.calibration.state {
+            JointPathCalibrationStateV1::Accepted => "accepted",
+            JointPathCalibrationStateV1::Rejected => "rejected",
+            JointPathCalibrationStateV1::InsufficientData => "insufficient_data",
+        }
+    );
+    for blocker in &artifact.calibration.blockers {
+        println!("blocker:    {blocker}");
+    }
+}
+
+fn format_metric(value: Option<f64>) -> String {
+    value
+        .map(|value| format!("{value:.6}"))
+        .unwrap_or_else(|| "unavailable".to_owned())
+}
+
+fn validate_joint_path_publication(
+    artifact: &CrowdEntryJointPathArtifactV1,
+    report: &JointPathTrainingReportV1,
+) -> anyhow::Result<()> {
+    artifact.validate_structure()?;
+    anyhow::ensure!(
+        artifact.protocol_hash == report.protocol_hash,
+        "joint-path artifact/report protocol mismatch"
+    );
+    anyhow::ensure!(
+        artifact.validation.fold_count == report.validation.fold_count
+            && artifact.validation.scored_sample_count == report.validation.scored_sample_count,
+        "joint-path artifact/report validation mismatch"
+    );
+    anyhow::ensure!(
+        artifact.calibration.state == report.calibration.state
+            && artifact.calibration.blockers == report.calibration.blockers,
+        "joint-path artifact/report acceptance mismatch"
+    );
+    let artifact_round_trip: CrowdEntryJointPathArtifactV1 =
+        serde_json::from_slice(&serde_json::to_vec(artifact)?)?;
+    artifact_round_trip.validate_structure()?;
+    let report_round_trip: JointPathTrainingReportV1 =
+        serde_json::from_slice(&serde_json::to_vec(report)?)?;
+    anyhow::ensure!(
+        report_round_trip.protocol_hash == artifact.protocol_hash,
+        "joint-path report round trip changed protocol"
+    );
+    Ok(())
+}
+
+fn validate_joint_path_build_paths(
+    states: &Path,
+    markouts: &Path,
+    v5_samples: &Path,
+    candidate_artifact: &Path,
+    promoted_artifact: &Path,
+    report: &Path,
+) -> anyhow::Result<()> {
+    for (label, input) in [
+        ("states", states),
+        ("markouts", markouts),
+        ("v5 samples", v5_samples),
+    ] {
+        anyhow::ensure!(
+            input.is_file(),
+            "joint-path {label} file does not exist: {}",
+            input.display()
+        );
+    }
+    let paths = [
+        ("states", states),
+        ("markouts", markouts),
+        ("v5 samples", v5_samples),
+        ("candidate artifact", candidate_artifact),
+        ("promoted artifact", promoted_artifact),
+        ("report", report),
+    ];
+    for left_index in 0..paths.len() {
+        for right_index in left_index + 1..paths.len() {
+            let (left_label, left) = paths[left_index];
+            let (right_label, right) = paths[right_index];
+            anyhow::ensure!(
+                !research_paths_refer_same_location(left, right)?,
+                "joint-path {left_label} and {right_label} resolve to the same location"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn load_v5_comparison_samples(path: &Path) -> anyhow::Result<Vec<V5ComparisonSampleV1>> {
+    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let mut lines = BufReader::new(file).lines();
+    let header = lines
+        .next()
+        .transpose()?
+        .ok_or_else(|| anyhow::anyhow!("empty v5 sample csv {}", path.display()))?;
+    let indexes = split_joint_path_csv_line(&header)
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| (name, index))
+        .collect::<BTreeMap<_, _>>();
+    let index = |name: &str| {
+        indexes
+            .get(name)
+            .copied()
+            .with_context(|| format!("missing v5 csv column {name}"))
+    };
+    let signal_index = index("signal_ts_ms")?;
+    let target_index = index("target_ts_ms")?;
+    let probability_index = indexes
+        .get("final_p_up")
+        .or_else(|| indexes.get("raw_p_up"))
+        .copied()
+        .context("missing v5 csv probability column final_p_up/raw_p_up")?;
+    let event_index = index("event_up")?;
+    let timely_index = indexes.get("timely").copied();
+    let mut samples = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (line_index, line) in lines.enumerate() {
+        let line_number = line_index + 2;
+        let line =
+            line.with_context(|| format!("failed to read {} line {line_number}", path.display()))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let fields = split_joint_path_csv_line(&line);
+        let field = |index: usize| {
+            fields
+                .get(index)
+                .map(String::as_str)
+                .with_context(|| format!("missing field in {} line {line_number}", path.display()))
+        };
+        if let Some(index) = timely_index {
+            let timely = parse_joint_path_bool(field(index)?).with_context(|| {
+                format!(
+                    "invalid timely value in {} line {line_number}",
+                    path.display()
+                )
+            })?;
+            if !timely {
+                continue;
+            }
+        }
+        let signal_ts_ms: i64 = field(signal_index)?.parse()?;
+        let target_ts_ms: i64 = field(target_index)?.parse()?;
+        let p_up: f64 = field(probability_index)?.parse()?;
+        let event_up = parse_joint_path_bool(field(event_index)?).with_context(|| {
+            format!(
+                "invalid event_up value in {} line {line_number}",
+                path.display()
+            )
+        })?;
+        anyhow::ensure!(
+            target_ts_ms - signal_ts_ms == 600_000,
+            "v5 sample line {line_number} is not a ten-minute target"
+        );
+        anyhow::ensure!(
+            p_up.is_finite() && (0.0..=1.0).contains(&p_up),
+            "v5 sample line {line_number} has invalid probability"
+        );
+        anyhow::ensure!(
+            seen.insert((signal_ts_ms, target_ts_ms)),
+            "duplicate v5 comparison timestamp at line {line_number}"
+        );
+        samples.push(V5ComparisonSampleV1 {
+            signal_ts_ms,
+            target_ts_ms,
+            p_up,
+            event_up,
+        });
+    }
+    Ok(samples)
+}
+
+fn parse_joint_path_bool(value: &str) -> anyhow::Result<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        _ => anyhow::bail!("expected true/false/1/0, got `{value}`"),
+    }
+}
+
+fn split_joint_path_csv_line(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut chars = line.chars().peekable();
+    let mut in_quotes = false;
+    while let Some(character) = chars.next() {
+        match character {
+            '"' if in_quotes && chars.peek() == Some(&'"') => {
+                current.push('"');
+                chars.next();
+            }
+            '"' => in_quotes = !in_quotes,
+            ',' if !in_quotes => {
+                fields.push(current);
+                current = String::new();
+            }
+            _ => current.push(character),
+        }
+    }
+    fields.push(current);
+    fields
+}
+
+fn write_joint_path_json_atomic<T: serde::Serialize + ?Sized>(
+    path: &Path,
+    value: &T,
+) -> anyhow::Result<()> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("joint-path.json");
+    let mut temporary = None;
+    for _ in 0..16 {
+        let sequence = JOINT_PATH_TEMPORARY_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let candidate = path.with_file_name(format!(
+            ".{file_name}.tmp.{}.{}",
+            std::process::id(),
+            sequence
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                temporary = Some((candidate, file));
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("failed to create {}", candidate.display()));
+            }
+        }
+    }
+    let (temporary_path, mut file) = temporary.with_context(|| {
+        format!(
+            "failed to allocate temporary file beside {}",
+            path.display()
+        )
+    })?;
+    let result = (|| -> anyhow::Result<()> {
+        let mut bytes = serde_json::to_vec_pretty(value)?;
+        bytes.push(b'\n');
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary_path, path).with_context(|| {
+            format!(
+                "failed to replace {} with {}",
+                path.display(),
+                temporary_path.display()
+            )
+        })?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary_path);
+    }
+    result
 }
 
 fn parse_horizons(raw: &str) -> anyhow::Result<Vec<u64>> {
@@ -64,6 +479,28 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             let config = load_required_config(&config)?;
             crowd_entry::run(config, liquidity_url, output_dir).await?;
         }
+        Command::CrowdEntryJointPath { command } => match command {
+            CrowdEntryJointPathCommand::Build {
+                states,
+                markouts,
+                v5_samples,
+                candidate_artifact,
+                promoted_artifact,
+                report,
+                paths,
+            } => build_crowd_entry_joint_path(
+                &states,
+                &markouts,
+                &v5_samples,
+                &candidate_artifact,
+                &promoted_artifact,
+                &report,
+                paths,
+            )?,
+            CrowdEntryJointPathCommand::Validate { artifact } => {
+                validate_crowd_entry_joint_path_artifact(&artifact)?
+            }
+        },
         Command::ArchiveGeneration { command } => match command {
             ArchiveGenerationCommand::Plan {
                 root,
@@ -1860,6 +2297,25 @@ fn channel_versions_are_mixed(rows: &[poly_two_leg_report::PolyTwoLegReportRow])
 mod tests {
     use super::*;
     use trading_system::research::poly_two_leg_report::PolyTwoLegReportRow;
+
+    #[test]
+    fn v5_comparison_loader_rejects_ambiguous_event_labels() {
+        let path = std::env::temp_dir().join(format!(
+            "joint-path-v5-invalid-bool-{}-{}.csv",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        fs::write(
+            &path,
+            "signal_ts_ms,target_ts_ms,timely,final_p_up,event_up\n1000,601000,true,0.6,maybe\n",
+        )
+        .unwrap();
+
+        let error = load_v5_comparison_samples(&path).unwrap_err();
+
+        fs::remove_file(path).unwrap();
+        assert!(error.to_string().contains("event_up"));
+    }
 
     #[test]
     fn complete_timed_poly_event_ids_skips_late_events() {

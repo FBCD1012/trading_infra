@@ -2,9 +2,10 @@ use clap::Parser;
 use std::path::PathBuf;
 
 use super::{
-    ArchiveGenerationCommand, Cli, Command, EntryModeArg, FusionDatasetArg, GovernanceCommand,
-    LiquidityOutputMode, ReplayCommand, RulesetCommand, SloCommand, load_required_config,
-    research_paths_refer_same_location, validate_liquidity_output_mode,
+    ArchiveGenerationCommand, Cli, Command, CrowdEntryJointPathCommand, EntryModeArg,
+    FusionDatasetArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand, RulesetCommand,
+    SloCommand, load_required_config, research_paths_refer_same_location,
+    validate_liquidity_output_mode,
 };
 
 #[test]
@@ -28,6 +29,49 @@ fn crowd_entry_forecast_cli_is_a_standalone_command() {
         } if config == "config.yaml"
             && liquidity_url == "http://127.0.0.1:8787/v1/liquidity/snapshot"
             && output_dir == PathBuf::from("logs/crowd_entry_forecast")
+    ));
+}
+
+#[test]
+fn crowd_entry_joint_path_cli_separates_build_and_validate() {
+    let build = Cli::try_parse_from([
+        "trading_system",
+        "crowd-entry-joint-path",
+        "build",
+        "--states",
+        "states.csv",
+        "--markouts",
+        "markouts.csv",
+        "--v5-samples",
+        "v5.csv",
+        "--candidate-artifact",
+        "candidate.json",
+        "--promoted-artifact",
+        "promoted.json",
+        "--report",
+        "report.json",
+    ])
+    .expect("joint-path build CLI should parse");
+    assert!(matches!(
+        build.command,
+        Command::CrowdEntryJointPath {
+            command: CrowdEntryJointPathCommand::Build { .. }
+        }
+    ));
+
+    let validate = Cli::try_parse_from([
+        "trading_system",
+        "crowd-entry-joint-path",
+        "validate",
+        "--artifact",
+        "candidate.json",
+    ])
+    .expect("joint-path validate CLI should parse");
+    assert!(matches!(
+        validate.command,
+        Command::CrowdEntryJointPath {
+            command: CrowdEntryJointPathCommand::Validate { .. }
+        }
     ));
 }
 
