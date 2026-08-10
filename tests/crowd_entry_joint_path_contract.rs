@@ -48,7 +48,10 @@ fn valid_frame() -> JointMarketFrameV1 {
 #[test]
 fn lifecycle_semantics_use_new_frame_and_protocol_versions() {
     assert_eq!(JOINT_FRAME_SCHEMA_VERSION, "crowd_entry_joint_frame.v3");
-    assert_eq!(JOINT_PATH_PROTOCOL_VERSION, "crowd_entry_joint_path_mc.v6.2");
+    assert_eq!(
+        JOINT_PATH_PROTOCOL_VERSION,
+        "crowd_entry_joint_path_mc.v6.2"
+    );
 }
 
 fn accepted_artifact_fixture() -> CrowdEntryJointPathArtifactV1 {

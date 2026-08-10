@@ -45,14 +45,8 @@ impl JointDepthBehaviorStateV1 {
             ("bid_refill_share", self.bid_refill_share),
             ("ask_refill_share", self.ask_refill_share),
             ("execution_share", self.execution_share),
-            (
-                "bid_add_then_cancel_share",
-                self.bid_add_then_cancel_share,
-            ),
-            (
-                "ask_add_then_cancel_share",
-                self.ask_add_then_cancel_share,
-            ),
+            ("bid_add_then_cancel_share", self.bid_add_then_cancel_share),
+            ("ask_add_then_cancel_share", self.ask_add_then_cancel_share),
             (
                 "bid_cancel_then_refill_share",
                 self.bid_cancel_then_refill_share,

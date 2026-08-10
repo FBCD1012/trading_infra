@@ -542,22 +542,8 @@ fn depth_lifecycle_tracks_add_then_cancel_only_at_same_side_and_price() {
     accumulator.observe(
         base + 1_000,
         &[
-            lifecycle_row(
-                base + 1_000,
-                PriceBucketSide::Bid,
-                100.0,
-                0.0,
-                6.0,
-                0.0,
-            ),
-            lifecycle_row(
-                base + 1_000,
-                PriceBucketSide::Ask,
-                100.0,
-                0.0,
-                4.0,
-                0.0,
-            ),
+            lifecycle_row(base + 1_000, PriceBucketSide::Bid, 100.0, 0.0, 6.0, 0.0),
+            lifecycle_row(base + 1_000, PriceBucketSide::Ask, 100.0, 0.0, 4.0, 0.0),
         ],
     );
     let emitted = accumulator.observe(base + 5_000, &[]);
@@ -586,22 +572,8 @@ fn depth_lifecycle_tracks_cancel_then_refill_without_crossing_sides() {
     accumulator.observe(
         base + 1_000,
         &[
-            lifecycle_row(
-                base + 1_000,
-                PriceBucketSide::Ask,
-                101.0,
-                3.0,
-                0.0,
-                0.0,
-            ),
-            lifecycle_row(
-                base + 1_000,
-                PriceBucketSide::Bid,
-                101.0,
-                3.0,
-                0.0,
-                0.0,
-            ),
+            lifecycle_row(base + 1_000, PriceBucketSide::Ask, 101.0, 3.0, 0.0, 0.0),
+            lifecycle_row(base + 1_000, PriceBucketSide::Bid, 101.0, 3.0, 0.0, 0.0),
         ],
     );
     let emitted = accumulator.observe(base + 5_000, &[]);

@@ -56,9 +56,7 @@ fn markout_row(observation_id: &str, future_price: f64) -> String {
 }
 
 fn markout_row_at(observation_id: &str, target_time: &str, future_price: f64) -> String {
-    format!(
-        "{observation_id},{target_time},600,{future_price:.2},1.5,2.5,50,periodic"
-    )
+    format!("{observation_id},{target_time},600,{future_price:.2},1.5,2.5,50,periodic")
 }
 
 fn write_fixture(
@@ -172,11 +170,7 @@ fn canonical_target_normalizes_legacy_whole_second_timestamp_for_same_observatio
             state_row("obs-0", "2026-08-10T00:00:00.341Z", "periodic", 100.0),
             state_row("obs-5-341", signal_time, "periodic", 101.0),
         ],
-        &[markout_row_at(
-            "obs-5-341",
-            "2026-08-10T00:10:05Z",
-            103.0,
-        )],
+        &[markout_row_at("obs-5-341", "2026-08-10T00:10:05Z", 103.0)],
     );
 
     let dataset = build_joint_frame_dataset(&states, &markouts).unwrap();
@@ -198,11 +192,7 @@ fn canonical_target_rejects_same_observation_when_target_is_over_one_second_away
             state_row("obs-0", "2026-08-10T00:00:00Z", "periodic", 100.0),
             state_row("obs-5", "2026-08-10T00:00:05Z", "periodic", 101.0),
         ],
-        &[markout_row_at(
-            "obs-5",
-            "2026-08-10T00:10:06.001Z",
-            103.0,
-        )],
+        &[markout_row_at("obs-5", "2026-08-10T00:10:06.001Z", 103.0)],
     );
 
     let dataset = build_joint_frame_dataset(&states, &markouts).unwrap();
@@ -277,15 +267,13 @@ fn legacy_files_are_rejected_without_depth_behavior() {
         state_row("obs-5", "2026-08-10T00:00:05Z", "periodic", 101.0),
     ]
     .into_iter()
-    .map(|row| {
-        row.split(',')
-            .take(19)
-            .collect::<Vec<_>>()
-            .join(",")
-    })
+    .map(|row| row.split(',').take(19).collect::<Vec<_>>().join(","))
     .collect::<Vec<_>>()
     .join("\n");
-    let states = directory.write("legacy-states.csv", &format!("{legacy_header}\n{legacy_rows}\n"));
+    let states = directory.write(
+        "legacy-states.csv",
+        &format!("{legacy_header}\n{legacy_rows}\n"),
+    );
     let markouts = directory.write(
         "legacy-markouts.csv",
         &format!("{MARKOUT_HEADER}\n{}\n", markout_row("obs-5", 103.0)),

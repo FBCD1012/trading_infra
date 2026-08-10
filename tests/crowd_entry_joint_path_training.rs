@@ -20,9 +20,8 @@ use trading_system::{
             evaluate_artifact_acceptance_for_selection,
         },
         training::{
-            JOINT_PATH_TRAINING_FEATURE_NAMES_V2, JointPathTrainingConfigV1,
-            V5ComparisonSampleV1, compute_artifact_id, compute_training_protocol_hash,
-            train_joint_path_candidate,
+            JOINT_PATH_TRAINING_FEATURE_NAMES_V2, JointPathTrainingConfigV1, V5ComparisonSampleV1,
+            compute_artifact_id, compute_training_protocol_hash, train_joint_path_candidate,
         },
         walk_forward::PurgedWalkForwardConfigV1,
     },

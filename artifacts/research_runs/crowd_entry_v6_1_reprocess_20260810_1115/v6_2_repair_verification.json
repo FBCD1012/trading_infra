@@ -1,0 +1,88 @@
+{
+  "schema_version": "crowd_entry_v6_2_repair_verification.v1",
+  "generated_at_utc": "2026-08-10T04:03:57Z",
+  "source_commit": "188f029a61c1769fdc8aee3b96094b407a310b6f",
+  "protocol": {
+    "joint_frame_schema": "crowd_entry_joint_frame.v3",
+    "joint_path_protocol": "crowd_entry_joint_path_mc.v6.2"
+  },
+  "immutable_snapshot": {
+    "states_sha256": "9c5a3342358c31e743b2b133daafaaaeea57af31b8409a826a7040914e8f9b2e",
+    "markouts_sha256": "96cd87c0a09508290110fb2a8e9dbb0214a8440c394fa088a51de47e4aff63cc",
+    "state_rows": 1984,
+    "periodic_state_rows": 543,
+    "legacy_v6_1_usable_states": 542,
+    "legacy_v6_1_eligible_frames": 425,
+    "event_clusters": 397,
+    "strict_non_overlapping_10m_events": 4,
+    "duration_minutes": 36.56888333333333,
+    "sessions": {
+      "asia": 425
+    },
+    "volatility_buckets": {
+      "low": 403,
+      "medium": 13,
+      "high": 9
+    }
+  },
+  "target_identity": {
+    "canonical_rule": "signal_ts_ms + 600000",
+    "legacy_tolerance_ms": 1000,
+    "exact_signal_matches": 4,
+    "matches_normalizable_within_tolerance": 4,
+    "observed_target_delta_ms": [291, 328, 341, 358],
+    "nearest_signal_matching_enabled": false
+  },
+  "legacy_feature_quality": {
+    "suspected_spoof_true_rate": 1.0,
+    "max_vacuum_unique_values": 1,
+    "max_churn_unique_values": 1,
+    "selected_by_v6_2": false
+  },
+  "v6_2_loader_replay": {
+    "exit_code": 1,
+    "eligible_frames": 0,
+    "missing_new_depth_behavior_rows": 543,
+    "candidate_written": false,
+    "report_written": false,
+    "promoted_artifact_written": false,
+    "interpretation": "Expected fail-closed result: the immutable v6.1 snapshot has no side-specific lifecycle columns and is not mixed into the v6.2 candidate dataset."
+  },
+  "training_features": {
+    "selected_count": 22,
+    "includes": [
+      "bid_pulling_share",
+      "ask_pulling_share",
+      "bid_refill_share",
+      "ask_refill_share",
+      "cancel_to_execute_log_ratio",
+      "add_to_cancel_log_ratio",
+      "execution_share",
+      "bid_add_then_cancel_share",
+      "ask_add_then_cancel_share",
+      "bid_cancel_then_refill_share",
+      "ask_cancel_then_refill_share"
+    ],
+    "explicitly_excludes": [
+      "suspected_spoof_liquidity",
+      "rapid_execution",
+      "max_churn_score",
+      "max_vacuum_score"
+    ],
+    "zero_variance_policy": "reject selected feature by name"
+  },
+  "legacy_walk_forward_folds": [
+    {"fold_index": 0, "training_samples": 0, "validation_samples": 89},
+    {"fold_index": 1, "training_samples": 0, "validation_samples": 84},
+    {"fold_index": 2, "training_samples": 15, "validation_samples": 85},
+    {"fold_index": 3, "training_samples": 100, "validation_samples": 82}
+  ],
+  "verification": {
+    "cargo_fmt_check": "pass",
+    "focused_tests": {"passed": 68, "failed": 0},
+    "joint_path_filter_regression": "pass",
+    "training_readiness": "blocked",
+    "new_v6_2_lifecycle_variance_available": false
+  },
+  "remaining_data_requirement": "Collect fresh v6.2 frames across multiple sessions and volatility states; the old v6.1 aggregate cannot reconstruct causal order lifecycles."
+}

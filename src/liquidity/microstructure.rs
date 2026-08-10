@@ -750,29 +750,19 @@ impl DepthBehaviorWindowRow {
                 PriceBucketSide::Ask => 1,
             };
             let price_key = (row.price * 100_000_000.0).round() as i64;
-            let lifecycle = lifecycle_by_level
-                .entry((side_key, price_key))
-                .or_default();
+            let lifecycle = lifecycle_by_level.entry((side_key, price_key)).or_default();
 
             if row.cancel_qty_est > 0.0 {
-                let add_then_cancel_qty = row
-                    .cancel_qty_est
-                    .min(lifecycle.outstanding_added_qty);
+                let add_then_cancel_qty = row.cancel_qty_est.min(lifecycle.outstanding_added_qty);
                 lifecycle.outstanding_added_qty -= add_then_cancel_qty;
                 lifecycle.outstanding_cancelled_qty += row.cancel_qty_est;
                 match row.side {
-                    PriceBucketSide::Bid => {
-                        self.bid_add_then_cancel_qty += add_then_cancel_qty
-                    }
-                    PriceBucketSide::Ask => {
-                        self.ask_add_then_cancel_qty += add_then_cancel_qty
-                    }
+                    PriceBucketSide::Bid => self.bid_add_then_cancel_qty += add_then_cancel_qty,
+                    PriceBucketSide::Ask => self.ask_add_then_cancel_qty += add_then_cancel_qty,
                 }
             }
             if row.add_qty > 0.0 {
-                let cancel_then_refill_qty = row
-                    .add_qty
-                    .min(lifecycle.outstanding_cancelled_qty);
+                let cancel_then_refill_qty = row.add_qty.min(lifecycle.outstanding_cancelled_qty);
                 lifecycle.outstanding_cancelled_qty -= cancel_then_refill_qty;
                 lifecycle.outstanding_added_qty += row.add_qty;
                 match row.side {
