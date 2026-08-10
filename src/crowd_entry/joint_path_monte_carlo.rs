@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use crate::crowd_entry::{
     joint_path::{JointMarketFrameV1, JointPathBlockV1, JointPathFeatureSpecV1},
     joint_path_model::CrowdEntryJointPathArtifactV1,
+    path_monte_carlo::{
+        CrowdPathContextV1, CrowdPathCounts, CrowdPathEstimateV1, CrowdPathTracker,
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +86,8 @@ pub struct JointPathEstimateV1 {
     pub tie_paths: usize,
     pub raw_p_up: Option<f64>,
     pub raw_p_down: Option<f64>,
+    #[serde(default)]
+    pub crowd_path: Option<CrowdPathEstimateV1>,
     pub effective_neighbor_count: f64,
     pub unique_neighbor_count: usize,
     pub block_selection_counts: BTreeMap<String, usize>,
@@ -128,8 +133,18 @@ pub fn simulate_joint_paths(
     config: JointPathSimulationConfig,
     seed: u64,
 ) -> anyhow::Result<JointPathEstimateV1> {
+    simulate_joint_paths_with_path_context(artifact, state, config, seed, None)
+}
+
+pub fn simulate_joint_paths_with_path_context(
+    artifact: &CrowdEntryJointPathArtifactV1,
+    state: &JointMarketFrameV1,
+    config: JointPathSimulationConfig,
+    seed: u64,
+    path_context: Option<CrowdPathContextV1>,
+) -> anyhow::Result<JointPathEstimateV1> {
     let mut cache = JointPathNeighborCacheV1::default();
-    simulate_joint_paths_with_cache(artifact, state, config, seed, &mut cache)
+    simulate_joint_paths_internal(artifact, state, config, seed, &mut cache, path_context)
 }
 
 pub fn simulate_joint_paths_with_cache(
@@ -138,6 +153,17 @@ pub fn simulate_joint_paths_with_cache(
     config: JointPathSimulationConfig,
     seed: u64,
     cache: &mut JointPathNeighborCacheV1,
+) -> anyhow::Result<JointPathEstimateV1> {
+    simulate_joint_paths_internal(artifact, state, config, seed, cache, None)
+}
+
+fn simulate_joint_paths_internal(
+    artifact: &CrowdEntryJointPathArtifactV1,
+    state: &JointMarketFrameV1,
+    config: JointPathSimulationConfig,
+    seed: u64,
+    cache: &mut JointPathNeighborCacheV1,
+    path_context: Option<CrowdPathContextV1>,
 ) -> anyhow::Result<JointPathEstimateV1> {
     let started_at = Instant::now();
     config.validate()?;
@@ -182,12 +208,16 @@ pub fn simulate_joint_paths_with_cache(
     let mut down_paths = 0_usize;
     let mut tie_paths = 0_usize;
     let mut invalid_paths = 0_usize;
+    let mut crowd_path_counts = path_context.map(|_| CrowdPathCounts::default());
     let mut first_path_block_ids = Vec::new();
     let mut first_path_source_frame_indices = Vec::new();
     for path_index in 0..config.paths {
         let mut current_features = initial_features.clone();
         let mut transition_key: Option<usize> = None;
         let mut accumulated_log_return = 0.0;
+        let mut previous_path_price = state.mid_price;
+        let mut path_tracker =
+            path_context.map(|context| CrowdPathTracker::new_activated(context, state.mid_price));
         let mut completed_steps = 0_usize;
         let mut path_valid = true;
         while completed_steps < config.horizon_steps {
@@ -225,6 +255,11 @@ pub fn simulate_joint_paths_with_cache(
                     break;
                 }
                 accumulated_log_return += step.log_return_5s;
+                let current_path_price = state.mid_price * accumulated_log_return.exp();
+                if let Some(tracker) = &mut path_tracker {
+                    tracker.observe_step(previous_path_price, current_path_price, 0.0, 0.0);
+                }
+                previous_path_price = current_path_price;
                 current_features.clone_from(&step.next_state_features);
                 completed_steps += 1;
                 if path_index == 0 {
@@ -246,8 +281,27 @@ pub fn simulate_joint_paths_with_cache(
         } else {
             tie_paths += 1;
         }
+        if path_valid
+            && completed_steps == config.horizon_steps
+            && let (Some(tracker), Some(counts)) = (path_tracker, crowd_path_counts.as_mut())
+        {
+            let (outcome, trace) = tracker.finish(previous_path_price, state.mid_price, 0.0, 0.0);
+            counts.record_joint(
+                outcome,
+                trace.entry_zone_touched,
+                trace.primary_flow_activated,
+            );
+        }
     }
     let valid_paths = up_paths + down_paths + tie_paths;
+    let crowd_path = match (crowd_path_counts, path_context) {
+        (Some(counts), Some(context)) if valid_paths > 0 => Some(counts.into_estimate(
+            context.primary_direction,
+            context.entry_zone,
+            context.adverse_liquidity_zone,
+        )?),
+        _ => None,
+    };
     let unique_neighbor_count = selection_counts
         .values()
         .filter(|&&count| count > 0)
@@ -264,6 +318,7 @@ pub fn simulate_joint_paths_with_cache(
             tie_paths,
             raw_p_up: None,
             raw_p_down: None,
+            crowd_path,
             effective_neighbor_count: initial_effective_neighbors,
             unique_neighbor_count,
             block_selection_counts: selection_counts,
@@ -284,6 +339,7 @@ pub fn simulate_joint_paths_with_cache(
         tie_paths,
         raw_p_up: Some(raw_p_up),
         raw_p_down: Some(1.0 - raw_p_up),
+        crowd_path,
         effective_neighbor_count: initial_effective_neighbors,
         unique_neighbor_count,
         block_selection_counts: selection_counts,
@@ -500,6 +556,7 @@ fn empty_estimate(
         tie_paths: 0,
         raw_p_up: None,
         raw_p_down: None,
+        crowd_path: None,
         effective_neighbor_count,
         unique_neighbor_count: 0,
         block_selection_counts,

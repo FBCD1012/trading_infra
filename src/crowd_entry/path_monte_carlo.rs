@@ -135,6 +135,14 @@ impl CrowdPathTracker {
         }
     }
 
+    pub fn new_activated(context: CrowdPathContextV1, initial_price: f64) -> Self {
+        let mut tracker = Self::new(context, initial_price);
+        tracker.entry_zone_touched = true;
+        tracker.primary_flow_activated = true;
+        tracker.activation_price = Some(initial_price);
+        tracker
+    }
+
     pub fn observe_step(
         &mut self,
         previous_price: f64,

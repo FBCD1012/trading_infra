@@ -1,4 +1,5 @@
 use trading_system::crowd_entry::{
+    forecast::{ForecastDirection, ZoneBand},
     joint_path::{
         JOINT_FRAME_SCHEMA_VERSION, JOINT_PATH_PROTOCOL_VERSION, JointMarketFrameV1,
         JointPathBlockV1, JointPathFeatureSpecV1, JointPathStepV1,
@@ -10,7 +11,9 @@ use trading_system::crowd_entry::{
     joint_path_monte_carlo::{
         JointPathNeighborCacheV1, JointPathReadinessV1, JointPathSimulationConfig,
         simulate_joint_paths, simulate_joint_paths_with_cache,
+        simulate_joint_paths_with_path_context,
     },
+    path_monte_carlo::CrowdPathContextV1,
 };
 
 fn state(flow_decay_score: f64) -> JointMarketFrameV1 {
@@ -218,4 +221,88 @@ fn aligned_historical_regimes_move_terminal_probability_without_drift_term() {
     assert!(sell.raw_p_up.unwrap() < 0.05, "{sell:?}");
     assert!(buy.block_selection_counts["up-regime"] > buy.block_selection_counts["down-regime"]);
     assert!(sell.block_selection_counts["down-regime"] > sell.block_selection_counts["up-regime"]);
+}
+
+#[test]
+fn complete_price_paths_reconcile_terminal_direction_and_mechanism() {
+    let path_context = CrowdPathContextV1 {
+        primary_direction: ForecastDirection::Short,
+        entry_zone: ZoneBand::normalized(65_000.0, 5.0).unwrap(),
+        adverse_liquidity_zone: ZoneBand::normalized(65_100.0, 5.0).unwrap(),
+    };
+
+    let estimate = simulate_joint_paths_with_path_context(
+        &artifact(),
+        &state(1.0),
+        config(),
+        46,
+        Some(path_context),
+    )
+    .unwrap();
+    let repeated = simulate_joint_paths_with_path_context(
+        &artifact(),
+        &state(1.0),
+        config(),
+        46,
+        Some(path_context),
+    )
+    .unwrap();
+
+    let crowd_path = estimate.crowd_path.as_ref().unwrap();
+    let joint = crowd_path.joint_v2.as_ref().unwrap();
+    assert!((joint.joint_probability_sum() - 1.0).abs() < 1e-12);
+    assert_eq!(crowd_path.path_count, estimate.valid_paths);
+    assert!((joint.p_opposite - estimate.raw_p_up.unwrap()).abs() < 1e-12);
+    assert!(joint.p_opposite_sweep_no_reclaim > 0.95);
+    assert_eq!(estimate.crowd_path, repeated.crowd_path);
+}
+
+#[test]
+fn complete_price_path_records_later_sweep_reclaim() {
+    let mut artifact = artifact();
+    artifact.blocks = vec![JointPathBlockV1 {
+        block_id: "sweep-reclaim".to_owned(),
+        sequence_id: "history:sweep-reclaim".to_owned(),
+        anchor_features: vec![1.0],
+        steps: [0.002, -0.002, 0.001, 0.0]
+            .into_iter()
+            .enumerate()
+            .map(|(index, log_return_5s)| JointPathStepV1 {
+                source_frame_index: 30 + index as u64,
+                source_end_ts_ms: 1_799_999_000_000 + index as i64 * 5_000,
+                log_return_5s,
+                next_state_features: vec![1.0],
+            })
+            .collect(),
+    }];
+    let path_context = CrowdPathContextV1 {
+        primary_direction: ForecastDirection::Short,
+        entry_zone: ZoneBand::normalized(65_000.0, 5.0).unwrap(),
+        adverse_liquidity_zone: ZoneBand::normalized(65_100.0, 5.0).unwrap(),
+    };
+    let mut simulation = config();
+    simulation.horizon_steps = 4;
+    simulation.min_block_steps = 4;
+    simulation.max_block_steps = 4;
+    simulation.max_neighbors = 1;
+
+    let estimate = simulate_joint_paths_with_path_context(
+        &artifact,
+        &state(1.0),
+        simulation,
+        47,
+        Some(path_context),
+    )
+    .unwrap();
+
+    let joint = estimate
+        .crowd_path
+        .as_ref()
+        .unwrap()
+        .joint_v2
+        .as_ref()
+        .unwrap();
+    assert_eq!(joint.p_opposite_sweep_reclaim, 1.0);
+    assert_eq!(joint.p_opposite_sweep_no_reclaim, 0.0);
+    assert_eq!(estimate.raw_p_up, Some(1.0));
 }

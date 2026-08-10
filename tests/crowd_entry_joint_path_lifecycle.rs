@@ -209,6 +209,7 @@ fn estimate(p_up: f64, seed: u64) -> JointPathEstimateV1 {
         tie_paths: 0,
         raw_p_up: Some(p_up),
         raw_p_down: Some(1.0 - p_up),
+        crowd_path: None,
         effective_neighbor_count: 20.0,
         unique_neighbor_count: 32,
         block_selection_counts: Default::default(),
