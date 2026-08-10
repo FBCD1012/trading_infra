@@ -161,6 +161,7 @@ impl CrowdPathTracker {
             return;
         }
 
+        let adverse_was_touched = self.adverse_liquidity_touched;
         if segment_crosses_zone(
             previous_price,
             current_price,
@@ -168,8 +169,9 @@ impl CrowdPathTracker {
         ) {
             self.adverse_liquidity_touched = true;
         }
-        if self.adverse_liquidity_touched
-            && segment_crosses_zone(previous_price, current_price, self.context.entry_zone)
+        if adverse_was_touched
+            && !self.reclaimed_entry_zone
+            && reclaim_endpoint(&self.context, current_price)
         {
             self.reclaimed_entry_zone = true;
         }
@@ -813,6 +815,13 @@ fn point_in_zone(price: f64, zone: ZoneBand) -> bool {
     price.is_finite() && price >= zone.lower && price <= zone.upper
 }
 
+fn reclaim_endpoint(context: &CrowdPathContextV1, price: f64) -> bool {
+    match context.primary_direction {
+        ForecastDirection::Long => price >= context.entry_zone.lower,
+        ForecastDirection::Short => price <= context.entry_zone.upper,
+    }
+}
+
 fn segment_crosses_zone(previous_price: f64, current_price: f64, zone: ZoneBand) -> bool {
     if !previous_price.is_finite() || !current_price.is_finite() {
         return false;
@@ -863,6 +872,7 @@ mod tests {
 
     use super::{
         CrowdPathAdvice, CrowdPathContextV1, CrowdPathCounts, CrowdPathEstimateV1,
+        CrowdPathTracker,
         CrowdPathOutcome, CrowdPathTrace, PathClassificationContext, PathMechanism,
         SettlementRelation, classify_path, classify_path_joint, select_path_advice,
     };
@@ -976,6 +986,69 @@ mod tests {
         assert_eq!(
             classify_path(&context(ForecastDirection::Short), &trace),
             CrowdPathOutcome::Follow
+        );
+    }
+
+    #[test]
+    fn first_adverse_touch_does_not_reclaim_on_the_same_step() {
+        let context = CrowdPathContextV1 {
+            primary_direction: ForecastDirection::Short,
+            entry_zone: ZoneBand::normalized(100.0, 10.0).unwrap(),
+            adverse_liquidity_zone: ZoneBand::normalized(101.0, 10.0).unwrap(),
+        };
+        let mut tracker = CrowdPathTracker::new(context, 100.0);
+        tracker.observe_step(100.0, 100.0, 0.0, 10.0);
+        tracker.observe_step(100.0, 101.0, 0.0, 10.0);
+
+        let (outcome, trace) = tracker.finish(101.0, 100.0, 0.0, 0.0);
+
+        assert!(trace.adverse_liquidity_touched);
+        assert!(!trace.reclaimed_entry_zone);
+        assert_eq!(
+            outcome.path_mechanism,
+            PathMechanism::LiquiditySweepNoReclaim
+        );
+    }
+
+    #[test]
+    fn later_return_marks_short_sweep_reclaim() {
+        let context = CrowdPathContextV1 {
+            primary_direction: ForecastDirection::Short,
+            entry_zone: ZoneBand::normalized(100.0, 10.0).unwrap(),
+            adverse_liquidity_zone: ZoneBand::normalized(101.0, 10.0).unwrap(),
+        };
+        let mut tracker = CrowdPathTracker::new(context, 100.0);
+        tracker.observe_step(100.0, 100.0, 0.0, 10.0);
+        tracker.observe_step(100.0, 101.0, 0.0, 10.0);
+        tracker.observe_step(101.0, 100.0, 0.0, 10.0);
+
+        let (outcome, trace) = tracker.finish(100.5, 100.0, 0.0, 0.0);
+
+        assert!(trace.reclaimed_entry_zone);
+        assert_eq!(
+            outcome.path_mechanism,
+            PathMechanism::LiquiditySweepReclaim
+        );
+    }
+
+    #[test]
+    fn later_return_marks_long_sweep_reclaim() {
+        let context = CrowdPathContextV1 {
+            primary_direction: ForecastDirection::Long,
+            entry_zone: ZoneBand::normalized(100.0, 10.0).unwrap(),
+            adverse_liquidity_zone: ZoneBand::normalized(99.0, 10.0).unwrap(),
+        };
+        let mut tracker = CrowdPathTracker::new(context, 100.0);
+        tracker.observe_step(100.0, 100.0, 10.0, 0.0);
+        tracker.observe_step(100.0, 99.0, 10.0, 0.0);
+        tracker.observe_step(99.0, 100.0, 10.0, 0.0);
+
+        let (outcome, trace) = tracker.finish(99.5, 100.0, 0.0, 0.0);
+
+        assert!(trace.reclaimed_entry_zone);
+        assert_eq!(
+            outcome.path_mechanism,
+            PathMechanism::LiquiditySweepReclaim
         );
     }
 
