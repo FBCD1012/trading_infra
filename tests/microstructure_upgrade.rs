@@ -25,6 +25,14 @@ fn depth_behavior_snapshot_preserves_cancellation_and_rapid_execution_facts() {
         execute_qty_est: 2.0,
         max_churn_score: 0.4,
         max_vacuum_score: 0.4,
+        bid_add_then_cancel_qty: 4.0,
+        ask_add_then_cancel_qty: 0.0,
+        bid_cancel_then_refill_qty: 0.0,
+        ask_cancel_then_refill_qty: 0.0,
+        bid_add_then_cancel_share: 0.4,
+        ask_add_then_cancel_share: 0.0,
+        bid_cancel_then_refill_share: 0.0,
+        ask_cancel_then_refill_share: 0.0,
     });
 
     assert_eq!(behavior.cancel_qty_est, 4.0);
@@ -470,6 +478,166 @@ fn depth_behavior_window_accumulator_emits_compact_behavior_rows() {
     assert_eq!(emitted[0].ask_refill_count, 1);
     assert_eq!(emitted[0].cancel_qty_est, 4.0);
     assert_eq!(emitted[0].add_qty, 1.5);
+}
+
+fn lifecycle_row(
+    ts_ms: i64,
+    side: PriceBucketSide,
+    price: f64,
+    add_qty: f64,
+    cancel_qty_est: f64,
+    execute_qty_est: f64,
+) -> DepthDeltaTapeRow {
+    DepthDeltaTapeRow {
+        schema_version: "depth.v3".to_string(),
+        observation_id: format!("lifecycle:{ts_ms}:{price}"),
+        symbol: "BTCUSDT".to_string(),
+        ts_ms,
+        exchange_event_time_ms: Some(ts_ms),
+        transaction_time_ms: Some(ts_ms),
+        received_time_ms: ts_ms,
+        first_update_id: 1,
+        final_update_id: 1,
+        previous_final_update_id: None,
+        side,
+        price,
+        old_qty: cancel_qty_est + execute_qty_est,
+        new_qty: add_qty,
+        add_qty,
+        cancel_qty_est,
+        execute_qty_est,
+        cancel_rate: cancel_qty_est,
+        add_rate: add_qty,
+        churn_score: 0.0,
+        vacuum_score: 0.0,
+        behavior: if add_qty > 0.0 {
+            "Refill".to_string()
+        } else if execute_qty_est > 0.0 {
+            "Execute".to_string()
+        } else {
+            match side {
+                PriceBucketSide::Bid => "BidPulling".to_string(),
+                PriceBucketSide::Ask => "AskPulling".to_string(),
+            }
+        },
+    }
+}
+
+#[test]
+fn depth_lifecycle_tracks_add_then_cancel_only_at_same_side_and_price() {
+    let base = 1_700_000_000_000;
+    let mut accumulator = DepthBehaviorWindowAccumulator::new(vec![5]);
+
+    accumulator.observe(
+        base,
+        &[lifecycle_row(
+            base,
+            PriceBucketSide::Bid,
+            100.0,
+            10.0,
+            0.0,
+            0.0,
+        )],
+    );
+    accumulator.observe(
+        base + 1_000,
+        &[
+            lifecycle_row(
+                base + 1_000,
+                PriceBucketSide::Bid,
+                100.0,
+                0.0,
+                6.0,
+                0.0,
+            ),
+            lifecycle_row(
+                base + 1_000,
+                PriceBucketSide::Ask,
+                100.0,
+                0.0,
+                4.0,
+                0.0,
+            ),
+        ],
+    );
+    let emitted = accumulator.observe(base + 5_000, &[]);
+
+    assert_eq!(emitted[0].bid_add_then_cancel_qty, 6.0);
+    assert_eq!(emitted[0].ask_add_then_cancel_qty, 0.0);
+    assert!((emitted[0].bid_add_then_cancel_share - 0.375).abs() < 1e-12);
+}
+
+#[test]
+fn depth_lifecycle_tracks_cancel_then_refill_without_crossing_sides() {
+    let base = 1_700_000_000_000;
+    let mut accumulator = DepthBehaviorWindowAccumulator::new(vec![5]);
+
+    accumulator.observe(
+        base,
+        &[lifecycle_row(
+            base,
+            PriceBucketSide::Ask,
+            101.0,
+            0.0,
+            4.0,
+            0.0,
+        )],
+    );
+    accumulator.observe(
+        base + 1_000,
+        &[
+            lifecycle_row(
+                base + 1_000,
+                PriceBucketSide::Ask,
+                101.0,
+                3.0,
+                0.0,
+                0.0,
+            ),
+            lifecycle_row(
+                base + 1_000,
+                PriceBucketSide::Bid,
+                101.0,
+                3.0,
+                0.0,
+                0.0,
+            ),
+        ],
+    );
+    let emitted = accumulator.observe(base + 5_000, &[]);
+
+    assert_eq!(emitted[0].ask_cancel_then_refill_qty, 3.0);
+    assert_eq!(emitted[0].bid_cancel_then_refill_qty, 0.0);
+    assert!((emitted[0].ask_cancel_then_refill_share - 3.0 / 7.0).abs() < 1e-12);
+}
+
+#[test]
+fn depth_lifecycle_tiny_level_is_quantity_weighted_not_boolean_saturated() {
+    let base = 1_700_000_000_000;
+    let mut accumulator = DepthBehaviorWindowAccumulator::new(vec![5]);
+
+    accumulator.observe(
+        base,
+        &[
+            lifecycle_row(base, PriceBucketSide::Ask, 101.0, 1.0, 0.0, 0.0),
+            lifecycle_row(base, PriceBucketSide::Ask, 102.0, 0.0, 0.0, 100.0),
+        ],
+    );
+    accumulator.observe(
+        base + 1_000,
+        &[lifecycle_row(
+            base + 1_000,
+            PriceBucketSide::Ask,
+            101.0,
+            0.0,
+            1.0,
+            0.0,
+        )],
+    );
+    let emitted = accumulator.observe(base + 5_000, &[]);
+
+    assert_eq!(emitted[0].ask_add_then_cancel_qty, 1.0);
+    assert!(emitted[0].ask_add_then_cancel_share < 0.01);
 }
 
 fn flow_window(

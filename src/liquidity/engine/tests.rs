@@ -245,6 +245,14 @@ fn api_snapshot_exposes_optional_depth_behavior_summary() {
         execute_qty_est: 2.0,
         max_churn_score: 0.4,
         max_vacuum_score: 0.4,
+        bid_add_then_cancel_qty: 4.0,
+        ask_add_then_cancel_qty: 0.0,
+        bid_cancel_then_refill_qty: 0.0,
+        ask_cancel_then_refill_qty: 0.0,
+        bid_add_then_cancel_share: 0.4,
+        ask_add_then_cancel_share: 0.0,
+        bid_cancel_then_refill_share: 0.0,
+        ask_cancel_then_refill_share: 0.0,
     });
     engine.depth_behavior = Some(behavior.clone());
 
