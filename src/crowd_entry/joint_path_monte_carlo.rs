@@ -416,6 +416,50 @@ fn frame_feature(state: &JointMarketFrameV1, name: &str) -> anyhow::Result<f64> 
         "realized_volatility" => Some(state.realized_volatility),
         "jump_score" => Some(state.jump_score),
         "data_quality" => Some(state.data_quality),
+        "bid_pulling_share" => state
+            .depth_behavior
+            .as_ref()
+            .map(|value| value.bid_pulling_share),
+        "ask_pulling_share" => state
+            .depth_behavior
+            .as_ref()
+            .map(|value| value.ask_pulling_share),
+        "bid_refill_share" => state
+            .depth_behavior
+            .as_ref()
+            .map(|value| value.bid_refill_share),
+        "ask_refill_share" => state
+            .depth_behavior
+            .as_ref()
+            .map(|value| value.ask_refill_share),
+        "cancel_to_execute_log_ratio" => state
+            .depth_behavior
+            .as_ref()
+            .map(|value| value.cancel_to_execute_log_ratio),
+        "add_to_cancel_log_ratio" => state
+            .depth_behavior
+            .as_ref()
+            .map(|value| value.add_to_cancel_log_ratio),
+        "execution_share" => state
+            .depth_behavior
+            .as_ref()
+            .map(|value| value.execution_share),
+        "max_churn_score" => state
+            .depth_behavior
+            .as_ref()
+            .map(|value| value.max_churn_score),
+        "max_vacuum_score" => state
+            .depth_behavior
+            .as_ref()
+            .map(|value| value.max_vacuum_score),
+        "rapid_execution" => state
+            .depth_behavior
+            .as_ref()
+            .map(|value| f64::from(value.rapid_execution)),
+        "suspected_spoof_liquidity" => state
+            .depth_behavior
+            .as_ref()
+            .map(|value| f64::from(value.suspected_spoof_liquidity)),
         "open_interest" => state.open_interest,
         "open_interest_change" => state.open_interest_change,
         "liquidation_buy_qty" => state.liquidation_buy_qty,

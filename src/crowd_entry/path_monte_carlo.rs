@@ -872,9 +872,8 @@ mod tests {
 
     use super::{
         CrowdPathAdvice, CrowdPathContextV1, CrowdPathCounts, CrowdPathEstimateV1,
-        CrowdPathTracker,
-        CrowdPathOutcome, CrowdPathTrace, PathClassificationContext, PathMechanism,
-        SettlementRelation, classify_path, classify_path_joint, select_path_advice,
+        CrowdPathOutcome, CrowdPathTrace, CrowdPathTracker, PathClassificationContext,
+        PathMechanism, SettlementRelation, classify_path, classify_path_joint, select_path_advice,
     };
 
     fn context(direction: ForecastDirection) -> PathClassificationContext {
@@ -1025,10 +1024,7 @@ mod tests {
         let (outcome, trace) = tracker.finish(100.5, 100.0, 0.0, 0.0);
 
         assert!(trace.reclaimed_entry_zone);
-        assert_eq!(
-            outcome.path_mechanism,
-            PathMechanism::LiquiditySweepReclaim
-        );
+        assert_eq!(outcome.path_mechanism, PathMechanism::LiquiditySweepReclaim);
     }
 
     #[test]
@@ -1046,10 +1042,7 @@ mod tests {
         let (outcome, trace) = tracker.finish(99.5, 100.0, 0.0, 0.0);
 
         assert!(trace.reclaimed_entry_zone);
-        assert_eq!(
-            outcome.path_mechanism,
-            PathMechanism::LiquiditySweepReclaim
-        );
+        assert_eq!(outcome.path_mechanism, PathMechanism::LiquiditySweepReclaim);
     }
 
     #[test]

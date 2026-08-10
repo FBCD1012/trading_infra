@@ -19,6 +19,7 @@ use trading_system::{
             LiquidityMap, LiquidityStatus, MonitorSnapshot, MultiWindowFlowState, OrderBookStatus,
             OrderBookSummary, PriceVolumeRelation, TradeFlowSummary, TradeWindowFlow,
         },
+        microstructure::DepthBehaviorSnapshotV1,
         service::{
             HighSignalDisplayMode, LiquidityApiSnapshotV1, LiquidityLatencySnapshot,
             LiquiditySnapshotPayloadV1, MarketClockSnapshot,
@@ -32,6 +33,7 @@ fn limits() -> JointPathInputLimitsV1 {
         max_snapshot_age_ms: 2_000,
         max_orderbook_age_ms: 1_000,
         max_trade_age_ms: 2_000,
+        max_depth_behavior_age_ms: 5_000,
     }
 }
 
@@ -62,8 +64,11 @@ fn live_and_historical_adapters_produce_same_feature_order() {
         panic!("second contiguous observation should produce a frame");
     };
 
-    assert_eq!(frame.schema_version, "crowd_entry_joint_frame.v1");
+    assert_eq!(frame.schema_version, "crowd_entry_joint_frame.v2");
     assert_eq!(frame.end_ts_ms, at_ms + 5_000);
+    assert!(frame.depth_behavior.is_some());
+    assert!(LIVE_JOINT_PATH_FEATURE_NAMES_V1.contains(&"cancel_to_execute_log_ratio"));
+    assert!(LIVE_JOINT_PATH_FEATURE_NAMES_V1.contains(&"suspected_spoof_liquidity"));
 }
 
 #[test]
@@ -142,7 +147,53 @@ fn recorder_writes_exactly_one_completed_frame_per_five_second_slot() {
     let contents = fs::read_to_string(&path).unwrap();
     assert_eq!(contents.lines().count(), 2);
     assert!(contents.starts_with("schema_version,sequence_id,frame_index,end_ts_ms,"));
+    assert!(
+        contents
+            .lines()
+            .next()
+            .unwrap()
+            .contains("cancel_to_execute_log_ratio")
+    );
+    assert!(
+        contents
+            .lines()
+            .next()
+            .unwrap()
+            .contains("suspected_spoof_liquidity")
+    );
+    assert!(contents.lines().nth(1).unwrap().ends_with(",true,true"));
     fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn missing_or_future_depth_behavior_returns_not_ready() {
+    let at_ms = 1_800_000_000_000;
+    let mut missing_adapter = JointPathLiveAdapterV1::new("missing-depth").unwrap();
+    let mut missing = snapshot(at_ms, 100_000.0);
+    missing.snapshot.depth_behavior = None;
+    let missing_status = missing_adapter
+        .observe(&missing, &reservoir(at_ms, 100_000.0), at_ms, limits())
+        .unwrap();
+    assert!(matches!(
+        missing_status,
+        JointPathLiveFrameStatusV1::NotReady { .. }
+    ));
+
+    let mut future_adapter = JointPathLiveAdapterV1::new("future-depth").unwrap();
+    let mut future = snapshot(at_ms, 100_000.0);
+    future
+        .snapshot
+        .depth_behavior
+        .as_mut()
+        .unwrap()
+        .observed_at_ms = at_ms + 1;
+    let future_status = future_adapter
+        .observe(&future, &reservoir(at_ms, 100_000.0), at_ms, limits())
+        .unwrap();
+    assert!(matches!(
+        future_status,
+        JointPathLiveFrameStatusV1::NotReady { .. }
+    ));
 }
 
 #[test]
@@ -341,7 +392,24 @@ fn snapshot(at_ms: i64, price: f64) -> LiquidityApiSnapshotV1 {
                 emitted_at: now,
             },
             recent_agg_trades: Vec::new(),
-            depth_behavior: None,
+            depth_behavior: Some(DepthBehaviorSnapshotV1 {
+                observed_at_ms: at_ms,
+                source_window_start_ms: at_ms - 1_000,
+                source_window_secs: 1,
+                row_count: 20,
+                bid_pulling_count: 6,
+                ask_pulling_count: 2,
+                bid_refill_count: 3,
+                ask_refill_count: 1,
+                execute_count: 4,
+                cancel_qty_est: 12.0,
+                add_qty: 8.0,
+                execute_qty_est: 4.0,
+                max_churn_score: 0.6,
+                max_vacuum_score: 0.4,
+                rapid_execution: true,
+                suspected_spoof_liquidity: true,
+            }),
             open_interest: Default::default(),
             signal_age_ms: Some(0),
             is_execution_grade: true,

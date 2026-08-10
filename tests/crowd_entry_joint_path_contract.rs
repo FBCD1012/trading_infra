@@ -1,7 +1,7 @@
 use trading_system::crowd_entry::{
     joint_path::{
-        JOINT_FRAME_SCHEMA_VERSION, JOINT_PATH_PROTOCOL_VERSION, JointMarketFrameV1,
-        JointPathBlockV1, JointPathFeatureSpecV1, JointPathStepV1,
+        JOINT_FRAME_SCHEMA_VERSION, JOINT_PATH_PROTOCOL_VERSION, JointDepthBehaviorStateV1,
+        JointMarketFrameV1, JointPathBlockV1, JointPathFeatureSpecV1, JointPathStepV1,
     },
     joint_path_model::{
         CrowdEntryJointPathArtifactV1, JOINT_PATH_ARTIFACT_VERSION, JointPathCalibrationMethodV1,
@@ -37,6 +37,7 @@ fn valid_frame() -> JointMarketFrameV1 {
         realized_volatility: 0.0012,
         jump_score: 0.4,
         data_quality: 0.98,
+        depth_behavior: None,
         open_interest: None,
         open_interest_change: None,
         liquidation_buy_qty: None,
@@ -114,6 +115,30 @@ fn joint_frame_accepts_signed_flow_decay_score_from_v4_history() {
     frame.flow_decay_score = -0.4;
 
     frame.validate().unwrap();
+}
+
+#[test]
+fn joint_frame_rejects_future_depth_behavior() {
+    let mut frame = valid_frame();
+    frame.depth_behavior = Some(JointDepthBehaviorStateV1 {
+        observed_at_ms: frame.end_ts_ms + 1,
+        source_window_secs: 1,
+        bid_pulling_share: 0.3,
+        ask_pulling_share: 0.1,
+        bid_refill_share: 0.2,
+        ask_refill_share: 0.1,
+        cancel_to_execute_log_ratio: 0.4,
+        add_to_cancel_log_ratio: -0.2,
+        execution_share: 0.2,
+        max_churn_score: 0.6,
+        max_vacuum_score: 0.4,
+        rapid_execution: true,
+        suspected_spoof_liquidity: true,
+    });
+
+    let error = frame.validate().unwrap_err();
+
+    assert!(error.to_string().contains("after frame cutoff"));
 }
 
 #[test]

@@ -4,7 +4,8 @@ pub(super) fn append_microstructure_sample_csv(
     path: &Path,
     row: &MicrostructureSampleRow,
 ) -> anyhow::Result<()> {
-    const HEADER: &str = "schema_version,feature_version,run_id,observation_id,event_cluster_id,sample_id,cycle_id,cycle_start_time,cycle_end_time,sample_time,sample_type,price,price_source,data_confidence,execution_grade,cvd_trend,cvd_delta_10s,cvd_delta_60s,flow_state,flow_decay_score,price_change_10s_bps,price_change_30s_bps,price_change_60s_bps,price_change_180s_bps,price_change_300s_bps,price_change_600s_bps,depth_pressure,exchange_event_time_ms,transaction_time_ms,received_time_ms,engine_processed_time_ms,emitted_time_ms,depth_update_id,depth_age_ms,agg_trade_age_ms,book_ticker_age_ms,missing_feeds,missing_reason,max_latency_ms,orderbook_age_ms,vp_10m_poc,vp_10m_position,vp_10m_delta,research_action,research_direction,research_reason,event_tags";
+    const HEADER: &str = "schema_version,feature_version,run_id,observation_id,event_cluster_id,sample_id,cycle_id,cycle_start_time,cycle_end_time,sample_time,sample_type,price,price_source,data_confidence,execution_grade,cvd_trend,cvd_delta_10s,cvd_delta_60s,flow_state,flow_decay_score,price_change_10s_bps,price_change_30s_bps,price_change_60s_bps,price_change_180s_bps,price_change_300s_bps,price_change_600s_bps,depth_pressure,exchange_event_time_ms,transaction_time_ms,received_time_ms,engine_processed_time_ms,emitted_time_ms,depth_update_id,depth_age_ms,agg_trade_age_ms,book_ticker_age_ms,missing_feeds,missing_reason,max_latency_ms,orderbook_age_ms,vp_10m_poc,vp_10m_position,vp_10m_delta,research_action,research_direction,research_reason,event_tags,depth_behavior_observed_at_ms,depth_behavior_window_secs,depth_behavior_row_count,bid_pulling_count,ask_pulling_count,bid_refill_count,ask_refill_count,execute_count,cancel_qty_est,add_qty,execute_qty_est,max_churn_score,max_vacuum_score,rapid_execution,suspected_spoof_liquidity";
+    let depth = row.depth_behavior.as_ref();
     let fields = vec![
         row.schema_version.clone(),
         row.feature_version.clone(),
@@ -55,6 +56,51 @@ pub(super) fn append_microstructure_sample_csv(
         row.research_direction.clone(),
         row.research_reason.clone(),
         row.event_tags.clone(),
+        depth
+            .map(|value| value.observed_at_ms.to_string())
+            .unwrap_or_default(),
+        depth
+            .map(|value| value.source_window_secs.to_string())
+            .unwrap_or_default(),
+        depth
+            .map(|value| value.row_count.to_string())
+            .unwrap_or_default(),
+        depth
+            .map(|value| value.bid_pulling_count.to_string())
+            .unwrap_or_default(),
+        depth
+            .map(|value| value.ask_pulling_count.to_string())
+            .unwrap_or_default(),
+        depth
+            .map(|value| value.bid_refill_count.to_string())
+            .unwrap_or_default(),
+        depth
+            .map(|value| value.ask_refill_count.to_string())
+            .unwrap_or_default(),
+        depth
+            .map(|value| value.execute_count.to_string())
+            .unwrap_or_default(),
+        depth
+            .map(|value| value.cancel_qty_est.to_string())
+            .unwrap_or_default(),
+        depth
+            .map(|value| value.add_qty.to_string())
+            .unwrap_or_default(),
+        depth
+            .map(|value| value.execute_qty_est.to_string())
+            .unwrap_or_default(),
+        depth
+            .map(|value| value.max_churn_score.to_string())
+            .unwrap_or_default(),
+        depth
+            .map(|value| value.max_vacuum_score.to_string())
+            .unwrap_or_default(),
+        depth
+            .map(|value| value.rapid_execution.to_string())
+            .unwrap_or_default(),
+        depth
+            .map(|value| value.suspected_spoof_liquidity.to_string())
+            .unwrap_or_default(),
     ];
     append_csv_row(
         path,

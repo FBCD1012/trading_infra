@@ -9,7 +9,9 @@ use anyhow::{Context, ensure};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::crowd_entry::joint_path::{JOINT_FRAME_SCHEMA_VERSION, JointMarketFrameV1};
+use crate::crowd_entry::joint_path::{
+    JOINT_FRAME_SCHEMA_VERSION, JointDepthBehaviorStateV1, JointMarketFrameV1,
+};
 
 const TARGET_HORIZON_SECS: u64 = 600;
 const FRAME_SLOT_MS: i64 = 5_000;
@@ -29,6 +31,17 @@ pub const HISTORICAL_JOINT_PATH_FEATURE_NAMES_V1: &[&str] = &[
     "realized_volatility",
     "jump_score",
     "data_quality",
+    "bid_pulling_share",
+    "ask_pulling_share",
+    "bid_refill_share",
+    "ask_refill_share",
+    "cancel_to_execute_log_ratio",
+    "add_to_cancel_log_ratio",
+    "execution_share",
+    "max_churn_score",
+    "max_vacuum_score",
+    "rapid_execution",
+    "suspected_spoof_liquidity",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +83,7 @@ pub struct JointFrameDatasetSummaryV1 {
     pub non_periodic_state_rows: usize,
     pub duplicate_state_rows: usize,
     pub invalid_quality_state_rows: usize,
+    pub missing_depth_behavior_rows: usize,
     pub broken_sequences: usize,
     pub missing_target_rows: usize,
     pub late_target_rows: usize,
@@ -101,11 +115,13 @@ struct StateRow {
     depth_pressure: String,
     orderbook_age_ms: i64,
     missing_feeds: String,
+    depth_behavior: JointDepthBehaviorStateV1,
 }
 
 enum ParsedStateRow {
     Periodic(StateRow),
     NonPeriodic,
+    MissingDepthBehavior,
     Invalid,
 }
 
@@ -253,6 +269,7 @@ fn frame_from_rows(
         realized_volatility,
         jump_score,
         data_quality: data_quality_score(&state.data_confidence, state.execution_grade),
+        depth_behavior: Some(state.depth_behavior.clone()),
         open_interest: None,
         open_interest_change: None,
         liquidation_buy_qty: None,
@@ -276,6 +293,7 @@ fn load_states(
         match row {
             ParsedStateRow::Periodic(state) => states.push(state),
             ParsedStateRow::NonPeriodic => summary.non_periodic_state_rows += 1,
+            ParsedStateRow::MissingDepthBehavior => summary.missing_depth_behavior_rows += 1,
             ParsedStateRow::Invalid => summary.invalid_quality_state_rows += 1,
         }
     }
@@ -348,7 +366,43 @@ fn parse_state_row(
     if !sample_type.eq_ignore_ascii_case("periodic") {
         return Ok(ParsedStateRow::NonPeriodic);
     }
+    const DEPTH_FIELDS: &[&str] = &[
+        "depth_behavior_observed_at_ms",
+        "depth_behavior_window_secs",
+        "depth_behavior_row_count",
+        "bid_pulling_count",
+        "ask_pulling_count",
+        "bid_refill_count",
+        "ask_refill_count",
+        "execute_count",
+        "cancel_qty_est",
+        "add_qty",
+        "execute_qty_est",
+        "max_churn_score",
+        "max_vacuum_score",
+        "rapid_execution",
+        "suspected_spoof_liquidity",
+    ];
+    if DEPTH_FIELDS.iter().any(|name| !indexes.contains_key(*name)) {
+        return Ok(ParsedStateRow::MissingDepthBehavior);
+    }
     let parsed = (|| -> anyhow::Result<StateRow> {
+        let row_count = field("depth_behavior_row_count")?.parse::<usize>()?;
+        ensure!(row_count > 0, "depth behavior row count is zero");
+        let rows = row_count as f64;
+        let share = |name: &str| -> anyhow::Result<f64> {
+            let count = field(name)?.parse::<usize>()?;
+            Ok((count as f64 / rows).clamp(0.0, 1.0))
+        };
+        let cancel_qty = field("cancel_qty_est")?.parse::<f64>()?;
+        let add_qty = field("add_qty")?.parse::<f64>()?;
+        let execute_qty = field("execute_qty_est")?.parse::<f64>()?;
+        ensure!(
+            [cancel_qty, add_qty, execute_qty]
+                .into_iter()
+                .all(|value| value.is_finite() && value >= 0.0),
+            "depth behavior quantities are invalid"
+        );
         Ok(StateRow {
             run_id: field("run_id")?.to_owned(),
             observation_id: field("observation_id")?.to_owned(),
@@ -367,6 +421,21 @@ fn parse_state_row(
             depth_pressure: field("depth_pressure")?.to_owned(),
             orderbook_age_ms: field("orderbook_age_ms")?.parse()?,
             missing_feeds: field("missing_feeds")?.to_owned(),
+            depth_behavior: JointDepthBehaviorStateV1 {
+                observed_at_ms: field("depth_behavior_observed_at_ms")?.parse()?,
+                source_window_secs: field("depth_behavior_window_secs")?.parse()?,
+                bid_pulling_share: share("bid_pulling_count")?,
+                ask_pulling_share: share("ask_pulling_count")?,
+                bid_refill_share: share("bid_refill_count")?,
+                ask_refill_share: share("ask_refill_count")?,
+                cancel_to_execute_log_ratio: ((cancel_qty + 1.0) / (execute_qty + 1.0)).ln(),
+                add_to_cancel_log_ratio: ((add_qty + 1.0) / (cancel_qty + 1.0)).ln(),
+                execution_share: share("execute_count")?,
+                max_churn_score: field("max_churn_score")?.parse()?,
+                max_vacuum_score: field("max_vacuum_score")?.parse()?,
+                rapid_execution: parse_bool(field("rapid_execution")?),
+                suspected_spoof_liquidity: parse_bool(field("suspected_spoof_liquidity")?),
+            },
         })
     })();
     Ok(match parsed {

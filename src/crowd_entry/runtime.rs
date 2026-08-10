@@ -828,6 +828,7 @@ impl RuntimeState {
                 max_snapshot_age_ms: self.config.crowd_entry_forecast.max_snapshot_age_ms,
                 max_orderbook_age_ms: self.config.liquidity.max_orderbook_age_ms,
                 max_trade_age_ms: self.config.liquidity.max_signal_latency_ms,
+                max_depth_behavior_age_ms: self.config.liquidity.max_signal_latency_ms,
             },
         )? {
             JointPathLiveFrameStatusV1::Ready(frame) => {

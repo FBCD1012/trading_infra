@@ -9,7 +9,7 @@ use trading_system::research::crowd_entry_joint_path::dataset::{
     JointFrameOutcomeV1, build_joint_frame_dataset,
 };
 
-const STATE_HEADER: &str = "run_id,observation_id,event_cluster_id,sample_time,sample_type,price,data_confidence,execution_grade,cvd_trend,cvd_delta_10s,cvd_delta_60s,flow_state,flow_decay_score,price_change_10s_bps,price_change_30s_bps,price_change_60s_bps,depth_pressure,orderbook_age_ms,missing_feeds";
+const STATE_HEADER: &str = "run_id,observation_id,event_cluster_id,sample_time,sample_type,price,data_confidence,execution_grade,cvd_trend,cvd_delta_10s,cvd_delta_60s,flow_state,flow_decay_score,price_change_10s_bps,price_change_30s_bps,price_change_60s_bps,depth_pressure,orderbook_age_ms,missing_feeds,depth_behavior_observed_at_ms,depth_behavior_window_secs,depth_behavior_row_count,bid_pulling_count,ask_pulling_count,bid_refill_count,ask_refill_count,execute_count,cancel_qty_est,add_qty,execute_qty_est,max_churn_score,max_vacuum_score,rapid_execution,suspected_spoof_liquidity";
 const MARKOUT_HEADER: &str = "observation_id,target_markout_time,horizon_sec,future_price,raw_markout_bps,volatility_60s_bps,markout_lag_ms,sample_type";
 static FIXTURE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -47,7 +47,7 @@ impl Drop for FixtureDir {
 
 fn state_row(observation_id: &str, sample_time: &str, sample_type: &str, price: f64) -> String {
     format!(
-        "run-1,{observation_id},cluster-{observation_id},{sample_time},{sample_type},{price:.2},High,true,Up,1.0,4.0,AbsorbedFlow,0.40,0.5,1.0,1.5,BuyStrengthening,75,"
+        "run-1,{observation_id},cluster-{observation_id},{sample_time},{sample_type},{price:.2},High,true,Up,1.0,4.0,AbsorbedFlow,0.40,0.5,1.0,1.5,BuyStrengthening,75,,1786320005000,1,20,6,2,3,1,4,12.0,8.0,4.0,0.6,0.4,true,true"
     )
 }
 
@@ -174,6 +174,10 @@ fn unavailable_historical_quantities_remain_missing_instead_of_zero() {
     assert_eq!(sample.frame.spread_bps, None);
     assert_eq!(sample.frame.open_interest, None);
     assert_eq!(sample.frame.liquidation_buy_qty, None);
+    let depth = sample.frame.depth_behavior.as_ref().unwrap();
+    assert!((depth.bid_pulling_share - 0.3).abs() < 1e-12);
+    assert!(depth.rapid_execution);
+    assert!(depth.suspected_spoof_liquidity);
     assert_eq!(sample.frame.flow_state, "AbsorbedFlow");
     assert_eq!(sample.feature_cutoff_ms(), sample.frame.end_ts_ms);
 }
@@ -197,7 +201,7 @@ fn missing_sample_time_volatility_is_excluded_without_aborting_dataset() {
 }
 
 #[test]
-fn reads_repository_v4_files_when_available() {
+fn repository_v4_files_are_rejected_without_depth_behavior() {
     let Some(states) = repository_log("microstructure_state_samples_v4.csv") else {
         return;
     };
@@ -209,7 +213,8 @@ fn reads_repository_v4_files_when_available() {
 
     assert!(dataset.summary.input_state_rows > 0);
     assert!(dataset.summary.input_markout_rows > 0);
-    assert!(dataset.summary.kept_frames > 0);
+    assert_eq!(dataset.summary.kept_frames, 0);
+    assert!(dataset.summary.missing_depth_behavior_rows > 0);
 }
 
 #[test]

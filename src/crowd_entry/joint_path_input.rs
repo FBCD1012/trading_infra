@@ -2,7 +2,7 @@ use anyhow::ensure;
 
 use crate::{
     crowd_entry::{
-        joint_path::{JOINT_FRAME_SCHEMA_VERSION, JointMarketFrameV1},
+        joint_path::{JOINT_FRAME_SCHEMA_VERSION, JointDepthBehaviorStateV1, JointMarketFrameV1},
         trade_reservoir::TradeReservoirSnapshotV1,
     },
     liquidity::{
@@ -23,6 +23,17 @@ pub const LIVE_JOINT_PATH_FEATURE_NAMES_V1: &[&str] = &[
     "realized_volatility",
     "jump_score",
     "data_quality",
+    "bid_pulling_share",
+    "ask_pulling_share",
+    "bid_refill_share",
+    "ask_refill_share",
+    "cancel_to_execute_log_ratio",
+    "add_to_cancel_log_ratio",
+    "execution_share",
+    "max_churn_score",
+    "max_vacuum_score",
+    "rapid_execution",
+    "suspected_spoof_liquidity",
 ];
 
 const FRAME_SLOT_MS: i64 = 5_000;
@@ -34,6 +45,7 @@ pub struct JointPathInputLimitsV1 {
     pub max_snapshot_age_ms: i64,
     pub max_orderbook_age_ms: i64,
     pub max_trade_age_ms: i64,
+    pub max_depth_behavior_age_ms: i64,
 }
 
 impl JointPathInputLimitsV1 {
@@ -44,6 +56,10 @@ impl JointPathInputLimitsV1 {
             "negative orderbook age limit"
         );
         ensure!(self.max_trade_age_ms >= 0, "negative trade age limit");
+        ensure!(
+            self.max_depth_behavior_age_ms >= 0,
+            "negative depth behavior age limit"
+        );
         Ok(())
     }
 }
@@ -169,6 +185,25 @@ fn freshness_blockers(
     if !snapshot.snapshot.is_execution_grade {
         blockers.push("liquidity snapshot is not execution grade".to_owned());
     }
+    match snapshot.snapshot.depth_behavior.as_ref() {
+        Some(behavior) if behavior.observed_at_ms > snapshot.generated_at.timestamp_millis() => {
+            blockers.push("depth behavior timestamp is after snapshot cutoff".to_owned());
+        }
+        Some(behavior)
+            if snapshot
+                .generated_at
+                .timestamp_millis()
+                .saturating_sub(behavior.observed_at_ms)
+                > limits.max_depth_behavior_age_ms =>
+        {
+            blockers.push("depth behavior snapshot is stale".to_owned());
+        }
+        Some(behavior) if behavior.row_count == 0 => {
+            blockers.push("depth behavior snapshot is empty".to_owned());
+        }
+        Some(_) => {}
+        None => blockers.push("depth behavior snapshot is unavailable".to_owned()),
+    }
     if snapshot
         .snapshot
         .monitor
@@ -282,6 +317,12 @@ fn build_frame(
             snapshot.snapshot.data_confidence,
             snapshot.snapshot.is_execution_grade,
         ),
+        depth_behavior: snapshot
+            .snapshot
+            .depth_behavior
+            .as_ref()
+            .map(depth_behavior_state)
+            .transpose()?,
         open_interest: (oi.fresh).then_some(oi.value).flatten(),
         open_interest_change: None,
         liquidation_buy_qty: None,
@@ -289,6 +330,40 @@ fn build_frame(
     };
     frame.validate()?;
     Ok(frame)
+}
+
+fn depth_behavior_state(
+    behavior: &crate::liquidity::microstructure::DepthBehaviorSnapshotV1,
+) -> anyhow::Result<JointDepthBehaviorStateV1> {
+    ensure!(behavior.row_count > 0, "depth behavior snapshot is empty");
+    for (name, value) in [
+        ("cancel_qty_est", behavior.cancel_qty_est),
+        ("add_qty", behavior.add_qty),
+        ("execute_qty_est", behavior.execute_qty_est),
+        ("max_churn_score", behavior.max_churn_score),
+        ("max_vacuum_score", behavior.max_vacuum_score),
+    ] {
+        ensure!(value.is_finite() && value >= 0.0, "{name} is invalid");
+    }
+    let rows = behavior.row_count as f64;
+    let share = |count: usize| (count as f64 / rows).clamp(0.0, 1.0);
+    Ok(JointDepthBehaviorStateV1 {
+        observed_at_ms: behavior.observed_at_ms,
+        source_window_secs: behavior.source_window_secs,
+        bid_pulling_share: share(behavior.bid_pulling_count),
+        ask_pulling_share: share(behavior.ask_pulling_count),
+        bid_refill_share: share(behavior.bid_refill_count),
+        ask_refill_share: share(behavior.ask_refill_count),
+        cancel_to_execute_log_ratio: ((behavior.cancel_qty_est + 1.0)
+            / (behavior.execute_qty_est + 1.0))
+            .ln(),
+        add_to_cancel_log_ratio: ((behavior.add_qty + 1.0) / (behavior.cancel_qty_est + 1.0)).ln(),
+        execution_share: share(behavior.execute_count),
+        max_churn_score: behavior.max_churn_score,
+        max_vacuum_score: behavior.max_vacuum_score,
+        rapid_execution: behavior.rapid_execution,
+        suspected_spoof_liquidity: behavior.suspected_spoof_liquidity,
+    })
 }
 
 fn historical_log_return(

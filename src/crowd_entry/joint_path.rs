@@ -1,8 +1,70 @@
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
-pub const JOINT_FRAME_SCHEMA_VERSION: &str = "crowd_entry_joint_frame.v1";
-pub const JOINT_PATH_PROTOCOL_VERSION: &str = "crowd_entry_joint_path_mc.v6";
+pub const JOINT_FRAME_SCHEMA_VERSION: &str = "crowd_entry_joint_frame.v2";
+pub const JOINT_PATH_PROTOCOL_VERSION: &str = "crowd_entry_joint_path_mc.v6.1";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct JointDepthBehaviorStateV1 {
+    pub observed_at_ms: i64,
+    pub source_window_secs: u64,
+    pub bid_pulling_share: f64,
+    pub ask_pulling_share: f64,
+    pub bid_refill_share: f64,
+    pub ask_refill_share: f64,
+    pub cancel_to_execute_log_ratio: f64,
+    pub add_to_cancel_log_ratio: f64,
+    pub execution_share: f64,
+    pub max_churn_score: f64,
+    pub max_vacuum_score: f64,
+    pub rapid_execution: bool,
+    pub suspected_spoof_liquidity: bool,
+}
+
+impl JointDepthBehaviorStateV1 {
+    fn validate(&self, frame_end_ts_ms: i64) -> anyhow::Result<()> {
+        ensure!(
+            self.observed_at_ms > 0,
+            "depth behavior timestamp must be positive"
+        );
+        ensure!(
+            self.observed_at_ms <= frame_end_ts_ms,
+            "depth behavior timestamp is after frame cutoff"
+        );
+        ensure!(
+            self.source_window_secs > 0,
+            "depth behavior source window must be positive"
+        );
+        for (name, value) in [
+            ("bid_pulling_share", self.bid_pulling_share),
+            ("ask_pulling_share", self.ask_pulling_share),
+            ("bid_refill_share", self.bid_refill_share),
+            ("ask_refill_share", self.ask_refill_share),
+            ("execution_share", self.execution_share),
+        ] {
+            ensure!(
+                value.is_finite() && (0.0..=1.0).contains(&value),
+                "{name} must be within [0, 1]"
+            );
+        }
+        for (name, value) in [
+            (
+                "cancel_to_execute_log_ratio",
+                self.cancel_to_execute_log_ratio,
+            ),
+            ("add_to_cancel_log_ratio", self.add_to_cancel_log_ratio),
+            ("max_churn_score", self.max_churn_score),
+            ("max_vacuum_score", self.max_vacuum_score),
+        ] {
+            ensure!(value.is_finite(), "{name} must be finite");
+        }
+        ensure!(
+            self.max_churn_score >= 0.0 && self.max_vacuum_score >= 0.0,
+            "depth behavior scores must be non-negative"
+        );
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JointMarketFrameV1 {
@@ -31,6 +93,8 @@ pub struct JointMarketFrameV1 {
     pub realized_volatility: f64,
     pub jump_score: f64,
     pub data_quality: f64,
+    #[serde(default)]
+    pub depth_behavior: Option<JointDepthBehaviorStateV1>,
     pub open_interest: Option<f64>,
     pub open_interest_change: Option<f64>,
     pub liquidation_buy_qty: Option<f64>,
@@ -95,6 +159,9 @@ impl JointMarketFrameV1 {
             self.order_book_age_ms >= 0,
             "order_book_age_ms must be non-negative"
         );
+        if let Some(depth_behavior) = &self.depth_behavior {
+            depth_behavior.validate(self.end_ts_ms)?;
+        }
         validate_optional_range("flow_imbalance", self.flow_imbalance, -1.0, 1.0)?;
         validate_optional_non_negative("aggressive_buy_qty", self.aggressive_buy_qty)?;
         validate_optional_non_negative("aggressive_sell_qty", self.aggressive_sell_qty)?;

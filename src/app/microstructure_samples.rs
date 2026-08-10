@@ -35,7 +35,7 @@ use pending::*;
 use rows::*;
 
 const MICROSTRUCTURE_SCHEMA_VERSION: &str = "microstructure.v3";
-const MICROSTRUCTURE_FEATURE_VERSION: &str = "flow6w-depth-v1";
+const MICROSTRUCTURE_FEATURE_VERSION: &str = "flow6w-depth-behavior-v2";
 const EVENT_CLUSTER_GAP_MS: i64 = 15_000;
 
 #[derive(Debug)]
@@ -109,6 +109,7 @@ struct MicrostructureSamplePoint {
     research_action: String,
     research_direction: String,
     research_reason: String,
+    depth_behavior: Option<crate::liquidity::microstructure::DepthBehaviorSnapshotV1>,
 }
 
 #[derive(Debug, Clone)]
@@ -160,6 +161,7 @@ struct MicrostructureSampleRow {
     research_direction: String,
     research_reason: String,
     event_tags: String,
+    depth_behavior: Option<crate::liquidity::microstructure::DepthBehaviorSnapshotV1>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

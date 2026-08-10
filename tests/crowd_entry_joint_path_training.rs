@@ -489,6 +489,7 @@ fn synthetic_dataset() -> JointFrameDatasetV1 {
                     realized_volatility: 0.001,
                     jump_score: 1.0,
                     data_quality: 1.0,
+                    depth_behavior: None,
                     open_interest: None,
                     open_interest_change: None,
                     liquidation_buy_qty: None,
