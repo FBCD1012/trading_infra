@@ -3,10 +3,11 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 
 use crate::crowd_entry::joint_path_model::{
-    JointPathCalibrationStateV1, JointPathCalibrationV1, JointPathValidationMetricsV1,
+    JointPathCalibrationMethodV1, JointPathCalibrationStateV1, JointPathCalibrationV1,
+    JointPathValidationMetricsV1,
 };
 
-use super::calibration::FoldPredictionV1;
+use super::calibration::{FoldPredictionV1, NestedCalibrationSelectionV1};
 use super::{calibration::probability_metrics, training::V5ComparisonSampleV1};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -24,6 +25,14 @@ pub struct JointPathFoldReportV1 {
     pub raw_prediction_count: usize,
     pub calibrated_prediction_count: usize,
     pub calibration_trained_through_fold: Option<usize>,
+    #[serde(default)]
+    pub calibration_method: Option<JointPathCalibrationMethodV1>,
+    #[serde(default)]
+    pub calibration_inner_fold_count: usize,
+    #[serde(default)]
+    pub calibration_trained_through_target_ms: Option<i64>,
+    #[serde(default)]
+    pub calibration_selection_blockers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,6 +44,8 @@ pub struct JointPathTrainingReportV1 {
     pub oos_predictions: Vec<FoldPredictionV1>,
     pub validation: JointPathValidationMetricsV1,
     pub calibration: JointPathCalibrationV1,
+    #[serde(default)]
+    pub calibration_selection: NestedCalibrationSelectionV1,
     pub final_block_count: usize,
     pub replay: ReplayAnalysisV1,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -415,10 +426,37 @@ pub fn evaluate_artifact_acceptance(
     fitted_calibration: Option<(f64, f64, usize)>,
     config: ArtifactAcceptanceConfigV1,
 ) -> JointPathCalibrationV1 {
+    let selection = fitted_calibration.map(|(intercept, slope, fitted_sample_count)| {
+        NestedCalibrationSelectionV1 {
+            method: JointPathCalibrationMethodV1::Platt,
+            intercept,
+            slope,
+            beta_log_one_minus_slope: 0.0,
+            fitted_sample_count,
+            selection_blockers: Vec::new(),
+            ..NestedCalibrationSelectionV1::default()
+        }
+    });
+    evaluate_artifact_acceptance_for_selection(metrics, selection.as_ref(), config)
+}
+
+pub fn evaluate_artifact_acceptance_for_selection(
+    metrics: &JointPathValidationMetricsV1,
+    selection: Option<&NestedCalibrationSelectionV1>,
+    config: ArtifactAcceptanceConfigV1,
+) -> JointPathCalibrationV1 {
     let mut blockers = Vec::new();
+    let selected_method = selection
+        .map(|selection| selection.method)
+        .unwrap_or(JointPathCalibrationMethodV1::Identity);
+    let fitted_transform = selection.is_none()
+        || matches!(
+            selected_method,
+            JointPathCalibrationMethodV1::Platt | JointPathCalibrationMethodV1::Beta
+        );
     let insufficient = metrics.fold_count < config.min_folds
         || metrics.scored_sample_count < config.min_scored_samples
-        || fitted_calibration.is_none()
+        || selection.is_none()
         || metrics.raw_brier.is_none()
         || metrics.calibrated_brier.is_none()
         || metrics.raw_log_loss.is_none()
@@ -435,7 +473,7 @@ pub fn evaluate_artifact_acceptance(
             metrics.scored_sample_count, config.min_scored_samples
         ));
     }
-    if fitted_calibration.is_none() {
+    if selection.is_none() {
         blockers.push("calibration model is unavailable".to_owned());
     }
     match (
@@ -445,14 +483,15 @@ pub fn evaluate_artifact_acceptance(
         metrics.calibrated_log_loss,
     ) {
         (Some(raw_brier), Some(calibrated_brier), Some(raw_log), Some(calibrated_log)) => {
-            if calibrated_brier > raw_brier {
+            if fitted_transform && calibrated_brier > raw_brier {
                 blockers.push("calibrated Brier is worse than raw Brier".to_owned());
             }
-            if calibrated_log > raw_log {
+            if fitted_transform && calibrated_log > raw_log {
                 blockers.push("calibrated log loss is worse than raw log loss".to_owned());
             }
-            if raw_brier - calibrated_brier < config.material_improvement
-                && raw_log - calibrated_log < config.material_improvement
+            if fitted_transform
+                && (raw_brier - calibrated_brier < config.material_improvement
+                    || raw_log - calibrated_log < config.material_improvement)
             {
                 blockers.push("calibration lacks material OOS improvement".to_owned());
             }
@@ -470,7 +509,7 @@ pub fn evaluate_artifact_acceptance(
         }
         _ => blockers.push("raw/calibrated OOS metrics are incomplete".to_owned()),
     }
-    let (intercept, slope, fitted_sample_count) = fitted_calibration.unwrap_or((0.0, 1.0, 0));
+    let selection = selection.cloned().unwrap_or_default();
     let state = if blockers.is_empty() {
         JointPathCalibrationStateV1::Accepted
     } else if insufficient {
@@ -480,11 +519,24 @@ pub fn evaluate_artifact_acceptance(
     };
     JointPathCalibrationV1 {
         state,
-        intercept,
-        slope,
-        fitted_sample_count,
-        accepted_reason: (state == JointPathCalibrationStateV1::Accepted)
-            .then(|| "purged walk-forward Brier and log loss passed".to_owned()),
+        method: selection.method,
+        intercept: selection.intercept,
+        slope: selection.slope,
+        beta_log_one_minus_slope: selection.beta_log_one_minus_slope,
+        fitted_sample_count: selection.fitted_sample_count,
+        accepted_reason: (state == JointPathCalibrationStateV1::Accepted).then(|| match selection
+            .method
+        {
+            JointPathCalibrationMethodV1::Identity => {
+                "nested prior OOS retained raw probability; release gates passed".to_owned()
+            }
+            JointPathCalibrationMethodV1::Platt => {
+                "nested prior OOS selected Platt; release gates passed".to_owned()
+            }
+            JointPathCalibrationMethodV1::Beta => {
+                "nested prior OOS selected Beta; release gates passed".to_owned()
+            }
+        }),
         blockers,
     }
 }

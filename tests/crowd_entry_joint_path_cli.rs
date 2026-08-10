@@ -263,8 +263,10 @@ fn rejected_artifact() -> CrowdEntryJointPathArtifactV1 {
         min_valid_paths: 1,
         calibration: JointPathCalibrationV1 {
             state: JointPathCalibrationStateV1::Rejected,
+            method: Default::default(),
             intercept: 0.0,
             slope: 1.0,
+            beta_log_one_minus_slope: 0.0,
             fitted_sample_count: 100,
             accepted_reason: None,
             blockers: vec!["calibrated Brier did not improve".to_owned()],

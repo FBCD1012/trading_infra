@@ -16,14 +16,65 @@ pub enum JointPathCalibrationStateV1 {
     InsufficientData,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JointPathCalibrationMethodV1 {
+    Identity,
+    Platt,
+    Beta,
+}
+
+impl Default for JointPathCalibrationMethodV1 {
+    fn default() -> Self {
+        Self::Platt
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JointPathCalibrationV1 {
     pub state: JointPathCalibrationStateV1,
+    #[serde(default)]
+    pub method: JointPathCalibrationMethodV1,
     pub intercept: f64,
     pub slope: f64,
+    #[serde(default)]
+    pub beta_log_one_minus_slope: f64,
     pub fitted_sample_count: usize,
     pub accepted_reason: Option<String>,
     pub blockers: Vec<String>,
+}
+
+pub fn apply_joint_path_calibration(
+    raw_p_up: f64,
+    calibration: &JointPathCalibrationV1,
+) -> anyhow::Result<f64> {
+    ensure!(
+        raw_p_up.is_finite() && (0.0..=1.0).contains(&raw_p_up),
+        "raw probability is invalid"
+    );
+    if calibration.method == JointPathCalibrationMethodV1::Identity {
+        return Ok(raw_p_up);
+    }
+    let probability = raw_p_up.clamp(1e-6, 1.0 - 1e-6);
+    let linear = match calibration.method {
+        JointPathCalibrationMethodV1::Identity => unreachable!("identity returned above"),
+        JointPathCalibrationMethodV1::Platt => {
+            calibration.intercept + calibration.slope * (probability / (1.0 - probability)).ln()
+        }
+        JointPathCalibrationMethodV1::Beta => {
+            calibration.intercept
+                + calibration.slope * probability.ln()
+                + calibration.beta_log_one_minus_slope * (1.0 - probability).ln()
+        }
+    };
+    ensure!(linear.is_finite(), "calibrated probability is invalid");
+    let calibrated = if linear >= 0.0 {
+        1.0 / (1.0 + (-linear).exp())
+    } else {
+        let exponential = linear.exp();
+        exponential / (1.0 + exponential)
+    };
+    Ok(calibrated.clamp(1e-6, 1.0 - 1e-6))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -182,6 +233,22 @@ fn validate_calibration(calibration: &JointPathCalibrationV1) -> anyhow::Result<
         calibration.slope.is_finite(),
         "calibration slope is not finite"
     );
+    ensure!(
+        calibration.beta_log_one_minus_slope.is_finite(),
+        "calibration beta coefficient is not finite"
+    );
+    match calibration.method {
+        JointPathCalibrationMethodV1::Identity => {
+            ensure!(
+                calibration.intercept == 0.0
+                    && calibration.slope == 1.0
+                    && calibration.beta_log_one_minus_slope == 0.0,
+                "identity calibration parameters are not canonical"
+            );
+        }
+        JointPathCalibrationMethodV1::Platt => {}
+        JointPathCalibrationMethodV1::Beta => {}
+    }
     if calibration.state == JointPathCalibrationStateV1::Accepted {
         ensure!(
             calibration.fitted_sample_count > 0,

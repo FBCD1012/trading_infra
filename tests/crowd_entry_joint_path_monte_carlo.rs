@@ -93,8 +93,10 @@ fn artifact() -> CrowdEntryJointPathArtifactV1 {
         min_valid_paths: 200,
         calibration: JointPathCalibrationV1 {
             state: JointPathCalibrationStateV1::Accepted,
+            method: Default::default(),
             intercept: 0.0,
             slope: 1.0,
+            beta_log_one_minus_slope: 0.0,
             fitted_sample_count: 500,
             accepted_reason: Some("test fixture".to_owned()),
             blockers: Vec::new(),

@@ -10,8 +10,8 @@ use crate::crowd_entry::{
         JointPathFeatureSpecV1, JointPathStepV1,
     },
     joint_path_model::{
-        CrowdEntryJointPathArtifactV1, JOINT_PATH_ARTIFACT_VERSION, JointPathCalibrationStateV1,
-        JointPathCalibrationV1, JointPathValidationMetricsV1,
+        CrowdEntryJointPathArtifactV1, JOINT_PATH_ARTIFACT_VERSION, JointPathCalibrationMethodV1,
+        JointPathCalibrationStateV1, JointPathCalibrationV1, JointPathValidationMetricsV1,
     },
     joint_path_monte_carlo::{
         JointPathNeighborCacheV1, JointPathReadinessV1, JointPathSimulationConfig,
@@ -20,14 +20,19 @@ use crate::crowd_entry::{
 };
 
 use super::{
-    calibration::{FoldPredictionV1, apply_platt, fit_prior_fold_calibrator, probability_metrics},
+    calibration::{
+        FoldPredictionV1, apply_nested_calibration_selection, probability_metrics,
+        select_nested_prior_calibration,
+    },
     dataset::{JointFrameDatasetV1, JointFrameOutcomeV1},
     report::{
         ArtifactAcceptanceConfigV1, JointPathFoldReportV1, JointPathTrainingReportV1,
-        ReplayObservationV1, build_replay_analysis, evaluate_artifact_acceptance,
+        ReplayObservationV1, build_replay_analysis, evaluate_artifact_acceptance_for_selection,
     },
     walk_forward::{PurgedWalkForwardConfigV1, build_purged_walk_forward},
 };
+
+const CALIBRATION_SELECTION_PROTOCOL_VERSION: &str = "crowd_entry_nested_prior_calibration.v1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct V5ComparisonSampleV1 {
@@ -111,11 +116,13 @@ pub fn train_joint_path_candidate(
             fold.validation_signal_start_ms,
             config.artifact_validity_ms,
         );
-        let prior_calibration = fit_prior_fold_calibrator(
+        let prior_calibration = select_nested_prior_calibration(
             &oos_predictions,
             fold.fold_index,
             config.min_calibration_samples,
+            config.acceptance.material_improvement,
         )?;
+        let calibration_ready = prior_calibration.inner_fold_count > 0;
         let mut neighbor_cache = JointPathNeighborCacheV1::default();
         let mut fold_predictions = Vec::new();
         for &sample_index in &fold.validation_indices {
@@ -139,9 +146,8 @@ pub fn train_joint_path_candidate(
             let raw_p_up = estimate
                 .raw_p_up
                 .expect("ready estimate contains raw probability");
-            let calibrated_p_up = prior_calibration
-                .as_ref()
-                .map(|model| apply_platt(raw_p_up, model))
+            let calibrated_p_up = calibration_ready
+                .then(|| apply_nested_calibration_selection(raw_p_up, &prior_calibration))
                 .transpose()?;
             let replay_event_key = if sample.event_cluster_id.trim().is_empty() {
                 format!(
@@ -188,9 +194,15 @@ pub fn train_joint_path_candidate(
                 .iter()
                 .filter(|prediction| prediction.calibrated_p_up.is_some())
                 .count(),
-            calibration_trained_through_fold: prior_calibration
-                .as_ref()
-                .map(|model| model.trained_through_fold),
+            calibration_trained_through_fold: calibration_ready
+                .then_some(prior_calibration.trained_through_fold)
+                .flatten(),
+            calibration_method: calibration_ready.then_some(prior_calibration.method),
+            calibration_inner_fold_count: prior_calibration.inner_fold_count,
+            calibration_trained_through_target_ms: calibration_ready
+                .then_some(prior_calibration.trained_through_target_ms)
+                .flatten(),
+            calibration_selection_blockers: prior_calibration.selection_blockers.clone(),
         });
         oos_predictions.extend(fold_predictions);
     }
@@ -236,13 +248,15 @@ pub fn train_joint_path_candidate(
         v5_log_loss: v5_metrics.map(|metrics| metrics.1),
         baseline_brier: 0.25,
     };
-    let final_calibrator =
-        fit_prior_fold_calibrator(&oos_predictions, usize::MAX, config.min_calibration_samples)?;
-    let calibration = evaluate_artifact_acceptance(
+    let final_calibrator = select_nested_prior_calibration(
+        &oos_predictions,
+        usize::MAX,
+        config.min_calibration_samples,
+        config.acceptance.material_improvement,
+    )?;
+    let calibration = evaluate_artifact_acceptance_for_selection(
         &validation,
-        final_calibrator
-            .as_ref()
-            .map(|model| (model.intercept, model.slope, model.fitted_sample_count)),
+        Some(&final_calibrator),
         config.acceptance,
     );
     let all_indices = (0..dataset.samples.len()).collect::<Vec<_>>();
@@ -296,6 +310,7 @@ pub fn train_joint_path_candidate(
         oos_predictions,
         validation,
         calibration,
+        calibration_selection: final_calibrator,
         final_block_count: artifact.blocks.len(),
         replay,
         provenance: None,
@@ -339,6 +354,7 @@ pub fn compute_training_protocol_hash(config: &JointPathTrainingConfigV1) -> Str
     protocol.built_at_ms = 0;
     let mut hasher = Sha256::new();
     hasher.update(JOINT_PATH_PROTOCOL_VERSION.as_bytes());
+    hasher.update(CALIBRATION_SELECTION_PROTOCOL_VERSION.as_bytes());
     hasher.update(serde_json::to_vec(&protocol).unwrap_or_default());
     format!("sha256:{:x}", hasher.finalize())
 }
@@ -473,8 +489,10 @@ fn candidate_artifact(
         min_valid_paths,
         calibration: JointPathCalibrationV1 {
             state: JointPathCalibrationStateV1::InsufficientData,
+            method: JointPathCalibrationMethodV1::Identity,
             intercept: 0.0,
             slope: 1.0,
+            beta_log_one_minus_slope: 0.0,
             fitted_sample_count: 0,
             accepted_reason: None,
             blockers: vec!["fold artifact is training-only".to_owned()],

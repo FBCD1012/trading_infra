@@ -13,7 +13,9 @@ use crate::crowd_entry::{
     },
     dual_shadow_recorder::DualShadowEvaluationRecordV1,
     forecast::ForecastDirection,
-    joint_path_model::{CrowdEntryJointPathArtifactV1, JointPathCalibrationStateV1},
+    joint_path_model::{
+        CrowdEntryJointPathArtifactV1, JointPathCalibrationStateV1, apply_joint_path_calibration,
+    },
     joint_path_monte_carlo::{JointPathEstimateV1, JointPathReadinessV1},
     monte_carlo::{MonteCarloEstimateV1, MonteCarloReadiness, MonteCarloSimulationConfig},
     monte_carlo_input::MonteCarloInputV1,
@@ -479,8 +481,15 @@ impl JointPathRuntimeControllerV1 {
             (raw_p_up + raw_p_down - 1.0).abs() <= 1e-9,
             "joint-path raw probabilities must sum to one"
         );
-        let calibrated_p_up = (artifact.calibration.state == JointPathCalibrationStateV1::Accepted)
-            .then(|| calibrate_joint_path_probability(raw_p_up, artifact));
+        let calibrated_p_up = if artifact.calibration.state == JointPathCalibrationStateV1::Accepted
+        {
+            Some(apply_joint_path_calibration(
+                raw_p_up,
+                &artifact.calibration,
+            )?)
+        } else {
+            None
+        };
         let calibrated_p_down = calibrated_p_up.map(|value| 1.0 - value);
         let snapshot = JointPathProbabilitySnapshotV1 {
             artifact_id: artifact.artifact_id.clone(),
@@ -553,22 +562,6 @@ fn validate_joint_path_runtime_input(input: &JointPathRuntimeInputV1) -> anyhow:
         "joint-path entry price is invalid"
     );
     Ok(())
-}
-
-fn calibrate_joint_path_probability(
-    raw_p_up: f64,
-    artifact: &CrowdEntryJointPathArtifactV1,
-) -> f64 {
-    let probability = raw_p_up.clamp(1e-6, 1.0 - 1e-6);
-    let logit = (probability / (1.0 - probability)).ln();
-    let value = artifact.calibration.intercept + artifact.calibration.slope * logit;
-    let calibrated = if value >= 0.0 {
-        1.0 / (1.0 + (-value).exp())
-    } else {
-        let exponential = value.exp();
-        exponential / (1.0 + exponential)
-    };
-    calibrated.clamp(1e-6, 1.0 - 1e-6)
 }
 
 pub fn joint_path_runtime_seed(

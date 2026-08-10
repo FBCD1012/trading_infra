@@ -1,16 +1,24 @@
 use trading_system::{
     crowd_entry::{
         joint_path::{JOINT_FRAME_SCHEMA_VERSION, JointMarketFrameV1, JointPathFeatureSpecV1},
-        joint_path_model::{JointPathCalibrationStateV1, JointPathValidationMetricsV1},
+        joint_path_model::{
+            JointPathCalibrationMethodV1, JointPathCalibrationStateV1, JointPathValidationMetricsV1,
+        },
         joint_path_monte_carlo::JointPathSimulationConfig,
     },
     research::crowd_entry_joint_path::{
-        calibration::{FoldPredictionV1, fit_prior_fold_calibrator},
+        calibration::{
+            FoldPredictionV1, NestedCalibrationSelectionV1, fit_prior_fold_calibrator,
+            select_nested_prior_calibration,
+        },
         dataset::{
             JointFrameDatasetSummaryV1, JointFrameDatasetV1, JointFrameOutcomeV1,
             JointFrameSampleV1, JointFrameTargetV1,
         },
-        report::{ArtifactAcceptanceConfigV1, evaluate_artifact_acceptance},
+        report::{
+            ArtifactAcceptanceConfigV1, evaluate_artifact_acceptance,
+            evaluate_artifact_acceptance_for_selection,
+        },
         training::{
             JointPathTrainingConfigV1, V5ComparisonSampleV1, compute_artifact_id,
             compute_training_protocol_hash, train_joint_path_candidate,
@@ -76,6 +84,125 @@ fn calibrator_is_fit_only_from_prior_fold_predictions() {
     assert_eq!(model.trained_through_target_ms, rows[59].target_ts_ms);
 }
 
+fn nested_calibration_rows() -> Vec<FoldPredictionV1> {
+    let probability_outcomes = [
+        (0.05, 3usize, 100usize),
+        (0.20, 11, 100),
+        (0.45, 35, 100),
+        (0.70, 81, 100),
+        (0.92, 99, 100),
+    ];
+    let mut rows = Vec::new();
+    for fold_index in 0..4 {
+        let mut index = 0usize;
+        for (raw_p_up, up_count, count) in probability_outcomes {
+            for repetition in 0..count {
+                rows.push(FoldPredictionV1 {
+                    fold_index,
+                    signal_ts_ms: 1_800_000_000_000
+                        + fold_index as i64 * 10_000_000
+                        + index as i64 * 10_000,
+                    target_ts_ms: 1_800_000_600_000
+                        + fold_index as i64 * 10_000_000
+                        + index as i64 * 10_000,
+                    raw_p_up,
+                    event_up: repetition < up_count,
+                    calibrated_p_up: None,
+                });
+                index += 1;
+            }
+        }
+    }
+    rows
+}
+
+fn nested_regime_shift_rows() -> Vec<FoldPredictionV1> {
+    let mut rows = Vec::new();
+    for fold_index in 0..3 {
+        for index in 0..100 {
+            let event_up = index % 2 == 0;
+            let correct_probability = if event_up { 0.9 } else { 0.1 };
+            let raw_p_up = if fold_index == 0 {
+                1.0 - correct_probability
+            } else {
+                correct_probability
+            };
+            rows.push(FoldPredictionV1 {
+                fold_index,
+                signal_ts_ms: 1_800_000_000_000
+                    + fold_index as i64 * 10_000_000
+                    + index as i64 * 10_000,
+                target_ts_ms: 1_800_000_600_000
+                    + fold_index as i64 * 10_000_000
+                    + index as i64 * 10_000,
+                raw_p_up,
+                event_up,
+                calibrated_p_up: None,
+            });
+        }
+    }
+    rows
+}
+
+#[test]
+fn nested_calibration_selection_never_reads_current_outer_labels() {
+    let mut first = nested_calibration_rows();
+    let mut second = first.clone();
+    for row in first.iter_mut().filter(|row| row.fold_index == 3) {
+        row.event_up = false;
+    }
+    for row in second.iter_mut().filter(|row| row.fold_index == 3) {
+        row.event_up = true;
+    }
+
+    let selected_first = select_nested_prior_calibration(&first, 3, 40, 0.000_001).unwrap();
+    let selected_second = select_nested_prior_calibration(&second, 3, 40, 0.000_001).unwrap();
+
+    assert_eq!(selected_first, selected_second);
+    assert_eq!(selected_first.trained_through_fold, Some(2));
+}
+
+#[test]
+fn nested_calibration_selects_beta_only_from_prior_inner_oos_evidence() {
+    let selection =
+        select_nested_prior_calibration(&nested_calibration_rows(), 3, 40, 0.000_001).unwrap();
+
+    assert_eq!(
+        selection.method,
+        JointPathCalibrationMethodV1::Beta,
+        "selection evidence: {selection:?}"
+    );
+    assert!(selection.inner_fold_count >= 2);
+    let beta = selection
+        .candidate_evidence
+        .iter()
+        .find(|evidence| evidence.method == JointPathCalibrationMethodV1::Beta)
+        .expect("Beta evidence must be reported");
+    assert!(beta.brier < selection.identity_brier.unwrap());
+    assert!(beta.log_loss < selection.identity_log_loss.unwrap());
+    assert!(selection.selection_blockers.is_empty());
+}
+
+#[test]
+fn nested_calibration_keeps_identity_when_fitted_methods_lack_material_oos_gain() {
+    let selection =
+        select_nested_prior_calibration(&nested_regime_shift_rows(), 3, 40, 0.000_001).unwrap();
+
+    assert_eq!(selection.method, JointPathCalibrationMethodV1::Identity);
+    assert!(selection.intercept.abs() <= f64::EPSILON);
+    assert!((selection.slope - 1.0).abs() <= f64::EPSILON);
+    assert!(selection.candidate_evidence.iter().all(|evidence| {
+        evidence.brier > selection.identity_brier.unwrap()
+            && evidence.log_loss > selection.identity_log_loss.unwrap()
+    }));
+    assert!(
+        selection
+            .selection_blockers
+            .iter()
+            .any(|blocker| blocker.contains("material"))
+    );
+}
+
 #[test]
 fn rejected_calibrator_cannot_mark_artifact_accepted() {
     let mut metrics = accepted_metrics();
@@ -103,6 +230,51 @@ fn accepted_calibration_must_not_worsen_either_metric() {
     assert_eq!(calibration.state, JointPathCalibrationStateV1::Accepted);
     assert!(metrics.calibrated_brier.unwrap() <= metrics.raw_brier.unwrap());
     assert!(metrics.calibrated_log_loss.unwrap() <= metrics.raw_log_loss.unwrap());
+    assert!(calibration.blockers.is_empty());
+}
+
+#[test]
+fn nested_calibration_acceptance_requires_material_gain_on_both_metrics() {
+    let mut metrics = accepted_metrics();
+    metrics.calibrated_brier = Some(metrics.raw_brier.unwrap() - 0.02);
+    metrics.calibrated_log_loss = Some(metrics.raw_log_loss.unwrap() - 0.000_01);
+
+    let calibration =
+        evaluate_artifact_acceptance(&metrics, Some((-0.1, 0.8, 240)), acceptance_config());
+
+    assert_eq!(calibration.state, JointPathCalibrationStateV1::Rejected);
+    assert!(
+        calibration
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("material"))
+    );
+}
+
+#[test]
+fn nested_calibration_identity_can_pass_when_raw_probability_passes_every_data_gate() {
+    let mut metrics = accepted_metrics();
+    metrics.raw_brier = Some(0.20);
+    metrics.calibrated_brier = Some(0.20);
+    metrics.raw_log_loss = Some(0.59);
+    metrics.calibrated_log_loss = Some(0.59);
+    let selection = NestedCalibrationSelectionV1 {
+        method: JointPathCalibrationMethodV1::Identity,
+        fitted_sample_count: 240,
+        trained_through_fold: Some(3),
+        trained_through_target_ms: Some(1_800_000_600_000),
+        inner_fold_count: 3,
+        selection_blockers: vec![
+            "no fitted calibrator achieved material improvement; Identity retained".to_owned(),
+        ],
+        ..NestedCalibrationSelectionV1::default()
+    };
+
+    let calibration =
+        evaluate_artifact_acceptance_for_selection(&metrics, Some(&selection), acceptance_config());
+
+    assert_eq!(calibration.state, JointPathCalibrationStateV1::Accepted);
+    assert_eq!(calibration.method, JointPathCalibrationMethodV1::Identity);
     assert!(calibration.blockers.is_empty());
 }
 
@@ -191,7 +363,7 @@ fn configured_folds_do_not_substitute_for_effective_scored_folds() {
     let output = train_joint_path_candidate(&dataset, &[], config).unwrap();
 
     assert_eq!(output.report.configured_fold_count, 4);
-    assert_eq!(output.report.validation.fold_count, 2);
+    assert_eq!(output.report.validation.fold_count, 1);
     assert_eq!(
         output
             .report
@@ -199,7 +371,7 @@ fn configured_folds_do_not_substitute_for_effective_scored_folds() {
             .iter()
             .filter(|fold| fold.calibrated_prediction_count > 0)
             .count(),
-        2
+        1
     );
     assert!(
         output

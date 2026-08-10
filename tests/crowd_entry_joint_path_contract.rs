@@ -4,8 +4,9 @@ use trading_system::crowd_entry::{
         JointPathBlockV1, JointPathFeatureSpecV1, JointPathStepV1,
     },
     joint_path_model::{
-        CrowdEntryJointPathArtifactV1, JOINT_PATH_ARTIFACT_VERSION, JointPathCalibrationStateV1,
-        JointPathCalibrationV1, JointPathValidationMetricsV1,
+        CrowdEntryJointPathArtifactV1, JOINT_PATH_ARTIFACT_VERSION, JointPathCalibrationMethodV1,
+        JointPathCalibrationStateV1, JointPathCalibrationV1, JointPathValidationMetricsV1,
+        apply_joint_path_calibration,
     },
 };
 
@@ -75,8 +76,10 @@ fn accepted_artifact_fixture() -> CrowdEntryJointPathArtifactV1 {
         min_valid_paths: 1_000,
         calibration: JointPathCalibrationV1 {
             state: JointPathCalibrationStateV1::Accepted,
+            method: JointPathCalibrationMethodV1::Platt,
             intercept: -0.1,
             slope: 0.8,
+            beta_log_one_minus_slope: 0.0,
             fitted_sample_count: 500,
             accepted_reason: Some("purged OOS metrics improved".to_owned()),
             blockers: Vec::new(),
@@ -136,6 +139,54 @@ fn artifact_round_trip_preserves_protocol_identity() {
     assert_eq!(restored.artifact_id, artifact.artifact_id);
     assert_eq!(restored.protocol_version, JOINT_PATH_PROTOCOL_VERSION);
     restored.validate_structure().unwrap();
+}
+
+#[test]
+fn calibration_method_defaults_old_artifacts_to_platt() {
+    let artifact = accepted_artifact_fixture();
+    let mut json = serde_json::to_value(&artifact).unwrap();
+    let calibration = json
+        .get_mut("calibration")
+        .and_then(serde_json::Value::as_object_mut)
+        .unwrap();
+    calibration.remove("method");
+    calibration.remove("beta_log_one_minus_slope");
+
+    let restored: CrowdEntryJointPathArtifactV1 = serde_json::from_value(json).unwrap();
+
+    assert_eq!(
+        restored.calibration.method,
+        JointPathCalibrationMethodV1::Platt
+    );
+    let linear = -0.1 + 0.8 * (0.7_f64 / 0.3).ln();
+    let expected = 1.0 / (1.0 + (-linear).exp());
+    let actual = apply_joint_path_calibration(0.7, &restored.calibration).unwrap();
+    assert!((actual - expected).abs() < 1e-12);
+}
+
+#[test]
+fn calibration_method_runtime_applies_serialized_beta_parameters_exactly() {
+    let mut calibration = accepted_artifact_fixture().calibration;
+    calibration.method = JointPathCalibrationMethodV1::Beta;
+    calibration.intercept = -0.2;
+    calibration.slope = 1.4;
+    calibration.beta_log_one_minus_slope = -0.7;
+
+    let probability = 0.7_f64;
+    let linear = -0.2 + 1.4 * probability.ln() - 0.7 * (1.0 - probability).ln();
+    let expected = 1.0 / (1.0 + (-linear).exp());
+    let actual = apply_joint_path_calibration(probability, &calibration).unwrap();
+
+    assert!((actual - expected).abs() < 1e-12);
+
+    calibration.method = JointPathCalibrationMethodV1::Identity;
+    calibration.intercept = 0.0;
+    calibration.slope = 1.0;
+    calibration.beta_log_one_minus_slope = 0.0;
+    assert_eq!(
+        apply_joint_path_calibration(0.0, &calibration).unwrap(),
+        0.0
+    );
 }
 
 #[test]

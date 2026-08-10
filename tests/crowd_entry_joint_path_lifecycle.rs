@@ -250,8 +250,10 @@ fn accepted_artifact(now_ms: i64) -> CrowdEntryJointPathArtifactV1 {
         min_valid_paths: 18_000,
         calibration: JointPathCalibrationV1 {
             state: JointPathCalibrationStateV1::Accepted,
+            method: Default::default(),
             intercept: 0.0,
             slope: 1.0,
+            beta_log_one_minus_slope: 0.0,
             fitted_sample_count: 500,
             accepted_reason: Some("purged OOS accepted".to_owned()),
             blockers: Vec::new(),
