@@ -557,13 +557,21 @@ pub struct DepthBehaviorSnapshotV1 {
     pub execute_qty_est: f64,
     pub max_churn_score: f64,
     pub max_vacuum_score: f64,
+    #[serde(default)]
     pub bid_add_then_cancel_qty: f64,
+    #[serde(default)]
     pub ask_add_then_cancel_qty: f64,
+    #[serde(default)]
     pub bid_cancel_then_refill_qty: f64,
+    #[serde(default)]
     pub ask_cancel_then_refill_qty: f64,
+    #[serde(default)]
     pub bid_add_then_cancel_share: f64,
+    #[serde(default)]
     pub ask_add_then_cancel_share: f64,
+    #[serde(default)]
     pub bid_cancel_then_refill_share: f64,
+    #[serde(default)]
     pub ask_cancel_then_refill_share: f64,
     pub rapid_execution: bool,
     pub suspected_spoof_liquidity: bool,

@@ -10,7 +10,7 @@ use crate::{
     crowd_entry::joint_path::JointMarketFrameV1,
 };
 
-pub const JOINT_PATH_FRAME_CSV_HEADER: &str = "schema_version,sequence_id,frame_index,end_ts_ms,mid_price,log_return_5s,return_10s,return_30s,return_60s,aggressive_buy_qty,aggressive_sell_qty,trade_qty,cvd_60s,flow_imbalance,flow_state,flow_decay_score,cvd_trend,bid_depth_near,ask_depth_near,depth_pressure,spread_bps,order_book_age_ms,realized_volatility,jump_score,data_quality,open_interest,open_interest_change,liquidation_buy_qty,liquidation_sell_qty,depth_behavior_observed_at_ms,depth_behavior_window_secs,bid_pulling_share,ask_pulling_share,bid_refill_share,ask_refill_share,cancel_to_execute_log_ratio,add_to_cancel_log_ratio,execution_share,max_churn_score,max_vacuum_score,rapid_execution,suspected_spoof_liquidity";
+pub const JOINT_PATH_FRAME_CSV_HEADER: &str = "schema_version,sequence_id,frame_index,end_ts_ms,mid_price,log_return_5s,return_10s,return_30s,return_60s,aggressive_buy_qty,aggressive_sell_qty,trade_qty,cvd_60s,flow_imbalance,flow_state,flow_decay_score,cvd_trend,bid_depth_near,ask_depth_near,depth_pressure,spread_bps,order_book_age_ms,realized_volatility,jump_score,data_quality,open_interest,open_interest_change,liquidation_buy_qty,liquidation_sell_qty,depth_behavior_observed_at_ms,depth_behavior_window_secs,bid_pulling_share,ask_pulling_share,bid_refill_share,ask_refill_share,cancel_to_execute_log_ratio,add_to_cancel_log_ratio,execution_share,bid_add_then_cancel_share,ask_add_then_cancel_share,bid_cancel_then_refill_share,ask_cancel_then_refill_share,max_churn_score,max_vacuum_score,rapid_execution,suspected_spoof_liquidity";
 
 #[derive(Debug)]
 pub struct JointPathFrameRecorder {
@@ -107,6 +107,18 @@ fn frame_fields(frame: &JointMarketFrameV1) -> Vec<String> {
             .unwrap_or_default(),
         behavior
             .map(|value| value.execution_share.to_string())
+            .unwrap_or_default(),
+        behavior
+            .map(|value| value.bid_add_then_cancel_share.to_string())
+            .unwrap_or_default(),
+        behavior
+            .map(|value| value.ask_add_then_cancel_share.to_string())
+            .unwrap_or_default(),
+        behavior
+            .map(|value| value.bid_cancel_then_refill_share.to_string())
+            .unwrap_or_default(),
+        behavior
+            .map(|value| value.ask_cancel_then_refill_share.to_string())
             .unwrap_or_default(),
         behavior
             .map(|value| value.max_churn_score.to_string())

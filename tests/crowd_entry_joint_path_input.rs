@@ -4,6 +4,7 @@ use chrono::{TimeZone, Utc};
 use trading_system::{
     config::Config,
     crowd_entry::{
+        joint_path::JOINT_FRAME_SCHEMA_VERSION,
         joint_path_frame_recorder::JointPathFrameRecorder,
         joint_path_input::{
             JointPathInputLimitsV1, JointPathLiveAdapterV1, JointPathLiveFrameStatusV1,
@@ -64,9 +65,14 @@ fn live_and_historical_adapters_produce_same_feature_order() {
         panic!("second contiguous observation should produce a frame");
     };
 
-    assert_eq!(frame.schema_version, "crowd_entry_joint_frame.v2");
+    assert_eq!(frame.schema_version, JOINT_FRAME_SCHEMA_VERSION);
     assert_eq!(frame.end_ts_ms, at_ms + 5_000);
     assert!(frame.depth_behavior.is_some());
+    let depth = frame.depth_behavior.as_ref().unwrap();
+    assert_eq!(depth.bid_add_then_cancel_share, 0.30);
+    assert_eq!(depth.ask_add_then_cancel_share, 0.10);
+    assert_eq!(depth.bid_cancel_then_refill_share, 0.05);
+    assert_eq!(depth.ask_cancel_then_refill_share, 0.20);
     assert!(LIVE_JOINT_PATH_FEATURE_NAMES_V1.contains(&"cancel_to_execute_log_ratio"));
     assert!(LIVE_JOINT_PATH_FEATURE_NAMES_V1.contains(&"suspected_spoof_liquidity"));
 }
@@ -407,6 +413,14 @@ fn snapshot(at_ms: i64, price: f64) -> LiquidityApiSnapshotV1 {
                 execute_qty_est: 4.0,
                 max_churn_score: 0.6,
                 max_vacuum_score: 0.4,
+                bid_add_then_cancel_qty: 6.0,
+                ask_add_then_cancel_qty: 2.0,
+                bid_cancel_then_refill_qty: 1.0,
+                ask_cancel_then_refill_qty: 4.0,
+                bid_add_then_cancel_share: 0.30,
+                ask_add_then_cancel_share: 0.10,
+                bid_cancel_then_refill_share: 0.05,
+                ask_cancel_then_refill_share: 0.20,
                 rapid_execution: true,
                 suspected_spoof_liquidity: true,
             }),

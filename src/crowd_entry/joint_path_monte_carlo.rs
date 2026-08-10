@@ -500,6 +500,22 @@ fn frame_feature(state: &JointMarketFrameV1, name: &str) -> anyhow::Result<f64> 
             .depth_behavior
             .as_ref()
             .map(|value| value.execution_share),
+        "bid_add_then_cancel_share" => state
+            .depth_behavior
+            .as_ref()
+            .map(|value| value.bid_add_then_cancel_share),
+        "ask_add_then_cancel_share" => state
+            .depth_behavior
+            .as_ref()
+            .map(|value| value.ask_add_then_cancel_share),
+        "bid_cancel_then_refill_share" => state
+            .depth_behavior
+            .as_ref()
+            .map(|value| value.bid_cancel_then_refill_share),
+        "ask_cancel_then_refill_share" => state
+            .depth_behavior
+            .as_ref()
+            .map(|value| value.ask_cancel_then_refill_share),
         "max_churn_score" => state
             .depth_behavior
             .as_ref()

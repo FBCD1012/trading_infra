@@ -1,8 +1,8 @@
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
-pub const JOINT_FRAME_SCHEMA_VERSION: &str = "crowd_entry_joint_frame.v2";
-pub const JOINT_PATH_PROTOCOL_VERSION: &str = "crowd_entry_joint_path_mc.v6.1";
+pub const JOINT_FRAME_SCHEMA_VERSION: &str = "crowd_entry_joint_frame.v3";
+pub const JOINT_PATH_PROTOCOL_VERSION: &str = "crowd_entry_joint_path_mc.v6.2";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct JointDepthBehaviorStateV1 {
@@ -15,6 +15,10 @@ pub struct JointDepthBehaviorStateV1 {
     pub cancel_to_execute_log_ratio: f64,
     pub add_to_cancel_log_ratio: f64,
     pub execution_share: f64,
+    pub bid_add_then_cancel_share: f64,
+    pub ask_add_then_cancel_share: f64,
+    pub bid_cancel_then_refill_share: f64,
+    pub ask_cancel_then_refill_share: f64,
     pub max_churn_score: f64,
     pub max_vacuum_score: f64,
     pub rapid_execution: bool,
@@ -41,6 +45,22 @@ impl JointDepthBehaviorStateV1 {
             ("bid_refill_share", self.bid_refill_share),
             ("ask_refill_share", self.ask_refill_share),
             ("execution_share", self.execution_share),
+            (
+                "bid_add_then_cancel_share",
+                self.bid_add_then_cancel_share,
+            ),
+            (
+                "ask_add_then_cancel_share",
+                self.ask_add_then_cancel_share,
+            ),
+            (
+                "bid_cancel_then_refill_share",
+                self.bid_cancel_then_refill_share,
+            ),
+            (
+                "ask_cancel_then_refill_share",
+                self.ask_cancel_then_refill_share,
+            ),
         ] {
             ensure!(
                 value.is_finite() && (0.0..=1.0).contains(&value),

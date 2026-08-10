@@ -38,6 +38,10 @@ pub const HISTORICAL_JOINT_PATH_FEATURE_NAMES_V1: &[&str] = &[
     "cancel_to_execute_log_ratio",
     "add_to_cancel_log_ratio",
     "execution_share",
+    "bid_add_then_cancel_share",
+    "ask_add_then_cancel_share",
+    "bid_cancel_then_refill_share",
+    "ask_cancel_then_refill_share",
     "max_churn_score",
     "max_vacuum_score",
     "rapid_execution",
@@ -387,6 +391,10 @@ fn parse_state_row(
         "execute_qty_est",
         "max_churn_score",
         "max_vacuum_score",
+        "bid_add_then_cancel_share",
+        "ask_add_then_cancel_share",
+        "bid_cancel_then_refill_share",
+        "ask_cancel_then_refill_share",
         "rapid_execution",
         "suspected_spoof_liquidity",
     ];
@@ -400,6 +408,14 @@ fn parse_state_row(
         let share = |name: &str| -> anyhow::Result<f64> {
             let count = field(name)?.parse::<usize>()?;
             Ok((count as f64 / rows).clamp(0.0, 1.0))
+        };
+        let continuous_share = |name: &str| -> anyhow::Result<f64> {
+            let value = field(name)?.parse::<f64>()?;
+            ensure!(
+                value.is_finite() && (0.0..=1.0).contains(&value),
+                "{name} is not within [0, 1]"
+            );
+            Ok(value)
         };
         let cancel_qty = field("cancel_qty_est")?.parse::<f64>()?;
         let add_qty = field("add_qty")?.parse::<f64>()?;
@@ -438,6 +454,10 @@ fn parse_state_row(
                 cancel_to_execute_log_ratio: ((cancel_qty + 1.0) / (execute_qty + 1.0)).ln(),
                 add_to_cancel_log_ratio: ((add_qty + 1.0) / (cancel_qty + 1.0)).ln(),
                 execution_share: share("execute_count")?,
+                bid_add_then_cancel_share: continuous_share("bid_add_then_cancel_share")?,
+                ask_add_then_cancel_share: continuous_share("ask_add_then_cancel_share")?,
+                bid_cancel_then_refill_share: continuous_share("bid_cancel_then_refill_share")?,
+                ask_cancel_then_refill_share: continuous_share("ask_cancel_then_refill_share")?,
                 max_churn_score: field("max_churn_score")?.parse()?,
                 max_vacuum_score: field("max_vacuum_score")?.parse()?,
                 rapid_execution: parse_bool(field("rapid_execution")?),

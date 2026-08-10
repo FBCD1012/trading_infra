@@ -45,6 +45,12 @@ fn valid_frame() -> JointMarketFrameV1 {
     }
 }
 
+#[test]
+fn lifecycle_semantics_use_new_frame_and_protocol_versions() {
+    assert_eq!(JOINT_FRAME_SCHEMA_VERSION, "crowd_entry_joint_frame.v3");
+    assert_eq!(JOINT_PATH_PROTOCOL_VERSION, "crowd_entry_joint_path_mc.v6.2");
+}
+
 fn accepted_artifact_fixture() -> CrowdEntryJointPathArtifactV1 {
     CrowdEntryJointPathArtifactV1 {
         artifact_version: JOINT_PATH_ARTIFACT_VERSION.to_owned(),
@@ -130,6 +136,10 @@ fn joint_frame_rejects_future_depth_behavior() {
         cancel_to_execute_log_ratio: 0.4,
         add_to_cancel_log_ratio: -0.2,
         execution_share: 0.2,
+        bid_add_then_cancel_share: 0.35,
+        ask_add_then_cancel_share: 0.10,
+        bid_cancel_then_refill_share: 0.05,
+        ask_cancel_then_refill_share: 0.20,
         max_churn_score: 0.6,
         max_vacuum_score: 0.4,
         rapid_execution: true,
@@ -139,6 +149,39 @@ fn joint_frame_rejects_future_depth_behavior() {
     let error = frame.validate().unwrap_err();
 
     assert!(error.to_string().contains("after frame cutoff"));
+}
+
+#[test]
+fn joint_frame_round_trip_preserves_side_specific_lifecycle_shares() {
+    let mut frame = valid_frame();
+    frame.depth_behavior = Some(JointDepthBehaviorStateV1 {
+        observed_at_ms: frame.end_ts_ms,
+        source_window_secs: 5,
+        bid_pulling_share: 0.3,
+        ask_pulling_share: 0.1,
+        bid_refill_share: 0.2,
+        ask_refill_share: 0.1,
+        cancel_to_execute_log_ratio: 0.4,
+        add_to_cancel_log_ratio: -0.2,
+        execution_share: 0.2,
+        bid_add_then_cancel_share: 0.35,
+        ask_add_then_cancel_share: 0.10,
+        bid_cancel_then_refill_share: 0.05,
+        ask_cancel_then_refill_share: 0.20,
+        max_churn_score: 0.6,
+        max_vacuum_score: 0.4,
+        rapid_execution: true,
+        suspected_spoof_liquidity: true,
+    });
+
+    let restored: JointMarketFrameV1 =
+        serde_json::from_slice(&serde_json::to_vec(&frame).unwrap()).unwrap();
+    let depth = restored.depth_behavior.unwrap();
+
+    assert_eq!(depth.bid_add_then_cancel_share, 0.35);
+    assert_eq!(depth.ask_add_then_cancel_share, 0.10);
+    assert_eq!(depth.bid_cancel_then_refill_share, 0.05);
+    assert_eq!(depth.ask_cancel_then_refill_share, 0.20);
 }
 
 #[test]
