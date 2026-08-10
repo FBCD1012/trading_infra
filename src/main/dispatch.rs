@@ -84,7 +84,15 @@ fn build_crowd_entry_joint_path(
     let dataset = build_joint_frame_dataset(states, markouts)?;
     anyhow::ensure!(
         !dataset.samples.is_empty(),
-        "joint-path dataset contains no eligible frames"
+        "joint-path dataset contains no eligible frames: input_state_rows={} input_markout_rows={} missing_depth_behavior_rows={} non_periodic_state_rows={} invalid_quality_state_rows={} missing_target_rows={} late_target_rows={} broken_sequences={}",
+        dataset.summary.input_state_rows,
+        dataset.summary.input_markout_rows,
+        dataset.summary.missing_depth_behavior_rows,
+        dataset.summary.non_periodic_state_rows,
+        dataset.summary.invalid_quality_state_rows,
+        dataset.summary.missing_target_rows,
+        dataset.summary.late_target_rows,
+        dataset.summary.broken_sequences,
     );
     let v5_comparison_samples = load_v5_comparison_samples(v5_samples)?;
     let now_ms = chrono::Utc::now().timestamp_millis();

@@ -123,6 +123,53 @@ fn build_rejects_identical_candidate_and_promoted_paths_before_writing() {
 }
 
 #[test]
+fn build_names_missing_depth_behavior_when_old_state_rows_are_ineligible() {
+    let fixture = FixtureDir::new();
+    let states = fixture.path("states.csv");
+    let markouts = fixture.path("markouts.csv");
+    let v5 = fixture.path("v5.csv");
+    fs::write(
+        &states,
+        "run_id,observation_id,event_cluster_id,sample_time,sample_type,price,data_confidence,execution_grade,cvd_trend,cvd_delta_60s,flow_state,flow_decay_score,price_change_10s_bps,price_change_30s_bps,price_change_60s_bps,depth_pressure,orderbook_age_ms,missing_feeds\nrun,obs,cluster,2026-08-01T00:00:00.000Z,periodic,100,High,true,Up,1,AbsorbedFlow,0.4,0.5,1,1.5,BuyStrengthening,50,\n",
+    )
+    .unwrap();
+    fs::write(
+        &markouts,
+        "observation_id,target_markout_time,horizon_sec,future_price,raw_markout_bps,volatility_60s_bps,markout_lag_ms,sample_type\nobs,2026-08-01T00:10:00.000Z,600,101,100,2.5,50,periodic\n",
+    )
+    .unwrap();
+    fs::write(
+        &v5,
+        "signal_ts_ms,target_ts_ms,timely,raw_p_up,final_p_up,event_up\n",
+    )
+    .unwrap();
+
+    let output = joint_path_command()
+        .args([
+            "crowd-entry-joint-path",
+            "build",
+            "--states",
+            path(&states),
+            "--markouts",
+            path(&markouts),
+            "--v5-samples",
+            path(&v5),
+            "--candidate-artifact",
+            path(&fixture.path("candidate.json")),
+            "--promoted-artifact",
+            path(&fixture.path("promoted.json")),
+            "--report",
+            path(&fixture.path("report.json")),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("missing_depth_behavior_rows=1"), "{stderr}");
+}
+
+#[test]
 fn rejected_build_saves_candidate_and_report_without_overwriting_promoted_artifact() {
     let fixture = FixtureDir::new();
     let (states, markouts, v5) = write_training_fixture(&fixture);
@@ -286,7 +333,7 @@ fn rejected_artifact() -> CrowdEntryJointPathArtifactV1 {
 }
 
 fn write_training_fixture(fixture: &FixtureDir) -> (PathBuf, PathBuf, PathBuf) {
-    const STATE_HEADER: &str = "run_id,observation_id,event_cluster_id,sample_time,sample_type,price,data_confidence,execution_grade,cvd_trend,cvd_delta_10s,cvd_delta_60s,flow_state,flow_decay_score,price_change_10s_bps,price_change_30s_bps,price_change_60s_bps,depth_pressure,orderbook_age_ms,missing_feeds";
+    const STATE_HEADER: &str = "run_id,observation_id,event_cluster_id,sample_time,sample_type,price,data_confidence,execution_grade,cvd_trend,cvd_delta_10s,cvd_delta_60s,flow_state,flow_decay_score,price_change_10s_bps,price_change_30s_bps,price_change_60s_bps,depth_pressure,orderbook_age_ms,missing_feeds,depth_behavior_observed_at_ms,depth_behavior_window_secs,depth_behavior_row_count,bid_pulling_count,ask_pulling_count,bid_refill_count,ask_refill_count,execute_count,cancel_qty_est,add_qty,execute_qty_est,max_churn_score,max_vacuum_score,rapid_execution,suspected_spoof_liquidity";
     const MARKOUT_HEADER: &str = "observation_id,target_markout_time,horizon_sec,future_price,raw_markout_bps,volatility_60s_bps,markout_lag_ms,sample_type";
     let base = Utc.with_ymd_and_hms(2026, 8, 1, 0, 0, 0).single().unwrap();
     let mut state_rows = Vec::new();
@@ -300,13 +347,14 @@ fn write_training_fixture(fixture: &FixtureDir) -> (PathBuf, PathBuf, PathBuf) {
             let observation_id = format!("obs-{cluster}-{step}");
             let price = 100.0 + cluster as f64 * 0.1 + direction * step as f64 * 0.001;
             state_rows.push(format!(
-                "run-cli,{observation_id},cluster-{cluster},{},periodic,{price:.6},High,true,{},1.0,{:.6},AbsorbedFlow,{:.6},0.5,1.0,{:.6},{},50,",
+                "run-cli,{observation_id},cluster-{cluster},{},periodic,{price:.6},High,true,{},1.0,{:.6},AbsorbedFlow,{:.6},0.5,1.0,{:.6},{},50,,{},60,10,2,2,2,2,1,10.0,12.0,5.0,0.4,0.2,false,false",
                 signal_time.to_rfc3339_opts(SecondsFormat::Millis, true),
                 if direction > 0.0 { "Up" } else { "Down" },
                 direction * (step as f64 + 1.0),
                 direction * 0.4,
                 direction * 1.5,
                 if direction > 0.0 { "BuyStrengthening" } else { "SellStrengthening" },
+                signal_time.timestamp_millis(),
             ));
             markout_rows.push(format!(
                 "{observation_id},{},600,{:.6},{:.6},2.5,50,periodic",
