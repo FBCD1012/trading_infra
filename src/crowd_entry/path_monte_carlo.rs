@@ -135,6 +135,14 @@ impl CrowdPathTracker {
         }
     }
 
+    pub fn new_activated(context: CrowdPathContextV1, initial_price: f64) -> Self {
+        let mut tracker = Self::new(context, initial_price);
+        tracker.entry_zone_touched = true;
+        tracker.primary_flow_activated = true;
+        tracker.activation_price = Some(initial_price);
+        tracker
+    }
+
     pub fn observe_step(
         &mut self,
         previous_price: f64,
@@ -161,6 +169,7 @@ impl CrowdPathTracker {
             return;
         }
 
+        let adverse_was_touched = self.adverse_liquidity_touched;
         if segment_crosses_zone(
             previous_price,
             current_price,
@@ -168,8 +177,9 @@ impl CrowdPathTracker {
         ) {
             self.adverse_liquidity_touched = true;
         }
-        if self.adverse_liquidity_touched
-            && segment_crosses_zone(previous_price, current_price, self.context.entry_zone)
+        if adverse_was_touched
+            && !self.reclaimed_entry_zone
+            && reclaim_endpoint(&self.context, current_price)
         {
             self.reclaimed_entry_zone = true;
         }
@@ -729,65 +739,42 @@ impl CrowdPathEstimateV1 {
     }
 }
 
-pub fn select_path_advice(
-    estimate: &CrowdPathEstimateV1,
-    advice_threshold: f64,
-) -> CrowdPathAdvice {
-    if estimate.p_primary_activation < 0.50
-        || !advice_threshold.is_finite()
-        || !(0.5..1.0).contains(&advice_threshold)
-    {
-        return CrowdPathAdvice::Observe;
-    }
+pub fn select_path_advice(estimate: &CrowdPathEstimateV1) -> CrowdPathAdvice {
     if let Some(joint) = &estimate.joint_v2 {
-        let (Some(follow), Some(opposite)) = (
-            joint.p_follow_given_decisive_activation,
-            joint.p_opposite_given_decisive_activation,
-        ) else {
-            return CrowdPathAdvice::Observe;
-        };
-        if follow >= advice_threshold {
+        let follow = joint.p_follow;
+        let opposite = joint.p_opposite;
+        if follow > opposite {
             return CrowdPathAdvice::Follow;
         }
-        if opposite < advice_threshold {
+        if opposite <= follow {
             return CrowdPathAdvice::Observe;
         }
-        let sweep = joint
-            .p_opposite_sweep_reclaim_given_opposite
-            .unwrap_or_default()
-            + joint
-                .p_opposite_sweep_no_reclaim_given_opposite
-                .unwrap_or_default();
-        if sweep >= advice_threshold {
+        let sweep = joint.p_opposite_sweep_reclaim + joint.p_opposite_sweep_no_reclaim;
+        let absorption = joint.p_opposite_absorption;
+        let direct = joint.p_opposite_direct;
+        if sweep > absorption && sweep > direct && sweep > opposite * 0.5 {
             return CrowdPathAdvice::SweepReverse;
         }
-        if joint
-            .p_opposite_absorption_given_opposite
-            .unwrap_or_default()
-            >= advice_threshold
-        {
+        if absorption > sweep && absorption > direct && absorption > opposite * 0.5 {
             return CrowdPathAdvice::AbsorbReverse;
         }
         return CrowdPathAdvice::Opposite;
     }
-    let (Some(follow), Some(absorb), Some(sweep), Some(direct)) = (
-        estimate.p_follow_given_activation,
-        estimate.p_absorb_reverse_given_activation,
-        estimate.p_sweep_reverse_given_activation,
-        estimate.p_direct_opposite_given_activation,
-    ) else {
-        return CrowdPathAdvice::Observe;
-    };
-    if follow >= advice_threshold {
+    let follow = estimate.p_follow;
+    let absorb = estimate.p_absorb_reverse;
+    let sweep = estimate.p_sweep_reverse;
+    let direct = estimate.p_direct_opposite;
+    let opposite = absorb + sweep + direct;
+    if follow > opposite {
         CrowdPathAdvice::Follow
-    } else if absorb >= advice_threshold {
-        CrowdPathAdvice::AbsorbReverse
-    } else if sweep >= advice_threshold {
-        CrowdPathAdvice::SweepReverse
-    } else if direct >= advice_threshold || absorb + sweep + direct >= advice_threshold {
-        CrowdPathAdvice::Opposite
-    } else {
+    } else if opposite <= follow {
         CrowdPathAdvice::Observe
+    } else if absorb > sweep && absorb > direct && absorb > opposite * 0.5 {
+        CrowdPathAdvice::AbsorbReverse
+    } else if sweep > absorb && sweep > direct && sweep > opposite * 0.5 {
+        CrowdPathAdvice::SweepReverse
+    } else {
+        CrowdPathAdvice::Opposite
     }
 }
 
@@ -811,6 +798,13 @@ fn fallback_adverse_zone(
 
 fn point_in_zone(price: f64, zone: ZoneBand) -> bool {
     price.is_finite() && price >= zone.lower && price <= zone.upper
+}
+
+fn reclaim_endpoint(context: &CrowdPathContextV1, price: f64) -> bool {
+    match context.primary_direction {
+        ForecastDirection::Long => price >= context.entry_zone.lower,
+        ForecastDirection::Short => price <= context.entry_zone.upper,
+    }
 }
 
 fn segment_crosses_zone(previous_price: f64, current_price: f64, zone: ZoneBand) -> bool {
@@ -863,8 +857,8 @@ mod tests {
 
     use super::{
         CrowdPathAdvice, CrowdPathContextV1, CrowdPathCounts, CrowdPathEstimateV1,
-        CrowdPathOutcome, CrowdPathTrace, PathClassificationContext, PathMechanism,
-        SettlementRelation, classify_path, classify_path_joint, select_path_advice,
+        CrowdPathOutcome, CrowdPathTrace, CrowdPathTracker, PathClassificationContext,
+        PathMechanism, SettlementRelation, classify_path, classify_path_joint, select_path_advice,
     };
 
     fn context(direction: ForecastDirection) -> PathClassificationContext {
@@ -977,6 +971,63 @@ mod tests {
             classify_path(&context(ForecastDirection::Short), &trace),
             CrowdPathOutcome::Follow
         );
+    }
+
+    #[test]
+    fn first_adverse_touch_does_not_reclaim_on_the_same_step() {
+        let context = CrowdPathContextV1 {
+            primary_direction: ForecastDirection::Short,
+            entry_zone: ZoneBand::normalized(100.0, 10.0).unwrap(),
+            adverse_liquidity_zone: ZoneBand::normalized(101.0, 10.0).unwrap(),
+        };
+        let mut tracker = CrowdPathTracker::new(context, 100.0);
+        tracker.observe_step(100.0, 100.0, 0.0, 10.0);
+        tracker.observe_step(100.0, 101.0, 0.0, 10.0);
+
+        let (outcome, trace) = tracker.finish(101.0, 100.0, 0.0, 0.0);
+
+        assert!(trace.adverse_liquidity_touched);
+        assert!(!trace.reclaimed_entry_zone);
+        assert_eq!(
+            outcome.path_mechanism,
+            PathMechanism::LiquiditySweepNoReclaim
+        );
+    }
+
+    #[test]
+    fn later_return_marks_short_sweep_reclaim() {
+        let context = CrowdPathContextV1 {
+            primary_direction: ForecastDirection::Short,
+            entry_zone: ZoneBand::normalized(100.0, 10.0).unwrap(),
+            adverse_liquidity_zone: ZoneBand::normalized(101.0, 10.0).unwrap(),
+        };
+        let mut tracker = CrowdPathTracker::new(context, 100.0);
+        tracker.observe_step(100.0, 100.0, 0.0, 10.0);
+        tracker.observe_step(100.0, 101.0, 0.0, 10.0);
+        tracker.observe_step(101.0, 100.0, 0.0, 10.0);
+
+        let (outcome, trace) = tracker.finish(100.5, 100.0, 0.0, 0.0);
+
+        assert!(trace.reclaimed_entry_zone);
+        assert_eq!(outcome.path_mechanism, PathMechanism::LiquiditySweepReclaim);
+    }
+
+    #[test]
+    fn later_return_marks_long_sweep_reclaim() {
+        let context = CrowdPathContextV1 {
+            primary_direction: ForecastDirection::Long,
+            entry_zone: ZoneBand::normalized(100.0, 10.0).unwrap(),
+            adverse_liquidity_zone: ZoneBand::normalized(99.0, 10.0).unwrap(),
+        };
+        let mut tracker = CrowdPathTracker::new(context, 100.0);
+        tracker.observe_step(100.0, 100.0, 10.0, 0.0);
+        tracker.observe_step(100.0, 99.0, 10.0, 0.0);
+        tracker.observe_step(99.0, 100.0, 10.0, 0.0);
+
+        let (outcome, trace) = tracker.finish(99.5, 100.0, 0.0, 0.0);
+
+        assert!(trace.reclaimed_entry_zone);
+        assert_eq!(outcome.path_mechanism, PathMechanism::LiquiditySweepReclaim);
     }
 
     #[test]
@@ -1284,25 +1335,22 @@ mod tests {
     }
 
     #[test]
-    fn advice_observes_when_unconditional_activation_is_too_low() {
+    fn terminal_direction_is_not_replaced_by_activation_observe_gate() {
         let estimate = advice_estimate(0.49, 0.60, 0.15, 0.15, 0.10);
-        assert_eq!(
-            select_path_advice(&estimate, 0.57),
-            CrowdPathAdvice::Observe
-        );
+        assert_eq!(select_path_advice(&estimate), CrowdPathAdvice::Follow);
     }
 
     #[test]
     fn advice_follows_when_follow_dominates_after_activation() {
         let estimate = advice_estimate(0.70, 0.60, 0.15, 0.15, 0.10);
-        assert_eq!(select_path_advice(&estimate, 0.57), CrowdPathAdvice::Follow);
+        assert_eq!(select_path_advice(&estimate), CrowdPathAdvice::Follow);
     }
 
     #[test]
     fn advice_names_absorption_reversal_when_it_dominates() {
         let estimate = advice_estimate(0.70, 0.15, 0.60, 0.15, 0.10);
         assert_eq!(
-            select_path_advice(&estimate, 0.57),
+            select_path_advice(&estimate),
             CrowdPathAdvice::AbsorbReverse
         );
     }
@@ -1310,19 +1358,13 @@ mod tests {
     #[test]
     fn advice_names_sweep_reversal_when_it_dominates() {
         let estimate = advice_estimate(0.70, 0.15, 0.15, 0.60, 0.10);
-        assert_eq!(
-            select_path_advice(&estimate, 0.57),
-            CrowdPathAdvice::SweepReverse
-        );
+        assert_eq!(select_path_advice(&estimate), CrowdPathAdvice::SweepReverse);
     }
 
     #[test]
     fn advice_uses_opposite_when_reverse_sum_dominates_without_one_mechanism() {
         let estimate = advice_estimate(0.70, 0.30, 0.25, 0.20, 0.25);
-        assert_eq!(
-            select_path_advice(&estimate, 0.57),
-            CrowdPathAdvice::Opposite
-        );
+        assert_eq!(select_path_advice(&estimate), CrowdPathAdvice::Opposite);
     }
 
     #[test]
@@ -1337,10 +1379,7 @@ mod tests {
             0,
         );
 
-        assert_eq!(
-            select_path_advice(&estimate, 0.57),
-            CrowdPathAdvice::SweepReverse
-        );
+        assert_eq!(select_path_advice(&estimate), CrowdPathAdvice::SweepReverse);
     }
 
     #[test]
@@ -1356,37 +1395,28 @@ mod tests {
             0,
         );
 
-        assert_eq!(
-            select_path_advice(&estimate, 0.57),
-            CrowdPathAdvice::Opposite
-        );
+        assert_eq!(select_path_advice(&estimate), CrowdPathAdvice::Opposite);
     }
 
     #[test]
-    fn v2_advice_observes_without_direction_threshold() {
+    fn v2_terminal_direction_uses_the_larger_unconditional_relation() {
         let estimate = joint_advice_estimate(
             &[(PathMechanism::Direct, 55)],
             &[(PathMechanism::Direct, 45)],
             0,
         );
 
-        assert_eq!(
-            select_path_advice(&estimate, 0.57),
-            CrowdPathAdvice::Observe
-        );
+        assert_eq!(select_path_advice(&estimate), CrowdPathAdvice::Follow);
     }
 
     #[test]
-    fn v2_advice_still_requires_half_of_all_paths_to_activate() {
+    fn v2_terminal_direction_is_not_replaced_by_activation_gate() {
         let estimate = joint_advice_estimate(
             &[(PathMechanism::Direct, 40)],
             &[(PathMechanism::Direct, 9)],
             51,
         );
 
-        assert_eq!(
-            select_path_advice(&estimate, 0.57),
-            CrowdPathAdvice::Observe
-        );
+        assert_eq!(select_path_advice(&estimate), CrowdPathAdvice::Follow);
     }
 }

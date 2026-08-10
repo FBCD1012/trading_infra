@@ -199,6 +199,8 @@ settlement:
     microstructure: kernel
     crowd_entry_forecast: kernel
 crowd_entry_forecast:
+  joint_path_mode: shadow
+  joint_path_artifact_path: artifacts/crowd_entry/joint_path_v6.json
   oi_stale_after_secs: 120
   max_snapshot_age_ms: 2000
   max_settlement_lag_ms: 5000
@@ -208,6 +210,11 @@ crowd_entry_forecast:
   monte_carlo_step_secs: 5
   monte_carlo_min_recent_trades: 20
   monte_carlo_advice_threshold: 0.57
+  # Research-only aligned v5/v6 sampling. This never enables Paper or Live execution.
+  dual_shadow_sampling_enabled: true
+  dual_shadow_opportunity_ttl_secs: 60
+  dual_shadow_min_data_quality: 0.75
+  dual_shadow_max_evaluation_latency_ms: 2000
   allow_paper: false
   allow_live: false
 microstructure_samples:

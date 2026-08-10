@@ -13,7 +13,8 @@ use std::{
 use axum::{Json, Router, extract::State, response::IntoResponse, routing::get};
 use chrono::Utc;
 use trading_system::{
-    config::Config,
+    config::{Config, CrowdEntryJointPathMode},
+    crowd_entry::recorder::CrowdEntryOutputLayout,
     liquidity::{
         domain::types::{
             CurrentPriceSource, CvdTrend, DataConfidence, DepthBandTrend, DepthPressure,
@@ -28,6 +29,33 @@ use trading_system::{
         },
     },
 };
+
+#[test]
+fn dual_shadow_output_layout_owns_versioned_files() {
+    let output = temp_output_dir().join("dual-shadow-layout");
+    let layout = CrowdEntryOutputLayout::resolve(&output, &Config::default()).unwrap();
+
+    assert_eq!(
+        layout.dual_shadow_evaluations_csv.file_name().unwrap(),
+        "dual_shadow_evaluations_v1.csv"
+    );
+    assert_eq!(
+        layout.dual_shadow_first_ready_csv.file_name().unwrap(),
+        "dual_shadow_first_ready_v1.csv"
+    );
+    assert_eq!(
+        layout.dual_shadow_comparisons_csv.file_name().unwrap(),
+        "dual_shadow_comparisons_v1.csv"
+    );
+    assert_eq!(
+        layout.dual_shadow_settlements_csv.file_name().unwrap(),
+        "dual_shadow_settlements_v1.csv"
+    );
+    assert_eq!(
+        layout.dual_shadow_runtime_state_json.file_name().unwrap(),
+        "dual_shadow_runtime_state_v1.json"
+    );
+}
 
 #[derive(Default)]
 struct RequestCounts {
@@ -212,6 +240,7 @@ fn snapshot(
                 emitted_at: generated_at,
             },
             recent_agg_trades,
+            depth_behavior: None,
             open_interest: trading_system::open_interest::OpenInterestSnapshotV1::default(),
             signal_age_ms: Some(20),
             is_execution_grade: true,
@@ -409,10 +438,17 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     assert!(output.contains("[首次冻结] BTCUSDT"), "{output}");
     assert!(output.contains("无条件概率（从当前状态出发）"), "{output}");
     assert!(
-        output.contains("条件路径概率（非最终结算概率）"),
+        output.contains("完整路径概率（分母：全部有效模拟路径）"),
         "{output}"
     );
-    assert!(output.contains("人工建议"), "{output}");
+    assert!(
+        output.contains("条件路径概率（仅作机制解释，不改变模型方向）"),
+        "{output}"
+    );
+    assert!(output.contains("模型方向"), "{output}");
+    assert!(output.contains("方向依据"), "{output}");
+    assert!(output.contains("路径解释"), "{output}");
+    assert!(!output.contains("人工建议"), "{output}");
     assert!(
         output.contains("★ 蒙特卡洛结算概率（十分钟固定结算）"),
         "{output}"
@@ -472,6 +508,10 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
         "signal_forecasts_v1.csv",
         "signal_paths_v1.csv",
         "signal_monte_carlo_input_snapshots_v1.csv",
+        "joint_market_frames_v1.csv",
+        "joint_path_estimates_v1.csv",
+        "joint_path_settlements_v1.csv",
+        "joint_path_runtime_state_v1.json",
         "signal_monte_carlo_probabilities_v1.csv",
         "signal_crowd_path_probabilities_v1.csv",
         "signal_crowd_path_settlements_v1.csv",
@@ -502,6 +542,9 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     assert!(output_names.contains(&"signal_forecasts_v1.csv".to_owned()));
     assert!(output_names.contains(&"signal_paths_v1.csv".to_owned()));
     assert!(output_names.contains(&"signal_monte_carlo_input_snapshots_v1.csv".to_owned()));
+    assert!(output_names.contains(&"joint_market_frames_v1.csv".to_owned()));
+    assert!(output_names.contains(&"joint_path_estimates_v1.csv".to_owned()));
+    assert!(output_names.contains(&"joint_path_settlements_v1.csv".to_owned()));
     assert!(output_names.contains(&"signal_monte_carlo_probabilities_v1.csv".to_owned()));
     assert!(output_names.contains(&"signal_crowd_path_probabilities_v1.csv".to_owned()));
     assert!(output_names.contains(&"signal_crowd_path_settlements_v1.csv".to_owned()));
@@ -540,6 +583,7 @@ fn standalone_command_rejects_paper_or_live_configuration_before_connecting() {
         fs::create_dir_all(&test_root).unwrap();
         let config_path = test_root.join("config.yaml");
         let mut config = Config::default();
+        config.crowd_entry_forecast.dual_shadow_sampling_enabled = true;
         config.crowd_entry_forecast.allow_paper = execution_mode == "paper";
         config.crowd_entry_forecast.allow_live = execution_mode == "live";
         fs::write(&config_path, serde_yaml::to_string(&config).unwrap()).unwrap();
@@ -564,4 +608,39 @@ fn standalone_command_rejects_paper_or_live_configuration_before_connecting() {
         assert!(!test_root.join("output").exists());
         fs::remove_dir_all(test_root).unwrap();
     }
+}
+
+#[test]
+fn formal_joint_path_mode_rejects_a_missing_artifact_without_v5_fallback() {
+    let test_root = temp_output_dir().join("formal-missing-artifact");
+    fs::create_dir_all(&test_root).unwrap();
+    let config_path = test_root.join("config.yaml");
+    let mut config = Config::default();
+    config.crowd_entry_forecast.joint_path_mode = CrowdEntryJointPathMode::Formal;
+    config.crowd_entry_forecast.joint_path_artifact_path = test_root
+        .join("missing-joint-path-v6.json")
+        .display()
+        .to_string();
+    fs::write(&config_path, serde_yaml::to_string(&config).unwrap()).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_trading_system"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "crowd-entry-forecast",
+            "--config",
+            config_path.to_str().unwrap(),
+            "--liquidity-url",
+            "http://127.0.0.1:1/v1/liquidity/snapshot",
+            "--output-dir",
+            test_root.join("output").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("v5 fallback is disabled"), "{stderr}");
+    assert!(stderr.contains("missing-joint-path-v6.json"), "{stderr}");
+    assert!(!test_root.join("output").exists());
+    fs::remove_dir_all(test_root).unwrap();
 }

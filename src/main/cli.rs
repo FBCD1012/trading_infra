@@ -19,6 +19,14 @@ pub(super) enum Command {
         #[arg(long, default_value = "logs/crowd_entry_forecast")]
         output_dir: PathBuf,
     },
+    CrowdEntryJointPath {
+        #[command(subcommand)]
+        command: CrowdEntryJointPathCommand,
+    },
+    CrowdEntryDualShadow {
+        #[command(subcommand)]
+        command: CrowdEntryDualShadowCommand,
+    },
     ArchiveGeneration {
         #[command(subcommand)]
         command: ArchiveGenerationCommand,
@@ -361,6 +369,43 @@ pub(super) enum Command {
         skip_empty_output: bool,
         #[arg(long)]
         output_json: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum CrowdEntryJointPathCommand {
+    Build {
+        #[arg(long)]
+        states: PathBuf,
+        #[arg(long)]
+        markouts: PathBuf,
+        #[arg(long)]
+        v5_samples: PathBuf,
+        #[arg(long)]
+        candidate_artifact: PathBuf,
+        #[arg(long)]
+        promoted_artifact: PathBuf,
+        #[arg(long)]
+        report: PathBuf,
+        #[arg(long, default_value_t = 20_000)]
+        paths: usize,
+    },
+    Validate {
+        #[arg(long)]
+        artifact: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum CrowdEntryDualShadowCommand {
+    Report {
+        #[arg(long, default_value = "logs/crowd_entry_forecast")]
+        input_dir: PathBuf,
+        #[arg(
+            long,
+            default_value = "artifacts/crowd_entry/dual_shadow_health_v1.json"
+        )]
+        output: PathBuf,
     },
 }
 

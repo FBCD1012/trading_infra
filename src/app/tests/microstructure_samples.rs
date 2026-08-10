@@ -73,7 +73,7 @@ fn microstructure_sample_collector_writes_periodic_rows_in_five_hour_cycles() {
     }
     assert!(contents.contains("microstructure.v3"));
     assert!(contents.contains(",periodic,"));
-    assert!(contents.contains("19700101T050000Z"));
+    assert!(contents.contains("19700101T050000.000Z"));
     assert_eq!(first_refs.len(), 1);
     assert_eq!(first_refs[0].source_kind, "microstructure");
     assert_eq!(first_refs[0].sample_ts_ms, now.timestamp_millis());

@@ -15,8 +15,8 @@ use crate::{
     },
 };
 
-pub const CROWD_PATH_PROBABILITY_SCHEMA_VERSION: &str = "crowd_path_probability.v2";
-pub const CROWD_PATH_PROBABILITY_CSV_HEADER: &str = "schema_version,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,simulation_version,path_version,seed,path_count,primary_direction,entry_zone_lower,entry_zone_upper,adverse_zone_lower,adverse_zone_upper,p_entry_zone_touch,p_primary_activation,p_follow,p_absorb_reverse,p_sweep_reverse,p_direct_opposite,p_unresolved,p_follow_given_activation,p_absorb_reverse_given_activation,p_sweep_reverse_given_activation,p_direct_opposite_given_activation,p_reclaim_given_sweep,p_follow_relation,p_opposite_relation,p_flat_relation,p_unresolved_relation,p_direct_mechanism,p_absorption_mechanism,p_sweep_reclaim_mechanism,p_sweep_no_reclaim_mechanism,p_none_mechanism,p_follow_direct,p_follow_absorption,p_follow_sweep_reclaim,p_follow_sweep_no_reclaim,p_opposite_direct,p_opposite_absorption,p_opposite_sweep_reclaim,p_opposite_sweep_no_reclaim,p_flat_none,p_unresolved_none,p_follow_given_decisive_activation,p_opposite_given_decisive_activation,p_follow_direct_given_follow,p_follow_absorption_given_follow,p_follow_sweep_reclaim_given_follow,p_follow_sweep_no_reclaim_given_follow,p_opposite_direct_given_opposite,p_opposite_absorption_given_opposite,p_opposite_sweep_reclaim_given_opposite,p_opposite_sweep_no_reclaim_given_opposite,advice";
+pub const CROWD_PATH_PROBABILITY_SCHEMA_VERSION: &str = "crowd_path_probability.v3";
+pub const CROWD_PATH_PROBABILITY_CSV_HEADER: &str = "schema_version,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,simulation_version,path_version,seed,path_count,primary_direction,entry_zone_lower,entry_zone_upper,adverse_zone_lower,adverse_zone_upper,p_entry_zone_touch,p_primary_activation,p_follow,p_absorb_reverse,p_sweep_reverse,p_direct_opposite,p_unresolved,p_follow_given_activation,p_absorb_reverse_given_activation,p_sweep_reverse_given_activation,p_direct_opposite_given_activation,p_reclaim_given_sweep,p_follow_relation,p_opposite_relation,p_flat_relation,p_unresolved_relation,p_direct_mechanism,p_absorption_mechanism,p_sweep_reclaim_mechanism,p_sweep_no_reclaim_mechanism,p_none_mechanism,p_follow_direct,p_follow_absorption,p_follow_sweep_reclaim,p_follow_sweep_no_reclaim,p_opposite_direct,p_opposite_absorption,p_opposite_sweep_reclaim,p_opposite_sweep_no_reclaim,p_flat_none,p_unresolved_none,p_follow_given_decisive_activation,p_opposite_given_decisive_activation,p_follow_direct_given_follow,p_follow_absorption_given_follow,p_follow_sweep_reclaim_given_follow,p_follow_sweep_no_reclaim_given_follow,p_opposite_direct_given_opposite,p_opposite_absorption_given_opposite,p_opposite_sweep_reclaim_given_opposite,p_opposite_sweep_no_reclaim_given_opposite,path_relation_explanation";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CrowdPathProbabilityCsvRow {
@@ -33,7 +33,6 @@ impl CrowdPathProbabilityCsvRow {
         window_start_ms: i64,
         target_ts_ms: i64,
         estimate: &MonteCarloEstimateV1,
-        advice_threshold: f64,
     ) -> anyhow::Result<Self> {
         ensure!(
             !contract_id.trim().is_empty(),
@@ -67,7 +66,7 @@ impl CrowdPathProbabilityCsvRow {
         let joint = path.joint_v2.as_ref().ok_or_else(|| {
             anyhow::anyhow!("v2 crowd path estimate is missing joint probabilities")
         })?;
-        let advice = select_path_advice(path, advice_threshold);
+        let path_relation = select_path_advice(path);
         Ok(Self {
             contract_id: contract_id.to_owned(),
             fields: vec![
@@ -127,7 +126,7 @@ impl CrowdPathProbabilityCsvRow {
                 optional(joint.p_opposite_absorption_given_opposite),
                 optional(joint.p_opposite_sweep_reclaim_given_opposite),
                 optional(joint.p_opposite_sweep_no_reclaim_given_opposite),
-                advice_label(advice).to_owned(),
+                path_relation_label(path_relation).to_owned(),
             ],
         })
     }
@@ -190,8 +189,8 @@ fn optional(value: Option<f64>) -> String {
     value.map(|value| value.to_string()).unwrap_or_default()
 }
 
-const fn advice_label(advice: CrowdPathAdvice) -> &'static str {
-    match advice {
+const fn path_relation_label(relation: CrowdPathAdvice) -> &'static str {
+    match relation {
         CrowdPathAdvice::Follow => "FOLLOW",
         CrowdPathAdvice::AbsorbReverse => "ABSORB_REVERSE",
         CrowdPathAdvice::SweepReverse => "SWEEP_REVERSE",
@@ -271,7 +270,6 @@ mod tests {
             0,
             600_000,
             &estimate(),
-            0.57,
         )
         .unwrap();
         let mut recorder = CrowdPathProbabilityRecorder::open(&path).unwrap();
@@ -293,6 +291,8 @@ mod tests {
         assert!(CROWD_PATH_PROBABILITY_CSV_HEADER.contains("p_follow_sweep_reclaim"));
         assert!(CROWD_PATH_PROBABILITY_CSV_HEADER.contains("p_opposite_sweep_reclaim"));
         assert!(CROWD_PATH_PROBABILITY_CSV_HEADER.contains("p_follow_given_decisive_activation"));
+        assert!(CROWD_PATH_PROBABILITY_CSV_HEADER.contains("path_relation_explanation"));
+        assert!(!CROWD_PATH_PROBABILITY_CSV_HEADER.ends_with("advice"));
         assert!(!CROWD_PATH_PROBABILITY_CSV_HEADER.contains("p_crowd_long"));
         fs::remove_file(path).unwrap();
     }

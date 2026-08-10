@@ -44,8 +44,8 @@ use crate::{
     liquidity::{
         domain::types::{DataConfidence, LiquidityMap, OrderBookStatus},
         microstructure::{
-            DepthBehaviorWindowAccumulator, DepthDeltaTapeMetadata, DepthDeltaTapeRow, DepthLevel,
-            PriceBucketSide, classify_depth_delta_levels,
+            DepthBehaviorSnapshotV1, DepthBehaviorWindowAccumulator, DepthDeltaTapeMetadata,
+            DepthDeltaTapeRow, DepthLevel, PriceBucketSide, classify_depth_delta_levels,
         },
         monitor::{AggTradeSample, MinuteVolumeBuckets},
         orderbook::OrderBook,
@@ -113,6 +113,7 @@ pub struct LiquidityEngineSnapshot {
     pub is_execution_grade: bool,
     pub book_ticker: Option<BookTickerSnapshot>,
     pub recent_agg_trades: Vec<AggTradeSnapshot>,
+    pub depth_behavior: Option<DepthBehaviorSnapshotV1>,
     pub open_interest: crate::open_interest::OpenInterestSnapshotV1,
 }
 
@@ -370,6 +371,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
                 .depth_behavior_window_secs
                 .clone(),
         ),
+        latest_depth_behavior: None,
         pinned_signal: None,
         latest_book_ticker: None,
         open_interest: crate::open_interest::OpenInterestFeedState::default(),
@@ -514,6 +516,19 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
                                     let behavior_rows = state
                                         .depth_behavior_windows
                                         .observe(update_received_at.timestamp_millis(), &rows);
+                                    if let Some(latest) = behavior_rows.iter().max_by_key(|row| {
+                                        (
+                                            row.window_start_ms.saturating_add(
+                                                i64::try_from(row.window_secs)
+                                                    .unwrap_or(i64::MAX)
+                                                    .saturating_mul(1_000),
+                                            ),
+                                            u64::MAX - row.window_secs,
+                                        )
+                                    }) {
+                                        state.latest_depth_behavior =
+                                            Some(DepthBehaviorSnapshotV1::from_window(latest));
+                                    }
                                     let behavior_path = std::path::PathBuf::from(
                                         &driver_config.alert.depth_behavior_windows_csv_path,
                                     );
@@ -1073,6 +1088,7 @@ impl LiquidityEngineSnapshot {
                 latency: self.latency.clone(),
                 market_clock: self.market_clock.clone(),
                 recent_agg_trades: self.recent_agg_trades.clone(),
+                depth_behavior: self.depth_behavior.clone(),
                 open_interest: self.open_interest.clone(),
                 signal_age_ms: self.signal_age_ms,
                 is_execution_grade: self.is_execution_grade,

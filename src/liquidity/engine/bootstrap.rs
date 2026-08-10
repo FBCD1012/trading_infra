@@ -107,6 +107,7 @@ pub async fn snapshot_once_detailed(
         market_clock,
         book_ticker: None,
         recent_agg_trades: super::snapshot::recent_agg_trade_snapshots(&trade_buffer, emitted_at),
+        depth_behavior: None,
         open_interest: crate::open_interest::OpenInterestSnapshotV1::default(),
     })
 }
@@ -193,6 +194,7 @@ pub fn build_initial_snapshot(
             &state.trade_buffer,
             initial_now,
         ),
+        depth_behavior: state.latest_depth_behavior.clone(),
         open_interest: state
             .open_interest
             .snapshot(initial_now, config.oi.stale_after_secs),

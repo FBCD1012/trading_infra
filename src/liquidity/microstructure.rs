@@ -531,6 +531,97 @@ pub struct DepthBehaviorWindowRow {
     pub execute_qty_est: f64,
     pub max_churn_score: f64,
     pub max_vacuum_score: f64,
+    pub bid_add_then_cancel_qty: f64,
+    pub ask_add_then_cancel_qty: f64,
+    pub bid_cancel_then_refill_qty: f64,
+    pub ask_cancel_then_refill_qty: f64,
+    pub bid_add_then_cancel_share: f64,
+    pub ask_add_then_cancel_share: f64,
+    pub bid_cancel_then_refill_share: f64,
+    pub ask_cancel_then_refill_share: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DepthBehaviorSnapshotV1 {
+    pub observed_at_ms: i64,
+    pub source_window_start_ms: i64,
+    pub source_window_secs: u64,
+    pub row_count: usize,
+    pub bid_pulling_count: usize,
+    pub ask_pulling_count: usize,
+    pub bid_refill_count: usize,
+    pub ask_refill_count: usize,
+    pub execute_count: usize,
+    pub cancel_qty_est: f64,
+    pub add_qty: f64,
+    pub execute_qty_est: f64,
+    pub max_churn_score: f64,
+    pub max_vacuum_score: f64,
+    #[serde(default)]
+    pub bid_add_then_cancel_qty: f64,
+    #[serde(default)]
+    pub ask_add_then_cancel_qty: f64,
+    #[serde(default)]
+    pub bid_cancel_then_refill_qty: f64,
+    #[serde(default)]
+    pub ask_cancel_then_refill_qty: f64,
+    #[serde(default)]
+    pub bid_add_then_cancel_share: f64,
+    #[serde(default)]
+    pub ask_add_then_cancel_share: f64,
+    #[serde(default)]
+    pub bid_cancel_then_refill_share: f64,
+    #[serde(default)]
+    pub ask_cancel_then_refill_share: f64,
+    pub rapid_execution: bool,
+    pub suspected_spoof_liquidity: bool,
+}
+
+impl DepthBehaviorSnapshotV1 {
+    pub fn from_window(row: &DepthBehaviorWindowRow) -> Self {
+        let rapid_execution = row.window_secs <= 5
+            && row.execute_count > 0
+            && row.execute_qty_est.is_finite()
+            && row.execute_qty_est > 0.0;
+        let max_add_then_cancel_share = row
+            .bid_add_then_cancel_share
+            .max(row.ask_add_then_cancel_share);
+        let suspected_spoof_liquidity = max_add_then_cancel_share > 0.0
+            && row.cancel_qty_est.is_finite()
+            && row.execute_qty_est.is_finite()
+            && row.cancel_qty_est > row.execute_qty_est * 1.5
+            && max_add_then_cancel_share >= 0.25;
+        Self {
+            observed_at_ms: row.window_start_ms.saturating_add(
+                i64::try_from(row.window_secs)
+                    .unwrap_or(i64::MAX)
+                    .saturating_mul(1_000),
+            ),
+            source_window_start_ms: row.window_start_ms,
+            source_window_secs: row.window_secs,
+            row_count: row.row_count,
+            bid_pulling_count: row.bid_pulling_count,
+            ask_pulling_count: row.ask_pulling_count,
+            bid_refill_count: row.bid_refill_count,
+            ask_refill_count: row.ask_refill_count,
+            execute_count: row.execute_count,
+            cancel_qty_est: row.cancel_qty_est,
+            add_qty: row.add_qty,
+            execute_qty_est: row.execute_qty_est,
+            max_churn_score: row.max_churn_score,
+            max_vacuum_score: row.max_vacuum_score,
+            bid_add_then_cancel_qty: row.bid_add_then_cancel_qty,
+            ask_add_then_cancel_qty: row.ask_add_then_cancel_qty,
+            bid_cancel_then_refill_qty: row.bid_cancel_then_refill_qty,
+            ask_cancel_then_refill_qty: row.ask_cancel_then_refill_qty,
+            bid_add_then_cancel_share: row.bid_add_then_cancel_share,
+            ask_add_then_cancel_share: row.ask_add_then_cancel_share,
+            bid_cancel_then_refill_share: row.bid_cancel_then_refill_share,
+            ask_cancel_then_refill_share: row.ask_cancel_then_refill_share,
+            rapid_execution,
+            suspected_spoof_liquidity,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -543,6 +634,15 @@ struct DepthBehaviorWindowState {
     window_secs: u64,
     window_start_ms: Option<i64>,
     row: DepthBehaviorWindowRow,
+    lifecycle_by_level: BTreeMap<(u8, i64), DepthLevelLifecycle>,
+    bid_changed_qty: f64,
+    ask_changed_qty: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct DepthLevelLifecycle {
+    outstanding_added_qty: f64,
+    outstanding_cancelled_qty: f64,
 }
 
 impl DepthBehaviorWindowAccumulator {
@@ -576,6 +676,9 @@ impl DepthBehaviorWindowState {
             window_secs,
             window_start_ms: None,
             row: DepthBehaviorWindowRow::empty(0, window_secs),
+            lifecycle_by_level: BTreeMap::new(),
+            bid_changed_qty: 0.0,
+            ask_changed_qty: 0.0,
         }
     }
 
@@ -593,8 +696,16 @@ impl DepthBehaviorWindowState {
             }
             self.window_start_ms = Some(start);
             self.row = DepthBehaviorWindowRow::empty(start, self.window_secs);
+            self.lifecycle_by_level.clear();
+            self.bid_changed_qty = 0.0;
+            self.ask_changed_qty = 0.0;
         }
-        self.row.add_rows(rows);
+        self.row.add_rows(
+            rows,
+            &mut self.lifecycle_by_level,
+            &mut self.bid_changed_qty,
+            &mut self.ask_changed_qty,
+        );
         emitted
     }
 }
@@ -615,11 +726,60 @@ impl DepthBehaviorWindowRow {
             execute_qty_est: 0.0,
             max_churn_score: 0.0,
             max_vacuum_score: 0.0,
+            bid_add_then_cancel_qty: 0.0,
+            ask_add_then_cancel_qty: 0.0,
+            bid_cancel_then_refill_qty: 0.0,
+            ask_cancel_then_refill_qty: 0.0,
+            bid_add_then_cancel_share: 0.0,
+            ask_add_then_cancel_share: 0.0,
+            bid_cancel_then_refill_share: 0.0,
+            ask_cancel_then_refill_share: 0.0,
         }
     }
 
-    fn add_rows(&mut self, rows: &[DepthDeltaTapeRow]) {
+    fn add_rows(
+        &mut self,
+        rows: &[DepthDeltaTapeRow],
+        lifecycle_by_level: &mut BTreeMap<(u8, i64), DepthLevelLifecycle>,
+        bid_changed_qty: &mut f64,
+        ask_changed_qty: &mut f64,
+    ) {
         for row in rows {
+            let side_key = match row.side {
+                PriceBucketSide::Bid => 0,
+                PriceBucketSide::Ask => 1,
+            };
+            let price_key = (row.price * 100_000_000.0).round() as i64;
+            let lifecycle = lifecycle_by_level.entry((side_key, price_key)).or_default();
+
+            if row.cancel_qty_est > 0.0 {
+                let add_then_cancel_qty = row.cancel_qty_est.min(lifecycle.outstanding_added_qty);
+                lifecycle.outstanding_added_qty -= add_then_cancel_qty;
+                lifecycle.outstanding_cancelled_qty += row.cancel_qty_est;
+                match row.side {
+                    PriceBucketSide::Bid => self.bid_add_then_cancel_qty += add_then_cancel_qty,
+                    PriceBucketSide::Ask => self.ask_add_then_cancel_qty += add_then_cancel_qty,
+                }
+            }
+            if row.add_qty > 0.0 {
+                let cancel_then_refill_qty = row.add_qty.min(lifecycle.outstanding_cancelled_qty);
+                lifecycle.outstanding_cancelled_qty -= cancel_then_refill_qty;
+                lifecycle.outstanding_added_qty += row.add_qty;
+                match row.side {
+                    PriceBucketSide::Bid => {
+                        self.bid_cancel_then_refill_qty += cancel_then_refill_qty
+                    }
+                    PriceBucketSide::Ask => {
+                        self.ask_cancel_then_refill_qty += cancel_then_refill_qty
+                    }
+                }
+            }
+
+            let changed_qty = row.add_qty + row.cancel_qty_est + row.execute_qty_est;
+            match row.side {
+                PriceBucketSide::Bid => *bid_changed_qty += changed_qty,
+                PriceBucketSide::Ask => *ask_changed_qty += changed_qty,
+            }
             self.row_count += 1;
             match (row.side, row.behavior.as_str()) {
                 (PriceBucketSide::Bid, "BidPulling" | "BidPullingWithExecution") => {
@@ -641,6 +801,20 @@ impl DepthBehaviorWindowRow {
             self.max_churn_score = self.max_churn_score.max(row.churn_score);
             self.max_vacuum_score = self.max_vacuum_score.max(row.vacuum_score);
         }
+        self.bid_add_then_cancel_share = safe_share(self.bid_add_then_cancel_qty, *bid_changed_qty);
+        self.ask_add_then_cancel_share = safe_share(self.ask_add_then_cancel_qty, *ask_changed_qty);
+        self.bid_cancel_then_refill_share =
+            safe_share(self.bid_cancel_then_refill_qty, *bid_changed_qty);
+        self.ask_cancel_then_refill_share =
+            safe_share(self.ask_cancel_then_refill_qty, *ask_changed_qty);
+    }
+}
+
+fn safe_share(numerator: f64, denominator: f64) -> f64 {
+    if numerator.is_finite() && denominator.is_finite() && denominator > f64::EPSILON {
+        (numerator / denominator).clamp(0.0, 1.0)
+    } else {
+        0.0
     }
 }
 
@@ -668,13 +842,13 @@ fn append_depth_behavior_window_csv_unlocked(
     if needs_header {
         writeln!(
             file,
-            "window_start_ms,window_secs,row_count,bid_pulling_count,ask_pulling_count,bid_refill_count,ask_refill_count,execute_count,cancel_qty_est,add_qty,execute_qty_est,max_churn_score,max_vacuum_score"
+            "window_start_ms,window_secs,row_count,bid_pulling_count,ask_pulling_count,bid_refill_count,ask_refill_count,execute_count,cancel_qty_est,add_qty,execute_qty_est,max_churn_score,max_vacuum_score,bid_add_then_cancel_qty,ask_add_then_cancel_qty,bid_cancel_then_refill_qty,ask_cancel_then_refill_qty,bid_add_then_cancel_share,ask_add_then_cancel_share,bid_cancel_then_refill_share,ask_cancel_then_refill_share"
         )?;
     }
     for row in rows {
         writeln!(
             file,
-            "{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{:.6}",
+            "{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}",
             row.window_start_ms,
             row.window_secs,
             row.row_count,
@@ -687,7 +861,15 @@ fn append_depth_behavior_window_csv_unlocked(
             row.add_qty,
             row.execute_qty_est,
             row.max_churn_score,
-            row.max_vacuum_score
+            row.max_vacuum_score,
+            row.bid_add_then_cancel_qty,
+            row.ask_add_then_cancel_qty,
+            row.bid_cancel_then_refill_qty,
+            row.ask_cancel_then_refill_qty,
+            row.bid_add_then_cancel_share,
+            row.ask_add_then_cancel_share,
+            row.bid_cancel_then_refill_share,
+            row.ask_cancel_then_refill_share
         )?;
     }
     Ok(())
@@ -889,6 +1071,14 @@ mod managed_path_lock_tests {
                     execute_qty_est: 0.0,
                     max_churn_score: 0.0,
                     max_vacuum_score: 0.0,
+                    bid_add_then_cancel_qty: 0.0,
+                    ask_add_then_cancel_qty: 0.0,
+                    bid_cancel_then_refill_qty: 0.0,
+                    ask_cancel_then_refill_qty: 0.0,
+                    bid_add_then_cancel_share: 0.0,
+                    ask_add_then_cancel_share: 0.0,
+                    bid_cancel_then_refill_share: 0.0,
+                    ask_cancel_then_refill_share: 0.0,
                 }],
             )
             .expect("append after path lock release");

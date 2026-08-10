@@ -3,7 +3,7 @@ use std::time::Instant;
 use crate::{
     buffer::rolling::RollingBuffer,
     liquidity::{
-        microstructure::DepthBehaviorWindowAccumulator,
+        microstructure::{DepthBehaviorSnapshotV1, DepthBehaviorWindowAccumulator},
         monitor::{AggTradeSample, DepthSample, LiquidationSample, MinuteVolumeBuckets},
         orderbook::OrderBook,
         volatility::RealizedVolatilityTracker,
@@ -33,6 +33,7 @@ pub struct LiquidityEngineState {
     pub depth_history: RollingBuffer<DepthSample>,
     pub last_depth_delta_tape_at: Option<chrono::DateTime<chrono::Utc>>,
     pub depth_behavior_windows: DepthBehaviorWindowAccumulator,
+    pub latest_depth_behavior: Option<DepthBehaviorSnapshotV1>,
     pub pinned_signal: Option<PinnedHighSignal>,
     pub latest_book_ticker: Option<BookTickerEvent>,
     pub open_interest: crate::open_interest::OpenInterestFeedState,

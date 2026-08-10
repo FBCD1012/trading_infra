@@ -6,6 +6,7 @@ use crate::liquidity::{
         LiquiditySide, LiquiditySource, LiquidityStatus, MonitorSnapshot, OrderBookStatus,
         SpoofRisk, WallEventSummary, WallQuality,
     },
+    microstructure::{DepthBehaviorSnapshotV1, DepthBehaviorWindowRow},
     service::contracts::{
         FeedLatencySnapshot, HighSignalDisplayMode, HighSignalSnapshot, HighSignalType,
         LiquidityApiEventPayloadV1, LiquidityEventKind, LiquidityFeedKind,
@@ -191,6 +192,7 @@ fn snapshot(map: LiquidityMap, high_signal: Option<HighSignalSnapshot>) -> Liqui
         is_execution_grade: true,
         book_ticker: None,
         recent_agg_trades: Vec::new(),
+        depth_behavior: None,
         open_interest: crate::open_interest::OpenInterestSnapshotV1::default(),
     }
 }
@@ -227,6 +229,39 @@ fn api_snapshot_contains_required_top_level_fields() {
 }
 
 #[test]
+fn api_snapshot_exposes_optional_depth_behavior_summary() {
+    let mut engine = snapshot(base_map(), None);
+    let behavior = DepthBehaviorSnapshotV1::from_window(&DepthBehaviorWindowRow {
+        window_start_ms: 1_700_000_000_000,
+        window_secs: 5,
+        row_count: 3,
+        bid_pulling_count: 1,
+        ask_pulling_count: 0,
+        bid_refill_count: 0,
+        ask_refill_count: 1,
+        execute_count: 1,
+        cancel_qty_est: 4.0,
+        add_qty: 1.5,
+        execute_qty_est: 2.0,
+        max_churn_score: 0.4,
+        max_vacuum_score: 0.4,
+        bid_add_then_cancel_qty: 4.0,
+        ask_add_then_cancel_qty: 0.0,
+        bid_cancel_then_refill_qty: 0.0,
+        ask_cancel_then_refill_qty: 0.0,
+        bid_add_then_cancel_share: 0.4,
+        ask_add_then_cancel_share: 0.0,
+        bid_cancel_then_refill_share: 0.0,
+        ask_cancel_then_refill_share: 0.0,
+    });
+    engine.depth_behavior = Some(behavior.clone());
+
+    let api = engine.to_api_snapshot();
+
+    assert_eq!(api.snapshot.depth_behavior, Some(behavior));
+}
+
+#[test]
 fn api_snapshot_accepts_recorded_v1_payload_without_open_interest() {
     let api = snapshot(base_map(), None).to_api_snapshot();
     let mut value = serde_json::to_value(api).expect("snapshot serializes");
@@ -234,6 +269,10 @@ fn api_snapshot_accepts_recorded_v1_payload_without_open_interest() {
         .as_object_mut()
         .expect("snapshot object")
         .remove("open_interest");
+    value["snapshot"]
+        .as_object_mut()
+        .expect("snapshot object")
+        .remove("depth_behavior");
 
     let restored: crate::liquidity::service::LiquidityApiSnapshotV1 =
         serde_json::from_value(value).expect("legacy v1 snapshot remains readable");
@@ -242,6 +281,7 @@ fn api_snapshot_accepts_recorded_v1_payload_without_open_interest() {
         restored.snapshot.open_interest,
         crate::open_interest::OpenInterestSnapshotV1::default()
     );
+    assert_eq!(restored.snapshot.depth_behavior, None);
 }
 
 #[test]

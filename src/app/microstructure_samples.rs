@@ -35,7 +35,7 @@ use pending::*;
 use rows::*;
 
 const MICROSTRUCTURE_SCHEMA_VERSION: &str = "microstructure.v3";
-const MICROSTRUCTURE_FEATURE_VERSION: &str = "flow6w-depth-v1";
+const MICROSTRUCTURE_FEATURE_VERSION: &str = "flow6w-depth-behavior-v2";
 const EVENT_CLUSTER_GAP_MS: i64 = 15_000;
 
 #[derive(Debug)]
@@ -109,6 +109,7 @@ struct MicrostructureSamplePoint {
     research_action: String,
     research_direction: String,
     research_reason: String,
+    depth_behavior: Option<crate::liquidity::microstructure::DepthBehaviorSnapshotV1>,
 }
 
 #[derive(Debug, Clone)]
@@ -160,6 +161,7 @@ struct MicrostructureSampleRow {
     research_direction: String,
     research_reason: String,
     event_tags: String,
+    depth_behavior: Option<crate::liquidity::microstructure::DepthBehaviorSnapshotV1>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -777,7 +779,7 @@ fn format_time_ms(ts_ms: i64) -> String {
     Utc.timestamp_millis_opt(ts_ms)
         .single()
         .unwrap_or_else(Utc::now)
-        .format("%Y%m%dT%H%M%SZ")
+        .format("%Y%m%dT%H%M%S%.3fZ")
         .to_string()
 }
 
@@ -794,7 +796,13 @@ fn optional_i64(value: Option<i64>) -> String {
 
 #[cfg(test)]
 mod checkpoint_tests {
-    use super::pending_checkpoint_due;
+    use super::{format_time_ms, pending_checkpoint_due};
+
+    #[test]
+    fn format_time_preserves_milliseconds() {
+        assert_eq!(format_time_ms(341), "19700101T000000.341Z");
+        assert_eq!(format_time_ms(1_000), "19700101T000001.000Z");
+    }
 
     #[test]
     fn pending_checkpoint_is_immediate_then_bounded_by_time_or_mutations() {

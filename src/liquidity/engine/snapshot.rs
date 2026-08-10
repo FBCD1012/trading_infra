@@ -101,6 +101,7 @@ pub fn build_engine_snapshot(
             .and_then(book_ticker_snapshot_from_event),
         latency,
         recent_agg_trades: recent_agg_trade_snapshots(&state.trade_buffer, emitted_at),
+        depth_behavior: state.latest_depth_behavior.clone(),
         open_interest: state
             .open_interest
             .snapshot(emitted_at, config.oi.stale_after_secs),

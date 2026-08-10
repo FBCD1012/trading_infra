@@ -136,6 +136,7 @@ impl MicrostructureSamplePoint {
             research_action: decision.action.as_str().to_string(),
             research_direction: decision.direction.as_str().to_string(),
             research_reason: decision.reason.as_str().to_string(),
+            depth_behavior: payload.depth_behavior.clone(),
         }
     }
 }
@@ -201,6 +202,7 @@ impl MicrostructureSampleRow {
             research_direction: point.research_direction.clone(),
             research_reason: point.research_reason.clone(),
             event_tags,
+            depth_behavior: point.depth_behavior.clone(),
         }
     }
 }
