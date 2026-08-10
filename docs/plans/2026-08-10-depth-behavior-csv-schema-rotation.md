@@ -140,4 +140,3 @@ Confirm:
 **Step 4: Merge locally to main**
 
 After all checks pass, merge `codex/depth-behavior-csv-rotation` into `main` without pushing.
-

@@ -30,4 +30,3 @@ Add a regression test that writes a 13-column legacy fixture, appends one curren
 3. appending again to the matching current file does not rotate it a second time.
 
 Run the focused liquidity test, then formatting and the complete Rust test suite. After rebuilding and restarting the research session, verify the live file header and new row widths agree.
-
