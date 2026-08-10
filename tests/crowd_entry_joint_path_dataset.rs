@@ -55,6 +55,12 @@ fn markout_row(observation_id: &str, future_price: f64) -> String {
     format!("{observation_id},2026-08-10T00:10:05Z,600,{future_price:.2},1.5,2.5,50,periodic")
 }
 
+fn markout_row_at(observation_id: &str, target_time: &str, future_price: f64) -> String {
+    format!(
+        "{observation_id},{target_time},600,{future_price:.2},1.5,2.5,50,periodic"
+    )
+}
+
 fn write_fixture(
     directory: &FixtureDir,
     state_rows: &[String],
@@ -85,7 +91,10 @@ fn keeps_only_one_periodic_frame_per_five_second_slot() {
             state_row("obs-event", "2026-08-10T00:00:07Z", "event", 160.0),
             state_row("obs-10", "2026-08-10T00:00:10Z", "periodic", 102.0),
         ],
-        &[markout_row("obs-5", 103.0), markout_row("obs-10", 104.0)],
+        &[
+            markout_row("obs-5", 103.0),
+            markout_row_at("obs-10", "2026-08-10T00:10:10Z", 104.0),
+        ],
     );
 
     let dataset = build_joint_frame_dataset(&states, &markouts).unwrap();
@@ -113,7 +122,10 @@ fn breaks_sequences_at_restart_or_time_gap() {
             state_row("obs-25", "2026-08-10T00:00:25Z", "periodic", 102.0),
             state_row("obs-30", "2026-08-10T00:00:30Z", "periodic", 103.0),
         ],
-        &[markout_row("obs-5", 104.0), markout_row("obs-30", 105.0)],
+        &[
+            markout_row("obs-5", 104.0),
+            markout_row_at("obs-30", "2026-08-10T00:10:30Z", 105.0),
+        ],
     );
 
     let dataset = build_joint_frame_dataset(&states, &markouts).unwrap();
@@ -148,6 +160,55 @@ fn joins_ten_minute_target_by_exact_observation_id() {
     assert_eq!(dataset.samples.len(), 1);
     assert_eq!(dataset.samples[0].target.future_price, 103.0);
     assert_eq!(dataset.samples[0].target.outcome, JointFrameOutcomeV1::Up);
+}
+
+#[test]
+fn canonical_target_normalizes_legacy_whole_second_timestamp_for_same_observation() {
+    let directory = FixtureDir::new();
+    let signal_time = "2026-08-10T00:00:05.341Z";
+    let (states, markouts) = write_fixture(
+        &directory,
+        &[
+            state_row("obs-0", "2026-08-10T00:00:00.341Z", "periodic", 100.0),
+            state_row("obs-5-341", signal_time, "periodic", 101.0),
+        ],
+        &[markout_row_at(
+            "obs-5-341",
+            "2026-08-10T00:10:05Z",
+            103.0,
+        )],
+    );
+
+    let dataset = build_joint_frame_dataset(&states, &markouts).unwrap();
+
+    assert_eq!(dataset.samples.len(), 1);
+    assert_eq!(
+        dataset.samples[0].target.target_ts_ms,
+        dataset.samples[0].frame.end_ts_ms + 600_000
+    );
+    assert_eq!(dataset.summary.misaligned_target_rows, 0);
+}
+
+#[test]
+fn canonical_target_rejects_same_observation_when_target_is_over_one_second_away() {
+    let directory = FixtureDir::new();
+    let (states, markouts) = write_fixture(
+        &directory,
+        &[
+            state_row("obs-0", "2026-08-10T00:00:00Z", "periodic", 100.0),
+            state_row("obs-5", "2026-08-10T00:00:05Z", "periodic", 101.0),
+        ],
+        &[markout_row_at(
+            "obs-5",
+            "2026-08-10T00:10:06.001Z",
+            103.0,
+        )],
+    );
+
+    let dataset = build_joint_frame_dataset(&states, &markouts).unwrap();
+
+    assert!(dataset.samples.is_empty());
+    assert_eq!(dataset.summary.misaligned_target_rows, 1);
 }
 
 #[test]
@@ -201,13 +262,30 @@ fn missing_sample_time_volatility_is_excluded_without_aborting_dataset() {
 }
 
 #[test]
-fn repository_v4_files_are_rejected_without_depth_behavior() {
-    let Some(states) = repository_log("microstructure_state_samples_v4.csv") else {
-        return;
-    };
-    let Some(markouts) = repository_log("microstructure_markouts_v4.csv") else {
-        return;
-    };
+fn legacy_files_are_rejected_without_depth_behavior() {
+    let directory = FixtureDir::new();
+    let legacy_header = STATE_HEADER
+        .split(",depth_behavior_observed_at_ms")
+        .next()
+        .unwrap();
+    let legacy_rows = [
+        state_row("obs-0", "2026-08-10T00:00:00Z", "periodic", 100.0),
+        state_row("obs-5", "2026-08-10T00:00:05Z", "periodic", 101.0),
+    ]
+    .into_iter()
+    .map(|row| {
+        row.split(',')
+            .take(19)
+            .collect::<Vec<_>>()
+            .join(",")
+    })
+    .collect::<Vec<_>>()
+    .join("\n");
+    let states = directory.write("legacy-states.csv", &format!("{legacy_header}\n{legacy_rows}\n"));
+    let markouts = directory.write(
+        "legacy-markouts.csv",
+        &format!("{MARKOUT_HEADER}\n{}\n", markout_row("obs-5", 103.0)),
+    );
 
     let dataset = build_joint_frame_dataset(states, markouts).unwrap();
 
@@ -223,11 +301,4 @@ fn fixture_paths_are_local_and_do_not_require_repository_logs() {
     let path = directory.write("fixture.txt", "ok");
 
     assert!(Path::new(&path).starts_with(std::env::temp_dir()));
-}
-
-fn repository_log(name: &str) -> Option<PathBuf> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .map(|ancestor| ancestor.join("logs").join(name))
-        .find(|candidate| candidate.is_file())
 }

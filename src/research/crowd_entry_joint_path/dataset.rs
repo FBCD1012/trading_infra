@@ -86,6 +86,7 @@ pub struct JointFrameDatasetSummaryV1 {
     pub missing_depth_behavior_rows: usize,
     pub broken_sequences: usize,
     pub missing_target_rows: usize,
+    pub misaligned_target_rows: usize,
     pub late_target_rows: usize,
     pub kept_frames: usize,
 }
@@ -206,6 +207,12 @@ pub fn build_joint_frame_dataset(
             previous = Some(state);
             continue;
         }
+        let canonical_target_ts_ms = state.sample_ts_ms + (TARGET_HORIZON_SECS as i64 * 1_000);
+        if (markout.target_ts_ms - canonical_target_ts_ms).abs() > 1_000 {
+            summary.misaligned_target_rows += 1;
+            previous = Some(state);
+            continue;
+        }
         let frame = frame_from_rows(&prior, &state, markout, sequence_number, frame_index)?;
         let outcome = if markout.future_price > state.price {
             JointFrameOutcomeV1::Up
@@ -220,7 +227,7 @@ pub fn build_joint_frame_dataset(
             event_cluster_id: state.event_cluster_id.clone(),
             frame,
             target: JointFrameTargetV1 {
-                target_ts_ms: markout.target_ts_ms,
+                target_ts_ms: canonical_target_ts_ms,
                 future_price: markout.future_price,
                 raw_markout_bps: markout.raw_markout_bps,
                 outcome,
