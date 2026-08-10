@@ -89,7 +89,7 @@ fn append_csv_row_unlocked(
     Ok(())
 }
 
-pub(super) fn append_csv_rows(
+pub(crate) fn append_csv_rows(
     path: impl AsRef<Path>,
     header: &str,
     rows: &[Vec<String>],

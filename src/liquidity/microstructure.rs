@@ -2,6 +2,8 @@ use std::{collections::BTreeMap, fs::OpenOptions, io::Write, path::Path};
 
 use serde::{Deserialize, Serialize};
 
+use crate::app::csv_writer::{CsvHeaderPolicy, append_csv_rows};
+
 use super::domain::types::{FlowWindowSummary, MultiWindowFlowProfile, MultiWindowFlowState};
 
 const IMPULSE_IMBALANCE_THRESHOLD: f64 = 0.25;
@@ -825,54 +827,44 @@ pub fn append_depth_behavior_window_csv(
     if rows.is_empty() {
         return Ok(());
     }
-    crate::storage::with_managed_path_lock(path, || {
-        append_depth_behavior_window_csv_unlocked(path, rows)
-    })
+    let fields = rows
+        .iter()
+        .map(depth_behavior_window_fields)
+        .collect::<Vec<_>>();
+    append_csv_rows(
+        path,
+        DEPTH_BEHAVIOR_WINDOW_CSV_HEADER,
+        &fields,
+        CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+    )
 }
 
-fn append_depth_behavior_window_csv_unlocked(
-    path: &Path,
-    rows: &[DepthBehaviorWindowRow],
-) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let needs_header = path.metadata().map(|meta| meta.len() == 0).unwrap_or(true);
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    if needs_header {
-        writeln!(
-            file,
-            "window_start_ms,window_secs,row_count,bid_pulling_count,ask_pulling_count,bid_refill_count,ask_refill_count,execute_count,cancel_qty_est,add_qty,execute_qty_est,max_churn_score,max_vacuum_score,bid_add_then_cancel_qty,ask_add_then_cancel_qty,bid_cancel_then_refill_qty,ask_cancel_then_refill_qty,bid_add_then_cancel_share,ask_add_then_cancel_share,bid_cancel_then_refill_share,ask_cancel_then_refill_share"
-        )?;
-    }
-    for row in rows {
-        writeln!(
-            file,
-            "{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}",
-            row.window_start_ms,
-            row.window_secs,
-            row.row_count,
-            row.bid_pulling_count,
-            row.ask_pulling_count,
-            row.bid_refill_count,
-            row.ask_refill_count,
-            row.execute_count,
-            row.cancel_qty_est,
-            row.add_qty,
-            row.execute_qty_est,
-            row.max_churn_score,
-            row.max_vacuum_score,
-            row.bid_add_then_cancel_qty,
-            row.ask_add_then_cancel_qty,
-            row.bid_cancel_then_refill_qty,
-            row.ask_cancel_then_refill_qty,
-            row.bid_add_then_cancel_share,
-            row.ask_add_then_cancel_share,
-            row.bid_cancel_then_refill_share,
-            row.ask_cancel_then_refill_share
-        )?;
-    }
-    Ok(())
+const DEPTH_BEHAVIOR_WINDOW_CSV_HEADER: &str = "window_start_ms,window_secs,row_count,bid_pulling_count,ask_pulling_count,bid_refill_count,ask_refill_count,execute_count,cancel_qty_est,add_qty,execute_qty_est,max_churn_score,max_vacuum_score,bid_add_then_cancel_qty,ask_add_then_cancel_qty,bid_cancel_then_refill_qty,ask_cancel_then_refill_qty,bid_add_then_cancel_share,ask_add_then_cancel_share,bid_cancel_then_refill_share,ask_cancel_then_refill_share";
+
+fn depth_behavior_window_fields(row: &DepthBehaviorWindowRow) -> Vec<String> {
+    vec![
+        row.window_start_ms.to_string(),
+        row.window_secs.to_string(),
+        row.row_count.to_string(),
+        row.bid_pulling_count.to_string(),
+        row.ask_pulling_count.to_string(),
+        row.bid_refill_count.to_string(),
+        row.ask_refill_count.to_string(),
+        row.execute_count.to_string(),
+        format!("{:.6}", row.cancel_qty_est),
+        format!("{:.6}", row.add_qty),
+        format!("{:.6}", row.execute_qty_est),
+        format!("{:.6}", row.max_churn_score),
+        format!("{:.6}", row.max_vacuum_score),
+        format!("{:.6}", row.bid_add_then_cancel_qty),
+        format!("{:.6}", row.ask_add_then_cancel_qty),
+        format!("{:.6}", row.bid_cancel_then_refill_qty),
+        format!("{:.6}", row.ask_cancel_then_refill_qty),
+        format!("{:.6}", row.bid_add_then_cancel_share),
+        format!("{:.6}", row.ask_add_then_cancel_share),
+        format!("{:.6}", row.bid_cancel_then_refill_share),
+        format!("{:.6}", row.ask_cancel_then_refill_share),
+    ]
 }
 
 fn classify_depth_delta_behavior(delta: &DepthDeltaLevel) -> &'static str {
@@ -1090,7 +1082,11 @@ mod managed_path_lock_tests {
         let current_lines = current.lines().collect::<Vec<_>>();
         assert_eq!(current_lines[0], CURRENT_DEPTH_BEHAVIOR_HEADER);
         assert_eq!(current_lines.len(), 2);
-        assert!(current_lines.iter().all(|line| line.split(',').count() == 21));
+        assert!(
+            current_lines
+                .iter()
+                .all(|line| line.split(',').count() == 21)
+        );
 
         let legacy = legacy_siblings(&path);
         assert_eq!(legacy.len(), 1);
