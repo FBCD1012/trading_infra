@@ -779,7 +779,7 @@ fn format_time_ms(ts_ms: i64) -> String {
     Utc.timestamp_millis_opt(ts_ms)
         .single()
         .unwrap_or_else(Utc::now)
-        .format("%Y%m%dT%H%M%SZ")
+        .format("%Y%m%dT%H%M%S%.3fZ")
         .to_string()
 }
 
@@ -796,7 +796,13 @@ fn optional_i64(value: Option<i64>) -> String {
 
 #[cfg(test)]
 mod checkpoint_tests {
-    use super::pending_checkpoint_due;
+    use super::{format_time_ms, pending_checkpoint_due};
+
+    #[test]
+    fn format_time_preserves_milliseconds() {
+        assert_eq!(format_time_ms(341), "19700101T000000.341Z");
+        assert_eq!(format_time_ms(1_000), "19700101T000001.000Z");
+    }
 
     #[test]
     fn pending_checkpoint_is_immediate_then_bounded_by_time_or_mutations() {
