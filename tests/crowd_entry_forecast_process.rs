@@ -438,10 +438,17 @@ async fn foreground_command_isolated_registers_once_and_exits_on_first_sigint() 
     assert!(output.contains("[首次冻结] BTCUSDT"), "{output}");
     assert!(output.contains("无条件概率（从当前状态出发）"), "{output}");
     assert!(
-        output.contains("条件路径概率（非最终结算概率）"),
+        output.contains("完整路径概率（分母：全部有效模拟路径）"),
         "{output}"
     );
-    assert!(output.contains("人工建议"), "{output}");
+    assert!(
+        output.contains("条件路径概率（仅作机制解释，不改变模型方向）"),
+        "{output}"
+    );
+    assert!(output.contains("模型方向"), "{output}");
+    assert!(output.contains("方向依据"), "{output}");
+    assert!(output.contains("路径解释"), "{output}");
+    assert!(!output.contains("人工建议"), "{output}");
     assert!(
         output.contains("★ 蒙特卡洛结算概率（十分钟固定结算）"),
         "{output}"

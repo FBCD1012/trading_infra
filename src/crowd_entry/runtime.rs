@@ -1186,9 +1186,6 @@ impl RuntimeState {
                             registered.window_start_ms,
                             registered.target_ts_ms,
                             estimate,
-                            self.config
-                                .crowd_entry_forecast
-                                .monte_carlo_advice_threshold,
                         )?,
                     )?;
                     self.path_recorder.append(&PathCsvRow::from_candidate(
