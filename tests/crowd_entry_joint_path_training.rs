@@ -20,8 +20,9 @@ use trading_system::{
             evaluate_artifact_acceptance_for_selection,
         },
         training::{
-            JointPathTrainingConfigV1, V5ComparisonSampleV1, compute_artifact_id,
-            compute_training_protocol_hash, train_joint_path_candidate,
+            JOINT_PATH_TRAINING_FEATURE_NAMES_V2, JointPathTrainingConfigV1,
+            V5ComparisonSampleV1, compute_artifact_id, compute_training_protocol_hash,
+            train_joint_path_candidate,
         },
         walk_forward::PurgedWalkForwardConfigV1,
     },
@@ -330,6 +331,46 @@ fn training_protocol_hash_ignores_build_timestamp() {
         compute_training_protocol_hash(&first),
         compute_training_protocol_hash(&second)
     );
+}
+
+#[test]
+fn v6_training_selects_continuous_lifecycle_features_not_saturated_proxies() {
+    for required in [
+        "bid_add_then_cancel_share",
+        "ask_add_then_cancel_share",
+        "bid_cancel_then_refill_share",
+        "ask_cancel_then_refill_share",
+        "bid_pulling_share",
+        "ask_pulling_share",
+        "bid_refill_share",
+        "ask_refill_share",
+        "cancel_to_execute_log_ratio",
+        "add_to_cancel_log_ratio",
+        "execution_share",
+    ] {
+        assert!(JOINT_PATH_TRAINING_FEATURE_NAMES_V2.contains(&required));
+    }
+    for excluded in [
+        "suspected_spoof_liquidity",
+        "rapid_execution",
+        "max_churn_score",
+        "max_vacuum_score",
+    ] {
+        assert!(!JOINT_PATH_TRAINING_FEATURE_NAMES_V2.contains(&excluded));
+    }
+}
+
+#[test]
+fn candidate_training_rejects_selected_zero_variance_feature_by_name() {
+    let dataset = synthetic_dataset();
+    let mut config = synthetic_training_config();
+    config.feature_names = vec!["flow_decay_score".to_owned(), "data_quality".to_owned()];
+
+    let error = train_joint_path_candidate(&dataset, &[], config).unwrap_err();
+    let message = error.to_string();
+
+    assert!(message.contains("data_quality"), "{message}");
+    assert!(message.contains("zero variance"), "{message}");
 }
 
 #[test]

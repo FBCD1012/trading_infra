@@ -35,7 +35,8 @@ use trading_system::{
                 ArtifactAcceptanceConfigV1, JointPathReportProvenanceV1, JointPathTrainingReportV1,
             },
             training::{
-                JointPathTrainingConfigV1, V5ComparisonSampleV1, train_joint_path_candidate,
+                JOINT_PATH_TRAINING_FEATURE_NAMES_V2, JointPathTrainingConfigV1,
+                V5ComparisonSampleV1, train_joint_path_candidate,
             },
             walk_forward::PurgedWalkForwardConfigV1,
         },
@@ -114,19 +115,10 @@ fn build_crowd_entry_joint_path(
             },
             simulation,
             block_steps: 12,
-            feature_names: vec![
-                "log_return_5s".to_owned(),
-                "return_10s".to_owned(),
-                "return_30s".to_owned(),
-                "return_60s".to_owned(),
-                "cvd_60s".to_owned(),
-                "flow_decay_score".to_owned(),
-                "depth_pressure".to_owned(),
-                "order_book_age_ms".to_owned(),
-                "realized_volatility".to_owned(),
-                "jump_score".to_owned(),
-                "data_quality".to_owned(),
-            ],
+            feature_names: JOINT_PATH_TRAINING_FEATURE_NAMES_V2
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
             min_effective_neighbors: 8.0,
             min_valid_paths: (simulation.paths * 9 / 10).max(1),
             min_calibration_samples: 200,

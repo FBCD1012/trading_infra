@@ -209,6 +209,30 @@ fn rejected_build_saves_candidate_and_report_without_overwriting_promoted_artifa
     let artifact: CrowdEntryJointPathArtifactV1 =
         serde_json::from_slice(&fs::read(&candidate).unwrap()).unwrap();
     artifact.validate_structure().unwrap();
+    assert!(
+        artifact
+            .feature_spec
+            .names
+            .contains(&"bid_add_then_cancel_share".to_owned())
+    );
+    assert!(
+        artifact
+            .feature_spec
+            .names
+            .contains(&"ask_cancel_then_refill_share".to_owned())
+    );
+    assert!(
+        !artifact
+            .feature_spec
+            .names
+            .contains(&"suspected_spoof_liquidity".to_owned())
+    );
+    assert!(
+        !artifact
+            .feature_spec
+            .names
+            .contains(&"max_vacuum_score".to_owned())
+    );
     assert_ne!(
         artifact.calibration.state,
         JointPathCalibrationStateV1::Accepted
@@ -333,7 +357,7 @@ fn rejected_artifact() -> CrowdEntryJointPathArtifactV1 {
 }
 
 fn write_training_fixture(fixture: &FixtureDir) -> (PathBuf, PathBuf, PathBuf) {
-    const STATE_HEADER: &str = "run_id,observation_id,event_cluster_id,sample_time,sample_type,price,data_confidence,execution_grade,cvd_trend,cvd_delta_10s,cvd_delta_60s,flow_state,flow_decay_score,price_change_10s_bps,price_change_30s_bps,price_change_60s_bps,depth_pressure,orderbook_age_ms,missing_feeds,depth_behavior_observed_at_ms,depth_behavior_window_secs,depth_behavior_row_count,bid_pulling_count,ask_pulling_count,bid_refill_count,ask_refill_count,execute_count,cancel_qty_est,add_qty,execute_qty_est,max_churn_score,max_vacuum_score,rapid_execution,suspected_spoof_liquidity";
+    const STATE_HEADER: &str = "run_id,observation_id,event_cluster_id,sample_time,sample_type,price,data_confidence,execution_grade,cvd_trend,cvd_delta_10s,cvd_delta_60s,flow_state,flow_decay_score,price_change_10s_bps,price_change_30s_bps,price_change_60s_bps,depth_pressure,orderbook_age_ms,missing_feeds,depth_behavior_observed_at_ms,depth_behavior_window_secs,depth_behavior_row_count,bid_pulling_count,ask_pulling_count,bid_refill_count,ask_refill_count,execute_count,cancel_qty_est,add_qty,execute_qty_est,max_churn_score,max_vacuum_score,bid_add_then_cancel_qty,ask_add_then_cancel_qty,bid_cancel_then_refill_qty,ask_cancel_then_refill_qty,bid_add_then_cancel_share,ask_add_then_cancel_share,bid_cancel_then_refill_share,ask_cancel_then_refill_share,rapid_execution,suspected_spoof_liquidity";
     const MARKOUT_HEADER: &str = "observation_id,target_markout_time,horizon_sec,future_price,raw_markout_bps,volatility_60s_bps,markout_lag_ms,sample_type";
     let base = Utc.with_ymd_and_hms(2026, 8, 1, 0, 0, 0).single().unwrap();
     let mut state_rows = Vec::new();
@@ -346,21 +370,42 @@ fn write_training_fixture(fixture: &FixtureDir) -> (PathBuf, PathBuf, PathBuf) {
             let target_time = signal_time + Duration::seconds(600);
             let observation_id = format!("obs-{cluster}-{step}");
             let price = 100.0 + cluster as f64 * 0.1 + direction * step as f64 * 0.001;
+            let data_confidence = if step % 2 == 0 { "High" } else { "Medium" };
+            let cvd_60s = direction * (step as f64 + 1.0);
+            let flow_decay = direction * (0.2 + step as f64 * 0.005);
+            let return_10s = direction * (0.5 + step as f64 * 0.01);
+            let return_30s = direction * (1.0 + step as f64 * 0.02);
+            let return_60s = direction * (1.5 + step as f64 * 0.03);
+            let orderbook_age_ms = 50 + step;
+            let bid_pulling_count = 1 + step % 5;
+            let ask_pulling_count = 1 + step % 3;
+            let bid_refill_count = 1 + step % 4;
+            let ask_refill_count = 1 + step % 6;
+            let execute_count = 1 + step % 7;
+            let cancel_qty = 10.0 + step as f64 * 0.3;
+            let add_qty = 12.0 + step as f64 * 0.2;
+            let execute_qty = 5.0 + step as f64 * 0.1;
+            let bid_add_then_cancel_share = 0.05 + (step % 5) as f64 * 0.02;
+            let ask_add_then_cancel_share = 0.03 + (step % 4) as f64 * 0.015;
+            let bid_cancel_then_refill_share = 0.02 + (step % 6) as f64 * 0.01;
+            let ask_cancel_then_refill_share = 0.04 + (step % 7) as f64 * 0.008;
             state_rows.push(format!(
-                "run-cli,{observation_id},cluster-{cluster},{},periodic,{price:.6},High,true,{},1.0,{:.6},AbsorbedFlow,{:.6},0.5,1.0,{:.6},{},50,,{},60,10,2,2,2,2,1,10.0,12.0,5.0,0.4,0.2,false,false",
+                "run-cli,{observation_id},cluster-{cluster},{},periodic,{price:.6},{data_confidence},true,{},1.0,{cvd_60s:.6},AbsorbedFlow,{flow_decay:.6},{return_10s:.6},{return_30s:.6},{return_60s:.6},{},{orderbook_age_ms},,{},60,20,{bid_pulling_count},{ask_pulling_count},{bid_refill_count},{ask_refill_count},{execute_count},{cancel_qty:.6},{add_qty:.6},{execute_qty:.6},0.4,0.2,{:.6},{:.6},{:.6},{:.6},{bid_add_then_cancel_share:.6},{ask_add_then_cancel_share:.6},{bid_cancel_then_refill_share:.6},{ask_cancel_then_refill_share:.6},false,false",
                 signal_time.to_rfc3339_opts(SecondsFormat::Millis, true),
                 if direction > 0.0 { "Up" } else { "Down" },
-                direction * (step as f64 + 1.0),
-                direction * 0.4,
-                direction * 1.5,
                 if direction > 0.0 { "BuyStrengthening" } else { "SellStrengthening" },
                 signal_time.timestamp_millis(),
+                bid_add_then_cancel_share * add_qty,
+                ask_add_then_cancel_share * add_qty,
+                bid_cancel_then_refill_share * cancel_qty,
+                ask_cancel_then_refill_share * cancel_qty,
             ));
             markout_rows.push(format!(
-                "{observation_id},{},600,{:.6},{:.6},2.5,50,periodic",
+                "{observation_id},{},600,{:.6},{:.6},{:.6},50,periodic",
                 target_time.to_rfc3339_opts(SecondsFormat::Millis, true),
                 price + direction,
                 direction * 100.0,
+                2.5 + step as f64 * 0.01,
             ));
         }
     }

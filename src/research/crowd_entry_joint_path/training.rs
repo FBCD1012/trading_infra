@@ -33,6 +33,32 @@ use super::{
 };
 
 const CALIBRATION_SELECTION_PROTOCOL_VERSION: &str = "crowd_entry_nested_prior_calibration.v1";
+const MIN_SELECTED_FEATURE_SCALE: f64 = 1e-9;
+
+pub const JOINT_PATH_TRAINING_FEATURE_NAMES_V2: &[&str] = &[
+    "log_return_5s",
+    "return_10s",
+    "return_30s",
+    "return_60s",
+    "cvd_60s",
+    "flow_decay_score",
+    "depth_pressure",
+    "order_book_age_ms",
+    "realized_volatility",
+    "jump_score",
+    "data_quality",
+    "bid_pulling_share",
+    "ask_pulling_share",
+    "bid_refill_share",
+    "ask_refill_share",
+    "cancel_to_execute_log_ratio",
+    "add_to_cancel_log_ratio",
+    "execution_share",
+    "bid_add_then_cancel_share",
+    "ask_add_then_cancel_share",
+    "bid_cancel_then_refill_share",
+    "ask_cancel_then_refill_share",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct V5ComparisonSampleV1 {
@@ -390,8 +416,13 @@ fn build_feature_spec(
             scales[index] += (value - centers[index]).powi(2);
         }
     }
-    for scale in &mut scales {
-        *scale = (*scale / values.len().max(1) as f64).sqrt().max(1e-9);
+    for (index, scale) in scales.iter_mut().enumerate() {
+        *scale = (*scale / values.len() as f64).sqrt();
+        ensure!(
+            scale.is_finite() && *scale > MIN_SELECTED_FEATURE_SCALE,
+            "selected feature `{}` has zero variance (scale={scale})",
+            template.names[index]
+        );
     }
     let spec = JointPathFeatureSpecV1 {
         names: template.names,
