@@ -6,9 +6,12 @@ use trading_system::{
     crowd_entry::{
         advice::EventContractDirection,
         display::{format_joint_path_freeze_card, format_joint_path_settlement_line},
+        forecast::{ForecastDirection, ZoneBand},
+        joint_path::JOINT_PATH_PROTOCOL_VERSION,
         joint_path_model::JointPathCalibrationStateV1,
         joint_path_recorder::JointPathRecorder,
         journal::JointPathRuntimeStateStore,
+        path_monte_carlo::{CrowdPathCounts, CrowdPathOutcome},
         runtime_probability::JointPathFrozenSignalV1,
         settlement::{
             CrowdEntryJointPathSettlementPayloadV1, CrowdEntryMonteCarloSettlementRuntime,
@@ -49,12 +52,15 @@ fn v6_freeze_and_settlement_use_isolated_versioned_files_with_audit_fields() {
         "signal_ts_ms",
         "target_ts_ms",
         "seed",
+        "crowd_path_json",
     ] {
         assert!(estimate_text.lines().next().unwrap().contains(required));
         assert!(settlement_text.lines().next().unwrap().contains(required));
     }
-    assert!(estimate_text.contains("crowd_entry_joint_path_estimate.v1"));
-    assert!(settlement_text.contains("crowd_entry_joint_path_settlement.v1"));
+    assert!(estimate_text.contains("crowd_entry_joint_path_estimate.v2"));
+    assert!(settlement_text.contains("crowd_entry_joint_path_settlement.v2"));
+    assert!(estimate_text.contains("p_opposite_sweep_reclaim"));
+    assert!(settlement_text.contains("p_opposite_sweep_reclaim"));
     assert!(estimate_text.contains("accepted"));
     fs::remove_dir_all(output).unwrap();
 }
@@ -81,9 +87,12 @@ fn v6_freeze_card_explains_probability_provenance_and_exact_clock() {
     let text = format_joint_path_freeze_card("BTCUSDT", &signal);
 
     assert!(text.contains("[首次冻结 v6] BTCUSDT · 17:55:23–18:05:23"));
-    assert!(text.contains("预测方向       UP"));
-    assert!(text.contains("校准概率       UP 58.0% / DOWN 42.0%"));
-    assert!(text.contains("原始概率       UP 60.0% / DOWN 40.0%"));
+    assert!(text.contains("模型方向       UP"));
+    assert!(text.contains("校准结算概率   UP 58.0% / DOWN 42.0%"));
+    assert!(text.contains("原始结算概率   UP 60.0% / DOWN 40.0%"));
+    assert!(text.contains("疑似散户方向   LONG · 仅作路径参照"));
+    assert!(text.contains("完整路径终局   顺势60.0% · 反向40.0% · 未决0.0%"));
+    assert!(text.contains("反向扫后收回   总体0.0% · 占反向路径0.0%"));
     assert!(text.contains("T0=17:55:23 · T0+600秒=18:05:23"));
     assert!(text.contains("OOS验收        accepted"));
     assert!(text.contains("有效路径 20000/20000"));
@@ -219,7 +228,7 @@ fn frozen_signal() -> JointPathFrozenSignalV1 {
         .unwrap()
         .timestamp_millis();
     JointPathFrozenSignalV1 {
-        protocol_version: "crowd_entry_joint_path_mc.v6".to_owned(),
+        protocol_version: JOINT_PATH_PROTOCOL_VERSION.to_owned(),
         signal_id: format!(
             "crowd-entry-joint-path-formal:v6:{signal_ts_ms}:{}",
             signal_ts_ms + 600_000
@@ -241,7 +250,25 @@ fn frozen_signal() -> JointPathFrozenSignalV1 {
         valid_paths: 20_000,
         effective_neighbor_count: 22.5,
         evaluation_latency_ms: 31,
+        crowd_path: Some(sample_crowd_path()),
     }
+}
+
+fn sample_crowd_path() -> trading_system::crowd_entry::path_monte_carlo::CrowdPathEstimateV1 {
+    let mut counts = CrowdPathCounts::default();
+    for _ in 0..60 {
+        counts.record(CrowdPathOutcome::Follow, true, true, false);
+    }
+    for _ in 0..40 {
+        counts.record(CrowdPathOutcome::DirectOpposite, true, true, false);
+    }
+    counts
+        .into_estimate(
+            ForecastDirection::Long,
+            ZoneBand::normalized(100.0, 5.0).unwrap(),
+            ZoneBand::normalized(99.0, 5.0).unwrap(),
+        )
+        .unwrap()
 }
 
 fn settlement_result(

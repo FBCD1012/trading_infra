@@ -20,6 +20,7 @@ use crate::crowd_entry::{
     monte_carlo::{MonteCarloEstimateV1, MonteCarloReadiness, MonteCarloSimulationConfig},
     monte_carlo_input::MonteCarloInputV1,
     path_monte_carlo::CrowdPathContextV1,
+    path_monte_carlo::CrowdPathEstimateV1,
     probability::CrowdProbabilitiesV1,
     signal_lifecycle::{
         CandidateStateV1, LifecycleStateV1, LifecycleUpdate, ProbabilityObservationV1,
@@ -301,6 +302,8 @@ pub struct JointPathProbabilitySnapshotV1 {
     pub valid_paths: usize,
     pub effective_neighbor_count: f64,
     pub evaluation_latency_ms: u64,
+    #[serde(default)]
+    pub crowd_path: Option<CrowdPathEstimateV1>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -324,6 +327,8 @@ pub struct JointPathFrozenSignalV1 {
     pub valid_paths: usize,
     pub effective_neighbor_count: f64,
     pub evaluation_latency_ms: u64,
+    #[serde(default)]
+    pub crowd_path: Option<CrowdPathEstimateV1>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -341,6 +346,7 @@ pub struct JointPathRuntimeControllerV1 {
     mode: CrowdEntryJointPathMode,
     artifact: Option<CrowdEntryJointPathArtifactV1>,
     frozen: Option<JointPathFrozenSignalV1>,
+    pending_tie: Option<(JointPathProbabilitySnapshotV1, i64)>,
 }
 
 impl JointPathRuntimeControllerV1 {
@@ -367,6 +373,7 @@ impl JointPathRuntimeControllerV1 {
             mode,
             artifact,
             frozen: None,
+            pending_tie: None,
         })
     }
 
@@ -376,6 +383,24 @@ impl JointPathRuntimeControllerV1 {
 
     pub fn artifact(&self) -> Option<&CrowdEntryJointPathArtifactV1> {
         self.artifact.as_ref()
+    }
+
+    pub fn formal_evaluation_complete(&self) -> bool {
+        self.mode == CrowdEntryJointPathMode::Formal
+            && (self.frozen.is_some() || self.pending_tie.is_some())
+    }
+
+    pub fn release_pending_tie_if_due(&mut self, observed_at_ms: i64) -> bool {
+        if self
+            .pending_tie
+            .as_ref()
+            .is_some_and(|(_, target_ts_ms)| observed_at_ms >= *target_ts_ms)
+        {
+            self.pending_tie = None;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn restore_frozen(&mut self, signal: JointPathFrozenSignalV1) -> anyhow::Result<()> {
@@ -401,6 +426,11 @@ impl JointPathRuntimeControllerV1 {
             signal.target_ts_ms == signal.signal_ts_ms.saturating_add(600_000),
             "restored joint-path freeze target is not T0+600 seconds"
         );
+        signal
+            .crowd_path
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("restored joint-path freeze is missing crowd path"))?
+            .validate()?;
         if let Some(existing) = self.frozen.as_ref() {
             ensure!(
                 existing == &signal,
@@ -409,6 +439,7 @@ impl JointPathRuntimeControllerV1 {
         } else {
             self.frozen = Some(signal);
         }
+        self.pending_tie = None;
         Ok(())
     }
 
@@ -432,6 +463,9 @@ impl JointPathRuntimeControllerV1 {
         validate_joint_path_runtime_input(&input)?;
         if let Some(frozen) = self.frozen.as_ref() {
             return Ok(JointPathRuntimeUpdateV1::AlreadyFrozen(frozen.clone()));
+        }
+        if let Some((snapshot, _)) = self.pending_tie.as_ref() {
+            return Ok(JointPathRuntimeUpdateV1::PendingTie(snapshot.clone()));
         }
         if self.mode == CrowdEntryJointPathMode::Off {
             return Ok(JointPathRuntimeUpdateV1::Off);
@@ -465,6 +499,41 @@ impl JointPathRuntimeControllerV1 {
                 "effective neighbors {:.3}/{:.3}",
                 input.estimate.effective_neighbor_count, artifact.min_effective_neighbors
             ));
+        }
+        if let Some(crowd_path) = input.estimate.crowd_path.as_ref() {
+            crowd_path.validate()?;
+            if self.mode == CrowdEntryJointPathMode::Formal {
+                if crowd_path.path_count != input.estimate.valid_paths {
+                    blockers.push(format!(
+                        "crowd path count {} does not reconcile with {} valid paths",
+                        crowd_path.path_count, input.estimate.valid_paths
+                    ));
+                }
+                let Some(joint) = crowd_path.joint_v2.as_ref() else {
+                    blockers.push("formal crowd path is missing the joint partition".to_owned());
+                    return Ok(JointPathRuntimeUpdateV1::NotReady(blockers));
+                };
+                if joint.p_unresolved > 1e-9 {
+                    blockers.push(format!(
+                        "crowd path unresolved mass {:.6} does not reconcile with terminal paths",
+                        joint.p_unresolved
+                    ));
+                }
+                if let Some(raw_p_up) = input.estimate.raw_p_up {
+                    let path_p_up = match crowd_path.primary_direction {
+                        ForecastDirection::Long => joint.p_follow + 0.5 * joint.p_flat,
+                        ForecastDirection::Short => joint.p_opposite + 0.5 * joint.p_flat,
+                    };
+                    if (path_p_up - raw_p_up).abs() > 1e-9 {
+                        blockers.push(format!(
+                            "crowd path UP {:.6} does not reconcile with raw UP {:.6}",
+                            path_p_up, raw_p_up
+                        ));
+                    }
+                }
+            }
+        } else if self.mode == CrowdEntryJointPathMode::Formal {
+            blockers.push("formal joint-path estimate is missing crowd path partition".to_owned());
         }
         if !blockers.is_empty() {
             return Ok(JointPathRuntimeUpdateV1::NotReady(blockers));
@@ -503,6 +572,7 @@ impl JointPathRuntimeControllerV1 {
             valid_paths: input.estimate.valid_paths,
             effective_neighbor_count: input.estimate.effective_neighbor_count,
             evaluation_latency_ms: input.estimate.elapsed_ms,
+            crowd_path: input.estimate.crowd_path.clone(),
         };
         if self.mode == CrowdEntryJointPathMode::Shadow {
             return Ok(JointPathRuntimeUpdateV1::Shadow(snapshot));
@@ -511,6 +581,10 @@ impl JointPathRuntimeControllerV1 {
             .calibrated_p_up
             .ok_or_else(|| anyhow::anyhow!("formal joint-path calibration is unavailable"))?;
         if (calibrated_p_up - 0.5).abs() <= f64::EPSILON {
+            self.pending_tie = Some((
+                snapshot.clone(),
+                input.observed_at_ms.saturating_add(600_000),
+            ));
             return Ok(JointPathRuntimeUpdateV1::PendingTie(snapshot));
         }
         let signal_ts_ms = input.observed_at_ms;
@@ -542,6 +616,7 @@ impl JointPathRuntimeControllerV1 {
             valid_paths: snapshot.valid_paths,
             effective_neighbor_count: snapshot.effective_neighbor_count,
             evaluation_latency_ms: snapshot.evaluation_latency_ms,
+            crowd_path: snapshot.crowd_path,
         };
         self.frozen = Some(signal.clone());
         Ok(JointPathRuntimeUpdateV1::FormalFrozen(signal))

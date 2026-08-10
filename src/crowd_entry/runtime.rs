@@ -52,7 +52,9 @@ use crate::{
             JointPathInputLimitsV1, JointPathLiveAdapterV1, JointPathLiveFrameStatusV1,
         },
         joint_path_model::CrowdEntryJointPathArtifactV1,
-        joint_path_monte_carlo::{JointPathSimulationConfig, simulate_joint_paths},
+        joint_path_monte_carlo::{
+            JointPathSimulationConfig, simulate_joint_paths_with_path_context,
+        },
         joint_path_recorder::JointPathRecorder,
         journal::{
             DualShadowRuntimeStateStore, EventJournal, JointPathRuntimeStateStore,
@@ -906,7 +908,7 @@ impl RuntimeState {
         self.emit_monte_carlo_heartbeat(signal_ts_ms);
         let dual_shadow_v6 = joint_path_frame
             .as_ref()
-            .map(|frame| self.evaluate_joint_path_frame(frame))
+            .map(|frame| self.evaluate_joint_path_frame(&snapshot, frame))
             .transpose()?
             .flatten();
         let dual_shadow_v5_reuse = if market_data_ready
@@ -1260,8 +1262,17 @@ impl RuntimeState {
 
     fn evaluate_joint_path_frame(
         &mut self,
+        snapshot: &LiquidityApiSnapshotV1,
         frame: &crate::crowd_entry::joint_path::JointMarketFrameV1,
     ) -> anyhow::Result<Option<DualShadowRuntimeModelInputV1>> {
+        self.joint_path_probability_controller
+            .release_pending_tie_if_due(frame.end_ts_ms);
+        if self
+            .joint_path_probability_controller
+            .formal_evaluation_complete()
+        {
+            return Ok(None);
+        }
         let Some(artifact) = self.joint_path_probability_controller.artifact().cloned() else {
             return Ok(self.dual_shadow_controller.as_ref().map(|_| {
                 DualShadowRuntimeModelInputV1::not_ready(
@@ -1283,7 +1294,12 @@ impl RuntimeState {
             &candidate_id,
             frame.end_ts_ms,
         );
-        let estimate = simulate_joint_paths(
+        let path_context = joint_path_context_from_t0(
+            snapshot,
+            frame,
+            self.config.crowd_entry_forecast.zone_half_width_bps,
+        )?;
+        let estimate = simulate_joint_paths_with_path_context(
             &artifact,
             frame,
             JointPathSimulationConfig {
@@ -1291,6 +1307,7 @@ impl RuntimeState {
                 ..JointPathSimulationConfig::default()
             },
             seed,
+            path_context,
         )?;
         let update = self
             .joint_path_probability_controller
@@ -1774,6 +1791,64 @@ fn crowd_path_context(
         primary.draft.zone,
         structural_zones,
     )
+}
+
+fn joint_path_context_from_t0(
+    snapshot: &LiquidityApiSnapshotV1,
+    frame: &crate::crowd_entry::joint_path::JointMarketFrameV1,
+    zone_half_width_bps: f64,
+) -> anyhow::Result<Option<CrowdPathContextV1>> {
+    let Some(primary_direction) = joint_path_primary_direction(frame) else {
+        return Ok(None);
+    };
+    let zones = plan_zones(snapshot, zone_half_width_bps)?;
+    let Some(entry_zone) = zones
+        .iter()
+        .min_by(|left, right| {
+            (left.band.center - frame.mid_price)
+                .abs()
+                .total_cmp(&(right.band.center - frame.mid_price).abs())
+        })
+        .map(|zone| zone.band)
+    else {
+        return Ok(None);
+    };
+    let structural_zones = zones.iter().map(|zone| zone.band).collect::<Vec<_>>();
+    CrowdPathContextV1::from_structural_zones(primary_direction, entry_zone, &structural_zones)
+        .map(Some)
+}
+
+fn joint_path_primary_direction(
+    frame: &crate::crowd_entry::joint_path::JointMarketFrameV1,
+) -> Option<ForecastDirection> {
+    joint_path_primary_direction_from_flow(
+        frame.flow_imbalance,
+        frame.aggressive_buy_qty,
+        frame.aggressive_sell_qty,
+        frame.cvd_60s,
+    )
+}
+
+fn joint_path_primary_direction_from_flow(
+    flow_imbalance: Option<f64>,
+    aggressive_buy_qty: Option<f64>,
+    aggressive_sell_qty: Option<f64>,
+    cvd_60s: f64,
+) -> Option<ForecastDirection> {
+    let signed_flow = flow_imbalance
+        .filter(|value| value.abs() > 1e-12)
+        .or_else(|| {
+            aggressive_buy_qty
+                .zip(aggressive_sell_qty)
+                .map(|(buy, sell)| buy - sell)
+                .filter(|value| value.abs() > 1e-12)
+        })
+        .or_else(|| (cvd_60s.abs() > 1e-12).then_some(cvd_60s))?;
+    Some(if signed_flow > 0.0 {
+        ForecastDirection::Long
+    } else {
+        ForecastDirection::Short
+    })
 }
 
 fn path_display_registration(
@@ -2483,11 +2558,12 @@ mod tests {
         CrowdEntryMarketReadiness, EvaluationGate, ProbabilityRuntimeJournals,
         accumulate_snapshot_trades, acknowledged_restored_result, commit_candidate_snapshot,
         crowd_path_context, directional_probability_primary, executable_depth_qty,
-        handoff_due_probability_signal, monte_carlo_heartbeat_display, observe_availability,
-        observe_stream_cycle, path_display_registration, probability_observation_identity,
-        probability_runtime_config, record_acknowledged_probability_settlement,
-        replace_latest_event, restore_pending_path_tracking, restored_formal_contract_ids,
-        restored_path_contract, select_newest_unexpired_payload, signal_relative_price_geometry,
+        handoff_due_probability_signal, joint_path_primary_direction_from_flow,
+        monte_carlo_heartbeat_display, observe_availability, observe_stream_cycle,
+        path_display_registration, probability_observation_identity, probability_runtime_config,
+        record_acknowledged_probability_settlement, replace_latest_event,
+        restore_pending_path_tracking, restored_formal_contract_ids, restored_path_contract,
+        select_newest_unexpired_payload, signal_relative_price_geometry,
         update_open_interest_history,
     };
 
@@ -3259,6 +3335,22 @@ mod tests {
         assert_eq!(context.primary_direction, ForecastDirection::Long);
         assert_eq!(context.entry_zone, primary.draft.zone);
         assert_eq!(context.adverse_liquidity_zone, lower);
+    }
+
+    #[test]
+    fn joint_path_primary_direction_is_resolved_only_from_the_t0_flow_snapshot() {
+        assert_eq!(
+            joint_path_primary_direction_from_flow(Some(0.25), Some(1.0), Some(9.0), -8.0),
+            Some(ForecastDirection::Long)
+        );
+        assert_eq!(
+            joint_path_primary_direction_from_flow(None, Some(1.0), Some(9.0), 8.0),
+            Some(ForecastDirection::Short)
+        );
+        assert_eq!(
+            joint_path_primary_direction_from_flow(None, None, None, 0.0),
+            None
+        );
     }
 
     #[test]

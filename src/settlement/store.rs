@@ -994,10 +994,10 @@ fn same_registration_contract(
         && existing.lane == draft.lane
         && existing.adapter_version == draft.adapter_version
         && existing.payload_version == draft.payload_version
-        && serde_json::to_string(&existing.payload_json)
+        && serde_json::from_str::<serde_json::Value>(payload_json)
             .ok()
-            .as_deref()
-            == Some(payload_json)
+            .as_ref()
+            == Some(&existing.payload_json)
         && existing.target_ts_ms == draft.target_ts_ms
         && existing.max_lag_ms == draft.max_lag_ms
         && existing.price_protocol == draft.price_protocol

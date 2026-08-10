@@ -1061,33 +1061,65 @@ pub fn format_joint_path_freeze_card(symbol: &str, signal: &JointPathFrozenSigna
         EventContractDirection::Up => "UP",
         EventContractDirection::Down => "DOWN",
     };
-    format!(
-        "┌─ [首次冻结 v6] {symbol} · {}–{} ─────────\n\
-         │ 预测方向       {direction}\n\
-         │ 校准概率       UP {:.1}% / DOWN {:.1}%\n\
-         │ 原始概率       UP {:.1}% / DOWN {:.1}%\n\
-         │ 固定结算       T0={} · T0+600秒={}\n\
-         │ OOS验收        accepted · artifact={} · cutoff={}\n\
-         │ 模拟质量       有效路径 {}/{} · 有效邻居 {:.2} · 延迟 {}ms\n\
-         │ 不可变seed     {}\n\
-         │ 概率状态       研究概率 · 已校准 · 非实盘指令\n\
-         └──────────────────────────────────────────",
-        local_time(signal.signal_ts_ms),
-        local_time(signal.target_ts_ms),
-        signal.calibrated_p_up * 100.0,
-        signal.calibrated_p_down * 100.0,
-        signal.raw_p_up * 100.0,
-        signal.raw_p_down * 100.0,
-        local_time(signal.signal_ts_ms),
-        local_time(signal.target_ts_ms),
-        signal.artifact_id,
-        signal.artifact_cutoff_ms,
-        signal.valid_paths,
-        signal.requested_paths,
-        signal.effective_neighbor_count,
-        signal.evaluation_latency_ms,
-        signal.seed,
-    )
+    let mut lines = vec![
+        format!(
+            "┌─ [首次冻结 v6] {symbol} · {}–{} ─────────",
+            local_time(signal.signal_ts_ms),
+            local_time(signal.target_ts_ms),
+        ),
+        format!("│ 模型方向       {direction}"),
+        format!(
+            "│ 校准结算概率   UP {:.1}% / DOWN {:.1}%",
+            signal.calibrated_p_up * 100.0,
+            signal.calibrated_p_down * 100.0,
+        ),
+        format!(
+            "│ 原始结算概率   UP {:.1}% / DOWN {:.1}%",
+            signal.raw_p_up * 100.0,
+            signal.raw_p_down * 100.0,
+        ),
+    ];
+    if let Some(path) = signal.crowd_path.as_ref()
+        && let Some(joint) = path.joint_v2.as_ref()
+    {
+        lines.push(format!(
+            "│ 疑似散户方向   {} · 仅作路径参照",
+            forecast_direction_label(path.primary_direction),
+        ));
+        lines.push(format!(
+            "│ 完整路径终局   顺势{:.1}% · 反向{:.1}% · 未决{:.1}%",
+            joint.p_follow * 100.0,
+            joint.p_opposite * 100.0,
+            (joint.p_flat + joint.p_unresolved) * 100.0,
+        ));
+        lines.push(joint_mechanism_line(
+            "反向扫后收回",
+            joint.p_opposite_sweep_reclaim,
+            joint.p_opposite_sweep_reclaim_given_opposite,
+        ));
+    }
+    lines.extend([
+        format!(
+            "│ 固定结算       T0={} · T0+600秒={}",
+            local_time(signal.signal_ts_ms),
+            local_time(signal.target_ts_ms),
+        ),
+        format!(
+            "│ OOS验收        accepted · artifact={} · cutoff={}",
+            signal.artifact_id, signal.artifact_cutoff_ms,
+        ),
+        format!(
+            "│ 模拟质量       有效路径 {}/{} · 有效邻居 {:.2} · 延迟 {}ms",
+            signal.valid_paths,
+            signal.requested_paths,
+            signal.effective_neighbor_count,
+            signal.evaluation_latency_ms,
+        ),
+        format!("│ 不可变seed     {}", signal.seed),
+        "│ 概率状态       研究概率 · 已校准 · 非实盘指令".to_owned(),
+        "└──────────────────────────────────────────".to_owned(),
+    ]);
+    lines.join("\n")
 }
 
 pub fn format_crowd_path_settlement_card(

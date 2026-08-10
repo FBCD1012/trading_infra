@@ -14,11 +14,11 @@ use crate::{
     },
 };
 
-pub const JOINT_PATH_ESTIMATE_SCHEMA_VERSION: &str = "crowd_entry_joint_path_estimate.v1";
-pub const JOINT_PATH_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_joint_path_settlement.v1";
+pub const JOINT_PATH_ESTIMATE_SCHEMA_VERSION: &str = "crowd_entry_joint_path_estimate.v2";
+pub const JOINT_PATH_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_joint_path_settlement.v2";
 
-pub const JOINT_PATH_ESTIMATE_CSV_HEADER: &str = "schema_version,record_type,protocol_version,signal_id,candidate_id,recommended_direction,signal_ts_ms,target_ts_ms,entry_price,artifact_id,artifact_cutoff_ms,oos_validation_state,raw_p_up,raw_p_down,calibrated_p_up,calibrated_p_down,seed,requested_paths,valid_paths,effective_neighbor_count,evaluation_latency_ms";
-pub const JOINT_PATH_SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,protocol_version,signal_id,candidate_id,recommended_direction,signal_ts_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,entry_price,settlement_price,actual_direction,prediction_correct,brier_score,artifact_id,artifact_cutoff_ms,oos_validation_state,raw_p_up,raw_p_down,calibrated_p_up,calibrated_p_down,seed,requested_paths,valid_paths,effective_neighbor_count,evaluation_latency_ms,price_protocol";
+pub const JOINT_PATH_ESTIMATE_CSV_HEADER: &str = "schema_version,record_type,protocol_version,signal_id,candidate_id,recommended_direction,signal_ts_ms,target_ts_ms,entry_price,artifact_id,artifact_cutoff_ms,oos_validation_state,raw_p_up,raw_p_down,calibrated_p_up,calibrated_p_down,seed,requested_paths,valid_paths,effective_neighbor_count,evaluation_latency_ms,crowd_path_json";
+pub const JOINT_PATH_SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,protocol_version,signal_id,candidate_id,recommended_direction,signal_ts_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,entry_price,settlement_price,actual_direction,prediction_correct,brier_score,artifact_id,artifact_cutoff_ms,oos_validation_state,raw_p_up,raw_p_down,calibrated_p_up,calibrated_p_down,seed,requested_paths,valid_paths,effective_neighbor_count,evaluation_latency_ms,crowd_path_json,price_protocol";
 
 #[derive(Debug)]
 pub struct JointPathRecorder {
@@ -60,7 +60,7 @@ impl JointPathRecorder {
         append_csv_row(
             &self.estimates_path,
             JOINT_PATH_ESTIMATE_CSV_HEADER,
-            &frozen_fields(signal),
+            &frozen_fields(signal)?,
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
         )?;
         self.estimate_ids.insert(signal.signal_id.clone());
@@ -125,6 +125,7 @@ impl JointPathRecorder {
                 snapshot.valid_paths.to_string(),
                 snapshot.effective_neighbor_count.to_string(),
                 snapshot.evaluation_latency_ms.to_string(),
+                crowd_path_json(snapshot.crowd_path.as_ref())?,
             ],
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
         )?;
@@ -142,7 +143,7 @@ impl JointPathRecorder {
         append_csv_row(
             &self.settlements_path,
             JOINT_PATH_SETTLEMENT_CSV_HEADER,
-            &settlement_fields(result),
+            &settlement_fields(result)?,
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
         )?;
         self.settlement_ids.insert(result.settlement_id.clone());
@@ -150,8 +151,8 @@ impl JointPathRecorder {
     }
 }
 
-fn frozen_fields(signal: &JointPathFrozenSignalV1) -> Vec<String> {
-    vec![
+fn frozen_fields(signal: &JointPathFrozenSignalV1) -> anyhow::Result<Vec<String>> {
+    Ok(vec![
         JOINT_PATH_ESTIMATE_SCHEMA_VERSION.to_owned(),
         "formal_frozen".to_owned(),
         signal.protocol_version.clone(),
@@ -173,12 +174,15 @@ fn frozen_fields(signal: &JointPathFrozenSignalV1) -> Vec<String> {
         signal.valid_paths.to_string(),
         signal.effective_neighbor_count.to_string(),
         signal.evaluation_latency_ms.to_string(),
-    ]
+        crowd_path_json(signal.crowd_path.as_ref())?,
+    ])
 }
 
-fn settlement_fields(result: &CrowdEntryJointPathSettlementResultV1) -> Vec<String> {
+fn settlement_fields(
+    result: &CrowdEntryJointPathSettlementResultV1,
+) -> anyhow::Result<Vec<String>> {
     let signal = &result.signal;
-    vec![
+    Ok(vec![
         result.schema_version.clone(),
         result.result_version.clone(),
         result.settlement_id.clone(),
@@ -217,8 +221,18 @@ fn settlement_fields(result: &CrowdEntryJointPathSettlementResultV1) -> Vec<Stri
         signal.valid_paths.to_string(),
         signal.effective_neighbor_count.to_string(),
         signal.evaluation_latency_ms.to_string(),
+        crowd_path_json(signal.crowd_path.as_ref())?,
         result.price_protocol.clone(),
-    ]
+    ])
+}
+
+fn crowd_path_json(
+    path: Option<&crate::crowd_entry::path_monte_carlo::CrowdPathEstimateV1>,
+) -> anyhow::Result<String> {
+    path.map(serde_json::to_string)
+        .transpose()
+        .map(|value| value.unwrap_or_default())
+        .map_err(Into::into)
 }
 
 const fn calibration_state(state: JointPathCalibrationStateV1) -> &'static str {
