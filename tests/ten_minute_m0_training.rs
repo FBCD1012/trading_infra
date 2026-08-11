@@ -167,6 +167,37 @@ fn sealed_oos_labels_never_change_fitted_artifact() {
 }
 
 #[test]
+fn oof_calibration_ignores_selection_and_sealed_labels() {
+    let rows = nonlinear_rows(150);
+    let mut changed_future = rows.clone();
+    for row in &mut changed_future[90..] {
+        row.actual_up = 1.0 - row.actual_up;
+    }
+
+    let original =
+        train_m0_models(&rows, "sha256:training-protocol", &config()).expect("original training");
+    let changed = train_m0_models(&changed_future, "sha256:training-protocol", &config())
+        .expect("changed future training");
+
+    assert_eq!(
+        original.internal_model.coefficients,
+        changed.internal_model.coefficients
+    );
+    assert_eq!(
+        original.internal_model.platt_intercept,
+        changed.internal_model.platt_intercept
+    );
+    assert_eq!(
+        original.internal_model.platt_slope,
+        changed.internal_model.platt_slope
+    );
+    assert_eq!(
+        original.internal_model.trained_through_ms,
+        rows[89].target_ms
+    );
+}
+
+#[test]
 fn trainer_rejects_any_non_m0_row() {
     let mut rows = nonlinear_rows(100);
     rows[50].sample_minute = 3;

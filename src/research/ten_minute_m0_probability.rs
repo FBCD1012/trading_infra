@@ -392,6 +392,7 @@ pub fn train_m0_models(
     let split = chronological_m0_split(rows, config)?;
     let (internal_model, internal_training_oof) = fit_channel(
         M0ModelKind::Internal,
+        M0CandidateFamily::FullGam,
         &split.train,
         &split.calibration,
         &split.sealed_oos,
@@ -411,6 +412,7 @@ pub fn train_m0_models(
     {
         let (model, oof) = fit_channel(
             M0ModelKind::PolyChallenger,
+            M0CandidateFamily::FullGam,
             &poly_train,
             &poly_calibration,
             &poly_sealed,
@@ -477,38 +479,43 @@ fn poly_rows(rows: &[M0TrainingRow]) -> Vec<M0TrainingRow> {
 
 fn fit_channel(
     kind: M0ModelKind,
+    family: M0CandidateFamily,
     train: &[M0TrainingRow],
     calibration: &[M0TrainingRow],
     sealed_oos: &[M0TrainingRow],
     protocol_hash: &str,
     config: &M0TrainingConfig,
 ) -> anyhow::Result<(FrozenM0ProbabilityModelV1, Vec<M0ScoredEvent>)> {
-    let training_oof = expanding_training_oof(kind, train, config)?;
-    let specs = freeze_m0_candidate_feature_specs(kind, M0CandidateFamily::FullGam, train);
+    let raw_training_oof = expanding_training_oof(kind, family, train, config)?;
+    ensure!(
+        !raw_training_oof.is_empty(),
+        "M0 expanding OOF calibration cohort is empty"
+    );
+    let specs = freeze_m0_candidate_feature_specs(kind, family, train);
     ensure!(!specs.is_empty(), "M0 feature specifications are empty");
     let coefficients = fit_channel_coefficients(kind, train, &specs, config)?;
-    let calibration_logits = calibration
+    let platt_design = raw_training_oof
         .iter()
-        .map(|row| {
-            let input = row_input(row, kind).context("M0 channel input is unavailable")?;
-            let encoded = encode_m0_feature_specs(&specs, input)?;
-            Ok((dot(&encoded, &coefficients)?, row.actual_up))
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    let platt_design = calibration_logits
-        .iter()
-        .map(|(logit, _)| vec![1.0, *logit])
+        .map(|observation| vec![1.0, observation.raw_logit])
         .collect::<Vec<_>>();
-    let outcomes = calibration_logits
+    let outcomes = raw_training_oof
         .iter()
-        .map(|(_, actual)| *actual)
+        .map(|observation| observation.event.actual_up)
         .collect::<Vec<_>>();
-    let weights = vec![1.0; calibration_logits.len()];
+    let weights = vec![1.0; raw_training_oof.len()];
     let platt = fit_weighted_logistic(&platt_design, &outcomes, &weights, 1e-4, &config.optimizer)?;
     ensure!(
         platt.len() == 2 && platt[1] > 0.0,
         "M0 Platt slope must be positive"
     );
+    let training_oof = raw_training_oof
+        .into_iter()
+        .map(|mut observation| {
+            observation.event.probability =
+                sigmoid_local(platt[0] + platt[1] * observation.raw_logit);
+            observation.event
+        })
+        .collect::<Vec<_>>();
     let training_through_ms = train
         .iter()
         .map(|row| row.target_ms)
@@ -527,8 +534,9 @@ fn fit_channel(
     let (volatility_low_upper, volatility_mid_upper) = volatility_tertiles(train);
     let identity = serde_json::to_vec(&(
         kind,
+        family,
         protocol_hash,
-        calibration_through_ms,
+        training_through_ms,
         &specs,
         &coefficients,
         &platt,
@@ -540,13 +548,13 @@ fn fit_channel(
             model_version,
             model_kind: kind,
             protocol_hash: protocol_hash.to_string(),
-            trained_through_ms: calibration_through_ms,
+            trained_through_ms: training_through_ms,
             feature_specs: specs,
             coefficients,
             platt_intercept: platt[0],
             platt_slope: platt[1],
             training_summary: M0TrainingSummary {
-                selected_candidate: M0CandidateFamily::FullGam,
+                selected_candidate: family,
                 independent_events: train.len() + calibration.len(),
                 training_rows: train.len(),
                 training_oof_rows: training_oof.len(),
@@ -563,11 +571,18 @@ fn fit_channel(
     ))
 }
 
+#[derive(Debug, Clone)]
+struct M0RawOofEvent {
+    event: M0ScoredEvent,
+    raw_logit: f64,
+}
+
 fn expanding_training_oof(
     kind: M0ModelKind,
+    family: M0CandidateFamily,
     train: &[M0TrainingRow],
     config: &M0TrainingConfig,
-) -> anyhow::Result<Vec<M0ScoredEvent>> {
+) -> anyhow::Result<Vec<M0RawOofEvent>> {
     let start = config
         .optimizer
         .min_fold_training_events
@@ -584,7 +599,7 @@ fn expanding_training_oof(
     while validation_start < train.len() {
         let validation_end = (validation_start + chunk).min(train.len());
         let prior = &train[..validation_start];
-        let specs = freeze_m0_candidate_feature_specs(kind, M0CandidateFamily::FullGam, prior);
+        let specs = freeze_m0_candidate_feature_specs(kind, family, prior);
         if specs.is_empty() {
             validation_start = validation_end;
             continue;
@@ -593,10 +608,11 @@ fn expanding_training_oof(
         for row in &train[validation_start..validation_end] {
             let input = row_input(row, kind).context("M0 OOF channel input unavailable")?;
             let encoded = encode_m0_feature_specs(&specs, input)?;
-            scored.push(scored_event(
-                row,
-                sigmoid_local(dot(&encoded, &coefficients)?),
-            ));
+            let raw_logit = dot(&encoded, &coefficients)?;
+            scored.push(M0RawOofEvent {
+                event: scored_event(row, sigmoid_local(raw_logit)),
+                raw_logit,
+            });
         }
         validation_start = validation_end;
     }
