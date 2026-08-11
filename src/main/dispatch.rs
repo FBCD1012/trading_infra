@@ -46,8 +46,9 @@ use trading_system::{
         ten_minute_candidates::{
             calibration::MarketSession, features as candidate_features, state as candidate_state,
         },
-        ten_minute_m0_dataset, ten_minute_m0_lead5m, ten_minute_m0_probability,
-        ten_minute_m0_validation, ten_minute_pricing, three_state_backtest,
+        ten_minute_m0_dataset, ten_minute_m0_lead5m, ten_minute_m0_lead5m_oos,
+        ten_minute_m0_probability, ten_minute_m0_validation, ten_minute_pricing,
+        three_state_backtest,
     },
     risk_report, ruleset,
     settlement::{
@@ -2083,6 +2084,56 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             }
             println!("[状态] 研究数据集 · Lead5m 与十分钟 Poly 分离 · 未接入 Paper/Live");
         }
+        Command::TenMinuteM0Lead5mOos { command } => match command {
+            TenMinuteM0Lead5mOosCommand::Init {
+                reference_dataset_dir,
+                poly_markouts,
+                output_dir,
+                freeze_at_ms,
+                max_spread,
+            } => {
+                ten_minute_m0_lead5m_oos::initialize_lead5m_future_oos(
+                    &reference_dataset_dir,
+                    &poly_markouts,
+                    &output_dir,
+                    freeze_at_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
+                    max_spread,
+                    &ten_minute_m0_lead5m_oos::Lead5mFutureRequirementsV1::default(),
+                )?;
+                println!(
+                    "{}",
+                    app::ten_minute_m0_lead5m_oos_cli::format_lead5m_future_files(&output_dir)?
+                );
+            }
+            TenMinuteM0Lead5mOosCommand::Update {
+                poly_markouts,
+                output_dir,
+            } => {
+                let result = ten_minute_m0_lead5m_oos::update_lead5m_future_oos(
+                    &poly_markouts,
+                    &output_dir,
+                )?;
+                println!(
+                    "{}",
+                    app::ten_minute_m0_lead5m_oos_cli::format_lead5m_future_report(
+                        &result.state,
+                        &result.report,
+                    )
+                );
+            }
+            TenMinuteM0Lead5mOosCommand::Status {
+                output_dir,
+                watch,
+                interval_ms,
+            } => {
+                app::ten_minute_m0_lead5m_oos_cli::run_lead5m_future_status(
+                    &output_dir,
+                    watch,
+                    interval_ms,
+                )
+                .await?;
+            }
+        },
         Command::SettlementCheck {
             config,
             database,

@@ -148,6 +148,10 @@ pub(super) enum Command {
         #[arg(long, default_value_t = 2_000)]
         max_quote_age_ms: i64,
     },
+    TenMinuteM0Lead5mOos {
+        #[command(subcommand)]
+        command: TenMinuteM0Lead5mOosCommand,
+    },
     TenMinuteM0Probability {
         #[arg(long, default_value = "config.yaml")]
         config: String,
@@ -460,6 +464,36 @@ pub(super) enum CrowdEntryJointPathCommand {
     Validate {
         #[arg(long)]
         artifact: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum TenMinuteM0Lead5mOosCommand {
+    Init {
+        #[arg(long)]
+        reference_dataset_dir: PathBuf,
+        #[arg(long)]
+        poly_markouts: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long)]
+        freeze_at_ms: Option<i64>,
+        #[arg(long, default_value_t = 0.10)]
+        max_spread: f64,
+    },
+    Update {
+        #[arg(long)]
+        poly_markouts: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
+    Status {
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long)]
+        watch: bool,
+        #[arg(long, default_value_t = 1_000)]
+        interval_ms: u64,
     },
 }
 

@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use super::{
     ArchiveGenerationCommand, Cli, Command, CrowdEntryJointPathCommand, EntryModeArg,
     FusionDatasetArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand, RulesetCommand,
-    SloCommand, load_required_config, research_paths_refer_same_location,
-    validate_liquidity_output_mode,
+    SloCommand, TenMinuteM0Lead5mOosCommand, load_required_config,
+    research_paths_refer_same_location, validate_liquidity_output_mode,
 };
 
 #[test]
@@ -865,6 +865,84 @@ fn parse_ten_minute_m0_build_lead5m_dataset() {
             && poly_markouts == PathBuf::from("logs/poly_two_leg_markouts_v4.csv")
             && output_dir == PathBuf::from("artifacts/ten_minute_m0/lead5m")
             && dataset_id == "lead5m-fixture"
+    ));
+}
+
+#[test]
+fn lead5m_oos_cli_parses_init_update_and_status() {
+    let init = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m0-lead5m-oos",
+        "init",
+        "--reference-dataset-dir",
+        "artifacts/lead-reference",
+        "--poly-markouts",
+        "logs/poly.csv",
+        "--output-dir",
+        "artifacts/lead-future",
+        "--freeze-at-ms",
+        "1800000000000",
+        "--max-spread",
+        "0.07",
+    ])
+    .expect("Lead5m OOS init options");
+    assert!(matches!(
+        init.command,
+        Command::TenMinuteM0Lead5mOos {
+            command: TenMinuteM0Lead5mOosCommand::Init {
+                reference_dataset_dir,
+                poly_markouts,
+                output_dir,
+                freeze_at_ms: Some(1_800_000_000_000),
+                max_spread,
+            }
+        } if reference_dataset_dir == PathBuf::from("artifacts/lead-reference")
+            && poly_markouts == PathBuf::from("logs/poly.csv")
+            && output_dir == PathBuf::from("artifacts/lead-future")
+            && (max_spread - 0.07).abs() < f64::EPSILON
+    ));
+
+    let update = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m0-lead5m-oos",
+        "update",
+        "--poly-markouts",
+        "logs/poly.csv",
+        "--output-dir",
+        "artifacts/lead-future",
+    ])
+    .expect("Lead5m OOS update options");
+    assert!(matches!(
+        update.command,
+        Command::TenMinuteM0Lead5mOos {
+            command: TenMinuteM0Lead5mOosCommand::Update {
+                poly_markouts,
+                output_dir,
+            }
+        } if poly_markouts == PathBuf::from("logs/poly.csv")
+            && output_dir == PathBuf::from("artifacts/lead-future")
+    ));
+
+    let status = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m0-lead5m-oos",
+        "status",
+        "--output-dir",
+        "artifacts/lead-future",
+        "--watch",
+        "--interval-ms",
+        "750",
+    ])
+    .expect("Lead5m OOS status options");
+    assert!(matches!(
+        status.command,
+        Command::TenMinuteM0Lead5mOos {
+            command: TenMinuteM0Lead5mOosCommand::Status {
+                output_dir,
+                watch: true,
+                interval_ms: 750,
+            }
+        } if output_dir == PathBuf::from("artifacts/lead-future")
     ));
 }
 

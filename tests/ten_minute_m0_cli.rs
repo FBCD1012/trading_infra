@@ -13,12 +13,18 @@ use trading_system::{
         TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1, TenMinutePricingContextV1,
     },
     app::ten_minute_m0_cli::{format_m0_runtime_file, format_m0_runtime_snapshot},
+    app::ten_minute_m0_lead5m_oos_cli::format_lead5m_future_report,
     app::ten_minute_m0_probability::{
         M0_RUNTIME_SCHEMA_VERSION, M0RuntimeChannelV1, M0RuntimeSnapshotV1, M0RuntimeValidationV1,
     },
     config::Config,
     research::{
         ten_minute_candidates::state::{CandidateInputProtocol, candidate_protocol_hash},
+        ten_minute_m0_lead5m_oos::{
+            Lead5mFutureBootstrapV1, Lead5mFutureCalibrationV1, Lead5mFutureIdentityV1,
+            Lead5mFutureMetricV1, Lead5mFutureReadinessV1, Lead5mFutureReportV1,
+            Lead5mFutureRequirementsV1, Lead5mFutureStateV1,
+        },
         ten_minute_m0_probability::{load_m0_model, persist_m0_model_atomic},
         ten_minute_m0_validation::{
             M0HistoricalEvaluationKind, M0ProbabilityReadiness, M0ValidationReport,
@@ -27,6 +33,128 @@ use trading_system::{
     },
     types::TenMinuteBaseFeaturesV1,
 };
+
+fn lead5m_oos_status_fixture(
+    readiness: Lead5mFutureReadinessV1,
+) -> (Lead5mFutureStateV1, Lead5mFutureReportV1) {
+    let identity = Lead5mFutureIdentityV1 {
+        schema_version: "ten_minute_m0_lead5m_future_identity.v1".into(),
+        validation_protocol_version: "ten_minute_m0_lead5m_future_oos.v1".into(),
+        reference_dataset_id: "lead-reference".into(),
+        reference_manifest_sha256: "sha256:manifest".into(),
+        core_csv_sha256: "sha256:core".into(),
+        reference_poly_source_sha256: Default::default(),
+        reference_poly_source_cutoff_ms: 1_799_999_000_000,
+        frozen_at_ms: 1_800_000_000_000,
+        horizon_ms: 600_000,
+        max_capture_delay_ms: 2_000,
+        max_quote_age_ms: 2_000,
+        max_spread: 0.10,
+        settlement_price_source: "AggTradeLast".into(),
+        settlement_price_protocol: "first-post-boundary-agg-trade.v1".into(),
+        protocol_version: "poly-two-leg-time-v1".into(),
+        feature_version: "poly-two-leg-context-v3-anchor".into(),
+        fixed_half_probability: 0.5,
+        frozen_training_rate: 0.51,
+        volatility_low_upper_bps: 10.0,
+        volatility_mid_upper_bps: 20.0,
+        requirements: Lead5mFutureRequirementsV1::default(),
+    };
+    let state = Lead5mFutureStateV1 {
+        schema_version: "ten_minute_m0_lead5m_future_state.v1".into(),
+        identity,
+        identity_sha256: "sha256:identity".into(),
+        consumed_event_ids: Default::default(),
+        audited_source_row_sha256: Default::default(),
+        rejection_counts: Default::default(),
+        generation: 1,
+    };
+    let report = Lead5mFutureReportV1 {
+        schema_version: "ten_minute_m0_lead5m_future_report.v1".into(),
+        identity_sha256: state.identity_sha256.clone(),
+        readiness,
+        admitted_events: 120,
+        first_target_ms: Some(1_800_000_600_000),
+        last_target_ms: Some(1_800_086_400_000),
+        elapsed_hours: 23.83,
+        session_counts: Default::default(),
+        volatility_counts: Default::default(),
+        active_quote: Lead5mFutureMetricV1 {
+            events: 120,
+            brier: 0.244,
+            log_loss: 0.681,
+            auc: Some(0.58),
+        },
+        fixed_half: Lead5mFutureMetricV1 {
+            events: 120,
+            brier: 0.25,
+            log_loss: std::f64::consts::LN_2,
+            auc: Some(0.5),
+        },
+        frozen_training_rate: Lead5mFutureMetricV1::default(),
+        raw_structural: Lead5mFutureMetricV1::default(),
+        calibration: Lead5mFutureCalibrationV1::default(),
+        slice_metrics: Default::default(),
+        bootstrap: Lead5mFutureBootstrapV1::default(),
+        source_parser_rejected_rows: 0,
+        source_parser_rejection_counts: Default::default(),
+        rejection_counts: Default::default(),
+        blockers: vec!["future_events<240".into()],
+    };
+    (state, report)
+}
+
+#[test]
+fn lead5m_oos_status_uses_only_approved_research_labels_and_no_direction() {
+    for (readiness, label) in [
+        (
+            Lead5mFutureReadinessV1::WaitingFutureSamples,
+            "等待未来样本",
+        ),
+        (Lead5mFutureReadinessV1::Accumulating, "Lead5m信号验证中"),
+        (
+            Lead5mFutureReadinessV1::RankingSignalPassed,
+            "Lead5m排序信号通过",
+        ),
+        (Lead5mFutureReadinessV1::SignalFailed, "Lead5m信号失效"),
+    ] {
+        let (state, mut report) = lead5m_oos_status_fixture(readiness);
+        if readiness == Lead5mFutureReadinessV1::WaitingFutureSamples {
+            report.admitted_events = 0;
+        }
+        let output = format_lead5m_future_report(&state, &report);
+        assert!(output.contains(label), "{output}");
+        assert!(output.contains("研究专用"), "{output}");
+        for forbidden in [
+            "模型已验证",
+            "UP",
+            "DOWN",
+            "买",
+            "卖",
+            "Paper可用",
+            "Live可用",
+        ] {
+            assert!(
+                !output.contains(forbidden),
+                "forbidden={forbidden}\n{output}"
+            );
+        }
+    }
+
+    let status_source = include_str!("../src/app/ten_minute_m0_lead5m_oos_cli.rs");
+    for forbidden in [
+        "update_lead5m_future_oos",
+        "initialize_lead5m_future_oos",
+        "app::run(",
+        "liquidity_serve",
+        "std::process::Command",
+    ] {
+        assert!(
+            !status_source.contains(forbidden),
+            "read-only Lead5m status contains forbidden behavior: {forbidden}"
+        );
+    }
+}
 
 static FIXTURE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 

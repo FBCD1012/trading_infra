@@ -46,6 +46,7 @@ mod scan;
 mod seed_recovery;
 mod settlement_reconciliation;
 pub mod ten_minute_m0_cli;
+pub mod ten_minute_m0_lead5m_oos_cli;
 pub mod ten_minute_m0_probability;
 mod ten_minute_pricing;
 mod ten_minute_pricing_settlement;

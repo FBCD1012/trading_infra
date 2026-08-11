@@ -296,6 +296,31 @@ pub struct Lead5mFutureUpdateResultV1 {
     pub report: Lead5mFutureReportV1,
 }
 
+pub fn load_lead5m_future_state(output_dir: &Path) -> anyhow::Result<Lead5mFutureStateV1> {
+    let path = output_dir.join(LEAD5M_FUTURE_STATE_FILE);
+    let state: Lead5mFutureStateV1 = serde_json::from_slice(
+        &fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?,
+    )
+    .with_context(|| format!("invalid Lead5m future OOS state {}", path.display()))?;
+    validate_state_identity(&state)?;
+    Ok(state)
+}
+
+pub fn load_lead5m_future_report(output_dir: &Path) -> anyhow::Result<Lead5mFutureReportV1> {
+    let state = load_lead5m_future_state(output_dir)?;
+    let path = output_dir.join(LEAD5M_FUTURE_REPORT_FILE);
+    let report: Lead5mFutureReportV1 = serde_json::from_slice(
+        &fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?,
+    )
+    .with_context(|| format!("invalid Lead5m future OOS report {}", path.display()))?;
+    ensure!(
+        report.schema_version == "ten_minute_m0_lead5m_future_report.v1"
+            && report.identity_sha256 == state.identity_sha256,
+        "Lead5m future OOS report identity mismatch"
+    );
+    Ok(report)
+}
+
 pub fn build_lead5m_future_report(
     identity: &Lead5mFutureIdentityV1,
     events: &[Lead5mFutureEventV1],
