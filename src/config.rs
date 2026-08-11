@@ -23,6 +23,7 @@ pub use research::{
     ReplayConfig, ResearchOutputConfig, RiskReportingConfig, SloConfig, StorageConfig,
     TenMinuteCandidateMiningConfig, TenMinuteCandidateRejectionConfig,
     TenMinuteCandidateThresholdConfig, TenMinutePricingResearchConfig,
+    TenMinuteM0ProbabilityConfig,
 };
 pub use settlement::{SettlementConfig, SettlementLane, SettlementLaneMode, SettlementLaneModes};
 pub use strategy::{
@@ -87,6 +88,8 @@ pub struct Config {
     pub microstructure_samples: MicrostructureSampleConfig,
     #[serde(default)]
     pub ten_minute_pricing: TenMinutePricingResearchConfig,
+    #[serde(default)]
+    pub ten_minute_m0_probability: TenMinuteM0ProbabilityConfig,
     #[serde(default)]
     pub poly_two_leg_research: PolyTwoLegResearchConfig,
     #[serde(default)]
@@ -232,6 +235,28 @@ impl Config {
             self.daily_report.pending_overdue_minutes >= 0,
             "daily_report.pending_overdue_minutes must be non-negative"
         );
+        let m0 = &self.ten_minute_m0_probability;
+        ensure!(
+            m0.sample_minute == 0,
+            "ten_minute_m0_probability.sample_minute must be 0"
+        );
+        ensure!(
+            m0.poly_quote_max_age_ms > 0
+                && m0.min_future_events > 0
+                && m0.min_future_span_hours > 0
+                && m0.min_events_per_session > 0
+                && m0.min_events_per_volatility_bucket > 0
+                && m0.min_high_confidence_events > 0,
+            "ten_minute_m0_probability count, span, and age gates must be positive"
+        );
+        ensure!(
+            m0.max_ece.is_finite() && m0.max_ece > 0.0 && m0.max_ece < 1.0,
+            "ten_minute_m0_probability.max_ece must be finite and between 0 and 1"
+        );
+        ensure!(
+            !m0.allow_paper && !m0.allow_live && !m0.auto_register,
+            "ten_minute_m0_probability must remain research-only"
+        );
         Ok(())
     }
 }
@@ -307,6 +332,7 @@ impl Default for Config {
             storage: StorageConfig::default(),
             microstructure_samples: MicrostructureSampleConfig::default(),
             ten_minute_pricing: TenMinutePricingResearchConfig::default(),
+            ten_minute_m0_probability: TenMinuteM0ProbabilityConfig::default(),
             poly_two_leg_research: PolyTwoLegResearchConfig::default(),
             ten_minute_candidate_mining: TenMinuteCandidateMiningConfig::default(),
             microstructure_freeze: MicrostructureFreezeConfig::default(),

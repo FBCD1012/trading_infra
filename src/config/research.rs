@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StorageConfig {
@@ -264,6 +265,90 @@ impl Default for TenMinutePricingResearchConfig {
             max_markout_lag_ms: default_max_markout_lag_ms(),
             allow_paper: false,
             allow_live: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TenMinuteM0ProbabilityConfig {
+    #[serde(default = "default_ten_minute_m0_probability_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_ten_minute_m0_sample_minute")]
+    pub sample_minute: u32,
+    #[serde(default = "default_ten_minute_m0_internal_model_path")]
+    pub internal_model_path: String,
+    #[serde(default = "default_ten_minute_m0_poly_model_path")]
+    pub poly_model_path: String,
+    #[serde(default = "default_ten_minute_m0_validation_state_path")]
+    pub validation_state_path: String,
+    #[serde(default = "default_ten_minute_m0_predictions_path")]
+    pub predictions_path: String,
+    #[serde(default = "default_ten_minute_m0_runtime_state_path")]
+    pub runtime_state_path: String,
+    #[serde(default = "default_ten_minute_m0_poly_quote_max_age_ms")]
+    pub poly_quote_max_age_ms: i64,
+    #[serde(default = "default_ten_minute_m0_min_future_events")]
+    pub min_future_events: usize,
+    #[serde(default = "default_ten_minute_m0_min_future_span_hours")]
+    pub min_future_span_hours: u64,
+    #[serde(default = "default_ten_minute_m0_min_events_per_session")]
+    pub min_events_per_session: usize,
+    #[serde(default = "default_ten_minute_m0_min_events_per_volatility_bucket")]
+    pub min_events_per_volatility_bucket: usize,
+    #[serde(default = "default_ten_minute_m0_min_high_confidence_events")]
+    pub min_high_confidence_events: usize,
+    #[serde(default = "default_ten_minute_m0_max_ece")]
+    pub max_ece: f64,
+    #[serde(default)]
+    pub allow_paper: bool,
+    #[serde(default)]
+    pub allow_live: bool,
+    #[serde(default)]
+    pub auto_register: bool,
+}
+
+impl TenMinuteM0ProbabilityConfig {
+    pub fn protocol_hash(&self) -> String {
+        let canonical = format!(
+            "ten-minute-m0-probability.v1|enabled={}|sample_minute={}|poly_quote_max_age_ms={}|min_future_events={}|min_future_span_hours={}|min_events_per_session={}|min_events_per_volatility_bucket={}|min_high_confidence_events={}|max_ece={:.12}|allow_paper={}|allow_live={}|auto_register={}",
+            self.enabled,
+            self.sample_minute,
+            self.poly_quote_max_age_ms,
+            self.min_future_events,
+            self.min_future_span_hours,
+            self.min_events_per_session,
+            self.min_events_per_volatility_bucket,
+            self.min_high_confidence_events,
+            self.max_ece,
+            self.allow_paper,
+            self.allow_live,
+            self.auto_register,
+        );
+        format!("sha256:{:x}", Sha256::digest(canonical.as_bytes()))
+    }
+}
+
+impl Default for TenMinuteM0ProbabilityConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_ten_minute_m0_probability_enabled(),
+            sample_minute: default_ten_minute_m0_sample_minute(),
+            internal_model_path: default_ten_minute_m0_internal_model_path(),
+            poly_model_path: default_ten_minute_m0_poly_model_path(),
+            validation_state_path: default_ten_minute_m0_validation_state_path(),
+            predictions_path: default_ten_minute_m0_predictions_path(),
+            runtime_state_path: default_ten_minute_m0_runtime_state_path(),
+            poly_quote_max_age_ms: default_ten_minute_m0_poly_quote_max_age_ms(),
+            min_future_events: default_ten_minute_m0_min_future_events(),
+            min_future_span_hours: default_ten_minute_m0_min_future_span_hours(),
+            min_events_per_session: default_ten_minute_m0_min_events_per_session(),
+            min_events_per_volatility_bucket:
+                default_ten_minute_m0_min_events_per_volatility_bucket(),
+            min_high_confidence_events: default_ten_minute_m0_min_high_confidence_events(),
+            max_ece: default_ten_minute_m0_max_ece(),
+            allow_paper: false,
+            allow_live: false,
+            auto_register: false,
         }
     }
 }
@@ -712,6 +797,62 @@ fn default_ten_minute_pricing_markouts_path() -> String {
 
 fn default_ten_minute_pricing_pending_path() -> String {
     "logs/ten_minute_pricing_pending_v4.json".into()
+}
+
+fn default_ten_minute_m0_probability_enabled() -> bool {
+    true
+}
+
+fn default_ten_minute_m0_sample_minute() -> u32 {
+    0
+}
+
+fn default_ten_minute_m0_internal_model_path() -> String {
+    "logs/ten_minute_m0_internal_model_v1.json".into()
+}
+
+fn default_ten_minute_m0_poly_model_path() -> String {
+    "logs/ten_minute_m0_poly_challenger_v1.json".into()
+}
+
+fn default_ten_minute_m0_validation_state_path() -> String {
+    "logs/ten_minute_m0_validation_v1.json".into()
+}
+
+fn default_ten_minute_m0_predictions_path() -> String {
+    "logs/ten_minute_m0_predictions_v1.csv".into()
+}
+
+fn default_ten_minute_m0_runtime_state_path() -> String {
+    "logs/ten_minute_m0_runtime_v1.json".into()
+}
+
+fn default_ten_minute_m0_poly_quote_max_age_ms() -> i64 {
+    2_000
+}
+
+fn default_ten_minute_m0_min_future_events() -> usize {
+    240
+}
+
+fn default_ten_minute_m0_min_future_span_hours() -> u64 {
+    48
+}
+
+fn default_ten_minute_m0_min_events_per_session() -> usize {
+    50
+}
+
+fn default_ten_minute_m0_min_events_per_volatility_bucket() -> usize {
+    50
+}
+
+fn default_ten_minute_m0_min_high_confidence_events() -> usize {
+    50
+}
+
+fn default_ten_minute_m0_max_ece() -> f64 {
+    0.04
 }
 
 fn default_poly_two_leg_research_enabled() -> bool {
