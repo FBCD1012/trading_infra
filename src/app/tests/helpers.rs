@@ -125,6 +125,16 @@ pub(super) fn isolated_test_config(test_name: &str) -> Config {
     config.ten_minute_pricing.samples_path = output("logs/ten_minute_pricing_samples_v1.csv");
     config.ten_minute_pricing.markouts_path = output("logs/ten_minute_pricing_markouts_v1.csv");
     config.ten_minute_pricing.pending_path = output("logs/ten_minute_pricing_pending_v1.json");
+    config.ten_minute_m0_probability.internal_model_path =
+        output("logs/ten_minute_m0_internal_model_v1.json");
+    config.ten_minute_m0_probability.poly_model_path =
+        output("logs/ten_minute_m0_poly_challenger_v1.json");
+    config.ten_minute_m0_probability.validation_state_path =
+        output("logs/ten_minute_m0_validation_v1.json");
+    config.ten_minute_m0_probability.predictions_path =
+        output("logs/ten_minute_m0_predictions_v1.csv");
+    config.ten_minute_m0_probability.runtime_state_path =
+        output("logs/ten_minute_m0_runtime_v1.json");
     config.poly_two_leg_research.samples_path = output("logs/poly_two_leg_samples_v2.csv");
     config.poly_two_leg_research.markouts_path = output("logs/poly_two_leg_markouts_v2.csv");
     config.poly_two_leg_research.pending_path = output("logs/poly_two_leg_pending_v2.json");
@@ -403,6 +413,10 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         super::super::cross_market_probability::CrossMarketProbabilityCollector::new(&config);
     let ten_minute_pricing =
         super::super::ten_minute_pricing::TenMinutePricingCollector::new(&config);
+    let ten_minute_m0_probability =
+        super::super::ten_minute_m0_probability::M0ProbabilityRuntime::new(
+            &config.ten_minute_m0_probability,
+        );
     let poly_two_leg_samples =
         super::super::poly_two_leg_samples::PolyTwoLegSampleCollector::new(&config);
     let settlement_kernel = crate::settlement::SettlementKernel::new(
@@ -529,6 +543,7 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         polymarket_research_context,
         cross_market_probability,
         ten_minute_pricing,
+        ten_minute_m0_probability,
         poly_two_leg_samples,
         alpha_paper_settled,
         alpha_paper_wins,
