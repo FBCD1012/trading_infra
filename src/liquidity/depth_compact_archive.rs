@@ -91,6 +91,7 @@ pub struct DepthCompactSecondV1 {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DepthSecondAccumulatorStats {
     pub emitted_seconds: u64,
+    pub missing_seconds: u64,
     pub late_rows: u64,
     pub dropped_rows: u64,
 }
@@ -188,11 +189,19 @@ impl DepthSecondAccumulator {
             return Ok(None);
         }
 
-        let emitted = if self
+        let emitted = if let Some(current_start_ms) = self
             .current
             .as_ref()
-            .is_some_and(|current| bucket_start_ms > current.bucket_start_ms)
+            .map(|current| current.bucket_start_ms)
+            .filter(|current_start_ms| bucket_start_ms > *current_start_ms)
         {
+            let elapsed_seconds = bucket_start_ms
+                .saturating_sub(current_start_ms)
+                .div_euclid(SECOND_MS);
+            self.stats.missing_seconds = self
+                .stats
+                .missing_seconds
+                .saturating_add(elapsed_seconds.saturating_sub(1) as u64);
             self.emit_current()
         } else {
             None
@@ -207,6 +216,10 @@ impl DepthSecondAccumulator {
 
     pub fn flush(&mut self) -> Option<DepthCompactSecondV1> {
         self.emit_current()
+    }
+
+    pub fn observe_behavior_window(&mut self, behavior: DepthBehaviorWindowRow) {
+        self.observe_behavior(behavior);
     }
 
     fn observe_behavior(&mut self, behavior: DepthBehaviorWindowRow) {

@@ -2,15 +2,20 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicI64, AtomicU64, Ordering},
         mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
 
+use chrono::Utc;
 use tracing::warn;
 
+use crate::liquidity::depth_compact_archive::{
+    DepthCompactArchiveWriter, DepthCompactPartitionManifestV1, DepthCompactSecondV1,
+    DepthSecondAccumulator, DepthSecondAccumulatorStats,
+};
 use crate::liquidity::microstructure::{
     DepthBehaviorWindowRow, DepthDeltaTapeRow, append_depth_behavior_window_csv,
     append_depth_delta_tape_csv,
@@ -24,6 +29,14 @@ pub struct DepthTapeRecorderConfig {
     pub behavior_path: PathBuf,
     pub slo_dir: PathBuf,
     pub queue_capacity: usize,
+    pub compact: Option<DepthCompactRecorderConfig>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DepthCompactRecorderConfig {
+    pub root: PathBuf,
+    pub symbol: String,
+    pub retention_days: u32,
 }
 
 impl DepthTapeRecorderConfig {
@@ -33,6 +46,14 @@ impl DepthTapeRecorderConfig {
             behavior_path: PathBuf::from(&config.alert.depth_behavior_windows_csv_path),
             slo_dir: PathBuf::from(&config.slo.artifacts_dir),
             queue_capacity: DEFAULT_DEPTH_TAPE_QUEUE_CAPACITY,
+            compact: config
+                .microstructure_samples
+                .depth_compact_archive_enabled
+                .then(|| DepthCompactRecorderConfig {
+                    root: PathBuf::from(&config.microstructure_samples.depth_compact_archive_root),
+                    symbol: config.futures_pair.clone(),
+                    retention_days: config.microstructure_samples.depth_compact_retention_days,
+                }),
         }
     }
 }
@@ -41,6 +62,7 @@ pub struct DepthTapeRecorder {
     tx: SyncSender<DepthTapeRecorderCommand>,
     worker: Option<JoinHandle<()>>,
     stats: Arc<DepthTapeRecorderAtomicStats>,
+    compact_enabled: bool,
 }
 
 const DEPTH_TAPE_BATCH_MESSAGES: usize = 128;
@@ -53,15 +75,48 @@ pub struct DepthTapeRecorderStats {
     pub dropped_batches: u64,
     pub dropped_rows: u64,
     pub failed_rows: u64,
+    pub compact_written_seconds: u64,
+    pub compact_missing_seconds: u64,
+    pub compact_late_rows: u64,
+    pub compact_dropped_rows: u64,
+    pub compact_publish_failures: u64,
+    pub compact_oldest_finalized_hour_ms: Option<i64>,
+    pub compact_newest_finalized_hour_ms: Option<i64>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct DepthTapeRecorderAtomicStats {
     queued_batches: AtomicU64,
     written_rows: AtomicU64,
     dropped_batches: AtomicU64,
     dropped_rows: AtomicU64,
     failed_rows: AtomicU64,
+    compact_written_seconds: AtomicU64,
+    compact_missing_seconds: AtomicU64,
+    compact_late_rows: AtomicU64,
+    compact_dropped_rows: AtomicU64,
+    compact_publish_failures: AtomicU64,
+    compact_oldest_finalized_hour_ms: AtomicI64,
+    compact_newest_finalized_hour_ms: AtomicI64,
+}
+
+impl Default for DepthTapeRecorderAtomicStats {
+    fn default() -> Self {
+        Self {
+            queued_batches: AtomicU64::new(0),
+            written_rows: AtomicU64::new(0),
+            dropped_batches: AtomicU64::new(0),
+            dropped_rows: AtomicU64::new(0),
+            failed_rows: AtomicU64::new(0),
+            compact_written_seconds: AtomicU64::new(0),
+            compact_missing_seconds: AtomicU64::new(0),
+            compact_late_rows: AtomicU64::new(0),
+            compact_dropped_rows: AtomicU64::new(0),
+            compact_publish_failures: AtomicU64::new(0),
+            compact_oldest_finalized_hour_ms: AtomicI64::new(i64::MAX),
+            compact_newest_finalized_hour_ms: AtomicI64::new(i64::MIN),
+        }
+    }
 }
 
 enum DepthTapeRecorderCommand {
@@ -72,46 +127,279 @@ enum DepthTapeRecorderCommand {
     Shutdown,
 }
 
-impl DepthTapeRecorder {
-    pub fn start(config: DepthTapeRecorderConfig) -> Self {
-        let depth_path = config.depth_path.clone();
-        let behavior_path = config.behavior_path.clone();
-        Self::start_with_sink(config, move |depth, behavior| {
-            let depth_result = append_depth_delta_tape_csv(&depth_path, depth);
-            let behavior_result = append_depth_behavior_window_csv(&behavior_path, behavior);
-            match (depth_result, behavior_result) {
-                (Ok(()), Ok(())) => Ok(()),
-                (Err(depth_err), Ok(())) => Err(depth_err.context(format!(
-                    "failed to append depth tape {}",
-                    depth_path.display()
-                ))),
-                (Ok(()), Err(behavior_err)) => Err(behavior_err.context(format!(
-                    "failed to append depth behavior tape {}",
-                    behavior_path.display()
-                ))),
-                (Err(depth_err), Err(behavior_err)) => Err(anyhow::anyhow!(
-                    "depth tape write failed: {depth_err:#}; depth behavior write failed: {behavior_err:#}"
-                )),
-            }
-        })
+trait DepthTapeSink: Send + 'static {
+    fn write_batch(
+        &mut self,
+        depth: &[DepthDeltaTapeRow],
+        behavior: &[DepthBehaviorWindowRow],
+    ) -> anyhow::Result<()>;
+
+    fn shutdown(&mut self) -> anyhow::Result<()>;
+}
+
+#[cfg(test)]
+struct ClosureDepthTapeSink<F> {
+    write: F,
+}
+
+#[cfg(test)]
+impl<F> DepthTapeSink for ClosureDepthTapeSink<F>
+where
+    F: FnMut(&[DepthDeltaTapeRow], &[DepthBehaviorWindowRow]) -> anyhow::Result<()>
+        + Send
+        + 'static,
+{
+    fn write_batch(
+        &mut self,
+        depth: &[DepthDeltaTapeRow],
+        behavior: &[DepthBehaviorWindowRow],
+    ) -> anyhow::Result<()> {
+        (self.write)(depth, behavior)
     }
 
-    fn start_with_sink<F>(config: DepthTapeRecorderConfig, mut sink: F) -> Self
+    fn shutdown(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+struct ProductionDepthTapeSink {
+    depth_path: PathBuf,
+    behavior_path: PathBuf,
+    compact: Option<CompactDepthTapeSink>,
+    stats: Arc<DepthTapeRecorderAtomicStats>,
+}
+
+struct CompactDepthTapeSink {
+    accumulator: DepthSecondAccumulator,
+    accumulator_stats: DepthSecondAccumulatorStats,
+    writer: DepthCompactArchiveWriter,
+}
+
+impl ProductionDepthTapeSink {
+    fn new(config: &DepthTapeRecorderConfig, stats: Arc<DepthTapeRecorderAtomicStats>) -> Self {
+        let compact = config.compact.as_ref().and_then(|compact| {
+            match DepthCompactArchiveWriter::open(
+                &compact.root,
+                &compact.symbol,
+                compact.retention_days,
+            ) {
+                Ok(writer) => Some(CompactDepthTapeSink {
+                    accumulator: DepthSecondAccumulator::new(&compact.symbol),
+                    accumulator_stats: DepthSecondAccumulatorStats::default(),
+                    writer,
+                }),
+                Err(error) => {
+                    stats
+                        .compact_publish_failures
+                        .fetch_add(1, Ordering::Relaxed);
+                    warn!("compact depth archive is unavailable: {error:#}");
+                    None
+                }
+            }
+        });
+        Self {
+            depth_path: config.depth_path.clone(),
+            behavior_path: config.behavior_path.clone(),
+            compact,
+            stats,
+        }
+    }
+
+    fn record_compact_batch(
+        &mut self,
+        depth: &[DepthDeltaTapeRow],
+        behavior: &[DepthBehaviorWindowRow],
+    ) {
+        let Some(compact) = self.compact.as_mut() else {
+            return;
+        };
+        for row in behavior.iter().filter(|row| row.window_secs == 1) {
+            compact.accumulator.observe_behavior_window(row.clone());
+        }
+        for row in depth {
+            match compact.accumulator.push(row.clone(), None) {
+                Ok(Some(second)) => {
+                    publish_compact_second(compact, &self.stats, second);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    warn!("compact depth row was rejected: {error:#}");
+                }
+            }
+        }
+        sync_compact_accumulator_stats(compact, &self.stats);
+    }
+
+    fn record_compact_shutdown(&mut self) {
+        let Some(compact) = self.compact.as_mut() else {
+            return;
+        };
+        if let Some(second) = compact.accumulator.flush() {
+            publish_compact_second(compact, &self.stats, second);
+        }
+        sync_compact_accumulator_stats(compact, &self.stats);
+        match compact.writer.shutdown() {
+            Ok(Some(manifest)) => update_finalized_hours(&self.stats, &manifest),
+            Ok(None) => {}
+            Err(error) => {
+                self.stats
+                    .compact_publish_failures
+                    .fetch_add(1, Ordering::Relaxed);
+                warn!("failed to finalize compact depth archive: {error:#}");
+            }
+        }
+        if let Err(error) = compact
+            .writer
+            .prune_finalized(Utc::now().timestamp_millis())
+        {
+            self.stats
+                .compact_publish_failures
+                .fetch_add(1, Ordering::Relaxed);
+            warn!("failed to prune compact depth archive: {error:#}");
+        }
+    }
+}
+
+impl DepthTapeSink for ProductionDepthTapeSink {
+    fn write_batch(
+        &mut self,
+        depth: &[DepthDeltaTapeRow],
+        behavior: &[DepthBehaviorWindowRow],
+    ) -> anyhow::Result<()> {
+        let depth_result = append_depth_delta_tape_csv(&self.depth_path, depth);
+        let behavior_result = append_depth_behavior_window_csv(&self.behavior_path, behavior);
+        self.record_compact_batch(depth, behavior);
+        match (depth_result, behavior_result) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(depth_err), Ok(())) => Err(depth_err.context(format!(
+                "failed to append depth tape {}",
+                self.depth_path.display()
+            ))),
+            (Ok(()), Err(behavior_err)) => Err(behavior_err.context(format!(
+                "failed to append depth behavior tape {}",
+                self.behavior_path.display()
+            ))),
+            (Err(depth_err), Err(behavior_err)) => Err(anyhow::anyhow!(
+                "depth tape write failed: {depth_err:#}; depth behavior write failed: {behavior_err:#}"
+            )),
+        }
+    }
+
+    fn shutdown(&mut self) -> anyhow::Result<()> {
+        self.record_compact_shutdown();
+        Ok(())
+    }
+}
+
+fn publish_compact_second(
+    compact: &mut CompactDepthTapeSink,
+    stats: &DepthTapeRecorderAtomicStats,
+    second: DepthCompactSecondV1,
+) {
+    match compact.writer.append(second) {
+        Ok(manifest) => {
+            stats
+                .compact_written_seconds
+                .fetch_add(1, Ordering::Relaxed);
+            if let Some(manifest) = manifest {
+                update_finalized_hours(stats, &manifest);
+            }
+        }
+        Err(error) => {
+            stats
+                .compact_publish_failures
+                .fetch_add(1, Ordering::Relaxed);
+            stats.compact_dropped_rows.fetch_add(1, Ordering::Relaxed);
+            warn!("failed to append compact depth second: {error:#}");
+        }
+    }
+}
+
+fn sync_compact_accumulator_stats(
+    compact: &mut CompactDepthTapeSink,
+    stats: &DepthTapeRecorderAtomicStats,
+) {
+    let current = compact.accumulator.stats();
+    stats.compact_missing_seconds.fetch_add(
+        current
+            .missing_seconds
+            .saturating_sub(compact.accumulator_stats.missing_seconds),
+        Ordering::Relaxed,
+    );
+    stats.compact_late_rows.fetch_add(
+        current
+            .late_rows
+            .saturating_sub(compact.accumulator_stats.late_rows),
+        Ordering::Relaxed,
+    );
+    stats.compact_dropped_rows.fetch_add(
+        current
+            .dropped_rows
+            .saturating_sub(compact.accumulator_stats.dropped_rows),
+        Ordering::Relaxed,
+    );
+    compact.accumulator_stats = current;
+}
+
+fn update_finalized_hours(
+    stats: &DepthTapeRecorderAtomicStats,
+    manifest: &DepthCompactPartitionManifestV1,
+) {
+    stats
+        .compact_oldest_finalized_hour_ms
+        .fetch_min(manifest.hour_start_ms, Ordering::Relaxed);
+    stats
+        .compact_newest_finalized_hour_ms
+        .fetch_max(manifest.hour_start_ms, Ordering::Relaxed);
+}
+
+fn atomic_optional_min(value: &AtomicI64) -> Option<i64> {
+    let value = value.load(Ordering::Relaxed);
+    (value != i64::MAX).then_some(value)
+}
+
+fn atomic_optional_max(value: &AtomicI64) -> Option<i64> {
+    let value = value.load(Ordering::Relaxed);
+    (value != i64::MIN).then_some(value)
+}
+
+impl DepthTapeRecorder {
+    pub fn start(config: DepthTapeRecorderConfig) -> Self {
+        let stats = Arc::new(DepthTapeRecorderAtomicStats::default());
+        let sink = ProductionDepthTapeSink::new(&config, Arc::clone(&stats));
+        Self::start_with_depth_sink(config, sink, stats)
+    }
+
+    #[cfg(test)]
+    fn start_with_sink<F>(config: DepthTapeRecorderConfig, sink: F) -> Self
     where
         F: FnMut(&[DepthDeltaTapeRow], &[DepthBehaviorWindowRow]) -> anyhow::Result<()>
             + Send
             + 'static,
     {
-        let (tx, rx) = sync_channel(config.queue_capacity.max(1));
         let stats = Arc::new(DepthTapeRecorderAtomicStats::default());
+        Self::start_with_depth_sink(config, ClosureDepthTapeSink { write: sink }, stats)
+    }
+
+    fn start_with_depth_sink<S>(
+        config: DepthTapeRecorderConfig,
+        mut sink: S,
+        stats: Arc<DepthTapeRecorderAtomicStats>,
+    ) -> Self
+    where
+        S: DepthTapeSink,
+    {
+        let (tx, rx) = sync_channel(config.queue_capacity.max(1));
         let worker_stats = Arc::clone(&stats);
         let slo_dir = config.slo_dir.clone();
         let worker =
             std::thread::spawn(move || run_depth_tape_worker(rx, worker_stats, slo_dir, &mut sink));
+        let compact_enabled = config.compact.is_some();
         Self {
             tx,
             worker: Some(worker),
             stats,
+            compact_enabled,
         }
     }
 
@@ -120,6 +408,7 @@ impl DepthTapeRecorder {
         depth: Vec<DepthDeltaTapeRow>,
         behavior: Vec<DepthBehaviorWindowRow>,
     ) -> bool {
+        let compact_row_count = depth.len() as u64;
         let row_count = depth.len().saturating_add(behavior.len()) as u64;
         match self
             .tx
@@ -138,6 +427,11 @@ impl DepthTapeRecorder {
                 self.stats
                     .dropped_rows
                     .fetch_add(row_count, Ordering::Relaxed);
+                if self.compact_enabled {
+                    self.stats
+                        .compact_dropped_rows
+                        .fetch_add(compact_row_count, Ordering::Relaxed);
+                }
                 if dropped_batches.is_power_of_two() {
                     warn!(
                         "depth tape recorder queue unavailable; dropped_batches={dropped_batches} dropped_rows={}",
@@ -156,6 +450,17 @@ impl DepthTapeRecorder {
             dropped_batches: self.stats.dropped_batches.load(Ordering::Relaxed),
             dropped_rows: self.stats.dropped_rows.load(Ordering::Relaxed),
             failed_rows: self.stats.failed_rows.load(Ordering::Relaxed),
+            compact_written_seconds: self.stats.compact_written_seconds.load(Ordering::Relaxed),
+            compact_missing_seconds: self.stats.compact_missing_seconds.load(Ordering::Relaxed),
+            compact_late_rows: self.stats.compact_late_rows.load(Ordering::Relaxed),
+            compact_dropped_rows: self.stats.compact_dropped_rows.load(Ordering::Relaxed),
+            compact_publish_failures: self.stats.compact_publish_failures.load(Ordering::Relaxed),
+            compact_oldest_finalized_hour_ms: atomic_optional_min(
+                &self.stats.compact_oldest_finalized_hour_ms,
+            ),
+            compact_newest_finalized_hour_ms: atomic_optional_max(
+                &self.stats.compact_newest_finalized_hour_ms,
+            ),
         }
     }
 
@@ -188,15 +493,16 @@ impl Drop for DepthTapeRecorder {
     }
 }
 
-fn run_depth_tape_worker<F>(
+fn run_depth_tape_worker<S>(
     rx: Receiver<DepthTapeRecorderCommand>,
     stats: Arc<DepthTapeRecorderAtomicStats>,
     slo_dir: PathBuf,
-    sink: &mut F,
+    sink: &mut S,
 ) where
-    F: FnMut(&[DepthDeltaTapeRow], &[DepthBehaviorWindowRow]) -> anyhow::Result<()>,
+    S: DepthTapeSink,
 {
     let mut reported_lost_rows = 0_u64;
+    let mut reported_compact_issues = 0_u64;
     let mut shutdown = false;
     while !shutdown {
         let Ok(command) = rx.recv() else {
@@ -236,7 +542,7 @@ fn run_depth_tape_worker<F>(
         }
 
         let row_count = depth.len().saturating_add(behavior.len()) as u64;
-        match sink(&depth, &behavior) {
+        match sink.write_batch(&depth, &behavior) {
             Ok(()) => {
                 stats.written_rows.fetch_add(row_count, Ordering::Relaxed);
             }
@@ -246,8 +552,13 @@ fn run_depth_tape_worker<F>(
             }
         }
         flush_depth_tape_loss_slo(&stats, &slo_dir, &mut reported_lost_rows);
+        flush_compact_depth_slo(&stats, &slo_dir, &mut reported_compact_issues);
+    }
+    if let Err(error) = sink.shutdown() {
+        warn!("depth tape sink shutdown failed: {error:#}");
     }
     flush_depth_tape_loss_slo(&stats, &slo_dir, &mut reported_lost_rows);
+    flush_compact_depth_slo(&stats, &slo_dir, &mut reported_compact_issues);
 }
 
 fn flush_depth_tape_loss_slo(
@@ -273,6 +584,31 @@ fn flush_depth_tape_loss_slo(
     }
 }
 
+fn flush_compact_depth_slo(
+    stats: &DepthTapeRecorderAtomicStats,
+    slo_dir: &std::path::Path,
+    reported_issues: &mut u64,
+) {
+    let total_issues = stats
+        .compact_missing_seconds
+        .load(Ordering::Relaxed)
+        .saturating_add(stats.compact_late_rows.load(Ordering::Relaxed))
+        .saturating_add(stats.compact_dropped_rows.load(Ordering::Relaxed))
+        .saturating_add(stats.compact_publish_failures.load(Ordering::Relaxed));
+    let pending = total_issues.saturating_sub(*reported_issues);
+    if pending == 0 {
+        return;
+    }
+    match crate::slo::append_feed_observation_jsonl(
+        slo_dir,
+        "depth_compact_archive",
+        crate::slo::FeedObservation::dropped(pending),
+    ) {
+        Ok(()) => *reported_issues = total_issues,
+        Err(error) => warn!("failed to record compact depth archive SLO: {error:#}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -281,7 +617,7 @@ mod tests {
         DepthBehaviorWindowRow, DepthDeltaTapeRow, PriceBucketSide,
     };
 
-    use super::{DepthTapeRecorder, DepthTapeRecorderConfig};
+    use super::{DepthCompactRecorderConfig, DepthTapeRecorder, DepthTapeRecorderConfig};
 
     fn test_path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
@@ -354,6 +690,7 @@ mod tests {
             behavior_path: behavior_path.clone(),
             slo_dir,
             queue_capacity: 4,
+            compact: None,
         });
 
         assert!(recorder.try_record(vec![depth_row()], vec![behavior_row()]));
@@ -380,6 +717,11 @@ mod tests {
                 behavior_path: test_path("unused-behavior.csv"),
                 slo_dir: slo_dir.clone(),
                 queue_capacity: 1,
+                compact: Some(DepthCompactRecorderConfig {
+                    root: test_path("queue-compact"),
+                    symbol: "BTCUSDT".into(),
+                    retention_days: 7,
+                }),
             },
             move |_, _| {
                 if block_first_write {
@@ -399,6 +741,7 @@ mod tests {
         let stats = recorder.stats();
         assert_eq!(stats.dropped_batches, 1);
         assert_eq!(stats.dropped_rows, 2);
+        assert_eq!(stats.compact_dropped_rows, 1);
 
         release_tx.send(()).expect("release sink");
         recorder.shutdown().expect("recorder shutdown");
@@ -428,6 +771,7 @@ mod tests {
                 behavior_path: test_path("unused-behavior.csv"),
                 slo_dir: test_path("batch-slo"),
                 queue_capacity: 8,
+                compact: None,
             },
             move |depth, behavior| {
                 worker_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -459,6 +803,7 @@ mod tests {
             behavior_path: behavior_path.clone(),
             slo_dir: slo_dir.clone(),
             queue_capacity: 4,
+            compact: None,
         });
 
         assert!(recorder.try_record(vec![depth_row()], vec![behavior_row()]));
@@ -481,5 +826,137 @@ mod tests {
         let _ = std::fs::remove_dir_all(depth_path);
         let _ = std::fs::remove_file(behavior_path);
         let _ = std::fs::remove_dir_all(slo_dir);
+    }
+
+    #[test]
+    fn compact_archive_is_written_on_graceful_shutdown_without_changing_raw_tapes() {
+        let depth_path = test_path("compact-depth.csv");
+        let behavior_path = test_path("compact-behavior.csv");
+        let compact_root = test_path("compact-root");
+        let current_hour_ms =
+            chrono::Utc::now().timestamp_millis().div_euclid(3_600_000) * 3_600_000;
+        let mut current_depth_row = depth_row();
+        current_depth_row.ts_ms = current_hour_ms + 42_000;
+        current_depth_row.exchange_event_time_ms = Some(current_hour_ms + 41_990);
+        current_depth_row.transaction_time_ms = Some(current_hour_ms + 41_995);
+        current_depth_row.received_time_ms = current_hour_ms + 42_000;
+        let recorder = DepthTapeRecorder::start(DepthTapeRecorderConfig {
+            depth_path: depth_path.clone(),
+            behavior_path: behavior_path.clone(),
+            slo_dir: test_path("compact-slo"),
+            queue_capacity: 4,
+            compact: Some(DepthCompactRecorderConfig {
+                root: compact_root.clone(),
+                symbol: "BTCUSDT".into(),
+                retention_days: 7,
+            }),
+        });
+
+        assert!(recorder.try_record(vec![current_depth_row], vec![]));
+        let stats = recorder.shutdown().expect("recorder shutdown");
+        assert_eq!(stats.written_rows, 1);
+        assert_eq!(stats.compact_written_seconds, 1);
+        assert_eq!(stats.compact_publish_failures, 0);
+        assert_eq!(
+            stats.compact_oldest_finalized_hour_ms,
+            Some(current_hour_ms)
+        );
+        assert_eq!(
+            stats.compact_newest_finalized_hour_ms,
+            Some(current_hour_ms)
+        );
+
+        let raw = std::fs::read_to_string(&depth_path).expect("raw depth tape");
+        assert!(raw.contains("depth:BTCUSDT:42"));
+        let (gzip, manifest) = crate::liquidity::depth_compact_archive::final_partition_paths(
+            &compact_root,
+            current_hour_ms,
+        );
+        let (_, compact) =
+            crate::liquidity::depth_compact_archive::load_and_verify_partition(&gzip, &manifest)
+                .expect("compact partition");
+        assert_eq!(compact.len(), 1);
+        assert_eq!(compact[0].bucket_start_ms, current_hour_ms + 42_000);
+
+        let _ = std::fs::remove_file(depth_path);
+        let _ = std::fs::remove_file(behavior_path);
+        let _ = std::fs::remove_dir_all(compact_root);
+    }
+
+    #[test]
+    fn compact_failure_is_isolated_and_late_or_missing_rows_are_counted() {
+        let depth_path = test_path("compact-failure-depth.csv");
+        let behavior_path = test_path("compact-failure-behavior.csv");
+        let compact_root = test_path("compact-root-is-file");
+        std::fs::write(&compact_root, "not a directory").expect("blocking root file");
+        let recorder = DepthTapeRecorder::start(DepthTapeRecorderConfig {
+            depth_path: depth_path.clone(),
+            behavior_path: behavior_path.clone(),
+            slo_dir: test_path("compact-failure-slo"),
+            queue_capacity: 4,
+            compact: Some(DepthCompactRecorderConfig {
+                root: compact_root.clone(),
+                symbol: "BTCUSDT".into(),
+                retention_days: 7,
+            }),
+        });
+
+        assert!(recorder.try_record(vec![depth_row()], vec![]));
+        let stats = recorder
+            .shutdown()
+            .expect("compact failure stays non-fatal");
+        assert_eq!(stats.failed_rows, 0);
+        assert!(stats.compact_publish_failures >= 1);
+        assert!(
+            std::fs::read_to_string(&depth_path)
+                .expect("raw write survives")
+                .contains("depth:BTCUSDT:42")
+        );
+
+        let _ = std::fs::remove_file(depth_path);
+        let _ = std::fs::remove_file(behavior_path);
+        let _ = std::fs::remove_file(compact_root);
+
+        let compact_root = test_path("compact-quality-root");
+        let recorder = DepthTapeRecorder::start(DepthTapeRecorderConfig {
+            depth_path: test_path("compact-quality-depth.csv"),
+            behavior_path: test_path("compact-quality-behavior.csv"),
+            slo_dir: test_path("compact-quality-slo"),
+            queue_capacity: 4,
+            compact: Some(DepthCompactRecorderConfig {
+                root: compact_root.clone(),
+                symbol: "BTCUSDT".into(),
+                retention_days: 7,
+            }),
+        });
+        let mut gap = depth_row();
+        gap.ts_ms = 45_000;
+        gap.received_time_ms = 45_000;
+        gap.exchange_event_time_ms = Some(44_990);
+        gap.transaction_time_ms = Some(44_995);
+        gap.final_update_id = 45;
+        let mut late = depth_row();
+        late.ts_ms = 42_900;
+        late.received_time_ms = 42_900;
+        assert!(recorder.try_record(vec![depth_row(), gap, late], vec![]));
+        let stats = recorder.shutdown().expect("quality shutdown");
+        assert_eq!(stats.compact_missing_seconds, 2);
+        assert_eq!(stats.compact_late_rows, 1);
+        let _ = std::fs::remove_dir_all(compact_root);
+    }
+
+    #[test]
+    fn disabled_compact_archive_creates_no_compact_root() {
+        let compact_root = test_path("disabled-compact-root");
+        let recorder = DepthTapeRecorder::start(DepthTapeRecorderConfig {
+            depth_path: test_path("disabled-depth.csv"),
+            behavior_path: test_path("disabled-behavior.csv"),
+            slo_dir: test_path("disabled-slo"),
+            queue_capacity: 4,
+            compact: None,
+        });
+        assert!(recorder.try_record(vec![depth_row()], vec![]));
+        recorder.shutdown().expect("disabled shutdown");
+        assert!(!compact_root.exists());
     }
 }
