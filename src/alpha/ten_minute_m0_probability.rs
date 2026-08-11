@@ -27,6 +27,10 @@ pub enum M0CandidateFamily {
     FullGam,
 }
 
+impl M0CandidateFamily {
+    pub const ALL: [Self; 3] = [Self::CoreLinear, Self::AllLinear, Self::FullGam];
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "source", content = "feature", rename_all = "snake_case")]
 pub enum M0ModelFeature {

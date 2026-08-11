@@ -868,13 +868,15 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 &model_protocol_hash,
                 &ten_minute_m0_probability::M0TrainingConfig::default(),
             )?;
-            let volatility_low_upper = trained
+            let selected_internal = trained
                 .internal_model
+                .as_ref()
+                .context("M0 candidate selection found no Internal winner")?;
+            let volatility_low_upper = selected_internal
                 .training_summary
                 .volatility_low_upper
                 .context("M0 training did not freeze the low volatility boundary")?;
-            let volatility_mid_upper = trained
-                .internal_model
+            let volatility_mid_upper = selected_internal
                 .training_summary
                 .volatility_mid_upper
                 .context("M0 training did not freeze the mid volatility boundary")?;
@@ -890,7 +892,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             let sealed_oos_report = ten_minute_m0_validation::evaluate_m0_future_oos(
                 &trained.internal_sealed_oos,
                 &trained.poly_sealed_oos,
-                trained.internal_model.trained_through_ms,
+                selected_internal.trained_through_ms,
                 volatility_low_upper,
                 volatility_mid_upper,
                 &requirements,
@@ -907,7 +909,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             let validation = ten_minute_m0_validation::M0ValidationStateV1 {
                 schema_version: ten_minute_m0_validation::M0_VALIDATION_SCHEMA_VERSION.to_string(),
                 protocol_hash: model_protocol_hash.clone(),
-                internal_model_version: trained.internal_model.model_version.clone(),
+                internal_model_version: selected_internal.model_version.clone(),
                 poly_model_version: trained
                     .poly_model
                     .as_ref()
@@ -932,7 +934,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 "M0 Internal, Poly, and validation artifact paths must be different"
             );
 
-            trading_system::alpha::validate_m0_model(&trained.internal_model)?;
+            trading_system::alpha::validate_m0_model(selected_internal)?;
             if let Some(model) = &trained.poly_model {
                 trading_system::alpha::validate_m0_model(model)?;
             }
@@ -940,7 +942,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 microstructure_freeze::acquire_freeze_state_lock(&validation_state)?;
             ten_minute_m0_probability::persist_m0_model_atomic(
                 &internal_model,
-                &trained.internal_model,
+                selected_internal,
                 M0ModelKind::Internal,
                 &model_protocol_hash,
             )?;

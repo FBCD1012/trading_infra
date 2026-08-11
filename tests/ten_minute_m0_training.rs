@@ -104,6 +104,59 @@ fn nonlinear_rows(count: usize) -> Vec<M0TrainingRow> {
         .collect()
 }
 
+fn no_signal_rows(count: usize) -> Vec<M0TrainingRow> {
+    (0..count)
+        .map(|event| {
+            row(
+                event,
+                if event % 2 == 0 { -1.0 } else { 1.0 },
+                event % 4 < 2,
+            )
+        })
+        .collect()
+}
+
+fn linear_rows(count: usize) -> Vec<M0TrainingRow> {
+    (0..count)
+        .map(|event| {
+            let positive = event % 2 == 0;
+            let up_win = if event % 10 == 0 { !positive } else { positive };
+            row(event, if positive { 1.0 } else { -1.0 }, up_win)
+        })
+        .collect()
+}
+
+#[test]
+fn candidate_selection_prefers_simpler_family_when_quality_ties() {
+    let trained = train_m0_models(&linear_rows(150), "sha256:training-protocol", &config())
+        .expect("candidate training");
+
+    assert_eq!(
+        trained
+            .internal_model
+            .as_ref()
+            .expect("selected Internal model")
+            .training_summary
+            .selected_candidate,
+        M0CandidateFamily::CoreLinear
+    );
+}
+
+#[test]
+fn candidate_selection_rejects_no_signal_cohort() {
+    let trained = train_m0_models(&no_signal_rows(150), "sha256:training-protocol", &config())
+        .expect("no-signal audit");
+
+    assert!(trained.internal_model.is_none());
+    assert_eq!(trained.internal_candidate_audits.len(), 3);
+    assert!(
+        trained
+            .internal_candidate_audits
+            .iter()
+            .all(|candidate| !candidate.blockers.is_empty())
+    );
+}
+
 #[test]
 fn chronological_split_is_exact_and_never_crosses_time() {
     let rows = nonlinear_rows(100);
@@ -127,7 +180,10 @@ fn deterministic_gam_learns_nonlinear_extremes() {
         train_m0_models(&rows, "sha256:training-protocol", &config()).expect("second training");
 
     assert_eq!(first.internal_model, second.internal_model);
-    let model = &first.internal_model;
+    let model = first
+        .internal_model
+        .as_ref()
+        .expect("selected Internal model");
     let as_of_ms = model.trained_through_ms + 1;
     let predict = |z| {
         let input = M0InternalInput {
@@ -180,19 +236,35 @@ fn oof_calibration_ignores_selection_and_sealed_labels() {
         .expect("changed future training");
 
     assert_eq!(
-        original.internal_model.coefficients,
-        changed.internal_model.coefficients
+        original
+            .internal_candidate_audits
+            .iter()
+            .map(|candidate| {
+                (
+                    &candidate.family,
+                    candidate.model_version.as_deref(),
+                    candidate.platt_slope,
+                )
+            })
+            .collect::<Vec<_>>(),
+        changed
+            .internal_candidate_audits
+            .iter()
+            .map(|candidate| {
+                (
+                    &candidate.family,
+                    candidate.model_version.as_deref(),
+                    candidate.platt_slope,
+                )
+            })
+            .collect::<Vec<_>>()
     );
     assert_eq!(
-        original.internal_model.platt_intercept,
-        changed.internal_model.platt_intercept
-    );
-    assert_eq!(
-        original.internal_model.platt_slope,
-        changed.internal_model.platt_slope
-    );
-    assert_eq!(
-        original.internal_model.trained_through_ms,
+        original
+            .internal_model
+            .as_ref()
+            .expect("original selected model")
+            .trained_through_ms,
         rows[89].target_ms
     );
 }
