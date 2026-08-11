@@ -868,10 +868,37 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 &model_protocol_hash,
                 &ten_minute_m0_probability::M0TrainingConfig::default(),
             )?;
-            let selected_internal = trained
-                .internal_model
-                .as_ref()
-                .context("M0 candidate selection found no Internal winner")?;
+            println!(
+                "[M0训练] 输入={} · M0接受={} · 非M0={} · 重复={} · 上下文缺失={} · 协议拒绝={}",
+                dataset.summary.input_rows,
+                dataset.summary.accepted_events,
+                dataset.summary.rejected_non_m0,
+                dataset.summary.rejected_duplicate_event,
+                dataset.summary.rejected_missing_context,
+                dataset.summary.rejected_protocol_mismatch,
+            );
+            println!(
+                "{}",
+                app::ten_minute_m0_cli::format_m0_candidate_audits(
+                    "Internal",
+                    &trained.internal_candidate_audits,
+                )
+            );
+            if !trained.poly_candidate_audits.is_empty() {
+                println!(
+                    "{}",
+                    app::ten_minute_m0_cli::format_m0_candidate_audits(
+                        "Poly",
+                        &trained.poly_candidate_audits,
+                    )
+                );
+            }
+            let Some(selected_internal) = trained.internal_model.as_ref() else {
+                println!(
+                    "[M0状态] 无胜出模型 · 未覆盖已有模型 · 继续积累真实样本 · Paper/Live 未修改"
+                );
+                return Ok(());
+            };
             let volatility_low_upper = selected_internal
                 .training_summary
                 .volatility_low_upper
@@ -960,15 +987,6 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 &model_protocol_hash,
             )?;
 
-            println!(
-                "[M0训练] 输入={} · M0接受={} · 非M0={} · 重复={} · 上下文缺失={} · 协议拒绝={}",
-                dataset.summary.input_rows,
-                dataset.summary.accepted_events,
-                dataset.summary.rejected_non_m0,
-                dataset.summary.rejected_duplicate_event,
-                dataset.summary.rejected_missing_context,
-                dataset.summary.rejected_protocol_mismatch,
-            );
             println!(
                 "[M0 Internal] sealed OOS={} · Brier={:.6} · LogLoss={:.6} · ECE={:.6}",
                 validation.sealed_oos_report.internal.events,

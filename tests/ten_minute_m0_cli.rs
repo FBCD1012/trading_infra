@@ -302,6 +302,7 @@ fn trainer_smoke_creates_research_artifacts_without_future_oos_approval() {
             1_000,
             &config.ten_minute_candidate_mining.feature_version,
             &source_protocol,
+            true,
         ),
     )
     .unwrap();
@@ -351,7 +352,75 @@ fn trainer_smoke_creates_research_artifacts_without_future_oos_approval() {
     assert!(stdout.contains("Paper/Live 未修改"));
 }
 
-fn synthetic_v4_markouts(count: usize, feature_version: &str, protocol: &str) -> String {
+#[test]
+fn no_winner_preserves_existing_artifacts() {
+    let fixture = FixtureDir::new();
+    let mut config = Config::default();
+    let markouts = fixture.path("markouts-v4.csv");
+    let internal = fixture.path("internal.json");
+    let poly = fixture.path("poly.json");
+    let validation = fixture.path("validation.json");
+    config.ten_minute_pricing.markouts_path = markouts.display().to_string();
+    let source_protocol = candidate_protocol_hash(
+        &config.ten_minute_candidate_mining,
+        &CandidateInputProtocol::from(&config.ten_minute_pricing),
+    );
+    fs::write(
+        &markouts,
+        synthetic_v4_markouts(
+            1_000,
+            &config.ten_minute_candidate_mining.feature_version,
+            &source_protocol,
+            false,
+        ),
+    )
+    .unwrap();
+    fs::write(&internal, b"sentinel-internal").unwrap();
+    fs::write(&poly, b"sentinel-poly").unwrap();
+    fs::write(&validation, b"sentinel-validation").unwrap();
+    let config_path = fixture.path("config.yaml");
+    fs::write(&config_path, serde_yaml::to_string(&config).unwrap()).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_trading_system"))
+        .args([
+            "ten-minute-m0-train",
+            "--config",
+            &config_path.display().to_string(),
+            "--path",
+            &markouts.display().to_string(),
+            "--internal-model",
+            &internal.display().to_string(),
+            "--poly-model",
+            &poly.display().to_string(),
+            "--validation-state",
+            &validation.display().to_string(),
+        ])
+        .output()
+        .expect("run no-winner M0 audit");
+
+    assert!(
+        output.status.success(),
+        "stdout={}\nstderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read(&internal).unwrap(), b"sentinel-internal");
+    assert_eq!(fs::read(&poly).unwrap(), b"sentinel-poly");
+    assert_eq!(fs::read(&validation).unwrap(), b"sentinel-validation");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("core_linear"));
+    assert!(stdout.contains("all_linear"));
+    assert!(stdout.contains("full_gam"));
+    assert!(stdout.contains("无胜出模型"));
+    assert!(stdout.contains("未覆盖已有模型"));
+}
+
+fn synthetic_v4_markouts(
+    count: usize,
+    feature_version: &str,
+    protocol: &str,
+    learnable: bool,
+) -> String {
     const HEADER: &str = "schema_version,feature_version,protocol_hash,sample_id,event_cluster_id,sample_time,target_markout_time,lag_ms,timely,outcome,up_result_r,up_probability,raw_structural_up_probability,fair_up_probability,pricing_ready,calibrated,shadow_actionable,settlement_price_source,strike_price,settlement_price,context_json";
     let mut output = String::from(HEADER);
     output.push('\n');
@@ -360,7 +429,15 @@ fn synthetic_v4_markouts(count: usize, feature_version: &str, protocol: &str) ->
         let target_ms = window_start_ms + 600_000;
         let high_up = (index / 10) % 2 == 0;
         let within = index % 10;
-        let up_win = if high_up { within < 7 } else { within < 3 };
+        let up_win = if learnable {
+            if high_up { within < 7 } else { within < 3 }
+        } else {
+            let mixed = (index as u64)
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                .rotate_left(17)
+                ^ (index as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            mixed.count_ones() % 2 == 0
+        };
         let mut base = TenMinuteBaseFeaturesV1::default();
         base.generated_at_ms = window_start_ms;
         base.ready = true;
