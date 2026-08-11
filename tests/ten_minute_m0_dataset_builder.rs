@@ -4,11 +4,12 @@ use trading_system::{
     },
     research::ten_minute_m0_dataset::{
         M0BehaviorWindowV1, M0CoreAdmissionConfigV1, M0CoreEvidenceV1, M0CorePayloadV1,
-        M0CoreResultIdentityV1, M0CoreTaskV1, M0DatasetQualityConfigV1, M0DepthDeltaV1,
-        M0FeatureObservationV1, M0FeatureQualityBlockerV1, M0MicrostructureSourceV1,
-        M0RejectionReasonV1, M0SqliteSnapshotReader, M0StateSampleV1, admit_m0_core_row,
+        M0CoreResultIdentityV1, M0CoreTaskV1, M0DatasetArtifactsInputV1, M0DatasetQualityConfigV1,
+        M0DepthDeltaV1, M0FeatureObservationV1, M0FeatureQualityBlockerV1,
+        M0MicrostructureSourceV1, M0ReconciliationV1, M0RejectionReasonV1, M0SqliteHighWaterV1,
+        M0SqliteSnapshotReader, M0StateSampleV1, admit_m0_core_row,
         aggregate_causal_microstructure, audit_feature_eligibility, load_core_sqlite_snapshot,
-        reconcile_m0_core_with_markouts,
+        reconcile_m0_core_with_markouts, write_m0_dataset_artifacts,
     },
     settlement::SqliteSettlementStore,
     types::TenMinuteBaseFeaturesV1,
@@ -712,5 +713,76 @@ fn feature_eligibility_blocks_empty_constant_session_sparse_and_date_features() 
         audit.features["date_only"]
             .blockers
             .contains(&M0FeatureQualityBlockerV1::OverallCoverage)
+    );
+}
+
+#[test]
+fn deterministic_artifacts_are_identical_and_never_overwrite_different_content() {
+    let first = FixtureDir::new("artifacts-first");
+    let second = FixtureDir::new("artifacts-second");
+    let core = admit_m0_core_row(task(), Some(evidence()), Some(result()), &config()).unwrap();
+    let micro =
+        aggregate_causal_microstructure(&core, &M0MicrostructureSourceV1::default()).unwrap();
+    let feature_audit = audit_feature_eligibility(
+        &[M0FeatureObservationV1 {
+            event_id: core.event_cluster_id.clone(),
+            timestamp_ms: core.sample_time_ms,
+            values: [("z_to_strike".to_string(), Some(0.1))]
+                .into_iter()
+                .collect(),
+        }],
+        &M0DatasetQualityConfigV1::default(),
+    )
+    .unwrap();
+    let input = M0DatasetArtifactsInputV1 {
+        dataset_id: "fixture-dataset".to_string(),
+        core_snapshot: trading_system::research::ten_minute_m0_dataset::M0CoreSqliteSnapshotV1 {
+            cutoff_ms: TARGET_MS + 10_000,
+            high_water: M0SqliteHighWaterV1 {
+                task_rowid: 1,
+                evidence_rowid: 1,
+                result_rowid: 1,
+            },
+            accepted: vec![core],
+            rejected: Vec::new(),
+        },
+        microstructure: vec![micro],
+        feature_audit,
+        reconciliation: M0ReconciliationV1 {
+            matched: 1,
+            ..Default::default()
+        },
+    };
+
+    let first_build = write_m0_dataset_artifacts(&first.0, &input).unwrap();
+    let second_build = write_m0_dataset_artifacts(&second.0, &input).unwrap();
+    for name in [
+        "core.csv",
+        "microstructure.csv",
+        "joined.csv",
+        "rejected.csv",
+        "audit.json",
+        "manifest.json",
+    ] {
+        assert_eq!(
+            std::fs::read(first_build.output_dir.join(name)).unwrap(),
+            std::fs::read(second_build.output_dir.join(name)).unwrap(),
+            "{name} must be deterministic"
+        );
+    }
+
+    let before = std::fs::read(first_build.output_dir.join("core.csv")).unwrap();
+    let mut changed = input.clone();
+    changed.core_snapshot.accepted[0].settlement_price += 1.0;
+    let error = write_m0_dataset_artifacts(&first.0, &changed)
+        .expect_err("different content must not overwrite immutable dataset");
+    assert!(
+        error
+            .to_string()
+            .contains("already exists with different content")
+    );
+    assert_eq!(
+        std::fs::read(first_build.output_dir.join("core.csv")).unwrap(),
+        before
     );
 }

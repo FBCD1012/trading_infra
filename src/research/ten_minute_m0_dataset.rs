@@ -1,19 +1,22 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
-    io::{BufRead, BufReader},
-    path::Path,
+    fs::{self, OpenOptions},
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
 use anyhow::{Context, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::alpha::TenMinutePricingContextV1;
 
 const TEN_MINUTE_MS: i64 = 600_000;
 const ONE_MINUTE_MS: i64 = 60_000;
+static DATASET_STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct M0CoreAdmissionConfigV1 {
@@ -337,6 +340,338 @@ pub struct M0FeatureQualityV1 {
 pub struct M0FeatureAuditV1 {
     pub observations: usize,
     pub features: BTreeMap<String, M0FeatureQualityV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M0DatasetArtifactsInputV1 {
+    pub dataset_id: String,
+    pub core_snapshot: M0CoreSqliteSnapshotV1,
+    pub microstructure: Vec<M0MicrostructureRowV1>,
+    pub feature_audit: M0FeatureAuditV1,
+    pub reconciliation: M0ReconciliationV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M0DatasetAuditArtifactV1 {
+    pub schema_version: String,
+    pub dataset_id: String,
+    pub cutoff_ms: i64,
+    pub accepted_core: usize,
+    pub rejected_core: usize,
+    pub enhanced_rows: usize,
+    pub feature_audit: M0FeatureAuditV1,
+    pub reconciliation: M0ReconciliationV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M0DatasetManifestV1 {
+    pub schema_version: String,
+    pub dataset_id: String,
+    pub cutoff_ms: i64,
+    pub high_water: M0SqliteHighWaterV1,
+    pub core_rows: usize,
+    pub rejected_rows: usize,
+    pub microstructure_rows: usize,
+    pub files_sha256: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct M0DatasetBuildResultV1 {
+    pub output_dir: PathBuf,
+    pub manifest: M0DatasetManifestV1,
+}
+
+pub fn write_m0_dataset_artifacts(
+    output_parent: &Path,
+    input: &M0DatasetArtifactsInputV1,
+) -> anyhow::Result<M0DatasetBuildResultV1> {
+    ensure!(valid_dataset_id(&input.dataset_id), "invalid M0 dataset id");
+    ensure!(
+        input
+            .core_snapshot
+            .accepted
+            .windows(2)
+            .all(|rows| canonical_core_key(&rows[0]) <= canonical_core_key(&rows[1])),
+        "M0 core rows are not canonically sorted"
+    );
+    let mut microstructure = input.microstructure.clone();
+    microstructure.sort_by(|left, right| {
+        left.sample_time_ms
+            .cmp(&right.sample_time_ms)
+            .then_with(|| left.event_cluster_id.cmp(&right.event_cluster_id))
+    });
+    fs::create_dir_all(output_parent).with_context(|| {
+        format!(
+            "failed to create M0 dataset parent {}",
+            output_parent.display()
+        )
+    })?;
+    let sequence = DATASET_STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let staging = output_parent.join(format!(
+        ".{}.tmp.{}.{}",
+        input.dataset_id,
+        std::process::id(),
+        sequence
+    ));
+    fs::create_dir(&staging)
+        .with_context(|| format!("failed to create M0 staging {}", staging.display()))?;
+    let final_dir = output_parent.join(&input.dataset_id);
+    let result = (|| -> anyhow::Result<M0DatasetBuildResultV1> {
+        let core_bytes = render_core_csv(&input.core_snapshot.accepted)?;
+        let micro_bytes = render_microstructure_csv(&microstructure)?;
+        let joined_bytes = render_joined_csv(&input.core_snapshot.accepted, &microstructure)?;
+        let rejected_bytes = render_rejected_csv(&input.core_snapshot.rejected)?;
+        let audit = M0DatasetAuditArtifactV1 {
+            schema_version: "ten_minute_m0_dataset_audit.v1".to_string(),
+            dataset_id: input.dataset_id.clone(),
+            cutoff_ms: input.core_snapshot.cutoff_ms,
+            accepted_core: input.core_snapshot.accepted.len(),
+            rejected_core: input.core_snapshot.rejected.len(),
+            enhanced_rows: microstructure.len(),
+            feature_audit: input.feature_audit.clone(),
+            reconciliation: input.reconciliation.clone(),
+        };
+        let audit_bytes = pretty_json_bytes(&audit)?;
+        let files = [
+            ("core.csv", core_bytes),
+            ("microstructure.csv", micro_bytes),
+            ("joined.csv", joined_bytes),
+            ("rejected.csv", rejected_bytes),
+            ("audit.json", audit_bytes),
+        ];
+        let mut hashes = BTreeMap::new();
+        for (name, bytes) in &files {
+            write_new_synced(&staging.join(name), bytes)?;
+            hashes.insert((*name).to_string(), sha256_hex(bytes));
+        }
+        let manifest = M0DatasetManifestV1 {
+            schema_version: "ten_minute_m0_dataset_manifest.v1".to_string(),
+            dataset_id: input.dataset_id.clone(),
+            cutoff_ms: input.core_snapshot.cutoff_ms,
+            high_water: input.core_snapshot.high_water,
+            core_rows: input.core_snapshot.accepted.len(),
+            rejected_rows: input.core_snapshot.rejected.len(),
+            microstructure_rows: microstructure.len(),
+            files_sha256: hashes,
+        };
+        let manifest_bytes = pretty_json_bytes(&manifest)?;
+        write_new_synced(&staging.join("manifest.json"), &manifest_bytes)?;
+        verify_dataset_directory(&staging, &manifest)?;
+
+        if final_dir.exists() {
+            if directories_match(&staging, &final_dir)? {
+                fs::remove_dir_all(&staging)?;
+                return Ok(M0DatasetBuildResultV1 {
+                    output_dir: final_dir,
+                    manifest,
+                });
+            }
+            anyhow::bail!(
+                "M0 dataset {} already exists with different content",
+                final_dir.display()
+            );
+        }
+        fs::rename(&staging, &final_dir).with_context(|| {
+            format!(
+                "failed to finalize M0 dataset {} -> {}",
+                staging.display(),
+                final_dir.display()
+            )
+        })?;
+        verify_dataset_directory(&final_dir, &manifest)?;
+        Ok(M0DatasetBuildResultV1 {
+            output_dir: final_dir,
+            manifest,
+        })
+    })();
+    if result.is_err() && staging.exists() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result
+}
+
+fn render_core_csv(rows: &[M0CoreRowV1]) -> anyhow::Result<Vec<u8>> {
+    const HEADER: &str = "schema_version,settlement_id,event_cluster_id,sample_id,window_start_ms,sample_time_ms,target_ms,evidence_ts_ms,settlement_lag_ms,settlement_source,entry_price,strike_price,settlement_price,actual_up,flat,raw_structural_up_probability,feature_version,protocol_hash,context_json";
+    let mut output = String::from(HEADER);
+    output.push('\n');
+    for row in rows {
+        let context = serde_json::to_string(&row.feature_context)?;
+        let fields = vec![
+            row.schema_version.clone(),
+            row.settlement_id.clone(),
+            row.event_cluster_id.clone(),
+            row.sample_id.clone(),
+            row.window_start_ms.to_string(),
+            row.sample_time_ms.to_string(),
+            row.target_ms.to_string(),
+            row.evidence_ts_ms.to_string(),
+            row.settlement_lag_ms.to_string(),
+            row.settlement_source.clone(),
+            row.entry_price.to_string(),
+            row.strike_price.to_string(),
+            row.settlement_price.to_string(),
+            row.actual_up.to_string(),
+            row.flat.to_string(),
+            row.raw_structural_up_probability.to_string(),
+            row.feature_version.clone(),
+            row.protocol_hash.clone(),
+            context,
+        ];
+        push_csv_row(&mut output, &fields);
+    }
+    Ok(output.into_bytes())
+}
+
+fn render_microstructure_csv(rows: &[M0MicrostructureRowV1]) -> anyhow::Result<Vec<u8>> {
+    let mut output = String::from(
+        "schema_version,event_cluster_id,sample_time_ms,future_rows_excluded,windows_json\n",
+    );
+    for row in rows {
+        push_csv_row(
+            &mut output,
+            &[
+                row.schema_version.clone(),
+                row.event_cluster_id.clone(),
+                row.sample_time_ms.to_string(),
+                row.future_rows_excluded.to_string(),
+                serde_json::to_string(&row.windows)?,
+            ],
+        );
+    }
+    Ok(output.into_bytes())
+}
+
+fn render_joined_csv(
+    core: &[M0CoreRowV1],
+    microstructure: &[M0MicrostructureRowV1],
+) -> anyhow::Result<Vec<u8>> {
+    let micro_by_event = microstructure
+        .iter()
+        .map(|row| (row.event_cluster_id.as_str(), row))
+        .collect::<BTreeMap<_, _>>();
+    let mut output = String::from(
+        "schema_version,event_cluster_id,sample_time_ms,target_ms,actual_up,raw_structural_up_probability,microstructure_available,microstructure_windows_json\n",
+    );
+    for row in core {
+        let micro = micro_by_event.get(row.event_cluster_id.as_str());
+        push_csv_row(
+            &mut output,
+            &[
+                "ten_minute_m0_joined.v1".to_string(),
+                row.event_cluster_id.clone(),
+                row.sample_time_ms.to_string(),
+                row.target_ms.to_string(),
+                row.actual_up.to_string(),
+                row.raw_structural_up_probability.to_string(),
+                micro.is_some().to_string(),
+                micro
+                    .map(|value| serde_json::to_string(&value.windows))
+                    .transpose()?
+                    .unwrap_or_default(),
+            ],
+        );
+    }
+    Ok(output.into_bytes())
+}
+
+fn render_rejected_csv(rows: &[M0RejectedRowV1]) -> anyhow::Result<Vec<u8>> {
+    let mut rows = rows.to_vec();
+    rows.sort_by(|left, right| left.settlement_id.cmp(&right.settlement_id));
+    let mut output = String::from("settlement_id,event_cluster_id,reason,detail\n");
+    for row in rows {
+        let reason = serde_json::to_value(row.reason)?
+            .as_str()
+            .unwrap_or("unknown")
+            .to_string();
+        push_csv_row(
+            &mut output,
+            &[
+                row.settlement_id,
+                row.event_cluster_id.unwrap_or_default(),
+                reason,
+                row.detail,
+            ],
+        );
+    }
+    Ok(output.into_bytes())
+}
+
+fn push_csv_row(output: &mut String, fields: &[String]) {
+    output.push_str(
+        &fields
+            .iter()
+            .map(|field| crate::storage::csv::escape_field(field))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    output.push('\n');
+}
+
+fn pretty_json_bytes<T: Serialize>(value: &T) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+fn write_new_synced(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn verify_dataset_directory(path: &Path, manifest: &M0DatasetManifestV1) -> anyhow::Result<()> {
+    for (name, expected) in &manifest.files_sha256 {
+        let bytes = fs::read(path.join(name))?;
+        ensure!(
+            sha256_hex(&bytes) == *expected,
+            "M0 dataset hash mismatch for {name}"
+        );
+    }
+    ensure!(
+        path.join("manifest.json").is_file(),
+        "M0 manifest is absent"
+    );
+    Ok(())
+}
+
+fn directories_match(left: &Path, right: &Path) -> anyhow::Result<bool> {
+    for name in [
+        "core.csv",
+        "microstructure.csv",
+        "joined.csv",
+        "rejected.csv",
+        "audit.json",
+        "manifest.json",
+    ] {
+        if fs::read(left.join(name))? != fs::read(right.join(name))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn valid_dataset_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "-_.".contains(character))
+        && value != "."
+        && value != ".."
+}
+
+fn canonical_core_key(row: &M0CoreRowV1) -> (i64, &str, i64, &str) {
+    (
+        row.target_ms,
+        row.event_cluster_id.as_str(),
+        row.sample_time_ms,
+        row.sample_id.as_str(),
+    )
 }
 
 pub fn audit_feature_eligibility(
