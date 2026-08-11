@@ -14,7 +14,7 @@ use trading_system::{
         ten_minute_m0_lead5m::{Lead5mDatasetBuildConfigV1, build_lead5m_dataset},
         ten_minute_m0_lead5m_oos::{
             Lead5mFutureIdentityV1, Lead5mFutureRejectionReasonV1, Lead5mFutureRequirementsV1,
-            admit_future_row, initialize_lead5m_future_oos,
+            admit_future_row, initialize_lead5m_future_oos, update_lead5m_future_oos,
         },
     },
     types::TenMinuteBaseFeaturesV1,
@@ -70,6 +70,158 @@ fn valid_future_row(identity: &Lead5mFutureIdentityV1) -> PolyTwoLegReportRow {
     row.protocol_version = identity.protocol_version.clone();
     row.feature_version = identity.feature_version.clone();
     row
+}
+
+fn append_source_row(path: &std::path::Path, row: &PolyTwoLegReportRow) {
+    use std::io::Write;
+
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .expect("open Poly source for append");
+    writeln!(
+        file,
+        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+        row.schema_version,
+        row.settlement_price_source,
+        row.settlement_price_protocol,
+        row.sample_id,
+        row.event_cluster_id,
+        row.sample_phase,
+        row.sample_time_ms,
+        row.target_markout_ms,
+        row.timely,
+        row.up_win,
+        row.outcome,
+        row.up_result_r,
+        row.active_leg_up_probability.unwrap_or_default(),
+        row.active_leg_quote_age_ms.unwrap_or_default(),
+        row.active_leg_spread.unwrap_or_default(),
+        row.probability_change_10s.unwrap_or_default(),
+        row.probability_change_30s.unwrap_or_default(),
+        row.binance_raw_up_probability.unwrap_or_default(),
+        row.remaining_volatility_bps.unwrap_or_default(),
+        row.protocol_version,
+        row.feature_version,
+    )
+    .unwrap();
+    file.sync_all().unwrap();
+}
+
+fn initialize_runtime(
+    root: &FixtureDir,
+) -> (
+    PathBuf,
+    PathBuf,
+    trading_system::research::ten_minute_m0_lead5m_oos::Lead5mFutureStateV1,
+) {
+    let (reference, poly, cutoff_ms) = build_reference(root);
+    let output = root.0.join("future-oos");
+    let state = initialize_lead5m_future_oos(
+        &reference,
+        &poly,
+        &output,
+        cutoff_ms + 60_000,
+        0.05,
+        &requirements(),
+    )
+    .expect("initialize future runtime");
+    (poly, output, state)
+}
+
+#[test]
+fn repeated_update_scores_each_event_exactly_once() {
+    let root = FixtureDir::new("repeat-update");
+    let (poly, output, state) = initialize_runtime(&root);
+    append_source_row(&poly, &valid_future_row(&state.identity));
+
+    let first = update_lead5m_future_oos(&poly, &output).expect("first update");
+    let second = update_lead5m_future_oos(&poly, &output).expect("second update");
+
+    assert_eq!(first.new_events, 1);
+    assert_eq!(first.total_events, 1);
+    assert_eq!(second.new_events, 0);
+    assert_eq!(second.total_events, 1);
+    let events = std::fs::read_to_string(output.join("lead5m_future_oos_events_v1.csv"))
+        .expect("events CSV");
+    assert_eq!(events.lines().count(), 2);
+}
+
+#[test]
+fn crash_after_event_append_recovers_without_duplicate() {
+    let root = FixtureDir::new("crash-recovery");
+    let (poly, output, initial_state) = initialize_runtime(&root);
+    append_source_row(&poly, &valid_future_row(&initial_state.identity));
+    update_lead5m_future_oos(&poly, &output).expect("append event");
+    std::fs::write(
+        output.join("lead5m_future_oos_state_v1.json"),
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&initial_state).unwrap()
+        ),
+    )
+    .expect("simulate stale state after crash");
+
+    let recovered = update_lead5m_future_oos(&poly, &output).expect("recover update");
+
+    assert_eq!(recovered.recovered_events, 1);
+    assert_eq!(recovered.new_events, 0);
+    assert_eq!(recovered.total_events, 1);
+    let events = std::fs::read_to_string(output.join("lead5m_future_oos_events_v1.csv")).unwrap();
+    assert_eq!(events.lines().count(), 2);
+}
+
+#[test]
+fn conflicting_duplicate_fails_without_replacing_state() {
+    let root = FixtureDir::new("duplicate-conflict");
+    let (poly, output, state) = initialize_runtime(&root);
+    let row = valid_future_row(&state.identity);
+    append_source_row(&poly, &row);
+    update_lead5m_future_oos(&poly, &output).expect("first update");
+    let state_path = output.join("lead5m_future_oos_state_v1.json");
+    let events_path = output.join("lead5m_future_oos_events_v1.csv");
+    let state_before = std::fs::read(&state_path).unwrap();
+    let events_before = std::fs::read(&events_path).unwrap();
+    let mut conflicting = row;
+    conflicting.active_leg_up_probability = Some(0.91);
+    append_source_row(&poly, &conflicting);
+
+    let error = update_lead5m_future_oos(&poly, &output).unwrap_err();
+
+    assert!(error.to_string().contains("conflicting duplicate"));
+    assert_eq!(std::fs::read(state_path).unwrap(), state_before);
+    assert_eq!(std::fs::read(events_path).unwrap(), events_before);
+}
+
+#[test]
+fn active_and_rotated_sources_do_not_double_count() {
+    let root = FixtureDir::new("rotated-source");
+    let (poly, output, state) = initialize_runtime(&root);
+    let active_row = valid_future_row(&state.identity);
+    append_source_row(&poly, &active_row);
+    let archive = poly.with_file_name(format!("{}.1", poly.file_name().unwrap().to_string_lossy()));
+    std::fs::write(
+        &archive,
+        std::fs::read_to_string(&poly)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string()
+            + "\n",
+    )
+    .unwrap();
+    let mut rotated_row = active_row;
+    rotated_row.sample_id = "rotated-source-sample".into();
+    rotated_row.event_cluster_id = "rotated-source-event".into();
+    append_source_row(&archive, &rotated_row);
+
+    let result = update_lead5m_future_oos(&poly, &output).expect("archive-aware update");
+
+    assert_eq!(result.new_events, 1);
+    assert_eq!(result.total_events, 1);
+    let events = std::fs::read_to_string(output.join("lead5m_future_oos_events_v1.csv")).unwrap();
+    assert_eq!(events.lines().count(), 2);
 }
 
 #[test]

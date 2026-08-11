@@ -1,7 +1,8 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
-    path::Path,
+    fs::{self, File, OpenOptions},
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, ensure};
@@ -11,7 +12,9 @@ use sha2::{Digest, Sha256};
 use crate::{
     event_contract::SETTLEMENT_PRICE_PROTOCOL,
     research::{
-        poly_two_leg_report::{PolyTwoLegReportRow, load_poly_two_leg_markouts},
+        poly_two_leg_report::{
+            PolyTwoLegParseRejectionReasonV1, PolyTwoLegReportRow, load_poly_two_leg_markouts,
+        },
         ten_minute_m0_lead5m::{Lead5mCohortV1, load_verified_lead5m_dataset},
     },
 };
@@ -19,6 +22,8 @@ use crate::{
 pub const LEAD5M_FUTURE_STATE_FILE: &str = "lead5m_future_oos_state_v1.json";
 pub const LEAD5M_FUTURE_REPORT_FILE: &str = "lead5m_future_oos_report_v1.json";
 pub const LEAD5M_FUTURE_EVENTS_FILE: &str = "lead5m_future_oos_events_v1.csv";
+const LEAD5M_FUTURE_LOCK_FILE: &str = "lead5m_future_oos_state_v1.lock";
+const LEAD5M_FUTURE_EVENTS_HEADER: &str = "schema_version,canonical_event_id,event_sha256,source_sample_id,source_event_cluster_id,window_start_ms,sample_time_ms,quote_event_time_ms,target_ms,actual_up,active_leg_up_probability,raw_structural_up_probability,frozen_training_rate,active_leg_quote_age_ms,active_leg_spread,remaining_volatility_bps,session,volatility_bucket,settlement_price_protocol,protocol_version,feature_version";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Lead5mFutureRequirementsV1 {
@@ -216,6 +221,8 @@ pub struct Lead5mFutureStateV1 {
     pub identity: Lead5mFutureIdentityV1,
     pub identity_sha256: String,
     pub consumed_event_ids: BTreeSet<String>,
+    #[serde(default)]
+    pub audited_source_row_sha256: BTreeSet<String>,
     pub rejection_counts: BTreeMap<Lead5mFutureRejectionReasonV1, usize>,
     pub generation: u64,
 }
@@ -226,7 +233,125 @@ pub struct Lead5mFutureReportV1 {
     pub identity_sha256: String,
     pub readiness: Lead5mFutureReadinessV1,
     pub admitted_events: usize,
+    pub source_parser_rejected_rows: usize,
+    pub source_parser_rejection_counts: BTreeMap<PolyTwoLegParseRejectionReasonV1, usize>,
+    pub rejection_counts: BTreeMap<Lead5mFutureRejectionReasonV1, usize>,
     pub blockers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Lead5mFutureUpdateResultV1 {
+    pub new_events: usize,
+    pub recovered_events: usize,
+    pub total_events: usize,
+    pub state: Lead5mFutureStateV1,
+    pub report: Lead5mFutureReportV1,
+}
+
+pub fn update_lead5m_future_oos(
+    poly_markouts_path: &Path,
+    output_dir: &Path,
+) -> anyhow::Result<Lead5mFutureUpdateResultV1> {
+    let _lock = FutureOosLock::acquire(&output_dir.join(LEAD5M_FUTURE_LOCK_FILE))?;
+    let state_path = output_dir.join(LEAD5M_FUTURE_STATE_FILE);
+    let mut state: Lead5mFutureStateV1 =
+        serde_json::from_slice(&fs::read(&state_path).with_context(|| {
+            format!("failed to read future OOS state {}", state_path.display())
+        })?)
+        .context("invalid Lead5m future OOS state")?;
+    validate_state_identity(&state)?;
+
+    let events_path = output_dir.join(LEAD5M_FUTURE_EVENTS_FILE);
+    let mut durable_events = load_future_events(&events_path)?;
+    ensure!(
+        state
+            .consumed_event_ids
+            .iter()
+            .all(|event_id| durable_events.contains_key(event_id)),
+        "Lead5m future OOS state is ahead of the durable event CSV"
+    );
+    let recovered_events = durable_events
+        .keys()
+        .filter(|event_id| !state.consumed_event_ids.contains(*event_id))
+        .count();
+
+    let loaded = load_poly_two_leg_markouts(poly_markouts_path)?;
+    let mut pending_events = BTreeMap::<String, Lead5mFutureEventV1>::new();
+    let mut audited_hashes = Vec::new();
+    let mut pending_rejections = BTreeMap::<Lead5mFutureRejectionReasonV1, usize>::new();
+    for row in &loaded.rows {
+        let source_hash = format!("sha256:{}", sha256_hex(&serde_json::to_vec(row)?));
+        if state.audited_source_row_sha256.contains(&source_hash) {
+            continue;
+        }
+        match admit_future_row(row, &state.identity) {
+            Ok(event) => {
+                let canonical_id = event.canonical_event_id.clone();
+                if let Some(existing) = durable_events
+                    .get(&canonical_id)
+                    .or_else(|| pending_events.get(&canonical_id))
+                {
+                    ensure!(
+                        future_event_hash(existing)? == future_event_hash(&event)?,
+                        "conflicting duplicate Lead5m future event {canonical_id}"
+                    );
+                    *pending_rejections
+                        .entry(Lead5mFutureRejectionReasonV1::Duplicate)
+                        .or_default() += 1;
+                } else {
+                    pending_events.insert(canonical_id, event);
+                }
+            }
+            Err(reason) => {
+                *pending_rejections.entry(reason).or_default() += 1;
+            }
+        }
+        audited_hashes.push(source_hash);
+    }
+
+    for event in pending_events.values() {
+        append_future_event(&events_path, event)?;
+        durable_events.insert(event.canonical_event_id.clone(), event.clone());
+    }
+    state.consumed_event_ids = durable_events.keys().cloned().collect();
+    state.audited_source_row_sha256.extend(audited_hashes);
+    for (reason, count) in pending_rejections {
+        *state.rejection_counts.entry(reason).or_default() += count;
+    }
+    state.generation = state.generation.saturating_add(1);
+    let report = Lead5mFutureReportV1 {
+        schema_version: "ten_minute_m0_lead5m_future_report.v1".into(),
+        identity_sha256: state.identity_sha256.clone(),
+        readiness: if durable_events.is_empty() {
+            Lead5mFutureReadinessV1::WaitingFutureSamples
+        } else {
+            Lead5mFutureReadinessV1::Accumulating
+        },
+        admitted_events: durable_events.len(),
+        source_parser_rejected_rows: loaded.rejected_rows,
+        source_parser_rejection_counts: loaded.rejection_counts,
+        rejection_counts: state.rejection_counts.clone(),
+        blockers: if durable_events.is_empty() {
+            vec!["waiting_for_strictly_post_freeze_events".into()]
+        } else {
+            vec![format!(
+                "future_events<{}",
+                state.identity.requirements.min_future_events
+            )]
+        },
+    };
+    crate::storage::atomic_json::write_pretty_durable(
+        &output_dir.join(LEAD5M_FUTURE_REPORT_FILE),
+        &report,
+    )?;
+    crate::storage::atomic_json::write_pretty_durable(&state_path, &state)?;
+    Ok(Lead5mFutureUpdateResultV1 {
+        new_events: pending_events.len(),
+        recovered_events,
+        total_events: durable_events.len(),
+        state,
+        report,
+    })
 }
 
 pub fn admit_future_row(
@@ -504,6 +629,7 @@ pub fn initialize_lead5m_future_oos(
         identity,
         identity_sha256: identity_sha256.clone(),
         consumed_event_ids: BTreeSet::new(),
+        audited_source_row_sha256: BTreeSet::new(),
         rejection_counts: BTreeMap::new(),
         generation: 0,
     };
@@ -512,6 +638,9 @@ pub fn initialize_lead5m_future_oos(
         identity_sha256,
         readiness: Lead5mFutureReadinessV1::WaitingFutureSamples,
         admitted_events: 0,
+        source_parser_rejected_rows: 0,
+        source_parser_rejection_counts: BTreeMap::new(),
+        rejection_counts: BTreeMap::new(),
         blockers: vec!["waiting_for_strictly_post_freeze_events".into()],
     };
     crate::storage::atomic_json::write_pretty_durable(
@@ -520,6 +649,255 @@ pub fn initialize_lead5m_future_oos(
     )?;
     crate::storage::atomic_json::write_pretty_durable(&state_path, &state)?;
     Ok(state)
+}
+
+fn validate_state_identity(state: &Lead5mFutureStateV1) -> anyhow::Result<()> {
+    ensure!(
+        state.schema_version == "ten_minute_m0_lead5m_future_state.v1"
+            && state.identity.schema_version == "ten_minute_m0_lead5m_future_identity.v1"
+            && state.identity.validation_protocol_version == "ten_minute_m0_lead5m_future_oos.v1",
+        "unsupported Lead5m future OOS state identity"
+    );
+    state.identity.requirements.validate()?;
+    ensure!(
+        state.identity_sha256
+            == format!(
+                "sha256:{}",
+                sha256_hex(&serde_json::to_vec(&state.identity)?)
+            ),
+        "Lead5m future OOS identity hash mismatch"
+    );
+    ensure!(
+        state.identity.horizon_ms == 600_000
+            && state.identity.settlement_price_source == "AggTradeLast"
+            && state.identity.settlement_price_protocol == SETTLEMENT_PRICE_PROTOCOL,
+        "Lead5m future OOS settlement identity mismatch"
+    );
+    Ok(())
+}
+
+fn append_future_event(path: &Path, event: &Lead5mFutureEventV1) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if path.exists() && path.metadata()?.len() > 0 {
+        let mut reader = BufReader::new(File::open(path)?);
+        let mut header = String::new();
+        reader.read_line(&mut header)?;
+        ensure!(
+            header.trim_end_matches(['\r', '\n']) == LEAD5M_FUTURE_EVENTS_HEADER,
+            "incompatible Lead5m future OOS event CSV header"
+        );
+    }
+    let needs_header = path.metadata().map(|meta| meta.len() == 0).unwrap_or(true);
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    if needs_header {
+        writeln!(file, "{LEAD5M_FUTURE_EVENTS_HEADER}")?;
+    }
+    let event_hash = future_event_hash(event)?;
+    let fields = future_event_fields(event, &event_hash);
+    writeln!(
+        file,
+        "{}",
+        fields
+            .iter()
+            .map(|field| crate::storage::csv::escape_field(field))
+            .collect::<Vec<_>>()
+            .join(",")
+    )?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn load_future_events(path: &Path) -> anyhow::Result<BTreeMap<String, Lead5mFutureEventV1>> {
+    if !path.exists() {
+        return Ok(BTreeMap::new());
+    }
+    let file = File::open(path)?;
+    let mut lines = BufReader::new(file).lines();
+    let Some(header) = lines.next().transpose()? else {
+        return Ok(BTreeMap::new());
+    };
+    ensure!(
+        header == LEAD5M_FUTURE_EVENTS_HEADER,
+        "incompatible Lead5m future OOS event CSV header"
+    );
+    let mut events = BTreeMap::new();
+    for line in lines {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let fields = crate::storage::csv::parse_line(&line);
+        let (event, recorded_hash) = parse_future_event_fields(&fields)?;
+        let calculated_hash = future_event_hash(&event)?;
+        ensure!(
+            recorded_hash == calculated_hash,
+            "Lead5m future event hash mismatch for {}",
+            event.canonical_event_id
+        );
+        if let Some(existing) = events.get(&event.canonical_event_id) {
+            ensure!(
+                future_event_hash(existing)? == calculated_hash,
+                "conflicting duplicate Lead5m future event {}",
+                event.canonical_event_id
+            );
+        } else {
+            events.insert(event.canonical_event_id.clone(), event);
+        }
+    }
+    Ok(events)
+}
+
+fn future_event_fields(event: &Lead5mFutureEventV1, event_hash: &str) -> Vec<String> {
+    vec![
+        event.schema_version.clone(),
+        event.canonical_event_id.clone(),
+        event_hash.into(),
+        event.source_sample_id.clone(),
+        event.source_event_cluster_id.clone(),
+        event.window_start_ms.to_string(),
+        event.sample_time_ms.to_string(),
+        event.quote_event_time_ms.to_string(),
+        event.target_ms.to_string(),
+        event.actual_up.to_string(),
+        event.active_leg_up_probability.to_string(),
+        event.raw_structural_up_probability.to_string(),
+        event.frozen_training_rate.to_string(),
+        event.active_leg_quote_age_ms.to_string(),
+        event.active_leg_spread.to_string(),
+        event.remaining_volatility_bps.to_string(),
+        match event.session {
+            Lead5mFutureSessionV1::Asia => "asia",
+            Lead5mFutureSessionV1::Europe => "europe",
+            Lead5mFutureSessionV1::Us => "us",
+        }
+        .into(),
+        match event.volatility_bucket {
+            Lead5mFutureVolatilityBucketV1::Low => "low",
+            Lead5mFutureVolatilityBucketV1::Mid => "mid",
+            Lead5mFutureVolatilityBucketV1::High => "high",
+        }
+        .into(),
+        event.settlement_price_protocol.clone(),
+        event.protocol_version.clone(),
+        event.feature_version.clone(),
+    ]
+}
+
+fn parse_future_event_fields(fields: &[String]) -> anyhow::Result<(Lead5mFutureEventV1, String)> {
+    ensure!(fields.len() == 21, "malformed Lead5m future OOS event row");
+    let parse_i64 = |index: usize| -> anyhow::Result<i64> {
+        fields[index]
+            .parse()
+            .with_context(|| format!("invalid event integer field {index}"))
+    };
+    let parse_f64 = |index: usize| -> anyhow::Result<f64> {
+        let value = fields[index]
+            .parse::<f64>()
+            .with_context(|| format!("invalid event float field {index}"))?;
+        ensure!(value.is_finite(), "non-finite event float field {index}");
+        Ok(value)
+    };
+    ensure!(
+        fields[0] == "ten_minute_m0_lead5m_future_event.v1",
+        "unsupported Lead5m future event schema"
+    );
+    let session = match fields[16].as_str() {
+        "asia" => Lead5mFutureSessionV1::Asia,
+        "europe" => Lead5mFutureSessionV1::Europe,
+        "us" => Lead5mFutureSessionV1::Us,
+        _ => anyhow::bail!("invalid Lead5m future session"),
+    };
+    let volatility_bucket = match fields[17].as_str() {
+        "low" => Lead5mFutureVolatilityBucketV1::Low,
+        "mid" => Lead5mFutureVolatilityBucketV1::Mid,
+        "high" => Lead5mFutureVolatilityBucketV1::High,
+        _ => anyhow::bail!("invalid Lead5m future volatility bucket"),
+    };
+    Ok((
+        Lead5mFutureEventV1 {
+            schema_version: fields[0].clone(),
+            canonical_event_id: fields[1].clone(),
+            source_sample_id: fields[3].clone(),
+            source_event_cluster_id: fields[4].clone(),
+            window_start_ms: parse_i64(5)?,
+            sample_time_ms: parse_i64(6)?,
+            quote_event_time_ms: parse_i64(7)?,
+            target_ms: parse_i64(8)?,
+            actual_up: parse_f64(9)?,
+            active_leg_up_probability: parse_f64(10)?,
+            raw_structural_up_probability: parse_f64(11)?,
+            frozen_training_rate: parse_f64(12)?,
+            active_leg_quote_age_ms: parse_i64(13)?,
+            active_leg_spread: parse_f64(14)?,
+            remaining_volatility_bps: parse_f64(15)?,
+            session,
+            volatility_bucket,
+            settlement_price_protocol: fields[18].clone(),
+            protocol_version: fields[19].clone(),
+            feature_version: fields[20].clone(),
+        },
+        fields[2].clone(),
+    ))
+}
+
+fn future_event_hash(event: &Lead5mFutureEventV1) -> anyhow::Result<String> {
+    let mut canonical = event.clone();
+    canonical.source_sample_id.clear();
+    canonical.source_event_cluster_id.clear();
+    let bytes = serde_json::to_vec(&canonical)?;
+    Ok(format!("sha256:{}", sha256_hex(&bytes)))
+}
+
+struct FutureOosLock {
+    _file: File,
+    _path: PathBuf,
+}
+
+impl FutureOosLock {
+    fn acquire(path: &Path) -> anyhow::Result<Self> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .open(path)?;
+        lock_file_exclusive(&file).with_context(|| {
+            format!(
+                "Lead5m future OOS updater is already locked: {}",
+                path.display()
+            )
+        })?;
+        Ok(Self {
+            _file: file,
+            _path: path.to_path_buf(),
+        })
+    }
+}
+
+#[cfg(unix)]
+fn lock_file_exclusive(file: &File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    const LOCK_EX: i32 = 2;
+    const LOCK_NB: i32 = 4;
+    unsafe extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+    let result = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(unix))]
+fn lock_file_exclusive(_file: &File) -> std::io::Result<()> {
+    Ok(())
 }
 
 fn frozen_quantile(sorted: &[f64], numerator: usize, denominator: usize) -> f64 {
