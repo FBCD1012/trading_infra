@@ -1,0 +1,408 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
+
+use anyhow::{Context, ensure};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    event_contract::SETTLEMENT_PRICE_PROTOCOL,
+    research::{
+        poly_two_leg_report::{PolyTwoLegReportRow, load_poly_two_leg_markouts},
+        ten_minute_m0_lead5m::{Lead5mCohortV1, load_verified_lead5m_dataset},
+    },
+};
+
+pub const LEAD5M_FUTURE_STATE_FILE: &str = "lead5m_future_oos_state_v1.json";
+pub const LEAD5M_FUTURE_REPORT_FILE: &str = "lead5m_future_oos_report_v1.json";
+pub const LEAD5M_FUTURE_EVENTS_FILE: &str = "lead5m_future_oos_events_v1.csv";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Lead5mFutureRequirementsV1 {
+    pub min_future_events: usize,
+    pub min_future_span_hours: u64,
+    pub min_events_per_session: usize,
+    pub min_events_per_volatility_bucket: usize,
+    pub min_high_confidence_events: usize,
+    pub min_auc: f64,
+    pub max_ece: f64,
+    pub min_calibration_slope: f64,
+    pub max_calibration_slope: f64,
+    pub max_abs_calibration_intercept: f64,
+    pub max_high_confidence_wrong_rate: f64,
+    pub min_slice_events: usize,
+    pub max_slice_brier_regression: f64,
+    pub bootstrap_iterations: usize,
+    pub bootstrap_seed: u64,
+}
+
+impl Default for Lead5mFutureRequirementsV1 {
+    fn default() -> Self {
+        Self {
+            min_future_events: 240,
+            min_future_span_hours: 48,
+            min_events_per_session: 50,
+            min_events_per_volatility_bucket: 50,
+            min_high_confidence_events: 50,
+            min_auc: 0.55,
+            max_ece: 0.04,
+            min_calibration_slope: 0.80,
+            max_calibration_slope: 1.20,
+            max_abs_calibration_intercept: 0.15,
+            max_high_confidence_wrong_rate: 0.10,
+            min_slice_events: 30,
+            max_slice_brier_regression: 0.02,
+            bootstrap_iterations: 2_000,
+            bootstrap_seed: 7_731_005,
+        }
+    }
+}
+
+impl Lead5mFutureRequirementsV1 {
+    fn validate(&self) -> anyhow::Result<()> {
+        ensure!(
+            self.min_future_events > 0,
+            "future event gate must be positive"
+        );
+        ensure!(
+            self.min_future_span_hours > 0,
+            "future span gate must be positive"
+        );
+        ensure!(
+            self.min_events_per_session > 0,
+            "session gate must be positive"
+        );
+        ensure!(
+            self.min_events_per_volatility_bucket > 0,
+            "volatility gate must be positive"
+        );
+        ensure!(
+            self.min_high_confidence_events > 0,
+            "high-confidence gate must be positive"
+        );
+        ensure!(
+            self.bootstrap_iterations > 0,
+            "bootstrap iterations must be positive"
+        );
+        ensure!(
+            finite_inside(self.min_auc, 0.0, 1.0)
+                && finite_inside(self.max_ece, 0.0, 1.0)
+                && self.min_calibration_slope.is_finite()
+                && self.max_calibration_slope.is_finite()
+                && self.min_calibration_slope <= self.max_calibration_slope
+                && self.max_abs_calibration_intercept.is_finite()
+                && self.max_abs_calibration_intercept >= 0.0
+                && finite_inside(self.max_high_confidence_wrong_rate, 0.0, 1.0)
+                && self.max_slice_brier_regression.is_finite()
+                && self.max_slice_brier_regression >= 0.0,
+            "invalid future OOS quality gate"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Lead5mFutureIdentityV1 {
+    pub schema_version: String,
+    pub validation_protocol_version: String,
+    pub reference_dataset_id: String,
+    pub reference_manifest_sha256: String,
+    pub core_csv_sha256: String,
+    pub reference_poly_source_sha256: BTreeMap<String, String>,
+    pub reference_poly_source_cutoff_ms: i64,
+    pub frozen_at_ms: i64,
+    pub horizon_ms: i64,
+    pub max_capture_delay_ms: i64,
+    pub max_quote_age_ms: i64,
+    pub max_spread: f64,
+    pub settlement_price_source: String,
+    pub settlement_price_protocol: String,
+    pub protocol_version: String,
+    pub feature_version: String,
+    pub fixed_half_probability: f64,
+    pub frozen_training_rate: f64,
+    pub volatility_low_upper_bps: f64,
+    pub volatility_mid_upper_bps: f64,
+    pub requirements: Lead5mFutureRequirementsV1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lead5mFutureSessionV1 {
+    Asia,
+    Europe,
+    Us,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lead5mFutureVolatilityBucketV1 {
+    Low,
+    Mid,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lead5mFutureRejectionReasonV1 {
+    NonM0,
+    SignalNotStrictlyFuture,
+    QuoteNotStrictlyFuture,
+    TargetNotStrictlyFuture,
+    InvalidWindow,
+    Untimely,
+    Flat,
+    Unresolved,
+    MissingActiveQuote,
+    InvalidActiveQuote,
+    MissingQuoteAge,
+    InvalidQuoteAge,
+    StaleQuote,
+    MissingSpread,
+    InvalidSpread,
+    WideSpread,
+    MissingRawStructuralProbability,
+    InvalidRawStructuralProbability,
+    MissingVolatility,
+    InvalidVolatility,
+    SettlementProtocolMismatch,
+    ProtocolVersionMismatch,
+    FeatureVersionMismatch,
+    TargetMismatch,
+    Duplicate,
+    DuplicateConflict,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Lead5mFutureEventV1 {
+    pub schema_version: String,
+    pub canonical_event_id: String,
+    pub source_sample_id: String,
+    pub source_event_cluster_id: String,
+    pub window_start_ms: i64,
+    pub sample_time_ms: i64,
+    pub quote_event_time_ms: i64,
+    pub target_ms: i64,
+    pub actual_up: f64,
+    pub active_leg_up_probability: f64,
+    pub raw_structural_up_probability: f64,
+    pub frozen_training_rate: f64,
+    pub active_leg_quote_age_ms: i64,
+    pub active_leg_spread: f64,
+    pub remaining_volatility_bps: f64,
+    pub session: Lead5mFutureSessionV1,
+    pub volatility_bucket: Lead5mFutureVolatilityBucketV1,
+    pub settlement_price_protocol: String,
+    pub protocol_version: String,
+    pub feature_version: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lead5mFutureReadinessV1 {
+    WaitingFutureSamples,
+    Accumulating,
+    RankingSignalPassed,
+    SignalFailed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Lead5mFutureStateV1 {
+    pub schema_version: String,
+    pub identity: Lead5mFutureIdentityV1,
+    pub identity_sha256: String,
+    pub consumed_event_ids: BTreeSet<String>,
+    pub rejection_counts: BTreeMap<Lead5mFutureRejectionReasonV1, usize>,
+    pub generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Lead5mFutureReportV1 {
+    pub schema_version: String,
+    pub identity_sha256: String,
+    pub readiness: Lead5mFutureReadinessV1,
+    pub admitted_events: usize,
+    pub blockers: Vec<String>,
+}
+
+pub fn initialize_lead5m_future_oos(
+    reference_dataset_dir: &Path,
+    poly_markouts_path: &Path,
+    output_dir: &Path,
+    frozen_at_ms: i64,
+    max_spread: f64,
+    requirements: &Lead5mFutureRequirementsV1,
+) -> anyhow::Result<Lead5mFutureStateV1> {
+    requirements.validate()?;
+    ensure!(
+        max_spread.is_finite() && (0.0..=1.0).contains(&max_spread),
+        "invalid maximum spread"
+    );
+    let reference = load_verified_lead5m_dataset(reference_dataset_dir)?;
+    ensure!(
+        frozen_at_ms >= reference.manifest.poly_source_cutoff_ms,
+        "freeze clock precedes the reference cutoff"
+    );
+    let manifest_bytes = fs::read(reference_dataset_dir.join("manifest.json"))
+        .context("failed to read reference Lead5m manifest")?;
+    let loaded_poly = load_poly_two_leg_markouts(poly_markouts_path)?;
+    let supplied_poly_hashes = loaded_poly
+        .source_files
+        .iter()
+        .map(|source| {
+            let bytes = fs::read(source)
+                .with_context(|| format!("failed to hash reference Poly source {source}"))?;
+            Ok((source.clone(), sha256_hex(&bytes)))
+        })
+        .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
+    ensure!(
+        supplied_poly_hashes == reference.manifest.poly_source_sha256,
+        "reference Poly source hashes do not match the verified Lead5m manifest"
+    );
+
+    let training_rows = reference
+        .rows
+        .iter()
+        .filter(|row| row.cohort == Lead5mCohortV1::Training)
+        .collect::<Vec<_>>();
+    ensure!(
+        training_rows.len() >= 3,
+        "at least three reference training rows are required"
+    );
+    let mut poly_by_window = BTreeMap::<i64, Vec<&PolyTwoLegReportRow>>::new();
+    for row in &loaded_poly.rows {
+        if row.sample_phase == "M0" {
+            poly_by_window
+                .entry(row.window_start_ms)
+                .or_default()
+                .push(row);
+        }
+    }
+    let mut training_volatility = Vec::with_capacity(training_rows.len());
+    let mut protocol_versions = BTreeSet::new();
+    let mut feature_versions = BTreeSet::new();
+    for training in &training_rows {
+        let candidates = poly_by_window
+            .get(&training.window_start_ms)
+            .context("reference training row has no exact M0 Poly source")?;
+        ensure!(
+            candidates.len() == 1,
+            "reference training row does not have one exact M0 Poly source"
+        );
+        let source = candidates[0];
+        ensure!(
+            source.sample_time_ms == training.quote_sample_time_ms
+                && source.target_markout_ms == training.target_ms,
+            "reference training row and Poly source timestamps disagree"
+        );
+        let volatility = source
+            .remaining_volatility_bps
+            .context("reference training volatility is missing")?;
+        ensure!(
+            volatility.is_finite() && volatility >= 0.0,
+            "reference training volatility is invalid"
+        );
+        ensure!(
+            !source.protocol_version.is_empty() && !source.feature_version.is_empty(),
+            "reference training protocol lineage is missing"
+        );
+        training_volatility.push(volatility);
+        protocol_versions.insert(source.protocol_version.clone());
+        feature_versions.insert(source.feature_version.clone());
+    }
+    ensure!(
+        protocol_versions.len() == 1 && feature_versions.len() == 1,
+        "reference training protocol lineage is not unique"
+    );
+    training_volatility.sort_by(f64::total_cmp);
+    let volatility_low_upper_bps = frozen_quantile(&training_volatility, 1, 3);
+    let volatility_mid_upper_bps = frozen_quantile(&training_volatility, 2, 3);
+    ensure!(
+        volatility_low_upper_bps.is_finite()
+            && volatility_mid_upper_bps.is_finite()
+            && volatility_low_upper_bps < volatility_mid_upper_bps,
+        "reference training volatility cannot form strict tertiles"
+    );
+    let frozen_training_rate =
+        training_rows.iter().map(|row| row.actual_up).sum::<f64>() / training_rows.len() as f64;
+    ensure!(
+        frozen_training_rate.is_finite() && (0.0..=1.0).contains(&frozen_training_rate),
+        "reference training rate is invalid"
+    );
+
+    let identity = Lead5mFutureIdentityV1 {
+        schema_version: "ten_minute_m0_lead5m_future_identity.v1".into(),
+        validation_protocol_version: "ten_minute_m0_lead5m_future_oos.v1".into(),
+        reference_dataset_id: reference.manifest.dataset_id,
+        reference_manifest_sha256: format!("sha256:{}", sha256_hex(&manifest_bytes)),
+        core_csv_sha256: reference.manifest.core_csv_sha256,
+        reference_poly_source_sha256: supplied_poly_hashes,
+        reference_poly_source_cutoff_ms: reference.manifest.poly_source_cutoff_ms,
+        frozen_at_ms,
+        horizon_ms: 600_000,
+        max_capture_delay_ms: reference.manifest.build_config.max_capture_delay_ms,
+        max_quote_age_ms: reference.manifest.build_config.max_quote_age_ms,
+        max_spread,
+        settlement_price_source: "AggTradeLast".into(),
+        settlement_price_protocol: SETTLEMENT_PRICE_PROTOCOL.into(),
+        protocol_version: protocol_versions.into_iter().next().expect("one protocol"),
+        feature_version: feature_versions
+            .into_iter()
+            .next()
+            .expect("one feature version"),
+        fixed_half_probability: 0.5,
+        frozen_training_rate,
+        volatility_low_upper_bps,
+        volatility_mid_upper_bps,
+        requirements: requirements.clone(),
+    };
+    let identity_sha256 = format!("sha256:{}", sha256_hex(&serde_json::to_vec(&identity)?));
+    let state_path = output_dir.join(LEAD5M_FUTURE_STATE_FILE);
+    if state_path.exists() {
+        let existing: Lead5mFutureStateV1 = serde_json::from_slice(&fs::read(&state_path)?)
+            .context("invalid existing Lead5m future OOS state")?;
+        ensure!(
+            existing.identity == identity && existing.identity_sha256 == identity_sha256,
+            "Lead5m future OOS state has a different frozen identity"
+        );
+        return Ok(existing);
+    }
+
+    let state = Lead5mFutureStateV1 {
+        schema_version: "ten_minute_m0_lead5m_future_state.v1".into(),
+        identity,
+        identity_sha256: identity_sha256.clone(),
+        consumed_event_ids: BTreeSet::new(),
+        rejection_counts: BTreeMap::new(),
+        generation: 0,
+    };
+    let report = Lead5mFutureReportV1 {
+        schema_version: "ten_minute_m0_lead5m_future_report.v1".into(),
+        identity_sha256,
+        readiness: Lead5mFutureReadinessV1::WaitingFutureSamples,
+        admitted_events: 0,
+        blockers: vec!["waiting_for_strictly_post_freeze_events".into()],
+    };
+    crate::storage::atomic_json::write_pretty_durable(
+        &output_dir.join(LEAD5M_FUTURE_REPORT_FILE),
+        &report,
+    )?;
+    crate::storage::atomic_json::write_pretty_durable(&state_path, &state)?;
+    Ok(state)
+}
+
+fn frozen_quantile(sorted: &[f64], numerator: usize, denominator: usize) -> f64 {
+    let index = (sorted.len() - 1) * numerator / denominator;
+    sorted[index]
+}
+
+fn finite_inside(value: f64, minimum: f64, maximum: f64) -> bool {
+    value.is_finite() && (minimum..=maximum).contains(&value)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
