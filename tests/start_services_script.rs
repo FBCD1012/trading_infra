@@ -99,9 +99,18 @@ fn lead5m_future_oos_launcher_reuses_existing_poly_markouts_and_release_binary()
         "wait \"$CHILD_PID\"",
         "target/release/trading_system",
     ] {
-        assert!(source.contains(required), "missing launcher contract: {required}");
+        assert!(
+            source.contains(required),
+            "missing launcher contract: {required}"
+        );
     }
-    for forbidden in ["cargo ", "liquidity-serve", "crowd-entry-forecast", " paper", " live"] {
+    for forbidden in [
+        "cargo ",
+        "liquidity-serve",
+        "crowd-entry-forecast",
+        " paper",
+        " live",
+    ] {
         assert!(
             !source.to_lowercase().contains(forbidden),
             "launcher contains forbidden behavior: {forbidden}"
