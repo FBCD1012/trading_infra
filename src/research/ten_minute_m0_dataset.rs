@@ -1,4 +1,10 @@
-use std::{collections::BTreeSet, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{BufRead, BufReader},
+    path::Path,
+    time::Duration,
+};
 
 use anyhow::{Context, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -163,6 +169,21 @@ impl M0CoreSqliteSnapshotV1 {
             .filter(|row| row.reason == reason)
             .count()
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct M0ReconciliationConflictV1 {
+    pub settlement_id: String,
+    pub fields: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct M0ReconciliationV1 {
+    pub matched: usize,
+    pub pending: usize,
+    pub csv_only: usize,
+    pub sqlite_only: usize,
+    pub conflicts: Vec<M0ReconciliationConflictV1>,
 }
 
 pub struct M0SqliteSnapshotReader {
@@ -342,6 +363,284 @@ pub fn load_core_sqlite_snapshot(
     config: &M0CoreAdmissionConfigV1,
 ) -> anyhow::Result<M0CoreSqliteSnapshotV1> {
     M0SqliteSnapshotReader::open(path, cutoff_ms, config.clone())?.load()
+}
+
+pub fn reconcile_m0_core_with_markouts(
+    core: &[M0CoreRowV1],
+    markouts_path: &Path,
+    csv_source_cutoff_ms: i64,
+    config: &M0CoreAdmissionConfigV1,
+) -> anyhow::Result<M0ReconciliationV1> {
+    ensure!(
+        csv_source_cutoff_ms >= 0,
+        "M0 CSV source cutoff must be non-negative"
+    );
+    config.validate()?;
+    let csv_rows = load_reconciliation_markouts(markouts_path, csv_source_cutoff_ms, config)?;
+    let mut core_by_id = BTreeMap::new();
+    for row in core {
+        ensure!(
+            core_by_id.insert(row.settlement_id.clone(), row).is_none(),
+            "duplicate M0 core settlement id {}",
+            row.settlement_id
+        );
+    }
+
+    let mut report = M0ReconciliationV1::default();
+    for (settlement_id, row) in &core_by_id {
+        let Some(csv) = csv_rows.get(settlement_id) else {
+            if row.evidence_ts_ms > csv_source_cutoff_ms {
+                report.pending += 1;
+            } else {
+                report.sqlite_only += 1;
+                report.conflicts.push(M0ReconciliationConflictV1 {
+                    settlement_id: settlement_id.clone(),
+                    fields: vec!["missing_csv".to_string()],
+                });
+            }
+            continue;
+        };
+        let fields = reconciliation_differences(row, csv);
+        if fields.is_empty() {
+            report.matched += 1;
+        } else {
+            report.conflicts.push(M0ReconciliationConflictV1 {
+                settlement_id: settlement_id.clone(),
+                fields,
+            });
+        }
+    }
+    for settlement_id in csv_rows.keys() {
+        if !core_by_id.contains_key(settlement_id) {
+            report.csv_only += 1;
+            report.conflicts.push(M0ReconciliationConflictV1 {
+                settlement_id: settlement_id.clone(),
+                fields: vec!["missing_sqlite".to_string()],
+            });
+        }
+    }
+    report
+        .conflicts
+        .sort_by(|left, right| left.settlement_id.cmp(&right.settlement_id));
+    Ok(report)
+}
+
+#[derive(Debug, Clone)]
+struct ReconciliationMarkoutV1 {
+    settlement_id: String,
+    sample_id: String,
+    event_cluster_id: String,
+    sample_time_ms: i64,
+    target_ms: i64,
+    evidence_ts_ms: i64,
+    source: String,
+    lag_ms: i64,
+    strike_price: f64,
+    settlement_price: f64,
+    actual_up: f64,
+    flat: bool,
+    raw_structural_up_probability: f64,
+    feature_version: String,
+    protocol_hash: String,
+}
+
+fn load_reconciliation_markouts(
+    path: &Path,
+    cutoff_ms: i64,
+    config: &M0CoreAdmissionConfigV1,
+) -> anyhow::Result<BTreeMap<String, ReconciliationMarkoutV1>> {
+    let file = fs::File::open(path)
+        .with_context(|| format!("failed to open M0 markout CSV {}", path.display()))?;
+    let mut lines = BufReader::new(file).lines();
+    let header = lines
+        .next()
+        .transpose()?
+        .context("M0 markout CSV is empty")?;
+    let columns = crate::storage::csv::parse_line(&header);
+    let indexes = columns
+        .iter()
+        .enumerate()
+        .map(|(index, name)| (name.as_str(), index))
+        .collect::<BTreeMap<_, _>>();
+    let required = [
+        "schema_version",
+        "feature_version",
+        "protocol_hash",
+        "settlement_id",
+        "sample_id",
+        "event_cluster_id",
+        "sample_time",
+        "target_markout_time",
+        "actual_markout_time",
+        "settlement_price_source",
+        "lag_ms",
+        "timely",
+        "strike_price",
+        "settlement_price",
+        "outcome",
+        "raw_structural_up_probability",
+        "context_json",
+    ];
+    ensure!(
+        required.iter().all(|name| indexes.contains_key(name)),
+        "M0 markout CSV is missing reconciliation columns"
+    );
+
+    let mut rows = BTreeMap::new();
+    for line in lines {
+        let fields = crate::storage::csv::parse_line(&line?);
+        if fields.iter().all(|field| field.trim().is_empty()) {
+            continue;
+        }
+        let get = |name: &str| {
+            indexes
+                .get(name)
+                .and_then(|index| fields.get(*index))
+                .map(String::as_str)
+        };
+        if get("schema_version") != Some("ten_minute_pricing_markout.v4")
+            || get("feature_version") != Some(config.expected_feature_version.as_str())
+            || get("protocol_hash") != Some(config.expected_protocol_hash.as_str())
+            || get("settlement_price_source") != Some("AggTradeLast")
+            || get("timely") != Some("true")
+        {
+            continue;
+        }
+        let sample_time_ms = parse_dataset_timestamp(required_csv(get("sample_time"))?)?;
+        let target_ms = parse_dataset_timestamp(required_csv(get("target_markout_time"))?)?;
+        let evidence_ts_ms = parse_dataset_timestamp(required_csv(get("actual_markout_time"))?)?;
+        if evidence_ts_ms > cutoff_ms {
+            continue;
+        }
+        let context: TenMinutePricingContextV1 =
+            serde_json::from_str(required_csv(get("context_json"))?)?;
+        let elapsed_ms = sample_time_ms.saturating_sub(context.base.window_start_ms);
+        if !(0..ONE_MINUTE_MS).contains(&elapsed_ms)
+            || elapsed_ms > config.sample_capture_max_delay_ms
+        {
+            continue;
+        }
+        let outcome = required_csv(get("outcome"))?;
+        let (actual_up, flat) = match outcome {
+            "WIN" => (1.0, false),
+            "LOSS" => (0.0, false),
+            "FLAT" => (0.0, true),
+            _ => continue,
+        };
+        let external_id = required_csv(get("settlement_id"))?;
+        let settlement_id = if external_id.starts_with("ten_minute_pricing:") {
+            external_id.to_string()
+        } else {
+            format!("ten_minute_pricing:{external_id}")
+        };
+        let row = ReconciliationMarkoutV1 {
+            settlement_id: settlement_id.clone(),
+            sample_id: required_csv(get("sample_id"))?.to_string(),
+            event_cluster_id: required_csv(get("event_cluster_id"))?.to_string(),
+            sample_time_ms,
+            target_ms,
+            evidence_ts_ms,
+            source: required_csv(get("settlement_price_source"))?.to_string(),
+            lag_ms: required_csv(get("lag_ms"))?.parse()?,
+            strike_price: required_csv(get("strike_price"))?.parse()?,
+            settlement_price: required_csv(get("settlement_price"))?.parse()?,
+            actual_up,
+            flat,
+            raw_structural_up_probability: required_csv(get("raw_structural_up_probability"))?
+                .parse()?,
+            feature_version: required_csv(get("feature_version"))?.to_string(),
+            protocol_hash: required_csv(get("protocol_hash"))?.to_string(),
+        };
+        ensure!(
+            rows.insert(settlement_id.clone(), row).is_none(),
+            "duplicate M0 markout settlement id {settlement_id}"
+        );
+    }
+    Ok(rows)
+}
+
+fn reconciliation_differences(core: &M0CoreRowV1, csv: &ReconciliationMarkoutV1) -> Vec<String> {
+    let mut fields = Vec::new();
+    compare_field(
+        &mut fields,
+        "settlement_id",
+        core.settlement_id == csv.settlement_id,
+    );
+    compare_field(&mut fields, "sample_id", core.sample_id == csv.sample_id);
+    compare_field(
+        &mut fields,
+        "event_cluster_id",
+        core.event_cluster_id == csv.event_cluster_id,
+    );
+    compare_field(
+        &mut fields,
+        "sample_time_ms",
+        core.sample_time_ms == csv.sample_time_ms,
+    );
+    compare_field(&mut fields, "target_ms", core.target_ms == csv.target_ms);
+    compare_field(
+        &mut fields,
+        "evidence_ts_ms",
+        core.evidence_ts_ms == csv.evidence_ts_ms,
+    );
+    compare_field(
+        &mut fields,
+        "settlement_source",
+        core.settlement_source == csv.source,
+    );
+    compare_field(
+        &mut fields,
+        "settlement_lag_ms",
+        core.settlement_lag_ms == csv.lag_ms,
+    );
+    compare_field(
+        &mut fields,
+        "strike_price",
+        same_contract_price(core.strike_price, csv.strike_price),
+    );
+    compare_field(
+        &mut fields,
+        "settlement_price",
+        same_contract_price(core.settlement_price, csv.settlement_price),
+    );
+    compare_field(&mut fields, "actual_up", core.actual_up == csv.actual_up);
+    compare_field(&mut fields, "flat", core.flat == csv.flat);
+    compare_field(
+        &mut fields,
+        "raw_structural_up_probability",
+        (core.raw_structural_up_probability - csv.raw_structural_up_probability).abs() <= 1e-8,
+    );
+    compare_field(
+        &mut fields,
+        "feature_version",
+        core.feature_version == csv.feature_version,
+    );
+    compare_field(
+        &mut fields,
+        "protocol_hash",
+        core.protocol_hash == csv.protocol_hash,
+    );
+    fields
+}
+
+fn compare_field(fields: &mut Vec<String>, name: &str, matches: bool) {
+    if !matches {
+        fields.push(name.to_string());
+    }
+}
+
+fn required_csv(value: Option<&str>) -> anyhow::Result<&str> {
+    value
+        .filter(|value| !value.trim().is_empty())
+        .context("M0 reconciliation CSV field is missing")
+}
+
+fn parse_dataset_timestamp(value: &str) -> anyhow::Result<i64> {
+    value.parse::<i64>().or_else(|_| {
+        chrono::DateTime::parse_from_rfc3339(value)
+            .map(|timestamp| timestamp.timestamp_millis())
+            .map_err(|error| anyhow::anyhow!(error))
+    })
 }
 
 #[derive(Debug)]

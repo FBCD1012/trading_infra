@@ -5,7 +5,7 @@ use trading_system::{
     research::ten_minute_m0_dataset::{
         M0CoreAdmissionConfigV1, M0CoreEvidenceV1, M0CorePayloadV1, M0CoreResultIdentityV1,
         M0CoreTaskV1, M0RejectionReasonV1, M0SqliteSnapshotReader, admit_m0_core_row,
-        load_core_sqlite_snapshot,
+        load_core_sqlite_snapshot, reconcile_m0_core_with_markouts,
     },
     settlement::SqliteSettlementStore,
     types::TenMinuteBaseFeaturesV1,
@@ -103,6 +103,59 @@ fn result() -> M0CoreResultIdentityV1 {
     M0CoreResultIdentityV1 {
         result_version: "ten_minute_pricing_result.v1".to_string(),
     }
+}
+
+const RECONCILIATION_HEADER: &str = "schema_version,feature_version,protocol_hash,settlement_id,sample_id,event_cluster_id,sample_time,target_markout_time,actual_markout_time,settlement_price_source,lag_ms,timely,strike_price,settlement_price,outcome,raw_structural_up_probability,context_json";
+
+fn csv_escape(value: &str) -> String {
+    if value.contains(',') || value.contains('"') || value.contains('\n') {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+fn write_markout_fixture(
+    path: &std::path::Path,
+    row: &trading_system::research::ten_minute_m0_dataset::M0CoreRowV1,
+    target_ms: i64,
+) {
+    let external_id = row
+        .settlement_id
+        .strip_prefix("ten_minute_pricing:")
+        .unwrap();
+    let context_json = serde_json::to_string(&row.feature_context).unwrap();
+    let fields = [
+        "ten_minute_pricing_markout.v4".to_string(),
+        row.feature_version.clone(),
+        row.protocol_hash.clone(),
+        external_id.to_string(),
+        row.sample_id.clone(),
+        row.event_cluster_id.clone(),
+        row.sample_time_ms.to_string(),
+        target_ms.to_string(),
+        row.evidence_ts_ms.to_string(),
+        row.settlement_source.clone(),
+        row.settlement_lag_ms.to_string(),
+        "true".to_string(),
+        format!("{:.8}", row.strike_price),
+        format!("{:.8}", row.settlement_price),
+        if row.flat {
+            "FLAT".to_string()
+        } else if row.actual_up == 1.0 {
+            "WIN".to_string()
+        } else {
+            "LOSS".to_string()
+        },
+        format!("{:.8}", row.raw_structural_up_probability),
+        context_json,
+    ];
+    let body = fields
+        .iter()
+        .map(|field| csv_escape(field))
+        .collect::<Vec<_>>()
+        .join(",");
+    std::fs::write(path, format!("{RECONCILIATION_HEADER}\n{body}\n")).unwrap();
 }
 
 struct FixtureDir(std::path::PathBuf);
@@ -418,4 +471,56 @@ fn sqlite_snapshot_excludes_rows_appended_after_reader_opens() {
     assert_eq!(snapshot.high_water.task_rowid, first_rowid);
     assert_eq!(snapshot.accepted.len(), 1);
     assert_eq!(snapshot.accepted[0].sample_id, "before-open");
+}
+
+#[test]
+fn reconciliation_matches_identical_sqlite_and_csv_labels() {
+    let fixture = FixtureDir::new("reconciliation-match");
+    let path = fixture.path("markouts.csv");
+    let row = admit_m0_core_row(task(), Some(evidence()), Some(result()), &config()).unwrap();
+    write_markout_fixture(&path, &row, row.target_ms);
+
+    let reconciliation =
+        reconcile_m0_core_with_markouts(&[row], &path, TARGET_MS + 10_000, &config())
+            .expect("matching reconciliation");
+
+    assert_eq!(reconciliation.matched, 1);
+    assert_eq!(reconciliation.pending, 0);
+    assert!(reconciliation.conflicts.is_empty());
+}
+
+#[test]
+fn reconciliation_reports_field_level_conflicts_inside_common_cutoff() {
+    let fixture = FixtureDir::new("reconciliation-conflict");
+    let path = fixture.path("markouts.csv");
+    let row = admit_m0_core_row(task(), Some(evidence()), Some(result()), &config()).unwrap();
+    write_markout_fixture(&path, &row, row.target_ms + 1);
+
+    let reconciliation =
+        reconcile_m0_core_with_markouts(&[row], &path, TARGET_MS + 10_000, &config())
+            .expect("conflict audit");
+
+    assert_eq!(reconciliation.matched, 0);
+    assert_eq!(reconciliation.conflicts.len(), 1);
+    assert!(
+        reconciliation.conflicts[0]
+            .fields
+            .iter()
+            .any(|field| field == "target_ms")
+    );
+}
+
+#[test]
+fn reconciliation_marks_newer_sqlite_row_pending_after_csv_cutoff() {
+    let fixture = FixtureDir::new("reconciliation-pending");
+    let path = fixture.path("markouts.csv");
+    std::fs::write(&path, format!("{RECONCILIATION_HEADER}\n")).unwrap();
+    let row = admit_m0_core_row(task(), Some(evidence()), Some(result()), &config()).unwrap();
+
+    let reconciliation = reconcile_m0_core_with_markouts(&[row], &path, TARGET_MS - 1, &config())
+        .expect("pending reconciliation");
+
+    assert_eq!(reconciliation.matched, 0);
+    assert_eq!(reconciliation.pending, 1);
+    assert!(reconciliation.conflicts.is_empty());
 }
