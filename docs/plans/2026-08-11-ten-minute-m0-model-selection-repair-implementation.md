@@ -191,4 +191,3 @@ Expected: all commands exit 0.
 **Step 5: Commit**
 
 Run: `git add docs/operations/ten-minute-m0-probability.md && git commit -m "docs: record repaired M0 model selection evidence"`
-

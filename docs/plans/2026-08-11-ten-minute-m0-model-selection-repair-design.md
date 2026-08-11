@@ -116,4 +116,3 @@ temporary paths remain available for dry-run diagnostics.
 - The latest real CSV is trained only into a temporary directory.
 - Focused suites, `cargo fmt --check`, full `cargo test`, and release build are
   required before completion.
-
