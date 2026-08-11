@@ -161,15 +161,18 @@ pub struct M0Dataset {
 }
 
 pub fn build_m0_dataset(
-    records: &[PricingMarkoutRecord],
+    loaded: &LoadedTenMinutePricingMarkouts,
     expected_protocol_hash: &str,
+    sample_capture_max_delay_ms: i64,
 ) -> anyhow::Result<M0Dataset>;
 ```
 
-Sort by `(target_markout_ms, event_cluster_id, sample_time_ms)`. Require timely
-v4 records, exact protocol, complete typed context, M0 capture within configured
-delay, and one deterministic row per event. Reject rather than average duplicate
-events.
+Initialize audit counters from the complete loader result so late, malformed,
+legacy, and protocol-mismatched source rows remain visible after admission.
+Sort accepted rows by `(target_markout_ms, event_cluster_id, sample_time_ms)`.
+Require v4-compatible typed context, exact protocol, M0 capture within the
+configured delay, and one deterministic row per event. Reject rather than
+average duplicate events.
 
 **Step 4: Run and verify GREEN**
 
