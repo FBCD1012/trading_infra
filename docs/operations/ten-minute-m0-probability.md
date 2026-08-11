@@ -248,6 +248,49 @@ historical evaluation as `historical_chronological_holdout`. Genuine future
 OOS begins only after the artifact freeze and remains the sole route to a
 validated status.
 
+## 2026-08-12 Lead5m Real-Data Dry Run
+
+The Lead5m enrichment was rebuilt from the immutable canonical core dataset
+and the existing two-leg markout report. Matching uses the exact ten-minute
+window, exact target settlement time, outcome, protocol, and capture checks.
+Source-specific event identifiers are not assumed to share a namespace, and
+nearest-time matching is forbidden.
+
+- Lead5m dataset:
+  `/Users/dongqing/trading_system/artifacts/ten_minute_m0/lead5m/lead5m_real_20260812_v2`;
+- admitted core events: 841 of 1,181;
+- chronological cohorts: 535 training / 153 selection / 153 historical
+  chronological holdout;
+- rejected rows: 3,810 non-M0, 6 unresolved, 94 unknown core event, and 334
+  outside the causal capture-delay limit;
+- `lead5m.csv` SHA-256:
+  `df386edc30ca891e0dcf0b7c5cb2310ca8fc3be3c13b23b7bdfb54318e6c88f8`.
+
+The predeclared release minimum is 600/200/200, so model fitting was not
+allowed. The run still wrote an auditable no-winner result with the available
+selection benchmarks:
+
+| Benchmark | Events | Brier | Log Loss | AUC | High-confidence wrong |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| active quote | 153 | 0.260745 | 0.717535 | 0.496810 | 44.19% of 43 |
+| 0.25 baseline | 153 | 0.250000 | 0.693147 | 0.500000 | n/a |
+| raw structural | 153 | 0.251371 | 0.695929 | 0.467210 | n/a |
+| training-rate constant | 153 | 0.251283 | 0.695713 | 0.500000 | n/a |
+
+The blockers were `training_events<600`, `selection_events<200`,
+`historical_holdout_events<200`, and `paired_internal_model_unavailable`.
+No Lead5m candidate artifact was created. Although the historical holdout
+active quote reached AUC 0.583933 and Brier 0.248971, that cohort cannot be
+used to reverse the predeclared selection decision.
+
+The same real-data run also verified the compact depth publisher. A strict
+in-memory versus CSV comparison initially exposed a one-ULP JSON float
+round-trip difference in fractional cancellation quantity. Enabling exact
+float round trips fixed the false publication conflict. A controlled collector
+run then finalized a 61-row hourly partition with continuous one-second order,
+matching compressed and uncompressed hashes, and no temporary files. Crash or
+restart recovery remains covered by the staging-resume regression test.
+
 ## Archive And Retrain
 
 Source samples are append-only and must not be deleted. Before intentionally
