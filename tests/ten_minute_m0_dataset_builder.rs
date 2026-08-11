@@ -4,10 +4,14 @@ use trading_system::{
     },
     research::ten_minute_m0_dataset::{
         M0CoreAdmissionConfigV1, M0CoreEvidenceV1, M0CorePayloadV1, M0CoreResultIdentityV1,
-        M0CoreTaskV1, M0RejectionReasonV1, admit_m0_core_row,
+        M0CoreTaskV1, M0RejectionReasonV1, M0SqliteSnapshotReader, admit_m0_core_row,
+        load_core_sqlite_snapshot,
     },
+    settlement::SqliteSettlementStore,
     types::TenMinuteBaseFeaturesV1,
 };
+
+use rusqlite::{Connection, params};
 
 const WINDOW_START_MS: i64 = 1_800_000_000_000;
 const SAMPLE_TIME_MS: i64 = WINDOW_START_MS + 1_000;
@@ -101,6 +105,133 @@ fn result() -> M0CoreResultIdentityV1 {
     }
 }
 
+struct FixtureDir(std::path::PathBuf);
+
+impl FixtureDir {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "ten-minute-m0-dataset-{name}-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for FixtureDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn create_settlement_database(fixture: &FixtureDir) -> std::path::PathBuf {
+    let path = fixture.path("settlement.sqlite3");
+    drop(SqliteSettlementStore::open(&path, 5_000).expect("settlement fixture schema"));
+    path
+}
+
+fn insert_sqlite_task(
+    connection: &Connection,
+    id: &str,
+    event: &str,
+    sample_offset_ms: i64,
+    state: &str,
+    evidence_lag_ms: Option<i64>,
+    timely: bool,
+) -> i64 {
+    let sample_time_ms = WINDOW_START_MS + sample_offset_ms;
+    let mut payload_context = context();
+    payload_context.generated_at_ms = sample_time_ms;
+    payload_context.base.generated_at_ms = sample_time_ms;
+    payload_context.order_book.generated_at_ms = sample_time_ms;
+    payload_context.cross_market.generated_at_ms = sample_time_ms;
+    let settlement_id = format!("ten_minute_pricing:{id}");
+    let payload = serde_json::json!({
+        "feature_version": "ten-minute-context-v4-anchor",
+        "protocol_hash": PROTOCOL,
+        "sample_id": id,
+        "event_cluster_id": event,
+        "sample_time_ms": sample_time_ms,
+        "target_settlement_ms": TARGET_MS,
+        "entry_price": 65_010.0,
+        "strike_price": 65_000.0,
+        "best_price": 65_020.0,
+        "worst_price": 64_990.0,
+        "context": payload_context,
+        "estimate": {
+            "raw_structural_up_probability": 0.55
+        }
+    });
+    connection
+        .execute(
+            "INSERT INTO settlement_tasks (
+                settlement_id, trace_id, lane, adapter_version, payload_version,
+                payload_json, target_ts_ms, max_lag_ms, price_protocol,
+                track_extrema, state, retry_count, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, 'ten_minute_pricing', 'ten_minute_pricing_adapter.v1',
+                'ten_minute_pricing_payload.v1', ?3, ?4, 5000,
+                'first-post-boundary-agg-trade.v1', 1, ?5, 0, ?6, ?6)",
+            params![
+                settlement_id,
+                format!("trace:{id}"),
+                payload.to_string(),
+                TARGET_MS,
+                state,
+                sample_time_ms
+            ],
+        )
+        .unwrap();
+    let rowid = connection.last_insert_rowid();
+    if let Some(lag_ms) = evidence_lag_ms {
+        let evidence = serde_json::json!({
+            "settlement_id": settlement_id,
+            "aggregate_trade_id": rowid,
+            "source": "AggTradeLast",
+            "target_ts_ms": TARGET_MS,
+            "actual_ts_ms": TARGET_MS + lag_ms,
+            "price": 65_020.0,
+            "lag_ms": lag_ms,
+            "timely": timely,
+            "high_price": 65_020.0,
+            "high_ts_ms": TARGET_MS + lag_ms,
+            "low_price": 64_990.0,
+            "low_ts_ms": sample_time_ms
+        });
+        connection
+            .execute(
+                "INSERT INTO settlement_evidence (
+                    settlement_id, aggregate_trade_id, source, target_ts_ms,
+                    actual_ts_ms, price, lag_ms, timely, evidence_json
+                 ) VALUES (?1, ?2, 'AggTradeLast', ?3, ?4, 65020.0, ?5, ?6, ?7)",
+                params![
+                    settlement_id,
+                    rowid,
+                    TARGET_MS,
+                    TARGET_MS + lag_ms,
+                    lag_ms,
+                    timely,
+                    evidence.to_string()
+                ],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO settlement_results (
+                    settlement_id, result_version, result_json, created_at_ms,
+                    acknowledged_at_ms
+                 ) VALUES (?1, 'ten_minute_pricing_result.v1', '{}', ?2, ?2)",
+                params![settlement_id, TARGET_MS + lag_ms],
+            )
+            .unwrap();
+    }
+    rowid
+}
+
 #[test]
 fn core_contract_admits_valid_row_and_scrubs_future_path_fields() {
     let row = admit_m0_core_row(task(), Some(evidence()), Some(result()), &config())
@@ -150,4 +281,141 @@ fn core_contract_rejection_reasons_have_stable_serialization() {
     for (reason, expected) in cases {
         assert_eq!(serde_json::to_string(&reason).unwrap(), expected);
     }
+}
+
+#[test]
+fn sqlite_snapshot_filters_invalid_rows_and_deduplicates_events() {
+    let fixture = FixtureDir::new("sqlite-filter");
+    let path = create_settlement_database(&fixture);
+    let connection = Connection::open(&path).unwrap();
+    insert_sqlite_task(
+        &connection,
+        "valid",
+        "valid-event",
+        1_000,
+        "acknowledged",
+        Some(200),
+        true,
+    );
+    insert_sqlite_task(
+        &connection,
+        "late",
+        "late-event",
+        2_000,
+        "acknowledged",
+        Some(5_001),
+        false,
+    );
+    insert_sqlite_task(
+        &connection,
+        "unsettled",
+        "unsettled-event",
+        3_000,
+        "armed",
+        None,
+        false,
+    );
+    insert_sqlite_task(
+        &connection,
+        "m3",
+        "m3-event",
+        180_000,
+        "acknowledged",
+        Some(200),
+        true,
+    );
+    insert_sqlite_task(
+        &connection,
+        "capture",
+        "capture-event",
+        10_001,
+        "acknowledged",
+        Some(200),
+        true,
+    );
+    insert_sqlite_task(
+        &connection,
+        "duplicate-a",
+        "duplicate-event",
+        500,
+        "acknowledged",
+        Some(200),
+        true,
+    );
+    let expected_high_water = insert_sqlite_task(
+        &connection,
+        "duplicate-b",
+        "duplicate-event",
+        1_500,
+        "acknowledged",
+        Some(200),
+        true,
+    );
+    drop(connection);
+
+    let snapshot = load_core_sqlite_snapshot(&path, TARGET_MS + 10_000, &config())
+        .expect("stable SQLite M0 snapshot");
+
+    assert_eq!(snapshot.accepted.len(), 2);
+    assert_eq!(snapshot.high_water.task_rowid, expected_high_water);
+    assert_eq!(
+        snapshot.count_rejection(M0RejectionReasonV1::LateSettlement),
+        1
+    );
+    assert_eq!(snapshot.count_rejection(M0RejectionReasonV1::Unsettled), 1);
+    assert_eq!(snapshot.count_rejection(M0RejectionReasonV1::NonM0), 1);
+    assert_eq!(
+        snapshot.count_rejection(M0RejectionReasonV1::CaptureDelay),
+        1
+    );
+    assert_eq!(
+        snapshot.count_rejection(M0RejectionReasonV1::DuplicateEvent),
+        1
+    );
+    assert_eq!(
+        snapshot
+            .accepted
+            .iter()
+            .find(|row| row.event_cluster_id == "duplicate-event")
+            .unwrap()
+            .sample_id,
+        "duplicate-a"
+    );
+}
+
+#[test]
+fn sqlite_snapshot_excludes_rows_appended_after_reader_opens() {
+    let fixture = FixtureDir::new("sqlite-stable");
+    let path = create_settlement_database(&fixture);
+    let connection = Connection::open(&path).unwrap();
+    let first_rowid = insert_sqlite_task(
+        &connection,
+        "before-open",
+        "before-open-event",
+        1_000,
+        "acknowledged",
+        Some(200),
+        true,
+    );
+    drop(connection);
+
+    let mut reader = M0SqliteSnapshotReader::open(&path, TARGET_MS + 10_000, config())
+        .expect("open frozen reader");
+    let writer = Connection::open(&path).unwrap();
+    insert_sqlite_task(
+        &writer,
+        "after-open",
+        "after-open-event",
+        2_000,
+        "acknowledged",
+        Some(200),
+        true,
+    );
+    drop(writer);
+
+    let snapshot = reader.load().expect("read frozen cohort");
+
+    assert_eq!(snapshot.high_water.task_rowid, first_rowid);
+    assert_eq!(snapshot.accepted.len(), 1);
+    assert_eq!(snapshot.accepted[0].sample_id, "before-open");
 }

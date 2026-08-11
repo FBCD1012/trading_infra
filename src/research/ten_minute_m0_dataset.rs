@@ -1,4 +1,7 @@
-use anyhow::ensure;
+use std::{collections::BTreeSet, path::Path, time::Duration};
+
+use anyhow::{Context, ensure};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::alpha::TenMinutePricingContextV1;
@@ -136,6 +139,314 @@ pub struct M0CoreRowV1 {
     pub feature_version: String,
     pub protocol_hash: String,
     pub feature_context: TenMinutePricingContextV1,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct M0SqliteHighWaterV1 {
+    pub task_rowid: i64,
+    pub evidence_rowid: i64,
+    pub result_rowid: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M0CoreSqliteSnapshotV1 {
+    pub cutoff_ms: i64,
+    pub high_water: M0SqliteHighWaterV1,
+    pub accepted: Vec<M0CoreRowV1>,
+    pub rejected: Vec<M0RejectedRowV1>,
+}
+
+impl M0CoreSqliteSnapshotV1 {
+    pub fn count_rejection(&self, reason: M0RejectionReasonV1) -> usize {
+        self.rejected
+            .iter()
+            .filter(|row| row.reason == reason)
+            .count()
+    }
+}
+
+pub struct M0SqliteSnapshotReader {
+    connection: Connection,
+    cutoff_ms: i64,
+    high_water: M0SqliteHighWaterV1,
+    config: M0CoreAdmissionConfigV1,
+    finished: bool,
+}
+
+impl M0SqliteSnapshotReader {
+    pub fn open(
+        path: &Path,
+        cutoff_ms: i64,
+        config: M0CoreAdmissionConfigV1,
+    ) -> anyhow::Result<Self> {
+        ensure!(cutoff_ms >= 0, "M0 SQLite cutoff must be non-negative");
+        config.validate()?;
+        let connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .with_context(|| format!("failed to open M0 settlement SQLite {}", path.display()))?;
+        connection.busy_timeout(Duration::from_secs(30))?;
+        validate_sqlite_schema(&connection)?;
+        connection.execute_batch("BEGIN DEFERRED TRANSACTION")?;
+        let high_water = M0SqliteHighWaterV1 {
+            task_rowid: high_water_before(&connection, "settlement_tasks", cutoff_ms)?,
+            evidence_rowid: high_water(&connection, "settlement_evidence")?,
+            result_rowid: high_water_before(&connection, "settlement_results", cutoff_ms)?,
+        };
+        Ok(Self {
+            connection,
+            cutoff_ms,
+            high_water,
+            config,
+            finished: false,
+        })
+    }
+
+    pub fn load(&mut self) -> anyhow::Result<M0CoreSqliteSnapshotV1> {
+        ensure!(
+            !self.finished,
+            "M0 SQLite snapshot reader is already closed"
+        );
+        let result = self.load_inner();
+        self.finished = true;
+        let rollback = self.connection.execute_batch("ROLLBACK");
+        match (result, rollback) {
+            (Ok(snapshot), Ok(())) => Ok(snapshot),
+            (Err(error), _) => Err(error),
+            (Ok(_), Err(error)) => Err(error).context("failed to close M0 SQLite snapshot"),
+        }
+    }
+
+    fn load_inner(&self) -> anyhow::Result<M0CoreSqliteSnapshotV1> {
+        let mut statement = self.connection.prepare(
+            "SELECT
+                t.settlement_id, t.state, t.adapter_version, t.payload_version,
+                t.target_ts_ms, t.price_protocol, t.payload_json,
+                e.source, e.target_ts_ms, e.actual_ts_ms, e.price, e.lag_ms, e.timely,
+                r.result_version
+             FROM settlement_tasks t
+             LEFT JOIN settlement_evidence e
+               ON e.settlement_id = t.settlement_id AND e.rowid <= ?2
+             LEFT JOIN settlement_results r
+               ON r.settlement_id = t.settlement_id
+              AND r.rowid <= ?3 AND r.created_at_ms <= ?4
+             WHERE t.rowid <= ?1
+               AND t.created_at_ms <= ?4
+               AND t.settlement_id GLOB 'ten_minute_pricing:*'",
+        )?;
+        let rows = statement.query_map(
+            params![
+                self.high_water.task_rowid,
+                self.high_water.evidence_rowid,
+                self.high_water.result_rowid,
+                self.cutoff_ms
+            ],
+            |row| {
+                Ok(SqliteM0JoinedRow {
+                    settlement_id: row.get(0)?,
+                    state: row.get(1)?,
+                    adapter_version: row.get(2)?,
+                    payload_version: row.get(3)?,
+                    target_ts_ms: row.get(4)?,
+                    price_protocol: row.get(5)?,
+                    payload_json: row.get(6)?,
+                    evidence: row
+                        .get::<_, Option<String>>(7)?
+                        .map(|source| -> rusqlite::Result<M0CoreEvidenceV1> {
+                            Ok(M0CoreEvidenceV1 {
+                                source,
+                                target_ts_ms: required_joined(row.get(8)?)?,
+                                actual_ts_ms: required_joined(row.get(9)?)?,
+                                price: required_joined(row.get(10)?)?,
+                                lag_ms: required_joined(row.get(11)?)?,
+                                timely: required_joined::<i64>(row.get(12)?)? != 0,
+                            })
+                        })
+                        .transpose()?,
+                    result: row
+                        .get::<_, Option<String>>(13)?
+                        .map(|result_version| M0CoreResultIdentityV1 { result_version }),
+                })
+            },
+        )?;
+
+        let mut admitted = Vec::new();
+        let mut rejected = Vec::new();
+        for row in rows {
+            let row = row?;
+            let task = match row.decode_task() {
+                Ok(task) => task,
+                Err(error) => {
+                    rejected.push(M0RejectedRowV1 {
+                        settlement_id: row.settlement_id,
+                        event_cluster_id: None,
+                        reason: M0RejectionReasonV1::ContextMismatch,
+                        detail: format!("invalid ten-minute payload: {error:#}"),
+                    });
+                    continue;
+                }
+            };
+            match admit_m0_core_row(task, row.evidence, row.result, &self.config) {
+                Ok(core) => admitted.push(core),
+                Err(rejection) => rejected.push(rejection),
+            }
+        }
+        admitted.sort_by(|left, right| {
+            left.target_ms
+                .cmp(&right.target_ms)
+                .then_with(|| left.event_cluster_id.cmp(&right.event_cluster_id))
+                .then_with(|| left.sample_time_ms.cmp(&right.sample_time_ms))
+                .then_with(|| left.sample_id.cmp(&right.sample_id))
+        });
+        let mut seen_events = BTreeSet::new();
+        admitted.retain(|row| {
+            if seen_events.insert(row.event_cluster_id.clone()) {
+                true
+            } else {
+                rejected.push(M0RejectedRowV1 {
+                    settlement_id: row.settlement_id.clone(),
+                    event_cluster_id: Some(row.event_cluster_id.clone()),
+                    reason: M0RejectionReasonV1::DuplicateEvent,
+                    detail: "duplicate eligible M0 event".to_string(),
+                });
+                false
+            }
+        });
+        rejected.sort_by(|left, right| {
+            left.settlement_id
+                .cmp(&right.settlement_id)
+                .then_with(|| left.reason.cmp(&right.reason))
+        });
+
+        Ok(M0CoreSqliteSnapshotV1 {
+            cutoff_ms: self.cutoff_ms,
+            high_water: self.high_water,
+            accepted: admitted,
+            rejected,
+        })
+    }
+}
+
+impl Drop for M0SqliteSnapshotReader {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = self.connection.execute_batch("ROLLBACK");
+        }
+    }
+}
+
+pub fn load_core_sqlite_snapshot(
+    path: &Path,
+    cutoff_ms: i64,
+    config: &M0CoreAdmissionConfigV1,
+) -> anyhow::Result<M0CoreSqliteSnapshotV1> {
+    M0SqliteSnapshotReader::open(path, cutoff_ms, config.clone())?.load()
+}
+
+#[derive(Debug)]
+struct SqliteM0JoinedRow {
+    settlement_id: String,
+    state: String,
+    adapter_version: String,
+    payload_version: String,
+    target_ts_ms: i64,
+    price_protocol: String,
+    payload_json: String,
+    evidence: Option<M0CoreEvidenceV1>,
+    result: Option<M0CoreResultIdentityV1>,
+}
+
+impl SqliteM0JoinedRow {
+    fn decode_task(&self) -> anyhow::Result<M0CoreTaskV1> {
+        let payload: SqliteTenMinutePayloadV1 = serde_json::from_str(&self.payload_json)?;
+        Ok(M0CoreTaskV1 {
+            settlement_id: self.settlement_id.clone(),
+            state: self.state.clone(),
+            adapter_version: self.adapter_version.clone(),
+            payload_version: self.payload_version.clone(),
+            target_ts_ms: self.target_ts_ms,
+            price_protocol: self.price_protocol.clone(),
+            payload: M0CorePayloadV1 {
+                feature_version: payload.feature_version,
+                protocol_hash: payload.protocol_hash,
+                sample_id: payload.sample_id,
+                event_cluster_id: payload.event_cluster_id,
+                sample_time_ms: payload.sample_time_ms,
+                target_settlement_ms: payload.target_settlement_ms,
+                entry_price: payload.entry_price,
+                strike_price: payload.strike_price,
+                raw_structural_up_probability: payload
+                    .estimate
+                    .raw_structural_up_probability
+                    .unwrap_or(f64::NAN),
+                context: payload.context,
+            },
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct SqliteTenMinutePayloadV1 {
+    #[serde(default)]
+    feature_version: String,
+    #[serde(default)]
+    protocol_hash: String,
+    sample_id: String,
+    event_cluster_id: String,
+    sample_time_ms: i64,
+    target_settlement_ms: i64,
+    entry_price: f64,
+    strike_price: f64,
+    context: TenMinutePricingContextV1,
+    estimate: SqliteTenMinuteEstimateV1,
+}
+
+#[derive(Debug, Deserialize)]
+struct SqliteTenMinuteEstimateV1 {
+    raw_structural_up_probability: Option<f64>,
+}
+
+fn validate_sqlite_schema(connection: &Connection) -> anyhow::Result<()> {
+    for table in [
+        "settlement_tasks",
+        "settlement_evidence",
+        "settlement_results",
+    ] {
+        let present = connection
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",
+                [table],
+                |_| Ok(()),
+            )
+            .optional()?;
+        ensure!(present.is_some(), "M0 SQLite is missing table {table}");
+    }
+    Ok(())
+}
+
+fn high_water(connection: &Connection, table: &str) -> anyhow::Result<i64> {
+    let sql = format!("SELECT COALESCE(MAX(rowid), 0) FROM {table}");
+    connection
+        .query_row(&sql, [], |row| row.get(0))
+        .map_err(Into::into)
+}
+
+fn high_water_before(connection: &Connection, table: &str, cutoff_ms: i64) -> anyhow::Result<i64> {
+    let sql = format!("SELECT COALESCE(MAX(rowid), 0) FROM {table} WHERE created_at_ms <= ?1");
+    connection
+        .query_row(&sql, [cutoff_ms], |row| row.get(0))
+        .map_err(Into::into)
+}
+
+fn required_joined<T>(value: Option<T>) -> rusqlite::Result<T> {
+    value.ok_or_else(|| {
+        rusqlite::Error::InvalidColumnType(
+            0,
+            "joined settlement field".to_string(),
+            rusqlite::types::Type::Null,
+        )
+    })
 }
 
 pub fn admit_m0_core_row(
