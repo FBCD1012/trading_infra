@@ -291,6 +291,91 @@ run then finalized a 61-row hourly partition with continuous one-second order,
 matching compressed and uncompressed hashes, and no temporary files. Crash or
 restart recovery remains covered by the staging-resume regression test.
 
+## Lead5m Strict Future-OOS Signal Validation
+
+This validator asks one narrow question: whether the raw M0 active-leg quote
+contains stable information about the exact fixed ten-minute outcome. It does
+not fit a calibrated probability model, choose a direction, register a
+strategy, or enable execution. Even `Lead5m排序信号通过` validates only this
+signal channel. A later calibration protocol would require a newly frozen
+training cohort and another strictly later OOS cohort.
+
+Build the release binary once. The watcher refuses to build automatically:
+
+```bash
+cd /Users/dongqing/trading_system
+cargo build --release
+```
+
+Before creating the real boundary, prove the workflow in a temporary output
+directory. Set `FREEZE_AT_MS` immediately before `init`; initialization never
+backfills the gap between the historical artifact cutoff and this clock:
+
+```bash
+DRY_RUN_DIR="$(mktemp -d /private/tmp/lead5m-oos-dryrun.XXXXXX)"
+FREEZE_AT_MS="$(($(date +%s) * 1000))"
+
+target/release/trading_system ten-minute-m0-lead5m-oos init \
+  --reference-dataset-dir /Users/dongqing/trading_system/artifacts/ten_minute_m0/lead5m/lead5m_real_20260812_v2 \
+  --poly-markouts /Users/dongqing/trading_system/logs/poly_two_leg_markouts_v4.csv \
+  --output-dir "$DRY_RUN_DIR" \
+  --freeze-at-ms "$FREEZE_AT_MS" \
+  --max-spread 0.10
+
+target/release/trading_system ten-minute-m0-lead5m-oos update \
+  --poly-markouts /Users/dongqing/trading_system/logs/poly_two_leg_markouts_v4.csv \
+  --output-dir "$DRY_RUN_DIR"
+
+target/release/trading_system ten-minute-m0-lead5m-oos status \
+  --output-dir "$DRY_RUN_DIR"
+```
+
+The temporary update must admit zero historical events. A nonzero event count
+is valid only when a genuinely post-freeze M0 observation has also reached its
+T+600 aggregate-trade settlement during the test. Inspect the frozen clock,
+identity hash, rejection counters, and absence of any model JSON before
+creating the real state.
+
+Create the real state exactly once. Omit `--freeze-at-ms` so the command freezes
+the current UTC millisecond internally:
+
+```bash
+target/release/trading_system ten-minute-m0-lead5m-oos init \
+  --reference-dataset-dir /Users/dongqing/trading_system/artifacts/ten_minute_m0/lead5m/lead5m_real_20260812_v2 \
+  --poly-markouts /Users/dongqing/trading_system/logs/poly_two_leg_markouts_v4.csv \
+  --output-dir /Users/dongqing/trading_system/logs/lead5m_future_oos_v1 \
+  --max-spread 0.10
+```
+
+Never delete or reinitialize that directory to improve results. An identity
+change requires a new versioned output directory. Start the thin watcher only
+after inspecting the one-time initialization output:
+
+```bash
+bash /Users/dongqing/trading_system/scripts/start_lead5m_future_oos.sh \
+  --poly-markouts /Users/dongqing/trading_system/logs/poly_two_leg_markouts_v4.csv \
+  --output-dir /Users/dongqing/trading_system/logs/lead5m_future_oos_v1
+```
+
+Press Ctrl-C to stop. The watcher runs one update followed by one read-only
+status operation, sleeps interruptibly, and forwards termination to its current
+child. It reuses the existing markout stream and starts no market collector.
+
+Artifacts inside the output directory:
+
+- `lead5m_future_oos_events_v1.csv`: append-only admitted future events;
+- `lead5m_future_oos_state_v1.json`: frozen identity, consumed IDs, and audit;
+- `lead5m_future_oos_report_v1.json`: replaceable metrics and exact blockers;
+- `lead5m_future_oos_state_v1.lock`: advisory single-writer lock file.
+
+State meanings:
+
+- `等待未来样本`: no eligible post-freeze settlement exists;
+- `Lead5m信号验证中`: future samples or coverage are incomplete;
+- `Lead5m排序信号通过`: every frozen ranking, score, calibration, slice, and
+  block-bootstrap gate passed; no calibrated model exists;
+- `Lead5m信号失效`: coverage completed and at least one quality gate failed.
+
 ## Archive And Retrain
 
 Source samples are append-only and must not be deleted. Before intentionally

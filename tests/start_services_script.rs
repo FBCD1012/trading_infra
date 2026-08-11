@@ -8,6 +8,109 @@ use std::{
 };
 
 #[test]
+fn lead5m_future_oos_launcher_reuses_existing_poly_markouts_and_release_binary() {
+    let script = Path::new("scripts/start_lead5m_future_oos.sh");
+    let syntax = Command::new("bash")
+        .args(["-n", script.to_str().unwrap()])
+        .output()
+        .expect("check Lead5m launcher syntax");
+    assert!(
+        syntax.status.success(),
+        "{}",
+        String::from_utf8_lossy(&syntax.stderr)
+    );
+
+    let root = std::env::temp_dir().join(format!(
+        "lead5m-launcher-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let poly = root.join("poly.csv");
+    let output_dir = root.join("future");
+    fs::write(&poly, "header\n").unwrap();
+
+    let missing = Command::new("bash")
+        .arg(script)
+        .args([
+            "--binary",
+            root.join("missing-binary").to_str().unwrap(),
+            "--poly-markouts",
+            poly.to_str().unwrap(),
+            "--output-dir",
+            output_dir.to_str().unwrap(),
+            "--once",
+        ])
+        .output()
+        .expect("missing release binary check");
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("release binary"));
+
+    let calls = root.join("calls.log");
+    let fake_binary = root.join("trading_system");
+    fs::write(
+        &fake_binary,
+        format!(
+            "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> '{}'\n",
+            calls.display()
+        ),
+    )
+    .unwrap();
+    let mut permissions = fs::metadata(&fake_binary).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&fake_binary, permissions).unwrap();
+
+    let run = Command::new("bash")
+        .arg(script)
+        .args([
+            "--binary",
+            fake_binary.to_str().unwrap(),
+            "--poly-markouts",
+            poly.to_str().unwrap(),
+            "--output-dir",
+            output_dir.to_str().unwrap(),
+            "--interval-sec",
+            "1",
+            "--once",
+        ])
+        .output()
+        .expect("one-shot Lead5m launcher");
+    assert!(
+        run.status.success(),
+        "stdout={}\nstderr={}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let calls = fs::read_to_string(calls).unwrap();
+    let calls = calls.lines().collect::<Vec<_>>();
+    assert_eq!(calls.len(), 2, "update and one read-only status only");
+    assert!(calls[0].contains("ten-minute-m0-lead5m-oos update"));
+    assert!(calls[0].contains(poly.to_str().unwrap()));
+    assert!(calls[0].contains(output_dir.to_str().unwrap()));
+    assert!(calls[1].contains("ten-minute-m0-lead5m-oos status"));
+    assert!(!calls.iter().any(|call| call.contains(" init")));
+
+    let source = fs::read_to_string(script).unwrap();
+    for required in [
+        "CHILD_PID",
+        "trap",
+        "kill \"$CHILD_PID\"",
+        "interruptible_sleep",
+        "wait \"$CHILD_PID\"",
+        "target/release/trading_system",
+    ] {
+        assert!(source.contains(required), "missing launcher contract: {required}");
+    }
+    for forbidden in ["cargo ", "liquidity-serve", "crowd-entry-forecast", " paper", " live"] {
+        assert!(
+            !source.to_lowercase().contains(forbidden),
+            "launcher contains forbidden behavior: {forbidden}"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn alpha_research_watcher_reports_csv_state_only_when_it_changes() {
     let output = Command::new("bash")
         .args([
