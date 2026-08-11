@@ -1,6 +1,6 @@
 use super::{
-    AlphaRuleStage, Config, PolymarketAssetConfig, PolymarketSignalDirection, SettlementLane,
-    SettlementLaneMode,
+    AlphaRuleStage, Config, MicrostructureSampleConfig, PolymarketAssetConfig,
+    PolymarketSignalDirection, SettlementLane, SettlementLaneMode,
 };
 
 #[test]
@@ -83,6 +83,37 @@ fn semantic_validation_rejects_zero_settlement_cleanup_batch() {
         .validate()
         .expect_err("zero settlement cleanup batch must fail closed");
     assert!(error.to_string().contains("cleanup_batch_size"));
+}
+
+#[test]
+fn semantic_validation_rejects_zero_compact_depth_retention() {
+    let mut config = Config::default();
+    config.microstructure_samples.depth_compact_retention_days = 0;
+
+    let error = config
+        .validate()
+        .expect_err("zero compact-depth retention must fail closed");
+    assert!(error.to_string().contains("depth_compact_retention_days"));
+}
+
+#[test]
+fn compact_depth_archive_overrides_are_independent_from_raw_tape_rotation() {
+    let config: MicrostructureSampleConfig = serde_yaml::from_str(
+        r#"
+depth_compact_archive_enabled: false
+depth_compact_archive_root: custom/compact-depth
+depth_compact_retention_days: 14
+depth_delta_tape_max_bytes: 123456
+depth_delta_tape_max_archives: 9
+"#,
+    )
+    .expect("compact depth overrides should deserialize");
+
+    assert!(!config.depth_compact_archive_enabled);
+    assert_eq!(config.depth_compact_archive_root, "custom/compact-depth");
+    assert_eq!(config.depth_compact_retention_days, 14);
+    assert_eq!(config.depth_delta_tape_max_bytes, 123_456);
+    assert_eq!(config.depth_delta_tape_max_archives, 9);
 }
 
 #[test]
@@ -1011,6 +1042,23 @@ fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
             .depth_delta_tape_max_archives,
         4
     );
+    assert!(
+        default_config
+            .microstructure_samples
+            .depth_compact_archive_enabled
+    );
+    assert_eq!(
+        default_config
+            .microstructure_samples
+            .depth_compact_archive_root,
+        "artifacts/research_streams/depth_compact_v1"
+    );
+    assert_eq!(
+        default_config
+            .microstructure_samples
+            .depth_compact_retention_days,
+        7
+    );
     assert_eq!(
         default_config.microstructure_samples.markout_horizons_secs,
         vec![30, 60, 180, 300, 600]
@@ -1073,6 +1121,23 @@ fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
             .microstructure_samples
             .depth_delta_tape_max_archives,
         4
+    );
+    assert!(
+        sample_config
+            .microstructure_samples
+            .depth_compact_archive_enabled
+    );
+    assert_eq!(
+        sample_config
+            .microstructure_samples
+            .depth_compact_archive_root,
+        "artifacts/research_streams/depth_compact_v1"
+    );
+    assert_eq!(
+        sample_config
+            .microstructure_samples
+            .depth_compact_retention_days,
+        7
     );
     assert_eq!(
         sample_config.microstructure_samples.markout_horizons_secs,

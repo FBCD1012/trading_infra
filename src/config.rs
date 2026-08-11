@@ -180,6 +180,20 @@ impl Config {
             "storage limits must be positive"
         );
         ensure!(
+            self.microstructure_samples.depth_compact_retention_days > 0,
+            "microstructure_samples.depth_compact_retention_days must be positive"
+        );
+        if self.microstructure_samples.depth_compact_archive_enabled {
+            ensure!(
+                !self
+                    .microstructure_samples
+                    .depth_compact_archive_root
+                    .trim()
+                    .is_empty(),
+                "microstructure_samples.depth_compact_archive_root is empty"
+            );
+        }
+        ensure!(
             !self.settlement.database_path.trim().is_empty(),
             "settlement.database_path is empty"
         );

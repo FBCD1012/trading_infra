@@ -224,6 +224,10 @@ microstructure_samples:
   depth_behavior_window_secs: [1, 5, 30, 60]
   depth_delta_tape_max_bytes: 268435456
   depth_delta_tape_max_archives: 4
+  # Research-only one-second UTC-hour archive. Raw depth tape rotation is unchanged.
+  depth_compact_archive_enabled: true
+  depth_compact_archive_root: artifacts/research_streams/depth_compact_v1
+  depth_compact_retention_days: 7
   markout_horizons_secs: [30, 60, 180, 300, 600]
   max_markout_lag_ms: 5000
   pending_checkpoint_interval_secs: 30

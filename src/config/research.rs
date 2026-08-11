@@ -204,6 +204,12 @@ pub struct MicrostructureSampleConfig {
     pub depth_delta_tape_max_bytes: u64,
     #[serde(default = "default_depth_delta_tape_max_archives")]
     pub depth_delta_tape_max_archives: usize,
+    #[serde(default = "default_depth_compact_archive_enabled")]
+    pub depth_compact_archive_enabled: bool,
+    #[serde(default = "default_depth_compact_archive_root")]
+    pub depth_compact_archive_root: String,
+    #[serde(default = "default_depth_compact_retention_days")]
+    pub depth_compact_retention_days: u32,
     #[serde(default = "default_microstructure_markout_horizons_secs")]
     pub markout_horizons_secs: Vec<u64>,
     #[serde(default = "default_max_markout_lag_ms")]
@@ -223,6 +229,9 @@ impl Default for MicrostructureSampleConfig {
             depth_behavior_window_secs: default_depth_behavior_window_secs(),
             depth_delta_tape_max_bytes: default_depth_delta_tape_max_bytes(),
             depth_delta_tape_max_archives: default_depth_delta_tape_max_archives(),
+            depth_compact_archive_enabled: default_depth_compact_archive_enabled(),
+            depth_compact_archive_root: default_depth_compact_archive_root(),
+            depth_compact_retention_days: default_depth_compact_retention_days(),
             markout_horizons_secs: default_microstructure_markout_horizons_secs(),
             max_markout_lag_ms: default_max_markout_lag_ms(),
             pending_checkpoint_interval_secs: default_pending_markout_checkpoint_interval_secs(),
@@ -1053,6 +1062,18 @@ fn default_depth_delta_tape_max_bytes() -> u64 {
 
 fn default_depth_delta_tape_max_archives() -> usize {
     default_storage_max_archives()
+}
+
+fn default_depth_compact_archive_enabled() -> bool {
+    true
+}
+
+fn default_depth_compact_archive_root() -> String {
+    "artifacts/research_streams/depth_compact_v1".into()
+}
+
+fn default_depth_compact_retention_days() -> u32 {
+    7
 }
 
 fn default_microstructure_markout_horizons_secs() -> Vec<u64> {
