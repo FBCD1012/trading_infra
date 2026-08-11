@@ -38,6 +38,25 @@ target/release/trading_system ten-minute-m0-train \
   --dataset-dir /Users/dongqing/trading_system/artifacts/research_runs/<dataset-id>
 ```
 
+Optional Lead5m challenger training uses the same canonical core dataset and a
+separately verified Lead5m enrichment dataset. It never replaces the exact
+ten-minute Poly model:
+
+```bash
+target/release/trading_system ten-minute-m0-train \
+  --config /Users/dongqing/trading_system/config.yaml \
+  --dataset-dir /Users/dongqing/trading_system/artifacts/research_runs/<core-dataset-id> \
+  --lead5m-dataset-dir /Users/dongqing/trading_system/artifacts/ten_minute_m0/lead5m/<lead5m-dataset-id> \
+  --lead5m-model /private/tmp/lead5m-dryrun/model.json \
+  --lead5m-audit /private/tmp/lead5m-dryrun/audit.json
+```
+
+The command prints the canonical dataset hashes, paired train/selection/
+historical-holdout counts, Brier and Log Loss for every benchmark, calibration
+evidence, and every rejection blocker. A rejected run writes the audit but
+does not create or replace the Lead5m model. A passing artifact is still
+`研究模型，未接入 Paper/Live`.
+
 Monitor:
 
 ```bash

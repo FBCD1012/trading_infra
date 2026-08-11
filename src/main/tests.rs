@@ -723,6 +723,7 @@ fn ten_minute_m0_train_accepts_reproducible_artifact_overrides() {
             internal_model: Some(internal_model),
             poly_model: Some(poly_model),
             validation_state: Some(validation_state),
+            ..
         } if config == "research.yaml"
             && path == PathBuf::from("logs/ten_minute_pricing_markouts_v4.csv")
             && internal_model == PathBuf::from("artifacts/m0-internal.json")
@@ -865,6 +866,54 @@ fn parse_ten_minute_m0_build_lead5m_dataset() {
             && output_dir == PathBuf::from("artifacts/ten_minute_m0/lead5m")
             && dataset_id == "lead5m-fixture"
     ));
+}
+
+#[test]
+fn parse_ten_minute_m0_train_with_lead5m_research_artifacts() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m0-train",
+        "--config",
+        "config.yaml",
+        "--dataset-dir",
+        "artifacts/ten_minute_m0/core-v1",
+        "--lead5m-dataset-dir",
+        "artifacts/ten_minute_m0/lead5m/lead-v1",
+        "--lead5m-model",
+        "artifacts/models/lead5m.json",
+        "--lead5m-audit",
+        "artifacts/models/lead5m-audit.json",
+    ])
+    .expect("Lead5m research training options");
+
+    assert!(matches!(
+        cli.command,
+        Command::TenMinuteM0Train {
+            dataset_dir: Some(dataset_dir),
+            lead5m_dataset_dir: Some(lead5m_dataset_dir),
+            lead5m_model: Some(lead5m_model),
+            lead5m_audit: Some(lead5m_audit),
+            ..
+        } if dataset_dir == PathBuf::from("artifacts/ten_minute_m0/core-v1")
+            && lead5m_dataset_dir == PathBuf::from("artifacts/ten_minute_m0/lead5m/lead-v1")
+            && lead5m_model == PathBuf::from("artifacts/models/lead5m.json")
+            && lead5m_audit == PathBuf::from("artifacts/models/lead5m-audit.json")
+    ));
+}
+
+#[test]
+fn lead5m_training_cli_requires_the_complete_research_artifact_set() {
+    assert!(
+        Cli::try_parse_from([
+            "trading_system",
+            "ten-minute-m0-train",
+            "--dataset-dir",
+            "artifacts/ten_minute_m0/core-v1",
+            "--lead5m-dataset-dir",
+            "artifacts/ten_minute_m0/lead5m/lead-v1",
+        ])
+        .is_err()
+    );
 }
 
 #[test]

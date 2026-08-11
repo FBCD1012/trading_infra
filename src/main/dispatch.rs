@@ -832,6 +832,9 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             internal_model,
             poly_model,
             validation_state,
+            lead5m_dataset_dir,
+            lead5m_model,
+            lead5m_audit,
         } => {
             let config = load_required_config(&config)?;
             let m0 = &config.ten_minute_m0_probability;
@@ -847,6 +850,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 &input_protocol,
             );
             let canonical_dataset_training = dataset_dir.is_some();
+            let canonical_dataset_dir = dataset_dir.clone();
             let (rows, eligible_internal_features, input_status) = if let Some(dataset_dir) =
                 dataset_dir
             {
@@ -1004,6 +1008,21 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                     && !research_paths_refer_same_location(&poly_model, &validation_state)?,
                 "M0 Internal, Poly, and validation artifact paths must be different"
             );
+            if let (Some(lead_model), Some(lead_audit)) =
+                (lead5m_model.as_ref(), lead5m_audit.as_ref())
+            {
+                for existing in [&internal_model, &poly_model, &validation_state] {
+                    anyhow::ensure!(
+                        !research_paths_refer_same_location(lead_model, existing)?
+                            && !research_paths_refer_same_location(lead_audit, existing)?,
+                        "Lead5m artifacts must not overlap existing M0 artifacts"
+                    );
+                }
+                anyhow::ensure!(
+                    !research_paths_refer_same_location(lead_model, lead_audit)?,
+                    "Lead5m model and audit paths must be different"
+                );
+            }
 
             trading_system::alpha::validate_m0_model(selected_internal)?;
             if let Some(model) = &trained.poly_model {
@@ -1030,6 +1049,57 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 &validation,
                 &model_protocol_hash,
             )?;
+
+            if let (Some(lead_dataset), Some(lead_model), Some(lead_audit)) =
+                (lead5m_dataset_dir, lead5m_model, lead5m_audit)
+            {
+                let core_dataset = canonical_dataset_dir
+                    .as_deref()
+                    .context("Lead5m training requires --dataset-dir")?;
+                let lead = ten_minute_m0_lead5m::train_and_publish_lead5m(
+                    &lead_dataset,
+                    core_dataset,
+                    selected_internal,
+                    &lead_model,
+                    &lead_audit,
+                    &ten_minute_m0_lead5m::Lead5mTrainingConfigV1::default(),
+                )?;
+                println!(
+                    "[Lead5m训练] 数据集={} · 核心={} · core_sha256={} · 配对选择={} · 历史留出={}",
+                    lead.audit.dataset_id,
+                    lead.audit.core_dataset_id,
+                    lead.audit.core_csv_sha256,
+                    lead.audit.paired_selection_events,
+                    lead.audit.paired_historical_holdout_events,
+                );
+                for (name, metrics) in &lead.audit.selection_benchmarks {
+                    println!(
+                        "  - {name}: 样本={} · Brier={:.6} · LogLoss={:.6}",
+                        metrics.events, metrics.brier, metrics.log_loss,
+                    );
+                }
+                let selected = lead.audit.candidate_audits.iter().find(|candidate| {
+                    candidate.model_version.as_deref()
+                        == lead.audit.selected_model_version.as_deref()
+                });
+                println!(
+                    "[Lead5m校准] OOF={} · Platt斜率={}",
+                    selected.map_or(0, |candidate| candidate.oof_events),
+                    selected
+                        .and_then(|candidate| candidate.platt_slope)
+                        .map_or_else(|| "不可用".to_string(), |value| format!("{value:.6}")),
+                );
+                if lead.audit.promoted {
+                    println!("[Lead5m状态] 候选通过历史选择门禁 · 研究模型，未接入 Paper/Live");
+                    println!("Lead5m模型: {}", lead_model.display());
+                } else {
+                    println!(
+                        "[Lead5m状态] 候选拒绝 · {} · 未创建或替换模型 · 研究模型，未接入 Paper/Live",
+                        lead.audit.blockers.join(";")
+                    );
+                }
+                println!("Lead5m审计: {}", lead_audit.display());
+            }
 
             println!(
                 "[M0 Internal] {}={} · Brier={:.6} · LogLoss={:.6} · ECE={:.6}",

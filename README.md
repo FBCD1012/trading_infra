@@ -414,6 +414,14 @@ Poly 采集有 WebSocket 重连、REST 回退和定期重新发现。错误只�
 ./target/release/trading_system ten-minute-pricing-report --config config.yaml
 ./target/release/trading_system poly-two-leg-report --config config.yaml
 
+# 从不可变数据集训练 Internal，并可选训练独立 Lead5m 研究挑战模型
+./target/release/trading_system ten-minute-m0-train \
+  --config config.yaml \
+  --dataset-dir artifacts/research_runs/<core-dataset-id> \
+  --lead5m-dataset-dir artifacts/ten_minute_m0/lead5m/<lead5m-dataset-id> \
+  --lead5m-model artifacts/research_runs/lead5m-model.json \
+  --lead5m-audit artifacts/research_runs/lead5m-audit.json
+
 # 跨市场概率汇总
 ./target/release/trading_system cross-market-probability-report --config config.yaml
 

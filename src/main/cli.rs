@@ -102,6 +102,15 @@ pub(super) enum Command {
         poly_model: Option<PathBuf>,
         #[arg(long)]
         validation_state: Option<PathBuf>,
+        #[arg(
+            long,
+            requires_all = ["dataset_dir", "lead5m_model", "lead5m_audit"]
+        )]
+        lead5m_dataset_dir: Option<PathBuf>,
+        #[arg(long, requires = "lead5m_dataset_dir")]
+        lead5m_model: Option<PathBuf>,
+        #[arg(long, requires = "lead5m_dataset_dir")]
+        lead5m_audit: Option<PathBuf>,
     },
     TenMinuteM0BuildDataset {
         #[arg(long, default_value = "config.yaml")]
