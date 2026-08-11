@@ -772,6 +772,8 @@ fn parse_ten_minute_m0_build_dataset() {
         "logs/behavior.csv",
         "--depth-delta",
         "logs/depth.csv",
+        "--depth-compact-root",
+        "artifacts/research_streams/depth_compact_v1",
         "--output-dir",
         "artifacts/research_runs",
         "--dataset-id",
@@ -790,6 +792,7 @@ fn parse_ten_minute_m0_build_dataset() {
             microstructure_samples: Some(microstructure_samples),
             depth_behavior: Some(depth_behavior),
             depth_delta: Some(depth_delta),
+            depth_compact_root: Some(depth_compact_root),
             output_dir: Some(output_dir),
             dataset_id: Some(dataset_id),
             cutoff_ms: Some(1_800_000_000_000),
@@ -799,6 +802,7 @@ fn parse_ten_minute_m0_build_dataset() {
             && microstructure_samples == PathBuf::from("logs/states.csv")
             && depth_behavior == PathBuf::from("logs/behavior.csv")
             && depth_delta == PathBuf::from("logs/depth.csv")
+            && depth_compact_root == PathBuf::from("artifacts/research_streams/depth_compact_v1")
             && output_dir == PathBuf::from("artifacts/research_runs")
             && dataset_id == "m0-fixture"
     ));

@@ -16,6 +16,7 @@ use crate::alpha::TenMinutePricingContextV1;
 use crate::features::ten_minute_m0_probability::{
     M0FeatureValue, M0InternalFeature, build_m0_internal_input,
 };
+use crate::liquidity::depth_compact_archive::{DEPTH_COMPACT_SCHEMA_V1, DepthCompactSecondV1};
 
 const TEN_MINUTE_MS: i64 = 600_000;
 const ONE_MINUTE_MS: i64 = 60_000;
@@ -276,6 +277,8 @@ pub struct CausalWindowAggregateV1 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M0MicrostructureRowV1 {
     pub schema_version: String,
+    #[serde(default = "default_legacy_microstructure_source_protocol")]
+    pub source_protocol: String,
     pub event_cluster_id: String,
     pub sample_time_ms: i64,
     pub windows: BTreeMap<u32, CausalWindowAggregateV1>,
@@ -362,6 +365,8 @@ pub struct M0DatasetAuditArtifactV1 {
     pub accepted_core: usize,
     pub rejected_core: usize,
     pub enhanced_rows: usize,
+    #[serde(default)]
+    pub microstructure_source_protocols: BTreeSet<String>,
     pub feature_audit: M0FeatureAuditV1,
     pub reconciliation: M0ReconciliationV1,
 }
@@ -411,6 +416,14 @@ pub fn write_m0_dataset_artifacts(
             .cmp(&right.sample_time_ms)
             .then_with(|| left.event_cluster_id.cmp(&right.event_cluster_id))
     });
+    let microstructure_source_protocols = microstructure
+        .iter()
+        .map(|row| row.source_protocol.clone())
+        .collect::<BTreeSet<_>>();
+    ensure!(
+        microstructure_source_protocols.len() <= 1,
+        "M0 dataset cannot mix microstructure source protocols"
+    );
     fs::create_dir_all(output_parent).with_context(|| {
         format!(
             "failed to create M0 dataset parent {}",
@@ -439,6 +452,7 @@ pub fn write_m0_dataset_artifacts(
             accepted_core: input.core_snapshot.accepted.len(),
             rejected_core: input.core_snapshot.rejected.len(),
             enhanced_rows: microstructure.len(),
+            microstructure_source_protocols,
             feature_audit: input.feature_audit.clone(),
             reconciliation: input.reconciliation.clone(),
         };
@@ -536,6 +550,10 @@ pub fn load_verified_m0_dataset(path: &Path) -> anyhow::Result<M0VerifiedDataset
             && audit.enhanced_rows == manifest.microstructure_rows
             && audit.feature_audit.observations == (manifest.core_rows * 60 / 100).max(1),
         "M0 dataset audit counts do not match manifest"
+    );
+    ensure!(
+        audit.microstructure_source_protocols.len() <= 1,
+        "M0 dataset audit mixes microstructure source protocols"
     );
     ensure!(
         audit.reconciliation.conflicts.is_empty()
@@ -662,13 +680,14 @@ fn render_core_csv(rows: &[M0CoreRowV1]) -> anyhow::Result<Vec<u8>> {
 
 fn render_microstructure_csv(rows: &[M0MicrostructureRowV1]) -> anyhow::Result<Vec<u8>> {
     let mut output = String::from(
-        "schema_version,event_cluster_id,sample_time_ms,future_rows_excluded,windows_json\n",
+        "schema_version,source_protocol,event_cluster_id,sample_time_ms,future_rows_excluded,windows_json\n",
     );
     for row in rows {
         push_csv_row(
             &mut output,
             &[
                 row.schema_version.clone(),
+                row.source_protocol.clone(),
                 row.event_cluster_id.clone(),
                 row.sample_time_ms.to_string(),
                 row.future_rows_excluded.to_string(),
@@ -688,7 +707,7 @@ fn render_joined_csv(
         .map(|row| (row.event_cluster_id.as_str(), row))
         .collect::<BTreeMap<_, _>>();
     let mut output = String::from(
-        "schema_version,event_cluster_id,sample_time_ms,target_ms,actual_up,raw_structural_up_probability,microstructure_available,microstructure_windows_json\n",
+        "schema_version,event_cluster_id,sample_time_ms,target_ms,actual_up,raw_structural_up_probability,microstructure_available,microstructure_source_protocol,microstructure_windows_json\n",
     );
     for row in core {
         let micro = micro_by_event.get(row.event_cluster_id.as_str());
@@ -702,6 +721,9 @@ fn render_joined_csv(
                 row.actual_up.to_string(),
                 row.raw_structural_up_probability.to_string(),
                 micro.is_some().to_string(),
+                micro
+                    .map(|value| value.source_protocol.clone())
+                    .unwrap_or_default(),
                 micro
                     .map(|value| serde_json::to_string(&value.windows))
                     .transpose()?
@@ -994,11 +1016,128 @@ pub fn aggregate_causal_microstructure(
             .partition_point(|row| row.emitted_at_ms <= core.sample_time_ms);
     Ok(M0MicrostructureRowV1 {
         schema_version: "ten_minute_m0_microstructure.v1".to_string(),
+        source_protocol: default_legacy_microstructure_source_protocol(),
         event_cluster_id: core.event_cluster_id.clone(),
         sample_time_ms: core.sample_time_ms,
         windows,
         future_rows_excluded,
     })
+}
+
+pub fn aggregate_compact_causal_microstructure(
+    core: &M0CoreRowV1,
+    source: &[DepthCompactSecondV1],
+) -> anyhow::Result<M0MicrostructureRowV1> {
+    ensure!(
+        source
+            .windows(2)
+            .all(|rows| rows[0].bucket_start_ms < rows[1].bucket_start_ms),
+        "compact microstructure rows are not strictly chronological"
+    );
+    ensure!(
+        source.iter().all(|row| {
+            row.schema_version == DEPTH_COMPACT_SCHEMA_V1
+                && row.bucket_end_ms == row.bucket_start_ms.saturating_add(1_000)
+                && row.last_received_time_ms <= row.bucket_end_ms
+        }),
+        "compact microstructure source is invalid"
+    );
+    if let Some(first) = source.first() {
+        ensure!(
+            source.iter().all(|row| row.symbol == first.symbol),
+            "compact microstructure symbols are mixed"
+        );
+    }
+    let windows = [5_u32, 15, 30, 60, 120]
+        .into_iter()
+        .map(|lookback_secs| {
+            (
+                lookback_secs,
+                aggregate_compact_causal_window(core.sample_time_ms, lookback_secs, source),
+            )
+        })
+        .collect();
+    Ok(M0MicrostructureRowV1 {
+        schema_version: "ten_minute_m0_microstructure.depth_compact.v1".into(),
+        source_protocol: DEPTH_COMPACT_SCHEMA_V1.into(),
+        event_cluster_id: core.event_cluster_id.clone(),
+        sample_time_ms: core.sample_time_ms,
+        windows,
+        future_rows_excluded: source.len()
+            - source.partition_point(|row| row.bucket_end_ms <= core.sample_time_ms),
+    })
+}
+
+fn aggregate_compact_causal_window(
+    sample_time_ms: i64,
+    lookback_secs: u32,
+    source: &[DepthCompactSecondV1],
+) -> CausalWindowAggregateV1 {
+    let lower_ms = sample_time_ms.saturating_sub(i64::from(lookback_secs) * 1_000);
+    let mut aggregate = CausalWindowAggregateV1 {
+        lookback_secs,
+        ..Default::default()
+    };
+    let start = source.partition_point(|row| row.bucket_end_ms <= lower_ms);
+    let end = source.partition_point(|row| row.bucket_end_ms <= sample_time_ms);
+    for row in &source[start..end] {
+        observe_source_time(&mut aggregate, row.bucket_end_ms);
+        aggregate.depth_row_count = aggregate
+            .depth_row_count
+            .saturating_add(row.input_row_count);
+        aggregate.behavior_row_count = aggregate.behavior_row_count.saturating_add(1);
+        aggregate.state_row_count = aggregate.state_row_count.saturating_add(1);
+        aggregate.bid_add_qty += row.bid_add_qty;
+        aggregate.ask_add_qty += row.ask_add_qty;
+        aggregate.bid_cancel_qty += row.bid_cancel_qty;
+        aggregate.ask_cancel_qty += row.ask_cancel_qty;
+        aggregate.bid_execute_qty += row.bid_execute_qty;
+        aggregate.ask_execute_qty += row.ask_execute_qty;
+        aggregate.bid_pulling_count = aggregate
+            .bid_pulling_count
+            .saturating_add(row.bid_pulling_count);
+        aggregate.ask_pulling_count = aggregate
+            .ask_pulling_count
+            .saturating_add(row.ask_pulling_count);
+        aggregate.bid_refill_count = aggregate
+            .bid_refill_count
+            .saturating_add(row.bid_refill_count);
+        aggregate.ask_refill_count = aggregate
+            .ask_refill_count
+            .saturating_add(row.ask_refill_count);
+        aggregate.execute_count = aggregate
+            .execute_count
+            .saturating_add(row.rapid_execution_count);
+        aggregate.behavior_cancel_qty += row.bid_cancel_qty + row.ask_cancel_qty;
+        aggregate.behavior_add_qty += row.bid_add_qty + row.ask_add_qty;
+        aggregate.behavior_execute_qty += row.bid_execute_qty + row.ask_execute_qty;
+        aggregate.max_churn_score = aggregate.max_churn_score.max(row.max_churn_score);
+        aggregate.max_vacuum_score = aggregate.max_vacuum_score.max(row.max_vacuum_score);
+        aggregate.bid_add_then_cancel_qty += row.bid_add_then_cancel_qty;
+        aggregate.ask_add_then_cancel_qty += row.ask_add_then_cancel_qty;
+        aggregate.bid_cancel_then_refill_qty += row.bid_cancel_then_refill_qty;
+        aggregate.ask_cancel_then_refill_qty += row.ask_cancel_then_refill_qty;
+        aggregate.rapid_execution_count = aggregate
+            .rapid_execution_count
+            .saturating_add(row.rapid_execution_count);
+        aggregate.suspected_spoof_count = aggregate
+            .suspected_spoof_count
+            .saturating_add(row.suspected_spoof_count);
+    }
+    aggregate.cancel_execute_ratio = (aggregate.behavior_execute_qty > 0.0)
+        .then_some(aggregate.behavior_cancel_qty / aggregate.behavior_execute_qty);
+    let total_side_cancel = aggregate.bid_cancel_qty + aggregate.ask_cancel_qty;
+    aggregate.side_cancel_asymmetry = (total_side_cancel > 0.0)
+        .then_some((aggregate.bid_cancel_qty - aggregate.ask_cancel_qty) / total_side_cancel);
+    if let (Some(first), Some(last)) = (aggregate.first_source_ts_ms, aggregate.last_source_ts_ms) {
+        aggregate.covered_ms = last.saturating_sub(first);
+        aggregate.last_source_age_ms = Some(sample_time_ms.saturating_sub(last));
+    }
+    aggregate
+}
+
+fn default_legacy_microstructure_source_protocol() -> String {
+    "depth.v3+depth_behavior_windows.v3+microstructure.v3".into()
 }
 
 pub fn core_feature_observations(

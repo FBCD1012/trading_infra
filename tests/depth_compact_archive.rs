@@ -1,7 +1,8 @@
 use trading_system::liquidity::{
     depth_compact_archive::{
-        DepthCompactArchiveWriter, DepthCompactSecondV1, DepthSecondAccumulator,
-        final_partition_paths, load_and_verify_partition,
+        DepthCompactArchiveWriter, DepthCompactCoverageQualityV1, DepthCompactSecondV1,
+        DepthSecondAccumulator, final_partition_paths, load_and_verify_partition,
+        load_compact_depth_range,
     },
     microstructure::{DepthBehaviorWindowRow, DepthDeltaTapeRow, PriceBucketSide},
 };
@@ -416,5 +417,76 @@ fn publisher_retention_removes_only_old_verified_partitions() {
             .exists()
     );
     assert!(unrelated.exists());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn loader_combines_finalized_and_staging_rows_without_post_m0_leakage() {
+    let root = test_root("loader-range");
+    let first_hour = 1_800_000_000_000_i64.div_euclid(3_600_000) * 3_600_000;
+    let second_hour = first_hour + 3_600_000;
+    let mut writer = DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).expect("open writer");
+    for second in [3_598_000_i64, 3_599_000] {
+        writer
+            .append(compact_row(first_hour + second, second as f64))
+            .expect("append finalized hour");
+    }
+    for second in [0_i64, 1_000, 2_000] {
+        writer
+            .append(compact_row(second_hour + second, second as f64))
+            .expect("append staging hour");
+    }
+
+    let m0_ms = second_hour + 2_000;
+    let range = load_compact_depth_range(&root, "BTCUSDT", first_hour + 3_598_000, m0_ms)
+        .expect("causal range");
+    assert_eq!(range.rows.len(), 4);
+    assert!(range.rows.iter().all(|row| row.bucket_end_ms <= m0_ms));
+    assert!(
+        !range
+            .rows
+            .iter()
+            .any(|row| row.bucket_start_ms == second_hour + 2_000)
+    );
+    assert_eq!(range.coverage.requested_seconds, 4);
+    assert_eq!(range.coverage.observed_seconds, 4);
+    assert_eq!(range.coverage.missing_seconds, 0);
+    assert_eq!(
+        range.coverage.quality,
+        DepthCompactCoverageQualityV1::Complete
+    );
+    assert_eq!(range.coverage.finalized_partitions, 1);
+    assert_eq!(range.coverage.staging_partitions, 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn loader_deduplicates_identical_staging_and_rejects_corrupt_final_hash() {
+    let root = test_root("loader-dedup");
+    let hour = 1_800_000_000_000_i64.div_euclid(3_600_000) * 3_600_000;
+    let row = compact_row(hour + 1_000, 1.0);
+    let mut finalized = DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).expect("final writer");
+    finalized.append(row.clone()).expect("final append");
+    finalized.shutdown().expect("finalize");
+
+    let mut duplicate =
+        DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).expect("duplicate writer");
+    duplicate.append(row.clone()).expect("duplicate staging");
+    let range = load_compact_depth_range(&root, "BTCUSDT", hour + 1_000, hour + 2_000)
+        .expect("deduplicated range");
+    assert_eq!(range.rows, vec![row]);
+    assert_eq!(range.coverage.duplicate_rows, 1);
+
+    let (gzip, _) = final_partition_paths(&root, hour);
+    use std::io::Write as _;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&gzip)
+        .expect("open gzip")
+        .write_all(b"tamper")
+        .expect("tamper gzip hash");
+    let error = load_compact_depth_range(&root, "BTCUSDT", hour + 1_000, hour + 2_000)
+        .expect_err("corrupt final partition must fail closed");
+    assert!(error.to_string().contains("hash mismatch"));
     let _ = std::fs::remove_dir_all(root);
 }

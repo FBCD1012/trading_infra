@@ -1797,6 +1797,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             microstructure_samples,
             depth_behavior,
             depth_delta,
+            depth_compact_root,
             output_dir,
             dataset_id,
             cutoff_ms,
@@ -1814,6 +1815,10 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 .unwrap_or_else(|| PathBuf::from(&config.alert.depth_behavior_windows_csv_path));
             let depth_delta = depth_delta
                 .unwrap_or_else(|| PathBuf::from(&config.alert.depth_delta_tape_csv_path));
+            let explicit_depth_compact_root = depth_compact_root.is_some();
+            let depth_compact_root = depth_compact_root.unwrap_or_else(|| {
+                PathBuf::from(&config.microstructure_samples.depth_compact_archive_root)
+            });
             let output_dir = output_dir.unwrap_or_else(|| PathBuf::from("artifacts/research_runs"));
             let dataset_id =
                 dataset_id.unwrap_or_else(|| format!("ten_minute_m0_dataset_{cutoff_ms}"));
@@ -1858,18 +1863,54 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 .first()
                 .map(|row| row.sample_time_ms.saturating_sub(120_000))
                 .unwrap_or(cutoff_ms);
-            let source = ten_minute_m0_dataset::load_microstructure_source_files(
-                &depth_delta,
-                &depth_behavior,
-                &microstructure_samples,
-                lower_ms,
-                cutoff_ms,
-            )?;
-            let microstructure = snapshot
-                .accepted
-                .iter()
-                .map(|row| ten_minute_m0_dataset::aggregate_causal_microstructure(row, &source))
-                .collect::<anyhow::Result<Vec<_>>>()?
+            if explicit_depth_compact_root {
+                anyhow::ensure!(
+                    depth_compact_root.is_dir(),
+                    "explicit compact depth root does not exist: {}",
+                    depth_compact_root.display()
+                );
+            }
+            let use_compact_depth = depth_compact_root.is_dir();
+            let microstructure = if use_compact_depth {
+                let range = trading_system::liquidity::depth_compact_archive::load_compact_depth_range(
+                    &depth_compact_root,
+                    &config.futures_pair,
+                    lower_ms,
+                    cutoff_ms,
+                )?;
+                println!(
+                    "[M0盘口源] compact.v1 · 秒={} / {} · 缺失={} · finalized={} · staging={} · 质量={:?}",
+                    range.coverage.observed_seconds,
+                    range.coverage.requested_seconds,
+                    range.coverage.missing_seconds,
+                    range.coverage.finalized_partitions,
+                    range.coverage.staging_partitions,
+                    range.coverage.quality,
+                );
+                snapshot
+                    .accepted
+                    .iter()
+                    .map(|row| {
+                        ten_minute_m0_dataset::aggregate_compact_causal_microstructure(
+                            row,
+                            &range.rows,
+                        )
+                    })
+                    .collect::<anyhow::Result<Vec<_>>>()?
+            } else {
+                let source = ten_minute_m0_dataset::load_microstructure_source_files(
+                    &depth_delta,
+                    &depth_behavior,
+                    &microstructure_samples,
+                    lower_ms,
+                    cutoff_ms,
+                )?;
+                snapshot
+                    .accepted
+                    .iter()
+                    .map(|row| ten_minute_m0_dataset::aggregate_causal_microstructure(row, &source))
+                    .collect::<anyhow::Result<Vec<_>>>()?
+            }
                 .into_iter()
                 .filter(|row| {
                     row.windows.values().any(|window| {

@@ -117,6 +117,8 @@ pub(super) enum Command {
         #[arg(long)]
         depth_delta: Option<PathBuf>,
         #[arg(long)]
+        depth_compact_root: Option<PathBuf>,
+        #[arg(long)]
         output_dir: Option<PathBuf>,
         #[arg(long)]
         dataset_id: Option<String>,

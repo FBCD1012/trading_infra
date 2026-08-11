@@ -2,15 +2,16 @@ use trading_system::{
     alpha::{
         TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1, TenMinutePricingContextV1,
     },
+    liquidity::depth_compact_archive::DepthCompactSecondV1,
     research::ten_minute_m0_dataset::{
         M0BehaviorWindowV1, M0CoreAdmissionConfigV1, M0CoreEvidenceV1, M0CorePayloadV1,
         M0CoreResultIdentityV1, M0CoreTaskV1, M0DatasetArtifactsInputV1, M0DatasetQualityConfigV1,
         M0DepthDeltaV1, M0FeatureObservationV1, M0FeatureQualityBlockerV1,
         M0MicrostructureSourceV1, M0ReconciliationV1, M0RejectionReasonV1, M0SqliteHighWaterV1,
         M0SqliteSnapshotReader, M0StateSampleV1, admit_m0_core_row,
-        aggregate_causal_microstructure, audit_feature_eligibility, core_feature_observations,
-        load_core_sqlite_snapshot, load_verified_m0_dataset, reconcile_m0_core_with_markouts,
-        write_m0_dataset_artifacts,
+        aggregate_causal_microstructure, aggregate_compact_causal_microstructure,
+        audit_feature_eligibility, core_feature_observations, load_core_sqlite_snapshot,
+        load_verified_m0_dataset, reconcile_m0_core_with_markouts, write_m0_dataset_artifacts,
     },
     research::ten_minute_m0_probability::training_rows_from_core_rows,
     settlement::SqliteSettlementStore,
@@ -651,6 +652,58 @@ fn microstructure_windows_include_boundaries_and_exclude_post_m0_rows() {
     assert_eq!(w5.ask_cancel_qty, 5.0);
     assert_eq!(w5.bid_cancel_qty, 0.0);
     assert_eq!(row.future_rows_excluded, 3);
+}
+
+#[test]
+fn compact_microstructure_is_causal_and_keeps_its_source_protocol() {
+    let core = admit_m0_core_row(task(), Some(evidence()), Some(result()), &config()).unwrap();
+    let compact_row = |bucket_start_ms: i64, bid_add_qty: f64| DepthCompactSecondV1 {
+        schema_version: "depth_compact_second.v1".into(),
+        symbol: "BTCUSDT".into(),
+        bucket_start_ms,
+        bucket_end_ms: bucket_start_ms + 1_000,
+        last_exchange_event_time_ms: Some(bucket_start_ms + 900),
+        last_received_time_ms: bucket_start_ms + 950,
+        input_row_count: 2,
+        distinct_update_count: 1,
+        bid_add_qty,
+        ask_add_qty: 0.0,
+        bid_cancel_qty: 1.0,
+        ask_cancel_qty: 0.0,
+        bid_execute_qty: 0.5,
+        ask_execute_qty: 0.0,
+        bid_pulling_count: 1,
+        ask_pulling_count: 0,
+        bid_refill_count: 0,
+        ask_refill_count: 0,
+        bid_add_then_cancel_qty: 0.25,
+        ask_add_then_cancel_qty: 0.0,
+        bid_cancel_then_refill_qty: 0.0,
+        ask_cancel_then_refill_qty: 0.0,
+        cancel_to_execute_ratio: Some(2.0),
+        cancel_asymmetry: Some(1.0),
+        max_churn_score: 0.4,
+        max_vacuum_score: 0.5,
+        rapid_execution_count: 1,
+        suspected_spoof_count: 0,
+        late_source_row_count: 0,
+        dropped_source_row_count: 0,
+        data_quality_flags: Vec::new(),
+    };
+    let source = vec![
+        compact_row(core.sample_time_ms - 1_000, 2.0),
+        compact_row(core.sample_time_ms, 100.0),
+    ];
+
+    let row = aggregate_compact_causal_microstructure(&core, &source).unwrap();
+    assert_eq!(row.source_protocol, "depth_compact_second.v1");
+    assert_eq!(row.future_rows_excluded, 1);
+    let w5 = row.windows.get(&5).unwrap();
+    assert_eq!(w5.depth_row_count, 2);
+    assert_eq!(w5.bid_add_qty, 2.0);
+    assert_eq!(w5.bid_cancel_qty, 1.0);
+    assert_eq!(w5.rapid_execution_count, 1);
+    assert_eq!(w5.last_source_ts_ms, Some(core.sample_time_ms));
 }
 
 #[test]

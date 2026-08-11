@@ -494,6 +494,35 @@ pub struct DepthCompactPartitionManifestV1 {
     pub created_at_ms: i64,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DepthCompactCoverageQualityV1 {
+    Complete,
+    Degraded,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DepthCompactRangeCoverageV1 {
+    pub requested_start_ms: i64,
+    pub requested_end_ms: i64,
+    pub requested_seconds: u64,
+    pub observed_seconds: u64,
+    pub missing_seconds: u64,
+    pub observed_start_ms: Option<i64>,
+    pub observed_end_ms: Option<i64>,
+    pub finalized_partitions: u64,
+    pub staging_partitions: u64,
+    pub duplicate_rows: u64,
+    pub source_quality_issue_rows: u64,
+    pub quality: DepthCompactCoverageQualityV1,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DepthCompactRangeV1 {
+    pub rows: Vec<DepthCompactSecondV1>,
+    pub coverage: DepthCompactRangeCoverageV1,
+}
+
 #[derive(Debug)]
 pub struct DepthCompactArchiveWriter {
     root: PathBuf,
@@ -719,6 +748,127 @@ pub fn load_and_verify_partition(
     let rows = parse_compact_csv(&csv_bytes, &manifest.symbol, manifest.hour_start_ms)?;
     validate_manifest_rows(&manifest, &rows)?;
     Ok((manifest, rows))
+}
+
+pub fn load_compact_depth_range(
+    root: &Path,
+    symbol: &str,
+    start_ms: i64,
+    end_ms: i64,
+) -> anyhow::Result<DepthCompactRangeV1> {
+    ensure!(start_ms < end_ms, "invalid compact depth range");
+    ensure!(!symbol.trim().is_empty(), "compact depth symbol is empty");
+    let first_hour = start_ms.div_euclid(HOUR_MS) * HOUR_MS;
+    let last_hour = end_ms.saturating_sub(1).div_euclid(HOUR_MS) * HOUR_MS;
+    let mut rows_by_bucket = BTreeMap::<i64, DepthCompactSecondV1>::new();
+    let mut finalized_partitions = 0_u64;
+    let mut staging_partitions = 0_u64;
+    let mut duplicate_rows = 0_u64;
+    let mut hour = first_hour;
+    loop {
+        let (gzip_path, manifest_path) = final_partition_paths(root, hour);
+        match (gzip_path.exists(), manifest_path.exists()) {
+            (true, true) => {
+                let (manifest, rows) = load_and_verify_partition(&gzip_path, &manifest_path)?;
+                ensure!(
+                    manifest.symbol == symbol,
+                    "compact partition symbol mismatch"
+                );
+                finalized_partitions = finalized_partitions.saturating_add(1);
+                merge_range_rows(
+                    &mut rows_by_bucket,
+                    rows,
+                    start_ms,
+                    end_ms,
+                    &mut duplicate_rows,
+                )?;
+            }
+            (false, false) => {}
+            _ => anyhow::bail!("compact partition is incomplete for hour {hour}"),
+        }
+
+        let staging_path = staging_partition_path(root, hour);
+        if staging_path.exists() {
+            let rows = load_staging_rows(&staging_path, symbol, hour)?;
+            staging_partitions = staging_partitions.saturating_add(1);
+            merge_range_rows(
+                &mut rows_by_bucket,
+                rows,
+                start_ms,
+                end_ms,
+                &mut duplicate_rows,
+            )?;
+        }
+        if hour == last_hour {
+            break;
+        }
+        hour = hour
+            .checked_add(HOUR_MS)
+            .context("compact depth hour range overflow")?;
+    }
+
+    let rows = rows_by_bucket.into_values().collect::<Vec<_>>();
+    let requested_seconds = end_ms
+        .div_euclid(SECOND_MS)
+        .saturating_sub(start_ms.div_euclid(SECOND_MS))
+        .max(0) as u64;
+    let observed_seconds = rows.len() as u64;
+    let missing_seconds = requested_seconds.saturating_sub(observed_seconds);
+    let source_quality_issue_rows = rows
+        .iter()
+        .filter(|row| {
+            row.late_source_row_count > 0
+                || row.dropped_source_row_count > 0
+                || !row.data_quality_flags.is_empty()
+        })
+        .count() as u64;
+    let quality = if missing_seconds == 0 && source_quality_issue_rows == 0 {
+        DepthCompactCoverageQualityV1::Complete
+    } else {
+        DepthCompactCoverageQualityV1::Degraded
+    };
+    Ok(DepthCompactRangeV1 {
+        coverage: DepthCompactRangeCoverageV1 {
+            requested_start_ms: start_ms,
+            requested_end_ms: end_ms,
+            requested_seconds,
+            observed_seconds,
+            missing_seconds,
+            observed_start_ms: rows.first().map(|row| row.bucket_start_ms),
+            observed_end_ms: rows.last().map(|row| row.bucket_end_ms),
+            finalized_partitions,
+            staging_partitions,
+            duplicate_rows,
+            source_quality_issue_rows,
+            quality,
+        },
+        rows,
+    })
+}
+
+fn merge_range_rows(
+    output: &mut BTreeMap<i64, DepthCompactSecondV1>,
+    rows: Vec<DepthCompactSecondV1>,
+    start_ms: i64,
+    end_ms: i64,
+    duplicate_rows: &mut u64,
+) -> anyhow::Result<()> {
+    for row in rows
+        .into_iter()
+        .filter(|row| row.bucket_end_ms > start_ms && row.bucket_end_ms <= end_ms)
+    {
+        if let Some(existing) = output.get(&row.bucket_start_ms) {
+            ensure!(
+                existing == &row,
+                "conflicting compact depth row at bucket {}",
+                row.bucket_start_ms
+            );
+            *duplicate_rows = duplicate_rows.saturating_add(1);
+        } else {
+            output.insert(row.bucket_start_ms, row);
+        }
+    }
+    Ok(())
 }
 
 fn publish_staging(
