@@ -122,6 +122,42 @@ contract alignment, so no Poly Challenger can be trained from them.
 These are model-quality findings, not software-test failures. Do not weaken the
 clock alignment, positive calibration slope, or OOS gates to make the run pass.
 
+## 2026-08-11 Repaired Candidate-Selection Evidence
+
+After replacing single-window Platt fitting with expanding OOF calibration and
+adding the deterministic candidate ladder, a new read-only snapshot was
+trained from the same append-only source.
+
+- snapshot path: `/private/tmp/ten-minute-m0-repair.IOibaX/source.csv`;
+- snapshot SHA-256:
+  `d9c14e1174367cd294c231a202c6d56ed745bc154af1ccedd2021bc8022b2f86`;
+- CSV data rows: 4,782;
+- admitted independent M0 events: 1,174;
+- chronological split: 704 train / 234 selection / 236 sealed OOS;
+- expanding OOF events per candidate: 604;
+- Poly remained ineligible because exact ten-minute contract alignment was
+  unavailable.
+
+No Internal candidate won the chronological selection cohort:
+
+| Candidate | Width | Platt slope | Brier | Constant | Raw structural | Log Loss | Constant | Raw structural |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| core_linear | 23 | 0.153521 | 0.251120 | 0.250000 | 0.250416 | 0.695390 | 0.693147 | 0.694059 |
+| all_linear | 89 | 0.002916 | 0.250726 | 0.250000 | 0.250416 | 0.694599 | 0.693147 | 0.694059 |
+| full_gam | 195 | 0.001450 | 0.250731 | 0.250000 | 0.250416 | 0.694610 | 0.693147 | 0.694059 |
+
+All three candidates lost to both the constant and raw structural benchmarks
+on Brier and Log Loss. The near-zero `all_linear` and `full_gam` slopes confirm
+that additional complexity did not contain stable chronological ranking
+information. `core_linear` retained more ranking signal but still made
+probability quality worse.
+
+The dry run therefore returned `无胜出模型`, produced no model or validation
+artifact, and left configured research, Paper, and Live paths unchanged. This
+is the required fail-closed result. More rows alone do not establish an edge;
+future training must continue to beat both benchmarks before an artifact is
+eligible to freeze.
+
 ## Archive And Retrain
 
 Source samples are append-only and must not be deleted. Before intentionally
