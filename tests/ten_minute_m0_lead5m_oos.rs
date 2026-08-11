@@ -13,8 +13,10 @@ use trading_system::{
         },
         ten_minute_m0_lead5m::{Lead5mDatasetBuildConfigV1, build_lead5m_dataset},
         ten_minute_m0_lead5m_oos::{
-            Lead5mFutureIdentityV1, Lead5mFutureRejectionReasonV1, Lead5mFutureRequirementsV1,
-            admit_future_row, initialize_lead5m_future_oos, update_lead5m_future_oos,
+            Lead5mFutureEventV1, Lead5mFutureIdentityV1, Lead5mFutureReadinessV1,
+            Lead5mFutureRejectionReasonV1, Lead5mFutureRequirementsV1, Lead5mFutureSessionV1,
+            Lead5mFutureVolatilityBucketV1, admit_future_row, build_lead5m_future_report,
+            initialize_lead5m_future_oos, update_lead5m_future_oos,
         },
     },
     types::TenMinuteBaseFeaturesV1,
@@ -127,6 +129,173 @@ fn initialize_runtime(
     )
     .expect("initialize future runtime");
     (poly, output, state)
+}
+
+fn synthetic_quality_events(
+    identity: &Lead5mFutureIdentityV1,
+    count: usize,
+) -> Vec<Lead5mFutureEventV1> {
+    let first_window =
+        (identity.frozen_at_ms.div_euclid(identity.horizon_ms) + 1) * identity.horizon_ms;
+    (0..count)
+        .map(|index| {
+            let window_start_ms = first_window + index as i64 * identity.horizon_ms;
+            let target_ms = window_start_ms + identity.horizon_ms;
+            let high = index % 2 == 0;
+            let calibration_group = (index / 2) % 10;
+            let actual_up = if high {
+                f64::from(calibration_group != 0)
+            } else {
+                f64::from(calibration_group == 0)
+            };
+            let (remaining_volatility_bps, volatility_bucket) = match index % 3 {
+                0 => (
+                    identity.volatility_low_upper_bps,
+                    Lead5mFutureVolatilityBucketV1::Low,
+                ),
+                1 => (
+                    (identity.volatility_low_upper_bps + identity.volatility_mid_upper_bps) / 2.0,
+                    Lead5mFutureVolatilityBucketV1::Mid,
+                ),
+                _ => (
+                    identity.volatility_mid_upper_bps + 1.0,
+                    Lead5mFutureVolatilityBucketV1::High,
+                ),
+            };
+            let session = match target_ms.div_euclid(3_600_000).rem_euclid(24) {
+                0..=7 => Lead5mFutureSessionV1::Asia,
+                8..=15 => Lead5mFutureSessionV1::Europe,
+                _ => Lead5mFutureSessionV1::Us,
+            };
+            Lead5mFutureEventV1 {
+                schema_version: "ten_minute_m0_lead5m_future_event.v1".into(),
+                canonical_event_id: format!("{window_start_ms}:{target_ms}"),
+                source_sample_id: format!("future-sample-{index}"),
+                source_event_cluster_id: format!("future-event-{index}"),
+                window_start_ms,
+                sample_time_ms: window_start_ms + 1_000,
+                quote_event_time_ms: window_start_ms + 900,
+                target_ms,
+                actual_up,
+                active_leg_up_probability: if high { 0.9 } else { 0.1 },
+                raw_structural_up_probability: 0.52,
+                frozen_training_rate: identity.frozen_training_rate,
+                active_leg_quote_age_ms: 100,
+                active_leg_spread: 0.02,
+                remaining_volatility_bps,
+                session,
+                volatility_bucket,
+                settlement_price_protocol: identity.settlement_price_protocol.clone(),
+                protocol_version: identity.protocol_version.clone(),
+                feature_version: identity.feature_version.clone(),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn one_hour_block_bootstrap_is_deterministic_and_resamples_hours() {
+    let root = FixtureDir::new("bootstrap");
+    let identity = future_identity(&root);
+    let events = synthetic_quality_events(&identity, 300);
+
+    let first = build_lead5m_future_report(&identity, &events);
+    let second = build_lead5m_future_report(&identity, &events);
+
+    assert_eq!(first.bootstrap, second.bootstrap);
+    assert!(first.bootstrap.hour_blocks >= 49);
+    assert!(first.bootstrap.hour_blocks < events.len());
+    assert!(first.bootstrap.auc.as_ref().unwrap().lower > 0.5);
+    assert!(first.bootstrap.brier_improvement["fixed_half"].lower > 0.0);
+}
+
+#[test]
+fn auc_without_probability_improvement_remains_accumulating() {
+    let root = FixtureDir::new("auc-only");
+    let identity = future_identity(&root);
+    let mut events = synthetic_quality_events(&identity, 120);
+    for (index, event) in events.iter_mut().enumerate() {
+        let ranks_up = index % 5 < 3;
+        event.active_leg_up_probability = if ranks_up { 0.99 } else { 0.01 };
+        event.actual_up = f64::from(index % 5 < 3);
+        if index % 10 < 3 {
+            event.actual_up = 1.0 - event.actual_up;
+        }
+    }
+
+    let report = build_lead5m_future_report(&identity, &events);
+
+    assert!(report.active_quote.auc.unwrap() >= identity.requirements.min_auc);
+    assert!(report.active_quote.brier >= report.fixed_half.brier);
+    assert_eq!(report.readiness, Lead5mFutureReadinessV1::Accumulating);
+    assert!(
+        report
+            .blockers
+            .contains(&"active_quote_brier_not_better_than_fixed_half".to_string())
+    );
+}
+
+#[test]
+fn every_quality_and_coverage_gate_is_required_for_signal_pass() {
+    let root = FixtureDir::new("all-gates");
+    let identity = future_identity(&root);
+    let events = synthetic_quality_events(&identity, 300);
+
+    let passed = build_lead5m_future_report(&identity, &events);
+    assert_eq!(
+        passed.readiness,
+        Lead5mFutureReadinessV1::RankingSignalPassed
+    );
+    assert!(passed.blockers.is_empty());
+
+    let without_us = events
+        .iter()
+        .filter(|event| event.session != Lead5mFutureSessionV1::Us)
+        .cloned()
+        .collect::<Vec<_>>();
+    let missing_session = build_lead5m_future_report(&identity, &without_us);
+    assert_ne!(
+        missing_session.readiness,
+        Lead5mFutureReadinessV1::RankingSignalPassed
+    );
+    assert!(
+        missing_session
+            .blockers
+            .iter()
+            .any(|blocker| blocker.starts_with("session:us_events<"))
+    );
+
+    let without_high_volatility = events
+        .iter()
+        .filter(|event| event.volatility_bucket != Lead5mFutureVolatilityBucketV1::High)
+        .cloned()
+        .collect::<Vec<_>>();
+    let missing_volatility = build_lead5m_future_report(&identity, &without_high_volatility);
+    assert!(
+        missing_volatility
+            .blockers
+            .iter()
+            .any(|blocker| blocker.starts_with("volatility:high_events<"))
+    );
+}
+
+#[test]
+fn completed_bad_cohort_becomes_signal_failed() {
+    let root = FixtureDir::new("failed-cohort");
+    let identity = future_identity(&root);
+    let mut events = synthetic_quality_events(&identity, 300);
+    for event in &mut events {
+        event.active_leg_up_probability = 1.0 - event.active_leg_up_probability;
+    }
+
+    let report = build_lead5m_future_report(&identity, &events);
+
+    assert_eq!(report.readiness, Lead5mFutureReadinessV1::SignalFailed);
+    assert!(
+        report
+            .blockers
+            .contains(&"active_quote_brier_not_better_than_fixed_half".to_string())
+    );
 }
 
 #[test]
