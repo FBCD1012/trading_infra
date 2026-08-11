@@ -107,6 +107,14 @@ pub struct M0ValidationReport {
     pub blockers: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum M0HistoricalEvaluationKind {
+    #[default]
+    SealedOos,
+    HistoricalChronologicalHoldout,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M0ValidationStateV1 {
     pub schema_version: String,
@@ -114,6 +122,8 @@ pub struct M0ValidationStateV1 {
     pub internal_model_version: String,
     pub poly_model_version: Option<String>,
     pub frozen_at_ms: i64,
+    #[serde(default)]
+    pub historical_evaluation_kind: M0HistoricalEvaluationKind,
     pub sealed_oos_internal_events: Vec<M0ScoredEvent>,
     pub sealed_oos_poly_events: Vec<M0ScoredEvent>,
     pub sealed_oos_report: M0ValidationReport,

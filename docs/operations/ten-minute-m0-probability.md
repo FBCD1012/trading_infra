@@ -24,16 +24,18 @@ binary is an operator-visible error.
 
 1. Start the existing main research pipeline using the normal supervised
    research procedure.
-2. Train a frozen M0 candidate manually from settled v4 markouts.
-3. Keep the main pipeline running so new M0 predictions can be written.
-4. Open the read-only M0 monitor in a separate terminal.
+2. Build an immutable canonical M0 dataset from the settlement database and
+   reconcile it against settled v4 markouts.
+3. Train a frozen M0 candidate manually from that verified dataset.
+4. Keep the main pipeline running so new M0 predictions can be written.
+5. Open the read-only M0 monitor in a separate terminal.
 
 Training:
 
 ```bash
 target/release/trading_system ten-minute-m0-train \
   --config /Users/dongqing/trading_system/config.yaml \
-  --path /Users/dongqing/trading_system/logs/ten_minute_pricing_markouts_v4.csv
+  --dataset-dir /Users/dongqing/trading_system/artifacts/research_runs/<dataset-id>
 ```
 
 Monitor:
@@ -58,9 +60,10 @@ monitor waits or exits in `--once` mode; it does not create another collector.
 
 - `研究概率`: a structurally valid frozen candidate may be displayed, but it
   has not passed the genuinely future OOS gates and is not an instruction.
-- `sealed OOS`: the final chronological 20% held out during initial fitting.
-  This cohort evaluates the candidate but never counts toward the post-freeze
-  240-event requirement.
+- `历史时间留出`: the final chronological 20% of a historical rebuild. It is
+  excluded from fitting and selection, but is not described as untouched OOS
+  because historical labels have already been examined during prior research.
+  It never counts toward the post-freeze event requirement.
 - `OOS验证中`: future events are accumulating after the artifact freeze.
 - `已通过未来 OOS`: all event-count, 48-hour, session, volatility, Brier,
   Log Loss, ECE, calibration, high-confidence, slice, and bootstrap gates have
@@ -79,7 +82,7 @@ paths:
 DRY_RUN_DIR="$(mktemp -d /private/tmp/ten-minute-m0-dryrun.XXXXXX)"
 target/release/trading_system ten-minute-m0-train \
   --config /Users/dongqing/trading_system/config.yaml \
-  --path /Users/dongqing/trading_system/logs/ten_minute_pricing_markouts_v4.csv \
+  --dataset-dir /Users/dongqing/trading_system/artifacts/research_runs/<dataset-id> \
   --internal-model "$DRY_RUN_DIR/internal.json" \
   --poly-model "$DRY_RUN_DIR/poly.json" \
   --validation-state "$DRY_RUN_DIR/validation.json"
@@ -96,7 +99,8 @@ Read-only source:
 - CSV data rows: 4,730;
 - admitted independent M0 events: 1,161;
 - rejected later phases: 3,481;
-- chronological Internal split: 696 train / 232 calibration / 233 sealed OOS;
+- chronological Internal split: 696 train / 232 calibration / 233 historical
+  chronological holdout;
 - Internal frozen feature groups: 39;
 - encoded coefficient width: 195.
 
@@ -133,7 +137,8 @@ trained from the same append-only source.
   `d9c14e1174367cd294c231a202c6d56ed745bc154af1ccedd2021bc8022b2f86`;
 - CSV data rows: 4,782;
 - admitted independent M0 events: 1,174;
-- chronological split: 704 train / 234 selection / 236 sealed OOS;
+- chronological split: 704 train / 234 selection / 236 historical
+  chronological holdout;
 - expanding OOF events per candidate: 604;
 - Poly remained ineligible because exact ten-minute contract alignment was
   unavailable.
@@ -158,6 +163,72 @@ is the required fail-closed result. More rows alone do not establish an edge;
 future training must continue to beat both benchmarks before an artifact is
 eligible to freeze.
 
+## 2026-08-11 Canonical Dataset And Retraining Evidence
+
+The settlement database was read through a fixed high-water snapshot,
+reconciled against the v4 markout CSV, and published as an immutable dataset:
+
+- dataset:
+  `/Users/dongqing/trading_system/artifacts/research_runs/ten_minute_m0_dataset_20260811_v1`;
+- cutoff: `1786432307218` ms;
+- accepted independent M0 events: 1,181;
+- rejected rows: 3,630 (`non_m0=3598`, `late_settlement=31`,
+  `unsettled=1`);
+- reconciliation: 1,181 matched, 0 pending, 0 CSV-only, 0 SQLite-only,
+  0 conflicts;
+- chronological split: 708 training / 236 selection / 237 historical
+  chronological holdout;
+- UP balance: training 354/708 (50.0%), selection 106/236 (44.9%),
+  historical holdout 119/237 (50.2%).
+
+Artifact SHA-256 values recorded by the manifest:
+
+| File | SHA-256 |
+| --- | --- |
+| `core.csv` | `8a72385ef7a692a00dbdf5595e605bab811492240004ac2b73930b711d4bf461` |
+| `audit.json` | `3d594945d1f4561575ab167a1c30d880471683d35f3226ff3962e79b264cccd1` |
+| `joined.csv` | `2eebf01db983b8771e09019da35303fc3a812891cefbef01c48463267aeb1558` |
+| `microstructure.csv` | `6d5fb73a8ec4647550dc19633ccb863db5071b818418920b3a1be6d1ba1e2963` |
+| `rejected.csv` | `b2bb112a8f8e588f84ff40713826b7069d6c04fe5ee82e19ef568932823b3c4b` |
+
+Feature eligibility was frozen using only the 708-row training period. Thirty
+four numeric features passed. The following were blocked:
+
+- `realized_volatility_60s_bps`, `mlofi_l5`, and
+  `cancel_execute_imbalance`: completely missing;
+- `absorption_score`: 62.3% coverage with overall, session, and daily
+  coverage failures;
+- `refill_score`: 56.5% coverage with overall, session, daily, and daily
+  coverage-spread failures;
+- `flow_state`, `cvd_trend`, and `depth_pressure`: the immutable v1 audit did
+  not contain categorical-quality records, so the verified loader blocks them
+  instead of assuming eligibility. New dataset builds audit categorical
+  presence and level variation.
+
+Only 149 events had causal pre-M0 microstructure matches, spanning 24.7 hours.
+This is below the enhancement requirement of 1,000 events and 168 hours, so
+the enhanced challenger was not trained or promoted.
+
+The canonical dry run used the verified hashes and the eligible-feature
+allowlist. No Internal candidate passed the middle selection cohort:
+
+| Candidate | Width | OOF | Platt slope | Brier | Constant | Raw structural | Log Loss | Constant | Raw structural |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| core_linear | 21 | 608 | 0.103198 | 0.250603 | 0.250000 | 0.250152 | 0.694352 | 0.693147 | 0.693467 |
+| all_linear | 69 | 608 | 0.003198 | 0.250613 | 0.250000 | 0.250152 | 0.694374 | 0.693147 | 0.693467 |
+| full_gam | 169 | 608 | 0.001498 | 0.250617 | 0.250000 | 0.250152 | 0.694381 | 0.693147 | 0.693467 |
+
+All candidates were worse than 0.25, the training-rate constant benchmark,
+and raw structural probability on both Brier and Log Loss. The trainer
+therefore returned `无胜出模型`, did not inspect the final historical holdout
+for model selection, created no replacement artifact, and left configured
+Research, Paper, and Live paths unchanged.
+
+If a later canonical run produces a winner, its validation state records the
+historical evaluation as `historical_chronological_holdout`. Genuine future
+OOS begins only after the artifact freeze and remains the sole route to a
+validated status.
+
 ## Archive And Retrain
 
 Source samples are append-only and must not be deleted. Before intentionally
@@ -168,12 +239,12 @@ replacing a configured model:
    artifact directory;
 3. verify the archive is readable;
 4. run training with temporary output paths first;
-5. inspect rejection counts, sealed OOS metrics, calibration slope, and Poly
-   matched-event coverage;
+5. inspect rejection counts, historical-holdout metrics, calibration slope,
+   and Poly matched-event coverage;
 6. replace configured research artifacts only with a structurally valid
    candidate under the same declared protocol.
 
 A lower-complexity model, feature selection rule, or different regularization
-policy is a new predeclared protocol and needs its own chronological sealed and
-future OOS validation. It must not be selected after reading the current sealed
-outcomes and then reported as untouched OOS evidence.
+policy is a new predeclared protocol and needs its own chronological historical
+holdout and future OOS validation. It must not be selected after reading the
+current historical outcomes and then reported as untouched OOS evidence.

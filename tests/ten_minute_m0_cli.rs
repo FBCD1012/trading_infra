@@ -21,8 +21,8 @@ use trading_system::{
         ten_minute_candidates::state::{CandidateInputProtocol, candidate_protocol_hash},
         ten_minute_m0_probability::{load_m0_model, persist_m0_model_atomic},
         ten_minute_m0_validation::{
-            M0ProbabilityReadiness, M0ValidationReport, M0ValidationStateV1,
-            load_m0_validation_state, persist_m0_validation_state_atomic,
+            M0HistoricalEvaluationKind, M0ProbabilityReadiness, M0ValidationReport,
+            M0ValidationStateV1, load_m0_validation_state, persist_m0_validation_state_atomic,
         },
     },
     types::TenMinuteBaseFeaturesV1,
@@ -94,6 +94,7 @@ fn model_and_validation_state_round_trip_through_atomic_json() {
         internal_model_version: "m0-test-v1".to_string(),
         poly_model_version: None,
         frozen_at_ms: 2_000,
+        historical_evaluation_kind: M0HistoricalEvaluationKind::HistoricalChronologicalHoldout,
         sealed_oos_internal_events: Vec::new(),
         sealed_oos_poly_events: Vec::new(),
         sealed_oos_report: empty_validation_report(),

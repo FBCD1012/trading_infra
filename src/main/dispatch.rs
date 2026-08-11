@@ -846,6 +846,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 &config.ten_minute_candidate_mining,
                 &input_protocol,
             );
+            let canonical_dataset_training = dataset_dir.is_some();
             let (rows, eligible_internal_features, input_status) = if let Some(dataset_dir) =
                 dataset_dir
             {
@@ -980,6 +981,11 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                     .as_ref()
                     .map(|model| model.model_version.clone()),
                 frozen_at_ms,
+                historical_evaluation_kind: if canonical_dataset_training {
+                    ten_minute_m0_validation::M0HistoricalEvaluationKind::HistoricalChronologicalHoldout
+                } else {
+                    ten_minute_m0_validation::M0HistoricalEvaluationKind::SealedOos
+                },
                 sealed_oos_internal_events: trained.internal_sealed_oos.clone(),
                 sealed_oos_poly_events: trained.poly_sealed_oos.clone(),
                 sealed_oos_report,
@@ -1026,7 +1032,12 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             )?;
 
             println!(
-                "[M0 Internal] sealed OOS={} · Brier={:.6} · LogLoss={:.6} · ECE={:.6}",
+                "[M0 Internal] {}={} · Brier={:.6} · LogLoss={:.6} · ECE={:.6}",
+                if canonical_dataset_training {
+                    "历史时间留出"
+                } else {
+                    "sealed OOS"
+                },
                 validation.sealed_oos_report.internal.events,
                 validation.sealed_oos_report.internal.brier,
                 validation.sealed_oos_report.internal.log_loss,
