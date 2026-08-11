@@ -3,9 +3,12 @@ use trading_system::{
         TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1, TenMinutePricingContextV1,
     },
     research::ten_minute_m0_dataset::{
-        M0CoreAdmissionConfigV1, M0CoreEvidenceV1, M0CorePayloadV1, M0CoreResultIdentityV1,
-        M0CoreTaskV1, M0RejectionReasonV1, M0SqliteSnapshotReader, admit_m0_core_row,
-        load_core_sqlite_snapshot, reconcile_m0_core_with_markouts,
+        M0BehaviorWindowV1, M0CoreAdmissionConfigV1, M0CoreEvidenceV1, M0CorePayloadV1,
+        M0CoreResultIdentityV1, M0CoreTaskV1, M0DatasetQualityConfigV1, M0DepthDeltaV1,
+        M0FeatureObservationV1, M0FeatureQualityBlockerV1, M0MicrostructureSourceV1,
+        M0RejectionReasonV1, M0SqliteSnapshotReader, M0StateSampleV1, admit_m0_core_row,
+        aggregate_causal_microstructure, audit_feature_eligibility, load_core_sqlite_snapshot,
+        reconcile_m0_core_with_markouts,
     },
     settlement::SqliteSettlementStore,
     types::TenMinuteBaseFeaturesV1,
@@ -523,4 +526,191 @@ fn reconciliation_marks_newer_sqlite_row_pending_after_csv_cutoff() {
     assert_eq!(reconciliation.matched, 0);
     assert_eq!(reconciliation.pending, 1);
     assert!(reconciliation.conflicts.is_empty());
+}
+
+#[test]
+fn microstructure_windows_include_boundaries_and_exclude_post_m0_rows() {
+    let core = admit_m0_core_row(task(), Some(evidence()), Some(result()), &config()).unwrap();
+    let source = M0MicrostructureSourceV1 {
+        depth_deltas: vec![
+            M0DepthDeltaV1 {
+                ts_ms: core.sample_time_ms - 120_000,
+                side: "Bid".into(),
+                add_qty: 0.0,
+                cancel_qty: 2.0,
+                execute_qty: 0.0,
+                churn_score: 0.1,
+                vacuum_score: 0.2,
+                behavior: "BidPulling".into(),
+            },
+            M0DepthDeltaV1 {
+                ts_ms: core.sample_time_ms - 60_000,
+                side: "Ask".into(),
+                add_qty: 3.0,
+                cancel_qty: 0.0,
+                execute_qty: 0.0,
+                churn_score: 0.3,
+                vacuum_score: 0.1,
+                behavior: "AskRefill".into(),
+            },
+            M0DepthDeltaV1 {
+                ts_ms: core.sample_time_ms - 5_000,
+                side: "Bid".into(),
+                add_qty: 0.0,
+                cancel_qty: 0.0,
+                execute_qty: 4.0,
+                churn_score: 0.2,
+                vacuum_score: 0.4,
+                behavior: "RapidExecution".into(),
+            },
+            M0DepthDeltaV1 {
+                ts_ms: core.sample_time_ms,
+                side: "Ask".into(),
+                add_qty: 0.0,
+                cancel_qty: 5.0,
+                execute_qty: 0.0,
+                churn_score: 0.5,
+                vacuum_score: 0.6,
+                behavior: "AskPulling".into(),
+            },
+            M0DepthDeltaV1 {
+                ts_ms: core.sample_time_ms + 1,
+                side: "Bid".into(),
+                add_qty: 100.0,
+                cancel_qty: 100.0,
+                execute_qty: 100.0,
+                churn_score: 100.0,
+                vacuum_score: 100.0,
+                behavior: "BidPulling".into(),
+            },
+        ],
+        behavior_windows: vec![
+            M0BehaviorWindowV1 {
+                observed_at_ms: core.sample_time_ms - 15_000,
+                bid_pulling_count: 2,
+                ask_pulling_count: 3,
+                bid_refill_count: 4,
+                ask_refill_count: 5,
+                execute_count: 6,
+                cancel_qty: 7.0,
+                add_qty: 8.0,
+                execute_qty: 9.0,
+                max_churn_score: 0.7,
+                max_vacuum_score: 0.8,
+                bid_add_then_cancel_qty: 10.0,
+                ask_add_then_cancel_qty: 11.0,
+                bid_cancel_then_refill_qty: 12.0,
+                ask_cancel_then_refill_qty: 13.0,
+            },
+            M0BehaviorWindowV1 {
+                observed_at_ms: core.sample_time_ms + 1,
+                bid_pulling_count: 100,
+                ..M0BehaviorWindowV1::default()
+            },
+        ],
+        state_samples: vec![
+            M0StateSampleV1 {
+                emitted_at_ms: core.sample_time_ms - 30_000,
+                rapid_execution: Some(true),
+                suspected_spoof_liquidity: Some(true),
+            },
+            M0StateSampleV1 {
+                emitted_at_ms: core.sample_time_ms + 1,
+                rapid_execution: Some(true),
+                suspected_spoof_liquidity: Some(true),
+            },
+        ],
+    };
+
+    let row = aggregate_causal_microstructure(&core, &source).unwrap();
+    let w120 = row.windows.get(&120).unwrap();
+    assert_eq!(w120.depth_row_count, 4);
+    assert_eq!(w120.bid_cancel_qty, 2.0);
+    assert_eq!(w120.ask_cancel_qty, 5.0);
+    assert_eq!(w120.ask_add_qty, 3.0);
+    assert_eq!(w120.bid_execute_qty, 4.0);
+    assert_eq!(w120.bid_pulling_count, 2);
+    assert_eq!(w120.ask_pulling_count, 3);
+    assert_eq!(w120.bid_refill_count, 4);
+    assert_eq!(w120.ask_refill_count, 5);
+    assert_eq!(w120.execute_count, 6);
+    assert_eq!(w120.rapid_execution_count, 1);
+    assert_eq!(w120.suspected_spoof_count, 1);
+    assert_eq!(w120.max_churn_score, 0.7);
+    assert_eq!(w120.max_vacuum_score, 0.8);
+    assert_eq!(w120.bid_add_then_cancel_qty, 10.0);
+    assert_eq!(w120.ask_cancel_then_refill_qty, 13.0);
+    assert!(w120.cancel_execute_ratio.unwrap().is_finite());
+
+    let w5 = row.windows.get(&5).unwrap();
+    assert_eq!(w5.depth_row_count, 2);
+    assert_eq!(w5.bid_execute_qty, 4.0);
+    assert_eq!(w5.ask_cancel_qty, 5.0);
+    assert_eq!(w5.bid_cancel_qty, 0.0);
+    assert_eq!(row.future_rows_excluded, 3);
+}
+
+#[test]
+fn feature_eligibility_blocks_empty_constant_session_sparse_and_date_features() {
+    let mut observations = Vec::new();
+    let mut index = 0_u32;
+    for day in 0..3_i64 {
+        for hour in [1_i64, 9, 17] {
+            for repeat in 0..2_i64 {
+                let mut values = std::collections::BTreeMap::new();
+                values.insert("stable".to_string(), Some(f64::from(index)));
+                values.insert("constant".to_string(), Some(1.0));
+                values.insert("realized_volatility_60s_bps".to_string(), None);
+                values.insert("mlofi_l5".to_string(), None);
+                values.insert("cancel_execute_imbalance".to_string(), None);
+                values.insert(
+                    "session_sparse".to_string(),
+                    (hour != 17).then_some(f64::from(index)),
+                );
+                values.insert(
+                    "date_only".to_string(),
+                    (day == 2).then_some(f64::from(index)),
+                );
+                observations.push(M0FeatureObservationV1 {
+                    event_id: format!("event-{index}"),
+                    timestamp_ms: 1_800_000_000_000
+                        + day * 86_400_000
+                        + hour * 3_600_000
+                        + repeat * 60_000,
+                    values,
+                });
+                index += 1;
+            }
+        }
+    }
+
+    let audit = audit_feature_eligibility(&observations, &M0DatasetQualityConfigV1::default())
+        .expect("feature audit");
+
+    assert!(audit.features["stable"].eligible);
+    assert_eq!(
+        audit.features["constant"].blockers,
+        vec![M0FeatureQualityBlockerV1::Constant]
+    );
+    for feature in [
+        "realized_volatility_60s_bps",
+        "mlofi_l5",
+        "cancel_execute_imbalance",
+    ] {
+        assert!(
+            audit.features[feature]
+                .blockers
+                .contains(&M0FeatureQualityBlockerV1::CompletelyMissing)
+        );
+    }
+    assert!(
+        audit.features["session_sparse"]
+            .blockers
+            .contains(&M0FeatureQualityBlockerV1::SessionCoverage)
+    );
+    assert!(
+        audit.features["date_only"]
+            .blockers
+            .contains(&M0FeatureQualityBlockerV1::OverallCoverage)
+    );
 }

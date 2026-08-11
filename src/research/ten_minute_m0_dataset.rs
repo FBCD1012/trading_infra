@@ -186,6 +186,481 @@ pub struct M0ReconciliationV1 {
     pub conflicts: Vec<M0ReconciliationConflictV1>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct M0DepthDeltaV1 {
+    pub ts_ms: i64,
+    pub side: String,
+    pub add_qty: f64,
+    pub cancel_qty: f64,
+    pub execute_qty: f64,
+    pub churn_score: f64,
+    pub vacuum_score: f64,
+    pub behavior: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct M0BehaviorWindowV1 {
+    pub observed_at_ms: i64,
+    pub bid_pulling_count: u64,
+    pub ask_pulling_count: u64,
+    pub bid_refill_count: u64,
+    pub ask_refill_count: u64,
+    pub execute_count: u64,
+    pub cancel_qty: f64,
+    pub add_qty: f64,
+    pub execute_qty: f64,
+    pub max_churn_score: f64,
+    pub max_vacuum_score: f64,
+    pub bid_add_then_cancel_qty: f64,
+    pub ask_add_then_cancel_qty: f64,
+    pub bid_cancel_then_refill_qty: f64,
+    pub ask_cancel_then_refill_qty: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct M0StateSampleV1 {
+    pub emitted_at_ms: i64,
+    pub rapid_execution: Option<bool>,
+    pub suspected_spoof_liquidity: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct M0MicrostructureSourceV1 {
+    pub depth_deltas: Vec<M0DepthDeltaV1>,
+    pub behavior_windows: Vec<M0BehaviorWindowV1>,
+    pub state_samples: Vec<M0StateSampleV1>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CausalWindowAggregateV1 {
+    pub lookback_secs: u32,
+    pub depth_row_count: u64,
+    pub behavior_row_count: u64,
+    pub state_row_count: u64,
+    pub bid_add_qty: f64,
+    pub ask_add_qty: f64,
+    pub bid_cancel_qty: f64,
+    pub ask_cancel_qty: f64,
+    pub bid_execute_qty: f64,
+    pub ask_execute_qty: f64,
+    pub bid_pulling_count: u64,
+    pub ask_pulling_count: u64,
+    pub bid_refill_count: u64,
+    pub ask_refill_count: u64,
+    pub execute_count: u64,
+    pub behavior_cancel_qty: f64,
+    pub behavior_add_qty: f64,
+    pub behavior_execute_qty: f64,
+    pub cancel_execute_ratio: Option<f64>,
+    pub side_cancel_asymmetry: Option<f64>,
+    pub max_churn_score: f64,
+    pub max_vacuum_score: f64,
+    pub bid_add_then_cancel_qty: f64,
+    pub ask_add_then_cancel_qty: f64,
+    pub bid_cancel_then_refill_qty: f64,
+    pub ask_cancel_then_refill_qty: f64,
+    pub rapid_execution_count: u64,
+    pub suspected_spoof_count: u64,
+    pub first_source_ts_ms: Option<i64>,
+    pub last_source_ts_ms: Option<i64>,
+    pub covered_ms: i64,
+    pub last_source_age_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M0MicrostructureRowV1 {
+    pub schema_version: String,
+    pub event_cluster_id: String,
+    pub sample_time_ms: i64,
+    pub windows: BTreeMap<u32, CausalWindowAggregateV1>,
+    pub future_rows_excluded: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M0DatasetQualityConfigV1 {
+    pub min_overall_coverage: f64,
+    pub min_session_coverage: f64,
+    pub min_daily_coverage: f64,
+    pub max_daily_coverage_spread: f64,
+    pub min_enhanced_events: usize,
+    pub min_enhanced_span_hours: i64,
+    pub min_enhanced_events_per_session: usize,
+}
+
+impl Default for M0DatasetQualityConfigV1 {
+    fn default() -> Self {
+        Self {
+            min_overall_coverage: 0.80,
+            min_session_coverage: 0.70,
+            min_daily_coverage: 0.50,
+            max_daily_coverage_spread: 0.40,
+            min_enhanced_events: 1_000,
+            min_enhanced_span_hours: 168,
+            min_enhanced_events_per_session: 100,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M0FeatureObservationV1 {
+    pub event_id: String,
+    pub timestamp_ms: i64,
+    pub values: BTreeMap<String, Option<f64>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum M0FeatureQualityBlockerV1 {
+    CompletelyMissing,
+    Constant,
+    OverallCoverage,
+    SessionCoverage,
+    DailyCoverage,
+    DailyCoverageSpread,
+    NonFinite,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M0FeatureQualityV1 {
+    pub eligible: bool,
+    pub total: usize,
+    pub present: usize,
+    pub coverage: f64,
+    pub minimum: Option<f64>,
+    pub maximum: Option<f64>,
+    pub session_coverage: BTreeMap<String, f64>,
+    pub daily_coverage: BTreeMap<i64, f64>,
+    pub blockers: Vec<M0FeatureQualityBlockerV1>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct M0FeatureAuditV1 {
+    pub observations: usize,
+    pub features: BTreeMap<String, M0FeatureQualityV1>,
+}
+
+pub fn audit_feature_eligibility(
+    observations: &[M0FeatureObservationV1],
+    config: &M0DatasetQualityConfigV1,
+) -> anyhow::Result<M0FeatureAuditV1> {
+    validate_quality_config(config)?;
+    ensure!(!observations.is_empty(), "M0 feature audit is empty");
+    let mut feature_names = BTreeSet::new();
+    for observation in observations {
+        ensure!(
+            !observation.event_id.trim().is_empty() && observation.timestamp_ms >= 0,
+            "invalid M0 feature observation identity"
+        );
+        feature_names.extend(observation.values.keys().cloned());
+    }
+    let mut features = BTreeMap::new();
+    for feature in feature_names {
+        features.insert(
+            feature.clone(),
+            audit_one_feature(&feature, observations, config),
+        );
+    }
+    Ok(M0FeatureAuditV1 {
+        observations: observations.len(),
+        features,
+    })
+}
+
+fn audit_one_feature(
+    feature: &str,
+    observations: &[M0FeatureObservationV1],
+    config: &M0DatasetQualityConfigV1,
+) -> M0FeatureQualityV1 {
+    let mut finite_values = Vec::new();
+    let mut non_finite = 0_usize;
+    let mut session_total = BTreeMap::<String, usize>::new();
+    let mut session_present = BTreeMap::<String, usize>::new();
+    let mut daily_total = BTreeMap::<i64, usize>::new();
+    let mut daily_present = BTreeMap::<i64, usize>::new();
+    for observation in observations {
+        let session = dataset_session(observation.timestamp_ms).to_string();
+        let day = observation.timestamp_ms.div_euclid(86_400_000);
+        *session_total.entry(session.clone()).or_default() += 1;
+        *daily_total.entry(day).or_default() += 1;
+        if let Some(value) = observation.values.get(feature).copied().flatten() {
+            if value.is_finite() {
+                finite_values.push(value);
+                *session_present.entry(session).or_default() += 1;
+                *daily_present.entry(day).or_default() += 1;
+            } else {
+                non_finite += 1;
+            }
+        }
+    }
+    let present = finite_values.len();
+    let total = observations.len();
+    let coverage = present as f64 / total as f64;
+    let session_coverage = session_total
+        .iter()
+        .map(|(session, total)| {
+            (
+                session.clone(),
+                session_present.get(session).copied().unwrap_or(0) as f64 / *total as f64,
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let daily_coverage = daily_total
+        .iter()
+        .map(|(day, total)| {
+            (
+                *day,
+                daily_present.get(day).copied().unwrap_or(0) as f64 / *total as f64,
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let minimum = finite_values.iter().copied().reduce(f64::min);
+    let maximum = finite_values.iter().copied().reduce(f64::max);
+    let mut blockers = Vec::new();
+    if present == 0 {
+        blockers.push(M0FeatureQualityBlockerV1::CompletelyMissing);
+    } else {
+        if minimum == maximum {
+            blockers.push(M0FeatureQualityBlockerV1::Constant);
+        }
+        if coverage < config.min_overall_coverage {
+            blockers.push(M0FeatureQualityBlockerV1::OverallCoverage);
+        }
+        if session_coverage
+            .values()
+            .any(|coverage| *coverage < config.min_session_coverage)
+        {
+            blockers.push(M0FeatureQualityBlockerV1::SessionCoverage);
+        }
+        if daily_coverage
+            .values()
+            .any(|coverage| *coverage < config.min_daily_coverage)
+        {
+            blockers.push(M0FeatureQualityBlockerV1::DailyCoverage);
+        }
+        if let (Some(low), Some(high)) = (
+            daily_coverage.values().copied().reduce(f64::min),
+            daily_coverage.values().copied().reduce(f64::max),
+        ) && high - low > config.max_daily_coverage_spread
+        {
+            blockers.push(M0FeatureQualityBlockerV1::DailyCoverageSpread);
+        }
+    }
+    if non_finite > 0 {
+        blockers.push(M0FeatureQualityBlockerV1::NonFinite);
+    }
+    blockers.sort();
+    blockers.dedup();
+    M0FeatureQualityV1 {
+        eligible: blockers.is_empty(),
+        total,
+        present,
+        coverage,
+        minimum,
+        maximum,
+        session_coverage,
+        daily_coverage,
+        blockers,
+    }
+}
+
+fn dataset_session(timestamp_ms: i64) -> &'static str {
+    match timestamp_ms.div_euclid(3_600_000).rem_euclid(24) {
+        0..=7 => "asia",
+        8..=15 => "europe",
+        _ => "us",
+    }
+}
+
+fn validate_quality_config(config: &M0DatasetQualityConfigV1) -> anyhow::Result<()> {
+    for (name, value) in [
+        ("min_overall_coverage", config.min_overall_coverage),
+        ("min_session_coverage", config.min_session_coverage),
+        ("min_daily_coverage", config.min_daily_coverage),
+        (
+            "max_daily_coverage_spread",
+            config.max_daily_coverage_spread,
+        ),
+    ] {
+        ensure!(
+            value.is_finite() && (0.0..=1.0).contains(&value),
+            "M0 quality threshold {name} is invalid"
+        );
+    }
+    ensure!(
+        config.min_enhanced_events > 0
+            && config.min_enhanced_span_hours > 0
+            && config.min_enhanced_events_per_session > 0,
+        "M0 enhancement quality minimums must be positive"
+    );
+    Ok(())
+}
+
+pub fn aggregate_causal_microstructure(
+    core: &M0CoreRowV1,
+    source: &M0MicrostructureSourceV1,
+) -> anyhow::Result<M0MicrostructureRowV1> {
+    validate_microstructure_source(source)?;
+    let mut windows = BTreeMap::new();
+    for lookback_secs in [5_u32, 15, 30, 60, 120] {
+        windows.insert(
+            lookback_secs,
+            aggregate_causal_window(core.sample_time_ms, lookback_secs, source),
+        );
+    }
+    let future_rows_excluded = source
+        .depth_deltas
+        .iter()
+        .filter(|row| row.ts_ms > core.sample_time_ms)
+        .count()
+        + source
+            .behavior_windows
+            .iter()
+            .filter(|row| row.observed_at_ms > core.sample_time_ms)
+            .count()
+        + source
+            .state_samples
+            .iter()
+            .filter(|row| row.emitted_at_ms > core.sample_time_ms)
+            .count();
+    Ok(M0MicrostructureRowV1 {
+        schema_version: "ten_minute_m0_microstructure.v1".to_string(),
+        event_cluster_id: core.event_cluster_id.clone(),
+        sample_time_ms: core.sample_time_ms,
+        windows,
+        future_rows_excluded,
+    })
+}
+
+fn aggregate_causal_window(
+    sample_time_ms: i64,
+    lookback_secs: u32,
+    source: &M0MicrostructureSourceV1,
+) -> CausalWindowAggregateV1 {
+    let lower = sample_time_ms.saturating_sub(i64::from(lookback_secs) * 1_000);
+    let mut aggregate = CausalWindowAggregateV1 {
+        lookback_secs,
+        ..Default::default()
+    };
+    for row in source
+        .depth_deltas
+        .iter()
+        .filter(|row| (lower..=sample_time_ms).contains(&row.ts_ms))
+    {
+        observe_source_time(&mut aggregate, row.ts_ms);
+        aggregate.depth_row_count += 1;
+        let bid = row.side.eq_ignore_ascii_case("bid");
+        if bid {
+            aggregate.bid_add_qty += row.add_qty;
+            aggregate.bid_cancel_qty += row.cancel_qty;
+            aggregate.bid_execute_qty += row.execute_qty;
+        } else {
+            aggregate.ask_add_qty += row.add_qty;
+            aggregate.ask_cancel_qty += row.cancel_qty;
+            aggregate.ask_execute_qty += row.execute_qty;
+        }
+        aggregate.max_churn_score = aggregate.max_churn_score.max(row.churn_score);
+        aggregate.max_vacuum_score = aggregate.max_vacuum_score.max(row.vacuum_score);
+    }
+    for row in source
+        .behavior_windows
+        .iter()
+        .filter(|row| (lower..=sample_time_ms).contains(&row.observed_at_ms))
+    {
+        observe_source_time(&mut aggregate, row.observed_at_ms);
+        aggregate.behavior_row_count += 1;
+        aggregate.bid_pulling_count += row.bid_pulling_count;
+        aggregate.ask_pulling_count += row.ask_pulling_count;
+        aggregate.bid_refill_count += row.bid_refill_count;
+        aggregate.ask_refill_count += row.ask_refill_count;
+        aggregate.execute_count += row.execute_count;
+        aggregate.behavior_cancel_qty += row.cancel_qty;
+        aggregate.behavior_add_qty += row.add_qty;
+        aggregate.behavior_execute_qty += row.execute_qty;
+        aggregate.max_churn_score = aggregate.max_churn_score.max(row.max_churn_score);
+        aggregate.max_vacuum_score = aggregate.max_vacuum_score.max(row.max_vacuum_score);
+        aggregate.bid_add_then_cancel_qty += row.bid_add_then_cancel_qty;
+        aggregate.ask_add_then_cancel_qty += row.ask_add_then_cancel_qty;
+        aggregate.bid_cancel_then_refill_qty += row.bid_cancel_then_refill_qty;
+        aggregate.ask_cancel_then_refill_qty += row.ask_cancel_then_refill_qty;
+    }
+    for row in source
+        .state_samples
+        .iter()
+        .filter(|row| (lower..=sample_time_ms).contains(&row.emitted_at_ms))
+    {
+        observe_source_time(&mut aggregate, row.emitted_at_ms);
+        aggregate.state_row_count += 1;
+        aggregate.rapid_execution_count += u64::from(row.rapid_execution == Some(true));
+        aggregate.suspected_spoof_count += u64::from(row.suspected_spoof_liquidity == Some(true));
+    }
+    aggregate.cancel_execute_ratio = (aggregate.behavior_execute_qty > 0.0)
+        .then_some(aggregate.behavior_cancel_qty / aggregate.behavior_execute_qty);
+    let total_side_cancel = aggregate.bid_cancel_qty + aggregate.ask_cancel_qty;
+    aggregate.side_cancel_asymmetry = (total_side_cancel > 0.0)
+        .then_some((aggregate.bid_cancel_qty - aggregate.ask_cancel_qty) / total_side_cancel);
+    if let (Some(first), Some(last)) = (aggregate.first_source_ts_ms, aggregate.last_source_ts_ms) {
+        aggregate.covered_ms = last.saturating_sub(first);
+        aggregate.last_source_age_ms = Some(sample_time_ms.saturating_sub(last));
+    }
+    aggregate
+}
+
+fn observe_source_time(aggregate: &mut CausalWindowAggregateV1, timestamp: i64) {
+    aggregate.first_source_ts_ms = Some(
+        aggregate
+            .first_source_ts_ms
+            .map_or(timestamp, |value| value.min(timestamp)),
+    );
+    aggregate.last_source_ts_ms = Some(
+        aggregate
+            .last_source_ts_ms
+            .map_or(timestamp, |value| value.max(timestamp)),
+    );
+}
+
+fn validate_microstructure_source(source: &M0MicrostructureSourceV1) -> anyhow::Result<()> {
+    for row in &source.depth_deltas {
+        ensure!(row.ts_ms >= 0, "depth timestamp is negative");
+        ensure!(
+            row.side.eq_ignore_ascii_case("bid") || row.side.eq_ignore_ascii_case("ask"),
+            "depth side is unsupported"
+        );
+        for value in [
+            row.add_qty,
+            row.cancel_qty,
+            row.execute_qty,
+            row.churn_score,
+            row.vacuum_score,
+        ] {
+            ensure!(value.is_finite() && value >= 0.0, "invalid depth value");
+        }
+    }
+    for row in &source.behavior_windows {
+        ensure!(row.observed_at_ms >= 0, "behavior timestamp is negative");
+        for value in [
+            row.cancel_qty,
+            row.add_qty,
+            row.execute_qty,
+            row.max_churn_score,
+            row.max_vacuum_score,
+            row.bid_add_then_cancel_qty,
+            row.ask_add_then_cancel_qty,
+            row.bid_cancel_then_refill_qty,
+            row.ask_cancel_then_refill_qty,
+        ] {
+            ensure!(value.is_finite() && value >= 0.0, "invalid behavior value");
+        }
+    }
+    ensure!(
+        source
+            .state_samples
+            .iter()
+            .all(|row| row.emitted_at_ms >= 0),
+        "state-sample timestamp is negative"
+    );
+    Ok(())
+}
+
 pub struct M0SqliteSnapshotReader {
     connection: Connection,
     cutoff_ms: i64,
