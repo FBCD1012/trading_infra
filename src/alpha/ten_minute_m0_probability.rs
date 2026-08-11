@@ -59,6 +59,7 @@ impl FrozenM0Feature {
 pub struct M0TrainingSummary {
     pub independent_events: usize,
     pub training_rows: usize,
+    pub training_oof_rows: usize,
     pub calibration_rows: usize,
     pub sealed_oos_rows: usize,
     pub training_through_ms: i64,
@@ -167,15 +168,26 @@ pub fn encode_m0_input(
         "M0 model is not strictly prior to prediction timestamp"
     );
 
+    let encoded = encode_m0_feature_specs(&model.feature_specs, input)?;
+    ensure!(
+        encoded.len() == model.coefficients.len(),
+        "M0 coefficient length mismatch"
+    );
+    Ok(encoded)
+}
+
+pub fn encode_m0_feature_specs(
+    specs: &[FrozenM0Feature],
+    input: M0ProbabilityInput<'_>,
+) -> anyhow::Result<Vec<f64>> {
     let mut encoded = Vec::with_capacity(
-        1 + model
-            .feature_specs
+        1 + specs
             .iter()
             .map(FrozenM0Feature::encoded_width)
             .sum::<usize>(),
     );
     encoded.push(1.0);
-    for spec in &model.feature_specs {
+    for spec in specs {
         match spec {
             FrozenM0Feature::Numeric {
                 feature,
@@ -201,10 +213,6 @@ pub fn encode_m0_input(
             }
         }
     }
-    ensure!(
-        encoded.len() == model.coefficients.len(),
-        "M0 coefficient length mismatch"
-    );
     ensure!(
         encoded.iter().all(|value| value.is_finite()),
         "M0 encoded input is not finite"

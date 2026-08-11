@@ -1,10 +1,23 @@
 use std::collections::BTreeSet;
 
-use anyhow::ensure;
+use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::{
-    alpha::TenMinutePricingContextV1, research::ten_minute_pricing::LoadedTenMinutePricingMarkouts,
+    alpha::{
+        FrozenM0Feature, FrozenM0ProbabilityModelV1, M0ModelFeature, M0ModelKind,
+        M0ProbabilityInput, M0TrainingSummary, TenMinutePricingContextV1, encode_m0_feature_specs,
+        predict_m0_probability,
+    },
+    features::ten_minute_m0_probability::{
+        M0FeatureValue, M0InternalFeature, M0InternalInput, M0PolyFeature, M0PolyInput,
+        PolyEligibility, build_m0_internal_input, build_m0_poly_input,
+    },
+    research::{
+        ten_minute_fair_value::{GamTrainingConfig, fit_weighted_logistic},
+        ten_minute_pricing::LoadedTenMinutePricingMarkouts,
+    },
 };
 
 const TEN_MINUTE_MS: i64 = 600_000;
@@ -143,4 +156,562 @@ pub fn build_m0_dataset(
 
     summary.accepted_events = events.len();
     Ok(M0Dataset { events, summary })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M0TrainingRow {
+    pub event_cluster_id: String,
+    pub sample_time_ms: i64,
+    pub target_ms: i64,
+    pub sample_minute: u32,
+    pub internal: M0InternalInput,
+    pub poly: Option<M0PolyInput>,
+    pub raw_structural_up_probability: f64,
+    pub actual_up: f64,
+    pub flat: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct M0TrainingConfig {
+    pub train_fraction: f64,
+    pub calibration_fraction: f64,
+    pub min_training_events: usize,
+    pub min_calibration_events: usize,
+    pub min_sealed_oos_events: usize,
+    pub optimizer: GamTrainingConfig,
+}
+
+impl Default for M0TrainingConfig {
+    fn default() -> Self {
+        Self {
+            train_fraction: 0.60,
+            calibration_fraction: 0.20,
+            min_training_events: 600,
+            min_calibration_events: 200,
+            min_sealed_oos_events: 200,
+            optimizer: GamTrainingConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct M0ChronologicalSplit {
+    pub train: Vec<M0TrainingRow>,
+    pub calibration: Vec<M0TrainingRow>,
+    pub sealed_oos: Vec<M0TrainingRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M0ScoredEvent {
+    pub event_cluster_id: String,
+    pub sample_time_ms: i64,
+    pub target_ms: i64,
+    pub probability: f64,
+    pub raw_structural_up_probability: f64,
+    pub actual_up: f64,
+    pub flat: bool,
+    pub remaining_volatility_bps: Option<f64>,
+    pub internal_missing_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M0TrainingResult {
+    pub internal_model: FrozenM0ProbabilityModelV1,
+    pub poly_model: Option<FrozenM0ProbabilityModelV1>,
+    pub internal_training_oof: Vec<M0ScoredEvent>,
+    pub poly_training_oof: Vec<M0ScoredEvent>,
+    pub internal_sealed_oos: Vec<M0ScoredEvent>,
+    pub poly_sealed_oos: Vec<M0ScoredEvent>,
+}
+
+pub fn training_rows_from_dataset(
+    dataset: &M0Dataset,
+    poly_quote_max_age_ms: i64,
+) -> anyhow::Result<Vec<M0TrainingRow>> {
+    let mut rows = Vec::with_capacity(dataset.events.len());
+    for event in &dataset.events {
+        let internal = build_m0_internal_input(&event.feature_context).with_context(|| {
+            format!(
+                "failed to build Internal M0 input for {}",
+                event.event_cluster_id
+            )
+        })?;
+        let poly = match build_m0_poly_input(&event.feature_context, poly_quote_max_age_ms)? {
+            PolyEligibility::Available(input) => Some(input),
+            PolyEligibility::Unavailable { .. } => None,
+        };
+        let raw_structural_up_probability = event
+            .raw_structural_up_probability
+            .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
+            .context("M0 event is missing raw structural probability")?;
+        rows.push(M0TrainingRow {
+            event_cluster_id: event.event_cluster_id.clone(),
+            sample_time_ms: event.sample_time_ms,
+            target_ms: event.target_markout_ms,
+            sample_minute: event.sample_minute,
+            internal,
+            poly,
+            raw_structural_up_probability,
+            actual_up: f64::from(!event.flat && event.up_win),
+            flat: event.flat,
+        });
+    }
+    Ok(rows)
+}
+
+pub fn chronological_m0_split(
+    rows: &[M0TrainingRow],
+    config: &M0TrainingConfig,
+) -> anyhow::Result<M0ChronologicalSplit> {
+    validate_training_config(config)?;
+    ensure!(
+        rows.iter().all(valid_training_row),
+        "M0 training rows contain a non-M0, invalid, or inconsistent row"
+    );
+    let mut ordered = rows.to_vec();
+    ordered.sort_by(|left, right| {
+        left.target_ms
+            .cmp(&right.target_ms)
+            .then_with(|| left.event_cluster_id.cmp(&right.event_cluster_id))
+    });
+    let unique_events = ordered
+        .iter()
+        .map(|row| row.event_cluster_id.as_str())
+        .collect::<BTreeSet<_>>();
+    ensure!(
+        unique_events.len() == ordered.len(),
+        "M0 training rows contain duplicate event clusters"
+    );
+    ensure!(
+        ordered
+            .windows(2)
+            .all(|pair| pair[0].target_ms < pair[1].target_ms),
+        "M0 event targets are not strictly chronological"
+    );
+
+    let train_end = ((ordered.len() as f64) * config.train_fraction).floor() as usize;
+    let calibration_count = ((ordered.len() as f64) * config.calibration_fraction).floor() as usize;
+    let calibration_end = train_end.saturating_add(calibration_count);
+    ensure!(
+        train_end >= config.min_training_events
+            && calibration_count >= config.min_calibration_events
+            && ordered.len().saturating_sub(calibration_end) >= config.min_sealed_oos_events,
+        "M0 chronological cohort is below train/calibration/sealed OOS minimums"
+    );
+    ensure!(
+        calibration_end < ordered.len(),
+        "M0 sealed OOS cohort is empty"
+    );
+    let train = ordered[..train_end].to_vec();
+    let calibration = ordered[train_end..calibration_end].to_vec();
+    let sealed_oos = ordered[calibration_end..].to_vec();
+    ensure!(
+        train
+            .last()
+            .is_some_and(|last| last.target_ms < calibration[0].target_ms)
+            && calibration
+                .last()
+                .is_some_and(|last| last.target_ms < sealed_oos[0].target_ms),
+        "M0 chronological split boundaries overlap"
+    );
+    Ok(M0ChronologicalSplit {
+        train,
+        calibration,
+        sealed_oos,
+    })
+}
+
+pub fn train_m0_models(
+    rows: &[M0TrainingRow],
+    protocol_hash: &str,
+    config: &M0TrainingConfig,
+) -> anyhow::Result<M0TrainingResult> {
+    ensure!(
+        !protocol_hash.trim().is_empty(),
+        "M0 training protocol hash is empty"
+    );
+    let split = chronological_m0_split(rows, config)?;
+    let (internal_model, internal_training_oof) = fit_channel(
+        M0ModelKind::Internal,
+        &split.train,
+        &split.calibration,
+        &split.sealed_oos,
+        protocol_hash,
+        config,
+    )?;
+    let internal_sealed_oos =
+        score_rows(&internal_model, M0ModelKind::Internal, &split.sealed_oos)?;
+
+    let poly_train = poly_rows(&split.train);
+    let poly_calibration = poly_rows(&split.calibration);
+    let poly_sealed = poly_rows(&split.sealed_oos);
+    let (poly_model, poly_training_oof, poly_sealed_oos) = if poly_train.len()
+        >= config.min_training_events
+        && poly_calibration.len() >= config.min_calibration_events
+        && poly_sealed.len() >= config.min_sealed_oos_events
+    {
+        let (model, oof) = fit_channel(
+            M0ModelKind::PolyChallenger,
+            &poly_train,
+            &poly_calibration,
+            &poly_sealed,
+            protocol_hash,
+            config,
+        )?;
+        let scored = score_rows(&model, M0ModelKind::PolyChallenger, &poly_sealed)?;
+        (Some(model), oof, scored)
+    } else {
+        (None, Vec::new(), Vec::new())
+    };
+
+    Ok(M0TrainingResult {
+        internal_model,
+        poly_model,
+        internal_training_oof,
+        poly_training_oof,
+        internal_sealed_oos,
+        poly_sealed_oos,
+    })
+}
+
+fn validate_training_config(config: &M0TrainingConfig) -> anyhow::Result<()> {
+    ensure!(
+        config.train_fraction > 0.0
+            && config.calibration_fraction > 0.0
+            && config.train_fraction + config.calibration_fraction < 1.0
+            && config.min_training_events > 0
+            && config.min_calibration_events > 0
+            && config.min_sealed_oos_events > 0,
+        "invalid M0 chronological training configuration"
+    );
+    ensure!(
+        config.optimizer.max_iterations > 0
+            && config.optimizer.learning_rate > 0.0
+            && config.optimizer.learning_rate <= 1.0
+            && config.optimizer.l2_penalty >= 0.0
+            && config.optimizer.convergence_tolerance > 0.0,
+        "invalid M0 optimizer configuration"
+    );
+    Ok(())
+}
+
+fn valid_training_row(row: &M0TrainingRow) -> bool {
+    row.sample_minute == 0
+        && row.sample_time_ms == row.internal.generated_at_ms
+        && row.target_ms > row.sample_time_ms
+        && row.actual_up.is_finite()
+        && (0.0..=1.0).contains(&row.actual_up)
+        && row.raw_structural_up_probability.is_finite()
+        && (0.0..=1.0).contains(&row.raw_structural_up_probability)
+        && row
+            .poly
+            .as_ref()
+            .is_none_or(|poly| poly.internal == row.internal)
+}
+
+fn poly_rows(rows: &[M0TrainingRow]) -> Vec<M0TrainingRow> {
+    rows.iter()
+        .filter(|row| row.poly.is_some())
+        .cloned()
+        .collect()
+}
+
+fn fit_channel(
+    kind: M0ModelKind,
+    train: &[M0TrainingRow],
+    calibration: &[M0TrainingRow],
+    sealed_oos: &[M0TrainingRow],
+    protocol_hash: &str,
+    config: &M0TrainingConfig,
+) -> anyhow::Result<(FrozenM0ProbabilityModelV1, Vec<M0ScoredEvent>)> {
+    let training_oof = expanding_training_oof(kind, train, config)?;
+    let specs = freeze_m0_feature_specs(kind, train);
+    ensure!(!specs.is_empty(), "M0 feature specifications are empty");
+    let coefficients = fit_channel_coefficients(kind, train, &specs, config)?;
+    let calibration_logits = calibration
+        .iter()
+        .map(|row| {
+            let input = row_input(row, kind).context("M0 channel input is unavailable")?;
+            let encoded = encode_m0_feature_specs(&specs, input)?;
+            Ok((dot(&encoded, &coefficients)?, row.actual_up))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let platt_design = calibration_logits
+        .iter()
+        .map(|(logit, _)| vec![1.0, *logit])
+        .collect::<Vec<_>>();
+    let outcomes = calibration_logits
+        .iter()
+        .map(|(_, actual)| *actual)
+        .collect::<Vec<_>>();
+    let weights = vec![1.0; calibration_logits.len()];
+    let platt = fit_weighted_logistic(&platt_design, &outcomes, &weights, 1e-4, &config.optimizer)?;
+    ensure!(
+        platt.len() == 2 && platt[1] > 0.0,
+        "M0 Platt slope must be positive"
+    );
+    let training_through_ms = train
+        .iter()
+        .map(|row| row.target_ms)
+        .max()
+        .context("M0 training cohort is empty")?;
+    let calibration_through_ms = calibration
+        .iter()
+        .map(|row| row.target_ms)
+        .max()
+        .context("M0 calibration cohort is empty")?;
+    let sealed_oos_through_ms = sealed_oos
+        .iter()
+        .map(|row| row.target_ms)
+        .max()
+        .context("M0 sealed OOS cohort is empty")?;
+    let (volatility_low_upper, volatility_mid_upper) = volatility_tertiles(train);
+    let identity = serde_json::to_vec(&(
+        kind,
+        protocol_hash,
+        calibration_through_ms,
+        &specs,
+        &coefficients,
+        &platt,
+    ))?;
+    let model_version = format!("m0-gam-platt-v1-{:x}", Sha256::digest(identity));
+    Ok((
+        FrozenM0ProbabilityModelV1 {
+            schema_version: "ten-minute-m0-probability-model.v1".to_string(),
+            model_version,
+            model_kind: kind,
+            protocol_hash: protocol_hash.to_string(),
+            trained_through_ms: calibration_through_ms,
+            feature_specs: specs,
+            coefficients,
+            platt_intercept: platt[0],
+            platt_slope: platt[1],
+            training_summary: M0TrainingSummary {
+                independent_events: train.len() + calibration.len(),
+                training_rows: train.len(),
+                training_oof_rows: training_oof.len(),
+                calibration_rows: calibration.len(),
+                sealed_oos_rows: sealed_oos.len(),
+                training_through_ms,
+                calibration_through_ms,
+                sealed_oos_through_ms,
+                volatility_low_upper,
+                volatility_mid_upper,
+            },
+        },
+        training_oof,
+    ))
+}
+
+fn expanding_training_oof(
+    kind: M0ModelKind,
+    train: &[M0TrainingRow],
+    config: &M0TrainingConfig,
+) -> anyhow::Result<Vec<M0ScoredEvent>> {
+    let start = config
+        .optimizer
+        .min_fold_training_events
+        .max(3)
+        .min(train.len());
+    if start >= train.len() || config.optimizer.oof_folds == 0 {
+        return Ok(Vec::new());
+    }
+    let chunk = (train.len() - start)
+        .div_ceil(config.optimizer.oof_folds)
+        .max(1);
+    let mut scored = Vec::new();
+    let mut validation_start = start;
+    while validation_start < train.len() {
+        let validation_end = (validation_start + chunk).min(train.len());
+        let prior = &train[..validation_start];
+        let specs = freeze_m0_feature_specs(kind, prior);
+        if specs.is_empty() {
+            validation_start = validation_end;
+            continue;
+        }
+        let coefficients = fit_channel_coefficients(kind, prior, &specs, config)?;
+        for row in &train[validation_start..validation_end] {
+            let input = row_input(row, kind).context("M0 OOF channel input unavailable")?;
+            let encoded = encode_m0_feature_specs(&specs, input)?;
+            scored.push(scored_event(
+                row,
+                sigmoid_local(dot(&encoded, &coefficients)?),
+            ));
+        }
+        validation_start = validation_end;
+    }
+    Ok(scored)
+}
+
+fn fit_channel_coefficients(
+    kind: M0ModelKind,
+    rows: &[M0TrainingRow],
+    specs: &[FrozenM0Feature],
+    config: &M0TrainingConfig,
+) -> anyhow::Result<Vec<f64>> {
+    let design = rows
+        .iter()
+        .map(|row| {
+            let input = row_input(row, kind).context("M0 channel input is unavailable")?;
+            encode_m0_feature_specs(specs, input)
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let outcomes = rows.iter().map(|row| row.actual_up).collect::<Vec<_>>();
+    let weights = vec![1.0; rows.len()];
+    fit_weighted_logistic(
+        &design,
+        &outcomes,
+        &weights,
+        config.optimizer.l2_penalty,
+        &config.optimizer,
+    )
+}
+
+fn score_rows(
+    model: &FrozenM0ProbabilityModelV1,
+    kind: M0ModelKind,
+    rows: &[M0TrainingRow],
+) -> anyhow::Result<Vec<M0ScoredEvent>> {
+    rows.iter()
+        .filter(|row| row.sample_time_ms > model.trained_through_ms)
+        .map(|row| {
+            let input = row_input(row, kind).context("M0 scoring channel input unavailable")?;
+            let prediction = predict_m0_probability(model, input, row.sample_time_ms)?;
+            Ok(scored_event(row, prediction.up_probability))
+        })
+        .collect()
+}
+
+fn scored_event(row: &M0TrainingRow, probability: f64) -> M0ScoredEvent {
+    M0ScoredEvent {
+        event_cluster_id: row.event_cluster_id.clone(),
+        sample_time_ms: row.sample_time_ms,
+        target_ms: row.target_ms,
+        probability,
+        raw_structural_up_probability: row.raw_structural_up_probability,
+        actual_up: row.actual_up,
+        flat: row.flat,
+        remaining_volatility_bps: row
+            .internal
+            .numeric(M0InternalFeature::RemainingVolatilityBps),
+        internal_missing_count: M0InternalFeature::ALL
+            .iter()
+            .filter(|feature| !row.internal.values.contains_key(feature))
+            .count(),
+    }
+}
+
+fn row_input(row: &M0TrainingRow, kind: M0ModelKind) -> Option<M0ProbabilityInput<'_>> {
+    match kind {
+        M0ModelKind::Internal => Some(M0ProbabilityInput::Internal(&row.internal)),
+        M0ModelKind::PolyChallenger => row.poly.as_ref().map(M0ProbabilityInput::Poly),
+    }
+}
+
+fn freeze_m0_feature_specs(kind: M0ModelKind, rows: &[M0TrainingRow]) -> Vec<FrozenM0Feature> {
+    let mut specs = Vec::new();
+    for feature in M0InternalFeature::ALL {
+        let model_feature = M0ModelFeature::Internal(feature);
+        if feature.is_categorical() {
+            let levels = rows
+                .iter()
+                .filter_map(|row| match row.internal.values.get(&feature) {
+                    Some(M0FeatureValue::Category(value)) => Some(value.clone()),
+                    _ => None,
+                })
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            if !levels.is_empty() {
+                specs.push(FrozenM0Feature::Categorical {
+                    feature: model_feature,
+                    levels,
+                });
+            }
+        } else {
+            push_numeric_spec(
+                &mut specs,
+                model_feature,
+                rows.iter().filter_map(|row| row.internal.numeric(feature)),
+            );
+        }
+    }
+    if kind == M0ModelKind::PolyChallenger {
+        for feature in M0PolyFeature::ALL {
+            push_numeric_spec(
+                &mut specs,
+                M0ModelFeature::Poly(feature),
+                rows.iter()
+                    .filter_map(|row| row.poly.as_ref()?.numeric(feature)),
+            );
+        }
+    }
+    specs
+}
+
+fn push_numeric_spec(
+    specs: &mut Vec<FrozenM0Feature>,
+    feature: M0ModelFeature,
+    values: impl Iterator<Item = f64>,
+) {
+    let mut values = values.filter(|value| value.is_finite()).collect::<Vec<_>>();
+    if values.len() < 3 {
+        return;
+    }
+    values.sort_by(f64::total_cmp);
+    let median = quantile(&values, 0.5);
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    let variance = values
+        .iter()
+        .map(|value| (value - mean).powi(2))
+        .sum::<f64>()
+        / values.len() as f64;
+    let scale = variance.sqrt().max(1e-9);
+    let mut knots = [0.25, 0.5, 0.75]
+        .into_iter()
+        .map(|q| (quantile(&values, q) - median) / scale)
+        .collect::<Vec<_>>();
+    knots.sort_by(f64::total_cmp);
+    knots.dedup_by(|left, right| (*left - *right).abs() < 1e-12);
+    specs.push(FrozenM0Feature::Numeric {
+        feature,
+        median,
+        scale,
+        knots,
+    });
+}
+
+fn volatility_tertiles(rows: &[M0TrainingRow]) -> (Option<f64>, Option<f64>) {
+    let mut values = rows
+        .iter()
+        .filter_map(|row| {
+            row.internal
+                .numeric(M0InternalFeature::RemainingVolatilityBps)
+        })
+        .filter(|value| value.is_finite())
+        .collect::<Vec<_>>();
+    if values.len() < 3 {
+        return (None, None);
+    }
+    values.sort_by(f64::total_cmp);
+    (
+        Some(quantile(&values, 1.0 / 3.0)),
+        Some(quantile(&values, 2.0 / 3.0)),
+    )
+}
+
+fn quantile(values: &[f64], q: f64) -> f64 {
+    values[((values.len() - 1) as f64 * q).round() as usize]
+}
+
+fn dot(left: &[f64], right: &[f64]) -> anyhow::Result<f64> {
+    ensure!(left.len() == right.len(), "M0 model coefficient mismatch");
+    let value = left.iter().zip(right).map(|(a, b)| a * b).sum::<f64>();
+    ensure!(value.is_finite(), "M0 model logit is not finite");
+    Ok(value)
+}
+
+fn sigmoid_local(value: f64) -> f64 {
+    let value = value.clamp(-35.0, 35.0);
+    1.0 / (1.0 + (-value).exp())
 }

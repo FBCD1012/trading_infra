@@ -56,6 +56,11 @@ pub use ten_minute_fair_value::{
     FrozenGamFeature, FrozenTenMinuteFairModel, encode_model_input, load_frozen_fair_model,
     predict_fair_probability, sigmoid,
 };
+pub use ten_minute_m0_probability::{
+    FrozenM0Feature, FrozenM0ProbabilityModelV1, M0ModelFeature, M0ModelKind, M0ProbabilityInput,
+    M0ProbabilityPrediction, M0TrainingSummary, encode_m0_feature_specs, encode_m0_input,
+    predict_m0_probability, validate_m0_model,
+};
 pub use ten_minute_pricing::{
     BinanceTenMinuteProbabilityV1, TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1,
     TenMinutePricingContextV1, TenMinutePricingEstimateV1, build_binance_ten_minute_probability,
