@@ -281,6 +281,27 @@ fn publisher_finalizes_hour_with_verified_gzip_and_manifest() {
 }
 
 #[test]
+fn publisher_preserves_real_fractional_quantities_exactly_across_csv_round_trip() {
+    let root = test_root("float-roundtrip");
+    let hour_ms = 1_800_000_000_000_i64.div_euclid(3_600_000) * 3_600_000;
+    let mut row = compact_row(hour_ms + 1_000, 1.0);
+    row.bid_cancel_qty = 15.104999999999993;
+    let mut writer = DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).expect("open writer");
+    writer.append(row.clone()).expect("append real quantity");
+
+    let manifest = writer
+        .shutdown()
+        .expect("real fractional quantity must publish")
+        .expect("manifest");
+    let (gzip_path, manifest_path) = final_partition_paths(&root, hour_ms);
+    let (_, rows) =
+        load_and_verify_partition(&gzip_path, &manifest_path).expect("verified round trip");
+    assert_eq!(manifest.row_count, 1);
+    assert_eq!(rows, vec![row]);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn publisher_resumes_staging_and_rejects_immutable_conflict() {
     let root = test_root("resume");
     let hour_ms = 1_800_000_000_000_i64.div_euclid(3_600_000) * 3_600_000;

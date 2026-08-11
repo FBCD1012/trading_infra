@@ -878,10 +878,19 @@ fn publish_staging(
 ) -> anyhow::Result<DepthCompactPartitionManifestV1> {
     let csv_bytes = fs::read(&active.staging_path)?;
     let rows = parse_compact_csv(&csv_bytes, symbol, active.hour_start_ms)?;
-    ensure!(
-        rows == active.rows,
-        "compact staging changed during publication"
-    );
+    if rows != active.rows {
+        let mismatch = rows
+            .iter()
+            .zip(&active.rows)
+            .position(|(persisted, memory)| persisted != memory);
+        anyhow::bail!(
+            "compact staging changed during publication: persisted_rows={} memory_rows={} first_mismatch={mismatch:?} persisted={:?} memory={:?}",
+            rows.len(),
+            active.rows.len(),
+            mismatch.and_then(|index| rows.get(index)),
+            mismatch.and_then(|index| active.rows.get(index)),
+        );
+    }
     let uncompressed_sha256 = sha256_hex(&csv_bytes);
     let (gzip_path, manifest_path) = final_partition_paths(root, active.hour_start_ms);
     let parent = gzip_path
