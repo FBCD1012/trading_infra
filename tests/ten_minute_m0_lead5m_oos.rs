@@ -5,13 +5,17 @@ use trading_system::{
         TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1, TenMinutePricingContextV1,
     },
     research::{
+        poly_two_leg_report::PolyTwoLegReportRow,
         ten_minute_m0_dataset::{
             M0CoreRowV1, M0CoreSqliteSnapshotV1, M0DatasetArtifactsInputV1,
             M0DatasetQualityConfigV1, M0ReconciliationV1, M0SqliteHighWaterV1,
             audit_feature_eligibility, core_feature_observations, write_m0_dataset_artifacts,
         },
         ten_minute_m0_lead5m::{Lead5mDatasetBuildConfigV1, build_lead5m_dataset},
-        ten_minute_m0_lead5m_oos::{Lead5mFutureRequirementsV1, initialize_lead5m_future_oos},
+        ten_minute_m0_lead5m_oos::{
+            Lead5mFutureIdentityV1, Lead5mFutureRejectionReasonV1, Lead5mFutureRequirementsV1,
+            admit_future_row, initialize_lead5m_future_oos,
+        },
     },
     types::TenMinuteBaseFeaturesV1,
 };
@@ -30,6 +34,199 @@ impl FixtureDir {
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         )))
     }
+}
+
+fn future_identity(root: &FixtureDir) -> Lead5mFutureIdentityV1 {
+    let (reference, poly, cutoff_ms) = build_reference(root);
+    initialize_lead5m_future_oos(
+        &reference,
+        &poly,
+        &root.0.join("future-oos"),
+        cutoff_ms + 60_000,
+        0.05,
+        &requirements(),
+    )
+    .expect("initialize future identity")
+    .identity
+}
+
+fn valid_future_row(identity: &Lead5mFutureIdentityV1) -> PolyTwoLegReportRow {
+    let window_start_ms =
+        (identity.frozen_at_ms.div_euclid(identity.horizon_ms) + 1) * identity.horizon_ms;
+    let mut row = PolyTwoLegReportRow::from_complete_event(
+        "source-event-a",
+        "M0",
+        window_start_ms + 1_000,
+        true,
+        0.61,
+        0.54,
+        0.58,
+    );
+    row.window_start_ms = window_start_ms;
+    row.target_markout_ms = window_start_ms + identity.horizon_ms;
+    row.active_leg_quote_age_ms = Some(100);
+    row.active_leg_spread = Some(0.02);
+    row.remaining_volatility_bps = Some(identity.volatility_low_upper_bps);
+    row.protocol_version = identity.protocol_version.clone();
+    row.feature_version = identity.feature_version.clone();
+    row
+}
+
+#[test]
+fn future_admission_is_exact_causal_and_audited() {
+    use Lead5mFutureRejectionReasonV1 as Rejection;
+
+    type Mutation = fn(&mut PolyTwoLegReportRow, &Lead5mFutureIdentityV1);
+    struct Case {
+        name: &'static str,
+        mutate: Mutation,
+        expected: Result<(), Rejection>,
+    }
+
+    let root = FixtureDir::new("admission-table");
+    let identity = future_identity(&root);
+    let cases = [
+        Case {
+            name: "valid",
+            mutate: |_, _| {},
+            expected: Ok(()),
+        },
+        Case {
+            name: "non-M0",
+            mutate: |row, _| row.sample_phase = "M5".into(),
+            expected: Err(Rejection::NonM0),
+        },
+        Case {
+            name: "signal-at-freeze",
+            mutate: |row, identity| {
+                row.sample_time_ms = identity.frozen_at_ms;
+                row.active_leg_quote_age_ms = Some(0);
+            },
+            expected: Err(Rejection::SignalNotStrictlyFuture),
+        },
+        Case {
+            name: "target-at-freeze",
+            mutate: |row, identity| row.target_markout_ms = identity.frozen_at_ms,
+            expected: Err(Rejection::TargetNotStrictlyFuture),
+        },
+        Case {
+            name: "wrong-wall-clock-window",
+            mutate: |row, _| row.window_start_ms += 1,
+            expected: Err(Rejection::InvalidWindow),
+        },
+        Case {
+            name: "capture-after-frozen-M0-limit",
+            mutate: |row, identity| {
+                row.sample_time_ms = row.window_start_ms + identity.max_capture_delay_ms + 1;
+            },
+            expected: Err(Rejection::CaptureDelay),
+        },
+        Case {
+            name: "late",
+            mutate: |row, _| row.timely = false,
+            expected: Err(Rejection::Untimely),
+        },
+        Case {
+            name: "flat",
+            mutate: |row, _| row.outcome = "FLAT".into(),
+            expected: Err(Rejection::Flat),
+        },
+        Case {
+            name: "unresolved",
+            mutate: |row, _| row.outcome = "PENDING".into(),
+            expected: Err(Rejection::Unresolved),
+        },
+        Case {
+            name: "missing-active-quote",
+            mutate: |row, _| row.active_leg_up_probability = None,
+            expected: Err(Rejection::MissingActiveQuote),
+        },
+        Case {
+            name: "negative-age-means-future-quote",
+            mutate: |row, _| row.active_leg_quote_age_ms = Some(-1),
+            expected: Err(Rejection::InvalidQuoteAge),
+        },
+        Case {
+            name: "quote-at-freeze",
+            mutate: |row, identity| {
+                row.active_leg_quote_age_ms = Some(row.sample_time_ms - identity.frozen_at_ms);
+            },
+            expected: Err(Rejection::QuoteNotStrictlyFuture),
+        },
+        Case {
+            name: "stale-quote",
+            mutate: |row, identity| {
+                row.active_leg_quote_age_ms = Some(identity.max_quote_age_ms + 1)
+            },
+            expected: Err(Rejection::StaleQuote),
+        },
+        Case {
+            name: "wide-spread",
+            mutate: |row, identity| row.active_leg_spread = Some(identity.max_spread + 0.001),
+            expected: Err(Rejection::WideSpread),
+        },
+        Case {
+            name: "missing-raw-structural-probability",
+            mutate: |row, _| row.binance_raw_up_probability = None,
+            expected: Err(Rejection::MissingRawStructuralProbability),
+        },
+        Case {
+            name: "missing-volatility",
+            mutate: |row, _| row.remaining_volatility_bps = None,
+            expected: Err(Rejection::MissingVolatility),
+        },
+        Case {
+            name: "wrong-settlement-protocol",
+            mutate: |row, _| row.settlement_price_protocol = "other".into(),
+            expected: Err(Rejection::SettlementProtocolMismatch),
+        },
+        Case {
+            name: "wrong-source-protocol",
+            mutate: |row, _| row.protocol_version = "other".into(),
+            expected: Err(Rejection::ProtocolVersionMismatch),
+        },
+        Case {
+            name: "wrong-feature-version",
+            mutate: |row, _| row.feature_version = "other".into(),
+            expected: Err(Rejection::FeatureVersionMismatch),
+        },
+        Case {
+            name: "wrong-600-second-target",
+            mutate: |row, _| row.target_markout_ms += 1,
+            expected: Err(Rejection::TargetMismatch),
+        },
+    ];
+
+    for case in cases {
+        let mut row = valid_future_row(&identity);
+        (case.mutate)(&mut row, &identity);
+        assert_eq!(
+            admit_future_row(&row, &identity).map(|_| ()),
+            case.expected,
+            "{}",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn same_window_source_specific_event_ids_share_one_canonical_identity() {
+    let root = FixtureDir::new("canonical-identity");
+    let identity = future_identity(&root);
+    let first = valid_future_row(&identity);
+    let mut second = first.clone();
+    second.sample_id = "different-source-sample".into();
+    second.event_cluster_id = "different-source-event".into();
+
+    let first = admit_future_row(&first, &identity).unwrap();
+    let second = admit_future_row(&second, &identity).unwrap();
+
+    assert_eq!(first.canonical_event_id, second.canonical_event_id);
+    assert_ne!(first.source_sample_id, second.source_sample_id);
+    assert_ne!(
+        first.source_event_cluster_id,
+        second.source_event_cluster_id
+    );
 }
 
 impl Drop for FixtureDir {
