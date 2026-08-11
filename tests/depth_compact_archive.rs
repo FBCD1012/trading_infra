@@ -1,7 +1,54 @@
 use trading_system::liquidity::{
-    depth_compact_archive::DepthSecondAccumulator,
+    depth_compact_archive::{
+        DepthCompactArchiveWriter, DepthCompactSecondV1, DepthSecondAccumulator,
+        final_partition_paths, load_and_verify_partition,
+    },
     microstructure::{DepthBehaviorWindowRow, DepthDeltaTapeRow, PriceBucketSide},
 };
+
+fn test_root(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "trading-system-depth-compact-{}-{}-{name}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ))
+}
+
+fn compact_row(bucket_start_ms: i64, bid_add_qty: f64) -> DepthCompactSecondV1 {
+    DepthCompactSecondV1 {
+        schema_version: "depth_compact_second.v1".into(),
+        symbol: "BTCUSDT".into(),
+        bucket_start_ms,
+        bucket_end_ms: bucket_start_ms + 1_000,
+        last_exchange_event_time_ms: Some(bucket_start_ms + 900),
+        last_received_time_ms: bucket_start_ms + 950,
+        input_row_count: 2,
+        distinct_update_count: 1,
+        bid_add_qty,
+        ask_add_qty: 2.0,
+        bid_cancel_qty: 3.0,
+        ask_cancel_qty: 4.0,
+        bid_execute_qty: 0.5,
+        ask_execute_qty: 0.75,
+        bid_pulling_count: 1,
+        ask_pulling_count: 2,
+        bid_refill_count: 3,
+        ask_refill_count: 4,
+        bid_add_then_cancel_qty: 0.1,
+        ask_add_then_cancel_qty: 0.2,
+        bid_cancel_then_refill_qty: 0.3,
+        ask_cancel_then_refill_qty: 0.4,
+        cancel_to_execute_ratio: Some(5.6),
+        cancel_asymmetry: Some(-1.0 / 7.0),
+        max_churn_score: 0.8,
+        max_vacuum_score: 0.9,
+        rapid_execution_count: 1,
+        suspected_spoof_count: 0,
+        late_source_row_count: 0,
+        dropped_source_row_count: 0,
+        data_quality_flags: Vec::new(),
+    }
+}
 
 fn depth_row(
     ts_ms: i64,
@@ -188,4 +235,186 @@ fn aggregation_rejects_future_timestamp_and_late_row() {
     let tail = accumulator.flush().expect("current second");
     assert_eq!(tail.late_source_row_count, 1);
     assert_eq!(tail.dropped_source_row_count, 1);
+}
+
+#[test]
+fn publisher_finalizes_hour_with_verified_gzip_and_manifest() {
+    let root = test_root("publish");
+    let hour_ms = 1_800_000_000_000_i64.div_euclid(3_600_000) * 3_600_000;
+    let mut writer = DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).expect("open writer");
+    assert!(
+        writer
+            .append(compact_row(hour_ms + 1_000, 1.0))
+            .expect("append first")
+            .is_none()
+    );
+    let rollover = writer
+        .append(compact_row(hour_ms + 3_600_000, 2.0))
+        .expect("roll hour")
+        .expect("prior hour finalized");
+    assert_eq!(rollover.row_count, 1);
+    assert_eq!(rollover.hour_start_ms, hour_ms);
+
+    let (gzip_path, manifest_path) = final_partition_paths(&root, hour_ms);
+    assert!(gzip_path.is_file());
+    assert!(manifest_path.is_file());
+    assert!(
+        !writer
+            .active_staging_path()
+            .expect("active staging")
+            .ends_with(".csv.gz")
+    );
+
+    let (manifest, rows) =
+        load_and_verify_partition(&gzip_path, &manifest_path).expect("verified partition");
+    assert_eq!(manifest.uncompressed_sha256.len(), 64);
+    assert_eq!(manifest.gzip_sha256.len(), 64);
+    assert_eq!(rows, vec![compact_row(hour_ms + 1_000, 1.0)]);
+
+    let final_manifest = writer
+        .shutdown()
+        .expect("shutdown")
+        .expect("active hour finalized");
+    assert_eq!(final_manifest.hour_start_ms, hour_ms + 3_600_000);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn publisher_resumes_staging_and_rejects_immutable_conflict() {
+    let root = test_root("resume");
+    let hour_ms = 1_800_000_000_000_i64.div_euclid(3_600_000) * 3_600_000;
+    {
+        let mut writer = DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).expect("open writer");
+        writer
+            .append(compact_row(hour_ms + 1_000, 1.0))
+            .expect("append staging");
+    }
+
+    let mut resumed = DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).expect("resume writer");
+    resumed
+        .append(compact_row(hour_ms + 2_000, 2.0))
+        .expect("append after restart");
+    let manifest = resumed
+        .shutdown()
+        .expect("publish resumed")
+        .expect("manifest");
+    assert_eq!(manifest.row_count, 2);
+
+    let mut identical =
+        DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).expect("idempotent writer");
+    identical
+        .append(compact_row(hour_ms + 1_000, 1.0))
+        .expect("same first");
+    identical
+        .append(compact_row(hour_ms + 2_000, 2.0))
+        .expect("same second");
+    identical.shutdown().expect("identical is idempotent");
+
+    let mut conflict =
+        DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).expect("conflict writer");
+    conflict
+        .append(compact_row(hour_ms + 1_000, 99.0))
+        .expect("conflicting staging append");
+    let error = conflict
+        .shutdown()
+        .expect_err("different final content must be rejected");
+    assert!(error.to_string().contains("immutable"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn publisher_rejects_corrupt_staging_and_non_chronological_rows() {
+    let root = test_root("corrupt-staging");
+    let hour_ms = 1_800_000_000_000_i64.div_euclid(3_600_000) * 3_600_000;
+    let staging_path = {
+        let mut writer = DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).expect("open writer");
+        writer
+            .append(compact_row(hour_ms + 2_000, 1.0))
+            .expect("append first");
+        let error = writer
+            .append(compact_row(hour_ms + 1_000, 1.0))
+            .expect_err("backwards row must fail");
+        assert!(error.to_string().contains("chronological"));
+        writer
+            .active_staging_path()
+            .expect("staging path")
+            .to_path_buf()
+    };
+
+    std::fs::write(&staging_path, "wrong,header\n").expect("corrupt staging");
+    let mut resumed =
+        DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).expect("open resume writer");
+    let error = resumed
+        .append(compact_row(hour_ms + 3_000, 1.0))
+        .expect_err("corrupt staging must fail closed");
+    assert!(error.to_string().contains("header mismatch"));
+    assert!(
+        staging_path.exists(),
+        "failed recovery must preserve staging"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn publisher_recovers_when_gzip_rename_preceded_manifest_rename() {
+    let root = test_root("partial-publish");
+    let hour_ms = 1_800_000_000_000_i64.div_euclid(3_600_000) * 3_600_000;
+    let mut original = DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).expect("open original");
+    original
+        .append(compact_row(hour_ms + 1_000, 1.0))
+        .expect("append original");
+    original.shutdown().expect("publish original");
+    let (gzip_path, manifest_path) = final_partition_paths(&root, hour_ms);
+    std::fs::remove_file(&manifest_path).expect("simulate crash before manifest rename");
+    assert!(gzip_path.exists());
+    assert!(!manifest_path.exists());
+
+    let mut recovered =
+        DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).expect("open recovery");
+    recovered
+        .append(compact_row(hour_ms + 1_000, 1.0))
+        .expect("append identical recovery");
+    recovered.shutdown().expect("complete partial publish");
+    load_and_verify_partition(&gzip_path, &manifest_path).expect("recovered partition verifies");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn publisher_retention_removes_only_old_verified_partitions() {
+    let root = test_root("retention");
+    let current_hour = 1_800_000_000_000_i64.div_euclid(3_600_000) * 3_600_000;
+    for days_ago in [8_i64, 7, 1] {
+        let hour = current_hour - days_ago * 86_400_000;
+        let mut writer = DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).expect("open writer");
+        writer
+            .append(compact_row(hour + 1_000, days_ago as f64))
+            .expect("append");
+        writer.shutdown().expect("finalize");
+    }
+
+    let unrelated = root.join("keep-me.txt");
+    std::fs::write(&unrelated, "raw tape").expect("unrelated file");
+    let mut writer =
+        DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).expect("retention writer");
+    let removed = writer
+        .prune_finalized(current_hour)
+        .expect("retention cleanup");
+    assert_eq!(removed, 1);
+    assert!(
+        !final_partition_paths(&root, current_hour - 8 * 86_400_000)
+            .0
+            .exists()
+    );
+    assert!(
+        final_partition_paths(&root, current_hour - 7 * 86_400_000)
+            .0
+            .exists()
+    );
+    assert!(
+        final_partition_paths(&root, current_hour - 86_400_000)
+            .0
+            .exists()
+    );
+    assert!(unrelated.exists());
+    let _ = std::fs::remove_dir_all(root);
 }
