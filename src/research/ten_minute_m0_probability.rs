@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fs, path::Path};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,7 @@ use crate::{
     alpha::{
         FrozenM0Feature, FrozenM0ProbabilityModelV1, M0ModelFeature, M0ModelKind,
         M0ProbabilityInput, M0TrainingSummary, TenMinutePricingContextV1, encode_m0_feature_specs,
-        predict_m0_probability,
+        predict_m0_probability, validate_m0_model,
     },
     features::ten_minute_m0_probability::{
         M0FeatureValue, M0InternalFeature, M0InternalInput, M0PolyFeature, M0PolyInput,
@@ -22,6 +22,51 @@ use crate::{
 
 const TEN_MINUTE_MS: i64 = 600_000;
 const MINUTE_MS: i64 = 60_000;
+
+pub fn persist_m0_model_atomic(
+    path: &Path,
+    model: &FrozenM0ProbabilityModelV1,
+    expected_kind: M0ModelKind,
+    expected_protocol_hash: &str,
+) -> anyhow::Result<()> {
+    validate_m0_model_identity(model, expected_kind, expected_protocol_hash)?;
+    crate::storage::atomic_json::write_pretty_durable(path, model)
+        .with_context(|| format!("failed to persist M0 model {}", path.display()))
+}
+
+pub fn load_m0_model(
+    path: &Path,
+    expected_kind: M0ModelKind,
+    expected_protocol_hash: &str,
+) -> anyhow::Result<FrozenM0ProbabilityModelV1> {
+    let bytes =
+        fs::read(path).with_context(|| format!("failed to read M0 model {}", path.display()))?;
+    let model: FrozenM0ProbabilityModelV1 = serde_json::from_slice(&bytes)
+        .with_context(|| format!("failed to decode M0 model {}", path.display()))?;
+    validate_m0_model_identity(&model, expected_kind, expected_protocol_hash)?;
+    Ok(model)
+}
+
+fn validate_m0_model_identity(
+    model: &FrozenM0ProbabilityModelV1,
+    expected_kind: M0ModelKind,
+    expected_protocol_hash: &str,
+) -> anyhow::Result<()> {
+    ensure!(
+        !expected_protocol_hash.trim().is_empty(),
+        "expected M0 protocol hash must be non-empty"
+    );
+    validate_m0_model(model)?;
+    ensure!(
+        model.model_kind == expected_kind,
+        "M0 model kind does not match artifact channel"
+    );
+    ensure!(
+        model.protocol_hash == expected_protocol_hash,
+        "M0 model protocol mismatch"
+    );
+    Ok(())
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct M0DatasetSummary {

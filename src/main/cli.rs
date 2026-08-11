@@ -89,6 +89,18 @@ pub(super) enum Command {
         #[arg(long)]
         output_json: Option<PathBuf>,
     },
+    TenMinuteM0Train {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        path: Option<PathBuf>,
+        #[arg(long)]
+        internal_model: Option<PathBuf>,
+        #[arg(long)]
+        poly_model: Option<PathBuf>,
+        #[arg(long)]
+        validation_state: Option<PathBuf>,
+    },
     PolyTwoLegReport {
         #[arg(long, default_value = "config.yaml")]
         config: String,

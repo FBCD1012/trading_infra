@@ -11,6 +11,7 @@ use std::{
     time::Instant,
 };
 use trading_system::{
+    alpha::M0ModelKind,
     app,
     archive::{self, ArchiveOptions},
     backtest::{self, BacktestEntryMode},
@@ -45,7 +46,8 @@ use trading_system::{
         ten_minute_candidates::{
             calibration::MarketSession, features as candidate_features, state as candidate_state,
         },
-        ten_minute_pricing, three_state_backtest,
+        ten_minute_m0_probability, ten_minute_m0_validation, ten_minute_pricing,
+        three_state_backtest,
     },
     risk_report, ruleset,
     settlement::{
@@ -822,6 +824,177 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 &output_json,
             )?;
             println!("10分钟定价研究 JSON.GZ 已写入 {}", output_json.display());
+        }
+        Command::TenMinuteM0Train {
+            config,
+            path,
+            internal_model,
+            poly_model,
+            validation_state,
+        } => {
+            let config = load_required_config(&config)?;
+            let m0 = &config.ten_minute_m0_probability;
+            anyhow::ensure!(m0.enabled, "ten-minute M0 probability research is disabled");
+            anyhow::ensure!(
+                !m0.allow_paper && !m0.allow_live && !m0.auto_register,
+                "ten-minute M0 probability training must remain research-only"
+            );
+            let input_protocol =
+                candidate_state::CandidateInputProtocol::from(&config.ten_minute_pricing);
+            let source_protocol_hash = candidate_state::candidate_protocol_hash(
+                &config.ten_minute_candidate_mining,
+                &input_protocol,
+            );
+            let path =
+                path.unwrap_or_else(|| PathBuf::from(&config.ten_minute_pricing.markouts_path));
+            let loaded = ten_minute_pricing::load_ten_minute_pricing_markouts_for_protocol(
+                &path,
+                config.ten_minute_pricing.max_markout_lag_ms,
+                &config.ten_minute_candidate_mining.feature_version,
+                &source_protocol_hash,
+            )?;
+            let dataset = ten_minute_m0_probability::build_m0_dataset(
+                &loaded,
+                &source_protocol_hash,
+                config.ten_minute_pricing.sample_capture_max_delay_ms,
+            )?;
+            let rows = ten_minute_m0_probability::training_rows_from_dataset(
+                &dataset,
+                m0.poly_quote_max_age_ms,
+            )?;
+            let model_protocol_hash = m0.protocol_hash();
+            let trained = ten_minute_m0_probability::train_m0_models(
+                &rows,
+                &model_protocol_hash,
+                &ten_minute_m0_probability::M0TrainingConfig::default(),
+            )?;
+            let volatility_low_upper = trained
+                .internal_model
+                .training_summary
+                .volatility_low_upper
+                .context("M0 training did not freeze the low volatility boundary")?;
+            let volatility_mid_upper = trained
+                .internal_model
+                .training_summary
+                .volatility_mid_upper
+                .context("M0 training did not freeze the mid volatility boundary")?;
+            let requirements = ten_minute_m0_validation::M0ValidationRequirements {
+                min_future_events: m0.min_future_events,
+                min_future_span_hours: m0.min_future_span_hours,
+                min_events_per_session: m0.min_events_per_session,
+                min_events_per_volatility_bucket: m0.min_events_per_volatility_bucket,
+                min_high_confidence_events: m0.min_high_confidence_events,
+                max_ece: m0.max_ece,
+                ..Default::default()
+            };
+            let sealed_oos_report = ten_minute_m0_validation::evaluate_m0_future_oos(
+                &trained.internal_sealed_oos,
+                &trained.poly_sealed_oos,
+                trained.internal_model.trained_through_ms,
+                volatility_low_upper,
+                volatility_mid_upper,
+                &requirements,
+            );
+            let frozen_at_ms = chrono::Utc::now().timestamp_millis();
+            let future_report = ten_minute_m0_validation::evaluate_m0_future_oos(
+                &[],
+                &[],
+                frozen_at_ms,
+                volatility_low_upper,
+                volatility_mid_upper,
+                &requirements,
+            );
+            let validation = ten_minute_m0_validation::M0ValidationStateV1 {
+                schema_version: ten_minute_m0_validation::M0_VALIDATION_SCHEMA_VERSION.to_string(),
+                protocol_hash: model_protocol_hash.clone(),
+                internal_model_version: trained.internal_model.model_version.clone(),
+                poly_model_version: trained
+                    .poly_model
+                    .as_ref()
+                    .map(|model| model.model_version.clone()),
+                frozen_at_ms,
+                sealed_oos_internal_events: trained.internal_sealed_oos.clone(),
+                sealed_oos_poly_events: trained.poly_sealed_oos.clone(),
+                sealed_oos_report,
+                future_internal_events: Vec::new(),
+                future_poly_events: Vec::new(),
+                future_report,
+            };
+            let internal_model =
+                internal_model.unwrap_or_else(|| PathBuf::from(&m0.internal_model_path));
+            let poly_model = poly_model.unwrap_or_else(|| PathBuf::from(&m0.poly_model_path));
+            let validation_state =
+                validation_state.unwrap_or_else(|| PathBuf::from(&m0.validation_state_path));
+            anyhow::ensure!(
+                !research_paths_refer_same_location(&internal_model, &poly_model)?
+                    && !research_paths_refer_same_location(&internal_model, &validation_state,)?
+                    && !research_paths_refer_same_location(&poly_model, &validation_state)?,
+                "M0 Internal, Poly, and validation artifact paths must be different"
+            );
+
+            trading_system::alpha::validate_m0_model(&trained.internal_model)?;
+            if let Some(model) = &trained.poly_model {
+                trading_system::alpha::validate_m0_model(model)?;
+            }
+            let _artifact_lock =
+                microstructure_freeze::acquire_freeze_state_lock(&validation_state)?;
+            ten_minute_m0_probability::persist_m0_model_atomic(
+                &internal_model,
+                &trained.internal_model,
+                M0ModelKind::Internal,
+                &model_protocol_hash,
+            )?;
+            if let Some(model) = &trained.poly_model {
+                ten_minute_m0_probability::persist_m0_model_atomic(
+                    &poly_model,
+                    model,
+                    M0ModelKind::PolyChallenger,
+                    &model_protocol_hash,
+                )?;
+            }
+            ten_minute_m0_validation::persist_m0_validation_state_atomic(
+                &validation_state,
+                &validation,
+                &model_protocol_hash,
+            )?;
+
+            println!(
+                "[M0训练] 输入={} · M0接受={} · 非M0={} · 重复={} · 上下文缺失={} · 协议拒绝={}",
+                dataset.summary.input_rows,
+                dataset.summary.accepted_events,
+                dataset.summary.rejected_non_m0,
+                dataset.summary.rejected_duplicate_event,
+                dataset.summary.rejected_missing_context,
+                dataset.summary.rejected_protocol_mismatch,
+            );
+            println!(
+                "[M0 Internal] sealed OOS={} · Brier={:.6} · LogLoss={:.6} · ECE={:.6}",
+                validation.sealed_oos_report.internal.events,
+                validation.sealed_oos_report.internal.brier,
+                validation.sealed_oos_report.internal.log_loss,
+                validation.sealed_oos_report.internal.ece,
+            );
+            if let Some(poly) = &validation.sealed_oos_report.poly_comparison {
+                println!(
+                    "[M0 Poly挑战] 配对={} · Internal Brier={:.6} · Poly Brier={:.6} · 增强={}",
+                    poly.matched_events,
+                    poly.internal_brier,
+                    poly.poly_brier,
+                    if poly.enhancement_useful {
+                        "有证据"
+                    } else {
+                        "未证明"
+                    },
+                );
+            } else {
+                println!("[M0 Poly挑战] 样本不足，未生成候选模型");
+            }
+            println!(
+                "[M0状态] 研究概率 · 冻结后未来样本 0/{} · Paper/Live 未修改",
+                requirements.min_future_events
+            );
+            println!("Internal模型: {}", internal_model.display());
+            println!("验证状态: {}", validation_state.display());
         }
         Command::PolyTwoLegReport {
             config,

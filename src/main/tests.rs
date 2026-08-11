@@ -697,6 +697,40 @@ fn ten_minute_pricing_report_accepts_validation_options() {
 }
 
 #[test]
+fn ten_minute_m0_train_accepts_reproducible_artifact_overrides() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m0-train",
+        "--config",
+        "research.yaml",
+        "--path",
+        "logs/ten_minute_pricing_markouts_v4.csv",
+        "--internal-model",
+        "artifacts/m0-internal.json",
+        "--poly-model",
+        "artifacts/m0-poly.json",
+        "--validation-state",
+        "artifacts/m0-validation.json",
+    ])
+    .expect("ten-minute-m0-train should accept artifact overrides");
+
+    assert!(matches!(
+        cli.command,
+        Command::TenMinuteM0Train {
+            config,
+            path: Some(path),
+            internal_model: Some(internal_model),
+            poly_model: Some(poly_model),
+            validation_state: Some(validation_state),
+        } if config == "research.yaml"
+            && path == PathBuf::from("logs/ten_minute_pricing_markouts_v4.csv")
+            && internal_model == PathBuf::from("artifacts/m0-internal.json")
+            && poly_model == PathBuf::from("artifacts/m0-poly.json")
+            && validation_state == PathBuf::from("artifacts/m0-validation.json")
+    ));
+}
+
+#[test]
 fn poly_two_leg_report_accepts_validation_options() {
     let cli = Cli::try_parse_from([
         "trading_system",

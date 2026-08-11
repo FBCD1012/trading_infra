@@ -1,5 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
+use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -8,6 +13,7 @@ use super::{
 };
 
 const HOUR_MS: i64 = 3_600_000;
+pub const M0_VALIDATION_SCHEMA_VERSION: &str = "ten-minute-m0-validation.v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -99,6 +105,66 @@ pub struct M0ValidationReport {
     pub slice_metrics: BTreeMap<String, M0MetricSummary>,
     pub poly_comparison: Option<M0ChallengerComparison>,
     pub blockers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M0ValidationStateV1 {
+    pub schema_version: String,
+    pub protocol_hash: String,
+    pub internal_model_version: String,
+    pub poly_model_version: Option<String>,
+    pub frozen_at_ms: i64,
+    pub sealed_oos_internal_events: Vec<M0ScoredEvent>,
+    pub sealed_oos_poly_events: Vec<M0ScoredEvent>,
+    pub sealed_oos_report: M0ValidationReport,
+    pub future_internal_events: Vec<M0ScoredEvent>,
+    pub future_poly_events: Vec<M0ScoredEvent>,
+    pub future_report: M0ValidationReport,
+}
+
+pub fn persist_m0_validation_state_atomic(
+    path: &Path,
+    state: &M0ValidationStateV1,
+    expected_protocol_hash: &str,
+) -> anyhow::Result<()> {
+    validate_m0_validation_state(state, expected_protocol_hash)?;
+    crate::storage::atomic_json::write_pretty_durable(path, state)
+        .with_context(|| format!("failed to persist M0 validation state {}", path.display()))
+}
+
+pub fn load_m0_validation_state(
+    path: &Path,
+    expected_protocol_hash: &str,
+) -> anyhow::Result<M0ValidationStateV1> {
+    let bytes = fs::read(path)
+        .with_context(|| format!("failed to read M0 validation state {}", path.display()))?;
+    let state: M0ValidationStateV1 = serde_json::from_slice(&bytes)
+        .with_context(|| format!("failed to decode M0 validation state {}", path.display()))?;
+    validate_m0_validation_state(&state, expected_protocol_hash)?;
+    Ok(state)
+}
+
+fn validate_m0_validation_state(
+    state: &M0ValidationStateV1,
+    expected_protocol_hash: &str,
+) -> anyhow::Result<()> {
+    ensure!(
+        state.schema_version == M0_VALIDATION_SCHEMA_VERSION,
+        "unsupported M0 validation state schema"
+    );
+    ensure!(
+        !expected_protocol_hash.trim().is_empty() && state.protocol_hash == expected_protocol_hash,
+        "M0 validation state protocol mismatch"
+    );
+    ensure!(
+        !state.internal_model_version.trim().is_empty(),
+        "M0 validation state is missing Internal model identity"
+    );
+    ensure!(
+        state.frozen_at_ms >= 0,
+        "M0 validation state frozen timestamp is invalid"
+    );
+    Ok(())
 }
 
 pub fn evaluate_m0_future_oos(
