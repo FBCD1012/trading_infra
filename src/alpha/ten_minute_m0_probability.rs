@@ -4,7 +4,8 @@ use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
 use crate::features::ten_minute_m0_probability::{
-    M0FeatureValue, M0InternalFeature, M0InternalInput, M0PolyFeature, M0PolyInput,
+    M0FeatureValue, M0InternalFeature, M0InternalInput, M0Lead5mFeature, M0Lead5mInput,
+    M0PolyFeature, M0PolyInput,
 };
 
 use super::ten_minute_fair_value::sigmoid;
@@ -16,6 +17,7 @@ pub const M0_MODEL_SCHEMA_VERSION: &str = "ten-minute-m0-probability-model.v1";
 pub enum M0ModelKind {
     Internal,
     PolyChallenger,
+    Lead5mChallenger,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -36,6 +38,7 @@ impl M0CandidateFamily {
 pub enum M0ModelFeature {
     Internal(M0InternalFeature),
     Poly(M0PolyFeature),
+    Lead5m(M0Lead5mFeature),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -103,6 +106,7 @@ pub struct FrozenM0ProbabilityModelV1 {
 pub enum M0ProbabilityInput<'a> {
     Internal(&'a M0InternalInput),
     Poly(&'a M0PolyInput),
+    Lead5m(&'a M0Lead5mInput),
 }
 
 impl<'a> M0ProbabilityInput<'a> {
@@ -110,6 +114,7 @@ impl<'a> M0ProbabilityInput<'a> {
         match self {
             Self::Internal(_) => M0ModelKind::Internal,
             Self::Poly(_) => M0ModelKind::PolyChallenger,
+            Self::Lead5m(_) => M0ModelKind::Lead5mChallenger,
         }
     }
 
@@ -117,6 +122,7 @@ impl<'a> M0ProbabilityInput<'a> {
         match self {
             Self::Internal(input) => input.generated_at_ms,
             Self::Poly(input) => input.internal.generated_at_ms,
+            Self::Lead5m(input) => input.internal.generated_at_ms,
         }
     }
 
@@ -124,6 +130,7 @@ impl<'a> M0ProbabilityInput<'a> {
         match self {
             Self::Internal(input) => input,
             Self::Poly(input) => &input.internal,
+            Self::Lead5m(input) => &input.internal,
         }
     }
 
@@ -131,6 +138,14 @@ impl<'a> M0ProbabilityInput<'a> {
         match self {
             Self::Internal(_) => None,
             Self::Poly(input) => Some(input),
+            Self::Lead5m(_) => None,
+        }
+    }
+
+    fn lead5m(self) -> Option<&'a M0Lead5mInput> {
+        match self {
+            Self::Internal(_) | Self::Poly(_) => None,
+            Self::Lead5m(input) => Some(input),
         }
     }
 }
@@ -182,6 +197,9 @@ pub fn encode_m0_input(
         model.trained_through_ms < as_of_ms,
         "M0 model is not strictly prior to prediction timestamp"
     );
+    if let M0ProbabilityInput::Lead5m(input) = input {
+        input.validate()?;
+    }
 
     let encoded = encode_m0_feature_specs(&model.feature_specs, input)?;
     ensure!(
@@ -271,11 +289,16 @@ pub fn validate_m0_model(model: &FrozenM0ProbabilityModelV1) -> anyhow::Result<(
     for spec in &model.feature_specs {
         let feature = spec.feature();
         ensure!(seen.insert(feature), "duplicate M0 model feature");
-        if matches!(feature, M0ModelFeature::Poly(_)) {
-            ensure!(
+        match feature {
+            M0ModelFeature::Internal(_) => {}
+            M0ModelFeature::Poly(_) => ensure!(
                 model.model_kind == M0ModelKind::PolyChallenger,
-                "Internal M0 model contains Poly feature"
-            );
+                "non-Poly M0 model contains Poly feature"
+            ),
+            M0ModelFeature::Lead5m(_) => ensure!(
+                model.model_kind == M0ModelKind::Lead5mChallenger,
+                "non-Lead5m M0 model contains Lead5m feature"
+            ),
         }
         match spec {
             FrozenM0Feature::Numeric {
@@ -319,6 +342,7 @@ fn numeric_feature(input: M0ProbabilityInput<'_>, feature: M0ModelFeature) -> Op
     match feature {
         M0ModelFeature::Internal(feature) => input.internal().numeric(feature),
         M0ModelFeature::Poly(feature) => input.poly()?.numeric(feature),
+        M0ModelFeature::Lead5m(feature) => input.lead5m()?.numeric(feature),
     }
     .filter(|value| value.is_finite())
 }
@@ -330,6 +354,7 @@ fn categorical_feature(input: M0ProbabilityInput<'_>, feature: M0ModelFeature) -
             _ => None,
         },
         M0ModelFeature::Poly(_) => None,
+        M0ModelFeature::Lead5m(_) => None,
     }
 }
 

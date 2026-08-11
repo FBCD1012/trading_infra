@@ -971,6 +971,7 @@ fn row_input(row: &M0TrainingRow, kind: M0ModelKind) -> Option<M0ProbabilityInpu
     match kind {
         M0ModelKind::Internal => Some(M0ProbabilityInput::Internal(&row.internal)),
         M0ModelKind::PolyChallenger => row.poly.as_ref().map(M0ProbabilityInput::Poly),
+        M0ModelKind::Lead5mChallenger => None,
     }
 }
 

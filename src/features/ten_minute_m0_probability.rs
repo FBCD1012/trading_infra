@@ -60,6 +60,14 @@ pub const M0_POLY_FEATURE_NAMES: [&str; 7] = [
     "settlement_alignment_ms",
 ];
 
+pub const M0_LEAD5M_FEATURE_NAMES: [&str; 5] = [
+    "active_leg_up_probability",
+    "probability_change_10s",
+    "probability_change_30s",
+    "spread",
+    "quote_age_ms",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum M0InternalFeature {
@@ -197,6 +205,30 @@ impl M0PolyFeature {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum M0Lead5mFeature {
+    ActiveLegUpProbability,
+    ProbabilityChange10s,
+    ProbabilityChange30s,
+    Spread,
+    QuoteAgeMs,
+}
+
+impl M0Lead5mFeature {
+    pub const ALL: [Self; 5] = [
+        Self::ActiveLegUpProbability,
+        Self::ProbabilityChange10s,
+        Self::ProbabilityChange30s,
+        Self::Spread,
+        Self::QuoteAgeMs,
+    ];
+
+    pub fn name(self) -> &'static str {
+        M0_LEAD5M_FEATURE_NAMES[self as usize]
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M0InternalInput {
     pub generated_at_ms: i64,
@@ -241,6 +273,56 @@ impl M0PolyInput {
             M0PolyFeature::QuoteAgeMs => Some(self.quote_age_ms as f64),
             M0PolyFeature::WindowStartAlignmentMs => Some(self.window_start_alignment_ms as f64),
             M0PolyFeature::SettlementAlignmentMs => Some(self.settlement_alignment_ms as f64),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M0Lead5mInput {
+    pub internal: M0InternalInput,
+    pub active_leg_up_probability: f64,
+    pub probability_change_10s: Option<f64>,
+    pub probability_change_30s: Option<f64>,
+    pub spread: f64,
+    pub quote_age_ms: i64,
+    pub max_quote_age_ms: i64,
+}
+
+impl M0Lead5mInput {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        ensure!(
+            self.active_leg_up_probability.is_finite()
+                && (0.0..=1.0).contains(&self.active_leg_up_probability),
+            "Lead5m active-leg probability is invalid"
+        );
+        ensure!(
+            self.spread.is_finite() && self.spread >= 0.0,
+            "Lead5m spread is invalid"
+        );
+        ensure!(
+            self.quote_age_ms >= 0
+                && self.max_quote_age_ms >= 0
+                && self.quote_age_ms <= self.max_quote_age_ms,
+            "Lead5m quote is stale or has invalid age"
+        );
+        ensure!(
+            self.probability_change_10s
+                .is_none_or(|value| value.is_finite())
+                && self
+                    .probability_change_30s
+                    .is_none_or(|value| value.is_finite()),
+            "Lead5m probability change is invalid"
+        );
+        Ok(())
+    }
+
+    pub fn numeric(&self, feature: M0Lead5mFeature) -> Option<f64> {
+        match feature {
+            M0Lead5mFeature::ActiveLegUpProbability => Some(self.active_leg_up_probability),
+            M0Lead5mFeature::ProbabilityChange10s => self.probability_change_10s,
+            M0Lead5mFeature::ProbabilityChange30s => self.probability_change_30s,
+            M0Lead5mFeature::Spread => Some(self.spread),
+            M0Lead5mFeature::QuoteAgeMs => Some(self.quote_age_ms as f64),
         }
     }
 }
