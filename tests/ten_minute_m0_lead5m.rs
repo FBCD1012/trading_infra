@@ -15,7 +15,7 @@ use trading_system::{
         ten_minute_m0_lead5m::{
             Lead5mCohortV1, Lead5mDatasetBuildConfigV1, Lead5mRejectionReasonV1,
             Lead5mTrainingConfigV1, build_lead5m_dataset, load_verified_lead5m_dataset,
-            train_and_publish_lead5m,
+            train_and_publish_lead5m, train_and_publish_lead5m_with_optional_internal,
         },
         ten_minute_m0_probability::M0TrainingConfig,
         ten_minute_m0_validation::M0ValidationRequirements,
@@ -308,6 +308,29 @@ fn valid_rows_keep_canonical_order_and_canonical_60_20_20_cohorts() {
 }
 
 #[test]
+fn exact_window_identity_allows_source_specific_event_id_namespaces() {
+    let fixture = FixtureDir::new("source-event-namespace");
+    let core_dir = build_core_dataset(&fixture, 1);
+    let poly_path = fixture.0.join("poly/markouts.csv");
+    let mut row = PolyFixtureRow::valid(0);
+    row.event_id = format!("poly-two-leg-event-v1-{}", core_row(0).window_start_ms);
+    write_poly(&poly_path, &[row]);
+
+    let result = build_lead5m_dataset(
+        &core_dir,
+        &poly_path,
+        &fixture.0.join("lead"),
+        &build_config("lead-source-namespace"),
+    )
+    .expect("exact window identity");
+    let verified = load_verified_lead5m_dataset(&result.output_dir).unwrap();
+
+    assert_eq!(verified.rows.len(), 1);
+    assert_eq!(verified.rows[0].event_cluster_id, "event-0");
+    assert_eq!(verified.audit.rejected_events, 0);
+}
+
+#[test]
 fn invalid_rows_are_audited_and_never_imputed_or_first_row_wins() {
     let fixture = FixtureDir::new("rejections");
     let core_dir = build_core_dataset(&fixture, 10);
@@ -546,6 +569,57 @@ fn rejected_training_reports_missing_internal_pair_and_preserves_existing_model(
             .contains(&"paired_internal_model_unavailable".to_string())
     );
     assert!(result.model.is_none());
+    assert_eq!(std::fs::read(&model_path).unwrap(), before);
+    assert!(audit_path.exists());
+}
+
+#[test]
+fn insufficient_realistic_cohorts_return_audited_no_winner_instead_of_error() {
+    let fixture = FixtureDir::new("training-insufficient");
+    let core_dir = build_core_dataset(&fixture, 150);
+    let poly_path = fixture.0.join("poly/markouts.csv");
+    write_poly(
+        &poly_path,
+        &(0..150).map(PolyFixtureRow::valid).collect::<Vec<_>>(),
+    );
+    let dataset = build_lead5m_dataset(
+        &core_dir,
+        &poly_path,
+        &fixture.0.join("lead"),
+        &build_config("lead-insufficient"),
+    )
+    .unwrap();
+    let model_path = fixture.0.join("artifacts/lead5m-model.json");
+    let audit_path = fixture.0.join("artifacts/lead5m-audit.json");
+    std::fs::create_dir_all(model_path.parent().unwrap()).unwrap();
+    std::fs::write(&model_path, b"existing-model-must-survive").unwrap();
+    let before = std::fs::read(&model_path).unwrap();
+
+    let result = train_and_publish_lead5m_with_optional_internal(
+        &dataset.output_dir,
+        &core_dir,
+        None,
+        &model_path,
+        &audit_path,
+        &Lead5mTrainingConfigV1::default(),
+    )
+    .expect("insufficient cohorts must produce an audit");
+
+    assert!(!result.audit.promoted);
+    for blocker in [
+        "training_events<600",
+        "selection_events<200",
+        "historical_holdout_events<200",
+        "paired_internal_model_unavailable",
+    ] {
+        assert!(result.audit.blockers.contains(&blocker.to_string()));
+    }
+    assert_eq!(result.audit.selection_benchmarks["active_quote"].events, 30);
+    assert!(
+        result.audit.selection_benchmarks["active_quote"]
+            .auc
+            .is_some()
+    );
     assert_eq!(std::fs::read(&model_path).unwrap(), before);
     assert!(audit_path.exists());
 }

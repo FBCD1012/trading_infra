@@ -265,6 +265,57 @@ fn format_metric(value: Option<f64>) -> String {
         .unwrap_or_else(|| "unavailable".to_owned())
 }
 
+fn print_lead5m_training_result(
+    lead: &ten_minute_m0_lead5m::Lead5mTrainingResultV1,
+    model_path: &Path,
+    audit_path: &Path,
+) {
+    println!(
+        "[Lead5m训练] 数据集={} · 核心={} · core_sha256={} · 配对选择={} · 历史留出={}",
+        lead.audit.dataset_id,
+        lead.audit.core_dataset_id,
+        lead.audit.core_csv_sha256,
+        lead.audit.paired_selection_events,
+        lead.audit.paired_historical_holdout_events,
+    );
+    for (name, metrics) in &lead.audit.selection_benchmarks {
+        println!(
+            "  - {name}: 样本={} · Brier={:.6} · LogLoss={:.6} · AUC={} · 高置信错={}/{}",
+            metrics.events,
+            metrics.brier,
+            metrics.log_loss,
+            metrics
+                .auc
+                .map_or_else(|| "不可用".to_string(), |value| format!("{value:.6}")),
+            metrics.high_confidence_wrong_rate.map_or_else(
+                || "不可用".to_string(),
+                |value| format!("{:.2}%", value * 100.0)
+            ),
+            metrics.high_confidence_events,
+        );
+    }
+    let selected = lead.audit.candidate_audits.iter().find(|candidate| {
+        candidate.model_version.as_deref() == lead.audit.selected_model_version.as_deref()
+    });
+    println!(
+        "[Lead5m校准] OOF={} · Platt斜率={}",
+        selected.map_or(0, |candidate| candidate.oof_events),
+        selected
+            .and_then(|candidate| candidate.platt_slope)
+            .map_or_else(|| "不可用".to_string(), |value| format!("{value:.6}")),
+    );
+    if lead.audit.promoted {
+        println!("[Lead5m状态] 候选通过历史选择门禁 · 研究模型，未接入 Paper/Live");
+        println!("Lead5m模型: {}", model_path.display());
+    } else {
+        println!(
+            "[Lead5m状态] 候选拒绝 · {} · 未创建或替换模型 · 研究模型，未接入 Paper/Live",
+            lead.audit.blockers.join(";")
+        );
+    }
+    println!("Lead5m审计: {}", audit_path.display());
+}
+
 fn validate_joint_path_publication(
     artifact: &CrowdEntryJointPathArtifactV1,
     report: &JointPathTrainingReportV1,
@@ -937,6 +988,25 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 );
             }
             let Some(selected_internal) = trained.internal_model.as_ref() else {
+                if let (Some(lead_dataset), Some(lead_model), Some(lead_audit)) = (
+                    lead5m_dataset_dir.as_ref(),
+                    lead5m_model.as_ref(),
+                    lead5m_audit.as_ref(),
+                ) {
+                    let core_dataset = canonical_dataset_dir
+                        .as_deref()
+                        .context("Lead5m training requires --dataset-dir")?;
+                    let lead =
+                        ten_minute_m0_lead5m::train_and_publish_lead5m_with_optional_internal(
+                            lead_dataset,
+                            core_dataset,
+                            None,
+                            lead_model,
+                            lead_audit,
+                            &ten_minute_m0_lead5m::Lead5mTrainingConfigV1::default(),
+                        )?;
+                    print_lead5m_training_result(&lead, lead_model, lead_audit);
+                }
                 println!(
                     "[M0状态] 无胜出模型 · 未覆盖已有模型 · 继续积累真实样本 · Paper/Live 未修改"
                 );
@@ -1064,41 +1134,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                     &lead_audit,
                     &ten_minute_m0_lead5m::Lead5mTrainingConfigV1::default(),
                 )?;
-                println!(
-                    "[Lead5m训练] 数据集={} · 核心={} · core_sha256={} · 配对选择={} · 历史留出={}",
-                    lead.audit.dataset_id,
-                    lead.audit.core_dataset_id,
-                    lead.audit.core_csv_sha256,
-                    lead.audit.paired_selection_events,
-                    lead.audit.paired_historical_holdout_events,
-                );
-                for (name, metrics) in &lead.audit.selection_benchmarks {
-                    println!(
-                        "  - {name}: 样本={} · Brier={:.6} · LogLoss={:.6}",
-                        metrics.events, metrics.brier, metrics.log_loss,
-                    );
-                }
-                let selected = lead.audit.candidate_audits.iter().find(|candidate| {
-                    candidate.model_version.as_deref()
-                        == lead.audit.selected_model_version.as_deref()
-                });
-                println!(
-                    "[Lead5m校准] OOF={} · Platt斜率={}",
-                    selected.map_or(0, |candidate| candidate.oof_events),
-                    selected
-                        .and_then(|candidate| candidate.platt_slope)
-                        .map_or_else(|| "不可用".to_string(), |value| format!("{value:.6}")),
-                );
-                if lead.audit.promoted {
-                    println!("[Lead5m状态] 候选通过历史选择门禁 · 研究模型，未接入 Paper/Live");
-                    println!("Lead5m模型: {}", lead_model.display());
-                } else {
-                    println!(
-                        "[Lead5m状态] 候选拒绝 · {} · 未创建或替换模型 · 研究模型，未接入 Paper/Live",
-                        lead.audit.blockers.join(";")
-                    );
-                }
-                println!("Lead5m审计: {}", lead_audit.display());
+                print_lead5m_training_result(&lead, &lead_model, &lead_audit);
             }
 
             println!(

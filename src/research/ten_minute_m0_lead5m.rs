@@ -180,6 +180,9 @@ pub struct Lead5mBenchmarkMetricsV1 {
     pub events: usize,
     pub brier: f64,
     pub log_loss: f64,
+    pub auc: Option<f64>,
+    pub high_confidence_events: usize,
+    pub high_confidence_wrong_rate: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -227,29 +230,27 @@ pub fn build_lead5m_dataset(
         .cloned()
         .context("canonical M0 manifest has no core.csv hash")?;
     let loaded = load_poly_two_leg_markouts(poly_markouts_path)?;
-    let core_ids = core_dataset
+    let core_windows = core_dataset
         .core
         .iter()
-        .map(|row| row.event_cluster_id.as_str())
+        .map(|row| row.window_start_ms)
         .collect::<BTreeSet<_>>();
     let mut rejection_counts = BTreeMap::new();
-    let mut m0_by_event = BTreeMap::<String, Vec<PolyTwoLegReportRow>>::new();
+    let mut m0_by_event = BTreeMap::<i64, Vec<PolyTwoLegReportRow>>::new();
     for row in loaded.rows {
         if !row.sample_phase.eq_ignore_ascii_case("M0") {
             increment_rejection(&mut rejection_counts, Lead5mRejectionReasonV1::NonM0);
             continue;
         }
-        if !core_ids.contains(row.event_cluster_id.as_str()) {
+        let window_key = row.window_start_ms;
+        if !core_windows.contains(&window_key) {
             increment_rejection(
                 &mut rejection_counts,
                 Lead5mRejectionReasonV1::UnknownCoreEvent,
             );
             continue;
         }
-        m0_by_event
-            .entry(row.event_cluster_id.clone())
-            .or_default()
-            .push(row);
+        m0_by_event.entry(window_key).or_default().push(row);
     }
 
     let mut rows = Vec::new();
@@ -260,7 +261,7 @@ pub fn build_lead5m_dataset(
     for (index, core) in core_dataset.core.iter().enumerate() {
         let cohort = cohort_for_index(index, training_end, selection_end);
         *cohort_core_counts.entry(cohort).or_default() += 1;
-        let Some(mut candidates) = m0_by_event.remove(&core.event_cluster_id) else {
+        let Some(mut candidates) = m0_by_event.remove(&core.window_start_ms) else {
             increment_rejection(
                 &mut rejection_counts,
                 Lead5mRejectionReasonV1::MissingPolyRow,
@@ -392,16 +393,36 @@ pub fn train_and_publish_lead5m(
     audit_path: &Path,
     config: &Lead5mTrainingConfigV1,
 ) -> anyhow::Result<Lead5mTrainingResultV1> {
+    train_and_publish_lead5m_with_optional_internal(
+        lead5m_dataset_dir,
+        core_dataset_dir,
+        Some(internal_model),
+        model_path,
+        audit_path,
+        config,
+    )
+}
+
+pub fn train_and_publish_lead5m_with_optional_internal(
+    lead5m_dataset_dir: &Path,
+    core_dataset_dir: &Path,
+    internal_model: Option<&FrozenM0ProbabilityModelV1>,
+    model_path: &Path,
+    audit_path: &Path,
+    config: &Lead5mTrainingConfigV1,
+) -> anyhow::Result<Lead5mTrainingResultV1> {
     ensure!(
         model_path != audit_path,
         "Lead5m model and audit paths must be different"
     );
     validate_lead5m_training_config(config)?;
-    validate_m0_model(internal_model)?;
-    ensure!(
-        internal_model.model_kind == M0ModelKind::Internal,
-        "Lead5m benchmark model must be Internal"
-    );
+    if let Some(internal_model) = internal_model {
+        validate_m0_model(internal_model)?;
+        ensure!(
+            internal_model.model_kind == M0ModelKind::Internal,
+            "Lead5m benchmark model must be Internal"
+        );
+    }
 
     let dataset = load_verified_lead5m_dataset(lead5m_dataset_dir)?;
     let core = load_verified_m0_dataset(core_dataset_dir)?;
@@ -469,6 +490,60 @@ pub fn train_and_publish_lead5m(
     }
 
     let protocol_hash = lead5m_training_protocol_hash(&dataset.manifest, config)?;
+    let mut coverage_blockers = Vec::new();
+    if training.len() < config.m0.min_training_events {
+        coverage_blockers.push(format!("training_events<{}", config.m0.min_training_events));
+    }
+    if selection.len() < config.m0.min_calibration_events {
+        coverage_blockers.push(format!(
+            "selection_events<{}",
+            config.m0.min_calibration_events
+        ));
+    }
+    if holdout.len() < config.m0.min_sealed_oos_events {
+        coverage_blockers.push(format!(
+            "historical_holdout_events<{}",
+            config.m0.min_sealed_oos_events
+        ));
+    }
+    if !coverage_blockers.is_empty() {
+        let constant_probability = training_rate(&training);
+        let selection_benchmarks = available_baseline_benchmarks(
+            &selection,
+            internal_model,
+            constant_probability,
+            &mut coverage_blockers,
+        );
+        let holdout_benchmarks = available_baseline_benchmarks(
+            &holdout,
+            internal_model,
+            constant_probability,
+            &mut coverage_blockers,
+        );
+        coverage_blockers.sort();
+        coverage_blockers.dedup();
+        let audit = Lead5mTrainingAuditV1 {
+            schema_version: "ten_minute_m0_lead5m_training_audit.v1".into(),
+            dataset_id: dataset.manifest.dataset_id.clone(),
+            core_dataset_id: core.manifest.dataset_id.clone(),
+            core_csv_sha256: core_csv_sha256.clone(),
+            protocol_hash,
+            canonical_cohort_counts: dataset.audit.cohort_core_counts.clone(),
+            admitted_cohort_counts: dataset.audit.cohort_admitted_counts.clone(),
+            paired_selection_events: 0,
+            paired_historical_holdout_events: 0,
+            candidate_audits: Vec::new(),
+            selection_benchmarks,
+            historical_holdout_benchmarks: holdout_benchmarks,
+            probability_quality: M0MetricSummary::default(),
+            blockers: coverage_blockers,
+            selected_model_version: None,
+            promoted: false,
+        };
+        crate::storage::atomic_json::write_pretty_durable(audit_path, &audit)
+            .with_context(|| format!("failed to persist Lead5m audit {}", audit_path.display()))?;
+        return Ok(Lead5mTrainingResultV1 { model: None, audit });
+    }
     let fixed = train_m0_fixed_channel(
         M0ModelKind::Lead5mChallenger,
         &training,
@@ -553,6 +628,63 @@ pub fn train_and_publish_lead5m(
     Ok(Lead5mTrainingResultV1 { model, audit })
 }
 
+fn available_baseline_benchmarks(
+    rows: &[M0TrainingRow],
+    internal_model: Option<&FrozenM0ProbabilityModelV1>,
+    constant_probability: f64,
+    blockers: &mut Vec<String>,
+) -> BTreeMap<String, Lead5mBenchmarkMetricsV1> {
+    let mut benchmarks = BTreeMap::new();
+    let outcomes = |probability: &dyn Fn(&M0TrainingRow) -> f64| {
+        rows.iter()
+            .map(|row| (probability(row), row.actual_up))
+            .collect::<Vec<_>>()
+    };
+    benchmarks.insert(
+        "brier_0_25".to_string(),
+        benchmark_metrics(&outcomes(&|_| 0.5)),
+    );
+    benchmarks.insert(
+        "training_rate_constant".to_string(),
+        benchmark_metrics(&outcomes(&|_| constant_probability)),
+    );
+    benchmarks.insert(
+        "raw_structural".to_string(),
+        benchmark_metrics(&outcomes(&|row| row.raw_structural_up_probability)),
+    );
+    benchmarks.insert(
+        "active_quote".to_string(),
+        benchmark_metrics(&outcomes(&|row| {
+            row.lead5m
+                .as_ref()
+                .expect("validated Lead5m row")
+                .active_leg_up_probability
+        })),
+    );
+    let Some(internal_model) = internal_model else {
+        blockers.push("paired_internal_model_unavailable".to_string());
+        return benchmarks;
+    };
+    let internal = rows
+        .iter()
+        .map(|row| {
+            predict_m0_probability(
+                internal_model,
+                M0ProbabilityInput::Internal(&row.internal),
+                row.sample_time_ms,
+            )
+            .map(|prediction| (prediction.up_probability, row.actual_up))
+        })
+        .collect::<anyhow::Result<Vec<_>>>();
+    match internal {
+        Ok(values) => {
+            benchmarks.insert("selected_internal".to_string(), benchmark_metrics(&values));
+        }
+        Err(_) => blockers.push("paired_internal_model_unavailable".to_string()),
+    }
+    benchmarks
+}
+
 #[derive(Debug)]
 struct PairedBenchmarks {
     paired_events: usize,
@@ -564,7 +696,7 @@ fn paired_benchmarks(
     lead_events: &[M0ScoredEvent],
     rows_by_event: &BTreeMap<&str, &Lead5mDatasetRowV1>,
     internal_by_event: &BTreeMap<&str, crate::features::ten_minute_m0_probability::M0InternalInput>,
-    internal_model: &FrozenM0ProbabilityModelV1,
+    internal_model: Option<&FrozenM0ProbabilityModelV1>,
     constant_probability: f64,
     blockers: &mut Vec<String>,
 ) -> PairedBenchmarks {
@@ -572,6 +704,10 @@ fn paired_benchmarks(
     let mut missing_internal = 0;
     for lead in lead_events {
         let Some(source) = rows_by_event.get(lead.event_cluster_id.as_str()) else {
+            missing_internal += 1;
+            continue;
+        };
+        let Some(internal_model) = internal_model else {
             missing_internal += 1;
             continue;
         };
@@ -644,6 +780,17 @@ fn benchmark_metrics(values: &[(f64, f64)]) -> Lead5mBenchmarkMetricsV1 {
         return Lead5mBenchmarkMetricsV1::default();
     }
     let count = values.len() as f64;
+    let high_confidence = values
+        .iter()
+        .filter(|(probability, _)| *probability >= 0.65 || *probability <= 0.35)
+        .collect::<Vec<_>>();
+    let high_confidence_wrong_rate = (!high_confidence.is_empty()).then(|| {
+        high_confidence
+            .iter()
+            .filter(|(probability, actual)| (*probability >= 0.5) != (*actual >= 0.5))
+            .count() as f64
+            / high_confidence.len() as f64
+    });
     Lead5mBenchmarkMetricsV1 {
         events: values.len(),
         brier: values
@@ -659,7 +806,36 @@ fn benchmark_metrics(values: &[(f64, f64)]) -> Lead5mBenchmarkMetricsV1 {
             })
             .sum::<f64>()
             / count,
+        auc: binary_auc(values),
+        high_confidence_events: high_confidence.len(),
+        high_confidence_wrong_rate,
     }
+}
+
+fn binary_auc(values: &[(f64, f64)]) -> Option<f64> {
+    let positives = values
+        .iter()
+        .filter(|(_, actual)| *actual >= 0.5)
+        .collect::<Vec<_>>();
+    let negatives = values
+        .iter()
+        .filter(|(_, actual)| *actual < 0.5)
+        .collect::<Vec<_>>();
+    if positives.is_empty() || negatives.is_empty() {
+        return None;
+    }
+    let favorable = positives
+        .iter()
+        .flat_map(|positive| negatives.iter().map(move |negative| (*positive, *negative)))
+        .map(
+            |(positive, negative)| match positive.0.total_cmp(&negative.0) {
+                std::cmp::Ordering::Greater => 1.0,
+                std::cmp::Ordering::Equal => 0.5,
+                std::cmp::Ordering::Less => 0.0,
+            },
+        )
+        .sum::<f64>();
+    Some(favorable / (positives.len() * negatives.len()) as f64)
 }
 
 fn apply_benchmark_gates(
@@ -757,6 +933,9 @@ fn reconcile_candidate(
         || candidate.settlement_price_protocol != SETTLEMENT_PRICE_PROTOCOL
     {
         return Err(Lead5mRejectionReasonV1::ProtocolMismatch);
+    }
+    if candidate.window_start_ms != core.window_start_ms {
+        return Err(Lead5mRejectionReasonV1::TargetMismatch);
     }
     if !candidate.timely {
         return Err(Lead5mRejectionReasonV1::Untimely);

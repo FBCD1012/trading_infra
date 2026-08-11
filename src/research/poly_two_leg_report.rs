@@ -27,6 +27,7 @@ pub struct PolyTwoLegReportRow {
     pub sample_id: String,
     pub event_cluster_id: String,
     pub sample_phase: String,
+    pub window_start_ms: i64,
     pub sample_time_ms: i64,
     pub target_markout_ms: i64,
     pub timely: bool,
@@ -76,6 +77,7 @@ impl PolyTwoLegReportRow {
             sample_id: format!("{event_cluster_id}:{sample_phase}"),
             event_cluster_id: event_cluster_id.to_string(),
             sample_phase: sample_phase.to_string(),
+            window_start_ms: sample_time_ms,
             sample_time_ms,
             target_markout_ms: sample_time_ms + 600_000,
             timely: true,
@@ -497,6 +499,12 @@ fn parse_row(fields: &[String], indexes: &BTreeMap<&str, usize>) -> Option<PolyT
     let timely = field("timely")?.parse::<bool>().ok()?;
     let up_win = field("up_win")?.parse::<bool>().ok()?;
     let sample_time_ms = parse_time_ms(field("sample_time")?)?;
+    let target_markout_ms = field("target_markout_time")
+        .and_then(parse_time_ms)
+        .unwrap_or(sample_time_ms + 600_000);
+    let pricing_context = field("pricing_context_json")
+        .filter(|value| !value.is_empty())
+        .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok());
     Some(PolyTwoLegReportRow {
         schema_version: schema.to_string(),
         settlement_price_source: field("settlement_price_source")?.to_string(),
@@ -504,10 +512,13 @@ fn parse_row(fields: &[String], indexes: &BTreeMap<&str, usize>) -> Option<PolyT
         sample_id: field("sample_id")?.to_string(),
         event_cluster_id: field("event_cluster_id")?.to_string(),
         sample_phase: field("sample_phase")?.to_string(),
+        window_start_ms: pricing_context
+            .as_ref()
+            .and_then(|value| value.pointer("/base/window_start_ms"))
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or_else(|| sample_time_ms.div_euclid(600_000) * 600_000),
         sample_time_ms,
-        target_markout_ms: field("target_markout_time")
-            .and_then(parse_time_ms)
-            .unwrap_or(sample_time_ms + 600_000),
+        target_markout_ms,
         timely,
         up_win,
         outcome: field("outcome")?.to_string(),
@@ -517,14 +528,11 @@ fn parse_row(fields: &[String], indexes: &BTreeMap<&str, usize>) -> Option<PolyT
         remaining_volatility_bps: field("remaining_volatility_bps")
             .and_then(|value| value.parse().ok())
             .or_else(|| {
-                field("pricing_context_json")
-                    .filter(|value| !value.is_empty())
-                    .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
-                    .and_then(|value| {
-                        value
-                            .pointer("/base/remaining_volatility_bps")
-                            .and_then(serde_json::Value::as_f64)
-                    })
+                pricing_context.as_ref().and_then(|value| {
+                    value
+                        .pointer("/base/remaining_volatility_bps")
+                        .and_then(serde_json::Value::as_f64)
+                })
             }),
         active_leg_quote_age_ms: field("active_leg_quote_age_ms")
             .and_then(|value| value.parse().ok()),
