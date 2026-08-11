@@ -1830,3 +1830,30 @@ fn default_runtime_startup_hides_internal_sample_reference() {
     assert!(!app.contains("启动历史种子"));
     assert!(!app.contains("样本参考："));
 }
+
+#[test]
+fn ten_minute_m0_launcher_is_a_single_read_only_exec() {
+    let script = fs::read_to_string("scripts/start_ten_minute_m0_probability.sh")
+        .expect("M0 probability launcher should exist");
+
+    assert!(script.contains("target/release/trading_system"));
+    assert!(script.contains("ten-minute-m0-probability"));
+    assert!(script.contains("--config"));
+    assert!(script.contains("exec \"$BINARY\""));
+    for forbidden in [
+        "cargo build",
+        "cargo run",
+        "kill ",
+        "pkill",
+        "liquidity-serve",
+        " start_services",
+        " trading_system run",
+        "restart",
+        "sleep ",
+    ] {
+        assert!(
+            !script.contains(forbidden),
+            "read-only M0 launcher contains forbidden behavior: {forbidden}"
+        );
+    }
+}
