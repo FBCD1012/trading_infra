@@ -101,6 +101,14 @@ pub(super) enum Command {
         #[arg(long)]
         validation_state: Option<PathBuf>,
     },
+    TenMinuteM0Probability {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        once: bool,
+        #[arg(long, default_value_t = 1_000)]
+        interval_ms: u64,
+    },
     PolyTwoLegReport {
         #[arg(long, default_value = "config.yaml")]
         config: String,

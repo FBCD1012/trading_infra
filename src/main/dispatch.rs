@@ -996,6 +996,19 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             println!("Internal模型: {}", internal_model.display());
             println!("验证状态: {}", validation_state.display());
         }
+        Command::TenMinuteM0Probability {
+            config,
+            once,
+            interval_ms,
+        } => {
+            let config = load_required_config(&config)?;
+            app::ten_minute_m0_cli::run_ten_minute_m0_probability_monitor(
+                config.ten_minute_m0_probability,
+                once,
+                interval_ms,
+            )
+            .await?;
+        }
         Command::PolyTwoLegReport {
             config,
             path,

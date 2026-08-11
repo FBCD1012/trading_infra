@@ -731,6 +731,29 @@ fn ten_minute_m0_train_accepts_reproducible_artifact_overrides() {
 }
 
 #[test]
+fn ten_minute_m0_probability_accepts_read_only_monitor_options() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m0-probability",
+        "--config",
+        "research.yaml",
+        "--once",
+        "--interval-ms",
+        "750",
+    ])
+    .expect("ten-minute-m0-probability should accept monitor options");
+
+    assert!(matches!(
+        cli.command,
+        Command::TenMinuteM0Probability {
+            config,
+            once: true,
+            interval_ms: 750,
+        } if config == "research.yaml"
+    ));
+}
+
+#[test]
 fn poly_two_leg_report_accepts_validation_options() {
     let cli = Cli::try_parse_from([
         "trading_system",

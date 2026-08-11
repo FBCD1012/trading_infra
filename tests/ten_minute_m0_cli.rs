@@ -8,6 +8,10 @@ use trading_system::{
     alpha::ten_minute_m0_probability::{
         FrozenM0ProbabilityModelV1, M0ModelKind, M0TrainingSummary,
     },
+    app::ten_minute_m0_cli::{format_m0_runtime_file, format_m0_runtime_snapshot},
+    app::ten_minute_m0_probability::{
+        M0_RUNTIME_SCHEMA_VERSION, M0RuntimeChannelV1, M0RuntimeSnapshotV1, M0RuntimeValidationV1,
+    },
     research::{
         ten_minute_m0_probability::{load_m0_model, persist_m0_model_atomic},
         ten_minute_m0_validation::{
@@ -158,5 +162,109 @@ fn assert_no_temporary_files(root: &Path) {
                 entry.path().display()
             );
         }
+    }
+}
+
+fn runtime_snapshot(readiness: M0ProbabilityReadiness) -> M0RuntimeSnapshotV1 {
+    M0RuntimeSnapshotV1 {
+        schema_version: M0_RUNTIME_SCHEMA_VERSION.to_string(),
+        generated_at_ms: 1_800_000_000_000,
+        event_cluster_id: "tmp-event-v1-1800000000000".to_string(),
+        window_start_ms: 1_800_000_000_000,
+        target_settlement_ms: 1_800_000_600_000,
+        protocol_hash: "sha256:test-protocol".to_string(),
+        raw_structural_up_probability: Some(0.54),
+        internal: M0RuntimeChannelV1 {
+            available: true,
+            model_version: Some("internal-v1".to_string()),
+            up_probability: Some(0.562),
+            down_probability: Some(0.438),
+            blockers: Vec::new(),
+        },
+        poly: M0RuntimeChannelV1 {
+            available: true,
+            model_version: Some("poly-v1".to_string()),
+            up_probability: Some(0.581),
+            down_probability: Some(0.419),
+            blockers: Vec::new(),
+        },
+        validation: M0RuntimeValidationV1 {
+            readiness,
+            future_events: 231,
+            required_future_events: 240,
+            metrics: trading_system::research::ten_minute_m0_validation::M0MetricSummary {
+                events: 231,
+                brier: 0.238,
+                log_loss: 0.664,
+                ece: 0.031,
+                ..Default::default()
+            },
+            blockers: vec!["events<240".to_string()],
+        },
+        order_book_ready: true,
+        poly_quote_age_ms: Some(500),
+        blockers: vec!["events<240".to_string()],
+    }
+}
+
+#[test]
+fn monitor_formats_provisional_validated_stale_and_missing_model_states() {
+    let provisional = format_m0_runtime_snapshot(
+        &runtime_snapshot(M0ProbabilityReadiness::ResearchProbability),
+        1_800_000_000_500,
+    );
+    assert!(provisional.contains("Internal UP 56.2% / DOWN 43.8%"));
+    assert!(provisional.contains("OOS验证中"));
+    assert!(provisional.contains("231/240"));
+    assert!(provisional.contains("研究概率 · 非实盘指令"));
+
+    let mut validated = runtime_snapshot(M0ProbabilityReadiness::FutureOosPassed);
+    validated.validation.future_events = 286;
+    validated.validation.metrics.events = 286;
+    validated.validation.blockers.clear();
+    validated.blockers.clear();
+    let validated = format_m0_runtime_snapshot(&validated, 1_800_000_000_500);
+    assert!(validated.contains("已通过未来 OOS"));
+    assert!(validated.contains("预测 UP 56.2% / DOWN 43.8%"));
+
+    let mut stale = runtime_snapshot(M0ProbabilityReadiness::ResearchProbability);
+    stale.poly.available = false;
+    stale.poly.up_probability = None;
+    stale.poly.down_probability = None;
+    stale.poly.blockers = vec!["poly_quote_stale".to_string()];
+    stale.poly_quote_age_ms = Some(3_400);
+    let stale = format_m0_runtime_snapshot(&stale, 1_800_000_000_500);
+    assert!(stale.contains("Poly增强"));
+    assert!(stale.contains("报价陈旧 3.4s"));
+
+    let mut missing = runtime_snapshot(M0ProbabilityReadiness::ResearchProbability);
+    missing.internal = M0RuntimeChannelV1 {
+        blockers: vec!["failed to read M0 model".to_string()],
+        ..Default::default()
+    };
+    let missing = format_m0_runtime_snapshot(&missing, 1_800_000_000_500);
+    assert!(missing.contains("Internal不可用"));
+    assert!(missing.contains("failed to read M0 model"));
+}
+
+#[test]
+fn monitor_missing_file_waits_for_main_pipeline_and_source_is_read_only() {
+    let fixture = FixtureDir::new();
+    let output = format_m0_runtime_file(&fixture.path("missing.json"), 1_800_000_000_500);
+    assert!(output.contains("等待主管道数据源"));
+
+    let monitor_source = include_str!("../src/app/ten_minute_m0_cli.rs");
+    for forbidden in [
+        "app::run(",
+        "liquidity_serve",
+        "ProcessCommand",
+        "std::process::Command",
+        "restart",
+        "supervisor",
+    ] {
+        assert!(
+            !monitor_source.contains(forbidden),
+            "read-only monitor contains forbidden behavior: {forbidden}"
+        );
     }
 }
