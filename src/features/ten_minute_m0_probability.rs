@@ -169,6 +169,34 @@ pub enum M0FeatureValue {
     Category(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum M0PolyFeature {
+    MarketUpProbability,
+    ProbabilityChange10s,
+    ProbabilityChange30s,
+    Spread,
+    QuoteAgeMs,
+    WindowStartAlignmentMs,
+    SettlementAlignmentMs,
+}
+
+impl M0PolyFeature {
+    pub const ALL: [Self; 7] = [
+        Self::MarketUpProbability,
+        Self::ProbabilityChange10s,
+        Self::ProbabilityChange30s,
+        Self::Spread,
+        Self::QuoteAgeMs,
+        Self::WindowStartAlignmentMs,
+        Self::SettlementAlignmentMs,
+    ];
+
+    pub fn name(self) -> &'static str {
+        M0_POLY_FEATURE_NAMES[self as usize]
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M0InternalInput {
     pub generated_at_ms: i64,
@@ -201,6 +229,20 @@ pub struct M0PolyInput {
     pub quote_age_ms: i64,
     pub window_start_alignment_ms: i64,
     pub settlement_alignment_ms: i64,
+}
+
+impl M0PolyInput {
+    pub fn numeric(&self, feature: M0PolyFeature) -> Option<f64> {
+        match feature {
+            M0PolyFeature::MarketUpProbability => Some(self.market_up_probability),
+            M0PolyFeature::ProbabilityChange10s => self.probability_change_10s,
+            M0PolyFeature::ProbabilityChange30s => self.probability_change_30s,
+            M0PolyFeature::Spread => self.spread,
+            M0PolyFeature::QuoteAgeMs => Some(self.quote_age_ms as f64),
+            M0PolyFeature::WindowStartAlignmentMs => Some(self.window_start_alignment_ms as f64),
+            M0PolyFeature::SettlementAlignmentMs => Some(self.settlement_alignment_ms as f64),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

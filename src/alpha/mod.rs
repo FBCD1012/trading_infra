@@ -12,6 +12,7 @@ pub mod retail_trap;
 pub mod rule;
 pub mod rules;
 pub mod ten_minute_fair_value;
+pub mod ten_minute_m0_probability;
 pub mod ten_minute_pricing;
 pub mod timing;
 pub mod types;
