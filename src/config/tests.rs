@@ -249,9 +249,18 @@ fn ten_minute_m0_probability_defaults_to_research_only_and_isolated() {
         let m0 = &config.ten_minute_m0_probability;
         assert!(m0.enabled);
         assert_eq!(m0.sample_minute, 0);
-        assert_eq!(m0.internal_model_path, "logs/ten_minute_m0_internal_model_v1.json");
-        assert_eq!(m0.poly_model_path, "logs/ten_minute_m0_poly_challenger_v1.json");
-        assert_eq!(m0.validation_state_path, "logs/ten_minute_m0_validation_v1.json");
+        assert_eq!(
+            m0.internal_model_path,
+            "logs/ten_minute_m0_internal_model_v1.json"
+        );
+        assert_eq!(
+            m0.poly_model_path,
+            "logs/ten_minute_m0_poly_challenger_v1.json"
+        );
+        assert_eq!(
+            m0.validation_state_path,
+            "logs/ten_minute_m0_validation_v1.json"
+        );
         assert_eq!(m0.predictions_path, "logs/ten_minute_m0_predictions_v1.csv");
         assert_eq!(m0.runtime_state_path, "logs/ten_minute_m0_runtime_v1.json");
         assert_eq!(m0.poly_quote_max_age_ms, 2_000);

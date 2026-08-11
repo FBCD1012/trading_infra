@@ -4,8 +4,7 @@ use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    alpha::TenMinutePricingContextV1,
-    research::ten_minute_pricing::LoadedTenMinutePricingMarkouts,
+    alpha::TenMinutePricingContextV1, research::ten_minute_pricing::LoadedTenMinutePricingMarkouts,
 };
 
 const TEN_MINUTE_MS: i64 = 600_000;
@@ -111,7 +110,10 @@ pub fn build_m0_dataset(
             && context.generated_at_ms == record.sample_time_ms
             && base.generated_at_ms == record.sample_time_ms
             && base.target_settlement_ms == record.target_markout_ms
-            && record.target_markout_ms.saturating_sub(base.window_start_ms) == TEN_MINUTE_MS;
+            && record
+                .target_markout_ms
+                .saturating_sub(base.window_start_ms)
+                == TEN_MINUTE_MS;
         if !context_consistent {
             summary.rejected_inconsistent_context += 1;
             continue;

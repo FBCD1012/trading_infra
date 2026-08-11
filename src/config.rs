@@ -22,8 +22,8 @@ pub use research::{
     MicrostructureFreezeThresholdConfig, MicrostructureSampleConfig, PolyTwoLegResearchConfig,
     ReplayConfig, ResearchOutputConfig, RiskReportingConfig, SloConfig, StorageConfig,
     TenMinuteCandidateMiningConfig, TenMinuteCandidateRejectionConfig,
-    TenMinuteCandidateThresholdConfig, TenMinutePricingResearchConfig,
-    TenMinuteM0ProbabilityConfig,
+    TenMinuteCandidateThresholdConfig, TenMinuteM0ProbabilityConfig,
+    TenMinutePricingResearchConfig,
 };
 pub use settlement::{SettlementConfig, SettlementLane, SettlementLaneMode, SettlementLaneModes};
 pub use strategy::{
