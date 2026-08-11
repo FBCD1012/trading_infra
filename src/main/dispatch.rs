@@ -23,7 +23,7 @@ use trading_system::{
     },
     daily_report,
     event_contract::SETTLEMENT_HORIZON_MINUTES,
-    features::poly_two_leg_time::SamplePhase,
+    features::{poly_two_leg_time::SamplePhase, ten_minute_m0_probability::M0InternalFeature},
     governance::{self, GovernanceThresholds},
     liquidity::runtime,
     ops_report, optimization, replay,
@@ -828,6 +828,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
         Command::TenMinuteM0Train {
             config,
             path,
+            dataset_dir,
             internal_model,
             poly_model,
             validation_state,
@@ -845,38 +846,75 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 &config.ten_minute_candidate_mining,
                 &input_protocol,
             );
-            let path =
-                path.unwrap_or_else(|| PathBuf::from(&config.ten_minute_pricing.markouts_path));
-            let loaded = ten_minute_pricing::load_ten_minute_pricing_markouts_for_protocol(
-                &path,
-                config.ten_minute_pricing.max_markout_lag_ms,
-                &config.ten_minute_candidate_mining.feature_version,
-                &source_protocol_hash,
-            )?;
-            let dataset = ten_minute_m0_probability::build_m0_dataset(
-                &loaded,
-                &source_protocol_hash,
-                config.ten_minute_pricing.sample_capture_max_delay_ms,
-            )?;
-            let rows = ten_minute_m0_probability::training_rows_from_dataset(
-                &dataset,
-                m0.poly_quote_max_age_ms,
-            )?;
+            let (rows, eligible_internal_features, input_status) = if let Some(dataset_dir) =
+                dataset_dir
+            {
+                let verified = ten_minute_m0_dataset::load_verified_m0_dataset(&dataset_dir)?;
+                let blocked = M0InternalFeature::ALL
+                    .into_iter()
+                    .filter(|feature| !verified.eligible_internal_features.contains(feature))
+                    .map(|feature| feature.name())
+                    .collect::<Vec<_>>();
+                let rows = ten_minute_m0_probability::training_rows_from_core_rows(
+                    &verified.core,
+                    m0.poly_quote_max_age_ms,
+                )?;
+                let status = format!(
+                    "[M0训练数据] 规范数据集={} · 核心={} · 拒绝={} · 增强={} · 合格特征={} · 屏蔽={}",
+                    verified.manifest.dataset_id,
+                    verified.manifest.core_rows,
+                    verified.manifest.rejected_rows,
+                    verified.manifest.microstructure_rows,
+                    verified.eligible_internal_features.len(),
+                    if blocked.is_empty() {
+                        "无".to_string()
+                    } else {
+                        blocked.join(",")
+                    },
+                );
+                (rows, verified.eligible_internal_features, status)
+            } else {
+                let path =
+                    path.unwrap_or_else(|| PathBuf::from(&config.ten_minute_pricing.markouts_path));
+                let loaded = ten_minute_pricing::load_ten_minute_pricing_markouts_for_protocol(
+                    &path,
+                    config.ten_minute_pricing.max_markout_lag_ms,
+                    &config.ten_minute_candidate_mining.feature_version,
+                    &source_protocol_hash,
+                )?;
+                let dataset = ten_minute_m0_probability::build_m0_dataset(
+                    &loaded,
+                    &source_protocol_hash,
+                    config.ten_minute_pricing.sample_capture_max_delay_ms,
+                )?;
+                let rows = ten_minute_m0_probability::training_rows_from_dataset(
+                    &dataset,
+                    m0.poly_quote_max_age_ms,
+                )?;
+                let status = format!(
+                    "[M0训练] 输入={} · M0接受={} · 非M0={} · 重复={} · 上下文缺失={} · 协议拒绝={}",
+                    dataset.summary.input_rows,
+                    dataset.summary.accepted_events,
+                    dataset.summary.rejected_non_m0,
+                    dataset.summary.rejected_duplicate_event,
+                    dataset.summary.rejected_missing_context,
+                    dataset.summary.rejected_protocol_mismatch,
+                );
+                (
+                    rows,
+                    M0InternalFeature::ALL.into_iter().collect::<BTreeSet<_>>(),
+                    status,
+                )
+            };
             let model_protocol_hash = m0.protocol_hash();
-            let trained = ten_minute_m0_probability::train_m0_models(
-                &rows,
-                &model_protocol_hash,
-                &ten_minute_m0_probability::M0TrainingConfig::default(),
-            )?;
-            println!(
-                "[M0训练] 输入={} · M0接受={} · 非M0={} · 重复={} · 上下文缺失={} · 协议拒绝={}",
-                dataset.summary.input_rows,
-                dataset.summary.accepted_events,
-                dataset.summary.rejected_non_m0,
-                dataset.summary.rejected_duplicate_event,
-                dataset.summary.rejected_missing_context,
-                dataset.summary.rejected_protocol_mismatch,
-            );
+            let trained =
+                ten_minute_m0_probability::train_m0_models_with_eligible_internal_features(
+                    &rows,
+                    &model_protocol_hash,
+                    &ten_minute_m0_probability::M0TrainingConfig::default(),
+                    &eligible_internal_features,
+                )?;
+            println!("{input_status}");
             println!(
                 "{}",
                 app::ten_minute_m0_cli::format_m0_candidate_audits(

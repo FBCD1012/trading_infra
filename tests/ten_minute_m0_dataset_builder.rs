@@ -8,9 +8,11 @@ use trading_system::{
         M0DepthDeltaV1, M0FeatureObservationV1, M0FeatureQualityBlockerV1,
         M0MicrostructureSourceV1, M0ReconciliationV1, M0RejectionReasonV1, M0SqliteHighWaterV1,
         M0SqliteSnapshotReader, M0StateSampleV1, admit_m0_core_row,
-        aggregate_causal_microstructure, audit_feature_eligibility, load_core_sqlite_snapshot,
-        reconcile_m0_core_with_markouts, write_m0_dataset_artifacts,
+        aggregate_causal_microstructure, audit_feature_eligibility, core_feature_observations,
+        load_core_sqlite_snapshot, load_verified_m0_dataset, reconcile_m0_core_with_markouts,
+        write_m0_dataset_artifacts,
     },
+    research::ten_minute_m0_probability::training_rows_from_core_rows,
     settlement::SqliteSettlementStore,
     types::TenMinuteBaseFeaturesV1,
 };
@@ -724,13 +726,7 @@ fn deterministic_artifacts_are_identical_and_never_overwrite_different_content()
     let micro =
         aggregate_causal_microstructure(&core, &M0MicrostructureSourceV1::default()).unwrap();
     let feature_audit = audit_feature_eligibility(
-        &[M0FeatureObservationV1 {
-            event_id: core.event_cluster_id.clone(),
-            timestamp_ms: core.sample_time_ms,
-            values: [("z_to_strike".to_string(), Some(0.1))]
-                .into_iter()
-                .collect(),
-        }],
+        &core_feature_observations(std::slice::from_ref(&core)).unwrap(),
         &M0DatasetQualityConfigV1::default(),
     )
     .unwrap();
@@ -770,6 +766,27 @@ fn deterministic_artifacts_are_identical_and_never_overwrite_different_content()
             "{name} must be deterministic"
         );
     }
+    let verified = load_verified_m0_dataset(&first_build.output_dir).unwrap();
+    assert_eq!(verified.core.len(), 1);
+    assert_eq!(verified.core[0].event_cluster_id, "fixture-event");
+    assert!(!verified.eligible_internal_features.contains(
+        &trading_system::features::ten_minute_m0_probability::M0InternalFeature::FlowState
+    ));
+    assert!(!verified.eligible_internal_features.contains(
+        &trading_system::features::ten_minute_m0_probability::M0InternalFeature::ZToStrike
+    ));
+    let training_rows = training_rows_from_core_rows(&verified.core, 2_000).unwrap();
+    assert_eq!(training_rows.len(), 1);
+    assert_eq!(training_rows[0].sample_minute, 0);
+    assert_eq!(training_rows[0].actual_up, 1.0);
+
+    std::fs::write(second_build.output_dir.join("core.csv"), b"tampered\n").unwrap();
+    assert!(
+        load_verified_m0_dataset(&second_build.output_dir)
+            .unwrap_err()
+            .to_string()
+            .contains("hash mismatch")
+    );
 
     let before = std::fs::read(first_build.output_dir.join("core.csv")).unwrap();
     let mut changed = input.clone();

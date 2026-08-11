@@ -16,6 +16,7 @@ use crate::{
     },
     research::{
         ten_minute_fair_value::{GamTrainingConfig, fit_weighted_logistic},
+        ten_minute_m0_dataset::M0CoreRowV1,
         ten_minute_pricing::LoadedTenMinutePricingMarkouts,
     },
 };
@@ -350,6 +351,37 @@ pub fn training_rows_from_dataset(
     Ok(rows)
 }
 
+pub fn training_rows_from_core_rows(
+    core: &[M0CoreRowV1],
+    poly_quote_max_age_ms: i64,
+) -> anyhow::Result<Vec<M0TrainingRow>> {
+    core.iter()
+        .map(|row| {
+            let internal = build_m0_internal_input(&row.feature_context).with_context(|| {
+                format!(
+                    "failed to build canonical Internal M0 input for {}",
+                    row.event_cluster_id
+                )
+            })?;
+            let poly = match build_m0_poly_input(&row.feature_context, poly_quote_max_age_ms)? {
+                PolyEligibility::Available(input) => Some(input),
+                PolyEligibility::Unavailable { .. } => None,
+            };
+            Ok(M0TrainingRow {
+                event_cluster_id: row.event_cluster_id.clone(),
+                sample_time_ms: row.sample_time_ms,
+                target_ms: row.target_ms,
+                sample_minute: 0,
+                internal,
+                poly,
+                raw_structural_up_probability: row.raw_structural_up_probability,
+                actual_up: row.actual_up,
+                flat: row.flat,
+            })
+        })
+        .collect()
+}
+
 pub fn chronological_m0_split(
     rows: &[M0TrainingRow],
     config: &M0TrainingConfig,
@@ -417,9 +449,27 @@ pub fn train_m0_models(
     protocol_hash: &str,
     config: &M0TrainingConfig,
 ) -> anyhow::Result<M0TrainingResult> {
+    train_m0_models_with_eligible_internal_features(
+        rows,
+        protocol_hash,
+        config,
+        &M0InternalFeature::ALL.into_iter().collect(),
+    )
+}
+
+pub fn train_m0_models_with_eligible_internal_features(
+    rows: &[M0TrainingRow],
+    protocol_hash: &str,
+    config: &M0TrainingConfig,
+    eligible_internal_features: &BTreeSet<M0InternalFeature>,
+) -> anyhow::Result<M0TrainingResult> {
     ensure!(
         !protocol_hash.trim().is_empty(),
         "M0 training protocol hash is empty"
+    );
+    ensure!(
+        !eligible_internal_features.is_empty(),
+        "M0 eligible Internal feature set is empty"
     );
     let split = chronological_m0_split(rows, config)?;
     let internal = select_channel(
@@ -429,6 +479,7 @@ pub fn train_m0_models(
         &split.sealed_oos,
         protocol_hash,
         config,
+        eligible_internal_features,
     )?;
 
     let poly_train = poly_rows(&split.train);
@@ -445,6 +496,7 @@ pub fn train_m0_models(
             &poly_sealed,
             protocol_hash,
             config,
+            eligible_internal_features,
         )?
     } else {
         M0ChannelSelection {
@@ -474,6 +526,7 @@ fn select_channel(
     sealed_oos: &[M0TrainingRow],
     protocol_hash: &str,
     config: &M0TrainingConfig,
+    eligible_internal_features: &BTreeSet<M0InternalFeature>,
 ) -> anyhow::Result<M0ChannelSelection> {
     let constant_probability =
         train.iter().map(|row| row.actual_up).sum::<f64>() / train.len().max(1) as f64;
@@ -481,7 +534,12 @@ fn select_channel(
     let mut survivors = Vec::new();
 
     for family in M0CandidateFamily::ALL {
-        let specs = freeze_m0_candidate_feature_specs(kind, family, train);
+        let specs = freeze_m0_candidate_feature_specs_with_eligible(
+            kind,
+            family,
+            train,
+            eligible_internal_features,
+        );
         let encoded_width = 1 + specs
             .iter()
             .map(FrozenM0Feature::encoded_width)
@@ -494,6 +552,7 @@ fn select_channel(
             sealed_oos,
             protocol_hash,
             config,
+            eligible_internal_features,
         );
         let (model, training_oof) = match fitted {
             Ok(fitted) => fitted,
@@ -703,13 +762,20 @@ fn fit_channel(
     sealed_oos: &[M0TrainingRow],
     protocol_hash: &str,
     config: &M0TrainingConfig,
+    eligible_internal_features: &BTreeSet<M0InternalFeature>,
 ) -> anyhow::Result<(FrozenM0ProbabilityModelV1, Vec<M0ScoredEvent>)> {
-    let raw_training_oof = expanding_training_oof(kind, family, train, config)?;
+    let raw_training_oof =
+        expanding_training_oof(kind, family, train, config, eligible_internal_features)?;
     ensure!(
         !raw_training_oof.is_empty(),
         "M0 expanding OOF calibration cohort is empty"
     );
-    let specs = freeze_m0_candidate_feature_specs(kind, family, train);
+    let specs = freeze_m0_candidate_feature_specs_with_eligible(
+        kind,
+        family,
+        train,
+        eligible_internal_features,
+    );
     ensure!(!specs.is_empty(), "M0 feature specifications are empty");
     let coefficients = fit_channel_coefficients(kind, train, &specs, config)?;
     let platt_design = raw_training_oof
@@ -800,6 +866,7 @@ fn expanding_training_oof(
     family: M0CandidateFamily,
     train: &[M0TrainingRow],
     config: &M0TrainingConfig,
+    eligible_internal_features: &BTreeSet<M0InternalFeature>,
 ) -> anyhow::Result<Vec<M0RawOofEvent>> {
     let start = config
         .optimizer
@@ -817,7 +884,12 @@ fn expanding_training_oof(
     while validation_start < train.len() {
         let validation_end = (validation_start + chunk).min(train.len());
         let prior = &train[..validation_start];
-        let specs = freeze_m0_candidate_feature_specs(kind, family, prior);
+        let specs = freeze_m0_candidate_feature_specs_with_eligible(
+            kind,
+            family,
+            prior,
+            eligible_internal_features,
+        );
         if specs.is_empty() {
             validation_start = validation_end;
             continue;
@@ -907,6 +979,20 @@ pub fn freeze_m0_candidate_feature_specs(
     family: M0CandidateFamily,
     rows: &[M0TrainingRow],
 ) -> Vec<FrozenM0Feature> {
+    freeze_m0_candidate_feature_specs_with_eligible(
+        kind,
+        family,
+        rows,
+        &M0InternalFeature::ALL.into_iter().collect(),
+    )
+}
+
+pub fn freeze_m0_candidate_feature_specs_with_eligible(
+    kind: M0ModelKind,
+    family: M0CandidateFamily,
+    rows: &[M0TrainingRow],
+    eligible_internal_features: &BTreeSet<M0InternalFeature>,
+) -> Vec<FrozenM0Feature> {
     let mut specs = Vec::new();
     let internal_features = match family {
         M0CandidateFamily::CoreLinear => CORE_INTERNAL_FEATURES.as_slice(),
@@ -915,6 +1001,9 @@ pub fn freeze_m0_candidate_feature_specs(
         }
     };
     for &feature in internal_features {
+        if !eligible_internal_features.contains(&feature) {
+            continue;
+        }
         let model_feature = M0ModelFeature::Internal(feature);
         if feature.is_categorical() {
             let levels = rows

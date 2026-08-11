@@ -1,15 +1,16 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use trading_system::{
     alpha::ten_minute_m0_probability::{
-        M0CandidateFamily, M0ModelKind, M0ProbabilityInput, predict_m0_probability,
+        M0CandidateFamily, M0ModelFeature, M0ModelKind, M0ProbabilityInput, predict_m0_probability,
     },
     features::ten_minute_m0_probability::{M0FeatureValue, M0InternalFeature, M0InternalInput},
     research::{
         ten_minute_fair_value::GamTrainingConfig,
         ten_minute_m0_probability::{
             M0TrainingConfig, M0TrainingRow, chronological_m0_split,
-            freeze_m0_candidate_feature_specs, train_m0_models,
+            freeze_m0_candidate_feature_specs, freeze_m0_candidate_feature_specs_with_eligible,
+            train_m0_models,
         },
     },
 };
@@ -35,6 +36,46 @@ fn row(event: usize, z: f64, up_win: bool) -> M0TrainingRow {
         raw_structural_up_probability: 0.5,
         actual_up: f64::from(up_win),
         flat: false,
+    }
+}
+
+#[test]
+fn quality_gate_excludes_ineligible_internal_features_from_every_candidate() {
+    let mut rows = nonlinear_rows(100);
+    for (event, row) in rows.iter_mut().enumerate() {
+        for feature in M0InternalFeature::ALL {
+            row.internal.values.entry(feature).or_insert_with(|| {
+                if feature.is_categorical() {
+                    M0FeatureValue::Category(format!("level-{}", event % 2))
+                } else {
+                    M0FeatureValue::Numeric(event as f64 + feature as usize as f64 / 100.0)
+                }
+            });
+        }
+    }
+    let blocked = BTreeSet::from([
+        M0InternalFeature::AbsorptionScore,
+        M0InternalFeature::RefillScore,
+        M0InternalFeature::RealizedVolatility60sBps,
+        M0InternalFeature::MlofiL5,
+        M0InternalFeature::CancelExecuteImbalance,
+    ]);
+    let eligible = M0InternalFeature::ALL
+        .into_iter()
+        .filter(|feature| !blocked.contains(feature))
+        .collect::<BTreeSet<_>>();
+
+    for family in M0CandidateFamily::ALL {
+        let specs = freeze_m0_candidate_feature_specs_with_eligible(
+            M0ModelKind::Internal,
+            family,
+            &rows,
+            &eligible,
+        );
+        assert!(specs.iter().all(|spec| match spec.feature() {
+            M0ModelFeature::Internal(feature) => !blocked.contains(&feature),
+            M0ModelFeature::Poly(_) => true,
+        }));
     }
 }
 

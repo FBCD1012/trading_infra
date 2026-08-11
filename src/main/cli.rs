@@ -92,8 +92,10 @@ pub(super) enum Command {
     TenMinuteM0Train {
         #[arg(long, default_value = "config.yaml")]
         config: String,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "dataset_dir")]
         path: Option<PathBuf>,
+        #[arg(long, conflicts_with = "path")]
+        dataset_dir: Option<PathBuf>,
         #[arg(long)]
         internal_model: Option<PathBuf>,
         #[arg(long)]

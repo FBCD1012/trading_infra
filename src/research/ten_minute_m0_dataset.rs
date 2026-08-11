@@ -384,6 +384,14 @@ pub struct M0DatasetBuildResultV1 {
     pub manifest: M0DatasetManifestV1,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct M0VerifiedDatasetV1 {
+    pub core: Vec<M0CoreRowV1>,
+    pub audit: M0DatasetAuditArtifactV1,
+    pub manifest: M0DatasetManifestV1,
+    pub eligible_internal_features: BTreeSet<M0InternalFeature>,
+}
+
 pub fn write_m0_dataset_artifacts(
     output_parent: &Path,
     input: &M0DatasetArtifactsInputV1,
@@ -491,6 +499,133 @@ pub fn write_m0_dataset_artifacts(
         let _ = fs::remove_dir_all(&staging);
     }
     result
+}
+
+pub fn load_verified_m0_dataset(path: &Path) -> anyhow::Result<M0VerifiedDatasetV1> {
+    let manifest_path = path.join("manifest.json");
+    let manifest: M0DatasetManifestV1 = serde_json::from_slice(
+        &fs::read(&manifest_path)
+            .with_context(|| format!("failed to read M0 manifest {}", manifest_path.display()))?,
+    )
+    .with_context(|| format!("failed to decode M0 manifest {}", manifest_path.display()))?;
+    ensure!(
+        manifest.schema_version == "ten_minute_m0_dataset_manifest.v1",
+        "unsupported M0 dataset manifest schema"
+    );
+    ensure!(
+        path.file_name().and_then(|value| value.to_str()) == Some(manifest.dataset_id.as_str()),
+        "M0 dataset directory does not match manifest identity"
+    );
+    verify_dataset_directory(path, &manifest)?;
+
+    let audit_path = path.join("audit.json");
+    let audit: M0DatasetAuditArtifactV1 = serde_json::from_slice(
+        &fs::read(&audit_path)
+            .with_context(|| format!("failed to read M0 audit {}", audit_path.display()))?,
+    )
+    .with_context(|| format!("failed to decode M0 audit {}", audit_path.display()))?;
+    ensure!(
+        audit.schema_version == "ten_minute_m0_dataset_audit.v1"
+            && audit.dataset_id == manifest.dataset_id
+            && audit.cutoff_ms == manifest.cutoff_ms,
+        "M0 dataset audit identity mismatch"
+    );
+    ensure!(
+        audit.accepted_core == manifest.core_rows
+            && audit.rejected_core == manifest.rejected_rows
+            && audit.enhanced_rows == manifest.microstructure_rows
+            && audit.feature_audit.observations == (manifest.core_rows * 60 / 100).max(1),
+        "M0 dataset audit counts do not match manifest"
+    );
+    ensure!(
+        audit.reconciliation.conflicts.is_empty()
+            && audit.reconciliation.csv_only == 0
+            && audit.reconciliation.sqlite_only == 0,
+        "M0 dataset label reconciliation is not clean"
+    );
+
+    let mut core = Vec::with_capacity(manifest.core_rows);
+    visit_csv(&path.join("core.csv"), |indexes, fields| {
+        let get = |name: &str| {
+            indexes
+                .get(name)
+                .and_then(|index| fields.get(*index))
+                .map(String::as_str)
+        };
+        let context_json = required_csv(get("context_json"))?;
+        core.push(M0CoreRowV1 {
+            schema_version: required_csv(get("schema_version"))?.to_string(),
+            settlement_id: required_csv(get("settlement_id"))?.to_string(),
+            event_cluster_id: required_csv(get("event_cluster_id"))?.to_string(),
+            sample_id: required_csv(get("sample_id"))?.to_string(),
+            window_start_ms: parse_required(get("window_start_ms"), "window_start_ms")?,
+            sample_time_ms: parse_required(get("sample_time_ms"), "sample_time_ms")?,
+            target_ms: parse_required(get("target_ms"), "target_ms")?,
+            evidence_ts_ms: parse_required(get("evidence_ts_ms"), "evidence_ts_ms")?,
+            settlement_lag_ms: parse_required(get("settlement_lag_ms"), "settlement_lag_ms")?,
+            settlement_source: required_csv(get("settlement_source"))?.to_string(),
+            entry_price: parse_required(get("entry_price"), "entry_price")?,
+            strike_price: parse_required(get("strike_price"), "strike_price")?,
+            settlement_price: parse_required(get("settlement_price"), "settlement_price")?,
+            actual_up: parse_required(get("actual_up"), "actual_up")?,
+            flat: parse_required(get("flat"), "flat")?,
+            raw_structural_up_probability: parse_required(
+                get("raw_structural_up_probability"),
+                "raw_structural_up_probability",
+            )?,
+            feature_version: required_csv(get("feature_version"))?.to_string(),
+            protocol_hash: required_csv(get("protocol_hash"))?.to_string(),
+            feature_context: serde_json::from_str(context_json)
+                .context("invalid M0 core context JSON")?,
+        });
+        Ok(())
+    })?;
+    ensure!(
+        core.len() == manifest.core_rows,
+        "M0 core row count mismatch"
+    );
+    ensure!(
+        core.windows(2)
+            .all(|rows| canonical_core_key(&rows[0]) < canonical_core_key(&rows[1])),
+        "M0 core rows are not strictly canonical"
+    );
+    for row in &core {
+        ensure!(
+            row.schema_version == "ten_minute_m0_core.v1"
+                && row.target_ms.saturating_sub(row.window_start_ms) == TEN_MINUTE_MS
+                && (0..ONE_MINUTE_MS)
+                    .contains(&row.sample_time_ms.saturating_sub(row.window_start_ms))
+                && row.feature_context.generated_at_ms == row.sample_time_ms
+                && row.actual_up.is_finite()
+                && (row.actual_up == 0.0 || row.actual_up == 1.0)
+                && row.raw_structural_up_probability.is_finite()
+                && (0.0..=1.0).contains(&row.raw_structural_up_probability),
+            "invalid canonical M0 core row {}",
+            row.event_cluster_id
+        );
+        build_m0_internal_input(&row.feature_context)
+            .with_context(|| format!("invalid M0 feature context {}", row.event_cluster_id))?;
+    }
+
+    let mut eligible_internal_features = BTreeSet::new();
+    for feature in M0InternalFeature::ALL {
+        match audit.feature_audit.features.get(feature.name()) {
+            Some(quality) if quality.eligible => {
+                eligible_internal_features.insert(feature);
+            }
+            Some(_) if !feature.is_categorical() => {}
+            None if feature.is_categorical() => {}
+            None => anyhow::bail!("M0 feature audit is missing {}", feature.name()),
+            _ => {}
+        }
+    }
+
+    Ok(M0VerifiedDatasetV1 {
+        core,
+        audit,
+        manifest,
+        eligible_internal_features,
+    })
 }
 
 fn render_core_csv(rows: &[M0CoreRowV1]) -> anyhow::Result<Vec<u8>> {
@@ -874,11 +1009,11 @@ pub fn core_feature_observations(
             let input = build_m0_internal_input(&row.feature_context)?;
             let values = M0InternalFeature::ALL
                 .into_iter()
-                .filter(|feature| !feature.is_categorical())
                 .map(|feature| {
                     let value = match input.values.get(&feature) {
                         Some(M0FeatureValue::Numeric(value)) => Some(*value),
-                        _ => None,
+                        Some(M0FeatureValue::Category(value)) => Some(category_audit_code(value)),
+                        None => None,
                     };
                     (feature.name().to_string(), value)
                 })
@@ -890,6 +1025,13 @@ pub fn core_feature_observations(
             })
         })
         .collect()
+}
+
+fn category_audit_code(value: &str) -> f64 {
+    let digest = Sha256::digest(value.as_bytes());
+    u64::from_be_bytes([
+        0, 0, digest[0], digest[1], digest[2], digest[3], digest[4], digest[5],
+    ]) as f64
 }
 
 pub fn load_microstructure_source_files(

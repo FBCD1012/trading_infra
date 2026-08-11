@@ -719,6 +719,7 @@ fn ten_minute_m0_train_accepts_reproducible_artifact_overrides() {
         Command::TenMinuteM0Train {
             config,
             path: Some(path),
+            dataset_dir: None,
             internal_model: Some(internal_model),
             poly_model: Some(poly_model),
             validation_state: Some(validation_state),
@@ -727,6 +728,30 @@ fn ten_minute_m0_train_accepts_reproducible_artifact_overrides() {
             && internal_model == PathBuf::from("artifacts/m0-internal.json")
             && poly_model == PathBuf::from("artifacts/m0-poly.json")
             && validation_state == PathBuf::from("artifacts/m0-validation.json")
+    ));
+}
+
+#[test]
+fn ten_minute_m0_train_accepts_verified_dataset_directory() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m0-train",
+        "--config",
+        "research.yaml",
+        "--dataset-dir",
+        "artifacts/research_runs/m0-canonical",
+    ])
+    .expect("ten-minute-m0-train should accept a canonical dataset directory");
+
+    assert!(matches!(
+        cli.command,
+        Command::TenMinuteM0Train {
+            config,
+            path: None,
+            dataset_dir: Some(dataset_dir),
+            ..
+        } if config == "research.yaml"
+            && dataset_dir == PathBuf::from("artifacts/research_runs/m0-canonical")
     ));
 }
 
