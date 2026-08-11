@@ -832,6 +832,42 @@ fn ten_minute_m0_probability_accepts_read_only_monitor_options() {
 }
 
 #[test]
+fn parse_ten_minute_m0_build_lead5m_dataset() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m0-build-lead5m-dataset",
+        "--core-dataset-dir",
+        "artifacts/research_runs/canonical-core",
+        "--poly-markouts",
+        "logs/poly_two_leg_markouts_v4.csv",
+        "--output-dir",
+        "artifacts/ten_minute_m0/lead5m",
+        "--dataset-id",
+        "lead5m-fixture",
+        "--max-capture-delay-ms",
+        "2000",
+        "--max-quote-age-ms",
+        "1500",
+    ])
+    .expect("Lead5m builder options");
+
+    assert!(matches!(
+        cli.command,
+        Command::TenMinuteM0BuildLead5mDataset {
+            core_dataset_dir,
+            poly_markouts,
+            output_dir,
+            dataset_id,
+            max_capture_delay_ms: 2_000,
+            max_quote_age_ms: 1_500,
+        } if core_dataset_dir == PathBuf::from("artifacts/research_runs/canonical-core")
+            && poly_markouts == PathBuf::from("logs/poly_two_leg_markouts_v4.csv")
+            && output_dir == PathBuf::from("artifacts/ten_minute_m0/lead5m")
+            && dataset_id == "lead5m-fixture"
+    ));
+}
+
+#[test]
 fn poly_two_leg_report_accepts_validation_options() {
     let cli = Cli::try_parse_from([
         "trading_system",

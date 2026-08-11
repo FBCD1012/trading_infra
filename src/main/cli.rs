@@ -125,6 +125,20 @@ pub(super) enum Command {
         #[arg(long)]
         cutoff_ms: Option<i64>,
     },
+    TenMinuteM0BuildLead5mDataset {
+        #[arg(long)]
+        core_dataset_dir: PathBuf,
+        #[arg(long)]
+        poly_markouts: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long)]
+        dataset_id: String,
+        #[arg(long, default_value_t = 10_000)]
+        max_capture_delay_ms: i64,
+        #[arg(long, default_value_t = 2_000)]
+        max_quote_age_ms: i64,
+    },
     TenMinuteM0Probability {
         #[arg(long, default_value = "config.yaml")]
         config: String,

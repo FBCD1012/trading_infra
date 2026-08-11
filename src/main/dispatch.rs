@@ -46,8 +46,8 @@ use trading_system::{
         ten_minute_candidates::{
             calibration::MarketSession, features as candidate_features, state as candidate_state,
         },
-        ten_minute_m0_dataset, ten_minute_m0_probability, ten_minute_m0_validation,
-        ten_minute_pricing, three_state_backtest,
+        ten_minute_m0_dataset, ten_minute_m0_lead5m, ten_minute_m0_probability,
+        ten_minute_m0_validation, ten_minute_pricing, three_state_backtest,
     },
     risk_report, ruleset,
     settlement::{
@@ -1945,6 +1945,37 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 result.manifest.core_rows,
                 result.output_dir.display()
             );
+        }
+        Command::TenMinuteM0BuildLead5mDataset {
+            core_dataset_dir,
+            poly_markouts,
+            output_dir,
+            dataset_id,
+            max_capture_delay_ms,
+            max_quote_age_ms,
+        } => {
+            let result = ten_minute_m0_lead5m::build_lead5m_dataset(
+                &core_dataset_dir,
+                &poly_markouts,
+                &output_dir,
+                &ten_minute_m0_lead5m::Lead5mDatasetBuildConfigV1 {
+                    dataset_id,
+                    max_capture_delay_ms,
+                    max_quote_age_ms,
+                },
+            )?;
+            println!(
+                "[Lead5m数据集] 核心={} · 纳入={} · 拒绝={} · parser拒绝={} · 输出 {}",
+                result.audit.core_rows,
+                result.audit.admitted_rows,
+                result.audit.rejected_events,
+                result.audit.source_parser_rejected_rows,
+                result.output_dir.display(),
+            );
+            for (reason, count) in &result.audit.rejection_counts {
+                println!("  - {reason:?}: {count}");
+            }
+            println!("[状态] 研究数据集 · Lead5m 与十分钟 Poly 分离 · 未接入 Paper/Live");
         }
         Command::SettlementCheck {
             config,
