@@ -18,6 +18,15 @@ pub enum M0ModelKind {
     PolyChallenger,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum M0CandidateFamily {
+    #[default]
+    CoreLinear,
+    AllLinear,
+    FullGam,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "source", content = "feature", rename_all = "snake_case")]
 pub enum M0ModelFeature {
@@ -57,6 +66,8 @@ impl FrozenM0Feature {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct M0TrainingSummary {
+    #[serde(default)]
+    pub selected_candidate: M0CandidateFamily,
     pub independent_events: usize,
     pub training_rows: usize,
     pub training_oof_rows: usize,

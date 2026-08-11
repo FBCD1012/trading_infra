@@ -1,12 +1,15 @@
 use std::collections::BTreeMap;
 
 use trading_system::{
-    alpha::ten_minute_m0_probability::{M0ProbabilityInput, predict_m0_probability},
+    alpha::ten_minute_m0_probability::{
+        M0CandidateFamily, M0ModelKind, M0ProbabilityInput, predict_m0_probability,
+    },
     features::ten_minute_m0_probability::{M0FeatureValue, M0InternalFeature, M0InternalInput},
     research::{
         ten_minute_fair_value::GamTrainingConfig,
         ten_minute_m0_probability::{
-            M0TrainingConfig, M0TrainingRow, chronological_m0_split, train_m0_models,
+            M0TrainingConfig, M0TrainingRow, chronological_m0_split,
+            freeze_m0_candidate_feature_specs, train_m0_models,
         },
     },
 };
@@ -33,6 +36,38 @@ fn row(event: usize, z: f64, up_win: bool) -> M0TrainingRow {
         actual_up: f64::from(up_win),
         flat: false,
     }
+}
+
+#[test]
+fn candidate_families_have_deterministic_complexity() {
+    let mut rows = nonlinear_rows(100);
+    for (event, row) in rows.iter_mut().enumerate() {
+        for feature in M0InternalFeature::ALL {
+            row.internal.values.entry(feature).or_insert_with(|| {
+                if feature.is_categorical() {
+                    M0FeatureValue::Category(format!("level-{}", event % 2))
+                } else {
+                    M0FeatureValue::Numeric(event as f64 + feature as usize as f64 / 100.0)
+                }
+            });
+        }
+    }
+    let width = |family| {
+        let first = freeze_m0_candidate_feature_specs(M0ModelKind::Internal, family, &rows);
+        let second = freeze_m0_candidate_feature_specs(M0ModelKind::Internal, family, &rows);
+        assert_eq!(first, second);
+        1 + first
+            .iter()
+            .map(|feature| feature.encoded_width())
+            .sum::<usize>()
+    };
+
+    let core = width(M0CandidateFamily::CoreLinear);
+    let all = width(M0CandidateFamily::AllLinear);
+    let gam = width(M0CandidateFamily::FullGam);
+
+    assert!(core < all, "core={core} all={all}");
+    assert!(all < gam, "all={all} gam={gam}");
 }
 
 fn config() -> M0TrainingConfig {

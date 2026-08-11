@@ -6,9 +6,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     alpha::{
-        FrozenM0Feature, FrozenM0ProbabilityModelV1, M0ModelFeature, M0ModelKind,
-        M0ProbabilityInput, M0TrainingSummary, TenMinutePricingContextV1, encode_m0_feature_specs,
-        predict_m0_probability, validate_m0_model,
+        FrozenM0Feature, FrozenM0ProbabilityModelV1, M0CandidateFamily, M0ModelFeature,
+        M0ModelKind, M0ProbabilityInput, M0TrainingSummary, TenMinutePricingContextV1,
+        encode_m0_feature_specs, predict_m0_probability, validate_m0_model,
     },
     features::ten_minute_m0_probability::{
         M0FeatureValue, M0InternalFeature, M0InternalInput, M0PolyFeature, M0PolyInput,
@@ -22,6 +22,20 @@ use crate::{
 
 const TEN_MINUTE_MS: i64 = 600_000;
 const MINUTE_MS: i64 = 60_000;
+
+const CORE_INTERNAL_FEATURES: [M0InternalFeature; 11] = [
+    M0InternalFeature::ZToStrike,
+    M0InternalFeature::RemainingVolatilityBps,
+    M0InternalFeature::Return60sBps,
+    M0InternalFeature::Return180sBps,
+    M0InternalFeature::Return600sBps,
+    M0InternalFeature::SpotPerpLeadBps,
+    M0InternalFeature::MicropriceOffsetBps,
+    M0InternalFeature::DepthImbalanceL5,
+    M0InternalFeature::FlowImbalance60s,
+    M0InternalFeature::FlowDecayScore,
+    M0InternalFeature::AbsorptionScore,
+];
 
 pub fn persist_m0_model_atomic(
     path: &Path,
@@ -470,7 +484,7 @@ fn fit_channel(
     config: &M0TrainingConfig,
 ) -> anyhow::Result<(FrozenM0ProbabilityModelV1, Vec<M0ScoredEvent>)> {
     let training_oof = expanding_training_oof(kind, train, config)?;
-    let specs = freeze_m0_feature_specs(kind, train);
+    let specs = freeze_m0_candidate_feature_specs(kind, M0CandidateFamily::FullGam, train);
     ensure!(!specs.is_empty(), "M0 feature specifications are empty");
     let coefficients = fit_channel_coefficients(kind, train, &specs, config)?;
     let calibration_logits = calibration
@@ -532,6 +546,7 @@ fn fit_channel(
             platt_intercept: platt[0],
             platt_slope: platt[1],
             training_summary: M0TrainingSummary {
+                selected_candidate: M0CandidateFamily::FullGam,
                 independent_events: train.len() + calibration.len(),
                 training_rows: train.len(),
                 training_oof_rows: training_oof.len(),
@@ -569,7 +584,7 @@ fn expanding_training_oof(
     while validation_start < train.len() {
         let validation_end = (validation_start + chunk).min(train.len());
         let prior = &train[..validation_start];
-        let specs = freeze_m0_feature_specs(kind, prior);
+        let specs = freeze_m0_candidate_feature_specs(kind, M0CandidateFamily::FullGam, prior);
         if specs.is_empty() {
             validation_start = validation_end;
             continue;
@@ -653,9 +668,19 @@ fn row_input(row: &M0TrainingRow, kind: M0ModelKind) -> Option<M0ProbabilityInpu
     }
 }
 
-fn freeze_m0_feature_specs(kind: M0ModelKind, rows: &[M0TrainingRow]) -> Vec<FrozenM0Feature> {
+pub fn freeze_m0_candidate_feature_specs(
+    kind: M0ModelKind,
+    family: M0CandidateFamily,
+    rows: &[M0TrainingRow],
+) -> Vec<FrozenM0Feature> {
     let mut specs = Vec::new();
-    for feature in M0InternalFeature::ALL {
+    let internal_features = match family {
+        M0CandidateFamily::CoreLinear => CORE_INTERNAL_FEATURES.as_slice(),
+        M0CandidateFamily::AllLinear | M0CandidateFamily::FullGam => {
+            M0InternalFeature::ALL.as_slice()
+        }
+    };
+    for &feature in internal_features {
         let model_feature = M0ModelFeature::Internal(feature);
         if feature.is_categorical() {
             let levels = rows
@@ -678,6 +703,7 @@ fn freeze_m0_feature_specs(kind: M0ModelKind, rows: &[M0TrainingRow]) -> Vec<Fro
                 &mut specs,
                 model_feature,
                 rows.iter().filter_map(|row| row.internal.numeric(feature)),
+                family == M0CandidateFamily::FullGam,
             );
         }
     }
@@ -688,6 +714,7 @@ fn freeze_m0_feature_specs(kind: M0ModelKind, rows: &[M0TrainingRow]) -> Vec<Fro
                 M0ModelFeature::Poly(feature),
                 rows.iter()
                     .filter_map(|row| row.poly.as_ref()?.numeric(feature)),
+                family == M0CandidateFamily::FullGam,
             );
         }
     }
@@ -698,6 +725,7 @@ fn push_numeric_spec(
     specs: &mut Vec<FrozenM0Feature>,
     feature: M0ModelFeature,
     values: impl Iterator<Item = f64>,
+    with_knots: bool,
 ) {
     let mut values = values.filter(|value| value.is_finite()).collect::<Vec<_>>();
     if values.len() < 3 {
@@ -712,10 +740,14 @@ fn push_numeric_spec(
         .sum::<f64>()
         / values.len() as f64;
     let scale = variance.sqrt().max(1e-9);
-    let mut knots = [0.25, 0.5, 0.75]
-        .into_iter()
-        .map(|q| (quantile(&values, q) - median) / scale)
-        .collect::<Vec<_>>();
+    let mut knots = if with_knots {
+        [0.25, 0.5, 0.75]
+            .into_iter()
+            .map(|q| (quantile(&values, q) - median) / scale)
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     knots.sort_by(f64::total_cmp);
     knots.dedup_by(|left, right| (*left - *right).abs() < 1e-12);
     specs.push(FrozenM0Feature::Numeric {
