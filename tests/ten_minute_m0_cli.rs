@@ -1,6 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::Command,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -8,17 +9,23 @@ use trading_system::{
     alpha::ten_minute_m0_probability::{
         FrozenM0ProbabilityModelV1, M0ModelKind, M0TrainingSummary,
     },
+    alpha::{
+        TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1, TenMinutePricingContextV1,
+    },
     app::ten_minute_m0_cli::{format_m0_runtime_file, format_m0_runtime_snapshot},
     app::ten_minute_m0_probability::{
         M0_RUNTIME_SCHEMA_VERSION, M0RuntimeChannelV1, M0RuntimeSnapshotV1, M0RuntimeValidationV1,
     },
+    config::Config,
     research::{
+        ten_minute_candidates::state::{CandidateInputProtocol, candidate_protocol_hash},
         ten_minute_m0_probability::{load_m0_model, persist_m0_model_atomic},
         ten_minute_m0_validation::{
             M0ProbabilityReadiness, M0ValidationReport, M0ValidationStateV1,
             load_m0_validation_state, persist_m0_validation_state_atomic,
         },
     },
+    types::TenMinuteBaseFeaturesV1,
 };
 
 static FIXTURE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -266,5 +273,174 @@ fn monitor_missing_file_waits_for_main_pipeline_and_source_is_read_only() {
             !monitor_source.contains(forbidden),
             "read-only monitor contains forbidden behavior: {forbidden}"
         );
+    }
+}
+
+#[test]
+fn trainer_smoke_creates_research_artifacts_without_future_oos_approval() {
+    let fixture = FixtureDir::new();
+    let mut config = Config::default();
+    let markouts = fixture.path("markouts-v4.csv");
+    let internal = fixture.path("internal.json");
+    let poly = fixture.path("poly.json");
+    let validation = fixture.path("validation.json");
+    config.ten_minute_pricing.markouts_path = markouts.display().to_string();
+    config.ten_minute_m0_probability.internal_model_path = internal.display().to_string();
+    config.ten_minute_m0_probability.poly_model_path = poly.display().to_string();
+    config.ten_minute_m0_probability.validation_state_path = validation.display().to_string();
+    config.ten_minute_m0_probability.predictions_path =
+        fixture.path("predictions.csv").display().to_string();
+    config.ten_minute_m0_probability.runtime_state_path =
+        fixture.path("runtime.json").display().to_string();
+    let source_protocol = candidate_protocol_hash(
+        &config.ten_minute_candidate_mining,
+        &CandidateInputProtocol::from(&config.ten_minute_pricing),
+    );
+    fs::write(
+        &markouts,
+        synthetic_v4_markouts(
+            1_000,
+            &config.ten_minute_candidate_mining.feature_version,
+            &source_protocol,
+        ),
+    )
+    .unwrap();
+    let config_path = fixture.path("config.yaml");
+    fs::write(&config_path, serde_yaml::to_string(&config).unwrap()).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_trading_system"))
+        .args([
+            "ten-minute-m0-train",
+            "--config",
+            &config_path.display().to_string(),
+            "--path",
+            &markouts.display().to_string(),
+            "--internal-model",
+            &internal.display().to_string(),
+            "--poly-model",
+            &poly.display().to_string(),
+            "--validation-state",
+            &validation.display().to_string(),
+        ])
+        .output()
+        .expect("run M0 trainer smoke test");
+
+    assert!(
+        output.status.success(),
+        "stdout={}\nstderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(internal.exists());
+    assert!(poly.exists());
+    assert!(validation.exists());
+    let state = load_m0_validation_state(
+        &validation,
+        &config.ten_minute_m0_probability.protocol_hash(),
+    )
+    .expect("load smoke validation state");
+    assert_eq!(
+        state.future_report.readiness,
+        M0ProbabilityReadiness::ResearchProbability
+    );
+    assert!(state.future_internal_events.is_empty());
+    assert_eq!(state.future_report.internal.events, 0);
+    assert!(state.sealed_oos_report.internal.events >= 199);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("研究概率"));
+    assert!(stdout.contains("Paper/Live 未修改"));
+}
+
+fn synthetic_v4_markouts(count: usize, feature_version: &str, protocol: &str) -> String {
+    const HEADER: &str = "schema_version,feature_version,protocol_hash,sample_id,event_cluster_id,sample_time,target_markout_time,lag_ms,timely,outcome,up_result_r,up_probability,raw_structural_up_probability,fair_up_probability,pricing_ready,calibrated,shadow_actionable,settlement_price_source,strike_price,settlement_price,context_json";
+    let mut output = String::from(HEADER);
+    output.push('\n');
+    for index in 0..count {
+        let window_start_ms = 1_700_000_000_000 + index as i64 * 600_000;
+        let target_ms = window_start_ms + 600_000;
+        let high_up = (index / 10) % 2 == 0;
+        let within = index % 10;
+        let up_win = if high_up { within < 7 } else { within < 3 };
+        let mut base = TenMinuteBaseFeaturesV1::default();
+        base.generated_at_ms = window_start_ms;
+        base.ready = true;
+        base.blockers.clear();
+        base.window_start_ms = window_start_ms;
+        base.target_settlement_ms = target_ms;
+        base.strike_price = Some(65_000.0);
+        base.current_price = Some(if high_up { 65_010.0 } else { 64_990.0 });
+        base.distance_to_strike_bps = Some(if high_up { 1.5 } else { -1.5 });
+        base.remaining_secs = 600;
+        base.remaining_volatility_bps = Some([5.0, 10.0, 20.0][index % 3]);
+        base.z_to_strike = Some(if high_up { 0.5 } else { -0.5 });
+        let mut order_book = TenMinuteOrderBookFeaturesV1::default();
+        order_book.generated_at_ms = window_start_ms;
+        order_book.ready = true;
+        order_book.execution_grade = true;
+        order_book.blockers.clear();
+        order_book.depth_imbalance_l5 = Some(if high_up { 0.2 } else { -0.2 });
+        let mut cross_market = TenMinuteCrossMarketFeaturesV1::default();
+        cross_market.generated_at_ms = window_start_ms;
+        cross_market.ready = true;
+        cross_market.blockers.clear();
+        cross_market.source_market_key = format!("poly-{index}");
+        cross_market.source_contract_horizon_secs = Some(600);
+        cross_market.source_contract_start_time_ms = Some(window_start_ms);
+        cross_market.source_contract_end_time_ms = Some(target_ms);
+        cross_market.window_start_alignment_ms = Some(0);
+        cross_market.settlement_alignment_ms = Some(0);
+        cross_market.market_up_probability = Some(if high_up { 0.70 } else { 0.30 });
+        cross_market.probability_change_10s = Some(if high_up { 0.01 } else { -0.01 });
+        cross_market.probability_change_30s = Some(if high_up { 0.03 } else { -0.03 });
+        cross_market.spread = Some(0.02);
+        cross_market.quote_age_ms = Some(500);
+        let context = TenMinutePricingContextV1 {
+            schema_version: "ten_minute_pricing_context.v1".to_string(),
+            generated_at_ms: window_start_ms,
+            base,
+            order_book,
+            cross_market,
+        };
+        let settlement_price = if up_win { 65_001.0 } else { 64_999.0 };
+        let fields = [
+            "ten_minute_pricing_markout.v4".to_string(),
+            feature_version.to_string(),
+            protocol.to_string(),
+            format!("tmp-v1-{window_start_ms}-0"),
+            format!("tmp-event-v1-{window_start_ms}"),
+            window_start_ms.to_string(),
+            target_ms.to_string(),
+            "0".to_string(),
+            "true".to_string(),
+            if up_win { "WIN" } else { "LOSS" }.to_string(),
+            if up_win { "0.8" } else { "-1.0" }.to_string(),
+            "0.5".to_string(),
+            "0.5".to_string(),
+            String::new(),
+            "true".to_string(),
+            "false".to_string(),
+            "false".to_string(),
+            "AggTradeLast".to_string(),
+            "65000".to_string(),
+            settlement_price.to_string(),
+            serde_json::to_string(&context).unwrap(),
+        ];
+        output.push_str(
+            &fields
+                .iter()
+                .map(|field| escape_csv(field))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        output.push('\n');
+    }
+    output
+}
+
+fn escape_csv(value: &str) -> String {
+    if value.contains(',') || value.contains('"') || value.contains('\n') {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
     }
 }
