@@ -731,6 +731,55 @@ fn ten_minute_m0_train_accepts_reproducible_artifact_overrides() {
 }
 
 #[test]
+fn parse_ten_minute_m0_build_dataset() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m0-build-dataset",
+        "--config",
+        "research.yaml",
+        "--settlement-db",
+        "logs/settlement.sqlite3",
+        "--markouts",
+        "logs/markouts.csv",
+        "--microstructure-samples",
+        "logs/states.csv",
+        "--depth-behavior",
+        "logs/behavior.csv",
+        "--depth-delta",
+        "logs/depth.csv",
+        "--output-dir",
+        "artifacts/research_runs",
+        "--dataset-id",
+        "m0-fixture",
+        "--cutoff-ms",
+        "1800000000000",
+    ])
+    .expect("M0 dataset builder should accept reproducible source overrides");
+
+    assert!(matches!(
+        cli.command,
+        Command::TenMinuteM0BuildDataset {
+            config,
+            settlement_db: Some(settlement_db),
+            markouts: Some(markouts),
+            microstructure_samples: Some(microstructure_samples),
+            depth_behavior: Some(depth_behavior),
+            depth_delta: Some(depth_delta),
+            output_dir: Some(output_dir),
+            dataset_id: Some(dataset_id),
+            cutoff_ms: Some(1_800_000_000_000),
+        } if config == "research.yaml"
+            && settlement_db == PathBuf::from("logs/settlement.sqlite3")
+            && markouts == PathBuf::from("logs/markouts.csv")
+            && microstructure_samples == PathBuf::from("logs/states.csv")
+            && depth_behavior == PathBuf::from("logs/behavior.csv")
+            && depth_delta == PathBuf::from("logs/depth.csv")
+            && output_dir == PathBuf::from("artifacts/research_runs")
+            && dataset_id == "m0-fixture"
+    ));
+}
+
+#[test]
 fn ten_minute_m0_probability_accepts_read_only_monitor_options() {
     let cli = Cli::try_parse_from([
         "trading_system",

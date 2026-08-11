@@ -101,6 +101,26 @@ pub(super) enum Command {
         #[arg(long)]
         validation_state: Option<PathBuf>,
     },
+    TenMinuteM0BuildDataset {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        settlement_db: Option<PathBuf>,
+        #[arg(long)]
+        markouts: Option<PathBuf>,
+        #[arg(long)]
+        microstructure_samples: Option<PathBuf>,
+        #[arg(long)]
+        depth_behavior: Option<PathBuf>,
+        #[arg(long)]
+        depth_delta: Option<PathBuf>,
+        #[arg(long)]
+        output_dir: Option<PathBuf>,
+        #[arg(long)]
+        dataset_id: Option<String>,
+        #[arg(long)]
+        cutoff_ms: Option<i64>,
+    },
     TenMinuteM0Probability {
         #[arg(long, default_value = "config.yaml")]
         config: String,

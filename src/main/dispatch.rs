@@ -46,8 +46,8 @@ use trading_system::{
         ten_minute_candidates::{
             calibration::MarketSession, features as candidate_features, state as candidate_state,
         },
-        ten_minute_m0_probability, ten_minute_m0_validation, ten_minute_pricing,
-        three_state_backtest,
+        ten_minute_m0_dataset, ten_minute_m0_probability, ten_minute_m0_validation,
+        ten_minute_pricing, three_state_backtest,
     },
     risk_report, ruleset,
     settlement::{
@@ -1740,6 +1740,121 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             } else {
                 println!("{}", format_trace(&report));
             }
+        }
+        Command::TenMinuteM0BuildDataset {
+            config,
+            settlement_db,
+            markouts,
+            microstructure_samples,
+            depth_behavior,
+            depth_delta,
+            output_dir,
+            dataset_id,
+            cutoff_ms,
+        } => {
+            let config = load_required_config(&config)?;
+            let cutoff_ms = cutoff_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+            let settlement_db =
+                settlement_db.unwrap_or_else(|| PathBuf::from(&config.settlement.database_path));
+            let markouts =
+                markouts.unwrap_or_else(|| PathBuf::from(&config.ten_minute_pricing.markouts_path));
+            let microstructure_samples = microstructure_samples.unwrap_or_else(|| {
+                PathBuf::from(&config.alert.microstructure_state_samples_csv_path)
+            });
+            let depth_behavior = depth_behavior
+                .unwrap_or_else(|| PathBuf::from(&config.alert.depth_behavior_windows_csv_path));
+            let depth_delta = depth_delta
+                .unwrap_or_else(|| PathBuf::from(&config.alert.depth_delta_tape_csv_path));
+            let output_dir = output_dir.unwrap_or_else(|| PathBuf::from("artifacts/research_runs"));
+            let dataset_id =
+                dataset_id.unwrap_or_else(|| format!("ten_minute_m0_dataset_{cutoff_ms}"));
+            let input_protocol =
+                candidate_state::CandidateInputProtocol::from(&config.ten_minute_pricing);
+            let protocol_hash = candidate_state::candidate_protocol_hash(
+                &config.ten_minute_candidate_mining,
+                &input_protocol,
+            );
+            let admission = ten_minute_m0_dataset::M0CoreAdmissionConfigV1 {
+                expected_adapter_version: "ten_minute_pricing_adapter.v1".to_string(),
+                expected_payload_version: "ten_minute_pricing_payload.v1".to_string(),
+                expected_result_version: "ten_minute_pricing_result.v1".to_string(),
+                expected_feature_version: config
+                    .ten_minute_candidate_mining
+                    .feature_version
+                    .clone(),
+                expected_protocol_hash: protocol_hash,
+                expected_price_protocol: "first-post-boundary-agg-trade.v1".to_string(),
+                sample_capture_max_delay_ms: config.ten_minute_pricing.sample_capture_max_delay_ms,
+                max_settlement_lag_ms: config.ten_minute_pricing.max_markout_lag_ms,
+            };
+            let snapshot = ten_minute_m0_dataset::load_core_sqlite_snapshot(
+                &settlement_db,
+                cutoff_ms,
+                &admission,
+            )?;
+            anyhow::ensure!(!snapshot.accepted.is_empty(), "M0 core snapshot is empty");
+            let reconciliation = ten_minute_m0_dataset::reconcile_m0_core_with_markouts(
+                &snapshot.accepted,
+                &markouts,
+                cutoff_ms,
+                &admission,
+            )?;
+            anyhow::ensure!(
+                reconciliation.conflicts.is_empty(),
+                "M0 SQLite/CSV reconciliation has {} conflicts",
+                reconciliation.conflicts.len()
+            );
+            let lower_ms = snapshot
+                .accepted
+                .first()
+                .map(|row| row.sample_time_ms.saturating_sub(120_000))
+                .unwrap_or(cutoff_ms);
+            let source = ten_minute_m0_dataset::load_microstructure_source_files(
+                &depth_delta,
+                &depth_behavior,
+                &microstructure_samples,
+                lower_ms,
+                cutoff_ms,
+            )?;
+            let microstructure = snapshot
+                .accepted
+                .iter()
+                .map(|row| ten_minute_m0_dataset::aggregate_causal_microstructure(row, &source))
+                .collect::<anyhow::Result<Vec<_>>>()?
+                .into_iter()
+                .filter(|row| {
+                    row.windows.values().any(|window| {
+                        window.depth_row_count > 0
+                            || window.behavior_row_count > 0
+                            || window.state_row_count > 0
+                    })
+                })
+                .collect::<Vec<_>>();
+            let all_observations =
+                ten_minute_m0_dataset::core_feature_observations(&snapshot.accepted)?;
+            let training_len = (all_observations.len() * 60 / 100).max(1);
+            let feature_audit = ten_minute_m0_dataset::audit_feature_eligibility(
+                &all_observations[..training_len],
+                &ten_minute_m0_dataset::M0DatasetQualityConfigV1::default(),
+            )?;
+            let result = ten_minute_m0_dataset::write_m0_dataset_artifacts(
+                &output_dir,
+                &ten_minute_m0_dataset::M0DatasetArtifactsInputV1 {
+                    dataset_id,
+                    core_snapshot: snapshot,
+                    microstructure,
+                    feature_audit,
+                    reconciliation,
+                },
+            )?;
+            println!(
+                "[M0数据集] 核心={} · 拒绝={} · 增强={} · 对账={} · 输出 {}",
+                result.manifest.core_rows,
+                result.manifest.rejected_rows,
+                result.manifest.microstructure_rows,
+                result.manifest.core_rows,
+                result.output_dir.display()
+            );
         }
         Command::SettlementCheck {
             config,

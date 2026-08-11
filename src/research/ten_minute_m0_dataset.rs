@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::alpha::TenMinutePricingContextV1;
+use crate::features::ten_minute_m0_probability::{
+    M0FeatureValue, M0InternalFeature, build_m0_internal_input,
+};
 
 const TEN_MINUTE_MS: i64 = 600_000;
 const ONE_MINUTE_MS: i64 = 60_000;
@@ -842,21 +845,18 @@ pub fn aggregate_causal_microstructure(
             aggregate_causal_window(core.sample_time_ms, lookback_secs, source),
         );
     }
-    let future_rows_excluded = source
-        .depth_deltas
-        .iter()
-        .filter(|row| row.ts_ms > core.sample_time_ms)
-        .count()
-        + source
+    let future_rows_excluded = source.depth_deltas.len()
+        - source
+            .depth_deltas
+            .partition_point(|row| row.ts_ms <= core.sample_time_ms)
+        + source.behavior_windows.len()
+        - source
             .behavior_windows
-            .iter()
-            .filter(|row| row.observed_at_ms > core.sample_time_ms)
-            .count()
-        + source
+            .partition_point(|row| row.observed_at_ms <= core.sample_time_ms)
+        + source.state_samples.len()
+        - source
             .state_samples
-            .iter()
-            .filter(|row| row.emitted_at_ms > core.sample_time_ms)
-            .count();
+            .partition_point(|row| row.emitted_at_ms <= core.sample_time_ms);
     Ok(M0MicrostructureRowV1 {
         schema_version: "ten_minute_m0_microstructure.v1".to_string(),
         event_cluster_id: core.event_cluster_id.clone(),
@@ -864,6 +864,184 @@ pub fn aggregate_causal_microstructure(
         windows,
         future_rows_excluded,
     })
+}
+
+pub fn core_feature_observations(
+    core: &[M0CoreRowV1],
+) -> anyhow::Result<Vec<M0FeatureObservationV1>> {
+    core.iter()
+        .map(|row| {
+            let input = build_m0_internal_input(&row.feature_context)?;
+            let values = M0InternalFeature::ALL
+                .into_iter()
+                .filter(|feature| !feature.is_categorical())
+                .map(|feature| {
+                    let value = match input.values.get(&feature) {
+                        Some(M0FeatureValue::Numeric(value)) => Some(*value),
+                        _ => None,
+                    };
+                    (feature.name().to_string(), value)
+                })
+                .collect();
+            Ok(M0FeatureObservationV1 {
+                event_id: row.event_cluster_id.clone(),
+                timestamp_ms: row.sample_time_ms,
+                values,
+            })
+        })
+        .collect()
+}
+
+pub fn load_microstructure_source_files(
+    depth_delta_path: &Path,
+    behavior_path: &Path,
+    state_samples_path: &Path,
+    lower_ms: i64,
+    cutoff_ms: i64,
+) -> anyhow::Result<M0MicrostructureSourceV1> {
+    ensure!(lower_ms <= cutoff_ms, "invalid microstructure source range");
+    let mut source = M0MicrostructureSourceV1::default();
+    visit_csv(depth_delta_path, |indexes, fields| {
+        let get = |name: &str| {
+            indexes
+                .get(name)
+                .and_then(|index| fields.get(*index))
+                .map(String::as_str)
+        };
+        if get("schema_version") != Some("depth.v3") {
+            anyhow::bail!("unsupported depth-delta schema");
+        }
+        let ts_ms = parse_required::<i64>(get("ts_ms"), "ts_ms")?;
+        if (lower_ms..=cutoff_ms).contains(&ts_ms) {
+            source.depth_deltas.push(M0DepthDeltaV1 {
+                ts_ms,
+                side: required_csv(get("side"))?.to_string(),
+                add_qty: parse_required(get("add_qty"), "add_qty")?,
+                cancel_qty: parse_required(get("cancel_qty_est"), "cancel_qty_est")?,
+                execute_qty: parse_required(get("execute_qty_est"), "execute_qty_est")?,
+                churn_score: parse_required(get("churn_score"), "churn_score")?,
+                vacuum_score: parse_required(get("vacuum_score"), "vacuum_score")?,
+                behavior: required_csv(get("behavior"))?.to_string(),
+            });
+        }
+        Ok(())
+    })?;
+    visit_csv(behavior_path, |indexes, fields| {
+        let get = |name: &str| {
+            indexes
+                .get(name)
+                .and_then(|index| fields.get(*index))
+                .map(String::as_str)
+        };
+        let start_ms = parse_required::<i64>(get("window_start_ms"), "window_start_ms")?;
+        let window_secs = parse_required::<i64>(get("window_secs"), "window_secs")?;
+        let observed_at_ms = start_ms.saturating_add(window_secs.saturating_mul(1_000));
+        if (lower_ms..=cutoff_ms).contains(&observed_at_ms) {
+            source.behavior_windows.push(M0BehaviorWindowV1 {
+                observed_at_ms,
+                bid_pulling_count: parse_required(get("bid_pulling_count"), "bid_pulling_count")?,
+                ask_pulling_count: parse_required(get("ask_pulling_count"), "ask_pulling_count")?,
+                bid_refill_count: parse_required(get("bid_refill_count"), "bid_refill_count")?,
+                ask_refill_count: parse_required(get("ask_refill_count"), "ask_refill_count")?,
+                execute_count: parse_required(get("execute_count"), "execute_count")?,
+                cancel_qty: parse_required(get("cancel_qty_est"), "cancel_qty_est")?,
+                add_qty: parse_required(get("add_qty"), "add_qty")?,
+                execute_qty: parse_required(get("execute_qty_est"), "execute_qty_est")?,
+                max_churn_score: parse_required(get("max_churn_score"), "max_churn_score")?,
+                max_vacuum_score: parse_required(get("max_vacuum_score"), "max_vacuum_score")?,
+                bid_add_then_cancel_qty: parse_required(
+                    get("bid_add_then_cancel_qty"),
+                    "bid_add_then_cancel_qty",
+                )?,
+                ask_add_then_cancel_qty: parse_required(
+                    get("ask_add_then_cancel_qty"),
+                    "ask_add_then_cancel_qty",
+                )?,
+                bid_cancel_then_refill_qty: parse_required(
+                    get("bid_cancel_then_refill_qty"),
+                    "bid_cancel_then_refill_qty",
+                )?,
+                ask_cancel_then_refill_qty: parse_required(
+                    get("ask_cancel_then_refill_qty"),
+                    "ask_cancel_then_refill_qty",
+                )?,
+            });
+        }
+        Ok(())
+    })?;
+    let mut seen_state = BTreeSet::new();
+    visit_csv(state_samples_path, |indexes, fields| {
+        let get = |name: &str| {
+            indexes
+                .get(name)
+                .and_then(|index| fields.get(*index))
+                .map(String::as_str)
+        };
+        if get("schema_version") != Some("microstructure.v3") {
+            anyhow::bail!("unsupported microstructure-state schema");
+        }
+        let emitted_at_ms = parse_required::<i64>(get("emitted_time_ms"), "emitted_time_ms")?;
+        let observation_id = required_csv(get("observation_id"))?;
+        if (lower_ms..=cutoff_ms).contains(&emitted_at_ms)
+            && seen_state.insert(observation_id.to_string())
+        {
+            source.state_samples.push(M0StateSampleV1 {
+                emitted_at_ms,
+                rapid_execution: parse_optional_bool(get("rapid_execution"))?,
+                suspected_spoof_liquidity: parse_optional_bool(get("suspected_spoof_liquidity"))?,
+            });
+        }
+        Ok(())
+    })?;
+    source.depth_deltas.sort_by_key(|row| row.ts_ms);
+    source
+        .behavior_windows
+        .sort_by_key(|row| row.observed_at_ms);
+    source.state_samples.sort_by_key(|row| row.emitted_at_ms);
+    validate_microstructure_source(&source)?;
+    Ok(source)
+}
+
+fn visit_csv(
+    path: &Path,
+    mut visitor: impl FnMut(&BTreeMap<&str, usize>, &[String]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let file =
+        fs::File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let mut lines = BufReader::new(file).lines();
+    let header = lines.next().transpose()?.context("CSV source is empty")?;
+    let columns = crate::storage::csv::parse_line(&header);
+    let indexes = columns
+        .iter()
+        .enumerate()
+        .map(|(index, name)| (name.as_str(), index))
+        .collect::<BTreeMap<_, _>>();
+    for line in lines {
+        let fields = crate::storage::csv::parse_line(&line?);
+        if fields.iter().all(|field| field.trim().is_empty()) {
+            continue;
+        }
+        visitor(&indexes, &fields)?;
+    }
+    Ok(())
+}
+
+fn parse_required<T: std::str::FromStr>(value: Option<&str>, name: &str) -> anyhow::Result<T>
+where
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    required_csv(value)?
+        .parse()
+        .with_context(|| format!("invalid CSV field {name}"))
+}
+
+fn parse_optional_bool(value: Option<&str>) -> anyhow::Result<Option<bool>> {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        None => Ok(None),
+        Some("true" | "1") => Ok(Some(true)),
+        Some("false" | "0") => Ok(Some(false)),
+        Some(value) => anyhow::bail!("invalid optional boolean {value}"),
+    }
 }
 
 fn aggregate_causal_window(
@@ -876,11 +1054,11 @@ fn aggregate_causal_window(
         lookback_secs,
         ..Default::default()
     };
-    for row in source
+    let depth_start = source.depth_deltas.partition_point(|row| row.ts_ms < lower);
+    let depth_end = source
         .depth_deltas
-        .iter()
-        .filter(|row| (lower..=sample_time_ms).contains(&row.ts_ms))
-    {
+        .partition_point(|row| row.ts_ms <= sample_time_ms);
+    for row in &source.depth_deltas[depth_start..depth_end] {
         observe_source_time(&mut aggregate, row.ts_ms);
         aggregate.depth_row_count += 1;
         let bid = row.side.eq_ignore_ascii_case("bid");
@@ -896,11 +1074,13 @@ fn aggregate_causal_window(
         aggregate.max_churn_score = aggregate.max_churn_score.max(row.churn_score);
         aggregate.max_vacuum_score = aggregate.max_vacuum_score.max(row.vacuum_score);
     }
-    for row in source
+    let behavior_start = source
         .behavior_windows
-        .iter()
-        .filter(|row| (lower..=sample_time_ms).contains(&row.observed_at_ms))
-    {
+        .partition_point(|row| row.observed_at_ms < lower);
+    let behavior_end = source
+        .behavior_windows
+        .partition_point(|row| row.observed_at_ms <= sample_time_ms);
+    for row in &source.behavior_windows[behavior_start..behavior_end] {
         observe_source_time(&mut aggregate, row.observed_at_ms);
         aggregate.behavior_row_count += 1;
         aggregate.bid_pulling_count += row.bid_pulling_count;
@@ -918,11 +1098,13 @@ fn aggregate_causal_window(
         aggregate.bid_cancel_then_refill_qty += row.bid_cancel_then_refill_qty;
         aggregate.ask_cancel_then_refill_qty += row.ask_cancel_then_refill_qty;
     }
-    for row in source
+    let state_start = source
         .state_samples
-        .iter()
-        .filter(|row| (lower..=sample_time_ms).contains(&row.emitted_at_ms))
-    {
+        .partition_point(|row| row.emitted_at_ms < lower);
+    let state_end = source
+        .state_samples
+        .partition_point(|row| row.emitted_at_ms <= sample_time_ms);
+    for row in &source.state_samples[state_start..state_end] {
         observe_source_time(&mut aggregate, row.emitted_at_ms);
         aggregate.state_row_count += 1;
         aggregate.rapid_execution_count += u64::from(row.rapid_execution == Some(true));
