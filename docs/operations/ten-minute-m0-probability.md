@@ -376,6 +376,63 @@ State meanings:
   block-bootstrap gate passed; no calibrated model exists;
 - `Lead5m信号失效`: coverage completed and at least one quality gate failed.
 
+## 2026-08-12 Lead5m Future-OOS Freeze Evidence
+
+The first real initialization dry run exposed and fixed one operational
+lineage bug. The validator originally required the current append-only Poly
+CSV to have the same whole-file SHA-256 as the historical reference snapshot.
+That made initialization impossible as soon as the collector appended a valid
+new row. The corrected rule still requires the historical snapshot SHA-256 to
+match an exact line-aligned prefix of the supplied stream. New suffix rows are
+allowed; mutation of any frozen historical byte remains a hard failure.
+
+The regression suite proves both sides of this contract: append-only growth
+can initialize without backfilling the gap, while mutated reference history is
+rejected. The full Lead5m future-OOS test target passed 15/15 after the repair.
+
+Dry-run source high-water evidence captured immediately before initialization:
+
+- active source: `/Users/dongqing/trading_system/logs/poly_two_leg_markouts_v4.csv`;
+- file lines: 5,229 including the header (5,228 data rows);
+- file size: 26,510,054 bytes;
+- active-file SHA-256 at the dry-run boundary:
+  `04e6d37ff38251af7035aa99569b878c1f6c1197d44acbe73bc081225fcf54ff`;
+- frozen reference-prefix SHA-256:
+  `f8cec15da5cf8b0075e22084058f1446d9c0a46da6e6bd10172958443aa463c2`;
+- dry-run directory: `/private/tmp/lead5m-oos-dryrun.juM7RE`;
+- dry-run freeze: `1786481506000` ms (`2026-08-12 04:51:46 +08:00`);
+- dry-run identity:
+  `sha256:507ad6bdd82e272f33c0f546910103e54873e67328e0b1dd62c476e69ae589a2`.
+
+The dry-run update audited 5,133 parseable source rows and admitted zero
+events. It rejected 3,846 non-M0 rows and 1,287 M0 rows whose targets were not
+strictly after the freeze. The loader also reported 95 pre-existing invalid
+source rows. No events CSV or model JSON was created, and the state/report
+identity hashes matched.
+
+The permanent research-only boundary was then created exactly once:
+
+- output directory:
+  `/Users/dongqing/trading_system/logs/lead5m_future_oos_v1`;
+- frozen at: `1786481866905` ms (`2026-08-12 04:57:46.905 +08:00`);
+- frozen identity:
+  `sha256:95995f253765a45a186a45fee59fc3770d1a6526ff61d8c82da4473f36401c0c`;
+- reference manifest:
+  `sha256:7bc13d8fe18a5ae4de2a171eeba3e14bbc400a254f379fb6c6d5ea370fe601c7`;
+- first update: 0 admitted events, state `等待未来样本`;
+- initial audit: 5,133 rows, 3,846 non-M0 rejections, and 1,287
+  target-not-strictly-future rejections;
+- no events CSV, calibrated model, Paper registration, Live registration, or
+  execution artifact was produced.
+
+Before and after the freeze, `config.yaml` remained at
+`0d8c4f4e9deea6c7f6a0e24bc9edf6d130cc118cda1c18aa9f0faf83157a3f65`
+and the configured Crowd Entry v6 artifact remained at
+`ba253e7823a407b4d4288d65050bc970451fea322f20f7a223c7ec7ed11b0e33`.
+The configured legacy Poly Markov, cross-market fusion, and ten-minute fair
+model files were absent both before and after the operation. This confirms the
+freeze touched only the new research validation directory.
+
 ## Archive And Retrain
 
 Source samples are append-only and must not be deleted. Before intentionally

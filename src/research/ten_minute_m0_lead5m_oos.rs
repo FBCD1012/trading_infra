@@ -1080,19 +1080,10 @@ pub fn initialize_lead5m_future_oos(
     let manifest_bytes = fs::read(reference_dataset_dir.join("manifest.json"))
         .context("failed to read reference Lead5m manifest")?;
     let loaded_poly = load_poly_two_leg_markouts(poly_markouts_path)?;
-    let supplied_poly_hashes = loaded_poly
-        .source_files
-        .iter()
-        .map(|source| {
-            let bytes = fs::read(source)
-                .with_context(|| format!("failed to hash reference Poly source {source}"))?;
-            Ok((source.clone(), sha256_hex(&bytes)))
-        })
-        .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
-    ensure!(
-        supplied_poly_hashes == reference.manifest.poly_source_sha256,
-        "reference Poly source hashes do not match the verified Lead5m manifest"
-    );
+    verify_reference_poly_source_prefixes(
+        &reference.manifest.poly_source_sha256,
+        &loaded_poly.source_files,
+    )?;
 
     let training_rows = reference
         .rows
@@ -1170,7 +1161,7 @@ pub fn initialize_lead5m_future_oos(
         reference_dataset_id: reference.manifest.dataset_id,
         reference_manifest_sha256: format!("sha256:{}", sha256_hex(&manifest_bytes)),
         core_csv_sha256: reference.manifest.core_csv_sha256,
-        reference_poly_source_sha256: supplied_poly_hashes,
+        reference_poly_source_sha256: reference.manifest.poly_source_sha256,
         reference_poly_source_cutoff_ms: reference.manifest.poly_source_cutoff_ms,
         frozen_at_ms,
         horizon_ms: 600_000,
@@ -1218,6 +1209,35 @@ pub fn initialize_lead5m_future_oos(
     )?;
     crate::storage::atomic_json::write_pretty_durable(&state_path, &state)?;
     Ok(state)
+}
+
+fn verify_reference_poly_source_prefixes(
+    reference_hashes: &BTreeMap<String, String>,
+    loaded_source_files: &[String],
+) -> anyhow::Result<()> {
+    let loaded_source_files = loaded_source_files.iter().collect::<BTreeSet<_>>();
+    for (source, expected_sha256) in reference_hashes {
+        ensure!(
+            loaded_source_files.contains(source),
+            "verified reference Poly source is missing from the supplied stream: {source}"
+        );
+        let bytes = fs::read(source)
+            .with_context(|| format!("failed to verify reference Poly source {source}"))?;
+        let mut digest = Sha256::new();
+        let mut matched = false;
+        for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+            digest.update(line);
+            if format!("{:x}", digest.clone().finalize()) == *expected_sha256 {
+                matched = true;
+                break;
+            }
+        }
+        ensure!(
+            matched,
+            "supplied Poly stream does not preserve the verified reference source as an exact append-only prefix: {source}"
+        );
+    }
+    Ok(())
 }
 
 fn validate_state_identity(state: &Lead5mFutureStateV1) -> anyhow::Result<()> {

@@ -750,6 +750,78 @@ fn initialization_freezes_reference_identity_and_uses_no_historical_outcome() {
 }
 
 #[test]
+fn initialization_accepts_append_only_growth_without_backfilling_the_gap() {
+    let root = FixtureDir::new("append-only-init");
+    let (reference, poly, cutoff_ms) = build_reference(&root);
+    let frozen_at_ms = cutoff_ms + 60_000;
+    let window_start_ms = cutoff_ms.div_euclid(600_000) * 600_000;
+    let mut gap_row = PolyTwoLegReportRow::from_complete_event(
+        "between-reference-and-freeze",
+        "M0",
+        window_start_ms + 1_000,
+        true,
+        0.61,
+        0.54,
+        0.58,
+    );
+    gap_row.window_start_ms = window_start_ms;
+    gap_row.target_markout_ms = window_start_ms + 600_000;
+    gap_row.active_leg_quote_age_ms = Some(100);
+    gap_row.active_leg_spread = Some(0.02);
+    gap_row.remaining_volatility_bps = Some(20.0);
+    gap_row.protocol_version = PROTOCOL_VERSION.into();
+    gap_row.feature_version = FEATURE_VERSION.into();
+    append_source_row(&poly, &gap_row);
+
+    let output = root.0.join("future-oos");
+    let state = initialize_lead5m_future_oos(
+        &reference,
+        &poly,
+        &output,
+        frozen_at_ms,
+        0.05,
+        &requirements(),
+    )
+    .expect("append-only source growth must preserve the frozen reference lineage");
+
+    let result = update_lead5m_future_oos(&poly, &output).expect("audit appended source");
+    assert_eq!(result.total_events, 0);
+    assert_eq!(
+        result
+            .state
+            .rejection_counts
+            .get(&Lead5mFutureRejectionReasonV1::SignalNotStrictlyFuture),
+        Some(&1)
+    );
+    assert_eq!(
+        state.identity.reference_poly_source_sha256,
+        result.state.identity.reference_poly_source_sha256
+    );
+}
+
+#[test]
+fn initialization_rejects_mutated_reference_history() {
+    let root = FixtureDir::new("mutated-reference-history");
+    let (reference, poly, cutoff_ms) = build_reference(&root);
+    let source = std::fs::read_to_string(&poly).unwrap();
+    let mutated = source.replacen(",0.78,100,", ",0.77,100,", 1);
+    assert_ne!(mutated, source);
+    std::fs::write(&poly, mutated).unwrap();
+
+    let error = initialize_lead5m_future_oos(
+        &reference,
+        &poly,
+        &root.0.join("future-oos"),
+        cutoff_ms + 60_000,
+        0.05,
+        &requirements(),
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("exact append-only prefix"));
+}
+
+#[test]
 fn initialization_rejects_a_freeze_clock_before_the_reference_cutoff() {
     let root = FixtureDir::new("early-freeze");
     let (reference, poly, cutoff_ms) = build_reference(&root);
