@@ -11,8 +11,8 @@ use crate::{
         encode_m0_feature_specs, predict_m0_probability, validate_m0_model,
     },
     features::ten_minute_m0_probability::{
-        M0FeatureValue, M0InternalFeature, M0InternalInput, M0PolyFeature, M0PolyInput,
-        PolyEligibility, build_m0_internal_input, build_m0_poly_input,
+        M0FeatureValue, M0InternalFeature, M0InternalInput, M0Lead5mFeature, M0Lead5mInput,
+        M0PolyFeature, M0PolyInput, PolyEligibility, build_m0_internal_input, build_m0_poly_input,
     },
     research::{
         ten_minute_fair_value::{GamTrainingConfig, fit_weighted_logistic},
@@ -226,6 +226,7 @@ pub struct M0TrainingRow {
     pub sample_minute: u32,
     pub internal: M0InternalInput,
     pub poly: Option<M0PolyInput>,
+    pub lead5m: Option<M0Lead5mInput>,
     pub raw_structural_up_probability: f64,
     pub actual_up: f64,
     pub flat: bool,
@@ -313,7 +314,17 @@ struct M0ChannelSelection {
     model: Option<FrozenM0ProbabilityModelV1>,
     audits: Vec<M0CandidateAudit>,
     training_oof: Vec<M0ScoredEvent>,
+    selection: Vec<M0ScoredEvent>,
     sealed_oos: Vec<M0ScoredEvent>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct M0FixedChannelTraining {
+    pub model: Option<FrozenM0ProbabilityModelV1>,
+    pub audits: Vec<M0CandidateAudit>,
+    pub training_oof: Vec<M0ScoredEvent>,
+    pub selection: Vec<M0ScoredEvent>,
+    pub historical_holdout: Vec<M0ScoredEvent>,
 }
 
 pub fn training_rows_from_dataset(
@@ -343,6 +354,7 @@ pub fn training_rows_from_dataset(
             sample_minute: event.sample_minute,
             internal,
             poly,
+            lead5m: None,
             raw_structural_up_probability,
             actual_up: f64::from(!event.flat && event.up_win),
             flat: event.flat,
@@ -374,6 +386,7 @@ pub fn training_rows_from_core_rows(
                 sample_minute: 0,
                 internal,
                 poly,
+                lead5m: None,
                 raw_structural_up_probability: row.raw_structural_up_probability,
                 actual_up: row.actual_up,
                 flat: row.flat,
@@ -503,6 +516,7 @@ pub fn train_m0_models_with_eligible_internal_features(
             model: None,
             audits: Vec::new(),
             training_oof: Vec::new(),
+            selection: Vec::new(),
             sealed_oos: Vec::new(),
         }
     };
@@ -604,15 +618,77 @@ fn select_channel(
             model: None,
             audits,
             training_oof: Vec::new(),
+            selection: Vec::new(),
             sealed_oos: Vec::new(),
         });
     };
+    let selection = score_rows(&model, kind, selection)?;
     let sealed_oos = score_rows(&model, kind, sealed_oos)?;
     Ok(M0ChannelSelection {
         model: Some(model),
         audits,
         training_oof,
+        selection,
         sealed_oos,
+    })
+}
+
+pub(super) fn train_m0_fixed_channel(
+    kind: M0ModelKind,
+    train: &[M0TrainingRow],
+    selection: &[M0TrainingRow],
+    historical_holdout: &[M0TrainingRow],
+    protocol_hash: &str,
+    config: &M0TrainingConfig,
+    eligible_internal_features: &BTreeSet<M0InternalFeature>,
+) -> anyhow::Result<M0FixedChannelTraining> {
+    ensure!(
+        kind == M0ModelKind::Lead5mChallenger,
+        "fixed-channel training is reserved for Lead5m"
+    );
+    validate_training_config(config)?;
+    ensure!(
+        !protocol_hash.trim().is_empty(),
+        "M0 training protocol hash is empty"
+    );
+    ensure!(
+        train.len() >= config.min_training_events
+            && selection.len() >= config.min_calibration_events
+            && historical_holdout.len() >= config.min_sealed_oos_events,
+        "Lead5m canonical cohorts are below configured minimums"
+    );
+    let ordered = train
+        .iter()
+        .chain(selection)
+        .chain(historical_holdout)
+        .collect::<Vec<_>>();
+    ensure!(
+        ordered
+            .iter()
+            .all(|row| valid_training_row(row) && row.lead5m.is_some()),
+        "Lead5m training rows are invalid"
+    );
+    ensure!(
+        ordered
+            .windows(2)
+            .all(|pair| pair[0].target_ms < pair[1].target_ms),
+        "Lead5m fixed cohorts are not strictly chronological"
+    );
+    let selected = select_channel(
+        kind,
+        train,
+        selection,
+        historical_holdout,
+        protocol_hash,
+        config,
+        eligible_internal_features,
+    )?;
+    Ok(M0FixedChannelTraining {
+        model: selected.model,
+        audits: selected.audits,
+        training_oof: selected.training_oof,
+        selection: selected.selection,
+        historical_holdout: selected.sealed_oos,
     })
 }
 
@@ -745,6 +821,10 @@ fn valid_training_row(row: &M0TrainingRow) -> bool {
             .poly
             .as_ref()
             .is_none_or(|poly| poly.internal == row.internal)
+        && row
+            .lead5m
+            .as_ref()
+            .is_none_or(|lead5m| lead5m.internal == row.internal && lead5m.validate().is_ok())
 }
 
 fn poly_rows(rows: &[M0TrainingRow]) -> Vec<M0TrainingRow> {
@@ -971,7 +1051,7 @@ fn row_input(row: &M0TrainingRow, kind: M0ModelKind) -> Option<M0ProbabilityInpu
     match kind {
         M0ModelKind::Internal => Some(M0ProbabilityInput::Internal(&row.internal)),
         M0ModelKind::PolyChallenger => row.poly.as_ref().map(M0ProbabilityInput::Poly),
-        M0ModelKind::Lead5mChallenger => None,
+        M0ModelKind::Lead5mChallenger => row.lead5m.as_ref().map(M0ProbabilityInput::Lead5m),
     }
 }
 
@@ -1038,6 +1118,17 @@ pub fn freeze_m0_candidate_feature_specs_with_eligible(
                 M0ModelFeature::Poly(feature),
                 rows.iter()
                     .filter_map(|row| row.poly.as_ref()?.numeric(feature)),
+                family == M0CandidateFamily::FullGam,
+            );
+        }
+    }
+    if kind == M0ModelKind::Lead5mChallenger {
+        for feature in M0Lead5mFeature::ALL {
+            push_numeric_spec(
+                &mut specs,
+                M0ModelFeature::Lead5m(feature),
+                rows.iter()
+                    .filter_map(|row| row.lead5m.as_ref()?.numeric(feature)),
                 family == M0CandidateFamily::FullGam,
             );
         }

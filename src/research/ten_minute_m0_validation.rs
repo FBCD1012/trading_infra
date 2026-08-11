@@ -261,6 +261,19 @@ pub fn evaluate_m0_future_oos(
     }
 }
 
+pub fn evaluate_m0_probability_quality(
+    events: &[M0ScoredEvent],
+    requirements: &M0ValidationRequirements,
+) -> (M0MetricSummary, Vec<String>) {
+    let refs = events.iter().collect::<Vec<_>>();
+    let metrics = metric_summary(&refs, requirements);
+    let mut blockers = Vec::new();
+    apply_probability_gates(&metrics, requirements, &mut blockers);
+    blockers.sort();
+    blockers.dedup();
+    (metrics, blockers)
+}
+
 fn validate_requirements(
     volatility_low_upper: f64,
     volatility_mid_upper: f64,

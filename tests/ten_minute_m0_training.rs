@@ -33,6 +33,7 @@ fn row(event: usize, z: f64, up_win: bool) -> M0TrainingRow {
             ]),
         },
         poly: None,
+        lead5m: None,
         raw_structural_up_probability: 0.5,
         actual_up: f64::from(up_win),
         flat: false,
@@ -74,7 +75,7 @@ fn quality_gate_excludes_ineligible_internal_features_from_every_candidate() {
         );
         assert!(specs.iter().all(|spec| match spec.feature() {
             M0ModelFeature::Internal(feature) => !blocked.contains(&feature),
-            M0ModelFeature::Poly(_) => true,
+            M0ModelFeature::Poly(_) | M0ModelFeature::Lead5m(_) => true,
         }));
     }
 }

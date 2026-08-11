@@ -1,10 +1,12 @@
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use trading_system::{
     alpha::{
+        FrozenM0ProbabilityModelV1, M0CandidateFamily, M0ModelKind, M0TrainingSummary,
         TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1, TenMinutePricingContextV1,
     },
     research::{
+        ten_minute_fair_value::GamTrainingConfig,
         ten_minute_m0_dataset::{
             M0CoreRowV1, M0CoreSqliteSnapshotV1, M0DatasetArtifactsInputV1,
             M0DatasetQualityConfigV1, M0ReconciliationV1, M0SqliteHighWaterV1,
@@ -12,8 +14,11 @@ use trading_system::{
         },
         ten_minute_m0_lead5m::{
             Lead5mCohortV1, Lead5mDatasetBuildConfigV1, Lead5mRejectionReasonV1,
-            build_lead5m_dataset, load_verified_lead5m_dataset,
+            Lead5mTrainingConfigV1, build_lead5m_dataset, load_verified_lead5m_dataset,
+            train_and_publish_lead5m,
         },
+        ten_minute_m0_probability::M0TrainingConfig,
+        ten_minute_m0_validation::M0ValidationRequirements,
     },
     types::TenMinuteBaseFeaturesV1,
 };
@@ -82,7 +87,7 @@ fn core_row(index: usize) -> M0CoreRowV1 {
         settlement_price: if actual_up == 1.0 { 65_001.0 } else { 64_999.0 },
         actual_up,
         flat: false,
-        raw_structural_up_probability: 0.45 + index as f64 / 100.0,
+        raw_structural_up_probability: 0.45 + (index % 10) as f64 / 100.0,
         feature_version: "ten-minute-context-v4-anchor".into(),
         protocol_hash: "fixture-protocol".into(),
         feature_context: context,
@@ -154,7 +159,7 @@ impl PolyFixtureRow {
             timely: true,
             up_win,
             outcome: if up_win { "WIN" } else { "LOSS" }.into(),
-            probability: "0.60".into(),
+            probability: if up_win { "0.85" } else { "0.15" }.into(),
             quote_age_ms: "100".into(),
             spread: "0.02".into(),
         }
@@ -194,6 +199,63 @@ fn build_config(dataset_id: &str) -> Lead5mDatasetBuildConfigV1 {
         dataset_id: dataset_id.into(),
         max_capture_delay_ms: 2_000,
         max_quote_age_ms: 2_000,
+    }
+}
+
+fn internal_benchmark(trained_through_ms: i64) -> FrozenM0ProbabilityModelV1 {
+    FrozenM0ProbabilityModelV1 {
+        schema_version: "ten-minute-m0-probability-model.v1".into(),
+        model_version: "internal-benchmark-fixture".into(),
+        model_kind: M0ModelKind::Internal,
+        protocol_hash: "internal-fixture-protocol".into(),
+        trained_through_ms,
+        feature_specs: Vec::new(),
+        coefficients: vec![0.0],
+        platt_intercept: 0.0,
+        platt_slope: 1.0,
+        training_summary: M0TrainingSummary {
+            selected_candidate: M0CandidateFamily::CoreLinear,
+            ..Default::default()
+        },
+    }
+}
+
+fn training_config() -> Lead5mTrainingConfigV1 {
+    Lead5mTrainingConfigV1 {
+        m0: M0TrainingConfig {
+            train_fraction: 0.60,
+            calibration_fraction: 0.20,
+            min_training_events: 30,
+            min_calibration_events: 10,
+            min_sealed_oos_events: 10,
+            optimizer: GamTrainingConfig {
+                min_training_events: 30,
+                oof_folds: 3,
+                min_fold_training_events: 10,
+                max_iterations: 200,
+                learning_rate: 1.0,
+                l2_penalty: 0.05,
+                convergence_tolerance: 1e-7,
+            },
+        },
+        min_brier_improvement: 0.0,
+        min_log_loss_improvement: 0.0,
+        quality: M0ValidationRequirements {
+            min_future_events: 1,
+            min_future_span_hours: 0,
+            min_events_per_session: 1,
+            min_events_per_volatility_bucket: 1,
+            min_high_confidence_events: 1,
+            max_ece: 1.0,
+            min_calibration_slope: 0.000_001,
+            max_calibration_slope: 1_000.0,
+            max_abs_calibration_intercept: 1_000.0,
+            max_high_confidence_calibration_gap: 1.0,
+            min_slice_events: 1,
+            max_slice_brier_degradation: 1.0,
+            bootstrap_iterations: 10,
+            bootstrap_seed: 7,
+        },
     }
 }
 
@@ -366,4 +428,124 @@ fn lead5m_artifacts_are_immutable_and_hash_verified() {
             .to_string()
             .contains("hash mismatch")
     );
+}
+
+#[test]
+fn training_uses_canonical_cohorts_and_scores_every_benchmark_on_identical_events() {
+    let fixture = FixtureDir::new("training-paired");
+    let core_dir = build_core_dataset(&fixture, 150);
+    let poly_path = fixture.0.join("poly/markouts.csv");
+    write_poly(
+        &poly_path,
+        &(0..150).map(PolyFixtureRow::valid).collect::<Vec<_>>(),
+    );
+    let dataset = build_lead5m_dataset(
+        &core_dir,
+        &poly_path,
+        &fixture.0.join("lead"),
+        &build_config("lead-training"),
+    )
+    .unwrap();
+    let model_path = fixture.0.join("artifacts/lead5m-model.json");
+    let audit_path = fixture.0.join("artifacts/lead5m-audit.json");
+
+    let result = train_and_publish_lead5m(
+        &dataset.output_dir,
+        &core_dir,
+        &internal_benchmark(BASE_MS - 1),
+        &model_path,
+        &audit_path,
+        &training_config(),
+    )
+    .expect("Lead5m training");
+
+    assert!(result.audit.promoted, "{:?}", result.audit.blockers);
+    assert!(
+        result
+            .audit
+            .candidate_audits
+            .iter()
+            .any(|candidate| candidate.oof_events > 0 && candidate.platt_slope.is_some())
+    );
+    assert_eq!(
+        result.audit.canonical_cohort_counts[&Lead5mCohortV1::Training],
+        90
+    );
+    assert_eq!(
+        result.audit.canonical_cohort_counts[&Lead5mCohortV1::Selection],
+        30
+    );
+    assert_eq!(
+        result.audit.canonical_cohort_counts[&Lead5mCohortV1::HistoricalHoldout],
+        30
+    );
+    let paired = result.audit.paired_selection_events;
+    assert!(paired >= 29);
+    let expected = BTreeMap::from([
+        ("active_quote".to_string(), paired),
+        ("brier_0_25".to_string(), paired),
+        ("lead5m".to_string(), paired),
+        ("raw_structural".to_string(), paired),
+        ("selected_internal".to_string(), paired),
+        ("training_rate_constant".to_string(), paired),
+    ]);
+    assert_eq!(
+        result
+            .audit
+            .selection_benchmarks
+            .iter()
+            .map(|(name, metrics)| (name.clone(), metrics.events))
+            .collect::<BTreeMap<_, _>>(),
+        expected
+    );
+    assert_eq!(
+        result.model.unwrap().model_kind,
+        M0ModelKind::Lead5mChallenger
+    );
+    assert!(model_path.exists());
+    assert!(audit_path.exists());
+}
+
+#[test]
+fn rejected_training_reports_missing_internal_pair_and_preserves_existing_model() {
+    let fixture = FixtureDir::new("training-rejected");
+    let core_dir = build_core_dataset(&fixture, 150);
+    let poly_path = fixture.0.join("poly/markouts.csv");
+    write_poly(
+        &poly_path,
+        &(0..150).map(PolyFixtureRow::valid).collect::<Vec<_>>(),
+    );
+    let dataset = build_lead5m_dataset(
+        &core_dir,
+        &poly_path,
+        &fixture.0.join("lead"),
+        &build_config("lead-rejected"),
+    )
+    .unwrap();
+    let model_path = fixture.0.join("artifacts/lead5m-model.json");
+    let audit_path = fixture.0.join("artifacts/lead5m-audit.json");
+    std::fs::create_dir_all(model_path.parent().unwrap()).unwrap();
+    std::fs::write(&model_path, b"existing-model-must-survive").unwrap();
+    let before = std::fs::read(&model_path).unwrap();
+
+    let result = train_and_publish_lead5m(
+        &dataset.output_dir,
+        &core_dir,
+        &internal_benchmark(i64::MAX - 1),
+        &model_path,
+        &audit_path,
+        &training_config(),
+    )
+    .expect("rejected Lead5m run is an audited result");
+
+    assert!(!result.audit.promoted);
+    assert!(
+        result
+            .audit
+            .blockers
+            .contains(&"paired_internal_model_unavailable".to_string())
+    );
+    assert!(result.model.is_none());
+    assert_eq!(std::fs::read(&model_path).unwrap(), before);
+    assert!(audit_path.exists());
 }
