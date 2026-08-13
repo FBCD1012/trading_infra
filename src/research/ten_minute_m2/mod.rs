@@ -14,10 +14,12 @@ pub use dataset::{
     M2Phase, M2SourceProvenance, build_m2_dataset,
 };
 pub use future_oos::{
-    M2_FUTURE_EVENTS_FILE, M2_FUTURE_REPORT_FILE, M2_FUTURE_STATE_FILE, M2FutureConfig,
-    M2FutureEvent, M2FutureIdentity, M2FutureModelIdentity, M2FutureReport, M2FutureRequirements,
-    M2FutureState, M2FutureUpdateResult, build_m2_future_identity, initialize_m2_future_oos,
-    load_m2_future_state, score_m2_future_rows, update_m2_future_oos,
+    M2_FUTURE_EVENTS_FILE, M2_FUTURE_REPORT_FILE, M2_FUTURE_STATE_FILE, M2FutureBaselineMetrics,
+    M2FutureCandidateReport, M2FutureConfig, M2FutureEvent, M2FutureGateEvidence, M2FutureIdentity,
+    M2FutureInterval, M2FutureModelIdentity, M2FutureReadiness, M2FutureReport,
+    M2FutureRequirements, M2FutureState, M2FutureUpdateResult, build_m2_future_identity,
+    build_m2_future_report, initialize_m2_future_oos, load_m2_future_state,
+    m2_future_release_blockers, score_m2_future_rows, update_m2_future_oos,
     update_m2_future_oos_with_dataset,
 };
 pub use metrics::{M2ProbabilityMetrics, m2_probability_metrics};

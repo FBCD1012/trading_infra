@@ -7,9 +7,9 @@ use std::{
 
 use trading_system::research::ten_minute_m2::{
     M2Candidate, M2Dataset, M2DatasetConfig, M2DatasetManifest, M2DatasetRow, M2FutureConfig,
-    M2Phase, M2SourceProvenance, build_m2_future_identity, freeze_m2_model,
-    initialize_m2_future_oos, load_m2_future_state, score_m2_future_rows,
-    update_m2_future_oos_with_dataset,
+    M2FutureEvent, M2FutureGateEvidence, M2Phase, M2SourceProvenance, build_m2_future_identity,
+    build_m2_future_report, freeze_m2_model, initialize_m2_future_oos, load_m2_future_state,
+    m2_future_release_blockers, score_m2_future_rows, update_m2_future_oos_with_dataset,
 };
 
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
@@ -121,6 +121,113 @@ fn persisted_future_state_survives_restart_without_duplicate_events() {
     assert_eq!(events.lines().count(), 4);
     assert!(initialize_m2_future_oos(&root, &identity, &models).is_err());
     fs::remove_dir_all(root).expect("remove fixture");
+}
+
+#[test]
+fn report_measures_probability_quality_against_both_baselines() {
+    let models = frozen_models();
+    let identity = build_m2_future_identity(
+        PathBuf::from("markouts.csv"),
+        PathBuf::from("microstructure.csv"),
+        &models,
+        &M2FutureConfig::default(),
+    )
+    .expect("build identity");
+    let model_version = identity
+        .models
+        .iter()
+        .find(|model| model.candidate == M2Candidate::M2ZOnly)
+        .expect("M2 model")
+        .model_version
+        .clone();
+    let mut state = trading_system::research::ten_minute_m2::M2FutureState {
+        schema_version: "ten-minute-m2-future-oos.v2".to_string(),
+        identity,
+        events: Vec::new(),
+        last_dataset_rejections: BTreeMap::new(),
+        actionable: false,
+    };
+    for (index, probability, actual_up, session, regime) in [
+        (0, 0.9, true, "asia", "low"),
+        (1, 0.1, false, "asia", "medium"),
+        (2, 0.8, true, "us", "low"),
+        (3, 0.2, false, "us", "medium"),
+    ] {
+        state.events.push(M2FutureEvent {
+            candidate: M2Candidate::M2ZOnly,
+            model_version: model_version.clone(),
+            event_cluster_id: format!("report-{index}"),
+            observation_time_ms: 600_000 + index,
+            target_settlement_ms: 1_080_000 + index,
+            up_probability: probability,
+            actual_up,
+            session: session.to_string(),
+            volatility_regime: regime.to_string(),
+            actionable: false,
+        });
+    }
+
+    let report = build_m2_future_report(&state).expect("build report");
+    let candidate = report
+        .candidates
+        .get("m2_z_only.v2")
+        .expect("M2 candidate report");
+    let metrics = candidate.metrics.as_ref().expect("candidate metrics");
+    assert_eq!(candidate.events, 4);
+    assert!((metrics.brier - 0.025).abs() < 1e-12);
+    assert!((metrics.log_loss - 0.164_252_033_486_018).abs() < 1e-12);
+    assert!((metrics.auc - 1.0).abs() < 1e-12);
+    assert_eq!(metrics.high_confidence_events, 4);
+    assert_eq!(metrics.high_confidence_error_rate, Some(0.0));
+    assert_eq!(candidate.session_counts["asia"], 2);
+    assert_eq!(candidate.session_counts["us"], 2);
+    assert_eq!(candidate.volatility_counts["low"], 2);
+    assert_eq!(candidate.volatility_counts["medium"], 2);
+    assert!((candidate.fixed_half.as_ref().unwrap().brier - 0.25).abs() < 1e-12);
+    assert!((candidate.frozen_training_rate.as_ref().unwrap().probability - 0.5).abs() < 1e-12);
+    assert!(candidate.brier_improvement_ci95.is_some());
+    assert!(
+        candidate
+            .blockers
+            .contains(&"future_events<1000".to_string())
+    );
+    assert!(!candidate.actionable);
+    assert!(!report.actionable);
+}
+
+#[test]
+fn release_gate_exposes_every_probability_quality_failure() {
+    let evidence = M2FutureGateEvidence {
+        events: 999,
+        brier: 0.26,
+        log_loss: 0.70,
+        frozen_baseline_brier: 0.24,
+        frozen_baseline_log_loss: 0.68,
+        brier_improvement_ci95: (-0.01, 0.02),
+        calibration_intercept: 0.2,
+        calibration_slope: 0.7,
+        high_confidence_events: 49,
+        high_confidence_error_rate: Some(0.30),
+        sessions: 1,
+        volatility_regimes: 1,
+    };
+    let blockers = m2_future_release_blockers(&evidence, &Default::default());
+    for blocker in [
+        "future_events<1000",
+        "brier_not_better_than_half",
+        "log_loss_not_better_than_half",
+        "brier_not_better_than_frozen_rate",
+        "log_loss_not_better_than_frozen_rate",
+        "brier_improvement_interval_crosses_zero",
+        "calibration_intercept_out_of_range",
+        "calibration_slope_out_of_range",
+        "high_confidence_events<50",
+        "high_confidence_error_rate_too_high",
+        "session_coverage<2",
+        "volatility_regime_coverage<2",
+    ] {
+        assert!(blockers.contains(&blocker.to_string()), "missing {blocker}");
+    }
 }
 
 fn frozen_models() -> Vec<trading_system::research::ten_minute_m2::FrozenM2ProbabilityModel> {
