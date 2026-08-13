@@ -232,6 +232,52 @@ fn deduplicates_events_and_counts_unscored_settlements() {
     assert_eq!(dataset.rows.len(), 2);
 }
 
+#[test]
+fn default_settlement_gate_matches_the_five_second_producer_contract() {
+    let start = 1_800_003_000_000_i64;
+    let fixture = Fixture::new(
+        &[markout_row(
+            "producer-timely",
+            start,
+            20.0,
+            "WIN",
+            true,
+            1_289,
+        )],
+        &[
+            microstructure_row("m2", start + 120_000, 100.1, 0.5, "High", true),
+            microstructure_row("m3", start + 180_000, 100.2, 0.6, "High", true),
+        ],
+    );
+
+    let default_dataset = build_m2_dataset(
+        &fixture.markouts,
+        &fixture.microstructure,
+        &M2DatasetConfig::default(),
+    )
+    .expect("build default dataset");
+    assert_eq!(default_dataset.manifest.independent_events, 1);
+    assert_eq!(default_dataset.rows.len(), 2);
+    assert_eq!(default_dataset.manifest.max_markout_lag_ms, 5_000);
+    assert_eq!(default_dataset.manifest.max_snapshot_age_ms, 2_000);
+    assert_eq!(default_dataset.manifest.max_m0_anchor_delay_ms, 10_000);
+
+    let strict_dataset = build_m2_dataset(
+        &fixture.markouts,
+        &fixture.microstructure,
+        &M2DatasetConfig {
+            max_markout_lag_ms: 1_000,
+            ..M2DatasetConfig::default()
+        },
+    )
+    .expect("build strict dataset");
+    assert!(strict_dataset.rows.is_empty());
+    assert_eq!(
+        strict_dataset.manifest.rejection_counts["late_settlement"],
+        1
+    );
+}
+
 fn write_csv(path: &Path, header: &str, rows: &[String]) {
     let mut contents = String::from(header);
     contents.push('\n');

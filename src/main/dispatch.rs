@@ -562,6 +562,7 @@ fn dispatch_ten_minute_m2(command: TenMinuteM2Command) -> anyhow::Result<()> {
             markouts,
             microstructure,
             output,
+            max_markout_lag_ms,
             max_snapshot_age_ms,
         } => {
             anyhow::ensure!(
@@ -572,6 +573,7 @@ fn dispatch_ten_minute_m2(command: TenMinuteM2Command) -> anyhow::Result<()> {
                 &markouts,
                 &microstructure,
                 &ten_minute_m2::M2DatasetConfig {
+                    max_markout_lag_ms,
                     max_snapshot_age_ms,
                     ..ten_minute_m2::M2DatasetConfig::default()
                 },

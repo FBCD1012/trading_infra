@@ -10,7 +10,7 @@ use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const M2_DATASET_SCHEMA_VERSION: &str = "ten-minute-m2-dataset.v1";
+pub const M2_DATASET_SCHEMA_VERSION: &str = "ten-minute-m2-dataset.v2";
 const EXPECTED_MARKOUT_SCHEMA: &str = "ten_minute_pricing_markout.v4";
 const EXPECTED_MICROSTRUCTURE_SCHEMA: &str = "microstructure.v3";
 
@@ -24,7 +24,7 @@ pub struct M2DatasetConfig {
 impl Default for M2DatasetConfig {
     fn default() -> Self {
         Self {
-            max_markout_lag_ms: 1_000,
+            max_markout_lag_ms: 5_000,
             max_snapshot_age_ms: 2_000,
             max_m0_anchor_delay_ms: 10_000,
         }
@@ -67,6 +67,9 @@ pub struct M2SourceProvenance {
 pub struct M2DatasetManifest {
     pub schema_version: String,
     pub cohort: String,
+    pub max_markout_lag_ms: i64,
+    pub max_snapshot_age_ms: i64,
+    pub max_m0_anchor_delay_ms: i64,
     pub input_markout_rows: usize,
     pub input_microstructure_rows: usize,
     pub independent_events: usize,
@@ -220,7 +223,10 @@ pub fn build_m2_dataset(
     Ok(M2Dataset {
         manifest: M2DatasetManifest {
             schema_version: M2_DATASET_SCHEMA_VERSION.to_string(),
-            cohort: "discovery_replay".to_string(),
+            cohort: "discovery_replay_v2".to_string(),
+            max_markout_lag_ms: config.max_markout_lag_ms,
+            max_snapshot_age_ms: config.max_snapshot_age_ms,
+            max_m0_anchor_delay_ms: config.max_m0_anchor_delay_ms,
             input_markout_rows: anchors.input_rows,
             input_microstructure_rows: microstructure.input_rows,
             independent_events: anchors.anchors.len(),

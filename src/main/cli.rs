@@ -385,6 +385,8 @@ pub(super) enum TenMinuteM2Command {
         microstructure: PathBuf,
         #[arg(long)]
         output: PathBuf,
+        #[arg(long, default_value_t = 5_000)]
+        max_markout_lag_ms: i64,
         #[arg(long, default_value_t = 2_000)]
         max_snapshot_age_ms: i64,
     },

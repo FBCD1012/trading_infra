@@ -64,8 +64,11 @@ fn empty_dataset() -> M2Dataset {
     };
     M2Dataset {
         manifest: M2DatasetManifest {
-            schema_version: "ten-minute-m2-dataset.v1".into(),
+            schema_version: "ten-minute-m2-dataset.v2".into(),
             cohort: "discovery_replay".into(),
+            max_markout_lag_ms: 5_000,
+            max_snapshot_age_ms: 2_000,
+            max_m0_anchor_delay_ms: 10_000,
             input_markout_rows: 0,
             input_microstructure_rows: 0,
             independent_events: 0,

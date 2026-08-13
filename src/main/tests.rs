@@ -711,7 +711,13 @@ fn ten_minute_m2_accepts_independent_research_commands() {
     ])
     .expect("parse M2 dataset command");
     assert!(matches!(dataset.command, Command::TenMinuteM2 {
-        command: TenMinuteM2Command::Dataset { markouts, microstructure, output, .. }
+        command: TenMinuteM2Command::Dataset {
+            markouts,
+            microstructure,
+            output,
+            max_markout_lag_ms: 5_000,
+            ..
+        }
     } if markouts == PathBuf::from("markouts.csv")
         && microstructure == PathBuf::from("micro.csv")
         && output == PathBuf::from("dataset.json")));
