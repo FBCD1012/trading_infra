@@ -165,3 +165,39 @@ train-only scaling, deterministic training, artifact compatibility, atomic
 writes, release-gate failures, and CLI wording. A real-data dry run and the full
 Rust regression suite are required before completion.
 
+## Initial Discovery Replay (2026-08-13)
+
+The first Rust pipeline replay used the active v4 ten-minute settlement log and
+v4 microstructure-state log. It read 5,808 markout rows and 160,970
+microstructure rows. After strict M0 anchor, causal snapshot, freshness,
+execution-grade, and settlement gates, the frozen dataset contained 275 M2
+events and 257 M3 events. This cohort is inspected historical discovery data,
+not sealed OOS.
+
+```bash
+target/debug/trading_system ten-minute-m2 dataset \
+  --markouts /Users/dongqing/trading_system/logs/ten_minute_pricing_markouts_v4.csv \
+  --microstructure /Users/dongqing/trading_system/logs/microstructure_state_samples_v4.csv \
+  --output artifacts/research_runs/ten_minute_m2_initial_20260813/dataset.json
+
+target/debug/trading_system ten-minute-m2 train \
+  --dataset artifacts/research_runs/ten_minute_m2_initial_20260813/dataset.json \
+  --output-dir artifacts/research_runs/ten_minute_m2_initial_20260813/models
+
+target/debug/trading_system ten-minute-m2 status \
+  --output-dir artifacts/research_runs/ten_minute_m2_initial_20260813/models
+```
+
+Expanding walk-forward discovery results:
+
+| Candidate | Events | Brier | Log Loss | AUC | Brier improvement 95% CI |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `m2_z_only.v1` | 155 | 0.230116 | 0.656813 | 0.673507 | -0.001447 to 0.038263 |
+| `m2_z_momentum.v1` | 155 | 0.229526 | 0.655106 | 0.675175 | -0.000112 to 0.037601 |
+| `m3_distance_shadow.v1` | 137 | 0.190015 | 0.561814 | 0.801802 | 0.035725 to 0.085712 |
+
+Both M2 candidates remain blocked because their Brier improvement intervals
+cross zero, their high-confidence historical error rates exceed the gate, and
+no sealed future OOS event exists. The M3 shadow has a positive Brier
+improvement interval but remains blocked by sample count, calibration slope,
+and the absence of sealed OOS evidence. Every artifact is non-actionable.
