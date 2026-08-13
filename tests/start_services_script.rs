@@ -1015,7 +1015,10 @@ fn ten_minute_m2_future_oos_launcher_is_prebuilt_explicit_and_fail_closed() {
         "STOP_REQUESTED",
         "CHILD_PID",
     ] {
-        assert!(script.contains(required), "missing launcher contract: {required}");
+        assert!(
+            script.contains(required),
+            "missing launcher contract: {required}"
+        );
     }
     assert!(script.contains("positive integer"));
     assert!(!script.contains("cargo build"));
