@@ -1,11 +1,16 @@
+mod artifact;
 mod dataset;
 mod metrics;
 mod model;
 mod training;
 
+pub use artifact::{
+    load_m2_dataset, load_m2_model, persist_m2_dataset_atomic, persist_m2_model_atomic,
+    persist_m2_report_atomic,
+};
 pub use dataset::{
-    M2Dataset, M2DatasetConfig, M2DatasetManifest, M2DatasetRow, M2Phase, M2SourceProvenance,
-    build_m2_dataset,
+    M2_DATASET_SCHEMA_VERSION, M2Dataset, M2DatasetConfig, M2DatasetManifest, M2DatasetRow,
+    M2Phase, M2SourceProvenance, build_m2_dataset,
 };
 pub use metrics::{M2ProbabilityMetrics, m2_probability_metrics};
 pub use model::{
