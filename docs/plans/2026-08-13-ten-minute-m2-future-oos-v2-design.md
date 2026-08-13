@@ -126,3 +126,44 @@ and launcher syntax. Verification includes a corrected real-data v2 replay,
 one future-OOS update, focused tests, formatting, the complete Rust suite, and
 an isolation diff proving Alpha, Paper, Live, Crowd Entry, and configuration
 behavior did not change.
+
+## Corrected v2 Freeze (2026-08-13)
+
+The corrected release pipeline copied the active inputs into an immutable
+snapshot at 11:28:58 +0800 and trained only from those copies:
+
+- markouts: 5,832 rows,
+  SHA-256 `36a0ea65cb40dcd295476cad1b099584148d4335979138cc54cb5cbfb5caa7d7`;
+- microstructure: 163,121 rows,
+  SHA-256 `8130fe92e681a20b931d3c0c5c4fc8903a6da5a38ff161737938a918d35168c4`;
+- independent timely settlements: 1,427;
+- events with an eligible M2 or M3 causal snapshot: 371;
+- dataset rows: 557;
+- frozen cutoff: `1786591200000`, or 2026-08-13 11:20:00 +0800.
+
+The explicit 5,000-millisecond contract reduced `late_settlement` rejections
+to 98. It did not change the 2,000-millisecond causal snapshot-age gate or the
+10,000-millisecond M0-anchor gate.
+
+Expanding walk-forward discovery results from the corrected snapshot:
+
+| Candidate | Events | Brier | Log Loss | AUC | Brier improvement 95% CI |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `m2_z_only.v2` | 168 | 0.226395 | 0.651265 | 0.686366 | -0.006111 to 0.047664 |
+| `m2_z_momentum.v2` | 168 | 0.227453 | 0.656944 | 0.686650 | -0.007090 to 0.046011 |
+| `m3_distance_shadow.v2` | 149 | 0.189844 | 0.561518 | 0.801924 | 0.023750 to 0.102518 |
+
+The M2 intervals still cross zero. The M2 high-confidence wrong rates are 22%
+and 24%. M3 retains a positive Brier-improvement interval and a 19.05%
+high-confidence wrong rate, but its calibration slope is 1.5827. These are
+discovery results only and remain non-actionable.
+
+The future-OOS state was initialized against the active append-only sources at
+the frozen cutoff. Its first update admitted zero events, confirming that no
+historical event leaked into the future cohort. The minute supervisor now runs
+`update` and read-only `status` with frozen weights. Outputs are:
+
+- discovery artifacts:
+  `artifacts/research_runs/ten_minute_m2_v2_20260813`;
+- sealed future OOS:
+  `/Users/dongqing/trading_system/logs/ten_minute_m2_future_oos_v2`.
