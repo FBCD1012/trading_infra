@@ -4,9 +4,9 @@ use sha2::{Digest, Sha256};
 
 use super::{M2DatasetRow, M2Phase};
 
-pub const M2_MODEL_SCHEMA_VERSION: &str = "ten-minute-m2-probability-model.v1";
+pub const M2_MODEL_SCHEMA_VERSION: &str = "ten-minute-m2-probability-model.v2";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum M2Candidate {
     M2ZOnly,
@@ -19,9 +19,9 @@ impl M2Candidate {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::M2ZOnly => "m2_z_only.v1",
-            Self::M2ZMomentum => "m2_z_momentum.v1",
-            Self::M3DistanceShadow => "m3_distance_shadow.v1",
+            Self::M2ZOnly => "m2_z_only.v2",
+            Self::M2ZMomentum => "m2_z_momentum.v2",
+            Self::M3DistanceShadow => "m3_distance_shadow.v2",
         }
     }
 
@@ -45,6 +45,8 @@ pub enum M2ModelState {
 pub struct M2ModelTrainingSummary {
     pub independent_events: usize,
     pub rows: usize,
+    pub up_events: usize,
+    pub up_rate: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -164,6 +166,9 @@ pub fn freeze_m2_model(
                 .collect::<std::collections::BTreeSet<_>>()
                 .len(),
             rows: training_rows.len(),
+            up_events: training_rows.iter().filter(|row| row.actual_up).count(),
+            up_rate: training_rows.iter().filter(|row| row.actual_up).count() as f64
+                / training_rows.len() as f64,
         },
         state: M2ModelState::CollectingOos,
         blockers: vec!["sealed_future_oos_not_available".to_string()],

@@ -14,7 +14,7 @@ pub const M2_DATASET_SCHEMA_VERSION: &str = "ten-minute-m2-dataset.v2";
 const EXPECTED_MARKOUT_SCHEMA: &str = "ten_minute_pricing_markout.v4";
 const EXPECTED_MICROSTRUCTURE_SCHEMA: &str = "microstructure.v3";
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M2DatasetConfig {
     pub max_markout_lag_ms: i64,
     pub max_snapshot_age_ms: i64,

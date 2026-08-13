@@ -85,7 +85,7 @@ fn empty_dataset() -> M2Dataset {
 
 fn model(state: M2ModelState, version: &str) -> FrozenM2ProbabilityModel {
     FrozenM2ProbabilityModel {
-        schema_version: "ten-minute-m2-probability-model.v1".into(),
+        schema_version: "ten-minute-m2-probability-model.v2".into(),
         model_version: version.into(),
         protocol_hash: "protocol".into(),
         candidate: M2Candidate::M2ZOnly,
@@ -98,6 +98,8 @@ fn model(state: M2ModelState, version: &str) -> FrozenM2ProbabilityModel {
         training_summary: M2ModelTrainingSummary {
             independent_events: 1,
             rows: 1,
+            up_events: 1,
+            up_rate: 1.0,
         },
         state,
         blockers: vec![],

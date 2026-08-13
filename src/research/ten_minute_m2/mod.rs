@@ -1,5 +1,6 @@
 mod artifact;
 mod dataset;
+mod future_oos;
 mod metrics;
 mod model;
 mod training;
@@ -11,6 +12,13 @@ pub use artifact::{
 pub use dataset::{
     M2_DATASET_SCHEMA_VERSION, M2Dataset, M2DatasetConfig, M2DatasetManifest, M2DatasetRow,
     M2Phase, M2SourceProvenance, build_m2_dataset,
+};
+pub use future_oos::{
+    M2_FUTURE_EVENTS_FILE, M2_FUTURE_REPORT_FILE, M2_FUTURE_STATE_FILE, M2FutureConfig,
+    M2FutureEvent, M2FutureIdentity, M2FutureModelIdentity, M2FutureReport, M2FutureRequirements,
+    M2FutureState, M2FutureUpdateResult, build_m2_future_identity, initialize_m2_future_oos,
+    load_m2_future_state, score_m2_future_rows, update_m2_future_oos,
+    update_m2_future_oos_with_dataset,
 };
 pub use metrics::{M2ProbabilityMetrics, m2_probability_metrics};
 pub use model::{
