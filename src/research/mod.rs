@@ -15,6 +15,7 @@ pub mod poly_two_leg_report;
 pub mod staircase_transition;
 pub mod ten_minute_candidates;
 pub mod ten_minute_fair_value;
+pub mod ten_minute_m2;
 pub mod ten_minute_pricing;
 pub mod three_state;
 pub mod three_state_backtest;
