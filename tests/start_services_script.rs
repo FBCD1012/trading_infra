@@ -997,6 +997,39 @@ fn start_services_script_has_valid_bash_syntax() {
 }
 
 #[test]
+fn ten_minute_m2_future_oos_launcher_is_prebuilt_explicit_and_fail_closed() {
+    let path = "scripts/start_ten_minute_m2_future_oos.sh";
+    let script = fs::read_to_string(path).expect("M2 future OOS launcher should exist");
+    for required in [
+        "target/release/trading_system",
+        "ten_minute_pricing_markouts_v4.csv",
+        "microstructure_state_samples_v4.csv",
+        "ten_minute_m2_v2_20260813/models",
+        "ten_minute_m2_future_oos_v2",
+        "ten-minute-m2 oos init",
+        "ten-minute-m2 oos update",
+        "ten-minute-m2 oos status",
+        "--interval-sec",
+        "--once",
+        "request_stop",
+        "STOP_REQUESTED",
+        "CHILD_PID",
+    ] {
+        assert!(script.contains(required), "missing launcher contract: {required}");
+    }
+    assert!(script.contains("positive integer"));
+    assert!(!script.contains("cargo build"));
+    assert!(!script.contains("ten-minute-m2 train"));
+    assert!(!script.contains("start_services.sh"));
+
+    let status = Command::new("bash")
+        .args(["-n", path])
+        .status()
+        .expect("bash syntax check should run");
+    assert!(status.success());
+}
+
+#[test]
 fn tail_strategy_analysis_script_has_valid_bash_syntax() {
     let status = Command::new("bash")
         .args(["-n", "scripts/tail_strategy_analysis.sh"])
