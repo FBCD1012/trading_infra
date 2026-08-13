@@ -340,4 +340,3 @@ Run: `git status --short` and `git log --oneline main..HEAD`.
 
 Expected: only planned source, tests, and documentation are tracked; generated
 research artifacts remain untracked/ignored.
-
