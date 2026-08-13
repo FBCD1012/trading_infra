@@ -408,6 +408,32 @@ pub(super) enum TenMinuteM2Command {
         #[arg(long)]
         output_dir: PathBuf,
     },
+    Oos {
+        #[command(subcommand)]
+        command: TenMinuteM2OosCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum TenMinuteM2OosCommand {
+    Init {
+        #[arg(long)]
+        markouts: PathBuf,
+        #[arg(long)]
+        microstructure: PathBuf,
+        #[arg(long)]
+        models_dir: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
+    Update {
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
+    Status {
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]

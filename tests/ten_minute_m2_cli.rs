@@ -1,0 +1,152 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use trading_system::research::ten_minute_m2::{
+    M2Candidate, M2DatasetRow, M2Phase, freeze_m2_model, persist_m2_model_atomic,
+};
+
+static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
+
+#[test]
+fn ten_minute_m2_oos_init_and_read_only_status_are_explicitly_non_actionable() {
+    let root = temp_root();
+    let models_dir = root.join("models");
+    let output_dir = root.join("oos");
+    fs::create_dir_all(&models_dir).expect("create models");
+    let markouts = root.join("markouts.csv");
+    let microstructure = root.join("microstructure.csv");
+    fs::write(&markouts, "placeholder\n").expect("write markouts");
+    fs::write(&microstructure, "placeholder\n").expect("write microstructure");
+    write_models(&models_dir);
+
+    let init = command()
+        .args([
+            "ten-minute-m2",
+            "oos",
+            "init",
+            "--markouts",
+            path(&markouts),
+            "--microstructure",
+            path(&microstructure),
+            "--models-dir",
+            path(&models_dir),
+            "--output-dir",
+            path(&output_dir),
+        ])
+        .output()
+        .expect("run init");
+    let init_text = combined(&init);
+    assert!(init.status.success(), "{init_text}");
+    assert!(init_text.contains("研究验证·不可执行"), "{init_text}");
+    assert!(init_text.contains("冻结截止=500000"), "{init_text}");
+
+    let state_path = output_dir.join("m2_future_oos_state_v2.json");
+    let before = fs::read(&state_path).expect("read state before status");
+    let status = command()
+        .args([
+            "ten-minute-m2",
+            "oos",
+            "status",
+            "--output-dir",
+            path(&output_dir),
+        ])
+        .output()
+        .expect("run status");
+    let status_text = combined(&status);
+    assert!(status.status.success(), "{status_text}");
+    assert!(status_text.contains("正式未来OOS=0"), "{status_text}");
+    for candidate in ["m2_z_only.v2", "m2_z_momentum.v2", "m3_distance_shadow.v2"] {
+        assert!(status_text.contains(candidate), "{status_text}");
+    }
+    assert!(
+        status_text.contains("阻断=future_events<1000"),
+        "{status_text}"
+    );
+    assert_eq!(
+        before,
+        fs::read(state_path).expect("read state after status")
+    );
+    fs::remove_dir_all(root).expect("remove fixture");
+}
+
+fn write_models(models_dir: &Path) {
+    for (candidate, coefficients) in [
+        (M2Candidate::M2ZOnly, vec![0.0, 1.0]),
+        (M2Candidate::M2ZMomentum, vec![0.0, 1.0, 0.0]),
+        (M2Candidate::M3DistanceShadow, vec![0.0, 1.0]),
+    ] {
+        let phase = candidate.phase();
+        let model = freeze_m2_model(
+            candidate,
+            "corrected-protocol-v2",
+            500_000,
+            &[
+                row("train-a", 1_000, 480_000, phase, -1.0),
+                row("train-b", 2_000, 500_000, phase, 1.0),
+            ],
+            coefficients,
+            0.03,
+        )
+        .expect("freeze model");
+        persist_m2_model_atomic(
+            &models_dir.join(format!("{}.json", candidate.name())),
+            &model,
+        )
+        .expect("persist model");
+    }
+}
+
+fn row(
+    event: &str,
+    observation_time_ms: i64,
+    target_settlement_ms: i64,
+    phase: M2Phase,
+    z_remaining: f64,
+) -> M2DatasetRow {
+    M2DatasetRow {
+        event_cluster_id: event.to_string(),
+        phase,
+        window_start_ms: 0,
+        observation_time_ms,
+        observation_id: format!("observation-{event}"),
+        target_settlement_ms,
+        strike_price: 100.0,
+        current_price: 100.0,
+        distance_to_strike_bps: z_remaining * 10.0,
+        m0_remaining_volatility_bps: 10.0,
+        remaining_secs: if phase == M2Phase::M2 { 480 } else { 420 },
+        z_remaining,
+        price_change_60s_bps: Some(z_remaining),
+        actual_up: z_remaining >= 0.0,
+    }
+}
+
+fn command() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_trading_system"));
+    command.current_dir(env!("CARGO_MANIFEST_DIR"));
+    command
+}
+
+fn path(path: &Path) -> &str {
+    path.to_str().expect("UTF-8 fixture path")
+}
+
+fn combined(output: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn temp_root() -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "m2-oos-cli-{}-{}",
+        std::process::id(),
+        NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+    ))
+}

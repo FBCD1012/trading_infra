@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use super::{
     ArchiveGenerationCommand, Cli, Command, CrowdEntryJointPathCommand, EntryModeArg,
     FusionDatasetArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand, RulesetCommand,
-    SloCommand, TenMinuteM2Command, load_required_config, research_paths_refer_same_location,
-    validate_liquidity_output_mode,
+    SloCommand, TenMinuteM2Command, TenMinuteM2OosCommand, load_required_config,
+    research_paths_refer_same_location, validate_liquidity_output_mode,
 };
 
 #[test]
@@ -747,6 +747,63 @@ fn ten_minute_m2_accepts_independent_research_commands() {
     assert!(matches!(status.command, Command::TenMinuteM2 {
         command: TenMinuteM2Command::Status { output_dir }
     } if output_dir == PathBuf::from("artifacts/m2")));
+}
+
+#[test]
+fn ten_minute_m2_oos_accepts_init_update_and_status_commands() {
+    let init = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m2",
+        "oos",
+        "init",
+        "--markouts",
+        "markouts.csv",
+        "--microstructure",
+        "micro.csv",
+        "--models-dir",
+        "artifacts/m2-v2/models",
+        "--output-dir",
+        "logs/m2-oos-v2",
+    ])
+    .expect("parse M2 OOS init");
+    assert!(matches!(init.command, Command::TenMinuteM2 {
+        command: TenMinuteM2Command::Oos {
+            command: TenMinuteM2OosCommand::Init { markouts, microstructure, models_dir, output_dir }
+        }
+    } if markouts == PathBuf::from("markouts.csv")
+        && microstructure == PathBuf::from("micro.csv")
+        && models_dir == PathBuf::from("artifacts/m2-v2/models")
+        && output_dir == PathBuf::from("logs/m2-oos-v2")));
+
+    let update = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m2",
+        "oos",
+        "update",
+        "--output-dir",
+        "logs/m2-oos-v2",
+    ])
+    .expect("parse M2 OOS update");
+    assert!(matches!(update.command, Command::TenMinuteM2 {
+        command: TenMinuteM2Command::Oos {
+            command: TenMinuteM2OosCommand::Update { output_dir }
+        }
+    } if output_dir == PathBuf::from("logs/m2-oos-v2")));
+
+    let status = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m2",
+        "oos",
+        "status",
+        "--output-dir",
+        "logs/m2-oos-v2",
+    ])
+    .expect("parse M2 OOS status");
+    assert!(matches!(status.command, Command::TenMinuteM2 {
+        command: TenMinuteM2Command::Oos {
+            command: TenMinuteM2OosCommand::Status { output_dir }
+        }
+    } if output_dir == PathBuf::from("logs/m2-oos-v2")));
 }
 
 #[test]

@@ -669,8 +669,87 @@ fn dispatch_ten_minute_m2(command: TenMinuteM2Command) -> anyhow::Result<()> {
                 );
             }
         }
+        TenMinuteM2Command::Oos { command } => match command {
+            TenMinuteM2OosCommand::Init {
+                markouts,
+                microstructure,
+                models_dir,
+                output_dir,
+            } => {
+                anyhow::ensure!(markouts.is_file(), "M2 OOS markout source is missing");
+                anyhow::ensure!(
+                    microstructure.is_file(),
+                    "M2 OOS microstructure source is missing"
+                );
+                let models = ten_minute_m2::M2Candidate::ALL
+                    .into_iter()
+                    .map(|candidate| {
+                        ten_minute_m2::load_m2_model(
+                            &models_dir.join(format!("{}.json", candidate.name())),
+                        )
+                    })
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                let identity = ten_minute_m2::build_m2_future_identity(
+                    markouts,
+                    microstructure,
+                    &models,
+                    &ten_minute_m2::M2FutureConfig::default(),
+                )?;
+                let result =
+                    ten_minute_m2::initialize_m2_future_oos(&output_dir, &identity, &models)?;
+                print_m2_future_status("已初始化", identity.frozen_cutoff_ms, 0, &result.report);
+                println!("输出 {}", output_dir.display());
+            }
+            TenMinuteM2OosCommand::Update { output_dir } => {
+                let result = ten_minute_m2::update_m2_future_oos(&output_dir)?;
+                print_m2_future_status(
+                    "已更新",
+                    result.state.identity.frozen_cutoff_ms,
+                    result.added_events,
+                    &result.report,
+                );
+            }
+            TenMinuteM2OosCommand::Status { output_dir } => {
+                let state = ten_minute_m2::load_m2_future_state(&output_dir)?;
+                let report = ten_minute_m2::load_m2_future_report(&output_dir)?;
+                anyhow::ensure!(
+                    report.identity_sha256 == state.identity.identity_sha256,
+                    "M2 future OOS state/report identity mismatch"
+                );
+                print_m2_future_status("状态", state.identity.frozen_cutoff_ms, 0, &report);
+            }
+        },
     }
     Ok(())
+}
+
+fn print_m2_future_status(
+    label: &str,
+    frozen_cutoff_ms: i64,
+    added_events: usize,
+    report: &ten_minute_m2::M2FutureReport,
+) {
+    println!("[M2/M3未来OOS] {label} · 研究验证·不可执行");
+    println!(
+        "冻结截止={} · 正式未来OOS={} · 本次新增={}",
+        frozen_cutoff_ms, report.independent_events, added_events
+    );
+    for candidate in ten_minute_m2::M2Candidate::ALL {
+        let name = candidate.name();
+        let Some(candidate_report) = report.candidates.get(name) else {
+            println!("{name} · 报告缺失");
+            continue;
+        };
+        if let Some(metrics) = &candidate_report.metrics {
+            println!(
+                "{name} · 样本={} · Brier={:.6} · LogLoss={:.6} · AUC={:.6} · ECE={:.6}",
+                candidate_report.events, metrics.brier, metrics.log_loss, metrics.auc, metrics.ece,
+            );
+        } else {
+            println!("{name} · 样本=0 · 等待未来样本");
+        }
+        println!("  阻断={}", candidate_report.blockers.join(","));
+    }
 }
 
 pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {

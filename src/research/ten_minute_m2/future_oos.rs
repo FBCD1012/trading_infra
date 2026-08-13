@@ -399,6 +399,18 @@ pub fn load_m2_future_state(output_dir: &Path) -> anyhow::Result<M2FutureState> 
     Ok(state)
 }
 
+pub fn load_m2_future_report(output_dir: &Path) -> anyhow::Result<M2FutureReport> {
+    let path = output_dir.join(M2_FUTURE_REPORT_FILE);
+    let bytes = fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    let report: M2FutureReport = serde_json::from_slice(&bytes)
+        .with_context(|| format!("invalid M2 future OOS report {}", path.display()))?;
+    ensure!(
+        report.schema_version == M2_FUTURE_SCHEMA_VERSION && !report.actionable,
+        "unsupported or actionable M2 future OOS report"
+    );
+    Ok(report)
+}
+
 pub fn update_m2_future_oos(output_dir: &Path) -> anyhow::Result<M2FutureUpdateResult> {
     let state = load_m2_future_state(output_dir)?;
     let dataset = build_m2_dataset(
