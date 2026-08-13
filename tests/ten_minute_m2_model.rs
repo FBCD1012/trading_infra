@@ -31,7 +31,7 @@ fn preprocessing_is_fit_from_training_rows_and_prediction_is_deterministic() {
     let first = freeze_m2_model(
         M2Candidate::M2ZMomentum,
         "protocol-v1",
-        2_500,
+        500_000,
         &rows,
         vec![0.0, 1.0, 0.0],
         0.03,
@@ -40,7 +40,7 @@ fn preprocessing_is_fit_from_training_rows_and_prediction_is_deterministic() {
     let second = freeze_m2_model(
         M2Candidate::M2ZMomentum,
         "protocol-v1",
-        2_500,
+        500_000,
         &rows,
         vec![0.0, 1.0, 0.0],
         0.03,
@@ -62,7 +62,7 @@ fn preprocessing_is_fit_from_training_rows_and_prediction_is_deterministic() {
     assert_eq!(first.state, M2ModelState::CollectingOos);
 
     let prediction =
-        predict_m2_probability(&first, &row(3_000, M2Phase::M2, 3.0, 12.0)).expect("predict");
+        predict_m2_probability(&first, &row(600_000, M2Phase::M2, 3.0, 12.0)).expect("predict");
     assert!((prediction.up_probability - 0.731_058_578_630_004_9).abs() < 1e-12);
     assert!((prediction.down_probability - (1.0 - prediction.up_probability)).abs() < 1e-12);
     assert!(!prediction.actionable);
@@ -77,7 +77,7 @@ fn inference_rejects_incompatible_or_non_causal_inputs() {
     let model = freeze_m2_model(
         M2Candidate::M2ZOnly,
         "protocol-v1",
-        2_500,
+        500_000,
         &training,
         vec![0.0, 1.0],
         0.01,
@@ -86,19 +86,19 @@ fn inference_rejects_incompatible_or_non_causal_inputs() {
 
     let mut bad_schema = model.clone();
     bad_schema.schema_version = "unknown".to_string();
-    assert!(predict_m2_probability(&bad_schema, &row(3_000, M2Phase::M2, 0.0, 0.0)).is_err());
+    assert!(predict_m2_probability(&bad_schema, &row(600_000, M2Phase::M2, 0.0, 0.0)).is_err());
 
     let mut bad_features = model.clone();
     bad_features.feature_names = vec!["distance_to_strike_bps".to_string()];
-    assert!(predict_m2_probability(&bad_features, &row(3_000, M2Phase::M2, 0.0, 0.0)).is_err());
+    assert!(predict_m2_probability(&bad_features, &row(600_000, M2Phase::M2, 0.0, 0.0)).is_err());
 
-    assert!(predict_m2_probability(&model, &row(2_500, M2Phase::M2, 0.0, 0.0)).is_err());
+    assert!(predict_m2_probability(&model, &row(500_000, M2Phase::M2, 0.0, 0.0)).is_err());
 
-    let mut non_finite = row(3_000, M2Phase::M2, f64::NAN, 0.0);
+    let mut non_finite = row(600_000, M2Phase::M2, f64::NAN, 0.0);
     non_finite.z_remaining = f64::NAN;
     assert!(predict_m2_probability(&model, &non_finite).is_err());
 
-    assert!(predict_m2_probability(&model, &row(3_000, M2Phase::M3, 0.0, 0.0)).is_err());
+    assert!(predict_m2_probability(&model, &row(600_000, M2Phase::M3, 0.0, 0.0)).is_err());
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn freezing_rejects_wrong_feature_width_and_missing_momentum() {
         freeze_m2_model(
             M2Candidate::M2ZOnly,
             "protocol-v1",
-            2_500,
+            500_000,
             &rows,
             vec![0.0, 1.0, 2.0],
             0.01,
@@ -125,7 +125,7 @@ fn freezing_rejects_wrong_feature_width_and_missing_momentum() {
         freeze_m2_model(
             M2Candidate::M2ZMomentum,
             "protocol-v1",
-            2_500,
+            500_000,
             &missing,
             vec![0.0, 1.0, 1.0],
             0.01,

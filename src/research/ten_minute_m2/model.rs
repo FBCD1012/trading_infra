@@ -104,7 +104,7 @@ pub fn freeze_m2_model(
     );
     ensure!(
         training_rows.iter().all(|row| {
-            row.phase == candidate.phase() && row.observation_time_ms <= trained_through_ms
+            row.phase == candidate.phase() && row.target_settlement_ms <= trained_through_ms
         }),
         "M2 training rows do not match candidate phase or cutoff"
     );
@@ -246,7 +246,10 @@ pub fn validate_m2_model(model: &FrozenM2ProbabilityModel) -> anyhow::Result<()>
     Ok(())
 }
 
-fn feature_values(candidate: M2Candidate, row: &M2DatasetRow) -> anyhow::Result<Vec<f64>> {
+pub(super) fn feature_values(
+    candidate: M2Candidate,
+    row: &M2DatasetRow,
+) -> anyhow::Result<Vec<f64>> {
     let values = match candidate {
         M2Candidate::M2ZOnly => vec![row.z_remaining],
         M2Candidate::M2ZMomentum => vec![
