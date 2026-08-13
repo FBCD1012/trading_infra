@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use super::{
     ArchiveGenerationCommand, Cli, Command, CrowdEntryJointPathCommand, EntryModeArg,
     FusionDatasetArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand, RulesetCommand,
-    SloCommand, load_required_config, research_paths_refer_same_location,
+    SloCommand, TenMinuteM2Command, load_required_config, research_paths_refer_same_location,
     validate_liquidity_output_mode,
 };
 
@@ -694,6 +694,53 @@ fn ten_minute_pricing_report_accepts_validation_options() {
             && train_fraction == 0.7
             && output_json == PathBuf::from("artifacts/ten_minute_pricing.json.gz")
     ));
+}
+
+#[test]
+fn ten_minute_m2_accepts_independent_research_commands() {
+    let dataset = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m2",
+        "dataset",
+        "--markouts",
+        "markouts.csv",
+        "--microstructure",
+        "micro.csv",
+        "--output",
+        "dataset.json",
+    ])
+    .expect("parse M2 dataset command");
+    assert!(matches!(dataset.command, Command::TenMinuteM2 {
+        command: TenMinuteM2Command::Dataset { markouts, microstructure, output, .. }
+    } if markouts == PathBuf::from("markouts.csv")
+        && microstructure == PathBuf::from("micro.csv")
+        && output == PathBuf::from("dataset.json")));
+
+    let train = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m2",
+        "train",
+        "--dataset",
+        "dataset.json",
+        "--output-dir",
+        "artifacts/m2",
+    ])
+    .expect("parse M2 train command");
+    assert!(matches!(train.command, Command::TenMinuteM2 {
+        command: TenMinuteM2Command::Train { dataset, output_dir, .. }
+    } if dataset == PathBuf::from("dataset.json") && output_dir == PathBuf::from("artifacts/m2")));
+
+    let status = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m2",
+        "status",
+        "--output-dir",
+        "artifacts/m2",
+    ])
+    .expect("parse M2 status command");
+    assert!(matches!(status.command, Command::TenMinuteM2 {
+        command: TenMinuteM2Command::Status { output_dir }
+    } if output_dir == PathBuf::from("artifacts/m2")));
 }
 
 #[test]

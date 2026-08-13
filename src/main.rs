@@ -11,6 +11,7 @@ use tracing_subscriber::{EnvFilter, fmt::format::FmtSpan};
 use cli::{
     ArchiveGenerationCommand, Command, CrowdEntryJointPathCommand, EntryModeArg, FusionDatasetArg,
     GovernanceCommand, LiquidityOutputMode, ReplayCommand, RulesetCommand, SloCommand,
+    TenMinuteM2Command,
 };
 #[cfg(test)]
 use dispatch::{

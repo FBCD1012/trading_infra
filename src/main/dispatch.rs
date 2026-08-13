@@ -45,7 +45,7 @@ use trading_system::{
         ten_minute_candidates::{
             calibration::MarketSession, features as candidate_features, state as candidate_state,
         },
-        ten_minute_pricing, three_state_backtest,
+        ten_minute_m2, ten_minute_pricing, three_state_backtest,
     },
     risk_report, ruleset,
     settlement::{
@@ -556,6 +556,121 @@ fn parse_horizons(raw: &str) -> anyhow::Result<Vec<u64>> {
     Ok(horizons)
 }
 
+fn dispatch_ten_minute_m2(command: TenMinuteM2Command) -> anyhow::Result<()> {
+    match command {
+        TenMinuteM2Command::Dataset {
+            markouts,
+            microstructure,
+            output,
+            max_snapshot_age_ms,
+        } => {
+            anyhow::ensure!(
+                output != markouts && output != microstructure,
+                "M2 output path must differ from every input path"
+            );
+            let dataset = ten_minute_m2::build_m2_dataset(
+                &markouts,
+                &microstructure,
+                &ten_minute_m2::M2DatasetConfig {
+                    max_snapshot_age_ms,
+                    ..ten_minute_m2::M2DatasetConfig::default()
+                },
+            )?;
+            ten_minute_m2::persist_m2_dataset_atomic(&output, &dataset)?;
+            println!("M2 数据集 · 历史发现回放 · 不可执行");
+            println!(
+                "事件={} · 有效事件={} · 行={} · 重复={}",
+                dataset.manifest.independent_events,
+                dataset.manifest.scored_events,
+                dataset.rows.len(),
+                dataset.manifest.duplicate_markout_rows
+            );
+            println!("输出 {}", output.display());
+        }
+        TenMinuteM2Command::Train {
+            dataset,
+            output_dir,
+            min_events,
+            seed,
+        } => {
+            anyhow::ensure!(
+                dataset != output_dir,
+                "M2 dataset and output directory must differ"
+            );
+            let dataset_value = ten_minute_m2::load_m2_dataset(&dataset)?;
+            let config = ten_minute_m2::M2TrainingConfig {
+                min_events,
+                seed,
+                ..ten_minute_m2::M2TrainingConfig::default()
+            };
+            let protocol_hash = format!(
+                "{}:{}:{}",
+                dataset_value.manifest.schema_version,
+                dataset_value.manifest.markout_source.sha256,
+                dataset_value.manifest.microstructure_source.sha256
+            );
+            let mut reports = Vec::new();
+            for candidate in ten_minute_m2::M2Candidate::ALL {
+                let output = ten_minute_m2::train_m2_candidate(
+                    &dataset_value.rows,
+                    candidate,
+                    &protocol_hash,
+                    &config,
+                )?;
+                let model_path = output_dir.join(format!("{}.json", candidate.name()));
+                ten_minute_m2::persist_m2_model_atomic(&model_path, &output.model)?;
+                reports.push(output.report);
+            }
+            let report_path = output_dir.join("training_report.json");
+            ten_minute_m2::persist_m2_report_atomic(&report_path, &reports)?;
+            println!("M2 模型训练 · 历史发现回放 · 不可执行");
+            for report in &reports {
+                println!(
+                    "{} · WF事件={} · Brier={:.6} · LogLoss={:.6} · AUC={:.6} · 状态={:?}",
+                    report.candidate.name(),
+                    report.walk_forward_metrics.events,
+                    report.walk_forward_metrics.brier,
+                    report.walk_forward_metrics.log_loss,
+                    report.walk_forward_metrics.auc,
+                    report.state
+                );
+            }
+            println!("报告 {}", report_path.display());
+        }
+        TenMinuteM2Command::Validate { model } => {
+            let model_value = ten_minute_m2::load_m2_model(&model)?;
+            println!("M2 模型验证 · 不可执行");
+            println!(
+                "候选={} · 训练事件={} · 截止={} · 状态={:?}",
+                model_value.candidate.name(),
+                model_value.training_summary.independent_events,
+                model_value.trained_through_ms,
+                model_value.state
+            );
+            println!("阻断={}", model_value.blockers.join(","));
+        }
+        TenMinuteM2Command::Status { output_dir } => {
+            let report_path = output_dir.join("training_report.json");
+            let bytes = fs::read(&report_path)
+                .with_context(|| format!("failed to read {}", report_path.display()))?;
+            let reports: Vec<ten_minute_m2::M2CandidateTrainingReport> =
+                serde_json::from_slice(&bytes).context("invalid M2 training report")?;
+            println!("M2 研究状态 · 历史发现回放 · 正式OOS=0 · 不可执行");
+            for report in reports {
+                println!(
+                    "{} · 样本={} · Brier={:.6} · AUC={:.6} · 阻断={}",
+                    report.candidate.name(),
+                    report.walk_forward_metrics.events,
+                    report.walk_forward_metrics.brier,
+                    report.walk_forward_metrics.auc,
+                    report.blockers.join(",")
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
     match command {
         Command::CrowdEntryForecast {
@@ -566,6 +681,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             let config = load_required_config(&config)?;
             crowd_entry::run(config, liquidity_url, output_dir).await?;
         }
+        Command::TenMinuteM2 { command } => dispatch_ten_minute_m2(command)?,
         Command::CrowdEntryJointPath { command } => match command {
             CrowdEntryJointPathCommand::Build {
                 states,
