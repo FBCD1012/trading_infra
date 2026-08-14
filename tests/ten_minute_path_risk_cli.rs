@@ -161,6 +161,51 @@ fn standalone_l2_sweep_writes_compact_direction_neutral_comparison() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn standalone_structural_sweep_trains_three_compact_pure_path_candidates() {
+    let root = temp_root();
+    fs::create_dir_all(&root).unwrap();
+    let (markouts, microstructure) = write_sweep_fixture(&root, 40);
+    let output_dir = root.join("structural");
+
+    let output = command()
+        .args([
+            "ten-minute-path-risk",
+            "structural-sweep",
+            "--markouts",
+            path(&markouts),
+            "--microstructure",
+            path(&microstructure),
+            "--output-dir",
+            path(&output_dir),
+            "--min-training-windows",
+            "16",
+            "--optimization-iterations",
+            "20",
+        ])
+        .output()
+        .expect("run PathRisk structural sweep");
+    let text = combined(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("Path-Stable"), "{text}");
+    assert!(text.contains("Path-Shape"), "{text}");
+    assert!(text.contains("Path-Pooled"), "{text}");
+    assert!(text.contains("纯路径"), "{text}");
+    assert!(text.contains("120秒"), "{text}");
+    assert!(text.contains("180秒"), "{text}");
+    assert!(text.contains("RESEARCH ONLY"), "{text}");
+    assert!(!text.contains("首次路径LogLoss"), "{text}");
+    assert!(!text.contains("P(UP)"), "{text}");
+    assert!(!text.contains("P(DOWN)"), "{text}");
+    assert!(!text.contains("多数"), "{text}");
+    assert!(
+        output_dir.join("structural_sweep_report_v1.json").is_file(),
+        "{text}"
+    );
+
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn write_sweep_fixture(root: &Path, windows: usize) -> (PathBuf, PathBuf) {
     let markouts = root.join("sweep_markouts.csv");
     let microstructure = root.join("sweep_microstructure.csv");

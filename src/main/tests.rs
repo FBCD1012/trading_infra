@@ -929,6 +929,34 @@ fn ten_minute_path_risk_l2_sweep_accepts_fixed_penalties() {
 }
 
 #[test]
+fn parses_ten_minute_path_risk_structural_sweep() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-path-risk",
+        "structural-sweep",
+        "--output-dir",
+        "artifacts/path-risk-structural",
+    ])
+    .expect("parse PathRisk structural sweep");
+
+    assert!(matches!(cli.command, Command::TenMinutePathRisk {
+        command: TenMinutePathRiskCommand::StructuralSweep {
+            output_dir,
+            min_training_windows: 220,
+            requested_folds: 3,
+            optimization_iterations: 1_200,
+            l2,
+            min_aggregate_improvement,
+            max_coverage_error,
+            ..
+        }
+    } if output_dir == PathBuf::from("artifacts/path-risk-structural")
+        && l2 == 0.1
+        && min_aggregate_improvement == 0.01
+        && max_coverage_error == 0.08));
+}
+
+#[test]
 fn ten_minute_m0_train_accepts_reproducible_artifact_overrides() {
     let cli = Cli::try_parse_from([
         "trading_system",

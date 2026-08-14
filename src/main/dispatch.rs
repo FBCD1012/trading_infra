@@ -886,6 +886,57 @@ fn dispatch_ten_minute_path_risk(command: TenMinutePathRiskCommand) -> anyhow::R
             print_path_risk_l2_sweep(&output);
             println!("扫描目录 {}", output_dir.display());
         }
+        TenMinutePathRiskCommand::StructuralSweep {
+            markouts,
+            microstructure,
+            output_dir,
+            min_training_windows,
+            requested_folds,
+            optimization_iterations,
+            l2,
+            min_aggregate_improvement,
+            max_coverage_error,
+            max_path_gap_ms,
+            max_snapshot_age_ms,
+        } => {
+            anyhow::ensure!(markouts.is_file(), "PathRisk markout source is missing");
+            anyhow::ensure!(
+                microstructure.is_file(),
+                "PathRisk microstructure source is missing"
+            );
+            anyhow::ensure!(
+                output_dir != markouts && output_dir != microstructure,
+                "PathRisk structural output directory must differ from every input path"
+            );
+            let dataset = ten_minute_path_risk::build_path_risk_dataset(
+                &markouts,
+                &microstructure,
+                &ten_minute_path_risk::PathRiskDatasetConfig {
+                    max_path_gap_ms,
+                    max_snapshot_age_ms,
+                    ..ten_minute_path_risk::PathRiskDatasetConfig::default()
+                },
+            )?;
+            let output = ten_minute_path_risk::train_path_risk_structural_sweep(
+                &dataset,
+                &ten_minute_path_risk::PathRiskStructuralTrainingConfig {
+                    min_training_windows,
+                    requested_folds,
+                    optimization_iterations,
+                    l2,
+                    min_aggregate_improvement,
+                    max_coverage_error,
+                    ..ten_minute_path_risk::PathRiskStructuralTrainingConfig::default()
+                },
+            )?;
+            ten_minute_path_risk::persist_path_risk_structural_sweep_atomic(
+                &output_dir,
+                &dataset.manifest,
+                &output,
+            )?;
+            print_path_risk_structural_sweep(&output);
+            println!("训练目录 {}", output_dir.display());
+        }
         TenMinutePathRiskCommand::Status { artifact } => {
             let output = ten_minute_path_risk::load_path_risk_artifact(&artifact)?;
             print_path_risk_training_status(&output);
@@ -993,6 +1044,72 @@ fn print_path_risk_l2_sweep(output: &ten_minute_path_risk::PathRiskL2SweepOutput
             "候选差异 L2={left:.3}↔{right:.3} · {phase} · 平均绝对分位差={:.6}bps · n={}",
             comparison.mean_absolute_excursion_quantile_difference_bps, comparison.holdout_rows,
         );
+    }
+}
+
+fn print_path_risk_structural_sweep(output: &ten_minute_path_risk::PathRiskStructuralSweepOutput) {
+    println!(
+        "[PathRisk 结构训练] 固定十分钟剩余路径 · 纯路径 · RESEARCH ONLY · NO TRADE · actionable=false"
+    );
+    println!(
+        "sweep={} · 截止={} · L2={:.3} · 折叠={} · 候选={}",
+        output.sweep_id,
+        output.dataset_cutoff_ms,
+        output.l2,
+        output.requested_folds,
+        output.candidates.len()
+    );
+    for candidate in &output.candidates {
+        let label = match candidate.kind {
+            ten_minute_path_risk::PathRiskVariantKind::Stable => "Path-Stable",
+            ten_minute_path_risk::PathRiskVariantKind::Shape => "Path-Shape",
+            ten_minute_path_risk::PathRiskVariantKind::Pooled => "Path-Pooled",
+        };
+        let improving_folds = candidate
+            .fold_reports
+            .iter()
+            .filter(|fold| fold.improves_over_baseline)
+            .count();
+        println!(
+            "[{label}] 状态={:?} · 改善折叠={improving_folds}/{} · 阻断={}",
+            candidate.model.state,
+            candidate.fold_reports.len(),
+            if candidate.blockers.is_empty() {
+                "none".to_string()
+            } else {
+                candidate.blockers.join(",")
+            }
+        );
+        for phase in ten_minute_path_risk::PathRiskPhase::ALL {
+            let reports = candidate
+                .fold_reports
+                .iter()
+                .flat_map(|fold| &fold.phase_reports)
+                .filter(|report| report.phase == phase)
+                .collect::<Vec<_>>();
+            let count = reports.len() as f64;
+            let mean = |value: fn(&ten_minute_path_risk::PathRiskStructuralPhaseReport) -> f64| {
+                reports.iter().map(|report| value(report)).sum::<f64>() / count
+            };
+            let loss = mean(|report| report.holdout_pinball_loss);
+            let baseline = mean(|report| report.baseline_pinball_loss);
+            let improvement = if baseline > 0.0 {
+                (baseline - loss) / baseline * 100.0
+            } else {
+                0.0
+            };
+            let phase_label = match phase {
+                ten_minute_path_risk::PathRiskPhase::Seconds120 => "120秒",
+                ten_minute_path_risk::PathRiskPhase::Seconds180 => "180秒",
+            };
+            println!(
+                "  {phase_label} · Pinball={loss:.6} · 基线={baseline:.6} · 改善={improvement:+.3}% · 覆盖={:.1}%/{:.1}%/{:.1}% · 覆盖误差={:.2}%",
+                mean(|report| report.p50_coverage) * 100.0,
+                mean(|report| report.p80_coverage) * 100.0,
+                mean(|report| report.p95_coverage) * 100.0,
+                mean(|report| report.coverage_error) * 100.0,
+            );
+        }
     }
 }
 
