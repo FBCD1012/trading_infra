@@ -10,6 +10,10 @@ BIND_ADDR="${BIND_ADDR:-127.0.0.1:8787}"
 DISPLAY_INTERVAL_SEC="${DISPLAY_INTERVAL_SEC:-5}"
 DISPLAY_HEARTBEAT_SEC="${DISPLAY_HEARTBEAT_SEC:-30}"
 RESEARCH_LOG="${RESEARCH_LOG:-logs/all_strategy_research_runtime.log}"
+M2_OUTPUT_DIR="${M2_OUTPUT_DIR:-logs/ten_minute_m2_future_oos_v2}"
+M2_LIVE_STATE_PATH="${M2_LIVE_STATE_PATH:-${M2_OUTPUT_DIR}/m2_live_shadow_state_v1.json}"
+M2_REPORT_PATH="${M2_REPORT_PATH:-${M2_OUTPUT_DIR}/m2_future_oos_report_v2.json}"
+M2_DASHBOARD_RENDERER="${M2_DASHBOARD_RENDERER:-scripts/lib/ten_minute_m2_dashboard.py}"
 RESEARCH_PID=""
 LAST_DISPLAY_SIGNATURE=""
 LAST_DISPLAY_KEY=""
@@ -28,7 +32,8 @@ Options:
   -h, --help          Show this help
 
 The old Alpha, order-book, Polymarket, discovery and frozen-validation
-pipelines run in the background. This terminal displays only 10-minute pricing.
+pipelines run in the background. This terminal displays 10-minute pricing and
+the three-model real-time research lifecycle (RESEARCH ONLY / NO TRADE).
 All background output is written to logs/all_strategy_research_runtime.log.
 USAGE
 }
@@ -81,6 +86,10 @@ if [[ ! "$VALIDATION_TARGET" =~ ^[1-9][0-9]*$ ]]; then
   echo "Invalid ten-minute validation target: $VALIDATION_TARGET" >&2
   exit 2
 fi
+if [[ ! -f "$M2_DASHBOARD_RENDERER" ]]; then
+  echo "Missing M2/M3 dashboard renderer: $M2_DASHBOARD_RENDERER" >&2
+  exit 1
+fi
 
 is_running() {
   [[ -n "$1" ]] && kill -0 "$1" 2>/dev/null
@@ -99,11 +108,15 @@ cleanup() {
 trap cleanup EXIT INT TERM
 mkdir -p "$(dirname "$RESEARCH_LOG")"
 
-ui_session_header "TEN-MINUTE PRICING" "独立模型显示 | 旧策略管道后台运行"
+ui_session_header "TEN-MINUTE PRICING + M2/M3" "三模型实时研究看板 | RESEARCH ONLY | NO TRADE"
 ui_panel "10M MODEL" research \
   "Source     $(ui_repo_path "$SAMPLE_PATH")" \
   "Markouts   $(ui_repo_path "$MARKOUT_PATH")" \
   "Model      $(ui_repo_path "$MODEL_PATH")"
+ui_panel "3-MODEL SHADOW" research \
+  "Models     M2-Z | M2-Z+60s动量 | M3结算距离" \
+  "Lifecycle  窗口开始 → 预测出数 → 固定边界结算" \
+  "State      $(ui_repo_path "$M2_LIVE_STATE_PATH")"
 ui_panel "BACKGROUND" live \
   "Alpha      Live/Paper/Research all evaluated" \
   "Order book 盘口采集、Discovery、Frozen、Poly 继续运行" \
@@ -115,11 +128,13 @@ VERBOSE=0 CONFIG_PATH="$CONFIG_PATH" BIND_ADDR="$BIND_ADDR" \
 RESEARCH_PID=$!
 
 ui_status ready "后台旧策略管道已启动 | pid=${RESEARCH_PID}"
-ui_status info "当前终端只显示 10 分钟定价 | Ctrl-C 停止全部管道"
+ui_status info "当前终端显示 10 分钟定价 + 三模型实时研究看板 | Ctrl-C 停止全部管道"
 
 file_signature() {
   local path
-  for path in "$SAMPLE_PATH" "$MARKOUT_PATH" "$MODEL_PATH" "$STATE_PATH"; do
+  for path in \
+    "$SAMPLE_PATH" "$MARKOUT_PATH" "$MODEL_PATH" "$STATE_PATH" \
+    "$M2_LIVE_STATE_PATH" "$M2_REPORT_PATH"; do
     if [[ -f "$path" ]]; then
       stat -f '%m:%z' "$path" 2>/dev/null || printf '0:0\n'
     else
@@ -335,7 +350,15 @@ if phase_parts:
 print(f"[后台] Alpha/盘口/Poly/Discovery=运行中 | 日志={research_log}")
 PY
 )"
+    shadow_output=""
+    if ! shadow_output="$(python3 "$M2_DASHBOARD_RENDERER" \
+      --state "$M2_LIVE_STATE_PATH" \
+      --report "$M2_REPORT_PATH" 2>&1)"; then
+      shadow_output="[三模型] 看板渲染失败 · RESEARCH ONLY · NO TRADE"
+    fi
+    display_output="${display_output}"$'\n'"${shadow_output}"
     current_display_key="$(printf '%s\n' "$display_output" | sed -n '1s/^__DISPLAY_KEY__//p')"
+    current_display_key="${current_display_key}|${display_signature}"
     current_markout_key="$(printf '%s\n' "$display_output" | sed -n '2s/^__MARKOUT_KEY__//p')"
     if [[ -n "$current_display_key" && "$current_display_key" != "$LAST_DISPLAY_KEY" ]]; then
       printf '%s\n' "$display_output" | sed '1,2d'

@@ -1249,6 +1249,37 @@ fn ten_minute_display_reads_validation_target_from_config() {
 }
 
 #[test]
+fn ten_minute_display_renders_three_model_start_and_settlement_lifecycle() {
+    let script = fs::read_to_string("scripts/start_ten_minute_pricing_display.sh")
+        .expect("ten-minute display script should exist");
+    for required in [
+        "M2_OUTPUT_DIR",
+        "m2_live_shadow_state_v1.json",
+        "m2_future_oos_report_v2.json",
+        "scripts/lib/ten_minute_m2_dashboard.py",
+        "M2_LIVE_STATE_PATH",
+        "M2_REPORT_PATH",
+        "M2_DASHBOARD_RENDERER",
+        "三模型实时研究看板",
+        "RESEARCH ONLY",
+        "python3 \"$M2_DASHBOARD_RENDERER\"",
+        "display_signature",
+    ] {
+        assert!(script.contains(required), "missing display contract: {required}");
+    }
+    assert!(!script.contains(".worktrees"));
+    let signature = script
+        .split("file_signature()")
+        .nth(1)
+        .expect("file signature helper")
+        .split("while is_running")
+        .next()
+        .expect("file signature body");
+    assert!(signature.contains("$M2_LIVE_STATE_PATH"));
+    assert!(signature.contains("$M2_REPORT_PATH"));
+}
+
+#[test]
 fn microstructure_edge_watcher_emits_realized_and_asof_reversal_reports() {
     let script =
         fs::read_to_string("scripts/watch_microstructure_edge.sh").expect("watcher script");
