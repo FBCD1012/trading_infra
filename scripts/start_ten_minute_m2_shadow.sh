@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT_DIR/scripts/lib/single_instance.sh"
 BINARY="${TRADING_SYSTEM_BIN_PATH:-${M2_SHADOW_BINARY:-$ROOT_DIR/target/release/trading_system}}"
 SAMPLES="${M2_SAMPLES_PATH:-$ROOT_DIR/logs/ten_minute_pricing_samples_v4.csv}"
 OUTPUT_DIR="${M2_OUTPUT_DIR:-$ROOT_DIR/logs/ten_minute_m2_future_oos_v2}"
@@ -9,6 +10,7 @@ INTERVAL_SEC="${M2_SHADOW_INTERVAL_SEC:-5}"
 ONCE="0"
 STOP_REQUESTED="0"
 CHILD_PID=""
+RUNTIME_LOCK_ACQUIRED="0"
 
 usage() {
   printf '%s\n' \
@@ -79,10 +81,34 @@ if [[ ! "$INTERVAL_SEC" =~ ^[1-9][0-9]*$ ]]; then
   exit 2
 fi
 
+RUNTIME_LOCK_DIR="${M2_SHADOW_RUNTIME_LOCK_DIR:-$OUTPUT_DIR/m2_shadow_runtime_v1.lock}"
+mkdir -p "$(dirname "$RUNTIME_LOCK_DIR")"
+lock_status=0
+acquire_single_instance_lock \
+  "$RUNTIME_LOCK_DIR" \
+  "scripts/start_ten_minute_m2_shadow.sh" || lock_status=$?
+if [[ "$lock_status" == "2" ]]; then
+  printf 'M2 live shadow launcher already has a live owner: %s\n' "$RUNTIME_LOCK_DIR" >&2
+  exit 78
+fi
+if [[ "$lock_status" != "0" ]]; then
+  printf 'M2 live shadow launcher lock could not be acquired: %s (status=%s)\n' \
+    "$RUNTIME_LOCK_DIR" "$lock_status" >&2
+  exit 1
+fi
+RUNTIME_LOCK_ACQUIRED="1"
+
 request_stop() {
   STOP_REQUESTED="1"
   if [[ -n "$CHILD_PID" ]] && kill -0 "$CHILD_PID" 2>/dev/null; then
     kill "$CHILD_PID" 2>/dev/null || true
+  fi
+}
+
+release_runtime_lock() {
+  if [[ "$RUNTIME_LOCK_ACQUIRED" == "1" ]]; then
+    release_single_instance_lock "$RUNTIME_LOCK_DIR"
+    RUNTIME_LOCK_ACQUIRED="0"
   fi
 }
 
@@ -101,6 +127,7 @@ run_child() {
   return "$child_status"
 }
 
+trap release_runtime_lock EXIT
 trap request_stop INT TERM
 
 while [[ "$STOP_REQUESTED" == "0" ]]; do
