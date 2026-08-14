@@ -15,6 +15,38 @@ def load_module():
 
 
 class TenMinuteM2DashboardTests(unittest.TestCase):
+    def test_compact_status_keeps_only_window_health_and_safety(self):
+        dashboard = load_module()
+
+        rendered = dashboard.render_compact_status(live_state(settled=False), 1_160_000)
+
+        self.assertIn("[窗口] 08:16:40→08:26:40 | 结算倒计时=07:20", rendered)
+        self.assertIn(
+            "[状态] live_shadow=RUNNING | RESEARCH ONLY | NO TRADE",
+            rendered,
+        )
+        self.assertEqual(len(rendered.splitlines()), 2)
+        for verbose_field in ("OOS", "snapshot_age", "LogLoss", "研究EV"):
+            self.assertNotIn(verbose_field, rendered)
+
+    def test_prediction_summary_counts_only_frozen_directional_votes(self):
+        dashboard = load_module()
+        candidates = live_state(settled=False)["events"][0]["candidates"]
+
+        summary = dashboard.format_prediction_summary(candidates)
+
+        self.assertEqual(
+            summary.parts,
+            ("M2-Z=UP 62.1%", "M2+动量=UP 58.0%", "M3=WAIT"),
+        )
+        self.assertEqual(summary.majority, "UP 2:0")
+
+        momentum = candidates["m2_z_momentum.v2"]["prediction"]
+        momentum["up_probability"] = 0.42
+        momentum["down_probability"] = 0.58
+        tied = dashboard.format_prediction_summary(candidates)
+        self.assertEqual(tied.majority, "分歧 1:1")
+
     def test_partial_prediction_shows_start_output_time_and_m3_countdown(self):
         dashboard = load_module()
         rendered = dashboard.render_dashboard(live_state(settled=False), report(), 1_160_000)

@@ -8,6 +8,7 @@ import json
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 
 CHINA_TZ = timezone(timedelta(hours=8))
@@ -21,6 +22,16 @@ SHORT_LABELS = {
     "m2_z_momentum.v2": "M2-Z+动量",
     "m3_distance_shadow.v2": "M3距离",
 }
+EVENT_LABELS = {
+    "m2_z_only.v2": "M2-Z",
+    "m2_z_momentum.v2": "M2+动量",
+    "m3_distance_shadow.v2": "M3",
+}
+
+
+class PredictionSummary(NamedTuple):
+    parts: tuple[str, ...]
+    majority: str
 
 
 def read_json(path: Path) -> dict:
@@ -57,6 +68,65 @@ def research_lean(probability) -> str:
     if abs(probability - 0.5) < 1e-12:
         return "NEUTRAL"
     return "UP" if probability > 0.5 else "DOWN"
+
+
+def format_prediction_summary(candidates: dict) -> PredictionSummary:
+    parts = []
+    up_votes = 0
+    down_votes = 0
+    for model_key, _ in MODEL_ORDER:
+        candidate = candidates.get(model_key) or {}
+        prediction = candidate.get("prediction") or {}
+        label = EVENT_LABELS[model_key]
+        if prediction:
+            up_probability = float(prediction.get("up_probability", 0.5))
+            if abs(up_probability - 0.5) < 1e-12:
+                parts.append(f"{label}=中性 50.0%")
+            elif up_probability > 0.5:
+                up_votes += 1
+                parts.append(f"{label}=UP {up_probability * 100.0:.1f}%")
+            else:
+                down_votes += 1
+                parts.append(f"{label}=DOWN {(1.0 - up_probability) * 100.0:.1f}%")
+            continue
+        lifecycle = str(candidate.get("lifecycle", "waiting_for_observation"))
+        if lifecycle in {"waiting_for_window", "waiting_for_observation"}:
+            parts.append(f"{label}=WAIT")
+        else:
+            reason = candidate.get("reason") or "unknown"
+            parts.append(f"{label}=不可评估({reason})")
+    if up_votes == 0 and down_votes == 0:
+        majority = "无结论"
+    elif up_votes == down_votes:
+        majority = f"分歧 {up_votes}:{down_votes}"
+    elif up_votes > down_votes:
+        majority = f"UP {up_votes}:{down_votes}"
+    else:
+        majority = f"DOWN {down_votes}:{up_votes}"
+    return PredictionSummary(tuple(parts), majority)
+
+
+def render_compact_status(state: dict, now_ms: int | None = None) -> str:
+    now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    events = state.get("events") if isinstance(state, dict) else None
+    if events:
+        event = max(events, key=lambda value: int(value.get("window_start_ms", 0)))
+        remaining_ms = int(event.get("target_settlement_ms", now_ms)) - now_ms
+        window_line = (
+            f"[窗口] {format_local_time(event.get('window_start_ms'))}→"
+            f"{format_local_time(event.get('target_settlement_ms'))} | "
+            f"结算倒计时={format_countdown(remaining_ms)}"
+        )
+    else:
+        window_line = "[窗口] 等待后台首次出数"
+    updated_at_ms = int((state or {}).get("updated_at_ms", 0) or 0)
+    live_status = "RUNNING" if updated_at_ms and now_ms - updated_at_ms <= 15_000 else "STALE"
+    return "\n".join(
+        [
+            window_line,
+            f"[状态] live_shadow={live_status} | RESEARCH ONLY | NO TRADE",
+        ]
+    )
 
 
 def format_model_row(model_key: str, label: str, candidate: dict, now_ms: int) -> str:
