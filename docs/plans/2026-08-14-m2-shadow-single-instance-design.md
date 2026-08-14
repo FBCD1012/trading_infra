@@ -54,4 +54,3 @@ the lock. Signal cleanup first stops the active child and then releases the lock
   the all-strategy shadow child once under the new lock, and verifies one remaining
   owner, healthy feeds, advancing output, and no new collision or missing-binary
   log lines.
-

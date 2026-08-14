@@ -131,4 +131,3 @@ under the lifetime lock.
 Confirm exactly one launcher owner, matching runtime lock PID, healthy liquidity
 feeds, advancing state timestamps, and no new lock-collision or missing-binary
 messages during a bounded observation window.
-
