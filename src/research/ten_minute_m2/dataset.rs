@@ -39,14 +39,14 @@ pub enum M2Phase {
 }
 
 impl M2Phase {
-    fn elapsed_ms(self) -> i64 {
+    pub fn elapsed_ms(self) -> i64 {
         match self {
             Self::M2 => 120_000,
             Self::M3 => 180_000,
         }
     }
 
-    fn remaining_secs(self) -> u32 {
+    pub fn remaining_secs(self) -> u32 {
         match self {
             Self::M2 => 480,
             Self::M3 => 420,

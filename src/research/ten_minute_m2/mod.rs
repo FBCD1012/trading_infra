@@ -1,6 +1,7 @@
 mod artifact;
 mod dataset;
 mod future_oos;
+mod live_shadow;
 mod metrics;
 mod model;
 mod training;
@@ -21,6 +22,10 @@ pub use future_oos::{
     build_m2_future_report, initialize_m2_future_oos, load_m2_future_report, load_m2_future_state,
     m2_future_release_blockers, score_m2_future_rows, update_m2_future_oos,
     update_m2_future_oos_with_dataset,
+};
+pub use live_shadow::{
+    M2LiveAnchor, M2LiveCandidateState, M2LiveEvent, M2LiveLifecycle, M2LivePrediction,
+    M2LiveSnapshot, initialize_m2_live_event, update_m2_live_event,
 };
 pub use metrics::{M2ProbabilityMetrics, m2_probability_metrics};
 pub use model::{
