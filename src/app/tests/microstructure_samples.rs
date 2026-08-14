@@ -105,8 +105,8 @@ fn microstructure_collector_covers_m2_m3_boundaries_without_post_boundary_rows()
     let mut snapshot = high_confidence_liquidity_snapshot_with_entry_at(64_000.0);
 
     for ts_ms in [
-        117_500, 118_000, 118_400, 118_500, 119_000, 119_999, 120_000, 177_500, 178_000,
-        178_500, 179_000, 179_500, 180_000,
+        117_500, 118_000, 118_400, 118_500, 119_000, 119_999, 120_000, 177_500, 178_000, 178_500,
+        179_000, 179_500, 180_000,
     ] {
         snapshot.generated_at = Utc.timestamp_millis_opt(ts_ms).single().unwrap();
         collector.observe_snapshot(&snapshot);

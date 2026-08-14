@@ -106,13 +106,8 @@ fn live_event_uses_latest_qualifying_causal_snapshot_within_gate() {
     let mut newer_degraded = snapshot("newer-degraded", 1_119_900, 100.3, Some(3.0));
     newer_degraded.execution_grade = false;
 
-    update_m2_live_event(
-        &mut event,
-        1_120_500,
-        &[good, newer_degraded],
-        &models,
-    )
-    .expect("score from qualifying causal snapshot");
+    update_m2_live_event(&mut event, 1_120_500, &[good, newer_degraded], &models)
+        .expect("score from qualifying causal snapshot");
 
     for candidate in ["m2_z_only.v2", "m2_z_momentum.v2"] {
         let prediction = event.candidates[candidate]
@@ -177,9 +172,7 @@ fn settlement_preserves_original_missing_prediction_reason() {
         );
     }
     assert_eq!(
-        event.candidates["m3_distance_shadow.v2"]
-            .reason
-            .as_deref(),
+        event.candidates["m3_distance_shadow.v2"].reason.as_deref(),
         Some("missing_prediction")
     );
     fs::remove_dir_all(root).expect("remove fixture root");
