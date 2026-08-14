@@ -81,14 +81,16 @@ def format_model_row(model_key: str, label: str, candidate: dict, now_ms: int) -
     return f"[{label}] NOT EVALUABLE · 原因={reason}"
 
 
-def format_settlement(event: dict) -> list[str]:
+def format_settlement(
+    event: dict, settlement_label: str = "结算", result_label: str = "结果"
+) -> list[str]:
     settlement = event.get("settlement") or {}
     if not settlement:
-        return ["[结算] 等待固定边界结果"]
+        return [f"[{settlement_label}] 等待固定边界结果"]
     change_usdt = float(settlement.get("price_change_usdt", 0.0))
     change_bps = float(settlement.get("price_change_bps", 0.0))
     lines = [
-        "[结算] "
+        f"[{settlement_label}] "
         f"开盘={float(settlement.get('strike_price', event.get('strike_price', 0.0))):.4f} · "
         f"结算={float(settlement.get('settlement_price', 0.0)):.4f} · "
         f"变化={change_usdt:+.4f}/{change_bps:+.2f}bps · "
@@ -105,7 +107,7 @@ def format_settlement(event: dict) -> list[str]:
         brier = candidate.get("brier")
         brier_text = f"{float(brier):.6f}" if brier is not None else "--"
         results.append(f"{SHORT_LABELS[model_key]}={result}/Brier={brier_text}")
-    lines.append("[结果] " + " · ".join(results))
+    lines.append(f"[{result_label}] " + " · ".join(results))
     return lines
 
 
@@ -152,6 +154,15 @@ def render_dashboard(state: dict, report: dict, now_ms: int | None = None) -> st
     for model_key, label in MODEL_ORDER:
         lines.append(format_model_row(model_key, label, candidates.get(model_key) or {}, now_ms))
     lines.extend(format_settlement(event))
+    if not event.get("settlement"):
+        settled_events = [
+            value for value in events if value is not event and value.get("settlement")
+        ]
+        if settled_events:
+            last_settled = max(
+                settled_events, key=lambda value: int(value.get("window_start_ms", 0))
+            )
+            lines.extend(format_settlement(last_settled, "上次结算", "上次结果"))
     lines.extend(format_oos_metrics(report if isinstance(report, dict) else {}))
     updated_at_ms = int(state.get("updated_at_ms", 0) or 0)
     report_at_ms = int((report or {}).get("generated_at_ms", 0) or 0)

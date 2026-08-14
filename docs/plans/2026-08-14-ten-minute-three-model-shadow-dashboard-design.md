@@ -179,3 +179,7 @@ relevant test suite, and a one-click smoke run of the integrated terminal.
   prediction output times, snapshot ages, cumulative OOS metrics, and an
   explicit fixed-boundary settlement wait state. Every surface retained
   `RESEARCH ONLY`, `NO TRADE`, and `actionable=false`.
+- After the first live boundary settled, the production state retained both the
+  new waiting window and the prior terminal window. A regression test and live
+  render verified that the dashboard keeps the prior settlement price, outcome,
+  lag, per-model HIT/MISS, and Brier visible alongside the new countdown.

@@ -60,6 +60,31 @@ class TenMinuteM2DashboardTests(unittest.TestCase):
         )
         self.assertIn("[安全] 研究观察 · 禁止交易 · actionable=false", rendered)
 
+    def test_new_waiting_window_keeps_previous_settlement_and_results_visible(self):
+        dashboard = load_module()
+        state = live_state(settled=True)
+        next_event = live_state(settled=False)["events"][0]
+        next_event["event_cluster_id"] = "next-live-event"
+        next_event["window_start_ms"] = 1_600_000
+        next_event["target_settlement_ms"] = 2_200_000
+        next_event["settlement"] = None
+        state["events"].append(next_event)
+
+        rendered = dashboard.render_dashboard(state, report(), 1_700_000)
+
+        self.assertIn("[窗口] ID=next-live-event", rendered)
+        self.assertIn("[结算] 等待固定边界结果", rendered)
+        self.assertIn(
+            "[上次结算] 开盘=100.0000 · 结算=101.0000 · 变化=+1.0000/+100.00bps · "
+            "实际=UP · 时间=08:26:41.289 · lag=1289ms · source=AggTradeLast",
+            rendered,
+        )
+        self.assertIn(
+            "[上次结果] M2-Z=HIT/Brier=0.143641 · M2-Z+动量=MISS/Brier=0.336400 · "
+            "M3距离=HIT/Brier=0.090000",
+            rendered,
+        )
+
     def test_missing_or_stale_state_is_explicit(self):
         dashboard = load_module()
         self.assertIn(
