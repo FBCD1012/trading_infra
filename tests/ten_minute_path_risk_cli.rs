@@ -6,10 +6,11 @@ use std::{
 };
 
 use trading_system::research::ten_minute_path_risk::{
-    FrozenPathRiskModel, LinearPathHead, PathQuantileModel, PathRiskCoverage,
-    PathRiskFirstSideModel, PathRiskModelState, PathRiskPhase, PathRiskPhaseModel,
-    PathRiskPhaseTrainingReport, PathRiskTrainingOutput, PathRiskTrainingReport,
-    PathTouchCurveModel, persist_path_risk_artifact_atomic,
+    FrozenPathRiskModel, LinearPathHead, PATH_RISK_IDENTITY_FILE, PATH_RISK_OOS_REPORT_FILE,
+    PATH_RISK_PREDICTIONS_FILE, PATH_RISK_RUNTIME_STATE_FILE, PATH_RISK_SETTLEMENTS_FILE,
+    PathQuantileModel, PathRiskCoverage, PathRiskFirstSideModel, PathRiskModelState, PathRiskPhase,
+    PathRiskPhaseModel, PathRiskPhaseTrainingReport, PathRiskTrainingOutput,
+    PathRiskTrainingReport, PathTouchCurveModel, persist_path_risk_artifact_atomic,
 };
 
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
@@ -42,6 +43,75 @@ fn standalone_status_is_read_only_and_contains_no_settlement_direction() {
     assert!(!text.contains("P(DOWN)"), "{text}");
     assert!(!text.contains("多数"), "{text}");
     assert_eq!(before, fs::read(&artifact).unwrap());
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn standalone_oos_init_creates_separate_restart_safe_runtime() {
+    let root = temp_root();
+    fs::create_dir_all(&root).unwrap();
+    let artifact = root.join("path_risk_v1.json");
+    let samples = root.join("samples.csv");
+    let markouts = root.join("markouts.csv");
+    let microstructure = root.join("microstructure.csv");
+    let runtime = root.join("runtime");
+    persist_path_risk_artifact_atomic(&artifact, &training_output()).unwrap();
+    fs::write(
+        &samples,
+        "schema_version,event_cluster_id,sample_time,window_start_time,target_settlement_time\n",
+    )
+    .unwrap();
+    fs::write(&markouts, "schema_version\n").unwrap();
+    fs::write(&microstructure, "schema_version\n").unwrap();
+
+    let init = command()
+        .args([
+            "ten-minute-path-risk",
+            "oos",
+            "init",
+            "--artifact",
+            path(&artifact),
+            "--samples",
+            path(&samples),
+            "--markouts",
+            path(&markouts),
+            "--microstructure",
+            path(&microstructure),
+            "--output-dir",
+            path(&runtime),
+        ])
+        .output()
+        .expect("initialize PathRisk OOS");
+    let init_text = combined(&init);
+    assert!(init.status.success(), "{init_text}");
+    for name in [
+        PATH_RISK_IDENTITY_FILE,
+        PATH_RISK_RUNTIME_STATE_FILE,
+        PATH_RISK_PREDICTIONS_FILE,
+        PATH_RISK_SETTLEMENTS_FILE,
+        PATH_RISK_OOS_REPORT_FILE,
+    ] {
+        assert!(runtime.join(name).is_file(), "missing {name}");
+    }
+
+    let status = command()
+        .args([
+            "ten-minute-path-risk",
+            "oos",
+            "status",
+            "--output-dir",
+            path(&runtime),
+        ])
+        .output()
+        .expect("read PathRisk OOS status");
+    let text = combined(&status);
+    assert!(status.status.success(), "{text}");
+    assert!(text.contains("PathRisk OOS"), "{text}");
+    assert!(text.contains("120秒"), "{text}");
+    assert!(text.contains("180秒"), "{text}");
+    assert!(!text.contains("P(UP)"), "{text}");
+    assert!(!text.contains("P(DOWN)"), "{text}");
 
     fs::remove_dir_all(root).unwrap();
 }

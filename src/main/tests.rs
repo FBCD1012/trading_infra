@@ -5,8 +5,8 @@ use super::{
     ArchiveGenerationCommand, Cli, Command, CrowdEntryJointPathCommand, EntryModeArg,
     FusionDatasetArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand, RulesetCommand,
     SloCommand, TenMinuteM0Lead5mOosCommand, TenMinuteM2Command, TenMinuteM2OosCommand,
-    TenMinuteM2ShadowCommand, TenMinutePathRiskCommand, load_required_config,
-    research_paths_refer_same_location, validate_liquidity_output_mode,
+    TenMinuteM2ShadowCommand, TenMinutePathRiskCommand, TenMinutePathRiskOosCommand,
+    load_required_config, research_paths_refer_same_location, validate_liquidity_output_mode,
 };
 
 #[test]
@@ -880,6 +880,21 @@ fn ten_minute_path_risk_is_a_standalone_train_and_status_command() {
     assert!(matches!(status.command, Command::TenMinutePathRisk {
         command: TenMinutePathRiskCommand::Status { artifact }
     } if artifact == PathBuf::from("artifacts/path-risk-v1/path_risk_v1.json")));
+
+    let oos = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-path-risk",
+        "oos",
+        "update",
+        "--output-dir",
+        "artifacts/path-risk-oos-v1",
+    ])
+    .expect("parse PathRisk OOS update command");
+    assert!(matches!(oos.command, Command::TenMinutePathRisk {
+        command: TenMinutePathRiskCommand::Oos {
+            command: TenMinutePathRiskOosCommand::Update { output_dir }
+        }
+    } if output_dir == PathBuf::from("artifacts/path-risk-oos-v1")));
 }
 
 #[test]

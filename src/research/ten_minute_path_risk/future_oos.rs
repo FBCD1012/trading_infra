@@ -1,0 +1,1004 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, OpenOptions},
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, ensure};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::dataset::{csv_field, csv_indexes, load_snapshots, parse_timestamp_ms, split_csv_line};
+use super::{
+    FrozenPathRiskModel, PathDistributionPrediction, PathRiskDatasetConfig, PathRiskDatasetRow,
+    PathRiskPhase, PathRiskTrainingOutput, build_path_risk_dataset, load_path_risk_artifact,
+    predict_path_distribution, validate_path_risk_model,
+};
+
+pub const PATH_RISK_RUNTIME_SCHEMA_VERSION: &str = "ten-minute-path-risk-runtime.v1";
+pub const PATH_RISK_IDENTITY_FILE: &str = "path_risk_identity_v1.json";
+pub const PATH_RISK_RUNTIME_STATE_FILE: &str = "path_risk_runtime_state_v1.json";
+pub const PATH_RISK_PREDICTIONS_FILE: &str = "path_risk_predictions_v1.csv";
+pub const PATH_RISK_SETTLEMENTS_FILE: &str = "path_risk_settlements_v1.csv";
+pub const PATH_RISK_OOS_REPORT_FILE: &str = "path_risk_oos_report_v1.json";
+pub const PATH_RISK_RUNTIME_LOCK_FILE: &str = "path_risk_runtime_v1.lock";
+const PATH_RISK_FROZEN_ARTIFACT_FILE: &str = "path_risk_frozen_v1.json";
+const TEN_MINUTE_SAMPLE_SCHEMA: &str = "ten_minute_pricing_sample.v4";
+const PREDICTION_HEADER: &str = "window_id,phase,scheduled_observation_ms,predicted_at_ms,snapshot_time_ms,snapshot_age_ms,observation_id,observation_price,distribution_json,actionable";
+const SETTLEMENT_HEADER: &str = "window_id,phase,settled_at_ms,max_up_bps,max_down_bps,max_up_offset_ms,max_down_offset_ms,first_material_side,coverage_json,actionable";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRiskFutureConfig {
+    pub dataset: PathRiskDatasetConfig,
+    pub observation_grace_ms: i64,
+}
+
+impl Default for PathRiskFutureConfig {
+    fn default() -> Self {
+        Self {
+            dataset: PathRiskDatasetConfig::default(),
+            observation_grace_ms: 5_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRiskRuntimeIdentity {
+    pub schema_version: String,
+    pub identity_sha256: String,
+    pub artifact_sha256: String,
+    pub artifact_id: String,
+    pub model_version: String,
+    pub frozen_cutoff_ms: i64,
+    pub samples_path: PathBuf,
+    pub markouts_path: PathBuf,
+    pub microstructure_path: PathBuf,
+    pub config: PathRiskFutureConfig,
+    pub created_at_ms: i64,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRiskRuntimeState {
+    pub schema_version: String,
+    pub identity_sha256: String,
+    pub updated_at_ms: i64,
+    pub events: Vec<PathRiskRuntimeEvent>,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRiskPhaseOosReport {
+    pub phase: PathRiskPhase,
+    pub predictions: usize,
+    pub settlements: usize,
+    pub upper_p50_coverage: Option<f64>,
+    pub upper_p80_coverage: Option<f64>,
+    pub upper_p95_coverage: Option<f64>,
+    pub lower_p50_coverage: Option<f64>,
+    pub lower_p80_coverage: Option<f64>,
+    pub lower_p95_coverage: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRiskOosReport {
+    pub schema_version: String,
+    pub identity_sha256: String,
+    pub independent_windows: usize,
+    pub phase_reports: Vec<PathRiskPhaseOosReport>,
+    pub rejection_counts: BTreeMap<String, usize>,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathRiskFutureUpdateResult {
+    pub state: PathRiskRuntimeState,
+    pub report: PathRiskOosReport,
+    pub added_predictions: usize,
+    pub added_settlements: usize,
+}
+
+pub fn initialize_path_risk_future_oos(
+    output_dir: &Path,
+    artifact_path: &Path,
+    samples_path: &Path,
+    markouts_path: &Path,
+    microstructure_path: &Path,
+    config: &PathRiskFutureConfig,
+) -> anyhow::Result<PathRiskFutureUpdateResult> {
+    ensure!(
+        artifact_path.is_file(),
+        "PathRisk frozen artifact is missing"
+    );
+    ensure!(
+        samples_path.is_file(),
+        "PathRisk live sample source is missing"
+    );
+    ensure!(
+        markouts_path.is_file(),
+        "PathRisk markout source is missing"
+    );
+    ensure!(
+        microstructure_path.is_file(),
+        "PathRisk microstructure source is missing"
+    );
+    ensure!(
+        config.observation_grace_ms >= 0,
+        "PathRisk observation grace is invalid"
+    );
+    let artifact = load_path_risk_artifact(artifact_path)?;
+    validate_path_risk_model(&artifact.model)?;
+    let artifact_bytes = fs::read(artifact_path)?;
+    let artifact_sha256 = sha256(&artifact_bytes);
+    let mut identity = PathRiskRuntimeIdentity {
+        schema_version: PATH_RISK_RUNTIME_SCHEMA_VERSION.into(),
+        identity_sha256: String::new(),
+        artifact_sha256,
+        artifact_id: artifact.artifact_id.clone(),
+        model_version: artifact.model.model_version.clone(),
+        frozen_cutoff_ms: artifact.model.training_cutoff_ms,
+        samples_path: samples_path.to_path_buf(),
+        markouts_path: markouts_path.to_path_buf(),
+        microstructure_path: microstructure_path.to_path_buf(),
+        config: config.clone(),
+        created_at_ms: Utc::now().timestamp_millis(),
+        actionable: false,
+    };
+    identity.identity_sha256 = identity_hash(&identity)?;
+    ensure!(
+        !output_dir.join(PATH_RISK_IDENTITY_FILE).exists(),
+        "PathRisk future OOS is already initialized"
+    );
+    fs::create_dir_all(output_dir)
+        .with_context(|| format!("failed to create {}", output_dir.display()))?;
+    write_bytes_atomic(
+        &output_dir.join(PATH_RISK_FROZEN_ARTIFACT_FILE),
+        &artifact_bytes,
+        false,
+    )?;
+    write_json_atomic(&output_dir.join(PATH_RISK_IDENTITY_FILE), &identity, false)?;
+    initialize_csv(
+        &output_dir.join(PATH_RISK_PREDICTIONS_FILE),
+        PREDICTION_HEADER,
+    )?;
+    initialize_csv(
+        &output_dir.join(PATH_RISK_SETTLEMENTS_FILE),
+        SETTLEMENT_HEADER,
+    )?;
+    let state = PathRiskRuntimeState {
+        schema_version: PATH_RISK_RUNTIME_SCHEMA_VERSION.into(),
+        identity_sha256: identity.identity_sha256.clone(),
+        updated_at_ms: identity.created_at_ms,
+        events: Vec::new(),
+        actionable: false,
+    };
+    let report = build_path_risk_oos_report(&state);
+    write_json_atomic(
+        &output_dir.join(PATH_RISK_RUNTIME_STATE_FILE),
+        &state,
+        false,
+    )?;
+    write_json_atomic(&output_dir.join(PATH_RISK_OOS_REPORT_FILE), &report, false)?;
+    Ok(PathRiskFutureUpdateResult {
+        state,
+        report,
+        added_predictions: 0,
+        added_settlements: 0,
+    })
+}
+
+pub fn update_path_risk_future_oos(
+    output_dir: &Path,
+) -> anyhow::Result<PathRiskFutureUpdateResult> {
+    update_path_risk_future_oos_at(output_dir, Utc::now().timestamp_millis())
+}
+
+pub fn update_path_risk_future_oos_at(
+    output_dir: &Path,
+    now_ms: i64,
+) -> anyhow::Result<PathRiskFutureUpdateResult> {
+    ensure!(now_ms > 0, "PathRisk runtime update time is invalid");
+    let _lock = RuntimeLock::acquire(&output_dir.join(PATH_RISK_RUNTIME_LOCK_FILE))?;
+    let identity = load_path_risk_runtime_identity(output_dir)?;
+    let artifact = load_frozen_artifact(output_dir, &identity)?;
+    let mut state = load_path_risk_runtime_state(output_dir)?;
+    ensure!(
+        state.identity_sha256 == identity.identity_sha256,
+        "PathRisk runtime identity mismatch"
+    );
+
+    if let Some(anchor) = load_latest_path_risk_anchor(&identity.samples_path, now_ms)?
+        && anchor.window_start_ms > identity.frozen_cutoff_ms
+        && !state
+            .events
+            .iter()
+            .any(|event| event.window_id == anchor.window_id)
+    {
+        state
+            .events
+            .push(initialize_path_risk_runtime_event(anchor, &artifact.model)?);
+    }
+
+    let all_snapshots = load_snapshots(&identity.microstructure_path)?;
+    let live_snapshots = all_snapshots
+        .snapshots
+        .into_iter()
+        .map(|snapshot| PathRiskLiveSnapshot {
+            observation_id: snapshot.observation_id,
+            sample_time_ms: snapshot.sample_time_ms,
+            price: snapshot.price,
+            price_source: snapshot.price_source,
+            high_confidence: snapshot.high_confidence,
+            execution_grade: snapshot.execution_grade,
+            feature_values: snapshot.feature_values,
+        })
+        .collect::<Vec<_>>();
+    let mut added_predictions = 0;
+    for event in &mut state.events {
+        let relevant = live_snapshots
+            .iter()
+            .filter(|snapshot| {
+                (event.window_start_ms..=event.target_settlement_ms)
+                    .contains(&snapshot.sample_time_ms)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        added_predictions += advance_path_risk_runtime_event(
+            event,
+            now_ms,
+            &relevant,
+            &artifact.model,
+            identity.config.dataset.max_snapshot_age_ms,
+            identity.config.observation_grace_ms,
+        )?;
+    }
+
+    let needs_settlement = state.events.iter().any(|event| {
+        now_ms >= event.target_settlement_ms
+            && event.phases.values().any(|phase| {
+                phase.prediction.is_some()
+                    && phase.settlement.is_none()
+                    && phase.lifecycle != PathRiskLiveLifecycle::NotEvaluable
+            })
+    });
+    let mut added_settlements = 0;
+    if needs_settlement {
+        let dataset = build_path_risk_dataset(
+            &identity.markouts_path,
+            &identity.microstructure_path,
+            &identity.config.dataset,
+        )?;
+        for event in &mut state.events {
+            if now_ms >= event.target_settlement_ms {
+                added_settlements += settle_path_risk_runtime_event(event, &dataset.rows)?;
+                if now_ms > event.target_settlement_ms + identity.config.dataset.max_markout_lag_ms
+                {
+                    for phase in event.phases.values_mut() {
+                        if phase.prediction.is_some()
+                            && phase.settlement.is_none()
+                            && phase.lifecycle != PathRiskLiveLifecycle::NotEvaluable
+                        {
+                            phase.lifecycle = PathRiskLiveLifecycle::NotEvaluable;
+                            phase.reason = Some("path_settlement_not_evaluable".into());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    state.events.sort_by_key(|event| event.window_start_ms);
+    state.updated_at_ms = now_ms;
+    append_prediction_rows(output_dir, &state.events)?;
+    append_settlement_rows(output_dir, &state.events)?;
+    let report = build_path_risk_oos_report(&state);
+    write_json_atomic(&output_dir.join(PATH_RISK_RUNTIME_STATE_FILE), &state, true)?;
+    write_json_atomic(&output_dir.join(PATH_RISK_OOS_REPORT_FILE), &report, true)?;
+    Ok(PathRiskFutureUpdateResult {
+        state,
+        report,
+        added_predictions,
+        added_settlements,
+    })
+}
+
+pub fn load_path_risk_runtime_identity(
+    output_dir: &Path,
+) -> anyhow::Result<PathRiskRuntimeIdentity> {
+    let path = output_dir.join(PATH_RISK_IDENTITY_FILE);
+    let identity: PathRiskRuntimeIdentity = load_json(&path)?;
+    ensure!(
+        identity.schema_version == PATH_RISK_RUNTIME_SCHEMA_VERSION && !identity.actionable,
+        "unsupported or actionable PathRisk identity"
+    );
+    ensure!(
+        identity.identity_sha256 == identity_hash(&identity)?,
+        "PathRisk identity hash mismatch"
+    );
+    Ok(identity)
+}
+
+pub fn load_path_risk_runtime_state(output_dir: &Path) -> anyhow::Result<PathRiskRuntimeState> {
+    let path = output_dir.join(PATH_RISK_RUNTIME_STATE_FILE);
+    let state: PathRiskRuntimeState = load_json(&path)?;
+    ensure!(
+        state.schema_version == PATH_RISK_RUNTIME_SCHEMA_VERSION && !state.actionable,
+        "unsupported or actionable PathRisk runtime state"
+    );
+    for event in &state.events {
+        validate_runtime_event(event)?;
+    }
+    Ok(state)
+}
+
+pub fn load_path_risk_oos_report(output_dir: &Path) -> anyhow::Result<PathRiskOosReport> {
+    let path = output_dir.join(PATH_RISK_OOS_REPORT_FILE);
+    let report: PathRiskOosReport = load_json(&path)?;
+    ensure!(
+        report.schema_version == PATH_RISK_RUNTIME_SCHEMA_VERSION && !report.actionable,
+        "unsupported or actionable PathRisk OOS report"
+    );
+    Ok(report)
+}
+
+pub fn build_path_risk_oos_report(state: &PathRiskRuntimeState) -> PathRiskOosReport {
+    let phase_reports = PathRiskPhase::ALL
+        .into_iter()
+        .map(|phase| {
+            let states = state
+                .events
+                .iter()
+                .filter_map(|event| event.phases.get(&phase))
+                .collect::<Vec<_>>();
+            let settlements = states
+                .iter()
+                .filter_map(|phase_state| phase_state.settlement.as_ref())
+                .collect::<Vec<_>>();
+            let ratio = |pick: fn(&PathRiskRuntimeSettlement) -> bool| {
+                (!settlements.is_empty()).then(|| {
+                    settlements
+                        .iter()
+                        .filter(|settlement| pick(settlement))
+                        .count() as f64
+                        / settlements.len() as f64
+                })
+            };
+            PathRiskPhaseOosReport {
+                phase,
+                predictions: states
+                    .iter()
+                    .filter(|state| state.prediction.is_some())
+                    .count(),
+                settlements: settlements.len(),
+                upper_p50_coverage: ratio(|value| value.upper_p50_covered),
+                upper_p80_coverage: ratio(|value| value.upper_p80_covered),
+                upper_p95_coverage: ratio(|value| value.upper_p95_covered),
+                lower_p50_coverage: ratio(|value| value.lower_p50_covered),
+                lower_p80_coverage: ratio(|value| value.lower_p80_covered),
+                lower_p95_coverage: ratio(|value| value.lower_p95_covered),
+            }
+        })
+        .collect();
+    let mut rejection_counts = BTreeMap::new();
+    for reason in state.events.iter().flat_map(|event| {
+        event
+            .phases
+            .values()
+            .filter_map(|phase| phase.reason.as_deref())
+    }) {
+        *rejection_counts.entry(reason.to_string()).or_insert(0) += 1;
+    }
+    PathRiskOosReport {
+        schema_version: PATH_RISK_RUNTIME_SCHEMA_VERSION.into(),
+        identity_sha256: state.identity_sha256.clone(),
+        independent_windows: state.events.len(),
+        phase_reports,
+        rejection_counts,
+        actionable: false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathRiskLiveLifecycle {
+    WaitingForObservation,
+    Predicted,
+    Settled,
+    NotEvaluable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRiskLiveAnchor {
+    pub window_id: String,
+    pub anchor_sample_time_ms: i64,
+    pub window_start_ms: i64,
+    pub target_settlement_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRiskLiveSnapshot {
+    pub observation_id: String,
+    pub sample_time_ms: i64,
+    pub price: f64,
+    pub price_source: String,
+    pub high_confidence: bool,
+    pub execution_grade: bool,
+    pub feature_values: Vec<Option<f64>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRiskRuntimePrediction {
+    pub scheduled_observation_ms: i64,
+    pub predicted_at_ms: i64,
+    pub snapshot_time_ms: i64,
+    pub snapshot_age_ms: i64,
+    pub observation_id: String,
+    pub observation_price: f64,
+    pub distribution: PathDistributionPrediction,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRiskRuntimeSettlement {
+    pub settled_at_ms: i64,
+    pub max_up_bps: f64,
+    pub max_down_bps: f64,
+    pub max_up_offset_ms: i64,
+    pub max_down_offset_ms: i64,
+    pub first_material_side: String,
+    pub upper_p50_covered: bool,
+    pub upper_p80_covered: bool,
+    pub upper_p95_covered: bool,
+    pub lower_p50_covered: bool,
+    pub lower_p80_covered: bool,
+    pub lower_p95_covered: bool,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRiskRuntimePhaseState {
+    pub phase: PathRiskPhase,
+    pub lifecycle: PathRiskLiveLifecycle,
+    pub scheduled_observation_ms: i64,
+    pub prediction: Option<PathRiskRuntimePrediction>,
+    pub settlement: Option<PathRiskRuntimeSettlement>,
+    pub reason: Option<String>,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRiskRuntimeEvent {
+    pub schema_version: String,
+    pub window_id: String,
+    pub anchor_sample_time_ms: i64,
+    pub window_start_ms: i64,
+    pub target_settlement_ms: i64,
+    pub phases: BTreeMap<PathRiskPhase, PathRiskRuntimePhaseState>,
+    pub actionable: bool,
+}
+
+pub fn initialize_path_risk_runtime_event(
+    anchor: PathRiskLiveAnchor,
+    model: &FrozenPathRiskModel,
+) -> anyhow::Result<PathRiskRuntimeEvent> {
+    validate_path_risk_model(model)?;
+    ensure!(
+        !anchor.window_id.is_empty(),
+        "PathRisk live window id is empty"
+    );
+    ensure!(
+        anchor.target_settlement_ms == anchor.window_start_ms + 600_000,
+        "PathRisk live target is not a ten-minute boundary"
+    );
+    ensure!(
+        (anchor.window_start_ms..=anchor.window_start_ms + 10_000)
+            .contains(&anchor.anchor_sample_time_ms),
+        "PathRisk live anchor is not causal"
+    );
+    ensure!(
+        anchor.window_start_ms > model.training_cutoff_ms,
+        "PathRisk live event is not strictly post-cutoff"
+    );
+    ensure!(
+        PathRiskPhase::ALL.iter().all(|phase| model
+            .phase_models
+            .iter()
+            .any(|phase_model| phase_model.phase == *phase)),
+        "PathRisk live model must contain both fixed phases"
+    );
+    let phases = PathRiskPhase::ALL
+        .into_iter()
+        .map(|phase| {
+            (
+                phase,
+                PathRiskRuntimePhaseState {
+                    phase,
+                    lifecycle: PathRiskLiveLifecycle::WaitingForObservation,
+                    scheduled_observation_ms: anchor.window_start_ms + phase.elapsed_ms(),
+                    prediction: None,
+                    settlement: None,
+                    reason: None,
+                    actionable: false,
+                },
+            )
+        })
+        .collect();
+    Ok(PathRiskRuntimeEvent {
+        schema_version: PATH_RISK_RUNTIME_SCHEMA_VERSION.into(),
+        window_id: anchor.window_id,
+        anchor_sample_time_ms: anchor.anchor_sample_time_ms,
+        window_start_ms: anchor.window_start_ms,
+        target_settlement_ms: anchor.target_settlement_ms,
+        phases,
+        actionable: false,
+    })
+}
+
+pub fn advance_path_risk_runtime_event(
+    event: &mut PathRiskRuntimeEvent,
+    now_ms: i64,
+    snapshots: &[PathRiskLiveSnapshot],
+    model: &FrozenPathRiskModel,
+    max_snapshot_age_ms: i64,
+    observation_grace_ms: i64,
+) -> anyhow::Result<usize> {
+    validate_runtime_event(event)?;
+    validate_path_risk_model(model)?;
+    ensure!(
+        max_snapshot_age_ms >= 0 && observation_grace_ms >= 0,
+        "PathRisk live tolerances are invalid"
+    );
+    let mut added = 0;
+    for phase in PathRiskPhase::ALL {
+        let state = event
+            .phases
+            .get(&phase)
+            .with_context(|| format!("PathRisk runtime is missing phase {phase:?}"))?;
+        if state.prediction.is_some()
+            || state.lifecycle == PathRiskLiveLifecycle::NotEvaluable
+            || now_ms < state.scheduled_observation_ms
+        {
+            continue;
+        }
+        let scheduled_ms = state.scheduled_observation_ms;
+        let latest = snapshots
+            .iter()
+            .filter(|snapshot| snapshot.sample_time_ms <= scheduled_ms)
+            .max_by_key(|snapshot| snapshot.sample_time_ms);
+        let Some(snapshot) = latest else {
+            reject_after_grace(
+                event,
+                phase,
+                now_ms,
+                observation_grace_ms,
+                "missing_causal_snapshot",
+            );
+            continue;
+        };
+        if scheduled_ms - snapshot.sample_time_ms > max_snapshot_age_ms {
+            reject_after_grace(event, phase, now_ms, observation_grace_ms, "stale_snapshot");
+            continue;
+        }
+        if snapshot.price_source != "AggTradeLast" {
+            reject_after_grace(
+                event,
+                phase,
+                now_ms,
+                observation_grace_ms,
+                "unsupported_price_source",
+            );
+            continue;
+        }
+        if !snapshot.high_confidence || !snapshot.execution_grade {
+            reject_after_grace(
+                event,
+                phase,
+                now_ms,
+                observation_grace_ms,
+                "snapshot_not_high_quality",
+            );
+            continue;
+        }
+        ensure!(
+            snapshot.price.is_finite() && snapshot.price > 0.0,
+            "PathRisk live snapshot price is invalid"
+        );
+        let distribution = predict_path_distribution(model, phase, &snapshot.feature_values)?;
+        let state = event
+            .phases
+            .get_mut(&phase)
+            .expect("PathRisk phase checked above");
+        state.lifecycle = PathRiskLiveLifecycle::Predicted;
+        state.prediction = Some(PathRiskRuntimePrediction {
+            scheduled_observation_ms: scheduled_ms,
+            predicted_at_ms: now_ms,
+            snapshot_time_ms: snapshot.sample_time_ms,
+            snapshot_age_ms: scheduled_ms - snapshot.sample_time_ms,
+            observation_id: snapshot.observation_id.clone(),
+            observation_price: snapshot.price,
+            distribution,
+            actionable: false,
+        });
+        added += 1;
+    }
+    Ok(added)
+}
+
+pub fn settle_path_risk_runtime_event(
+    event: &mut PathRiskRuntimeEvent,
+    rows: &[PathRiskDatasetRow],
+) -> anyhow::Result<usize> {
+    validate_runtime_event(event)?;
+    let mut added = 0;
+    for phase in PathRiskPhase::ALL {
+        let state = event
+            .phases
+            .get(&phase)
+            .with_context(|| format!("PathRisk runtime is missing phase {phase:?}"))?;
+        let Some(prediction) = state.prediction.as_ref() else {
+            continue;
+        };
+        if state.settlement.is_some() {
+            continue;
+        }
+        let Some(row) = rows.iter().find(|row| {
+            row.window_id == event.window_id
+                && row.phase == phase
+                && row.observation_id == prediction.observation_id
+        }) else {
+            continue;
+        };
+        ensure!(
+            !row.actionable,
+            "PathRisk actual row must be non-actionable"
+        );
+        let material = prediction.distribution.material_move_bps;
+        let upper = prediction.distribution.upper_excursion.clone();
+        let lower = prediction.distribution.lower_excursion.clone();
+        let first_material_side = first_material_side(row, material);
+        let state = event
+            .phases
+            .get_mut(&phase)
+            .expect("PathRisk phase checked above");
+        state.lifecycle = PathRiskLiveLifecycle::Settled;
+        state.settlement = Some(PathRiskRuntimeSettlement {
+            settled_at_ms: row.target_settlement_ms,
+            max_up_bps: row.max_up_bps,
+            max_down_bps: row.max_down_bps,
+            max_up_offset_ms: row.max_up_offset_ms,
+            max_down_offset_ms: row.max_down_offset_ms,
+            first_material_side,
+            upper_p50_covered: row.max_up_bps <= upper.p50,
+            upper_p80_covered: row.max_up_bps <= upper.p80,
+            upper_p95_covered: row.max_up_bps <= upper.p95,
+            lower_p50_covered: row.max_down_bps <= lower.p50,
+            lower_p80_covered: row.max_down_bps <= lower.p80,
+            lower_p95_covered: row.max_down_bps <= lower.p95,
+            actionable: false,
+        });
+        added += 1;
+    }
+    Ok(added)
+}
+
+fn reject_after_grace(
+    event: &mut PathRiskRuntimeEvent,
+    phase: PathRiskPhase,
+    now_ms: i64,
+    grace_ms: i64,
+    reason: &str,
+) {
+    let state = event
+        .phases
+        .get_mut(&phase)
+        .expect("PathRisk phase checked above");
+    if now_ms > state.scheduled_observation_ms + grace_ms {
+        state.lifecycle = PathRiskLiveLifecycle::NotEvaluable;
+        state.reason = Some(reason.into());
+    }
+}
+
+fn first_material_side(row: &PathRiskDatasetRow, material_move_bps: f64) -> String {
+    for point in &row.path_points {
+        if point.return_bps >= material_move_bps {
+            return "upper".into();
+        }
+        if point.return_bps <= -material_move_bps {
+            return "lower".into();
+        }
+    }
+    "neither".into()
+}
+
+fn validate_runtime_event(event: &PathRiskRuntimeEvent) -> anyhow::Result<()> {
+    ensure!(
+        event.schema_version == PATH_RISK_RUNTIME_SCHEMA_VERSION && !event.actionable,
+        "unsupported or actionable PathRisk runtime event"
+    );
+    ensure!(
+        event.phases.values().all(|state| {
+            !state.actionable
+                && state
+                    .prediction
+                    .as_ref()
+                    .is_none_or(|prediction| !prediction.actionable)
+                && state
+                    .settlement
+                    .as_ref()
+                    .is_none_or(|settlement| !settlement.actionable)
+        }),
+        "PathRisk runtime contains actionable output"
+    );
+    Ok(())
+}
+
+fn load_latest_path_risk_anchor(
+    samples_path: &Path,
+    now_ms: i64,
+) -> anyhow::Result<Option<PathRiskLiveAnchor>> {
+    let file = fs::File::open(samples_path)
+        .with_context(|| format!("failed to open {}", samples_path.display()))?;
+    let mut lines = BufReader::new(file).lines();
+    let header = lines
+        .next()
+        .transpose()?
+        .context("PathRisk samples CSV is empty")?;
+    let indexes = csv_indexes(&header);
+    for required in [
+        "schema_version",
+        "event_cluster_id",
+        "sample_time",
+        "window_start_time",
+        "target_settlement_time",
+    ] {
+        ensure!(
+            indexes.contains_key(required),
+            "PathRisk samples CSV missing `{required}`"
+        );
+    }
+    let mut anchors = BTreeMap::<String, PathRiskLiveAnchor>::new();
+    for line in lines {
+        let fields = split_csv_line(&line?);
+        let field = |name: &str| csv_field(&fields, &indexes, name);
+        if field("schema_version") != Some(TEN_MINUTE_SAMPLE_SCHEMA) {
+            continue;
+        }
+        let (Some(window_id), Some(anchor_sample_time_ms), Some(window_start_ms), Some(target_ms)) = (
+            field("event_cluster_id").filter(|value| !value.is_empty()),
+            field("sample_time").and_then(parse_timestamp_ms),
+            field("window_start_time").and_then(parse_timestamp_ms),
+            field("target_settlement_time").and_then(parse_timestamp_ms),
+        ) else {
+            continue;
+        };
+        if target_ms != window_start_ms + 600_000
+            || !(window_start_ms..=window_start_ms + 10_000).contains(&anchor_sample_time_ms)
+            || window_start_ms > now_ms
+            || now_ms > target_ms + 5_000
+        {
+            continue;
+        }
+        let anchor = PathRiskLiveAnchor {
+            window_id: window_id.into(),
+            anchor_sample_time_ms,
+            window_start_ms,
+            target_settlement_ms: target_ms,
+        };
+        anchors
+            .entry(window_id.into())
+            .and_modify(|existing| {
+                if anchor.anchor_sample_time_ms < existing.anchor_sample_time_ms {
+                    *existing = anchor.clone();
+                }
+            })
+            .or_insert(anchor);
+    }
+    Ok(anchors
+        .into_values()
+        .max_by_key(|anchor| anchor.window_start_ms))
+}
+
+fn load_frozen_artifact(
+    output_dir: &Path,
+    identity: &PathRiskRuntimeIdentity,
+) -> anyhow::Result<PathRiskTrainingOutput> {
+    let path = output_dir.join(PATH_RISK_FROZEN_ARTIFACT_FILE);
+    let bytes = fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    ensure!(
+        sha256(&bytes) == identity.artifact_sha256,
+        "PathRisk frozen artifact hash mismatch"
+    );
+    let artifact: PathRiskTrainingOutput = serde_json::from_slice(&bytes)
+        .with_context(|| format!("invalid PathRisk frozen artifact {}", path.display()))?;
+    ensure!(
+        artifact.artifact_id == identity.artifact_id
+            && artifact.model.model_version == identity.model_version
+            && artifact.model.training_cutoff_ms == identity.frozen_cutoff_ms,
+        "PathRisk frozen artifact identity mismatch"
+    );
+    validate_path_risk_model(&artifact.model)?;
+    Ok(artifact)
+}
+
+fn append_prediction_rows(
+    output_dir: &Path,
+    events: &[PathRiskRuntimeEvent],
+) -> anyhow::Result<()> {
+    let path = output_dir.join(PATH_RISK_PREDICTIONS_FILE);
+    let existing = existing_keys(&path)?;
+    let mut file = OpenOptions::new().append(true).open(&path)?;
+    for event in events {
+        for (phase, phase_state) in &event.phases {
+            let key = format!("{},{}", event.window_id, phase_label(*phase));
+            if existing.contains(&key) {
+                continue;
+            }
+            let Some(prediction) = &phase_state.prediction else {
+                continue;
+            };
+            writeln!(
+                file,
+                "{},{},{},{},{},{},{},{:.8},{},false",
+                csv_quote(&event.window_id),
+                phase_label(*phase),
+                prediction.scheduled_observation_ms,
+                prediction.predicted_at_ms,
+                prediction.snapshot_time_ms,
+                prediction.snapshot_age_ms,
+                csv_quote(&prediction.observation_id),
+                prediction.observation_price,
+                csv_quote(&serde_json::to_string(&prediction.distribution)?),
+            )?;
+        }
+    }
+    file.sync_data()?;
+    Ok(())
+}
+
+fn append_settlement_rows(
+    output_dir: &Path,
+    events: &[PathRiskRuntimeEvent],
+) -> anyhow::Result<()> {
+    let path = output_dir.join(PATH_RISK_SETTLEMENTS_FILE);
+    let existing = existing_keys(&path)?;
+    let mut file = OpenOptions::new().append(true).open(&path)?;
+    for event in events {
+        for (phase, phase_state) in &event.phases {
+            let key = format!("{},{}", event.window_id, phase_label(*phase));
+            if existing.contains(&key) {
+                continue;
+            }
+            let Some(settlement) = &phase_state.settlement else {
+                continue;
+            };
+            let coverage = serde_json::json!({
+                "upper": [settlement.upper_p50_covered, settlement.upper_p80_covered, settlement.upper_p95_covered],
+                "lower": [settlement.lower_p50_covered, settlement.lower_p80_covered, settlement.lower_p95_covered],
+            });
+            writeln!(
+                file,
+                "{},{},{},{:.8},{:.8},{},{},{},{},false",
+                csv_quote(&event.window_id),
+                phase_label(*phase),
+                settlement.settled_at_ms,
+                settlement.max_up_bps,
+                settlement.max_down_bps,
+                settlement.max_up_offset_ms,
+                settlement.max_down_offset_ms,
+                settlement.first_material_side,
+                csv_quote(&coverage.to_string()),
+            )?;
+        }
+    }
+    file.sync_data()?;
+    Ok(())
+}
+
+fn existing_keys(path: &Path) -> anyhow::Result<BTreeSet<String>> {
+    let file = fs::File::open(path)?;
+    let mut keys = BTreeSet::new();
+    for line in BufReader::new(file).lines().skip(1) {
+        let fields = split_csv_line(&line?);
+        if fields.len() >= 2 {
+            keys.insert(format!("{},{}", fields[0], fields[1]));
+        }
+    }
+    Ok(keys)
+}
+
+fn initialize_csv(path: &Path, header: &str) -> anyhow::Result<()> {
+    ensure!(
+        !path.exists(),
+        "PathRisk runtime CSV already exists: {}",
+        path.display()
+    );
+    let mut file = OpenOptions::new().create_new(true).write(true).open(path)?;
+    writeln!(file, "{header}")?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn phase_label(phase: PathRiskPhase) -> &'static str {
+    match phase {
+        PathRiskPhase::Seconds120 => "120",
+        PathRiskPhase::Seconds180 => "180",
+    }
+}
+
+fn identity_hash(identity: &PathRiskRuntimeIdentity) -> anyhow::Result<String> {
+    let mut unsigned = identity.clone();
+    unsigned.identity_sha256.clear();
+    Ok(sha256(&serde_json::to_vec(&unsigned)?))
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn load_json<T: for<'de> Deserialize<'de>>(path: &Path) -> anyhow::Result<T> {
+    let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    serde_json::from_slice(&bytes).with_context(|| format!("invalid JSON {}", path.display()))
+}
+
+fn write_json_atomic<T: Serialize>(path: &Path, value: &T, replace: bool) -> anyhow::Result<()> {
+    write_bytes_atomic(path, &serde_json::to_vec_pretty(value)?, replace)
+}
+
+fn write_bytes_atomic(path: &Path, bytes: &[u8], replace: bool) -> anyhow::Result<()> {
+    if !replace {
+        ensure!(
+            !path.exists(),
+            "PathRisk output already exists: {}",
+            path.display()
+        );
+    }
+    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&temporary, path)?;
+        anyhow::Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn csv_quote(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+struct RuntimeLock {
+    path: PathBuf,
+}
+
+impl RuntimeLock {
+    fn acquire(path: &Path) -> anyhow::Result<Self> {
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(path)
+            .with_context(|| {
+                format!(
+                    "PathRisk runtime update is already running: {}",
+                    path.display()
+                )
+            })?;
+        Ok(Self {
+            path: path.to_path_buf(),
+        })
+    }
+}
+
+impl Drop for RuntimeLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}

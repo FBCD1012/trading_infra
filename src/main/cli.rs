@@ -557,6 +557,46 @@ pub(super) enum TenMinutePathRiskCommand {
         )]
         artifact: PathBuf,
     },
+    Oos {
+        #[command(subcommand)]
+        command: TenMinutePathRiskOosCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum TenMinutePathRiskOosCommand {
+    Init {
+        #[arg(
+            long,
+            default_value = "artifacts/research_runs/ten_minute_path_risk_v1/path_risk_v1.json"
+        )]
+        artifact: PathBuf,
+        #[arg(long, default_value = "logs/ten_minute_pricing_samples_v4.csv")]
+        samples: PathBuf,
+        #[arg(long, default_value = "logs/ten_minute_pricing_markouts_v4.csv")]
+        markouts: PathBuf,
+        #[arg(long, default_value = "logs/microstructure_state_samples_v4.csv")]
+        microstructure: PathBuf,
+        #[arg(
+            long,
+            default_value = "artifacts/research_runs/ten_minute_path_risk_oos_v1"
+        )]
+        output_dir: PathBuf,
+    },
+    Update {
+        #[arg(
+            long,
+            default_value = "artifacts/research_runs/ten_minute_path_risk_oos_v1"
+        )]
+        output_dir: PathBuf,
+    },
+    Status {
+        #[arg(
+            long,
+            default_value = "artifacts/research_runs/ten_minute_path_risk_oos_v1"
+        )]
+        output_dir: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]

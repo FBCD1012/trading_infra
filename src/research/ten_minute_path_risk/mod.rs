@@ -1,5 +1,6 @@
 mod artifact;
 mod dataset;
+mod future_oos;
 mod metrics;
 mod model;
 mod training;
@@ -10,6 +11,18 @@ pub use dataset::{
     PATH_RISK_DATASET_SCHEMA_VERSION, PATH_RISK_FEATURE_NAMES, PathRiskDataset,
     PathRiskDatasetConfig, PathRiskDatasetManifest, PathRiskDatasetRow, PathRiskPathPoint,
     PathRiskPhase, PathRiskSourceProvenance, build_path_risk_dataset,
+};
+pub use future_oos::{
+    PATH_RISK_IDENTITY_FILE, PATH_RISK_OOS_REPORT_FILE, PATH_RISK_PREDICTIONS_FILE,
+    PATH_RISK_RUNTIME_SCHEMA_VERSION, PATH_RISK_RUNTIME_STATE_FILE, PATH_RISK_SETTLEMENTS_FILE,
+    PathRiskFutureConfig, PathRiskFutureUpdateResult, PathRiskLiveAnchor, PathRiskLiveLifecycle,
+    PathRiskLiveSnapshot, PathRiskOosReport, PathRiskPhaseOosReport, PathRiskRuntimeEvent,
+    PathRiskRuntimeIdentity, PathRiskRuntimePhaseState, PathRiskRuntimePrediction,
+    PathRiskRuntimeSettlement, PathRiskRuntimeState, advance_path_risk_runtime_event,
+    build_path_risk_oos_report, initialize_path_risk_future_oos,
+    initialize_path_risk_runtime_event, load_path_risk_oos_report, load_path_risk_runtime_identity,
+    load_path_risk_runtime_state, settle_path_risk_runtime_event, update_path_risk_future_oos,
+    update_path_risk_future_oos_at,
 };
 pub use metrics::pinball_loss;
 pub use model::{

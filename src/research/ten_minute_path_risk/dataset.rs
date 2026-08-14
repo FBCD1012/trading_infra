@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const PATH_RISK_DATASET_SCHEMA_VERSION: &str = "ten-minute-path-risk-dataset.v1";
-const EXPECTED_MARKOUT_SCHEMA: &str = "ten_minute_pricing_markout.v4";
-const EXPECTED_MICROSTRUCTURE_SCHEMA: &str = "microstructure.v3";
+pub(super) const EXPECTED_MARKOUT_SCHEMA: &str = "ten_minute_pricing_markout.v4";
+pub(super) const EXPECTED_MICROSTRUCTURE_SCHEMA: &str = "microstructure.v3";
 
 pub const PATH_RISK_FEATURE_NAMES: [&str; 12] = [
     "price_change_10s_bps",
@@ -135,14 +135,14 @@ struct WindowAnchor {
 }
 
 #[derive(Debug, Clone)]
-struct Snapshot {
-    observation_id: String,
-    sample_time_ms: i64,
-    price: f64,
-    price_source: String,
-    high_confidence: bool,
-    execution_grade: bool,
-    feature_values: Vec<Option<f64>>,
+pub(super) struct Snapshot {
+    pub(super) observation_id: String,
+    pub(super) sample_time_ms: i64,
+    pub(super) price: f64,
+    pub(super) price_source: String,
+    pub(super) high_confidence: bool,
+    pub(super) execution_grade: bool,
+    pub(super) feature_values: Vec<Option<f64>>,
 }
 
 struct LoadedAnchors {
@@ -153,11 +153,11 @@ struct LoadedAnchors {
     last_time_ms: Option<i64>,
 }
 
-struct LoadedSnapshots {
-    rows: usize,
-    snapshots: Vec<Snapshot>,
-    first_time_ms: Option<i64>,
-    last_time_ms: Option<i64>,
+pub(super) struct LoadedSnapshots {
+    pub(super) rows: usize,
+    pub(super) snapshots: Vec<Snapshot>,
+    pub(super) first_time_ms: Option<i64>,
+    pub(super) last_time_ms: Option<i64>,
 }
 
 pub fn build_path_risk_dataset(
@@ -442,7 +442,7 @@ fn load_anchors(path: &Path, config: &PathRiskDatasetConfig) -> anyhow::Result<L
     })
 }
 
-fn load_snapshots(path: &Path) -> anyhow::Result<LoadedSnapshots> {
+pub(super) fn load_snapshots(path: &Path) -> anyhow::Result<LoadedSnapshots> {
     let file = fs::File::open(path)
         .with_context(|| format!("failed to open PathRisk microstructure {}", path.display()))?;
     let mut lines = BufReader::new(file).lines();
@@ -531,7 +531,7 @@ fn parse_optional_f64(value: Option<&str>) -> Option<f64> {
         .filter(|value| value.is_finite())
 }
 
-fn csv_indexes(header: &str) -> BTreeMap<String, usize> {
+pub(super) fn csv_indexes(header: &str) -> BTreeMap<String, usize> {
     split_csv_line(header)
         .into_iter()
         .enumerate()
@@ -539,7 +539,7 @@ fn csv_indexes(header: &str) -> BTreeMap<String, usize> {
         .collect()
 }
 
-fn csv_field<'a>(
+pub(super) fn csv_field<'a>(
     fields: &'a [String],
     indexes: &BTreeMap<String, usize>,
     name: &str,
@@ -550,7 +550,7 @@ fn csv_field<'a>(
         .map(String::as_str)
 }
 
-fn split_csv_line(line: &str) -> Vec<String> {
+pub(super) fn split_csv_line(line: &str) -> Vec<String> {
     let mut fields = Vec::new();
     let mut field = String::new();
     let mut chars = line.chars().peekable();
@@ -570,7 +570,7 @@ fn split_csv_line(line: &str) -> Vec<String> {
     fields
 }
 
-fn parse_timestamp_ms(value: &str) -> Option<i64> {
+pub(super) fn parse_timestamp_ms(value: &str) -> Option<i64> {
     if let Ok(value) = value.parse::<i64>() {
         return Some(value);
     }
