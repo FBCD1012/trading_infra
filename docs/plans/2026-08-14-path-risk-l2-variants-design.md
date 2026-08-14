@@ -82,3 +82,29 @@ rejection, deterministic candidate IDs, pairwise prediction-difference metrics,
 immutable persistence, CLI parsing, compact output, and the absence of
 direction/trading fields. Focused tests precede the full formatting and test
 suite. Existing PathRisk-v1 runtime behavior must remain unchanged.
+
+## 2026-08-14 Real-Data Sweep Evidence
+
+The immutable sweep is stored at
+`artifacts/research_runs/ten_minute_path_risk_l2_sweep_v1/`. Its sweep identity
+is `sha256:c3adf7ca2b532a59e3a9194ec58c3b45202e3b074d5a28b8fcaa3361434aca44`,
+the source identity is
+`sha256:07529c23c50f4d97eb531ae49777240bf4ebc0e306423adcd4c59edf32b43076`,
+and the cutoff is `1786712400000`. The 120-second phase contains
+253/89/98 training/selection/holdout rows; the 180-second phase contains
+236/88/94 rows.
+
+| L2 | 120s Pinball / baseline | Improvement | 120s first-side LogLoss / baseline | 180s Pinball / baseline | Improvement | 180s first-side LogLoss / baseline |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.1 | 1.610934 / 1.615529 | +0.284% | 1.087098 / 1.086827 | 1.307977 / 1.310227 | +0.172% | 1.039172 / 1.040721 |
+| 0.3 | 1.612507 / 1.615529 | +0.187% | 1.086914 / 1.086827 | 1.308011 / 1.310227 | +0.169% | 1.037548 / 1.040721 |
+| 1.0 | 1.614374 / 1.615529 | +0.072% | 1.087417 / 1.086827 | 1.308672 / 1.310227 | +0.119% | 1.037846 / 1.040721 |
+| 3.0 | 1.615086 / 1.615529 | +0.027% | 1.087432 / 1.086827 | 1.309560 / 1.310227 | +0.051% | 1.039225 / 1.040721 |
+
+L2=0.1 has the best excursion Pinball loss in both phases, while L2=0.3 has
+the best 180-second first-side LogLoss. Every candidate is
+`research_rejected`, however, because its 120-second first-side LogLoss is
+worse than the phase baseline. Pairwise mean absolute excursion-quantile
+differences range from only 0.028810 to 0.208183 bps, so the variants are not
+materially independent models. Under the predeclared selection rule, none is
+added to the active future OOS runtime.
