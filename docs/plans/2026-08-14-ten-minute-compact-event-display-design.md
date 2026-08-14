@@ -94,3 +94,25 @@ Tests cover:
 - existing live-shadow lifecycle and settlement tests remain unchanged.
 
 Final validation uses synthetic renderer fixtures and a live-state smoke render.
+
+## Verification Evidence (2026-08-14)
+
+- `cargo fmt --all -- --check` and Bash syntax checks passed.
+- All 9 Python renderer tests passed, including compact output, majority/tie
+  behavior, not-evaluable candidates, stable lifecycle keys, and separate CLI
+  modes.
+- All 69 launcher/runtime contract tests and all 6 live-shadow lifecycle tests
+  passed.
+- The complete `cargo test` suite passed with no failures; the pre-existing
+  large local-cache research cases remained explicitly ignored.
+- Two independent `--mode events` renders against the production live-shadow
+  state were byte-identical. A production `--mode status` render contained
+  exactly the window/countdown line and the health/safety line.
+- A public-launcher TTY smoke run reused the production release binary and live
+  state on an isolated test port. Startup printed one current prediction
+  conclusion. Repeated one-second polling never repeated that prediction; only
+  the deliberately shortened six-second two-line heartbeat appeared. The
+  production default remains 60 seconds.
+- Ctrl-C released the isolated session lock and listener. Model inference,
+  frozen probabilities, fixed-boundary settlement, Alpha, Paper, and Live logic
+  were not changed.
