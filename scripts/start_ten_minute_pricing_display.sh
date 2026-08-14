@@ -7,6 +7,8 @@ source scripts/lib/terminal_ui.sh
 
 CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
 BIND_ADDR="${BIND_ADDR:-127.0.0.1:8787}"
+HEALTH_URL="${HEALTH_URL:-http://${BIND_ADDR}/v1/liquidity/health}"
+ALL_STRATEGY_LAUNCHER="${ALL_STRATEGY_LAUNCHER:-scripts/start_all_strategy_research.sh}"
 DISPLAY_INTERVAL_SEC="${DISPLAY_INTERVAL_SEC:-5}"
 DISPLAY_HEARTBEAT_SEC="${DISPLAY_HEARTBEAT_SEC:-60}"
 RESEARCH_LOG="${RESEARCH_LOG:-logs/all_strategy_research_runtime.log}"
@@ -15,6 +17,8 @@ M2_LIVE_STATE_PATH="${M2_LIVE_STATE_PATH:-${M2_OUTPUT_DIR}/m2_live_shadow_state_
 M2_REPORT_PATH="${M2_REPORT_PATH:-${M2_OUTPUT_DIR}/m2_future_oos_report_v2.json}"
 M2_DASHBOARD_RENDERER="${M2_DASHBOARD_RENDERER:-scripts/lib/ten_minute_m2_dashboard.py}"
 RESEARCH_PID=""
+BACKEND_OWNED="0"
+RESTART_BACKEND="0"
 LAST_DISPLAY_SIGNATURE=""
 LAST_DISPLAY_EPOCH=0
 DISPLAY_INITIALIZED=0
@@ -30,6 +34,7 @@ Options:
   --config PATH       Config file path. Default: config.yaml
   --bind ADDR         Liquidity service bind address. Default: 127.0.0.1:8787
   --interval-sec N    Display refresh interval. Default: 5
+  --restart-backend   Explicitly take over and restart the research backend
   -h, --help          Show this help
 
 The old Alpha, order-book, Polymarket, discovery and frozen-validation
@@ -52,6 +57,10 @@ while [[ $# -gt 0 ]]; do
     --interval-sec)
       DISPLAY_INTERVAL_SEC="${2:?missing value for --interval-sec}"
       shift 2
+      ;;
+    --restart-backend)
+      RESTART_BACKEND="1"
+      shift
       ;;
     -h|--help)
       usage
@@ -77,11 +86,17 @@ is_running() {
 cleanup() {
   local status=$?
   trap - EXIT INT TERM
-  if is_running "$RESEARCH_PID"; then
+  if [[ "$BACKEND_OWNED" == "1" ]] && is_running "$RESEARCH_PID"; then
     kill "$RESEARCH_PID" 2>/dev/null || true
   fi
-  [[ -z "$RESEARCH_PID" ]] || wait "$RESEARCH_PID" 2>/dev/null || true
+  if [[ "$BACKEND_OWNED" == "1" && -n "$RESEARCH_PID" ]]; then
+    wait "$RESEARCH_PID" 2>/dev/null || true
+  fi
   exit "$status"
+}
+
+backend_is_healthy() {
+  curl --silent --show-error --fail --max-time 3 "$HEALTH_URL" >/dev/null 2>&1
 }
 
 file_signature() {
@@ -137,15 +152,20 @@ ui_panel "3-MODEL EVENT STREAM" research \
   "Events     窗口开始 → 预测开始 → 预测完成 → 结果结算" \
   "Details    $(ui_repo_path "$RESEARCH_LOG")"
 
-VERBOSE=0 CONFIG_PATH="$CONFIG_PATH" BIND_ADDR="$BIND_ADDR" \
-  bash scripts/start_all_strategy_research.sh \
-    >"$RESEARCH_LOG" 2>&1 &
-RESEARCH_PID=$!
+if [[ "$RESTART_BACKEND" == "1" ]] || ! backend_is_healthy; then
+  VERBOSE=0 CONFIG_PATH="$CONFIG_PATH" BIND_ADDR="$BIND_ADDR" \
+    bash "$ALL_STRATEGY_LAUNCHER" \
+      >"$RESEARCH_LOG" 2>&1 &
+  RESEARCH_PID=$!
+  BACKEND_OWNED="1"
+  ui_status ready "研究后台已启动 | pid=${RESEARCH_PID}"
+  ui_status info "本看板拥有后台生命周期 | Ctrl-C 停止看板与后台"
+else
+  ui_status ready "已连接现有研究后台 | health=${HEALTH_URL}"
+  ui_status info "只停止看板，不重启或停止现有后台"
+fi
 
-ui_status ready "后台旧策略管道已启动 | pid=${RESEARCH_PID}"
-ui_status info "这里只播报预测与结算事件 | Ctrl-C 停止全部管道"
-
-while is_running "$RESEARCH_PID"; do
+while [[ "$BACKEND_OWNED" == "0" ]] || is_running "$RESEARCH_PID"; do
   now_epoch="$(date +%s)"
   display_signature="$(file_signature)"
 
@@ -197,4 +217,6 @@ while is_running "$RESEARCH_PID"; do
   sleep "$DISPLAY_INTERVAL_SEC"
 done
 
-wait "$RESEARCH_PID"
+if [[ "$BACKEND_OWNED" == "1" ]]; then
+  wait "$RESEARCH_PID"
+fi
