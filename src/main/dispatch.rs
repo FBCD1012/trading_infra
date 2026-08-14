@@ -47,8 +47,8 @@ use trading_system::{
             calibration::MarketSession, features as candidate_features, state as candidate_state,
         },
         ten_minute_m0_dataset, ten_minute_m0_lead5m, ten_minute_m0_lead5m_oos,
-        ten_minute_m0_probability, ten_minute_m0_validation, ten_minute_m2, ten_minute_pricing,
-        three_state_backtest,
+        ten_minute_m0_probability, ten_minute_m0_validation, ten_minute_m2, ten_minute_path_risk,
+        ten_minute_pricing, three_state_backtest,
     },
     risk_report, ruleset,
     settlement::{
@@ -791,6 +791,120 @@ fn dispatch_ten_minute_m2(command: TenMinuteM2Command) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn dispatch_ten_minute_path_risk(command: TenMinutePathRiskCommand) -> anyhow::Result<()> {
+    match command {
+        TenMinutePathRiskCommand::Train {
+            markouts,
+            microstructure,
+            output_dir,
+            min_windows_per_phase,
+            optimization_iterations,
+            max_path_gap_ms,
+            max_snapshot_age_ms,
+        } => {
+            anyhow::ensure!(markouts.is_file(), "PathRisk markout source is missing");
+            anyhow::ensure!(
+                microstructure.is_file(),
+                "PathRisk microstructure source is missing"
+            );
+            anyhow::ensure!(
+                output_dir != markouts && output_dir != microstructure,
+                "PathRisk output directory must differ from every input path"
+            );
+            let dataset = ten_minute_path_risk::build_path_risk_dataset(
+                &markouts,
+                &microstructure,
+                &ten_minute_path_risk::PathRiskDatasetConfig {
+                    max_path_gap_ms,
+                    max_snapshot_age_ms,
+                    ..ten_minute_path_risk::PathRiskDatasetConfig::default()
+                },
+            )?;
+            let output = ten_minute_path_risk::train_path_risk_model(
+                &dataset,
+                &ten_minute_path_risk::PathRiskTrainingConfig {
+                    min_windows_per_phase,
+                    optimization_iterations,
+                    ..ten_minute_path_risk::PathRiskTrainingConfig::default()
+                },
+            )?;
+            let artifact_path = output_dir.join("path_risk_v1.json");
+            ten_minute_path_risk::persist_path_risk_artifact_atomic(&artifact_path, &output)?;
+            write_path_risk_json_atomic(
+                &output_dir.join("dataset_manifest_v1.json"),
+                &dataset.manifest,
+            )?;
+            write_path_risk_json_atomic(
+                &output_dir.join("training_report_v1.json"),
+                &output.report,
+            )?;
+            print_path_risk_training_status(&output);
+            println!("模型 {}", artifact_path.display());
+        }
+        TenMinutePathRiskCommand::Status { artifact } => {
+            let output = ten_minute_path_risk::load_path_risk_artifact(&artifact)?;
+            print_path_risk_training_status(&output);
+            println!("模型 {}", artifact.display());
+        }
+    }
+    Ok(())
+}
+
+fn print_path_risk_training_status(output: &ten_minute_path_risk::PathRiskTrainingOutput) {
+    println!("[PathRisk] 路径分布模型 · RESEARCH ONLY · NO TRADE · actionable=false");
+    println!(
+        "artifact={} · 截止={} · 状态={:?}",
+        output.artifact_id, output.model.training_cutoff_ms, output.model.state
+    );
+    for report in &output.report.phase_reports {
+        let phase = match report.phase {
+            ten_minute_path_risk::PathRiskPhase::Seconds120 => "120秒",
+            ten_minute_path_risk::PathRiskPhase::Seconds180 => "180秒",
+        };
+        println!(
+            "{phase} · 训练/选择/留出={}/{}/{} · 路径尺度={:.3}bps · Pinball={:.6} · 基线={:.6}",
+            report.training_windows,
+            report.selection_windows,
+            report.holdout_windows,
+            report.material_move_bps,
+            report.holdout_pinball_loss,
+            report.baseline_pinball_loss,
+        );
+        println!(
+            "  覆盖 P50/P80/P95={:.1}%/{:.1}%/{:.1}% · 阻断={}",
+            report.p50_coverage * 100.0,
+            report.p80_coverage * 100.0,
+            report.p95_coverage * 100.0,
+            if report.blockers.is_empty() {
+                "none".to_string()
+            } else {
+                report.blockers.join(",")
+            }
+        );
+    }
+}
+
+fn write_path_risk_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !path.exists(),
+        "PathRisk output already exists: {}",
+        path.display()
+    );
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    let result = (|| {
+        fs::write(&temporary, serde_json::to_vec_pretty(value)?)?;
+        fs::rename(&temporary, path)?;
+        anyhow::Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
 fn print_m2_live_status(label: &str, appended_rows: usize, state: &ten_minute_m2::M2LiveState) {
     println!("[M2/M3实时影子] {label} · RESEARCH ONLY · NO TRADE · actionable=false");
     println!(
@@ -870,6 +984,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             crowd_entry::run(config, liquidity_url, output_dir).await?;
         }
         Command::TenMinuteM2 { command } => dispatch_ten_minute_m2(command)?,
+        Command::TenMinutePathRisk { command } => dispatch_ten_minute_path_risk(command)?,
         Command::CrowdEntryJointPath { command } => match command {
             CrowdEntryJointPathCommand::Build {
                 states,

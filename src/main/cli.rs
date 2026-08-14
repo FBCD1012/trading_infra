@@ -93,6 +93,10 @@ pub(super) enum Command {
         #[command(subcommand)]
         command: TenMinuteM2Command,
     },
+    TenMinutePathRisk {
+        #[command(subcommand)]
+        command: TenMinutePathRiskCommand,
+    },
     TenMinuteM0Train {
         #[arg(long, default_value = "config.yaml")]
         config: String,
@@ -522,6 +526,36 @@ pub(super) enum TenMinuteM2ShadowCommand {
     Status {
         #[arg(long)]
         output_dir: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum TenMinutePathRiskCommand {
+    Train {
+        #[arg(long, default_value = "logs/ten_minute_pricing_markouts_v4.csv")]
+        markouts: PathBuf,
+        #[arg(long, default_value = "logs/microstructure_state_samples_v4.csv")]
+        microstructure: PathBuf,
+        #[arg(
+            long,
+            default_value = "artifacts/research_runs/ten_minute_path_risk_v1"
+        )]
+        output_dir: PathBuf,
+        #[arg(long, default_value_t = 240)]
+        min_windows_per_phase: usize,
+        #[arg(long, default_value_t = 1_200)]
+        optimization_iterations: usize,
+        #[arg(long, default_value_t = 15_000)]
+        max_path_gap_ms: i64,
+        #[arg(long, default_value_t = 2_000)]
+        max_snapshot_age_ms: i64,
+    },
+    Status {
+        #[arg(
+            long,
+            default_value = "artifacts/research_runs/ten_minute_path_risk_v1/path_risk_v1.json"
+        )]
+        artifact: PathBuf,
     },
 }
 

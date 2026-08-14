@@ -5,8 +5,8 @@ use super::{
     ArchiveGenerationCommand, Cli, Command, CrowdEntryJointPathCommand, EntryModeArg,
     FusionDatasetArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand, RulesetCommand,
     SloCommand, TenMinuteM0Lead5mOosCommand, TenMinuteM2Command, TenMinuteM2OosCommand,
-    TenMinuteM2ShadowCommand, load_required_config, research_paths_refer_same_location,
-    validate_liquidity_output_mode,
+    TenMinuteM2ShadowCommand, TenMinutePathRiskCommand, load_required_config,
+    research_paths_refer_same_location, validate_liquidity_output_mode,
 };
 
 #[test]
@@ -841,6 +841,45 @@ fn ten_minute_m2_shadow_accepts_update_and_read_only_status_commands() {
             command: TenMinuteM2ShadowCommand::Status { output_dir }
         }
     } if output_dir == PathBuf::from("logs/m2-oos-v2")));
+}
+
+#[test]
+fn ten_minute_path_risk_is_a_standalone_train_and_status_command() {
+    let train = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-path-risk",
+        "train",
+        "--markouts",
+        "markouts.csv",
+        "--microstructure",
+        "micro.csv",
+        "--output-dir",
+        "artifacts/path-risk-v1",
+    ])
+    .expect("parse PathRisk train command");
+    assert!(matches!(train.command, Command::TenMinutePathRisk {
+        command: TenMinutePathRiskCommand::Train {
+            markouts,
+            microstructure,
+            output_dir,
+            min_windows_per_phase: 240,
+            ..
+        }
+    } if markouts == PathBuf::from("markouts.csv")
+        && microstructure == PathBuf::from("micro.csv")
+        && output_dir == PathBuf::from("artifacts/path-risk-v1")));
+
+    let status = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-path-risk",
+        "status",
+        "--artifact",
+        "artifacts/path-risk-v1/path_risk_v1.json",
+    ])
+    .expect("parse PathRisk status command");
+    assert!(matches!(status.command, Command::TenMinutePathRisk {
+        command: TenMinutePathRiskCommand::Status { artifact }
+    } if artifact == PathBuf::from("artifacts/path-risk-v1/path_risk_v1.json")));
 }
 
 #[test]
