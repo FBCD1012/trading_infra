@@ -1,6 +1,7 @@
 mod artifact;
 mod dataset;
 mod future_oos;
+mod l2_sweep;
 mod metrics;
 mod model;
 mod training;
@@ -23,6 +24,10 @@ pub use future_oos::{
     initialize_path_risk_runtime_event, load_path_risk_oos_report, load_path_risk_runtime_identity,
     load_path_risk_runtime_state, settle_path_risk_runtime_event, update_path_risk_future_oos,
     update_path_risk_future_oos_at,
+};
+pub use l2_sweep::{
+    PATH_RISK_L2_SWEEP_SCHEMA_VERSION, PathRiskL2Candidate, PathRiskL2SweepOutput,
+    train_path_risk_l2_sweep,
 };
 pub use metrics::pinball_loss;
 pub use model::{
