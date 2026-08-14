@@ -1033,6 +1033,58 @@ fn ten_minute_m2_future_oos_launcher_is_prebuilt_explicit_and_fail_closed() {
 }
 
 #[test]
+fn ten_minute_m2_shadow_launcher_is_prebuilt_research_only_and_interruptible() {
+    let path = "scripts/start_ten_minute_m2_shadow.sh";
+    let script = fs::read_to_string(path).expect("M2 live shadow launcher should exist");
+    for required in [
+        "target/release/trading_system",
+        "ten_minute_pricing_samples_v4.csv",
+        "ten_minute_m2_future_oos_v2",
+        "m2_future_oos_state_v2.json",
+        "m2_z_only.v2.json",
+        "m2_z_momentum.v2.json",
+        "m3_distance_shadow.v2.json",
+        "ten-minute-m2 shadow update",
+        "M2_SHADOW_INTERVAL_SEC",
+        "request_stop",
+        "STOP_REQUESTED",
+        "CHILD_PID",
+    ] {
+        assert!(script.contains(required), "missing shadow contract: {required}");
+    }
+    assert!(!script.contains("cargo build"));
+    assert!(!script.contains("ten-minute-m2 train"));
+    assert!(!script.contains(".worktrees"));
+    let status = Command::new("bash")
+        .args(["-n", path])
+        .status()
+        .expect("bash syntax check should run");
+    assert!(status.success());
+}
+
+#[test]
+fn all_strategy_research_supervises_m2_oos_and_live_shadow_children() {
+    let script = fs::read_to_string("scripts/start_all_strategy_research.sh")
+        .expect("all-strategy launcher should exist");
+    for required in [
+        "M2_FUTURE_PID",
+        "M2_SHADOW_PID",
+        "start_ten_minute_m2_future_oos.sh",
+        "start_ten_minute_m2_shadow.sh",
+        "start_m2_future_oos",
+        "start_m2_shadow",
+        "request_process_stop \"$M2_FUTURE_PID\"",
+        "request_process_stop \"$M2_SHADOW_PID\"",
+        "force_and_reap_process \"$M2_FUTURE_PID\"",
+        "force_and_reap_process \"$M2_SHADOW_PID\"",
+        "TRADING_SYSTEM_BIN_PATH=\"$SHARED_BIN_PATH\"",
+    ] {
+        assert!(script.contains(required), "missing M2 supervision: {required}");
+    }
+    assert!(!script.contains(".worktrees"));
+}
+
+#[test]
 fn tail_strategy_analysis_script_has_valid_bash_syntax() {
     let status = Command::new("bash")
         .args(["-n", "scripts/tail_strategy_analysis.sh"])

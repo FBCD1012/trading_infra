@@ -22,6 +22,8 @@ SHARED_BIN_PATH="${TRADING_SYSTEM_BIN_PATH:-target/release/trading_system}"
 
 SUPERVISOR_PID=""
 MICRO_WATCH_PID=""
+M2_FUTURE_PID=""
+M2_SHADOW_PID=""
 CLEANUP_STARTED="0"
 SUPERVISOR_EXIT_GRACE_SEC="${SUPERVISOR_EXIT_GRACE_SEC:-45}"
 EXIT_GRACE_SEC="${EXIT_GRACE_SEC:-50}"
@@ -52,6 +54,18 @@ start_micro_watcher() {
   MICRO_WATCH_PID=$!
 }
 
+start_m2_future_oos() {
+  M2_OOS_BINARY="$SHARED_BIN_PATH" \
+    bash scripts/start_ten_minute_m2_future_oos.sh &
+  M2_FUTURE_PID=$!
+}
+
+start_m2_shadow() {
+  TRADING_SYSTEM_BIN_PATH="$SHARED_BIN_PATH" \
+    bash scripts/start_ten_minute_m2_shadow.sh &
+  M2_SHADOW_PID=$!
+}
+
 cleanup() {
   local status="${1:-$?}"
   if [[ "$CLEANUP_STARTED" == "1" ]]; then
@@ -59,16 +73,21 @@ cleanup() {
   fi
   CLEANUP_STARTED="1"
   begin_process_cleanup
-  arm_force_cleanup_on_second_signal "$SUPERVISOR_PID" "$MICRO_WATCH_PID"
+  arm_force_cleanup_on_second_signal \
+    "$SUPERVISOR_PID" "$MICRO_WATCH_PID" "$M2_FUTURE_PID" "$M2_SHADOW_PID"
   # The supervisor receives its stop request first, which disables restart.
   # Watchers receive their requests before any wait so all direct children can
   # drain concurrently.
   request_process_stop "$SUPERVISOR_PID"
   request_process_stop "$MICRO_WATCH_PID"
+  request_process_stop "$M2_FUTURE_PID"
+  request_process_stop "$M2_SHADOW_PID"
   wait_for_processes_stop "$EXIT_GRACE_SEC" \
-    "$SUPERVISOR_PID" "$MICRO_WATCH_PID" || true
+    "$SUPERVISOR_PID" "$MICRO_WATCH_PID" "$M2_FUTURE_PID" "$M2_SHADOW_PID" || true
   force_and_reap_process "$SUPERVISOR_PID" "研究监督器"
   force_and_reap_process "$MICRO_WATCH_PID" "盘口研究观察器"
+  force_and_reap_process "$M2_FUTURE_PID" "M2/M3未来OOS"
+  force_and_reap_process "$M2_SHADOW_PID" "M2/M3实时影子"
   release_single_instance_lock "$ALL_STRATEGY_LOCK_DIR"
   exit "$status"
 }
@@ -152,8 +171,11 @@ done
 ui_status ready "盘口与全策略实时采样已就绪 | health=${HEALTH_URL}"
 
 start_micro_watcher
+start_m2_future_oos
+start_m2_shadow
 
 ui_status ready "统一窗口分析已启动 | Alpha/盘口/两腿概率=${MICRO_WATCH_PID}"
+ui_status ready "M2/M3未来OOS=${M2_FUTURE_PID} | 实时影子=${M2_SHADOW_PID} | 研究不可执行"
 ui_status info "按 Ctrl-C 停止本次会话；运行数据和报告继续按配置压缩轮转"
 
 while true; do
@@ -168,6 +190,22 @@ while true; do
     interruptible_sleep 5
     start_micro_watcher
     ui_status ready "盘口/融合报告 watcher 已重启 | pid=${MICRO_WATCH_PID}"
+  fi
+  if ! is_running "$M2_FUTURE_PID"; then
+    m2_future_status=0
+    wait "$M2_FUTURE_PID" || m2_future_status=$?
+    ui_status warn "M2/M3未来OOS异常退出 status=${m2_future_status} | 主服务继续"
+    interruptible_sleep 5
+    start_m2_future_oos
+    ui_status ready "M2/M3未来OOS已重启 | pid=${M2_FUTURE_PID}"
+  fi
+  if ! is_running "$M2_SHADOW_PID"; then
+    m2_shadow_status=0
+    wait "$M2_SHADOW_PID" || m2_shadow_status=$?
+    ui_status warn "M2/M3实时影子异常退出 status=${m2_shadow_status} | 主服务继续"
+    interruptible_sleep 5
+    start_m2_shadow
+    ui_status ready "M2/M3实时影子已重启 | pid=${M2_SHADOW_PID}"
   fi
   interruptible_sleep 5
 done
