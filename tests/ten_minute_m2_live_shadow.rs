@@ -99,6 +99,47 @@ fn stale_phase_snapshot_fails_closed_after_observation_grace() {
 }
 
 #[test]
+fn live_event_uses_latest_qualifying_causal_snapshot_within_gate() {
+    let models = frozen_models();
+    let mut event = initialize_m2_live_event(anchor(), &models).expect("initialize live event");
+    let good = snapshot("good-causal", 1_118_500, 100.2, Some(2.0));
+    let mut newer_degraded = snapshot("newer-degraded", 1_119_900, 100.3, Some(3.0));
+    newer_degraded.execution_grade = false;
+
+    update_m2_live_event(
+        &mut event,
+        1_120_500,
+        &[good, newer_degraded],
+        &models,
+    )
+    .expect("score from qualifying causal snapshot");
+
+    for candidate in ["m2_z_only.v2", "m2_z_momentum.v2"] {
+        let prediction = event.candidates[candidate]
+            .prediction
+            .as_ref()
+            .expect("qualifying M2 prediction");
+        assert_eq!(prediction.observation_id, "good-causal");
+        assert_eq!(prediction.snapshot_age_ms, 1_500);
+    }
+
+    let mut post_boundary_event =
+        initialize_m2_live_event(anchor(), &models).expect("initialize post-boundary event");
+    update_m2_live_event(
+        &mut post_boundary_event,
+        1_120_500,
+        &[snapshot("post-boundary", 1_120_001, 100.4, Some(4.0))],
+        &models,
+    )
+    .expect("ignore post-boundary snapshot");
+    assert!(
+        post_boundary_event.candidates["m2_z_only.v2"]
+            .prediction
+            .is_none()
+    );
+}
+
+#[test]
 fn settlement_preserves_original_missing_prediction_reason() {
     let models = frozen_models();
     let mut event = initialize_m2_live_event(anchor(), &models).expect("initialize live event");

@@ -91,6 +91,46 @@ fn microstructure_sample_collector_writes_periodic_rows_in_five_hour_cycles() {
 }
 
 #[test]
+fn microstructure_collector_covers_m2_m3_boundaries_without_post_boundary_rows() {
+    let path = std::env::temp_dir().join(format!(
+        "microstructure_model_boundaries_{}_{}.csv",
+        std::process::id(),
+        Utc::now().timestamp_millis()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let mut config = isolated_test_config("microstructure_model_boundaries");
+    config.alert.microstructure_state_samples_csv_path = path.to_string_lossy().to_string();
+    config.microstructure_samples.interval_secs = 60;
+    let mut collector = microstructure_samples::MicrostructureSampleCollector::new(&config);
+    let mut snapshot = high_confidence_liquidity_snapshot_with_entry_at(64_000.0);
+
+    for ts_ms in [
+        117_500, 118_000, 118_400, 118_500, 119_000, 119_999, 120_000, 177_500, 178_000,
+        178_500, 179_000, 179_500, 180_000,
+    ] {
+        snapshot.generated_at = Utc.timestamp_millis_opt(ts_ms).single().unwrap();
+        collector.observe_snapshot(&snapshot);
+    }
+
+    let contents = std::fs::read_to_string(&path).expect("model boundary sample csv");
+    let boundary_rows = contents
+        .lines()
+        .filter(|line| line.contains(",model_boundary,"))
+        .collect::<Vec<_>>();
+    assert_eq!(boundary_rows.len(), 8);
+    assert!(
+        boundary_rows
+            .iter()
+            .all(|line| !line.contains("00:02:00") && !line.contains("00:03:00")),
+        "post-boundary observations must not be labeled as causal boundary coverage"
+    );
+    assert!(boundary_rows.iter().any(|line| line.contains("00:01:58")));
+    assert!(boundary_rows.iter().any(|line| line.contains("00:02:58")));
+
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn kernel_mode_registers_one_independent_task_per_microstructure_horizon() {
     let now = Utc.timestamp_millis_opt(18_000_000).single().unwrap();
     let mut config = isolated_test_config("microstructure_kernel_horizons");

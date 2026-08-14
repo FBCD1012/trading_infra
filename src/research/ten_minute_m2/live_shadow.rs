@@ -604,11 +604,11 @@ pub fn update_m2_live_event(
         if now_ms < scheduled_ms {
             continue;
         }
-        let snapshot = snapshots
+        let latest_causal_snapshot = snapshots
             .iter()
             .filter(|snapshot| snapshot.sample_time_ms <= scheduled_ms)
             .max_by_key(|snapshot| snapshot.sample_time_ms);
-        let Some(snapshot) = snapshot else {
+        let Some(latest_causal_snapshot) = latest_causal_snapshot else {
             if now_ms > scheduled_ms + OBSERVATION_GRACE_MS {
                 reject_candidate(
                     event
@@ -620,8 +620,8 @@ pub fn update_m2_live_event(
             }
             continue;
         };
-        let snapshot_age_ms = scheduled_ms - snapshot.sample_time_ms;
-        if snapshot_age_ms > MAX_SNAPSHOT_AGE_MS {
+        let latest_snapshot_age_ms = scheduled_ms - latest_causal_snapshot.sample_time_ms;
+        if latest_snapshot_age_ms > MAX_SNAPSHOT_AGE_MS {
             if now_ms > scheduled_ms + OBSERVATION_GRACE_MS {
                 reject_candidate(
                     event
@@ -633,7 +633,16 @@ pub fn update_m2_live_event(
             }
             continue;
         }
-        if !snapshot.high_confidence || !snapshot.execution_grade {
+        let snapshot = snapshots
+            .iter()
+            .filter(|snapshot| {
+                snapshot.sample_time_ms <= scheduled_ms
+                    && scheduled_ms - snapshot.sample_time_ms <= MAX_SNAPSHOT_AGE_MS
+                    && snapshot.high_confidence
+                    && snapshot.execution_grade
+            })
+            .max_by_key(|snapshot| snapshot.sample_time_ms);
+        let Some(snapshot) = snapshot else {
             if now_ms > scheduled_ms + OBSERVATION_GRACE_MS {
                 reject_candidate(
                     event
@@ -644,7 +653,8 @@ pub fn update_m2_live_event(
                 );
             }
             continue;
-        }
+        };
+        let snapshot_age_ms = scheduled_ms - snapshot.sample_time_ms;
         if model.candidate == M2Candidate::M2ZMomentum && snapshot.price_change_60s_bps.is_none() {
             if now_ms > scheduled_ms + OBSERVATION_GRACE_MS {
                 reject_candidate(

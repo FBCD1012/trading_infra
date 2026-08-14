@@ -37,6 +37,10 @@ use rows::*;
 const MICROSTRUCTURE_SCHEMA_VERSION: &str = "microstructure.v3";
 const MICROSTRUCTURE_FEATURE_VERSION: &str = "flow6w-depth-behavior-v2";
 const EVENT_CLUSTER_GAP_MS: i64 = 15_000;
+const TEN_MINUTE_WINDOW_MS: i64 = 600_000;
+const MODEL_BOUNDARY_LEAD_MS: i64 = 2_000;
+const MODEL_BOUNDARY_CAPTURE_INTERVAL_MS: i64 = 500;
+const MODEL_BOUNDARY_OFFSETS_MS: [i64; 2] = [120_000, 180_000];
 
 #[derive(Debug)]
 pub(super) struct MicrostructureSampleCollector {
@@ -62,6 +66,7 @@ pub(super) struct MicrostructureSampleCollector {
     storage_maintenance: Option<crate::storage::StorageMaintenance>,
     shadow_settlements: Vec<crate::settlement::SettlementCompatibilityContract>,
     last_periodic_ts: Option<i64>,
+    last_model_boundary_capture_ts: Option<i64>,
     last_flow_state: Option<String>,
     last_depth_pressure: Option<String>,
     last_cluster_key: Option<String>,
@@ -355,6 +360,7 @@ impl MicrostructureSampleCollector {
             storage_maintenance,
             shadow_settlements: Vec::new(),
             last_periodic_ts: None,
+            last_model_boundary_capture_ts: None,
             last_flow_state: None,
             last_depth_pressure: None,
             last_cluster_key: None,
@@ -404,6 +410,17 @@ impl MicrostructureSampleCollector {
             ));
             self.last_periodic_ts = Some(point.ts_ms);
         }
+        if self.model_boundary_capture_due(point.ts_ms) {
+            rows.push(MicrostructureSampleRow::from_point(
+                &point,
+                self.cycle_ms,
+                &self.run_id,
+                &event_cluster_id,
+                "model_boundary",
+                "model_boundary".to_string(),
+            ));
+            self.last_model_boundary_capture_ts = Some(point.ts_ms);
+        }
 
         let event_tags = self.event_tags(&point);
         if !event_tags.is_empty() {
@@ -424,6 +441,9 @@ impl MicrostructureSampleCollector {
             match append_microstructure_sample_csv(&self.path, &row) {
                 Ok(()) => {
                     self.schedule_storage_maintenance(&self.path);
+                    if row.sample_type == "model_boundary" {
+                        continue;
+                    }
                     sample_refs.push(ResearchSampleRef {
                         source_kind: "microstructure".into(),
                         run_id: row.run_id.clone(),
@@ -485,6 +505,17 @@ impl MicrostructureSampleCollector {
     fn periodic_due(&self, ts_ms: i64) -> bool {
         self.last_periodic_ts
             .is_none_or(|last| ts_ms - last >= self.interval_ms)
+    }
+
+    fn model_boundary_capture_due(&self, ts_ms: i64) -> bool {
+        let window_offset_ms = ts_ms.rem_euclid(TEN_MINUTE_WINDOW_MS);
+        let inside_causal_capture_window = MODEL_BOUNDARY_OFFSETS_MS.iter().any(|boundary_ms| {
+            (boundary_ms - MODEL_BOUNDARY_LEAD_MS..*boundary_ms).contains(&window_offset_ms)
+        });
+        inside_causal_capture_window
+            && self
+                .last_model_boundary_capture_ts
+                .is_none_or(|last| ts_ms - last >= MODEL_BOUNDARY_CAPTURE_INTERVAL_MS)
     }
 
     fn event_tags(&self, point: &MicrostructureSamplePoint) -> Vec<String> {
