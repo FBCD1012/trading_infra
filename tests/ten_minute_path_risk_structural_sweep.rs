@@ -1,12 +1,20 @@
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use trading_system::research::ten_minute_path_risk::{
     PATH_RISK_DATASET_SCHEMA_VERSION, PATH_RISK_FEATURE_NAMES, PathRiskDataset,
     PathRiskDatasetManifest, PathRiskDatasetRow, PathRiskFeatureRecipe, PathRiskPathPoint,
     PathRiskPhase, PathRiskSourceProvenance, PathRiskStructuralTrainingConfig, PathRiskVariantKind,
+    path_risk_structural_selection_blockers, persist_path_risk_structural_sweep_atomic,
     plan_path_risk_structural_folds, predict_path_risk_structural_candidate,
-    train_path_risk_structural_candidate, transform_path_risk_features,
+    train_path_risk_structural_candidate, train_path_risk_structural_sweep,
+    transform_path_risk_features,
 };
+
+static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
 #[test]
 fn feature_recipe_declares_three_distinct_causal_representations() {
@@ -219,6 +227,124 @@ fn pooled_training_shares_one_fit_and_preserves_phase_specific_horizons() {
     .unwrap();
     assert_eq!(prediction120.phase, PathRiskPhase::Seconds120);
     assert_eq!(prediction180.phase, PathRiskPhase::Seconds180);
+}
+
+#[test]
+fn selection_uses_only_path_improvement_fold_consistency_and_coverage() {
+    let dataset = synthetic_dataset(40);
+    let config = PathRiskStructuralTrainingConfig {
+        min_training_windows: 16,
+        requested_folds: 3,
+        embargo_windows: 1,
+        l2: 0.1,
+        optimization_iterations: 20,
+        min_aggregate_improvement: 0.01,
+        max_coverage_error: 0.08,
+        ..PathRiskStructuralTrainingConfig::default()
+    };
+    let mut candidate =
+        train_path_risk_structural_candidate(&dataset, PathRiskVariantKind::Stable, &config)
+            .unwrap();
+    for fold in &mut candidate.fold_reports {
+        fold.aggregate_pinball_loss = 0.98;
+        fold.aggregate_baseline_pinball_loss = 1.0;
+        fold.aggregate_improvement_ratio = 0.02;
+        fold.improves_over_baseline = true;
+        for phase in &mut fold.phase_reports {
+            phase.holdout_pinball_loss = 0.98;
+            phase.baseline_pinball_loss = 1.0;
+            phase.improvement_ratio = 0.02;
+            phase.coverage_error = 0.01;
+        }
+    }
+    assert!(path_risk_structural_selection_blockers(&candidate, &config).is_empty());
+
+    let mut rejected = candidate.clone();
+    rejected.fold_reports[0].aggregate_pinball_loss = 1.01;
+    rejected.fold_reports[0].aggregate_improvement_ratio = -0.01;
+    rejected.fold_reports[0].improves_over_baseline = false;
+    rejected.fold_reports[1].aggregate_pinball_loss = 1.01;
+    rejected.fold_reports[1].aggregate_improvement_ratio = -0.01;
+    rejected.fold_reports[1].improves_over_baseline = false;
+    for fold in &mut rejected.fold_reports {
+        let phase120 = fold
+            .phase_reports
+            .iter_mut()
+            .find(|phase| phase.phase == PathRiskPhase::Seconds120)
+            .unwrap();
+        phase120.holdout_pinball_loss = 1.01;
+        phase120.baseline_pinball_loss = 1.0;
+        phase120.improvement_ratio = -0.01;
+    }
+    rejected.fold_reports[2].phase_reports[0].coverage_error = 0.20;
+    let blockers = path_risk_structural_selection_blockers(&rejected, &config);
+    assert!(blockers.contains(&"aggregate_pinball_improvement_below_minimum".to_string()));
+    assert!(blockers.contains(&"seconds120_pinball_does_not_beat_baseline".to_string()));
+    assert!(blockers.contains(&"fewer_than_two_improving_folds".to_string()));
+    assert!(blockers.contains(&"coverage_error_exceeds_tolerance".to_string()));
+    assert!(
+        blockers
+            .iter()
+            .all(|blocker| !blocker.contains("first_side"))
+    );
+}
+
+#[test]
+fn selection_sweep_is_deterministic_and_persistence_is_immutable() {
+    let dataset = synthetic_dataset(40);
+    let config = PathRiskStructuralTrainingConfig {
+        min_training_windows: 16,
+        requested_folds: 3,
+        embargo_windows: 1,
+        l2: 0.1,
+        optimization_iterations: 20,
+        ..PathRiskStructuralTrainingConfig::default()
+    };
+    let first = train_path_risk_structural_sweep(&dataset, &config).unwrap();
+    let second = train_path_risk_structural_sweep(&dataset, &config).unwrap();
+
+    assert_eq!(first, second);
+    assert_eq!(first.candidates.len(), 3);
+    assert_eq!(
+        first
+            .candidates
+            .iter()
+            .map(|candidate| candidate.kind)
+            .collect::<BTreeSet<_>>(),
+        PathRiskVariantKind::ALL.into_iter().collect()
+    );
+    assert!(!first.actionable);
+    assert!(first.candidates.iter().all(|candidate| {
+        !candidate.actionable
+            && !candidate.model.actionable
+            && candidate
+                .blockers
+                .iter()
+                .all(|blocker| !blocker.contains("first_side"))
+    }));
+
+    let root = std::env::temp_dir().join(format!(
+        "path-risk-structural-sweep-{}-{}",
+        std::process::id(),
+        NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+    ));
+    persist_path_risk_structural_sweep_atomic(&root, &dataset.manifest, &first).unwrap();
+    assert!(
+        root.join("path_stable/path_risk_structural_v1.json")
+            .is_file()
+    );
+    assert!(
+        root.join("path_shape/path_risk_structural_v1.json")
+            .is_file()
+    );
+    assert!(
+        root.join("path_pooled/path_risk_structural_v1.json")
+            .is_file()
+    );
+    assert!(root.join("dataset_manifest_v1.json").is_file());
+    assert!(root.join("structural_sweep_report_v1.json").is_file());
+    assert!(persist_path_risk_structural_sweep_atomic(&root, &dataset.manifest, &first).is_err());
+    fs::remove_dir_all(root).unwrap();
 }
 
 fn synthetic_rows(windows: usize) -> Vec<PathRiskDatasetRow> {

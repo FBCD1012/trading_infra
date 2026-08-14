@@ -1,6 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
-use anyhow::ensure;
+use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -36,6 +40,9 @@ const SHAPE_DERIVED_FEATURE_NAMES: [&str; 11] = [
     "flow_decay_momentum_60s",
 ];
 
+pub const PATH_RISK_STRUCTURAL_SWEEP_SCHEMA_VERSION: &str =
+    "ten-minute-path-risk-structural-sweep.v1";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PathRiskVariantKind {
@@ -69,6 +76,14 @@ impl PathRiskVariantKind {
             }
         }
         names
+    }
+
+    fn artifact_slug(self) -> &'static str {
+        match self {
+            Self::Stable => "path_stable",
+            Self::Shape => "path_shape",
+            Self::Pooled => "path_pooled",
+        }
     }
 }
 
@@ -154,6 +169,21 @@ pub struct PathRiskStructuralCandidateOutput {
     pub model: FrozenPathRiskModel,
     pub fold_reports: Vec<PathRiskStructuralFoldReport>,
     pub blockers: Vec<String>,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRiskStructuralSweepOutput {
+    pub schema_version: String,
+    pub sweep_id: String,
+    pub source_identity_sha256: String,
+    pub dataset_cutoff_ms: i64,
+    pub l2: f64,
+    pub min_training_windows: usize,
+    pub requested_folds: usize,
+    pub min_aggregate_improvement: f64,
+    pub max_coverage_error: f64,
+    pub candidates: Vec<PathRiskStructuralCandidateOutput>,
     pub actionable: bool,
 }
 
@@ -422,6 +452,177 @@ pub fn train_path_risk_structural_candidate(
     })
 }
 
+pub fn train_path_risk_structural_sweep(
+    dataset: &PathRiskDataset,
+    config: &PathRiskStructuralTrainingConfig,
+) -> anyhow::Result<PathRiskStructuralSweepOutput> {
+    validate_structural_training_config(config)?;
+    let mut candidates = Vec::with_capacity(PathRiskVariantKind::ALL.len());
+    for kind in PathRiskVariantKind::ALL {
+        let candidate = train_path_risk_structural_candidate(dataset, kind, config)?;
+        candidates.push(finalize_structural_candidate(candidate, config)?);
+    }
+    let first = candidates
+        .first()
+        .context("PathRisk structural sweep produced no candidates")?;
+    let source_identity_sha256 = first.source_identity_sha256.clone();
+    let dataset_cutoff_ms = first.training_cutoff_ms;
+    ensure!(
+        candidates.iter().all(|candidate| {
+            candidate.source_identity_sha256 == source_identity_sha256
+                && candidate.training_cutoff_ms == dataset_cutoff_ms
+                && !candidate.actionable
+                && !candidate.model.actionable
+        }),
+        "PathRisk structural candidates do not share one dataset identity"
+    );
+    let sweep_id = content_identity(&serde_json::json!({
+        "schema_version": PATH_RISK_STRUCTURAL_SWEEP_SCHEMA_VERSION,
+        "source_identity_sha256": source_identity_sha256,
+        "dataset_cutoff_ms": dataset_cutoff_ms,
+        "l2_bits": config.l2.to_bits(),
+        "min_training_windows": config.min_training_windows,
+        "requested_folds": config.requested_folds,
+        "min_aggregate_improvement_bits": config.min_aggregate_improvement.to_bits(),
+        "max_coverage_error_bits": config.max_coverage_error.to_bits(),
+        "candidate_ids": candidates.iter().map(|candidate| &candidate.candidate_id).collect::<Vec<_>>(),
+    }))?;
+    Ok(PathRiskStructuralSweepOutput {
+        schema_version: PATH_RISK_STRUCTURAL_SWEEP_SCHEMA_VERSION.to_string(),
+        sweep_id,
+        source_identity_sha256,
+        dataset_cutoff_ms,
+        l2: config.l2,
+        min_training_windows: config.min_training_windows,
+        requested_folds: config.requested_folds,
+        min_aggregate_improvement: config.min_aggregate_improvement,
+        max_coverage_error: config.max_coverage_error,
+        candidates,
+        actionable: false,
+    })
+}
+
+pub fn path_risk_structural_selection_blockers(
+    candidate: &PathRiskStructuralCandidateOutput,
+    config: &PathRiskStructuralTrainingConfig,
+) -> Vec<String> {
+    let mut blockers = Vec::new();
+    if candidate.fold_reports.is_empty() {
+        return vec!["missing_validation_folds".to_string()];
+    }
+    let folds = candidate.fold_reports.len() as f64;
+    let aggregate_loss = candidate
+        .fold_reports
+        .iter()
+        .map(|fold| fold.aggregate_pinball_loss)
+        .sum::<f64>()
+        / folds;
+    let aggregate_baseline = candidate
+        .fold_reports
+        .iter()
+        .map(|fold| fold.aggregate_baseline_pinball_loss)
+        .sum::<f64>()
+        / folds;
+    if relative_improvement(aggregate_loss, aggregate_baseline) < config.min_aggregate_improvement {
+        blockers.push("aggregate_pinball_improvement_below_minimum".to_string());
+    }
+    for phase in PathRiskPhase::ALL {
+        let reports = candidate
+            .fold_reports
+            .iter()
+            .flat_map(|fold| &fold.phase_reports)
+            .filter(|report| report.phase == phase)
+            .collect::<Vec<_>>();
+        if reports.is_empty()
+            || reports
+                .iter()
+                .map(|report| report.holdout_pinball_loss)
+                .sum::<f64>()
+                >= reports
+                    .iter()
+                    .map(|report| report.baseline_pinball_loss)
+                    .sum::<f64>()
+        {
+            blockers.push(match phase {
+                PathRiskPhase::Seconds120 => {
+                    "seconds120_pinball_does_not_beat_baseline".to_string()
+                }
+                PathRiskPhase::Seconds180 => {
+                    "seconds180_pinball_does_not_beat_baseline".to_string()
+                }
+            });
+        }
+    }
+    if candidate
+        .fold_reports
+        .iter()
+        .filter(|fold| fold.improves_over_baseline)
+        .count()
+        < 2
+    {
+        blockers.push("fewer_than_two_improving_folds".to_string());
+    }
+    if candidate
+        .fold_reports
+        .iter()
+        .flat_map(|fold| &fold.phase_reports)
+        .any(|phase| phase.coverage_error > config.max_coverage_error)
+    {
+        blockers.push("coverage_error_exceeds_tolerance".to_string());
+    }
+    blockers
+}
+
+pub fn persist_path_risk_structural_sweep_atomic(
+    output_dir: &Path,
+    manifest: &super::PathRiskDatasetManifest,
+    output: &PathRiskStructuralSweepOutput,
+) -> anyhow::Result<()> {
+    ensure!(
+        output.schema_version == PATH_RISK_STRUCTURAL_SWEEP_SCHEMA_VERSION && !output.actionable,
+        "unsupported or actionable PathRisk structural sweep"
+    );
+    ensure!(
+        !output_dir.exists(),
+        "PathRisk structural sweep output already exists: {}",
+        output_dir.display()
+    );
+    let parent = output_dir.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let file_name = output_dir
+        .file_name()
+        .and_then(|value| value.to_str())
+        .context("PathRisk structural output directory name is invalid")?;
+    let temporary = parent.join(format!(".{file_name}.tmp-{}", std::process::id()));
+    ensure!(
+        !temporary.exists(),
+        "PathRisk structural temporary directory already exists"
+    );
+    fs::create_dir(&temporary)?;
+    let result = (|| {
+        for candidate in &output.candidates {
+            ensure!(
+                !candidate.actionable && !candidate.model.actionable,
+                "PathRisk structural candidate must be non-actionable"
+            );
+            let candidate_dir = temporary.join(candidate.kind.artifact_slug());
+            fs::create_dir(&candidate_dir)?;
+            write_new_structural_json(
+                &candidate_dir.join("path_risk_structural_v1.json"),
+                candidate,
+            )?;
+        }
+        write_new_structural_json(&temporary.join("dataset_manifest_v1.json"), manifest)?;
+        write_new_structural_json(&temporary.join("structural_sweep_report_v1.json"), output)?;
+        fs::rename(&temporary, output_dir)?;
+        anyhow::Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&temporary);
+    }
+    result
+}
+
 pub fn predict_path_risk_structural_candidate(
     candidate: &PathRiskStructuralCandidateOutput,
     phase: PathRiskPhase,
@@ -564,6 +765,47 @@ fn relative_improvement(loss: f64, baseline: f64) -> f64 {
     } else {
         0.0
     }
+}
+
+fn finalize_structural_candidate(
+    mut candidate: PathRiskStructuralCandidateOutput,
+    config: &PathRiskStructuralTrainingConfig,
+) -> anyhow::Result<PathRiskStructuralCandidateOutput> {
+    let blockers = path_risk_structural_selection_blockers(&candidate, config);
+    candidate.blockers = blockers.clone();
+    candidate.model.blockers = blockers;
+    candidate.model.state = if candidate.model.blockers.is_empty() {
+        PathRiskModelState::CollectingOos
+    } else {
+        PathRiskModelState::ResearchRejected
+    };
+    candidate.model.model_version.clear();
+    candidate.model.model_version = format!(
+        "path-risk-structural-v1-{}",
+        &content_identity(&candidate.model)?[7..31]
+    );
+    candidate.candidate_id = content_identity(&serde_json::json!({
+        "schema_version": PATH_RISK_STRUCTURAL_SWEEP_SCHEMA_VERSION,
+        "kind": candidate.kind,
+        "recipe": candidate.recipe,
+        "l2_bits": candidate.l2.to_bits(),
+        "source_identity_sha256": candidate.source_identity_sha256,
+        "training_cutoff_ms": candidate.training_cutoff_ms,
+        "model": candidate.model,
+        "fold_reports": candidate.fold_reports,
+        "blockers": candidate.blockers,
+    }))?;
+    Ok(candidate)
+}
+
+fn write_new_structural_json<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
+    ensure!(
+        !path.exists(),
+        "PathRisk structural output already exists: {}",
+        path.display()
+    );
+    fs::write(path, serde_json::to_vec_pretty(value)?)?;
+    Ok(())
 }
 
 fn content_identity(value: &impl Serialize) -> anyhow::Result<String> {

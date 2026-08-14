@@ -38,10 +38,13 @@ pub use model::{
     predict_path_distribution, validate_path_risk_model,
 };
 pub use structural_sweep::{
-    PathRiskFeatureRecipe, PathRiskStructuralCandidateOutput, PathRiskStructuralFold,
-    PathRiskStructuralFoldReport, PathRiskStructuralPhaseReport, PathRiskStructuralTrainingConfig,
-    PathRiskVariantKind, plan_path_risk_structural_folds, predict_path_risk_structural_candidate,
-    train_path_risk_structural_candidate, transform_path_risk_features,
+    PATH_RISK_STRUCTURAL_SWEEP_SCHEMA_VERSION, PathRiskFeatureRecipe,
+    PathRiskStructuralCandidateOutput, PathRiskStructuralFold, PathRiskStructuralFoldReport,
+    PathRiskStructuralPhaseReport, PathRiskStructuralSweepOutput, PathRiskStructuralTrainingConfig,
+    PathRiskVariantKind, path_risk_structural_selection_blockers,
+    persist_path_risk_structural_sweep_atomic, plan_path_risk_structural_folds,
+    predict_path_risk_structural_candidate, train_path_risk_structural_candidate,
+    train_path_risk_structural_sweep, transform_path_risk_features,
 };
 pub use training::{
     PATH_RISK_TRAINING_REPORT_SCHEMA_VERSION, PathRiskCoverage, PathRiskPhaseTrainingReport,
