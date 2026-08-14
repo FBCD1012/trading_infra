@@ -1,5 +1,8 @@
 import importlib.util
+import json
 import pathlib
+import subprocess
+import tempfile
 import unittest
 
 
@@ -46,6 +49,118 @@ class TenMinuteM2DashboardTests(unittest.TestCase):
         momentum["down_probability"] = 0.58
         tied = dashboard.format_prediction_summary(candidates)
         self.assertEqual(tied.majority, "分歧 1:1")
+
+    def test_lifecycle_events_emit_stable_start_complete_and_settlement_records(self):
+        dashboard = load_module()
+        partial_state = live_state(settled=False)
+
+        partial_events = dashboard.lifecycle_events(partial_state)
+
+        self.assertEqual(
+            partial_events[0],
+            (
+                "window:live-event:1000000",
+                "[窗口开始] 08:16:40→08:26:40 | M2出数=08:18:40 | M3出数=08:19:40",
+            ),
+        )
+        self.assertTrue(partial_events[1][0].startswith("prediction-start:live-event:"))
+        self.assertEqual(
+            partial_events[1][1],
+            "[预测开始] M2-Z=UP 62.1% | M2+动量=UP 58.0% | M3=WAIT | 多数=UP 2:0",
+        )
+        self.assertFalse(any(key.startswith("prediction-complete:") for key, _ in partial_events))
+
+        complete_state = live_state(settled=True)
+        m3_prediction = complete_state["events"][0]["candidates"][
+            "m3_distance_shadow.v2"
+        ]["prediction"]
+        m3_prediction["up_probability"] = 0.3
+        m3_prediction["down_probability"] = 0.7
+        complete_events = dashboard.lifecycle_events(complete_state)
+
+        complete_line = next(
+            line for key, line in complete_events if key.startswith("prediction-complete:")
+        )
+        self.assertEqual(
+            complete_line,
+            "[预测完成] M2-Z=UP 62.1% | M2+动量=UP 58.0% | M3=DOWN 70.0% | 多数=UP 2:1",
+        )
+        self.assertIn(
+            (
+                "settlement:live-event:1601289",
+                "[结果结算] 实际=UP | M2-Z=HIT | M2+动量=MISS | M3=HIT | lag=1289ms",
+            ),
+            complete_events,
+        )
+
+        complete_state["updated_at_ms"] += 5_000
+        self.assertEqual(complete_events, dashboard.lifecycle_events(complete_state))
+
+    def test_not_evaluable_candidate_completes_prediction_without_casting_vote(self):
+        dashboard = load_module()
+        state = live_state(settled=False)
+        m3 = state["events"][0]["candidates"]["m3_distance_shadow.v2"]
+        m3["lifecycle"] = "not_evaluable"
+        m3["reason"] = "stale_snapshot"
+
+        events = dashboard.lifecycle_events(state)
+
+        complete_line = next(
+            line for key, line in events if key.startswith("prediction-complete:")
+        )
+        self.assertEqual(
+            complete_line,
+            "[预测完成] M2-Z=UP 62.1% | M2+动量=UP 58.0% | "
+            "M3=不可评估(stale_snapshot) | 多数=UP 2:0",
+        )
+
+    def test_cli_status_and_events_modes_are_separate(self):
+        state = live_state(settled=False)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = pathlib.Path(temp_dir) / "state.json"
+            report_path = pathlib.Path(temp_dir) / "report.json"
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+            report_path.write_text(json.dumps(report()), encoding="utf-8")
+
+            status = subprocess.run(
+                [
+                    "python3",
+                    str(MODULE_PATH),
+                    "--mode",
+                    "status",
+                    "--state",
+                    str(state_path),
+                    "--report",
+                    str(report_path),
+                    "--now-ms",
+                    "1160000",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            events = subprocess.run(
+                [
+                    "python3",
+                    str(MODULE_PATH),
+                    "--mode",
+                    "events",
+                    "--state",
+                    str(state_path),
+                    "--report",
+                    str(report_path),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertEqual(status.stdout.count("\n"), 2)
+        self.assertNotIn("OOS", status.stdout)
+        self.assertEqual(events.returncode, 0, events.stderr)
+        self.assertIn("window:live-event:1000000\t[窗口开始]", events.stdout)
+        self.assertIn("prediction-start:live-event:", events.stdout)
 
     def test_partial_prediction_shows_start_output_time_and_m3_countdown(self):
         dashboard = load_module()

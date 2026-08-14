@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import time
 from datetime import datetime, timedelta, timezone
@@ -129,6 +130,124 @@ def render_compact_status(state: dict, now_ms: int | None = None) -> str:
     )
 
 
+def _prediction_identity(model_key: str, candidate: dict) -> str:
+    prediction = candidate.get("prediction") or {}
+    if prediction:
+        return ":".join(
+            [
+                model_key,
+                str(prediction.get("model_version", "--")),
+                str(prediction.get("predicted_at_ms", "--")),
+            ]
+        )
+    return ":".join(
+        [
+            model_key,
+            str(candidate.get("lifecycle", "--")),
+            str(candidate.get("reason") or "--"),
+        ]
+    )
+
+
+def _identity_digest(parts: list[str]) -> str:
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:12]
+
+
+def _prediction_line(label: str, candidates: dict) -> str:
+    summary = format_prediction_summary(candidates)
+    return f"[{label}] " + " | ".join(summary.parts) + f" | 多数={summary.majority}"
+
+
+def _settlement_event_line(event: dict) -> str:
+    settlement = event.get("settlement") or {}
+    parts = [f"[结果结算] 实际={str(settlement.get('outcome', '--')).upper()}"]
+    candidates = event.get("candidates") or {}
+    for model_key, _ in MODEL_ORDER:
+        result = candidates.get(model_key, {}).get("result")
+        result_text = str(result).replace("_", " ").upper() if result else "不可评估"
+        parts.append(f"{EVENT_LABELS[model_key]}={result_text}")
+    parts.append(f"lag={settlement.get('lag_ms', '--')}ms")
+    return " | ".join(parts)
+
+
+def lifecycle_events(state: dict) -> list[tuple[str, str]]:
+    events = state.get("events") if isinstance(state, dict) else None
+    if not events:
+        return []
+    records = []
+    for event in sorted(events, key=lambda value: int(value.get("window_start_ms", 0))):
+        event_id = str(event.get("event_cluster_id", "--"))
+        window_start_ms = int(event.get("window_start_ms", 0) or 0)
+        target_ms = int(event.get("target_settlement_ms", 0) or 0)
+        candidates = event.get("candidates") or {}
+        m2_scheduled = (candidates.get("m2_z_only.v2") or {}).get(
+            "scheduled_observation_ms"
+        )
+        m3_scheduled = (candidates.get("m3_distance_shadow.v2") or {}).get(
+            "scheduled_observation_ms"
+        )
+        records.append(
+            (
+                f"window:{event_id}:{window_start_ms}",
+                f"[窗口开始] {format_local_time(window_start_ms)}→{format_local_time(target_ms)} | "
+                f"M2出数={format_local_time(m2_scheduled)} | "
+                f"M3出数={format_local_time(m3_scheduled)}",
+            )
+        )
+
+        frozen = []
+        for model_key, _ in MODEL_ORDER:
+            candidate = candidates.get(model_key) or {}
+            prediction = candidate.get("prediction") or {}
+            if prediction:
+                frozen.append((model_key, candidate, int(prediction.get("predicted_at_ms", 0))))
+        if frozen:
+            first_prediction_ms = min(value[2] for value in frozen)
+            first_identities = [
+                _prediction_identity(model_key, candidate)
+                for model_key, candidate, predicted_at_ms in frozen
+                if predicted_at_ms == first_prediction_ms
+            ]
+            records.append(
+                (
+                    f"prediction-start:{event_id}:{_identity_digest(first_identities)}",
+                    _prediction_line("预测开始", candidates),
+                )
+            )
+
+        terminal_candidates = []
+        for model_key, _ in MODEL_ORDER:
+            candidate = candidates.get(model_key) or {}
+            lifecycle = str(candidate.get("lifecycle", "waiting_for_observation"))
+            if candidate.get("prediction") or lifecycle not in {
+                "waiting_for_window",
+                "waiting_for_observation",
+            }:
+                terminal_candidates.append((model_key, candidate))
+        if candidates and len(terminal_candidates) == len(MODEL_ORDER):
+            identities = [
+                _prediction_identity(model_key, candidate)
+                for model_key, candidate in terminal_candidates
+            ]
+            records.append(
+                (
+                    f"prediction-complete:{event_id}:{_identity_digest(identities)}",
+                    _prediction_line("预测完成", candidates),
+                )
+            )
+
+        settlement = event.get("settlement") or {}
+        if settlement:
+            settlement_time_ms = int(settlement.get("settlement_time_ms", 0) or 0)
+            records.append(
+                (
+                    f"settlement:{event_id}:{settlement_time_ms}",
+                    _settlement_event_line(event),
+                )
+            )
+    return records
+
+
 def format_model_row(model_key: str, label: str, candidate: dict, now_ms: int) -> str:
     prediction = candidate.get("prediction") or {}
     if prediction:
@@ -245,11 +364,20 @@ def render_dashboard(state: dict, report: dict, now_ms: int | None = None) -> st
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Render M2/M3 research-only dashboard")
+    parser.add_argument("--mode", choices=("status", "events", "full"), default="status")
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("--report", required=True, type=Path)
     parser.add_argument("--now-ms", type=int)
     args = parser.parse_args()
-    print(render_dashboard(read_json(args.state), read_json(args.report), args.now_ms))
+    state = read_json(args.state)
+    report = read_json(args.report)
+    if args.mode == "events":
+        for key, line in lifecycle_events(state):
+            print(f"{key}\t{line}")
+    elif args.mode == "full":
+        print(render_dashboard(state, report, args.now_ms))
+    else:
+        print(render_compact_status(state, args.now_ms))
     return 0
 
 
