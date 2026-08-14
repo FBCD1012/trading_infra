@@ -184,6 +184,24 @@ fn canonical_target_normalizes_legacy_whole_second_timestamp_for_same_observatio
 }
 
 #[test]
+fn compact_fractional_markout_timestamp_is_accepted() {
+    let directory = FixtureDir::new();
+    let (states, markouts) = write_fixture(
+        &directory,
+        &[
+            state_row("obs-0", "2026-08-10T20:23:02.258Z", "periodic", 100.0),
+            state_row("obs-5", "2026-08-10T20:23:07.258Z", "periodic", 101.0),
+        ],
+        &[markout_row_at("obs-5", "20260810T203307.258Z", 103.0)],
+    );
+
+    let dataset = build_joint_frame_dataset(&states, &markouts).unwrap();
+
+    assert_eq!(dataset.samples.len(), 1);
+    assert_eq!(dataset.summary.invalid_markout_rows, 0);
+}
+
+#[test]
 fn canonical_target_rejects_same_observation_when_target_is_over_one_second_away() {
     let directory = FixtureDir::new();
     let (states, markouts) = write_fixture(

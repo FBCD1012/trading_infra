@@ -547,6 +547,9 @@ fn parse_time_ms(value: &str) -> anyhow::Result<i64> {
     if let Ok(value) = DateTime::parse_from_rfc3339(value) {
         return Ok(value.with_timezone(&Utc).timestamp_millis());
     }
+    if let Ok(value) = NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S%.fZ") {
+        return Ok(value.and_utc().timestamp_millis());
+    }
     let value = NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%SZ")
         .with_context(|| format!("invalid timestamp `{value}`"))?;
     Ok(value.and_utc().timestamp_millis())
