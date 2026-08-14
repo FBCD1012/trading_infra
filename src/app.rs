@@ -45,6 +45,9 @@ mod runtime;
 mod scan;
 mod seed_recovery;
 mod settlement_reconciliation;
+pub mod ten_minute_m0_cli;
+pub mod ten_minute_m0_lead5m_oos_cli;
+pub mod ten_minute_m0_probability;
 mod ten_minute_pricing;
 mod ten_minute_pricing_settlement;
 mod warmup;
@@ -60,6 +63,7 @@ use poly_two_leg_samples::PolyTwoLegSampleCollector;
 use polymarket_context::PolymarketResearchContextCollector;
 pub use polymarket_probability::run_polymarket_probability_collector;
 use recorder::RuntimeRecorder;
+use ten_minute_m0_probability::M0ProbabilityRuntime;
 use ten_minute_pricing::TenMinutePricingCollector;
 use warmup::WarmupStatus;
 #[cfg(test)]
@@ -175,6 +179,7 @@ struct App {
     polymarket_research_context: PolymarketResearchContextCollector,
     cross_market_probability: CrossMarketProbabilityCollector,
     ten_minute_pricing: TenMinutePricingCollector,
+    ten_minute_m0_probability: M0ProbabilityRuntime,
     poly_two_leg_samples: PolyTwoLegSampleCollector,
     alpha_paper_settled: usize,
     alpha_paper_wins: usize,

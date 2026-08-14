@@ -1,6 +1,6 @@
 use super::{
-    AlphaRuleStage, Config, PolymarketAssetConfig, PolymarketSignalDirection, SettlementLane,
-    SettlementLaneMode,
+    AlphaRuleStage, Config, MicrostructureSampleConfig, PolymarketAssetConfig,
+    PolymarketSignalDirection, SettlementLane, SettlementLaneMode,
 };
 
 #[test]
@@ -83,6 +83,37 @@ fn semantic_validation_rejects_zero_settlement_cleanup_batch() {
         .validate()
         .expect_err("zero settlement cleanup batch must fail closed");
     assert!(error.to_string().contains("cleanup_batch_size"));
+}
+
+#[test]
+fn semantic_validation_rejects_zero_compact_depth_retention() {
+    let mut config = Config::default();
+    config.microstructure_samples.depth_compact_retention_days = 0;
+
+    let error = config
+        .validate()
+        .expect_err("zero compact-depth retention must fail closed");
+    assert!(error.to_string().contains("depth_compact_retention_days"));
+}
+
+#[test]
+fn compact_depth_archive_overrides_are_independent_from_raw_tape_rotation() {
+    let config: MicrostructureSampleConfig = serde_yaml::from_str(
+        r#"
+depth_compact_archive_enabled: false
+depth_compact_archive_root: custom/compact-depth
+depth_compact_retention_days: 14
+depth_delta_tape_max_bytes: 123456
+depth_delta_tape_max_archives: 9
+"#,
+    )
+    .expect("compact depth overrides should deserialize");
+
+    assert!(!config.depth_compact_archive_enabled);
+    assert_eq!(config.depth_compact_archive_root, "custom/compact-depth");
+    assert_eq!(config.depth_compact_retention_days, 14);
+    assert_eq!(config.depth_delta_tape_max_bytes, 123_456);
+    assert_eq!(config.depth_delta_tape_max_archives, 9);
 }
 
 #[test]
@@ -238,6 +269,81 @@ fn ten_minute_candidate_mining_defaults_to_research_only() {
         36
     );
     assert!(!sample.ten_minute_candidate_mining.auto_register_live);
+}
+
+#[test]
+fn ten_minute_m0_probability_defaults_to_research_only_and_isolated() {
+    for config in [
+        Config::default(),
+        Config::load("config.yaml").expect("config.yaml should load"),
+    ] {
+        let m0 = &config.ten_minute_m0_probability;
+        assert!(m0.enabled);
+        assert_eq!(m0.sample_minute, 0);
+        assert_eq!(
+            m0.internal_model_path,
+            "logs/ten_minute_m0_internal_model_v1.json"
+        );
+        assert_eq!(
+            m0.poly_model_path,
+            "logs/ten_minute_m0_poly_challenger_v1.json"
+        );
+        assert_eq!(
+            m0.validation_state_path,
+            "logs/ten_minute_m0_validation_v1.json"
+        );
+        assert_eq!(m0.predictions_path, "logs/ten_minute_m0_predictions_v1.csv");
+        assert_eq!(m0.runtime_state_path, "logs/ten_minute_m0_runtime_v1.json");
+        assert_eq!(m0.poly_quote_max_age_ms, 2_000);
+        assert_eq!(m0.min_future_events, 240);
+        assert_eq!(m0.min_future_span_hours, 48);
+        assert_eq!(m0.min_events_per_session, 50);
+        assert_eq!(m0.min_events_per_volatility_bucket, 50);
+        assert_eq!(m0.min_high_confidence_events, 50);
+        assert_eq!(m0.max_ece, 0.04);
+        assert!(!m0.allow_paper);
+        assert!(!m0.allow_live);
+        assert!(!m0.auto_register);
+    }
+}
+
+#[test]
+fn ten_minute_m0_probability_semantic_validation_fails_closed() {
+    let mut config = Config::default();
+    config.ten_minute_m0_probability.sample_minute = 3;
+    let error = config
+        .validate()
+        .expect_err("non-M0 sample minute must fail closed");
+    assert!(error.to_string().contains("sample_minute"));
+
+    let mut config = Config::default();
+    config.ten_minute_m0_probability.max_ece = f64::NAN;
+    let error = config
+        .validate()
+        .expect_err("non-finite ECE must fail closed");
+    assert!(error.to_string().contains("max_ece"));
+
+    let mut config = Config::default();
+    config.ten_minute_m0_probability.allow_live = true;
+    let error = config
+        .validate()
+        .expect_err("M0 probability must remain research-only");
+    assert!(error.to_string().contains("research-only"));
+}
+
+#[test]
+fn ten_minute_m0_protocol_hash_binds_behavior_not_storage_location() {
+    let base = Config::default().ten_minute_m0_probability;
+    let base_hash = base.protocol_hash();
+
+    let mut changed_gate = base.clone();
+    changed_gate.max_ece = 0.05;
+    assert_ne!(base_hash, changed_gate.protocol_hash());
+
+    let mut relocated = base;
+    relocated.internal_model_path = "elsewhere/internal.json".to_string();
+    relocated.runtime_state_path = "elsewhere/runtime.json".to_string();
+    assert_eq!(base_hash, relocated.protocol_hash());
 }
 
 #[test]
@@ -936,6 +1042,23 @@ fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
             .depth_delta_tape_max_archives,
         4
     );
+    assert!(
+        default_config
+            .microstructure_samples
+            .depth_compact_archive_enabled
+    );
+    assert_eq!(
+        default_config
+            .microstructure_samples
+            .depth_compact_archive_root,
+        "artifacts/research_streams/depth_compact_v1"
+    );
+    assert_eq!(
+        default_config
+            .microstructure_samples
+            .depth_compact_retention_days,
+        7
+    );
     assert_eq!(
         default_config.microstructure_samples.markout_horizons_secs,
         vec![30, 60, 180, 300, 600]
@@ -998,6 +1121,23 @@ fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
             .microstructure_samples
             .depth_delta_tape_max_archives,
         4
+    );
+    assert!(
+        sample_config
+            .microstructure_samples
+            .depth_compact_archive_enabled
+    );
+    assert_eq!(
+        sample_config
+            .microstructure_samples
+            .depth_compact_archive_root,
+        "artifacts/research_streams/depth_compact_v1"
+    );
+    assert_eq!(
+        sample_config
+            .microstructure_samples
+            .depth_compact_retention_days,
+        7
     );
     assert_eq!(
         sample_config.microstructure_samples.markout_horizons_secs,

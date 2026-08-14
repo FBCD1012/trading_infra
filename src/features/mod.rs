@@ -5,6 +5,7 @@ mod kline_structure;
 pub mod poly_two_leg_time;
 mod regime;
 mod staircase;
+pub mod ten_minute_m0_probability;
 pub mod ten_minute_model;
 pub mod ten_minute_pricing;
 mod trend;

@@ -1,3 +1,4 @@
+pub mod depth_compact_archive;
 pub mod display;
 pub mod domain;
 pub mod engine;

@@ -224,6 +224,10 @@ microstructure_samples:
   depth_behavior_window_secs: [1, 5, 30, 60]
   depth_delta_tape_max_bytes: 268435456
   depth_delta_tape_max_archives: 4
+  # Research-only one-second UTC-hour archive. Raw depth tape rotation is unchanged.
+  depth_compact_archive_enabled: true
+  depth_compact_archive_root: artifacts/research_streams/depth_compact_v1
+  depth_compact_retention_days: 7
   markout_horizons_secs: [30, 60, 180, 300, 600]
   max_markout_lag_ms: 5000
   pending_checkpoint_interval_secs: 30
@@ -238,6 +242,24 @@ ten_minute_pricing:
   max_markout_lag_ms: 5000
   allow_paper: false
   allow_live: false
+ten_minute_m0_probability:
+  enabled: true
+  sample_minute: 0
+  internal_model_path: logs/ten_minute_m0_internal_model_v1.json
+  poly_model_path: logs/ten_minute_m0_poly_challenger_v1.json
+  validation_state_path: logs/ten_minute_m0_validation_v1.json
+  predictions_path: logs/ten_minute_m0_predictions_v1.csv
+  runtime_state_path: logs/ten_minute_m0_runtime_v1.json
+  poly_quote_max_age_ms: 2000
+  min_future_events: 240
+  min_future_span_hours: 48
+  min_events_per_session: 50
+  min_events_per_volatility_bucket: 50
+  min_high_confidence_events: 50
+  max_ece: 0.04
+  allow_paper: false
+  allow_live: false
+  auto_register: false
 poly_two_leg_research:
   enabled: true
   sample_minutes: [0, 3, 5, 8]

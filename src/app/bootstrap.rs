@@ -114,6 +114,8 @@ impl App {
             );
         let cross_market_probability = super::CrossMarketProbabilityCollector::new(&config);
         let ten_minute_pricing = super::TenMinutePricingCollector::new(&config);
+        let ten_minute_m0_probability =
+            super::M0ProbabilityRuntime::new(&config.ten_minute_m0_probability);
         let poly_two_leg_samples = super::PolyTwoLegSampleCollector::new(&config);
         let alpha_paper_mode = config
             .settlement
@@ -245,6 +247,7 @@ impl App {
             polymarket_research_context,
             cross_market_probability,
             ten_minute_pricing,
+            ten_minute_m0_probability,
             poly_two_leg_samples,
             alpha_paper_settled,
             alpha_paper_wins,

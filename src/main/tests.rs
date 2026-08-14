@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use super::{
     ArchiveGenerationCommand, Cli, Command, CrowdEntryJointPathCommand, EntryModeArg,
     FusionDatasetArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand, RulesetCommand,
-    SloCommand, TenMinuteM2Command, TenMinuteM2OosCommand, TenMinuteM2ShadowCommand,
-    load_required_config, research_paths_refer_same_location, validate_liquidity_output_mode,
+    SloCommand, TenMinuteM0Lead5mOosCommand, TenMinuteM2Command, TenMinuteM2OosCommand,
+    TenMinuteM2ShadowCommand, load_required_config, research_paths_refer_same_location,
+    validate_liquidity_output_mode,
 };
 
 #[test]
@@ -840,6 +841,304 @@ fn ten_minute_m2_shadow_accepts_update_and_read_only_status_commands() {
             command: TenMinuteM2ShadowCommand::Status { output_dir }
         }
     } if output_dir == PathBuf::from("logs/m2-oos-v2")));
+}
+
+#[test]
+fn ten_minute_m0_train_accepts_reproducible_artifact_overrides() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m0-train",
+        "--config",
+        "research.yaml",
+        "--path",
+        "logs/ten_minute_pricing_markouts_v4.csv",
+        "--internal-model",
+        "artifacts/m0-internal.json",
+        "--poly-model",
+        "artifacts/m0-poly.json",
+        "--validation-state",
+        "artifacts/m0-validation.json",
+    ])
+    .expect("ten-minute-m0-train should accept artifact overrides");
+
+    assert!(matches!(
+        cli.command,
+        Command::TenMinuteM0Train {
+            config,
+            path: Some(path),
+            dataset_dir: None,
+            internal_model: Some(internal_model),
+            poly_model: Some(poly_model),
+            validation_state: Some(validation_state),
+            ..
+        } if config == "research.yaml"
+            && path == PathBuf::from("logs/ten_minute_pricing_markouts_v4.csv")
+            && internal_model == PathBuf::from("artifacts/m0-internal.json")
+            && poly_model == PathBuf::from("artifacts/m0-poly.json")
+            && validation_state == PathBuf::from("artifacts/m0-validation.json")
+    ));
+}
+
+#[test]
+fn ten_minute_m0_train_accepts_verified_dataset_directory() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m0-train",
+        "--config",
+        "research.yaml",
+        "--dataset-dir",
+        "artifacts/research_runs/m0-canonical",
+    ])
+    .expect("ten-minute-m0-train should accept a canonical dataset directory");
+
+    assert!(matches!(
+        cli.command,
+        Command::TenMinuteM0Train {
+            config,
+            path: None,
+            dataset_dir: Some(dataset_dir),
+            ..
+        } if config == "research.yaml"
+            && dataset_dir == PathBuf::from("artifacts/research_runs/m0-canonical")
+    ));
+}
+
+#[test]
+fn parse_ten_minute_m0_build_dataset() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m0-build-dataset",
+        "--config",
+        "research.yaml",
+        "--settlement-db",
+        "logs/settlement.sqlite3",
+        "--markouts",
+        "logs/markouts.csv",
+        "--microstructure-samples",
+        "logs/states.csv",
+        "--depth-behavior",
+        "logs/behavior.csv",
+        "--depth-delta",
+        "logs/depth.csv",
+        "--depth-compact-root",
+        "artifacts/research_streams/depth_compact_v1",
+        "--output-dir",
+        "artifacts/research_runs",
+        "--dataset-id",
+        "m0-fixture",
+        "--cutoff-ms",
+        "1800000000000",
+    ])
+    .expect("M0 dataset builder should accept reproducible source overrides");
+
+    assert!(matches!(
+        cli.command,
+        Command::TenMinuteM0BuildDataset {
+            config,
+            settlement_db: Some(settlement_db),
+            markouts: Some(markouts),
+            microstructure_samples: Some(microstructure_samples),
+            depth_behavior: Some(depth_behavior),
+            depth_delta: Some(depth_delta),
+            depth_compact_root: Some(depth_compact_root),
+            output_dir: Some(output_dir),
+            dataset_id: Some(dataset_id),
+            cutoff_ms: Some(1_800_000_000_000),
+        } if config == "research.yaml"
+            && settlement_db == PathBuf::from("logs/settlement.sqlite3")
+            && markouts == PathBuf::from("logs/markouts.csv")
+            && microstructure_samples == PathBuf::from("logs/states.csv")
+            && depth_behavior == PathBuf::from("logs/behavior.csv")
+            && depth_delta == PathBuf::from("logs/depth.csv")
+            && depth_compact_root == PathBuf::from("artifacts/research_streams/depth_compact_v1")
+            && output_dir == PathBuf::from("artifacts/research_runs")
+            && dataset_id == "m0-fixture"
+    ));
+}
+
+#[test]
+fn ten_minute_m0_probability_accepts_read_only_monitor_options() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m0-probability",
+        "--config",
+        "research.yaml",
+        "--once",
+        "--interval-ms",
+        "750",
+    ])
+    .expect("ten-minute-m0-probability should accept monitor options");
+
+    assert!(matches!(
+        cli.command,
+        Command::TenMinuteM0Probability {
+            config,
+            once: true,
+            interval_ms: 750,
+        } if config == "research.yaml"
+    ));
+}
+
+#[test]
+fn parse_ten_minute_m0_build_lead5m_dataset() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m0-build-lead5m-dataset",
+        "--core-dataset-dir",
+        "artifacts/research_runs/canonical-core",
+        "--poly-markouts",
+        "logs/poly_two_leg_markouts_v4.csv",
+        "--output-dir",
+        "artifacts/ten_minute_m0/lead5m",
+        "--dataset-id",
+        "lead5m-fixture",
+        "--max-capture-delay-ms",
+        "2000",
+        "--max-quote-age-ms",
+        "1500",
+    ])
+    .expect("Lead5m builder options");
+
+    assert!(matches!(
+        cli.command,
+        Command::TenMinuteM0BuildLead5mDataset {
+            core_dataset_dir,
+            poly_markouts,
+            output_dir,
+            dataset_id,
+            max_capture_delay_ms: 2_000,
+            max_quote_age_ms: 1_500,
+        } if core_dataset_dir == PathBuf::from("artifacts/research_runs/canonical-core")
+            && poly_markouts == PathBuf::from("logs/poly_two_leg_markouts_v4.csv")
+            && output_dir == PathBuf::from("artifacts/ten_minute_m0/lead5m")
+            && dataset_id == "lead5m-fixture"
+    ));
+}
+
+#[test]
+fn lead5m_oos_cli_parses_init_update_and_status() {
+    let init = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m0-lead5m-oos",
+        "init",
+        "--reference-dataset-dir",
+        "artifacts/lead-reference",
+        "--poly-markouts",
+        "logs/poly.csv",
+        "--output-dir",
+        "artifacts/lead-future",
+        "--freeze-at-ms",
+        "1800000000000",
+        "--max-spread",
+        "0.07",
+    ])
+    .expect("Lead5m OOS init options");
+    assert!(matches!(
+        init.command,
+        Command::TenMinuteM0Lead5mOos {
+            command: TenMinuteM0Lead5mOosCommand::Init {
+                reference_dataset_dir,
+                poly_markouts,
+                output_dir,
+                freeze_at_ms: Some(1_800_000_000_000),
+                max_spread,
+            }
+        } if reference_dataset_dir == PathBuf::from("artifacts/lead-reference")
+            && poly_markouts == PathBuf::from("logs/poly.csv")
+            && output_dir == PathBuf::from("artifacts/lead-future")
+            && (max_spread - 0.07).abs() < f64::EPSILON
+    ));
+
+    let update = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m0-lead5m-oos",
+        "update",
+        "--poly-markouts",
+        "logs/poly.csv",
+        "--output-dir",
+        "artifacts/lead-future",
+    ])
+    .expect("Lead5m OOS update options");
+    assert!(matches!(
+        update.command,
+        Command::TenMinuteM0Lead5mOos {
+            command: TenMinuteM0Lead5mOosCommand::Update {
+                poly_markouts,
+                output_dir,
+            }
+        } if poly_markouts == PathBuf::from("logs/poly.csv")
+            && output_dir == PathBuf::from("artifacts/lead-future")
+    ));
+
+    let status = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m0-lead5m-oos",
+        "status",
+        "--output-dir",
+        "artifacts/lead-future",
+        "--watch",
+        "--interval-ms",
+        "750",
+    ])
+    .expect("Lead5m OOS status options");
+    assert!(matches!(
+        status.command,
+        Command::TenMinuteM0Lead5mOos {
+            command: TenMinuteM0Lead5mOosCommand::Status {
+                output_dir,
+                watch: true,
+                interval_ms: 750,
+            }
+        } if output_dir == PathBuf::from("artifacts/lead-future")
+    ));
+}
+
+#[test]
+fn parse_ten_minute_m0_train_with_lead5m_research_artifacts() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m0-train",
+        "--config",
+        "config.yaml",
+        "--dataset-dir",
+        "artifacts/ten_minute_m0/core-v1",
+        "--lead5m-dataset-dir",
+        "artifacts/ten_minute_m0/lead5m/lead-v1",
+        "--lead5m-model",
+        "artifacts/models/lead5m.json",
+        "--lead5m-audit",
+        "artifacts/models/lead5m-audit.json",
+    ])
+    .expect("Lead5m research training options");
+
+    assert!(matches!(
+        cli.command,
+        Command::TenMinuteM0Train {
+            dataset_dir: Some(dataset_dir),
+            lead5m_dataset_dir: Some(lead5m_dataset_dir),
+            lead5m_model: Some(lead5m_model),
+            lead5m_audit: Some(lead5m_audit),
+            ..
+        } if dataset_dir == PathBuf::from("artifacts/ten_minute_m0/core-v1")
+            && lead5m_dataset_dir == PathBuf::from("artifacts/ten_minute_m0/lead5m/lead-v1")
+            && lead5m_model == PathBuf::from("artifacts/models/lead5m.json")
+            && lead5m_audit == PathBuf::from("artifacts/models/lead5m-audit.json")
+    ));
+}
+
+#[test]
+fn lead5m_training_cli_requires_the_complete_research_artifact_set() {
+    assert!(
+        Cli::try_parse_from([
+            "trading_system",
+            "ten-minute-m0-train",
+            "--dataset-dir",
+            "artifacts/ten_minute_m0/core-v1",
+            "--lead5m-dataset-dir",
+            "artifacts/ten_minute_m0/lead5m/lead-v1",
+        ])
+        .is_err()
+    );
 }
 
 #[test]

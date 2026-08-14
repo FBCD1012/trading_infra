@@ -12,6 +12,7 @@ pub mod retail_trap;
 pub mod rule;
 pub mod rules;
 pub mod ten_minute_fair_value;
+pub mod ten_minute_m0_probability;
 pub mod ten_minute_pricing;
 pub mod timing;
 pub mod types;
@@ -54,6 +55,11 @@ pub use ten_minute_fair_value::{
     FAIR_MODEL_SCHEMA_VERSION, FairModelTrainingSummary, FairProbabilityPrediction,
     FrozenGamFeature, FrozenTenMinuteFairModel, encode_model_input, load_frozen_fair_model,
     predict_fair_probability, sigmoid,
+};
+pub use ten_minute_m0_probability::{
+    FrozenM0Feature, FrozenM0ProbabilityModelV1, M0CandidateFamily, M0ModelFeature, M0ModelKind,
+    M0ProbabilityInput, M0ProbabilityPrediction, M0TrainingSummary, encode_m0_feature_specs,
+    encode_m0_input, predict_m0_probability, validate_m0_model,
 };
 pub use ten_minute_pricing::{
     BinanceTenMinuteProbabilityV1, TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1,

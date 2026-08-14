@@ -93,6 +93,77 @@ pub(super) enum Command {
         #[command(subcommand)]
         command: TenMinuteM2Command,
     },
+    TenMinuteM0Train {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long, conflicts_with = "dataset_dir")]
+        path: Option<PathBuf>,
+        #[arg(long, conflicts_with = "path")]
+        dataset_dir: Option<PathBuf>,
+        #[arg(long)]
+        internal_model: Option<PathBuf>,
+        #[arg(long)]
+        poly_model: Option<PathBuf>,
+        #[arg(long)]
+        validation_state: Option<PathBuf>,
+        #[arg(
+            long,
+            requires_all = ["dataset_dir", "lead5m_model", "lead5m_audit"]
+        )]
+        lead5m_dataset_dir: Option<PathBuf>,
+        #[arg(long, requires = "lead5m_dataset_dir")]
+        lead5m_model: Option<PathBuf>,
+        #[arg(long, requires = "lead5m_dataset_dir")]
+        lead5m_audit: Option<PathBuf>,
+    },
+    TenMinuteM0BuildDataset {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        settlement_db: Option<PathBuf>,
+        #[arg(long)]
+        markouts: Option<PathBuf>,
+        #[arg(long)]
+        microstructure_samples: Option<PathBuf>,
+        #[arg(long)]
+        depth_behavior: Option<PathBuf>,
+        #[arg(long)]
+        depth_delta: Option<PathBuf>,
+        #[arg(long)]
+        depth_compact_root: Option<PathBuf>,
+        #[arg(long)]
+        output_dir: Option<PathBuf>,
+        #[arg(long)]
+        dataset_id: Option<String>,
+        #[arg(long)]
+        cutoff_ms: Option<i64>,
+    },
+    TenMinuteM0BuildLead5mDataset {
+        #[arg(long)]
+        core_dataset_dir: PathBuf,
+        #[arg(long)]
+        poly_markouts: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long)]
+        dataset_id: String,
+        #[arg(long, default_value_t = 10_000)]
+        max_capture_delay_ms: i64,
+        #[arg(long, default_value_t = 2_000)]
+        max_quote_age_ms: i64,
+    },
+    TenMinuteM0Lead5mOos {
+        #[command(subcommand)]
+        command: TenMinuteM0Lead5mOosCommand,
+    },
+    TenMinuteM0Probability {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long)]
+        once: bool,
+        #[arg(long, default_value_t = 1_000)]
+        interval_ms: u64,
+    },
     PolyTwoLegReport {
         #[arg(long, default_value = "config.yaml")]
         config: String,
@@ -475,6 +546,36 @@ pub(super) enum CrowdEntryJointPathCommand {
     Validate {
         #[arg(long)]
         artifact: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum TenMinuteM0Lead5mOosCommand {
+    Init {
+        #[arg(long)]
+        reference_dataset_dir: PathBuf,
+        #[arg(long)]
+        poly_markouts: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long)]
+        freeze_at_ms: Option<i64>,
+        #[arg(long, default_value_t = 0.10)]
+        max_spread: f64,
+    },
+    Update {
+        #[arg(long)]
+        poly_markouts: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
+    Status {
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long)]
+        watch: bool,
+        #[arg(long, default_value_t = 1_000)]
+        interval_ms: u64,
     },
 }
 

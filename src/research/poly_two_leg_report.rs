@@ -27,6 +27,7 @@ pub struct PolyTwoLegReportRow {
     pub sample_id: String,
     pub event_cluster_id: String,
     pub sample_phase: String,
+    pub window_start_ms: i64,
     pub sample_time_ms: i64,
     pub target_markout_ms: i64,
     pub timely: bool,
@@ -42,6 +43,7 @@ pub struct PolyTwoLegReportRow {
     pub probability_change_30s: Option<f64>,
     pub poly_path_up_probability: Option<f64>,
     pub poly_path_ready: bool,
+    pub binance_raw_up_probability: Option<f64>,
     pub binance_fair_up_probability: Option<f64>,
     pub binance_ready: bool,
     pub fused_up_probability: Option<f64>,
@@ -51,6 +53,8 @@ pub struct PolyTwoLegReportRow {
     pub markov_model_version: String,
     pub binance_model_version: String,
     pub fusion_model_version: String,
+    pub protocol_version: String,
+    pub feature_version: String,
 }
 
 impl PolyTwoLegReportRow {
@@ -76,6 +80,7 @@ impl PolyTwoLegReportRow {
             sample_id: format!("{event_cluster_id}:{sample_phase}"),
             event_cluster_id: event_cluster_id.to_string(),
             sample_phase: sample_phase.to_string(),
+            window_start_ms: sample_time_ms,
             sample_time_ms,
             target_markout_ms: sample_time_ms + 600_000,
             timely: true,
@@ -91,6 +96,7 @@ impl PolyTwoLegReportRow {
             probability_change_30s: Some(0.0),
             poly_path_up_probability: Some(poly_up_probability),
             poly_path_ready: true,
+            binance_raw_up_probability: Some(binance_up_probability),
             binance_fair_up_probability: Some(binance_up_probability),
             binance_ready: true,
             fused_up_probability: Some(fused_up_probability),
@@ -100,8 +106,20 @@ impl PolyTwoLegReportRow {
             markov_model_version: "poly-test".to_string(),
             binance_model_version: "binance-test".to_string(),
             fusion_model_version: "fusion-test".to_string(),
+            protocol_version: "poly-two-leg-time-v1".to_string(),
+            feature_version: "poly-two-leg-context-v3-anchor".to_string(),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolyTwoLegParseRejectionReasonV1 {
+    MissingRequiredField,
+    UnsupportedSchema,
+    UnsupportedSettlementSource,
+    UnsupportedSettlementProtocol,
+    InvalidRequiredField,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -110,6 +128,7 @@ pub struct LoadedPolyTwoLegMarkouts {
     pub source_files: Vec<String>,
     pub input_rows: usize,
     pub rejected_rows: usize,
+    pub rejection_counts: BTreeMap<PolyTwoLegParseRejectionReasonV1, usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -183,14 +202,18 @@ pub fn load_poly_two_leg_markouts(path: &Path) -> anyhow::Result<LoadedPolyTwoLe
     let mut by_sample = BTreeMap::<String, PolyTwoLegReportRow>::new();
     let mut input_rows = 0;
     let mut rejected_rows = 0;
+    let mut rejection_counts = BTreeMap::new();
     for source in &sources {
         visit_source(source, |row| {
             input_rows += 1;
             match row {
-                Some(row) => {
+                Ok(row) => {
                     by_sample.insert(row.sample_id.clone(), row);
                 }
-                None => rejected_rows += 1,
+                Err(reason) => {
+                    rejected_rows += 1;
+                    *rejection_counts.entry(reason).or_default() += 1;
+                }
             }
             Ok(())
         })?;
@@ -205,6 +228,7 @@ pub fn load_poly_two_leg_markouts(path: &Path) -> anyhow::Result<LoadedPolyTwoLe
             .collect(),
         input_rows,
         rejected_rows,
+        rejection_counts,
     })
 }
 
@@ -435,7 +459,9 @@ fn discover_sources(active_path: &Path) -> anyhow::Result<Vec<PathBuf>> {
 
 fn visit_source(
     path: &Path,
-    visit: impl FnMut(Option<PolyTwoLegReportRow>) -> anyhow::Result<()>,
+    visit: impl FnMut(
+        Result<PolyTwoLegReportRow, PolyTwoLegParseRejectionReasonV1>,
+    ) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     if path.extension().is_some_and(|extension| extension == "gz") {
         let mut child = Command::new("gzip")
@@ -457,7 +483,9 @@ fn visit_source(
 fn visit_reader<R: BufRead>(
     reader: R,
     path: &Path,
-    mut visit: impl FnMut(Option<PolyTwoLegReportRow>) -> anyhow::Result<()>,
+    mut visit: impl FnMut(
+        Result<PolyTwoLegReportRow, PolyTwoLegParseRejectionReasonV1>,
+    ) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     let mut lines = reader.lines();
     let Some(header) = lines.next().transpose()? else {
@@ -480,51 +508,74 @@ fn visit_reader<R: BufRead>(
     Ok(())
 }
 
-fn parse_row(fields: &[String], indexes: &BTreeMap<&str, usize>) -> Option<PolyTwoLegReportRow> {
+fn parse_row(
+    fields: &[String],
+    indexes: &BTreeMap<&str, usize>,
+) -> Result<PolyTwoLegReportRow, PolyTwoLegParseRejectionReasonV1> {
+    use PolyTwoLegParseRejectionReasonV1 as Rejection;
     let field = |name: &str| {
         indexes
             .get(name)
             .and_then(|index| fields.get(*index))
             .map(String::as_str)
     };
-    let schema = field("schema_version")?;
-    if schema != "poly_two_leg_markout.v3"
-        || field("settlement_price_source")? != "AggTradeLast"
-        || field("settlement_price_protocol")? != SETTLEMENT_PRICE_PROTOCOL
-    {
-        return None;
+    let required = |name: &str| field(name).ok_or(Rejection::MissingRequiredField);
+    let schema = required("schema_version")?;
+    if schema != "poly_two_leg_markout.v3" {
+        return Err(Rejection::UnsupportedSchema);
     }
-    let timely = field("timely")?.parse::<bool>().ok()?;
-    let up_win = field("up_win")?.parse::<bool>().ok()?;
-    let sample_time_ms = parse_time_ms(field("sample_time")?)?;
-    Some(PolyTwoLegReportRow {
+    let settlement_price_source = required("settlement_price_source")?;
+    if settlement_price_source != "AggTradeLast" {
+        return Err(Rejection::UnsupportedSettlementSource);
+    }
+    let settlement_price_protocol = required("settlement_price_protocol")?;
+    if settlement_price_protocol != SETTLEMENT_PRICE_PROTOCOL {
+        return Err(Rejection::UnsupportedSettlementProtocol);
+    }
+    let timely = required("timely")?
+        .parse::<bool>()
+        .map_err(|_| Rejection::InvalidRequiredField)?;
+    let up_win = required("up_win")?
+        .parse::<bool>()
+        .map_err(|_| Rejection::InvalidRequiredField)?;
+    let sample_time_ms =
+        parse_time_ms(required("sample_time")?).ok_or(Rejection::InvalidRequiredField)?;
+    let target_markout_ms = field("target_markout_time")
+        .and_then(parse_time_ms)
+        .unwrap_or(sample_time_ms + 600_000);
+    let pricing_context = field("pricing_context_json")
+        .filter(|value| !value.is_empty())
+        .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok());
+    Ok(PolyTwoLegReportRow {
         schema_version: schema.to_string(),
-        settlement_price_source: field("settlement_price_source")?.to_string(),
-        settlement_price_protocol: field("settlement_price_protocol")?.to_string(),
-        sample_id: field("sample_id")?.to_string(),
-        event_cluster_id: field("event_cluster_id")?.to_string(),
-        sample_phase: field("sample_phase")?.to_string(),
+        settlement_price_source: settlement_price_source.to_string(),
+        settlement_price_protocol: settlement_price_protocol.to_string(),
+        sample_id: required("sample_id")?.to_string(),
+        event_cluster_id: required("event_cluster_id")?.to_string(),
+        sample_phase: required("sample_phase")?.to_string(),
+        window_start_ms: pricing_context
+            .as_ref()
+            .and_then(|value| value.pointer("/base/window_start_ms"))
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or_else(|| sample_time_ms.div_euclid(600_000) * 600_000),
         sample_time_ms,
-        target_markout_ms: field("target_markout_time")
-            .and_then(parse_time_ms)
-            .unwrap_or(sample_time_ms + 600_000),
+        target_markout_ms,
         timely,
         up_win,
-        outcome: field("outcome")?.to_string(),
-        up_result_r: field("up_result_r")?.parse().ok()?,
+        outcome: required("outcome")?.to_string(),
+        up_result_r: required("up_result_r")?
+            .parse()
+            .map_err(|_| Rejection::InvalidRequiredField)?,
         active_leg_up_probability: parse_optional(field("active_leg_up_probability")),
         z_to_strike: parse_optional(field("z_to_strike")),
         remaining_volatility_bps: field("remaining_volatility_bps")
             .and_then(|value| value.parse().ok())
             .or_else(|| {
-                field("pricing_context_json")
-                    .filter(|value| !value.is_empty())
-                    .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
-                    .and_then(|value| {
-                        value
-                            .pointer("/base/remaining_volatility_bps")
-                            .and_then(serde_json::Value::as_f64)
-                    })
+                pricing_context.as_ref().and_then(|value| {
+                    value
+                        .pointer("/base/remaining_volatility_bps")
+                        .and_then(serde_json::Value::as_f64)
+                })
             }),
         active_leg_quote_age_ms: field("active_leg_quote_age_ms")
             .and_then(|value| value.parse().ok()),
@@ -535,6 +586,7 @@ fn parse_row(fields: &[String], indexes: &BTreeMap<&str, usize>) -> Option<PolyT
         poly_path_ready: field("poly_path_ready")
             .and_then(|value| value.parse().ok())
             .unwrap_or(false),
+        binance_raw_up_probability: parse_optional(field("binance_raw_up_probability")),
         binance_fair_up_probability: parse_optional(field("binance_fair_up_probability")),
         binance_ready: field("binance_ready")
             .and_then(|value| value.parse().ok())
@@ -548,6 +600,8 @@ fn parse_row(fields: &[String], indexes: &BTreeMap<&str, usize>) -> Option<PolyT
         markov_model_version: field("markov_model_version").unwrap_or("").to_string(),
         binance_model_version: field("binance_model_version").unwrap_or("").to_string(),
         fusion_model_version: field("fusion_model_version").unwrap_or("").to_string(),
+        protocol_version: field("protocol_version").unwrap_or("").to_string(),
+        feature_version: field("feature_version").unwrap_or("").to_string(),
     })
 }
 

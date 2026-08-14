@@ -254,6 +254,9 @@ impl App {
         {
             return;
         }
+        if let Err(error) = self.ten_minute_m0_probability.observe_context(&context) {
+            warn!("failed to emit ten-minute M0 probability research snapshot: {error:#}");
+        }
         if let Err(error) = self
             .ten_minute_pricing
             .observe_context_with_kernel(context, &mut self.settlement_kernel)

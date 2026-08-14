@@ -756,7 +756,7 @@ fn fit_rows(
         .iter()
         .map(|row| f64::from(!row.flat && row.up_win))
         .collect::<Vec<_>>();
-    fit_logistic(
+    fit_weighted_logistic(
         &design,
         &outcomes,
         &event_group_weights(rows),
@@ -778,7 +778,7 @@ fn fit_platt(
         .iter()
         .map(|prediction| prediction.actual)
         .collect::<Vec<_>>();
-    let coefficients = fit_logistic(&design, &outcomes, weights, 1e-4, config)?;
+    let coefficients = fit_weighted_logistic(&design, &outcomes, weights, 1e-4, config)?;
     ensure!(
         coefficients[1] > 0.0,
         "Platt calibration slope must be positive; the OOF model ranking is inverted"
@@ -786,7 +786,7 @@ fn fit_platt(
     Ok((coefficients[0], coefficients[1]))
 }
 
-fn fit_logistic(
+pub(crate) fn fit_weighted_logistic(
     design: &[Vec<f64>],
     outcomes: &[f64],
     weights: &[f64],

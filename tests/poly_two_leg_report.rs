@@ -1,11 +1,11 @@
 use std::{fs, process::Command};
 
 use trading_system::research::poly_two_leg_report::{
-    PolyTwoLegReportConfig, build_poly_two_leg_report, load_poly_two_leg_markouts,
-    write_poly_two_leg_report_compressed,
+    PolyTwoLegParseRejectionReasonV1, PolyTwoLegReportConfig, build_poly_two_leg_report,
+    load_poly_two_leg_markouts, write_poly_two_leg_report_compressed,
 };
 
-const HEADER: &str = "schema_version,settlement_price_source,settlement_price_protocol,sample_id,event_cluster_id,sample_phase,sample_time,timely,up_win,outcome,up_result_r,poly_path_up_probability,poly_path_ready,binance_fair_up_probability,binance_ready,fused_up_probability,fused_ready,poly_backoff_level,fused_backoff_level,markov_model_version,binance_model_version,fusion_model_version";
+const HEADER: &str = "schema_version,settlement_price_source,settlement_price_protocol,sample_id,event_cluster_id,sample_phase,sample_time,timely,up_win,outcome,up_result_r,poly_path_up_probability,poly_path_ready,binance_raw_up_probability,binance_fair_up_probability,binance_ready,fused_up_probability,fused_ready,poly_backoff_level,fused_backoff_level,markov_model_version,binance_model_version,fusion_model_version,protocol_version,feature_version";
 
 fn row(
     sample_id: &str,
@@ -19,8 +19,44 @@ fn row(
 ) -> String {
     let result = if up_win { 0.8 } else { -1.0 };
     format!(
-        "poly_two_leg_markout.v3,AggTradeLast,first-post-boundary-agg-trade.v1,{sample_id},{event_id},{phase},{sample_time_ms},true,{up_win},WIN,{result},{poly},true,{binance},true,{fused},true,exact,exact,poly-v1,binance-v1,fusion-v1"
+        "poly_two_leg_markout.v3,AggTradeLast,first-post-boundary-agg-trade.v1,{sample_id},{event_id},{phase},{sample_time_ms},true,{up_win},WIN,{result},{poly},true,0.537,{binance},true,{fused},true,exact,exact,poly-v1,binance-v1,fusion-v1,poly-two-leg-time-v1,poly-two-leg-context-v3-anchor"
     )
+}
+
+#[test]
+fn loader_preserves_raw_probability_and_protocol_lineage_for_future_oos() {
+    let root = std::env::temp_dir().join(format!(
+        "poly-two-leg-report-{}-oos-lineage",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let active = root.join("markouts.csv");
+    fs::write(
+        &active,
+        format!(
+            "{HEADER}\n{}\npoly_two_leg_markout.v2,AggTradeLast,first-post-boundary-agg-trade.v1,bad,event-bad,M0,10000,true,true,WIN,0.8,0.7,true,0.537,0.6,true,0.75,true,exact,exact,poly-v1,binance-v1,fusion-v1,poly-two-leg-time-v1,poly-two-leg-context-v3-anchor\n",
+            row("strict", "event-new", "M0", 30_000, true, 0.7, 0.6, 0.75)
+        ),
+    )
+    .unwrap();
+
+    let loaded = load_poly_two_leg_markouts(&active).expect("load");
+    let _ = fs::remove_dir_all(root);
+
+    assert_eq!(loaded.rows.len(), 1);
+    assert_eq!(loaded.rows[0].binance_raw_up_probability, Some(0.537));
+    assert_eq!(loaded.rows[0].protocol_version, "poly-two-leg-time-v1");
+    assert_eq!(
+        loaded.rows[0].feature_version,
+        "poly-two-leg-context-v3-anchor"
+    );
+    assert_eq!(
+        loaded
+            .rejection_counts
+            .get(&PolyTwoLegParseRejectionReasonV1::UnsupportedSchema),
+        Some(&1)
+    );
 }
 
 #[test]
@@ -76,8 +112,8 @@ fn report_loader_rejects_legacy_or_non_aggtrade_settlements() {
         &active,
         format!(
             "{HEADER}\n\
-             poly_two_leg_markout.v2,,,legacy,event-old,M0,10000,true,true,WIN,0.8,0.7,true,0.6,true,0.75,true,exact,exact,poly-v1,binance-v1,fusion-v1\n\
-             poly_two_leg_markout.v3,SnapshotLast,first-post-boundary-agg-trade.v1,bad-source,event-bad,M0,20000,true,true,WIN,0.8,0.7,true,0.6,true,0.75,true,exact,exact,poly-v1,binance-v1,fusion-v1\n\
+             poly_two_leg_markout.v2,,,legacy,event-old,M0,10000,true,true,WIN,0.8,0.7,true,0.537,0.6,true,0.75,true,exact,exact,poly-v1,binance-v1,fusion-v1,poly-two-leg-time-v1,poly-two-leg-context-v3-anchor\n\
+             poly_two_leg_markout.v3,SnapshotLast,first-post-boundary-agg-trade.v1,bad-source,event-bad,M0,20000,true,true,WIN,0.8,0.7,true,0.537,0.6,true,0.75,true,exact,exact,poly-v1,binance-v1,fusion-v1,poly-two-leg-time-v1,poly-two-leg-context-v3-anchor\n\
              {}\n",
             row("strict", "event-new", "M0", 30_000, true, 0.7, 0.6, 0.75)
         ),
