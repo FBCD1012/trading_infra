@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
-use super::{PATH_RISK_FEATURE_NAMES, PathRiskPhase};
+use super::{PATH_RISK_FEATURE_NAMES, PathRiskDatasetRow, PathRiskPhase};
 
 const STABLE_FEATURE_NAMES: [&str; 8] = [
     "price_change_10s_bps",
@@ -73,6 +73,17 @@ pub struct PathRiskFeatureRecipe {
     pub transformed_feature_names: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathRiskStructuralFold {
+    pub fold_index: usize,
+    pub training_windows: BTreeSet<String>,
+    pub embargoed_windows: BTreeSet<String>,
+    pub validation_windows: BTreeSet<String>,
+    pub training_through_ms: i64,
+    pub validation_from_ms: i64,
+    pub validation_through_ms: i64,
+}
+
 impl PathRiskFeatureRecipe {
     pub fn for_kind(kind: PathRiskVariantKind) -> Self {
         Self {
@@ -84,6 +95,105 @@ impl PathRiskFeatureRecipe {
             transformed_feature_names: kind.transformed_feature_names(),
         }
     }
+}
+
+pub fn plan_path_risk_structural_folds(
+    rows: &[PathRiskDatasetRow],
+    min_training_windows: usize,
+    requested_folds: usize,
+    embargo_windows: usize,
+) -> anyhow::Result<Vec<PathRiskStructuralFold>> {
+    ensure!(
+        min_training_windows > 0,
+        "PathRisk structural minimum training windows must be positive"
+    );
+    ensure!(
+        requested_folds >= 2,
+        "PathRisk structural validation requires at least two folds"
+    );
+    let mut windows = BTreeMap::<String, (i64, BTreeSet<PathRiskPhase>)>::new();
+    for row in rows {
+        let entry = windows
+            .entry(row.window_id.clone())
+            .or_insert_with(|| (row.target_settlement_ms, BTreeSet::new()));
+        ensure!(
+            entry.0 == row.target_settlement_ms,
+            "PathRisk structural window has inconsistent settlement"
+        );
+        entry.1.insert(row.phase);
+    }
+    let required_phases = PathRiskPhase::ALL.into_iter().collect::<BTreeSet<_>>();
+    let mut complete_windows = windows
+        .into_iter()
+        .filter(|(_, (_, phases))| phases == &required_phases)
+        .map(|(window_id, (target_ms, _))| (window_id, target_ms))
+        .collect::<Vec<_>>();
+    complete_windows.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
+    let reserved = requested_folds
+        .checked_mul(embargo_windows)
+        .ok_or_else(|| anyhow::anyhow!("PathRisk structural fold count overflow"))?;
+    let available_validation = complete_windows
+        .len()
+        .checked_sub(min_training_windows + reserved)
+        .unwrap_or(0);
+    ensure!(
+        available_validation >= requested_folds,
+        "PathRisk structural dataset cannot support the requested folds"
+    );
+    let base_validation = available_validation / requested_folds;
+    let validation_remainder = available_validation % requested_folds;
+    let mut cursor = min_training_windows;
+    let mut folds = Vec::with_capacity(requested_folds);
+    for fold_index in 0..requested_folds {
+        let training = &complete_windows[..cursor];
+        let embargo_end = cursor + embargo_windows;
+        let embargoed = &complete_windows[cursor..embargo_end];
+        let validation_count =
+            base_validation + usize::from(fold_index >= requested_folds - validation_remainder);
+        let validation_end = embargo_end + validation_count;
+        let validation = &complete_windows[embargo_end..validation_end];
+        let training_windows = training
+            .iter()
+            .map(|(window_id, _)| window_id.clone())
+            .collect::<BTreeSet<_>>();
+        let embargoed_windows = embargoed
+            .iter()
+            .map(|(window_id, _)| window_id.clone())
+            .collect::<BTreeSet<_>>();
+        let validation_windows = validation
+            .iter()
+            .map(|(window_id, _)| window_id.clone())
+            .collect::<BTreeSet<_>>();
+        let training_through_ms = training
+            .last()
+            .map(|(_, target_ms)| *target_ms)
+            .ok_or_else(|| anyhow::anyhow!("PathRisk structural training fold is empty"))?;
+        let validation_from_ms = rows
+            .iter()
+            .filter(|row| validation_windows.contains(&row.window_id))
+            .map(|row| row.observation_time_ms)
+            .min()
+            .ok_or_else(|| anyhow::anyhow!("PathRisk structural validation fold is empty"))?;
+        let validation_through_ms = validation
+            .last()
+            .map(|(_, target_ms)| *target_ms)
+            .ok_or_else(|| anyhow::anyhow!("PathRisk structural validation fold is empty"))?;
+        ensure!(
+            training_through_ms < validation_from_ms,
+            "PathRisk structural fold leaks settled labels"
+        );
+        folds.push(PathRiskStructuralFold {
+            fold_index,
+            training_windows,
+            embargoed_windows,
+            validation_windows,
+            training_through_ms,
+            validation_from_ms,
+            validation_through_ms,
+        });
+        cursor = validation_end;
+    }
+    Ok(folds)
 }
 
 pub fn transform_path_risk_features(
