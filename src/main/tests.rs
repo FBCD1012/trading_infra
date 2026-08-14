@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use super::{
     ArchiveGenerationCommand, Cli, Command, CrowdEntryJointPathCommand, EntryModeArg,
     FusionDatasetArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand, RulesetCommand,
-    SloCommand, TenMinuteM2Command, TenMinuteM2OosCommand, load_required_config,
-    research_paths_refer_same_location, validate_liquidity_output_mode,
+    SloCommand, TenMinuteM2Command, TenMinuteM2OosCommand, TenMinuteM2ShadowCommand,
+    load_required_config, research_paths_refer_same_location, validate_liquidity_output_mode,
 };
 
 #[test]
@@ -802,6 +802,42 @@ fn ten_minute_m2_oos_accepts_init_update_and_status_commands() {
     assert!(matches!(status.command, Command::TenMinuteM2 {
         command: TenMinuteM2Command::Oos {
             command: TenMinuteM2OosCommand::Status { output_dir }
+        }
+    } if output_dir == PathBuf::from("logs/m2-oos-v2")));
+}
+
+#[test]
+fn ten_minute_m2_shadow_accepts_update_and_read_only_status_commands() {
+    let update = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m2",
+        "shadow",
+        "update",
+        "--output-dir",
+        "logs/m2-oos-v2",
+        "--samples",
+        "logs/ten_minute_pricing_samples_v4.csv",
+    ])
+    .expect("parse M2 shadow update");
+    assert!(matches!(update.command, Command::TenMinuteM2 {
+        command: TenMinuteM2Command::Shadow {
+            command: TenMinuteM2ShadowCommand::Update { output_dir, samples }
+        }
+    } if output_dir == PathBuf::from("logs/m2-oos-v2")
+        && samples == PathBuf::from("logs/ten_minute_pricing_samples_v4.csv")));
+
+    let status = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m2",
+        "shadow",
+        "status",
+        "--output-dir",
+        "logs/m2-oos-v2",
+    ])
+    .expect("parse M2 shadow status");
+    assert!(matches!(status.command, Command::TenMinuteM2 {
+        command: TenMinuteM2Command::Shadow {
+            command: TenMinuteM2ShadowCommand::Status { output_dir }
         }
     } if output_dir == PathBuf::from("logs/m2-oos-v2")));
 }

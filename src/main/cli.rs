@@ -412,6 +412,10 @@ pub(super) enum TenMinuteM2Command {
         #[command(subcommand)]
         command: TenMinuteM2OosCommand,
     },
+    Shadow {
+        #[command(subcommand)]
+        command: TenMinuteM2ShadowCommand,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -429,6 +433,20 @@ pub(super) enum TenMinuteM2OosCommand {
     Update {
         #[arg(long)]
         output_dir: PathBuf,
+    },
+    Status {
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum TenMinuteM2ShadowCommand {
+    Update {
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long, default_value = "logs/ten_minute_pricing_samples_v4.csv")]
+        samples: PathBuf,
     },
     Status {
         #[arg(long)]

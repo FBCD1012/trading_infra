@@ -5,9 +5,11 @@ use std::{
 };
 
 use trading_system::research::ten_minute_m2::{
-    M2Candidate, M2DatasetRow, M2LiveAnchor, M2LiveLifecycle, M2LiveOutcome, M2LiveResult,
-    M2LiveSnapshot, M2Phase, freeze_m2_model, initialize_m2_live_event, load_latest_m2_live_anchor,
-    load_m2_live_snapshots, reconcile_m2_live_settlement, update_m2_live_event,
+    M2_LIVE_EVENTS_FILE, M2Candidate, M2DatasetRow, M2FutureConfig, M2LiveAnchor, M2LiveLifecycle,
+    M2LiveOutcome, M2LiveResult, M2LiveSnapshot, M2Phase, build_m2_future_identity,
+    freeze_m2_model, initialize_m2_future_oos, initialize_m2_live_event,
+    load_latest_m2_live_anchor, load_m2_live_snapshots, load_m2_live_state,
+    reconcile_m2_live_settlement, update_m2_live_event, update_m2_live_shadow_at,
 };
 
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
@@ -238,6 +240,70 @@ fn late_or_flat_settlement_never_fabricates_a_binary_result() {
     }
 }
 
+#[test]
+fn persisted_live_shadow_survives_restart_and_appends_terminal_rows_once() {
+    let root = temp_root();
+    let output_dir = root.join("oos");
+    fs::create_dir_all(&root).expect("create fixture root");
+    let samples = root.join("samples.csv");
+    let microstructure = root.join("microstructure.csv");
+    let markouts = root.join("markouts.csv");
+    write_sample_fixture(&samples);
+    write_microstructure_fixture(&microstructure, 100.2, 100.5);
+    write_markout_fixture(&markouts, None);
+    let models = frozen_models();
+    let identity = build_m2_future_identity(
+        markouts.clone(),
+        microstructure.clone(),
+        &models,
+        &M2FutureConfig::default(),
+    )
+    .expect("build future identity");
+    initialize_m2_future_oos(&output_dir, &identity, &models).expect("initialize future OOS");
+
+    let first =
+        update_m2_live_shadow_at(&output_dir, &samples, 1_180_500).expect("first live update");
+    let original = first.state.events[0].candidates["m2_z_only.v2"]
+        .prediction
+        .clone()
+        .expect("persisted M2 prediction");
+    write_microstructure_fixture(&microstructure, 110.0, 120.0);
+    let second =
+        update_m2_live_shadow_at(&output_dir, &samples, 1_181_000).expect("restart live update");
+    assert_eq!(
+        second.state.events[0].candidates["m2_z_only.v2"]
+            .prediction
+            .as_ref(),
+        Some(&original),
+        "restart must not rewrite a persisted probability"
+    );
+    assert_eq!(second.appended_rows, 0);
+
+    write_markout_fixture(&markouts, Some(("WIN", 1_289, "true", 101.0)));
+    let settled =
+        update_m2_live_shadow_at(&output_dir, &samples, 1_601_289).expect("settlement update");
+    assert_eq!(settled.appended_rows, 3);
+    assert!(settled.state.events[0].settlement.is_some());
+    let events_csv = fs::read_to_string(output_dir.join(M2_LIVE_EVENTS_FILE))
+        .expect("read terminal lifecycle CSV");
+    assert_eq!(events_csv.lines().count(), 4);
+
+    let repeated = update_m2_live_shadow_at(&output_dir, &samples, 1_601_289)
+        .expect("idempotent settlement update");
+    assert_eq!(repeated.appended_rows, 0);
+    assert_eq!(
+        events_csv,
+        fs::read_to_string(output_dir.join(M2_LIVE_EVENTS_FILE))
+            .expect("read unchanged terminal CSV")
+    );
+    assert_eq!(
+        repeated.state,
+        load_m2_live_state(&output_dir).expect("reload live state")
+    );
+    assert!(!repeated.state.actionable);
+    fs::remove_dir_all(root).expect("remove fixture root");
+}
+
 fn anchor() -> M2LiveAnchor {
     M2LiveAnchor {
         event_cluster_id: "live-event".to_string(),
@@ -326,4 +392,39 @@ fn temp_root() -> PathBuf {
         std::process::id(),
         NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
     ))
+}
+
+fn write_sample_fixture(path: &std::path::Path) {
+    fs::write(
+        path,
+        concat!(
+            "schema_version,event_cluster_id,sample_time,window_start_time,target_settlement_time,strike_price,remaining_volatility_bps\n",
+            "ten_minute_pricing_sample.v4,live-event,1970-01-01T00:16:40.500Z,1970-01-01T00:16:40.000Z,1970-01-01T00:26:40.000Z,100.0,10.0\n"
+        ),
+    )
+    .expect("write sample fixture");
+}
+
+fn write_microstructure_fixture(path: &std::path::Path, m2_price: f64, m3_price: f64) {
+    fs::write(
+        path,
+        format!(
+            "schema_version,observation_id,sample_time,price,price_change_60s_bps,data_confidence,execution_grade\n\
+             microstructure.v3,m2-live,1970-01-01T00:18:39.900Z,{m2_price},2.0,High,true\n\
+             microstructure.v3,m3-live,1970-01-01T00:19:39.500Z,{m3_price},5.0,High,true\n"
+        ),
+    )
+    .expect("write microstructure fixture");
+}
+
+fn write_markout_fixture(path: &std::path::Path, settlement: Option<(&str, i64, &str, f64)>) {
+    let mut contents = String::from(
+        "schema_version,event_cluster_id,sample_time,target_markout_time,actual_markout_time,settlement_price_source,lag_ms,timely,strike_price,settlement_price,outcome\n",
+    );
+    if let Some((outcome, lag_ms, timely, settlement_price)) = settlement {
+        contents.push_str(&format!(
+            "ten_minute_pricing_markout.v4,live-event,1970-01-01T00:16:40.500Z,1970-01-01T00:26:40.000Z,1970-01-01T00:26:41.289Z,AggTradeLast,{lag_ms},{timely},100.0,{settlement_price},{outcome}\n"
+        ));
+    }
+    fs::write(path, contents).expect("write markout fixture");
 }

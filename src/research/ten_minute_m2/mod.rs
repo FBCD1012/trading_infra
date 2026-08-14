@@ -24,10 +24,12 @@ pub use future_oos::{
     update_m2_future_oos_with_dataset,
 };
 pub use live_shadow::{
-    M2LiveAnchor, M2LiveCandidateState, M2LiveEvent, M2LiveLifecycle, M2LiveOutcome,
-    M2LivePrediction, M2LiveResult, M2LiveSettlement, M2LiveSnapshot, initialize_m2_live_event,
-    load_latest_m2_live_anchor, load_m2_live_snapshots, reconcile_m2_live_settlement,
-    update_m2_live_event,
+    M2_LIVE_EVENTS_FILE, M2_LIVE_SCHEMA_VERSION, M2_LIVE_STATE_FILE, M2LiveAnchor,
+    M2LiveCandidateState, M2LiveEvent, M2LiveLifecycle, M2LiveOutcome, M2LivePrediction,
+    M2LiveResult, M2LiveSettlement, M2LiveSnapshot, M2LiveState, M2LiveUpdateResult,
+    initialize_m2_live_event, load_latest_m2_live_anchor, load_m2_live_snapshots,
+    load_m2_live_state, reconcile_m2_live_settlement, update_m2_live_event, update_m2_live_shadow,
+    update_m2_live_shadow_at,
 };
 pub use metrics::{M2ProbabilityMetrics, m2_probability_metrics};
 pub use model::{

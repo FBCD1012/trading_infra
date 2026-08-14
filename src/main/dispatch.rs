@@ -719,8 +719,61 @@ fn dispatch_ten_minute_m2(command: TenMinuteM2Command) -> anyhow::Result<()> {
                 print_m2_future_status("状态", state.identity.frozen_cutoff_ms, 0, &report);
             }
         },
+        TenMinuteM2Command::Shadow { command } => match command {
+            TenMinuteM2ShadowCommand::Update {
+                output_dir,
+                samples,
+            } => {
+                anyhow::ensure!(samples.is_file(), "M2 live sample source is missing");
+                let result = ten_minute_m2::update_m2_live_shadow(&output_dir, &samples)?;
+                print_m2_live_status("已更新", result.appended_rows, &result.state);
+            }
+            TenMinuteM2ShadowCommand::Status { output_dir } => {
+                let state = ten_minute_m2::load_m2_live_state(&output_dir)?;
+                print_m2_live_status("状态", 0, &state);
+            }
+        },
     }
     Ok(())
+}
+
+fn print_m2_live_status(label: &str, appended_rows: usize, state: &ten_minute_m2::M2LiveState) {
+    println!("[M2/M3实时影子] {label} · RESEARCH ONLY · NO TRADE · actionable=false");
+    println!(
+        "事件={} · 更新时间={} · 本次终态行={}",
+        state.events.len(),
+        state.updated_at_ms,
+        appended_rows
+    );
+    let Some(event) = state.events.last() else {
+        println!("等待当前十分钟窗口");
+        return;
+    };
+    println!(
+        "窗口={} · 开始={} · 固定结算={}",
+        event.event_cluster_id, event.window_start_ms, event.target_settlement_ms
+    );
+    for candidate in ten_minute_m2::M2Candidate::ALL {
+        let candidate_state = &event.candidates[candidate.name()];
+        if let Some(prediction) = &candidate_state.prediction {
+            println!(
+                "{} · P(UP)={:.6} · P(DOWN)={:.6} · 出数={} · 状态={:?}",
+                candidate.name(),
+                prediction.up_probability,
+                prediction.down_probability,
+                prediction.predicted_at_ms,
+                candidate_state.lifecycle
+            );
+        } else {
+            println!(
+                "{} · WAIT · 计划={} · 状态={:?} · 原因={}",
+                candidate.name(),
+                candidate_state.scheduled_observation_ms,
+                candidate_state.lifecycle,
+                candidate_state.reason.as_deref().unwrap_or("none")
+            );
+        }
+    }
 }
 
 fn print_m2_future_status(

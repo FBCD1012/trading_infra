@@ -1,11 +1,12 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
-    io::{BufRead, BufReader},
-    path::Path,
+    fs::{self, OpenOptions},
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, ensure};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use super::dataset::{
@@ -13,13 +14,19 @@ use super::dataset::{
     parse_timestamp_ms, split_csv_line,
 };
 use super::{
-    FrozenM2ProbabilityModel, M2Candidate, M2DatasetRow, predict_m2_probability, validate_m2_model,
+    FrozenM2ProbabilityModel, M2Candidate, M2DatasetRow, load_m2_future_state, load_m2_model,
+    predict_m2_probability, validate_m2_model,
 };
 
 const MAX_SNAPSHOT_AGE_MS: i64 = 2_000;
 const OBSERVATION_GRACE_MS: i64 = 5_000;
 const MAX_MARKOUT_LAG_MS: i64 = 5_000;
 const TEN_MINUTE_SAMPLE_SCHEMA: &str = "ten_minute_pricing_sample.v4";
+pub const M2_LIVE_SCHEMA_VERSION: &str = "ten-minute-m2-live-shadow.v1";
+pub const M2_LIVE_STATE_FILE: &str = "m2_live_shadow_state_v1.json";
+pub const M2_LIVE_EVENTS_FILE: &str = "m2_live_shadow_events_v1.csv";
+const M2_LIVE_LOCK_FILE: &str = "m2_live_shadow_state_v1.lock";
+const LIVE_EVENT_HEADER: &str = "candidate,model_version,event_cluster_id,window_start_ms,scheduled_observation_ms,predicted_at_ms,target_settlement_ms,settlement_time_ms,up_probability,outcome,result,brier,reason,actionable";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -122,6 +129,21 @@ pub struct M2LiveEvent {
     pub actionable: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M2LiveState {
+    pub schema_version: String,
+    pub identity_sha256: String,
+    pub updated_at_ms: i64,
+    pub events: Vec<M2LiveEvent>,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct M2LiveUpdateResult {
+    pub state: M2LiveState,
+    pub appended_rows: usize,
+}
+
 pub fn initialize_m2_live_event(
     anchor: M2LiveAnchor,
     models: &[FrozenM2ProbabilityModel],
@@ -181,6 +203,108 @@ pub fn initialize_m2_live_event(
         candidates,
         settlement: None,
         actionable: false,
+    })
+}
+
+pub fn load_m2_live_state(output_dir: &Path) -> anyhow::Result<M2LiveState> {
+    let path = output_dir.join(M2_LIVE_STATE_FILE);
+    let bytes = fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    let state: M2LiveState = serde_json::from_slice(&bytes)
+        .with_context(|| format!("invalid M2 live shadow state {}", path.display()))?;
+    ensure!(
+        state.schema_version == M2_LIVE_SCHEMA_VERSION && !state.actionable,
+        "unsupported or actionable M2 live shadow state"
+    );
+    ensure!(
+        state.events.iter().all(|event| !event.actionable
+            && event
+                .candidates
+                .values()
+                .all(|candidate| !candidate.actionable
+                    && candidate
+                        .prediction
+                        .as_ref()
+                        .is_none_or(|prediction| !prediction.actionable))),
+        "M2 live shadow state contains actionable output"
+    );
+    Ok(state)
+}
+
+pub fn update_m2_live_shadow(
+    output_dir: &Path,
+    samples_path: &Path,
+) -> anyhow::Result<M2LiveUpdateResult> {
+    update_m2_live_shadow_at(output_dir, samples_path, Utc::now().timestamp_millis())
+}
+
+pub fn update_m2_live_shadow_at(
+    output_dir: &Path,
+    samples_path: &Path,
+    now_ms: i64,
+) -> anyhow::Result<M2LiveUpdateResult> {
+    ensure!(now_ms > 0, "M2 live shadow update time is invalid");
+    let _lock = M2LiveUpdateLock::acquire(&output_dir.join(M2_LIVE_LOCK_FILE))?;
+    let future_state = load_m2_future_state(output_dir)?;
+    let models = load_live_models(output_dir, &future_state.identity)?;
+    let state_path = output_dir.join(M2_LIVE_STATE_FILE);
+    let mut state = if state_path.exists() {
+        let state = load_m2_live_state(output_dir)?;
+        ensure!(
+            state.identity_sha256 == future_state.identity.identity_sha256,
+            "M2 live/future identity mismatch"
+        );
+        state
+    } else {
+        M2LiveState {
+            schema_version: M2_LIVE_SCHEMA_VERSION.to_string(),
+            identity_sha256: future_state.identity.identity_sha256.clone(),
+            updated_at_ms: now_ms,
+            events: Vec::new(),
+            actionable: false,
+        }
+    };
+
+    if let Some(anchor) = load_latest_m2_live_anchor(samples_path, now_ms)?
+        && !state
+            .events
+            .iter()
+            .any(|event| event.event_cluster_id == anchor.event_cluster_id)
+    {
+        state
+            .events
+            .push(initialize_m2_live_event(anchor, &models)?);
+    }
+    for event in &mut state.events {
+        let needs_snapshot = event.candidates.values().any(|candidate| {
+            candidate.prediction.is_none()
+                && candidate.lifecycle != M2LiveLifecycle::NotEvaluable
+                && now_ms >= candidate.scheduled_observation_ms
+        });
+        if needs_snapshot {
+            let snapshots = load_m2_live_snapshots(
+                &future_state.identity.microstructure_path,
+                event.window_start_ms,
+                event.target_settlement_ms,
+            )?;
+            update_m2_live_event(event, now_ms, &snapshots, &models)?;
+        }
+        if now_ms >= event.target_settlement_ms && event.settlement.is_none() {
+            reconcile_m2_live_settlement(&future_state.identity.markout_path, event)?;
+        }
+    }
+    state
+        .events
+        .sort_by(|left, right| left.window_start_ms.cmp(&right.window_start_ms));
+    if state.events.len() > 12 {
+        state.events.drain(0..state.events.len() - 12);
+    }
+    state.updated_at_ms = now_ms;
+    let appended_rows = append_terminal_events(output_dir, &state.events)?;
+    crate::storage::atomic_json::write_pretty_durable(&state_path, &state)?;
+    let state = load_m2_live_state(output_dir)?;
+    Ok(M2LiveUpdateResult {
+        state,
+        appended_rows,
     })
 }
 
@@ -613,4 +737,148 @@ fn finite_positive(value: Option<&str>) -> Option<f64> {
     value
         .and_then(|value| value.parse::<f64>().ok())
         .filter(|value| value.is_finite() && *value > 0.0)
+}
+
+fn load_live_models(
+    output_dir: &Path,
+    identity: &super::M2FutureIdentity,
+) -> anyhow::Result<Vec<FrozenM2ProbabilityModel>> {
+    M2Candidate::ALL
+        .into_iter()
+        .map(|candidate| {
+            let model = load_m2_model(
+                &output_dir
+                    .join("models")
+                    .join(format!("{}.json", candidate.name())),
+            )?;
+            let expected = identity
+                .models
+                .iter()
+                .find(|expected| expected.candidate == candidate)
+                .context("M2 live identity is missing a candidate")?;
+            ensure!(
+                model.model_version == expected.model_version
+                    && model.protocol_hash == expected.protocol_hash,
+                "M2 live model identity mismatch"
+            );
+            Ok(model)
+        })
+        .collect()
+}
+
+fn append_terminal_events(output_dir: &Path, events: &[M2LiveEvent]) -> anyhow::Result<usize> {
+    let path = output_dir.join(M2_LIVE_EVENTS_FILE);
+    if !path.exists() {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .with_context(|| format!("failed to create {}", path.display()))?;
+        writeln!(file, "{LIVE_EVENT_HEADER}")?;
+        file.sync_all()?;
+    }
+    let existing = load_terminal_keys(&path)?;
+    let mut rows = Vec::new();
+    for event in events {
+        let terminal = event.settlement.is_some()
+            || event.candidates.values().all(|candidate| {
+                matches!(
+                    candidate.lifecycle,
+                    M2LiveLifecycle::Settled | M2LiveLifecycle::NotEvaluable
+                )
+            });
+        if !terminal {
+            continue;
+        }
+        for candidate in event.candidates.values() {
+            let key = format!("{}:{}", candidate.candidate.name(), event.event_cluster_id);
+            if existing.contains(&key) {
+                continue;
+            }
+            let prediction = candidate.prediction.as_ref();
+            let settlement = event.settlement.as_ref();
+            rows.push(format!(
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},false",
+                candidate.candidate.name(),
+                prediction.map_or("", |value| value.model_version.as_str()),
+                event.event_cluster_id,
+                event.window_start_ms,
+                candidate.scheduled_observation_ms,
+                prediction.map_or_else(String::new, |value| value.predicted_at_ms.to_string()),
+                event.target_settlement_ms,
+                settlement.map_or_else(String::new, |value| value.settlement_time_ms.to_string()),
+                prediction
+                    .map_or_else(String::new, |value| format!("{:.12}", value.up_probability)),
+                settlement.map_or_else(String::new, |value| {
+                    format!("{:?}", value.outcome).to_ascii_uppercase()
+                }),
+                candidate.result.map_or_else(String::new, |value| {
+                    format!("{:?}", value).to_ascii_uppercase()
+                }),
+                candidate
+                    .brier
+                    .map_or_else(String::new, |value| format!("{value:.12}")),
+                candidate.reason.as_deref().unwrap_or(""),
+            ));
+        }
+    }
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let mut file = OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("failed to append {}", path.display()))?;
+    for row in &rows {
+        writeln!(file, "{row}")?;
+    }
+    file.sync_all()?;
+    Ok(rows.len())
+}
+
+fn load_terminal_keys(path: &Path) -> anyhow::Result<BTreeSet<String>> {
+    let file = fs::File::open(path)
+        .with_context(|| format!("failed to read M2 live events {}", path.display()))?;
+    let mut lines = BufReader::new(file).lines();
+    let header = lines.next().transpose()?.unwrap_or_default();
+    ensure!(
+        header == LIVE_EVENT_HEADER,
+        "M2 live events header mismatch"
+    );
+    let mut keys = BTreeSet::new();
+    for line in lines {
+        let fields = split_csv_line(&line?);
+        if fields.len() >= 3 {
+            keys.insert(format!("{}:{}", fields[0], fields[2]));
+        }
+    }
+    Ok(keys)
+}
+
+struct M2LiveUpdateLock {
+    path: PathBuf,
+}
+
+impl M2LiveUpdateLock {
+    fn acquire(path: &Path) -> anyhow::Result<Self> {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .with_context(|| {
+                format!(
+                    "M2 live shadow update is already running: {}",
+                    path.display()
+                )
+            })?;
+        Ok(Self {
+            path: path.to_path_buf(),
+        })
+    }
+}
+
+impl Drop for M2LiveUpdateLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
 }
