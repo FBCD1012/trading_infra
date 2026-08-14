@@ -26,8 +26,8 @@ pub use future_oos::{
     update_path_risk_future_oos_at,
 };
 pub use l2_sweep::{
-    PATH_RISK_L2_SWEEP_SCHEMA_VERSION, PathRiskL2Candidate, PathRiskL2SweepOutput,
-    train_path_risk_l2_sweep,
+    PATH_RISK_L2_SWEEP_SCHEMA_VERSION, PathRiskL2Candidate, PathRiskL2PairwiseDifference,
+    PathRiskL2SweepOutput, persist_path_risk_l2_sweep_atomic, train_path_risk_l2_sweep,
 };
 pub use metrics::pinball_loss;
 pub use model::{

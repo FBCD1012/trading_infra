@@ -1,10 +1,16 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use trading_system::research::ten_minute_path_risk::{
     PATH_RISK_DATASET_SCHEMA_VERSION, PathRiskDataset, PathRiskDatasetManifest, PathRiskDatasetRow,
     PathRiskPathPoint, PathRiskPhase, PathRiskSourceProvenance, PathRiskTrainingConfig,
-    train_path_risk_l2_sweep,
+    persist_path_risk_l2_sweep_atomic, train_path_risk_l2_sweep,
 };
+
+static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
 #[test]
 fn sweep_trains_deterministic_fixed_l2_candidates_on_one_split() {
@@ -90,6 +96,69 @@ fn sweep_rejects_invalid_or_duplicate_l2_values() {
     ] {
         assert!(train_path_risk_l2_sweep(&dataset, &invalid, &config).is_err());
     }
+}
+
+#[test]
+fn pairwise_metrics_use_identical_holdout_rows_and_detect_identical_predictions() {
+    let dataset = synthetic_dataset(40);
+    let output = train_path_risk_l2_sweep(
+        &dataset,
+        &[0.1, 0.3],
+        &PathRiskTrainingConfig {
+            min_windows_per_phase: 16,
+            optimization_iterations: 0,
+            ..PathRiskTrainingConfig::default()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(output.pairwise_differences.len(), 2);
+    assert!(output.pairwise_differences.iter().all(|comparison| {
+        comparison.holdout_rows > 0
+            && comparison.mean_absolute_excursion_quantile_difference_bps == 0.0
+            && !comparison.actionable
+    }));
+    assert_eq!(
+        output.pairwise_differences[0].left_candidate_id,
+        output.pairwise_differences[1].left_candidate_id
+    );
+    assert_eq!(
+        output.pairwise_differences[0].right_candidate_id,
+        output.pairwise_differences[1].right_candidate_id
+    );
+    assert_ne!(
+        output.pairwise_differences[0].phase,
+        output.pairwise_differences[1].phase
+    );
+}
+
+#[test]
+fn sweep_persistence_is_immutable_and_keeps_candidate_artifacts_separate() {
+    let dataset = synthetic_dataset(40);
+    let output = train_path_risk_l2_sweep(
+        &dataset,
+        &[0.1, 0.3],
+        &PathRiskTrainingConfig {
+            min_windows_per_phase: 16,
+            optimization_iterations: 10,
+            ..PathRiskTrainingConfig::default()
+        },
+    )
+    .unwrap();
+    let root = std::env::temp_dir().join(format!(
+        "path-risk-l2-sweep-{}-{}",
+        std::process::id(),
+        NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+    ));
+
+    persist_path_risk_l2_sweep_atomic(&root, &dataset.manifest, &output).unwrap();
+    assert!(root.join("l2_0_1/path_risk_v1.json").is_file());
+    assert!(root.join("l2_0_3/path_risk_v1.json").is_file());
+    assert!(root.join("dataset_manifest_v1.json").is_file());
+    assert!(root.join("l2_sweep_report_v1.json").is_file());
+    assert!(persist_path_risk_l2_sweep_atomic(&root, &dataset.manifest, &output).is_err());
+
+    fs::remove_dir_all(root).unwrap();
 }
 
 fn synthetic_dataset(windows: usize) -> PathRiskDataset {
