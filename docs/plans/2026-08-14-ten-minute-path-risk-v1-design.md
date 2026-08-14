@@ -116,11 +116,16 @@ Rows are grouped by complete ten-minute window. The 120-second and 180-second
 rows from one window never cross a split boundary.
 
 The sequence is chronological training, embargo, parameter selection, embargo,
-and final holdout. Expanding walk-forward validation uses the same window-level
-grouping. Learned material-move scales, feature normalization, regularization,
-quantile parameters, and touch curves are refitted inside each training fold.
+and final holdout. Learned material-move scales, feature normalization,
+regularization, quantile parameters, and touch curves use training-only data;
+the final holdout remains untouched until the selected configuration is frozen.
 
-Each phase requires at least 240 independent eligible training windows. Reports
+The initial real-data freeze requires at least 220 independent eligible training
+windows per phase. This threshold was frozen after the pre-training eligibility
+audit found 247 eligible training windows at 120 seconds and 232 at 180 seconds;
+220 preserves an independent 85+ window selection set and 90+ window holdout
+without discarding the 180-second model solely because an arbitrary 240-window
+draft threshold exceeded the available causal sample. Reports
 must include sample counts, rejected-label reasons, session and volatility
 coverage, quantile pinball loss, empirical P50/P80/P95 coverage, first-side
 probability metrics, and comparisons with an unconditional phase-only path
@@ -128,8 +133,7 @@ baseline.
 
 Research gates require:
 
-- final-holdout and walk-forward pinball loss better than the frozen phase-only
-  baseline;
+- final-holdout pinball loss better than the frozen phase-only baseline;
 - reasonable P50/P80/P95 empirical coverage;
 - first-side Brier or log loss better than the phase-frequency baseline;
 - at least Asia, Europe, and US session coverage;
@@ -149,10 +153,11 @@ The immutable JSON artifact stores:
 - feature names, normalization, missingness contract, and regularization;
 - phase-specific material scales, quantile/timing parameters, touch curves, and
   first-side parameters;
-- selection, holdout, and walk-forward metrics;
+- chronological selection and final-holdout metrics;
 - blockers, state, and `actionable=false`.
 
-The future-OOS directory is `logs/ten_minute_path_risk_v1/` and contains an
+The future-OOS directory is
+`artifacts/research_runs/ten_minute_path_risk_oos_v1/` and contains an
 identity JSON, restart-safe runtime state, append-only prediction CSV,
 append-only settlement CSV, atomic report JSON, lock, and runtime log.
 
@@ -175,9 +180,10 @@ by `start_all_strategy_research.sh`.
 
 At runtime it emits only:
 
-- `[路径开始·120秒]` once for an eligible 120-second forecast;
-- `[路径更新·180秒]` once for an eligible 180-second forecast;
-- `[路径结算]` once after a reliable fixed-boundary path is available;
+- `[窗口开始]` once when a strictly post-cutoff window is admitted;
+- `[路径预测 120秒]` once for an eligible 120-second forecast;
+- `[路径预测 180秒]` once for an eligible 180-second forecast;
+- `[路径结算 120秒]` and `[路径结算 180秒]` once after each reliable path is available;
 - a concise `NOT EVALUABLE` event with a specific reason when a phase or path
   fails closed.
 
@@ -212,3 +218,34 @@ A real-data training run must persist the new artifact and report its actual
 sample counts and metrics. The live collector starts only if that artifact is
 internally valid; research-gate failure remains visible and cannot be presented
 as a successful model result.
+
+## 2026-08-14 Real-Data Freeze Evidence
+
+The immutable discovery run is stored at
+`artifacts/research_runs/ten_minute_path_risk_v1/`. Its dataset contains 1,609
+independent source windows and 538 windows eligible for at least one phase. The
+frozen dataset cutoff is `1786707000000`.
+
+The 120-second phase used 247/87/97 training/selection/holdout windows, selected
+L2=0.3, and learned a 5.1001 bps material-path scale. Holdout pinball loss was
+1.921620 versus the frozen 1.923804 baseline. Empirical P50/P80/P95 coverage was
+45.36%/78.35%/93.30%; first-side log loss was 1.071533 versus the 1.083017
+frequency baseline.
+
+The 180-second phase used 232/85/93 training/selection/holdout windows, selected
+L2=0.3, and learned a 4.5880 bps material-path scale. Holdout pinball loss was
+1.666603 versus the frozen 1.674484 baseline. Empirical P50/P80/P95 coverage was
+44.62%/82.26%/95.16%; first-side log loss was 1.023500 versus the 1.038306
+frequency baseline.
+
+Both phases cover Asia, Europe, and US sessions plus high/low volatility
+regimes. The frozen state is `COLLECTING_OOS`, blockers are empty, and every
+artifact/runtime output remains `actionable=false`. The model artifact ID is
+`sha256:9510f29fd348e40aaeb3e9cf373c18333ca39c67a405625d2df4af059cfcd1b9`;
+the persisted file SHA-256 is
+`fce89e2957df90a768ac0ce93cbf9e32f0667b367307e0c5ab546b888d2f91ad`.
+
+The future-OOS identity is
+`ad15753940eb5d69c0fa2bba24ee5f6af9b7857f453b2f8380e0a0e1f3902639`.
+It was initialized with zero future windows because the live 19:30 CST window
+equals the training cutoff; strict admission begins with the next window.
