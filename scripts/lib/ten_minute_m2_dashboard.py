@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Render the frozen M2/M3 research lifecycle without execution language."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+
+CHINA_TZ = timezone(timedelta(hours=8))
+MODEL_ORDER = (
+    ("m2_z_only.v2", "模型1 M2-Z"),
+    ("m2_z_momentum.v2", "模型2 M2-Z+动量"),
+    ("m3_distance_shadow.v2", "模型3 M3距离"),
+)
+SHORT_LABELS = {
+    "m2_z_only.v2": "M2-Z",
+    "m2_z_momentum.v2": "M2-Z+动量",
+    "m3_distance_shadow.v2": "M3距离",
+}
+
+
+def read_json(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def format_local_time(timestamp_ms, milliseconds=False) -> str:
+    try:
+        value = int(timestamp_ms)
+        current = datetime.fromtimestamp(value / 1000.0, tz=CHINA_TZ)
+    except (TypeError, ValueError, OSError, OverflowError):
+        return "--"
+    return current.strftime("%H:%M:%S.%f")[:-3] if milliseconds else current.strftime("%H:%M:%S")
+
+
+def format_countdown(delta_ms) -> str:
+    try:
+        total_seconds = max(0, int(delta_ms) // 1000)
+    except (TypeError, ValueError):
+        return "--:--"
+    minutes, seconds = divmod(total_seconds, 60)
+    return f"{minutes:02d}:{seconds:02d}"
+
+
+def research_lean(probability) -> str:
+    try:
+        probability = float(probability)
+    except (TypeError, ValueError):
+        return "--"
+    if abs(probability - 0.5) < 1e-12:
+        return "NEUTRAL"
+    return "UP" if probability > 0.5 else "DOWN"
+
+
+def format_model_row(model_key: str, label: str, candidate: dict, now_ms: int) -> str:
+    prediction = candidate.get("prediction") or {}
+    if prediction:
+        up_probability = float(prediction.get("up_probability", 0.0))
+        down_probability = float(prediction.get("down_probability", 1.0 - up_probability))
+        return (
+            f"[{label}] P(UP)={up_probability:.4f} · P(DOWN)={down_probability:.4f} · "
+            f"倾向={research_lean(up_probability)} · "
+            f"出数={format_local_time(prediction.get('predicted_at_ms'), milliseconds=True)} · "
+            f"snapshot_age={prediction.get('snapshot_age_ms', '--')}ms"
+        )
+    lifecycle = str(candidate.get("lifecycle", "waiting_for_observation"))
+    scheduled_ms = candidate.get("scheduled_observation_ms")
+    if lifecycle in {"waiting_for_window", "waiting_for_observation"}:
+        return (
+            f"[{label}] WAIT · 预计出数={format_local_time(scheduled_ms)} · "
+            f"倒计时={format_countdown(int(scheduled_ms) - now_ms) if scheduled_ms is not None else '--:--'}"
+        )
+    reason = candidate.get("reason") or "unknown"
+    return f"[{label}] NOT EVALUABLE · 原因={reason}"
+
+
+def format_settlement(event: dict) -> list[str]:
+    settlement = event.get("settlement") or {}
+    if not settlement:
+        return ["[结算] 等待固定边界结果"]
+    change_usdt = float(settlement.get("price_change_usdt", 0.0))
+    change_bps = float(settlement.get("price_change_bps", 0.0))
+    lines = [
+        "[结算] "
+        f"开盘={float(settlement.get('strike_price', event.get('strike_price', 0.0))):.4f} · "
+        f"结算={float(settlement.get('settlement_price', 0.0)):.4f} · "
+        f"变化={change_usdt:+.4f}/{change_bps:+.2f}bps · "
+        f"实际={str(settlement.get('outcome', '--')).upper()} · "
+        f"时间={format_local_time(settlement.get('settlement_time_ms'), milliseconds=True)} · "
+        f"lag={settlement.get('lag_ms', '--')}ms · "
+        f"source={settlement.get('settlement_price_source', '--')}"
+    ]
+    results = []
+    candidates = event.get("candidates") or {}
+    for model_key, _ in MODEL_ORDER:
+        candidate = candidates.get(model_key) or {}
+        result = str(candidate.get("result") or "NOT EVALUABLE").replace("_", " ").upper()
+        brier = candidate.get("brier")
+        brier_text = f"{float(brier):.6f}" if brier is not None else "--"
+        results.append(f"{SHORT_LABELS[model_key]}={result}/Brier={brier_text}")
+    lines.append("[结果] " + " · ".join(results))
+    return lines
+
+
+def format_oos_metrics(report: dict) -> list[str]:
+    candidates = report.get("candidates") or {}
+    lines = []
+    for model_key, label in MODEL_ORDER:
+        candidate = candidates.get(model_key) or {}
+        metrics = candidate.get("metrics") or {}
+        if not metrics:
+            lines.append(f"[OOS {label}] n={candidate.get('events', 0)} · 等待未来样本")
+            continue
+        lines.append(
+            f"[OOS {label}] n={candidate.get('events', metrics.get('events', 0))} · "
+            f"Brier={float(metrics.get('brier', 0.0)):.6f} · "
+            f"LogLoss={float(metrics.get('log_loss', 0.0)):.6f} · "
+            f"AUC={float(metrics.get('auc', 0.0)):.6f} · "
+            f"ECE={float(metrics.get('ece', 0.0)):.6f}"
+        )
+    return lines
+
+
+def render_dashboard(state: dict, report: dict, now_ms: int | None = None) -> str:
+    now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    events = state.get("events") if isinstance(state, dict) else None
+    if not events:
+        return "\n".join(
+            [
+                "[三模型] 等待后台首次出数 · RESEARCH ONLY · NO TRADE",
+                "[安全] 研究观察 · 禁止交易 · actionable=false",
+            ]
+        )
+    event = max(events, key=lambda value: int(value.get("window_start_ms", 0)))
+    remaining_ms = int(event.get("target_settlement_ms", now_ms)) - now_ms
+    lines = [
+        "[三模型] RESEARCH ONLY · NO TRADE · actionable=false",
+        "[窗口] "
+        f"ID={event.get('event_cluster_id', '--')} · "
+        f"开始={format_local_time(event.get('window_start_ms'))} · "
+        f"结算={format_local_time(event.get('target_settlement_ms'))} · "
+        f"剩余={format_countdown(remaining_ms)}",
+    ]
+    candidates = event.get("candidates") or {}
+    for model_key, label in MODEL_ORDER:
+        lines.append(format_model_row(model_key, label, candidates.get(model_key) or {}, now_ms))
+    lines.extend(format_settlement(event))
+    lines.extend(format_oos_metrics(report if isinstance(report, dict) else {}))
+    updated_at_ms = int(state.get("updated_at_ms", 0) or 0)
+    report_at_ms = int((report or {}).get("generated_at_ms", 0) or 0)
+    live_status = "RUNNING" if updated_at_ms and now_ms - updated_at_ms <= 15_000 else "STALE"
+    report_age = format_countdown(now_ms - report_at_ms) if report_at_ms else "--:--"
+    lines.append(f"[健康] live_shadow={live_status} · OOS报告age={report_age}")
+    lines.append("[安全] 研究观察 · 禁止交易 · actionable=false")
+    return "\n".join(lines)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Render M2/M3 research-only dashboard")
+    parser.add_argument("--state", required=True, type=Path)
+    parser.add_argument("--report", required=True, type=Path)
+    parser.add_argument("--now-ms", type=int)
+    args = parser.parse_args()
+    print(render_dashboard(read_json(args.state), read_json(args.report), args.now_ms))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
