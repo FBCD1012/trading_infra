@@ -553,7 +553,9 @@ pub fn reconcile_m2_live_settlement(
         let actual_up = outcome == M2LiveOutcome::Up;
         for candidate in event.candidates.values_mut() {
             let Some(prediction) = candidate.prediction.as_ref() else {
-                reject_candidate(candidate, "missing_prediction");
+                if candidate.reason.is_none() {
+                    reject_candidate(candidate, "missing_prediction");
+                }
                 continue;
             };
             candidate.lifecycle = M2LiveLifecycle::Settled;

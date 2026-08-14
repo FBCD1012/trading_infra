@@ -99,6 +99,52 @@ fn stale_phase_snapshot_fails_closed_after_observation_grace() {
 }
 
 #[test]
+fn settlement_preserves_original_missing_prediction_reason() {
+    let models = frozen_models();
+    let mut event = initialize_m2_live_event(anchor(), &models).expect("initialize live event");
+    let mut degraded = snapshot("degraded", 1_119_900, 100.2, Some(2.0));
+    degraded.execution_grade = false;
+
+    update_m2_live_event(&mut event, 1_125_001, &[degraded], &models)
+        .expect("reject degraded M2 snapshot");
+    for candidate in ["m2_z_only.v2", "m2_z_momentum.v2"] {
+        assert_eq!(
+            event.candidates[candidate].reason.as_deref(),
+            Some("snapshot_not_high_quality")
+        );
+    }
+
+    let root = temp_root();
+    fs::create_dir_all(&root).expect("create fixture root");
+    let markouts = root.join("markouts.csv");
+    fs::write(
+        &markouts,
+        concat!(
+            "schema_version,event_cluster_id,sample_time,target_markout_time,actual_markout_time,settlement_price_source,lag_ms,timely,strike_price,settlement_price,outcome\n",
+            "ten_minute_pricing_markout.v4,live-event,1970-01-01T00:16:40.500Z,1970-01-01T00:26:40.000Z,1970-01-01T00:26:41.000Z,AggTradeLast,1000,true,100.0,101.0,WIN\n"
+        ),
+    )
+    .expect("write markout fixture");
+
+    reconcile_m2_live_settlement(&markouts, &mut event).expect("reconcile settlement");
+
+    for candidate in ["m2_z_only.v2", "m2_z_momentum.v2"] {
+        assert_eq!(
+            event.candidates[candidate].reason.as_deref(),
+            Some("snapshot_not_high_quality"),
+            "settlement must retain the first causal rejection"
+        );
+    }
+    assert_eq!(
+        event.candidates["m3_distance_shadow.v2"]
+            .reason
+            .as_deref(),
+        Some("missing_prediction")
+    );
+    fs::remove_dir_all(root).expect("remove fixture root");
+}
+
+#[test]
 fn missing_momentum_rejects_only_the_momentum_candidate() {
     let models = frozen_models();
     let mut event = initialize_m2_live_event(anchor(), &models).expect("initialize live event");
