@@ -157,3 +157,25 @@ Tests are written before implementation and cover:
 Final verification uses synthetic lifecycle fixtures, a replay of immutable
 real source data, focused Rust and shell tests, formatting, the complete
 relevant test suite, and a one-click smoke run of the integrated terminal.
+
+### Verification Evidence (2026-08-14)
+
+- `cargo fmt --all -- --check` passed.
+- Focused Rust suites passed: 68 launcher/service tests plus 34 M2 dataset,
+  model, training, artifact, future-OOS, live-shadow, and CLI tests.
+- The Python dashboard suite passed all 3 lifecycle-rendering tests, and all
+  four modified shell launchers passed `bash -n`.
+- The complete `cargo test` suite passed with no failures (the existing large
+  local-cache research cases remained explicitly ignored).
+- A release build processed the production `*_v4.csv` sources and froze all
+  three candidates for the live 09:20--09:30 Asia/Shanghai window: M2-Z
+  `P(UP)=0.621721`, M2-Z+60s momentum `P(UP)=0.585354`, and M3 distance
+  `P(UP)=0.925347`.
+- Repeating the production update preserved the three frozen probabilities and
+  their original output timestamp, while the terminal-event CSV remained at
+  its header-only line count before settlement. This verifies restart/update
+  idempotence on the real source layout.
+- The rendered production dashboard showed the exact window start and target,
+  prediction output times, snapshot ages, cumulative OOS metrics, and an
+  explicit fixed-boundary settlement wait state. Every surface retained
+  `RESEARCH ONLY`, `NO TRADE`, and `actionable=false`.

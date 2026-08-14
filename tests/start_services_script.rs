@@ -1050,7 +1050,10 @@ fn ten_minute_m2_shadow_launcher_is_prebuilt_research_only_and_interruptible() {
         "STOP_REQUESTED",
         "CHILD_PID",
     ] {
-        assert!(script.contains(required), "missing shadow contract: {required}");
+        assert!(
+            script.contains(required),
+            "missing shadow contract: {required}"
+        );
     }
     assert!(!script.contains("cargo build"));
     assert!(!script.contains("ten-minute-m2 train"));
@@ -1079,7 +1082,10 @@ fn all_strategy_research_supervises_m2_oos_and_live_shadow_children() {
         "force_and_reap_process \"$M2_SHADOW_PID\"",
         "TRADING_SYSTEM_BIN_PATH=\"$SHARED_BIN_PATH\"",
     ] {
-        assert!(script.contains(required), "missing M2 supervision: {required}");
+        assert!(
+            script.contains(required),
+            "missing M2 supervision: {required}"
+        );
     }
     assert!(!script.contains(".worktrees"));
 }
@@ -1265,7 +1271,10 @@ fn ten_minute_display_renders_three_model_start_and_settlement_lifecycle() {
         "python3 \"$M2_DASHBOARD_RENDERER\"",
         "display_signature",
     ] {
-        assert!(script.contains(required), "missing display contract: {required}");
+        assert!(
+            script.contains(required),
+            "missing display contract: {required}"
+        );
     }
     assert!(!script.contains(".worktrees"));
     let signature = script
