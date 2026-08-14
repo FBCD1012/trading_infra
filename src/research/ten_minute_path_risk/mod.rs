@@ -4,6 +4,7 @@ mod future_oos;
 mod l2_sweep;
 mod metrics;
 mod model;
+mod shape_calibration;
 mod structural_sweep;
 mod training;
 
@@ -36,6 +37,11 @@ pub use model::{
     PathDistributionPrediction, PathQuantileModel, PathRiskFirstSideModel, PathRiskModelState,
     PathRiskPhaseModel, PathTouchCurveModel, PredictedPathQuantiles, PredictedTouchCurve,
     predict_path_distribution, validate_path_risk_model,
+};
+pub use shape_calibration::{
+    ExcursionCalibrationSample, ExcursionQuantileOffsets, PATH_SHAPE_CALIBRATION_SCHEMA_VERSION,
+    PathShapeCalibrationSlice, PathShapePhaseCalibration, fit_excursion_calibration_offsets,
+    plan_path_shape_calibration_slice,
 };
 pub use structural_sweep::{
     PATH_RISK_STRUCTURAL_SWEEP_SCHEMA_VERSION, PathRiskFeatureRecipe,
