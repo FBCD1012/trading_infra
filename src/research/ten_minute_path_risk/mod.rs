@@ -40,7 +40,9 @@ pub use model::{
 };
 pub use shape_calibration::{
     ExcursionCalibrationSample, ExcursionQuantileOffsets, PATH_SHAPE_CALIBRATION_SCHEMA_VERSION,
-    PathShapeCalibrationSlice, PathShapePhaseCalibration, fit_excursion_calibration_offsets,
+    PathShapeCalibrationConfig, PathShapeCalibrationFoldReport, PathShapeCalibrationPhaseReport,
+    PathShapeCalibrationSlice, PathShapePhaseCalibration, apply_excursion_calibration,
+    evaluate_path_shape_calibration_folds, fit_excursion_calibration_offsets,
     plan_path_shape_calibration_slice,
 };
 pub use structural_sweep::{

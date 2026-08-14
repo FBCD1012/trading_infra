@@ -658,7 +658,7 @@ fn validate_structural_training_config(
     Ok(())
 }
 
-fn transform_dataset_rows(
+pub(super) fn transform_dataset_rows(
     rows: &[PathRiskDatasetRow],
     recipe: &PathRiskFeatureRecipe,
 ) -> anyhow::Result<Vec<PathRiskDatasetRow>> {
@@ -677,7 +677,7 @@ fn transform_dataset_rows(
         .collect()
 }
 
-fn rows_for_phase_and_windows<'a>(
+pub(super) fn rows_for_phase_and_windows<'a>(
     rows: &'a [PathRiskDatasetRow],
     phase: PathRiskPhase,
     windows: &BTreeSet<String>,
