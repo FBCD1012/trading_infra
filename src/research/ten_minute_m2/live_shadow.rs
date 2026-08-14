@@ -1,14 +1,25 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{BufRead, BufReader},
+    path::Path,
+};
 
-use anyhow::ensure;
+use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
+use super::dataset::{
+    EXPECTED_MARKOUT_SCHEMA, EXPECTED_MICROSTRUCTURE_SCHEMA, csv_field, csv_indexes, parse_bool,
+    parse_timestamp_ms, split_csv_line,
+};
 use super::{
     FrozenM2ProbabilityModel, M2Candidate, M2DatasetRow, predict_m2_probability, validate_m2_model,
 };
 
 const MAX_SNAPSHOT_AGE_MS: i64 = 2_000;
 const OBSERVATION_GRACE_MS: i64 = 5_000;
+const MAX_MARKOUT_LAG_MS: i64 = 5_000;
+const TEN_MINUTE_SAMPLE_SCHEMA: &str = "ten_minute_pricing_sample.v4";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,7 +74,39 @@ pub struct M2LiveCandidateState {
     pub scheduled_observation_ms: i64,
     pub prediction: Option<M2LivePrediction>,
     pub reason: Option<String>,
+    pub result: Option<M2LiveResult>,
+    pub brier: Option<f64>,
     pub actionable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum M2LiveOutcome {
+    Up,
+    Down,
+    Flat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum M2LiveResult {
+    Hit,
+    Miss,
+    Neutral,
+    NotEvaluable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M2LiveSettlement {
+    pub target_settlement_ms: i64,
+    pub settlement_time_ms: i64,
+    pub settlement_price_source: String,
+    pub lag_ms: i64,
+    pub strike_price: f64,
+    pub settlement_price: f64,
+    pub price_change_usdt: f64,
+    pub price_change_bps: f64,
+    pub outcome: M2LiveOutcome,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -75,6 +118,7 @@ pub struct M2LiveEvent {
     pub strike_price: f64,
     pub m0_remaining_volatility_bps: f64,
     pub candidates: BTreeMap<String, M2LiveCandidateState>,
+    pub settlement: Option<M2LiveSettlement>,
     pub actionable: bool,
 }
 
@@ -121,6 +165,8 @@ pub fn initialize_m2_live_event(
                 scheduled_observation_ms,
                 prediction: None,
                 reason: None,
+                result: None,
+                brier: None,
                 actionable: false,
             },
         );
@@ -133,8 +179,284 @@ pub fn initialize_m2_live_event(
         strike_price: anchor.strike_price,
         m0_remaining_volatility_bps: anchor.m0_remaining_volatility_bps,
         candidates,
+        settlement: None,
         actionable: false,
     })
+}
+
+pub fn load_latest_m2_live_anchor(
+    samples_path: &Path,
+    now_ms: i64,
+) -> anyhow::Result<Option<M2LiveAnchor>> {
+    let file = fs::File::open(samples_path)
+        .with_context(|| format!("failed to open M2 live samples {}", samples_path.display()))?;
+    let mut lines = BufReader::new(file).lines();
+    let header = lines
+        .next()
+        .transpose()?
+        .context("M2 live samples CSV is empty")?;
+    let indexes = csv_indexes(&header);
+    for required in [
+        "schema_version",
+        "event_cluster_id",
+        "sample_time",
+        "window_start_time",
+        "target_settlement_time",
+        "strike_price",
+        "remaining_volatility_bps",
+    ] {
+        ensure!(
+            indexes.contains_key(required),
+            "M2 live samples CSV missing `{required}`"
+        );
+    }
+    let mut by_event = BTreeMap::<String, M2LiveAnchor>::new();
+    for line in lines {
+        let fields = split_csv_line(&line?);
+        if fields.iter().all(|field| field.trim().is_empty()) {
+            continue;
+        }
+        let field = |name: &str| csv_field(&fields, &indexes, name);
+        if field("schema_version") != Some(TEN_MINUTE_SAMPLE_SCHEMA) {
+            continue;
+        }
+        let Some(event_cluster_id) = field("event_cluster_id").filter(|value| !value.is_empty())
+        else {
+            continue;
+        };
+        let Some(anchor_sample_time_ms) = field("sample_time").and_then(parse_timestamp_ms) else {
+            continue;
+        };
+        let Some(window_start_ms) = field("window_start_time").and_then(parse_timestamp_ms) else {
+            continue;
+        };
+        let Some(target_settlement_ms) =
+            field("target_settlement_time").and_then(parse_timestamp_ms)
+        else {
+            continue;
+        };
+        let Some(strike_price) = finite_positive(field("strike_price")) else {
+            continue;
+        };
+        let Some(m0_remaining_volatility_bps) = finite_positive(field("remaining_volatility_bps"))
+        else {
+            continue;
+        };
+        if target_settlement_ms != window_start_ms + 600_000
+            || !(window_start_ms..=window_start_ms + 10_000).contains(&anchor_sample_time_ms)
+            || window_start_ms > now_ms
+            || now_ms > target_settlement_ms + MAX_MARKOUT_LAG_MS
+        {
+            continue;
+        }
+        let anchor = M2LiveAnchor {
+            event_cluster_id: event_cluster_id.to_string(),
+            anchor_sample_time_ms,
+            window_start_ms,
+            target_settlement_ms,
+            strike_price,
+            m0_remaining_volatility_bps,
+        };
+        match by_event.entry(event_cluster_id.to_string()) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(anchor);
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                if anchor.anchor_sample_time_ms < entry.get().anchor_sample_time_ms {
+                    entry.insert(anchor);
+                }
+            }
+        }
+    }
+    Ok(by_event
+        .into_values()
+        .max_by_key(|anchor| anchor.window_start_ms))
+}
+
+pub fn load_m2_live_snapshots(
+    microstructure_path: &Path,
+    window_start_ms: i64,
+    target_settlement_ms: i64,
+) -> anyhow::Result<Vec<M2LiveSnapshot>> {
+    let file = fs::File::open(microstructure_path).with_context(|| {
+        format!(
+            "failed to open M2 live microstructure {}",
+            microstructure_path.display()
+        )
+    })?;
+    let mut lines = BufReader::new(file).lines();
+    let header = lines
+        .next()
+        .transpose()?
+        .context("M2 live microstructure CSV is empty")?;
+    let indexes = csv_indexes(&header);
+    for required in [
+        "schema_version",
+        "observation_id",
+        "sample_time",
+        "price",
+        "price_change_60s_bps",
+        "data_confidence",
+        "execution_grade",
+    ] {
+        ensure!(
+            indexes.contains_key(required),
+            "M2 live microstructure CSV missing `{required}`"
+        );
+    }
+    let mut snapshots = Vec::new();
+    for line in lines {
+        let fields = split_csv_line(&line?);
+        if fields.iter().all(|field| field.trim().is_empty()) {
+            continue;
+        }
+        let field = |name: &str| csv_field(&fields, &indexes, name);
+        if field("schema_version") != Some(EXPECTED_MICROSTRUCTURE_SCHEMA) {
+            continue;
+        }
+        let Some(observation_id) = field("observation_id").filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        let Some(sample_time_ms) = field("sample_time").and_then(parse_timestamp_ms) else {
+            continue;
+        };
+        if !(window_start_ms..=target_settlement_ms).contains(&sample_time_ms) {
+            continue;
+        }
+        let Some(price) = finite_positive(field("price")) else {
+            continue;
+        };
+        let price_change_60s_bps = field("price_change_60s_bps")
+            .filter(|value| !value.trim().is_empty())
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite());
+        snapshots.push(M2LiveSnapshot {
+            observation_id: observation_id.to_string(),
+            sample_time_ms,
+            price,
+            price_change_60s_bps,
+            high_confidence: field("data_confidence") == Some("High"),
+            execution_grade: field("execution_grade").and_then(parse_bool) == Some(true),
+        });
+    }
+    snapshots.sort_by(|left, right| {
+        left.sample_time_ms
+            .cmp(&right.sample_time_ms)
+            .then_with(|| left.observation_id.cmp(&right.observation_id))
+    });
+    Ok(snapshots)
+}
+
+pub fn reconcile_m2_live_settlement(
+    markouts_path: &Path,
+    event: &mut M2LiveEvent,
+) -> anyhow::Result<()> {
+    if event.settlement.is_some() {
+        return Ok(());
+    }
+    let file = fs::File::open(markouts_path).with_context(|| {
+        format!(
+            "failed to open M2 live markouts {}",
+            markouts_path.display()
+        )
+    })?;
+    let mut lines = BufReader::new(file).lines();
+    let header = lines
+        .next()
+        .transpose()?
+        .context("M2 live markouts CSV is empty")?;
+    let indexes = csv_indexes(&header);
+    for required in [
+        "schema_version",
+        "event_cluster_id",
+        "target_markout_time",
+        "actual_markout_time",
+        "settlement_price_source",
+        "lag_ms",
+        "timely",
+        "settlement_price",
+        "outcome",
+    ] {
+        ensure!(
+            indexes.contains_key(required),
+            "M2 live markouts CSV missing `{required}`"
+        );
+    }
+    for line in lines {
+        let fields = split_csv_line(&line?);
+        if fields.iter().all(|field| field.trim().is_empty()) {
+            continue;
+        }
+        let field = |name: &str| csv_field(&fields, &indexes, name);
+        if field("schema_version") != Some(EXPECTED_MARKOUT_SCHEMA)
+            || field("event_cluster_id") != Some(event.event_cluster_id.as_str())
+            || field("target_markout_time").and_then(parse_timestamp_ms)
+                != Some(event.target_settlement_ms)
+        {
+            continue;
+        }
+        if field("settlement_price_source") != Some("AggTradeLast") {
+            reject_event(event, "ambiguous_settlement");
+            return Ok(());
+        }
+        let lag_ms = field("lag_ms").and_then(|value| value.parse::<i64>().ok());
+        let timely = field("timely").and_then(parse_bool) == Some(true);
+        if !timely || !lag_ms.is_some_and(|lag| (0..=MAX_MARKOUT_LAG_MS).contains(&lag)) {
+            reject_event(event, "late_settlement");
+            return Ok(());
+        }
+        let outcome = match field("outcome") {
+            Some("WIN") => M2LiveOutcome::Up,
+            Some("LOSS") => M2LiveOutcome::Down,
+            Some("FLAT") => {
+                reject_event(event, "flat_settlement");
+                return Ok(());
+            }
+            _ => {
+                reject_event(event, "ambiguous_settlement");
+                return Ok(());
+            }
+        };
+        let Some(settlement_time_ms) = field("actual_markout_time").and_then(parse_timestamp_ms)
+        else {
+            reject_event(event, "incomplete_settlement");
+            return Ok(());
+        };
+        let Some(settlement_price) = finite_positive(field("settlement_price")) else {
+            reject_event(event, "incomplete_settlement");
+            return Ok(());
+        };
+        let actual_up = outcome == M2LiveOutcome::Up;
+        for candidate in event.candidates.values_mut() {
+            let Some(prediction) = candidate.prediction.as_ref() else {
+                reject_candidate(candidate, "missing_prediction");
+                continue;
+            };
+            candidate.lifecycle = M2LiveLifecycle::Settled;
+            candidate.result = Some(if (prediction.up_probability - 0.5).abs() < f64::EPSILON {
+                M2LiveResult::Neutral
+            } else if (prediction.up_probability > 0.5) == actual_up {
+                M2LiveResult::Hit
+            } else {
+                M2LiveResult::Miss
+            });
+            candidate.brier = Some((prediction.up_probability - f64::from(actual_up)).powi(2));
+        }
+        let price_change_usdt = settlement_price - event.strike_price;
+        event.settlement = Some(M2LiveSettlement {
+            target_settlement_ms: event.target_settlement_ms,
+            settlement_time_ms,
+            settlement_price_source: "AggTradeLast".to_string(),
+            lag_ms: lag_ms.expect("valid lag checked above"),
+            strike_price: event.strike_price,
+            settlement_price,
+            price_change_usdt,
+            price_change_bps: price_change_usdt / event.strike_price * 10_000.0,
+            outcome,
+        });
+        return Ok(());
+    }
+    Ok(())
 }
 
 pub fn update_m2_live_event(
@@ -277,4 +599,18 @@ fn live_prediction_row(
 fn reject_candidate(state: &mut M2LiveCandidateState, reason: &str) {
     state.lifecycle = M2LiveLifecycle::NotEvaluable;
     state.reason = Some(reason.to_string());
+}
+
+fn reject_event(event: &mut M2LiveEvent, reason: &str) {
+    for candidate in event.candidates.values_mut() {
+        reject_candidate(candidate, reason);
+        candidate.result = None;
+        candidate.brier = None;
+    }
+}
+
+fn finite_positive(value: Option<&str>) -> Option<f64> {
+    value
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
 }

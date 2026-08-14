@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const M2_DATASET_SCHEMA_VERSION: &str = "ten-minute-m2-dataset.v2";
-const EXPECTED_MARKOUT_SCHEMA: &str = "ten_minute_pricing_markout.v4";
-const EXPECTED_MICROSTRUCTURE_SCHEMA: &str = "microstructure.v3";
+pub(super) const EXPECTED_MARKOUT_SCHEMA: &str = "ten_minute_pricing_markout.v4";
+pub(super) const EXPECTED_MICROSTRUCTURE_SCHEMA: &str = "microstructure.v3";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M2DatasetConfig {
@@ -483,7 +483,7 @@ fn load_microstructure(path: &Path) -> anyhow::Result<LoadedMicrostructure> {
     })
 }
 
-fn csv_indexes(header: &str) -> BTreeMap<String, usize> {
+pub(super) fn csv_indexes(header: &str) -> BTreeMap<String, usize> {
     split_csv_line(header)
         .into_iter()
         .enumerate()
@@ -491,7 +491,7 @@ fn csv_indexes(header: &str) -> BTreeMap<String, usize> {
         .collect()
 }
 
-fn csv_field<'a>(
+pub(super) fn csv_field<'a>(
     fields: &'a [String],
     indexes: &BTreeMap<String, usize>,
     name: &str,
@@ -502,7 +502,7 @@ fn csv_field<'a>(
         .map(String::as_str)
 }
 
-fn split_csv_line(line: &str) -> Vec<String> {
+pub(super) fn split_csv_line(line: &str) -> Vec<String> {
     let mut fields = Vec::new();
     let mut field = String::new();
     let mut chars = line.chars().peekable();
@@ -522,7 +522,7 @@ fn split_csv_line(line: &str) -> Vec<String> {
     fields
 }
 
-fn parse_timestamp_ms(value: &str) -> Option<i64> {
+pub(super) fn parse_timestamp_ms(value: &str) -> Option<i64> {
     if let Ok(value) = value.parse::<i64>() {
         return Some(value);
     }
@@ -531,7 +531,7 @@ fn parse_timestamp_ms(value: &str) -> Option<i64> {
         .map(|value| value.timestamp_millis())
 }
 
-fn parse_bool(value: &str) -> Option<bool> {
+pub(super) fn parse_bool(value: &str) -> Option<bool> {
     match value.trim().to_ascii_lowercase().as_str() {
         "true" | "1" => Some(true),
         "false" | "0" => Some(false),

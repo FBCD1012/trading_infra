@@ -1,7 +1,16 @@
-use trading_system::research::ten_minute_m2::{
-    M2Candidate, M2DatasetRow, M2LiveAnchor, M2LiveLifecycle, M2LiveSnapshot, M2Phase,
-    freeze_m2_model, initialize_m2_live_event, update_m2_live_event,
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
 };
+
+use trading_system::research::ten_minute_m2::{
+    M2Candidate, M2DatasetRow, M2LiveAnchor, M2LiveLifecycle, M2LiveOutcome, M2LiveResult,
+    M2LiveSnapshot, M2Phase, freeze_m2_model, initialize_m2_live_event, load_latest_m2_live_anchor,
+    load_m2_live_snapshots, reconcile_m2_live_settlement, update_m2_live_event,
+};
+
+static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
 #[test]
 fn live_event_waits_then_freezes_m2_and_m3_predictions() {
@@ -111,6 +120,124 @@ fn missing_momentum_rejects_only_the_momentum_candidate() {
     );
 }
 
+#[test]
+fn production_sources_preserve_prediction_start_and_fixed_boundary_settlement() {
+    let root = temp_root();
+    fs::create_dir_all(&root).expect("create fixture root");
+    let samples = root.join("samples.csv");
+    let microstructure = root.join("microstructure.csv");
+    let markouts = root.join("markouts.csv");
+    fs::write(
+        &samples,
+        concat!(
+            "schema_version,event_cluster_id,sample_time,window_start_time,target_settlement_time,strike_price,remaining_volatility_bps\n",
+            "ten_minute_pricing_sample.v4,live-event,1970-01-01T00:16:40.500Z,1970-01-01T00:16:40.000Z,1970-01-01T00:26:40.000Z,100.0,10.0\n"
+        ),
+    )
+    .expect("write sample fixture");
+    fs::write(
+        &microstructure,
+        concat!(
+            "schema_version,observation_id,sample_time,price,price_change_60s_bps,data_confidence,execution_grade\n",
+            "microstructure.v3,m2-live,1970-01-01T00:18:39.900Z,100.2,2.0,High,true\n",
+            "microstructure.v3,m3-live,1970-01-01T00:19:39.500Z,100.5,5.0,High,true\n"
+        ),
+    )
+    .expect("write microstructure fixture");
+    fs::write(
+        &markouts,
+        concat!(
+            "schema_version,event_cluster_id,sample_time,target_markout_time,actual_markout_time,settlement_price_source,lag_ms,timely,strike_price,settlement_price,outcome\n",
+            "ten_minute_pricing_markout.v4,live-event,1970-01-01T00:16:40.500Z,1970-01-01T00:26:40.000Z,1970-01-01T00:26:41.289Z,AggTradeLast,1289,true,100.0,101.0,WIN\n"
+        ),
+    )
+    .expect("write markout fixture");
+
+    let loaded_anchor = load_latest_m2_live_anchor(&samples, 1_200_000)
+        .expect("load anchor")
+        .expect("current event anchor");
+    assert_eq!(loaded_anchor, anchor());
+    let snapshots =
+        load_m2_live_snapshots(&microstructure, 1_000_000, 1_600_000).expect("load live snapshots");
+    assert_eq!(snapshots.len(), 2);
+
+    let models = frozen_models();
+    let mut event = initialize_m2_live_event(loaded_anchor, &models).expect("initialize event");
+    update_m2_live_event(&mut event, 1_180_500, &snapshots, &models)
+        .expect("score all live models");
+    let m2_probability = event.candidates["m2_z_only.v2"]
+        .prediction
+        .as_ref()
+        .expect("M2 prediction")
+        .up_probability;
+
+    reconcile_m2_live_settlement(&markouts, &mut event).expect("reconcile settlement");
+    let settlement = event.settlement.as_ref().expect("settlement");
+    assert_eq!(settlement.outcome, M2LiveOutcome::Up);
+    assert_eq!(settlement.settlement_time_ms, 1_601_289);
+    assert_eq!(settlement.lag_ms, 1_289);
+    assert_eq!(settlement.settlement_price_source, "AggTradeLast");
+    assert!((settlement.price_change_usdt - 1.0).abs() < 1e-12);
+    assert!((settlement.price_change_bps - 100.0).abs() < 1e-12);
+    assert_eq!(
+        event.candidates["m2_z_only.v2"].result,
+        Some(M2LiveResult::Hit)
+    );
+    assert!(
+        (event.candidates["m2_z_only.v2"].brier.unwrap() - (m2_probability - 1.0).powi(2)).abs()
+            < 1e-12
+    );
+    assert!(
+        event
+            .candidates
+            .values()
+            .all(|candidate| candidate.lifecycle == M2LiveLifecycle::Settled)
+    );
+    fs::remove_dir_all(root).expect("remove fixture root");
+}
+
+#[test]
+fn late_or_flat_settlement_never_fabricates_a_binary_result() {
+    for (outcome, lag_ms, timely, expected_reason) in [
+        ("WIN", 5_001, "false", "late_settlement"),
+        ("FLAT", 1_000, "true", "flat_settlement"),
+    ] {
+        let root = temp_root();
+        fs::create_dir_all(&root).expect("create fixture root");
+        let markouts = root.join("markouts.csv");
+        fs::write(
+            &markouts,
+            format!(
+                "schema_version,event_cluster_id,sample_time,target_markout_time,actual_markout_time,settlement_price_source,lag_ms,timely,strike_price,settlement_price,outcome\n\
+                 ten_minute_pricing_markout.v4,live-event,1970-01-01T00:16:40.500Z,1970-01-01T00:26:40.000Z,1970-01-01T00:26:45.001Z,AggTradeLast,{lag_ms},{timely},100.0,100.0,{outcome}\n"
+            ),
+        )
+        .expect("write markout fixture");
+        let models = frozen_models();
+        let mut event = initialize_m2_live_event(anchor(), &models).expect("initialize event");
+        update_m2_live_event(
+            &mut event,
+            1_180_500,
+            &[
+                snapshot("m2", 1_119_900, 100.2, Some(2.0)),
+                snapshot("m3", 1_179_500, 100.5, Some(5.0)),
+            ],
+            &models,
+        )
+        .expect("score models");
+
+        reconcile_m2_live_settlement(&markouts, &mut event).expect("reject settlement safely");
+        assert!(event.settlement.is_none());
+        for candidate in event.candidates.values() {
+            assert_eq!(candidate.lifecycle, M2LiveLifecycle::NotEvaluable);
+            assert_eq!(candidate.reason.as_deref(), Some(expected_reason));
+            assert!(candidate.result.is_none());
+            assert!(candidate.brier.is_none());
+        }
+        fs::remove_dir_all(root).expect("remove fixture root");
+    }
+}
+
 fn anchor() -> M2LiveAnchor {
     M2LiveAnchor {
         event_cluster_id: "live-event".to_string(),
@@ -191,4 +318,12 @@ fn training_row(
         price_change_60s_bps: Some(z_remaining),
         actual_up: z_remaining >= 0.0,
     }
+}
+
+fn temp_root() -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "m2-live-shadow-{}-{}",
+        std::process::id(),
+        NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+    ))
 }
