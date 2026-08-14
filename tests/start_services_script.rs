@@ -1091,6 +1091,25 @@ fn all_strategy_research_supervises_m2_oos_and_live_shadow_children() {
 }
 
 #[test]
+fn all_strategy_launcher_stops_restarting_permanently_disabled_m2_shadow() {
+    let script = fs::read_to_string("scripts/start_all_strategy_research.sh")
+        .expect("all-strategy launcher should exist");
+    for required in [
+        "M2_SHADOW_DISABLED=\"0\"",
+        "if [[ \"$M2_SHADOW_DISABLED\" == \"0\" ]] && ! is_running \"$M2_SHADOW_PID\"; then",
+        "if research_child_should_restart \"$m2_shadow_status\"; then",
+        "M2_SHADOW_DISABLED=\"1\"",
+        "M2_SHADOW_PID=\"\"",
+        "M2/M3实时影子配置或运行所有权无效",
+    ] {
+        assert!(
+            script.contains(required),
+            "missing permanent M2 shadow supervision contract: {required}"
+        );
+    }
+}
+
+#[test]
 fn tail_strategy_analysis_script_has_valid_bash_syntax() {
     let status = Command::new("bash")
         .args(["-n", "scripts/tail_strategy_analysis.sh"])

@@ -26,6 +26,7 @@ MICRO_WATCH_PID=""
 M2_FUTURE_PID=""
 M2_FUTURE_DISABLED="0"
 M2_SHADOW_PID=""
+M2_SHADOW_DISABLED="0"
 CLEANUP_STARTED="0"
 SUPERVISOR_EXIT_GRACE_SEC="${SUPERVISOR_EXIT_GRACE_SEC:-45}"
 EXIT_GRACE_SEC="${EXIT_GRACE_SEC:-50}"
@@ -207,13 +208,19 @@ while true; do
       ui_status warn "M2/M3未来OOS配置无效 status=${m2_future_status} | 已停止重启，主服务继续"
     fi
   fi
-  if ! is_running "$M2_SHADOW_PID"; then
+  if [[ "$M2_SHADOW_DISABLED" == "0" ]] && ! is_running "$M2_SHADOW_PID"; then
     m2_shadow_status=0
     wait "$M2_SHADOW_PID" || m2_shadow_status=$?
-    ui_status warn "M2/M3实时影子异常退出 status=${m2_shadow_status} | 主服务继续"
-    interruptible_sleep 5
-    start_m2_shadow
-    ui_status ready "M2/M3实时影子已重启 | pid=${M2_SHADOW_PID}"
+    if research_child_should_restart "$m2_shadow_status"; then
+      ui_status warn "M2/M3实时影子异常退出 status=${m2_shadow_status} | 主服务继续"
+      interruptible_sleep 5
+      start_m2_shadow
+      ui_status ready "M2/M3实时影子已重启 | pid=${M2_SHADOW_PID}"
+    else
+      M2_SHADOW_DISABLED="1"
+      M2_SHADOW_PID=""
+      ui_status warn "M2/M3实时影子配置或运行所有权无效 status=${m2_shadow_status} | 已停止重启，主服务继续"
+    fi
   fi
   interruptible_sleep 5
 done
