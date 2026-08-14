@@ -1245,7 +1245,7 @@ fn ten_minute_display_keeps_validation_research_details_out_of_primary_loop() {
         .expect("read ten-minute display script");
 
     let primary_loop = script
-        .split("while is_running \"$RESEARCH_PID\"")
+        .split("while [[ \"$BACKEND_OWNED\" == \"0\" ]] || is_running \"$RESEARCH_PID\"; do")
         .nth(1)
         .expect("primary display loop");
     for verbose_field in [
