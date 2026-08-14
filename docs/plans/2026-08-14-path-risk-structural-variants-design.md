@@ -94,3 +94,39 @@ coverage calculations, immutable persistence, CLI parsing, and the absence of
 terminal direction/trading decisions. Focused tests precede formatting and the
 full Rust test suite. A real-data training run is required before any candidate
 is recommended for future OOS.
+
+## 2026-08-14 Real-Data Training Evidence
+
+The immutable structural sweep is stored at
+`artifacts/research_runs/ten_minute_path_risk_structural_sweep_v1/`. Its sweep
+identity is
+`sha256:2d4e3e78cccd7afd4ef09cf22aad20473c39fd8f82d20bbc6b1f8668b7df0ee3`,
+its source identity is
+`sha256:b7bcce407ae14b7d2f5e8c73210e17ac32cb4cf324f41ba1e2c2d055af88ab19`,
+and its frozen data cutoff is `1786716600000` (2026-08-14 22:10:00 CST).
+The source contains 1,625 independent fixed-boundary windows, of which 554
+pass at least one phase's dataset gates. Structural validation uses the 321
+windows with both phases present: 220 initial training windows, one embargo and
+33 validation windows per fold, then expanding training counts of 254 and 288
+with the same embargo and validation sizes.
+
+| Candidate | Aggregate Pinball / baseline | Improvement | Improving folds | Maximum fold-phase coverage error | State |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Path-Stable | 1.893864 / 1.906728 | +0.675% | 3/3 | 8.333% | research_rejected |
+| Path-Shape | 1.836713 / 1.906728 | +3.672% | 3/3 | 8.333% | research_rejected |
+| Path-Pooled | 1.899718 / 1.906728 | +0.368% | 3/3 | 9.848% | research_rejected |
+
+Path-Shape is the clear path-loss winner. Its 120-second Pinball loss is
+1.877572 versus a 1.985436 baseline (+5.433%), and its 180-second loss is
+1.795853 versus 1.828020 (+1.760%). All three aggregate chronological folds
+beat baseline. One 120-second fold has 36.36%/71.21%/92.42% P50/P80/P95 joint
+coverage, however, producing 8.333% mean nominal-coverage error against the
+predeclared 8% maximum. The gate is not weakened after seeing the result, so
+Path-Shape remains rejected for future OOS despite its strong path loss.
+
+Path-Stable and Path-Pooled both improve in all three folds, but their aggregate
+improvements remain below the predeclared 1% materiality threshold and they
+also exceed the per-fold coverage tolerance. None of the three candidates is
+attached to the active future-OOS runtime. The next justified experiment is a
+predeclared, training-only quantile calibration for Path-Shape; collecting more
+complete two-phase windows is also required before reconsidering the gate.
