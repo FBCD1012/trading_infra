@@ -1240,18 +1240,26 @@ fn microstructure_edge_watcher_updates_ten_minute_candidate_freeze_pipeline() {
 }
 
 #[test]
-fn ten_minute_display_reads_validation_target_from_config() {
+fn ten_minute_display_keeps_validation_research_details_out_of_primary_loop() {
     let script = std::fs::read_to_string("scripts/start_ten_minute_pricing_display.sh")
         .expect("read ten-minute display script");
 
-    assert!(script.contains(
-        "config_section_value ten_minute_candidate_mining model_validation_min_events 144"
-    ));
-    assert!(script.contains("\"$VALIDATION_TARGET\""));
-    assert!(script.contains("validation_target = int(sys.argv["));
-    assert!(!script.contains("validation_target = 200"));
-    assert!(!script.contains("validation_target = 288"));
-    assert!(!script.contains("validation_target = 300"));
+    let primary_loop = script
+        .split("while is_running \"$RESEARCH_PID\"")
+        .nth(1)
+        .expect("primary display loop");
+    for verbose_field in [
+        "validation_target = int(sys.argv[",
+        "研究EV多=",
+        "训练独立事件=",
+        "研究公平多=",
+        "latest_csv(",
+    ] {
+        assert!(
+            !primary_loop.contains(verbose_field),
+            "primary display still contains verbose field: {verbose_field}"
+        );
+    }
 }
 
 #[test]
@@ -1270,6 +1278,9 @@ fn ten_minute_display_renders_three_model_start_and_settlement_lifecycle() {
         "RESEARCH ONLY",
         "python3 \"$M2_DASHBOARD_RENDERER\"",
         "display_signature",
+        "--mode status",
+        "--mode events",
+        "SEEN_M2_EVENT_KEYS",
     ] {
         assert!(
             script.contains(required),
@@ -1286,6 +1297,30 @@ fn ten_minute_display_renders_three_model_start_and_settlement_lifecycle() {
         .expect("file signature body");
     assert!(signature.contains("$M2_LIVE_STATE_PATH"));
     assert!(signature.contains("$M2_REPORT_PATH"));
+}
+
+#[test]
+fn ten_minute_display_seeds_then_announces_keyed_events_once() {
+    let script = fs::read_to_string("scripts/start_ten_minute_pricing_display.sh")
+        .expect("ten-minute display script should exist");
+
+    for required in [
+        "DISPLAY_HEARTBEAT_SEC=\"${DISPLAY_HEARTBEAT_SEC:-60}\"",
+        "DISPLAY_INITIALIZED",
+        "SEEN_M2_EVENT_KEYS",
+        "event_key_seen",
+        "remember_event_key",
+        "current_prediction_line",
+        "IFS=$'\\t' read -r event_key event_line",
+    ] {
+        assert!(
+            script.contains(required),
+            "missing compact event-display contract: {required}"
+        );
+    }
+    assert!(script.contains("RESEARCH_LOG"));
+    assert!(script.contains("RESEARCH ONLY"));
+    assert!(!script.contains(".worktrees"));
 }
 
 #[test]
@@ -1935,18 +1970,24 @@ fn terminal_ui_renders_large_ascii_banner_with_plain_fallback() {
 }
 
 #[test]
-fn ten_minute_display_only_scores_calibrated_positive_ev_directions() {
+fn ten_minute_display_does_not_recompute_model_or_trade_decisions() {
     let script = fs::read_to_string("scripts/start_ten_minute_pricing_display.sh")
         .expect("ten-minute display script should exist");
 
-    assert!(script.contains("break_even = 1.0 / 1.8"));
-    assert!(script.contains("markout_calibrated"));
-    assert!(script.contains("markout_shadow_actionable"));
-    assert!(script.contains("model_direction = \"NO_TRADE\""));
-    assert!(script.contains("研究方向结果=NO_TRADE"));
-    assert!(script.contains("ten-minute-fair-model.v2"));
-    assert!(script.contains("actionable_sample_minutes"));
-    assert!(script.contains("model_protocol_ok"));
+    assert!(script.contains("--mode events"));
+    assert!(script.contains("--mode status"));
+    for forbidden in [
+        "break_even = 1.0 / 1.8",
+        "markout_calibrated",
+        "model_direction = \"NO_TRADE\"",
+        "actionable_sample_minutes",
+        "研究方向结果=",
+    ] {
+        assert!(
+            !script.contains(forbidden),
+            "display should not recompute decision field: {forbidden}"
+        );
+    }
 }
 
 #[test]
