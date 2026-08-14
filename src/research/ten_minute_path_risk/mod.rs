@@ -4,6 +4,7 @@ mod future_oos;
 mod l2_sweep;
 mod metrics;
 mod model;
+mod structural_sweep;
 mod training;
 
 pub use artifact::{load_path_risk_artifact, persist_path_risk_artifact_atomic};
@@ -35,6 +36,9 @@ pub use model::{
     PathDistributionPrediction, PathQuantileModel, PathRiskFirstSideModel, PathRiskModelState,
     PathRiskPhaseModel, PathTouchCurveModel, PredictedPathQuantiles, PredictedTouchCurve,
     predict_path_distribution, validate_path_risk_model,
+};
+pub use structural_sweep::{
+    PathRiskFeatureRecipe, PathRiskVariantKind, transform_path_risk_features,
 };
 pub use training::{
     PATH_RISK_TRAINING_REPORT_SCHEMA_VERSION, PathRiskCoverage, PathRiskPhaseTrainingReport,
