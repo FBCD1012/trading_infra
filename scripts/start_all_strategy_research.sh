@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 source scripts/lib/terminal_ui.sh
 source scripts/lib/process_tree.sh
+source scripts/lib/research_supervision.sh
 source scripts/lib/single_instance.sh
 
 CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
@@ -23,6 +24,7 @@ SHARED_BIN_PATH="${TRADING_SYSTEM_BIN_PATH:-target/release/trading_system}"
 SUPERVISOR_PID=""
 MICRO_WATCH_PID=""
 M2_FUTURE_PID=""
+M2_FUTURE_DISABLED="0"
 M2_SHADOW_PID=""
 CLEANUP_STARTED="0"
 SUPERVISOR_EXIT_GRACE_SEC="${SUPERVISOR_EXIT_GRACE_SEC:-45}"
@@ -191,13 +193,19 @@ while true; do
     start_micro_watcher
     ui_status ready "盘口/融合报告 watcher 已重启 | pid=${MICRO_WATCH_PID}"
   fi
-  if ! is_running "$M2_FUTURE_PID"; then
+  if [[ "$M2_FUTURE_DISABLED" == "0" ]] && ! is_running "$M2_FUTURE_PID"; then
     m2_future_status=0
     wait "$M2_FUTURE_PID" || m2_future_status=$?
-    ui_status warn "M2/M3未来OOS异常退出 status=${m2_future_status} | 主服务继续"
-    interruptible_sleep 5
-    start_m2_future_oos
-    ui_status ready "M2/M3未来OOS已重启 | pid=${M2_FUTURE_PID}"
+    if research_child_should_restart "$m2_future_status"; then
+      ui_status warn "M2/M3未来OOS异常退出 status=${m2_future_status} | 主服务继续"
+      interruptible_sleep 5
+      start_m2_future_oos
+      ui_status ready "M2/M3未来OOS已重启 | pid=${M2_FUTURE_PID}"
+    else
+      M2_FUTURE_DISABLED="1"
+      M2_FUTURE_PID=""
+      ui_status warn "M2/M3未来OOS配置无效 status=${m2_future_status} | 已停止重启，主服务继续"
+    fi
   fi
   if ! is_running "$M2_SHADOW_PID"; then
     m2_shadow_status=0

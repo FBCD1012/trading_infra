@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BINARY="${M2_OOS_BINARY:-$ROOT_DIR/target/release/trading_system}"
 MARKOUTS="${M2_OOS_MARKOUTS:-/Users/dongqing/trading_system/logs/ten_minute_pricing_markouts_v4.csv}"
 MICROSTRUCTURE="${M2_OOS_MICROSTRUCTURE:-/Users/dongqing/trading_system/logs/microstructure_state_samples_v4.csv}"
-MODELS_DIR="${M2_OOS_MODELS_DIR:-$ROOT_DIR/artifacts/research_runs/ten_minute_m2_v2_20260813/models}"
+MODELS_DIR="${M2_OOS_MODELS_DIR:-}"
 OUTPUT_DIR="${M2_OOS_OUTPUT_DIR:-/Users/dongqing/trading_system/logs/ten_minute_m2_future_oos_v2}"
 INTERVAL_SEC="${M2_OOS_INTERVAL_SEC:-60}"
 ONCE="0"
@@ -68,22 +68,30 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ -z "$MODELS_DIR" ]]; then
+  if [[ -f "$OUTPUT_DIR/m2_future_oos_state_v2.json" ]]; then
+    MODELS_DIR="$OUTPUT_DIR/models"
+  else
+    MODELS_DIR="$ROOT_DIR/artifacts/research_runs/ten_minute_m2_v2_20260813/models"
+  fi
+fi
+
 if [[ ! -x "$BINARY" ]]; then
   printf 'M2 future OOS release binary is missing or not executable: %s\n' "$BINARY" >&2
-  exit 1
+  exit 78
 fi
 if [[ ! -f "$MARKOUTS" ]]; then
   printf 'M2 markout stream is missing: %s\n' "$MARKOUTS" >&2
-  exit 1
+  exit 78
 fi
 if [[ ! -f "$MICROSTRUCTURE" ]]; then
   printf 'M2 microstructure stream is missing: %s\n' "$MICROSTRUCTURE" >&2
-  exit 1
+  exit 78
 fi
 for model in m2_z_only.v2 m2_z_momentum.v2 m3_distance_shadow.v2; do
   if [[ ! -f "$MODELS_DIR/${model}.json" ]]; then
     printf 'M2 frozen model is missing: %s\n' "$MODELS_DIR/${model}.json" >&2
-    exit 1
+    exit 78
   fi
 done
 if [[ ! "$INTERVAL_SEC" =~ ^[1-9][0-9]*$ ]]; then
