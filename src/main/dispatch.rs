@@ -841,6 +841,51 @@ fn dispatch_ten_minute_path_risk(command: TenMinutePathRiskCommand) -> anyhow::R
             print_path_risk_training_status(&output);
             println!("模型 {}", artifact_path.display());
         }
+        TenMinutePathRiskCommand::L2Sweep {
+            markouts,
+            microstructure,
+            output_dir,
+            l2,
+            min_windows_per_phase,
+            optimization_iterations,
+            max_path_gap_ms,
+            max_snapshot_age_ms,
+        } => {
+            anyhow::ensure!(markouts.is_file(), "PathRisk markout source is missing");
+            anyhow::ensure!(
+                microstructure.is_file(),
+                "PathRisk microstructure source is missing"
+            );
+            anyhow::ensure!(
+                output_dir != markouts && output_dir != microstructure,
+                "PathRisk L2 output directory must differ from every input path"
+            );
+            let dataset = ten_minute_path_risk::build_path_risk_dataset(
+                &markouts,
+                &microstructure,
+                &ten_minute_path_risk::PathRiskDatasetConfig {
+                    max_path_gap_ms,
+                    max_snapshot_age_ms,
+                    ..ten_minute_path_risk::PathRiskDatasetConfig::default()
+                },
+            )?;
+            let output = ten_minute_path_risk::train_path_risk_l2_sweep(
+                &dataset,
+                &l2,
+                &ten_minute_path_risk::PathRiskTrainingConfig {
+                    min_windows_per_phase,
+                    optimization_iterations,
+                    ..ten_minute_path_risk::PathRiskTrainingConfig::default()
+                },
+            )?;
+            ten_minute_path_risk::persist_path_risk_l2_sweep_atomic(
+                &output_dir,
+                &dataset.manifest,
+                &output,
+            )?;
+            print_path_risk_l2_sweep(&output);
+            println!("扫描目录 {}", output_dir.display());
+        }
         TenMinutePathRiskCommand::Status { artifact } => {
             let output = ten_minute_path_risk::load_path_risk_artifact(&artifact)?;
             print_path_risk_training_status(&output);
@@ -889,6 +934,66 @@ fn dispatch_ten_minute_path_risk(command: TenMinutePathRiskCommand) -> anyhow::R
         },
     }
     Ok(())
+}
+
+fn print_path_risk_l2_sweep(output: &ten_minute_path_risk::PathRiskL2SweepOutput) {
+    println!("[PathRisk L2扫描] 历史预训练 · RESEARCH ONLY · NO TRADE · actionable=false");
+    println!(
+        "sweep={} · 截止={} · 候选={}",
+        output.sweep_id,
+        output.dataset_cutoff_ms,
+        output.candidates.len()
+    );
+    for candidate in &output.candidates {
+        for report in &candidate.output.report.phase_reports {
+            let phase = match report.phase {
+                ten_minute_path_risk::PathRiskPhase::Seconds120 => "120秒",
+                ten_minute_path_risk::PathRiskPhase::Seconds180 => "180秒",
+            };
+            let improvement = (report.baseline_pinball_loss - report.holdout_pinball_loss)
+                / report.baseline_pinball_loss
+                * 100.0;
+            println!(
+                "L2={:.3} · {phase} · Pinball={:.6} · 基线={:.6} · 改善={:+.3}% · 覆盖={:.1}%/{:.1}%/{:.1}% · 首次路径LogLoss={:.6}/{:.6} · 阻断={}",
+                candidate.l2,
+                report.holdout_pinball_loss,
+                report.baseline_pinball_loss,
+                improvement,
+                report.p50_coverage * 100.0,
+                report.p80_coverage * 100.0,
+                report.p95_coverage * 100.0,
+                report.first_side_log_loss,
+                report.baseline_first_side_log_loss,
+                if report.blockers.is_empty() {
+                    "none".to_string()
+                } else {
+                    report.blockers.join(",")
+                },
+            );
+        }
+    }
+    for comparison in &output.pairwise_differences {
+        let left = output
+            .candidates
+            .iter()
+            .find(|candidate| candidate.candidate_id == comparison.left_candidate_id)
+            .map(|candidate| candidate.l2)
+            .unwrap_or_default();
+        let right = output
+            .candidates
+            .iter()
+            .find(|candidate| candidate.candidate_id == comparison.right_candidate_id)
+            .map(|candidate| candidate.l2)
+            .unwrap_or_default();
+        let phase = match comparison.phase {
+            ten_minute_path_risk::PathRiskPhase::Seconds120 => "120秒",
+            ten_minute_path_risk::PathRiskPhase::Seconds180 => "180秒",
+        };
+        println!(
+            "候选差异 L2={left:.3}↔{right:.3} · {phase} · 平均绝对分位差={:.6}bps · n={}",
+            comparison.mean_absolute_excursion_quantile_difference_bps, comparison.holdout_rows,
+        );
+    }
 }
 
 fn print_path_risk_oos_status(

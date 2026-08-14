@@ -898,6 +898,37 @@ fn ten_minute_path_risk_is_a_standalone_train_and_status_command() {
 }
 
 #[test]
+fn ten_minute_path_risk_l2_sweep_accepts_fixed_penalties() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-path-risk",
+        "l2-sweep",
+        "--l2",
+        "0.1",
+        "--l2",
+        "0.3",
+        "--l2",
+        "1.0",
+        "--l2",
+        "3.0",
+        "--output-dir",
+        "artifacts/path-risk-l2",
+    ])
+    .expect("parse PathRisk L2 sweep");
+
+    assert!(matches!(cli.command, Command::TenMinutePathRisk {
+        command: TenMinutePathRiskCommand::L2Sweep {
+            l2,
+            output_dir,
+            min_windows_per_phase: 220,
+            optimization_iterations: 1_200,
+            ..
+        }
+    } if l2 == vec![0.1, 0.3, 1.0, 3.0]
+        && output_dir == PathBuf::from("artifacts/path-risk-l2")));
+}
+
+#[test]
 fn ten_minute_m0_train_accepts_reproducible_artifact_overrides() {
     let cli = Cli::try_parse_from([
         "trading_system",

@@ -550,6 +550,27 @@ pub(super) enum TenMinutePathRiskCommand {
         #[arg(long, default_value_t = 2_000)]
         max_snapshot_age_ms: i64,
     },
+    L2Sweep {
+        #[arg(long, default_value = "logs/ten_minute_pricing_markouts_v4.csv")]
+        markouts: PathBuf,
+        #[arg(long, default_value = "logs/microstructure_state_samples_v4.csv")]
+        microstructure: PathBuf,
+        #[arg(
+            long,
+            default_value = "artifacts/research_runs/ten_minute_path_risk_l2_sweep_v1"
+        )]
+        output_dir: PathBuf,
+        #[arg(long, value_delimiter = ',', default_value = "0.1,0.3,1.0,3.0")]
+        l2: Vec<f64>,
+        #[arg(long, default_value_t = 220)]
+        min_windows_per_phase: usize,
+        #[arg(long, default_value_t = 1_200)]
+        optimization_iterations: usize,
+        #[arg(long, default_value_t = 15_000)]
+        max_path_gap_ms: i64,
+        #[arg(long, default_value_t = 2_000)]
+        max_snapshot_age_ms: i64,
+    },
     Status {
         #[arg(
             long,

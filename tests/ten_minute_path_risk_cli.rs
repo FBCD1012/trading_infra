@@ -5,6 +5,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use chrono::{SecondsFormat, TimeZone, Utc};
 use trading_system::research::ten_minute_path_risk::{
     FrozenPathRiskModel, LinearPathHead, PATH_RISK_IDENTITY_FILE, PATH_RISK_OOS_REPORT_FILE,
     PATH_RISK_PREDICTIONS_FILE, PATH_RISK_RUNTIME_STATE_FILE, PATH_RISK_SETTLEMENTS_FILE,
@@ -114,6 +115,92 @@ fn standalone_oos_init_creates_separate_restart_safe_runtime() {
     assert!(!text.contains("P(DOWN)"), "{text}");
 
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn standalone_l2_sweep_writes_compact_direction_neutral_comparison() {
+    let root = temp_root();
+    fs::create_dir_all(&root).unwrap();
+    let (markouts, microstructure) = write_sweep_fixture(&root, 40);
+    let output_dir = root.join("sweep");
+
+    let output = command()
+        .args([
+            "ten-minute-path-risk",
+            "l2-sweep",
+            "--markouts",
+            path(&markouts),
+            "--microstructure",
+            path(&microstructure),
+            "--output-dir",
+            path(&output_dir),
+            "--min-windows-per-phase",
+            "16",
+            "--optimization-iterations",
+            "20",
+            "--l2",
+            "0.1",
+            "--l2",
+            "0.3",
+        ])
+        .output()
+        .expect("run PathRisk L2 sweep");
+    let text = combined(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("L2=0.100"), "{text}");
+    assert!(text.contains("L2=0.300"), "{text}");
+    assert!(text.contains("120秒"), "{text}");
+    assert!(text.contains("180秒"), "{text}");
+    assert!(text.contains("候选差异"), "{text}");
+    assert!(text.contains("RESEARCH ONLY"), "{text}");
+    assert!(!text.contains("P(UP)"), "{text}");
+    assert!(!text.contains("P(DOWN)"), "{text}");
+    assert!(!text.contains("多数"), "{text}");
+    assert!(output_dir.join("l2_sweep_report_v1.json").is_file());
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn write_sweep_fixture(root: &Path, windows: usize) -> (PathBuf, PathBuf) {
+    let markouts = root.join("sweep_markouts.csv");
+    let microstructure = root.join("sweep_microstructure.csv");
+    let mut markout_rows = vec!["schema_version,event_cluster_id,sample_time,target_markout_time,actual_markout_time,settlement_price_source,lag_ms,timely,settlement_price,context_json".to_string()];
+    let mut microstructure_rows = vec!["schema_version,observation_id,sample_time,sample_type,price,price_source,data_confidence,execution_grade,price_change_10s_bps,price_change_30s_bps,price_change_60s_bps,price_change_180s_bps,cvd_delta_10s,cvd_delta_60s,flow_decay_score,max_latency_ms,orderbook_age_ms".to_string()];
+    let first = 1_800_500_000_000_i64;
+    for index in 0..windows {
+        let start = first + index as i64 * 600_000;
+        let target = start + 600_000;
+        let context = serde_json::json!({
+            "schema_version": "ten_minute_pricing_context.v1",
+            "base": {"window_start_ms": start, "target_settlement_ms": target, "strike_price": 100.0}
+        });
+        markout_rows.push(format!(
+            "ten_minute_pricing_markout.v4,window-{index:03},{},{},{},AggTradeLast,100,true,100.01,{}",
+            iso(start + 100), iso(target), iso(target + 100), csv_quote(&context.to_string())
+        ));
+        for elapsed in (120..=600).step_by(10) {
+            let feature = index as f64 / windows as f64 * 2.0 - 1.0;
+            let price = 100.0 + feature * elapsed as f64 / 60_000.0;
+            microstructure_rows.push(format!(
+                "microstructure.v3,w{index:03}-{elapsed},{},periodic,{price:.8},AggTradeLast,High,true,{feature:.6},{:.6},{:.6},{:.6},{:.6},{:.6},0.5,100,90",
+                iso(start + elapsed * 1_000), feature * 2.0, feature * 3.0, feature * 4.0, feature * 5.0, feature * 6.0
+            ));
+        }
+    }
+    fs::write(&markouts, markout_rows.join("\n") + "\n").unwrap();
+    fs::write(&microstructure, microstructure_rows.join("\n") + "\n").unwrap();
+    (markouts, microstructure)
+}
+
+fn iso(timestamp_ms: i64) -> String {
+    Utc.timestamp_millis_opt(timestamp_ms)
+        .single()
+        .unwrap()
+        .to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn csv_quote(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
 }
 
 fn training_output() -> PathRiskTrainingOutput {
