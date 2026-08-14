@@ -89,6 +89,10 @@ pub(super) enum Command {
         #[arg(long)]
         output_json: Option<PathBuf>,
     },
+    TenMinuteM2 {
+        #[command(subcommand)]
+        command: TenMinuteM2Command,
+    },
     PolyTwoLegReport {
         #[arg(long, default_value = "config.yaml")]
         config: String,
@@ -369,6 +373,66 @@ pub(super) enum Command {
         skip_empty_output: bool,
         #[arg(long)]
         output_json: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum TenMinuteM2Command {
+    Dataset {
+        #[arg(long)]
+        markouts: PathBuf,
+        #[arg(long)]
+        microstructure: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, default_value_t = 5_000)]
+        max_markout_lag_ms: i64,
+        #[arg(long, default_value_t = 2_000)]
+        max_snapshot_age_ms: i64,
+    },
+    Train {
+        #[arg(long)]
+        dataset: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long, default_value_t = 120)]
+        min_events: usize,
+        #[arg(long, default_value_t = 7_341_991)]
+        seed: u64,
+    },
+    Validate {
+        #[arg(long)]
+        model: PathBuf,
+    },
+    Status {
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
+    Oos {
+        #[command(subcommand)]
+        command: TenMinuteM2OosCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum TenMinuteM2OosCommand {
+    Init {
+        #[arg(long)]
+        markouts: PathBuf,
+        #[arg(long)]
+        microstructure: PathBuf,
+        #[arg(long)]
+        models_dir: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
+    Update {
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
+    Status {
+        #[arg(long)]
+        output_dir: PathBuf,
     },
 }
 
