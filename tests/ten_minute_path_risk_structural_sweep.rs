@@ -4,8 +4,8 @@ use trading_system::research::ten_minute_path_risk::{
     PATH_RISK_DATASET_SCHEMA_VERSION, PATH_RISK_FEATURE_NAMES, PathRiskDataset,
     PathRiskDatasetManifest, PathRiskDatasetRow, PathRiskFeatureRecipe, PathRiskPathPoint,
     PathRiskPhase, PathRiskSourceProvenance, PathRiskStructuralTrainingConfig, PathRiskVariantKind,
-    plan_path_risk_structural_folds, train_path_risk_structural_candidate,
-    transform_path_risk_features,
+    plan_path_risk_structural_folds, predict_path_risk_structural_candidate,
+    train_path_risk_structural_candidate, transform_path_risk_features,
 };
 
 #[test]
@@ -159,6 +159,66 @@ fn phase_specific_training_compares_stable_and_shape_on_identical_pure_path_fold
             .len(),
         stable.recipe.transformed_feature_names.len() * 2
     );
+}
+
+#[test]
+fn pooled_training_shares_one_fit_and_preserves_phase_specific_horizons() {
+    let dataset = synthetic_dataset(40);
+    let config = PathRiskStructuralTrainingConfig {
+        min_training_windows: 16,
+        requested_folds: 3,
+        embargo_windows: 1,
+        l2: 0.1,
+        optimization_iterations: 120,
+        ..PathRiskStructuralTrainingConfig::default()
+    };
+
+    let pooled =
+        train_path_risk_structural_candidate(&dataset, PathRiskVariantKind::Pooled, &config)
+            .unwrap();
+
+    assert_eq!(pooled.model.phase_models.len(), 2);
+    let phase120 = pooled
+        .model
+        .phase_models
+        .iter()
+        .find(|model| model.phase == PathRiskPhase::Seconds120)
+        .unwrap();
+    let phase180 = pooled
+        .model
+        .phase_models
+        .iter()
+        .find(|model| model.phase == PathRiskPhase::Seconds180)
+        .unwrap();
+    assert_eq!(phase120.horizon_ms, 480_000);
+    assert_eq!(phase180.horizon_ms, 420_000);
+    assert_eq!(phase120.feature_means, phase180.feature_means);
+    assert_eq!(phase120.feature_scales, phase180.feature_scales);
+    assert_eq!(phase120.upper_excursion, phase180.upper_excursion);
+    assert_eq!(phase120.lower_excursion, phase180.lower_excursion);
+    assert!(pooled.fold_reports.iter().all(|fold| {
+        fold.phase_reports.iter().all(|phase| {
+            phase.training_rows == fold.fold.training_windows.len() * PathRiskPhase::ALL.len()
+        })
+    }));
+
+    let raw = &dataset.rows[0];
+    let prediction120 = predict_path_risk_structural_candidate(
+        &pooled,
+        PathRiskPhase::Seconds120,
+        &raw.feature_names,
+        &raw.feature_values,
+    )
+    .unwrap();
+    let prediction180 = predict_path_risk_structural_candidate(
+        &pooled,
+        PathRiskPhase::Seconds180,
+        &raw.feature_names,
+        &raw.feature_values,
+    )
+    .unwrap();
+    assert_eq!(prediction120.phase, PathRiskPhase::Seconds120);
+    assert_eq!(prediction180.phase, PathRiskPhase::Seconds180);
 }
 
 fn synthetic_rows(windows: usize) -> Vec<PathRiskDatasetRow> {

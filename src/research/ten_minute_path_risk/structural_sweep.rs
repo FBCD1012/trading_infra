@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    FrozenPathRiskModel, PATH_RISK_FEATURE_NAMES, PATH_RISK_MODEL_SCHEMA_VERSION, PathRiskDataset,
-    PathRiskDatasetRow, PathRiskModelState, PathRiskPhase, PathRiskTrainingConfig,
+    FrozenPathRiskModel, PATH_RISK_FEATURE_NAMES, PATH_RISK_MODEL_SCHEMA_VERSION,
+    PathDistributionPrediction, PathRiskDataset, PathRiskDatasetRow, PathRiskModelState,
+    PathRiskPhase, PathRiskPhaseModel, PathRiskTrainingConfig, predict_path_distribution,
     training::{evaluate_path_risk_phase_for_research, fit_path_risk_phase_for_research},
 };
 
@@ -273,10 +274,6 @@ pub fn train_path_risk_structural_candidate(
     kind: PathRiskVariantKind,
     config: &PathRiskStructuralTrainingConfig,
 ) -> anyhow::Result<PathRiskStructuralCandidateOutput> {
-    ensure!(
-        kind != PathRiskVariantKind::Pooled,
-        "PathRisk pooled structural training is not available"
-    );
     validate_structural_training_config(config)?;
     ensure!(
         !dataset.manifest.actionable && dataset.rows.iter().all(|row| !row.actionable),
@@ -304,15 +301,49 @@ pub fn train_path_risk_structural_candidate(
     let mut fold_reports = Vec::with_capacity(folds.len());
     for fold in &folds {
         let mut phase_reports = Vec::with_capacity(PathRiskPhase::ALL.len());
-        for phase in PathRiskPhase::ALL {
-            let training =
-                rows_for_phase_and_windows(&transformed_rows, phase, &fold.training_windows);
-            let holdout =
-                rows_for_phase_and_windows(&transformed_rows, phase, &fold.validation_windows);
-            let model =
-                fit_path_risk_phase_for_research(&training, phase, config.l2, &training_config)?;
-            let metrics = evaluate_path_risk_phase_for_research(&model, &training, &holdout)?;
-            phase_reports.push(structural_phase_report(phase, &training, &holdout, metrics));
+        if kind == PathRiskVariantKind::Pooled {
+            let pooled_training = rows_for_windows(&transformed_rows, &fold.training_windows);
+            let shared = fit_path_risk_phase_for_research(
+                &pooled_training,
+                PathRiskPhase::Seconds120,
+                config.l2,
+                &training_config,
+            )?;
+            for phase in PathRiskPhase::ALL {
+                let phase_training =
+                    rows_for_phase_and_windows(&transformed_rows, phase, &fold.training_windows);
+                let holdout =
+                    rows_for_phase_and_windows(&transformed_rows, phase, &fold.validation_windows);
+                let model = pooled_phase_model(&shared, phase);
+                let metrics =
+                    evaluate_path_risk_phase_for_research(&model, &phase_training, &holdout)?;
+                phase_reports.push(structural_phase_report(
+                    phase,
+                    pooled_training.len(),
+                    &holdout,
+                    metrics,
+                ));
+            }
+        } else {
+            for phase in PathRiskPhase::ALL {
+                let training =
+                    rows_for_phase_and_windows(&transformed_rows, phase, &fold.training_windows);
+                let holdout =
+                    rows_for_phase_and_windows(&transformed_rows, phase, &fold.validation_windows);
+                let model = fit_path_risk_phase_for_research(
+                    &training,
+                    phase,
+                    config.l2,
+                    &training_config,
+                )?;
+                let metrics = evaluate_path_risk_phase_for_research(&model, &training, &holdout)?;
+                phase_reports.push(structural_phase_report(
+                    phase,
+                    training.len(),
+                    &holdout,
+                    metrics,
+                ));
+            }
         }
         fold_reports.push(structural_fold_report(fold.clone(), phase_reports));
     }
@@ -328,16 +359,31 @@ pub fn train_path_risk_structural_candidate(
                 .collect::<BTreeSet<_>>()
         })
         .ok_or_else(|| anyhow::anyhow!("PathRisk structural folds are empty"))?;
-    let mut phase_models = Vec::with_capacity(PathRiskPhase::ALL.len());
-    for phase in PathRiskPhase::ALL {
-        let rows = rows_for_phase_and_windows(&transformed_rows, phase, &complete_windows);
-        phase_models.push(fit_path_risk_phase_for_research(
+    let phase_models = if kind == PathRiskVariantKind::Pooled {
+        let rows = rows_for_windows(&transformed_rows, &complete_windows);
+        let shared = fit_path_risk_phase_for_research(
             &rows,
-            phase,
+            PathRiskPhase::Seconds120,
             config.l2,
             &training_config,
-        )?);
-    }
+        )?;
+        PathRiskPhase::ALL
+            .into_iter()
+            .map(|phase| pooled_phase_model(&shared, phase))
+            .collect()
+    } else {
+        let mut phase_models = Vec::with_capacity(PathRiskPhase::ALL.len());
+        for phase in PathRiskPhase::ALL {
+            let rows = rows_for_phase_and_windows(&transformed_rows, phase, &complete_windows);
+            phase_models.push(fit_path_risk_phase_for_research(
+                &rows,
+                phase,
+                config.l2,
+                &training_config,
+            )?);
+        }
+        phase_models
+    };
     let source_identity_sha256 = content_identity(&dataset.manifest)?;
     let mut model = FrozenPathRiskModel {
         schema_version: PATH_RISK_MODEL_SCHEMA_VERSION.to_string(),
@@ -374,6 +420,21 @@ pub fn train_path_risk_structural_candidate(
         blockers: Vec::new(),
         actionable: false,
     })
+}
+
+pub fn predict_path_risk_structural_candidate(
+    candidate: &PathRiskStructuralCandidateOutput,
+    phase: PathRiskPhase,
+    raw_feature_names: &[String],
+    raw_feature_values: &[Option<f64>],
+) -> anyhow::Result<PathDistributionPrediction> {
+    let transformed = transform_path_risk_features(
+        &candidate.recipe,
+        phase,
+        raw_feature_names,
+        raw_feature_values,
+    )?;
+    predict_path_distribution(&candidate.model, phase, &transformed)
 }
 
 fn validate_structural_training_config(
@@ -425,9 +486,25 @@ fn rows_for_phase_and_windows<'a>(
         .collect()
 }
 
+fn rows_for_windows<'a>(
+    rows: &'a [PathRiskDatasetRow],
+    windows: &BTreeSet<String>,
+) -> Vec<&'a PathRiskDatasetRow> {
+    rows.iter()
+        .filter(|row| windows.contains(&row.window_id))
+        .collect()
+}
+
+fn pooled_phase_model(shared: &PathRiskPhaseModel, phase: PathRiskPhase) -> PathRiskPhaseModel {
+    let mut model = shared.clone();
+    model.phase = phase;
+    model.horizon_ms = 600_000 - phase.elapsed_ms();
+    model
+}
+
 fn structural_phase_report(
     phase: PathRiskPhase,
-    training: &[&PathRiskDatasetRow],
+    training_rows: usize,
     holdout: &[&PathRiskDatasetRow],
     metrics: super::training::PathRiskPurePathMetrics,
 ) -> PathRiskStructuralPhaseReport {
@@ -439,7 +516,7 @@ fn structural_phase_report(
         / 3.0;
     PathRiskStructuralPhaseReport {
         phase,
-        training_rows: training.len(),
+        training_rows,
         holdout_rows: holdout.len(),
         holdout_pinball_loss: metrics.holdout_pinball_loss,
         baseline_pinball_loss: metrics.baseline_pinball_loss,
