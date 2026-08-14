@@ -2,8 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-use super::{PATH_RISK_FEATURE_NAMES, PathRiskDatasetRow, PathRiskPhase};
+use super::{
+    FrozenPathRiskModel, PATH_RISK_FEATURE_NAMES, PATH_RISK_MODEL_SCHEMA_VERSION, PathRiskDataset,
+    PathRiskDatasetRow, PathRiskModelState, PathRiskPhase, PathRiskTrainingConfig,
+    training::{evaluate_path_risk_phase_for_research, fit_path_risk_phase_for_research},
+};
 
 const STABLE_FEATURE_NAMES: [&str; 8] = [
     "price_change_10s_bps",
@@ -82,6 +87,73 @@ pub struct PathRiskStructuralFold {
     pub training_through_ms: i64,
     pub validation_from_ms: i64,
     pub validation_through_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathRiskStructuralTrainingConfig {
+    pub min_training_windows: usize,
+    pub requested_folds: usize,
+    pub embargo_windows: usize,
+    pub l2: f64,
+    pub optimization_iterations: usize,
+    pub learning_rate: f64,
+    pub min_aggregate_improvement: f64,
+    pub max_coverage_error: f64,
+}
+
+impl Default for PathRiskStructuralTrainingConfig {
+    fn default() -> Self {
+        Self {
+            min_training_windows: 220,
+            requested_folds: 3,
+            embargo_windows: 1,
+            l2: 0.1,
+            optimization_iterations: 1_200,
+            learning_rate: 0.08,
+            min_aggregate_improvement: 0.01,
+            max_coverage_error: 0.08,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRiskStructuralPhaseReport {
+    pub phase: PathRiskPhase,
+    pub training_rows: usize,
+    pub holdout_rows: usize,
+    pub holdout_pinball_loss: f64,
+    pub baseline_pinball_loss: f64,
+    pub improvement_ratio: f64,
+    pub p50_coverage: f64,
+    pub p80_coverage: f64,
+    pub p95_coverage: f64,
+    pub coverage_error: f64,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRiskStructuralFoldReport {
+    pub fold: PathRiskStructuralFold,
+    pub phase_reports: Vec<PathRiskStructuralPhaseReport>,
+    pub aggregate_pinball_loss: f64,
+    pub aggregate_baseline_pinball_loss: f64,
+    pub aggregate_improvement_ratio: f64,
+    pub improves_over_baseline: bool,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRiskStructuralCandidateOutput {
+    pub candidate_id: String,
+    pub kind: PathRiskVariantKind,
+    pub recipe: PathRiskFeatureRecipe,
+    pub l2: f64,
+    pub source_identity_sha256: String,
+    pub training_cutoff_ms: i64,
+    pub model: FrozenPathRiskModel,
+    pub fold_reports: Vec<PathRiskStructuralFoldReport>,
+    pub blockers: Vec<String>,
+    pub actionable: bool,
 }
 
 impl PathRiskFeatureRecipe {
@@ -194,6 +266,232 @@ pub fn plan_path_risk_structural_folds(
         cursor = validation_end;
     }
     Ok(folds)
+}
+
+pub fn train_path_risk_structural_candidate(
+    dataset: &PathRiskDataset,
+    kind: PathRiskVariantKind,
+    config: &PathRiskStructuralTrainingConfig,
+) -> anyhow::Result<PathRiskStructuralCandidateOutput> {
+    ensure!(
+        kind != PathRiskVariantKind::Pooled,
+        "PathRisk pooled structural training is not available"
+    );
+    validate_structural_training_config(config)?;
+    ensure!(
+        !dataset.manifest.actionable && dataset.rows.iter().all(|row| !row.actionable),
+        "PathRisk structural training data must be non-actionable"
+    );
+    let cutoff = dataset
+        .manifest
+        .dataset_cutoff_ms
+        .ok_or_else(|| anyhow::anyhow!("PathRisk structural dataset cutoff is missing"))?;
+    let recipe = PathRiskFeatureRecipe::for_kind(kind);
+    let transformed_rows = transform_dataset_rows(&dataset.rows, &recipe)?;
+    let folds = plan_path_risk_structural_folds(
+        &transformed_rows,
+        config.min_training_windows,
+        config.requested_folds,
+        config.embargo_windows,
+    )?;
+    let training_config = PathRiskTrainingConfig {
+        min_windows_per_phase: config.min_training_windows,
+        embargo_windows: config.embargo_windows,
+        l2_grid: vec![config.l2],
+        optimization_iterations: config.optimization_iterations,
+        learning_rate: config.learning_rate,
+    };
+    let mut fold_reports = Vec::with_capacity(folds.len());
+    for fold in &folds {
+        let mut phase_reports = Vec::with_capacity(PathRiskPhase::ALL.len());
+        for phase in PathRiskPhase::ALL {
+            let training =
+                rows_for_phase_and_windows(&transformed_rows, phase, &fold.training_windows);
+            let holdout =
+                rows_for_phase_and_windows(&transformed_rows, phase, &fold.validation_windows);
+            let model =
+                fit_path_risk_phase_for_research(&training, phase, config.l2, &training_config)?;
+            let metrics = evaluate_path_risk_phase_for_research(&model, &training, &holdout)?;
+            phase_reports.push(structural_phase_report(phase, &training, &holdout, metrics));
+        }
+        fold_reports.push(structural_fold_report(fold.clone(), phase_reports));
+    }
+
+    let complete_windows = folds
+        .last()
+        .map(|fold| {
+            fold.training_windows
+                .iter()
+                .chain(&fold.embargoed_windows)
+                .chain(&fold.validation_windows)
+                .cloned()
+                .collect::<BTreeSet<_>>()
+        })
+        .ok_or_else(|| anyhow::anyhow!("PathRisk structural folds are empty"))?;
+    let mut phase_models = Vec::with_capacity(PathRiskPhase::ALL.len());
+    for phase in PathRiskPhase::ALL {
+        let rows = rows_for_phase_and_windows(&transformed_rows, phase, &complete_windows);
+        phase_models.push(fit_path_risk_phase_for_research(
+            &rows,
+            phase,
+            config.l2,
+            &training_config,
+        )?);
+    }
+    let source_identity_sha256 = content_identity(&dataset.manifest)?;
+    let mut model = FrozenPathRiskModel {
+        schema_version: PATH_RISK_MODEL_SCHEMA_VERSION.to_string(),
+        model_version: String::new(),
+        training_cutoff_ms: cutoff,
+        source_identity_sha256: source_identity_sha256.clone(),
+        phase_models,
+        state: PathRiskModelState::ResearchRejected,
+        blockers: Vec::new(),
+        actionable: false,
+    };
+    model.model_version = format!(
+        "path-risk-structural-v1-{}",
+        &content_identity(&model)?[7..31]
+    );
+    let candidate_id = content_identity(&(
+        kind,
+        &recipe,
+        config.l2.to_bits(),
+        &source_identity_sha256,
+        cutoff,
+        &model,
+        &fold_reports,
+    ))?;
+    Ok(PathRiskStructuralCandidateOutput {
+        candidate_id,
+        kind,
+        recipe,
+        l2: config.l2,
+        source_identity_sha256,
+        training_cutoff_ms: cutoff,
+        model,
+        fold_reports,
+        blockers: Vec::new(),
+        actionable: false,
+    })
+}
+
+fn validate_structural_training_config(
+    config: &PathRiskStructuralTrainingConfig,
+) -> anyhow::Result<()> {
+    ensure!(
+        config.min_training_windows > 0
+            && config.requested_folds >= 2
+            && config.l2.is_finite()
+            && config.l2 > 0.0
+            && config.optimization_iterations > 0
+            && config.learning_rate.is_finite()
+            && config.learning_rate > 0.0
+            && config.min_aggregate_improvement.is_finite()
+            && config.min_aggregate_improvement >= 0.0
+            && config.max_coverage_error.is_finite()
+            && config.max_coverage_error >= 0.0,
+        "PathRisk structural training config is invalid"
+    );
+    Ok(())
+}
+
+fn transform_dataset_rows(
+    rows: &[PathRiskDatasetRow],
+    recipe: &PathRiskFeatureRecipe,
+) -> anyhow::Result<Vec<PathRiskDatasetRow>> {
+    rows.iter()
+        .map(|row| {
+            let mut transformed = row.clone();
+            transformed.feature_values = transform_path_risk_features(
+                recipe,
+                row.phase,
+                &row.feature_names,
+                &row.feature_values,
+            )?;
+            transformed.feature_names = recipe.transformed_feature_names.clone();
+            Ok(transformed)
+        })
+        .collect()
+}
+
+fn rows_for_phase_and_windows<'a>(
+    rows: &'a [PathRiskDatasetRow],
+    phase: PathRiskPhase,
+    windows: &BTreeSet<String>,
+) -> Vec<&'a PathRiskDatasetRow> {
+    rows.iter()
+        .filter(|row| row.phase == phase && windows.contains(&row.window_id))
+        .collect()
+}
+
+fn structural_phase_report(
+    phase: PathRiskPhase,
+    training: &[&PathRiskDatasetRow],
+    holdout: &[&PathRiskDatasetRow],
+    metrics: super::training::PathRiskPurePathMetrics,
+) -> PathRiskStructuralPhaseReport {
+    let improvement_ratio =
+        relative_improvement(metrics.holdout_pinball_loss, metrics.baseline_pinball_loss);
+    let coverage_error = ((metrics.p50_coverage - 0.50).abs()
+        + (metrics.p80_coverage - 0.80).abs()
+        + (metrics.p95_coverage - 0.95).abs())
+        / 3.0;
+    PathRiskStructuralPhaseReport {
+        phase,
+        training_rows: training.len(),
+        holdout_rows: holdout.len(),
+        holdout_pinball_loss: metrics.holdout_pinball_loss,
+        baseline_pinball_loss: metrics.baseline_pinball_loss,
+        improvement_ratio,
+        p50_coverage: metrics.p50_coverage,
+        p80_coverage: metrics.p80_coverage,
+        p95_coverage: metrics.p95_coverage,
+        coverage_error,
+        actionable: false,
+    }
+}
+
+fn structural_fold_report(
+    fold: PathRiskStructuralFold,
+    phase_reports: Vec<PathRiskStructuralPhaseReport>,
+) -> PathRiskStructuralFoldReport {
+    let count = phase_reports.len() as f64;
+    let aggregate_pinball_loss = phase_reports
+        .iter()
+        .map(|phase| phase.holdout_pinball_loss)
+        .sum::<f64>()
+        / count;
+    let aggregate_baseline_pinball_loss = phase_reports
+        .iter()
+        .map(|phase| phase.baseline_pinball_loss)
+        .sum::<f64>()
+        / count;
+    PathRiskStructuralFoldReport {
+        fold,
+        phase_reports,
+        aggregate_pinball_loss,
+        aggregate_baseline_pinball_loss,
+        aggregate_improvement_ratio: relative_improvement(
+            aggregate_pinball_loss,
+            aggregate_baseline_pinball_loss,
+        ),
+        improves_over_baseline: aggregate_pinball_loss < aggregate_baseline_pinball_loss,
+        actionable: false,
+    }
+}
+
+fn relative_improvement(loss: f64, baseline: f64) -> f64 {
+    if baseline > 0.0 {
+        (baseline - loss) / baseline
+    } else {
+        0.0
+    }
+}
+
+fn content_identity(value: &impl Serialize) -> anyhow::Result<String> {
+    let bytes = serde_json::to_vec(value)?;
+    Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
 }
 
 pub fn transform_path_risk_features(

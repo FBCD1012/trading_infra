@@ -1,6 +1,10 @@
+use std::collections::BTreeMap;
+
 use trading_system::research::ten_minute_path_risk::{
-    PATH_RISK_FEATURE_NAMES, PathRiskDatasetRow, PathRiskFeatureRecipe, PathRiskPathPoint,
-    PathRiskPhase, PathRiskVariantKind, plan_path_risk_structural_folds,
+    PATH_RISK_DATASET_SCHEMA_VERSION, PATH_RISK_FEATURE_NAMES, PathRiskDataset,
+    PathRiskDatasetManifest, PathRiskDatasetRow, PathRiskFeatureRecipe, PathRiskPathPoint,
+    PathRiskPhase, PathRiskSourceProvenance, PathRiskStructuralTrainingConfig, PathRiskVariantKind,
+    plan_path_risk_structural_folds, train_path_risk_structural_candidate,
     transform_path_risk_features,
 };
 
@@ -94,6 +98,69 @@ fn chronological_folds_keep_complete_windows_isolated_and_expand_forward() {
     }));
 }
 
+#[test]
+fn phase_specific_training_compares_stable_and_shape_on_identical_pure_path_folds() {
+    let dataset = synthetic_dataset(40);
+    let config = PathRiskStructuralTrainingConfig {
+        min_training_windows: 16,
+        requested_folds: 3,
+        embargo_windows: 1,
+        l2: 0.1,
+        optimization_iterations: 120,
+        ..PathRiskStructuralTrainingConfig::default()
+    };
+
+    let stable =
+        train_path_risk_structural_candidate(&dataset, PathRiskVariantKind::Stable, &config)
+            .unwrap();
+    let shape = train_path_risk_structural_candidate(&dataset, PathRiskVariantKind::Shape, &config)
+        .unwrap();
+
+    for candidate in [&stable, &shape] {
+        assert_eq!(candidate.l2, 0.1);
+        assert_eq!(candidate.model.phase_models.len(), 2);
+        assert_eq!(candidate.fold_reports.len(), 3);
+        assert!(!candidate.actionable);
+        assert!(candidate.fold_reports.iter().all(|fold| {
+            fold.phase_reports.len() == 2
+                && fold.phase_reports.iter().all(|phase| {
+                    phase.holdout_pinball_loss.is_finite()
+                        && phase.baseline_pinball_loss.is_finite()
+                        && phase.coverage_error.is_finite()
+                        && phase.p50_coverage.is_finite()
+                        && phase.p80_coverage.is_finite()
+                        && phase.p95_coverage.is_finite()
+                })
+        }));
+        assert!(
+            candidate
+                .blockers
+                .iter()
+                .all(|blocker| !blocker.contains("first_side"))
+        );
+    }
+    assert_eq!(
+        stable
+            .fold_reports
+            .iter()
+            .map(|fold| fold.fold.clone())
+            .collect::<Vec<_>>(),
+        shape
+            .fold_reports
+            .iter()
+            .map(|fold| fold.fold.clone())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        stable.model.phase_models[0]
+            .upper_excursion
+            .p50
+            .coefficients
+            .len(),
+        stable.recipe.transformed_feature_names.len() * 2
+    );
+}
+
 fn synthetic_rows(windows: usize) -> Vec<PathRiskDatasetRow> {
     let feature_names = PATH_RISK_FEATURE_NAMES
         .iter()
@@ -129,4 +196,42 @@ fn synthetic_rows(windows: usize) -> Vec<PathRiskDatasetRow> {
         }
     }
     rows
+}
+
+fn synthetic_dataset(windows: usize) -> PathRiskDataset {
+    let rows = synthetic_rows(windows);
+    let start = rows.first().unwrap().window_start_ms;
+    PathRiskDataset {
+        manifest: PathRiskDatasetManifest {
+            schema_version: PATH_RISK_DATASET_SCHEMA_VERSION.to_string(),
+            feature_names: PATH_RISK_FEATURE_NAMES
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect(),
+            max_markout_lag_ms: 5_000,
+            max_snapshot_age_ms: 2_000,
+            max_anchor_delay_ms: 10_000,
+            max_path_gap_ms: 15_000,
+            input_markout_rows: windows,
+            input_microstructure_rows: windows * 10,
+            independent_windows: windows,
+            eligible_windows: windows,
+            dataset_cutoff_ms: Some(start + windows as i64 * 600_000),
+            rejection_counts: BTreeMap::new(),
+            markout_source: synthetic_source("markouts", windows),
+            microstructure_source: synthetic_source("microstructure", windows * 10),
+            actionable: false,
+        },
+        rows,
+    }
+}
+
+fn synthetic_source(name: &str, rows: usize) -> PathRiskSourceProvenance {
+    PathRiskSourceProvenance {
+        path: name.into(),
+        sha256: format!("sha256:{name}"),
+        rows,
+        first_time_ms: Some(1),
+        last_time_ms: Some(2),
+    }
 }

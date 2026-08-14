@@ -303,6 +303,46 @@ struct PhaseMetrics {
     baseline_first_side_log_loss: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct PathRiskPurePathMetrics {
+    pub holdout_pinball_loss: f64,
+    pub baseline_pinball_loss: f64,
+    pub p50_coverage: f64,
+    pub p80_coverage: f64,
+    pub p95_coverage: f64,
+}
+
+pub(super) fn fit_path_risk_phase_for_research(
+    rows: &[&PathRiskDatasetRow],
+    phase: PathRiskPhase,
+    l2: f64,
+    config: &PathRiskTrainingConfig,
+) -> anyhow::Result<PathRiskPhaseModel> {
+    Ok(fit_phase_model(rows, phase, l2, config)?.model)
+}
+
+pub(super) fn evaluate_path_risk_phase_for_research(
+    model: &PathRiskPhaseModel,
+    training: &[&PathRiskDatasetRow],
+    holdout: &[&PathRiskDatasetRow],
+) -> anyhow::Result<PathRiskPurePathMetrics> {
+    let holdout_pinball_loss = phase_pinball_loss(model, holdout)?;
+    let baseline_model = baseline_phase_model(training, model)?;
+    let baseline_pinball_loss = phase_pinball_loss(&baseline_model, holdout)?;
+    let frozen = temporary_model(model.clone());
+    let predictions = holdout
+        .iter()
+        .map(|row| predict_path_distribution(&frozen, model.phase, &row.feature_values))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(PathRiskPurePathMetrics {
+        holdout_pinball_loss,
+        baseline_pinball_loss,
+        p50_coverage: joint_coverage(holdout, &predictions, 0.50),
+        p80_coverage: joint_coverage(holdout, &predictions, 0.80),
+        p95_coverage: joint_coverage(holdout, &predictions, 0.95),
+    })
+}
+
 fn fit_phase_model(
     rows: &[&PathRiskDatasetRow],
     phase: PathRiskPhase,
