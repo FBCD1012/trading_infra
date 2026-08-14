@@ -1,7 +1,12 @@
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
-use anyhow::ensure;
+use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::{
     FrozenPathRiskModel, PATH_RISK_MODEL_SCHEMA_VERSION, PathDistributionPrediction,
@@ -46,6 +51,9 @@ pub struct PathShapeCalibrationConfig {
     pub l2: f64,
     pub optimization_iterations: usize,
     pub learning_rate: f64,
+    pub min_aggregate_improvement: f64,
+    pub max_coverage_error: f64,
+    pub max_raw_regression: f64,
 }
 
 impl Default for PathShapeCalibrationConfig {
@@ -60,6 +68,9 @@ impl Default for PathShapeCalibrationConfig {
             l2: 0.1,
             optimization_iterations: 1_200,
             learning_rate: 0.08,
+            min_aggregate_improvement: 0.01,
+            max_coverage_error: 0.08,
+            max_raw_regression: 0.005,
         }
     }
 }
@@ -96,6 +107,23 @@ pub struct PathShapeCalibrationFoldReport {
     pub aggregate_baseline_pinball_loss: f64,
     pub calibrated_improvement_ratio: f64,
     pub improves_over_baseline: bool,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathShapeCalibrationOutput {
+    pub schema_version: String,
+    pub calibration_id: String,
+    pub source_identity_sha256: String,
+    pub dataset_cutoff_ms: i64,
+    pub config: PathShapeCalibrationConfig,
+    pub recipe: PathRiskFeatureRecipe,
+    pub fold_reports: Vec<PathShapeCalibrationFoldReport>,
+    pub final_slice: PathShapeCalibrationSlice,
+    pub model: FrozenPathRiskModel,
+    pub final_phase_calibrations: Vec<PathShapePhaseCalibration>,
+    pub state: PathRiskModelState,
+    pub blockers: Vec<String>,
     pub actionable: bool,
 }
 
@@ -252,6 +280,236 @@ pub fn evaluate_path_shape_calibration_folds(
         .collect()
 }
 
+pub fn path_shape_calibration_selection_blockers(
+    reports: &[PathShapeCalibrationFoldReport],
+    config: &PathShapeCalibrationConfig,
+) -> Vec<String> {
+    if reports.is_empty() {
+        return vec!["missing_validation_folds".to_string()];
+    }
+    let count = reports.len() as f64;
+    let calibrated_loss = reports
+        .iter()
+        .map(|fold| fold.calibrated_aggregate_pinball_loss)
+        .sum::<f64>()
+        / count;
+    let raw_loss = reports
+        .iter()
+        .map(|fold| fold.raw_aggregate_pinball_loss)
+        .sum::<f64>()
+        / count;
+    let baseline_loss = reports
+        .iter()
+        .map(|fold| fold.aggregate_baseline_pinball_loss)
+        .sum::<f64>()
+        / count;
+    let mut blockers = Vec::new();
+    if relative_improvement(calibrated_loss, baseline_loss) < config.min_aggregate_improvement {
+        blockers.push("aggregate_pinball_improvement_below_minimum".to_string());
+    }
+    for phase in PathRiskPhase::ALL {
+        let phase_reports = reports
+            .iter()
+            .flat_map(|fold| &fold.phase_reports)
+            .filter(|report| report.phase == phase)
+            .collect::<Vec<_>>();
+        if phase_reports.is_empty()
+            || phase_reports
+                .iter()
+                .map(|report| report.calibrated_pinball_loss)
+                .sum::<f64>()
+                >= phase_reports
+                    .iter()
+                    .map(|report| report.baseline_pinball_loss)
+                    .sum::<f64>()
+        {
+            blockers.push(match phase {
+                PathRiskPhase::Seconds120 => {
+                    "seconds120_pinball_does_not_beat_baseline".to_string()
+                }
+                PathRiskPhase::Seconds180 => {
+                    "seconds180_pinball_does_not_beat_baseline".to_string()
+                }
+            });
+        }
+    }
+    if reports
+        .iter()
+        .filter(|fold| fold.improves_over_baseline)
+        .count()
+        < 2
+    {
+        blockers.push("fewer_than_two_improving_folds".to_string());
+    }
+    if reports
+        .iter()
+        .flat_map(|fold| &fold.phase_reports)
+        .any(|phase| phase.calibrated_coverage_error > config.max_coverage_error)
+    {
+        blockers.push("coverage_error_exceeds_tolerance".to_string());
+    }
+    if calibrated_loss > raw_loss * (1.0 + config.max_raw_regression) {
+        blockers.push("calibrated_pinball_exceeds_raw_tolerance".to_string());
+    }
+    blockers
+}
+
+pub fn train_path_shape_calibration(
+    dataset: &PathRiskDataset,
+    config: &PathShapeCalibrationConfig,
+) -> anyhow::Result<PathShapeCalibrationOutput> {
+    validate_calibration_config(config)?;
+    let cutoff = dataset
+        .manifest
+        .dataset_cutoff_ms
+        .context("Path-Shape calibration dataset cutoff is missing")?;
+    let fold_reports = evaluate_path_shape_calibration_folds(dataset, config)?;
+    let blockers = path_shape_calibration_selection_blockers(&fold_reports, config);
+    let state = if blockers.is_empty() {
+        PathRiskModelState::CollectingOos
+    } else {
+        PathRiskModelState::ResearchRejected
+    };
+    let recipe = PathRiskFeatureRecipe::for_kind(PathRiskVariantKind::Shape);
+    let transformed_rows = transform_dataset_rows(&dataset.rows, &recipe)?;
+    let final_slice = plan_final_calibration_slice(&transformed_rows, config)?;
+    let training_config = PathRiskTrainingConfig {
+        min_windows_per_phase: config.min_training_windows,
+        embargo_windows: config.outer_embargo_windows,
+        l2_grid: vec![config.l2],
+        optimization_iterations: config.optimization_iterations,
+        learning_rate: config.learning_rate,
+    };
+    let mut phase_models = Vec::with_capacity(PathRiskPhase::ALL.len());
+    let mut final_phase_calibrations = Vec::with_capacity(PathRiskPhase::ALL.len());
+    for phase in PathRiskPhase::ALL {
+        let base_training = rows_for_phase_and_windows(
+            &transformed_rows,
+            phase,
+            &final_slice.base_training_windows,
+        );
+        let calibration_rows =
+            rows_for_phase_and_windows(&transformed_rows, phase, &final_slice.calibration_windows);
+        let phase_model =
+            fit_path_risk_phase_for_research(&base_training, phase, config.l2, &training_config)?;
+        let frozen = temporary_calibration_model(phase_model.clone());
+        let predictions = predict_rows(&frozen, phase, &calibration_rows)?;
+        let samples = calibration_rows
+            .iter()
+            .zip(&predictions)
+            .map(|(row, prediction)| ExcursionCalibrationSample {
+                actual_upper_bps: row.max_up_bps,
+                actual_lower_bps: row.max_down_bps,
+                predicted_upper_bps: quantile_array(&prediction.upper_excursion),
+                predicted_lower_bps: quantile_array(&prediction.lower_excursion),
+            })
+            .collect::<Vec<_>>();
+        final_phase_calibrations.push(PathShapePhaseCalibration {
+            phase,
+            offsets: fit_excursion_calibration_offsets(&samples)?,
+        });
+        phase_models.push(phase_model);
+    }
+    let source_identity_sha256 = content_identity(&dataset.manifest)?;
+    let mut model = FrozenPathRiskModel {
+        schema_version: PATH_RISK_MODEL_SCHEMA_VERSION.to_string(),
+        model_version: String::new(),
+        training_cutoff_ms: cutoff,
+        source_identity_sha256: source_identity_sha256.clone(),
+        phase_models,
+        state,
+        blockers: blockers.clone(),
+        actionable: false,
+    };
+    model.model_version = format!(
+        "path-shape-calibrated-v1-{}",
+        &content_identity(&model)?[7..31]
+    );
+    let calibration_id = content_identity(&serde_json::json!({
+        "schema_version": PATH_SHAPE_CALIBRATION_SCHEMA_VERSION,
+        "source_identity_sha256": &source_identity_sha256,
+        "dataset_cutoff_ms": cutoff,
+        "config": config,
+        "recipe": &recipe,
+        "fold_reports": &fold_reports,
+        "final_slice": &final_slice,
+        "model": &model,
+        "final_phase_calibrations": &final_phase_calibrations,
+        "state": state,
+        "blockers": &blockers,
+        "actionable": false,
+    }))?;
+    Ok(PathShapeCalibrationOutput {
+        schema_version: PATH_SHAPE_CALIBRATION_SCHEMA_VERSION.to_string(),
+        calibration_id,
+        source_identity_sha256,
+        dataset_cutoff_ms: cutoff,
+        config: config.clone(),
+        recipe,
+        fold_reports,
+        final_slice,
+        model,
+        final_phase_calibrations,
+        state,
+        blockers,
+        actionable: false,
+    })
+}
+
+pub fn persist_path_shape_calibration_atomic(
+    output_dir: &Path,
+    manifest: &super::PathRiskDatasetManifest,
+    output: &PathShapeCalibrationOutput,
+) -> anyhow::Result<()> {
+    ensure!(
+        output.schema_version == PATH_SHAPE_CALIBRATION_SCHEMA_VERSION
+            && !output.actionable
+            && !output.model.actionable,
+        "unsupported or actionable Path-Shape calibration output"
+    );
+    ensure!(
+        !output_dir.exists(),
+        "Path-Shape calibration output already exists: {}",
+        output_dir.display()
+    );
+    let parent = output_dir.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let file_name = output_dir
+        .file_name()
+        .and_then(|value| value.to_str())
+        .context("Path-Shape calibration output directory name is invalid")?;
+    let temporary = parent.join(format!(".{file_name}.tmp-{}", std::process::id()));
+    ensure!(
+        !temporary.exists(),
+        "Path-Shape calibration temporary directory already exists"
+    );
+    fs::create_dir(&temporary)?;
+    let result = (|| {
+        let artifact = serde_json::json!({
+            "schema_version": &output.schema_version,
+            "calibration_id": &output.calibration_id,
+            "source_identity_sha256": &output.source_identity_sha256,
+            "dataset_cutoff_ms": output.dataset_cutoff_ms,
+            "recipe": &output.recipe,
+            "final_slice": &output.final_slice,
+            "model": &output.model,
+            "final_phase_calibrations": &output.final_phase_calibrations,
+            "state": output.state,
+            "blockers": &output.blockers,
+            "actionable": false,
+        });
+        write_new_calibration_json(&temporary.join("path_shape_calibrated_v1.json"), &artifact)?;
+        write_new_calibration_json(&temporary.join("dataset_manifest_v1.json"), manifest)?;
+        write_new_calibration_json(&temporary.join("calibration_report_v1.json"), output)?;
+        fs::rename(&temporary, output_dir)?;
+        anyhow::Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&temporary);
+    }
+    result
+}
+
 fn validate_calibration_config(config: &PathShapeCalibrationConfig) -> anyhow::Result<()> {
     ensure!(
         config.min_training_windows > 0
@@ -264,7 +522,13 @@ fn validate_calibration_config(config: &PathShapeCalibrationConfig) -> anyhow::R
             && config.l2 > 0.0
             && config.optimization_iterations > 0
             && config.learning_rate.is_finite()
-            && config.learning_rate > 0.0,
+            && config.learning_rate > 0.0
+            && config.min_aggregate_improvement.is_finite()
+            && config.min_aggregate_improvement >= 0.0
+            && config.max_coverage_error.is_finite()
+            && config.max_coverage_error >= 0.0
+            && config.max_raw_regression.is_finite()
+            && config.max_raw_regression >= 0.0,
         "Path-Shape calibration config is invalid"
     );
     Ok(())
@@ -461,6 +725,66 @@ fn temporary_calibration_model(phase_model: PathRiskPhaseModel) -> FrozenPathRis
         blockers: Vec::new(),
         actionable: false,
     }
+}
+
+fn plan_final_calibration_slice(
+    rows: &[PathRiskDatasetRow],
+    config: &PathShapeCalibrationConfig,
+) -> anyhow::Result<PathShapeCalibrationSlice> {
+    let mut windows = BTreeMap::<String, (i64, BTreeSet<PathRiskPhase>)>::new();
+    for row in rows {
+        let entry = windows
+            .entry(row.window_id.clone())
+            .or_insert_with(|| (row.target_settlement_ms, BTreeSet::new()));
+        ensure!(
+            entry.0 == row.target_settlement_ms,
+            "Path-Shape final calibration window has inconsistent settlement"
+        );
+        entry.1.insert(row.phase);
+    }
+    let required = PathRiskPhase::ALL.into_iter().collect::<BTreeSet<_>>();
+    let mut complete = windows
+        .into_iter()
+        .filter(|(_, (_, phases))| phases == &required)
+        .map(|(window_id, (target_ms, _))| (window_id, target_ms))
+        .collect::<Vec<_>>();
+    complete.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
+    let training_windows = complete
+        .into_iter()
+        .map(|(window_id, _)| window_id)
+        .collect::<BTreeSet<_>>();
+    let outer = PathRiskStructuralFold {
+        fold_index: 0,
+        training_windows,
+        embargoed_windows: BTreeSet::new(),
+        validation_windows: BTreeSet::new(),
+        training_through_ms: rows
+            .iter()
+            .map(|row| row.target_settlement_ms)
+            .max()
+            .unwrap_or(0),
+        validation_from_ms: 0,
+        validation_through_ms: 0,
+    };
+    plan_path_shape_calibration_slice(
+        &outer,
+        config.calibration_fraction,
+        config.min_calibration_windows,
+        config.calibration_embargo_windows,
+    )
+}
+
+fn content_identity<T: Serialize>(value: &T) -> anyhow::Result<String> {
+    let bytes = serde_json::to_vec(value)?;
+    let mut digest = Sha256::new();
+    digest.update(bytes);
+    Ok(format!("sha256:{:x}", digest.finalize()))
+}
+
+fn write_new_calibration_json<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    fs::write(path, bytes).with_context(|| format!("failed to write {}", path.display()))
 }
 
 fn calibrated_quantiles(

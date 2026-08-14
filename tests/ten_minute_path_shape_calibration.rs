@@ -1,4 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use trading_system::research::ten_minute_path_risk::{
     ExcursionCalibrationSample, ExcursionQuantileOffsets, PATH_RISK_DATASET_SCHEMA_VERSION,
@@ -6,8 +10,12 @@ use trading_system::research::ten_minute_path_risk::{
     PathRiskDatasetRow, PathRiskPathPoint, PathRiskPhase, PathRiskSourceProvenance,
     PathRiskStructuralFold, PathShapeCalibrationConfig, PredictedPathQuantiles,
     PredictedTouchCurve, apply_excursion_calibration, evaluate_path_shape_calibration_folds,
-    fit_excursion_calibration_offsets, plan_path_shape_calibration_slice,
+    fit_excursion_calibration_offsets, path_shape_calibration_selection_blockers,
+    persist_path_shape_calibration_atomic, plan_path_shape_calibration_slice,
+    train_path_shape_calibration,
 };
+
+static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
 #[test]
 fn excursion_calibration_changes_only_monotone_nonnegative_excursion_quantiles() {
@@ -141,6 +149,9 @@ fn calibrated_prediction_uses_only_declared_outer_fold_roles() {
         l2: 0.1,
         optimization_iterations: 20,
         learning_rate: 0.08,
+        min_aggregate_improvement: 0.01,
+        max_coverage_error: 0.08,
+        max_raw_regression: 0.005,
     };
 
     let reports = evaluate_path_shape_calibration_folds(&dataset, &config).unwrap();
@@ -178,6 +189,107 @@ fn calibrated_prediction_uses_only_declared_outer_fold_roles() {
         assert!(report.raw_aggregate_pinball_loss.is_finite());
         assert!(report.calibrated_aggregate_pinball_loss.is_finite());
         assert!(report.aggregate_baseline_pinball_loss.is_finite());
+    }
+}
+
+#[test]
+fn calibration_selection_uses_only_declared_path_gates() {
+    let config = test_config();
+    let mut reports =
+        evaluate_path_shape_calibration_folds(&synthetic_dataset(50), &config).unwrap();
+    for fold in &mut reports {
+        fold.raw_aggregate_pinball_loss = 0.97;
+        fold.calibrated_aggregate_pinball_loss = 0.974;
+        fold.aggregate_baseline_pinball_loss = 1.0;
+        fold.calibrated_improvement_ratio = 0.02;
+        fold.improves_over_baseline = true;
+        for phase in &mut fold.phase_reports {
+            phase.raw_pinball_loss = 0.97;
+            phase.calibrated_pinball_loss = 0.974;
+            phase.baseline_pinball_loss = 1.0;
+            phase.calibrated_coverage_error = 0.01;
+        }
+    }
+    assert!(path_shape_calibration_selection_blockers(&reports, &config).is_empty());
+
+    let mut rejected = reports.clone();
+    for fold in &mut rejected[..2] {
+        fold.calibrated_aggregate_pinball_loss = 1.03;
+        fold.calibrated_improvement_ratio = -0.03;
+        fold.improves_over_baseline = false;
+    }
+    for fold in &mut rejected {
+        let phase120 = fold
+            .phase_reports
+            .iter_mut()
+            .find(|phase| phase.phase == PathRiskPhase::Seconds120)
+            .unwrap();
+        phase120.calibrated_pinball_loss = 1.02;
+        phase120.baseline_pinball_loss = 1.0;
+    }
+    rejected[0].phase_reports[0].calibrated_coverage_error = 0.20;
+
+    let blockers = path_shape_calibration_selection_blockers(&rejected, &config);
+    assert!(blockers.contains(&"aggregate_pinball_improvement_below_minimum".to_string()));
+    assert!(blockers.contains(&"seconds120_pinball_does_not_beat_baseline".to_string()));
+    assert!(blockers.contains(&"fewer_than_two_improving_folds".to_string()));
+    assert!(blockers.contains(&"coverage_error_exceeds_tolerance".to_string()));
+    assert!(blockers.contains(&"calibrated_pinball_exceeds_raw_tolerance".to_string()));
+    assert!(
+        blockers
+            .iter()
+            .all(|blocker| !blocker.contains("first_side"))
+    );
+}
+
+#[test]
+fn calibration_selection_is_deterministic_and_persistence_is_immutable() {
+    let dataset = synthetic_dataset(50);
+    let config = test_config();
+
+    let first = train_path_shape_calibration(&dataset, &config).unwrap();
+    let second = train_path_shape_calibration(&dataset, &config).unwrap();
+
+    assert_eq!(first, second);
+    assert_eq!(first.fold_reports.len(), 3);
+    assert_eq!(first.model.phase_models.len(), 2);
+    assert_eq!(first.final_phase_calibrations.len(), 2);
+    assert!(!first.actionable);
+    assert!(!first.model.actionable);
+    assert!(
+        first
+            .blockers
+            .iter()
+            .all(|blocker| !blocker.contains("first_side"))
+    );
+
+    let root = std::env::temp_dir().join(format!(
+        "path-shape-calibration-{}-{}",
+        std::process::id(),
+        NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+    ));
+    persist_path_shape_calibration_atomic(&root, &dataset.manifest, &first).unwrap();
+    assert!(root.join("path_shape_calibrated_v1.json").is_file());
+    assert!(root.join("dataset_manifest_v1.json").is_file());
+    assert!(root.join("calibration_report_v1.json").is_file());
+    assert!(persist_path_shape_calibration_atomic(&root, &dataset.manifest, &first).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn test_config() -> PathShapeCalibrationConfig {
+    PathShapeCalibrationConfig {
+        min_training_windows: 24,
+        requested_folds: 3,
+        outer_embargo_windows: 1,
+        calibration_fraction: 0.20,
+        min_calibration_windows: 4,
+        calibration_embargo_windows: 1,
+        l2: 0.1,
+        optimization_iterations: 20,
+        learning_rate: 0.08,
+        min_aggregate_improvement: 0.01,
+        max_coverage_error: 0.08,
+        max_raw_regression: 0.005,
     }
 }
 

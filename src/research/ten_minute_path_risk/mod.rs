@@ -40,10 +40,12 @@ pub use model::{
 };
 pub use shape_calibration::{
     ExcursionCalibrationSample, ExcursionQuantileOffsets, PATH_SHAPE_CALIBRATION_SCHEMA_VERSION,
-    PathShapeCalibrationConfig, PathShapeCalibrationFoldReport, PathShapeCalibrationPhaseReport,
-    PathShapeCalibrationSlice, PathShapePhaseCalibration, apply_excursion_calibration,
-    evaluate_path_shape_calibration_folds, fit_excursion_calibration_offsets,
-    plan_path_shape_calibration_slice,
+    PathShapeCalibrationConfig, PathShapeCalibrationFoldReport, PathShapeCalibrationOutput,
+    PathShapeCalibrationPhaseReport, PathShapeCalibrationSlice, PathShapePhaseCalibration,
+    apply_excursion_calibration, evaluate_path_shape_calibration_folds,
+    fit_excursion_calibration_offsets, path_shape_calibration_selection_blockers,
+    persist_path_shape_calibration_atomic, plan_path_shape_calibration_slice,
+    train_path_shape_calibration,
 };
 pub use structural_sweep::{
     PATH_RISK_STRUCTURAL_SWEEP_SCHEMA_VERSION, PathRiskFeatureRecipe,
