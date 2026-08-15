@@ -87,3 +87,59 @@ monotonic non-negative calibrated quantiles, raw-versus-calibrated comparison,
 unchanged selection gates, deterministic identities, immutable persistence,
 and direction-neutral CLI output. Focused tests precede real-data training,
 format checking, and the full Rust test suite.
+
+## Real-Data Validation Evidence
+
+The frozen validation run used the active historical sources at dataset cutoff
+`2026-08-15 06:10:00 CST` (`1786745400000`), source identity
+`sha256:68923e78e2290d8af8748fc07396f50035bf89d7ad99e9a878d5ff384c7deef6`,
+and calibration identity
+`sha256:7ee3ce77252f6f66f2f8bff1be61962405061686cb62867a5ea4c76866665c06`.
+The manifest contains 6,775 markout rows, 259,899 microstructure rows, and 602
+eligible anchors. The final complete-window chronology contains 291 base-fit
+windows, one inner embargo window, and 74 calibration windows.
+
+The three untouched outer folds used the following complete-window roles:
+
+| Fold | Base fit | Inner embargo | Calibration | Outer embargo | Validation |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | 175 | 1 | 44 | 1 | 47 |
+| 1 | 213 | 1 | 54 | 1 | 48 |
+| 2 | 252 | 1 | 64 | 1 | 48 |
+
+Aggregate raw Path-Shape Pinball was `1.788727`, calibrated Pinball was
+`1.818029`, and the training-only featureless baseline was `1.836999`.
+Calibration therefore retained a `+1.033%` improvement over baseline but
+worsened loss by `1.638%` versus raw Path-Shape, exceeding the predeclared
+`0.5%` maximum regression.
+
+At 120 seconds, raw/calibrated/baseline Pinball was
+`1.876116/1.909541/1.952039`; calibrated predictions beat baseline by `2.177%`
+but trailed raw Path-Shape by `1.782%`. Mean calibrated P50/P80/P95 coverage was
+`46.8%/75.5%/94.4%`, and the maximum fold-phase coverage error was `6.560%`.
+
+At 180 seconds, raw/calibrated/baseline Pinball was
+`1.701337/1.726517/1.721959`; calibrated predictions trailed baseline by
+`0.265%` and raw Path-Shape by `1.480%`. Mean calibrated P50/P80/P95 coverage
+was `46.8%/79.4%/94.0%`, and the maximum fold-phase coverage error was `5.142%`.
+
+The final frozen residual offsets in bps were:
+
+| Phase | Upper P50/P80/P95 | Lower P50/P80/P95 |
+| --- | --- | --- |
+| 120 seconds | `+1.7228/+2.8165/+1.5148` | `+0.4749/-0.4837/-2.8776` |
+| 180 seconds | `+1.2870/+0.4942/+1.7692` | `+0.8419/+0.3881/-0.6393` |
+
+Two of three calibrated folds beat baseline and every calibrated fold-phase
+coverage error stayed below 8%. Selection nevertheless returns
+`research_rejected` with
+`seconds180_pinball_does_not_beat_baseline` and
+`calibrated_pinball_exceeds_raw_tolerance`. The artifact remains research-only
+and is not connected to future OOS or trading.
+
+The raw comparator itself had maximum fold-phase coverage error of `4.787%`
+at 120 seconds and `4.078%` at 180 seconds on this newer cutoff. Thus additive
+calibration is no longer justified by coverage in this validation protocol and
+reduces forecast quality. The recommended next experiment is a fresh
+current-data structural Path-Shape sweep, not OOS activation of this calibrated
+candidate.
