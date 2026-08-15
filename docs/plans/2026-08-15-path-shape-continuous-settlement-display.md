@@ -183,3 +183,27 @@ Observe the existing Path-Shape terminal for one heartbeat and the next complete
 **Step 5: Report**
 
 Report the root cause, settlement coverage counts, exact new output contract, test evidence, and whether a restart was required.
+
+### Task 5: Add P80 Path-Envelope HIT/MISS
+
+**Files:**
+- Modify: `scripts/tests/test_ten_minute_path_risk_dashboard.py`
+- Modify: `scripts/lib/ten_minute_path_risk_dashboard.py`
+
+**Step 1: Write the failing tests**
+
+Update the combined-settlement expectation to require `120秒=HIT` when both realized excursions are within their predicted P80 values. Add a second fixture whose realized upper excursion exceeds upper P80 and require `120秒=MISS`, while preserving the detailed coverage buckets.
+
+**Step 2: Run tests to verify RED**
+
+Run: `python3 scripts/tests/test_ten_minute_path_risk_dashboard.py`
+
+Expected: FAIL because the current settlement line has coverage buckets but no HIT/MISS verdict.
+
+**Step 3: Implement the minimal verdict**
+
+Add a helper that returns `HIT` only when both realized side excursions are less than or equal to their matching P80 predictions; otherwise return `MISS`. Insert the verdict after each phase label. Do not change inference, settlement data, or unavailable-phase handling.
+
+**Step 4: Verify and merge**
+
+Run the focused Python and launcher tests, then `cargo fmt --check && cargo test -q`. Commit, fast-forward merge, and confirm a real settled window renders the new verdict.
