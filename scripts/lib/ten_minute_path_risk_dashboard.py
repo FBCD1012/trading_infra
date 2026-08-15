@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -27,6 +28,31 @@ def format_local_time(timestamp_ms) -> str:
         return datetime.fromtimestamp(value / 1000.0, tz=CHINA_TZ).strftime("%H:%M:%S")
     except (TypeError, ValueError, OSError, OverflowError):
         return "--"
+
+
+def format_countdown(delta_ms) -> str:
+    try:
+        total_seconds = max(0, int(delta_ms) // 1000)
+    except (TypeError, ValueError):
+        return "--:--"
+    minutes, seconds = divmod(total_seconds, 60)
+    return f"{minutes:02d}:{seconds:02d}"
+
+
+def heartbeat_event(state: dict, now_ms: int | None = None) -> tuple[str, str] | None:
+    events = state.get("events") if isinstance(state, dict) else None
+    if not events:
+        return None
+    now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    event = max(events, key=lambda value: int(value.get("window_start_ms", 0)))
+    window_id = str(event.get("window_id", "--"))
+    window_start = int(event.get("window_start_ms", 0) or 0)
+    target = int(event.get("target_settlement_ms", 0) or 0)
+    return (
+        f"heartbeat:{window_id}:{now_ms // 60_000}",
+        f"[窗口] {format_local_time(window_start)}→{format_local_time(target)} | "
+        f"结算倒计时={format_countdown(target - now_ms)}",
+    )
 
 
 def _quantiles(value: dict) -> str:
@@ -147,6 +173,9 @@ def main() -> int:
     cursor = read_json(args.cursor)
     seen = {str(value) for value in cursor.get("seen", [])}
     records = lifecycle_events(state)
+    heartbeat = heartbeat_event(state)
+    if heartbeat is not None:
+        records.append(heartbeat)
     fresh = unseen_events(records, seen)
     for _, line in fresh:
         print(line, flush=True)

@@ -86,6 +86,28 @@ class PathRiskDashboardTest(unittest.TestCase):
         seen = {key for key, _ in records}
         self.assertEqual(dashboard.unseen_events(records, seen), [])
 
+    def test_heartbeat_reports_current_window_once_per_minute(self):
+        window_start = 2_000_000_000_000
+        now_ms = window_start + 530_000
+        state = {
+            "events": [{
+                "window_id": "current",
+                "window_start_ms": window_start,
+                "target_settlement_ms": window_start + 600_000,
+                "phases": {},
+            }]
+        }
+
+        first_key, line = dashboard.heartbeat_event(state, now_ms=now_ms)
+        same_key, _ = dashboard.heartbeat_event(state, now_ms=now_ms + 20_000)
+        next_key, _ = dashboard.heartbeat_event(state, now_ms=now_ms + 60_000)
+
+        self.assertEqual(first_key, f"heartbeat:current:{now_ms // 60_000}")
+        self.assertEqual(first_key, same_key)
+        self.assertNotEqual(first_key, next_key)
+        self.assertIn("[窗口]", line)
+        self.assertIn("结算倒计时=01:10", line)
+
 
 def phase(seconds: int, settled: bool) -> dict:
     distribution = {
