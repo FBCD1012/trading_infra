@@ -39,6 +39,11 @@ class PathRiskDashboardTest(unittest.TestCase):
         self.assertNotIn("P(UP)", text)
         self.assertNotIn("P(DOWN)", text)
         self.assertNotIn("多数", text)
+        self.assertNotIn("首次显著路径", text)
+        self.assertNotIn("上/下/未触及", text)
+        prediction = next(line for _, line in records if line.startswith("[路径预测 120秒]"))
+        self.assertIn("中位到达", prediction)
+        self.assertNotIn("ms", prediction)
 
     def test_cursor_filters_events_after_restart(self):
         state = {

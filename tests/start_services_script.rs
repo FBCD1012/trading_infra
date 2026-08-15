@@ -8,6 +8,46 @@ use std::{
 };
 
 #[test]
+fn path_shape_oos_launcher_is_separate_from_directional_models() {
+    let script = Path::new("scripts/start_path_shape_oos.sh");
+    let syntax = Command::new("bash")
+        .args(["-n", script.to_str().unwrap()])
+        .output()
+        .expect("check Path-Shape launcher syntax");
+    assert!(
+        syntax.status.success(),
+        "{}",
+        String::from_utf8_lossy(&syntax.stderr)
+    );
+
+    let source = fs::read_to_string(script).unwrap();
+    for required in [
+        "ten-minute-path-risk oos init-structural",
+        "start_ten_minute_path_risk.sh",
+        "ten_minute_path_shape_oos_v1",
+        "RESEARCH ONLY",
+        "NO TRADE",
+    ] {
+        assert!(
+            source.contains(required),
+            "missing launcher contract: {required}"
+        );
+    }
+    for forbidden in [
+        "ten-minute-m2",
+        "M2-Z",
+        "M3",
+        "start_all_strategy_research.sh",
+        "start_ten_minute_pricing_display.sh",
+    ] {
+        assert!(
+            !source.contains(forbidden),
+            "Path-Shape launcher references directional runtime: {forbidden}"
+        );
+    }
+}
+
+#[test]
 fn lead5m_future_oos_launcher_reuses_existing_poly_markouts_and_release_binary() {
     let script = Path::new("scripts/start_lead5m_future_oos.sh");
     let syntax = Command::new("bash")

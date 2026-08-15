@@ -40,13 +40,10 @@ def _prediction_line(label: str, phase: dict) -> str:
     upper_time = distribution.get("upper_time") or {}
     lower_time = distribution.get("lower_time") or {}
     return (
-        f"[路径预测 {label}] 极值上 P50/P80/P95={_quantiles(upper)}bps | "
-        f"极值下={_quantiles(lower)}bps | "
-        f"到达时间上={_quantiles(upper_time)}ms 下={_quantiles(lower_time)}ms | "
-        f"首次显著路径 上/下/未触及="
-        f"{float(distribution.get('first_upper_probability', 0.0)) * 100.0:.1f}%/"
-        f"{float(distribution.get('first_lower_probability', 0.0)) * 100.0:.1f}%/"
-        f"{float(distribution.get('neither_probability', 0.0)) * 100.0:.1f}% | "
+        f"[路径预测 {label}] 极值带 上P50/P80/P95={_quantiles(upper)}bps | "
+        f"下={_quantiles(lower)}bps | "
+        f"中位到达 上={float(upper_time.get('p50', 0.0)) / 1000.0:.0f}s "
+        f"下={float(lower_time.get('p50', 0.0)) / 1000.0:.0f}s | "
         f"显著尺度={float(distribution.get('material_move_bps', 0.0)):.2f}bps"
     )
 
@@ -54,10 +51,9 @@ def _prediction_line(label: str, phase: dict) -> str:
 def _settlement_line(label: str, settlement: dict) -> str:
     return (
         f"[路径结算 {label}] 最大上行={float(settlement.get('max_up_bps', 0.0)):.2f}bps"
-        f"@{int(settlement.get('max_up_offset_ms', 0))}ms | "
+        f"@{int(settlement.get('max_up_offset_ms', 0)) / 1000.0:.0f}s | "
         f"最大下行={float(settlement.get('max_down_bps', 0.0)):.2f}bps"
-        f"@{int(settlement.get('max_down_offset_ms', 0))}ms | "
-        f"首次显著路径={settlement.get('first_material_side', '--')}"
+        f"@{int(settlement.get('max_down_offset_ms', 0)) / 1000.0:.0f}s"
     )
 
 
