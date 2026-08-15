@@ -9,9 +9,11 @@ use chrono::{SecondsFormat, TimeZone, Utc};
 use trading_system::research::ten_minute_path_risk::{
     FrozenPathRiskModel, LinearPathHead, PATH_RISK_IDENTITY_FILE, PATH_RISK_OOS_REPORT_FILE,
     PATH_RISK_PREDICTIONS_FILE, PATH_RISK_RUNTIME_STATE_FILE, PATH_RISK_SETTLEMENTS_FILE,
-    PathQuantileModel, PathRiskCoverage, PathRiskFirstSideModel, PathRiskModelState, PathRiskPhase,
-    PathRiskPhaseModel, PathRiskPhaseTrainingReport, PathRiskTrainingOutput,
-    PathRiskTrainingReport, PathTouchCurveModel, persist_path_risk_artifact_atomic,
+    PATH_RISK_STRUCTURAL_FROZEN_ARTIFACT_FILE, PathQuantileModel, PathRiskCoverage,
+    PathRiskFeatureRecipe, PathRiskFirstSideModel, PathRiskModelState, PathRiskPhase,
+    PathRiskPhaseModel, PathRiskPhaseTrainingReport, PathRiskStructuralCandidateOutput,
+    PathRiskTrainingOutput, PathRiskTrainingReport, PathRiskVariantKind, PathTouchCurveModel,
+    load_path_risk_runtime_identity, persist_path_risk_artifact_atomic,
 };
 
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
@@ -113,6 +115,62 @@ fn standalone_oos_init_creates_separate_restart_safe_runtime() {
     assert!(text.contains("180秒"), "{text}");
     assert!(!text.contains("P(UP)"), "{text}");
     assert!(!text.contains("P(DOWN)"), "{text}");
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn standalone_path_shape_oos_init_freezes_structural_candidate_separately() {
+    let root = temp_root();
+    fs::create_dir_all(&root).unwrap();
+    let candidate = root.join("path_risk_structural_v1.json");
+    let samples = root.join("samples.csv");
+    let markouts = root.join("markouts.csv");
+    let microstructure = root.join("microstructure.csv");
+    let runtime = root.join("path-shape-runtime");
+    fs::write(
+        &candidate,
+        serde_json::to_vec_pretty(&structural_shape_candidate()).unwrap(),
+    )
+    .unwrap();
+    for source in [&samples, &markouts, &microstructure] {
+        fs::write(source, "schema_version\n").unwrap();
+    }
+
+    let init = command()
+        .args([
+            "ten-minute-path-risk",
+            "oos",
+            "init-structural",
+            "--candidate",
+            path(&candidate),
+            "--samples",
+            path(&samples),
+            "--markouts",
+            path(&markouts),
+            "--microstructure",
+            path(&microstructure),
+            "--output-dir",
+            path(&runtime),
+        ])
+        .output()
+        .expect("initialize standalone Path-Shape OOS");
+    let text = combined(&init);
+    assert!(init.status.success(), "{text}");
+    assert!(text.contains("Path-Shape 已初始化"), "{text}");
+    assert!(text.contains("RESEARCH ONLY"), "{text}");
+    assert!(text.contains("NO TRADE"), "{text}");
+    for forbidden in ["P(UP)", "P(DOWN)", "多数", "实际=", "买入", "卖出"] {
+        assert!(!text.contains(forbidden), "unexpected {forbidden}: {text}");
+    }
+    assert!(
+        runtime
+            .join(PATH_RISK_STRUCTURAL_FROZEN_ARTIFACT_FILE)
+            .is_file()
+    );
+    let identity = load_path_risk_runtime_identity(&runtime).unwrap();
+    assert_eq!(identity.structural_kind, Some(PathRiskVariantKind::Shape));
+    assert!(identity.oos_start_window_ms.unwrap() > identity.created_at_ms);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -326,6 +384,59 @@ fn training_output() -> PathRiskTrainingOutput {
             blockers,
             actionable: false,
         },
+    }
+}
+
+fn structural_shape_candidate() -> PathRiskStructuralCandidateOutput {
+    let recipe = PathRiskFeatureRecipe::for_kind(PathRiskVariantKind::Shape);
+    let mut model = training_output().model;
+    model.model_version = "path-risk-shape-cli.v1".into();
+    model.state = PathRiskModelState::CollectingOos;
+    model.blockers.clear();
+    for phase in &mut model.phase_models {
+        let count = recipe.transformed_feature_names.len();
+        phase.feature_names = recipe.transformed_feature_names.clone();
+        phase.feature_means = vec![0.0; count];
+        phase.feature_scales = vec![1.0; count];
+        for head in [
+            &mut phase.upper_excursion.p50,
+            &mut phase.upper_excursion.p80,
+            &mut phase.upper_excursion.p95,
+            &mut phase.lower_excursion.p50,
+            &mut phase.lower_excursion.p80,
+            &mut phase.lower_excursion.p95,
+            &mut phase.upper_time.p50,
+            &mut phase.upper_time.p80,
+            &mut phase.upper_time.p95,
+            &mut phase.lower_time.p50,
+            &mut phase.lower_time.p80,
+            &mut phase.lower_time.p95,
+            &mut phase.first_side.upper,
+            &mut phase.first_side.lower,
+            &mut phase.first_side.neither,
+        ] {
+            head.coefficients.resize(count * 2, 0.0);
+        }
+        for head in phase
+            .upper_touch
+            .logit_heads
+            .iter_mut()
+            .chain(&mut phase.lower_touch.logit_heads)
+        {
+            head.coefficients.resize(count * 2, 0.0);
+        }
+    }
+    PathRiskStructuralCandidateOutput {
+        candidate_id: "sha256:path-shape-cli".into(),
+        kind: PathRiskVariantKind::Shape,
+        recipe,
+        l2: 0.1,
+        source_identity_sha256: model.source_identity_sha256.clone(),
+        training_cutoff_ms: model.training_cutoff_ms,
+        model,
+        fold_reports: Vec::new(),
+        blockers: Vec::new(),
+        actionable: false,
     }
 }
 

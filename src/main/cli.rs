@@ -668,6 +668,24 @@ pub(super) enum TenMinutePathRiskOosCommand {
         )]
         output_dir: PathBuf,
     },
+    InitStructural {
+        #[arg(
+            long,
+            default_value = "artifacts/research_runs/ten_minute_path_risk_structural_sweep_v2/path_shape/path_risk_structural_v1.json"
+        )]
+        candidate: PathBuf,
+        #[arg(long, default_value = "logs/ten_minute_pricing_samples_v4.csv")]
+        samples: PathBuf,
+        #[arg(long, default_value = "logs/ten_minute_pricing_markouts_v4.csv")]
+        markouts: PathBuf,
+        #[arg(long, default_value = "logs/microstructure_state_samples_v4.csv")]
+        microstructure: PathBuf,
+        #[arg(
+            long,
+            default_value = "artifacts/research_runs/ten_minute_path_shape_oos_v1"
+        )]
+        output_dir: PathBuf,
+    },
     Update {
         #[arg(
             long,

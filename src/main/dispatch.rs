@@ -1022,6 +1022,24 @@ fn dispatch_ten_minute_path_risk(command: TenMinutePathRiskCommand) -> anyhow::R
                 print_path_risk_oos_status("已初始化", &result);
                 println!("运行目录 {}", output_dir.display());
             }
+            TenMinutePathRiskOosCommand::InitStructural {
+                candidate,
+                samples,
+                markouts,
+                microstructure,
+                output_dir,
+            } => {
+                let result = ten_minute_path_risk::initialize_path_risk_structural_future_oos(
+                    &output_dir,
+                    &candidate,
+                    &samples,
+                    &markouts,
+                    &microstructure,
+                    &ten_minute_path_risk::PathRiskFutureConfig::default(),
+                )?;
+                print_path_risk_oos_status("Path-Shape 已初始化", &result);
+                println!("运行目录 {}", output_dir.display());
+            }
             TenMinutePathRiskOosCommand::Update { output_dir } => {
                 let result = ten_minute_path_risk::update_path_risk_future_oos(&output_dir)?;
                 print_path_risk_oos_status("已更新", &result);

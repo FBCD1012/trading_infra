@@ -898,6 +898,43 @@ fn ten_minute_path_risk_is_a_standalone_train_and_status_command() {
 }
 
 #[test]
+fn parses_path_shape_structural_oos_init() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-path-risk",
+        "oos",
+        "init-structural",
+        "--candidate",
+        "artifacts/path-shape.json",
+        "--samples",
+        "logs/path-shape-samples.csv",
+        "--markouts",
+        "logs/path-shape-markouts.csv",
+        "--microstructure",
+        "logs/path-shape-microstructure.csv",
+        "--output-dir",
+        "artifacts/path-shape-oos",
+    ])
+    .expect("parse standalone Path-Shape structural OOS init");
+
+    assert!(matches!(cli.command, Command::TenMinutePathRisk {
+        command: TenMinutePathRiskCommand::Oos {
+            command: TenMinutePathRiskOosCommand::InitStructural {
+                candidate,
+                samples,
+                markouts,
+                microstructure,
+                output_dir,
+            }
+        }
+    } if candidate == PathBuf::from("artifacts/path-shape.json")
+        && samples == PathBuf::from("logs/path-shape-samples.csv")
+        && markouts == PathBuf::from("logs/path-shape-markouts.csv")
+        && microstructure == PathBuf::from("logs/path-shape-microstructure.csv")
+        && output_dir == PathBuf::from("artifacts/path-shape-oos")));
+}
+
+#[test]
 fn ten_minute_path_risk_l2_sweep_accepts_fixed_penalties() {
     let cli = Cli::try_parse_from([
         "trading_system",

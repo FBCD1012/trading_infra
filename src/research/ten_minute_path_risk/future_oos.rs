@@ -204,6 +204,25 @@ pub fn initialize_path_risk_future_oos(
     })
 }
 
+pub fn initialize_path_risk_structural_future_oos(
+    output_dir: &Path,
+    candidate_path: &Path,
+    samples_path: &Path,
+    markouts_path: &Path,
+    microstructure_path: &Path,
+    config: &PathRiskFutureConfig,
+) -> anyhow::Result<PathRiskFutureUpdateResult> {
+    initialize_path_risk_structural_future_oos_at(
+        output_dir,
+        candidate_path,
+        samples_path,
+        markouts_path,
+        microstructure_path,
+        config,
+        Utc::now().timestamp_millis(),
+    )
+}
+
 pub fn initialize_path_risk_structural_future_oos_at(
     output_dir: &Path,
     candidate_path: &Path,
