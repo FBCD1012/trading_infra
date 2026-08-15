@@ -24,6 +24,7 @@ fn path_shape_oos_launcher_is_separate_from_directional_models() {
     for required in [
         "ten-minute-path-risk oos init-structural",
         "start_ten_minute_path_risk.sh",
+        "target/path-shape-release/release/trading_system",
         "ten_minute_path_shape_oos_v1",
         "RESEARCH ONLY",
         "NO TRADE",
