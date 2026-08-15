@@ -22,10 +22,11 @@ pub use future_oos::{
     PathRiskLiveSnapshot, PathRiskOosReport, PathRiskPhaseOosReport, PathRiskRuntimeEvent,
     PathRiskRuntimeIdentity, PathRiskRuntimePhaseState, PathRiskRuntimePrediction,
     PathRiskRuntimeSettlement, PathRiskRuntimeState, advance_path_risk_runtime_event,
-    build_path_risk_oos_report, initialize_path_risk_future_oos,
-    initialize_path_risk_runtime_event, initialize_path_risk_structural_future_oos_at,
-    load_path_risk_oos_report, load_path_risk_runtime_identity, load_path_risk_runtime_state,
-    settle_path_risk_runtime_event, update_path_risk_future_oos, update_path_risk_future_oos_at,
+    advance_path_risk_structural_runtime_event, build_path_risk_oos_report,
+    initialize_path_risk_future_oos, initialize_path_risk_runtime_event,
+    initialize_path_risk_structural_future_oos_at, load_path_risk_oos_report,
+    load_path_risk_runtime_identity, load_path_risk_runtime_state, settle_path_risk_runtime_event,
+    update_path_risk_future_oos, update_path_risk_future_oos_at,
 };
 pub use l2_sweep::{
     PATH_RISK_L2_SWEEP_SCHEMA_VERSION, PathRiskL2Candidate, PathRiskL2PairwiseDifference,

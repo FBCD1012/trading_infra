@@ -8,8 +8,9 @@ use trading_system::research::ten_minute_path_risk::{
     PathRiskFeatureRecipe, PathRiskFirstSideModel, PathRiskLiveAnchor, PathRiskLiveLifecycle,
     PathRiskLiveSnapshot, PathRiskModelState, PathRiskPathPoint, PathRiskPhase, PathRiskPhaseModel,
     PathRiskStructuralCandidateOutput, PathRiskVariantKind, PathTouchCurveModel,
-    advance_path_risk_runtime_event, initialize_path_risk_runtime_event,
-    initialize_path_risk_structural_future_oos_at, load_path_risk_runtime_identity,
+    advance_path_risk_runtime_event, advance_path_risk_structural_runtime_event,
+    initialize_path_risk_runtime_event, initialize_path_risk_structural_future_oos_at,
+    load_path_risk_runtime_identity, predict_path_risk_structural_candidate,
     settle_path_risk_runtime_event,
 };
 
@@ -115,6 +116,56 @@ fn structural_candidate_initialization_rejects_non_shape_or_blocked_candidates()
 }
 
 #[test]
+fn structural_live_prediction_transforms_raw_features_for_both_phases() {
+    let candidate = structural_candidate(PathRiskVariantKind::Shape);
+    let mut event = initialize_path_risk_runtime_event(
+        PathRiskLiveAnchor {
+            window_id: "window-shape".into(),
+            anchor_sample_time_ms: 2_000_000_400_500,
+            window_start_ms: 2_000_000_400_000,
+            target_settlement_ms: 2_000_001_000_000,
+        },
+        &candidate.model,
+    )
+    .unwrap();
+    let raw_values = (0..12).map(|index| Some(index as f64)).collect::<Vec<_>>();
+    let snapshots = vec![
+        raw_snapshot(2_000_000_519_500, "shape-120", raw_values.clone()),
+        raw_snapshot(2_000_000_579_500, "shape-180", raw_values.clone()),
+    ];
+
+    assert_eq!(
+        advance_path_risk_structural_runtime_event(
+            &mut event,
+            2_000_000_580_100,
+            &snapshots,
+            &candidate,
+            2_000,
+            5_000,
+        )
+        .unwrap(),
+        2
+    );
+    let raw_names = trading_system::research::ten_minute_path_risk::PATH_RISK_FEATURE_NAMES
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect::<Vec<_>>();
+    for phase in PathRiskPhase::ALL {
+        let expected =
+            predict_path_risk_structural_candidate(&candidate, phase, &raw_names, &raw_values)
+                .unwrap();
+        assert_eq!(
+            event.phases[&phase]
+                .prediction
+                .as_ref()
+                .unwrap()
+                .distribution,
+            expected
+        );
+    }
+}
+
+#[test]
 fn prediction_and_settlement_are_restart_idempotent() {
     let model = frozen_model();
     let mut event = initialize_path_risk_runtime_event(
@@ -216,6 +267,22 @@ fn snapshot(sample_time_ms: i64, observation_id: &str) -> PathRiskLiveSnapshot {
         high_confidence: true,
         execution_grade: true,
         feature_values: vec![Some(0.5), None],
+    }
+}
+
+fn raw_snapshot(
+    sample_time_ms: i64,
+    observation_id: &str,
+    feature_values: Vec<Option<f64>>,
+) -> PathRiskLiveSnapshot {
+    PathRiskLiveSnapshot {
+        observation_id: observation_id.into(),
+        sample_time_ms,
+        price: 65_000.0,
+        price_source: "AggTradeLast".into(),
+        high_confidence: true,
+        execution_grade: true,
+        feature_values,
     }
 }
 

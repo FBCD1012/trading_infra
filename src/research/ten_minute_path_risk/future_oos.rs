@@ -13,9 +13,10 @@ use sha2::{Digest, Sha256};
 use super::dataset::{csv_field, csv_indexes, load_snapshots, parse_timestamp_ms, split_csv_line};
 use super::{
     FrozenPathRiskModel, PathDistributionPrediction, PathRiskDatasetConfig, PathRiskDatasetRow,
-    PathRiskFeatureRecipe, PathRiskModelState, PathRiskPhase, PathRiskTrainingOutput,
-    PathRiskVariantKind, build_path_risk_dataset, load_path_risk_artifact,
-    load_path_risk_structural_candidate, predict_path_distribution, validate_path_risk_model,
+    PathRiskFeatureRecipe, PathRiskModelState, PathRiskPhase, PathRiskStructuralCandidateOutput,
+    PathRiskTrainingOutput, PathRiskVariantKind, build_path_risk_dataset, load_path_risk_artifact,
+    load_path_risk_structural_candidate, predict_path_distribution,
+    predict_path_risk_structural_candidate, validate_path_risk_model,
 };
 
 pub const PATH_RISK_RUNTIME_SCHEMA_VERSION: &str = "ten-minute-path-risk-runtime.v1";
@@ -324,7 +325,8 @@ pub fn update_path_risk_future_oos_at(
     ensure!(now_ms > 0, "PathRisk runtime update time is invalid");
     let _lock = RuntimeLock::acquire(&output_dir.join(PATH_RISK_RUNTIME_LOCK_FILE))?;
     let identity = load_path_risk_runtime_identity(output_dir)?;
-    let artifact = load_frozen_artifact(output_dir, &identity)?;
+    let inference = load_frozen_inference(output_dir, &identity)?;
+    let model = inference.model();
     let mut state = load_path_risk_runtime_state(output_dir)?;
     ensure!(
         state.identity_sha256 == identity.identity_sha256,
@@ -333,6 +335,9 @@ pub fn update_path_risk_future_oos_at(
 
     if let Some(anchor) = load_latest_path_risk_anchor(&identity.samples_path, now_ms)?
         && anchor.window_start_ms > identity.frozen_cutoff_ms
+        && identity
+            .oos_start_window_ms
+            .is_none_or(|start| anchor.window_start_ms >= start)
         && !state
             .events
             .iter()
@@ -340,7 +345,7 @@ pub fn update_path_risk_future_oos_at(
     {
         state
             .events
-            .push(initialize_path_risk_runtime_event(anchor, &artifact.model)?);
+            .push(initialize_path_risk_runtime_event(anchor, model)?);
     }
 
     let all_snapshots = load_snapshots(&identity.microstructure_path)?;
@@ -367,14 +372,26 @@ pub fn update_path_risk_future_oos_at(
             })
             .cloned()
             .collect::<Vec<_>>();
-        added_predictions += advance_path_risk_runtime_event(
-            event,
-            now_ms,
-            &relevant,
-            &artifact.model,
-            identity.config.dataset.max_snapshot_age_ms,
-            identity.config.observation_grace_ms,
-        )?;
+        added_predictions += match &inference {
+            FrozenPathRiskInference::Standard(artifact) => advance_path_risk_runtime_event(
+                event,
+                now_ms,
+                &relevant,
+                &artifact.model,
+                identity.config.dataset.max_snapshot_age_ms,
+                identity.config.observation_grace_ms,
+            )?,
+            FrozenPathRiskInference::Structural(candidate) => {
+                advance_path_risk_structural_runtime_event(
+                    event,
+                    now_ms,
+                    &relevant,
+                    candidate,
+                    identity.config.dataset.max_snapshot_age_ms,
+                    identity.config.observation_grace_ms,
+                )?
+            }
+        };
     }
 
     let needs_settlement = state.events.iter().any(|event| {
@@ -665,8 +682,61 @@ pub fn advance_path_risk_runtime_event(
     max_snapshot_age_ms: i64,
     observation_grace_ms: i64,
 ) -> anyhow::Result<usize> {
-    validate_runtime_event(event)?;
     validate_path_risk_model(model)?;
+    advance_path_risk_runtime_event_with(
+        event,
+        now_ms,
+        snapshots,
+        max_snapshot_age_ms,
+        observation_grace_ms,
+        |phase, values| predict_path_distribution(model, phase, values),
+    )
+}
+
+pub fn advance_path_risk_structural_runtime_event(
+    event: &mut PathRiskRuntimeEvent,
+    now_ms: i64,
+    snapshots: &[PathRiskLiveSnapshot],
+    candidate: &PathRiskStructuralCandidateOutput,
+    max_snapshot_age_ms: i64,
+    observation_grace_ms: i64,
+) -> anyhow::Result<usize> {
+    ensure!(
+        candidate.kind == PathRiskVariantKind::Shape
+            && candidate.recipe.kind == PathRiskVariantKind::Shape
+            && candidate.blockers.is_empty()
+            && candidate.model.blockers.is_empty(),
+        "PathRisk structural runtime requires a passed Shape candidate"
+    );
+    validate_path_risk_model(&candidate.model)?;
+    let raw_names = super::PATH_RISK_FEATURE_NAMES
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect::<Vec<_>>();
+    advance_path_risk_runtime_event_with(
+        event,
+        now_ms,
+        snapshots,
+        max_snapshot_age_ms,
+        observation_grace_ms,
+        |phase, values| {
+            predict_path_risk_structural_candidate(candidate, phase, &raw_names, values)
+        },
+    )
+}
+
+fn advance_path_risk_runtime_event_with<F>(
+    event: &mut PathRiskRuntimeEvent,
+    now_ms: i64,
+    snapshots: &[PathRiskLiveSnapshot],
+    max_snapshot_age_ms: i64,
+    observation_grace_ms: i64,
+    mut predict: F,
+) -> anyhow::Result<usize>
+where
+    F: FnMut(PathRiskPhase, &[Option<f64>]) -> anyhow::Result<PathDistributionPrediction>,
+{
+    validate_runtime_event(event)?;
     ensure!(
         max_snapshot_age_ms >= 0 && observation_grace_ms >= 0,
         "PathRisk live tolerances are invalid"
@@ -726,7 +796,7 @@ pub fn advance_path_risk_runtime_event(
             snapshot.price.is_finite() && snapshot.price > 0.0,
             "PathRisk live snapshot price is invalid"
         );
-        let distribution = predict_path_distribution(model, phase, &snapshot.feature_values)?;
+        let distribution = predict(phase, &snapshot.feature_values)?;
         let state = event
             .phases
             .get_mut(&phase)
@@ -921,26 +991,67 @@ fn load_latest_path_risk_anchor(
         .max_by_key(|anchor| anchor.window_start_ms))
 }
 
-fn load_frozen_artifact(
+enum FrozenPathRiskInference {
+    Standard(PathRiskTrainingOutput),
+    Structural(PathRiskStructuralCandidateOutput),
+}
+
+impl FrozenPathRiskInference {
+    fn model(&self) -> &FrozenPathRiskModel {
+        match self {
+            Self::Standard(artifact) => &artifact.model,
+            Self::Structural(candidate) => &candidate.model,
+        }
+    }
+}
+
+fn load_frozen_inference(
     output_dir: &Path,
     identity: &PathRiskRuntimeIdentity,
-) -> anyhow::Result<PathRiskTrainingOutput> {
-    let path = output_dir.join(PATH_RISK_FROZEN_ARTIFACT_FILE);
+) -> anyhow::Result<FrozenPathRiskInference> {
+    let structural = identity.structural_candidate_id.is_some();
+    let path = output_dir.join(if structural {
+        PATH_RISK_STRUCTURAL_FROZEN_ARTIFACT_FILE
+    } else {
+        PATH_RISK_FROZEN_ARTIFACT_FILE
+    });
     let bytes = fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
     ensure!(
         sha256(&bytes) == identity.artifact_sha256,
         "PathRisk frozen artifact hash mismatch"
     );
-    let artifact: PathRiskTrainingOutput = serde_json::from_slice(&bytes)
-        .with_context(|| format!("invalid PathRisk frozen artifact {}", path.display()))?;
-    ensure!(
-        artifact.artifact_id == identity.artifact_id
-            && artifact.model.model_version == identity.model_version
-            && artifact.model.training_cutoff_ms == identity.frozen_cutoff_ms,
-        "PathRisk frozen artifact identity mismatch"
-    );
-    validate_path_risk_model(&artifact.model)?;
-    Ok(artifact)
+    if structural {
+        let candidate: PathRiskStructuralCandidateOutput = serde_json::from_slice(&bytes)
+            .with_context(|| format!("invalid PathRisk structural artifact {}", path.display()))?;
+        ensure!(
+            identity.structural_candidate_id.as_deref() == Some(candidate.candidate_id.as_str())
+                && identity.structural_kind == Some(candidate.kind)
+                && identity.structural_recipe.as_ref() == Some(&candidate.recipe)
+                && candidate.candidate_id == identity.artifact_id
+                && candidate.model.model_version == identity.model_version
+                && candidate.model.training_cutoff_ms == identity.frozen_cutoff_ms,
+            "PathRisk structural frozen artifact identity mismatch"
+        );
+        ensure!(
+            candidate.kind == PathRiskVariantKind::Shape
+                && candidate.blockers.is_empty()
+                && candidate.model.blockers.is_empty(),
+            "PathRisk structural frozen artifact is not an accepted Shape candidate"
+        );
+        validate_path_risk_model(&candidate.model)?;
+        Ok(FrozenPathRiskInference::Structural(candidate))
+    } else {
+        let artifact: PathRiskTrainingOutput = serde_json::from_slice(&bytes)
+            .with_context(|| format!("invalid PathRisk frozen artifact {}", path.display()))?;
+        ensure!(
+            artifact.artifact_id == identity.artifact_id
+                && artifact.model.model_version == identity.model_version
+                && artifact.model.training_cutoff_ms == identity.frozen_cutoff_ms,
+            "PathRisk frozen artifact identity mismatch"
+        );
+        validate_path_risk_model(&artifact.model)?;
+        Ok(FrozenPathRiskInference::Standard(artifact))
+    }
 }
 
 fn append_prediction_rows(
