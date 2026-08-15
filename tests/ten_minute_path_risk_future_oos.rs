@@ -1,10 +1,118 @@
+use std::{
+    fs,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
 use trading_system::research::ten_minute_path_risk::{
     FrozenPathRiskModel, LinearPathHead, PathQuantileModel, PathRiskDatasetRow,
-    PathRiskFirstSideModel, PathRiskLiveAnchor, PathRiskLiveLifecycle, PathRiskLiveSnapshot,
-    PathRiskModelState, PathRiskPathPoint, PathRiskPhase, PathRiskPhaseModel, PathTouchCurveModel,
+    PathRiskFeatureRecipe, PathRiskFirstSideModel, PathRiskLiveAnchor, PathRiskLiveLifecycle,
+    PathRiskLiveSnapshot, PathRiskModelState, PathRiskPathPoint, PathRiskPhase, PathRiskPhaseModel,
+    PathRiskStructuralCandidateOutput, PathRiskVariantKind, PathTouchCurveModel,
     advance_path_risk_runtime_event, initialize_path_risk_runtime_event,
+    initialize_path_risk_structural_future_oos_at, load_path_risk_runtime_identity,
     settle_path_risk_runtime_event,
 };
+
+static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
+
+#[test]
+fn structural_candidate_initialization_freezes_only_passed_shape_at_next_window() {
+    let root = temp_root();
+    fs::create_dir_all(&root).unwrap();
+    let candidate_path = root.join("candidate.json");
+    let samples = root.join("samples.csv");
+    let markouts = root.join("markouts.csv");
+    let microstructure = root.join("microstructure.csv");
+    let output = root.join("runtime");
+    let candidate = structural_candidate(PathRiskVariantKind::Shape);
+    fs::write(
+        &candidate_path,
+        serde_json::to_vec_pretty(&candidate).unwrap(),
+    )
+    .unwrap();
+    for path in [&samples, &markouts, &microstructure] {
+        fs::write(path, "schema_version\n").unwrap();
+    }
+
+    initialize_path_risk_structural_future_oos_at(
+        &output,
+        &candidate_path,
+        &samples,
+        &markouts,
+        &microstructure,
+        &Default::default(),
+        2_000_000_000_000,
+    )
+    .unwrap();
+    let identity = load_path_risk_runtime_identity(&output).unwrap();
+
+    assert_eq!(
+        identity.structural_candidate_id.as_deref(),
+        Some(candidate.candidate_id.as_str())
+    );
+    assert_eq!(identity.structural_kind, Some(PathRiskVariantKind::Shape));
+    assert_eq!(identity.oos_start_window_ms, Some(2_000_000_400_000));
+    assert!(!identity.actionable);
+    assert!(
+        initialize_path_risk_structural_future_oos_at(
+            &output,
+            &candidate_path,
+            &samples,
+            &markouts,
+            &microstructure,
+            &Default::default(),
+            2_000_000_000_000,
+        )
+        .is_err()
+    );
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn structural_candidate_initialization_rejects_non_shape_or_blocked_candidates() {
+    let root = temp_root();
+    fs::create_dir_all(&root).unwrap();
+    let samples = root.join("samples.csv");
+    let markouts = root.join("markouts.csv");
+    let microstructure = root.join("microstructure.csv");
+    for path in [&samples, &markouts, &microstructure] {
+        fs::write(path, "schema_version\n").unwrap();
+    }
+    for (index, mut candidate) in [
+        structural_candidate(PathRiskVariantKind::Stable),
+        structural_candidate(PathRiskVariantKind::Pooled),
+        structural_candidate(PathRiskVariantKind::Shape),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if candidate.kind == PathRiskVariantKind::Shape {
+            candidate.blockers.push("rejected".into());
+            candidate.model.blockers.push("rejected".into());
+            candidate.model.state = PathRiskModelState::ResearchRejected;
+        }
+        let candidate_path = root.join(format!("candidate-{index}.json"));
+        fs::write(
+            &candidate_path,
+            serde_json::to_vec_pretty(&candidate).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            initialize_path_risk_structural_future_oos_at(
+                &root.join(format!("runtime-{index}")),
+                &candidate_path,
+                &samples,
+                &markouts,
+                &microstructure,
+                &Default::default(),
+                2_000_000_000_000,
+            )
+            .is_err()
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
 
 #[test]
 fn prediction_and_settlement_are_restart_idempotent() {
@@ -206,4 +314,64 @@ fn constant_head(intercept: f64) -> LinearPathHead {
         intercept,
         coefficients: vec![0.0; 4],
     }
+}
+
+fn structural_candidate(kind: PathRiskVariantKind) -> PathRiskStructuralCandidateOutput {
+    let recipe = PathRiskFeatureRecipe::for_kind(kind);
+    let mut model = frozen_model();
+    model.model_version = format!("path-{kind:?}-test.v1");
+    model.blockers.clear();
+    for phase in &mut model.phase_models {
+        let feature_count = recipe.transformed_feature_names.len();
+        phase.feature_names = recipe.transformed_feature_names.clone();
+        phase.feature_means = vec![0.0; feature_count];
+        phase.feature_scales = vec![1.0; feature_count];
+        for head in [
+            &mut phase.upper_excursion.p50,
+            &mut phase.upper_excursion.p80,
+            &mut phase.upper_excursion.p95,
+            &mut phase.lower_excursion.p50,
+            &mut phase.lower_excursion.p80,
+            &mut phase.lower_excursion.p95,
+            &mut phase.upper_time.p50,
+            &mut phase.upper_time.p80,
+            &mut phase.upper_time.p95,
+            &mut phase.lower_time.p50,
+            &mut phase.lower_time.p80,
+            &mut phase.lower_time.p95,
+            &mut phase.first_side.upper,
+            &mut phase.first_side.lower,
+            &mut phase.first_side.neither,
+        ] {
+            head.coefficients = vec![0.0; feature_count * 2];
+        }
+        for head in phase
+            .upper_touch
+            .logit_heads
+            .iter_mut()
+            .chain(&mut phase.lower_touch.logit_heads)
+        {
+            head.coefficients = vec![0.0; feature_count * 2];
+        }
+    }
+    PathRiskStructuralCandidateOutput {
+        candidate_id: format!("sha256:{kind:?}"),
+        kind,
+        recipe,
+        l2: 0.1,
+        source_identity_sha256: model.source_identity_sha256.clone(),
+        training_cutoff_ms: model.training_cutoff_ms,
+        model,
+        fold_reports: Vec::new(),
+        blockers: Vec::new(),
+        actionable: false,
+    }
+}
+
+fn temp_root() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "path-shape-oos-{}-{}",
+        std::process::id(),
+        NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+    ))
 }

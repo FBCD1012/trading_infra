@@ -623,6 +623,28 @@ pub fn persist_path_risk_structural_sweep_atomic(
     result
 }
 
+pub fn load_path_risk_structural_candidate(
+    path: &Path,
+) -> anyhow::Result<PathRiskStructuralCandidateOutput> {
+    let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    let candidate = serde_json::from_slice::<PathRiskStructuralCandidateOutput>(&bytes)
+        .with_context(|| format!("invalid PathRisk structural candidate {}", path.display()))?;
+    ensure!(
+        candidate.recipe.kind == candidate.kind
+            && candidate.recipe.transformed_feature_names
+                == candidate.kind.transformed_feature_names(),
+        "PathRisk structural candidate recipe mismatch"
+    );
+    ensure!(
+        candidate.source_identity_sha256 == candidate.model.source_identity_sha256
+            && candidate.training_cutoff_ms == candidate.model.training_cutoff_ms
+            && !candidate.actionable,
+        "PathRisk structural candidate identity mismatch"
+    );
+    super::validate_path_risk_model(&candidate.model)?;
+    Ok(candidate)
+}
+
 pub fn predict_path_risk_structural_candidate(
     candidate: &PathRiskStructuralCandidateOutput,
     phase: PathRiskPhase,

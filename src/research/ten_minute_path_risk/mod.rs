@@ -23,9 +23,9 @@ pub use future_oos::{
     PathRiskRuntimeIdentity, PathRiskRuntimePhaseState, PathRiskRuntimePrediction,
     PathRiskRuntimeSettlement, PathRiskRuntimeState, advance_path_risk_runtime_event,
     build_path_risk_oos_report, initialize_path_risk_future_oos,
-    initialize_path_risk_runtime_event, load_path_risk_oos_report, load_path_risk_runtime_identity,
-    load_path_risk_runtime_state, settle_path_risk_runtime_event, update_path_risk_future_oos,
-    update_path_risk_future_oos_at,
+    initialize_path_risk_runtime_event, initialize_path_risk_structural_future_oos_at,
+    load_path_risk_oos_report, load_path_risk_runtime_identity, load_path_risk_runtime_state,
+    settle_path_risk_runtime_event, update_path_risk_future_oos, update_path_risk_future_oos_at,
 };
 pub use l2_sweep::{
     PATH_RISK_L2_SWEEP_SCHEMA_VERSION, PathRiskL2Candidate, PathRiskL2PairwiseDifference,
@@ -51,10 +51,11 @@ pub use structural_sweep::{
     PATH_RISK_STRUCTURAL_SWEEP_SCHEMA_VERSION, PathRiskFeatureRecipe,
     PathRiskStructuralCandidateOutput, PathRiskStructuralFold, PathRiskStructuralFoldReport,
     PathRiskStructuralPhaseReport, PathRiskStructuralSweepOutput, PathRiskStructuralTrainingConfig,
-    PathRiskVariantKind, path_risk_structural_selection_blockers,
-    persist_path_risk_structural_sweep_atomic, plan_path_risk_structural_folds,
-    predict_path_risk_structural_candidate, train_path_risk_structural_candidate,
-    train_path_risk_structural_sweep, transform_path_risk_features,
+    PathRiskVariantKind, load_path_risk_structural_candidate,
+    path_risk_structural_selection_blockers, persist_path_risk_structural_sweep_atomic,
+    plan_path_risk_structural_folds, predict_path_risk_structural_candidate,
+    train_path_risk_structural_candidate, train_path_risk_structural_sweep,
+    transform_path_risk_features,
 };
 pub use training::{
     PATH_RISK_TRAINING_REPORT_SCHEMA_VERSION, PathRiskCoverage, PathRiskPhaseTrainingReport,

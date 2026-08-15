@@ -13,8 +13,9 @@ use sha2::{Digest, Sha256};
 use super::dataset::{csv_field, csv_indexes, load_snapshots, parse_timestamp_ms, split_csv_line};
 use super::{
     FrozenPathRiskModel, PathDistributionPrediction, PathRiskDatasetConfig, PathRiskDatasetRow,
-    PathRiskPhase, PathRiskTrainingOutput, build_path_risk_dataset, load_path_risk_artifact,
-    predict_path_distribution, validate_path_risk_model,
+    PathRiskFeatureRecipe, PathRiskModelState, PathRiskPhase, PathRiskTrainingOutput,
+    PathRiskVariantKind, build_path_risk_dataset, load_path_risk_artifact,
+    load_path_risk_structural_candidate, predict_path_distribution, validate_path_risk_model,
 };
 
 pub const PATH_RISK_RUNTIME_SCHEMA_VERSION: &str = "ten-minute-path-risk-runtime.v1";
@@ -24,6 +25,7 @@ pub const PATH_RISK_PREDICTIONS_FILE: &str = "path_risk_predictions_v1.csv";
 pub const PATH_RISK_SETTLEMENTS_FILE: &str = "path_risk_settlements_v1.csv";
 pub const PATH_RISK_OOS_REPORT_FILE: &str = "path_risk_oos_report_v1.json";
 pub const PATH_RISK_RUNTIME_LOCK_FILE: &str = "path_risk_runtime_v1.lock";
+pub const PATH_RISK_STRUCTURAL_FROZEN_ARTIFACT_FILE: &str = "path_risk_structural_frozen_v1.json";
 const PATH_RISK_FROZEN_ARTIFACT_FILE: &str = "path_risk_frozen_v1.json";
 const TEN_MINUTE_SAMPLE_SCHEMA: &str = "ten_minute_pricing_sample.v4";
 const PREDICTION_HEADER: &str = "window_id,phase,scheduled_observation_ms,predicted_at_ms,snapshot_time_ms,snapshot_age_ms,observation_id,observation_price,distribution_json,actionable";
@@ -57,6 +59,14 @@ pub struct PathRiskRuntimeIdentity {
     pub microstructure_path: PathBuf,
     pub config: PathRiskFutureConfig,
     pub created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structural_candidate_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structural_kind: Option<PathRiskVariantKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structural_recipe: Option<PathRiskFeatureRecipe>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oos_start_window_ms: Option<i64>,
     pub actionable: bool,
 }
 
@@ -144,6 +154,10 @@ pub fn initialize_path_risk_future_oos(
         microstructure_path: microstructure_path.to_path_buf(),
         config: config.clone(),
         created_at_ms: Utc::now().timestamp_millis(),
+        structural_candidate_id: None,
+        structural_kind: None,
+        structural_recipe: None,
+        oos_start_window_ms: None,
         actionable: false,
     };
     identity.identity_sha256 = identity_hash(&identity)?;
@@ -171,6 +185,114 @@ pub fn initialize_path_risk_future_oos(
         schema_version: PATH_RISK_RUNTIME_SCHEMA_VERSION.into(),
         identity_sha256: identity.identity_sha256.clone(),
         updated_at_ms: identity.created_at_ms,
+        events: Vec::new(),
+        actionable: false,
+    };
+    let report = build_path_risk_oos_report(&state);
+    write_json_atomic(
+        &output_dir.join(PATH_RISK_RUNTIME_STATE_FILE),
+        &state,
+        false,
+    )?;
+    write_json_atomic(&output_dir.join(PATH_RISK_OOS_REPORT_FILE), &report, false)?;
+    Ok(PathRiskFutureUpdateResult {
+        state,
+        report,
+        added_predictions: 0,
+        added_settlements: 0,
+    })
+}
+
+pub fn initialize_path_risk_structural_future_oos_at(
+    output_dir: &Path,
+    candidate_path: &Path,
+    samples_path: &Path,
+    markouts_path: &Path,
+    microstructure_path: &Path,
+    config: &PathRiskFutureConfig,
+    now_ms: i64,
+) -> anyhow::Result<PathRiskFutureUpdateResult> {
+    ensure!(now_ms > 0, "Path-Shape OOS initialization time is invalid");
+    ensure!(candidate_path.is_file(), "Path-Shape candidate is missing");
+    ensure!(
+        samples_path.is_file(),
+        "PathRisk live sample source is missing"
+    );
+    ensure!(
+        markouts_path.is_file(),
+        "PathRisk markout source is missing"
+    );
+    ensure!(
+        microstructure_path.is_file(),
+        "PathRisk microstructure source is missing"
+    );
+    ensure!(
+        config.observation_grace_ms >= 0,
+        "PathRisk observation grace is invalid"
+    );
+    let candidate = load_path_risk_structural_candidate(candidate_path)?;
+    ensure!(
+        candidate.kind == PathRiskVariantKind::Shape
+            && candidate.recipe.kind == PathRiskVariantKind::Shape,
+        "Path-Shape OOS requires a Shape candidate"
+    );
+    ensure!(
+        candidate.blockers.is_empty()
+            && candidate.model.blockers.is_empty()
+            && candidate.model.state == PathRiskModelState::CollectingOos
+            && !candidate.actionable
+            && !candidate.model.actionable,
+        "Path-Shape candidate has not passed historical validation"
+    );
+    let artifact_bytes = fs::read(candidate_path)?;
+    let oos_start_window_ms = now_ms
+        .div_euclid(600_000)
+        .checked_add(1)
+        .and_then(|window| window.checked_mul(600_000))
+        .context("Path-Shape OOS start boundary overflow")?;
+    let mut identity = PathRiskRuntimeIdentity {
+        schema_version: PATH_RISK_RUNTIME_SCHEMA_VERSION.into(),
+        identity_sha256: String::new(),
+        artifact_sha256: sha256(&artifact_bytes),
+        artifact_id: candidate.candidate_id.clone(),
+        model_version: candidate.model.model_version.clone(),
+        frozen_cutoff_ms: candidate.model.training_cutoff_ms,
+        samples_path: samples_path.to_path_buf(),
+        markouts_path: markouts_path.to_path_buf(),
+        microstructure_path: microstructure_path.to_path_buf(),
+        config: config.clone(),
+        created_at_ms: now_ms,
+        structural_candidate_id: Some(candidate.candidate_id),
+        structural_kind: Some(candidate.kind),
+        structural_recipe: Some(candidate.recipe),
+        oos_start_window_ms: Some(oos_start_window_ms),
+        actionable: false,
+    };
+    identity.identity_sha256 = identity_hash(&identity)?;
+    ensure!(
+        !output_dir.join(PATH_RISK_IDENTITY_FILE).exists(),
+        "PathRisk future OOS is already initialized"
+    );
+    fs::create_dir_all(output_dir)
+        .with_context(|| format!("failed to create {}", output_dir.display()))?;
+    write_bytes_atomic(
+        &output_dir.join(PATH_RISK_STRUCTURAL_FROZEN_ARTIFACT_FILE),
+        &artifact_bytes,
+        false,
+    )?;
+    write_json_atomic(&output_dir.join(PATH_RISK_IDENTITY_FILE), &identity, false)?;
+    initialize_csv(
+        &output_dir.join(PATH_RISK_PREDICTIONS_FILE),
+        PREDICTION_HEADER,
+    )?;
+    initialize_csv(
+        &output_dir.join(PATH_RISK_SETTLEMENTS_FILE),
+        SETTLEMENT_HEADER,
+    )?;
+    let state = PathRiskRuntimeState {
+        schema_version: PATH_RISK_RUNTIME_SCHEMA_VERSION.into(),
+        identity_sha256: identity.identity_sha256.clone(),
+        updated_at_ms: now_ms,
         events: Vec::new(),
         actionable: false,
     };
