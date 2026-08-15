@@ -937,6 +937,67 @@ fn dispatch_ten_minute_path_risk(command: TenMinutePathRiskCommand) -> anyhow::R
             print_path_risk_structural_sweep(&output);
             println!("训练目录 {}", output_dir.display());
         }
+        TenMinutePathRiskCommand::CalibrateShape {
+            markouts,
+            microstructure,
+            output_dir,
+            min_training_windows,
+            requested_folds,
+            outer_embargo_windows,
+            calibration_fraction,
+            min_calibration_windows,
+            calibration_embargo_windows,
+            optimization_iterations,
+            l2,
+            min_aggregate_improvement,
+            max_coverage_error,
+            max_raw_regression,
+            max_path_gap_ms,
+            max_snapshot_age_ms,
+        } => {
+            anyhow::ensure!(markouts.is_file(), "PathRisk markout source is missing");
+            anyhow::ensure!(
+                microstructure.is_file(),
+                "PathRisk microstructure source is missing"
+            );
+            anyhow::ensure!(
+                output_dir != markouts && output_dir != microstructure,
+                "Path-Shape calibration output directory must differ from every input path"
+            );
+            let dataset = ten_minute_path_risk::build_path_risk_dataset(
+                &markouts,
+                &microstructure,
+                &ten_minute_path_risk::PathRiskDatasetConfig {
+                    max_path_gap_ms,
+                    max_snapshot_age_ms,
+                    ..ten_minute_path_risk::PathRiskDatasetConfig::default()
+                },
+            )?;
+            let output = ten_minute_path_risk::train_path_shape_calibration(
+                &dataset,
+                &ten_minute_path_risk::PathShapeCalibrationConfig {
+                    min_training_windows,
+                    requested_folds,
+                    outer_embargo_windows,
+                    calibration_fraction,
+                    min_calibration_windows,
+                    calibration_embargo_windows,
+                    optimization_iterations,
+                    l2,
+                    min_aggregate_improvement,
+                    max_coverage_error,
+                    max_raw_regression,
+                    ..ten_minute_path_risk::PathShapeCalibrationConfig::default()
+                },
+            )?;
+            ten_minute_path_risk::persist_path_shape_calibration_atomic(
+                &output_dir,
+                &dataset.manifest,
+                &output,
+            )?;
+            print_path_shape_calibration(&output);
+            println!("训练目录 {}", output_dir.display());
+        }
         TenMinutePathRiskCommand::Status { artifact } => {
             let output = ten_minute_path_risk::load_path_risk_artifact(&artifact)?;
             print_path_risk_training_status(&output);
@@ -1110,6 +1171,87 @@ fn print_path_risk_structural_sweep(output: &ten_minute_path_risk::PathRiskStruc
                 mean(|report| report.coverage_error) * 100.0,
             );
         }
+    }
+}
+
+fn print_path_shape_calibration(output: &ten_minute_path_risk::PathShapeCalibrationOutput) {
+    println!("[Path-Shape 校准] 固定十分钟剩余路径 · RESEARCH ONLY · NO TRADE · actionable=false");
+    let folds = output.fold_reports.len() as f64;
+    let raw = output
+        .fold_reports
+        .iter()
+        .map(|fold| fold.raw_aggregate_pinball_loss)
+        .sum::<f64>()
+        / folds;
+    let calibrated = output
+        .fold_reports
+        .iter()
+        .map(|fold| fold.calibrated_aggregate_pinball_loss)
+        .sum::<f64>()
+        / folds;
+    let baseline = output
+        .fold_reports
+        .iter()
+        .map(|fold| fold.aggregate_baseline_pinball_loss)
+        .sum::<f64>()
+        / folds;
+    let versus_baseline = relative_loss_improvement(calibrated, baseline);
+    let versus_raw = relative_loss_improvement(calibrated, raw);
+    println!(
+        "整体 · 原始={raw:.6} · 校准={calibrated:.6} · 基线={baseline:.6} · 对基线={versus_baseline:+.3}% · 对原始={versus_raw:+.3}%"
+    );
+    for phase in ten_minute_path_risk::PathRiskPhase::ALL {
+        let reports = output
+            .fold_reports
+            .iter()
+            .flat_map(|fold| &fold.phase_reports)
+            .filter(|report| report.phase == phase)
+            .collect::<Vec<_>>();
+        let count = reports.len() as f64;
+        let mean = |value: fn(&ten_minute_path_risk::PathShapeCalibrationPhaseReport) -> f64| {
+            reports.iter().map(|report| value(report)).sum::<f64>() / count
+        };
+        let maximum_coverage_error = reports
+            .iter()
+            .map(|report| report.calibrated_coverage_error)
+            .fold(0.0_f64, f64::max);
+        let phase_label = match phase {
+            ten_minute_path_risk::PathRiskPhase::Seconds120 => "120秒",
+            ten_minute_path_risk::PathRiskPhase::Seconds180 => "180秒",
+        };
+        println!(
+            "{phase_label} · 原始={:.6} · 校准={:.6} · 基线={:.6} · 覆盖={:.1}%/{:.1}%/{:.1}% · 最大覆盖误差={:.2}%",
+            mean(|report| report.raw_pinball_loss),
+            mean(|report| report.calibrated_pinball_loss),
+            mean(|report| report.baseline_pinball_loss),
+            mean(|report| report.calibrated_p50_coverage) * 100.0,
+            mean(|report| report.calibrated_p80_coverage) * 100.0,
+            mean(|report| report.calibrated_p95_coverage) * 100.0,
+            maximum_coverage_error * 100.0,
+        );
+    }
+    let improving_folds = output
+        .fold_reports
+        .iter()
+        .filter(|fold| fold.improves_over_baseline)
+        .count();
+    println!(
+        "状态={:?} · 改善折叠={improving_folds}/{} · 阻断={}",
+        output.state,
+        output.fold_reports.len(),
+        if output.blockers.is_empty() {
+            "none".to_string()
+        } else {
+            output.blockers.join(",")
+        }
+    );
+}
+
+fn relative_loss_improvement(loss: f64, baseline: f64) -> f64 {
+    if baseline > 0.0 {
+        (baseline - loss) / baseline * 100.0
+    } else {
+        0.0
     }
 }
 

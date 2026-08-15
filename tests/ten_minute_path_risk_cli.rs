@@ -206,6 +206,52 @@ fn standalone_structural_sweep_trains_three_compact_pure_path_candidates() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn standalone_shape_calibration_reports_compact_direction_neutral_metrics() {
+    let root = temp_root();
+    fs::create_dir_all(&root).unwrap();
+    let (markouts, microstructure) = write_sweep_fixture(&root, 50);
+    let output_dir = root.join("shape-calibration");
+
+    let output = command()
+        .args([
+            "ten-minute-path-risk",
+            "calibrate-shape",
+            "--markouts",
+            path(&markouts),
+            "--microstructure",
+            path(&microstructure),
+            "--output-dir",
+            path(&output_dir),
+            "--min-training-windows",
+            "24",
+            "--min-calibration-windows",
+            "4",
+            "--optimization-iterations",
+            "20",
+        ])
+        .output()
+        .expect("run Path-Shape calibration");
+    let text = combined(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("Path-Shape 校准"), "{text}");
+    assert!(text.contains("原始="), "{text}");
+    assert!(text.contains("校准="), "{text}");
+    assert!(text.contains("120秒"), "{text}");
+    assert!(text.contains("180秒"), "{text}");
+    assert!(text.contains("覆盖="), "{text}");
+    assert!(text.contains("RESEARCH ONLY"), "{text}");
+    assert!(text.contains("NO TRADE"), "{text}");
+    for forbidden in ["P(UP)", "P(DOWN)", "多数", "实际=", "买入", "卖出"] {
+        assert!(!text.contains(forbidden), "unexpected {forbidden}: {text}");
+    }
+    assert!(output_dir.join("path_shape_calibrated_v1.json").is_file());
+    assert!(output_dir.join("dataset_manifest_v1.json").is_file());
+    assert!(output_dir.join("calibration_report_v1.json").is_file());
+
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn write_sweep_fixture(root: &Path, windows: usize) -> (PathBuf, PathBuf) {
     let markouts = root.join("sweep_markouts.csv");
     let microstructure = root.join("sweep_microstructure.csv");

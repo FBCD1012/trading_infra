@@ -957,6 +957,38 @@ fn parses_ten_minute_path_risk_structural_sweep() {
 }
 
 #[test]
+fn parses_ten_minute_path_shape_calibration() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-path-risk",
+        "calibrate-shape",
+        "--output-dir",
+        "artifacts/path-shape-calibration",
+    ])
+    .expect("parse Path-Shape calibration");
+
+    assert!(matches!(cli.command, Command::TenMinutePathRisk {
+        command: TenMinutePathRiskCommand::CalibrateShape {
+            output_dir,
+            min_training_windows: 220,
+            requested_folds: 3,
+            calibration_fraction,
+            min_calibration_windows: 40,
+            l2,
+            min_aggregate_improvement,
+            max_coverage_error,
+            max_raw_regression,
+            ..
+        }
+    } if output_dir == PathBuf::from("artifacts/path-shape-calibration")
+        && calibration_fraction == 0.20
+        && l2 == 0.1
+        && min_aggregate_improvement == 0.01
+        && max_coverage_error == 0.08
+        && max_raw_regression == 0.005));
+}
+
+#[test]
 fn ten_minute_m0_train_accepts_reproducible_artifact_overrides() {
     let cli = Cli::try_parse_from([
         "trading_system",
