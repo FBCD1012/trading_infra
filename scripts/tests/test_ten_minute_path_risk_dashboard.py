@@ -43,7 +43,7 @@ class PathRiskDashboardTest(unittest.TestCase):
         self.assertIn("[路径预测 120秒]", text)
         self.assertIn("[路径预测 180秒]", text)
         self.assertIn("[路径结果结算]", text)
-        self.assertIn("120秒 实际上/下=8.00/5.00bps", text)
+        self.assertIn("120秒=HIT | 实际上/下=8.00/5.00bps", text)
         self.assertIn("覆盖=P80内/P80内", text)
         self.assertEqual(text.count("[路径结果结算]"), 1)
         self.assertNotIn("P(UP)", text)
@@ -70,8 +70,28 @@ class PathRiskDashboardTest(unittest.TestCase):
 
         text = "\n".join(line for _, line in dashboard.lifecycle_events(state))
         self.assertIn("[路径结果结算]", text)
-        self.assertIn("120秒 实际上/下=8.00/5.00bps", text)
+        self.assertIn("120秒=HIT | 实际上/下=8.00/5.00bps", text)
         self.assertIn("180秒=不可评估(snapshot_not_high_quality)", text)
+
+    def test_p80_path_envelope_marks_any_side_break_as_miss(self):
+        missed = phase(120, settled=True)
+        missed["settlement"]["max_up_bps"] = 9.0
+        state = {
+            "events": [{
+                "window_id": "missed",
+                "window_start_ms": 2_000_000_000_000,
+                "target_settlement_ms": 2_000_000_600_000,
+                "phases": {
+                    "seconds120": missed,
+                    "seconds180": phase(180, settled=True),
+                },
+            }]
+        }
+
+        text = "\n".join(line for _, line in dashboard.lifecycle_events(state))
+        self.assertIn("120秒=MISS | 实际上/下=9.00/5.00bps", text)
+        self.assertIn("覆盖=P95内/P80内", text)
+        self.assertIn("180秒=HIT", text)
 
     def test_cursor_filters_events_after_restart(self):
         state = {
