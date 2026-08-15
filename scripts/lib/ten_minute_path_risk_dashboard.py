@@ -48,49 +48,77 @@ def _prediction_line(label: str, phase: dict) -> str:
     )
 
 
-def _settlement_line(label: str, settlement: dict) -> str:
-    return (
-        f"[路径结算 {label}] 最大上行={float(settlement.get('max_up_bps', 0.0)):.2f}bps"
-        f"@{int(settlement.get('max_up_offset_ms', 0)) / 1000.0:.0f}s | "
-        f"最大下行={float(settlement.get('max_down_bps', 0.0)):.2f}bps"
-        f"@{int(settlement.get('max_down_offset_ms', 0)) / 1000.0:.0f}s"
-    )
+def _coverage_bucket(actual, quantiles: dict) -> str:
+    actual = float(actual)
+    for name in ("p50", "p80", "p95"):
+        if actual <= float(quantiles.get(name, 0.0)):
+            return f"{name.upper()}内"
+    return "P95外"
+
+
+def _combined_settlement_line(event: dict) -> str:
+    parts = []
+    phases = event.get("phases") or {}
+    for phase_key, label in PHASES:
+        phase = phases.get(phase_key) or {}
+        settlement = phase.get("settlement") or {}
+        if not settlement:
+            parts.append(f"{label}=不可评估({phase.get('reason') or 'unknown'})")
+            continue
+        distribution = (phase.get("prediction") or {}).get("distribution") or {}
+        max_up = float(settlement.get("max_up_bps", 0.0))
+        max_down = float(settlement.get("max_down_bps", 0.0))
+        upper_bucket = _coverage_bucket(max_up, distribution.get("upper_excursion") or {})
+        lower_bucket = _coverage_bucket(max_down, distribution.get("lower_excursion") or {})
+        parts.append(
+            f"{label} 实际上/下={max_up:.2f}/{max_down:.2f}bps | "
+            f"覆盖={upper_bucket}/{lower_bucket}"
+        )
+    return "[路径结果结算] " + " || ".join(parts)
+
+
+def _event_is_terminal(event: dict) -> bool:
+    phases = event.get("phases") or {}
+    for phase_key, _ in PHASES:
+        phase = phases.get(phase_key) or {}
+        if not phase.get("settlement") and phase.get("lifecycle") != "not_evaluable":
+            return False
+    return True
 
 
 def lifecycle_events(state: dict) -> list[tuple[str, str]]:
     events = state.get("events") if isinstance(state, dict) else None
     if not events:
         return []
-    event = max(events, key=lambda value: int(value.get("window_start_ms", 0)))
-    window_id = str(event.get("window_id", "--"))
-    window_start = int(event.get("window_start_ms", 0) or 0)
-    target = int(event.get("target_settlement_ms", 0) or 0)
-    records = [
-        (
-            f"window:{window_id}:{window_start}",
-            f"[窗口开始] {format_local_time(window_start)}→{format_local_time(target)} | "
-            f"路径预测=+120秒、+180秒 | 固定结算={format_local_time(target)}",
-        )
-    ]
-    phases = event.get("phases") or {}
-    for phase_key, label in PHASES:
-        phase = phases.get(phase_key) or {}
-        prediction = phase.get("prediction") or {}
-        if prediction:
-            predicted_at = int(prediction.get("predicted_at_ms", 0) or 0)
-            records.append(
-                (
-                    f"prediction:{window_id}:{phase_key}:{predicted_at}",
-                    _prediction_line(label, phase),
-                )
+    records = []
+    for event in sorted(events, key=lambda value: int(value.get("window_start_ms", 0))):
+        window_id = str(event.get("window_id", "--"))
+        window_start = int(event.get("window_start_ms", 0) or 0)
+        target = int(event.get("target_settlement_ms", 0) or 0)
+        records.append(
+            (
+                f"window:{window_id}:{window_start}",
+                f"[窗口开始] {format_local_time(window_start)}→{format_local_time(target)} | "
+                f"路径预测=+120秒、+180秒 | 固定结算={format_local_time(target)}",
             )
-        settlement = phase.get("settlement") or {}
-        if settlement:
-            settled_at = int(settlement.get("settled_at_ms", target) or target)
+        )
+        phases = event.get("phases") or {}
+        for phase_key, label in PHASES:
+            phase = phases.get(phase_key) or {}
+            prediction = phase.get("prediction") or {}
+            if prediction:
+                predicted_at = int(prediction.get("predicted_at_ms", 0) or 0)
+                records.append(
+                    (
+                        f"prediction:{window_id}:{phase_key}:{predicted_at}",
+                        _prediction_line(label, phase),
+                    )
+                )
+        if _event_is_terminal(event):
             records.append(
                 (
-                    f"settlement:{window_id}:{phase_key}:{settled_at}",
-                    _settlement_line(label, settlement),
+                    f"settlement:{window_id}",
+                    _combined_settlement_line(event),
                 )
             )
     return records

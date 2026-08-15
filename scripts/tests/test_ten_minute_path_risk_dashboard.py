@@ -12,16 +12,24 @@ SPEC.loader.exec_module(dashboard)
 
 
 class PathRiskDashboardTest(unittest.TestCase):
-    def test_emits_only_separate_lifecycle_events_for_latest_window(self):
+    def test_emits_combined_settlement_after_a_newer_window_exists(self):
         state = {
             "events": [
-                {"window_id": "old", "window_start_ms": 100, "target_settlement_ms": 700, "phases": {}},
+                {
+                    "window_id": "old",
+                    "window_start_ms": 1_999_999_400_000,
+                    "target_settlement_ms": 2_000_000_000_000,
+                    "phases": {
+                        "seconds120": phase(120, settled=True),
+                        "seconds180": phase(180, settled=True),
+                    },
+                },
                 {
                     "window_id": "current",
                     "window_start_ms": 2_000_000_000_000,
                     "target_settlement_ms": 2_000_000_600_000,
                     "phases": {
-                        "seconds120": phase(120, settled=True),
+                        "seconds120": phase(120, settled=False),
                         "seconds180": phase(180, settled=False),
                     },
                 },
@@ -30,12 +38,14 @@ class PathRiskDashboardTest(unittest.TestCase):
 
         records = dashboard.lifecycle_events(state)
         text = "\n".join(line for _, line in records)
-        self.assertEqual(len(records), 4)
-        self.assertIn("[窗口开始]", text)
+        self.assertEqual(len(records), 7)
+        self.assertEqual(text.count("[窗口开始]"), 2)
         self.assertIn("[路径预测 120秒]", text)
         self.assertIn("[路径预测 180秒]", text)
-        self.assertIn("[路径结算 120秒]", text)
-        self.assertNotIn("old", text)
+        self.assertIn("[路径结果结算]", text)
+        self.assertIn("120秒 实际上/下=8.00/5.00bps", text)
+        self.assertIn("覆盖=P80内/P80内", text)
+        self.assertEqual(text.count("[路径结果结算]"), 1)
         self.assertNotIn("P(UP)", text)
         self.assertNotIn("P(DOWN)", text)
         self.assertNotIn("多数", text)
@@ -44,6 +54,24 @@ class PathRiskDashboardTest(unittest.TestCase):
         prediction = next(line for _, line in records if line.startswith("[路径预测 120秒]"))
         self.assertIn("中位到达", prediction)
         self.assertNotIn("ms", prediction)
+
+    def test_combined_settlement_names_not_evaluable_phase(self):
+        state = {
+            "events": [{
+                "window_id": "mixed",
+                "window_start_ms": 2_000_000_000_000,
+                "target_settlement_ms": 2_000_000_600_000,
+                "phases": {
+                    "seconds120": phase(120, settled=True),
+                    "seconds180": not_evaluable_phase(180),
+                },
+            }]
+        }
+
+        text = "\n".join(line for _, line in dashboard.lifecycle_events(state))
+        self.assertIn("[路径结果结算]", text)
+        self.assertIn("120秒 实际上/下=8.00/5.00bps", text)
+        self.assertIn("180秒=不可评估(snapshot_not_high_quality)", text)
 
     def test_cursor_filters_events_after_restart(self):
         state = {
@@ -89,6 +117,17 @@ def phase(seconds: int, settled: bool) -> dict:
             "first_material_side": "upper",
         }
     return value
+
+
+def not_evaluable_phase(seconds: int) -> dict:
+    return {
+        "phase": f"seconds{seconds}",
+        "lifecycle": "not_evaluable",
+        "scheduled_observation_ms": 2_000_000_000_000 + seconds * 1000,
+        "prediction": None,
+        "settlement": None,
+        "reason": "snapshot_not_high_quality",
+    }
 
 
 if __name__ == "__main__":
