@@ -12,6 +12,7 @@ from pathlib import Path
 
 CHINA_TZ = timezone(timedelta(hours=8))
 PHASES = (("seconds120", "120秒"), ("seconds180", "180秒"))
+CURSOR_SCHEMA_VERSION = "path-risk-dashboard-cursor.v2"
 
 
 def read_json(path: Path) -> dict:
@@ -154,11 +155,46 @@ def unseen_events(records: list[tuple[str, str]], seen: set[str]) -> list[tuple[
     return [(key, line) for key, line in records if key not in seen]
 
 
+def _record_belongs_to_window(key: str, window_id: str) -> bool:
+    return (
+        key.startswith(f"window:{window_id}:")
+        or key.startswith(f"prediction:{window_id}:")
+        or key == f"settlement:{window_id}"
+        or key.startswith(f"heartbeat:{window_id}:")
+    )
+
+
+def select_fresh_records(
+    records: list[tuple[str, str]], cursor: dict, latest_window_id: str
+) -> tuple[list[tuple[str, str]], set[str]]:
+    seen = {str(value) for value in cursor.get("seen", [])}
+    if cursor.get("schema_version") == CURSOR_SCHEMA_VERSION:
+        fresh = unseen_events(records, seen)
+    elif cursor:
+        fresh = [
+            (key, line)
+            for key, line in unseen_events(records, seen)
+            if key.startswith(f"heartbeat:{latest_window_id}:")
+        ]
+    else:
+        fresh = [
+            (key, line)
+            for key, line in records
+            if _record_belongs_to_window(key, latest_window_id)
+        ]
+    seen.update(key for key, _ in records)
+    return fresh, seen
+
+
 def write_cursor(path: Path, keys: set[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(
-        json.dumps({"schema_version": "path-risk-dashboard-cursor.v1", "seen": sorted(keys)[-2000:]}, ensure_ascii=False, indent=2),
+        json.dumps(
+            {"schema_version": CURSOR_SCHEMA_VERSION, "seen": sorted(keys)[-2000:]},
+            ensure_ascii=False,
+            indent=2,
+        ),
         encoding="utf-8",
     )
     temporary.replace(path)
@@ -170,16 +206,19 @@ def main() -> int:
     parser.add_argument("--cursor", type=Path, required=True)
     args = parser.parse_args()
     state = read_json(args.state)
+    events = state.get("events") if isinstance(state, dict) else None
+    if not events:
+        return 0
     cursor = read_json(args.cursor)
-    seen = {str(value) for value in cursor.get("seen", [])}
     records = lifecycle_events(state)
     heartbeat = heartbeat_event(state)
     if heartbeat is not None:
         records.append(heartbeat)
-    fresh = unseen_events(records, seen)
+    latest = max(events, key=lambda value: int(value.get("window_start_ms", 0)))
+    latest_window_id = str(latest.get("window_id", "--"))
+    fresh, seen = select_fresh_records(records, cursor, latest_window_id)
     for _, line in fresh:
         print(line, flush=True)
-    seen.update(key for key, _ in records)
     write_cursor(args.cursor, seen)
     return 0
 

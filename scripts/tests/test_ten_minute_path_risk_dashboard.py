@@ -108,6 +108,54 @@ class PathRiskDashboardTest(unittest.TestCase):
         self.assertIn("[窗口]", line)
         self.assertIn("结算倒计时=01:10", line)
 
+    def test_v1_cursor_migration_seeds_history_without_replay(self):
+        records = [
+            ("window:old:100", "old window"),
+            ("settlement:old", "old settlement"),
+            ("window:current:700", "current window"),
+            ("prediction:current:seconds120:820", "current prediction"),
+            ("heartbeat:current:20", "current heartbeat"),
+        ]
+        cursor = {
+            "schema_version": "path-risk-dashboard-cursor.v1",
+            "seen": ["window:current:700", "prediction:current:seconds120:820"],
+        }
+
+        fresh, seen = dashboard.select_fresh_records(records, cursor, "current")
+
+        self.assertEqual(fresh, [("heartbeat:current:20", "current heartbeat")])
+        self.assertEqual(seen, {key for key, _ in records})
+
+        new_records = records + [("settlement:current", "new settlement")]
+        v2_cursor = {
+            "schema_version": dashboard.CURSOR_SCHEMA_VERSION,
+            "seen": sorted(seen),
+        }
+        fresh, seen = dashboard.select_fresh_records(new_records, v2_cursor, "current")
+        self.assertEqual(fresh, [("settlement:current", "new settlement")])
+        self.assertIn("settlement:current", seen)
+
+    def test_empty_cursor_emits_only_latest_window_lifecycle(self):
+        records = [
+            ("window:old:100", "old window"),
+            ("settlement:old", "old settlement"),
+            ("window:current:700", "current window"),
+            ("prediction:current:seconds120:820", "current prediction"),
+            ("heartbeat:current:20", "current heartbeat"),
+        ]
+
+        fresh, seen = dashboard.select_fresh_records(records, {}, "current")
+
+        self.assertEqual(
+            fresh,
+            [
+                ("window:current:700", "current window"),
+                ("prediction:current:seconds120:820", "current prediction"),
+                ("heartbeat:current:20", "current heartbeat"),
+            ],
+        )
+        self.assertEqual(seen, {key for key, _ in records})
+
 
 def phase(seconds: int, settled: bool) -> dict:
     distribution = {
