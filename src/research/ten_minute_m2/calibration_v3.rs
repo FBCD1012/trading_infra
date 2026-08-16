@@ -15,6 +15,7 @@ use super::{
 };
 
 pub const M3_V3_CALIBRATION_SCHEMA_VERSION: &str = "ten-minute-m3-calibration.v3";
+pub const M3_V3_1_CALIBRATION_SCHEMA_VERSION: &str = "ten-minute-m3-calibration.v3.1";
 pub const M3_V3_CANDIDATE_FILE: &str = "m3_calibration_v3_candidate.json";
 pub const M3_V3_TRAINING_REPORT_FILE: &str = "m3_calibration_v3_training_report.json";
 pub const M3_V3_FUTURE_IDENTITY_FILE: &str = "m3_calibration_v3_identity.json";
@@ -42,6 +43,57 @@ pub struct M3V3CalibrationArtifact {
     pub frozen_cutoff_ms: i64,
     pub development_events: usize,
     pub parameters: M3V3CalibrationParameters,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M3V31BetaParameters {
+    pub intercept: f64,
+    pub alpha: f64,
+    pub beta: f64,
+    pub input_clip: f64,
+    pub l2_penalty: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M3V31PiecewiseParameters {
+    pub knots: Vec<f64>,
+    pub values: Vec<f64>,
+    pub input_clip: f64,
+    pub prior_strength: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "method", rename_all = "snake_case")]
+pub enum M3V31CalibrationMethod {
+    Identity { input_clip: f64 },
+    Platt(M3V3CalibrationParameters),
+    Beta(M3V31BetaParameters),
+    MonotonePiecewise(M3V31PiecewiseParameters),
+}
+
+impl M3V31CalibrationMethod {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Identity { .. } => "identity",
+            Self::Platt(_) => "platt",
+            Self::Beta(_) => "beta",
+            Self::MonotonePiecewise(_) => "monotone_piecewise",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M3V31CalibrationArtifact {
+    pub schema_version: String,
+    pub artifact_sha256: String,
+    pub source_identity_sha256: String,
+    pub source_candidate: String,
+    pub source_model_version: String,
+    pub frozen_cutoff_ms: i64,
+    pub development_events: usize,
+    pub nested_config_sha256: String,
+    pub selected_method: M3V31CalibrationMethod,
     pub actionable: bool,
 }
 
@@ -252,6 +304,126 @@ pub fn calibrate_m3_probability(
         "M3 v3 calibrated probability is invalid"
     );
     Ok(calibrated)
+}
+
+pub fn calibrate_m3_v3_1_probability(
+    method: &M3V31CalibrationMethod,
+    raw_up_probability: f64,
+) -> anyhow::Result<f64> {
+    validate_m3_v3_1_method(method)?;
+    ensure!(
+        raw_up_probability.is_finite() && (0.0..=1.0).contains(&raw_up_probability),
+        "M3 v3.1 raw probability is invalid"
+    );
+    let calibrated = match method {
+        M3V31CalibrationMethod::Identity { input_clip } => {
+            raw_up_probability.clamp(*input_clip, 1.0 - *input_clip)
+        }
+        M3V31CalibrationMethod::Platt(parameters) => {
+            calibrate_m3_probability(parameters, raw_up_probability)?
+        }
+        M3V31CalibrationMethod::Beta(parameters) => {
+            let probability =
+                raw_up_probability.clamp(parameters.input_clip, 1.0 - parameters.input_clip);
+            sigmoid(
+                parameters.intercept + parameters.alpha * probability.ln()
+                    - parameters.beta * (1.0 - probability).ln(),
+            )
+        }
+        M3V31CalibrationMethod::MonotonePiecewise(parameters) => {
+            let probability =
+                raw_up_probability.clamp(parameters.input_clip, 1.0 - parameters.input_clip);
+            piecewise_interpolate(parameters, probability)
+        }
+    };
+    ensure!(
+        calibrated.is_finite() && (0.0..1.0).contains(&calibrated),
+        "M3 v3.1 calibrated probability is invalid"
+    );
+    Ok(calibrated)
+}
+
+pub fn freeze_m3_v3_1_calibration_artifact(
+    source_identity_sha256: &str,
+    source_model_version: &str,
+    frozen_cutoff_ms: i64,
+    development_events: usize,
+    selected_method: M3V31CalibrationMethod,
+    nested_config_sha256: &str,
+) -> anyhow::Result<M3V31CalibrationArtifact> {
+    ensure!(
+        !source_identity_sha256.is_empty(),
+        "M3 v3.1 source identity is empty"
+    );
+    ensure!(
+        !source_model_version.is_empty(),
+        "M3 v3.1 source model is empty"
+    );
+    ensure!(frozen_cutoff_ms > 0, "M3 v3.1 cutoff is invalid");
+    ensure!(
+        development_events > 0,
+        "M3 v3.1 development cohort is empty"
+    );
+    ensure!(
+        !nested_config_sha256.is_empty(),
+        "M3 v3.1 nested config hash is empty"
+    );
+    validate_m3_v3_1_method(&selected_method)?;
+    let mut artifact = M3V31CalibrationArtifact {
+        schema_version: M3_V3_1_CALIBRATION_SCHEMA_VERSION.to_string(),
+        artifact_sha256: String::new(),
+        source_identity_sha256: source_identity_sha256.to_string(),
+        source_candidate: "m3_distance_shadow.v2".to_string(),
+        source_model_version: source_model_version.to_string(),
+        frozen_cutoff_ms,
+        development_events,
+        nested_config_sha256: nested_config_sha256.to_string(),
+        selected_method,
+        actionable: false,
+    };
+    artifact.artifact_sha256 = m3_v3_1_artifact_hash(&artifact)?;
+    validate_m3_v3_1_calibration_artifact(&artifact)?;
+    Ok(artifact)
+}
+
+pub fn validate_m3_v3_1_calibration_artifact(
+    artifact: &M3V31CalibrationArtifact,
+) -> anyhow::Result<()> {
+    ensure!(
+        artifact.schema_version == M3_V3_1_CALIBRATION_SCHEMA_VERSION,
+        "unsupported M3 v3.1 calibration schema"
+    );
+    ensure!(
+        !artifact.source_identity_sha256.is_empty(),
+        "M3 v3.1 source identity is empty"
+    );
+    ensure!(
+        artifact.source_candidate == "m3_distance_shadow.v2",
+        "M3 v3.1 source candidate mismatch"
+    );
+    ensure!(
+        !artifact.source_model_version.is_empty(),
+        "M3 v3.1 source model is empty"
+    );
+    ensure!(artifact.frozen_cutoff_ms > 0, "M3 v3.1 cutoff is invalid");
+    ensure!(
+        artifact.development_events > 0,
+        "M3 v3.1 development cohort is empty"
+    );
+    ensure!(
+        !artifact.nested_config_sha256.is_empty(),
+        "M3 v3.1 nested config hash is empty"
+    );
+    ensure!(
+        !artifact.actionable,
+        "M3 v3.1 artifact must be non-actionable"
+    );
+    validate_m3_v3_1_method(&artifact.selected_method)?;
+    ensure!(
+        artifact.artifact_sha256 == m3_v3_1_artifact_hash(artifact)?,
+        "M3 v3.1 artifact hash mismatch"
+    );
+    Ok(())
 }
 
 pub fn freeze_m3_v3_calibration_artifact(
@@ -801,6 +973,128 @@ fn fit_parameters(
 }
 
 fn artifact_hash(artifact: &M3V3CalibrationArtifact) -> anyhow::Result<String> {
+    let mut unsigned = artifact.clone();
+    unsigned.artifact_sha256.clear();
+    let bytes = serde_json::to_vec(&unsigned)?;
+    Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
+}
+
+fn validate_m3_v3_1_method(method: &M3V31CalibrationMethod) -> anyhow::Result<()> {
+    match method {
+        M3V31CalibrationMethod::Identity { input_clip } => {
+            validate_probability_clip(*input_clip)?;
+        }
+        M3V31CalibrationMethod::Platt(parameters) => validate_parameters(parameters)?,
+        M3V31CalibrationMethod::Beta(parameters) => {
+            validate_probability_clip(parameters.input_clip)?;
+            ensure!(
+                parameters.intercept.is_finite(),
+                "M3 v3.1 beta intercept is invalid"
+            );
+            ensure!(
+                parameters.alpha.is_finite()
+                    && parameters.beta.is_finite()
+                    && parameters.alpha >= 0.0
+                    && parameters.beta >= 0.0
+                    && parameters.alpha + parameters.beta > 0.0,
+                "M3 v3.1 beta coefficients must be finite, non-negative, and nonzero"
+            );
+            ensure!(
+                parameters.l2_penalty.is_finite() && parameters.l2_penalty >= 0.0,
+                "M3 v3.1 beta penalty is invalid"
+            );
+        }
+        M3V31CalibrationMethod::MonotonePiecewise(parameters) => {
+            validate_probability_clip(parameters.input_clip)?;
+            ensure!(
+                parameters.knots.len() >= 2 && parameters.knots.len() == parameters.values.len(),
+                "M3 v3.1 piecewise width is invalid"
+            );
+            ensure!(
+                parameters.knots.first() == Some(&0.0)
+                    && parameters.knots.last() == Some(&1.0)
+                    && parameters
+                        .knots
+                        .windows(2)
+                        .all(|pair| pair[0].is_finite() && pair[0] < pair[1]),
+                "M3 v3.1 piecewise knots are invalid"
+            );
+            ensure!(
+                parameters
+                    .values
+                    .iter()
+                    .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
+                    && parameters.values.windows(2).all(|pair| pair[0] <= pair[1]),
+                "M3 v3.1 piecewise values are not monotone probabilities"
+            );
+            ensure!(
+                parameters.prior_strength.is_finite() && parameters.prior_strength > 0.0,
+                "M3 v3.1 piecewise prior is invalid"
+            );
+        }
+    }
+    let mut previous = None;
+    for index in 0..=100 {
+        let probability = index as f64 / 100.0;
+        let value = unchecked_m3_v3_1_probability(method, probability);
+        ensure!(
+            value.is_finite() && (0.0..1.0).contains(&value),
+            "M3 v3.1 method output is invalid"
+        );
+        if let Some(previous) = previous {
+            ensure!(previous <= value + 1e-12, "M3 v3.1 method is not monotone");
+        }
+        previous = Some(value);
+    }
+    Ok(())
+}
+
+fn unchecked_m3_v3_1_probability(method: &M3V31CalibrationMethod, probability: f64) -> f64 {
+    match method {
+        M3V31CalibrationMethod::Identity { input_clip } => {
+            probability.clamp(*input_clip, 1.0 - *input_clip)
+        }
+        M3V31CalibrationMethod::Platt(parameters) => {
+            let p = probability.clamp(parameters.input_clip, 1.0 - parameters.input_clip);
+            sigmoid(parameters.intercept + parameters.slope * (p / (1.0 - p)).ln())
+        }
+        M3V31CalibrationMethod::Beta(parameters) => {
+            let p = probability.clamp(parameters.input_clip, 1.0 - parameters.input_clip);
+            sigmoid(
+                parameters.intercept + parameters.alpha * p.ln() - parameters.beta * (1.0 - p).ln(),
+            )
+        }
+        M3V31CalibrationMethod::MonotonePiecewise(parameters) => piecewise_interpolate(
+            parameters,
+            probability.clamp(parameters.input_clip, 1.0 - parameters.input_clip),
+        ),
+    }
+}
+
+fn validate_probability_clip(input_clip: f64) -> anyhow::Result<()> {
+    ensure!(
+        input_clip.is_finite() && input_clip > 0.0 && input_clip < 0.5,
+        "M3 v3.1 probability clip is invalid"
+    );
+    Ok(())
+}
+
+fn piecewise_interpolate(parameters: &M3V31PiecewiseParameters, probability: f64) -> f64 {
+    let upper = parameters
+        .knots
+        .partition_point(|knot| *knot < probability)
+        .min(parameters.knots.len() - 1);
+    if upper == 0 {
+        return parameters.values[0].clamp(parameters.input_clip, 1.0 - parameters.input_clip);
+    }
+    let lower = upper - 1;
+    let width = parameters.knots[upper] - parameters.knots[lower];
+    let weight = (probability - parameters.knots[lower]) / width;
+    (parameters.values[lower] + weight * (parameters.values[upper] - parameters.values[lower]))
+        .clamp(parameters.input_clip, 1.0 - parameters.input_clip)
+}
+
+fn m3_v3_1_artifact_hash(artifact: &M3V31CalibrationArtifact) -> anyhow::Result<String> {
     let mut unsigned = artifact.clone();
     unsigned.artifact_sha256.clear();
     let bytes = serde_json::to_vec(&unsigned)?;
