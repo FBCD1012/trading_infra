@@ -21,6 +21,23 @@ pub const M4_FEATURE_NAMES: [&str; 6] = [
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M4DatasetConfig {
+    pub max_markout_lag_ms: i64,
+    pub max_snapshot_age_ms: i64,
+    pub max_m0_anchor_delay_ms: i64,
+}
+
+impl Default for M4DatasetConfig {
+    fn default() -> Self {
+        Self {
+            max_markout_lag_ms: 5_000,
+            max_snapshot_age_ms: 2_000,
+            max_m0_anchor_delay_ms: 10_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M4SourceFile {
     pub original_path: PathBuf,
     pub snapshot_path: PathBuf,

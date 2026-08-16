@@ -1,10 +1,12 @@
-use std::path::PathBuf;
+use std::{fs, path::PathBuf};
 
+use chrono::{SecondsFormat, TimeZone, Utc};
 use trading_system::research::{
     ten_minute_m2::{M2DatasetRow, M2Phase},
     ten_minute_m4::{
-        M4_DATASET_SCHEMA_VERSION, M4_FEATURE_NAMES, M4SourceFile, M4SourceProvenance,
-        build_m4_dataset_from_m2_rows, validate_m4_dataset,
+        M4_DATASET_SCHEMA_VERSION, M4_FEATURE_NAMES, M4Dataset, M4DatasetConfig, M4SourceFile,
+        M4SourceProvenance, build_m4_dataset_from_m2_rows, build_m4_dataset_from_sources,
+        validate_m4_dataset, verify_m4_source_snapshot,
     },
 };
 
@@ -89,6 +91,109 @@ fn non_causal_or_non_finite_rows_are_rejected() {
     assert!(build_m4_dataset_from_m2_rows(&[non_finite], provenance()).is_err());
 }
 
+#[test]
+fn snapshot_is_immutable_deterministic_and_persisted_atomically() {
+    let fixture = SourceFixture::new();
+    let output_one = fixture.root.join("run-one");
+    let output_two = fixture.root.join("run-two");
+
+    let mut markout_permissions = fs::metadata(&fixture.markouts).unwrap().permissions();
+    markout_permissions.set_readonly(true);
+    fs::set_permissions(&fixture.markouts, markout_permissions).unwrap();
+    let mut micro_permissions = fs::metadata(&fixture.microstructure).unwrap().permissions();
+    micro_permissions.set_readonly(true);
+    fs::set_permissions(&fixture.microstructure, micro_permissions).unwrap();
+
+    let first = build_m4_dataset_from_sources(
+        &fixture.markouts,
+        &fixture.microstructure,
+        &output_one,
+        &M4DatasetConfig::default(),
+    )
+    .expect("build first frozen dataset");
+    let second = build_m4_dataset_from_sources(
+        &fixture.markouts,
+        &fixture.microstructure,
+        &output_two,
+        &M4DatasetConfig::default(),
+    )
+    .expect("build second frozen dataset");
+
+    assert_eq!(first.dataset_sha256, second.dataset_sha256);
+    assert_eq!(first.source, second.source);
+    assert_eq!(
+        fs::read(output_one.join("m4_source_snapshot/markouts.csv")).unwrap(),
+        fs::read(&fixture.markouts).unwrap()
+    );
+    assert_eq!(
+        fs::read(output_one.join("m4_source_snapshot/microstructure.csv")).unwrap(),
+        fs::read(&fixture.microstructure).unwrap()
+    );
+    verify_m4_source_snapshot(&output_one, &first.source).expect("verify frozen snapshot");
+
+    let persisted: M4Dataset = serde_json::from_slice(
+        &fs::read(output_one.join("m4_dataset.json")).expect("persisted dataset"),
+    )
+    .unwrap();
+    assert_eq!(persisted, first);
+    assert!(fs::read_dir(&output_one).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(".tmp.")
+    }));
+}
+
+#[test]
+fn snapshot_rejects_nonempty_output_empty_sources_and_source_mutation() {
+    let fixture = SourceFixture::new();
+    let nonempty = fixture.root.join("nonempty");
+    fs::create_dir_all(&nonempty).unwrap();
+    fs::write(nonempty.join("keep.txt"), "user data").unwrap();
+    assert!(
+        build_m4_dataset_from_sources(
+            &fixture.markouts,
+            &fixture.microstructure,
+            &nonempty,
+            &M4DatasetConfig::default(),
+        )
+        .is_err()
+    );
+    assert_eq!(
+        fs::read_to_string(nonempty.join("keep.txt")).unwrap(),
+        "user data"
+    );
+
+    let empty = fixture.root.join("empty.csv");
+    fs::write(&empty, []).unwrap();
+    assert!(
+        build_m4_dataset_from_sources(
+            &empty,
+            &fixture.microstructure,
+            &fixture.root.join("empty-run"),
+            &M4DatasetConfig::default(),
+        )
+        .is_err()
+    );
+
+    let output = fixture.root.join("mutation-run");
+    let dataset = build_m4_dataset_from_sources(
+        &fixture.markouts,
+        &fixture.microstructure,
+        &output,
+        &M4DatasetConfig::default(),
+    )
+    .unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&fixture.microstructure)
+        .unwrap()
+        .write_all(b"\n")
+        .unwrap();
+    assert!(verify_m4_source_snapshot(&output, &dataset.source).is_err());
+}
+
 fn provenance() -> M4SourceProvenance {
     M4SourceProvenance {
         source_m2_schema_version: "ten-minute-m2-dataset.v2".to_string(),
@@ -135,4 +240,118 @@ fn row(
         price_change_60s_bps: momentum,
         actual_up,
     }
+}
+
+use std::io::Write;
+
+struct SourceFixture {
+    root: PathBuf,
+    markouts: PathBuf,
+    microstructure: PathBuf,
+}
+
+impl SourceFixture {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "ten-minute-m4-dataset-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let markouts = root.join("markouts.csv");
+        let microstructure = root.join("microstructure.csv");
+        let start = 1_800_000_000_000_i64;
+        fs::write(
+            &markouts,
+            format!("{MARKOUT_HEADER}\n{}\n", markout_row("event-1", start)),
+        )
+        .unwrap();
+        fs::write(
+            &microstructure,
+            format!(
+                "{MICROSTRUCTURE_HEADER}\n{}\n{}\n",
+                microstructure_row("m2", start + 119_500, 100.2, 1.25),
+                microstructure_row("m3", start + 179_500, 100.4, 2.5)
+            ),
+        )
+        .unwrap();
+        Self {
+            root,
+            markouts,
+            microstructure,
+        }
+    }
+}
+
+impl Drop for SourceFixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+const MARKOUT_HEADER: &str = "schema_version,feature_version,protocol_hash,settlement_id,sample_id,event_cluster_id,sample_time,target_markout_time,actual_markout_time,settlement_price_source,lag_ms,timely,horizon_secs,entry_price,strike_price,settlement_price,up_win,outcome,up_result_r,pricing_ready,context_json";
+const MICROSTRUCTURE_HEADER: &str = "schema_version,feature_version,run_id,observation_id,event_cluster_id,sample_id,sample_time,sample_type,price,price_source,data_confidence,execution_grade,price_change_60s_bps";
+
+fn markout_row(event: &str, window_start_ms: i64) -> String {
+    let target_ms = window_start_ms + 600_000;
+    let context = serde_json::json!({
+        "schema_version": "ten_minute_pricing_context.v1",
+        "generated_at_ms": window_start_ms + 100,
+        "base": {
+            "schema_version": "ten_minute_base.v1",
+            "generated_at_ms": window_start_ms + 100,
+            "ready": true,
+            "blockers": [],
+            "window_start_ms": window_start_ms,
+            "target_settlement_ms": target_ms,
+            "strike_price": 100.0,
+            "current_price": 100.0,
+            "distance_to_strike_bps": 0.0,
+            "remaining_secs": 600,
+            "remaining_volatility_bps": 20.0
+        },
+        "order_book": {
+            "schema_version": "ten_minute_orderbook.v1",
+            "generated_at_ms": window_start_ms + 100,
+            "ready": true,
+            "blockers": [],
+            "execution_grade": true
+        },
+        "cross_market": {
+            "schema_version": "ten_minute_cross_market.v1",
+            "generated_at_ms": window_start_ms + 100,
+            "ready": false,
+            "blockers": []
+        }
+    });
+    format!(
+        "ten_minute_pricing_markout.v4,ten-minute-context-v4-anchor,protocol,settlement-{event},sample-{event},{event},{},{},{},AggTradeLast,100,true,600,100.0,100.0,101.0,true,WIN,0.8,true,{}",
+        iso(window_start_ms + 100),
+        iso(target_ms),
+        iso(target_ms),
+        csv_quote(&context.to_string())
+    )
+}
+
+fn microstructure_row(
+    observation_id: &str,
+    sample_time_ms: i64,
+    price: f64,
+    momentum: f64,
+) -> String {
+    format!(
+        "microstructure.v3,flow6w-depth-behavior-v2,run,{observation_id},cluster,{observation_id},{},periodic,{price},AggTradeLast,High,true,{momentum}",
+        iso(sample_time_ms)
+    )
+}
+
+fn iso(timestamp_ms: i64) -> String {
+    Utc.timestamp_millis_opt(timestamp_ms)
+        .single()
+        .unwrap()
+        .to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn csv_quote(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
 }
