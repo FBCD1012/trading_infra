@@ -1,10 +1,16 @@
-use anyhow::ensure;
+use std::{collections::BTreeMap, fs, path::Path};
+
+use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{M2Candidate, M2FutureEvent, M2ProbabilityMetrics, m2_probability_metrics};
+use super::{
+    M2Candidate, M2FutureEvent, M2ProbabilityMetrics, load_m2_future_state, m2_probability_metrics,
+};
 
 pub const M3_V3_CALIBRATION_SCHEMA_VERSION: &str = "ten-minute-m3-calibration.v3";
+pub const M3_V3_CANDIDATE_FILE: &str = "m3_calibration_v3_candidate.json";
+pub const M3_V3_TRAINING_REPORT_FILE: &str = "m3_calibration_v3_training_report.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct M3V3CalibrationParameters {
@@ -17,6 +23,7 @@ pub struct M3V3CalibrationParameters {
 pub struct M3V3CalibrationArtifact {
     pub schema_version: String,
     pub artifact_sha256: String,
+    pub source_identity_sha256: String,
     pub source_candidate: String,
     pub source_model_version: String,
     pub frozen_cutoff_ms: i64,
@@ -103,11 +110,16 @@ pub fn calibrate_m3_probability(
 }
 
 pub fn freeze_m3_v3_calibration_artifact(
+    source_identity_sha256: &str,
     source_model_version: &str,
     frozen_cutoff_ms: i64,
     development_events: usize,
     parameters: M3V3CalibrationParameters,
 ) -> anyhow::Result<M3V3CalibrationArtifact> {
+    ensure!(
+        !source_identity_sha256.is_empty(),
+        "M3 v3 source identity is empty"
+    );
     ensure!(
         !source_model_version.is_empty(),
         "M3 v3 source model version is empty"
@@ -118,6 +130,7 @@ pub fn freeze_m3_v3_calibration_artifact(
     let mut artifact = M3V3CalibrationArtifact {
         schema_version: M3_V3_CALIBRATION_SCHEMA_VERSION.to_string(),
         artifact_sha256: String::new(),
+        source_identity_sha256: source_identity_sha256.to_string(),
         source_candidate: "m3_distance_shadow.v2".to_string(),
         source_model_version: source_model_version.to_string(),
         frozen_cutoff_ms,
@@ -140,7 +153,10 @@ pub fn fit_m3_v3_calibrator(
         !source_identity_sha256.is_empty(),
         "M3 v3 source identity is empty"
     );
-    ensure!(events.len() >= config.min_events, "M3 v3 development events are insufficient");
+    ensure!(
+        events.len() >= config.min_events,
+        "M3 v3 development events are insufficient"
+    );
     ensure!(
         events
             .iter()
@@ -207,7 +223,10 @@ pub fn fit_m3_v3_calibrator(
         });
         validation_start = validation_end;
     }
-    ensure!(!folds.is_empty() && !raw_oof.is_empty(), "M3 v3 has no chronological OOF folds");
+    ensure!(
+        !folds.is_empty() && !raw_oof.is_empty(),
+        "M3 v3 has no chronological OOF folds"
+    );
 
     let raw_oof_metrics = m2_probability_metrics(&raw_oof, config.high_confidence_threshold)?;
     let calibrated_oof_metrics =
@@ -226,6 +245,7 @@ pub fn fit_m3_v3_calibrator(
     let accepted = blockers.is_empty();
     let artifact = if accepted {
         Some(freeze_m3_v3_calibration_artifact(
+            source_identity_sha256,
             &source_model_version,
             config.frozen_cutoff_ms,
             events.len(),
@@ -254,6 +274,66 @@ pub fn fit_m3_v3_calibrator(
     })
 }
 
+pub fn fit_m3_v3_from_v2_source(
+    source_dir: &Path,
+    output_dir: &Path,
+    config: &M3V3FitConfig,
+) -> anyhow::Result<M3V3FitOutput> {
+    ensure!(
+        !output_dir.exists()
+            || fs::read_dir(output_dir)
+                .with_context(|| format!("failed to inspect {}", output_dir.display()))?
+                .next()
+                .is_none(),
+        "M3 v3 calibration output directory is not empty"
+    );
+    let state = load_m2_future_state(source_dir)?;
+    let source_model = state
+        .identity
+        .models
+        .iter()
+        .find(|model| model.candidate == M2Candidate::M3DistanceShadow)
+        .context("M3 v3 source identity has no M3 model")?;
+    let mut by_id = BTreeMap::<String, M2FutureEvent>::new();
+    for event in state.events.into_iter().filter(|event| {
+        event.candidate == M2Candidate::M3DistanceShadow
+            && event.target_settlement_ms <= config.frozen_cutoff_ms
+    }) {
+        ensure!(
+            event.model_version == source_model.model_version,
+            "M3 v3 source event model version mismatch"
+        );
+        if let Some(existing) = by_id.get(&event.event_cluster_id) {
+            ensure!(
+                existing == &event,
+                "M3 v3 source has conflicting duplicate event"
+            );
+            continue;
+        }
+        by_id.insert(event.event_cluster_id.clone(), event);
+    }
+    let mut events = by_id.into_values().collect::<Vec<_>>();
+    events.sort_by(|left, right| {
+        left.target_settlement_ms
+            .cmp(&right.target_settlement_ms)
+            .then_with(|| left.event_cluster_id.cmp(&right.event_cluster_id))
+    });
+    let output = fit_m3_v3_calibrator(&events, &state.identity.identity_sha256, config)?;
+    fs::create_dir_all(output_dir)
+        .with_context(|| format!("failed to create {}", output_dir.display()))?;
+    crate::storage::atomic_json::write_pretty_durable(
+        &output_dir.join(M3_V3_TRAINING_REPORT_FILE),
+        &output.report,
+    )?;
+    if let Some(artifact) = &output.artifact {
+        crate::storage::atomic_json::write_pretty_durable(
+            &output_dir.join(M3_V3_CANDIDATE_FILE),
+            artifact,
+        )?;
+    }
+    Ok(output)
+}
+
 pub fn validate_m3_v3_calibration_artifact(
     artifact: &M3V3CalibrationArtifact,
 ) -> anyhow::Result<()> {
@@ -266,6 +346,10 @@ pub fn validate_m3_v3_calibration_artifact(
         "M3 v3 source candidate mismatch"
     );
     ensure!(
+        !artifact.source_identity_sha256.is_empty(),
+        "M3 v3 source identity is empty"
+    );
+    ensure!(
         !artifact.source_model_version.is_empty(),
         "M3 v3 source model version is empty"
     );
@@ -274,7 +358,10 @@ pub fn validate_m3_v3_calibration_artifact(
         artifact.development_events > 0,
         "M3 v3 development cohort is empty"
     );
-    ensure!(!artifact.actionable, "M3 v3 artifact must be non-actionable");
+    ensure!(
+        !artifact.actionable,
+        "M3 v3 artifact must be non-actionable"
+    );
     validate_parameters(&artifact.parameters)?;
     ensure!(
         artifact.artifact_sha256 == artifact_hash(artifact)?,
@@ -314,9 +401,7 @@ fn validate_fit_config(config: &M3V3FitConfig) -> anyhow::Result<()> {
         "M3 v3 high-confidence threshold is invalid"
     );
     ensure!(
-        config.input_clip.is_finite()
-            && config.input_clip > 0.0
-            && config.input_clip < 0.5,
+        config.input_clip.is_finite() && config.input_clip > 0.0 && config.input_clip < 0.5,
         "M3 v3 input clip is invalid"
     );
     ensure!(
@@ -330,7 +415,10 @@ fn fit_parameters(
     events: &[M2FutureEvent],
     config: &M3V3FitConfig,
 ) -> anyhow::Result<M3V3CalibrationParameters> {
-    ensure!(events.len() >= 2, "M3 v3 calibration fit requires two events");
+    ensure!(
+        events.len() >= 2,
+        "M3 v3 calibration fit requires two events"
+    );
     let logits = events
         .iter()
         .map(|event| {
@@ -340,8 +428,8 @@ fn fit_parameters(
             (probability / (1.0 - probability)).ln()
         })
         .collect::<Vec<_>>();
-    let up_rate = events.iter().filter(|event| event.actual_up).count() as f64
-        / events.len() as f64;
+    let up_rate =
+        events.iter().filter(|event| event.actual_up).count() as f64 / events.len() as f64;
     let rate = up_rate.clamp(config.input_clip, 1.0 - config.input_clip);
     let mut intercept = (rate / (1.0 - rate)).ln();
     let mut slope = 1.0_f64;
@@ -362,14 +450,16 @@ fn fit_parameters(
         gradient[1] += config.slope_l2_penalty * (slope - 1.0);
         hessian[1][1] += config.slope_l2_penalty.max(1e-9);
         let determinant = hessian[0][0] * hessian[1][1] - hessian[0][1] * hessian[1][0];
-        ensure!(determinant.is_finite(), "M3 v3 calibration Hessian is invalid");
+        ensure!(
+            determinant.is_finite(),
+            "M3 v3 calibration Hessian is invalid"
+        );
         if determinant.abs() < 1e-12 {
             break;
         }
         let delta_intercept =
             (gradient[0] * hessian[1][1] - gradient[1] * hessian[0][1]) / determinant;
-        let delta_slope =
-            (hessian[0][0] * gradient[1] - hessian[1][0] * gradient[0]) / determinant;
+        let delta_slope = (hessian[0][0] * gradient[1] - hessian[1][0] * gradient[0]) / determinant;
         intercept -= delta_intercept.clamp(-5.0, 5.0);
         slope -= delta_slope.clamp(-5.0, 5.0);
         if delta_intercept.abs().max(delta_slope.abs()) < 1e-9 {

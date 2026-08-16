@@ -12,10 +12,10 @@ pub use artifact::{
     persist_m2_report_atomic,
 };
 pub use calibration_v3::{
-    M3_V3_CALIBRATION_SCHEMA_VERSION, M3V3CalibrationArtifact, M3V3CalibrationParameters,
-    M3V3FitConfig, M3V3FitOutput, M3V3OofFold, M3V3TrainingReport,
-    calibrate_m3_probability, fit_m3_v3_calibrator, freeze_m3_v3_calibration_artifact,
-    validate_m3_v3_calibration_artifact,
+    M3_V3_CALIBRATION_SCHEMA_VERSION, M3_V3_CANDIDATE_FILE, M3_V3_TRAINING_REPORT_FILE,
+    M3V3CalibrationArtifact, M3V3CalibrationParameters, M3V3FitConfig, M3V3FitOutput, M3V3OofFold,
+    M3V3TrainingReport, calibrate_m3_probability, fit_m3_v3_calibrator, fit_m3_v3_from_v2_source,
+    freeze_m3_v3_calibration_artifact, validate_m3_v3_calibration_artifact,
 };
 pub use dataset::{
     M2_DATASET_SCHEMA_VERSION, M2Dataset, M2DatasetConfig, M2DatasetManifest, M2DatasetRow,
