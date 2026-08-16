@@ -1,8 +1,9 @@
 use trading_system::research::ten_minute_m2::{
     M2Candidate, M2FutureEvent, M3V3CalibrationParameters, M3V31BetaParameters,
-    M3V31CalibrationArtifact, M3V31CalibrationMethod, M3V31MethodSpec, M3V31PiecewiseParameters,
-    calibrate_m3_v3_1_probability, fit_m3_v3_1_method, freeze_m3_v3_1_calibration_artifact,
-    m2_probability_metrics, validate_m3_v3_1_calibration_artifact,
+    M3V31CalibrationArtifact, M3V31CalibrationMethod, M3V31MethodSpec, M3V31NestedConfig,
+    M3V31PiecewiseParameters, calibrate_m3_v3_1_probability, fit_m3_v3_1_method,
+    fit_m3_v3_1_nested, freeze_m3_v3_1_calibration_artifact, m2_probability_metrics,
+    m3_v3_1_candidate_blockers, validate_m3_v3_1_calibration_artifact,
 };
 
 #[test]
@@ -181,6 +182,103 @@ fn candidate_fitting_learns_asymmetry_and_shrinks_sparse_piecewise_bins() {
             _ => unreachable!(),
         }
     );
+}
+
+#[test]
+fn nested_selection_is_causal_deterministic_and_ece_guarded() {
+    let probabilities = [0.1_f64, 0.3, 0.5, 0.7, 0.9];
+    let asymmetric = (0..600)
+        .map(|index| {
+            let probability = probabilities[index % probabilities.len()];
+            let target = beta_target(probability, -0.35, 1.55, 0.65);
+            let cycle = index / probabilities.len();
+            let actual_up = (cycle * 37 + index % probabilities.len() * 11) % 100
+                < (target * 100.0).round() as usize;
+            event(index as i64, probability, actual_up)
+        })
+        .collect::<Vec<_>>();
+    let config = M3V31NestedConfig {
+        frozen_cutoff_ms: asymmetric.last().unwrap().target_settlement_ms,
+        min_events: 300,
+        outer_initial_training_events: 240,
+        outer_fold_events: 60,
+        inner_initial_training_events: 120,
+        inner_fold_events: 40,
+        min_selected_fitted_outer_folds: 2,
+        ..M3V31NestedConfig::default()
+    };
+
+    let output = fit_m3_v3_1_nested(&asymmetric, "source-v2", &config).expect("nested fit");
+    assert!(output.report.folds.len() >= 2);
+    assert!(
+        output
+            .report
+            .folds
+            .iter()
+            .all(|fold| fold.train_through_ms < fold.validation_start_ms)
+    );
+    assert!(output.report.challenger_outer_metrics.brier < output.report.raw_outer_metrics.brier);
+    assert!(
+        output.report.challenger_outer_metrics.log_loss < output.report.raw_outer_metrics.log_loss
+    );
+    assert!(
+        output.report.challenger_outer_metrics.ece
+            <= output.report.raw_outer_metrics.ece + config.max_ece_regression + 1e-12
+    );
+    assert!(output.report.accepted);
+    assert!(output.artifact.is_some());
+    assert_eq!(
+        output,
+        fit_m3_v3_1_nested(&asymmetric, "source-v2", &config).expect("repeat nested fit")
+    );
+
+    let final_validation_start = output.report.folds.last().unwrap().train_events;
+    let mut changed_future = asymmetric.clone();
+    for item in &mut changed_future[final_validation_start..] {
+        item.actual_up = !item.actual_up;
+    }
+    let changed =
+        fit_m3_v3_1_nested(&changed_future, "source-v2", &config).expect("changed future fit");
+    assert_eq!(
+        output.report.folds.last().unwrap().selected_spec,
+        changed.report.folds.last().unwrap().selected_spec
+    );
+
+    let flat = (0..600)
+        .map(|index| event(index, 0.5, index % 2 == 0))
+        .collect::<Vec<_>>();
+    let rejected = fit_m3_v3_1_nested(&flat, "source-v2", &config).expect("flat nested fit");
+    assert!(!rejected.report.accepted);
+    assert!(rejected.artifact.is_none());
+
+    let blockers = m3_v3_1_candidate_blockers(
+        &metric_fixture(0.20, 0.60, 0.09),
+        &metric_fixture(0.21, 0.61, 0.08),
+        0.0,
+    );
+    assert!(
+        blockers
+            .iter()
+            .any(|item| item == "ece_worse_than_identity")
+    );
+}
+
+fn metric_fixture(
+    brier: f64,
+    log_loss: f64,
+    ece: f64,
+) -> trading_system::research::ten_minute_m2::M2ProbabilityMetrics {
+    trading_system::research::ten_minute_m2::M2ProbabilityMetrics {
+        events: 100,
+        brier,
+        log_loss,
+        auc: 0.7,
+        ece,
+        calibration_intercept: 0.0,
+        calibration_slope: 1.0,
+        high_confidence_events: 10,
+        high_confidence_error_rate: Some(0.2),
+    }
 }
 
 fn beta_target(probability: f64, intercept: f64, alpha: f64, beta: f64) -> f64 {

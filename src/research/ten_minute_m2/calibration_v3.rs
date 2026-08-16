@@ -118,6 +118,99 @@ pub struct M3V31CalibrationArtifact {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M3V31NestedConfig {
+    pub frozen_cutoff_ms: i64,
+    pub min_events: usize,
+    pub outer_initial_training_events: usize,
+    pub outer_fold_events: usize,
+    pub inner_initial_training_events: usize,
+    pub inner_fold_events: usize,
+    pub high_confidence_threshold: f64,
+    pub input_clip: f64,
+    pub max_ece_regression: f64,
+    pub min_selected_fitted_outer_folds: usize,
+    pub method_specs: Vec<M3V31MethodSpec>,
+}
+
+impl Default for M3V31NestedConfig {
+    fn default() -> Self {
+        Self {
+            frozen_cutoff_ms: i64::MAX,
+            min_events: 300,
+            outer_initial_training_events: 240,
+            outer_fold_events: 40,
+            inner_initial_training_events: 120,
+            inner_fold_events: 40,
+            high_confidence_threshold: 0.70,
+            input_clip: 1e-6,
+            max_ece_regression: 0.0,
+            min_selected_fitted_outer_folds: 2,
+            method_specs: vec![
+                M3V31MethodSpec::Identity,
+                M3V31MethodSpec::Platt {
+                    slope_l2_penalty: 1e-3,
+                },
+                M3V31MethodSpec::Beta { l2_penalty: 0.1 },
+                M3V31MethodSpec::MonotonePiecewise {
+                    prior_strength: 20.0,
+                },
+                M3V31MethodSpec::MonotonePiecewise {
+                    prior_strength: 40.0,
+                },
+                M3V31MethodSpec::MonotonePiecewise {
+                    prior_strength: 80.0,
+                },
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M3V31CandidateEvaluation {
+    pub spec: M3V31MethodSpec,
+    pub metrics: M2ProbabilityMetrics,
+    pub eligible: bool,
+    pub blockers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M3V31OuterFold {
+    pub train_events: usize,
+    pub validation_events: usize,
+    pub train_through_ms: i64,
+    pub validation_start_ms: i64,
+    pub validation_end_ms: i64,
+    pub selected_spec: M3V31MethodSpec,
+    pub selected_method_name: String,
+    pub inner_candidates: Vec<M3V31CandidateEvaluation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M3V31NestedTrainingReport {
+    pub schema_version: String,
+    pub source_identity_sha256: String,
+    pub source_model_version: String,
+    pub frozen_cutoff_ms: i64,
+    pub development_events: usize,
+    pub outer_oof_events: usize,
+    pub folds: Vec<M3V31OuterFold>,
+    pub raw_outer_metrics: M2ProbabilityMetrics,
+    pub challenger_outer_metrics: M2ProbabilityMetrics,
+    pub selected_final_spec: M3V31MethodSpec,
+    pub final_candidates: Vec<M3V31CandidateEvaluation>,
+    pub selected_fitted_outer_folds: usize,
+    pub accepted: bool,
+    pub blockers: Vec<String>,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct M3V31NestedFitOutput {
+    pub artifact: Option<M3V31CalibrationArtifact>,
+    pub report: M3V31NestedTrainingReport,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M3V3FitConfig {
     pub frozen_cutoff_ms: i64,
     pub min_events: usize,
@@ -452,6 +545,276 @@ pub fn fit_m3_v3_1_method(
     };
     validate_m3_v3_1_method(&method)?;
     Ok(method)
+}
+
+pub fn m3_v3_1_candidate_blockers(
+    candidate: &M2ProbabilityMetrics,
+    identity: &M2ProbabilityMetrics,
+    max_ece_regression: f64,
+) -> Vec<String> {
+    let mut blockers = Vec::new();
+    if candidate.brier >= identity.brier {
+        blockers.push("brier_not_better_than_identity".to_string());
+    }
+    if candidate.log_loss >= identity.log_loss {
+        blockers.push("log_loss_not_better_than_identity".to_string());
+    }
+    if candidate.ece > identity.ece + max_ece_regression {
+        blockers.push("ece_worse_than_identity".to_string());
+    }
+    blockers
+}
+
+pub fn fit_m3_v3_1_nested(
+    events: &[M2FutureEvent],
+    source_identity_sha256: &str,
+    config: &M3V31NestedConfig,
+) -> anyhow::Result<M3V31NestedFitOutput> {
+    validate_m3_v3_1_nested_inputs(events, source_identity_sha256, config)?;
+    let source_model_version = events[0].model_version.clone();
+    let mut folds = Vec::new();
+    let mut raw_outer = Vec::new();
+    let mut challenger_outer = Vec::new();
+    let mut validation_start = config.outer_initial_training_events;
+    while validation_start < events.len() {
+        let validation_end = (validation_start + config.outer_fold_events).min(events.len());
+        let (selected_spec, inner_candidates) =
+            select_m3_v3_1_spec(&events[..validation_start], config)?;
+        let selected_method = fit_m3_v3_1_method(
+            &events[..validation_start],
+            &selected_spec,
+            config.input_clip,
+        )?;
+        let train_through_ms = events[validation_start - 1].target_settlement_ms;
+        let validation_start_ms = events[validation_start].target_settlement_ms;
+        ensure!(
+            train_through_ms < validation_start_ms,
+            "M3 v3.1 outer OOF fold leaks future targets"
+        );
+        for event in &events[validation_start..validation_end] {
+            raw_outer.push((
+                event.target_settlement_ms,
+                event.up_probability,
+                event.actual_up,
+            ));
+            challenger_outer.push((
+                event.target_settlement_ms,
+                calibrate_m3_v3_1_probability(&selected_method, event.up_probability)?,
+                event.actual_up,
+            ));
+        }
+        folds.push(M3V31OuterFold {
+            train_events: validation_start,
+            validation_events: validation_end - validation_start,
+            train_through_ms,
+            validation_start_ms,
+            validation_end_ms: events[validation_end - 1].target_settlement_ms,
+            selected_method_name: selected_spec.name().to_string(),
+            selected_spec,
+            inner_candidates,
+        });
+        validation_start = validation_end;
+    }
+    ensure!(
+        folds.len() >= 2 && !raw_outer.is_empty(),
+        "M3 v3.1 requires at least two outer OOF folds"
+    );
+
+    let raw_outer_metrics = m2_probability_metrics(&raw_outer, config.high_confidence_threshold)?;
+    let challenger_outer_metrics =
+        m2_probability_metrics(&challenger_outer, config.high_confidence_threshold)?;
+    let (selected_final_spec, final_candidates) = select_m3_v3_1_spec(events, config)?;
+    let selected_fitted_outer_folds = folds
+        .iter()
+        .filter(|fold| fold.selected_spec != M3V31MethodSpec::Identity)
+        .count();
+    let mut blockers = m3_v3_1_candidate_blockers(
+        &challenger_outer_metrics,
+        &raw_outer_metrics,
+        config.max_ece_regression,
+    )
+    .into_iter()
+    .map(|blocker| format!("outer_oof_{blocker}"))
+    .collect::<Vec<_>>();
+    if selected_fitted_outer_folds < config.min_selected_fitted_outer_folds {
+        blockers.push("insufficient_fitted_outer_fold_selections".to_string());
+    }
+    if selected_final_spec == M3V31MethodSpec::Identity {
+        blockers.push("final_selection_is_identity".to_string());
+    }
+    let accepted = blockers.is_empty();
+    let artifact = if accepted {
+        let selected_method = fit_m3_v3_1_method(events, &selected_final_spec, config.input_clip)?;
+        Some(freeze_m3_v3_1_calibration_artifact(
+            source_identity_sha256,
+            &source_model_version,
+            config.frozen_cutoff_ms,
+            events.len(),
+            selected_method,
+            &m3_v3_1_nested_config_hash(config)?,
+        )?)
+    } else {
+        None
+    };
+    Ok(M3V31NestedFitOutput {
+        artifact,
+        report: M3V31NestedTrainingReport {
+            schema_version: M3_V3_1_CALIBRATION_SCHEMA_VERSION.to_string(),
+            source_identity_sha256: source_identity_sha256.to_string(),
+            source_model_version,
+            frozen_cutoff_ms: config.frozen_cutoff_ms,
+            development_events: events.len(),
+            outer_oof_events: raw_outer.len(),
+            folds,
+            raw_outer_metrics,
+            challenger_outer_metrics,
+            selected_final_spec,
+            final_candidates,
+            selected_fitted_outer_folds,
+            accepted,
+            blockers,
+            actionable: false,
+        },
+    })
+}
+
+fn select_m3_v3_1_spec(
+    events: &[M2FutureEvent],
+    config: &M3V31NestedConfig,
+) -> anyhow::Result<(M3V31MethodSpec, Vec<M3V31CandidateEvaluation>)> {
+    ensure!(
+        events.len() > config.inner_initial_training_events,
+        "M3 v3.1 inner OOF cohort is insufficient"
+    );
+    let mut evaluations = Vec::with_capacity(config.method_specs.len());
+    for spec in &config.method_specs {
+        let mut predictions = Vec::new();
+        let mut validation_start = config.inner_initial_training_events;
+        while validation_start < events.len() {
+            let validation_end = (validation_start + config.inner_fold_events).min(events.len());
+            let method = fit_m3_v3_1_method(&events[..validation_start], spec, config.input_clip)?;
+            for event in &events[validation_start..validation_end] {
+                predictions.push((
+                    event.target_settlement_ms,
+                    calibrate_m3_v3_1_probability(&method, event.up_probability)?,
+                    event.actual_up,
+                ));
+            }
+            validation_start = validation_end;
+        }
+        let metrics = m2_probability_metrics(&predictions, config.high_confidence_threshold)?;
+        evaluations.push(M3V31CandidateEvaluation {
+            spec: spec.clone(),
+            metrics,
+            eligible: false,
+            blockers: Vec::new(),
+        });
+    }
+    let identity_index = evaluations
+        .iter()
+        .position(|candidate| candidate.spec == M3V31MethodSpec::Identity)
+        .context("M3 v3.1 method list must contain Identity")?;
+    let identity_metrics = evaluations[identity_index].metrics.clone();
+    for evaluation in &mut evaluations {
+        if evaluation.spec == M3V31MethodSpec::Identity {
+            evaluation.eligible = true;
+        } else {
+            evaluation.blockers = m3_v3_1_candidate_blockers(
+                &evaluation.metrics,
+                &identity_metrics,
+                config.max_ece_regression,
+            );
+            evaluation.eligible = evaluation.blockers.is_empty();
+        }
+    }
+    let selected = evaluations
+        .iter()
+        .enumerate()
+        .filter(|(_, evaluation)| evaluation.eligible)
+        .min_by(|(left_index, left), (right_index, right)| {
+            left.metrics
+                .log_loss
+                .total_cmp(&right.metrics.log_loss)
+                .then_with(|| left.metrics.brier.total_cmp(&right.metrics.brier))
+                .then_with(|| left_index.cmp(right_index))
+        })
+        .map(|(_, evaluation)| evaluation.spec.clone())
+        .context("M3 v3.1 has no eligible calibration method")?;
+    Ok((selected, evaluations))
+}
+
+fn validate_m3_v3_1_nested_inputs(
+    events: &[M2FutureEvent],
+    source_identity_sha256: &str,
+    config: &M3V31NestedConfig,
+) -> anyhow::Result<()> {
+    ensure!(
+        !source_identity_sha256.is_empty(),
+        "M3 v3.1 source identity is empty"
+    );
+    validate_probability_clip(config.input_clip)?;
+    ensure!(
+        config.min_events >= 2
+            && events.len() >= config.min_events
+            && config.outer_initial_training_events > config.inner_initial_training_events
+            && config.outer_initial_training_events < events.len()
+            && config.outer_fold_events > 0
+            && config.inner_initial_training_events >= 2
+            && config.inner_fold_events > 0,
+        "M3 v3.1 nested fold configuration is invalid"
+    );
+    ensure!(
+        (0.5..1.0).contains(&config.high_confidence_threshold),
+        "M3 v3.1 high-confidence threshold is invalid"
+    );
+    ensure!(
+        config.max_ece_regression.is_finite() && config.max_ece_regression >= 0.0,
+        "M3 v3.1 ECE tolerance is invalid"
+    );
+    ensure!(
+        config.min_selected_fitted_outer_folds > 0 && !config.method_specs.is_empty(),
+        "M3 v3.1 candidate configuration is empty"
+    );
+    ensure!(
+        config
+            .method_specs
+            .iter()
+            .filter(|spec| **spec == M3V31MethodSpec::Identity)
+            .count()
+            == 1,
+        "M3 v3.1 candidate configuration requires one Identity"
+    );
+    ensure!(
+        events.iter().all(|event| {
+            event.candidate == M2Candidate::M3DistanceShadow
+                && !event.actionable
+                && event.target_settlement_ms <= config.frozen_cutoff_ms
+                && event.up_probability.is_finite()
+                && (0.0..=1.0).contains(&event.up_probability)
+        }),
+        "M3 v3.1 development event is invalid or after cutoff"
+    );
+    ensure!(
+        events.windows(2).all(|pair| {
+            pair[0].target_settlement_ms < pair[1].target_settlement_ms
+                && pair[0].event_cluster_id != pair[1].event_cluster_id
+        }),
+        "M3 v3.1 development events must have unique strictly increasing targets"
+    );
+    let source_model_version = &events[0].model_version;
+    ensure!(
+        !source_model_version.is_empty()
+            && events
+                .iter()
+                .all(|event| event.model_version == *source_model_version),
+        "M3 v3.1 source model version mismatch"
+    );
+    Ok(())
+}
+
+fn m3_v3_1_nested_config_hash(config: &M3V31NestedConfig) -> anyhow::Result<String> {
+    let encoded = serde_json::to_vec(config).context("failed to encode M3 v3.1 nested config")?;
+    Ok(format!("sha256:{:x}", Sha256::digest(encoded)))
 }
 
 pub fn validate_m3_v3_1_calibration_artifact(
