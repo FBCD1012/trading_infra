@@ -8,10 +8,10 @@ use std::{
 
 use trading_system::research::ten_minute_m2::{
     M2Candidate, M2DatasetRow, M2FutureConfig, M2FutureEvent, M2FutureState, M2Phase,
-    M3_V3_CANDIDATE_FILE, M3V3CalibrationParameters, M3V3FutureRequirements,
-    build_m2_future_identity, freeze_m2_model, freeze_m3_v3_calibration_artifact,
-    initialize_m2_future_oos, initialize_m3_v3_future_oos, load_m2_model, persist_m2_model_atomic,
-    update_m3_v3_future_oos,
+    M3_V3_1_CANDIDATE_FILE, M3_V3_1_TRAINING_REPORT_FILE, M3_V3_CANDIDATE_FILE,
+    M3V3CalibrationParameters, M3V3FutureRequirements, build_m2_future_identity, freeze_m2_model,
+    freeze_m3_v3_calibration_artifact, initialize_m2_future_oos, initialize_m3_v3_future_oos,
+    load_m2_model, persist_m2_model_atomic, update_m3_v3_future_oos,
 };
 
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
@@ -194,6 +194,107 @@ fn m3_v3_status_prints_paired_metrics_cutoff_and_blockers() {
         assert!(text.contains(expected), "missing {expected}: {text}");
     }
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn m3_v3_1_fit_cli_prints_nested_probability_quality_and_stays_isolated() {
+    let root = temp_root();
+    let models_dir = root.join("models");
+    let source_dir = root.join("source-v2");
+    let output_dir = root.join("candidate-v3-1");
+    fs::create_dir_all(&models_dir).unwrap();
+    write_models(&models_dir);
+    let models = M2Candidate::ALL
+        .into_iter()
+        .map(|candidate| load_m2_model(&models_dir.join(format!("{}.json", candidate.name()))))
+        .collect::<anyhow::Result<Vec<_>>>()
+        .unwrap();
+    let identity = build_m2_future_identity(
+        root.join("markouts.csv"),
+        root.join("microstructure.csv"),
+        &models,
+        &M2FutureConfig::default(),
+    )
+    .unwrap();
+    initialize_m2_future_oos(&source_dir, &identity, &models).unwrap();
+    let model_version = identity
+        .models
+        .iter()
+        .find(|model| model.candidate == M2Candidate::M3DistanceShadow)
+        .unwrap()
+        .model_version
+        .clone();
+    let probabilities = [0.1_f64, 0.3, 0.5, 0.7, 0.9];
+    let events = (0..600)
+        .map(|index| {
+            let probability = probabilities[index % probabilities.len()];
+            let target = beta_target(probability, -0.35, 1.55, 0.65);
+            M2FutureEvent {
+                candidate: M2Candidate::M3DistanceShadow,
+                model_version: model_version.clone(),
+                event_cluster_id: format!("m3-v31-{index:04}"),
+                observation_time_ms: 1_000_000 + index as i64 * 600_000,
+                target_settlement_ms: 1_480_000 + index as i64 * 600_000,
+                up_probability: probability,
+                actual_up: (index / probabilities.len() * 37 + index % probabilities.len() * 11)
+                    % 100
+                    < (target * 100.0).round() as usize,
+                session: "us".to_string(),
+                volatility_regime: "low".to_string(),
+                actionable: false,
+            }
+        })
+        .collect::<Vec<_>>();
+    let cutoff = events.last().unwrap().target_settlement_ms;
+    fs::write(
+        source_dir.join("m2_future_oos_state_v2.json"),
+        serde_json::to_vec_pretty(&M2FutureState {
+            schema_version: identity.schema_version.clone(),
+            identity,
+            events,
+            last_dataset_rejections: BTreeMap::new(),
+            actionable: false,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+
+    let result = command()
+        .args([
+            "ten-minute-m2",
+            "calibrate-v3",
+            "fit-v3-1",
+            "--source-v2-dir",
+            path(&source_dir),
+            "--output-dir",
+            path(&output_dir),
+            "--cutoff-ms",
+            &cutoff.to_string(),
+        ])
+        .output()
+        .unwrap();
+    let text = combined(&result);
+    assert!(result.status.success(), "{text}");
+    for expected in [
+        "嵌套时间OOF",
+        "研究专用 · 不可执行",
+        "原始M3-v2 Brier=",
+        "嵌套挑战者 Brier=",
+        "ECE=",
+        "最终方法=",
+        "候选=已接受",
+    ] {
+        assert!(text.contains(expected), "missing {expected}: {text}");
+    }
+    assert!(output_dir.join(M3_V3_1_TRAINING_REPORT_FILE).is_file());
+    assert!(output_dir.join(M3_V3_1_CANDIDATE_FILE).is_file());
+    assert!(!output_dir.join(M3_V3_CANDIDATE_FILE).exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn beta_target(probability: f64, intercept: f64, alpha: f64, beta: f64) -> f64 {
+    let logit = intercept + alpha * probability.ln() - beta * (1.0 - probability).ln();
+    1.0 / (1.0 + (-logit).exp())
 }
 
 fn write_models(models_dir: &Path) {

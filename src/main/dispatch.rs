@@ -788,6 +788,79 @@ fn dispatch_ten_minute_m2(command: TenMinuteM2Command) -> anyhow::Result<()> {
             }
         },
         TenMinuteM2Command::CalibrateV3 { command } => match command {
+            TenMinuteM3V3Command::FitV31 {
+                source_v2_dir,
+                output_dir,
+                cutoff_ms,
+                min_events,
+                outer_initial_training_events,
+                outer_fold_events,
+                inner_initial_training_events,
+                inner_fold_events,
+            } => {
+                let output = ten_minute_m2::fit_m3_v3_1_from_v2_source(
+                    &source_v2_dir,
+                    &output_dir,
+                    &ten_minute_m2::M3V31NestedConfig {
+                        frozen_cutoff_ms: cutoff_ms,
+                        min_events,
+                        outer_initial_training_events,
+                        outer_fold_events,
+                        inner_initial_training_events,
+                        inner_fold_events,
+                        ..ten_minute_m2::M3V31NestedConfig::default()
+                    },
+                )?;
+                let mut selections = BTreeMap::<String, usize>::new();
+                for fold in &output.report.folds {
+                    *selections
+                        .entry(fold.selected_method_name.clone())
+                        .or_default() += 1;
+                }
+                println!("M3-v3.1 校准挑战者 · 嵌套时间OOF · 研究专用 · 不可执行");
+                println!(
+                    "冻结开发截止={} · 开发事件={} · 外层OOF事件={} · 外层折数={}",
+                    output.report.frozen_cutoff_ms,
+                    output.report.development_events,
+                    output.report.outer_oof_events,
+                    output.report.folds.len()
+                );
+                println!(
+                    "原始M3-v2 Brier={:.6} · LogLoss={:.6} · ECE={:.6}",
+                    output.report.raw_outer_metrics.brier,
+                    output.report.raw_outer_metrics.log_loss,
+                    output.report.raw_outer_metrics.ece
+                );
+                println!(
+                    "嵌套挑战者 Brier={:.6} · LogLoss={:.6} · ECE={:.6}",
+                    output.report.challenger_outer_metrics.brier,
+                    output.report.challenger_outer_metrics.log_loss,
+                    output.report.challenger_outer_metrics.ece
+                );
+                println!(
+                    "最终方法={} · 外层选择={}",
+                    output.report.selected_final_spec.name(),
+                    selections
+                        .into_iter()
+                        .map(|(method, count)| format!("{method}:{count}"))
+                        .collect::<Vec<_>>()
+                        .join(" / ")
+                );
+                println!(
+                    "候选={} · 阻断={}",
+                    if output.report.accepted {
+                        "已接受"
+                    } else {
+                        "已拒绝"
+                    },
+                    if output.report.blockers.is_empty() {
+                        "无".to_string()
+                    } else {
+                        output.report.blockers.join(",")
+                    }
+                );
+                println!("输出 {}", output_dir.display());
+            }
             TenMinuteM3V3Command::Fit {
                 source_v2_dir,
                 output_dir,

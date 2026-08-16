@@ -535,6 +535,25 @@ pub(super) enum TenMinuteM2ShadowCommand {
 
 #[derive(Debug, Subcommand)]
 pub(super) enum TenMinuteM3V3Command {
+    #[command(name = "fit-v3-1")]
+    FitV31 {
+        #[arg(long)]
+        source_v2_dir: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long)]
+        cutoff_ms: i64,
+        #[arg(long, default_value_t = 300)]
+        min_events: usize,
+        #[arg(long, default_value_t = 240)]
+        outer_initial_training_events: usize,
+        #[arg(long, default_value_t = 40)]
+        outer_fold_events: usize,
+        #[arg(long, default_value_t = 120)]
+        inner_initial_training_events: usize,
+        #[arg(long, default_value_t = 40)]
+        inner_fold_events: usize,
+    },
     Fit {
         #[arg(long)]
         source_v2_dir: PathBuf,

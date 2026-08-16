@@ -846,6 +846,26 @@ fn ten_minute_m2_shadow_accepts_update_and_read_only_status_commands() {
 
 #[test]
 fn parses_ten_minute_m3_v3_commands() {
+    let fit_v3_1 = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m2",
+        "calibrate-v3",
+        "fit-v3-1",
+        "--source-v2-dir",
+        "logs/m2-v2",
+        "--output-dir",
+        "artifacts/m3-v3-1",
+        "--cutoff-ms",
+        "123456",
+    ])
+    .expect("parse M3 v3.1 fit");
+    assert!(matches!(fit_v3_1.command, Command::TenMinuteM2 {
+        command: TenMinuteM2Command::CalibrateV3 {
+            command: TenMinuteM3V3Command::FitV31 { source_v2_dir, output_dir, cutoff_ms: 123456, .. }
+        }
+    } if source_v2_dir == PathBuf::from("logs/m2-v2")
+        && output_dir == PathBuf::from("artifacts/m3-v3-1")));
+
     let fit = Cli::try_parse_from([
         "trading_system",
         "ten-minute-m2",
