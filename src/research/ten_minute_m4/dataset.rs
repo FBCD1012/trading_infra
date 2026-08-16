@@ -62,6 +62,7 @@ pub struct M4DatasetRow {
     pub observation_time_ms: i64,
     pub target_settlement_ms: i64,
     pub features: [f64; 6],
+    pub baseline_distance_to_strike_bps: f64,
     pub actual_up: bool,
     pub event_weight: f64,
     pub session: String,
@@ -136,6 +137,7 @@ pub fn build_m4_dataset_from_m2_rows(
                     momentum * phase_is_m3,
                     momentum_missing,
                 ],
+                baseline_distance_to_strike_bps: row.distance_to_strike_bps,
                 actual_up: row.actual_up,
                 event_weight: 1.0 / count as f64,
                 session: session(row.observation_time_ms)?.to_string(),
@@ -203,7 +205,8 @@ pub fn validate_m4_dataset(dataset: &M4Dataset) -> anyhow::Result<()> {
             "M4 row is not causal"
         );
         ensure!(
-            row.features.iter().all(|value| value.is_finite()),
+            row.features.iter().all(|value| value.is_finite())
+                && row.baseline_distance_to_strike_bps.is_finite(),
             "M4 row contains a non-finite feature"
         );
         ensure!(

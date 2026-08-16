@@ -1,8 +1,15 @@
 mod artifact;
+mod baseline;
 mod dataset;
 mod metrics;
 mod model;
+mod report;
 mod training;
+
+pub use baseline::{
+    M3V3BaselineArtifact, M3V3BaselineParameters, M4FrozenBaselines, M4MatchedBaselineScores,
+    load_m4_frozen_baselines, score_m4_matched_baselines, validate_m3_v3_baseline,
+};
 
 pub use artifact::{
     build_m4_dataset_from_sources, persist_m4_dataset_atomic, verify_m4_source_snapshot,
@@ -18,6 +25,11 @@ pub use metrics::{
 pub use model::{
     M4_MODEL_SCHEMA_VERSION, M4FitConfig, M4ProbabilityModel, M4ProbabilityPrediction,
     fit_m4_model, predict_m4_probability, validate_m4_model,
+};
+pub use report::{
+    M4_CANDIDATE_FILE, M4_RELIABILITY_FILE, M4_TRAINING_REPORT_FILE, M4CandidateArtifact,
+    M4EvaluationOutput, M4ReleaseRequirements, M4TrainingReport, evaluate_m4_holdout,
+    m4_release_blockers, persist_m4_evaluation,
 };
 pub use training::{
     M4DevelopmentTraining, M4TrainingConfig, M4WalkForwardFold, train_m4_development,
