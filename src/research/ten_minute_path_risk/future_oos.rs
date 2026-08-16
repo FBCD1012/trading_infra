@@ -24,8 +24,7 @@ pub const PATH_RISK_IDENTITY_FILE: &str = "path_risk_identity_v1.json";
 pub const PATH_RISK_RUNTIME_STATE_FILE: &str = "path_risk_runtime_state_v1.json";
 pub const PATH_RISK_PREDICTIONS_FILE: &str = "path_risk_predictions_v1.csv";
 pub const PATH_RISK_SETTLEMENTS_FILE: &str = "path_risk_settlements_v1.csv";
-pub const PATH_RISK_COVERAGE_SETTLEMENTS_FILE: &str =
-    "path_risk_coverage_settlements_v2.csv";
+pub const PATH_RISK_COVERAGE_SETTLEMENTS_FILE: &str = "path_risk_coverage_settlements_v2.csv";
 pub const PATH_RISK_OOS_REPORT_FILE: &str = "path_risk_oos_report_v1.json";
 pub const PATH_RISK_RUNTIME_LOCK_FILE: &str = "path_risk_runtime_v1.lock";
 pub const PATH_RISK_STRUCTURAL_FROZEN_ARTIFACT_FILE: &str = "path_risk_structural_frozen_v1.json";
@@ -33,8 +32,7 @@ const PATH_RISK_FROZEN_ARTIFACT_FILE: &str = "path_risk_frozen_v1.json";
 const TEN_MINUTE_SAMPLE_SCHEMA: &str = "ten_minute_pricing_sample.v4";
 const PREDICTION_HEADER: &str = "window_id,phase,scheduled_observation_ms,predicted_at_ms,snapshot_time_ms,snapshot_age_ms,observation_id,observation_price,distribution_json,actionable";
 const SETTLEMENT_HEADER: &str = "window_id,phase,settled_at_ms,max_up_bps,max_down_bps,max_up_offset_ms,max_down_offset_ms,first_material_side,coverage_json,actionable";
-const COVERAGE_SETTLEMENT_SCHEMA_VERSION: &str =
-    "ten-minute-path-risk-coverage-settlement.v2";
+const COVERAGE_SETTLEMENT_SCHEMA_VERSION: &str = "ten-minute-path-risk-coverage-settlement.v2";
 const COVERAGE_SETTLEMENT_HEADER: &str = "schema_version,window_id,phase,model_version,scheduled_observation_ms,predicted_at_ms,snapshot_time_ms,snapshot_age_ms,observation_id,observation_price,settled_at_ms,upper_p50_bps,upper_p80_bps,upper_p95_bps,lower_p50_bps,lower_p80_bps,lower_p95_bps,max_up_bps,max_down_bps,max_up_offset_ms,max_down_offset_ms,first_material_side,p80_coverage_status,p80_breach_sides,upper_bucket,lower_bucket,interpretation,actionable";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -187,6 +185,10 @@ pub fn initialize_path_risk_future_oos(
         &output_dir.join(PATH_RISK_SETTLEMENTS_FILE),
         SETTLEMENT_HEADER,
     )?;
+    initialize_csv(
+        &output_dir.join(PATH_RISK_COVERAGE_SETTLEMENTS_FILE),
+        COVERAGE_SETTLEMENT_HEADER,
+    )?;
     let state = PathRiskRuntimeState {
         schema_version: PATH_RISK_RUNTIME_SCHEMA_VERSION.into(),
         identity_sha256: identity.identity_sha256.clone(),
@@ -313,6 +315,10 @@ pub fn initialize_path_risk_structural_future_oos_at(
     initialize_csv(
         &output_dir.join(PATH_RISK_SETTLEMENTS_FILE),
         SETTLEMENT_HEADER,
+    )?;
+    initialize_csv(
+        &output_dir.join(PATH_RISK_COVERAGE_SETTLEMENTS_FILE),
+        COVERAGE_SETTLEMENT_HEADER,
     )?;
     let state = PathRiskRuntimeState {
         schema_version: PATH_RISK_RUNTIME_SCHEMA_VERSION.into(),
@@ -455,6 +461,7 @@ pub fn update_path_risk_future_oos_at(
     state.updated_at_ms = now_ms;
     append_prediction_rows(output_dir, &state.events)?;
     append_settlement_rows(output_dir, &state.events)?;
+    append_coverage_settlement_rows(output_dir, &state.events)?;
     let report = build_path_risk_oos_report(&state);
     write_json_atomic(&output_dir.join(PATH_RISK_RUNTIME_STATE_FILE), &state, true)?;
     write_json_atomic(&output_dir.join(PATH_RISK_OOS_REPORT_FILE), &report, true)?;
@@ -1368,14 +1375,13 @@ mod coverage_settlement_tests {
 
     #[test]
     fn coverage_settlement_v2_persists_frozen_prediction_and_realized_path() {
-        let root = std::env::temp_dir().join(format!(
-            "path-risk-coverage-v2-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("path-risk-coverage-v2-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let event = settled_event();
 
+        append_coverage_settlement_rows(&root, std::slice::from_ref(&event)).unwrap();
         append_coverage_settlement_rows(&root, &[event]).unwrap();
 
         let text = fs::read_to_string(root.join(PATH_RISK_COVERAGE_SETTLEMENTS_FILE)).unwrap();

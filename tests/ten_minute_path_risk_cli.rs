@@ -7,8 +7,9 @@ use std::{
 
 use chrono::{SecondsFormat, TimeZone, Utc};
 use trading_system::research::ten_minute_path_risk::{
-    FrozenPathRiskModel, LinearPathHead, PATH_RISK_IDENTITY_FILE, PATH_RISK_OOS_REPORT_FILE,
-    PATH_RISK_PREDICTIONS_FILE, PATH_RISK_RUNTIME_STATE_FILE, PATH_RISK_SETTLEMENTS_FILE,
+    FrozenPathRiskModel, LinearPathHead, PATH_RISK_COVERAGE_SETTLEMENTS_FILE,
+    PATH_RISK_IDENTITY_FILE, PATH_RISK_OOS_REPORT_FILE, PATH_RISK_PREDICTIONS_FILE,
+    PATH_RISK_RUNTIME_STATE_FILE, PATH_RISK_SETTLEMENTS_FILE,
     PATH_RISK_STRUCTURAL_FROZEN_ARTIFACT_FILE, PathQuantileModel, PathRiskCoverage,
     PathRiskFeatureRecipe, PathRiskFirstSideModel, PathRiskModelState, PathRiskPhase,
     PathRiskPhaseModel, PathRiskPhaseTrainingReport, PathRiskStructuralCandidateOutput,
@@ -93,6 +94,7 @@ fn standalone_oos_init_creates_separate_restart_safe_runtime() {
         PATH_RISK_RUNTIME_STATE_FILE,
         PATH_RISK_PREDICTIONS_FILE,
         PATH_RISK_SETTLEMENTS_FILE,
+        PATH_RISK_COVERAGE_SETTLEMENTS_FILE,
         PATH_RISK_OOS_REPORT_FILE,
     ] {
         assert!(runtime.join(name).is_file(), "missing {name}");
@@ -168,6 +170,8 @@ fn standalone_path_shape_oos_init_freezes_structural_candidate_separately() {
             .join(PATH_RISK_STRUCTURAL_FROZEN_ARTIFACT_FILE)
             .is_file()
     );
+    assert!(runtime.join(PATH_RISK_SETTLEMENTS_FILE).is_file());
+    assert!(runtime.join(PATH_RISK_COVERAGE_SETTLEMENTS_FILE).is_file());
     let identity = load_path_risk_runtime_identity(&runtime).unwrap();
     assert_eq!(identity.structural_kind, Some(PathRiskVariantKind::Shape));
     assert!(identity.oos_start_window_ms.unwrap() > identity.created_at_ms);
