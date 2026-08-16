@@ -13,7 +13,8 @@ pub use artifact::{
 };
 pub use calibration_v3::{
     M3_V3_CALIBRATION_SCHEMA_VERSION, M3V3CalibrationArtifact, M3V3CalibrationParameters,
-    calibrate_m3_probability, freeze_m3_v3_calibration_artifact,
+    M3V3FitConfig, M3V3FitOutput, M3V3OofFold, M3V3TrainingReport,
+    calibrate_m3_probability, fit_m3_v3_calibrator, freeze_m3_v3_calibration_artifact,
     validate_m3_v3_calibration_artifact,
 };
 pub use dataset::{
