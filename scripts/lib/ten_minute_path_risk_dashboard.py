@@ -83,10 +83,16 @@ def _coverage_bucket(actual, quantiles: dict) -> str:
     return "P95外"
 
 
-def _p80_verdict(max_up: float, max_down: float, distribution: dict) -> str:
+def _p80_coverage_label(max_up: float, max_down: float, distribution: dict) -> str:
     upper_p80 = float((distribution.get("upper_excursion") or {}).get("p80", 0.0))
     lower_p80 = float((distribution.get("lower_excursion") or {}).get("p80", 0.0))
-    return "HIT" if max_up <= upper_p80 and max_down <= lower_p80 else "MISS"
+    upper_breached = max_up > upper_p80
+    lower_breached = max_down > lower_p80
+    if not upper_breached and not lower_breached:
+        return "P80内"
+    if upper_breached and lower_breached:
+        return "突破P80(上/下)"
+    return "突破P80(上)" if upper_breached else "突破P80(下)"
 
 
 def _combined_settlement_line(event: dict) -> str:
@@ -101,14 +107,14 @@ def _combined_settlement_line(event: dict) -> str:
         distribution = (phase.get("prediction") or {}).get("distribution") or {}
         max_up = float(settlement.get("max_up_bps", 0.0))
         max_down = float(settlement.get("max_down_bps", 0.0))
-        verdict = _p80_verdict(max_up, max_down, distribution)
+        coverage_label = _p80_coverage_label(max_up, max_down, distribution)
         upper_bucket = _coverage_bucket(max_up, distribution.get("upper_excursion") or {})
         lower_bucket = _coverage_bucket(max_down, distribution.get("lower_excursion") or {})
         parts.append(
-            f"{label}={verdict} | 实际上/下={max_up:.2f}/{max_down:.2f}bps | "
-            f"覆盖={upper_bucket}/{lower_bucket}"
+            f"{label}={coverage_label} | 实际上/下={max_up:.2f}/{max_down:.2f}bps | "
+            f"分档={upper_bucket}/{lower_bucket}"
         )
-    return "[路径结果结算] " + " || ".join(parts)
+    return "[路径覆盖结算] " + " || ".join(parts)
 
 
 def _event_is_terminal(event: dict) -> bool:
