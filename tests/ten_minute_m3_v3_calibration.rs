@@ -9,11 +9,12 @@ use trading_system::research::ten_minute_m2::{
     M2Candidate, M2DatasetRow, M2FutureConfig, M2FutureEvent, M2FutureState, M2Phase,
     M3_V3_CANDIDATE_FILE, M3_V3_FUTURE_EVENTS_FILE, M3_V3_FUTURE_LOCK_FILE,
     M3_V3_TRAINING_REPORT_FILE, M3V3CalibrationArtifact, M3V3CalibrationParameters, M3V3FitConfig,
-    M3V3FutureRequirements, build_m2_future_identity, calibrate_m3_probability,
+    M3V3FutureEvent, M3V3FutureGateEvidence, M3V3FutureReadiness, M3V3FutureRequirements,
+    build_m2_future_identity, build_m3_v3_future_report, calibrate_m3_probability,
     fit_m3_v3_calibrator, fit_m3_v3_from_v2_source, freeze_m2_model,
     freeze_m3_v3_calibration_artifact, initialize_m2_future_oos, initialize_m3_v3_future_oos,
-    load_m3_v3_future_report, load_m3_v3_future_state, update_m3_v3_future_oos,
-    validate_m3_v3_calibration_artifact,
+    load_m3_v3_future_report, load_m3_v3_future_state, m3_v3_future_release_blockers,
+    update_m3_v3_future_oos, validate_m3_v3_calibration_artifact,
 };
 
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
@@ -353,6 +354,145 @@ fn future_oos_lifecycle_is_paired_strict_idempotent_and_fail_closed() {
     write_source_events(&source, &identity, vec![mismatched]);
     assert!(update_m3_v3_future_oos(&output).is_err());
     assert_eq!(load_m3_v3_future_state(&output).unwrap().events.len(), 2);
+
+    for root in [source, candidate_dir, output] {
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn report_and_gates_require_paired_probability_quality_and_coverage() {
+    let source = temp_root("m3-v3-report-source");
+    let candidate_dir = temp_root("m3-v3-report-candidate");
+    let output = temp_root("m3-v3-report-output");
+    let models = frozen_models();
+    let identity = build_m2_future_identity(
+        PathBuf::from("markouts.csv"),
+        PathBuf::from("microstructure.csv"),
+        &models,
+        &M2FutureConfig::default(),
+    )
+    .unwrap();
+    initialize_m2_future_oos(&source, &identity, &models).unwrap();
+    let source_model_version = identity
+        .models
+        .iter()
+        .find(|model| model.candidate == M2Candidate::M3DistanceShadow)
+        .unwrap()
+        .model_version
+        .clone();
+    let artifact = freeze_m3_v3_calibration_artifact(
+        &identity.identity_sha256,
+        &source_model_version,
+        900_000,
+        100,
+        M3V3CalibrationParameters {
+            intercept: 0.0,
+            slope: 1.0,
+            input_clip: 1e-6,
+        },
+    )
+    .unwrap();
+    fs::create_dir_all(&candidate_dir).unwrap();
+    fs::write(
+        candidate_dir.join(M3_V3_CANDIDATE_FILE),
+        serde_json::to_vec_pretty(&artifact).unwrap(),
+    )
+    .unwrap();
+    let mut state = initialize_m3_v3_future_oos(
+        &candidate_dir,
+        &source,
+        &output,
+        &M3V3FutureRequirements::default(),
+    )
+    .unwrap()
+    .state;
+    state.events = (0..1_000)
+        .map(|index| {
+            let high = index % 10 < 5;
+            let actual_up = if high { index % 5 < 4 } else { index % 5 == 0 };
+            M3V3FutureEvent {
+                event_cluster_id: format!("paired-{index:04}"),
+                model_version: source_model_version.clone(),
+                observation_time_ms: 1_000_000 + index * 600_000,
+                target_settlement_ms: 1_480_000 + index * 600_000,
+                raw_up_probability: if high { 0.7 } else { 0.3 },
+                calibrated_up_probability: if high { 0.8 } else { 0.2 },
+                actual_up,
+                session: if index % 2 == 0 { "asia" } else { "us" }.to_string(),
+                volatility_regime: if index % 3 == 0 { "low" } else { "medium" }.to_string(),
+                actionable: false,
+            }
+        })
+        .collect();
+
+    let checkpoint =
+        build_m3_v3_future_report(&trading_system::research::ten_minute_m2::M3V3FutureState {
+            events: state.events[..200].to_vec(),
+            ..state.clone()
+        })
+        .expect("initial checkpoint report");
+    assert!(checkpoint.initial_checkpoint_reached);
+    assert_eq!(checkpoint.readiness, M3V3FutureReadiness::InitialCheckpoint);
+    assert!(
+        checkpoint
+            .blockers
+            .contains(&"future_events<1000".to_string())
+    );
+
+    let report = build_m3_v3_future_report(&state).expect("formal report");
+    assert_eq!(report.raw_metrics.as_ref().unwrap().events, 1_000);
+    assert_eq!(report.calibrated_metrics.as_ref().unwrap().events, 1_000);
+    assert!(report.brier_improvement.unwrap() > 0.0);
+    assert!(report.log_loss_improvement.unwrap() > 0.0);
+    assert!(report.brier_improvement_ci95.unwrap().lower > 0.0);
+    assert!(report.log_loss_improvement_ci95.unwrap().lower > 0.0);
+    assert_eq!(report.readiness, M3V3FutureReadiness::ResearchValidated);
+    assert!(report.blockers.is_empty(), "{:?}", report.blockers);
+    assert!(!report.actionable);
+    assert_eq!(report.session_counts.len(), 2);
+    assert_eq!(report.volatility_counts.len(), 2);
+
+    let blockers = m3_v3_future_release_blockers(
+        &M3V3FutureGateEvidence {
+            events: 999,
+            raw_brier: 0.20,
+            calibrated_brier: 0.21,
+            raw_log_loss: 0.60,
+            calibrated_log_loss: 0.61,
+            raw_ece: 0.03,
+            calibrated_ece: 0.04,
+            brier_improvement_ci95: (-0.01, 0.01),
+            log_loss_improvement_ci95: (-0.01, 0.01),
+            calibration_intercept: 0.2,
+            calibration_slope: 0.7,
+            high_confidence_events: 49,
+            high_confidence_error_rate: Some(0.30),
+            sessions: 1,
+            volatility_regimes: 1,
+            max_session_brier_regression: 0.02,
+            max_volatility_brier_regression: 0.02,
+        },
+        &M3V3FutureRequirements::default(),
+    );
+    for blocker in [
+        "future_events<1000",
+        "brier_not_better_than_raw_m3_v2",
+        "log_loss_not_better_than_raw_m3_v2",
+        "brier_improvement_interval_crosses_zero",
+        "log_loss_improvement_interval_crosses_zero",
+        "ece_worse_than_raw_m3_v2",
+        "calibration_intercept_out_of_range",
+        "calibration_slope_out_of_range",
+        "high_confidence_events<50",
+        "high_confidence_error_rate_too_high",
+        "session_coverage<2",
+        "volatility_regime_coverage<2",
+        "material_session_brier_regression",
+        "material_volatility_brier_regression",
+    ] {
+        assert!(blockers.contains(&blocker.to_string()), "missing {blocker}");
+    }
 
     for root in [source, candidate_dir, output] {
         fs::remove_dir_all(root).unwrap();
