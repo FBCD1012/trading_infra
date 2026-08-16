@@ -16,6 +16,8 @@ use super::{
 
 pub const M3_V3_CALIBRATION_SCHEMA_VERSION: &str = "ten-minute-m3-calibration.v3";
 pub const M3_V3_1_CALIBRATION_SCHEMA_VERSION: &str = "ten-minute-m3-calibration.v3.1";
+pub const M3_V3_1_CANDIDATE_FILE: &str = "m3_calibration_v3_1_candidate.json";
+pub const M3_V3_1_TRAINING_REPORT_FILE: &str = "m3_calibration_v3_1_training_report.json";
 pub const M3_V3_CANDIDATE_FILE: &str = "m3_calibration_v3_candidate.json";
 pub const M3_V3_TRAINING_REPORT_FILE: &str = "m3_calibration_v3_training_report.json";
 pub const M3_V3_FUTURE_IDENTITY_FILE: &str = "m3_calibration_v3_identity.json";
@@ -186,6 +188,16 @@ pub struct M3V31OuterFold {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M3V31ReliabilityBin {
+    pub lower: f64,
+    pub upper: f64,
+    pub events: usize,
+    pub mean_prediction: f64,
+    pub actual_up_rate: f64,
+    pub absolute_gap: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M3V31NestedTrainingReport {
     pub schema_version: String,
     pub source_identity_sha256: String,
@@ -196,6 +208,8 @@ pub struct M3V31NestedTrainingReport {
     pub folds: Vec<M3V31OuterFold>,
     pub raw_outer_metrics: M2ProbabilityMetrics,
     pub challenger_outer_metrics: M2ProbabilityMetrics,
+    pub raw_outer_reliability: Vec<M3V31ReliabilityBin>,
+    pub challenger_outer_reliability: Vec<M3V31ReliabilityBin>,
     pub selected_final_spec: M3V31MethodSpec,
     pub final_candidates: Vec<M3V31CandidateEvaluation>,
     pub selected_fitted_outer_folds: usize,
@@ -623,6 +637,8 @@ pub fn fit_m3_v3_1_nested(
     let raw_outer_metrics = m2_probability_metrics(&raw_outer, config.high_confidence_threshold)?;
     let challenger_outer_metrics =
         m2_probability_metrics(&challenger_outer, config.high_confidence_threshold)?;
+    let raw_outer_reliability = m3_v3_1_reliability_bins(&raw_outer);
+    let challenger_outer_reliability = m3_v3_1_reliability_bins(&challenger_outer);
     let (selected_final_spec, final_candidates) = select_m3_v3_1_spec(events, config)?;
     let selected_fitted_outer_folds = folds
         .iter()
@@ -668,6 +684,8 @@ pub fn fit_m3_v3_1_nested(
             folds,
             raw_outer_metrics,
             challenger_outer_metrics,
+            raw_outer_reliability,
+            challenger_outer_reliability,
             selected_final_spec,
             final_candidates,
             selected_fitted_outer_folds,
@@ -676,6 +694,95 @@ pub fn fit_m3_v3_1_nested(
             actionable: false,
         },
     })
+}
+
+pub fn fit_m3_v3_1_from_v2_source(
+    source_dir: &Path,
+    output_dir: &Path,
+    config: &M3V31NestedConfig,
+) -> anyhow::Result<M3V31NestedFitOutput> {
+    ensure!(
+        !output_dir.exists()
+            || fs::read_dir(output_dir)
+                .with_context(|| format!("failed to inspect {}", output_dir.display()))?
+                .next()
+                .is_none(),
+        "M3 v3.1 calibration output directory is not empty"
+    );
+    let state = load_m2_future_state(source_dir)?;
+    let source_model = state
+        .identity
+        .models
+        .iter()
+        .find(|model| model.candidate == M2Candidate::M3DistanceShadow)
+        .context("M3 v3.1 source identity has no M3 model")?;
+    let mut by_id = BTreeMap::<String, M2FutureEvent>::new();
+    for event in state.events.into_iter().filter(|event| {
+        event.candidate == M2Candidate::M3DistanceShadow
+            && event.target_settlement_ms <= config.frozen_cutoff_ms
+    }) {
+        ensure!(
+            event.model_version == source_model.model_version,
+            "M3 v3.1 source event model version mismatch"
+        );
+        if let Some(existing) = by_id.get(&event.event_cluster_id) {
+            ensure!(
+                existing == &event,
+                "M3 v3.1 source has conflicting duplicate event"
+            );
+            continue;
+        }
+        by_id.insert(event.event_cluster_id.clone(), event);
+    }
+    let mut events = by_id.into_values().collect::<Vec<_>>();
+    events.sort_by(|left, right| {
+        left.target_settlement_ms
+            .cmp(&right.target_settlement_ms)
+            .then_with(|| left.event_cluster_id.cmp(&right.event_cluster_id))
+    });
+    let output = fit_m3_v3_1_nested(&events, &state.identity.identity_sha256, config)?;
+    fs::create_dir_all(output_dir)
+        .with_context(|| format!("failed to create {}", output_dir.display()))?;
+    crate::storage::atomic_json::write_pretty_durable(
+        &output_dir.join(M3_V3_1_TRAINING_REPORT_FILE),
+        &output.report,
+    )?;
+    if let Some(artifact) = &output.artifact {
+        crate::storage::atomic_json::write_pretty_durable(
+            &output_dir.join(M3_V3_1_CANDIDATE_FILE),
+            artifact,
+        )?;
+    }
+    Ok(output)
+}
+
+fn m3_v3_1_reliability_bins(predictions: &[(i64, f64, bool)]) -> Vec<M3V31ReliabilityBin> {
+    let mut bins = [(0_usize, 0.0_f64, 0.0_f64); 10];
+    for (_, probability, actual_up) in predictions {
+        let index = (probability * 10.0).floor().clamp(0.0, 9.0) as usize;
+        bins[index].0 += 1;
+        bins[index].1 += probability;
+        bins[index].2 += f64::from(*actual_up);
+    }
+    bins.into_iter()
+        .enumerate()
+        .filter_map(|(index, (events, prediction_sum, actual_sum))| {
+            if events == 0 {
+                return None;
+            }
+            let count = events as f64;
+            let mean_prediction = prediction_sum / count;
+            let actual_up_rate = actual_sum / count;
+            Some(M3V31ReliabilityBin {
+                lower: index as f64 / 10.0,
+                upper: (index + 1) as f64 / 10.0,
+                events,
+                mean_prediction,
+                actual_up_rate,
+                absolute_gap: (mean_prediction - actual_up_rate).abs(),
+            })
+        })
+        .collect()
 }
 
 fn select_m3_v3_1_spec(

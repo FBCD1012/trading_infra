@@ -1,10 +1,22 @@
-use trading_system::research::ten_minute_m2::{
-    M2Candidate, M2FutureEvent, M3V3CalibrationParameters, M3V31BetaParameters,
-    M3V31CalibrationArtifact, M3V31CalibrationMethod, M3V31MethodSpec, M3V31NestedConfig,
-    M3V31PiecewiseParameters, calibrate_m3_v3_1_probability, fit_m3_v3_1_method,
-    fit_m3_v3_1_nested, freeze_m3_v3_1_calibration_artifact, m2_probability_metrics,
-    m3_v3_1_candidate_blockers, validate_m3_v3_1_calibration_artifact,
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
 };
+
+use trading_system::research::ten_minute_m2::{
+    M2Candidate, M2DatasetRow, M2FutureConfig, M2FutureEvent, M2FutureState, M2Phase,
+    M3_V3_1_CANDIDATE_FILE, M3_V3_1_TRAINING_REPORT_FILE, M3_V3_CANDIDATE_FILE,
+    M3V3CalibrationParameters, M3V31BetaParameters, M3V31CalibrationArtifact,
+    M3V31CalibrationMethod, M3V31MethodSpec, M3V31NestedConfig, M3V31PiecewiseParameters,
+    build_m2_future_identity, calibrate_m3_v3_1_probability, fit_m3_v3_1_from_v2_source,
+    fit_m3_v3_1_method, fit_m3_v3_1_nested, freeze_m2_model, freeze_m3_v3_1_calibration_artifact,
+    initialize_m2_future_oos, m2_probability_metrics, m3_v3_1_candidate_blockers,
+    validate_m3_v3_1_calibration_artifact,
+};
+
+static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
 #[test]
 fn method_inference_is_monotone_stable_versioned_and_non_actionable() {
@@ -263,6 +275,106 @@ fn nested_selection_is_causal_deterministic_and_ece_guarded() {
     );
 }
 
+#[test]
+fn artifact_workflow_is_isolated_deduplicated_and_fail_closed() {
+    let source = temp_root("m3-v3-1-source");
+    let output = temp_root("m3-v3-1-output");
+    let models = frozen_models();
+    let model_version = models
+        .iter()
+        .find(|model| model.candidate == M2Candidate::M3DistanceShadow)
+        .unwrap()
+        .model_version
+        .clone();
+    let identity = build_m2_future_identity(
+        PathBuf::from("markouts.csv"),
+        PathBuf::from("microstructure.csv"),
+        &models,
+        &M2FutureConfig::default(),
+    )
+    .unwrap();
+    initialize_m2_future_oos(&source, &identity, &models).unwrap();
+    let probabilities = [0.1_f64, 0.3, 0.5, 0.7, 0.9];
+    let mut events = (0..600)
+        .map(|index| {
+            let probability = probabilities[index % probabilities.len()];
+            let target = beta_target(probability, -0.35, 1.55, 0.65);
+            let cycle = index / probabilities.len();
+            let mut item = event(
+                index as i64,
+                probability,
+                (cycle * 37 + index % probabilities.len() * 11) % 100
+                    < (target * 100.0).round() as usize,
+            );
+            item.model_version.clone_from(&model_version);
+            item
+        })
+        .collect::<Vec<_>>();
+    events.push(events[10].clone());
+    events.push(M2FutureEvent {
+        candidate: M2Candidate::M2ZOnly,
+        model_version: models[0].model_version.clone(),
+        ..events[0].clone()
+    });
+    let state = M2FutureState {
+        schema_version: identity.schema_version.clone(),
+        identity: identity.clone(),
+        events,
+        last_dataset_rejections: BTreeMap::new(),
+        actionable: false,
+    };
+    fs::write(
+        source.join("m2_future_oos_state_v2.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+    let config = M3V31NestedConfig {
+        frozen_cutoff_ms: event(599, 0.5, false).target_settlement_ms,
+        ..M3V31NestedConfig::default()
+    };
+    let fitted = fit_m3_v3_1_from_v2_source(&source, &output, &config).unwrap();
+    assert!(fitted.report.accepted, "{:?}", fitted.report.blockers);
+    assert_eq!(fitted.report.development_events, 600);
+    assert_eq!(
+        fitted
+            .report
+            .raw_outer_reliability
+            .iter()
+            .map(|bin| bin.events)
+            .sum::<usize>(),
+        fitted.report.outer_oof_events
+    );
+    assert_eq!(
+        fitted
+            .report
+            .challenger_outer_reliability
+            .iter()
+            .map(|bin| bin.events)
+            .sum::<usize>(),
+        fitted.report.outer_oof_events
+    );
+    assert!(output.join(M3_V3_1_TRAINING_REPORT_FILE).is_file());
+    assert!(output.join(M3_V3_1_CANDIDATE_FILE).is_file());
+    assert!(!output.join(M3_V3_CANDIDATE_FILE).exists());
+    assert!(fit_m3_v3_1_from_v2_source(&source, &output, &config).is_err());
+
+    let conflict_output = temp_root("m3-v3-1-conflict");
+    let mut conflict = state;
+    let mut duplicate = conflict.events[20].clone();
+    duplicate.up_probability = 0.99;
+    conflict.events.push(duplicate);
+    fs::write(
+        source.join("m2_future_oos_state_v2.json"),
+        serde_json::to_vec_pretty(&conflict).unwrap(),
+    )
+    .unwrap();
+    assert!(fit_m3_v3_1_from_v2_source(&source, &conflict_output, &config).is_err());
+
+    for root in [source, output] {
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
 fn metric_fixture(
     brier: f64,
     log_loss: f64,
@@ -316,4 +428,62 @@ fn event(index: i64, probability: f64, actual_up: bool) -> M2FutureEvent {
         volatility_regime: "low".to_string(),
         actionable: false,
     }
+}
+
+fn frozen_models() -> Vec<trading_system::research::ten_minute_m2::FrozenM2ProbabilityModel> {
+    [
+        (M2Candidate::M2ZOnly, vec![0.0, 1.0]),
+        (M2Candidate::M2ZMomentum, vec![0.0, 1.0, 0.0]),
+        (M2Candidate::M3DistanceShadow, vec![0.0, 1.0]),
+    ]
+    .into_iter()
+    .map(|(candidate, coefficients)| {
+        let phase = candidate.phase();
+        freeze_m2_model(
+            candidate,
+            "m3-v3-1-source-protocol",
+            500_000,
+            &[
+                dataset_row("train-a", 1_000, 480_000, phase, -1.0),
+                dataset_row("train-b", 2_000, 500_000, phase, 1.0),
+            ],
+            coefficients,
+            0.03,
+        )
+        .unwrap()
+    })
+    .collect()
+}
+
+fn dataset_row(
+    event: &str,
+    observation_time_ms: i64,
+    target_settlement_ms: i64,
+    phase: M2Phase,
+    z_remaining: f64,
+) -> M2DatasetRow {
+    M2DatasetRow {
+        event_cluster_id: event.to_string(),
+        phase,
+        window_start_ms: observation_time_ms - 120_000,
+        observation_time_ms,
+        observation_id: format!("observation-{event}"),
+        target_settlement_ms,
+        strike_price: 100.0,
+        current_price: 100.0 + z_remaining / 10.0,
+        distance_to_strike_bps: z_remaining * 10.0,
+        m0_remaining_volatility_bps: 10.0,
+        remaining_secs: if phase == M2Phase::M2 { 480 } else { 420 },
+        z_remaining,
+        price_change_60s_bps: Some(z_remaining),
+        actual_up: z_remaining >= 0.0,
+    }
+}
+
+fn temp_root(prefix: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "{prefix}-{}-{}",
+        std::process::id(),
+        NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+    ))
 }
