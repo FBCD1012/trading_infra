@@ -20,6 +20,7 @@ pub const M4_RELIABILITY_FILE: &str = "m4_reliability_bins.json";
 pub const M4_CANDIDATE_FILE: &str = "m4_candidate.json";
 const M4_REPORT_SCHEMA_VERSION: &str = "ten-minute-m4-training-report.v1";
 const M4_CANDIDATE_SCHEMA_VERSION: &str = "ten-minute-m4-candidate.v1";
+const M4_PREFLIGHT_SCHEMA_VERSION: &str = "ten-minute-m4-preflight-rejection.v1";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M4ReleaseRequirements {
@@ -88,6 +89,19 @@ pub struct M4EvaluationOutput {
     pub report: M4TrainingReport,
     pub reliability_bins: Vec<M4ReliabilityBin>,
     pub candidate: Option<M4CandidateArtifact>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M4PreflightRejection {
+    pub schema_version: String,
+    pub report_sha256: String,
+    pub source_dataset_sha256: String,
+    pub independent_events: usize,
+    pub rows: usize,
+    pub required_events: usize,
+    pub blockers: Vec<String>,
+    pub candidate_created: bool,
+    pub actionable: bool,
 }
 
 pub fn evaluate_m4_holdout(
@@ -235,6 +249,54 @@ pub fn persist_m4_evaluation(output_dir: &Path, output: &M4EvaluationOutput) -> 
     Ok(())
 }
 
+pub fn persist_m4_preflight_rejection(
+    output_dir: &Path,
+    dataset: &M4Dataset,
+    config: &super::M4TrainingConfig,
+    blockers: Vec<String>,
+) -> anyhow::Result<M4PreflightRejection> {
+    validate_m4_dataset(dataset)?;
+    ensure!(
+        !blockers.is_empty(),
+        "M4 preflight rejection has no blockers"
+    );
+    let report_path = output_dir.join(M4_TRAINING_REPORT_FILE);
+    let candidate_path = output_dir.join(M4_CANDIDATE_FILE);
+    ensure!(
+        !report_path.exists() && !candidate_path.exists(),
+        "refusing to overwrite an M4 report or candidate"
+    );
+    let mut report = M4PreflightRejection {
+        schema_version: M4_PREFLIGHT_SCHEMA_VERSION.to_string(),
+        report_sha256: String::new(),
+        source_dataset_sha256: dataset.dataset_sha256.clone(),
+        independent_events: dataset.independent_events,
+        rows: dataset.rows.len(),
+        required_events: config.holdout_events + config.initial_training_events + 1,
+        blockers,
+        candidate_created: false,
+        actionable: false,
+    };
+    report.report_sha256 = preflight_hash(&report)?;
+    crate::storage::atomic_json::write_pretty_durable(&report_path, &report)?;
+    Ok(report)
+}
+
+pub fn load_m4_preflight_rejection(path: &Path) -> anyhow::Result<M4PreflightRejection> {
+    let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    let report: M4PreflightRejection = serde_json::from_slice(&bytes)
+        .with_context(|| format!("invalid M4 preflight report {}", path.display()))?;
+    ensure!(
+        report.schema_version == M4_PREFLIGHT_SCHEMA_VERSION
+            && !report.actionable
+            && !report.candidate_created
+            && !report.blockers.is_empty()
+            && report.report_sha256 == preflight_hash(&report)?,
+        "M4 preflight report validation failed"
+    );
+    Ok(report)
+}
+
 pub fn load_m4_training_report(path: &Path) -> anyhow::Result<M4TrainingReport> {
     let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
     let report: M4TrainingReport = serde_json::from_slice(&bytes)
@@ -340,6 +402,15 @@ fn report_hash(report: &M4TrainingReport) -> anyhow::Result<String> {
 fn candidate_hash(candidate: &M4CandidateArtifact) -> anyhow::Result<String> {
     let mut unsigned = candidate.clone();
     unsigned.artifact_sha256.clear();
+    Ok(format!(
+        "sha256:{:x}",
+        Sha256::digest(serde_json::to_vec(&unsigned)?)
+    ))
+}
+
+fn preflight_hash(report: &M4PreflightRejection) -> anyhow::Result<String> {
+    let mut unsigned = report.clone();
+    unsigned.report_sha256.clear();
     Ok(format!(
         "sha256:{:x}",
         Sha256::digest(serde_json::to_vec(&unsigned)?)

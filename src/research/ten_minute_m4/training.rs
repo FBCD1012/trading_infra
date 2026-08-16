@@ -136,6 +136,23 @@ pub fn train_m4_development(
     })
 }
 
+pub fn m4_preflight_blockers(
+    dataset: &M4Dataset,
+    config: &M4TrainingConfig,
+) -> anyhow::Result<Vec<String>> {
+    validate_m4_dataset(dataset)?;
+    validate_config(config)?;
+    let actual = sorted_events(&dataset.rows)?.len();
+    let required = config.holdout_events + config.initial_training_events + 1;
+    Ok(if actual < required {
+        vec![format!(
+            "insufficient_events_for_development_and_holdout:required={required}:actual={actual}"
+        )]
+    } else {
+        Vec::new()
+    })
+}
+
 fn validate_config(config: &M4TrainingConfig) -> anyhow::Result<()> {
     ensure!(
         config.holdout_events > 0

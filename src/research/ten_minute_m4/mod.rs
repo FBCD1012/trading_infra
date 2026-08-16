@@ -28,9 +28,11 @@ pub use model::{
 };
 pub use report::{
     M4_CANDIDATE_FILE, M4_RELIABILITY_FILE, M4_TRAINING_REPORT_FILE, M4CandidateArtifact,
-    M4EvaluationOutput, M4ReleaseRequirements, M4TrainingReport, evaluate_m4_holdout,
-    load_m4_training_report, m4_release_blockers, persist_m4_evaluation,
+    M4EvaluationOutput, M4PreflightRejection, M4ReleaseRequirements, M4TrainingReport,
+    evaluate_m4_holdout, load_m4_preflight_rejection, load_m4_training_report, m4_release_blockers,
+    persist_m4_evaluation, persist_m4_preflight_rejection,
 };
 pub use training::{
-    M4DevelopmentTraining, M4TrainingConfig, M4WalkForwardFold, train_m4_development,
+    M4DevelopmentTraining, M4TrainingConfig, M4WalkForwardFold, m4_preflight_blockers,
+    train_m4_development,
 };

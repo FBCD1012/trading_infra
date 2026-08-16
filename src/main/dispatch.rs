@@ -807,13 +807,23 @@ fn dispatch_ten_minute_m4(command: TenMinuteM4Command) -> anyhow::Result<()> {
                 &output_dir,
                 &ten_minute_m4::M4DatasetConfig::default(),
             )?;
-            let training = ten_minute_m4::train_m4_development(
-                &dataset,
-                &ten_minute_m4::M4TrainingConfig {
-                    holdout_events,
-                    ..ten_minute_m4::M4TrainingConfig::default()
-                },
-            )?;
+            let training_config = ten_minute_m4::M4TrainingConfig {
+                holdout_events,
+                ..ten_minute_m4::M4TrainingConfig::default()
+            };
+            let preflight_blockers =
+                ten_minute_m4::m4_preflight_blockers(&dataset, &training_config)?;
+            if !preflight_blockers.is_empty() {
+                let rejection = ten_minute_m4::persist_m4_preflight_rejection(
+                    &output_dir,
+                    &dataset,
+                    &training_config,
+                    preflight_blockers,
+                )?;
+                print_m4_preflight_rejection(&rejection, &output_dir);
+                return Ok(());
+            }
+            let training = ten_minute_m4::train_m4_development(&dataset, &training_config)?;
             let baselines = ten_minute_m4::load_m4_frozen_baselines(&m2_models_dir, &v3_candidate)?;
             let evaluation = ten_minute_m4::evaluate_m4_holdout(
                 &dataset,
@@ -825,9 +835,15 @@ fn dispatch_ten_minute_m4(command: TenMinuteM4Command) -> anyhow::Result<()> {
             print_m4_report(&evaluation.report, &output_dir);
         }
         TenMinuteM4Command::Status { output_dir } => {
-            let report = ten_minute_m4::load_m4_training_report(
-                &output_dir.join(ten_minute_m4::M4_TRAINING_REPORT_FILE),
-            )?;
+            let report_path = output_dir.join(ten_minute_m4::M4_TRAINING_REPORT_FILE);
+            let report = match ten_minute_m4::load_m4_training_report(&report_path) {
+                Ok(report) => report,
+                Err(_) => {
+                    let rejection = ten_minute_m4::load_m4_preflight_rejection(&report_path)?;
+                    print_m4_preflight_rejection(&rejection, &output_dir);
+                    return Ok(());
+                }
+            };
             let candidate_exists = output_dir.join(ten_minute_m4::M4_CANDIDATE_FILE).is_file();
             anyhow::ensure!(
                 candidate_exists == report.candidate_created,
@@ -837,6 +853,22 @@ fn dispatch_ten_minute_m4(command: TenMinuteM4Command) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn print_m4_preflight_rejection(report: &ten_minute_m4::M4PreflightRejection, output_dir: &Path) {
+    println!("M4 统一概率模型 · 研究专用 · 不可执行 · actionable=false");
+    println!(
+        "预检拒绝 · 有效事件={} · 所需事件={} · 行={}",
+        report.independent_events, report.required_events, report.rows
+    );
+    println!("阻断={}", report.blockers.join(","));
+    println!("候选=未生成");
+    println!(
+        "报告 {}",
+        output_dir
+            .join(ten_minute_m4::M4_TRAINING_REPORT_FILE)
+            .display()
+    );
 }
 
 fn print_m4_report(report: &ten_minute_m4::M4TrainingReport, output_dir: &Path) {

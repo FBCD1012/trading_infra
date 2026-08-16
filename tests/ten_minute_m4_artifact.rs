@@ -9,7 +9,8 @@ use trading_system::research::{
         M3V3BaselineArtifact, M4_CANDIDATE_FILE, M4_RELIABILITY_FILE, M4_TRAINING_REPORT_FILE,
         M4FrozenBaselines, M4ProbabilityMetrics, M4ReleaseRequirements, M4SourceFile,
         M4SourceProvenance, M4TrainingConfig, build_m4_dataset_from_m2_rows, evaluate_m4_holdout,
-        m4_release_blockers, persist_m4_evaluation, train_m4_development,
+        m4_preflight_blockers, m4_release_blockers, persist_m4_evaluation,
+        persist_m4_preflight_rejection, train_m4_development,
     },
 };
 
@@ -137,6 +138,31 @@ fn completed_evaluation_writes_candidate_only_when_all_gates_pass_and_rejects_co
     fs::remove_dir_all(root).ok();
 }
 
+#[test]
+fn ordinary_sample_insufficiency_persists_a_rejected_non_candidate_report() {
+    let dataset = synthetic_dataset_with_events(155);
+    let config = M4TrainingConfig::default();
+    let blockers = m4_preflight_blockers(&dataset, &config).unwrap();
+    assert_eq!(
+        blockers,
+        vec!["insufficient_events_for_development_and_holdout:required=201:actual=155"]
+    );
+    let root = std::env::temp_dir().join(format!(
+        "m4-insufficient-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    persist_m4_preflight_rejection(&root, &dataset, &config, blockers).unwrap();
+    assert!(root.join(M4_TRAINING_REPORT_FILE).is_file());
+    assert!(!root.join(M4_CANDIDATE_FILE).exists());
+    let value: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(M4_TRAINING_REPORT_FILE)).unwrap()).unwrap();
+    assert_eq!(value["candidate_created"], false);
+    assert_eq!(value["actionable"], false);
+    fs::remove_dir_all(root).ok();
+}
+
 fn metrics(
     brier: f64,
     log_loss: f64,
@@ -168,8 +194,14 @@ fn coverage(first: &str, second: &str) -> BTreeSet<String> {
 }
 
 fn synthetic_dataset() -> trading_system::research::ten_minute_m4::M4Dataset {
+    synthetic_dataset_with_events(240)
+}
+
+fn synthetic_dataset_with_events(
+    events: usize,
+) -> trading_system::research::ten_minute_m4::M4Dataset {
     let mut rows = Vec::new();
-    for index in 0..240 {
+    for index in 0..events {
         let actual_up = index % 2 == 0;
         let sign = if actual_up { 1.0 } else { -1.0 };
         let start = 1_800_000_000_000 + index as i64 * 600_000;
