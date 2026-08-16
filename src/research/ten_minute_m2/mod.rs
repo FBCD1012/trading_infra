@@ -1,4 +1,5 @@
 mod artifact;
+mod calibration_v3;
 mod dataset;
 mod future_oos;
 mod live_shadow;
@@ -9,6 +10,11 @@ mod training;
 pub use artifact::{
     load_m2_dataset, load_m2_model, persist_m2_dataset_atomic, persist_m2_model_atomic,
     persist_m2_report_atomic,
+};
+pub use calibration_v3::{
+    M3_V3_CALIBRATION_SCHEMA_VERSION, M3V3CalibrationArtifact, M3V3CalibrationParameters,
+    calibrate_m3_probability, freeze_m3_v3_calibration_artifact,
+    validate_m3_v3_calibration_artifact,
 };
 pub use dataset::{
     M2_DATASET_SCHEMA_VERSION, M2Dataset, M2DatasetConfig, M2DatasetManifest, M2DatasetRow,
