@@ -24,6 +24,8 @@ pub const PATH_RISK_IDENTITY_FILE: &str = "path_risk_identity_v1.json";
 pub const PATH_RISK_RUNTIME_STATE_FILE: &str = "path_risk_runtime_state_v1.json";
 pub const PATH_RISK_PREDICTIONS_FILE: &str = "path_risk_predictions_v1.csv";
 pub const PATH_RISK_SETTLEMENTS_FILE: &str = "path_risk_settlements_v1.csv";
+pub const PATH_RISK_COVERAGE_SETTLEMENTS_FILE: &str =
+    "path_risk_coverage_settlements_v2.csv";
 pub const PATH_RISK_OOS_REPORT_FILE: &str = "path_risk_oos_report_v1.json";
 pub const PATH_RISK_RUNTIME_LOCK_FILE: &str = "path_risk_runtime_v1.lock";
 pub const PATH_RISK_STRUCTURAL_FROZEN_ARTIFACT_FILE: &str = "path_risk_structural_frozen_v1.json";
@@ -31,6 +33,9 @@ const PATH_RISK_FROZEN_ARTIFACT_FILE: &str = "path_risk_frozen_v1.json";
 const TEN_MINUTE_SAMPLE_SCHEMA: &str = "ten_minute_pricing_sample.v4";
 const PREDICTION_HEADER: &str = "window_id,phase,scheduled_observation_ms,predicted_at_ms,snapshot_time_ms,snapshot_age_ms,observation_id,observation_price,distribution_json,actionable";
 const SETTLEMENT_HEADER: &str = "window_id,phase,settled_at_ms,max_up_bps,max_down_bps,max_up_offset_ms,max_down_offset_ms,first_material_side,coverage_json,actionable";
+const COVERAGE_SETTLEMENT_SCHEMA_VERSION: &str =
+    "ten-minute-path-risk-coverage-settlement.v2";
+const COVERAGE_SETTLEMENT_HEADER: &str = "schema_version,window_id,phase,model_version,scheduled_observation_ms,predicted_at_ms,snapshot_time_ms,snapshot_age_ms,observation_id,observation_price,settled_at_ms,upper_p50_bps,upper_p80_bps,upper_p95_bps,lower_p50_bps,lower_p80_bps,lower_p95_bps,max_up_bps,max_down_bps,max_up_offset_ms,max_down_offset_ms,first_material_side,p80_coverage_status,p80_breach_sides,upper_bucket,lower_bucket,interpretation,actionable";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PathRiskFutureConfig {
@@ -1147,6 +1152,115 @@ fn append_settlement_rows(
     Ok(())
 }
 
+fn append_coverage_settlement_rows(
+    output_dir: &Path,
+    events: &[PathRiskRuntimeEvent],
+) -> anyhow::Result<()> {
+    let path = output_dir.join(PATH_RISK_COVERAGE_SETTLEMENTS_FILE);
+    ensure_csv(&path, COVERAGE_SETTLEMENT_HEADER)?;
+    let existing = existing_coverage_keys(&path)?;
+    let mut file = OpenOptions::new().append(true).open(&path)?;
+    for event in events {
+        for (phase, phase_state) in &event.phases {
+            let key = format!("{},{}", event.window_id, phase_label(*phase));
+            if existing.contains(&key) {
+                continue;
+            }
+            let (Some(prediction), Some(settlement)) =
+                (&phase_state.prediction, &phase_state.settlement)
+            else {
+                continue;
+            };
+            let upper = &prediction.distribution.upper_excursion;
+            let lower = &prediction.distribution.lower_excursion;
+            let upper_breached = settlement.max_up_bps > upper.p80;
+            let lower_breached = settlement.max_down_bps > lower.p80;
+            let coverage_status = if upper_breached || lower_breached {
+                "breached_p80"
+            } else {
+                "within_p80"
+            };
+            let breach_sides = match (upper_breached, lower_breached) {
+                (false, false) => "none",
+                (true, false) => "upper",
+                (false, true) => "lower",
+                (true, true) => "both",
+            };
+            let fields = vec![
+                csv_quote(COVERAGE_SETTLEMENT_SCHEMA_VERSION),
+                csv_quote(&event.window_id),
+                phase_label(*phase).to_string(),
+                csv_quote(&prediction.distribution.model_version),
+                prediction.scheduled_observation_ms.to_string(),
+                prediction.predicted_at_ms.to_string(),
+                prediction.snapshot_time_ms.to_string(),
+                prediction.snapshot_age_ms.to_string(),
+                csv_quote(&prediction.observation_id),
+                format!("{:.8}", prediction.observation_price),
+                settlement.settled_at_ms.to_string(),
+                format!("{:.8}", upper.p50),
+                format!("{:.8}", upper.p80),
+                format!("{:.8}", upper.p95),
+                format!("{:.8}", lower.p50),
+                format!("{:.8}", lower.p80),
+                format!("{:.8}", lower.p95),
+                format!("{:.8}", settlement.max_up_bps),
+                format!("{:.8}", settlement.max_down_bps),
+                settlement.max_up_offset_ms.to_string(),
+                settlement.max_down_offset_ms.to_string(),
+                csv_quote(&settlement.first_material_side),
+                coverage_status.to_string(),
+                breach_sides.to_string(),
+                coverage_bucket(settlement.max_up_bps, upper.p50, upper.p80, upper.p95).into(),
+                coverage_bucket(settlement.max_down_bps, lower.p50, lower.p80, lower.p95).into(),
+                "coverage_not_accuracy".into(),
+                "false".into(),
+            ];
+            writeln!(file, "{}", fields.join(","))?;
+        }
+    }
+    file.sync_data()?;
+    Ok(())
+}
+
+fn coverage_bucket(actual: f64, p50: f64, p80: f64, p95: f64) -> &'static str {
+    if actual <= p50 {
+        "within_p50"
+    } else if actual <= p80 {
+        "within_p80"
+    } else if actual <= p95 {
+        "within_p95"
+    } else {
+        "outside_p95"
+    }
+}
+
+fn existing_coverage_keys(path: &Path) -> anyhow::Result<BTreeSet<String>> {
+    let file = fs::File::open(path)?;
+    let mut lines = BufReader::new(file).lines();
+    let header = lines
+        .next()
+        .transpose()?
+        .context("PathRisk coverage settlements CSV is empty")?;
+    ensure!(
+        header == COVERAGE_SETTLEMENT_HEADER,
+        "PathRisk coverage settlements CSV header mismatch"
+    );
+    let indexes = csv_indexes(&header);
+    let mut keys = BTreeSet::new();
+    for line in lines {
+        let fields = split_csv_line(&line?);
+        let Some(window_id) = csv_field(&fields, &indexes, "window_id") else {
+            continue;
+        };
+        let Some(phase) = csv_field(&fields, &indexes, "phase") else {
+            continue;
+        };
+        keys.insert(format!("{window_id},{phase}"));
+    }
+    Ok(keys)
+}
+
 fn existing_keys(path: &Path) -> anyhow::Result<BTreeSet<String>> {
     let file = fs::File::open(path)?;
     let mut keys = BTreeSet::new();
@@ -1169,6 +1283,26 @@ fn initialize_csv(path: &Path, header: &str) -> anyhow::Result<()> {
     writeln!(file, "{header}")?;
     file.sync_all()?;
     Ok(())
+}
+
+fn ensure_csv(path: &Path, header: &str) -> anyhow::Result<()> {
+    match OpenOptions::new().create_new(true).write(true).open(path) {
+        Ok(mut file) => {
+            writeln!(file, "{header}")?;
+            file.sync_all()?;
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let existing = BufReader::new(fs::File::open(path)?)
+                .lines()
+                .next()
+                .transpose()?
+                .unwrap_or_default();
+            ensure!(existing == header, "PathRisk runtime CSV header mismatch");
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn phase_label(phase: PathRiskPhase) -> &'static str {
@@ -1225,6 +1359,140 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8], replace: bool) -> anyhow::Resul
 
 fn csv_quote(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+#[cfg(test)]
+mod coverage_settlement_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn coverage_settlement_v2_persists_frozen_prediction_and_realized_path() {
+        let root = std::env::temp_dir().join(format!(
+            "path-risk-coverage-v2-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let event = settled_event();
+
+        append_coverage_settlement_rows(&root, &[event]).unwrap();
+
+        let text = fs::read_to_string(root.join(PATH_RISK_COVERAGE_SETTLEMENTS_FILE)).unwrap();
+        let lines = text.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 2, "{text}");
+        let header = lines[0];
+        for field in [
+            "schema_version",
+            "window_id",
+            "phase",
+            "model_version",
+            "observation_price",
+            "upper_p50_bps",
+            "upper_p80_bps",
+            "upper_p95_bps",
+            "lower_p50_bps",
+            "lower_p80_bps",
+            "lower_p95_bps",
+            "max_up_bps",
+            "max_down_bps",
+            "max_up_offset_ms",
+            "max_down_offset_ms",
+            "first_material_side",
+            "p80_coverage_status",
+            "p80_breach_sides",
+            "upper_bucket",
+            "lower_bucket",
+            "interpretation",
+            "actionable",
+        ] {
+            assert!(header.split(',').any(|candidate| candidate == field));
+        }
+        let row = lines[1];
+        for expected in [
+            "ten-minute-path-risk-coverage-settlement.v2",
+            "window-coverage",
+            "path-risk-test.v1",
+            "65000.00000000",
+            "4.20000000",
+            "8.40000000",
+            "13.00000000",
+            "3.80000000",
+            "7.90000000",
+            "12.50000000",
+            "8.00000000",
+            "3.00000000",
+            "upper",
+            "within_p80",
+            "none",
+            "within_p50",
+            "coverage_not_accuracy",
+            "false",
+        ] {
+            assert!(row.contains(expected), "missing {expected}: {row}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn settled_event() -> PathRiskRuntimeEvent {
+        let distribution: PathDistributionPrediction = serde_json::from_value(json!({
+            "model_version": "path-risk-test.v1",
+            "phase": "seconds120",
+            "material_move_bps": 4.0,
+            "upper_excursion": {"p50": 4.2, "p80": 8.4, "p95": 13.0},
+            "lower_excursion": {"p50": 3.8, "p80": 7.9, "p95": 12.5},
+            "upper_time": {"p50": 80000.0, "p80": 160000.0, "p95": 250000.0},
+            "lower_time": {"p50": 90000.0, "p80": 170000.0, "p95": 260000.0},
+            "upper_touch": {"barriers_bps": [4.0], "probabilities": [0.4]},
+            "lower_touch": {"barriers_bps": [4.0], "probabilities": [0.35]},
+            "first_upper_probability": 0.4,
+            "first_lower_probability": 0.35,
+            "neither_probability": 0.25,
+            "actionable": false
+        }))
+        .unwrap();
+        let phase = PathRiskRuntimePhaseState {
+            phase: PathRiskPhase::Seconds120,
+            lifecycle: PathRiskLiveLifecycle::Settled,
+            scheduled_observation_ms: 2_000_000_120_000,
+            prediction: Some(PathRiskRuntimePrediction {
+                scheduled_observation_ms: 2_000_000_120_000,
+                predicted_at_ms: 2_000_000_120_500,
+                snapshot_time_ms: 2_000_000_119_900,
+                snapshot_age_ms: 100,
+                observation_id: "observation-120".into(),
+                observation_price: 65_000.0,
+                distribution,
+                actionable: false,
+            }),
+            settlement: Some(PathRiskRuntimeSettlement {
+                settled_at_ms: 2_000_000_600_000,
+                max_up_bps: 8.0,
+                max_down_bps: 3.0,
+                max_up_offset_ms: 70_000,
+                max_down_offset_ms: 140_000,
+                first_material_side: "upper".into(),
+                upper_p50_covered: false,
+                upper_p80_covered: true,
+                upper_p95_covered: true,
+                lower_p50_covered: true,
+                lower_p80_covered: true,
+                lower_p95_covered: true,
+                actionable: false,
+            }),
+            reason: None,
+            actionable: false,
+        };
+        PathRiskRuntimeEvent {
+            schema_version: PATH_RISK_RUNTIME_SCHEMA_VERSION.into(),
+            window_id: "window-coverage".into(),
+            anchor_sample_time_ms: 2_000_000_000_500,
+            window_start_ms: 2_000_000_000_000,
+            target_settlement_ms: 2_000_000_600_000,
+            phases: BTreeMap::from([(PathRiskPhase::Seconds120, phase)]),
+            actionable: false,
+        }
+    }
 }
 
 struct RuntimeLock {

@@ -16,11 +16,11 @@ pub use dataset::{
     PathRiskPhase, PathRiskSourceProvenance, build_path_risk_dataset,
 };
 pub use future_oos::{
-    PATH_RISK_IDENTITY_FILE, PATH_RISK_OOS_REPORT_FILE, PATH_RISK_PREDICTIONS_FILE,
-    PATH_RISK_RUNTIME_SCHEMA_VERSION, PATH_RISK_RUNTIME_STATE_FILE, PATH_RISK_SETTLEMENTS_FILE,
-    PATH_RISK_STRUCTURAL_FROZEN_ARTIFACT_FILE, PathRiskFutureConfig, PathRiskFutureUpdateResult,
-    PathRiskLiveAnchor, PathRiskLiveLifecycle, PathRiskLiveSnapshot, PathRiskOosReport,
-    PathRiskPhaseOosReport, PathRiskRuntimeEvent, PathRiskRuntimeIdentity,
+    PATH_RISK_COVERAGE_SETTLEMENTS_FILE, PATH_RISK_IDENTITY_FILE, PATH_RISK_OOS_REPORT_FILE,
+    PATH_RISK_PREDICTIONS_FILE, PATH_RISK_RUNTIME_SCHEMA_VERSION, PATH_RISK_RUNTIME_STATE_FILE,
+    PATH_RISK_SETTLEMENTS_FILE, PATH_RISK_STRUCTURAL_FROZEN_ARTIFACT_FILE, PathRiskFutureConfig,
+    PathRiskFutureUpdateResult, PathRiskLiveAnchor, PathRiskLiveLifecycle, PathRiskLiveSnapshot,
+    PathRiskOosReport, PathRiskPhaseOosReport, PathRiskRuntimeEvent, PathRiskRuntimeIdentity,
     PathRiskRuntimePhaseState, PathRiskRuntimePrediction, PathRiskRuntimeSettlement,
     PathRiskRuntimeState, advance_path_risk_runtime_event,
     advance_path_risk_structural_runtime_event, build_path_risk_oos_report,
