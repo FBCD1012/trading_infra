@@ -336,6 +336,10 @@ fn artifact_workflow_is_isolated_deduplicated_and_fail_closed() {
     assert!(fitted.report.accepted, "{:?}", fitted.report.blockers);
     assert_eq!(fitted.report.development_events, 600);
     assert_eq!(
+        fitted.report.source_identity_sha256,
+        identity.identity_sha256
+    );
+    assert_eq!(
         fitted
             .report
             .raw_outer_reliability
@@ -358,6 +362,33 @@ fn artifact_workflow_is_isolated_deduplicated_and_fail_closed() {
     assert!(!output.join(M3_V3_CANDIDATE_FILE).exists());
     assert!(fit_m3_v3_1_from_v2_source(&source, &output, &config).is_err());
 
+    let rejected_source = temp_root("m3-v3-1-rejected-source");
+    let rejected_output = temp_root("m3-v3-1-rejected-output");
+    initialize_m2_future_oos(&rejected_source, &identity, &models).unwrap();
+    let flat_events = (0..600)
+        .map(|index| {
+            let mut item = event(index, 0.5, index % 2 == 0);
+            item.model_version.clone_from(&model_version);
+            item
+        })
+        .collect();
+    fs::write(
+        rejected_source.join("m2_future_oos_state_v2.json"),
+        serde_json::to_vec_pretty(&M2FutureState {
+            schema_version: identity.schema_version.clone(),
+            identity: identity.clone(),
+            events: flat_events,
+            last_dataset_rejections: BTreeMap::new(),
+            actionable: false,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let rejected = fit_m3_v3_1_from_v2_source(&rejected_source, &rejected_output, &config).unwrap();
+    assert!(!rejected.report.accepted);
+    assert!(rejected_output.join(M3_V3_1_TRAINING_REPORT_FILE).is_file());
+    assert!(!rejected_output.join(M3_V3_1_CANDIDATE_FILE).exists());
+
     let conflict_output = temp_root("m3-v3-1-conflict");
     let mut conflict = state;
     let mut duplicate = conflict.events[20].clone();
@@ -370,7 +401,7 @@ fn artifact_workflow_is_isolated_deduplicated_and_fail_closed() {
     .unwrap();
     assert!(fit_m3_v3_1_from_v2_source(&source, &conflict_output, &config).is_err());
 
-    for root in [source, output] {
+    for root in [source, output, rejected_source, rejected_output] {
         fs::remove_dir_all(root).unwrap();
     }
 }
