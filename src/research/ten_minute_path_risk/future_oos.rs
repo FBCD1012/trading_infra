@@ -1415,6 +1415,11 @@ mod coverage_settlement_tests {
             assert!(header.split(',').any(|candidate| candidate == field));
         }
         let row = lines[1];
+        assert_eq!(
+            split_csv_line(row).len(),
+            header.split(',').count(),
+            "misaligned coverage settlement row: {row}"
+        );
         for expected in [
             "ten-minute-path-risk-coverage-settlement.v2",
             "window-coverage",
@@ -1436,6 +1441,70 @@ mod coverage_settlement_tests {
             "false",
         ] {
             assert!(row.contains(expected), "missing {expected}: {row}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn coverage_settlement_v2_records_each_p80_breach_side() {
+        let root = std::env::temp_dir().join(format!(
+            "path-risk-coverage-v2-breaches-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let cases = [
+            ("within", 8.0, 3.0, "within_p80", "none"),
+            ("upper", 9.0, 3.0, "breached_p80", "upper"),
+            ("lower", 8.0, 8.0, "breached_p80", "lower"),
+            ("both", 9.0, 8.0, "breached_p80", "both"),
+        ];
+        let events = cases
+            .iter()
+            .map(|(window, max_up, max_down, _, _)| {
+                let mut event = settled_event();
+                event.window_id = (*window).into();
+                let settlement = event
+                    .phases
+                    .get_mut(&PathRiskPhase::Seconds120)
+                    .and_then(|phase| phase.settlement.as_mut())
+                    .unwrap();
+                settlement.max_up_bps = *max_up;
+                settlement.max_down_bps = *max_down;
+                event
+            })
+            .collect::<Vec<_>>();
+
+        append_coverage_settlement_rows(&root, &events).unwrap();
+
+        let text = fs::read_to_string(root.join(PATH_RISK_COVERAGE_SETTLEMENTS_FILE)).unwrap();
+        let mut lines = text.lines();
+        let header = lines.next().unwrap();
+        let indexes = csv_indexes(header);
+        let rows = lines
+            .map(|line| split_csv_line(line))
+            .map(|fields| {
+                (
+                    csv_field(&fields, &indexes, "window_id")
+                        .unwrap()
+                        .to_string(),
+                    (
+                        csv_field(&fields, &indexes, "p80_coverage_status")
+                            .unwrap()
+                            .to_string(),
+                        csv_field(&fields, &indexes, "p80_breach_sides")
+                            .unwrap()
+                            .to_string(),
+                    ),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        for (window, _, _, status, sides) in cases {
+            assert_eq!(
+                rows.get(window),
+                Some(&(status.to_string(), sides.to_string())),
+                "{window}: {text}"
+            );
         }
         fs::remove_dir_all(root).unwrap();
     }
