@@ -787,6 +787,93 @@ fn dispatch_ten_minute_m2(command: TenMinuteM2Command) -> anyhow::Result<()> {
                 print_m2_live_status("状态", 0, &state);
             }
         },
+        TenMinuteM2Command::CalibrateV3 { command } => match command {
+            TenMinuteM3V3Command::Fit {
+                source_v2_dir,
+                output_dir,
+                cutoff_ms,
+                min_events,
+                min_training_events,
+                fold_events,
+            } => {
+                let output = ten_minute_m2::fit_m3_v3_from_v2_source(
+                    &source_v2_dir,
+                    &output_dir,
+                    &ten_minute_m2::M3V3FitConfig {
+                        frozen_cutoff_ms: cutoff_ms,
+                        min_events,
+                        min_training_events,
+                        fold_events,
+                        ..ten_minute_m2::M3V3FitConfig::default()
+                    },
+                )?;
+                println!("M3-v3 校准 · 历史时间序列OOF · 研究专用 · 不可执行");
+                println!(
+                    "冻结开发截止={} · 开发事件={} · OOF事件={} · 折数={}",
+                    output.report.frozen_cutoff_ms,
+                    output.report.development_events,
+                    output.report.oof_events,
+                    output.report.folds.len()
+                );
+                println!(
+                    "原始M3-v2 Brier={:.6} · LogLoss={:.6}",
+                    output.report.raw_oof_metrics.brier, output.report.raw_oof_metrics.log_loss
+                );
+                println!(
+                    "校准M3-v3 Brier={:.6} · LogLoss={:.6} · 截距={:.6} · 斜率={:.6}",
+                    output.report.calibrated_oof_metrics.brier,
+                    output.report.calibrated_oof_metrics.log_loss,
+                    output.report.final_parameters.intercept,
+                    output.report.final_parameters.slope
+                );
+                println!(
+                    "候选={} · 阻断={}",
+                    if output.report.accepted {
+                        "已接受"
+                    } else {
+                        "已拒绝"
+                    },
+                    if output.report.blockers.is_empty() {
+                        "无".to_string()
+                    } else {
+                        output.report.blockers.join(",")
+                    }
+                );
+                println!("输出 {}", output_dir.display());
+            }
+            TenMinuteM3V3Command::Init {
+                candidate_dir,
+                source_v2_dir,
+                output_dir,
+            } => {
+                let result = ten_minute_m2::initialize_m3_v3_future_oos(
+                    &candidate_dir,
+                    &source_v2_dir,
+                    &output_dir,
+                    &ten_minute_m2::M3V3FutureRequirements::default(),
+                )?;
+                print_m3_v3_future_status("已初始化", 0, &result.state, &result.report);
+                println!("输出 {}", output_dir.display());
+            }
+            TenMinuteM3V3Command::Update { output_dir } => {
+                let result = ten_minute_m2::update_m3_v3_future_oos(&output_dir)?;
+                print_m3_v3_future_status(
+                    "已更新",
+                    result.added_events,
+                    &result.state,
+                    &result.report,
+                );
+            }
+            TenMinuteM3V3Command::Status { output_dir } => {
+                let state = ten_minute_m2::load_m3_v3_future_state(&output_dir)?;
+                let report = ten_minute_m2::load_m3_v3_future_report(&output_dir)?;
+                anyhow::ensure!(
+                    state.identity.identity_sha256 == report.identity_sha256,
+                    "M3 v3 future state/report identity mismatch"
+                );
+                print_m3_v3_future_status("状态", 0, &state, &report);
+            }
+        },
     }
     Ok(())
 }
@@ -1475,6 +1562,52 @@ fn print_m2_future_status(
         }
         println!("  阻断={}", candidate_report.blockers.join(","));
     }
+}
+
+fn print_m3_v3_future_status(
+    label: &str,
+    added_events: usize,
+    state: &ten_minute_m2::M3V3FutureState,
+    report: &ten_minute_m2::M3V3FutureReport,
+) {
+    println!("[M3-v3校准] {label} · 成对未来OOS · 研究专用 · 不可执行");
+    println!(
+        "冻结开发截止={} · 正式未来OOS={} · 本次新增={} · 初步检查={}",
+        state.identity.frozen_cutoff_ms,
+        report.events,
+        added_events,
+        if report.initial_checkpoint_reached {
+            "已达到"
+        } else {
+            "未达到"
+        }
+    );
+    if let (Some(raw), Some(calibrated)) = (&report.raw_metrics, &report.calibrated_metrics) {
+        println!(
+            "原始M3-v2 · Brier={:.6} · LogLoss={:.6} · AUC={:.6} · ECE={:.6}",
+            raw.brier, raw.log_loss, raw.auc, raw.ece
+        );
+        println!(
+            "校准M3-v3 · Brier={:.6} · LogLoss={:.6} · AUC={:.6} · ECE={:.6}",
+            calibrated.brier, calibrated.log_loss, calibrated.auc, calibrated.ece
+        );
+        println!(
+            "成对改善 · Brier={:.6} · LogLoss={:.6}",
+            report.brier_improvement.unwrap_or_default(),
+            report.log_loss_improvement.unwrap_or_default()
+        );
+    } else {
+        println!("原始M3-v2 / 校准M3-v3 · 等待截止线之后的新结算样本");
+    }
+    println!(
+        "阶段={:?} · 阻断={}",
+        report.readiness,
+        if report.blockers.is_empty() {
+            "无".to_string()
+        } else {
+            report.blockers.join(",")
+        }
+    );
 }
 
 pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {

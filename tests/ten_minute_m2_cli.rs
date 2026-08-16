@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -6,7 +7,11 @@ use std::{
 };
 
 use trading_system::research::ten_minute_m2::{
-    M2Candidate, M2DatasetRow, M2Phase, freeze_m2_model, persist_m2_model_atomic,
+    M2Candidate, M2DatasetRow, M2FutureConfig, M2FutureEvent, M2FutureState, M2Phase,
+    M3_V3_CANDIDATE_FILE, M3V3CalibrationParameters, M3V3FutureRequirements,
+    build_m2_future_identity, freeze_m2_model, freeze_m3_v3_calibration_artifact,
+    initialize_m2_future_oos, initialize_m3_v3_future_oos, load_m2_model, persist_m2_model_atomic,
+    update_m3_v3_future_oos,
 };
 
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
@@ -71,6 +76,124 @@ fn ten_minute_m2_oos_init_and_read_only_status_are_explicitly_non_actionable() {
         fs::read(state_path).expect("read state after status")
     );
     fs::remove_dir_all(root).expect("remove fixture");
+}
+
+#[test]
+fn m3_v3_status_prints_paired_metrics_cutoff_and_blockers() {
+    let root = temp_root();
+    let models_dir = root.join("models");
+    let source_dir = root.join("source-v2");
+    let candidate_dir = root.join("candidate-v3");
+    let output_dir = root.join("future-v3");
+    fs::create_dir_all(&models_dir).unwrap();
+    write_models(&models_dir);
+    let models = M2Candidate::ALL
+        .into_iter()
+        .map(|candidate| load_m2_model(&models_dir.join(format!("{}.json", candidate.name()))))
+        .collect::<anyhow::Result<Vec<_>>>()
+        .unwrap();
+    let identity = build_m2_future_identity(
+        root.join("markouts.csv"),
+        root.join("microstructure.csv"),
+        &models,
+        &M2FutureConfig::default(),
+    )
+    .unwrap();
+    initialize_m2_future_oos(&source_dir, &identity, &models).unwrap();
+    let m3_model_version = identity
+        .models
+        .iter()
+        .find(|model| model.candidate == M2Candidate::M3DistanceShadow)
+        .unwrap()
+        .model_version
+        .clone();
+    let artifact = freeze_m3_v3_calibration_artifact(
+        &identity.identity_sha256,
+        &m3_model_version,
+        500_000,
+        120,
+        M3V3CalibrationParameters {
+            intercept: -0.1,
+            slope: 1.2,
+            input_clip: 1e-6,
+        },
+    )
+    .unwrap();
+    fs::create_dir_all(&candidate_dir).unwrap();
+    fs::write(
+        candidate_dir.join(M3_V3_CANDIDATE_FILE),
+        serde_json::to_vec_pretty(&artifact).unwrap(),
+    )
+    .unwrap();
+    initialize_m3_v3_future_oos(
+        &candidate_dir,
+        &source_dir,
+        &output_dir,
+        &M3V3FutureRequirements::default(),
+    )
+    .unwrap();
+    let source_state = M2FutureState {
+        schema_version: identity.schema_version.clone(),
+        identity,
+        events: vec![
+            M2FutureEvent {
+                candidate: M2Candidate::M3DistanceShadow,
+                model_version: m3_model_version.clone(),
+                event_cluster_id: "future-up".to_string(),
+                observation_time_ms: 600_000,
+                target_settlement_ms: 1_080_000,
+                up_probability: 0.7,
+                actual_up: true,
+                session: "asia".to_string(),
+                volatility_regime: "low".to_string(),
+                actionable: false,
+            },
+            M2FutureEvent {
+                candidate: M2Candidate::M3DistanceShadow,
+                model_version: m3_model_version,
+                event_cluster_id: "future-down".to_string(),
+                observation_time_ms: 1_200_000,
+                target_settlement_ms: 1_680_000,
+                up_probability: 0.3,
+                actual_up: false,
+                session: "us".to_string(),
+                volatility_regime: "medium".to_string(),
+                actionable: false,
+            },
+        ],
+        last_dataset_rejections: BTreeMap::new(),
+        actionable: false,
+    };
+    fs::write(
+        source_dir.join("m2_future_oos_state_v2.json"),
+        serde_json::to_vec_pretty(&source_state).unwrap(),
+    )
+    .unwrap();
+    update_m3_v3_future_oos(&output_dir).unwrap();
+
+    let status = command()
+        .args([
+            "ten-minute-m2",
+            "calibrate-v3",
+            "status",
+            "--output-dir",
+            path(&output_dir),
+        ])
+        .output()
+        .expect("run M3 v3 status");
+    let text = combined(&status);
+    assert!(status.status.success(), "{text}");
+    for expected in [
+        "研究专用 · 不可执行",
+        "冻结开发截止=500000",
+        "正式未来OOS=2",
+        "原始M3-v2",
+        "校准M3-v3",
+        "阻断=future_events<1000",
+    ] {
+        assert!(text.contains(expected), "missing {expected}: {text}");
+    }
+    fs::remove_dir_all(root).unwrap();
 }
 
 fn write_models(models_dir: &Path) {

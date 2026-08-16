@@ -5,8 +5,9 @@ use super::{
     ArchiveGenerationCommand, Cli, Command, CrowdEntryJointPathCommand, EntryModeArg,
     FusionDatasetArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand, RulesetCommand,
     SloCommand, TenMinuteM0Lead5mOosCommand, TenMinuteM2Command, TenMinuteM2OosCommand,
-    TenMinuteM2ShadowCommand, TenMinutePathRiskCommand, TenMinutePathRiskOosCommand,
-    load_required_config, research_paths_refer_same_location, validate_liquidity_output_mode,
+    TenMinuteM2ShadowCommand, TenMinuteM3V3Command, TenMinutePathRiskCommand,
+    TenMinutePathRiskOosCommand, load_required_config, research_paths_refer_same_location,
+    validate_liquidity_output_mode,
 };
 
 #[test]
@@ -841,6 +842,62 @@ fn ten_minute_m2_shadow_accepts_update_and_read_only_status_commands() {
             command: TenMinuteM2ShadowCommand::Status { output_dir }
         }
     } if output_dir == PathBuf::from("logs/m2-oos-v2")));
+}
+
+#[test]
+fn parses_ten_minute_m3_v3_commands() {
+    let fit = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m2",
+        "calibrate-v3",
+        "fit",
+        "--source-v2-dir",
+        "logs/m2-v2",
+        "--output-dir",
+        "artifacts/m3-v3",
+        "--cutoff-ms",
+        "123456",
+    ])
+    .expect("parse M3 v3 fit");
+    assert!(matches!(fit.command, Command::TenMinuteM2 {
+        command: TenMinuteM2Command::CalibrateV3 {
+            command: TenMinuteM3V3Command::Fit { source_v2_dir, output_dir, cutoff_ms: 123456, .. }
+        }
+    } if source_v2_dir == PathBuf::from("logs/m2-v2")
+        && output_dir == PathBuf::from("artifacts/m3-v3")));
+
+    let init = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m2",
+        "calibrate-v3",
+        "init",
+        "--candidate-dir",
+        "artifacts/m3-v3",
+        "--source-v2-dir",
+        "logs/m2-v2",
+        "--output-dir",
+        "logs/m3-v3-oos",
+    ])
+    .expect("parse M3 v3 init");
+    assert!(matches!(init.command, Command::TenMinuteM2 {
+        command: TenMinuteM2Command::CalibrateV3 {
+            command: TenMinuteM3V3Command::Init { candidate_dir, source_v2_dir, output_dir }
+        }
+    } if candidate_dir == PathBuf::from("artifacts/m3-v3")
+        && source_v2_dir == PathBuf::from("logs/m2-v2")
+        && output_dir == PathBuf::from("logs/m3-v3-oos")));
+
+    for operation in ["update", "status"] {
+        Cli::try_parse_from([
+            "trading_system",
+            "ten-minute-m2",
+            "calibrate-v3",
+            operation,
+            "--output-dir",
+            "logs/m3-v3-oos",
+        ])
+        .unwrap_or_else(|error| panic!("parse M3 v3 {operation}: {error}"));
+    }
 }
 
 #[test]
