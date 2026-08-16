@@ -7,10 +7,12 @@ use std::{
 
 use trading_system::research::ten_minute_m2::{
     M2Candidate, M2DatasetRow, M2FutureConfig, M2FutureEvent, M2FutureState, M2Phase,
-    M3_V3_CANDIDATE_FILE, M3_V3_TRAINING_REPORT_FILE, M3V3CalibrationArtifact,
-    M3V3CalibrationParameters, M3V3FitConfig, build_m2_future_identity, calibrate_m3_probability,
+    M3_V3_CANDIDATE_FILE, M3_V3_FUTURE_EVENTS_FILE, M3_V3_FUTURE_LOCK_FILE,
+    M3_V3_TRAINING_REPORT_FILE, M3V3CalibrationArtifact, M3V3CalibrationParameters, M3V3FitConfig,
+    M3V3FutureRequirements, build_m2_future_identity, calibrate_m3_probability,
     fit_m3_v3_calibrator, fit_m3_v3_from_v2_source, freeze_m2_model,
-    freeze_m3_v3_calibration_artifact, initialize_m2_future_oos,
+    freeze_m3_v3_calibration_artifact, initialize_m2_future_oos, initialize_m3_v3_future_oos,
+    load_m3_v3_future_report, load_m3_v3_future_state, update_m3_v3_future_oos,
     validate_m3_v3_calibration_artifact,
 };
 
@@ -245,6 +247,118 @@ fn chronological_oof_uses_only_prior_events_and_rejects_no_improvement() {
     assert!(fit_m3_v3_calibrator(&duplicate, "v2-identity", &config).is_err());
 }
 
+#[test]
+fn future_oos_lifecycle_is_paired_strict_idempotent_and_fail_closed() {
+    let source = temp_root("m3-v3-future-source");
+    let candidate_dir = temp_root("m3-v3-candidate");
+    let output = temp_root("m3-v3-future-output");
+    let models = frozen_models();
+    let identity = build_m2_future_identity(
+        PathBuf::from("markouts.csv"),
+        PathBuf::from("microstructure.csv"),
+        &models,
+        &M2FutureConfig::default(),
+    )
+    .unwrap();
+    initialize_m2_future_oos(&source, &identity, &models).unwrap();
+    let m3_model_version = identity
+        .models
+        .iter()
+        .find(|model| model.candidate == M2Candidate::M3DistanceShadow)
+        .unwrap()
+        .model_version
+        .clone();
+    let cutoff = m3_event(49, 0.65, false).target_settlement_ms;
+    let artifact = freeze_m3_v3_calibration_artifact(
+        &identity.identity_sha256,
+        &m3_model_version,
+        cutoff,
+        50,
+        M3V3CalibrationParameters {
+            intercept: -0.1,
+            slope: 1.4,
+            input_clip: 1e-6,
+        },
+    )
+    .unwrap();
+    fs::create_dir_all(&candidate_dir).unwrap();
+    fs::write(
+        candidate_dir.join(M3_V3_CANDIDATE_FILE),
+        serde_json::to_vec_pretty(&artifact).unwrap(),
+    )
+    .unwrap();
+
+    let initial = initialize_m3_v3_future_oos(
+        &candidate_dir,
+        &source,
+        &output,
+        &M3V3FutureRequirements::default(),
+    )
+    .expect("initialize v3 future OOS");
+    assert_eq!(initial.state.identity.frozen_cutoff_ms, cutoff);
+    assert_eq!(
+        initial.state.identity.source_identity_sha256,
+        identity.identity_sha256
+    );
+    assert_eq!(initial.state.events.len(), 0);
+    assert!(!initial.state.actionable);
+
+    let mut source_events = Vec::new();
+    for (index, probability, actual_up) in [(49, 0.65, true), (50, 0.65, true), (51, 0.35, false)] {
+        let mut event = m3_event(index, probability, actual_up);
+        event.model_version.clone_from(&m3_model_version);
+        source_events.push(event);
+    }
+    source_events.push(M2FutureEvent {
+        candidate: M2Candidate::M2ZOnly,
+        model_version: models[0].model_version.clone(),
+        ..source_events[1].clone()
+    });
+    write_source_events(&source, &identity, source_events);
+
+    let first = update_m3_v3_future_oos(&output).expect("first future update");
+    assert_eq!(first.added_events, 2);
+    assert_eq!(first.state.events.len(), 2);
+    assert_eq!(first.report.events, 2);
+    assert!(first.state.events.iter().all(|event| {
+        event.target_settlement_ms > cutoff
+            && event.raw_up_probability != event.calibrated_up_probability
+            && !event.actionable
+    }));
+    let repeated = update_m3_v3_future_oos(&output).expect("idempotent update");
+    assert_eq!(repeated.added_events, 0);
+    assert_eq!(repeated.state.events.len(), 2);
+    let csv = fs::read_to_string(output.join(M3_V3_FUTURE_EVENTS_FILE)).unwrap();
+    assert_eq!(csv.lines().count(), 3);
+
+    let state_before = fs::read(output.join("m3_calibration_v3_state.json")).unwrap();
+    let report_before = fs::read(output.join("m3_calibration_v3_report.json")).unwrap();
+    assert_eq!(load_m3_v3_future_state(&output).unwrap().events.len(), 2);
+    assert_eq!(load_m3_v3_future_report(&output).unwrap().events, 2);
+    assert_eq!(
+        fs::read(output.join("m3_calibration_v3_state.json")).unwrap(),
+        state_before
+    );
+    assert_eq!(
+        fs::read(output.join("m3_calibration_v3_report.json")).unwrap(),
+        report_before
+    );
+
+    fs::write(output.join(M3_V3_FUTURE_LOCK_FILE), b"held").unwrap();
+    assert!(update_m3_v3_future_oos(&output).is_err());
+    fs::remove_file(output.join(M3_V3_FUTURE_LOCK_FILE)).unwrap();
+
+    let mut mismatched = m3_event(52, 0.8, true);
+    mismatched.model_version = "wrong-model".to_string();
+    write_source_events(&source, &identity, vec![mismatched]);
+    assert!(update_m3_v3_future_oos(&output).is_err());
+    assert_eq!(load_m3_v3_future_state(&output).unwrap().events.len(), 2);
+
+    for root in [source, candidate_dir, output] {
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
 fn m3_event(index: i64, probability: f64, actual_up: bool) -> M2FutureEvent {
     M2FutureEvent {
         candidate: M2Candidate::M3DistanceShadow,
@@ -316,4 +430,23 @@ fn temp_root(prefix: &str) -> PathBuf {
         std::process::id(),
         NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
     ))
+}
+
+fn write_source_events(
+    source: &std::path::Path,
+    identity: &trading_system::research::ten_minute_m2::M2FutureIdentity,
+    events: Vec<M2FutureEvent>,
+) {
+    let state = M2FutureState {
+        schema_version: identity.schema_version.clone(),
+        identity: identity.clone(),
+        events,
+        last_dataset_rejections: BTreeMap::new(),
+        actionable: false,
+    };
+    fs::write(
+        source.join("m2_future_oos_state_v2.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
 }

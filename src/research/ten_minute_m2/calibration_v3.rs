@@ -1,6 +1,12 @@
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, OpenOptions},
+    io::{BufWriter, Write},
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, ensure};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -11,6 +17,13 @@ use super::{
 pub const M3_V3_CALIBRATION_SCHEMA_VERSION: &str = "ten-minute-m3-calibration.v3";
 pub const M3_V3_CANDIDATE_FILE: &str = "m3_calibration_v3_candidate.json";
 pub const M3_V3_TRAINING_REPORT_FILE: &str = "m3_calibration_v3_training_report.json";
+pub const M3_V3_FUTURE_IDENTITY_FILE: &str = "m3_calibration_v3_identity.json";
+pub const M3_V3_FUTURE_EVENTS_FILE: &str = "m3_calibration_v3_events.csv";
+pub const M3_V3_FUTURE_STATE_FILE: &str = "m3_calibration_v3_state.json";
+pub const M3_V3_FUTURE_REPORT_FILE: &str = "m3_calibration_v3_report.json";
+pub const M3_V3_FUTURE_LOCK_FILE: &str = "m3_calibration_v3_state.lock";
+const M3_V3_FUTURE_SCHEMA_VERSION: &str = "ten-minute-m3-calibration-future-oos.v3";
+const M3_V3_EVENT_HEADER: &str = "event_cluster_id,model_version,observation_time_ms,target_settlement_ms,raw_up_probability,calibrated_up_probability,actual_up,session,volatility_regime,actionable";
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct M3V3CalibrationParameters {
@@ -88,6 +101,99 @@ pub struct M3V3TrainingReport {
 pub struct M3V3FitOutput {
     pub artifact: Option<M3V3CalibrationArtifact>,
     pub report: M3V3TrainingReport,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M3V3FutureRequirements {
+    pub initial_checkpoint_events: usize,
+    pub min_events: usize,
+    pub min_sessions: usize,
+    pub min_volatility_regimes: usize,
+    pub min_high_confidence_events: usize,
+    pub max_high_confidence_error_rate: f64,
+    pub high_confidence_threshold: f64,
+    pub bootstrap_samples: usize,
+    pub bootstrap_block_events: usize,
+}
+
+impl Default for M3V3FutureRequirements {
+    fn default() -> Self {
+        Self {
+            initial_checkpoint_events: 200,
+            min_events: 1_000,
+            min_sessions: 2,
+            min_volatility_regimes: 2,
+            min_high_confidence_events: 50,
+            max_high_confidence_error_rate: 0.20,
+            high_confidence_threshold: 0.70,
+            bootstrap_samples: 2_000,
+            bootstrap_block_events: 12,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M3V3FutureIdentity {
+    pub schema_version: String,
+    pub identity_sha256: String,
+    pub source_v2_dir: PathBuf,
+    pub source_identity_sha256: String,
+    pub source_model_version: String,
+    pub calibrator: M3V3CalibrationArtifact,
+    pub frozen_cutoff_ms: i64,
+    pub requirements: M3V3FutureRequirements,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M3V3FutureEvent {
+    pub event_cluster_id: String,
+    pub model_version: String,
+    pub observation_time_ms: i64,
+    pub target_settlement_ms: i64,
+    pub raw_up_probability: f64,
+    pub calibrated_up_probability: f64,
+    pub actual_up: bool,
+    pub session: String,
+    pub volatility_regime: String,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M3V3FutureState {
+    pub schema_version: String,
+    pub identity: M3V3FutureIdentity,
+    pub events: Vec<M3V3FutureEvent>,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum M3V3FutureReadiness {
+    WaitingFutureSamples,
+    Accumulating,
+    ResearchValidated,
+    ResearchRejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M3V3FutureReport {
+    pub schema_version: String,
+    pub identity_sha256: String,
+    pub generated_at_ms: i64,
+    pub events: usize,
+    pub raw_metrics: Option<M2ProbabilityMetrics>,
+    pub calibrated_metrics: Option<M2ProbabilityMetrics>,
+    pub readiness: M3V3FutureReadiness,
+    pub blockers: Vec<String>,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct M3V3FutureUpdateResult {
+    pub added_events: usize,
+    pub state: M3V3FutureState,
+    pub report: M3V3FutureReport,
 }
 
 pub fn calibrate_m3_probability(
@@ -334,6 +440,186 @@ pub fn fit_m3_v3_from_v2_source(
     Ok(output)
 }
 
+pub fn initialize_m3_v3_future_oos(
+    candidate_dir: &Path,
+    source_v2_dir: &Path,
+    output_dir: &Path,
+    requirements: &M3V3FutureRequirements,
+) -> anyhow::Result<M3V3FutureUpdateResult> {
+    validate_future_requirements(requirements)?;
+    ensure!(
+        !output_dir.exists()
+            || fs::read_dir(output_dir)
+                .with_context(|| format!("failed to inspect {}", output_dir.display()))?
+                .next()
+                .is_none(),
+        "M3 v3 future OOS output directory is not empty"
+    );
+    let artifact = load_m3_v3_calibration_artifact(candidate_dir)?;
+    let source = load_m2_future_state(source_v2_dir)?;
+    ensure!(
+        source.identity.identity_sha256 == artifact.source_identity_sha256,
+        "M3 v3 calibrator/source identity mismatch"
+    );
+    let source_model = source
+        .identity
+        .models
+        .iter()
+        .find(|model| model.candidate == M2Candidate::M3DistanceShadow)
+        .context("M3 v3 source identity has no M3 model")?;
+    ensure!(
+        source_model.model_version == artifact.source_model_version,
+        "M3 v3 calibrator/source model mismatch"
+    );
+    let mut identity = M3V3FutureIdentity {
+        schema_version: M3_V3_FUTURE_SCHEMA_VERSION.to_string(),
+        identity_sha256: String::new(),
+        source_v2_dir: source_v2_dir.to_path_buf(),
+        source_identity_sha256: source.identity.identity_sha256,
+        source_model_version: source_model.model_version.clone(),
+        frozen_cutoff_ms: artifact.frozen_cutoff_ms,
+        calibrator: artifact,
+        requirements: requirements.clone(),
+        actionable: false,
+    };
+    identity.identity_sha256 = future_identity_hash(&identity)?;
+    validate_future_identity(&identity)?;
+    fs::create_dir_all(output_dir)
+        .with_context(|| format!("failed to create {}", output_dir.display()))?;
+    let events_path = output_dir.join(M3_V3_FUTURE_EVENTS_FILE);
+    let mut events_file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&events_path)
+        .with_context(|| format!("failed to create {}", events_path.display()))?;
+    writeln!(events_file, "{M3_V3_EVENT_HEADER}")?;
+    events_file.sync_all()?;
+    let state = M3V3FutureState {
+        schema_version: M3_V3_FUTURE_SCHEMA_VERSION.to_string(),
+        identity: identity.clone(),
+        events: Vec::new(),
+        actionable: false,
+    };
+    let report = build_basic_future_report(&state)?;
+    crate::storage::atomic_json::write_pretty_durable(
+        &output_dir.join(M3_V3_FUTURE_IDENTITY_FILE),
+        &identity,
+    )?;
+    persist_future_state_and_report(output_dir, &state, &report)?;
+    Ok(M3V3FutureUpdateResult {
+        added_events: 0,
+        state,
+        report,
+    })
+}
+
+pub fn load_m3_v3_future_state(output_dir: &Path) -> anyhow::Result<M3V3FutureState> {
+    let path = output_dir.join(M3_V3_FUTURE_STATE_FILE);
+    let bytes = fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    let state: M3V3FutureState = serde_json::from_slice(&bytes)
+        .with_context(|| format!("invalid M3 v3 future state {}", path.display()))?;
+    ensure!(
+        state.schema_version == M3_V3_FUTURE_SCHEMA_VERSION && !state.actionable,
+        "unsupported or actionable M3 v3 future state"
+    );
+    validate_future_identity(&state.identity)?;
+    ensure!(
+        state.events.iter().all(|event| {
+            !event.actionable
+                && event.target_settlement_ms > state.identity.frozen_cutoff_ms
+                && event.model_version == state.identity.source_model_version
+        }),
+        "M3 v3 future state contains an invalid event"
+    );
+    Ok(state)
+}
+
+pub fn load_m3_v3_future_report(output_dir: &Path) -> anyhow::Result<M3V3FutureReport> {
+    let path = output_dir.join(M3_V3_FUTURE_REPORT_FILE);
+    let bytes = fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    let report: M3V3FutureReport = serde_json::from_slice(&bytes)
+        .with_context(|| format!("invalid M3 v3 future report {}", path.display()))?;
+    ensure!(
+        report.schema_version == M3_V3_FUTURE_SCHEMA_VERSION && !report.actionable,
+        "unsupported or actionable M3 v3 future report"
+    );
+    Ok(report)
+}
+
+pub fn update_m3_v3_future_oos(output_dir: &Path) -> anyhow::Result<M3V3FutureUpdateResult> {
+    let _lock = M3V3UpdateLock::acquire(&output_dir.join(M3_V3_FUTURE_LOCK_FILE))?;
+    let mut state = load_m3_v3_future_state(output_dir)?;
+    let source = load_m2_future_state(&state.identity.source_v2_dir)?;
+    ensure!(
+        source.identity.identity_sha256 == state.identity.source_identity_sha256,
+        "M3 v3 future source identity changed"
+    );
+    let existing = state
+        .events
+        .iter()
+        .map(|event| event.event_cluster_id.as_str())
+        .collect::<BTreeSet<_>>();
+    let mut staged = BTreeSet::new();
+    let mut additions = Vec::new();
+    for event in source.events.into_iter().filter(|event| {
+        event.candidate == M2Candidate::M3DistanceShadow
+            && event.target_settlement_ms > state.identity.frozen_cutoff_ms
+    }) {
+        ensure!(
+            event.model_version == state.identity.source_model_version,
+            "M3 v3 future source model version mismatch"
+        );
+        ensure!(
+            !event.actionable
+                && event.up_probability.is_finite()
+                && (0.0..=1.0).contains(&event.up_probability),
+            "M3 v3 future source event is invalid"
+        );
+        if existing.contains(event.event_cluster_id.as_str()) {
+            continue;
+        }
+        ensure!(
+            staged.insert(event.event_cluster_id.clone()),
+            "M3 v3 future source contains a duplicate event"
+        );
+        additions.push(M3V3FutureEvent {
+            event_cluster_id: event.event_cluster_id,
+            model_version: event.model_version,
+            observation_time_ms: event.observation_time_ms,
+            target_settlement_ms: event.target_settlement_ms,
+            raw_up_probability: event.up_probability,
+            calibrated_up_probability: calibrate_m3_probability(
+                &state.identity.calibrator.parameters,
+                event.up_probability,
+            )?,
+            actual_up: event.actual_up,
+            session: event.session,
+            volatility_regime: event.volatility_regime,
+            actionable: false,
+        });
+    }
+    additions.sort_by(|left, right| {
+        left.target_settlement_ms
+            .cmp(&right.target_settlement_ms)
+            .then_with(|| left.event_cluster_id.cmp(&right.event_cluster_id))
+    });
+    append_future_events(output_dir, &additions)?;
+    let added_events = additions.len();
+    state.events.extend(additions);
+    state.events.sort_by(|left, right| {
+        left.target_settlement_ms
+            .cmp(&right.target_settlement_ms)
+            .then_with(|| left.event_cluster_id.cmp(&right.event_cluster_id))
+    });
+    let report = build_basic_future_report(&state)?;
+    persist_future_state_and_report(output_dir, &state, &report)?;
+    Ok(M3V3FutureUpdateResult {
+        added_events,
+        state,
+        report,
+    })
+}
+
 pub fn validate_m3_v3_calibration_artifact(
     artifact: &M3V3CalibrationArtifact,
 ) -> anyhow::Result<()> {
@@ -480,6 +766,203 @@ fn artifact_hash(artifact: &M3V3CalibrationArtifact) -> anyhow::Result<String> {
     unsigned.artifact_sha256.clear();
     let bytes = serde_json::to_vec(&unsigned)?;
     Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
+}
+
+fn load_m3_v3_calibration_artifact(
+    candidate_dir: &Path,
+) -> anyhow::Result<M3V3CalibrationArtifact> {
+    let path = candidate_dir.join(M3_V3_CANDIDATE_FILE);
+    let bytes = fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    let artifact: M3V3CalibrationArtifact = serde_json::from_slice(&bytes)
+        .with_context(|| format!("invalid M3 v3 artifact {}", path.display()))?;
+    validate_m3_v3_calibration_artifact(&artifact)?;
+    Ok(artifact)
+}
+
+fn validate_future_requirements(requirements: &M3V3FutureRequirements) -> anyhow::Result<()> {
+    ensure!(
+        requirements.initial_checkpoint_events > 0
+            && requirements.initial_checkpoint_events < requirements.min_events,
+        "M3 v3 future checkpoint requirements are invalid"
+    );
+    ensure!(
+        requirements.min_sessions > 0
+            && requirements.min_volatility_regimes > 0
+            && requirements.min_high_confidence_events > 0,
+        "M3 v3 future coverage requirements are invalid"
+    );
+    ensure!(
+        requirements.max_high_confidence_error_rate.is_finite()
+            && (0.0..=1.0).contains(&requirements.max_high_confidence_error_rate)
+            && (0.5..1.0).contains(&requirements.high_confidence_threshold),
+        "M3 v3 future probability requirements are invalid"
+    );
+    ensure!(
+        requirements.bootstrap_samples >= 20 && requirements.bootstrap_block_events > 0,
+        "M3 v3 future bootstrap requirements are invalid"
+    );
+    Ok(())
+}
+
+fn validate_future_identity(identity: &M3V3FutureIdentity) -> anyhow::Result<()> {
+    ensure!(
+        identity.schema_version == M3_V3_FUTURE_SCHEMA_VERSION,
+        "unsupported M3 v3 future identity schema"
+    );
+    ensure!(
+        !identity.actionable,
+        "M3 v3 future identity must be non-actionable"
+    );
+    validate_future_requirements(&identity.requirements)?;
+    validate_m3_v3_calibration_artifact(&identity.calibrator)?;
+    ensure!(
+        identity.source_identity_sha256 == identity.calibrator.source_identity_sha256
+            && identity.source_model_version == identity.calibrator.source_model_version
+            && identity.frozen_cutoff_ms == identity.calibrator.frozen_cutoff_ms,
+        "M3 v3 future identity/calibrator mismatch"
+    );
+    ensure!(
+        identity.identity_sha256 == future_identity_hash(identity)?,
+        "M3 v3 future identity hash mismatch"
+    );
+    Ok(())
+}
+
+fn future_identity_hash(identity: &M3V3FutureIdentity) -> anyhow::Result<String> {
+    let mut unsigned = identity.clone();
+    unsigned.identity_sha256.clear();
+    let bytes = serde_json::to_vec(&unsigned)?;
+    Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
+}
+
+fn build_basic_future_report(state: &M3V3FutureState) -> anyhow::Result<M3V3FutureReport> {
+    validate_future_identity(&state.identity)?;
+    let (raw_metrics, calibrated_metrics) = if state.events.is_empty() {
+        (None, None)
+    } else {
+        let raw = state
+            .events
+            .iter()
+            .map(|event| {
+                (
+                    event.target_settlement_ms,
+                    event.raw_up_probability,
+                    event.actual_up,
+                )
+            })
+            .collect::<Vec<_>>();
+        let calibrated = state
+            .events
+            .iter()
+            .map(|event| {
+                (
+                    event.target_settlement_ms,
+                    event.calibrated_up_probability,
+                    event.actual_up,
+                )
+            })
+            .collect::<Vec<_>>();
+        (
+            Some(m2_probability_metrics(
+                &raw,
+                state.identity.requirements.high_confidence_threshold,
+            )?),
+            Some(m2_probability_metrics(
+                &calibrated,
+                state.identity.requirements.high_confidence_threshold,
+            )?),
+        )
+    };
+    let readiness = if state.events.is_empty() {
+        M3V3FutureReadiness::WaitingFutureSamples
+    } else {
+        M3V3FutureReadiness::Accumulating
+    };
+    Ok(M3V3FutureReport {
+        schema_version: M3_V3_FUTURE_SCHEMA_VERSION.to_string(),
+        identity_sha256: state.identity.identity_sha256.clone(),
+        generated_at_ms: Utc::now().timestamp_millis(),
+        events: state.events.len(),
+        raw_metrics,
+        calibrated_metrics,
+        readiness,
+        blockers: vec![format!(
+            "future_events<{}",
+            state.identity.requirements.min_events
+        )],
+        actionable: false,
+    })
+}
+
+fn append_future_events(output_dir: &Path, events: &[M3V3FutureEvent]) -> anyhow::Result<()> {
+    if events.is_empty() {
+        return Ok(());
+    }
+    let path = output_dir.join(M3_V3_FUTURE_EVENTS_FILE);
+    let file = OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("failed to append {}", path.display()))?;
+    let mut writer = BufWriter::new(file);
+    for event in events {
+        writeln!(
+            writer,
+            "{},{},{},{},{:.12},{:.12},{},{},{},{}",
+            event.event_cluster_id,
+            event.model_version,
+            event.observation_time_ms,
+            event.target_settlement_ms,
+            event.raw_up_probability,
+            event.calibrated_up_probability,
+            event.actual_up,
+            event.session,
+            event.volatility_regime,
+            event.actionable,
+        )?;
+    }
+    writer.flush()?;
+    writer.get_ref().sync_all()?;
+    Ok(())
+}
+
+fn persist_future_state_and_report(
+    output_dir: &Path,
+    state: &M3V3FutureState,
+    report: &M3V3FutureReport,
+) -> anyhow::Result<()> {
+    crate::storage::atomic_json::write_pretty_durable(
+        &output_dir.join(M3_V3_FUTURE_STATE_FILE),
+        state,
+    )?;
+    crate::storage::atomic_json::write_pretty_durable(
+        &output_dir.join(M3_V3_FUTURE_REPORT_FILE),
+        report,
+    )
+}
+
+struct M3V3UpdateLock {
+    path: PathBuf,
+}
+
+impl M3V3UpdateLock {
+    fn acquire(path: &Path) -> anyhow::Result<Self> {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .with_context(|| {
+                format!("M3 v3 future update is already running: {}", path.display())
+            })?;
+        Ok(Self {
+            path: path.to_path_buf(),
+        })
+    }
+}
+
+impl Drop for M3V3UpdateLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 fn sigmoid(value: f64) -> f64 {
