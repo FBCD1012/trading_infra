@@ -93,6 +93,10 @@ pub(super) enum Command {
         #[command(subcommand)]
         command: TenMinuteM2Command,
     },
+    TenMinuteM4 {
+        #[command(subcommand)]
+        command: TenMinuteM4Command,
+    },
     TenMinutePathRisk {
         #[command(subcommand)]
         command: TenMinutePathRiskCommand,
@@ -490,6 +494,28 @@ pub(super) enum TenMinuteM2Command {
     Shadow {
         #[command(subcommand)]
         command: TenMinuteM2ShadowCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum TenMinuteM4Command {
+    Train {
+        #[arg(long)]
+        markouts: PathBuf,
+        #[arg(long)]
+        microstructure: PathBuf,
+        #[arg(long)]
+        m2_models_dir: PathBuf,
+        #[arg(long)]
+        v3_candidate: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long, default_value_t = 120)]
+        holdout_events: usize,
+    },
+    Status {
+        #[arg(long)]
+        output_dir: PathBuf,
     },
 }
 

@@ -29,7 +29,7 @@ pub use model::{
 pub use report::{
     M4_CANDIDATE_FILE, M4_RELIABILITY_FILE, M4_TRAINING_REPORT_FILE, M4CandidateArtifact,
     M4EvaluationOutput, M4ReleaseRequirements, M4TrainingReport, evaluate_m4_holdout,
-    m4_release_blockers, persist_m4_evaluation,
+    load_m4_training_report, m4_release_blockers, persist_m4_evaluation,
 };
 pub use training::{
     M4DevelopmentTraining, M4TrainingConfig, M4WalkForwardFold, train_m4_development,

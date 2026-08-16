@@ -1,0 +1,35 @@
+use std::process::Command;
+
+#[test]
+fn standalone_m4_cli_exposes_train_and_status_without_runtime_commands() {
+    let output = Command::new(env!("CARGO_BIN_EXE_trading_system"))
+        .args(["ten-minute-m4", "--help"])
+        .output()
+        .expect("run M4 help");
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("train"));
+    assert!(stdout.contains("status"));
+    assert!(!stdout.contains("shadow"));
+    assert!(!stdout.contains("trade"));
+}
+
+#[test]
+fn status_is_read_only_when_report_is_missing() {
+    let root = std::env::temp_dir().join(format!(
+        "m4-cli-status-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let output = Command::new(env!("CARGO_BIN_EXE_trading_system"))
+        .args([
+            "ten-minute-m4",
+            "status",
+            "--output-dir",
+            root.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run M4 status");
+    assert!(!output.status.success());
+    assert!(!root.exists());
+}

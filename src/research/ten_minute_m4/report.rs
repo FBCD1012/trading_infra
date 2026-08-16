@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeSet, HashSet},
+    fs,
     path::Path,
 };
 
@@ -232,6 +233,19 @@ pub fn persist_m4_evaluation(output_dir: &Path, output: &M4EvaluationOutput) -> 
         crate::storage::atomic_json::write_pretty_durable(&candidate_path, candidate)?;
     }
     Ok(())
+}
+
+pub fn load_m4_training_report(path: &Path) -> anyhow::Result<M4TrainingReport> {
+    let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    let report: M4TrainingReport = serde_json::from_slice(&bytes)
+        .with_context(|| format!("invalid M4 training report {}", path.display()))?;
+    ensure!(
+        report.schema_version == M4_REPORT_SCHEMA_VERSION
+            && !report.actionable
+            && report.report_sha256 == report_hash(&report)?,
+        "M4 training report validation failed"
+    );
+    Ok(report)
 }
 
 fn validate_evaluation(output: &M4EvaluationOutput) -> anyhow::Result<()> {

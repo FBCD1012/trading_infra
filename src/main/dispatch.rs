@@ -47,8 +47,8 @@ use trading_system::{
             calibration::MarketSession, features as candidate_features, state as candidate_state,
         },
         ten_minute_m0_dataset, ten_minute_m0_lead5m, ten_minute_m0_lead5m_oos,
-        ten_minute_m0_probability, ten_minute_m0_validation, ten_minute_m2, ten_minute_path_risk,
-        ten_minute_pricing, three_state_backtest,
+        ten_minute_m0_probability, ten_minute_m0_validation, ten_minute_m2, ten_minute_m4,
+        ten_minute_path_risk, ten_minute_pricing, three_state_backtest,
     },
     risk_report, ruleset,
     settlement::{
@@ -791,6 +791,117 @@ fn dispatch_ten_minute_m2(command: TenMinuteM2Command) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn dispatch_ten_minute_m4(command: TenMinuteM4Command) -> anyhow::Result<()> {
+    match command {
+        TenMinuteM4Command::Train {
+            markouts,
+            microstructure,
+            m2_models_dir,
+            v3_candidate,
+            output_dir,
+            holdout_events,
+        } => {
+            let dataset = ten_minute_m4::build_m4_dataset_from_sources(
+                &markouts,
+                &microstructure,
+                &output_dir,
+                &ten_minute_m4::M4DatasetConfig::default(),
+            )?;
+            let training = ten_minute_m4::train_m4_development(
+                &dataset,
+                &ten_minute_m4::M4TrainingConfig {
+                    holdout_events,
+                    ..ten_minute_m4::M4TrainingConfig::default()
+                },
+            )?;
+            let baselines = ten_minute_m4::load_m4_frozen_baselines(&m2_models_dir, &v3_candidate)?;
+            let evaluation = ten_minute_m4::evaluate_m4_holdout(
+                &dataset,
+                &training,
+                &baselines,
+                &ten_minute_m4::M4ReleaseRequirements::default(),
+            )?;
+            ten_minute_m4::persist_m4_evaluation(&output_dir, &evaluation)?;
+            print_m4_report(&evaluation.report, &output_dir);
+        }
+        TenMinuteM4Command::Status { output_dir } => {
+            let report = ten_minute_m4::load_m4_training_report(
+                &output_dir.join(ten_minute_m4::M4_TRAINING_REPORT_FILE),
+            )?;
+            let candidate_exists = output_dir.join(ten_minute_m4::M4_CANDIDATE_FILE).is_file();
+            anyhow::ensure!(
+                candidate_exists == report.candidate_created,
+                "M4 report and candidate file state do not match"
+            );
+            print_m4_report(&report, &output_dir);
+        }
+    }
+    Ok(())
+}
+
+fn print_m4_report(report: &ten_minute_m4::M4TrainingReport, output_dir: &Path) {
+    println!("M4 统一概率模型 · 研究专用 · 不可执行 · actionable=false");
+    println!(
+        "开发事件={} · 封存留出={} · 行={} · L2={:.3}",
+        report.development_events, report.holdout_events, report.holdout_rows, report.selected_l2
+    );
+    println!(
+        "M4      Brier={:.6} · LogLoss={:.6} · ECE={:.6} · AUC={:.6}",
+        report.m4.overall.brier,
+        report.m4.overall.log_loss,
+        report.m4.overall.ece,
+        report.m4.overall.auc
+    );
+    println!(
+        "主基线  Brier={:.6} · LogLoss={:.6} · ECE={:.6} · AUC={:.6}",
+        report.primary.overall.brier,
+        report.primary.overall.log_loss,
+        report.primary.overall.ece,
+        report.primary.overall.auc
+    );
+    if let (Some(m4_m2), Some(primary_m2), Some(m4_m3), Some(primary_m3)) = (
+        report.m4.m2.as_ref(),
+        report.primary.m2.as_ref(),
+        report.m4.m3.as_ref(),
+        report.primary.m3.as_ref(),
+    ) {
+        println!(
+            "阶段差异  M2 Brier={:+.6} · M3 Brier={:+.6}",
+            m4_m2.brier - primary_m2.brier,
+            m4_m3.brier - primary_m3.brier
+        );
+    }
+    println!(
+        "门禁={} · 候选={}",
+        if report.blockers.is_empty() {
+            "通过".to_string()
+        } else {
+            report.blockers.join(",")
+        },
+        if report.candidate_created {
+            "已生成"
+        } else {
+            "未生成"
+        }
+    );
+    println!(
+        "报告 {}",
+        output_dir
+            .join(ten_minute_m4::M4_TRAINING_REPORT_FILE)
+            .display()
+    );
+    println!(
+        "可靠性 {}",
+        output_dir
+            .join(ten_minute_m4::M4_RELIABILITY_FILE)
+            .display()
+    );
+    println!(
+        "候选 {}",
+        output_dir.join(ten_minute_m4::M4_CANDIDATE_FILE).display()
+    );
+}
+
 fn dispatch_ten_minute_path_risk(command: TenMinutePathRiskCommand) -> anyhow::Result<()> {
     match command {
         TenMinutePathRiskCommand::Train {
@@ -1488,6 +1599,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             crowd_entry::run(config, liquidity_url, output_dir).await?;
         }
         Command::TenMinuteM2 { command } => dispatch_ten_minute_m2(command)?,
+        Command::TenMinuteM4 { command } => dispatch_ten_minute_m4(command)?,
         Command::TenMinutePathRisk { command } => dispatch_ten_minute_path_risk(command)?,
         Command::CrowdEntryJointPath { command } => match command {
             CrowdEntryJointPathCommand::Build {

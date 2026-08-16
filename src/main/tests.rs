@@ -5,8 +5,9 @@ use super::{
     ArchiveGenerationCommand, Cli, Command, CrowdEntryJointPathCommand, EntryModeArg,
     FusionDatasetArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand, RulesetCommand,
     SloCommand, TenMinuteM0Lead5mOosCommand, TenMinuteM2Command, TenMinuteM2OosCommand,
-    TenMinuteM2ShadowCommand, TenMinutePathRiskCommand, TenMinutePathRiskOosCommand,
-    load_required_config, research_paths_refer_same_location, validate_liquidity_output_mode,
+    TenMinuteM2ShadowCommand, TenMinuteM4Command, TenMinutePathRiskCommand,
+    TenMinutePathRiskOosCommand, load_required_config, research_paths_refer_same_location,
+    validate_liquidity_output_mode,
 };
 
 #[test]
@@ -748,6 +749,52 @@ fn ten_minute_m2_accepts_independent_research_commands() {
     assert!(matches!(status.command, Command::TenMinuteM2 {
         command: TenMinuteM2Command::Status { output_dir }
     } if output_dir == PathBuf::from("artifacts/m2")));
+}
+
+#[test]
+fn ten_minute_m4_accepts_isolated_train_and_status_commands() {
+    let train = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m4",
+        "train",
+        "--markouts",
+        "markouts.csv",
+        "--microstructure",
+        "micro.csv",
+        "--m2-models-dir",
+        "models",
+        "--v3-candidate",
+        "v3.json",
+        "--output-dir",
+        "m4-run",
+    ])
+    .expect("parse M4 train");
+    assert!(matches!(train.command, Command::TenMinuteM4 {
+        command: TenMinuteM4Command::Train {
+            markouts,
+            microstructure,
+            m2_models_dir,
+            v3_candidate,
+            output_dir,
+            holdout_events: 120,
+        }
+    } if markouts == PathBuf::from("markouts.csv")
+        && microstructure == PathBuf::from("micro.csv")
+        && m2_models_dir == PathBuf::from("models")
+        && v3_candidate == PathBuf::from("v3.json")
+        && output_dir == PathBuf::from("m4-run")));
+
+    let status = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m4",
+        "status",
+        "--output-dir",
+        "m4-run",
+    ])
+    .expect("parse M4 status");
+    assert!(matches!(status.command, Command::TenMinuteM4 {
+        command: TenMinuteM4Command::Status { output_dir }
+    } if output_dir == PathBuf::from("m4-run")));
 }
 
 #[test]
