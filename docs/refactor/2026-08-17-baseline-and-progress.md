@@ -67,14 +67,14 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
 
 - Plan baseline: approximately 120,476 non-test source lines.
 - Release target: at most approximately 90,350 non-test source lines.
-- Physical Rust lines currently present under `src/` and `crates/`: 149,531 using the current
+- Physical Rust lines currently present under `src/` and `crates/`: 149,192 using the current
   non-comment counting pass. This deliberately
   includes in-file test modules and is not directly comparable to the plan's non-test measure.
 - Physical Rust lines in standalone `tests/`: 35,292 using the same current counting pass.
 - The current branch diff against the recovery commit contains 2,472 inserted and 4,137 deleted
   lines across 99 files. This is a progress signal only; it is not the final non-test line gate.
 - A stable test-directory- and `#[cfg(test)]`-aware counting pass currently reports approximately
-  117,167 non-test Rust lines, down from approximately 119,687 at the recovery point. This is still above the
+  116,828 non-test Rust lines, down from approximately 119,687 at the recovery point. This is still above the
   approximately 90,350 release target; the remaining reduction must come from genuine runtime
   ownership removal or research-only retirement, not test deletion.
 
@@ -111,6 +111,10 @@ release commit. The target is not considered met from raw Git deletion counts.
 16. Retired the unowned V5/V6 dual-shadow health-report CLI and report module. The live dual-shadow
     recorder, settlement payloads, and compatibility tests remain because they are separate runtime
     responsibilities.
+17. Retired the old three-state replay command and its archive template; current edge, as-of, and
+    freeze reports remain the supported microstructure research surfaces.
+18. Replaced the standalone full fusion-validation module with a focused Poly two-leg benchmark
+    helper, preserving the benchmark feature mapping and fit loop used by the active report.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

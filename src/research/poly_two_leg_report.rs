@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     event_contract::{EventContractPayoff, EventOutcome, SETTLEMENT_PRICE_PROTOCOL},
     features::poly_two_leg_time::SamplePhase,
-    research::cross_market_fusion_validation::{
+    research::poly_two_leg_benchmark::{
         FusionBenchmarkExample, FusionBenchmarkFeaturesV1, fit_logistic_benchmark,
     },
     storage::csv::parse_line,
