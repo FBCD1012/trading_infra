@@ -1,6 +1,7 @@
 use std::{
+    collections::BTreeSet,
     fs::{self, OpenOptions},
-    io::{BufRead, BufReader, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -8,21 +9,45 @@ use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{M4DualHeadProbabilityModel, validate_m4_dual_head_model};
+use crate::research::ten_minute_m2::{
+    M2_LIVE_SCHEMA_VERSION, M2Candidate, M2Phase, load_m2_live_state,
+};
+
+use super::{
+    M4DualHeadDatasetRow, M4DualHeadProbabilityModel, M4RecoveryQuality,
+    predict_m4_dual_head_probability, validate_m4_dual_head_model,
+};
 
 pub const M4_FUTURE_IDENTITY_FILE: &str = "m4_future_oos_identity_v1.json";
 pub const M4_FUTURE_STATE_FILE: &str = "m4_future_oos_state_v1.json";
 pub const M4_FUTURE_REPORT_FILE: &str = "m4_future_oos_report_v1.json";
 pub const M4_FUTURE_EVENTS_FILE: &str = "m4_future_oos_events_v1.csv";
 pub const M4_FUTURE_MODEL_FILE: &str = "model/m4_dual_head_blended_model_v3.json";
+const M4_FUTURE_LOCK_FILE: &str = "m4_future_oos_state_v1.lock";
 
 const IDENTITY_SCHEMA: &str = "ten-minute-m4-future-oos-identity.v1";
 const STATE_SCHEMA: &str = "ten-minute-m4-future-oos-state.v1";
 const REPORT_SCHEMA: &str = "ten-minute-m4-future-oos-report.v1";
 const TARGET_PROTOCOL: &str = "btc-t0-fixed-t0-plus-600s.v1";
-const FEATURE_LEDGER_SCHEMA: &str = "ten-minute-m2-feature-ledger.v3";
-const FEATURE_LEDGER_HEADER: &str = "schema_version,event_cluster_id,phase,observation_time_ms,scheduled_phase_time_ms,target_settlement_ms,strike_price,current_price,distance_to_strike_bps,remaining_volatility_bps,remaining_secs,z_remaining,price_change_60s_bps,actual_up,snapshot_age_ms,source_model_versions,actionable";
-const EVENTS_HEADER: &str = "schema_version,event_cluster_id,phase,observation_time_ms,target_settlement_ms,up_probability,down_probability,actual_up,settled,actionable";
+const EVENTS_HEADER: &str = "schema_version,event_cluster_id,phase,observation_time_ms,predicted_at_ms,target_settlement_ms,source_candidate,source_model_version,z_remaining,price_change_60s_bps,distance_to_strike_bps,up_probability,down_probability,actual_up,settled,actionable";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M4FutureOosEvent {
+    pub event_cluster_id: String,
+    pub phase: M2Phase,
+    pub observation_time_ms: i64,
+    pub predicted_at_ms: i64,
+    pub target_settlement_ms: i64,
+    pub source_candidate: M2Candidate,
+    pub source_model_version: String,
+    pub z_remaining: Option<f64>,
+    pub price_change_60s_bps: Option<f64>,
+    pub distance_to_strike_bps: Option<f64>,
+    pub up_probability: f64,
+    pub down_probability: f64,
+    pub actual_up: Option<bool>,
+    pub actionable: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M4FutureOosIdentity {
@@ -30,9 +55,9 @@ pub struct M4FutureOosIdentity {
     pub identity_sha256: String,
     pub target_protocol: String,
     pub oos_start_ms: i64,
-    pub feature_ledger_path: PathBuf,
-    pub feature_ledger_schema_version: String,
-    pub feature_ledger_header_sha256: String,
+    pub source_dir: PathBuf,
+    pub source_schema_version: String,
+    pub source_identity_sha256: String,
     pub frozen_model_path: PathBuf,
     pub model_artifact_sha256: String,
     pub model_source_sha256: String,
@@ -49,6 +74,7 @@ pub struct M4FutureOosState {
     pub pending_rows: usize,
     pub latest_observation_ms: Option<i64>,
     pub last_update_ms: Option<i64>,
+    pub events: Vec<M4FutureOosEvent>,
     pub actionable: bool,
 }
 
@@ -64,14 +90,22 @@ pub struct M4FutureOosReport {
     pub actionable: bool,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct M4FutureOosUpdateResult {
+    pub state: M4FutureOosState,
+    pub report: M4FutureOosReport,
+    pub added_predictions: usize,
+    pub newly_settled: usize,
+}
+
 pub fn initialize_m4_future_oos_at(
-    feature_ledger: &Path,
+    source_dir: &Path,
     model_source: &Path,
     output_dir: &Path,
     oos_start_ms: i64,
 ) -> anyhow::Result<M4FutureOosIdentity> {
     ensure!(oos_start_ms > 0, "M4 future OOS start must be positive");
-    ensure!(feature_ledger.is_file(), "M4 future OOS feature ledger is missing");
+    ensure!(source_dir.is_dir(), "M4 future OOS live source directory is missing");
     ensure!(model_source.is_file(), "M4 future OOS model source is missing");
     ensure!(
         !output_dir.exists()
@@ -82,14 +116,7 @@ pub fn initialize_m4_future_oos_at(
         "M4 future OOS output directory is not empty"
     );
 
-    let ledger_file = fs::File::open(feature_ledger)
-        .with_context(|| format!("failed to read {}", feature_ledger.display()))?;
-    let mut lines = BufReader::new(ledger_file).lines();
-    let header = lines.next().transpose()?.unwrap_or_default();
-    ensure!(
-        header == FEATURE_LEDGER_HEADER,
-        "M4 future OOS feature ledger header mismatch"
-    );
+    let live_state = load_m2_live_state(source_dir)?;
 
     let model_bytes = fs::read(model_source)
         .with_context(|| format!("failed to read {}", model_source.display()))?;
@@ -107,9 +134,9 @@ pub fn initialize_m4_future_oos_at(
         identity_sha256: String::new(),
         target_protocol: TARGET_PROTOCOL.to_string(),
         oos_start_ms,
-        feature_ledger_path: feature_ledger.to_path_buf(),
-        feature_ledger_schema_version: FEATURE_LEDGER_SCHEMA.to_string(),
-        feature_ledger_header_sha256: sha256(FEATURE_LEDGER_HEADER.as_bytes()),
+        source_dir: source_dir.to_path_buf(),
+        source_schema_version: M2_LIVE_SCHEMA_VERSION.to_string(),
+        source_identity_sha256: live_state.identity_sha256,
         frozen_model_path,
         model_artifact_sha256: model.artifact_sha256.clone(),
         model_source_sha256: sha256(&model_bytes),
@@ -129,6 +156,7 @@ pub fn initialize_m4_future_oos_at(
         pending_rows: 0,
         latest_observation_ms: None,
         last_update_ms: None,
+        events: Vec::new(),
         actionable: false,
     };
     let report = M4FutureOosReport {
@@ -170,8 +198,238 @@ pub fn load_m4_future_identity(output_dir: &Path) -> anyhow::Result<M4FutureOosI
 
 pub fn load_m4_future_state(output_dir: &Path) -> anyhow::Result<M4FutureOosState> {
     let state: M4FutureOosState = load_json(&output_dir.join(M4_FUTURE_STATE_FILE))?;
-    ensure!(state.schema_version == STATE_SCHEMA && !state.actionable, "invalid M4 future OOS state");
+    ensure!(
+        state.schema_version == STATE_SCHEMA
+            && !state.actionable
+            && state.events.iter().all(|event| !event.actionable)
+            && state.prediction_rows == state.events.len(),
+        "invalid M4 future OOS state"
+    );
     Ok(state)
+}
+
+pub fn update_m4_future_oos_at(
+    output_dir: &Path,
+    now_ms: i64,
+) -> anyhow::Result<M4FutureOosUpdateResult> {
+    ensure!(now_ms > 0, "M4 future OOS update time is invalid");
+    let _lock = UpdateLock::acquire(&output_dir.join(M4_FUTURE_LOCK_FILE))?;
+    let identity = load_m4_future_identity(output_dir)?;
+    let mut state = load_m4_future_state(output_dir)?;
+    ensure!(
+        state.identity_sha256 == identity.identity_sha256,
+        "M4 future OOS state identity mismatch"
+    );
+    let source = load_m2_live_state(&identity.source_dir)?;
+    ensure!(
+        source.identity_sha256 == identity.source_identity_sha256,
+        "M4 future OOS source identity changed"
+    );
+    let model_bytes = fs::read(output_dir.join(&identity.frozen_model_path))?;
+    ensure!(
+        sha256(&model_bytes) == identity.model_source_sha256,
+        "M4 future OOS frozen model bytes changed"
+    );
+    let model: M4DualHeadProbabilityModel = serde_json::from_slice(&model_bytes)?;
+    validate_m4_dual_head_model(&model)?;
+    ensure!(
+        model.artifact_sha256 == identity.model_artifact_sha256,
+        "M4 future OOS frozen model identity changed"
+    );
+
+    let existing = state
+        .events
+        .iter()
+        .map(event_key)
+        .collect::<BTreeSet<_>>();
+    let mut additions = Vec::new();
+    for source_event in &source.events {
+        if source_event.target_settlement_ms <= identity.oos_start_ms || source_event.actionable {
+            continue;
+        }
+        for candidate in [M2Candidate::M2ZMomentum, M2Candidate::M3DistanceShadow] {
+            let Some(candidate_state) = source_event.candidates.get(candidate.name()) else {
+                continue;
+            };
+            let Some(prediction) = candidate_state.prediction.as_ref() else {
+                continue;
+            };
+            if prediction.predicted_at_ms <= identity.oos_start_ms
+                || prediction.predicted_at_ms > now_ms
+            {
+                continue;
+            }
+            ensure!(
+                candidate_state.candidate == candidate
+                    && prediction.candidate == candidate
+                    && !candidate_state.actionable
+                    && !prediction.actionable
+                    && prediction.snapshot_time_ms <= prediction.scheduled_observation_ms
+                    && prediction.predicted_at_ms < source_event.target_settlement_ms,
+                "invalid causal M2 live prediction for M4 OOS"
+            );
+            let phase = candidate.phase();
+            let (z_remaining, price_change_60s_bps, distance_to_strike_bps) = match candidate {
+                M2Candidate::M2ZMomentum => {
+                    ensure!(prediction.feature_values.len() == 2, "M4 OOS M2 features are incomplete");
+                    (Some(prediction.feature_values[0]), Some(prediction.feature_values[1]), None)
+                }
+                M2Candidate::M3DistanceShadow => {
+                    ensure!(prediction.feature_values.len() == 1, "M4 OOS M3 features are incomplete");
+                    (None, None, Some(prediction.feature_values[0]))
+                }
+                M2Candidate::M2ZOnly => unreachable!(),
+            };
+            ensure!(
+                prediction.feature_values.iter().all(|value| value.is_finite()),
+                "M4 OOS source features are non-finite"
+            );
+            let key = (
+                source_event.event_cluster_id.clone(),
+                phase,
+                prediction.snapshot_time_ms,
+                source_event.target_settlement_ms,
+            );
+            if existing.contains(&key) || additions.iter().any(|row| event_key(row) == key) {
+                continue;
+            }
+            let input = M4DualHeadDatasetRow {
+                event_cluster_id: source_event.event_cluster_id.clone(),
+                phase,
+                observation_time_ms: prediction.snapshot_time_ms,
+                target_settlement_ms: source_event.target_settlement_ms,
+                z_remaining,
+                price_change_60s_bps,
+                distance_to_strike_bps,
+                actual_up: false,
+                event_weight: 0.5,
+                source_quality: M4RecoveryQuality::Exact,
+                actionable: false,
+            };
+            let scored = predict_m4_dual_head_probability(&model, &input)?;
+            additions.push(M4FutureOosEvent {
+                event_cluster_id: input.event_cluster_id,
+                phase,
+                observation_time_ms: input.observation_time_ms,
+                predicted_at_ms: prediction.predicted_at_ms,
+                target_settlement_ms: input.target_settlement_ms,
+                source_candidate: candidate,
+                source_model_version: prediction.model_version.clone(),
+                z_remaining,
+                price_change_60s_bps,
+                distance_to_strike_bps,
+                up_probability: scored.up_probability,
+                down_probability: scored.down_probability,
+                actual_up: None,
+                actionable: false,
+            });
+        }
+    }
+    let added_predictions = additions.len();
+    state.events.append(&mut additions);
+    state.events.sort_by(|left, right| event_key(left).cmp(&event_key(right)));
+    state.prediction_rows = state.events.len();
+    state.settled_rows = state.events.iter().filter(|event| event.actual_up.is_some()).count();
+    state.pending_rows = state.prediction_rows - state.settled_rows;
+    state.latest_observation_ms = state.events.iter().map(|event| event.observation_time_ms).max();
+    state.last_update_ms = Some(now_ms);
+    let report = report_from_state(&state);
+    persist_runtime(output_dir, &state, &report)?;
+    Ok(M4FutureOosUpdateResult {
+        state,
+        report,
+        added_predictions,
+        newly_settled: 0,
+    })
+}
+
+fn report_from_state(state: &M4FutureOosState) -> M4FutureOosReport {
+    M4FutureOosReport {
+        schema_version: REPORT_SCHEMA.to_string(),
+        identity_sha256: state.identity_sha256.clone(),
+        prediction_rows: state.prediction_rows,
+        settled_rows: state.settled_rows,
+        pending_rows: state.pending_rows,
+        paired_settled_events: 0,
+        blockers: if state.settled_rows == 0 {
+            vec!["future_oos_events_not_available".to_string()]
+        } else {
+            Vec::new()
+        },
+        actionable: false,
+    }
+}
+
+fn persist_runtime(
+    output_dir: &Path,
+    state: &M4FutureOosState,
+    report: &M4FutureOosReport,
+) -> anyhow::Result<()> {
+    write_events_csv(&output_dir.join(M4_FUTURE_EVENTS_FILE), &state.events)?;
+    crate::storage::atomic_json::write_pretty_durable(
+        &output_dir.join(M4_FUTURE_STATE_FILE),
+        state,
+    )?;
+    crate::storage::atomic_json::write_pretty_durable(
+        &output_dir.join(M4_FUTURE_REPORT_FILE),
+        report,
+    )
+}
+
+fn write_events_csv(path: &Path, events: &[M4FutureOosEvent]) -> anyhow::Result<()> {
+    let temporary = path.with_extension("csv.pending");
+    let mut file = fs::File::create(&temporary)?;
+    writeln!(file, "{EVENTS_HEADER}")?;
+    for event in events {
+        let phase = match event.phase { M2Phase::M2 => "m2", M2Phase::M3 => "m3" };
+        writeln!(
+            file,
+            "ten-minute-m4-future-oos-event.v1,{},{phase},{},{},{},{},{},{},{},{},{:.12},{:.12},{},{},false",
+            crate::storage::csv::escape_field(&event.event_cluster_id),
+            event.observation_time_ms,
+            event.predicted_at_ms,
+            event.target_settlement_ms,
+            event.source_candidate.name(),
+            crate::storage::csv::escape_field(&event.source_model_version),
+            option_number(event.z_remaining),
+            option_number(event.price_change_60s_bps),
+            option_number(event.distance_to_strike_bps),
+            event.up_probability,
+            event.down_probability,
+            event.actual_up.map_or_else(String::new, |value| value.to_string()),
+            event.actual_up.is_some(),
+        )?;
+    }
+    file.sync_all()?;
+    fs::rename(temporary, path)?;
+    Ok(())
+}
+
+fn option_number(value: Option<f64>) -> String {
+    value.map_or_else(String::new, |value| value.to_string())
+}
+
+fn event_key(event: &M4FutureOosEvent) -> (String, M2Phase, i64, i64) {
+    (
+        event.event_cluster_id.clone(),
+        event.phase,
+        event.observation_time_ms,
+        event.target_settlement_ms,
+    )
+}
+
+struct UpdateLock { path: PathBuf }
+
+impl UpdateLock {
+    fn acquire(path: &Path) -> anyhow::Result<Self> {
+        OpenOptions::new().write(true).create_new(true).open(path)
+            .with_context(|| format!("M4 future OOS update is already running: {}", path.display()))?;
+        Ok(Self { path: path.to_path_buf() })
+    }
+}
+
+impl Drop for UpdateLock {
+    fn drop(&mut self) { let _ = fs::remove_file(&self.path); }
 }
 
 pub fn load_m4_future_report(output_dir: &Path) -> anyhow::Result<M4FutureOosReport> {
@@ -184,7 +442,8 @@ fn validate_identity(identity: &M4FutureOosIdentity) -> anyhow::Result<()> {
     ensure!(
         identity.schema_version == IDENTITY_SCHEMA
             && identity.target_protocol == TARGET_PROTOCOL
-            && identity.feature_ledger_schema_version == FEATURE_LEDGER_SCHEMA
+            && identity.source_schema_version == M2_LIVE_SCHEMA_VERSION
+            && identity.source_identity_sha256.starts_with("sha256:")
             && identity.oos_start_ms > identity.model_training_cutoff_ms
             && identity.model_artifact_sha256.starts_with("sha256:")
             && identity.model_source_sha256.starts_with("sha256:")

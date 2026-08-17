@@ -1,12 +1,16 @@
-use std::{fs, path::PathBuf};
+use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use trading_system::research::{
-    ten_minute_m2::M2Phase,
+    ten_minute_m2::{
+        M2Candidate, M2LiveCandidateState, M2LiveEvent, M2LiveLifecycle, M2LivePrediction,
+        M2LiveState, M2Phase, M2_LIVE_SCHEMA_VERSION, M2_LIVE_STATE_FILE,
+    },
     ten_minute_m4::{
         M4DualHeadDatasetRow, M4FitConfig, M4RecoveryQuality,
         M4_FUTURE_EVENTS_FILE, M4_FUTURE_IDENTITY_FILE, M4_FUTURE_REPORT_FILE,
         M4_FUTURE_STATE_FILE, fit_m4_dual_head_model, initialize_m4_future_oos_at,
         load_m4_future_identity, load_m4_future_report, load_m4_future_state,
+        update_m4_future_oos_at,
     },
 };
 
@@ -15,7 +19,7 @@ fn initialization_freezes_model_and_future_boundary() {
     let fixture = Fixture::new("initialization-freezes");
 
     let identity = initialize_m4_future_oos_at(
-        &fixture.ledger,
+        &fixture.source,
         &fixture.model,
         &fixture.output,
         1_900_000_000_000,
@@ -25,6 +29,7 @@ fn initialization_freezes_model_and_future_boundary() {
     assert_eq!(identity.oos_start_ms, 1_900_000_000_000);
     assert_eq!(identity.target_protocol, "btc-t0-fixed-t0-plus-600s.v1");
     assert!(!identity.actionable);
+    assert_eq!(identity.source_identity_sha256, "sha256:live-source");
     assert!(identity.model_artifact_sha256.starts_with("sha256:"));
     assert!(identity.model_source_sha256.starts_with("sha256:"));
     assert!(fixture.output.join(M4_FUTURE_IDENTITY_FILE).is_file());
@@ -48,12 +53,12 @@ fn initialization_freezes_model_and_future_boundary() {
 }
 
 #[test]
-fn initialization_rejects_nonempty_output_and_bad_ledger_contract() {
+fn initialization_rejects_nonempty_output_and_bad_live_source_contract() {
     let fixture = Fixture::new("initialization-rejects");
     fs::create_dir_all(&fixture.output).unwrap();
     fs::write(fixture.output.join("keep.txt"), "owned").unwrap();
     assert!(initialize_m4_future_oos_at(
-        &fixture.ledger,
+        &fixture.source,
         &fixture.model,
         &fixture.output,
         1_900_000_000_000,
@@ -61,10 +66,19 @@ fn initialization_rejects_nonempty_output_and_bad_ledger_contract() {
     .is_err());
     assert_eq!(fs::read_to_string(fixture.output.join("keep.txt")).unwrap(), "owned");
 
-    let clean = Fixture::new("initialization-bad-ledger");
-    fs::write(&clean.ledger, "wrong,header\n").unwrap();
+    let clean = Fixture::new("initialization-bad-source");
+    let mut bad: M2LiveState = serde_json::from_slice(
+        &fs::read(clean.source.join(M2_LIVE_STATE_FILE)).unwrap(),
+    )
+    .unwrap();
+    bad.schema_version = "wrong".to_string();
+    fs::write(
+        clean.source.join(M2_LIVE_STATE_FILE),
+        serde_json::to_vec_pretty(&bad).unwrap(),
+    )
+    .unwrap();
     assert!(initialize_m4_future_oos_at(
-        &clean.ledger,
+        &clean.source,
         &clean.model,
         &clean.output,
         1_900_000_000_000,
@@ -73,9 +87,50 @@ fn initialization_rejects_nonempty_output_and_bad_ledger_contract() {
     assert!(!clean.output.exists());
 }
 
+#[test]
+fn update_records_only_new_live_m2_and_m3_predictions_idempotently() {
+    let fixture = Fixture::new("update-future-only");
+    let start = 1_900_000_000_000;
+    initialize_m4_future_oos_at(&fixture.source, &fixture.model, &fixture.output, start).unwrap();
+    fixture.write_live_events(vec![
+        live_event("old", start - 600_000, start - 1),
+        live_event("future", start + 600_000, start + 780_000),
+    ]);
+
+    let first = update_m4_future_oos_at(&fixture.output, start + 900_000).unwrap();
+    assert_eq!(first.added_predictions, 2);
+    assert_eq!(first.state.prediction_rows, 2);
+    assert_eq!(first.state.events.len(), 2);
+    assert!(first.state.events.iter().all(|row| {
+        row.event_cluster_id == "future"
+            && row.predicted_at_ms > start
+            && row.up_probability > 0.5
+            && !row.actionable
+    }));
+    assert!(first
+        .state
+        .events
+        .iter()
+        .any(|row| row.phase == M2Phase::M2 && row.z_remaining == Some(2.0)));
+    assert!(first.state.events.iter().any(|row| {
+        row.phase == M2Phase::M3 && row.distance_to_strike_bps == Some(20.0)
+    }));
+
+    let repeated = update_m4_future_oos_at(&fixture.output, start + 901_000).unwrap();
+    assert_eq!(repeated.added_predictions, 0);
+    assert_eq!(repeated.state.events, first.state.events);
+    assert_eq!(
+        fs::read_to_string(fixture.output.join(M4_FUTURE_EVENTS_FILE))
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
+}
+
 struct Fixture {
     root: PathBuf,
-    ledger: PathBuf,
+    source: PathBuf,
     model: PathBuf,
     output: PathBuf,
 }
@@ -88,12 +143,45 @@ impl Fixture {
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
         fs::create_dir_all(&root).unwrap();
-        let ledger = root.join("m2_future_feature_ledger_v3.csv");
-        fs::write(&ledger, feature_header()).unwrap();
+        let source = root.join("m2-live");
+        fs::create_dir_all(&source).unwrap();
+        let live_state = M2LiveState {
+            schema_version: M2_LIVE_SCHEMA_VERSION.to_string(),
+            identity_sha256: "sha256:live-source".to_string(),
+            updated_at_ms: 1_900_000_000_000,
+            events: Vec::new(),
+            actionable: false,
+        };
+        fs::write(
+            source.join(M2_LIVE_STATE_FILE),
+            serde_json::to_vec_pretty(&live_state).unwrap(),
+        )
+        .unwrap();
         let model = root.join("m4_dual_head_blended_model_v3.json");
         fs::write(&model, serde_json::to_vec_pretty(&fitted_model()).unwrap()).unwrap();
         let output = root.join("oos");
-        Self { root, ledger, model, output }
+        Self { root, source, model, output }
+    }
+
+    fn write_live_events(&self, events: Vec<M2LiveEvent>) {
+        let state = M2LiveState {
+            schema_version: M2_LIVE_SCHEMA_VERSION.to_string(),
+            identity_sha256: "sha256:live-source".to_string(),
+            updated_at_ms: events
+                .iter()
+                .flat_map(|event| event.candidates.values())
+                .filter_map(|candidate| candidate.prediction.as_ref())
+                .map(|prediction| prediction.predicted_at_ms)
+                .max()
+                .unwrap_or(1_900_000_000_000),
+            events,
+            actionable: false,
+        };
+        fs::write(
+            self.source.join(M2_LIVE_STATE_FILE),
+            serde_json::to_vec_pretty(&state).unwrap(),
+        )
+        .unwrap();
     }
 }
 
@@ -101,10 +189,6 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
-}
-
-fn feature_header() -> &'static str {
-    "schema_version,event_cluster_id,phase,observation_time_ms,scheduled_phase_time_ms,target_settlement_ms,strike_price,current_price,distance_to_strike_bps,remaining_volatility_bps,remaining_secs,z_remaining,price_change_60s_bps,actual_up,snapshot_age_ms,source_model_versions,actionable\n"
 }
 
 fn fitted_model() -> trading_system::research::ten_minute_m4::M4DualHeadProbabilityModel {
@@ -159,6 +243,70 @@ fn row(
         actual_up,
         event_weight: 0.5,
         source_quality: M4RecoveryQuality::Exact,
+        actionable: false,
+    }
+}
+
+fn live_event(event: &str, window_start_ms: i64, predicted_at_ms: i64) -> M2LiveEvent {
+    let target = window_start_ms + 600_000;
+    let mut candidates = BTreeMap::new();
+    candidates.insert(
+        M2Candidate::M2ZMomentum.name().to_string(),
+        live_candidate(
+            M2Candidate::M2ZMomentum,
+            window_start_ms + 120_000,
+            predicted_at_ms,
+            vec![2.0, 0.2],
+        ),
+    );
+    candidates.insert(
+        M2Candidate::M3DistanceShadow.name().to_string(),
+        live_candidate(
+            M2Candidate::M3DistanceShadow,
+            window_start_ms + 180_000,
+            predicted_at_ms + 60_000,
+            vec![20.0],
+        ),
+    );
+    M2LiveEvent {
+        event_cluster_id: event.to_string(),
+        anchor_sample_time_ms: window_start_ms,
+        window_start_ms,
+        target_settlement_ms: target,
+        strike_price: 65_000.0,
+        m0_remaining_volatility_bps: 30.0,
+        candidates,
+        settlement: None,
+        actionable: false,
+    }
+}
+
+fn live_candidate(
+    candidate: M2Candidate,
+    scheduled_observation_ms: i64,
+    predicted_at_ms: i64,
+    feature_values: Vec<f64>,
+) -> M2LiveCandidateState {
+    M2LiveCandidateState {
+        candidate,
+        lifecycle: M2LiveLifecycle::Predicted,
+        scheduled_observation_ms,
+        prediction: Some(M2LivePrediction {
+            candidate,
+            model_version: candidate.name().to_string(),
+            scheduled_observation_ms,
+            predicted_at_ms,
+            snapshot_time_ms: scheduled_observation_ms,
+            snapshot_age_ms: 0,
+            observation_id: format!("obs-{scheduled_observation_ms}"),
+            up_probability: 0.5,
+            down_probability: 0.5,
+            feature_values,
+            actionable: false,
+        }),
+        reason: None,
+        result: None,
+        brier: None,
         actionable: false,
     }
 }
