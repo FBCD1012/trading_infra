@@ -852,6 +852,32 @@ fn dispatch_ten_minute_m4(command: TenMinuteM4Command) -> anyhow::Result<()> {
             ten_minute_m4::persist_m4_recovery_training_comparison(&recovery_dir, &comparison)?;
             print_m4_recovery_status(&artifacts, Some(&comparison), &recovery_dir);
         }
+        TenMinuteM4Command::TrainDualHead {
+            recovery_dir,
+            holdout_events,
+        } => {
+            let artifacts = ten_minute_m4::load_m4_recovery_artifacts(&recovery_dir)?;
+            let comparison = ten_minute_m4::train_m4_dual_head_recovery_comparison(
+                &artifacts.ledger,
+                &ten_minute_m4::M4DualHeadTrainingConfig {
+                    training: ten_minute_m4::M4TrainingConfig {
+                        holdout_events,
+                        ..ten_minute_m4::M4TrainingConfig::default()
+                    },
+                    recovery_weight_grid: vec![0.10, 0.25, 0.50],
+                },
+            )?;
+            ten_minute_m4::persist_m4_dual_head_training_outputs(
+                &recovery_dir,
+                &artifacts.ledger,
+                &comparison,
+            )?;
+            print_m4_dual_head_status(&comparison, &recovery_dir);
+        }
+        TenMinuteM4Command::DualHeadStatus { output_dir } => {
+            let comparison = ten_minute_m4::load_m4_dual_head_training_comparison(&output_dir)?;
+            print_m4_dual_head_status(&comparison, &output_dir);
+        }
         TenMinuteM4Command::Train {
             markouts,
             microstructure,
@@ -935,6 +961,55 @@ fn dispatch_ten_minute_m4(command: TenMinuteM4Command) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn print_m4_dual_head_status(
+    report: &ten_minute_m4::M4DualHeadTrainingComparison,
+    output_dir: &Path,
+) {
+    println!("M4 双阶段概率头 · RESEARCH ONLY · NO TRADE · actionable=false");
+    println!("M2头=Z+60秒动量 · M3头=距离结算线 · 参数与归一化完全隔离");
+    println!(
+        "恢复权重={:.2} · 精确留出事件={} · 恢复训练 M2行={} / M3行={} · 边界后排除事件={}",
+        report.selected_recovery_weight,
+        report.holdout_event_ids.len(),
+        report.recovered_m2_training_rows,
+        report.recovered_m3_training_rows,
+        report.excluded_post_boundary_recovered_events.len()
+    );
+    print_m4_dual_head_metrics("仅精确", &report.exact_holdout);
+    print_m4_dual_head_metrics("精确+恢复", &report.blended_holdout);
+    println!(
+        "发布阻断={}",
+        if report.blockers.is_empty() {
+            "研究比较通过；仍未创建可执行候选".to_string()
+        } else {
+            report.blockers.join(",")
+        }
+    );
+    println!("产物目录={}", output_dir.display());
+}
+
+fn print_m4_dual_head_metrics(label: &str, diagnostics: &ten_minute_m4::M4ProbabilityDiagnostics) {
+    println!(
+        "{label} 总体 · Brier={:.6} · LogLoss={:.6} · ECE={:.6} · AUC={:.6}",
+        diagnostics.overall.brier,
+        diagnostics.overall.log_loss,
+        diagnostics.overall.ece,
+        diagnostics.overall.auc
+    );
+    if let Some(m2) = &diagnostics.m2 {
+        println!(
+            "{label} M2 · Brier={:.6} · LogLoss={:.6} · ECE={:.6} · AUC={:.6}",
+            m2.brier, m2.log_loss, m2.ece, m2.auc
+        );
+    }
+    if let Some(m3) = &diagnostics.m3 {
+        println!(
+            "{label} M3 · Brier={:.6} · LogLoss={:.6} · ECE={:.6} · AUC={:.6}",
+            m3.brier, m3.log_loss, m3.ece, m3.auc
+        );
+    }
 }
 
 fn print_m4_recovery_status(

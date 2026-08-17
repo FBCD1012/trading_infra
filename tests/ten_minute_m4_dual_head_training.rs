@@ -1,8 +1,11 @@
+use std::fs;
+
 use trading_system::research::{
     ten_minute_m2::M2Phase,
     ten_minute_m4::{
         M4DualHeadTrainingConfig, M4RecoveredFeatures, M4RecoveryInputRow, M4RecoveryMethod,
         M4RecoveryQuality, M4TrainingConfig, build_recovery_ledger,
+        load_m4_dual_head_training_comparison, persist_m4_dual_head_training_outputs,
         train_m4_dual_head_recovery_comparison,
     },
 };
@@ -35,6 +38,27 @@ fn dual_head_comparison_uses_one_exact_holdout_and_trains_recovered_m3() {
         comparison.blended_holdout.overall.independent_events
     );
     assert!(!comparison.candidate_created && !comparison.actionable);
+
+    let output = std::env::temp_dir().join(format!(
+        "m4-dual-head-output-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    fs::create_dir_all(&output).unwrap();
+    persist_m4_dual_head_training_outputs(&output, &ledger, &comparison).unwrap();
+    assert_eq!(
+        load_m4_dual_head_training_comparison(&output).unwrap(),
+        comparison
+    );
+    assert!(persist_m4_dual_head_training_outputs(&output, &ledger, &comparison).is_err());
+    assert!(output.join("m4_dual_head_exact_dataset_v2.json").is_file());
+    assert!(
+        output
+            .join("m4_dual_head_blended_dataset_v2.json")
+            .is_file()
+    );
+    assert!(output.join("m4_dual_head_exact_model_v2.json").is_file());
+    assert!(output.join("m4_dual_head_blended_model_v2.json").is_file());
+    fs::remove_dir_all(output).unwrap();
 }
 
 #[test]

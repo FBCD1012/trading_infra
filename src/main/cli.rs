@@ -521,6 +521,16 @@ pub(super) enum TenMinuteM4Command {
         #[arg(long, default_value_t = 120)]
         holdout_events: usize,
     },
+    TrainDualHead {
+        #[arg(long)]
+        recovery_dir: PathBuf,
+        #[arg(long, default_value_t = 120)]
+        holdout_events: usize,
+    },
+    DualHeadStatus {
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
     Train {
         #[arg(long)]
         markouts: PathBuf,

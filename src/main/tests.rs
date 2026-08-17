@@ -857,6 +857,33 @@ fn ten_minute_m4_accepts_isolated_recovery_commands() {
 }
 
 #[test]
+fn ten_minute_m4_accepts_dual_head_commands() {
+    let train = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m4",
+        "train-dual-head",
+        "--recovery-dir",
+        "m4-recovery",
+    ])
+    .expect("parse M4 dual-head training");
+    assert!(matches!(train.command, Command::TenMinuteM4 {
+        command: TenMinuteM4Command::TrainDualHead { recovery_dir, holdout_events: 120 }
+    } if recovery_dir == PathBuf::from("m4-recovery")));
+
+    let status = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m4",
+        "dual-head-status",
+        "--output-dir",
+        "m4-recovery",
+    ])
+    .expect("parse M4 dual-head status");
+    assert!(matches!(status.command, Command::TenMinuteM4 {
+        command: TenMinuteM4Command::DualHeadStatus { output_dir }
+    } if output_dir == PathBuf::from("m4-recovery")));
+}
+
+#[test]
 fn ten_minute_m2_oos_accepts_init_update_and_status_commands() {
     let init = Cli::try_parse_from([
         "trading_system",

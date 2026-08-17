@@ -1,4 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
@@ -12,6 +16,12 @@ use super::{
     M4WalkForwardFold, build_m4_dual_head_datasets, fit_m4_dual_head_model,
     m4_probability_diagnostics, predict_m4_dual_head_probability, validate_m4_dual_head_dataset,
 };
+
+pub const M4_DUAL_HEAD_TRAINING_COMPARISON_FILE: &str = "m4_dual_head_training_comparison_v2.json";
+pub const M4_DUAL_HEAD_EXACT_DATASET_FILE: &str = "m4_dual_head_exact_dataset_v2.json";
+pub const M4_DUAL_HEAD_BLENDED_DATASET_FILE: &str = "m4_dual_head_blended_dataset_v2.json";
+pub const M4_DUAL_HEAD_EXACT_MODEL_FILE: &str = "m4_dual_head_exact_model_v2.json";
+pub const M4_DUAL_HEAD_BLENDED_MODEL_FILE: &str = "m4_dual_head_blended_model_v2.json";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M4DualHeadTrainingConfig {
@@ -156,6 +166,75 @@ pub fn train_m4_dual_head_recovery_comparison(
         candidate_created: false,
         actionable: false,
     })
+}
+
+pub fn persist_m4_dual_head_training_outputs(
+    output_dir: &Path,
+    ledger: &M4RecoveryLedger,
+    comparison: &M4DualHeadTrainingComparison,
+) -> anyhow::Result<()> {
+    validate_comparison(comparison)?;
+    let datasets = build_m4_dual_head_datasets(ledger, comparison.selected_recovery_weight)?;
+    let outputs = [
+        M4_DUAL_HEAD_TRAINING_COMPARISON_FILE,
+        M4_DUAL_HEAD_EXACT_DATASET_FILE,
+        M4_DUAL_HEAD_BLENDED_DATASET_FILE,
+        M4_DUAL_HEAD_EXACT_MODEL_FILE,
+        M4_DUAL_HEAD_BLENDED_MODEL_FILE,
+    ];
+    for name in outputs {
+        ensure!(
+            !output_dir.join(name).exists(),
+            "refusing to overwrite M4 dual-head output {}",
+            output_dir.join(name).display()
+        );
+    }
+    crate::storage::atomic_json::write_pretty_durable(
+        &output_dir.join(M4_DUAL_HEAD_EXACT_DATASET_FILE),
+        &datasets.exact_only,
+    )?;
+    crate::storage::atomic_json::write_pretty_durable(
+        &output_dir.join(M4_DUAL_HEAD_BLENDED_DATASET_FILE),
+        &datasets.blended,
+    )?;
+    crate::storage::atomic_json::write_pretty_durable(
+        &output_dir.join(M4_DUAL_HEAD_EXACT_MODEL_FILE),
+        &comparison.exact_training.development_model,
+    )?;
+    crate::storage::atomic_json::write_pretty_durable(
+        &output_dir.join(M4_DUAL_HEAD_BLENDED_MODEL_FILE),
+        &comparison.blended_training.development_model,
+    )?;
+    crate::storage::atomic_json::write_pretty_durable(
+        &output_dir.join(M4_DUAL_HEAD_TRAINING_COMPARISON_FILE),
+        comparison,
+    )
+}
+
+pub fn load_m4_dual_head_training_comparison(
+    output_dir: &Path,
+) -> anyhow::Result<M4DualHeadTrainingComparison> {
+    let path = output_dir.join(M4_DUAL_HEAD_TRAINING_COMPARISON_FILE);
+    let comparison: M4DualHeadTrainingComparison = serde_json::from_slice(
+        &fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?,
+    )
+    .with_context(|| format!("invalid M4 dual-head report {}", path.display()))?;
+    validate_comparison(&comparison)?;
+    Ok(comparison)
+}
+
+fn validate_comparison(comparison: &M4DualHeadTrainingComparison) -> anyhow::Result<()> {
+    ensure!(
+        !comparison.actionable
+            && !comparison.candidate_created
+            && comparison.selected_recovery_weight.is_finite()
+            && (0.0..1.0).contains(&comparison.selected_recovery_weight)
+            && !comparison.holdout_event_ids.is_empty()
+            && comparison.exact_training.holdout_event_ids == comparison.holdout_event_ids
+            && comparison.blended_training.holdout_event_ids == comparison.holdout_event_ids,
+        "invalid or actionable M4 dual-head training comparison"
+    );
+    Ok(())
 }
 
 fn train_aligned(

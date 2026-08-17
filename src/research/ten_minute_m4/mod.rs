@@ -42,8 +42,11 @@ pub use dual_head_model::{
     validate_m4_dual_head_model,
 };
 pub use dual_head_training::{
-    M4DualHeadDevelopmentTraining, M4DualHeadTrainingComparison, M4DualHeadTrainingConfig,
-    train_m4_dual_head_recovery_comparison,
+    M4_DUAL_HEAD_BLENDED_DATASET_FILE, M4_DUAL_HEAD_BLENDED_MODEL_FILE,
+    M4_DUAL_HEAD_EXACT_DATASET_FILE, M4_DUAL_HEAD_EXACT_MODEL_FILE,
+    M4_DUAL_HEAD_TRAINING_COMPARISON_FILE, M4DualHeadDevelopmentTraining,
+    M4DualHeadTrainingComparison, M4DualHeadTrainingConfig, load_m4_dual_head_training_comparison,
+    persist_m4_dual_head_training_outputs, train_m4_dual_head_recovery_comparison,
 };
 pub use metrics::{
     M4ProbabilityDiagnostics, M4ProbabilityMetrics, M4ReliabilityBin, M4ScoredRow,
