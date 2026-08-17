@@ -7,9 +7,12 @@ SOURCE_DIR="${M4_OOS_SOURCE_DIR:-$ROOT_DIR/logs/ten_minute_m2_future_oos_v2}"
 MODEL="${M4_OOS_MODEL:-$ROOT_DIR/artifacts/research_runs/ten_minute_m4_recovery_v2_20260817_r2/m4_dual_head_blended_model_v3.json}"
 OUTPUT_DIR="${M4_OOS_OUTPUT_DIR:-$ROOT_DIR/logs/ten_minute_m4_future_oos_v1}"
 INTERVAL_SEC="${M4_OOS_INTERVAL_SEC:-15}"
+HEARTBEAT_SEC="${M4_OOS_HEARTBEAT_SEC:-60}"
+RENDERER="${M4_OOS_RENDERER:-$ROOT_DIR/scripts/lib/ten_minute_m4_dashboard.py}"
 ONCE="0"
 STOP_REQUESTED="0"
 CHILD_PID=""
+LAST_STATUS_EPOCH="0"
 
 usage() {
   printf '%s\n' \
@@ -20,7 +23,8 @@ usage() {
     "  --model PATH        Frozen M4 dual-head blended v3 model" \
     "  --output-dir PATH   Dedicated M4 future-OOS directory" \
     "  --interval-sec N    Poll interval in seconds (default: 15)" \
-    "  --once              Initialize if needed, then update/status once" \
+    "  --renderer PATH     Compact M4 lifecycle renderer" \
+    "  --once              Initialize if needed, then update/display once" \
     "  -h, --help          Show this help"
 }
 
@@ -31,6 +35,7 @@ while [[ $# -gt 0 ]]; do
     --model) MODEL="${2:?missing value for --model}"; shift 2 ;;
     --output-dir) OUTPUT_DIR="${2:?missing value for --output-dir}"; shift 2 ;;
     --interval-sec) INTERVAL_SEC="${2:?missing value for --interval-sec}"; shift 2 ;;
+    --renderer) RENDERER="${2:?missing value for --renderer}"; shift 2 ;;
     --once) ONCE="1"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) printf 'unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
@@ -47,6 +52,10 @@ if [[ ! -f "$SOURCE_DIR/m2_live_shadow_state_v1.json" ]]; then
 fi
 if [[ ! -f "$MODEL" ]]; then
   printf 'M4 future OOS model is missing: %s\n' "$MODEL" >&2
+  exit 78
+fi
+if [[ ! -f "$RENDERER" ]]; then
+  printf 'M4 future OOS dashboard renderer is missing: %s\n' "$RENDERER" >&2
   exit 78
 fi
 if [[ ! "$INTERVAL_SEC" =~ ^[1-9][0-9]*$ ]]; then
@@ -78,6 +87,35 @@ run_child() {
 
 trap request_stop INT TERM
 
+SOURCE_STATE="$SOURCE_DIR/m2_live_shadow_state_v1.json"
+STATE_PATH="$OUTPUT_DIR/m4_future_oos_state_v1.json"
+CURSOR_FILE="$OUTPUT_DIR/m4_future_oos_dashboard_cursor_v1.txt"
+
+render_dashboard() {
+  local mode="$1"
+  python3 "$RENDERER" \
+    --mode "$mode" \
+    --state "$STATE_PATH" \
+    --source-state "$SOURCE_STATE"
+}
+
+emit_new_events() {
+  local event_output="$1"
+  local cursor_tmp event_key event_line
+  mkdir -p "$OUTPUT_DIR"
+  touch "$CURSOR_FILE"
+  cursor_tmp="$(mktemp "$OUTPUT_DIR/.m4-dashboard-cursor.XXXXXX")"
+  cp "$CURSOR_FILE" "$cursor_tmp"
+  while IFS=$'\t' read -r event_key event_line; do
+    [[ -n "$event_key" ]] || continue
+    if ! grep -Fqx -- "$event_key" "$cursor_tmp"; then
+      printf '%s\n' "$event_line"
+      printf '%s\n' "$event_key" >>"$cursor_tmp"
+    fi
+  done <<<"$event_output"
+  mv "$cursor_tmp" "$CURSOR_FILE"
+}
+
 if [[ ! -f "$OUTPUT_DIR/m4_future_oos_state_v1.json" ]]; then
   run_child "$BINARY" ten-minute-m4 oos init \
     --source-dir "$SOURCE_DIR" \
@@ -89,7 +127,22 @@ while [[ "$STOP_REQUESTED" == "0" ]]; do
   run_child "$BINARY" ten-minute-m4 oos update --output-dir "$OUTPUT_DIR"
   [[ "$STOP_REQUESTED" == "1" ]] && break
 
-  run_child "$BINARY" ten-minute-m4 oos status --output-dir "$OUTPUT_DIR"
+  if event_output="$(render_dashboard events)"; then
+    emit_new_events "$event_output"
+  else
+    printf '[M4看板] 生命周期事件渲染失败 · RESEARCH ONLY · NO TRADE\n' >&2
+  fi
+
+  now_epoch="$(date +%s)"
+  if [[ "$ONCE" == "1" ]] || ((now_epoch - LAST_STATUS_EPOCH >= HEARTBEAT_SEC)); then
+    if status_output="$(render_dashboard status)"; then
+      printf '%s\n' "$status_output"
+      LAST_STATUS_EPOCH="$now_epoch"
+    else
+      printf '[M4看板] 窗口状态渲染失败 · RESEARCH ONLY · NO TRADE\n' >&2
+    fi
+  fi
+
   [[ "$ONCE" == "1" || "$STOP_REQUESTED" == "1" ]] && break
 
   run_child sleep "$INTERVAL_SEC"

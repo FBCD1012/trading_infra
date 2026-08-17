@@ -6,7 +6,7 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 mkdir -p "$TMP_DIR/source" "$TMP_DIR/model"
-touch "$TMP_DIR/source/m2_live_shadow_state_v1.json"
+printf '{"updated_at_ms":1160000,"events":[]}\n' >"$TMP_DIR/source/m2_live_shadow_state_v1.json"
 touch "$TMP_DIR/model/m4_dual_head_blended_model_v3.json"
 
 FAKE_BINARY="$TMP_DIR/trading_system"
@@ -21,18 +21,52 @@ if [[ "$*" == *" oos init "* ]]; then
     shift
   done
   mkdir -p "$output"
-  touch "$output/m4_future_oos_state_v1.json"
+  printf '{"events":[]}\n' >"$output/m4_future_oos_state_v1.json"
 fi
 EOF
 chmod +x "$FAKE_BINARY"
+
+FAKE_RENDERER="$TMP_DIR/renderer.py"
+cat >"$FAKE_RENDERER" <<'EOF'
+#!/usr/bin/env python3
+import sys
+
+mode = sys.argv[sys.argv.index("--mode") + 1]
+if mode == "events":
+    print("window:live-event:1000000\t[窗口开始] 08:16:40→08:26:40 | M2出数=08:18:40 | M3出数=08:19:40")
+    print("prediction-start:live-event:1120500\t[M4预测] M2头=UP 55.8% | M3头=WAIT")
+else:
+    print("[窗口] 08:16:40→08:26:40 | 结算倒计时=07:20")
+    print("[状态] live_shadow=RUNNING | RESEARCH ONLY | NO TRADE")
+EOF
+chmod +x "$FAKE_RENDERER"
 
 M4_TEST_CALLS="$CALLS" bash "$ROOT_DIR/scripts/start_ten_minute_m4_future_oos.sh" \
   --binary "$FAKE_BINARY" \
   --source-dir "$TMP_DIR/source" \
   --model "$TMP_DIR/model/m4_dual_head_blended_model_v3.json" \
   --output-dir "$TMP_DIR/output" \
-  --once
+  --renderer "$FAKE_RENDERER" \
+  --once >"$TMP_DIR/first-output"
 
 grep -F "ten-minute-m4 oos init" "$CALLS"
 grep -F "ten-minute-m4 oos update" "$CALLS"
-grep -F "ten-minute-m4 oos status" "$CALLS"
+! grep -F "ten-minute-m4 oos status" "$CALLS"
+grep -F "[窗口开始]" "$TMP_DIR/first-output"
+grep -F "[M4预测]" "$TMP_DIR/first-output"
+grep -F "[窗口]" "$TMP_DIR/first-output"
+grep -F "[状态]" "$TMP_DIR/first-output"
+test -s "$TMP_DIR/output/m4_future_oos_dashboard_cursor_v1.txt"
+
+M4_TEST_CALLS="$CALLS" bash "$ROOT_DIR/scripts/start_ten_minute_m4_future_oos.sh" \
+  --binary "$FAKE_BINARY" \
+  --source-dir "$TMP_DIR/source" \
+  --model "$TMP_DIR/model/m4_dual_head_blended_model_v3.json" \
+  --output-dir "$TMP_DIR/output" \
+  --renderer "$FAKE_RENDERER" \
+  --once >"$TMP_DIR/second-output"
+
+! grep -F "[窗口开始]" "$TMP_DIR/second-output"
+! grep -F "[M4预测]" "$TMP_DIR/second-output"
+grep -F "[窗口]" "$TMP_DIR/second-output"
+grep -F "[状态]" "$TMP_DIR/second-output"

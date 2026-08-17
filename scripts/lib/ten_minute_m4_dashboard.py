@@ -60,11 +60,8 @@ def _m4_events(m4_state: dict) -> dict[str, dict[str, dict]]:
 
 
 def _window_values(event_rows: dict[str, dict], source_event: dict) -> tuple[int, int]:
-    target = int(
-        source_event.get("target_settlement_ms")
-        or next(iter(event_rows.values())).get("target_settlement_ms")
-        or 0
-    )
+    fallback_row = next(iter(event_rows.values()), {})
+    target = int(source_event.get("target_settlement_ms") or fallback_row.get("target_settlement_ms") or 0)
     start = int(source_event.get("window_start_ms") or target - 600_000)
     return start, target
 
@@ -94,7 +91,17 @@ def render_compact_status(
     now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
     grouped = _m4_events(m4_state)
     sources = _source_events(source_state)
-    if not grouped:
+    if sources:
+        event_id, source_event = max(
+            sources.items(),
+            key=lambda item: int(item[1].get("target_settlement_ms", 0) or 0),
+        )
+        start, target = _window_values(grouped.get(event_id) or {}, source_event)
+        window_line = (
+            f"[窗口] {format_local_time(start)}→{format_local_time(target)} | "
+            f"结算倒计时={format_countdown(target - now_ms)}"
+        )
+    elif not grouped:
         window_line = "[窗口] 等待后台首次出数"
     else:
         event_id, rows = max(
@@ -146,13 +153,15 @@ def lifecycle_events(m4_state: dict, source_state: dict) -> list[tuple[str, str]
     sources = _source_events(source_state)
     grouped = _m4_events(m4_state)
     records: list[tuple[str, str]] = []
+    event_ids = set(sources) | set(grouped)
     ordered = sorted(
-        grouped.items(),
-        key=lambda item: max(
-            int(row.get("target_settlement_ms", 0)) for row in item[1].values()
-        ),
+        event_ids,
+        key=lambda event_id: _window_values(
+            grouped.get(event_id) or {}, sources.get(event_id) or {}
+        )[1],
     )
-    for event_id, rows in ordered:
+    for event_id in ordered:
+        rows = grouped.get(event_id) or {}
         source_event = sources.get(event_id) or {}
         start, target = _window_values(rows, source_event)
         m2_scheduled = _scheduled_time(

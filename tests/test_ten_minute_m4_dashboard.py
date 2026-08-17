@@ -117,6 +117,39 @@ class TenMinuteM4DashboardTests(unittest.TestCase):
         self.assertIn("window:live-event:1000000\t[窗口开始]", events.stdout)
         self.assertIn("prediction-complete:live-event:", events.stdout)
 
+    def test_new_source_window_is_visible_before_m2_prediction(self):
+        dashboard = load_module()
+        source = source_state(settled=True)
+        source["updated_at_ms"] = 1_700_000
+        source["events"].append(
+            {
+                "event_cluster_id": "next-event",
+                "window_start_ms": 1_600_000,
+                "target_settlement_ms": 2_200_000,
+                "candidates": {
+                    "m2_z_momentum.v2": {"scheduled_observation_ms": 1_720_000},
+                    "m3_distance_shadow.v2": {"scheduled_observation_ms": 1_780_000},
+                },
+                "settlement": None,
+            }
+        )
+
+        status = dashboard.render_compact_status(
+            m4_state(settled=True, include_m3=True), source, 1_700_000
+        )
+        events = dashboard.lifecycle_events(
+            m4_state(settled=True, include_m3=True), source
+        )
+
+        self.assertIn("[窗口] 08:26:40→08:36:40 | 结算倒计时=08:20", status)
+        self.assertIn(
+            (
+                "window:next-event:1600000",
+                "[窗口开始] 08:26:40→08:36:40 | M2出数=08:28:40 | M3出数=08:29:40",
+            ),
+            events,
+        )
+
 
 def m4_state(settled: bool, include_m3: bool) -> dict:
     rows = [
