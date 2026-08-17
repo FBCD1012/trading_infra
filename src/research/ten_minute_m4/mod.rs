@@ -2,6 +2,7 @@ mod artifact;
 mod baseline;
 mod dataset;
 mod dataset_v2;
+mod dual_head_dataset;
 mod metrics;
 mod model;
 mod phase_structure;
@@ -27,6 +28,11 @@ pub use dataset_v2::{
     M4_RECOVERY_DATASET_SCHEMA_VERSION, M4RecoveryDataset, M4RecoveryDatasetKind,
     M4RecoveryDatasetPair, M4RecoveryDatasetRow, materialize_m4_recovery_datasets,
     persist_m4_recovery_datasets, validate_m4_recovery_dataset,
+};
+pub use dual_head_dataset::{
+    M4_DUAL_HEAD_DATASET_SCHEMA_VERSION, M4DualHeadDataset, M4DualHeadDatasetKind,
+    M4DualHeadDatasetPair, M4DualHeadDatasetRow, build_m4_dual_head_datasets,
+    validate_m4_dual_head_dataset,
 };
 pub use metrics::{
     M4ProbabilityDiagnostics, M4ProbabilityMetrics, M4ReliabilityBin, M4ScoredRow,
