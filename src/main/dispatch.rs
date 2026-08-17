@@ -851,8 +851,75 @@ fn dispatch_ten_minute_m4(command: TenMinuteM4Command) -> anyhow::Result<()> {
             );
             print_m4_report(&report, &output_dir);
         }
+        TenMinuteM4Command::PhaseStructure {
+            dataset,
+            output_dir,
+        } => {
+            let bytes = fs::read(&dataset)
+                .with_context(|| format!("failed to read M4 dataset {}", dataset.display()))?;
+            let dataset: ten_minute_m4::M4Dataset = serde_json::from_slice(&bytes)
+                .with_context(|| format!("invalid M4 dataset {}", dataset.display()))?;
+            ten_minute_m4::validate_m4_dataset(&dataset)?;
+            let comparison = ten_minute_m4::compare_m4_phase_structures(
+                &dataset,
+                &ten_minute_m4::M4TrainingConfig::default(),
+            )?;
+            let report =
+                ten_minute_m4::persist_m4_phase_structure_report(&output_dir, &comparison)?;
+            print_m4_phase_structure_report(&report, &output_dir);
+        }
+        TenMinuteM4Command::PhaseStructureStatus { output_dir } => {
+            let report = ten_minute_m4::load_m4_phase_structure_report(
+                &output_dir.join(ten_minute_m4::M4_PHASE_STRUCTURE_REPORT_FILE),
+            )?;
+            print_m4_phase_structure_report(&report, &output_dir);
+        }
     }
     Ok(())
+}
+
+fn print_m4_phase_structure_report(
+    report: &ten_minute_m4::M4PhaseStructureDevelopmentReport,
+    output_dir: &Path,
+) {
+    println!("M4 阶段结构开发 OOF · RESEARCH ONLY · NO TRADE · actionable=false");
+    println!(
+        "开发事件={} · 封存留出={} · OOF事件={} · 行={} · 折={}",
+        report.development_events,
+        report.holdout_events,
+        report.oof_independent_events,
+        report.oof_rows,
+        report.fold_count
+    );
+    println!(
+        "incumbent_full · L2={:.3} · Brier={:.6} · LogLoss={:.6} · ECE={:.6} · AUC={:.6}",
+        report.incumbent_selected_l2,
+        report.incumbent_diagnostics.overall.brier,
+        report.incumbent_diagnostics.overall.log_loss,
+        report.incumbent_diagnostics.overall.ece,
+        report.incumbent_diagnostics.overall.auc
+    );
+    for result in &report.results {
+        println!(
+            "{} · L2={:.3} · Brier={:.6} · LogLoss={:.6} · ECE={:.6} · AUC={:.6}",
+            result.structure.name(),
+            result.selected_l2,
+            result.diagnostics.overall.brier,
+            result.diagnostics.overall.log_loss,
+            result.diagnostics.overall.ece,
+            result.diagnostics.overall.auc
+        );
+    }
+    println!(
+        "开发胜者={} · 非最终OOS结论",
+        report.development_winner.name()
+    );
+    println!(
+        "报告 {}",
+        output_dir
+            .join(ten_minute_m4::M4_PHASE_STRUCTURE_REPORT_FILE)
+            .display()
+    );
 }
 
 fn print_m4_preflight_rejection(report: &ten_minute_m4::M4PreflightRejection, output_dir: &Path) {

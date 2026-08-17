@@ -517,6 +517,16 @@ pub(super) enum TenMinuteM4Command {
         #[arg(long)]
         output_dir: PathBuf,
     },
+    PhaseStructure {
+        #[arg(long)]
+        dataset: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
+    PhaseStructureStatus {
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
