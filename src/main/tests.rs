@@ -5,9 +5,9 @@ use super::{
     ArchiveGenerationCommand, Cli, Command, CrowdEntryJointPathCommand, EntryModeArg,
     FusionDatasetArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand, RulesetCommand,
     SloCommand, TenMinuteM0Lead5mOosCommand, TenMinuteM2Command, TenMinuteM2OosCommand,
-    TenMinuteM2ShadowCommand, TenMinuteM4Command, TenMinuteM4ShadowCommand,
-    TenMinutePathRiskCommand, TenMinutePathRiskOosCommand, load_required_config,
-    research_paths_refer_same_location, validate_liquidity_output_mode,
+    TenMinuteM2ShadowCommand, TenMinuteM4Command, TenMinutePathRiskCommand,
+    TenMinutePathRiskOosCommand, load_required_config, research_paths_refer_same_location,
+    validate_liquidity_output_mode,
 };
 
 #[test]
@@ -881,110 +881,6 @@ fn ten_minute_m4_accepts_dual_head_commands() {
     assert!(matches!(status.command, Command::TenMinuteM4 {
         command: TenMinuteM4Command::DualHeadStatus { output_dir }
     } if output_dir == PathBuf::from("m4-recovery")));
-}
-
-#[test]
-fn ten_minute_m4_accepts_post_pair_commands() {
-    let train = Cli::try_parse_from([
-        "trading_system",
-        "ten-minute-m4",
-        "train-post-pair",
-        "--future-oos-events",
-        "future.csv",
-        "--pricing-samples",
-        "pricing.csv",
-        "--output-dir",
-        "m4-post-pair",
-    ])
-    .expect("parse M4 post-pair training");
-    assert!(matches!(train.command, Command::TenMinuteM4 {
-        command: TenMinuteM4Command::TrainPostPair {
-            future_oos_events,
-            pricing_samples,
-            output_dir,
-            holdout_events: 100,
-        }
-    } if future_oos_events == PathBuf::from("future.csv")
-        && pricing_samples == PathBuf::from("pricing.csv")
-        && output_dir == PathBuf::from("m4-post-pair")));
-
-    let status = Cli::try_parse_from([
-        "trading_system",
-        "ten-minute-m4",
-        "post-pair-status",
-        "--output-dir",
-        "m4-post-pair",
-    ])
-    .expect("parse M4 post-pair status");
-    assert!(matches!(status.command, Command::TenMinuteM4 {
-        command: TenMinuteM4Command::PostPairStatus { output_dir }
-    } if output_dir == PathBuf::from("m4-post-pair")));
-}
-
-#[test]
-fn ten_minute_m4_accepts_post_pair_shadow_commands() {
-    let init = Cli::try_parse_from([
-        "trading_system",
-        "ten-minute-m4",
-        "shadow",
-        "init",
-        "--model",
-        "m4.json",
-        "--phase-models-dir",
-        "phase-models",
-        "--pricing-samples",
-        "pricing.csv",
-        "--microstructure",
-        "micro.csv",
-        "--output-dir",
-        "shadow-run",
-    ])
-    .expect("parse M4 shadow init");
-    assert!(matches!(init.command, Command::TenMinuteM4 {
-        command: TenMinuteM4Command::Shadow {
-            command: TenMinuteM4ShadowCommand::Init {
-                model,
-                phase_models_dir,
-                pricing_samples,
-                microstructure,
-                output_dir,
-            }
-        }
-    } if model == PathBuf::from("m4.json")
-        && phase_models_dir == PathBuf::from("phase-models")
-        && pricing_samples == PathBuf::from("pricing.csv")
-        && microstructure == PathBuf::from("micro.csv")
-        && output_dir == PathBuf::from("shadow-run")));
-
-    let update = Cli::try_parse_from([
-        "trading_system",
-        "ten-minute-m4",
-        "shadow",
-        "update",
-        "--output-dir",
-        "shadow-run",
-    ])
-    .expect("parse M4 shadow update");
-    assert!(matches!(update.command, Command::TenMinuteM4 {
-        command: TenMinuteM4Command::Shadow {
-            command: TenMinuteM4ShadowCommand::Update { output_dir }
-        }
-    } if output_dir == PathBuf::from("shadow-run")));
-
-    let status = Cli::try_parse_from([
-        "trading_system",
-        "ten-minute-m4",
-        "shadow",
-        "status",
-        "--output-dir",
-        "shadow-run",
-    ])
-    .expect("parse M4 shadow status");
-    assert!(matches!(status.command, Command::TenMinuteM4 {
-        command: TenMinuteM4Command::Shadow {
-            command: TenMinuteM4ShadowCommand::Status { output_dir }
-        }
-    } if output_dir == PathBuf::from("shadow-run")));
 }
 
 #[test]

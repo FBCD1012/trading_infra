@@ -24,47 +24,6 @@ fn help_keeps_fixed_window_and_retires_post_pair() {
 }
 
 #[test]
-fn post_pair_shadow_status_is_read_only_when_state_is_missing() {
-    let root = std::env::temp_dir().join(format!(
-        "m4-post-pair-shadow-status-{}-{}",
-        std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-    ));
-    let output = Command::new(env!("CARGO_BIN_EXE_trading_system"))
-        .args([
-            "ten-minute-m4",
-            "shadow",
-            "status",
-            "--output-dir",
-            root.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run M4 shadow status");
-    assert!(!output.status.success());
-    assert!(!root.exists());
-}
-
-#[test]
-fn post_pair_status_is_read_only_when_artifacts_are_missing() {
-    let root = std::env::temp_dir().join(format!(
-        "m4-post-pair-cli-status-{}-{}",
-        std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-    ));
-    let output = Command::new(env!("CARGO_BIN_EXE_trading_system"))
-        .args([
-            "ten-minute-m4",
-            "post-pair-status",
-            "--output-dir",
-            root.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run M4 post-pair status");
-    assert!(!output.status.success());
-    assert!(!root.exists());
-}
-
-#[test]
 fn dual_head_status_is_read_only_when_artifacts_are_missing() {
     let root = std::env::temp_dir().join(format!(
         "m4-dual-head-cli-status-{}-{}",

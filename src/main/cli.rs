@@ -499,24 +499,6 @@ pub(super) enum TenMinuteM2Command {
 
 #[derive(Debug, Subcommand)]
 pub(super) enum TenMinuteM4Command {
-    Shadow {
-        #[command(subcommand)]
-        command: TenMinuteM4ShadowCommand,
-    },
-    TrainPostPair {
-        #[arg(long)]
-        future_oos_events: PathBuf,
-        #[arg(long)]
-        pricing_samples: PathBuf,
-        #[arg(long)]
-        output_dir: PathBuf,
-        #[arg(long, default_value_t = 100)]
-        holdout_events: usize,
-    },
-    PostPairStatus {
-        #[arg(long)]
-        output_dir: PathBuf,
-    },
     Recover {
         #[arg(long)]
         markouts: PathBuf,
@@ -574,30 +556,6 @@ pub(super) enum TenMinuteM4Command {
         output_dir: PathBuf,
     },
     PhaseStructureStatus {
-        #[arg(long)]
-        output_dir: PathBuf,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-pub(super) enum TenMinuteM4ShadowCommand {
-    Init {
-        #[arg(long)]
-        model: PathBuf,
-        #[arg(long)]
-        phase_models_dir: PathBuf,
-        #[arg(long)]
-        pricing_samples: PathBuf,
-        #[arg(long)]
-        microstructure: PathBuf,
-        #[arg(long)]
-        output_dir: PathBuf,
-    },
-    Update {
-        #[arg(long)]
-        output_dir: PathBuf,
-    },
-    Status {
         #[arg(long)]
         output_dir: PathBuf,
     },
