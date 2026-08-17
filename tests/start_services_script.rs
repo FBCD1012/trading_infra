@@ -14,6 +14,32 @@ fn retired_m4_launcher_is_absent() {
 }
 
 #[test]
+fn m4_future_oos_launcher_is_prebuilt_isolated_and_fail_closed() {
+    let path = "scripts/start_ten_minute_m4_future_oos.sh";
+    let script = fs::read_to_string(path).expect("M4 future OOS launcher should exist");
+    for required in [
+        "target/release/trading_system",
+        "ten-minute-m4 oos init",
+        "ten-minute-m4 oos update",
+        "ten-minute-m4 oos status",
+        "m2_live_shadow_state_v1.json",
+        "m4_dual_head_blended_model_v3.json",
+        "ten_minute_m4_future_oos_v1",
+        "--source-dir",
+        "--model",
+        "--output-dir",
+        "--interval-sec",
+        "--once",
+        "trap request_stop INT TERM",
+    ] {
+        assert!(script.contains(required), "missing launcher contract: {required}");
+    }
+    assert!(!script.contains("cargo build"));
+    assert!(!script.contains("post-pair"));
+    assert!(!script.contains("train-post-pair"));
+}
+
+#[test]
 fn path_shape_oos_launcher_is_separate_from_directional_models() {
     let script = Path::new("scripts/start_path_shape_oos.sh");
     let syntax = Command::new("bash")
