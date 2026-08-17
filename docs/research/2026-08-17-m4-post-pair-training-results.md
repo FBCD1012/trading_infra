@@ -1,5 +1,7 @@
 # M4 Post-Pair Ten-Minute：2026-08-17 首次真实数据训练审计
 
+> **实验已退役。** Post-Pair 的代码、CLI 和启动器已经移除；运行样本与训练产物已压缩归档。本文件仅保留为失败实验的历史审计证据，下面的命令不再可执行，也不得用于恢复交易或研究运行入口。
+
 ## 结论
 
 本次结果拒绝发布。模型没有在封存留出集上胜过固定 `P(UP)=0.5`，开发阶段最终选中的还是 `M3Only`，不是联合模型。因此没有生成 `m4_post_pair_candidate_v1.json`，全部产物保持 `RESEARCH ONLY / NO TRADE / actionable=false`。
