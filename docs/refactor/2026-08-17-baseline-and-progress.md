@@ -23,9 +23,13 @@ handled separately so that rolling back code cannot delete newer samples.
   `/Users/dongqing/trading_system/artifacts/runtime_resets/20260817_project_structure_refactor/settlement_control_pre_refactor.sqlite3`
 - Backup size: approximately 26 GiB.
 - The immutable backup opened successfully and returned `quick_check=ok`.
-- The original database is being maintained offline with seven-day retention and batches of
-  1,000 records. The command creates the acknowledged-result and shadow-comparison retention
-  indexes, checkpoints WAL and performs a final quick check.
+- The original database was maintained offline with seven-day retention and batches of 1,000
+  records. The command created the acknowledged-result, shadow-comparison and foreign-key
+  cascade indexes, deleted 2,099,680 terminal acknowledged tasks, deleted 0 shadow comparisons,
+  checkpointed WAL with `busy=0`, and completed with `quick_check=ok`.
+- Post-maintenance read-only audit reported 1,684,316 acknowledged tasks, 723 armed tasks, zero
+  unacknowledged results, 3,674 retained shadow comparisons, and zero acknowledged results older
+  than seven days. All four maintenance indexes are present.
 - Compaction is not authorized unless free-space policy passes. With only 36–43 GiB free during
   this phase, `VACUUM` must remain skipped.
 
