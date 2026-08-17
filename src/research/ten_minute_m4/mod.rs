@@ -45,15 +45,18 @@ pub use recovery::{
     M4_RECOVERY_LEDGER_SCHEMA_VERSION, M4FrozenProbabilityRecovery, M4RecoveredFeatures,
     M4RecoveryAudit, M4RecoveryInputRow, M4RecoveryLedger, M4RecoveryLedgerRow, M4RecoveryMethod,
     M4RecoveryQuality, build_recovery_ledger, recover_frozen_probability_features,
+    validate_recovery_ledger,
 };
 pub use recovery_artifact::{
-    M4_RECOVERY_AUDIT_FILE, M4_RECOVERY_LEDGER_FILE, M4_RECOVERY_MANIFEST_FILE,
-    M4RecoveryArtifactConfig, M4RecoveryArtifacts, M4RecoverySourceFile, M4RecoverySourceManifest,
-    M4RecoverySources, build_m4_recovery_artifacts, verify_m4_recovery_source_snapshot,
+    M4_RECOVERY_AUDIT_FILE, M4_RECOVERY_LEDGER_FILE, M4_RECOVERY_LEDGER_JSON_FILE,
+    M4_RECOVERY_MANIFEST_FILE, M4LegacyTrainingSummary, M4RecoveryArtifactConfig,
+    M4RecoveryArtifacts, M4RecoverySourceFile, M4RecoverySourceManifest, M4RecoverySources,
+    build_m4_recovery_artifacts, load_m4_recovery_artifacts, verify_m4_recovery_source_snapshot,
 };
 pub use recovery_training::{
-    M4RecoveryTrainingComparison, M4RecoveryTrainingConfig, m4_recovery_comparison_blockers,
-    train_m4_recovery_comparison,
+    M4_RECOVERY_TRAINING_COMPARISON_FILE, M4RecoveryTrainingComparison, M4RecoveryTrainingConfig,
+    load_m4_recovery_training_comparison, m4_recovery_comparison_blockers,
+    persist_m4_recovery_training_comparison, train_m4_recovery_comparison,
 };
 pub use report::{
     M4_CANDIDATE_FILE, M4_RELIABILITY_FILE, M4_TRAINING_REPORT_FILE, M4CandidateArtifact,

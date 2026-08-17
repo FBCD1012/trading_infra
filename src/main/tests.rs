@@ -798,6 +798,65 @@ fn ten_minute_m4_accepts_isolated_train_and_status_commands() {
 }
 
 #[test]
+fn ten_minute_m4_accepts_isolated_recovery_commands() {
+    let recover = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m4",
+        "recover",
+        "--markouts",
+        "markouts.csv",
+        "--microstructure",
+        "micro-a.csv",
+        "--microstructure",
+        "micro-b.csv",
+        "--future-oos-events",
+        "future.csv",
+        "--m2-models-dir",
+        "models",
+        "--output-dir",
+        "m4-recovery",
+    ])
+    .expect("parse M4 recover");
+    assert!(matches!(recover.command, Command::TenMinuteM4 {
+        command: TenMinuteM4Command::Recover {
+            markouts,
+            microstructure,
+            future_oos_events,
+            m2_models_dir,
+            output_dir,
+        }
+    } if markouts == PathBuf::from("markouts.csv")
+        && microstructure == vec![PathBuf::from("micro-a.csv"), PathBuf::from("micro-b.csv")]
+        && future_oos_events == PathBuf::from("future.csv")
+        && m2_models_dir == PathBuf::from("models")
+        && output_dir == PathBuf::from("m4-recovery")));
+
+    let train = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m4",
+        "train-recovered",
+        "--recovery-dir",
+        "m4-recovery",
+    ])
+    .expect("parse M4 recovered training");
+    assert!(matches!(train.command, Command::TenMinuteM4 {
+        command: TenMinuteM4Command::TrainRecovered { recovery_dir, holdout_events: 120 }
+    } if recovery_dir == PathBuf::from("m4-recovery")));
+
+    let status = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m4",
+        "recovery-status",
+        "--output-dir",
+        "m4-recovery",
+    ])
+    .expect("parse M4 recovery status");
+    assert!(matches!(status.command, Command::TenMinuteM4 {
+        command: TenMinuteM4Command::RecoveryStatus { output_dir }
+    } if output_dir == PathBuf::from("m4-recovery")));
+}
+
+#[test]
 fn ten_minute_m2_oos_accepts_init_update_and_status_commands() {
     let init = Cli::try_parse_from([
         "trading_system",

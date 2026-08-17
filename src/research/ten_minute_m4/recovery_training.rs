@@ -1,4 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
@@ -10,6 +14,8 @@ use super::{
     m4_probability_diagnostics, materialize_m4_recovery_datasets, predict_m4_probability,
     train_m4_development, validate_m4_recovery_dataset,
 };
+
+pub const M4_RECOVERY_TRAINING_COMPARISON_FILE: &str = "m4_recovery_training_comparison_v2.json";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M4RecoveryTrainingConfig {
@@ -144,6 +150,48 @@ pub fn train_m4_recovery_comparison(
         candidate_created: false,
         actionable: false,
     })
+}
+
+pub fn persist_m4_recovery_training_comparison(
+    output_dir: &Path,
+    comparison: &M4RecoveryTrainingComparison,
+) -> anyhow::Result<()> {
+    validate_training_comparison(comparison)?;
+    let path = output_dir.join(M4_RECOVERY_TRAINING_COMPARISON_FILE);
+    ensure!(
+        !path.exists(),
+        "refusing to overwrite M4 recovery training comparison"
+    );
+    crate::storage::atomic_json::write_pretty_durable(&path, comparison)
+}
+
+pub fn load_m4_recovery_training_comparison(
+    output_dir: &Path,
+) -> anyhow::Result<M4RecoveryTrainingComparison> {
+    let path = output_dir.join(M4_RECOVERY_TRAINING_COMPARISON_FILE);
+    let comparison: M4RecoveryTrainingComparison = serde_json::from_slice(
+        &fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?,
+    )
+    .with_context(|| format!("invalid M4 recovery training comparison {}", path.display()))?;
+    validate_training_comparison(&comparison)?;
+    Ok(comparison)
+}
+
+fn validate_training_comparison(comparison: &M4RecoveryTrainingComparison) -> anyhow::Result<()> {
+    ensure!(
+        !comparison.actionable && !comparison.candidate_created,
+        "M4 recovery comparison must remain research-only"
+    );
+    ensure!(
+        comparison.selected_reconstruction_weight.is_finite()
+            && (0.0..1.0).contains(&comparison.selected_reconstruction_weight),
+        "invalid selected M4 reconstruction weight"
+    );
+    ensure!(
+        !comparison.holdout_event_ids.is_empty(),
+        "M4 recovery holdout is empty"
+    );
+    Ok(())
 }
 
 pub fn m4_recovery_comparison_blockers(

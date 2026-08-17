@@ -24,6 +24,7 @@ use super::{
 
 pub const M4_RECOVERY_MANIFEST_FILE: &str = "m4_recovery_manifest_v2.json";
 pub const M4_RECOVERY_LEDGER_FILE: &str = "m4_recovery_ledger_v2.csv";
+pub const M4_RECOVERY_LEDGER_JSON_FILE: &str = "m4_recovery_ledger_v2.json";
 pub const M4_RECOVERY_AUDIT_FILE: &str = "m4_recovery_audit_v2.json";
 const M4_RECOVERY_MANIFEST_SCHEMA: &str = "ten-minute-m4-recovery-manifest.v2";
 const SNAPSHOT_DIR: &str = "m4_recovery_source_snapshot";
@@ -68,7 +69,18 @@ pub struct M4RecoverySourceManifest {
     pub missing_optional_sources: Vec<PathBuf>,
     pub dataset_config: M2DatasetConfig,
     pub replay_tolerance: f64,
+    pub legacy_training_summaries: BTreeMap<String, M4LegacyTrainingSummary>,
     pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct M4LegacyTrainingSummary {
+    pub model_version: String,
+    pub trained_through_ms: i64,
+    pub independent_events: usize,
+    pub rows: usize,
+    pub event_ids_available: bool,
+    pub included_in_training: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -193,6 +205,22 @@ pub fn build_m4_recovery_artifacts(
     }
 
     let models = load_models(&model_snapshots)?;
+    let legacy_training_summaries = models
+        .values()
+        .map(|model| {
+            (
+                model.candidate.name().to_string(),
+                M4LegacyTrainingSummary {
+                    model_version: model.model_version.clone(),
+                    trained_through_ms: model.trained_through_ms,
+                    independent_events: model.training_summary.independent_events,
+                    rows: model.training_summary.rows,
+                    event_ids_available: false,
+                    included_in_training: false,
+                },
+            )
+        })
+        .collect();
     let future = load_future_events(&future_snapshot)?;
     recovery_inputs.extend(recover_future_events(
         &future,
@@ -206,10 +234,15 @@ pub fn build_m4_recovery_artifacts(
         missing_optional_sources,
         dataset_config: config.dataset_config.clone(),
         replay_tolerance: config.replay_tolerance,
+        legacy_training_summaries,
         actionable: false,
     };
     verify_m4_recovery_source_snapshot(output_dir, &manifest)?;
     persist_ledger(&output_dir.join(M4_RECOVERY_LEDGER_FILE), &ledger)?;
+    crate::storage::atomic_json::write_pretty_durable(
+        &output_dir.join(M4_RECOVERY_LEDGER_JSON_FILE),
+        &ledger,
+    )?;
     crate::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M4_RECOVERY_AUDIT_FILE),
         &ledger.audit,
@@ -218,6 +251,44 @@ pub fn build_m4_recovery_artifacts(
         &output_dir.join(M4_RECOVERY_MANIFEST_FILE),
         &manifest,
     )?;
+    Ok(M4RecoveryArtifacts { manifest, ledger })
+}
+
+pub fn load_m4_recovery_artifacts(output_dir: &Path) -> anyhow::Result<M4RecoveryArtifacts> {
+    let manifest_path = output_dir.join(M4_RECOVERY_MANIFEST_FILE);
+    let ledger_path = output_dir.join(M4_RECOVERY_LEDGER_JSON_FILE);
+    let manifest: M4RecoverySourceManifest = serde_json::from_slice(
+        &fs::read(&manifest_path)
+            .with_context(|| format!("failed to read {}", manifest_path.display()))?,
+    )
+    .with_context(|| format!("invalid M4 recovery manifest {}", manifest_path.display()))?;
+    let ledger: M4RecoveryLedger = serde_json::from_slice(
+        &fs::read(&ledger_path)
+            .with_context(|| format!("failed to read {}", ledger_path.display()))?,
+    )
+    .with_context(|| format!("invalid M4 recovery ledger {}", ledger_path.display()))?;
+    ensure!(
+        manifest.schema_version == M4_RECOVERY_MANIFEST_SCHEMA && !manifest.actionable,
+        "unsupported or actionable M4 recovery manifest"
+    );
+    for source in &manifest.sources {
+        let snapshot = hash_nonempty_file(&output_dir.join(&source.snapshot_path))?;
+        ensure!(
+            snapshot.sha256 == source.sha256 && snapshot.bytes == source.bytes,
+            "M4 recovery snapshot identity changed for {}",
+            source.snapshot_path.display()
+        );
+    }
+    super::validate_recovery_ledger(&ledger)?;
+    let audit_path = output_dir.join(M4_RECOVERY_AUDIT_FILE);
+    let audit: super::M4RecoveryAudit = serde_json::from_slice(
+        &fs::read(&audit_path)
+            .with_context(|| format!("failed to read {}", audit_path.display()))?,
+    )?;
+    ensure!(
+        audit == ledger.audit,
+        "M4 recovery audit and ledger do not match"
+    );
     Ok(M4RecoveryArtifacts { manifest, ledger })
 }
 

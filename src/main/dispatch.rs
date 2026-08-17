@@ -793,6 +793,65 @@ fn dispatch_ten_minute_m2(command: TenMinuteM2Command) -> anyhow::Result<()> {
 
 fn dispatch_ten_minute_m4(command: TenMinuteM4Command) -> anyhow::Result<()> {
     match command {
+        TenMinuteM4Command::Recover {
+            markouts,
+            microstructure,
+            future_oos_events,
+            m2_models_dir,
+            output_dir,
+        } => {
+            let frozen_models = ten_minute_m2::M2Candidate::ALL
+                .into_iter()
+                .map(|candidate| m2_models_dir.join(format!("{}.json", candidate.name())))
+                .collect();
+            let artifacts = ten_minute_m4::build_m4_recovery_artifacts(
+                &ten_minute_m4::M4RecoverySources {
+                    markouts,
+                    microstructure_archives: microstructure,
+                    future_oos_events,
+                    frozen_models,
+                },
+                &output_dir,
+                &ten_minute_m4::M4RecoveryArtifactConfig::default(),
+            )?;
+            print_m4_recovery_status(&artifacts, None, &output_dir);
+        }
+        TenMinuteM4Command::RecoveryStatus { output_dir } => {
+            let artifacts = ten_minute_m4::load_m4_recovery_artifacts(&output_dir)?;
+            let training = if output_dir
+                .join(ten_minute_m4::M4_RECOVERY_TRAINING_COMPARISON_FILE)
+                .is_file()
+            {
+                Some(ten_minute_m4::load_m4_recovery_training_comparison(
+                    &output_dir,
+                )?)
+            } else {
+                None
+            };
+            print_m4_recovery_status(&artifacts, training.as_ref(), &output_dir);
+        }
+        TenMinuteM4Command::TrainRecovered {
+            recovery_dir,
+            holdout_events,
+        } => {
+            let artifacts = ten_minute_m4::load_m4_recovery_artifacts(&recovery_dir)?;
+            let config = ten_minute_m4::M4RecoveryTrainingConfig {
+                training: ten_minute_m4::M4TrainingConfig {
+                    holdout_events,
+                    ..ten_minute_m4::M4TrainingConfig::default()
+                },
+                reconstruction_weight_grid: vec![0.25, 0.50, 0.75],
+            };
+            let comparison =
+                ten_minute_m4::train_m4_recovery_comparison(&artifacts.ledger, &config)?;
+            let datasets = ten_minute_m4::materialize_m4_recovery_datasets(
+                &artifacts.ledger,
+                comparison.selected_reconstruction_weight,
+            )?;
+            ten_minute_m4::persist_m4_recovery_datasets(&recovery_dir, &datasets)?;
+            ten_minute_m4::persist_m4_recovery_training_comparison(&recovery_dir, &comparison)?;
+            print_m4_recovery_status(&artifacts, Some(&comparison), &recovery_dir);
+        }
         TenMinuteM4Command::Train {
             markouts,
             microstructure,
@@ -876,6 +935,71 @@ fn dispatch_ten_minute_m4(command: TenMinuteM4Command) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn print_m4_recovery_status(
+    artifacts: &ten_minute_m4::M4RecoveryArtifacts,
+    training: Option<&ten_minute_m4::M4RecoveryTrainingComparison>,
+    output_dir: &Path,
+) {
+    let audit = &artifacts.ledger.audit;
+    println!("M4 分层恢复 · 研究专用 · 不可执行 · actionable=false");
+    println!(
+        "事件={} · 事件阶段={} = 精确{} + 重建{} + 部分{} + 拒绝{} · 可训练阶段={}",
+        audit.known_events,
+        audit.known_event_phases,
+        audit.exact_event_phases,
+        audit.reconstructed_event_phases,
+        audit.partial_event_phases,
+        audit.rejected_event_phases,
+        audit.trainable_event_phases,
+    );
+    println!(
+        "重复输入={} · 拒绝事件={} · 缺失可选源={}",
+        audit.duplicate_input_rows,
+        audit.rejected_events,
+        artifacts.manifest.missing_optional_sources.len()
+    );
+    for (candidate, summary) in &artifacts.manifest.legacy_training_summaries {
+        println!(
+            "旧训练摘要 {candidate} · 事件={} · 行={} · 无事件ID · 未纳入恢复训练",
+            summary.independent_events, summary.rows
+        );
+    }
+    println!("审计目录={}", output_dir.display());
+    match training {
+        Some(report) => {
+            println!(
+                "恢复权重={:.2} · 严格精确留出={} · 排除边界后重建事件={}",
+                report.selected_reconstruction_weight,
+                report.holdout_event_ids.len(),
+                report.excluded_post_boundary_reconstructed_events.len()
+            );
+            println!(
+                "精确模型留出 Brier={:.6} · LogLoss={:.6} · ECE={:.6} · AUC={:.6}",
+                report.exact_holdout.overall.brier,
+                report.exact_holdout.overall.log_loss,
+                report.exact_holdout.overall.ece,
+                report.exact_holdout.overall.auc
+            );
+            println!(
+                "融合模型留出 Brier={:.6} · LogLoss={:.6} · ECE={:.6} · AUC={:.6}",
+                report.blended_holdout.overall.brier,
+                report.blended_holdout.overall.log_loss,
+                report.blended_holdout.overall.ece,
+                report.blended_holdout.overall.auc
+            );
+            println!(
+                "发布阻断={}",
+                if report.blockers.is_empty() {
+                    "仍为研究模型（未创建候选）".to_string()
+                } else {
+                    report.blockers.join(",")
+                }
+            );
+        }
+        None => println!("训练状态=尚未启动（先完成恢复对账）"),
+    }
 }
 
 fn print_m4_phase_structure_report(

@@ -5,7 +5,8 @@ use trading_system::research::{
     ten_minute_m2::{FrozenM2ProbabilityModel, M2Candidate, M2ModelState, M2ModelTrainingSummary},
     ten_minute_m4::{
         M4RecoveryArtifactConfig, M4RecoveryQuality, M4RecoverySources,
-        build_m4_recovery_artifacts, verify_m4_recovery_source_snapshot,
+        build_m4_recovery_artifacts, load_m4_recovery_artifacts,
+        verify_m4_recovery_source_snapshot,
     },
 };
 
@@ -41,9 +42,19 @@ fn recovery_artifact_snapshots_every_source_and_reconciles_known_events() {
     }));
     assert!(output.join("m4_recovery_manifest_v2.json").is_file());
     assert!(output.join("m4_recovery_ledger_v2.csv").is_file());
+    assert!(output.join("m4_recovery_ledger_v2.json").is_file());
     assert!(output.join("m4_recovery_audit_v2.json").is_file());
+    assert_eq!(artifacts.manifest.legacy_training_summaries.len(), 3);
+    assert!(
+        artifacts
+            .manifest
+            .legacy_training_summaries
+            .values()
+            .all(|summary| summary.independent_events == 100 && !summary.event_ids_available)
+    );
     verify_m4_recovery_source_snapshot(&output, &artifacts.manifest)
         .expect("verify immutable source snapshots");
+    assert_eq!(load_m4_recovery_artifacts(&output).unwrap(), artifacts);
 }
 
 #[test]

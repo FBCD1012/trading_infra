@@ -1,9 +1,12 @@
+use std::fs;
+
 use trading_system::research::{
     ten_minute_m2::M2Phase,
     ten_minute_m4::{
         M4ProbabilityMetrics, M4RecoveredFeatures, M4RecoveryInputRow, M4RecoveryMethod,
         M4RecoveryQuality, M4RecoveryTrainingConfig, M4TrainingConfig, build_recovery_ledger,
-        m4_recovery_comparison_blockers, train_m4_recovery_comparison,
+        load_m4_recovery_training_comparison, m4_recovery_comparison_blockers,
+        persist_m4_recovery_training_comparison, train_m4_recovery_comparison,
     },
 };
 
@@ -37,6 +40,19 @@ fn matched_recovery_training_uses_one_exact_holdout_and_development_only_weight_
     );
     assert!(!original.candidate_created);
     assert!(!original.actionable);
+
+    let output = std::env::temp_dir().join(format!(
+        "m4-recovery-training-report-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    fs::create_dir_all(&output).unwrap();
+    persist_m4_recovery_training_comparison(&output, &original).unwrap();
+    assert_eq!(
+        load_m4_recovery_training_comparison(&output).unwrap(),
+        original
+    );
+    assert!(persist_m4_recovery_training_comparison(&output, &original).is_err());
+    fs::remove_dir_all(output).unwrap();
 
     let mut mutated = ledger.clone();
     for row in &mut mutated.rows {

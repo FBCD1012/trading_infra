@@ -220,12 +220,45 @@ pub fn build_recovery_ledger(inputs: &[M4RecoveryInputRow]) -> anyhow::Result<M4
         "M4 recovery audit does not reconcile"
     );
 
-    Ok(M4RecoveryLedger {
+    let ledger = M4RecoveryLedger {
         schema_version: M4_RECOVERY_LEDGER_SCHEMA_VERSION.to_string(),
         rows,
         audit,
         actionable: false,
-    })
+    };
+    validate_recovery_ledger(&ledger)?;
+    Ok(ledger)
+}
+
+pub fn validate_recovery_ledger(ledger: &M4RecoveryLedger) -> anyhow::Result<()> {
+    ensure!(
+        ledger.schema_version == M4_RECOVERY_LEDGER_SCHEMA_VERSION && !ledger.actionable,
+        "unsupported or actionable M4 recovery ledger"
+    );
+    ensure!(
+        ledger.rows.iter().all(|row| !row.actionable
+            && row.included_in_training
+                == matches!(
+                    row.quality,
+                    M4RecoveryQuality::Exact | M4RecoveryQuality::Reconstructed
+                )),
+        "invalid M4 recovery ledger row state"
+    );
+    let audit = &ledger.audit;
+    ensure!(
+        audit.known_event_phases == ledger.rows.len()
+            && audit.known_event_phases
+                == audit.exact_event_phases
+                    + audit.reconstructed_event_phases
+                    + audit.partial_event_phases
+                    + audit.rejected_event_phases,
+        "M4 recovery audit does not reconcile"
+    );
+    ensure!(
+        audit.trainable_event_phases == audit.exact_event_phases + audit.reconstructed_event_phases,
+        "M4 recovery trainable count does not reconcile"
+    );
+    Ok(())
 }
 
 pub fn recover_frozen_probability_features(
