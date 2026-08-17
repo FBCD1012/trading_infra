@@ -10,6 +10,7 @@ mod model;
 mod phase_structure;
 mod post_pair_dataset;
 mod post_pair_model;
+mod post_pair_shadow;
 mod post_pair_training;
 mod recovery;
 mod recovery_artifact;
@@ -73,6 +74,18 @@ pub use post_pair_model::{
     M4_POST_PAIR_MODEL_SCHEMA_VERSION, M4PostPairInferenceInput, M4PostPairModelSpec,
     M4PostPairProbabilityModel, M4PostPairProbabilityPrediction, fit_m4_post_pair_model,
     post_pair_features, predict_m4_post_pair_probability, validate_m4_post_pair_model,
+};
+pub use post_pair_shadow::{
+    M4_POST_PAIR_SHADOW_EVENTS_FILE, M4_POST_PAIR_SHADOW_IDENTITY_FILE,
+    M4_POST_PAIR_SHADOW_REPORT_FILE, M4_POST_PAIR_SHADOW_SCHEMA_VERSION,
+    M4_POST_PAIR_SHADOW_STATE_FILE, M4PostPairShadowActivation, M4PostPairShadowAnchor,
+    M4PostPairShadowArtifactIdentity, M4PostPairShadowEvent, M4PostPairShadowIdentity,
+    M4PostPairShadowLifecycle, M4PostPairShadowReport, M4PostPairShadowSettlement,
+    M4PostPairShadowSnapshot, M4PostPairShadowState, M4PostPairShadowUpdateResult,
+    initialize_m4_post_pair_shadow, initialize_m4_post_pair_shadow_event,
+    load_m4_post_pair_shadow_identity, load_m4_post_pair_shadow_report,
+    load_m4_post_pair_shadow_state, update_m4_post_pair_shadow, update_m4_post_pair_shadow_at,
+    update_m4_post_pair_shadow_event,
 };
 pub use post_pair_training::{
     M4_POST_PAIR_CANDIDATE_FILE, M4_POST_PAIR_DATASET_FILE, M4_POST_PAIR_RESEARCH_MODEL_FILE,
