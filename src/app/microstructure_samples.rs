@@ -64,7 +64,6 @@ pub(super) struct MicrostructureSampleCollector {
     retention: crate::storage::StorageRetention,
     log_budget_bytes: u64,
     storage_maintenance: Option<crate::storage::StorageMaintenance>,
-    shadow_settlements: Vec<crate::settlement::SettlementCompatibilityContract>,
     last_periodic_ts: Option<i64>,
     last_model_boundary_capture_ts: Option<i64>,
     last_flow_state: Option<String>,
@@ -358,7 +357,6 @@ impl MicrostructureSampleCollector {
             },
             log_budget_bytes: config.storage.research_budget_bytes.saturating_mul(3) / 4,
             storage_maintenance,
-            shadow_settlements: Vec::new(),
             last_periodic_ts: None,
             last_model_boundary_capture_ts: None,
             last_flow_state: None,
@@ -392,7 +390,6 @@ impl MicrostructureSampleCollector {
         if !self.enabled {
             return Vec::new();
         }
-        self.shadow_settlements.clear();
         let point = MicrostructureSamplePoint::from_snapshot(snapshot);
         let event_cluster_id = self.event_cluster_id(&point);
         let settlement_batch_changed =
@@ -587,23 +584,6 @@ impl MicrostructureSampleCollector {
                 }
                 let lag_ms = point.ts_ms.saturating_sub(due_ms);
                 if lag_ms > self.max_markout_lag_ms {
-                    if self.mode == SettlementLaneMode::Shadow
-                        && let Ok(settlement_id) = crate::settlement::SettlementId::new(
-                            SettlementLane::Microstructure,
-                            format!("{}:{horizon_sec}", pending.observation_id),
-                        )
-                    {
-                        self.shadow_settlements.push(
-                            crate::settlement::SettlementCompatibilityContract {
-                                settlement_id,
-                                price: point.price,
-                                outcome: "INVALID_LATE".into(),
-                                lag_ms,
-                                mfe_bps: None,
-                                mae_bps: None,
-                            },
-                        );
-                    }
                     self.pending_markouts[pending_index].next_horizon_index += 1;
                     dropped_late += 1;
                     changed = true;
@@ -612,23 +592,6 @@ impl MicrostructureSampleCollector {
                 let row = MicrostructureMarkoutRow::from_pending(pending, point, horizon_sec);
                 match append_microstructure_markout_csv(&self.markout_path, &row) {
                     Ok(()) => {
-                        if self.mode == SettlementLaneMode::Shadow
-                            && let Ok(settlement_id) = crate::settlement::SettlementId::new(
-                                SettlementLane::Microstructure,
-                                format!("{}:{horizon_sec}", pending.observation_id),
-                            )
-                        {
-                            self.shadow_settlements.push(
-                                crate::settlement::SettlementCompatibilityContract {
-                                    settlement_id,
-                                    price: point.price,
-                                    outcome: "MARKOUT".into(),
-                                    lag_ms,
-                                    mfe_bps: None,
-                                    mae_bps: None,
-                                },
-                            );
-                        }
                         self.schedule_storage_maintenance(&self.markout_path);
                         self.pending_markouts[pending_index].next_horizon_index += 1;
                         changed = true;
@@ -646,12 +609,6 @@ impl MicrostructureSampleCollector {
             self.record_markout_timeliness_drop(dropped_late);
         }
         changed
-    }
-
-    pub(super) fn take_shadow_settlements(
-        &mut self,
-    ) -> Vec<crate::settlement::SettlementCompatibilityContract> {
-        std::mem::take(&mut self.shadow_settlements)
     }
 
     fn record_markout_timeliness_drop(&self, count: u64) {

@@ -34,11 +34,9 @@ const HORIZON_SEC: i64 = SETTLEMENT_HORIZON_SECS as i64;
 #[derive(Debug, Clone)]
 pub(super) struct AlphaContextSampleCollector {
     enabled: bool,
-    path: PathBuf,
     pending_path: PathBuf,
     pending: VecDeque<PendingAlphaContext>,
     stages: HashMap<AlphaRuleId, AlphaRuleStage>,
-    retention: crate::storage::StorageRetention,
     slo_dir: PathBuf,
     max_markout_lag_ms: i64,
     mode: SettlementLaneMode,
@@ -159,7 +157,6 @@ impl AlphaContextSampleCollector {
                     .alpha_context_markouts_csv_path
                     .trim()
                     .is_empty(),
-            path,
             pending_path,
             pending,
             stages: AlphaRuleId::default_order()
@@ -171,96 +168,10 @@ impl AlphaContextSampleCollector {
                         .map(|stage| (rule_id, stage))
                 })
                 .collect(),
-            retention: crate::storage::StorageRetention {
-                max_file_bytes: config.storage.max_file_bytes,
-                max_archives: config.storage.max_archives,
-            },
             slo_dir: PathBuf::from(&config.slo.artifacts_dir),
             max_markout_lag_ms: config.microstructure_samples.max_markout_lag_ms.max(0),
             mode,
         }
-    }
-
-    pub(super) fn observe_agg_trades(
-        &mut self,
-        trades: &[crate::liquidity::service::contracts::AggTradeSnapshot],
-    ) -> Vec<AlphaContextSettlement> {
-        if self.mode == SettlementLaneMode::Kernel {
-            return Vec::new();
-        }
-        let mut ordered = trades
-            .iter()
-            .filter(|trade| trade.price.is_finite() && trade.price > 0.0)
-            .collect::<Vec<_>>();
-        ordered.sort_by(|left, right| {
-            left.ts
-                .cmp(&right.ts)
-                .then_with(|| left.aggregate_trade_id.cmp(&right.aggregate_trade_id))
-        });
-        ordered
-            .into_iter()
-            .flat_map(|trade| self.observe_price(trade.ts.timestamp_millis(), trade.price))
-            .collect()
-    }
-
-    fn observe_price(&mut self, now_ts: i64, price: f64) -> Vec<AlphaContextSettlement> {
-        if !self.enabled || self.pending.is_empty() {
-            return Vec::new();
-        }
-        for pending in &mut self.pending {
-            if now_ts >= pending.sample_ts_ms {
-                update_excursion(pending, price);
-            }
-        }
-
-        let mut remaining = VecDeque::with_capacity(self.pending.len());
-        let mut changed = false;
-        let mut storage_failure = None;
-        let mut dropped_late = 0_u64;
-        let mut settlements = Vec::new();
-        for pending in self.pending.drain(..) {
-            let target_ts = settlement_target_ts_ms(&pending);
-            if now_ts < target_ts {
-                remaining.push_back(pending);
-                continue;
-            }
-            if now_ts.saturating_sub(target_ts) > self.max_markout_lag_ms {
-                match append_settlement(&self.path, &self.retention, &pending, price, now_ts, false)
-                {
-                    Ok(settlement) => settlements.push(settlement),
-                    Err(err) => {
-                        storage_failure = Some(format!("{err:#}"));
-                        remaining.push_back(pending);
-                        continue;
-                    }
-                }
-                dropped_late += 1;
-                changed = true;
-                continue;
-            }
-            match append_settlement(&self.path, &self.retention, &pending, price, now_ts, true) {
-                Ok(settlement) => {
-                    settlements.push(settlement);
-                    changed = true;
-                }
-                Err(err) => {
-                    storage_failure = Some(format!("{err:#}"));
-                    remaining.push_back(pending);
-                }
-            }
-        }
-        self.pending = remaining;
-        if let Some(message) = storage_failure {
-            let err = anyhow::anyhow!(message);
-            self.record_storage_failure("alpha_context_markout", &err);
-        }
-        if dropped_late > 0 {
-            self.record_markout_timeliness_drop(dropped_late);
-        }
-        if changed {
-            self.persist_pending();
-        }
-        settlements
     }
 
     pub(super) fn observe_decision_with_kernel(
@@ -417,20 +328,6 @@ impl AlphaContextSampleCollector {
             crate::slo::FeedObservation::dropped(1),
         ) {
             warn!("failed to append alpha context storage SLO: {slo_err:#}");
-        }
-    }
-
-    fn record_markout_timeliness_drop(&self, count: u64) {
-        warn!(
-            "dropped {count} alpha context markout(s) after exceeding {}ms lag",
-            self.max_markout_lag_ms
-        );
-        if let Err(err) = crate::slo::append_feed_observation_jsonl(
-            &self.slo_dir,
-            "alpha_context_markout_timeliness",
-            crate::slo::FeedObservation::dropped(count),
-        ) {
-            warn!("failed to append alpha context markout timeliness SLO: {err:#}");
         }
     }
 }

@@ -31,7 +31,7 @@ use crate::{
 };
 
 use super::{
-    csv_writer::{CsvHeaderPolicy, append_csv_row, prepare_csv_header},
+    csv_writer::{CsvHeaderPolicy, prepare_csv_header},
     polymarket_probability::{LatestQuoteSnapshotV1, LatestQuoteV1, ResolvedAssetsSnapshotV1},
 };
 
@@ -72,25 +72,17 @@ pub(super) struct PendingGuidanceSample {
     pub(super) blockers: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct CrossMarketProbabilitySettlement {
-    pub notification: String,
-    pub compatibility: crate::settlement::SettlementCompatibilityContract,
-}
-
 pub(super) struct CrossMarketProbabilityCollector {
     enabled: bool,
     config: crate::config::CrossMarketProbabilityConfig,
     latest_quotes_path: PathBuf,
     resolved_assets_path: PathBuf,
-    signals_path: PathBuf,
     pending_path: PathBuf,
     pending: VecDeque<PendingGuidanceSample>,
     seen_clusters: HashSet<String>,
     fair_history: Vec<SettledProbabilityObservation>,
     consensus_history: Vec<ConsensusCalibrationObservation>,
     latest_registered_signal_ts_ms: Option<i64>,
-    retention: crate::storage::StorageRetention,
     slo_dir: PathBuf,
     last_state: Option<CrossMarketState>,
     mode: SettlementLaneMode,
@@ -162,17 +154,12 @@ impl CrossMarketProbabilityCollector {
             config: settings,
             latest_quotes_path: PathBuf::from(&config.polymarket.latest_quotes_path),
             resolved_assets_path: PathBuf::from(&config.polymarket.resolved_assets_path),
-            signals_path,
             pending_path,
             pending,
             seen_clusters,
             fair_history: settled_fair,
             consensus_history,
             latest_registered_signal_ts_ms,
-            retention: crate::storage::StorageRetention {
-                max_file_bytes: config.storage.max_file_bytes,
-                max_archives: config.storage.max_archives,
-            },
             slo_dir: PathBuf::from(&config.slo.artifacts_dir),
             last_state: None,
             mode,
@@ -391,119 +378,6 @@ impl CrossMarketProbabilityCollector {
         Ok(())
     }
 
-    pub(super) fn observe_agg_trades(
-        &mut self,
-        trades: &[crate::liquidity::service::contracts::AggTradeSnapshot],
-    ) -> Vec<CrossMarketProbabilitySettlement> {
-        let mut ordered = trades
-            .iter()
-            .filter(|trade| trade.price.is_finite() && trade.price > 0.0)
-            .collect::<Vec<_>>();
-        ordered.sort_by(|left, right| {
-            left.ts
-                .cmp(&right.ts)
-                .then_with(|| left.aggregate_trade_id.cmp(&right.aggregate_trade_id))
-        });
-        let mut messages = Vec::new();
-        for trade in ordered {
-            messages.extend(self.observe_price(trade.ts.timestamp_millis(), trade.price));
-        }
-        messages
-    }
-
-    fn observe_price(
-        &mut self,
-        now_ms: i64,
-        settle_price: f64,
-    ) -> Vec<CrossMarketProbabilitySettlement> {
-        if !self.enabled || self.pending.is_empty() {
-            return Vec::new();
-        }
-        if settle_price <= 0.0 {
-            return Vec::new();
-        }
-        let mut remaining = VecDeque::with_capacity(self.pending.len());
-        let mut messages = Vec::new();
-        let mut changed = false;
-        while let Some(sample) = self.pending.pop_front() {
-            let target_ms = sample.signal_ts_ms.saturating_add(
-                i64::try_from(sample.horizon_secs)
-                    .unwrap_or(i64::MAX)
-                    .saturating_mul(1_000),
-            );
-            if now_ms < target_ms {
-                remaining.push_back(sample);
-                continue;
-            }
-            let settlement = classify_guidance_settlement(
-                sample.signal_ts_ms,
-                sample.horizon_secs,
-                now_ms,
-                sample.entry_price,
-                settle_price,
-                sample.research_direction,
-                self.config.max_markout_lag_ms,
-            );
-            if let Err(error) = self.append_settlement(&sample, settlement, settle_price) {
-                self.record_failure("settlement_csv", &error);
-                remaining.push_back(sample);
-                continue;
-            }
-            changed = true;
-            if let (Some(outcome), Some(up_win)) = (settlement.outcome, settlement.up_win)
-                && outcome != EventOutcome::Flat
-            {
-                self.consensus_history
-                    .push(ConsensusCalibrationObservation {
-                        event_cluster_id: sample.event_cluster_id.clone(),
-                        settled_ts_ms: settlement.actual_markout_ts_ms,
-                        raw_up_probability: sample.raw_market_up_probability,
-                        up_win,
-                    });
-                self.fair_history.push(SettledProbabilityObservation {
-                    event_cluster_id: sample.event_cluster_id.clone(),
-                    signal_ts_ms: sample.signal_ts_ms,
-                    settled_ts_ms: settlement.actual_markout_ts_ms,
-                    up_win,
-                    alpha_rule_id: sample.alpha_rule_id.clone(),
-                    flow_state: sample.flow_state.clone(),
-                    cvd_trend: sample.cvd_trend.clone(),
-                    depth_pressure: sample.depth_pressure.clone(),
-                    vp_position: sample.vp_position.clone(),
-                    market_regime: sample.market_regime.clone(),
-                });
-            } else {
-                self.record_timeliness_drop();
-            }
-            messages.push(CrossMarketProbabilitySettlement {
-                notification: format_settlement_message(
-                    sample.action,
-                    sample.research_direction,
-                    settlement,
-                ),
-                compatibility: crate::settlement::SettlementCompatibilityContract {
-                    settlement_id: crate::settlement::SettlementId::new(
-                        crate::config::SettlementLane::CrossMarketProbability,
-                        &sample.event_cluster_id,
-                    )
-                    .expect("XPA event cluster id is a valid settlement key"),
-                    price: settle_price,
-                    outcome: outcome_label(settlement.outcome).into(),
-                    lag_ms: settlement.lag_ms,
-                    mfe_bps: None,
-                    mae_bps: None,
-                },
-            });
-        }
-        self.pending = remaining;
-        if changed {
-            if let Err(error) = persist_json_atomic(&self.pending_path, &self.pending) {
-                self.record_failure("pending_after_settlement", &error);
-            }
-        }
-        messages
-    }
-
     fn load_assets(&self) -> Option<Vec<PolymarketAssetConfig>> {
         let raw = fs::read(&self.resolved_assets_path).ok()?;
         serde_json::from_slice::<ResolvedAssetsSnapshotV1>(&raw)
@@ -514,22 +388,6 @@ impl CrossMarketProbabilityCollector {
     fn load_quotes(&self) -> Option<LatestQuoteSnapshotV1> {
         let raw = fs::read(&self.latest_quotes_path).ok()?;
         serde_json::from_slice(&raw).ok()
-    }
-
-    fn append_settlement(
-        &self,
-        sample: &PendingGuidanceSample,
-        settlement: GuidanceSettlement,
-        settle_price: f64,
-    ) -> anyhow::Result<()> {
-        crate::storage::rotate_compressed_if_needed(&self.signals_path, self.retention)?;
-        let fields = settlement_fields(sample, settlement, settle_price);
-        append_csv_row(
-            &self.signals_path,
-            SIGNAL_HEADER,
-            &fields,
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )
     }
 
     fn record_failure(&self, operation: &str, error: &anyhow::Error) {
