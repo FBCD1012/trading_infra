@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "crates/trading-core"]
+resolver = "2"
+
 [package]
 name = "trading_system"
 version = "0.1.0"
@@ -22,5 +26,6 @@ tokio = { version = "1.39", features = ["io-util", "macros", "net", "rt-multi-th
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-tungstenite = { version = "0.23", features = ["rustls-tls-webpki-roots"] }
 tower = "0.5"
+trading-core = { path = "crates/trading-core" }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

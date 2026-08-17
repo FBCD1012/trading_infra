@@ -43,3 +43,19 @@ fn domain_modules_do_not_depend_on_app_owned_csv_storage() {
         "managed CSV writer must be owned by storage"
     );
 }
+
+#[test]
+fn workspace_has_a_network_free_trading_core_crate() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace = fs::read_to_string(root.join("Cargo.toml")).expect("workspace manifest");
+    assert!(workspace.contains("crates/trading-core"));
+
+    let core_manifest =
+        fs::read_to_string(root.join("crates/trading-core/Cargo.toml")).expect("core manifest");
+    for forbidden in ["reqwest", "rusqlite", "tokio", "axum", "tracing-subscriber"] {
+        assert!(
+            !core_manifest.contains(forbidden),
+            "trading-core must not depend on {forbidden}"
+        );
+    }
+}

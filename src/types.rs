@@ -1,6 +1,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+pub use trading_core::MarketDirection;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Candle {
     pub open_time: i64,
@@ -74,13 +76,6 @@ pub enum MarketState {
     LiquiditySweep,
     ExtremeVol,
     NoTrade,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
-pub enum MarketDirection {
-    Long,
-    Short,
-    Range,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
