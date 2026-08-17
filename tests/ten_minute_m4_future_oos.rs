@@ -3,7 +3,8 @@ use std::{collections::BTreeMap, fs, path::PathBuf};
 use trading_system::research::{
     ten_minute_m2::{
         M2Candidate, M2LiveCandidateState, M2LiveEvent, M2LiveLifecycle, M2LivePrediction,
-        M2LiveState, M2Phase, M2_LIVE_SCHEMA_VERSION, M2_LIVE_STATE_FILE,
+        M2LiveOutcome, M2LiveSettlement, M2LiveState, M2Phase, M2_LIVE_SCHEMA_VERSION,
+        M2_LIVE_STATE_FILE,
     },
     ten_minute_m4::{
         M4DualHeadDatasetRow, M4FitConfig, M4RecoveryQuality,
@@ -93,8 +94,8 @@ fn update_records_only_new_live_m2_and_m3_predictions_idempotently() {
     let start = 1_900_000_000_000;
     initialize_m4_future_oos_at(&fixture.source, &fixture.model, &fixture.output, start).unwrap();
     fixture.write_live_events(vec![
-        live_event("old", start - 600_000, start - 1),
-        live_event("future", start + 600_000, start + 780_000),
+        live_event("old", start - 600_000, start - 1, 1.0),
+        live_event("future", start + 600_000, start + 780_000, 1.0),
     ]);
 
     let first = update_m4_future_oos_at(&fixture.output, start + 900_000).unwrap();
@@ -126,6 +127,44 @@ fn update_records_only_new_live_m2_and_m3_predictions_idempotently() {
             .count(),
         3
     );
+}
+
+#[test]
+fn settlement_updates_labels_and_reports_combined_and_phase_metrics() {
+    let fixture = Fixture::new("settlement-metrics");
+    let start = 1_900_000_000_000;
+    initialize_m4_future_oos_at(&fixture.source, &fixture.model, &fixture.output, start).unwrap();
+    let up = live_event("up", start + 600_000, start + 780_000, 1.0);
+    let down = live_event("down", start + 1_200_000, start + 1_380_000, -1.0);
+    fixture.write_live_events(vec![up.clone(), down.clone()]);
+    update_m4_future_oos_at(&fixture.output, start + 1_500_000).unwrap();
+
+    fixture.write_live_events(vec![settle(up, true), settle(down, false)]);
+    let settled = update_m4_future_oos_at(&fixture.output, start + 1_900_000).unwrap();
+    assert_eq!(settled.newly_settled, 4);
+    assert_eq!(settled.state.settled_rows, 4);
+    assert_eq!(settled.state.pending_rows, 0);
+    assert_eq!(settled.report.paired_settled_events, 2);
+    let diagnostics = settled.report.diagnostics.as_ref().unwrap();
+    assert_eq!(diagnostics.overall.row_count, 4);
+    assert_eq!(diagnostics.overall.independent_events, 2);
+    assert_eq!(diagnostics.m2.as_ref().unwrap().row_count, 2);
+    assert_eq!(diagnostics.m3.as_ref().unwrap().row_count, 2);
+    assert!(diagnostics.overall.brier < 0.25);
+    assert!(diagnostics.overall.log_loss < std::f64::consts::LN_2);
+    assert!(diagnostics.overall.auc > 0.5);
+}
+
+#[test]
+fn settlement_rejects_a_changed_label_for_an_already_settled_event() {
+    let fixture = Fixture::new("settlement-conflict");
+    let start = 1_900_000_000_000;
+    initialize_m4_future_oos_at(&fixture.source, &fixture.model, &fixture.output, start).unwrap();
+    let event = live_event("event", start + 600_000, start + 780_000, 1.0);
+    fixture.write_live_events(vec![settle(event.clone(), true)]);
+    update_m4_future_oos_at(&fixture.output, start + 1_300_000).unwrap();
+    fixture.write_live_events(vec![settle(event, false)]);
+    assert!(update_m4_future_oos_at(&fixture.output, start + 1_301_000).is_err());
 }
 
 struct Fixture {
@@ -247,7 +286,12 @@ fn row(
     }
 }
 
-fn live_event(event: &str, window_start_ms: i64, predicted_at_ms: i64) -> M2LiveEvent {
+fn live_event(
+    event: &str,
+    window_start_ms: i64,
+    predicted_at_ms: i64,
+    sign: f64,
+) -> M2LiveEvent {
     let target = window_start_ms + 600_000;
     let mut candidates = BTreeMap::new();
     candidates.insert(
@@ -256,7 +300,7 @@ fn live_event(event: &str, window_start_ms: i64, predicted_at_ms: i64) -> M2Live
             M2Candidate::M2ZMomentum,
             window_start_ms + 120_000,
             predicted_at_ms,
-            vec![2.0, 0.2],
+            vec![2.0 * sign, 0.2 * sign],
         ),
     );
     candidates.insert(
@@ -265,7 +309,7 @@ fn live_event(event: &str, window_start_ms: i64, predicted_at_ms: i64) -> M2Live
             M2Candidate::M3DistanceShadow,
             window_start_ms + 180_000,
             predicted_at_ms + 60_000,
-            vec![20.0],
+            vec![20.0 * sign],
         ),
     );
     M2LiveEvent {
@@ -279,6 +323,22 @@ fn live_event(event: &str, window_start_ms: i64, predicted_at_ms: i64) -> M2Live
         settlement: None,
         actionable: false,
     }
+}
+
+fn settle(mut event: M2LiveEvent, actual_up: bool) -> M2LiveEvent {
+    let settlement_price = if actual_up { 65_100.0 } else { 64_900.0 };
+    event.settlement = Some(M2LiveSettlement {
+        target_settlement_ms: event.target_settlement_ms,
+        settlement_time_ms: event.target_settlement_ms + 100,
+        settlement_price_source: "AggTradeLast".to_string(),
+        lag_ms: 100,
+        strike_price: event.strike_price,
+        settlement_price,
+        price_change_usdt: settlement_price - event.strike_price,
+        price_change_bps: (settlement_price / event.strike_price - 1.0) * 10_000.0,
+        outcome: if actual_up { M2LiveOutcome::Up } else { M2LiveOutcome::Down },
+    });
+    event
 }
 
 fn live_candidate(

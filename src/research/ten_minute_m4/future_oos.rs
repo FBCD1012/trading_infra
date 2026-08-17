@@ -10,11 +10,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::research::ten_minute_m2::{
-    M2_LIVE_SCHEMA_VERSION, M2Candidate, M2Phase, load_m2_live_state,
+    M2_LIVE_SCHEMA_VERSION, M2Candidate, M2LiveOutcome, M2Phase, load_m2_live_state,
 };
 
 use super::{
-    M4DualHeadDatasetRow, M4DualHeadProbabilityModel, M4RecoveryQuality,
+    M4DualHeadDatasetRow, M4DualHeadProbabilityModel, M4ProbabilityDiagnostics,
+    M4RecoveryQuality, M4ScoredRow, m4_probability_diagnostics,
     predict_m4_dual_head_probability, validate_m4_dual_head_model,
 };
 
@@ -86,6 +87,7 @@ pub struct M4FutureOosReport {
     pub settled_rows: usize,
     pub pending_rows: usize,
     pub paired_settled_events: usize,
+    pub diagnostics: Option<M4ProbabilityDiagnostics>,
     pub blockers: Vec<String>,
     pub actionable: bool,
 }
@@ -159,16 +161,7 @@ pub fn initialize_m4_future_oos_at(
         events: Vec::new(),
         actionable: false,
     };
-    let report = M4FutureOosReport {
-        schema_version: REPORT_SCHEMA.to_string(),
-        identity_sha256: identity.identity_sha256.clone(),
-        prediction_rows: 0,
-        settled_rows: 0,
-        pending_rows: 0,
-        paired_settled_events: 0,
-        blockers: vec!["future_oos_events_not_available".to_string()],
-        actionable: false,
-    };
+    let report = report_from_state(&state)?;
     crate::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M4_FUTURE_IDENTITY_FILE),
         &identity,
@@ -328,36 +321,122 @@ pub fn update_m4_future_oos_at(
     let added_predictions = additions.len();
     state.events.append(&mut additions);
     state.events.sort_by(|left, right| event_key(left).cmp(&event_key(right)));
+    let newly_settled = apply_settlements(&source, &mut state.events)?;
     state.prediction_rows = state.events.len();
     state.settled_rows = state.events.iter().filter(|event| event.actual_up.is_some()).count();
     state.pending_rows = state.prediction_rows - state.settled_rows;
     state.latest_observation_ms = state.events.iter().map(|event| event.observation_time_ms).max();
     state.last_update_ms = Some(now_ms);
-    let report = report_from_state(&state);
+    let report = report_from_state(&state)?;
     persist_runtime(output_dir, &state, &report)?;
     Ok(M4FutureOosUpdateResult {
         state,
         report,
         added_predictions,
-        newly_settled: 0,
+        newly_settled,
     })
 }
 
-fn report_from_state(state: &M4FutureOosState) -> M4FutureOosReport {
-    M4FutureOosReport {
+fn report_from_state(state: &M4FutureOosState) -> anyhow::Result<M4FutureOosReport> {
+    let diagnostics = diagnostics(&state.events)?;
+    let paired_settled_events = paired_settled_events(&state.events);
+    Ok(M4FutureOosReport {
         schema_version: REPORT_SCHEMA.to_string(),
         identity_sha256: state.identity_sha256.clone(),
         prediction_rows: state.prediction_rows,
         settled_rows: state.settled_rows,
         pending_rows: state.pending_rows,
-        paired_settled_events: 0,
+        paired_settled_events,
+        diagnostics,
         blockers: if state.settled_rows == 0 {
             vec!["future_oos_events_not_available".to_string()]
         } else {
             Vec::new()
         },
         actionable: false,
+    })
+}
+
+fn apply_settlements(
+    source: &crate::research::ten_minute_m2::M2LiveState,
+    events: &mut [M4FutureOosEvent],
+) -> anyhow::Result<usize> {
+    let mut newly_settled = 0;
+    for event in events {
+        let Some(source_event) = source.events.iter().find(|candidate| {
+            candidate.event_cluster_id == event.event_cluster_id
+                && candidate.target_settlement_ms == event.target_settlement_ms
+        }) else {
+            continue;
+        };
+        let Some(settlement) = source_event.settlement.as_ref() else {
+            continue;
+        };
+        ensure!(
+            settlement.target_settlement_ms == event.target_settlement_ms
+                && settlement.settlement_time_ms >= settlement.target_settlement_ms
+                && settlement.lag_ms >= 0
+                && settlement.strike_price == source_event.strike_price,
+            "invalid M4 OOS source settlement"
+        );
+        let actual_up = match settlement.outcome {
+            M2LiveOutcome::Up => true,
+            M2LiveOutcome::Down => false,
+            M2LiveOutcome::Flat => continue,
+        };
+        if let Some(existing) = event.actual_up {
+            ensure!(existing == actual_up, "M4 future OOS settled label changed");
+        } else {
+            event.actual_up = Some(actual_up);
+            newly_settled += 1;
+        }
     }
+    Ok(newly_settled)
+}
+
+fn diagnostics(
+    events: &[M4FutureOosEvent],
+) -> anyhow::Result<Option<M4ProbabilityDiagnostics>> {
+    let settled = events
+        .iter()
+        .filter(|event| event.actual_up.is_some())
+        .collect::<Vec<_>>();
+    if settled.is_empty() {
+        return Ok(None);
+    }
+    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    for event in &settled {
+        *counts.entry(event.event_cluster_id.as_str()).or_default() += 1;
+    }
+    let rows = settled
+        .into_iter()
+        .map(|event| M4ScoredRow {
+            event_cluster_id: event.event_cluster_id.clone(),
+            phase: event.phase,
+            observation_time_ms: event.observation_time_ms,
+            target_settlement_ms: event.target_settlement_ms,
+            up_probability: event.up_probability,
+            actual_up: event.actual_up.expect("settled rows filtered"),
+            event_weight: 1.0 / counts[event.event_cluster_id.as_str()] as f64,
+            session: "future_oos".to_string(),
+            volatility_regime: "unclassified".to_string(),
+        })
+        .collect::<Vec<_>>();
+    Ok(Some(m4_probability_diagnostics(&rows, 0.70)?))
+}
+
+fn paired_settled_events(events: &[M4FutureOosEvent]) -> usize {
+    let mut phases = std::collections::BTreeMap::<&str, BTreeSet<M2Phase>>::new();
+    for event in events.iter().filter(|event| event.actual_up.is_some()) {
+        phases
+            .entry(event.event_cluster_id.as_str())
+            .or_default()
+            .insert(event.phase);
+    }
+    phases
+        .values()
+        .filter(|phases| phases.len() == 2)
+        .count()
 }
 
 fn persist_runtime(
