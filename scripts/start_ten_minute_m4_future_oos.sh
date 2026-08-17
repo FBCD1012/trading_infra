@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT_DIR/scripts/lib/oos_supervisor.sh"
 BINARY="${M4_OOS_BINARY:-$ROOT_DIR/target/release/trading_research}"
 SOURCE_DIR="${M4_OOS_SOURCE_DIR:-$ROOT_DIR/logs/ten_minute_m2_future_oos_v2}"
 MODEL="${M4_OOS_MODEL:-$ROOT_DIR/artifacts/research_runs/ten_minute_m4_recovery_v2_20260817_r2/m4_dual_head_blended_model_v3.json}"
@@ -10,8 +11,6 @@ INTERVAL_SEC="${M4_OOS_INTERVAL_SEC:-15}"
 HEARTBEAT_SEC="${M4_OOS_HEARTBEAT_SEC:-60}"
 RENDERER="${M4_OOS_RENDERER:-$ROOT_DIR/scripts/lib/ten_minute_m4_dashboard.py}"
 ONCE="0"
-STOP_REQUESTED="0"
-CHILD_PID=""
 LAST_STATUS_EPOCH="0"
 
 usage() {
@@ -63,28 +62,6 @@ if [[ ! "$INTERVAL_SEC" =~ ^[1-9][0-9]*$ ]]; then
   exit 2
 fi
 
-request_stop() {
-  STOP_REQUESTED="1"
-  if [[ -n "$CHILD_PID" ]] && kill -0 "$CHILD_PID" 2>/dev/null; then
-    kill "$CHILD_PID" 2>/dev/null || true
-  fi
-}
-
-run_child() {
-  local child_status
-  "$@" &
-  CHILD_PID=$!
-  set +e
-  wait "$CHILD_PID"
-  child_status=$?
-  set -e
-  CHILD_PID=""
-  if [[ "$STOP_REQUESTED" == "1" ]]; then
-    return 130
-  fi
-  return "$child_status"
-}
-
 run_oos_child() {
   local child_status
   mkdir -p "$OUTPUT_DIR"
@@ -102,7 +79,7 @@ run_oos_child() {
   return "$child_status"
 }
 
-trap request_stop INT TERM
+oos_supervisor_init
 
 SOURCE_STATE="$SOURCE_DIR/m2_live_shadow_state_v1.json"
 STATE_PATH="$OUTPUT_DIR/m4_future_oos_state_v1.json"
@@ -176,5 +153,5 @@ while [[ "$STOP_REQUESTED" == "0" ]]; do
 
   [[ "$ONCE" == "1" || "$STOP_REQUESTED" == "1" ]] && break
 
-  run_child sleep "$INTERVAL_SEC"
+  interruptible_sleep "$INTERVAL_SEC"
 done

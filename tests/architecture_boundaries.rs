@@ -125,3 +125,25 @@ fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
         );
     }
 }
+
+#[test]
+fn oos_launchers_share_one_signal_and_child_lifecycle_library() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(root.join("scripts/lib/oos_supervisor.sh").is_file());
+    for relative in [
+        "scripts/start_ten_minute_m2_future_oos.sh",
+        "scripts/start_ten_minute_m2_shadow.sh",
+        "scripts/start_ten_minute_m4_future_oos.sh",
+        "scripts/start_ten_minute_path_risk.sh",
+        "scripts/start_lead5m_future_oos.sh",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("OOS launcher");
+        assert!(
+            source.contains("scripts/lib/oos_supervisor.sh"),
+            "{relative}"
+        );
+        assert!(source.contains("oos_supervisor_init"), "{relative}");
+        assert!(!source.contains("request_stop() {"), "{relative}");
+        assert!(!source.contains("run_child() {"), "{relative}");
+    }
+}

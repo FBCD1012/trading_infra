@@ -3,13 +3,12 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/scripts/lib/single_instance.sh"
+source "$ROOT_DIR/scripts/lib/oos_supervisor.sh"
 
 BINARY="${PATH_RISK_BINARY_PATH:-$ROOT_DIR/target/release/trading_research}"
 OUTPUT_DIR="${PATH_RISK_OUTPUT_DIR:-$ROOT_DIR/artifacts/research_runs/ten_minute_path_risk_oos_v1}"
 INTERVAL_SEC="${PATH_RISK_INTERVAL_SEC:-5}"
 ONCE="0"
-STOP_REQUESTED="0"
-CHILD_PID=""
 RUNTIME_LOCK_ACQUIRED="0"
 
 usage() {
@@ -68,13 +67,6 @@ if [[ "$lock_status" != "0" ]]; then
 fi
 RUNTIME_LOCK_ACQUIRED="1"
 
-request_stop() {
-  STOP_REQUESTED="1"
-  if [[ -n "$CHILD_PID" ]] && kill -0 "$CHILD_PID" 2>/dev/null; then
-    kill "$CHILD_PID" 2>/dev/null || true
-  fi
-}
-
 release_runtime_lock() {
   if [[ "$RUNTIME_LOCK_ACQUIRED" == "1" ]]; then
     release_single_instance_lock "$RUNTIME_LOCK_DIR"
@@ -82,21 +74,8 @@ release_runtime_lock() {
   fi
 }
 
-run_child() {
-  local child_status
-  "$@" &
-  CHILD_PID=$!
-  set +e
-  wait "$CHILD_PID"
-  child_status=$?
-  set -e
-  CHILD_PID=""
-  [[ "$STOP_REQUESTED" == "1" ]] && return 130
-  return "$child_status"
-}
-
 trap release_runtime_lock EXIT
-trap request_stop INT TERM
+oos_supervisor_init
 
 printf '[PathRisk] 独立路径预测已启动 | RESEARCH ONLY | NO TRADE\n'
 while [[ "$STOP_REQUESTED" == "0" ]]; do
@@ -114,5 +93,5 @@ while [[ "$STOP_REQUESTED" == "0" ]]; do
     fi
   fi
   [[ "$ONCE" == "1" ]] && break
-  run_child sleep "$INTERVAL_SEC" || true
+  interruptible_sleep "$INTERVAL_SEC" || true
 done

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT_DIR/scripts/lib/oos_supervisor.sh"
 BINARY="${M2_OOS_BINARY:-$ROOT_DIR/target/release/trading_research}"
 MARKOUTS="${M2_OOS_MARKOUTS:-/Users/dongqing/trading_system/logs/ten_minute_pricing_markouts_v4.csv}"
 MICROSTRUCTURE="${M2_OOS_MICROSTRUCTURE:-/Users/dongqing/trading_system/logs/microstructure_state_samples_v4.csv}"
@@ -9,8 +10,6 @@ MODELS_DIR="${M2_OOS_MODELS_DIR:-}"
 OUTPUT_DIR="${M2_OOS_OUTPUT_DIR:-/Users/dongqing/trading_system/logs/ten_minute_m2_future_oos_v2}"
 INTERVAL_SEC="${M2_OOS_INTERVAL_SEC:-60}"
 ONCE="0"
-STOP_REQUESTED="0"
-CHILD_PID=""
 
 usage() {
   printf '%s\n' \
@@ -99,29 +98,7 @@ if [[ ! "$INTERVAL_SEC" =~ ^[1-9][0-9]*$ ]]; then
   exit 2
 fi
 
-request_stop() {
-  STOP_REQUESTED="1"
-  if [[ -n "$CHILD_PID" ]] && kill -0 "$CHILD_PID" 2>/dev/null; then
-    kill "$CHILD_PID" 2>/dev/null || true
-  fi
-}
-
-run_child() {
-  local child_status
-  "$@" &
-  CHILD_PID=$!
-  set +e
-  wait "$CHILD_PID"
-  child_status=$?
-  set -e
-  CHILD_PID=""
-  if [[ "$STOP_REQUESTED" == "1" ]]; then
-    return 130
-  fi
-  return "$child_status"
-}
-
-trap request_stop INT TERM
+oos_supervisor_init
 
 if [[ ! -f "$OUTPUT_DIR/m2_future_oos_state_v2.json" ]]; then
   run_child "$BINARY" ten-minute-m2 oos init \
@@ -138,5 +115,5 @@ while [[ "$STOP_REQUESTED" == "0" ]]; do
   run_child "$BINARY" ten-minute-m2 oos status --output-dir "$OUTPUT_DIR"
   [[ "$ONCE" == "1" || "$STOP_REQUESTED" == "1" ]] && break
 
-  run_child sleep "$INTERVAL_SEC"
+  interruptible_sleep "$INTERVAL_SEC"
 done

@@ -31,7 +31,8 @@ fn m4_future_oos_launcher_is_prebuilt_isolated_and_fail_closed() {
         "--output-dir",
         "--interval-sec",
         "--once",
-        "trap request_stop INT TERM",
+        "scripts/lib/oos_supervisor.sh",
+        "oos_supervisor_init",
         "RESEARCH ONLY",
         "NO TRADE",
     ] {
@@ -172,11 +173,9 @@ fn lead5m_future_oos_launcher_reuses_existing_poly_markouts_and_release_binary()
 
     let source = fs::read_to_string(script).unwrap();
     for required in [
-        "CHILD_PID",
-        "trap",
-        "kill \"$CHILD_PID\"",
+        "scripts/lib/oos_supervisor.sh",
+        "oos_supervisor_init",
         "interruptible_sleep",
-        "wait \"$CHILD_PID\"",
         "target/release/trading_research",
     ] {
         assert!(
@@ -1205,9 +1204,9 @@ fn ten_minute_m2_future_oos_launcher_is_prebuilt_explicit_and_fail_closed() {
         "ten-minute-m2 oos status",
         "--interval-sec",
         "--once",
-        "request_stop",
+        "scripts/lib/oos_supervisor.sh",
+        "oos_supervisor_init",
         "STOP_REQUESTED",
-        "CHILD_PID",
     ] {
         assert!(
             script.contains(required),
@@ -1240,9 +1239,9 @@ fn ten_minute_m2_shadow_launcher_is_prebuilt_research_only_and_interruptible() {
         "m3_distance_shadow.v2.json",
         "ten-minute-m2 shadow update",
         "M2_SHADOW_INTERVAL_SEC",
-        "request_stop",
+        "scripts/lib/oos_supervisor.sh",
+        "oos_supervisor_init",
         "STOP_REQUESTED",
-        "CHILD_PID",
     ] {
         assert!(
             script.contains(required),
