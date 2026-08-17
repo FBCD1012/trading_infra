@@ -67,12 +67,12 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
 
 - Plan baseline: approximately 120,476 non-test source lines.
 - Release target: at most approximately 90,350 non-test source lines.
-- Physical Rust lines currently present under `src/` and `crates/`: 151,107 using the current
+- Physical Rust lines currently present under `src/` and `crates/`: 151,233 using the current
   non-comment counting pass. This deliberately
   includes in-file test modules and is not directly comparable to the plan's non-test measure.
 - Physical Rust lines in standalone `tests/`: 35,292 using the same current counting pass.
-- The current branch diff against the recovery commit contains 2,182 inserted and 4,110 deleted
-  lines across 95 files. This is a progress signal only; it is not the final non-test line gate.
+- The current branch diff against the recovery commit contains 2,334 inserted and 4,128 deleted
+  lines across 99 files. This is a progress signal only; it is not the final non-test line gate.
 
 A final report must use one stable non-test counting script against both the recovery tag and the
 release commit. The target is not considered met from raw Git deletion counts.
@@ -95,6 +95,13 @@ release commit. The target is not considered met from raw Git deletion counts.
 11. Ten-minute pricing keeps the live context-to-Kernel sampling path, while its legacy/shadow
     pending queue, per-trade settlement loop and recovery helpers compile only for historical
     compatibility tests.
+12. Poly two-leg keeps probability-channel construction and Kernel task registration in production;
+    its legacy per-price/per-trade markout queue and recovery helpers compile only for compatibility
+    tests.
+13. Microstructure keeps sample capture and Kernel horizon registration in production; its legacy
+    pending markout queue, checkpoint/reconciliation and shutdown recovery compile only for tests.
+14. Paper CSV/pending quarantine and writer helpers are now test-only compatibility support; the
+    production path retains Kernel registration and the frozen artifact schema.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
