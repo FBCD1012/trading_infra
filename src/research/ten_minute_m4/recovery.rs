@@ -383,10 +383,7 @@ fn validate_input(input: &M4RecoveryInputRow) -> anyhow::Result<()> {
     {
         ensure!(value.is_finite(), "M4 recovery feature is not finite");
     }
-    if matches!(
-        input.quality,
-        M4RecoveryQuality::Exact | M4RecoveryQuality::Reconstructed
-    ) {
+    if input.quality == M4RecoveryQuality::Exact {
         ensure!(
             input.features.z_remaining.is_some()
                 && input.features.distance_to_strike_bps.is_some()
@@ -395,6 +392,21 @@ fn validate_input(input: &M4RecoveryInputRow) -> anyhow::Result<()> {
                     .remaining_volatility_bps
                     .is_some_and(|value| value > 0.0),
             "M4 trainable recovery row lacks required features"
+        );
+        ensure!(
+            input.reason.is_none(),
+            "M4 trainable recovery row has a rejection reason"
+        );
+    } else if input.quality == M4RecoveryQuality::Reconstructed {
+        ensure!(
+            input.features.z_remaining.is_some()
+                && (input.phase == M2Phase::M2
+                    || (input.features.distance_to_strike_bps.is_some()
+                        && input
+                            .features
+                            .remaining_volatility_bps
+                            .is_some_and(|value| value > 0.0))),
+            "M4 reconstructed row lacks recoverable phase features"
         );
         ensure!(
             input.reason.is_none(),

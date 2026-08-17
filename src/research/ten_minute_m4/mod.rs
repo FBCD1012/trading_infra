@@ -5,6 +5,7 @@ mod metrics;
 mod model;
 mod phase_structure;
 mod recovery;
+mod recovery_artifact;
 mod report;
 mod training;
 
@@ -37,6 +38,11 @@ pub use recovery::{
     M4_RECOVERY_LEDGER_SCHEMA_VERSION, M4FrozenProbabilityRecovery, M4RecoveredFeatures,
     M4RecoveryAudit, M4RecoveryInputRow, M4RecoveryLedger, M4RecoveryLedgerRow, M4RecoveryMethod,
     M4RecoveryQuality, build_recovery_ledger, recover_frozen_probability_features,
+};
+pub use recovery_artifact::{
+    M4_RECOVERY_AUDIT_FILE, M4_RECOVERY_LEDGER_FILE, M4_RECOVERY_MANIFEST_FILE,
+    M4RecoveryArtifactConfig, M4RecoveryArtifacts, M4RecoverySourceFile, M4RecoverySourceManifest,
+    M4RecoverySources, build_m4_recovery_artifacts, verify_m4_recovery_source_snapshot,
 };
 pub use report::{
     M4_CANDIDATE_FILE, M4_RELIABILITY_FILE, M4_TRAINING_REPORT_FILE, M4CandidateArtifact,
