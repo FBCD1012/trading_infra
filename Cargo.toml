@@ -4,6 +4,7 @@ members = [
     "crates/trading-core",
     "crates/trading-infra",
     "crates/trading-research",
+    "crates/trading-runtime",
 ]
 resolver = "2"
 
@@ -34,5 +35,6 @@ tower = "0.5"
 trading-core = { path = "crates/trading-core" }
 trading-infra = { path = "crates/trading-infra" }
 trading-research = { path = "crates/trading-research" }
+trading-runtime = { path = "crates/trading-runtime" }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
