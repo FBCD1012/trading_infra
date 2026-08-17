@@ -1,8 +1,8 @@
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::{M2DatasetRow, M2Phase};
+use crate::research::oos_kernel::sha256_hex;
 
 pub const M2_MODEL_SCHEMA_VERSION: &str = "ten-minute-m2-probability-model.v2";
 
@@ -292,11 +292,9 @@ fn stable_model_version(
         "coefficients": coefficients,
         "l2_penalty": l2_penalty,
     });
-    let digest = Sha256::digest(serde_json::to_vec(&identity).expect("serialize model identity"));
-    let short = digest
-        .iter()
-        .take(12)
-        .map(|byte| format!("{byte:02x}"))
+    let short = sha256_hex(&serde_json::to_vec(&identity).expect("serialize model identity"))
+        .chars()
+        .take(24)
         .collect::<String>();
     format!("{}-{short}", candidate.name())
 }

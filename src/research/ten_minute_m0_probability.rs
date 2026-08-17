@@ -2,7 +2,6 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{
     alpha::{
@@ -15,6 +14,7 @@ use crate::{
         M0PolyFeature, M0PolyInput, PolyEligibility, build_m0_internal_input, build_m0_poly_input,
     },
     research::{
+        oos_kernel::sha256_hex,
         ten_minute_fair_value::{GamTrainingConfig, fit_weighted_logistic},
         ten_minute_m0_dataset::M0CoreRowV1,
         ten_minute_pricing::LoadedTenMinutePricingMarkouts,
@@ -905,7 +905,7 @@ fn fit_channel(
         &coefficients,
         &platt,
     ))?;
-    let model_version = format!("m0-gam-platt-v1-{:x}", Sha256::digest(identity));
+    let model_version = format!("m0-gam-platt-v1-{}", sha256_hex(&identity));
     Ok((
         FrozenM0ProbabilityModelV1 {
             schema_version: "ten-minute-m0-probability-model.v1".to_string(),

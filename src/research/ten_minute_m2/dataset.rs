@@ -8,7 +8,8 @@ use std::{
 use anyhow::{Context, ensure};
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+
+use crate::research::oos_kernel::sha256_hex;
 
 pub const M2_DATASET_SCHEMA_VERSION: &str = "ten-minute-m2-dataset.v2";
 pub(super) const EXPECTED_MARKOUT_SCHEMA: &str = "ten_minute_pricing_markout.v4";
@@ -546,6 +547,5 @@ fn increment(counts: &mut BTreeMap<String, usize>, reason: &str) {
 fn hash_file(path: &Path) -> anyhow::Result<String> {
     let bytes =
         fs::read(path).with_context(|| format!("failed to hash M2 input {}", path.display()))?;
-    let digest = Sha256::digest(bytes);
-    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(sha256_hex(&bytes))
 }

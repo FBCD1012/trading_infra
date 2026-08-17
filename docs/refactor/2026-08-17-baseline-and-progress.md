@@ -140,6 +140,9 @@ release commit. The target is not considered met from raw Git deletion counts.
 25. Reused the shared prefixed SHA-256 primitive for M3 calibration artifacts and M4 source-file
     and recovery identities. The exact serialized bytes and `sha256:<hex>` protocol values are
     unchanged; the model-specific modules no longer own duplicate digest formatting.
+26. Reused the shared raw SHA-256 hex primitive for M0 model versions, M2 model versions, and M2
+    dataset source identities. The M2 short-version truncation still uses the same first 12 digest
+    bytes, and all model/data identity strings remain byte-equivalent.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
