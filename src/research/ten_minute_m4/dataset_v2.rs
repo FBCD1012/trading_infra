@@ -3,12 +3,10 @@ use std::{
     path::Path,
 };
 
+use crate::research::{oos_kernel::serialized_sha256_prefixed, ten_minute_m2::M2Phase};
 use anyhow::{Context, ensure};
 use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-
-use crate::research::ten_minute_m2::M2Phase;
 
 use super::{M4_FEATURE_NAMES, M4RecoveryLedger, M4RecoveryQuality};
 
@@ -303,8 +301,5 @@ fn volatility_regime(remaining_volatility_bps: f64) -> &'static str {
 fn dataset_hash(dataset: &M4RecoveryDataset) -> anyhow::Result<String> {
     let mut unsigned = dataset.clone();
     unsigned.dataset_sha256.clear();
-    Ok(format!(
-        "sha256:{:x}",
-        Sha256::digest(serde_json::to_vec(&unsigned)?)
-    ))
+    serialized_sha256_prefixed(&unsigned)
 }

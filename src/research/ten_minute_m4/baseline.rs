@@ -1,12 +1,13 @@
 use std::{fs, path::Path};
 
+use crate::research::{
+    oos_kernel::serialized_sha256_prefixed,
+    ten_minute_m2::{
+        FrozenM2ProbabilityModel, M2Candidate, M2Phase, load_m2_model, validate_m2_model,
+    },
+};
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-
-use crate::research::ten_minute_m2::{
-    FrozenM2ProbabilityModel, M2Candidate, M2Phase, load_m2_model, validate_m2_model,
-};
 
 use super::{M4DatasetRow, M4ScoredRow};
 
@@ -282,10 +283,7 @@ fn scored(row: &M4DatasetRow, up_probability: f64) -> M4ScoredRow {
 fn v3_hash(artifact: &M3V3BaselineArtifact) -> anyhow::Result<String> {
     let mut unsigned = artifact.clone();
     unsigned.artifact_sha256.clear();
-    Ok(format!(
-        "sha256:{:x}",
-        Sha256::digest(serde_json::to_vec(&unsigned)?)
-    ))
+    serialized_sha256_prefixed(&unsigned)
 }
 
 fn sigmoid(value: f64) -> f64 {

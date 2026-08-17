@@ -4,9 +4,9 @@ use std::{
     path::Path,
 };
 
+use crate::research::oos_kernel::serialized_sha256_prefixed;
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::{
     M4Dataset, M4DevelopmentTraining, M4FrozenBaselines, M4ProbabilityDiagnostics,
@@ -393,28 +393,19 @@ fn ensure_matching_keys(left: &[M4ScoredRow], right: &[M4ScoredRow]) -> anyhow::
 fn report_hash(report: &M4TrainingReport) -> anyhow::Result<String> {
     let mut unsigned = report.clone();
     unsigned.report_sha256.clear();
-    Ok(format!(
-        "sha256:{:x}",
-        Sha256::digest(serde_json::to_vec(&unsigned)?)
-    ))
+    serialized_sha256_prefixed(&unsigned)
 }
 
 fn candidate_hash(candidate: &M4CandidateArtifact) -> anyhow::Result<String> {
     let mut unsigned = candidate.clone();
     unsigned.artifact_sha256.clear();
-    Ok(format!(
-        "sha256:{:x}",
-        Sha256::digest(serde_json::to_vec(&unsigned)?)
-    ))
+    serialized_sha256_prefixed(&unsigned)
 }
 
 fn preflight_hash(report: &M4PreflightRejection) -> anyhow::Result<String> {
     let mut unsigned = report.clone();
     unsigned.report_sha256.clear();
-    Ok(format!(
-        "sha256:{:x}",
-        Sha256::digest(serde_json::to_vec(&unsigned)?)
-    ))
+    serialized_sha256_prefixed(&unsigned)
 }
 
 #[allow(clippy::too_many_arguments)]

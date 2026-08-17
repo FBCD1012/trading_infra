@@ -1,10 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::research::{oos_kernel::serialized_sha256_prefixed, ten_minute_m2::M2Phase};
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-
-use crate::research::ten_minute_m2::M2Phase;
 
 use super::{
     M4RecoveryHead, M4RecoveryLedger, M4RecoveryQuality, recovery_row_is_trainable_for_head,
@@ -246,8 +244,5 @@ fn valid_recovery_weight(weight: f64) -> bool {
 fn dataset_hash(dataset: &M4DualHeadDataset) -> anyhow::Result<String> {
     let mut unsigned = dataset.clone();
     unsigned.dataset_sha256.clear();
-    Ok(format!(
-        "sha256:{:x}",
-        Sha256::digest(serde_json::to_vec(&unsigned)?)
-    ))
+    serialized_sha256_prefixed(&unsigned)
 }

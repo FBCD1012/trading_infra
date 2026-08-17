@@ -143,6 +143,9 @@ release commit. The target is not considered met from raw Git deletion counts.
 26. Reused the shared raw SHA-256 hex primitive for M0 model versions, M2 model versions, and M2
     dataset source identities. The M2 short-version truncation still uses the same first 12 digest
     bytes, and all model/data identity strings remain byte-equivalent.
+27. Reused the shared serialized SHA-256 primitive across the remaining M4 dataset, dual-head,
+    phase-structure, baseline, and report identity helpers. The JSON serialization call remains
+    at the same boundary and all `sha256:<hex>` values are protocol-compatible.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
