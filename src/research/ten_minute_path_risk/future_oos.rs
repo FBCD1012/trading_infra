@@ -146,7 +146,7 @@ pub fn initialize_path_risk_future_oos(
     let artifact = load_path_risk_artifact(artifact_path)?;
     validate_path_risk_model(&artifact.model)?;
     let artifact_bytes = fs::read(artifact_path)?;
-    let artifact_sha256 = sha256(&artifact_bytes);
+    let artifact_sha256 = sha256_hex(&artifact_bytes);
     let mut identity = PathRiskRuntimeIdentity {
         schema_version: PATH_RISK_RUNTIME_SCHEMA_VERSION.into(),
         identity_sha256: String::new(),
@@ -281,7 +281,7 @@ pub fn initialize_path_risk_structural_future_oos_at(
     let mut identity = PathRiskRuntimeIdentity {
         schema_version: PATH_RISK_RUNTIME_SCHEMA_VERSION.into(),
         identity_sha256: String::new(),
-        artifact_sha256: sha256(&artifact_bytes),
+        artifact_sha256: sha256_hex(&artifact_bytes),
         artifact_id: candidate.candidate_id.clone(),
         model_version: candidate.model.model_version.clone(),
         frozen_cutoff_ms: candidate.model.training_cutoff_ms,
@@ -1049,7 +1049,7 @@ fn load_frozen_inference(
     });
     let bytes = fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
     ensure!(
-        sha256(&bytes) == identity.artifact_sha256,
+        sha256_hex(&bytes) == identity.artifact_sha256,
         "PathRisk frozen artifact hash mismatch"
     );
     if structural {
@@ -1323,11 +1323,7 @@ fn phase_label(phase: PathRiskPhase) -> &'static str {
 fn identity_hash(identity: &PathRiskRuntimeIdentity) -> anyhow::Result<String> {
     let mut unsigned = identity.clone();
     unsigned.identity_sha256.clear();
-    Ok(sha256(&serde_json::to_vec(&unsigned)?))
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    sha256_hex(bytes)
+    Ok(sha256_hex(&serde_json::to_vec(&unsigned)?))
 }
 
 fn load_json<T: for<'de> Deserialize<'de>>(path: &Path) -> anyhow::Result<T> {

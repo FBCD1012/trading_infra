@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     event_contract::SETTLEMENT_PRICE_PROTOCOL,
     research::{
-        oos_kernel::{AdvisoryUpdateLock, sha256_hex},
+        oos_kernel::{AdvisoryUpdateLock, sha256_hex, sha256_prefixed},
         poly_two_leg_report::{
             PolyTwoLegParseRejectionReasonV1, PolyTwoLegReportRow, load_poly_two_leg_markouts,
         },
@@ -875,7 +875,7 @@ pub fn update_lead5m_future_oos(
     let mut audited_hashes = Vec::new();
     let mut pending_rejections = BTreeMap::<Lead5mFutureRejectionReasonV1, usize>::new();
     for row in &loaded.rows {
-        let source_hash = format!("sha256:{}", sha256_hex(&serde_json::to_vec(row)?));
+        let source_hash = sha256_prefixed(&serde_json::to_vec(row)?);
         if state.audited_source_row_sha256.contains(&source_hash) {
             continue;
         }
@@ -1163,7 +1163,7 @@ pub fn initialize_lead5m_future_oos(
         schema_version: "ten_minute_m0_lead5m_future_identity.v1".into(),
         validation_protocol_version: "ten_minute_m0_lead5m_future_oos.v1".into(),
         reference_dataset_id: reference.manifest.dataset_id,
-        reference_manifest_sha256: format!("sha256:{}", sha256_hex(&manifest_bytes)),
+        reference_manifest_sha256: sha256_prefixed(&manifest_bytes),
         core_csv_sha256: reference.manifest.core_csv_sha256,
         reference_poly_source_sha256: reference.manifest.poly_source_sha256,
         reference_poly_source_cutoff_ms: reference.manifest.poly_source_cutoff_ms,
@@ -1185,7 +1185,7 @@ pub fn initialize_lead5m_future_oos(
         volatility_mid_upper_bps,
         requirements: requirements.clone(),
     };
-    let identity_sha256 = format!("sha256:{}", sha256_hex(&serde_json::to_vec(&identity)?));
+    let identity_sha256 = sha256_prefixed(&serde_json::to_vec(&identity)?);
     let state_path = output_dir.join(LEAD5M_FUTURE_STATE_FILE);
     if state_path.exists() {
         let existing: Lead5mFutureStateV1 = serde_json::from_slice(&fs::read(&state_path)?)
@@ -1440,7 +1440,7 @@ fn future_event_hash(event: &Lead5mFutureEventV1) -> anyhow::Result<String> {
     canonical.source_sample_id.clear();
     canonical.source_event_cluster_id.clear();
     let bytes = serde_json::to_vec(&canonical)?;
-    Ok(format!("sha256:{}", sha256_hex(&bytes)))
+    Ok(sha256_prefixed(&bytes))
 }
 
 fn frozen_quantile(sorted: &[f64], numerator: usize, denominator: usize) -> f64 {

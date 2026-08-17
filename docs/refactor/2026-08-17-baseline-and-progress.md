@@ -152,6 +152,9 @@ release commit. The target is not considered met from raw Git deletion counts.
 29. Added an order-preserving shared segmented SHA-256 helper and migrated Crowd Entry joint-path
     artifact/protocol identity construction. The field order, little-endian cutoff bytes, and
     serialized feature/config payloads are unchanged; a shared-kernel regression locks this down.
+30. Removed redundant `sha256:` formatting in Lead5m OOS and the trivial Path Risk Future OOS
+    forwarding wrapper. The append-only prefix verifier remains incremental and unchanged; the
+    Lead5m and Path Risk future-OOS regression suites pass.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
