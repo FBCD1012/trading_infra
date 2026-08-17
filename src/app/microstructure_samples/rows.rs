@@ -260,6 +260,7 @@ impl PendingMicrostructureMarkout {
 }
 
 impl MicrostructureMarkoutRow {
+    #[cfg(test)]
     pub(super) fn from_pending(
         pending: &PendingMicrostructureMarkout,
         point: &MicrostructureSamplePoint,

@@ -134,6 +134,7 @@ pub(super) fn append_microstructure_sample_csv(
     )
 }
 
+#[cfg(test)]
 pub(super) fn append_microstructure_markout_csv(
     path: &Path,
     row: &MicrostructureMarkoutRow,
