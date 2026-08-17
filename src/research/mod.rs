@@ -12,6 +12,7 @@ pub mod microstructure_edge;
 pub mod microstructure_freeze;
 pub mod poly_markov;
 pub mod poly_two_leg_report;
+pub mod probability_metrics;
 pub mod staircase_transition;
 pub mod ten_minute_candidates;
 pub mod ten_minute_fair_value;
