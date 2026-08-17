@@ -7,6 +7,7 @@ mod model;
 mod phase_structure;
 mod recovery;
 mod recovery_artifact;
+mod recovery_training;
 mod report;
 mod training;
 
@@ -49,6 +50,10 @@ pub use recovery_artifact::{
     M4_RECOVERY_AUDIT_FILE, M4_RECOVERY_LEDGER_FILE, M4_RECOVERY_MANIFEST_FILE,
     M4RecoveryArtifactConfig, M4RecoveryArtifacts, M4RecoverySourceFile, M4RecoverySourceManifest,
     M4RecoverySources, build_m4_recovery_artifacts, verify_m4_recovery_source_snapshot,
+};
+pub use recovery_training::{
+    M4RecoveryTrainingComparison, M4RecoveryTrainingConfig, m4_recovery_comparison_blockers,
+    train_m4_recovery_comparison,
 };
 pub use report::{
     M4_CANDIDATE_FILE, M4_RELIABILITY_FILE, M4_TRAINING_REPORT_FILE, M4CandidateArtifact,

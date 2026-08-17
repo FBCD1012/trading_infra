@@ -228,7 +228,10 @@ fn score_m2_model(model: &FrozenM2ProbabilityModel, row: &M4DatasetRow) -> anyho
         }
         M2Candidate::M3DistanceShadow => {
             ensure!(row.phase == M2Phase::M3, "raw M3 used outside M3 phase");
-            vec![row.baseline_distance_to_strike_bps]
+            vec![
+                row.baseline_distance_to_strike_bps
+                    .context("raw M3 baseline distance is unavailable")?,
+            ]
         }
     };
     let logit = model.coefficients[0]

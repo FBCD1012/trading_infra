@@ -108,7 +108,7 @@ fn row(event: &str, phase: M2Phase, target: i64) -> M4DatasetRow {
         observation_time_ms: target - 100,
         target_settlement_ms: target,
         features: [0.0, 0.0, phase_m3, 0.0, 0.0, 0.0],
-        baseline_distance_to_strike_bps: 0.0,
+        baseline_distance_to_strike_bps: Some(0.0),
         actual_up: true,
         event_weight: 0.5,
         session: "us".to_string(),

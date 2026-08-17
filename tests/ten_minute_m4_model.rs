@@ -181,7 +181,7 @@ fn training_row(
             momentum * phase_is_m3,
             0.0,
         ],
-        baseline_distance_to_strike_bps: z * 10.0,
+        baseline_distance_to_strike_bps: Some(z * 10.0),
         actual_up,
         event_weight: weight,
         session: "us".to_string(),
