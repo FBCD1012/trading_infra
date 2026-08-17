@@ -1,0 +1,89 @@
+# Project-structure refactor baseline and progress
+
+## Recovery point
+
+- Annotated tag: `pre-refactor-20260817`
+- Tag object: `a9972c1d128f64d02bce7c05e842d24e6b18d93f`
+- Peeled source commit: `338730aae93838ad77c1216e293cc963993c1fa8`
+- Source commit description: `fix: silence M4 OOS metric dumps`
+- Baseline `config.yaml` SHA-256: `bb613c2f6f4b15e38c341ccff8315706e656419468c6bd905048af0e5869dda6`
+- Baseline release `trading_system` SHA-256: `295e55c47f1ecb175e5c305e69e9ba2301df52c30bf4b70154a2153fb86bec7d`
+- Isolated branch: `codex/project-structure-refactor`
+- Isolated worktree: `/Users/dongqing/trading_system/.worktrees/project-structure-refactor`
+
+The pre-refactor tag is the source recovery boundary. Database and research data recovery is
+handled separately so that rolling back code cannot delete newer samples.
+
+## Runtime and database freeze
+
+- Trading, Liquidity, Polymarket, Crowd Entry, OOS and supervisor processes were stopped before
+  database maintenance.
+- Port `8787` and the known research/service process patterns were checked after shutdown.
+- SQLite backup:
+  `/Users/dongqing/trading_system/artifacts/runtime_resets/20260817_project_structure_refactor/settlement_control_pre_refactor.sqlite3`
+- Backup size: approximately 26 GiB.
+- The immutable backup opened successfully and returned `quick_check=ok`.
+- The original database is being maintained offline with seven-day retention and batches of
+  1,000 records. The command creates the acknowledged-result and shadow-comparison retention
+  indexes, checkpoints WAL and performs a final quick check.
+- Compaction is not authorized unless free-space policy passes. With only 36–43 GiB free during
+  this phase, `VACUUM` must remain skipped.
+
+## Frozen external contracts
+
+No schema or path migration is authorized in this refactor. The following configured artifact
+locations remain compatibility boundaries:
+
+- Crowd Entry joint path: `artifacts/crowd_entry/joint_path_v6.json`
+- M0 internal model: `logs/ten_minute_m0_internal_model_v1.json`
+- M0 Poly challenger: `logs/ten_minute_m0_poly_challenger_v1.json`
+- Poly Markov model: `logs/poly_markov_model_v3.json`
+- Cross-market fusion model: `logs/cross_market_fusion_model_v3.json`
+- Ten-minute fair model: `logs/ten_minute_fair_model_v3.json`
+- Ten-minute feature version: `ten-minute-context-v4-anchor`
+
+CSV headers, JSON field names, SQLite schema, frozen model identities and fixed-seed model output
+remain guarded by the existing full workspace tests and the added architecture tests.
+
+## Legacy pending inventory
+
+The six explicit production legacy-pending paths were inspected after shutdown:
+
+- `logs/ten_minute_pricing_pending_v4.json`
+- `logs/poly_two_leg_pending_v3.json`
+- `logs/cross_market_probability_pending_v1.json`
+- `logs/alpha_context_markouts_v4.csv.pending.json`
+- `logs/alpha_paper_settlements_microstructure_v4.csv.pending.json`
+- `logs/microstructure_markouts_v4.csv.pending.json`
+
+None existed at the audit point. Therefore there is no legacy JSON payload to move or delete.
+Kernel-owned SQLite tasks are not legacy pending files and must survive the refactor.
+
+## Measurement status
+
+- Plan baseline: approximately 120,476 non-test source lines.
+- Release target: at most approximately 90,350 non-test source lines.
+- Physical Rust lines currently present under `src/` and `crates/`: 151,691. This deliberately
+  includes in-file test modules and is not directly comparable to the plan's non-test measure.
+- Physical Rust lines in standalone `tests/`: 35,211.
+- Through retirement commit `c9496b2`, the branch diff against the recovery commit contains 1,829
+  inserted and 3,350 deleted lines across 87 files.
+
+A final report must use one stable non-test counting script against both the recovery tag and the
+release commit. The target is not considered met from raw Git deletion counts.
+
+## Completed reversible batches
+
+1. Shared managed CSV storage.
+2. Shared binary probability diagnostics.
+3. Shared OOS locking and identity hashing.
+4. Kernel-only settlement configuration and delivery adapters.
+5. Initial `trading-core`, `trading-infra`, `trading-research` and `trading-runtime` workspace
+   boundaries.
+6. Dedicated `trading_research` binary plus one-version compatibility forwarding.
+7. Shared OOS launcher supervision.
+8. Retirement of the unowned Staircase transition exploration, with a separate recovery record.
+
+Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
+intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
+gates remain outstanding.
