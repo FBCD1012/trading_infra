@@ -668,6 +668,7 @@ mod tests {
     fn config(label: &str) -> Config {
         let (samples, markouts, pending) = paths(label);
         let mut config = Config::default();
+        config.settlement.lanes.ten_minute_pricing = SettlementLaneMode::Legacy;
         config.ten_minute_pricing.samples_path = samples.display().to_string();
         config.ten_minute_pricing.markouts_path = markouts.display().to_string();
         config.ten_minute_pricing.pending_path = pending.display().to_string();
@@ -1071,7 +1072,8 @@ mod tests {
 
     #[test]
     fn ten_minute_kernel_restart_does_not_duplicate_csv_row() {
-        let config = config("adapter-dedupe");
+        let mut config = config("adapter-dedupe");
+        config.settlement.lanes.ten_minute_pricing = SettlementLaneMode::Legacy;
         let markouts_path = PathBuf::from(&config.ten_minute_pricing.markouts_path);
         let mut collector = TenMinutePricingCollector::new(&config);
         collector.observe_context(context(1_000)).unwrap();
@@ -1093,16 +1095,10 @@ mod tests {
             acknowledged_at_ms: None,
         };
 
-        let mut first = TenMinutePricingSettlementAdapter::new(
-            markouts_path.clone(),
-            SettlementLaneMode::Kernel,
-        );
+        let mut first = TenMinutePricingSettlementAdapter::new(markouts_path.clone());
         let first_receipt = first.deliver(&stored).unwrap();
         drop(first);
-        let mut restarted = TenMinutePricingSettlementAdapter::new(
-            markouts_path.clone(),
-            SettlementLaneMode::Kernel,
-        );
+        let mut restarted = TenMinutePricingSettlementAdapter::new(markouts_path.clone());
         let second_receipt = restarted.deliver(&stored).unwrap();
 
         assert!(!first_receipt.already_present);

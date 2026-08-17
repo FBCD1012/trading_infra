@@ -34,6 +34,7 @@ fn agg_trade(ts_ms: i64, price: f64) -> crate::liquidity::service::contracts::Ag
 
 fn config(label: &str) -> Config {
     let mut config = isolated_test_config(label);
+    config.settlement.lanes.poly_two_leg = crate::config::SettlementLaneMode::Legacy;
     let root = std::env::temp_dir().join(format!(
         "poly-two-leg-samples-{}-{}",
         std::process::id(),
@@ -504,7 +505,10 @@ fn poly_two_leg_adapter_matches_legacy_rows_and_extrema() {
 
 #[test]
 fn poly_two_leg_duplicate_delivery_after_restart_is_idempotent() {
-    let config = config("adapter-dedupe");
+    let mut config = config("adapter-dedupe");
+    // Build a historical pending payload through the retained compatibility collector;
+    // the delivery adapter itself is kernel-only.
+    config.settlement.lanes.poly_two_leg = crate::config::SettlementLaneMode::Legacy;
     let recorder = RuntimeRecorder::new(&config);
     let mut collector = PolyTwoLegSampleCollector::new(&config);
     collector
@@ -535,12 +539,10 @@ fn poly_two_leg_duplicate_delivery_after_restart_is_idempotent() {
         acknowledged_at_ms: None,
     };
 
-    let mut first =
-        PolyTwoLegSettlementAdapter::new(&config, crate::config::SettlementLaneMode::Kernel);
+    let mut first = PolyTwoLegSettlementAdapter::new(&config);
     let first_receipt = first.deliver(&stored).unwrap();
     drop(first);
-    let mut restarted =
-        PolyTwoLegSettlementAdapter::new(&config, crate::config::SettlementLaneMode::Kernel);
+    let mut restarted = PolyTwoLegSettlementAdapter::new(&config);
     let second_receipt = restarted.deliver(&stored).unwrap();
 
     assert!(!first_receipt.already_present);

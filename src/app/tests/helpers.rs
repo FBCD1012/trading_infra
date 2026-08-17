@@ -74,6 +74,16 @@ pub(super) fn isolated_test_config(test_name: &str) -> Config {
     ));
     let output = |relative: &str| root.join(relative).to_string_lossy().into_owned();
     let mut config = Config::default();
+    // Most collector tests exercise compatibility with historical pending files and
+    // therefore intentionally use the legacy collector path. Runtime configuration
+    // validation remains kernel-only; kernel tests opt in explicitly per lane.
+    config.settlement.lanes.ten_minute_pricing = crate::config::SettlementLaneMode::Legacy;
+    config.settlement.lanes.poly_two_leg = crate::config::SettlementLaneMode::Legacy;
+    config.settlement.lanes.cross_market_probability = crate::config::SettlementLaneMode::Legacy;
+    config.settlement.lanes.alpha_context = crate::config::SettlementLaneMode::Legacy;
+    config.settlement.lanes.alpha_paper = crate::config::SettlementLaneMode::Legacy;
+    config.settlement.lanes.microstructure = crate::config::SettlementLaneMode::Legacy;
+    config.settlement.lanes.crowd_entry_forecast = crate::config::SettlementLaneMode::Legacy;
 
     config.governance.state_path = output("artifacts/governance/state.json");
     config.settlement.database_path = output("logs/settlement_control_v1.sqlite3");
@@ -427,75 +437,39 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         .unwrap(),
     );
     let mut adapter_registry = crate::settlement::AdapterRegistry::new();
-    let ten_minute_mode = config
-        .settlement
-        .mode(crate::config::SettlementLane::TenMinutePricing);
-    if ten_minute_mode != crate::config::SettlementLaneMode::Legacy {
-        adapter_registry
-            .register(Box::new(
-                super::super::ten_minute_pricing_settlement::TenMinutePricingSettlementAdapter::new(
-                    std::path::PathBuf::from(&config.ten_minute_pricing.markouts_path),
-                    ten_minute_mode,
-                ),
-            ))
-            .unwrap();
-    }
-    let poly_two_leg_mode = config
-        .settlement
-        .mode(crate::config::SettlementLane::PolyTwoLeg);
-    if poly_two_leg_mode != crate::config::SettlementLaneMode::Legacy {
-        adapter_registry
-            .register(Box::new(
-                super::super::poly_two_leg_settlement::PolyTwoLegSettlementAdapter::new(
-                    &config,
-                    poly_two_leg_mode,
-                ),
-            ))
-            .unwrap();
-    }
-    let alpha_context_mode = config
-        .settlement
-        .mode(crate::config::SettlementLane::AlphaContext);
-    if alpha_context_mode != crate::config::SettlementLaneMode::Legacy {
-        adapter_registry
-            .register(Box::new(
-                super::super::alpha_context_settlement::AlphaContextSettlementAdapter::new(
-                    std::path::PathBuf::from(&config.alert.alpha_context_markouts_csv_path),
-                    crate::storage::StorageRetention {
-                        max_file_bytes: config.storage.max_file_bytes,
-                        max_archives: config.storage.max_archives,
-                    },
-                    alpha_context_mode,
-                ),
-            ))
-            .unwrap();
-    }
-    let alpha_paper_mode = config
-        .settlement
-        .mode(crate::config::SettlementLane::AlphaPaper);
-    if alpha_paper_mode != crate::config::SettlementLaneMode::Legacy {
-        adapter_registry
-            .register(Box::new(
-                super::super::paper_settlement::AlphaPaperSettlementAdapter::new(
-                    &config,
-                    alpha_paper_mode,
-                ),
-            ))
-            .unwrap();
-    }
-    let microstructure_mode = config
-        .settlement
-        .mode(crate::config::SettlementLane::Microstructure);
-    if microstructure_mode != crate::config::SettlementLaneMode::Legacy {
-        adapter_registry
-            .register(Box::new(
-                super::super::microstructure_settlement::MicrostructureSettlementAdapter::new(
-                    &config,
-                    microstructure_mode,
-                ),
-            ))
-            .unwrap();
-    }
+    adapter_registry
+        .register(Box::new(
+            super::super::ten_minute_pricing_settlement::TenMinutePricingSettlementAdapter::new(
+                std::path::PathBuf::from(&config.ten_minute_pricing.markouts_path),
+            ),
+        ))
+        .unwrap();
+    adapter_registry
+        .register(Box::new(
+            super::super::poly_two_leg_settlement::PolyTwoLegSettlementAdapter::new(&config),
+        ))
+        .unwrap();
+    adapter_registry
+        .register(Box::new(
+            super::super::alpha_context_settlement::AlphaContextSettlementAdapter::new(
+                std::path::PathBuf::from(&config.alert.alpha_context_markouts_csv_path),
+                crate::storage::StorageRetention {
+                    max_file_bytes: config.storage.max_file_bytes,
+                    max_archives: config.storage.max_archives,
+                },
+            ),
+        ))
+        .unwrap();
+    adapter_registry
+        .register(Box::new(
+            super::super::paper_settlement::AlphaPaperSettlementAdapter::new(&config),
+        ))
+        .unwrap();
+    adapter_registry
+        .register(Box::new(
+            super::super::microstructure_settlement::MicrostructureSettlementAdapter::new(&config),
+        ))
+        .unwrap();
     let settlement_dispatcher = crate::settlement::SettlementDispatcher::new(
         crate::settlement::SqliteSettlementStore::open(
             &config.settlement.database_path,

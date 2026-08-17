@@ -106,3 +106,22 @@ fn root_package_exposes_dedicated_research_binary_without_changing_default_run()
     assert!(manifest.contains("default-run = \"trading_system\""));
     assert!(root.join("src/bin/trading_research.rs").is_file());
 }
+
+#[test]
+fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for relative in [
+        "src/app/ten_minute_pricing_settlement.rs",
+        "src/app/poly_two_leg_settlement.rs",
+        "src/app/cross_market_probability_settlement.rs",
+        "src/app/alpha_context_settlement.rs",
+        "src/app/paper_settlement.rs",
+        "src/app/microstructure_settlement.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("settlement adapter");
+        assert!(
+            !source.contains("SettlementLaneMode"),
+            "{relative} still branches on settlement ownership"
+        );
+    }
+}

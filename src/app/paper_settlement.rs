@@ -17,7 +17,7 @@ use super::{
     settlement_reconciliation::{CsvDeliveryIndex, load_csv_max_usize_pair},
 };
 use crate::{
-    config::{SettlementLane, SettlementLaneMode},
+    config::SettlementLane,
     event_contract::SETTLEMENT_PRICE_PROTOCOL,
     settlement::{
         DeliveryReceipt, SettlementAdapter, SettlementCompatibilityContract, SettlementEvidence,
@@ -188,14 +188,13 @@ pub(super) struct AlphaPaperSettlementAdapter {
     path: PathBuf,
     slo_dir: PathBuf,
     retention: crate::storage::StorageRetention,
-    mode: SettlementLaneMode,
     settled: usize,
     wins: usize,
     delivery_index: CsvDeliveryIndex,
 }
 
 impl AlphaPaperSettlementAdapter {
-    pub(super) fn new(config: &crate::config::Config, mode: SettlementLaneMode) -> Self {
+    pub(super) fn new(config: &crate::config::Config) -> Self {
         let (settled, wins) = load_alpha_paper_counters(config);
         Self {
             path: config.alert.alpha_paper_settlement_csv_path.clone().into(),
@@ -204,7 +203,6 @@ impl AlphaPaperSettlementAdapter {
                 max_file_bytes: config.storage.max_file_bytes,
                 max_archives: config.storage.max_archives,
             },
-            mode,
             settled,
             wins,
             delivery_index: CsvDeliveryIndex::default(),
@@ -254,16 +252,6 @@ impl SettlementAdapter for AlphaPaperSettlementAdapter {
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
         let result: AlphaPaperAdapterResult = serde_json::from_value(result.result_json.clone())
             .context("invalid alpha paper settlement result")?;
-        if self.mode == SettlementLaneMode::Shadow {
-            return Ok(DeliveryReceipt {
-                already_present: false,
-                notification: None,
-            });
-        }
-        ensure!(
-            self.mode == SettlementLaneMode::Kernel,
-            "alpha paper adapter cannot deliver official output in legacy mode"
-        );
         let signal_id = result.row.signal_id.clone();
         let already_present =
             self.delivery_index

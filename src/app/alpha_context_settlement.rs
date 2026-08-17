@@ -12,7 +12,7 @@ use super::{
     settlement_reconciliation::CsvDeliveryIndex,
 };
 use crate::{
-    config::{SettlementLane, SettlementLaneMode},
+    config::SettlementLane,
     event_contract::SETTLEMENT_PRICE_PROTOCOL,
     settlement::{
         DeliveryReceipt, SettlementAdapter, SettlementCompatibilityContract, SettlementEvidence,
@@ -100,20 +100,14 @@ pub(super) fn resolve_alpha_context_payload(
 pub(super) struct AlphaContextSettlementAdapter {
     markouts_path: PathBuf,
     retention: crate::storage::StorageRetention,
-    mode: SettlementLaneMode,
     delivery_index: CsvDeliveryIndex,
 }
 
 impl AlphaContextSettlementAdapter {
-    pub(super) fn new(
-        markouts_path: PathBuf,
-        retention: crate::storage::StorageRetention,
-        mode: SettlementLaneMode,
-    ) -> Self {
+    pub(super) fn new(markouts_path: PathBuf, retention: crate::storage::StorageRetention) -> Self {
         Self {
             markouts_path,
             retention,
-            mode,
             delivery_index: CsvDeliveryIndex::default(),
         }
     }
@@ -147,16 +141,6 @@ impl SettlementAdapter for AlphaContextSettlementAdapter {
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
         let result: AlphaContextAdapterResult = serde_json::from_value(result.result_json.clone())
             .context("invalid alpha context settlement result")?;
-        if self.mode == SettlementLaneMode::Shadow {
-            return Ok(DeliveryReceipt {
-                already_present: false,
-                notification: None,
-            });
-        }
-        ensure!(
-            self.mode == SettlementLaneMode::Kernel,
-            "alpha context adapter cannot deliver official output in legacy mode"
-        );
         let settlement_id = result
             .fields
             .get(1)

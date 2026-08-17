@@ -63,12 +63,13 @@ fn one_liquidity_snapshot_is_submitted_to_kernel_once() {
 }
 
 #[test]
-fn legacy_mode_never_registers_kernel_work_or_writes_official_csv() {
+fn kernel_runtime_observes_market_data_without_inventing_settlement_work() {
     let mut app = test_app_with_live_window(live_window_at(100.0));
+    app.config.settlement.lanes = Default::default();
     assert!(
         SettlementLane::ALL
             .into_iter()
-            .all(|lane| app.config.settlement.mode(lane) == SettlementLaneMode::Legacy)
+            .all(|lane| app.config.settlement.mode(lane) == SettlementLaneMode::Kernel)
     );
     let official_path = std::path::PathBuf::from(&app.config.ten_minute_pricing.markouts_path);
     let mut snapshot = high_confidence_liquidity_snapshot_with_entry_at(101.0);
@@ -76,7 +77,7 @@ fn legacy_mode_never_registers_kernel_work_or_writes_official_csv() {
 
     app.observe_liquidity_snapshot(&snapshot);
 
-    assert_eq!(app.settlement_kernel.observed_trade_batches(), 0);
+    assert_eq!(app.settlement_kernel.observed_trade_batches(), 1);
     assert!(
         app.settlement_kernel
             .store()
@@ -161,7 +162,8 @@ fn shadow_mismatch_records_field_level_diff() {
 
 #[test]
 fn startup_summary_exposes_settlement_modes_wal_health_and_trace_hint() {
-    let app = test_app_with_live_window(live_window_at(100.0));
+    let mut app = test_app_with_live_window(live_window_at(100.0));
+    app.config.settlement.lanes = Default::default();
 
     let summary = super::super::format_settlement_startup_summary(&app).unwrap();
 
@@ -170,7 +172,7 @@ fn startup_summary_exposes_settlement_modes_wal_health_and_trace_hint() {
     assert!(summary.contains("foreign_keys=true"));
     assert!(summary.contains("quick_check=deferred"));
     for lane in SettlementLane::ALL {
-        assert!(summary.contains(&format!("{}=legacy", lane.as_str())));
+        assert!(summary.contains(&format!("{}=kernel", lane.as_str())));
     }
     assert!(summary.contains("pending=0"));
     assert!(summary.contains("retry=0"));
@@ -183,7 +185,7 @@ fn startup_summary_exposes_settlement_modes_wal_health_and_trace_hint() {
     assert!(quiet.contains("pending 0"));
     assert!(quiet.contains("overdue 0"));
     assert!(quiet.contains("retry 0"));
-    assert!(quiet.contains("lanes LEGACY"));
+    assert!(quiet.contains("lanes KERNEL"));
     assert!(!quiet.contains("settlement_control_v1.sqlite3"));
     assert!(!quiet.contains("settlement-trace --id"));
 }

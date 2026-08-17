@@ -294,6 +294,9 @@ fn paper_kernel_late_result_is_invalid_and_does_not_increment_totals() {
 fn paper_kernel_delivery_is_shadow_safe_retryable_and_restart_idempotent() {
     let now = Utc::now();
     let mut app = test_app_with_live_window(live_window_at(64_000.0));
+    // Build the historical pending payload through the retained compatibility collector;
+    // delivery itself remains kernel-only.
+    app.config.settlement.lanes.alpha_paper = SettlementLaneMode::Legacy;
     app.live_window.price_last_update = now;
     app.live_window.liquidity_last_update = Some(now);
     let mut decision = b_grade_decision();
@@ -334,18 +337,14 @@ fn paper_kernel_delivery_is_shadow_safe_retryable_and_restart_idempotent() {
     config.alert.alpha_paper_settlement_csv_path = root.join("paper.csv").display().to_string();
     config.slo.artifacts_dir = root.join("slo").display().to_string();
 
-    let mut shadow = AlphaPaperSettlementAdapter::new(&config, SettlementLaneMode::Shadow);
-    assert!(shadow.deliver(&stored).unwrap().notification.is_none());
-    assert!(!std::path::Path::new(&config.alert.alpha_paper_settlement_csv_path).exists());
-
     let invalid_path = root.join("invalid-output");
     std::fs::create_dir_all(&invalid_path).unwrap();
     let mut invalid_config = config.clone();
     invalid_config.alert.alpha_paper_settlement_csv_path = invalid_path.display().to_string();
-    let mut failing = AlphaPaperSettlementAdapter::new(&invalid_config, SettlementLaneMode::Kernel);
+    let mut failing = AlphaPaperSettlementAdapter::new(&invalid_config);
     assert!(failing.deliver(&stored).is_err());
 
-    let mut first = AlphaPaperSettlementAdapter::new(&config, SettlementLaneMode::Kernel);
+    let mut first = AlphaPaperSettlementAdapter::new(&config);
     let first_receipt = first.deliver(&stored).unwrap();
     assert!(!first_receipt.already_present);
     assert_eq!(
@@ -366,7 +365,7 @@ fn paper_kernel_delivery_is_shadow_safe_retryable_and_restart_idempotent() {
             &resolved.row.settle_time,
         )
     );
-    let mut restarted = AlphaPaperSettlementAdapter::new(&config, SettlementLaneMode::Kernel);
+    let mut restarted = AlphaPaperSettlementAdapter::new(&config);
     assert!(restarted.deliver(&stored).unwrap().already_present);
     let mut second_sample = sample.clone();
     second_sample.signal_id = format!("{}:restart-next", sample.signal_id);

@@ -58,6 +58,7 @@ use cross_market_probability::CrossMarketProbabilityCollector;
 use liquidation_map::LiquidationZoneTracker;
 use microstructure_samples::MicrostructureSampleCollector;
 use paper::PendingAlphaPaperSettlement;
+#[cfg(test)]
 use paper::load_pending_alpha_paper_settlements;
 use poly_two_leg_samples::PolyTwoLegSampleCollector;
 use polymarket_context::PolymarketResearchContextCollector;

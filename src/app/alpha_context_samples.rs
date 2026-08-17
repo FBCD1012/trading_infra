@@ -994,7 +994,6 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("markouts.csv");
-        let shadow_path = root.join("shadow.csv");
         let invalid_path = root.join("invalid-output");
         std::fs::create_dir_all(&invalid_path).unwrap();
         let sample = pending(MarketDirection::Long, true);
@@ -1015,23 +1014,12 @@ mod tests {
             max_archives: 2,
         };
 
-        let mut shadow = AlphaContextSettlementAdapter::new(
-            shadow_path.clone(),
-            retention,
-            SettlementLaneMode::Shadow,
-        );
-        assert!(shadow.deliver(&stored).unwrap().notification.is_none());
-        assert!(!shadow_path.exists());
-
-        let mut failing =
-            AlphaContextSettlementAdapter::new(invalid_path, retention, SettlementLaneMode::Kernel);
+        let mut failing = AlphaContextSettlementAdapter::new(invalid_path, retention);
         assert!(failing.deliver(&stored).is_err());
 
-        let mut first =
-            AlphaContextSettlementAdapter::new(path.clone(), retention, SettlementLaneMode::Kernel);
+        let mut first = AlphaContextSettlementAdapter::new(path.clone(), retention);
         assert!(!first.deliver(&stored).unwrap().already_present);
-        let mut restarted =
-            AlphaContextSettlementAdapter::new(path.clone(), retention, SettlementLaneMode::Kernel);
+        let mut restarted = AlphaContextSettlementAdapter::new(path.clone(), retention);
         assert!(restarted.deliver(&stored).unwrap().already_present);
         assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2);
 

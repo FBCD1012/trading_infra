@@ -12,7 +12,7 @@ use super::{
     settlement_reconciliation::CsvDeliveryIndex,
 };
 use crate::{
-    config::{SettlementLane, SettlementLaneMode},
+    config::SettlementLane,
     event_contract::SETTLEMENT_PRICE_PROTOCOL,
     settlement::{
         DeliveryReceipt, SettlementAdapter, SettlementCompatibilityContract, SettlementEvidence,
@@ -126,12 +126,11 @@ pub(super) struct MicrostructureSettlementAdapter {
     markout_path: PathBuf,
     slo_dir: PathBuf,
     retention: crate::storage::StorageRetention,
-    mode: SettlementLaneMode,
     delivery_index: CsvDeliveryIndex,
 }
 
 impl MicrostructureSettlementAdapter {
-    pub(super) fn new(config: &crate::config::Config, mode: SettlementLaneMode) -> Self {
+    pub(super) fn new(config: &crate::config::Config) -> Self {
         Self {
             markout_path: config.alert.microstructure_markouts_csv_path.clone().into(),
             slo_dir: config.slo.artifacts_dir.clone().into(),
@@ -139,7 +138,6 @@ impl MicrostructureSettlementAdapter {
                 max_file_bytes: config.storage.max_file_bytes,
                 max_archives: config.storage.max_archives,
             },
-            mode,
             delivery_index: CsvDeliveryIndex::default(),
         }
     }
@@ -172,16 +170,6 @@ impl SettlementAdapter for MicrostructureSettlementAdapter {
         let result: MicrostructureAdapterResult =
             serde_json::from_value(result.result_json.clone())
                 .context("invalid microstructure settlement result")?;
-        if self.mode == SettlementLaneMode::Shadow {
-            return Ok(DeliveryReceipt {
-                already_present: false,
-                notification: None,
-            });
-        }
-        ensure!(
-            self.mode == SettlementLaneMode::Kernel,
-            "microstructure adapter cannot deliver official output in legacy mode"
-        );
         let key = format!("{}|{}", result.observation_id, result.horizon_sec);
         let already_present = self.delivery_index.contains(
             &self.markout_path,

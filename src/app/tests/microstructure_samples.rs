@@ -227,7 +227,6 @@ fn kernel_microstructure_horizons_restart_and_ack_independently_with_exact_rows(
             .register(Box::new(
                 super::super::microstructure_settlement::MicrostructureSettlementAdapter::new(
                     &config,
-                    crate::config::SettlementLaneMode::Kernel,
                 ),
             ))
             .unwrap();
@@ -293,10 +292,7 @@ fn late_kernel_microstructure_horizon_is_acked_without_markout_row() {
     let mut registry = crate::settlement::AdapterRegistry::new();
     registry
         .register(Box::new(
-            super::super::microstructure_settlement::MicrostructureSettlementAdapter::new(
-                &config,
-                crate::config::SettlementLaneMode::Kernel,
-            ),
+            super::super::microstructure_settlement::MicrostructureSettlementAdapter::new(&config),
         ))
         .unwrap();
     let mut dispatcher = crate::settlement::SettlementDispatcher::new(

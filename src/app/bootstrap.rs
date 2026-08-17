@@ -117,15 +117,7 @@ impl App {
         let ten_minute_m0_probability =
             super::M0ProbabilityRuntime::new(&config.ten_minute_m0_probability);
         let poly_two_leg_samples = super::PolyTwoLegSampleCollector::new(&config);
-        let alpha_paper_mode = config
-            .settlement
-            .mode(crate::config::SettlementLane::AlphaPaper);
-        let pending_alpha_paper_settlements =
-            if alpha_paper_mode == crate::config::SettlementLaneMode::Kernel {
-                Vec::new()
-            } else {
-                super::load_pending_alpha_paper_settlements(&config)
-            };
+        let pending_alpha_paper_settlements = Vec::new();
         let runtime_recorder =
             super::RuntimeRecorder::new_async(&config, sample_storage_maintenance.clone());
         let (alpha_paper_settled, alpha_paper_wins) =
@@ -135,75 +127,34 @@ impl App {
             config.settlement.busy_timeout_ms,
         )?);
         let mut adapter_registry = AdapterRegistry::new();
-        let ten_minute_mode = config
-            .settlement
-            .mode(crate::config::SettlementLane::TenMinutePricing);
-        if ten_minute_mode != crate::config::SettlementLaneMode::Legacy {
-            adapter_registry.register(Box::new(
-                super::ten_minute_pricing_settlement::TenMinutePricingSettlementAdapter::new(
-                    std::path::PathBuf::from(&config.ten_minute_pricing.markouts_path),
-                    ten_minute_mode,
-                ),
-            ))?;
-        }
-        let poly_two_leg_mode = config
-            .settlement
-            .mode(crate::config::SettlementLane::PolyTwoLeg);
-        if poly_two_leg_mode != crate::config::SettlementLaneMode::Legacy {
-            adapter_registry.register(Box::new(
-                super::poly_two_leg_settlement::PolyTwoLegSettlementAdapter::new(
-                    &config,
-                    poly_two_leg_mode,
-                ),
-            ))?;
-        }
-        let cross_market_mode = config
-            .settlement
-            .mode(crate::config::SettlementLane::CrossMarketProbability);
-        if cross_market_mode != crate::config::SettlementLaneMode::Legacy {
-            adapter_registry.register(Box::new(
-                super::cross_market_probability_settlement::CrossMarketProbabilitySettlementAdapter::new(
-                    std::path::PathBuf::from(
-                        &config.cross_market_probability.signals_csv_path,
-                    ),
-                    cross_market_mode,
-                ),
-            ))?;
-        }
-        let alpha_context_mode = config
-            .settlement
-            .mode(crate::config::SettlementLane::AlphaContext);
-        if alpha_context_mode != crate::config::SettlementLaneMode::Legacy {
-            adapter_registry.register(Box::new(
-                super::alpha_context_settlement::AlphaContextSettlementAdapter::new(
-                    std::path::PathBuf::from(&config.alert.alpha_context_markouts_csv_path),
-                    crate::storage::StorageRetention {
-                        max_file_bytes: config.storage.max_file_bytes,
-                        max_archives: config.storage.max_archives,
-                    },
-                    alpha_context_mode,
-                ),
-            ))?;
-        }
-        if alpha_paper_mode != crate::config::SettlementLaneMode::Legacy {
-            adapter_registry.register(Box::new(
-                super::paper_settlement::AlphaPaperSettlementAdapter::new(
-                    &config,
-                    alpha_paper_mode,
-                ),
-            ))?;
-        }
-        let microstructure_mode = config
-            .settlement
-            .mode(crate::config::SettlementLane::Microstructure);
-        if microstructure_mode != crate::config::SettlementLaneMode::Legacy {
-            adapter_registry.register(Box::new(
-                super::microstructure_settlement::MicrostructureSettlementAdapter::new(
-                    &config,
-                    microstructure_mode,
-                ),
-            ))?;
-        }
+        adapter_registry.register(Box::new(
+            super::ten_minute_pricing_settlement::TenMinutePricingSettlementAdapter::new(
+                std::path::PathBuf::from(&config.ten_minute_pricing.markouts_path),
+            ),
+        ))?;
+        adapter_registry.register(Box::new(
+            super::poly_two_leg_settlement::PolyTwoLegSettlementAdapter::new(&config),
+        ))?;
+        adapter_registry.register(Box::new(
+            super::cross_market_probability_settlement::CrossMarketProbabilitySettlementAdapter::new(
+                std::path::PathBuf::from(&config.cross_market_probability.signals_csv_path),
+            ),
+        ))?;
+        adapter_registry.register(Box::new(
+            super::alpha_context_settlement::AlphaContextSettlementAdapter::new(
+                std::path::PathBuf::from(&config.alert.alpha_context_markouts_csv_path),
+                crate::storage::StorageRetention {
+                    max_file_bytes: config.storage.max_file_bytes,
+                    max_archives: config.storage.max_archives,
+                },
+            ),
+        ))?;
+        adapter_registry.register(Box::new(
+            super::paper_settlement::AlphaPaperSettlementAdapter::new(&config),
+        ))?;
+        adapter_registry.register(Box::new(
+            super::microstructure_settlement::MicrostructureSettlementAdapter::new(&config),
+        ))?;
         let settlement_dispatcher = SettlementDispatcher::new(
             SqliteSettlementStore::open(
                 &config.settlement.database_path,

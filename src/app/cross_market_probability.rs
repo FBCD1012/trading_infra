@@ -1680,20 +1680,9 @@ mod tests {
             acknowledged_at_ms: None,
         };
 
-        let shadow_path = path.with_extension("shadow.csv");
-        let mut shadow = CrossMarketProbabilitySettlementAdapter::new(
-            shadow_path.clone(),
-            SettlementLaneMode::Shadow,
-        );
-        let shadow_receipt = shadow.deliver(&stored).unwrap();
-        assert!(shadow_receipt.notification.is_none());
-        assert!(!shadow_path.exists());
-
-        let mut first =
-            CrossMarketProbabilitySettlementAdapter::new(path.clone(), SettlementLaneMode::Kernel);
+        let mut first = CrossMarketProbabilitySettlementAdapter::new(path.clone());
         let first_receipt = first.deliver(&stored).unwrap();
-        let mut restarted =
-            CrossMarketProbabilitySettlementAdapter::new(path.clone(), SettlementLaneMode::Kernel);
+        let mut restarted = CrossMarketProbabilitySettlementAdapter::new(path.clone());
         let second_receipt = restarted.deliver(&stored).unwrap();
 
         assert!(!first_receipt.already_present);

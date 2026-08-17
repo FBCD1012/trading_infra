@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     alpha::{ConsensusCalibrationObservation, SettledProbabilityObservation},
-    config::{SettlementLane, SettlementLaneMode},
+    config::SettlementLane,
     event_contract::SETTLEMENT_PRICE_PROTOCOL,
     settlement::{
         DeliveryReceipt, SettlementAdapter, SettlementCompatibilityContract, SettlementEvidence,
@@ -155,15 +155,13 @@ pub(super) fn resolve_cross_market_payload(
 
 pub(super) struct CrossMarketProbabilitySettlementAdapter {
     signals_path: PathBuf,
-    mode: SettlementLaneMode,
     delivery_index: CsvDeliveryIndex,
 }
 
 impl CrossMarketProbabilitySettlementAdapter {
-    pub(super) fn new(signals_path: PathBuf, mode: SettlementLaneMode) -> Self {
+    pub(super) fn new(signals_path: PathBuf) -> Self {
         Self {
             signals_path,
-            mode,
             delivery_index: CsvDeliveryIndex::default(),
         }
     }
@@ -198,16 +196,6 @@ impl SettlementAdapter for CrossMarketProbabilitySettlementAdapter {
         let result: CrossMarketProbabilityAdapterResult =
             serde_json::from_value(result.result_json.clone())
                 .context("invalid cross-market settlement result")?;
-        if self.mode == SettlementLaneMode::Shadow {
-            return Ok(DeliveryReceipt {
-                already_present: false,
-                notification: None,
-            });
-        }
-        ensure!(
-            self.mode == SettlementLaneMode::Kernel,
-            "cross-market adapter cannot deliver official output in legacy mode"
-        );
         let event_cluster_id = result
             .fields
             .get(2)

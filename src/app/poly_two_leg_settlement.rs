@@ -11,7 +11,7 @@ use super::{
     settlement_reconciliation::CsvDeliveryIndex,
 };
 use crate::{
-    config::{Config, SettlementLane, SettlementLaneMode},
+    config::{Config, SettlementLane},
     event_contract::SETTLEMENT_PRICE_PROTOCOL,
     settlement::{
         DeliveryReceipt, SettlementAdapter, SettlementCompatibilityContract, SettlementEvidence,
@@ -98,16 +98,14 @@ pub(super) fn resolve_poly_two_leg_payload(
 
 pub(super) struct PolyTwoLegSettlementAdapter {
     markouts_path: std::path::PathBuf,
-    mode: SettlementLaneMode,
     recorder: RuntimeRecorder,
     delivery_index: CsvDeliveryIndex,
 }
 
 impl PolyTwoLegSettlementAdapter {
-    pub(super) fn new(config: &Config, mode: SettlementLaneMode) -> Self {
+    pub(super) fn new(config: &Config) -> Self {
         Self {
             markouts_path: config.poly_two_leg_research.markouts_path.clone().into(),
-            mode,
             recorder: RuntimeRecorder::new(config),
             delivery_index: CsvDeliveryIndex::default(),
         }
@@ -142,16 +140,6 @@ impl SettlementAdapter for PolyTwoLegSettlementAdapter {
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
         let result: PolyTwoLegAdapterResult = serde_json::from_value(result.result_json.clone())
             .context("invalid two-leg settlement result")?;
-        if self.mode == SettlementLaneMode::Shadow {
-            return Ok(DeliveryReceipt {
-                already_present: false,
-                notification: None,
-            });
-        }
-        ensure!(
-            self.mode == SettlementLaneMode::Kernel,
-            "two-leg adapter cannot deliver official output in legacy mode"
-        );
         let external_id = result
             .fields
             .get(1)

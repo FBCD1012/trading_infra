@@ -12,7 +12,7 @@ use super::{
     },
 };
 use crate::{
-    config::{SettlementLane, SettlementLaneMode},
+    config::SettlementLane,
     event_contract::{EventContractPayoff, EventOutcome},
     settlement::{
         DeliveryReceipt, SettlementAdapter, SettlementCompatibilityContract, SettlementEvidence,
@@ -113,15 +113,13 @@ pub(super) fn resolve_ten_minute_payload(
 
 pub(super) struct TenMinutePricingSettlementAdapter {
     markouts_path: PathBuf,
-    mode: SettlementLaneMode,
     delivery_index: CsvDeliveryIndex,
 }
 
 impl TenMinutePricingSettlementAdapter {
-    pub(super) fn new(markouts_path: PathBuf, mode: SettlementLaneMode) -> Self {
+    pub(super) fn new(markouts_path: PathBuf) -> Self {
         Self {
             markouts_path,
-            mode,
             delivery_index: CsvDeliveryIndex::default(),
         }
     }
@@ -156,16 +154,6 @@ impl SettlementAdapter for TenMinutePricingSettlementAdapter {
         let result: TenMinutePricingAdapterResult =
             serde_json::from_value(result.result_json.clone())
                 .context("invalid ten-minute settlement result")?;
-        if self.mode == SettlementLaneMode::Shadow {
-            return Ok(DeliveryReceipt {
-                already_present: false,
-                notification: None,
-            });
-        }
-        ensure!(
-            self.mode == SettlementLaneMode::Kernel,
-            "ten-minute adapter cannot deliver official output in legacy mode"
-        );
         let external_id = result
             .fields
             .get(3)
