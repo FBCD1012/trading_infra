@@ -67,11 +67,11 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
 
 - Plan baseline: approximately 120,476 non-test source lines.
 - Release target: at most approximately 90,350 non-test source lines.
-- Physical Rust lines currently present under `src/` and `crates/`: 151,233 using the current
+- Physical Rust lines currently present under `src/` and `crates/`: 151,342 using the current
   non-comment counting pass. This deliberately
   includes in-file test modules and is not directly comparable to the plan's non-test measure.
 - Physical Rust lines in standalone `tests/`: 35,292 using the same current counting pass.
-- The current branch diff against the recovery commit contains 2,334 inserted and 4,128 deleted
+- The current branch diff against the recovery commit contains 2,459 inserted and 4,137 deleted
   lines across 99 files. This is a progress signal only; it is not the final non-test line gate.
 
 A final report must use one stable non-test counting script against both the recovery tag and the
@@ -106,3 +106,16 @@ release commit. The target is not considered met from raw Git deletion counts.
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
 gates remain outstanding.
+
+## Release verification checkpoint
+
+- `cargo fmt --all --check`: passed.
+- `cargo check --workspace --quiet`: passed without warnings after collector isolation.
+- `cargo test --workspace --all-targets --quiet`: passed; the main crate reported 832 unit tests
+  passing, and all integration/script groups passed.
+- `cargo build --workspace --release`: passed.
+- Release binaries are both approximately 27 MiB. Current hashes are:
+  - `trading_system`: `9fd30fcd42a7362c4f83b71613b9c97e61bbac9c4ea46d81faaeeb92e292c4c4`
+  - `trading_research`: `b4fd34d1915a450d36d15338826468be908a731c5cdcadb2425355a1bca1de02`
+- Runtime/research CLI help, architecture boundaries, research forwarding and 76 startup-script
+  tests passed. No service or data process was started by this checkpoint.
