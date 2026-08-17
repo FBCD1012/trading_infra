@@ -203,6 +203,7 @@ pub(super) struct AlphaPaperOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg(test)]
 pub(super) struct AlphaPaperSettlement {
     pub compatibility: crate::settlement::SettlementCompatibilityContract,
 }
@@ -705,30 +706,7 @@ impl App {
         .map(|_| ())
     }
 
-    pub(super) fn observe_alpha_paper_agg_trades(
-        &mut self,
-        trades: &[crate::liquidity::service::contracts::AggTradeSnapshot],
-    ) -> anyhow::Result<Vec<AlphaPaperSettlement>> {
-        let mut ordered = trades
-            .iter()
-            .filter(|trade| trade.price.is_finite() && trade.price > 0.0)
-            .collect::<Vec<_>>();
-        ordered.sort_by(|left, right| {
-            left.ts
-                .cmp(&right.ts)
-                .then_with(|| left.aggregate_trade_id.cmp(&right.aggregate_trade_id))
-        });
-        let mut settlements = Vec::new();
-        for trade in ordered {
-            settlements.extend(self.settle_alpha_paper_at(
-                trade.ts.timestamp_millis(),
-                trade.price,
-                "AggTradeLast",
-            )?);
-        }
-        Ok(settlements)
-    }
-
+    #[cfg(test)]
     fn settle_alpha_paper_at(
         &mut self,
         now_ts: i64,
