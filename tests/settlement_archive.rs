@@ -158,6 +158,11 @@ fn archive_leaves_legacy_and_shadow_lane_files_in_place() {
         SettlementLane::AlphaPaper,
         SettlementLaneMode::Shadow,
     );
+    set_mode(
+        &mut config,
+        SettlementLane::Microstructure,
+        SettlementLaneMode::Legacy,
+    );
     write_pending(&known[0]);
     write_pending(&known[4]);
     write_pending(&known[5]);

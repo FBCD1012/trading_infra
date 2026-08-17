@@ -220,6 +220,12 @@ impl Config {
             "settlement timeouts and retry limits must be valid positive values"
         );
         ensure!(
+            SettlementLane::ALL
+                .into_iter()
+                .all(|lane| self.settlement.mode(lane) == SettlementLaneMode::Kernel),
+            "settlement.lanes only accepts kernel ownership"
+        );
+        ensure!(
             self.liquidity.max_signal_latency_ms > 0
                 && self.liquidity.max_orderbook_age_ms > 0
                 && self.liquidity.depth_ws_idle_timeout_ms > 0

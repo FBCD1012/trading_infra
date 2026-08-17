@@ -33,6 +33,22 @@ fn default_config_passes_semantic_validation() {
 }
 
 #[test]
+fn settlement_configuration_is_kernel_only() {
+    let defaults = Config::default();
+    for lane in SettlementLane::ALL {
+        assert_eq!(defaults.settlement.mode(lane), SettlementLaneMode::Kernel);
+    }
+
+    for unsupported in [SettlementLaneMode::Legacy, SettlementLaneMode::Shadow] {
+        let mut config = Config::default();
+        config.settlement.lanes.ten_minute_pricing = unsupported;
+        let error = config.validate().expect_err("non-kernel lane must fail");
+        assert!(error.to_string().contains("settlement.lanes"));
+        assert!(error.to_string().contains("kernel"));
+    }
+}
+
+#[test]
 fn sample_config_routes_binance_through_local_proxy() {
     let config = Config::load("config.yaml").expect("config.yaml should load");
     assert_eq!(

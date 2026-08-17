@@ -4,7 +4,7 @@ use trading_system::{
 };
 
 #[test]
-fn settlement_defaults_are_compatibility_safe() {
+fn settlement_defaults_are_kernel_owned() {
     let config = Config::default();
 
     assert_eq!(
@@ -14,8 +14,8 @@ fn settlement_defaults_are_compatibility_safe() {
     for lane in SettlementLane::ALL {
         assert_eq!(
             config.settlement.mode(lane),
-            SettlementLaneMode::Legacy,
-            "{lane:?} must remain on the legacy writer until shadow comparison passes"
+            SettlementLaneMode::Kernel,
+            "{lane:?} must be owned by the settlement kernel"
         );
     }
 }
