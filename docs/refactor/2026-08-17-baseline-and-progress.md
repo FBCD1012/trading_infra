@@ -130,6 +130,9 @@ release commit. The target is not considered met from raw Git deletion counts.
 22. Narrowed the one-release `trading-research` compatibility crate to only `trading-core` and
     `trading-infra`; duplicate direct metric, JSON, and hashing dependencies were removed and
     the architecture test now guards that boundary.
+23. Replaced duplicate M0 dataset and Lead5m SHA-256 helpers with the shared OOS identity kernel;
+    serialization bytes and artifact hashes remain unchanged, while the two research paths no
+    longer carry private hashing implementations.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

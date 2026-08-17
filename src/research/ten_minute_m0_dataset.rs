@@ -17,6 +17,7 @@ use crate::features::ten_minute_m0_probability::{
     M0FeatureValue, M0InternalFeature, build_m0_internal_input,
 };
 use crate::liquidity::depth_compact_archive::{DEPTH_COMPACT_SCHEMA_V1, DepthCompactSecondV1};
+use crate::research::oos_kernel::sha256_hex;
 
 const TEN_MINUTE_MS: i64 = 600_000;
 const ONE_MINUTE_MS: i64 = 60_000;
@@ -809,10 +810,6 @@ fn directories_match(left: &Path, right: &Path) -> anyhow::Result<bool> {
         }
     }
     Ok(true)
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn valid_dataset_id(value: &str) -> bool {

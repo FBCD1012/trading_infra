@@ -8,7 +8,6 @@ use std::{
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{
     alpha::{
@@ -18,6 +17,7 @@ use crate::{
     event_contract::SETTLEMENT_PRICE_PROTOCOL,
     features::ten_minute_m0_probability::{M0Lead5mInput, build_m0_internal_input},
     research::{
+        oos_kernel::{sha256_hex, sha256_prefixed},
         poly_two_leg_report::{PolyTwoLegReportRow, load_poly_two_leg_markouts},
         ten_minute_m0_dataset::{M0CoreRowV1, load_verified_m0_dataset},
         ten_minute_m0_probability::{
@@ -920,7 +920,7 @@ fn lead5m_training_protocol_hash(
         ),
         &config.quality,
     ))?;
-    Ok(format!("sha256:{:x}", Sha256::digest(identity)))
+    Ok(sha256_prefixed(&identity))
 }
 
 fn reconcile_candidate(
@@ -1235,10 +1235,6 @@ fn pretty_json_bytes<T: Serialize>(value: &T) -> anyhow::Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');
     Ok(bytes)
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn valid_dataset_id(value: &str) -> bool {
