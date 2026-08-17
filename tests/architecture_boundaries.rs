@@ -59,3 +59,16 @@ fn workspace_has_a_network_free_trading_core_crate() {
         );
     }
 }
+
+#[test]
+fn workspace_has_trading_infra_built_on_core_without_runtime_or_research() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace = fs::read_to_string(root.join("Cargo.toml")).expect("workspace manifest");
+    assert!(workspace.contains("crates/trading-infra"));
+
+    let manifest =
+        fs::read_to_string(root.join("crates/trading-infra/Cargo.toml")).expect("infra manifest");
+    assert!(manifest.contains("trading-core"));
+    assert!(!manifest.contains("trading-runtime"));
+    assert!(!manifest.contains("trading-research"));
+}
