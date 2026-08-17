@@ -84,6 +84,9 @@ pub(super) fn initialize(connection: &mut Connection) -> anyhow::Result<()> {
                 error TEXT
             );
 
+            CREATE INDEX settlement_delivery_attempts_settlement_id
+            ON settlement_delivery_attempts(settlement_id, attempt_id);
+
             CREATE TABLE settlement_trace_events (
                 sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                 settlement_id TEXT NOT NULL
@@ -98,6 +101,9 @@ pub(super) fn initialize(connection: &mut Connection) -> anyhow::Result<()> {
 
             CREATE INDEX settlement_trace_by_trace_id
             ON settlement_trace_events(trace_id, sequence);
+
+            CREATE INDEX settlement_trace_events_settlement_id
+            ON settlement_trace_events(settlement_id, sequence);
 
             CREATE TABLE settlement_shadow_comparisons (
                 comparison_id INTEGER PRIMARY KEY AUTOINCREMENT,

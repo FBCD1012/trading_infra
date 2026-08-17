@@ -169,12 +169,14 @@ impl SqliteSettlementStore {
              WHERE type = 'index'
                AND name IN (
                    'settlement_results_acknowledged_at',
-                   'settlement_shadow_compared_at'
+                   'settlement_shadow_compared_at',
+                   'settlement_delivery_attempts_settlement_id',
+                   'settlement_trace_events_settlement_id'
                )",
             [],
             |row| row.get(0),
         )?;
-        if retention_index_count != 2 {
+        if retention_index_count != 4 {
             return Ok(SettlementCleanupStats {
                 skipped_missing_indexes: true,
                 ..SettlementCleanupStats::default()

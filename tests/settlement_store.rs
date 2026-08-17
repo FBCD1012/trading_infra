@@ -362,6 +362,31 @@ fn maintenance_query_plan_uses_retention_indexes() {
         !result_plan.contains("TEMP B-TREE"),
         "result cleanup must preserve retention-index order: {result_plan}"
     );
+    for (table, expected_index) in [
+        (
+            "settlement_delivery_attempts",
+            "settlement_delivery_attempts_settlement_id",
+        ),
+        (
+            "settlement_trace_events",
+            "settlement_trace_events_settlement_id",
+        ),
+    ] {
+        let plan = connection
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN SELECT 1 FROM {table} WHERE settlement_id = ?1"
+            ))
+            .unwrap()
+            .query_map(["alpha_paper:test"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join(" | ");
+        assert!(
+            plan.contains(expected_index),
+            "foreign-key cascade would scan {table}: {plan}"
+        );
+    }
 
     let shadow_plan = connection
         .prepare(
@@ -428,6 +453,12 @@ fn offline_maintenance_prepares_retention_indexes() {
     connection
         .execute("DROP INDEX settlement_shadow_compared_at", [])
         .unwrap();
+    connection
+        .execute("DROP INDEX settlement_delivery_attempts_settlement_id", [])
+        .unwrap();
+    connection
+        .execute("DROP INDEX settlement_trace_events_settlement_id", [])
+        .unwrap();
     drop(connection);
 
     let mut maintenance = SettlementMaintenance::open(&path, 5_000).unwrap();
@@ -438,6 +469,8 @@ fn offline_maintenance_prepares_retention_indexes() {
         vec![
             "settlement_results_acknowledged_at".to_string(),
             "settlement_shadow_compared_at".to_string(),
+            "settlement_delivery_attempts_settlement_id".to_string(),
+            "settlement_trace_events_settlement_id".to_string(),
         ]
     );
 

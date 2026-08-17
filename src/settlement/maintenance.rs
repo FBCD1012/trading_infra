@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, ensure};
 use rusqlite::{Connection, OpenFlags};
 
-const RETENTION_INDEXES: [(&str, &str); 2] = [
+const RETENTION_INDEXES: [(&str, &str); 4] = [
     (
         "settlement_results_acknowledged_at",
         "CREATE INDEX settlement_results_acknowledged_at
@@ -17,6 +17,16 @@ const RETENTION_INDEXES: [(&str, &str); 2] = [
         "settlement_shadow_compared_at",
         "CREATE INDEX settlement_shadow_compared_at
          ON settlement_shadow_comparisons(compared_at_ms, comparison_id)",
+    ),
+    (
+        "settlement_delivery_attempts_settlement_id",
+        "CREATE INDEX settlement_delivery_attempts_settlement_id
+         ON settlement_delivery_attempts(settlement_id, attempt_id)",
+    ),
+    (
+        "settlement_trace_events_settlement_id",
+        "CREATE INDEX settlement_trace_events_settlement_id
+         ON settlement_trace_events(settlement_id, sequence)",
     ),
 ];
 
