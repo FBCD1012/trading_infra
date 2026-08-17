@@ -8,6 +8,7 @@ mod dual_head_training;
 mod metrics;
 mod model;
 mod phase_structure;
+mod post_pair_dataset;
 mod recovery;
 mod recovery_artifact;
 mod recovery_training;
@@ -60,6 +61,11 @@ pub use phase_structure::{
     M4_PHASE_STRUCTURE_REPORT_FILE, M4PhaseStructure, M4PhaseStructureComparison,
     M4PhaseStructureDevelopmentReport, M4PhaseStructureResult, M4PhaseStructureSummary,
     compare_m4_phase_structures, load_m4_phase_structure_report, persist_m4_phase_structure_report,
+};
+pub use post_pair_dataset::{
+    M4_POST_PAIR_DATASET_SCHEMA_VERSION, M4PostPairDataset, M4PostPairDatasetConfig,
+    M4PostPairDatasetManifest, M4PostPairDatasetRow, M4PostPairSource, build_m4_post_pair_dataset,
+    validate_m4_post_pair_dataset,
 };
 pub use recovery::{
     M4_RECOVERY_LEDGER_SCHEMA_VERSION, M4FrozenProbabilityRecovery, M4RecoveredFeatures,
