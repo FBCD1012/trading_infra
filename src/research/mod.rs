@@ -10,6 +10,7 @@ pub mod microstructure;
 pub mod microstructure_asof_reversal;
 pub mod microstructure_edge;
 pub mod microstructure_freeze;
+pub mod oos_kernel;
 pub mod poly_markov;
 pub mod poly_two_leg_report;
 pub mod probability_metrics;

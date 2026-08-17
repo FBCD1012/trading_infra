@@ -7,10 +7,12 @@ use std::{
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
-use crate::research::ten_minute_m2::{
-    M2_LIVE_SCHEMA_VERSION, M2Candidate, M2LiveOutcome, M2Phase, load_m2_live_state,
+use crate::research::{
+    oos_kernel::{ExclusiveUpdateLock, serialized_sha256_prefixed, sha256_prefixed},
+    ten_minute_m2::{
+        M2_LIVE_SCHEMA_VERSION, M2Candidate, M2LiveOutcome, M2Phase, load_m2_live_state,
+    },
 };
 
 use super::{
@@ -147,7 +149,7 @@ pub fn initialize_m4_future_oos_at(
         source_identity_sha256: live_state.identity_sha256,
         frozen_model_path,
         model_artifact_sha256: model.artifact_sha256.clone(),
-        model_source_sha256: sha256(&model_bytes),
+        model_source_sha256: sha256_prefixed(&model_bytes),
         model_training_cutoff_ms: model.training_cutoff_ms,
         actionable: false,
     };
@@ -225,7 +227,10 @@ pub fn update_m4_future_oos_at(
     now_ms: i64,
 ) -> anyhow::Result<M4FutureOosUpdateResult> {
     ensure!(now_ms > 0, "M4 future OOS update time is invalid");
-    let _lock = UpdateLock::acquire(&output_dir.join(M4_FUTURE_LOCK_FILE))?;
+    let _lock = ExclusiveUpdateLock::acquire(
+        &output_dir.join(M4_FUTURE_LOCK_FILE),
+        "M4 future OOS update is already running",
+    )?;
     let identity = load_m4_future_identity(output_dir)?;
     let mut state = load_m4_future_state(output_dir)?;
     ensure!(
@@ -239,7 +244,7 @@ pub fn update_m4_future_oos_at(
     );
     let model_bytes = fs::read(output_dir.join(&identity.frozen_model_path))?;
     ensure!(
-        sha256(&model_bytes) == identity.model_source_sha256,
+        sha256_prefixed(&model_bytes) == identity.model_source_sha256,
         "M4 future OOS frozen model bytes changed"
     );
     let model: M4DualHeadProbabilityModel = serde_json::from_slice(&model_bytes)?;
@@ -539,34 +544,6 @@ fn event_key(event: &M4FutureOosEvent) -> (String, M2Phase, i64, i64) {
     )
 }
 
-struct UpdateLock {
-    path: PathBuf,
-}
-
-impl UpdateLock {
-    fn acquire(path: &Path) -> anyhow::Result<Self> {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .with_context(|| {
-                format!(
-                    "M4 future OOS update is already running: {}",
-                    path.display()
-                )
-            })?;
-        Ok(Self {
-            path: path.to_path_buf(),
-        })
-    }
-}
-
-impl Drop for UpdateLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
 pub fn load_m4_future_report(output_dir: &Path) -> anyhow::Result<M4FutureOosReport> {
     let report: M4FutureOosReport = load_json(&output_dir.join(M4_FUTURE_REPORT_FILE))?;
     ensure!(
@@ -595,13 +572,7 @@ fn validate_identity(identity: &M4FutureOosIdentity) -> anyhow::Result<()> {
 fn identity_hash(identity: &M4FutureOosIdentity) -> anyhow::Result<String> {
     let mut canonical = identity.clone();
     canonical.identity_sha256.clear();
-    Ok(sha256(&serde_json::to_vec(&canonical)?))
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    format!("sha256:{:x}", hasher.finalize())
+    serialized_sha256_prefixed(&canonical)
 }
 
 fn load_json<T: for<'de> Deserialize<'de>>(path: &Path) -> anyhow::Result<T> {

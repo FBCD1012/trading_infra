@@ -8,7 +8,8 @@ use std::{
 use anyhow::{Context, ensure};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+
+use crate::research::oos_kernel::sha256_hex;
 
 use super::dataset::{csv_field, csv_indexes, load_snapshots, parse_timestamp_ms, split_csv_line};
 use super::{
@@ -1326,7 +1327,7 @@ fn identity_hash(identity: &PathRiskRuntimeIdentity) -> anyhow::Result<String> {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    sha256_hex(bytes)
 }
 
 fn load_json<T: for<'de> Deserialize<'de>>(path: &Path) -> anyhow::Result<T> {

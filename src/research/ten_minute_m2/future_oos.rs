@@ -8,7 +8,8 @@ use std::{
 use anyhow::{Context, ensure};
 use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+
+use crate::research::oos_kernel::{ExclusiveUpdateLock, serialized_sha256_prefixed};
 
 use super::{
     FrozenM2ProbabilityModel, M2_DATASET_SCHEMA_VERSION, M2Candidate, M2Dataset, M2DatasetConfig,
@@ -429,7 +430,10 @@ pub fn update_m2_future_oos_with_dataset(
     output_dir: &Path,
     dataset: &M2Dataset,
 ) -> anyhow::Result<M2FutureUpdateResult> {
-    let _lock = UpdateLock::acquire(&output_dir.join(M2_FUTURE_LOCK_FILE))?;
+    let _lock = ExclusiveUpdateLock::acquire(
+        &output_dir.join(M2_FUTURE_LOCK_FILE),
+        "M2 future OOS update is already running",
+    )?;
     let mut state = load_m2_future_state(output_dir)?;
     ensure!(
         dataset.manifest.schema_version == state.identity.dataset_schema_version,
@@ -941,34 +945,6 @@ fn persist_state_and_report(
     )
 }
 
-struct UpdateLock {
-    path: PathBuf,
-}
-
-impl UpdateLock {
-    fn acquire(path: &Path) -> anyhow::Result<Self> {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .with_context(|| {
-                format!(
-                    "M2 future OOS update is already running: {}",
-                    path.display()
-                )
-            })?;
-        Ok(Self {
-            path: path.to_path_buf(),
-        })
-    }
-}
-
-impl Drop for UpdateLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
 fn validate_identity(identity: &M2FutureIdentity) -> anyhow::Result<()> {
     ensure!(
         identity.schema_version == M2_FUTURE_SCHEMA_VERSION,
@@ -992,8 +968,7 @@ fn validate_identity(identity: &M2FutureIdentity) -> anyhow::Result<()> {
 fn identity_hash(identity: &M2FutureIdentity) -> anyhow::Result<String> {
     let mut unsigned = identity.clone();
     unsigned.identity_sha256.clear();
-    let bytes = serde_json::to_vec(&unsigned)?;
-    Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
+    serialized_sha256_prefixed(&unsigned)
 }
 
 fn session(timestamp_ms: i64) -> anyhow::Result<&'static str> {
