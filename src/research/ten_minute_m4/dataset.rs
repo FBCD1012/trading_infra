@@ -6,8 +6,8 @@ use std::{
 use anyhow::{Context, ensure};
 use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
+use crate::research::oos_kernel::sha256_prefixed;
 use crate::research::ten_minute_m2::{M2_DATASET_SCHEMA_VERSION, M2DatasetRow, M2Phase};
 
 pub const M4_DATASET_SCHEMA_VERSION: &str = "ten-minute-m4-dataset.v1";
@@ -297,5 +297,5 @@ pub(super) fn dataset_hash(dataset: &M4Dataset) -> anyhow::Result<String> {
     let mut unsigned = dataset.clone();
     unsigned.dataset_sha256.clear();
     let bytes = serde_json::to_vec(&unsigned)?;
-    Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
+    Ok(sha256_prefixed(&bytes))
 }

@@ -133,6 +133,10 @@ release commit. The target is not considered met from raw Git deletion counts.
 23. Replaced duplicate M0 dataset and Lead5m SHA-256 helpers with the shared OOS identity kernel;
     serialization bytes and artifact hashes remain unchanged, while the two research paths no
     longer carry private hashing implementations.
+24. Reused the same shared hash primitive for fixed-window M4 dataset/model/training artifacts
+    and Path Risk structural sweeps. These changes are byte-equivalent compatibility rewrites:
+    no schema, seed, or model identity value changes, and no duplicate `sha2` implementation
+    remains in those paths.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

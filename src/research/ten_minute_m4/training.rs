@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::{
     M4Dataset, M4DatasetRow, M4FitConfig, M4ProbabilityDiagnostics, M4ProbabilityModel,
     M4ScoredRow, fit_m4_model, m4_probability_diagnostics, predict_m4_probability,
     validate_m4_dataset,
 };
+use crate::research::oos_kernel::sha256_prefixed;
 
 const FROZEN_L2_GRID: [f64; 6] = [0.001, 0.003, 0.01, 0.03, 0.1, 0.3];
 
@@ -299,5 +299,5 @@ fn development_identity(rows: &[M4DatasetRow]) -> anyhow::Result<String> {
         scope: "development_only",
         rows,
     })?;
-    Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
+    Ok(sha256_prefixed(&bytes))
 }

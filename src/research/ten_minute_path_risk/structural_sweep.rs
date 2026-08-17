@@ -6,7 +6,6 @@ use std::{
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::{
     FrozenPathRiskModel, PATH_RISK_FEATURE_NAMES, PATH_RISK_MODEL_SCHEMA_VERSION,
@@ -14,6 +13,7 @@ use super::{
     PathRiskPhase, PathRiskPhaseModel, PathRiskTrainingConfig, predict_path_distribution,
     training::{evaluate_path_risk_phase_for_research, fit_path_risk_phase_for_research},
 };
+use crate::research::oos_kernel::sha256_prefixed;
 
 const STABLE_FEATURE_NAMES: [&str; 8] = [
     "price_change_10s_bps",
@@ -832,7 +832,7 @@ fn write_new_structural_json<T: Serialize>(path: &Path, value: &T) -> anyhow::Re
 
 fn content_identity(value: &impl Serialize) -> anyhow::Result<String> {
     let bytes = serde_json::to_vec(value)?;
-    Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
+    Ok(sha256_prefixed(&bytes))
 }
 
 pub fn transform_path_risk_features(

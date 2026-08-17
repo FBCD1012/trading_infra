@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::{M4_FEATURE_NAMES, M4DatasetRow};
+use crate::research::oos_kernel::sha256_prefixed;
 
 pub const M4_MODEL_SCHEMA_VERSION: &str = "ten-minute-m4-probability-model.v1";
 const M4_MODEL_VERSION: &str = "m4-phase-aware-logistic.v1";
@@ -381,7 +381,7 @@ fn model_hash(model: &M4ProbabilityModel) -> anyhow::Result<String> {
     let mut unsigned = model.clone();
     unsigned.artifact_sha256.clear();
     let bytes = serde_json::to_vec(&unsigned)?;
-    Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
+    Ok(sha256_prefixed(&bytes))
 }
 
 fn dot(left: &[f64; PARAMETER_COUNT], right: &[f64; PARAMETER_COUNT]) -> f64 {
