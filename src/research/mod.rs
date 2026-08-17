@@ -4,7 +4,6 @@ pub mod cross_market_fusion_state;
 pub mod cross_market_fusion_training;
 pub mod cross_market_probability;
 pub mod crowd_entry_joint_path;
-pub mod microstructure;
 pub mod microstructure_asof_reversal;
 pub mod microstructure_edge;
 pub mod microstructure_freeze;

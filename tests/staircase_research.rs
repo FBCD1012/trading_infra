@@ -1,12 +1,15 @@
 use chrono::{TimeZone, Timelike, Utc};
+#[path = "support/microstructure.rs"]
+mod microstructure_support;
+
+use microstructure_support::{
+    DirectionalMicrostructureFactors, HistoricalMicrostructureCache, directional_factors,
+};
 use trading_system::{
     alpha::{AlphaRegistry, AlphaRuleId},
     backtest::{BacktestCacheKey, BacktestSeriesCache},
     config::Config,
     features::engine::{build_staircase_snapshot, build_supertrend_snapshot},
-    research::microstructure::{
-        DirectionalMicrostructureFactors, HistoricalMicrostructureCache, directional_factors,
-    },
     types::{Candle, FeatureSnapshot, MarketDirection, StaircasePhase, StaircaseSnapshot},
 };
 

@@ -123,6 +123,10 @@ release commit. The target is not considered met from raw Git deletion counts.
     `trading-research` crate keeps a compatibility re-export for one release, and the research
     implementation files were removed rather than duplicated. Fixed input/output behavior is
     covered by the existing shared metric, OOS, and architecture tests.
+21. Removed the production `research::microstructure` module after proving it had no runtime,
+    configuration, launcher, or artifact-reader references. Its full implementation now lives
+    under `tests/support/` for the two ignored historical research suites, so no test assertion
+    or fixture behavior was deleted.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

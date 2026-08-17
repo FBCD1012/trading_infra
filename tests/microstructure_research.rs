@@ -1,6 +1,9 @@
 use std::{fs, path::PathBuf};
 
-use trading_system::research::microstructure::{
+#[path = "support/microstructure.rs"]
+mod microstructure_support;
+
+use microstructure_support::{
     HistoricalMicrostructureCache, HistoricalMicrostructureMinute, MicrostructureSourceCoverage,
     directional_factors,
 };
