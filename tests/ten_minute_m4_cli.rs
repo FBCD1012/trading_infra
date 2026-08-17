@@ -1,7 +1,7 @@
 use std::process::Command;
 
 #[test]
-fn help_keeps_fixed_window_and_retires_post_pair() {
+fn help_keeps_only_fixed_window_m4_commands() {
     let output = Command::new(env!("CARGO_BIN_EXE_trading_system"))
         .args(["ten-minute-m4", "--help"])
         .output()

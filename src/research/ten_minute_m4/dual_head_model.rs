@@ -323,7 +323,7 @@ fn validate_head(head: &M4DualHeadLinearModel, feature_count: usize) -> anyhow::
     Ok(())
 }
 
-pub(super) fn fit_logistic(
+fn fit_logistic(
     design: &[Vec<f64>],
     outcomes: &[f64],
     weights: &[f64],

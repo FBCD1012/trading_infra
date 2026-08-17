@@ -8,10 +8,6 @@ mod dual_head_training;
 mod metrics;
 mod model;
 mod phase_structure;
-mod post_pair_dataset;
-mod post_pair_model;
-mod post_pair_shadow;
-mod post_pair_training;
 mod recovery;
 mod recovery_artifact;
 mod recovery_training;
@@ -64,35 +60,6 @@ pub use phase_structure::{
     M4_PHASE_STRUCTURE_REPORT_FILE, M4PhaseStructure, M4PhaseStructureComparison,
     M4PhaseStructureDevelopmentReport, M4PhaseStructureResult, M4PhaseStructureSummary,
     compare_m4_phase_structures, load_m4_phase_structure_report, persist_m4_phase_structure_report,
-};
-pub use post_pair_dataset::{
-    M4_POST_PAIR_DATASET_SCHEMA_VERSION, M4PostPairDataset, M4PostPairDatasetConfig,
-    M4PostPairDatasetManifest, M4PostPairDatasetRow, M4PostPairSource, build_m4_post_pair_dataset,
-    validate_m4_post_pair_dataset,
-};
-pub use post_pair_model::{
-    M4_POST_PAIR_MODEL_SCHEMA_VERSION, M4PostPairInferenceInput, M4PostPairModelSpec,
-    M4PostPairProbabilityModel, M4PostPairProbabilityPrediction, fit_m4_post_pair_model,
-    post_pair_features, predict_m4_post_pair_probability, validate_m4_post_pair_model,
-};
-pub use post_pair_shadow::{
-    M4_POST_PAIR_SHADOW_EVENTS_FILE, M4_POST_PAIR_SHADOW_IDENTITY_FILE,
-    M4_POST_PAIR_SHADOW_REPORT_FILE, M4_POST_PAIR_SHADOW_SCHEMA_VERSION,
-    M4_POST_PAIR_SHADOW_STATE_FILE, M4PostPairShadowActivation, M4PostPairShadowAnchor,
-    M4PostPairShadowArtifactIdentity, M4PostPairShadowEvent, M4PostPairShadowIdentity,
-    M4PostPairShadowLifecycle, M4PostPairShadowReport, M4PostPairShadowSettlement,
-    M4PostPairShadowSnapshot, M4PostPairShadowState, M4PostPairShadowUpdateResult,
-    initialize_m4_post_pair_shadow, initialize_m4_post_pair_shadow_event,
-    load_m4_post_pair_shadow_identity, load_m4_post_pair_shadow_report,
-    load_m4_post_pair_shadow_state, update_m4_post_pair_shadow, update_m4_post_pair_shadow_at,
-    update_m4_post_pair_shadow_event,
-};
-pub use post_pair_training::{
-    M4_POST_PAIR_CANDIDATE_FILE, M4_POST_PAIR_DATASET_FILE, M4_POST_PAIR_RESEARCH_MODEL_FILE,
-    M4_POST_PAIR_TRAINING_REPORT_FILE, M4PostPairBaselineMetrics, M4PostPairDevelopmentCandidate,
-    M4PostPairTrainingConfig, M4PostPairTrainingOutput, M4PostPairTrainingReport,
-    M4PostPairWalkForwardFold, load_m4_post_pair_research_model, load_m4_post_pair_training_report,
-    m4_post_pair_output_paths, persist_m4_post_pair_training_outputs, train_m4_post_pair,
 };
 pub use recovery::{
     M4_RECOVERY_LEDGER_SCHEMA_VERSION, M4FrozenProbabilityRecovery, M4RecoveredFeatures,
