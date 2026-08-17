@@ -12,16 +12,19 @@ use sha2::{Digest, Sha256};
 
 use super::{
     FrozenM2ProbabilityModel, M2_DATASET_SCHEMA_VERSION, M2Candidate, M2Dataset, M2DatasetConfig,
-    M2DatasetRow, M2ProbabilityMetrics, build_m2_dataset, load_m2_model, m2_probability_metrics,
-    persist_m2_model_atomic, predict_m2_probability, validate_m2_model,
+    M2DatasetRow, M2Phase, M2ProbabilityMetrics, build_m2_dataset, load_m2_model,
+    m2_probability_metrics, persist_m2_model_atomic, predict_m2_probability, validate_m2_model,
 };
 
 pub const M2_FUTURE_SCHEMA_VERSION: &str = "ten-minute-m2-future-oos.v2";
 pub const M2_FUTURE_STATE_FILE: &str = "m2_future_oos_state_v2.json";
 pub const M2_FUTURE_REPORT_FILE: &str = "m2_future_oos_report_v2.json";
 pub const M2_FUTURE_EVENTS_FILE: &str = "m2_future_oos_events_v2.csv";
+pub const M2_FUTURE_FEATURE_LEDGER_FILE: &str = "m2_future_feature_ledger_v3.csv";
 const M2_FUTURE_LOCK_FILE: &str = "m2_future_oos_state_v2.lock";
 const EVENT_HEADER: &str = "candidate,model_version,event_cluster_id,observation_time_ms,target_settlement_ms,up_probability,actual_up,session,volatility_regime,actionable";
+const FEATURE_LEDGER_SCHEMA_VERSION: &str = "ten-minute-m2-feature-ledger.v3";
+const FEATURE_LEDGER_HEADER: &str = "schema_version,event_cluster_id,phase,observation_time_ms,scheduled_phase_time_ms,target_settlement_ms,strike_price,current_price,distance_to_strike_bps,remaining_volatility_bps,remaining_secs,z_remaining,price_change_60s_bps,actual_up,snapshot_age_ms,source_model_versions,actionable";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M2FutureRequirements {
@@ -370,6 +373,7 @@ pub fn initialize_m2_future_oos(
         .with_context(|| format!("failed to create {}", events_path.display()))?;
     writeln!(events, "{EVENT_HEADER}")?;
     events.sync_all()?;
+    create_feature_ledger(&output_dir.join(M2_FUTURE_FEATURE_LEDGER_FILE))?;
     let state = M2FutureState {
         schema_version: M2_FUTURE_SCHEMA_VERSION.to_string(),
         identity: identity.clone(),
@@ -446,6 +450,13 @@ pub fn update_m2_future_oos_with_dataset(
         .map(M2FutureEvent::dedup_key)
         .collect::<BTreeSet<_>>();
     let new_events = score_m2_future_rows(&state.identity, &models, &dataset.rows, &existing_keys)?;
+    let feature_event_ids = state
+        .events
+        .iter()
+        .chain(&new_events)
+        .map(|event| event.event_cluster_id.as_str())
+        .collect::<BTreeSet<_>>();
+    sync_feature_ledger(output_dir, dataset, &state.identity, &feature_event_ids)?;
     append_events(output_dir, &new_events)?;
     let added_events = new_events.len();
     state.events.extend(new_events);
@@ -519,6 +530,154 @@ fn append_events(output_dir: &Path, events: &[M2FutureEvent]) -> anyhow::Result<
     writer.flush()?;
     writer.get_ref().sync_all()?;
     Ok(())
+}
+
+fn create_feature_ledger(path: &Path) -> anyhow::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("failed to create {}", path.display()))?;
+    writeln!(file, "{FEATURE_LEDGER_HEADER}")?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn sync_feature_ledger(
+    output_dir: &Path,
+    dataset: &M2Dataset,
+    identity: &M2FutureIdentity,
+    event_ids: &BTreeSet<&str>,
+) -> anyhow::Result<()> {
+    let path = output_dir.join(M2_FUTURE_FEATURE_LEDGER_FILE);
+    prepare_feature_ledger(&path)?;
+    let existing = load_feature_keys(&path)?;
+    let mut rows = dataset
+        .rows
+        .iter()
+        .filter(|row| {
+            event_ids.contains(row.event_cluster_id.as_str())
+                && row.observation_time_ms > identity.frozen_cutoff_ms
+                && row.target_settlement_ms > identity.frozen_cutoff_ms
+                && !existing.contains(&feature_key(row))
+        })
+        .collect::<Vec<_>>();
+    rows.sort_by(|left, right| {
+        left.target_settlement_ms
+            .cmp(&right.target_settlement_ms)
+            .then_with(|| left.event_cluster_id.cmp(&right.event_cluster_id))
+            .then_with(|| left.phase.cmp(&right.phase))
+    });
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let file = OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("failed to append {}", path.display()))?;
+    let mut writer = BufWriter::new(file);
+    for row in rows {
+        let scheduled_phase_time_ms =
+            row.target_settlement_ms - i64::from(row.remaining_secs) * 1_000;
+        let snapshot_age_ms = scheduled_phase_time_ms - row.observation_time_ms;
+        ensure!(
+            snapshot_age_ms >= 0,
+            "M2 feature snapshot is after its phase boundary"
+        );
+        let phase = match row.phase {
+            M2Phase::M2 => "m2",
+            M2Phase::M3 => "m3",
+        };
+        let model_versions = identity
+            .models
+            .iter()
+            .filter(|model| model.candidate.phase() == row.phase)
+            .map(|model| model.model_version.as_str())
+            .collect::<Vec<_>>()
+            .join("|");
+        writeln!(
+            writer,
+            "{FEATURE_LEDGER_SCHEMA_VERSION},{},{phase},{},{},{},{},{},{},{},{},{},{},{},{},{},false",
+            crate::storage::csv::escape_field(&row.event_cluster_id),
+            row.observation_time_ms,
+            scheduled_phase_time_ms,
+            row.target_settlement_ms,
+            row.strike_price,
+            row.current_price,
+            row.distance_to_strike_bps,
+            row.m0_remaining_volatility_bps,
+            row.remaining_secs,
+            row.z_remaining,
+            row.price_change_60s_bps
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            row.actual_up,
+            snapshot_age_ms,
+            crate::storage::csv::escape_field(&model_versions),
+        )?;
+    }
+    writer.flush()?;
+    writer.get_ref().sync_all()?;
+    Ok(())
+}
+
+fn prepare_feature_ledger(path: &Path) -> anyhow::Result<()> {
+    if !path.exists() {
+        return create_feature_ledger(path);
+    }
+    let first_line = fs::read_to_string(path)?
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    if first_line == FEATURE_LEDGER_HEADER {
+        return Ok(());
+    }
+    let timestamp = Utc::now().timestamp_millis();
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("M2 feature ledger file name is invalid")?;
+    let mut suffix = 0_u32;
+    let legacy = loop {
+        let candidate = path.with_file_name(format!("{file_name}.legacy.{timestamp}.{suffix}"));
+        if !candidate.exists() {
+            break candidate;
+        }
+        suffix += 1;
+    };
+    fs::rename(path, &legacy).with_context(|| {
+        format!(
+            "failed to rotate incompatible M2 feature ledger {} to {}",
+            path.display(),
+            legacy.display()
+        )
+    })?;
+    create_feature_ledger(path)
+}
+
+fn load_feature_keys(path: &Path) -> anyhow::Result<BTreeSet<String>> {
+    let content = fs::read_to_string(path)?;
+    let mut lines = content.lines();
+    ensure!(
+        lines.next() == Some(FEATURE_LEDGER_HEADER),
+        "M2 feature ledger header mismatch"
+    );
+    let mut keys = BTreeSet::new();
+    for line in lines.filter(|line| !line.trim().is_empty()) {
+        let fields = crate::storage::csv::parse_line(line);
+        ensure!(fields.len() == 17, "invalid M2 feature ledger row width");
+        keys.insert(format!("{}:{}", fields[1], fields[2]));
+    }
+    Ok(keys)
+}
+
+fn feature_key(row: &M2DatasetRow) -> String {
+    let phase = match row.phase {
+        M2Phase::M2 => "m2",
+        M2Phase::M3 => "m3",
+    };
+    format!("{}:{phase}", row.event_cluster_id)
 }
 
 pub fn build_m2_future_report(state: &M2FutureState) -> anyhow::Result<M2FutureReport> {

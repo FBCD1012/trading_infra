@@ -6,10 +6,11 @@ use std::{
 };
 
 use trading_system::research::ten_minute_m2::{
-    M2Candidate, M2Dataset, M2DatasetConfig, M2DatasetManifest, M2DatasetRow, M2FutureConfig,
-    M2FutureEvent, M2FutureGateEvidence, M2Phase, M2SourceProvenance, build_m2_future_identity,
-    build_m2_future_report, freeze_m2_model, initialize_m2_future_oos, load_m2_future_state,
-    m2_future_release_blockers, score_m2_future_rows, update_m2_future_oos_with_dataset,
+    M2_FUTURE_FEATURE_LEDGER_FILE, M2Candidate, M2Dataset, M2DatasetConfig, M2DatasetManifest,
+    M2DatasetRow, M2FutureConfig, M2FutureEvent, M2FutureGateEvidence, M2Phase, M2SourceProvenance,
+    build_m2_future_identity, build_m2_future_report, freeze_m2_model, initialize_m2_future_oos,
+    load_m2_future_state, m2_future_release_blockers, score_m2_future_rows,
+    update_m2_future_oos_with_dataset,
 };
 
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
@@ -121,6 +122,51 @@ fn persisted_future_state_survives_restart_without_duplicate_events() {
     assert_eq!(events.lines().count(), 4);
     assert!(initialize_m2_future_oos(&root, &identity, &models).is_err());
     fs::remove_dir_all(root).expect("remove fixture");
+}
+
+#[test]
+fn feature_ledger_appends_complete_rows_idempotently_and_rotates_incompatible_schema() {
+    let root = temp_root();
+    let models = frozen_models();
+    let identity = build_m2_future_identity(
+        PathBuf::from("markouts.csv"),
+        PathBuf::from("microstructure.csv"),
+        &models,
+        &M2FutureConfig::default(),
+    )
+    .unwrap();
+    initialize_m2_future_oos(&root, &identity, &models).unwrap();
+    let feature_path = root.join(M2_FUTURE_FEATURE_LEDGER_FILE);
+    fs::write(&feature_path, "old,incompatible,header\nlegacy,row\n").unwrap();
+    let dataset = dataset(vec![
+        row("future-event", 500_001, 980_001, M2Phase::M2, 1.25),
+        row("future-event", 500_002, 980_001, M2Phase::M3, 1.50),
+    ]);
+
+    update_m2_future_oos_with_dataset(&root, &dataset).unwrap();
+    let first = fs::read_to_string(&feature_path).unwrap();
+    assert_eq!(first.lines().count(), 3);
+    assert!(
+        first
+            .lines()
+            .next()
+            .unwrap()
+            .starts_with("schema_version,event_cluster_id,phase")
+    );
+    assert!(first.contains("ten-minute-m2-feature-ledger.v3,future-event,m2"));
+    assert!(first.contains(",1.25,1.25,true,"));
+    assert!(first.contains(",1.5,1.5,true,"));
+    assert!(fs::read_dir(&root).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("m2_future_feature_ledger_v3.csv.legacy.")
+    }));
+
+    update_m2_future_oos_with_dataset(&root, &dataset).unwrap();
+    assert_eq!(fs::read_to_string(&feature_path).unwrap(), first);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
