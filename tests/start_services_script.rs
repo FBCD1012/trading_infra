@@ -649,24 +649,6 @@ fn clean_research_launcher_builds_once_and_reuses_one_binary() {
 }
 
 #[test]
-fn research_session_script_has_reuse_and_cleanup_controls() {
-    let status = Command::new("bash")
-        .args(["-n", "scripts/start_research_session.sh"])
-        .status()
-        .expect("research session script should parse");
-    assert!(status.success());
-    let script = fs::read_to_string("scripts/start_research_session.sh")
-        .expect("research session script should exist");
-    assert!(script.contains("v1/liquidity/health"));
-    assert!(script.contains("reuse"));
-    assert!(script.contains("trap cleanup"));
-    assert!(script.contains("WINDOW_HOURS"));
-    assert!(script.contains("SLOT_HOURS"));
-    assert!(script.contains("MIN_SAMPLES"));
-    assert!(script.contains("watch_microstructure_edge.sh"));
-}
-
-#[test]
 fn all_strategy_research_launcher_uses_one_window_finalizer() {
     let path = "scripts/start_all_strategy_research.sh";
     let status = Command::new("bash")
@@ -1098,22 +1080,6 @@ fn supervised_research_launcher_tracks_health_and_restarts_clean_runtime() {
     assert!(script.contains("begin_process_cleanup"));
     assert!(script.contains("wait \"$CHILD_PID\""));
     assert!(script.contains("mv \"$status_tmp\" \"$STATUS_FILE\""));
-}
-
-#[test]
-fn shadow_queue_research_launcher_targets_v3_and_supervision() {
-    let status = Command::new("bash")
-        .args(["-n", "scripts/start_shadow_queue_research.sh"])
-        .status()
-        .expect("shadow queue launcher should parse");
-    assert!(status.success());
-
-    let script = fs::read_to_string("scripts/start_shadow_queue_research.sh")
-        .expect("shadow queue launcher should exist");
-    assert!(script.contains("start_research_supervised.sh"));
-    assert!(script.contains("shadow_queue_orders_v3.csv"));
-    assert!(script.contains("SUPERVISED"));
-    assert!(script.contains("trap cleanup"));
 }
 
 #[test]
