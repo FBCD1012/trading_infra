@@ -1,6 +1,5 @@
 use std::{
-    collections::{HashSet, VecDeque},
-    fs,
+    collections::HashSet,
     path::{Path, PathBuf},
 };
 
@@ -14,9 +13,16 @@ use crate::{
         TenMinutePricingContextV1, TenMinutePricingEstimateV1, estimate_pricing_probability,
         load_frozen_fair_model,
     },
-    config::{Config, SettlementLaneMode},
+    config::Config,
+};
+
+#[cfg(test)]
+use crate::{
+    config::SettlementLaneMode,
     event_contract::{EventContractPayoff, EventOutcome},
 };
+#[cfg(test)]
+use std::{collections::VecDeque, fs};
 
 const SAMPLE_HEADER: &str = "schema_version,feature_version,protocol_hash,sample_id,event_cluster_id,sample_time,window_start_time,target_settlement_time,horizon_secs,remaining_secs,strike_price,current_price,distance_to_strike_bps,remaining_volatility_bps,z_to_strike,model_version,raw_structural_up_probability,raw_structural_down_probability,fair_up_probability,fair_down_probability,up_probability,down_probability,up_expectancy_r,down_expectancy_r,pricing_ready,calibrated,shadow_actionable,blockers,base_features_json,order_book_features_json,cross_market_features_json";
 pub(super) const MARKOUT_HEADER: &str = "schema_version,feature_version,protocol_hash,settlement_id,sample_id,event_cluster_id,sample_time,target_markout_time,actual_markout_time,settlement_price_source,lag_ms,timely,horizon_secs,entry_price,strike_price,settlement_price,up_win,outcome,up_result_r,raw_return_bps,mfe_bps,mae_bps,model_version,raw_structural_up_probability,raw_structural_down_probability,fair_up_probability,fair_down_probability,up_probability,down_probability,up_expectancy_r,down_expectancy_r,pricing_ready,calibrated,shadow_actionable,context_json";
@@ -40,6 +46,7 @@ pub(super) struct PendingTenMinutePricing {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg(test)]
 pub(super) struct TenMinutePricingSettlement {
     pub sample_id: String,
     pub timely: bool,
@@ -52,27 +59,35 @@ pub(super) struct TenMinutePricingCollector {
     enabled: bool,
     sample_minutes: Vec<u32>,
     samples_path: PathBuf,
+    #[cfg(test)]
     markouts_path: PathBuf,
+    #[cfg(test)]
     pending_path: PathBuf,
     fair_model_path: PathBuf,
     feature_version: String,
     expected_protocol_hash: String,
     max_markout_lag_ms: i64,
     sample_capture_max_delay_ms: i64,
+    #[cfg(test)]
     pending: VecDeque<PendingTenMinutePricing>,
     captured_sample_ids: HashSet<String>,
+    #[cfg(test)]
     mode: SettlementLaneMode,
 }
 
 impl TenMinutePricingCollector {
     pub(super) fn new(config: &Config) -> Self {
         let settings = &config.ten_minute_pricing;
+        #[cfg(test)]
         let pending_path = PathBuf::from(&settings.pending_path);
+        #[cfg(test)]
         let markouts_path = PathBuf::from(&settings.markouts_path);
         let samples_path = PathBuf::from(&settings.samples_path);
+        #[cfg(test)]
         let mode = config
             .settlement
             .mode(crate::config::SettlementLane::TenMinutePricing);
+        #[cfg(test)]
         let mut pending = if mode == SettlementLaneMode::Kernel {
             VecDeque::new()
         } else {
@@ -84,6 +99,7 @@ impl TenMinutePricingCollector {
                 VecDeque::new()
             })
         };
+        #[cfg(test)]
         if mode != SettlementLaneMode::Kernel {
             reconcile_settled_pending(&mut pending, &markouts_path, &pending_path);
         }
@@ -100,7 +116,9 @@ impl TenMinutePricingCollector {
             enabled: settings.enabled,
             sample_minutes: settings.sample_minutes.clone(),
             samples_path,
+            #[cfg(test)]
             markouts_path,
+            #[cfg(test)]
             pending_path,
             fair_model_path: PathBuf::from(&config.ten_minute_candidate_mining.fair_model_path),
             feature_version: config.ten_minute_candidate_mining.feature_version.clone(),
@@ -113,8 +131,10 @@ impl TenMinutePricingCollector {
                 ),
             max_markout_lag_ms: settings.max_markout_lag_ms.max(0),
             sample_capture_max_delay_ms: settings.sample_capture_max_delay_ms.max(0),
+            #[cfg(test)]
             pending,
             captured_sample_ids,
+            #[cfg(test)]
             mode,
         }
     }
@@ -163,16 +183,24 @@ impl TenMinutePricingCollector {
         }
 
         let sample_id = stable_sample_id(base.window_start_ms, context.generated_at_ms);
-        if self.captured_sample_ids.contains(&sample_id)
-            || self
-                .pending
-                .iter()
-                .any(|pending| pending.sample_id == sample_id)
-        {
+        let already_pending = {
+            #[cfg(test)]
+            {
+                self.pending
+                    .iter()
+                    .any(|pending| pending.sample_id == sample_id)
+            }
+            #[cfg(not(test))]
+            {
+                false
+            }
+        };
+        if self.captured_sample_ids.contains(&sample_id) || already_pending {
             return Ok(None);
         }
         let event_cluster_id = event_cluster_id(base.window_start_ms);
         let strike_price = base.strike_price.expect("validated strike price");
+        #[cfg(test)]
         if let Some(existing) = self
             .pending
             .iter()
@@ -229,6 +257,7 @@ impl TenMinutePricingCollector {
             context,
             estimate,
         };
+        #[cfg(test)]
         if self.mode != SettlementLaneMode::Legacy {
             let kernel = kernel.context("ten-minute kernel is required outside legacy mode")?;
             let draft = super::ten_minute_pricing_settlement::task_draft(
@@ -237,7 +266,18 @@ impl TenMinutePricingCollector {
             )?;
             kernel.register(&draft, pending.sample_time_ms)?;
         }
+        #[cfg(not(test))]
+        {
+            let kernel = kernel.context("ten-minute kernel is required")?;
+            let draft = super::ten_minute_pricing_settlement::task_draft(
+                &pending,
+                self.max_markout_lag_ms,
+            )?;
+            kernel.register(&draft, pending.sample_time_ms)?;
+        }
+        #[cfg(test)]
         let uses_legacy_queue = self.mode != SettlementLaneMode::Kernel;
+        #[cfg(test)]
         if uses_legacy_queue {
             self.pending.push_back(pending.clone());
             if let Err(error) = persist_pending(&self.pending_path, &self.pending) {
@@ -254,9 +294,11 @@ impl TenMinutePricingCollector {
             &pending.context,
             &pending.estimate,
         ) {
+            #[cfg(test)]
             if uses_legacy_queue {
                 self.pending.pop_back();
             }
+            #[cfg(test)]
             if uses_legacy_queue
                 && let Err(rollback_error) = persist_pending(&self.pending_path, &self.pending)
             {
@@ -282,13 +324,22 @@ impl TenMinutePricingCollector {
             return false;
         }
         let sample_id = stable_sample_id(window_start_ms, as_of_ms);
-        !self.captured_sample_ids.contains(&sample_id)
-            && !self
-                .pending
-                .iter()
-                .any(|pending| pending.sample_id == sample_id)
+        let already_pending = {
+            #[cfg(test)]
+            {
+                self.pending
+                    .iter()
+                    .any(|pending| pending.sample_id == sample_id)
+            }
+            #[cfg(not(test))]
+            {
+                false
+            }
+        };
+        !self.captured_sample_ids.contains(&sample_id) && !already_pending
     }
 
+    #[cfg(test)]
     pub(super) fn observe_agg_trades(
         &mut self,
         trades: &[crate::liquidity::service::contracts::AggTradeSnapshot],
@@ -309,6 +360,7 @@ impl TenMinutePricingCollector {
         Ok(settlements)
     }
 
+    #[cfg(test)]
     pub(super) fn observe_price(
         &mut self,
         now_ms: i64,
@@ -414,6 +466,7 @@ pub(super) fn settlement_id(pending: &PendingTenMinutePricing) -> String {
     format!("{}-{}", pending.sample_id, pending.target_settlement_ms)
 }
 
+#[cfg(test)]
 fn reconcile_settled_pending(
     pending: &mut VecDeque<PendingTenMinutePricing>,
     markouts_path: &Path,
@@ -499,6 +552,7 @@ fn append_sample(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn append_markout(
     path: &Path,
     pending: &PendingTenMinutePricing,
@@ -614,6 +668,7 @@ fn timestamp(timestamp_ms: i64) -> String {
         .unwrap_or_else(|| timestamp_ms.to_string())
 }
 
+#[cfg(test)]
 fn load_pending(path: &Path) -> anyhow::Result<VecDeque<PendingTenMinutePricing>> {
     let contents = match fs::read(path) {
         Ok(contents) => contents,
@@ -629,6 +684,7 @@ fn load_pending(path: &Path) -> anyhow::Result<VecDeque<PendingTenMinutePricing>
         .with_context(|| format!("failed to decode {}", path.display()))
 }
 
+#[cfg(test)]
 fn persist_pending(path: &Path, pending: &VecDeque<PendingTenMinutePricing>) -> anyhow::Result<()> {
     crate::storage::atomic_json::write_compact(path, pending)
         .with_context(|| format!("failed to persist {}", path.display()))

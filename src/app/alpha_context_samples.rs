@@ -9,8 +9,10 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+#[cfg(test)]
+use super::csv_writer::append_csv_row;
 use super::{
-    csv_writer::{CsvHeaderPolicy, append_csv_row, prepare_csv_header},
+    csv_writer::{CsvHeaderPolicy, prepare_csv_header},
     display::cn_direction,
     logging::{env_flag_enabled, join_text},
     polymarket_context::ResearchSampleRef,
