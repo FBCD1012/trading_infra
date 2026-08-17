@@ -4,6 +4,7 @@ mod dataset;
 mod metrics;
 mod model;
 mod phase_structure;
+mod recovery;
 mod report;
 mod training;
 
@@ -31,6 +32,11 @@ pub use phase_structure::{
     M4_PHASE_STRUCTURE_REPORT_FILE, M4PhaseStructure, M4PhaseStructureComparison,
     M4PhaseStructureDevelopmentReport, M4PhaseStructureResult, M4PhaseStructureSummary,
     compare_m4_phase_structures, load_m4_phase_structure_report, persist_m4_phase_structure_report,
+};
+pub use recovery::{
+    M4_RECOVERY_LEDGER_SCHEMA_VERSION, M4RecoveredFeatures, M4RecoveryAudit, M4RecoveryInputRow,
+    M4RecoveryLedger, M4RecoveryLedgerRow, M4RecoveryMethod, M4RecoveryQuality,
+    build_recovery_ledger,
 };
 pub use report::{
     M4_CANDIDATE_FILE, M4_RELIABILITY_FILE, M4_TRAINING_REPORT_FILE, M4CandidateArtifact,
