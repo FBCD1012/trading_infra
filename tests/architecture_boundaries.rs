@@ -84,6 +84,14 @@ fn workspace_has_trading_research_built_on_core_and_infra_only() {
     assert!(manifest.contains("trading-core"));
     assert!(manifest.contains("trading-infra"));
     assert!(!manifest.contains("trading-runtime"));
+    for implementation_dependency in ["anyhow", "serde_json", "sha2"] {
+        assert!(
+            !manifest
+                .lines()
+                .any(|line| line.trim_start().starts_with(implementation_dependency)),
+            "research compatibility crate must not duplicate {implementation_dependency}"
+        );
+    }
 }
 
 #[test]
