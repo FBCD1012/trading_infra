@@ -32,7 +32,10 @@ fn m4_future_oos_launcher_is_prebuilt_isolated_and_fail_closed() {
         "--once",
         "trap request_stop INT TERM",
     ] {
-        assert!(script.contains(required), "missing launcher contract: {required}");
+        assert!(
+            script.contains(required),
+            "missing launcher contract: {required}"
+        );
     }
     assert!(!script.contains("cargo build"));
     assert!(!script.contains("post-pair"));

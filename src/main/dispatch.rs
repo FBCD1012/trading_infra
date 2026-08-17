@@ -959,11 +959,8 @@ fn dispatch_ten_minute_m4(command: TenMinuteM4Command) -> anyhow::Result<()> {
                 model,
                 output_dir,
             } => {
-                let identity = ten_minute_m4::initialize_m4_future_oos(
-                    &source_dir,
-                    &model,
-                    &output_dir,
-                )?;
+                let identity =
+                    ten_minute_m4::initialize_m4_future_oos(&source_dir, &model, &output_dir)?;
                 let state = ten_minute_m4::load_m4_future_state(&output_dir)?;
                 let report = ten_minute_m4::load_m4_future_report(&output_dir)?;
                 print_m4_future_oos_status(&identity, &state, &report, 0, 0, &output_dir);
@@ -1201,15 +1198,16 @@ fn print_m4_future_oos_status(
     }
     println!(
         "阻断={} · 输出={}",
-        if report.blockers.is_empty() { "无".to_string() } else { report.blockers.join(",") },
+        if report.blockers.is_empty() {
+            "无".to_string()
+        } else {
+            report.blockers.join(",")
+        },
         output_dir.display(),
     );
 }
 
-fn print_m4_future_oos_metrics(
-    label: &str,
-    metrics: &ten_minute_m4::M4ProbabilityMetrics,
-) {
+fn print_m4_future_oos_metrics(label: &str, metrics: &ten_minute_m4::M4ProbabilityMetrics) {
     println!(
         "{label} · n={} · Brier={:.6} · LogLoss={:.6} · AUC={:.6} · ECE={:.6} · 高置信权重={:.1} · 高置信错判={}",
         metrics.row_count,
@@ -1218,7 +1216,10 @@ fn print_m4_future_oos_metrics(
         metrics.auc,
         metrics.ece,
         metrics.high_confidence_event_weight,
-        metrics.high_confidence_error_rate.map_or_else(|| "N/A".to_string(), |value| format!("{:.1}%", value * 100.0)),
+        metrics.high_confidence_error_rate.map_or_else(
+            || "N/A".to_string(),
+            |value| format!("{:.1}%", value * 100.0)
+        ),
     );
 }
 

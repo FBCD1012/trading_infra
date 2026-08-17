@@ -5,10 +5,9 @@ use super::{
     ArchiveGenerationCommand, Cli, Command, CrowdEntryJointPathCommand, EntryModeArg,
     FusionDatasetArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand, RulesetCommand,
     SloCommand, TenMinuteM0Lead5mOosCommand, TenMinuteM2Command, TenMinuteM2OosCommand,
-    TenMinuteM2ShadowCommand, TenMinuteM3V3Command, TenMinuteM4Command,
-    TenMinuteM4OosCommand, TenMinutePathRiskCommand, TenMinutePathRiskOosCommand,
-    load_required_config, research_paths_refer_same_location,
-    validate_liquidity_output_mode,
+    TenMinuteM2ShadowCommand, TenMinuteM3V3Command, TenMinuteM4Command, TenMinuteM4OosCommand,
+    TenMinutePathRiskCommand, TenMinutePathRiskOosCommand, load_required_config,
+    research_paths_refer_same_location, validate_liquidity_output_mode,
 };
 
 #[test]
@@ -918,12 +917,24 @@ fn ten_minute_m4_accepts_future_oos_lifecycle() {
         ])
         .expect("parse M4 OOS command");
         assert!(match (action, parsed.command) {
-            ("update", Command::TenMinuteM4 { command: TenMinuteM4Command::Oos {
-                command: TenMinuteM4OosCommand::Update { output_dir }
-            }}) => output_dir == PathBuf::from("logs/m4-oos"),
-            ("status", Command::TenMinuteM4 { command: TenMinuteM4Command::Oos {
-                command: TenMinuteM4OosCommand::Status { output_dir }
-            }}) => output_dir == PathBuf::from("logs/m4-oos"),
+            (
+                "update",
+                Command::TenMinuteM4 {
+                    command:
+                        TenMinuteM4Command::Oos {
+                            command: TenMinuteM4OosCommand::Update { output_dir },
+                        },
+                },
+            ) => output_dir == PathBuf::from("logs/m4-oos"),
+            (
+                "status",
+                Command::TenMinuteM4 {
+                    command:
+                        TenMinuteM4Command::Oos {
+                            command: TenMinuteM4OosCommand::Status { output_dir },
+                        },
+                },
+            ) => output_dir == PathBuf::from("logs/m4-oos"),
             _ => false,
         });
     }

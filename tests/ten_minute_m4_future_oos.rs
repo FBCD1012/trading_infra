@@ -2,16 +2,14 @@ use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use trading_system::research::{
     ten_minute_m2::{
-        M2Candidate, M2LiveCandidateState, M2LiveEvent, M2LiveLifecycle, M2LivePrediction,
-        M2LiveOutcome, M2LiveSettlement, M2LiveState, M2Phase, M2_LIVE_SCHEMA_VERSION,
-        M2_LIVE_STATE_FILE,
+        M2_LIVE_SCHEMA_VERSION, M2_LIVE_STATE_FILE, M2Candidate, M2LiveCandidateState, M2LiveEvent,
+        M2LiveLifecycle, M2LiveOutcome, M2LivePrediction, M2LiveSettlement, M2LiveState, M2Phase,
     },
     ten_minute_m4::{
-        M4DualHeadDatasetRow, M4FitConfig, M4RecoveryQuality,
         M4_FUTURE_EVENTS_FILE, M4_FUTURE_IDENTITY_FILE, M4_FUTURE_REPORT_FILE,
-        M4_FUTURE_STATE_FILE, fit_m4_dual_head_model, initialize_m4_future_oos_at,
-        load_m4_future_identity, load_m4_future_report, load_m4_future_state,
-        update_m4_future_oos_at,
+        M4_FUTURE_STATE_FILE, M4DualHeadDatasetRow, M4FitConfig, M4RecoveryQuality,
+        fit_m4_dual_head_model, initialize_m4_future_oos_at, load_m4_future_identity,
+        load_m4_future_report, load_m4_future_state, update_m4_future_oos_at,
     },
 };
 
@@ -37,10 +35,12 @@ fn initialization_freezes_model_and_future_boundary() {
     assert!(fixture.output.join(M4_FUTURE_STATE_FILE).is_file());
     assert!(fixture.output.join(M4_FUTURE_REPORT_FILE).is_file());
     assert!(fixture.output.join(M4_FUTURE_EVENTS_FILE).is_file());
-    assert!(fixture
-        .output
-        .join("model/m4_dual_head_blended_model_v3.json")
-        .is_file());
+    assert!(
+        fixture
+            .output
+            .join("model/m4_dual_head_blended_model_v3.json")
+            .is_file()
+    );
 
     let loaded = load_m4_future_identity(&fixture.output).unwrap();
     let state = load_m4_future_state(&fixture.output).unwrap();
@@ -58,33 +58,38 @@ fn initialization_rejects_nonempty_output_and_bad_live_source_contract() {
     let fixture = Fixture::new("initialization-rejects");
     fs::create_dir_all(&fixture.output).unwrap();
     fs::write(fixture.output.join("keep.txt"), "owned").unwrap();
-    assert!(initialize_m4_future_oos_at(
-        &fixture.source,
-        &fixture.model,
-        &fixture.output,
-        1_900_000_000_000,
-    )
-    .is_err());
-    assert_eq!(fs::read_to_string(fixture.output.join("keep.txt")).unwrap(), "owned");
+    assert!(
+        initialize_m4_future_oos_at(
+            &fixture.source,
+            &fixture.model,
+            &fixture.output,
+            1_900_000_000_000,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.output.join("keep.txt")).unwrap(),
+        "owned"
+    );
 
     let clean = Fixture::new("initialization-bad-source");
-    let mut bad: M2LiveState = serde_json::from_slice(
-        &fs::read(clean.source.join(M2_LIVE_STATE_FILE)).unwrap(),
-    )
-    .unwrap();
+    let mut bad: M2LiveState =
+        serde_json::from_slice(&fs::read(clean.source.join(M2_LIVE_STATE_FILE)).unwrap()).unwrap();
     bad.schema_version = "wrong".to_string();
     fs::write(
         clean.source.join(M2_LIVE_STATE_FILE),
         serde_json::to_vec_pretty(&bad).unwrap(),
     )
     .unwrap();
-    assert!(initialize_m4_future_oos_at(
-        &clean.source,
-        &clean.model,
-        &clean.output,
-        1_900_000_000_000,
-    )
-    .is_err());
+    assert!(
+        initialize_m4_future_oos_at(
+            &clean.source,
+            &clean.model,
+            &clean.output,
+            1_900_000_000_000,
+        )
+        .is_err()
+    );
     assert!(!clean.output.exists());
 }
 
@@ -108,14 +113,20 @@ fn update_records_only_new_live_m2_and_m3_predictions_idempotently() {
             && row.up_probability > 0.5
             && !row.actionable
     }));
-    assert!(first
-        .state
-        .events
-        .iter()
-        .any(|row| row.phase == M2Phase::M2 && row.z_remaining == Some(2.0)));
-    assert!(first.state.events.iter().any(|row| {
-        row.phase == M2Phase::M3 && row.distance_to_strike_bps == Some(20.0)
-    }));
+    assert!(
+        first
+            .state
+            .events
+            .iter()
+            .any(|row| row.phase == M2Phase::M2 && row.z_remaining == Some(2.0))
+    );
+    assert!(
+        first
+            .state
+            .events
+            .iter()
+            .any(|row| { row.phase == M2Phase::M3 && row.distance_to_strike_bps == Some(20.0) })
+    );
 
     let repeated = update_m4_future_oos_at(&fixture.output, start + 901_000).unwrap();
     assert_eq!(repeated.added_predictions, 0);
@@ -199,7 +210,12 @@ impl Fixture {
         let model = root.join("m4_dual_head_blended_model_v3.json");
         fs::write(&model, serde_json::to_vec_pretty(&fitted_model()).unwrap()).unwrap();
         let output = root.join("oos");
-        Self { root, source, model, output }
+        Self {
+            root,
+            source,
+            model,
+            output,
+        }
     }
 
     fn write_live_events(&self, events: Vec<M2LiveEvent>) {
@@ -286,12 +302,7 @@ fn row(
     }
 }
 
-fn live_event(
-    event: &str,
-    window_start_ms: i64,
-    predicted_at_ms: i64,
-    sign: f64,
-) -> M2LiveEvent {
+fn live_event(event: &str, window_start_ms: i64, predicted_at_ms: i64, sign: f64) -> M2LiveEvent {
     let target = window_start_ms + 600_000;
     let mut candidates = BTreeMap::new();
     candidates.insert(
@@ -336,7 +347,11 @@ fn settle(mut event: M2LiveEvent, actual_up: bool) -> M2LiveEvent {
         settlement_price,
         price_change_usdt: settlement_price - event.strike_price,
         price_change_bps: (settlement_price / event.strike_price - 1.0) * 10_000.0,
-        outcome: if actual_up { M2LiveOutcome::Up } else { M2LiveOutcome::Down },
+        outcome: if actual_up {
+            M2LiveOutcome::Up
+        } else {
+            M2LiveOutcome::Down
+        },
     });
     event
 }

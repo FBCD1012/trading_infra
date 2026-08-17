@@ -14,9 +14,9 @@ use crate::research::ten_minute_m2::{
 };
 
 use super::{
-    M4DualHeadDatasetRow, M4DualHeadProbabilityModel, M4ProbabilityDiagnostics,
-    M4RecoveryQuality, M4ScoredRow, m4_probability_diagnostics,
-    predict_m4_dual_head_probability, validate_m4_dual_head_model,
+    M4DualHeadDatasetRow, M4DualHeadProbabilityModel, M4ProbabilityDiagnostics, M4RecoveryQuality,
+    M4ScoredRow, m4_probability_diagnostics, predict_m4_dual_head_probability,
+    validate_m4_dual_head_model,
 };
 
 pub const M4_FUTURE_IDENTITY_FILE: &str = "m4_future_oos_identity_v1.json";
@@ -107,8 +107,14 @@ pub fn initialize_m4_future_oos_at(
     oos_start_ms: i64,
 ) -> anyhow::Result<M4FutureOosIdentity> {
     ensure!(oos_start_ms > 0, "M4 future OOS start must be positive");
-    ensure!(source_dir.is_dir(), "M4 future OOS live source directory is missing");
-    ensure!(model_source.is_file(), "M4 future OOS model source is missing");
+    ensure!(
+        source_dir.is_dir(),
+        "M4 future OOS live source directory is missing"
+    );
+    ensure!(
+        model_source.is_file(),
+        "M4 future OOS model source is missing"
+    );
     ensure!(
         !output_dir.exists()
             || fs::read_dir(output_dir)
@@ -243,11 +249,7 @@ pub fn update_m4_future_oos_at(
         "M4 future OOS frozen model identity changed"
     );
 
-    let existing = state
-        .events
-        .iter()
-        .map(event_key)
-        .collect::<BTreeSet<_>>();
+    let existing = state.events.iter().map(event_key).collect::<BTreeSet<_>>();
     let mut additions = Vec::new();
     for source_event in &source.events {
         if source_event.target_settlement_ms <= identity.oos_start_ms || source_event.actionable {
@@ -277,17 +279,30 @@ pub fn update_m4_future_oos_at(
             let phase = candidate.phase();
             let (z_remaining, price_change_60s_bps, distance_to_strike_bps) = match candidate {
                 M2Candidate::M2ZMomentum => {
-                    ensure!(prediction.feature_values.len() == 2, "M4 OOS M2 features are incomplete");
-                    (Some(prediction.feature_values[0]), Some(prediction.feature_values[1]), None)
+                    ensure!(
+                        prediction.feature_values.len() == 2,
+                        "M4 OOS M2 features are incomplete"
+                    );
+                    (
+                        Some(prediction.feature_values[0]),
+                        Some(prediction.feature_values[1]),
+                        None,
+                    )
                 }
                 M2Candidate::M3DistanceShadow => {
-                    ensure!(prediction.feature_values.len() == 1, "M4 OOS M3 features are incomplete");
+                    ensure!(
+                        prediction.feature_values.len() == 1,
+                        "M4 OOS M3 features are incomplete"
+                    );
                     (None, None, Some(prediction.feature_values[0]))
                 }
                 M2Candidate::M2ZOnly => unreachable!(),
             };
             ensure!(
-                prediction.feature_values.iter().all(|value| value.is_finite()),
+                prediction
+                    .feature_values
+                    .iter()
+                    .all(|value| value.is_finite()),
                 "M4 OOS source features are non-finite"
             );
             let key = (
@@ -333,12 +348,22 @@ pub fn update_m4_future_oos_at(
     }
     let added_predictions = additions.len();
     state.events.append(&mut additions);
-    state.events.sort_by(|left, right| event_key(left).cmp(&event_key(right)));
+    state
+        .events
+        .sort_by(|left, right| event_key(left).cmp(&event_key(right)));
     let newly_settled = apply_settlements(&source, &mut state.events)?;
     state.prediction_rows = state.events.len();
-    state.settled_rows = state.events.iter().filter(|event| event.actual_up.is_some()).count();
+    state.settled_rows = state
+        .events
+        .iter()
+        .filter(|event| event.actual_up.is_some())
+        .count();
     state.pending_rows = state.prediction_rows - state.settled_rows;
-    state.latest_observation_ms = state.events.iter().map(|event| event.observation_time_ms).max();
+    state.latest_observation_ms = state
+        .events
+        .iter()
+        .map(|event| event.observation_time_ms)
+        .max();
     state.last_update_ms = Some(now_ms);
     let report = report_from_state(&state)?;
     persist_runtime(output_dir, &state, &report)?;
@@ -411,9 +436,7 @@ fn apply_settlements(
     Ok(newly_settled)
 }
 
-fn diagnostics(
-    events: &[M4FutureOosEvent],
-) -> anyhow::Result<Option<M4ProbabilityDiagnostics>> {
+fn diagnostics(events: &[M4FutureOosEvent]) -> anyhow::Result<Option<M4ProbabilityDiagnostics>> {
     let settled = events
         .iter()
         .filter(|event| event.actual_up.is_some())
@@ -450,10 +473,7 @@ fn paired_settled_events(events: &[M4FutureOosEvent]) -> usize {
             .or_default()
             .insert(event.phase);
     }
-    phases
-        .values()
-        .filter(|phases| phases.len() == 2)
-        .count()
+    phases.values().filter(|phases| phases.len() == 2).count()
 }
 
 fn persist_runtime(
@@ -477,7 +497,10 @@ fn write_events_csv(path: &Path, events: &[M4FutureOosEvent]) -> anyhow::Result<
     let mut file = fs::File::create(&temporary)?;
     writeln!(file, "{EVENTS_HEADER}")?;
     for event in events {
-        let phase = match event.phase { M2Phase::M2 => "m2", M2Phase::M3 => "m3" };
+        let phase = match event.phase {
+            M2Phase::M2 => "m2",
+            M2Phase::M3 => "m3",
+        };
         writeln!(
             file,
             "ten-minute-m4-future-oos-event.v1,{},{phase},{},{},{},{},{},{},{},{},{:.12},{:.12},{},{},false",
@@ -492,7 +515,9 @@ fn write_events_csv(path: &Path, events: &[M4FutureOosEvent]) -> anyhow::Result<
             option_number(event.distance_to_strike_bps),
             event.up_probability,
             event.down_probability,
-            event.actual_up.map_or_else(String::new, |value| value.to_string()),
+            event
+                .actual_up
+                .map_or_else(String::new, |value| value.to_string()),
             event.actual_up.is_some(),
         )?;
     }
@@ -514,23 +539,40 @@ fn event_key(event: &M4FutureOosEvent) -> (String, M2Phase, i64, i64) {
     )
 }
 
-struct UpdateLock { path: PathBuf }
+struct UpdateLock {
+    path: PathBuf,
+}
 
 impl UpdateLock {
     fn acquire(path: &Path) -> anyhow::Result<Self> {
-        OpenOptions::new().write(true).create_new(true).open(path)
-            .with_context(|| format!("M4 future OOS update is already running: {}", path.display()))?;
-        Ok(Self { path: path.to_path_buf() })
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .with_context(|| {
+                format!(
+                    "M4 future OOS update is already running: {}",
+                    path.display()
+                )
+            })?;
+        Ok(Self {
+            path: path.to_path_buf(),
+        })
     }
 }
 
 impl Drop for UpdateLock {
-    fn drop(&mut self) { let _ = fs::remove_file(&self.path); }
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 pub fn load_m4_future_report(output_dir: &Path) -> anyhow::Result<M4FutureOosReport> {
     let report: M4FutureOosReport = load_json(&output_dir.join(M4_FUTURE_REPORT_FILE))?;
-    ensure!(report.schema_version == REPORT_SCHEMA && !report.actionable, "invalid M4 future OOS report");
+    ensure!(
+        report.schema_version == REPORT_SCHEMA && !report.actionable,
+        "invalid M4 future OOS report"
+    );
     Ok(report)
 }
 
