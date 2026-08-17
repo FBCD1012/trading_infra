@@ -10,6 +10,7 @@ mod model;
 mod phase_structure;
 mod post_pair_dataset;
 mod post_pair_model;
+mod post_pair_training;
 mod recovery;
 mod recovery_artifact;
 mod recovery_training;
@@ -72,6 +73,13 @@ pub use post_pair_model::{
     M4_POST_PAIR_MODEL_SCHEMA_VERSION, M4PostPairInferenceInput, M4PostPairModelSpec,
     M4PostPairProbabilityModel, M4PostPairProbabilityPrediction, fit_m4_post_pair_model,
     post_pair_features, predict_m4_post_pair_probability, validate_m4_post_pair_model,
+};
+pub use post_pair_training::{
+    M4_POST_PAIR_CANDIDATE_FILE, M4_POST_PAIR_DATASET_FILE, M4_POST_PAIR_RESEARCH_MODEL_FILE,
+    M4_POST_PAIR_TRAINING_REPORT_FILE, M4PostPairBaselineMetrics, M4PostPairDevelopmentCandidate,
+    M4PostPairTrainingConfig, M4PostPairTrainingOutput, M4PostPairTrainingReport,
+    M4PostPairWalkForwardFold, load_m4_post_pair_research_model, load_m4_post_pair_training_report,
+    m4_post_pair_output_paths, persist_m4_post_pair_training_outputs, train_m4_post_pair,
 };
 pub use recovery::{
     M4_RECOVERY_LEDGER_SCHEMA_VERSION, M4FrozenProbabilityRecovery, M4RecoveredFeatures,

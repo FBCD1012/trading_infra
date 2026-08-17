@@ -6,7 +6,7 @@ use trading_system::research::ten_minute_m4::{
 
 #[test]
 fn joint_candidate_uses_finite_clipped_phase_logits() {
-    let features = post_pair_features(M4PostPairModelSpec::JointWithDisagreement, 0.0, 1.0, 0.75)
+    let features = post_pair_features(M4PostPairModelSpec::JointWithInteraction, 0.0, 1.0, 0.75)
         .expect("derive clipped features");
 
     assert_eq!(features.len(), 3);

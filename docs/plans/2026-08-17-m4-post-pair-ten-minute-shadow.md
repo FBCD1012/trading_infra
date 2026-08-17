@@ -157,7 +157,7 @@ pub enum M4PostPairModelSpec {
     M3Only,
     M2ZAndM3,
     M2MomentumAndM3,
-    JointWithDisagreement,
+    JointWithInteraction,
 }
 ```
 

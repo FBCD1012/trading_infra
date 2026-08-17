@@ -17,7 +17,7 @@ pub enum M4PostPairModelSpec {
     M3Only,
     M2ZAndM3,
     M2MomentumAndM3,
-    JointWithDisagreement,
+    JointWithInteraction,
 }
 
 impl M4PostPairModelSpec {
@@ -27,7 +27,7 @@ impl M4PostPairModelSpec {
         Self::M3Only,
         Self::M2ZAndM3,
         Self::M2MomentumAndM3,
-        Self::JointWithDisagreement,
+        Self::JointWithInteraction,
     ];
 
     pub fn name(self) -> &'static str {
@@ -37,7 +37,7 @@ impl M4PostPairModelSpec {
             Self::M3Only => "m3_only",
             Self::M2ZAndM3 => "m2_z_and_m3",
             Self::M2MomentumAndM3 => "m2_momentum_and_m3",
-            Self::JointWithDisagreement => "m2_z_m3_disagreement",
+            Self::JointWithInteraction => "m2_z_m3_interaction",
         }
     }
 
@@ -48,8 +48,8 @@ impl M4PostPairModelSpec {
             Self::M3Only => vec!["m3_logit"],
             Self::M2ZAndM3 => vec!["m2_z_logit", "m3_logit"],
             Self::M2MomentumAndM3 => vec!["m2_momentum_logit", "m3_logit"],
-            Self::JointWithDisagreement => {
-                vec!["m2_z_logit", "m3_logit", "bounded_disagreement"]
+            Self::JointWithInteraction => {
+                vec!["m2_z_logit", "m3_logit", "bounded_interaction"]
             }
         }
         .into_iter()
@@ -285,11 +285,11 @@ pub fn post_pair_features(
         M4PostPairModelSpec::M3Only => vec![m3],
         M4PostPairModelSpec::M2ZAndM3 => vec![z, m3],
         M4PostPairModelSpec::M2MomentumAndM3 => vec![momentum, m3],
-        M4PostPairModelSpec::JointWithDisagreement => {
+        M4PostPairModelSpec::JointWithInteraction => {
             vec![
                 z,
                 m3,
-                ((m2_z_up_probability - m3_up_probability) * 2.0).clamp(-1.0, 1.0),
+                ((m2_z_up_probability - 0.5) * (m3_up_probability - 0.5) * 4.0).clamp(-1.0, 1.0),
             ]
         }
     })
@@ -315,7 +315,7 @@ fn inference_features(
         M4PostPairModelSpec::M3Only => {
             required(input.m3_up_probability, "M3 probability")?;
         }
-        M4PostPairModelSpec::M2ZAndM3 | M4PostPairModelSpec::JointWithDisagreement => {
+        M4PostPairModelSpec::M2ZAndM3 | M4PostPairModelSpec::JointWithInteraction => {
             required(input.m2_z_up_probability, "M2-Z probability")?;
             required(input.m3_up_probability, "M3 probability")?;
         }
