@@ -1,20 +1,23 @@
 use std::{
     collections::{HashSet, VecDeque},
-    fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use anyhow::Context;
 use chrono::{TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+use super::csv_writer::prepare_csv_header;
 use super::{
-    csv_writer::{CsvHeaderPolicy, prepare_csv_header},
+    csv_writer::CsvHeaderPolicy,
     polymarket_context::two_leg::{
         AsOfDirectionalQuote, DirectionalContractIdentity, LegStatus, PolyTwoLegPairV1,
     },
     recorder::RuntimeRecorder,
 };
+#[cfg(test)]
+use crate::config::SettlementLaneMode;
 use crate::{
     alpha::{
         FusionFilterStateV1, FusionObservationV1, PolyMarkovObservation, TenMinutePricingContextV1,
@@ -22,13 +25,15 @@ use crate::{
         load_frozen_fair_model, load_frozen_poly_markov_model, project_poly_path,
         update_fused_probability,
     },
-    config::{Config, SettlementLaneMode},
+    config::Config,
     event_contract::{
         EventContractPayoff, EventOutcome, SETTLEMENT_PRICE_PROTOCOL, up_contract_outcome,
     },
     features::poly_two_leg_time::{SamplePhase, TwoLegTimeProtocol},
     slo::FeedObservation,
 };
+#[cfg(test)]
+use std::{fs, path::Path};
 
 const SAMPLE_SCHEMA_VERSION: &str = "poly_two_leg_sample.v2";
 const MARKOUT_SCHEMA_VERSION: &str = "poly_two_leg_markout.v3";
@@ -78,6 +83,7 @@ pub(super) struct PendingPolyTwoLegSample {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg(test)]
 pub(super) struct PolyTwoLegSettlement {
     pub outcome: String,
     pub up_result_r: Option<f64>,
@@ -88,7 +94,9 @@ pub(super) struct PolyTwoLegSampleCollector {
     enabled: bool,
     run_id: String,
     samples_path: PathBuf,
+    #[cfg(test)]
     markouts_path: PathBuf,
+    #[cfg(test)]
     pending_path: PathBuf,
     markov_model_path: PathBuf,
     fusion_model_path: PathBuf,
@@ -98,9 +106,11 @@ pub(super) struct PolyTwoLegSampleCollector {
     phase_capture_delay_ms: i64,
     phase_finalize_after_ms: i64,
     max_markout_lag_ms: i64,
+    #[cfg(test)]
     pending: VecDeque<PendingPolyTwoLegSample>,
     kernel_context_history: VecDeque<PendingPolyTwoLegSample>,
     captured_sample_ids: HashSet<String>,
+    #[cfg(test)]
     mode: SettlementLaneMode,
     last_persistence_error: Option<String>,
 }
@@ -108,12 +118,16 @@ pub(super) struct PolyTwoLegSampleCollector {
 impl PolyTwoLegSampleCollector {
     pub(super) fn new(config: &Config) -> Self {
         let settings = &config.poly_two_leg_research;
+        #[cfg(test)]
         let pending_path = PathBuf::from(&settings.pending_path);
+        #[cfg(test)]
         let markouts_path = PathBuf::from(&settings.markouts_path);
         let samples_path = PathBuf::from(&settings.samples_path);
+        #[cfg(test)]
         let mode = config
             .settlement
             .mode(crate::config::SettlementLane::PolyTwoLeg);
+        #[cfg(test)]
         let mut pending = if mode == SettlementLaneMode::Kernel {
             VecDeque::new()
         } else {
@@ -125,6 +139,7 @@ impl PolyTwoLegSampleCollector {
                 VecDeque::new()
             })
         };
+        #[cfg(test)]
         if mode != SettlementLaneMode::Kernel {
             reconcile_settled_pending(&mut pending, &markouts_path, &pending_path);
         }
@@ -137,6 +152,7 @@ impl PolyTwoLegSampleCollector {
                     );
                     HashSet::new()
                 });
+        #[cfg(test)]
         if let Err(error) = prepare_csv_header(
             &markouts_path,
             MARKOUT_HEADER,
@@ -152,7 +168,9 @@ impl PolyTwoLegSampleCollector {
                 std::process::id()
             ),
             samples_path,
+            #[cfg(test)]
             markouts_path,
+            #[cfg(test)]
             pending_path,
             markov_model_path: PathBuf::from(&settings.markov_model_path),
             fusion_model_path: PathBuf::from(&settings.fusion_model_path),
@@ -170,9 +188,11 @@ impl PolyTwoLegSampleCollector {
                 .phase_finalize_after_ms
                 .clamp(settings.phase_capture_delay_ms.max(0), 59_999),
             max_markout_lag_ms: settings.max_markout_lag_ms.max(0),
+            #[cfg(test)]
             pending,
             kernel_context_history: VecDeque::new(),
             captured_sample_ids,
+            #[cfg(test)]
             mode,
             last_persistence_error: None,
         }
@@ -368,13 +388,23 @@ impl PolyTwoLegSampleCollector {
             pricing_context: pricing_context.cloned(),
             probability_channels,
         };
+        #[cfg(test)]
         if self.mode != SettlementLaneMode::Legacy {
             let kernel = kernel.context("two-leg kernel is required outside legacy mode")?;
             let draft =
                 super::poly_two_leg_settlement::task_draft(&pending, self.max_markout_lag_ms)?;
             kernel.register(&draft, sample_time_ms)?;
         }
+        #[cfg(not(test))]
+        {
+            let kernel = kernel.context("two-leg kernel is required")?;
+            let draft =
+                super::poly_two_leg_settlement::task_draft(&pending, self.max_markout_lag_ms)?;
+            kernel.register(&draft, sample_time_ms)?;
+        }
+        #[cfg(test)]
         let uses_legacy_queue = self.mode != SettlementLaneMode::Kernel;
+        #[cfg(test)]
         if uses_legacy_queue {
             self.pending.push_back(pending.clone());
             if let Err(error) = persist_pending(&self.pending_path, &self.pending) {
@@ -382,7 +412,15 @@ impl PolyTwoLegSampleCollector {
                 self.record_persistence_failure(&error);
                 return Err(error);
             }
-        } else {
+        }
+        #[cfg(test)]
+        if !uses_legacy_queue {
+            self.kernel_context_history
+                .retain(|sample| sample.target_settlement_ms >= sample_time_ms);
+            self.kernel_context_history.push_back(pending.clone());
+        }
+        #[cfg(not(test))]
+        {
             self.kernel_context_history
                 .retain(|sample| sample.target_settlement_ms >= sample_time_ms);
             self.kernel_context_history.push_back(pending.clone());
@@ -393,11 +431,17 @@ impl PolyTwoLegSampleCollector {
             fields,
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
         ) {
+            #[cfg(test)]
             if uses_legacy_queue {
                 self.pending.pop_back();
-            } else {
+            }
+            #[cfg(test)]
+            if !uses_legacy_queue {
                 self.kernel_context_history.pop_back();
             }
+            #[cfg(not(test))]
+            self.kernel_context_history.pop_back();
+            #[cfg(test)]
             if uses_legacy_queue
                 && let Err(rollback_error) = persist_pending(&self.pending_path, &self.pending)
             {
@@ -578,6 +622,7 @@ impl PolyTwoLegSampleCollector {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn observe_price(
         &mut self,
         now_ms: i64,
@@ -656,6 +701,7 @@ impl PolyTwoLegSampleCollector {
         Ok(settlements)
     }
 
+    #[cfg(test)]
     pub(super) fn observe_agg_trades(
         &mut self,
         trades: &[crate::liquidity::service::contracts::AggTradeSnapshot],
@@ -705,9 +751,17 @@ impl PolyTwoLegSampleCollector {
     }
 
     fn captured_samples(&self) -> impl Iterator<Item = &PendingPolyTwoLegSample> {
-        self.pending
-            .iter()
-            .chain(self.kernel_context_history.iter())
+        #[cfg(test)]
+        {
+            return self
+                .pending
+                .iter()
+                .chain(self.kernel_context_history.iter());
+        }
+        #[cfg(not(test))]
+        {
+            self.kernel_context_history.iter()
+        }
     }
 
     #[cfg(test)]
@@ -1045,6 +1099,7 @@ fn missing_file(error: &anyhow::Error) -> bool {
         .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
+#[cfg(test)]
 fn load_pending(path: &Path) -> anyhow::Result<VecDeque<PendingPolyTwoLegSample>> {
     let contents = match fs::read(path) {
         Ok(contents) => contents,
@@ -1066,6 +1121,7 @@ pub(super) fn settlement_id(pending: &PendingPolyTwoLegSample) -> String {
     format!("{}-{}", pending.sample_id, pending.target_settlement_ms)
 }
 
+#[cfg(test)]
 fn reconcile_settled_pending(
     pending: &mut VecDeque<PendingPolyTwoLegSample>,
     markouts_path: &Path,
@@ -1091,6 +1147,7 @@ fn reconcile_settled_pending(
     }
 }
 
+#[cfg(test)]
 fn persist_pending(path: &Path, pending: &VecDeque<PendingPolyTwoLegSample>) -> anyhow::Result<()> {
     crate::storage::atomic_json::write_compact(path, pending)
         .with_context(|| format!("failed to persist {}", path.display()))
