@@ -13,20 +13,21 @@ use crate::research::ten_minute_m2::M2Phase;
 use super::{
     M4DualHeadDataset, M4DualHeadDatasetRow, M4DualHeadProbabilityModel, M4FitConfig,
     M4ProbabilityDiagnostics, M4RecoveryLedger, M4RecoveryQuality, M4ScoredRow, M4TrainingConfig,
-    M4WalkForwardFold, build_m4_dual_head_datasets, fit_m4_dual_head_model,
+    M4WalkForwardFold, build_m4_dual_head_datasets_with_weights, fit_m4_dual_head_model,
     m4_probability_diagnostics, predict_m4_dual_head_probability, validate_m4_dual_head_dataset,
 };
 
-pub const M4_DUAL_HEAD_TRAINING_COMPARISON_FILE: &str = "m4_dual_head_training_comparison_v2.json";
-pub const M4_DUAL_HEAD_EXACT_DATASET_FILE: &str = "m4_dual_head_exact_dataset_v2.json";
-pub const M4_DUAL_HEAD_BLENDED_DATASET_FILE: &str = "m4_dual_head_blended_dataset_v2.json";
-pub const M4_DUAL_HEAD_EXACT_MODEL_FILE: &str = "m4_dual_head_exact_model_v2.json";
-pub const M4_DUAL_HEAD_BLENDED_MODEL_FILE: &str = "m4_dual_head_blended_model_v2.json";
+pub const M4_DUAL_HEAD_TRAINING_COMPARISON_FILE: &str = "m4_dual_head_training_comparison_v3.json";
+pub const M4_DUAL_HEAD_EXACT_DATASET_FILE: &str = "m4_dual_head_exact_dataset_v3.json";
+pub const M4_DUAL_HEAD_BLENDED_DATASET_FILE: &str = "m4_dual_head_blended_dataset_v3.json";
+pub const M4_DUAL_HEAD_EXACT_MODEL_FILE: &str = "m4_dual_head_exact_model_v3.json";
+pub const M4_DUAL_HEAD_BLENDED_MODEL_FILE: &str = "m4_dual_head_blended_model_v3.json";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M4DualHeadTrainingConfig {
     pub training: M4TrainingConfig,
-    pub recovery_weight_grid: Vec<f64>,
+    pub m2_recovery_weight_grid: Vec<f64>,
+    pub m3_recovery_weight_grid: Vec<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,7 +43,8 @@ pub struct M4DualHeadDevelopmentTraining {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M4DualHeadTrainingComparison {
-    pub selected_recovery_weight: f64,
+    pub selected_m2_recovery_weight: f64,
+    pub selected_m3_recovery_weight: f64,
     pub holdout_event_ids: Vec<String>,
     pub excluded_post_boundary_recovered_events: Vec<String>,
     pub recovered_m2_training_rows: usize,
@@ -68,7 +70,11 @@ pub fn train_m4_dual_head_recovery_comparison(
     config: &M4DualHeadTrainingConfig,
 ) -> anyhow::Result<M4DualHeadTrainingComparison> {
     validate_config(config)?;
-    let first = build_m4_dual_head_datasets(ledger, config.recovery_weight_grid[0])?;
+    let first = build_m4_dual_head_datasets_with_weights(
+        ledger,
+        config.m2_recovery_weight_grid[0],
+        config.m3_recovery_weight_grid[0],
+    )?;
     let exact_events = sorted_events(&first.exact_only.rows)?;
     ensure!(
         exact_events.len()
@@ -100,23 +106,26 @@ pub fn train_m4_dual_head_recovery_comparison(
         M4DualHeadDevelopmentTraining,
         Vec<String>,
     )>;
-    for (index, weight) in config.recovery_weight_grid.iter().copied().enumerate() {
-        let pair = build_m4_dual_head_datasets(ledger, weight)?;
-        let (aligned, excluded) =
-            align_blended(&pair.blended, &holdout_set, holdout_first_observation)?;
-        let training = train_aligned(&aligned, &holdout_event_ids, &config.training)?;
-        let candidate = (
-            index,
-            training.oof_diagnostics.overall.log_loss,
-            training.oof_diagnostics.overall.brier,
-            aligned,
-            training,
-            excluded,
-        );
-        if best.as_ref().is_none_or(|current| {
-            (candidate.1, candidate.2, candidate.0) < (current.1, current.2, current.0)
-        }) {
-            best = Some(candidate);
+    for (m2_index, m2_weight) in config.m2_recovery_weight_grid.iter().copied().enumerate() {
+        for (m3_index, m3_weight) in config.m3_recovery_weight_grid.iter().copied().enumerate() {
+            let pair = build_m4_dual_head_datasets_with_weights(ledger, m2_weight, m3_weight)?;
+            let (aligned, excluded) =
+                align_blended(&pair.blended, &holdout_set, holdout_first_observation)?;
+            let training = train_aligned(&aligned, &holdout_event_ids, &config.training)?;
+            let index = m2_index * config.m3_recovery_weight_grid.len() + m3_index;
+            let candidate = (
+                index,
+                training.oof_diagnostics.overall.log_loss,
+                training.oof_diagnostics.overall.brier,
+                aligned,
+                training,
+                excluded,
+            );
+            if best.as_ref().is_none_or(|current| {
+                (candidate.1, candidate.2, candidate.0) < (current.1, current.2, current.0)
+            }) {
+                best = Some(candidate);
+            }
         }
     }
     let (selected_index, _, _, blended_aligned, blended_training, excluded) =
@@ -152,8 +161,11 @@ pub fn train_m4_dual_head_recovery_comparison(
         })
         .count();
     let blockers = comparison_blockers(&exact_holdout, &blended_holdout);
+    let selected_m2_index = selected_index / config.m3_recovery_weight_grid.len();
+    let selected_m3_index = selected_index % config.m3_recovery_weight_grid.len();
     Ok(M4DualHeadTrainingComparison {
-        selected_recovery_weight: config.recovery_weight_grid[selected_index],
+        selected_m2_recovery_weight: config.m2_recovery_weight_grid[selected_m2_index],
+        selected_m3_recovery_weight: config.m3_recovery_weight_grid[selected_m3_index],
         holdout_event_ids,
         excluded_post_boundary_recovered_events: excluded,
         recovered_m2_training_rows,
@@ -174,7 +186,11 @@ pub fn persist_m4_dual_head_training_outputs(
     comparison: &M4DualHeadTrainingComparison,
 ) -> anyhow::Result<()> {
     validate_comparison(comparison)?;
-    let datasets = build_m4_dual_head_datasets(ledger, comparison.selected_recovery_weight)?;
+    let datasets = build_m4_dual_head_datasets_with_weights(
+        ledger,
+        comparison.selected_m2_recovery_weight,
+        comparison.selected_m3_recovery_weight,
+    )?;
     let outputs = [
         M4_DUAL_HEAD_TRAINING_COMPARISON_FILE,
         M4_DUAL_HEAD_EXACT_DATASET_FILE,
@@ -227,8 +243,8 @@ fn validate_comparison(comparison: &M4DualHeadTrainingComparison) -> anyhow::Res
     ensure!(
         !comparison.actionable
             && !comparison.candidate_created
-            && comparison.selected_recovery_weight.is_finite()
-            && (0.0..1.0).contains(&comparison.selected_recovery_weight)
+            && valid_recovery_weight(comparison.selected_m2_recovery_weight)
+            && valid_recovery_weight(comparison.selected_m3_recovery_weight)
             && !comparison.holdout_event_ids.is_empty()
             && comparison.exact_training.holdout_event_ids == comparison.holdout_event_ids
             && comparison.blended_training.holdout_event_ids == comparison.holdout_event_ids,
@@ -261,7 +277,7 @@ fn train_aligned(
         .collect::<Vec<_>>();
     let development_rows = rows_for_events(&dataset.rows, &development_event_ids);
     let identity = development_identity(&development_rows)?;
-    let folds = build_folds(&development_events, config)?;
+    let folds = build_folds(&development_events, &dataset.rows, config)?;
     let mut best = None::<(usize, f64, f64, Vec<M4ScoredRow>)>;
     for (index, l2) in config.l2_grid.iter().copied().enumerate() {
         let predictions = score_folds(&dataset.rows, &folds, l2, config, &identity)?;
@@ -398,6 +414,7 @@ fn sorted_events(rows: &[M4DualHeadDatasetRow]) -> anyhow::Result<Vec<EventTime>
 
 fn build_folds(
     events: &[EventTime],
+    rows: &[M4DualHeadDatasetRow],
     config: &M4TrainingConfig,
 ) -> anyhow::Result<Vec<M4WalkForwardFold>> {
     let mut folds = Vec::new();
@@ -407,6 +424,14 @@ fn build_folds(
         let training_end = validation_start.saturating_sub(config.embargo_events);
         let training = &events[..training_end];
         let validation = &events[validation_start..validation_end];
+        let training_ids = training
+            .iter()
+            .map(|event| event.id.clone())
+            .collect::<Vec<_>>();
+        if !both_phase_heads_are_fit_ready(&rows_for_events(rows, &training_ids)) {
+            validation_start = validation_end;
+            continue;
+        }
         let training_through_ms = training
             .iter()
             .map(|event| event.target_settlement_ms)
@@ -422,7 +447,7 @@ fn build_folds(
             "non-causal dual-head fold"
         );
         folds.push(M4WalkForwardFold {
-            training_event_ids: training.iter().map(|event| event.id.clone()).collect(),
+            training_event_ids: training_ids,
             validation_event_ids: validation.iter().map(|event| event.id.clone()).collect(),
             training_through_ms,
             validation_from_ms,
@@ -434,6 +459,18 @@ fn build_folds(
         "M4 dual-head walk-forward produced no folds"
     );
     Ok(folds)
+}
+
+fn both_phase_heads_are_fit_ready(rows: &[M4DualHeadDatasetRow]) -> bool {
+    [M2Phase::M2, M2Phase::M3].into_iter().all(|phase| {
+        let phase_rows = rows
+            .iter()
+            .filter(|row| row.phase == phase)
+            .collect::<Vec<_>>();
+        phase_rows.len() >= 2
+            && phase_rows.iter().any(|row| row.actual_up)
+            && phase_rows.iter().any(|row| !row.actual_up)
+    })
 }
 
 fn score_folds(
@@ -515,18 +552,31 @@ fn validate_config(config: &M4DualHeadTrainingConfig) -> anyhow::Result<()> {
                 .iter()
                 .all(|value| value.is_finite() && *value > 0.0)
             && (0.5..1.0).contains(&config.training.high_confidence_threshold)
-            && !config.recovery_weight_grid.is_empty()
+            && !config.m2_recovery_weight_grid.is_empty()
+            && !config.m3_recovery_weight_grid.is_empty()
             && config
-                .recovery_weight_grid
+                .m2_recovery_weight_grid
                 .iter()
-                .all(|value| value.is_finite() && (0.0..1.0).contains(value))
+                .all(|value| valid_recovery_weight(*value))
             && config
-                .recovery_weight_grid
+                .m3_recovery_weight_grid
+                .iter()
+                .all(|value| valid_recovery_weight(*value))
+            && config
+                .m2_recovery_weight_grid
+                .windows(2)
+                .all(|pair| pair[0] < pair[1])
+            && config
+                .m3_recovery_weight_grid
                 .windows(2)
                 .all(|pair| pair[0] < pair[1]),
         "invalid M4 dual-head training configuration"
     );
     Ok(())
+}
+
+fn valid_recovery_weight(weight: f64) -> bool {
+    weight.is_finite() && ((0.0..1.0).contains(&weight) || weight == 0.0)
 }
 
 fn comparison_blockers(

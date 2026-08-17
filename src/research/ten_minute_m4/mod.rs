@@ -34,7 +34,7 @@ pub use dataset_v2::{
 pub use dual_head_dataset::{
     M4_DUAL_HEAD_DATASET_SCHEMA_VERSION, M4DualHeadDataset, M4DualHeadDatasetKind,
     M4DualHeadDatasetPair, M4DualHeadDatasetRow, build_m4_dual_head_datasets,
-    validate_m4_dual_head_dataset,
+    build_m4_dual_head_datasets_with_weights, validate_m4_dual_head_dataset,
 };
 pub use dual_head_model::{
     M4_DUAL_HEAD_MODEL_SCHEMA_VERSION, M4DualHeadLinearModel, M4DualHeadProbabilityModel,

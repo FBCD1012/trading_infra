@@ -2,8 +2,8 @@ use trading_system::research::{
     ten_minute_m2::M2Phase,
     ten_minute_m4::{
         M4DualHeadDatasetKind, M4RecoveredFeatures, M4RecoveryInputRow, M4RecoveryMethod,
-        M4RecoveryQuality, build_m4_dual_head_datasets, build_recovery_ledger,
-        validate_m4_dual_head_dataset,
+        M4RecoveryQuality, build_m4_dual_head_datasets, build_m4_dual_head_datasets_with_weights,
+        build_recovery_ledger, validate_m4_dual_head_dataset,
     },
 };
 
@@ -47,6 +47,39 @@ fn recovered_m3_distance_enters_only_the_blended_m3_head() {
 }
 
 #[test]
+fn phase_specific_weights_can_disable_m2_recovery_without_losing_m3() {
+    let ledger = build_recovery_ledger(&[
+        input("exact", M2Phase::M2, M4RecoveryQuality::Exact),
+        input("exact", M2Phase::M3, M4RecoveryQuality::Exact),
+        input("recovered", M2Phase::M2, M4RecoveryQuality::Reconstructed),
+        input("recovered", M2Phase::M3, M4RecoveryQuality::Partial),
+    ])
+    .unwrap();
+
+    let pair = build_m4_dual_head_datasets_with_weights(&ledger, 0.0, 0.25).unwrap();
+
+    assert!(
+        !pair
+            .blended
+            .rows
+            .iter()
+            .any(|row| { row.event_cluster_id == "recovered" && row.phase == M2Phase::M2 })
+    );
+    assert!(
+        pair.blended
+            .rows
+            .iter()
+            .any(|row| { row.event_cluster_id == "recovered" && row.phase == M2Phase::M3 })
+    );
+    assert_eq!(pair.blended.m2_recovery_weight, 0.0);
+    assert_eq!(pair.blended.m3_recovery_weight, 0.25);
+    assert_eq!(
+        pair.blended.schema_version,
+        "ten-minute-m4-dual-head-dataset.v3"
+    );
+}
+
+#[test]
 fn dual_head_dataset_weights_each_event_once_and_is_deterministic() {
     let ledger = build_recovery_ledger(&[
         input("mixed", M2Phase::M2, M4RecoveryQuality::Exact),
@@ -66,7 +99,14 @@ fn dual_head_dataset_weights_each_event_once_and_is_deterministic() {
         .collect::<Vec<_>>();
     assert_eq!(weights, vec![0.8, 0.2]);
     assert!((weights.iter().sum::<f64>() - 1.0).abs() < 1e-12);
-    assert!(build_m4_dual_head_datasets(&ledger, 0.0).is_err());
+    let disabled = build_m4_dual_head_datasets(&ledger, 0.0).unwrap();
+    assert!(
+        disabled
+            .blended
+            .rows
+            .iter()
+            .all(|row| row.source_quality == M4RecoveryQuality::Exact)
+    );
 }
 
 fn input(event: &str, phase: M2Phase, quality: M4RecoveryQuality) -> M4RecoveryInputRow {

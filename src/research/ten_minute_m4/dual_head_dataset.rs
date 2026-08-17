@@ -11,7 +11,7 @@ use super::{
     validate_recovery_ledger,
 };
 
-pub const M4_DUAL_HEAD_DATASET_SCHEMA_VERSION: &str = "ten-minute-m4-dual-head-dataset.v2";
+pub const M4_DUAL_HEAD_DATASET_SCHEMA_VERSION: &str = "ten-minute-m4-dual-head-dataset.v3";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,7 +41,8 @@ pub struct M4DualHeadDataset {
     pub dataset_sha256: String,
     pub source_ledger_schema_version: String,
     pub kind: M4DualHeadDatasetKind,
-    pub recovery_weight: f64,
+    pub m2_recovery_weight: f64,
+    pub m3_recovery_weight: f64,
     pub independent_events: usize,
     pub rows: Vec<M4DualHeadDatasetRow>,
     pub actionable: bool,
@@ -57,17 +58,31 @@ pub fn build_m4_dual_head_datasets(
     ledger: &M4RecoveryLedger,
     recovery_weight: f64,
 ) -> anyhow::Result<M4DualHeadDatasetPair> {
+    build_m4_dual_head_datasets_with_weights(ledger, recovery_weight, recovery_weight)
+}
+
+pub fn build_m4_dual_head_datasets_with_weights(
+    ledger: &M4RecoveryLedger,
+    m2_recovery_weight: f64,
+    m3_recovery_weight: f64,
+) -> anyhow::Result<M4DualHeadDatasetPair> {
     validate_recovery_ledger(ledger)?;
     ensure!(
-        recovery_weight.is_finite() && (0.0..1.0).contains(&recovery_weight),
-        "invalid M4 dual-head recovery weight"
+        valid_recovery_weight(m2_recovery_weight) && valid_recovery_weight(m3_recovery_weight),
+        "invalid M4 dual-head phase recovery weight"
     );
     Ok(M4DualHeadDatasetPair {
-        exact_only: materialize(ledger, M4DualHeadDatasetKind::ExactOnly, recovery_weight)?,
+        exact_only: materialize(
+            ledger,
+            M4DualHeadDatasetKind::ExactOnly,
+            m2_recovery_weight,
+            m3_recovery_weight,
+        )?,
         blended: materialize(
             ledger,
             M4DualHeadDatasetKind::ExactPlusRecovered,
-            recovery_weight,
+            m2_recovery_weight,
+            m3_recovery_weight,
         )?,
     })
 }
@@ -78,8 +93,9 @@ pub fn validate_m4_dual_head_dataset(dataset: &M4DualHeadDataset) -> anyhow::Res
         "unsupported or actionable M4 dual-head dataset"
     );
     ensure!(
-        dataset.recovery_weight.is_finite() && (0.0..1.0).contains(&dataset.recovery_weight),
-        "invalid M4 dual-head recovery weight"
+        valid_recovery_weight(dataset.m2_recovery_weight)
+            && valid_recovery_weight(dataset.m3_recovery_weight),
+        "invalid M4 dual-head phase recovery weight"
     );
     let mut event_weights = BTreeMap::<&str, f64>::new();
     for row in &dataset.rows {
@@ -135,7 +151,8 @@ pub fn validate_m4_dual_head_dataset(dataset: &M4DualHeadDataset) -> anyhow::Res
 fn materialize(
     ledger: &M4RecoveryLedger,
     kind: M4DualHeadDatasetKind,
-    recovery_weight: f64,
+    m2_recovery_weight: f64,
+    m3_recovery_weight: f64,
 ) -> anyhow::Result<M4DualHeadDataset> {
     let eligible = ledger
         .rows
@@ -148,13 +165,19 @@ fn materialize(
             recovery_row_is_trainable_for_head(row, head)
                 && (kind == M4DualHeadDatasetKind::ExactPlusRecovered
                     || row.quality == M4RecoveryQuality::Exact)
+                && (row.quality == M4RecoveryQuality::Exact
+                    || phase_recovery_weight(row.phase, m2_recovery_weight, m3_recovery_weight)
+                        > 0.0)
         })
         .collect::<Vec<_>>();
     let mut raw_event_weights = BTreeMap::<&str, f64>::new();
     for row in &eligible {
         *raw_event_weights
             .entry(row.event_cluster_id.as_str())
-            .or_default() += raw_weight(row.quality, recovery_weight);
+            .or_default() += raw_weight(
+            row.quality,
+            phase_recovery_weight(row.phase, m2_recovery_weight, m3_recovery_weight),
+        );
     }
     let mut rows = eligible
         .into_iter()
@@ -167,8 +190,10 @@ fn materialize(
             price_change_60s_bps: row.features.price_change_60s_bps,
             distance_to_strike_bps: row.features.distance_to_strike_bps,
             actual_up: row.actual_up,
-            event_weight: raw_weight(row.quality, recovery_weight)
-                / raw_event_weights[row.event_cluster_id.as_str()],
+            event_weight: raw_weight(
+                row.quality,
+                phase_recovery_weight(row.phase, m2_recovery_weight, m3_recovery_weight),
+            ) / raw_event_weights[row.event_cluster_id.as_str()],
             source_quality: row.quality,
             actionable: false,
         })
@@ -184,7 +209,8 @@ fn materialize(
         dataset_sha256: String::new(),
         source_ledger_schema_version: ledger.schema_version.clone(),
         kind,
-        recovery_weight,
+        m2_recovery_weight,
+        m3_recovery_weight,
         independent_events: rows
             .iter()
             .map(|row| row.event_cluster_id.as_str())
@@ -204,6 +230,17 @@ fn raw_weight(quality: M4RecoveryQuality, recovery_weight: f64) -> f64 {
     } else {
         recovery_weight
     }
+}
+
+fn phase_recovery_weight(phase: M2Phase, m2_weight: f64, m3_weight: f64) -> f64 {
+    match phase {
+        M2Phase::M2 => m2_weight,
+        M2Phase::M3 => m3_weight,
+    }
+}
+
+fn valid_recovery_weight(weight: f64) -> bool {
+    weight.is_finite() && ((0.0..1.0).contains(&weight) || weight == 0.0)
 }
 
 fn dataset_hash(dataset: &M4DualHeadDataset) -> anyhow::Result<String> {

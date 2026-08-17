@@ -864,7 +864,8 @@ fn dispatch_ten_minute_m4(command: TenMinuteM4Command) -> anyhow::Result<()> {
                         holdout_events,
                         ..ten_minute_m4::M4TrainingConfig::default()
                     },
-                    recovery_weight_grid: vec![0.10, 0.25, 0.50],
+                    m2_recovery_weight_grid: vec![0.0, 0.10, 0.25],
+                    m3_recovery_weight_grid: vec![0.10, 0.25, 0.50],
                 },
             )?;
             ten_minute_m4::persist_m4_dual_head_training_outputs(
@@ -970,8 +971,9 @@ fn print_m4_dual_head_status(
     println!("M4 双阶段概率头 · RESEARCH ONLY · NO TRADE · actionable=false");
     println!("M2头=Z+60秒动量 · M3头=距离结算线 · 参数与归一化完全隔离");
     println!(
-        "恢复权重={:.2} · 精确留出事件={} · 恢复训练 M2行={} / M3行={} · 边界后排除事件={}",
-        report.selected_recovery_weight,
+        "恢复权重 M2={:.2} / M3={:.2} · 精确留出事件={} · 恢复训练 M2行={} / M3行={} · 边界后排除事件={}",
+        report.selected_m2_recovery_weight,
+        report.selected_m3_recovery_weight,
         report.holdout_event_ids.len(),
         report.recovered_m2_training_rows,
         report.recovered_m3_training_rows,

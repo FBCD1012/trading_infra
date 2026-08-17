@@ -50,14 +50,14 @@ fn dual_head_comparison_uses_one_exact_holdout_and_trains_recovered_m3() {
         comparison
     );
     assert!(persist_m4_dual_head_training_outputs(&output, &ledger, &comparison).is_err());
-    assert!(output.join("m4_dual_head_exact_dataset_v2.json").is_file());
+    assert!(output.join("m4_dual_head_exact_dataset_v3.json").is_file());
     assert!(
         output
-            .join("m4_dual_head_blended_dataset_v2.json")
+            .join("m4_dual_head_blended_dataset_v3.json")
             .is_file()
     );
-    assert!(output.join("m4_dual_head_exact_model_v2.json").is_file());
-    assert!(output.join("m4_dual_head_blended_model_v2.json").is_file());
+    assert!(output.join("m4_dual_head_exact_model_v3.json").is_file());
+    assert!(output.join("m4_dual_head_blended_model_v3.json").is_file());
     fs::remove_dir_all(output).unwrap();
 }
 
@@ -74,8 +74,12 @@ fn holdout_labels_cannot_change_weight_selection_or_development_models() {
     let rerun = train_m4_dual_head_recovery_comparison(&mutated, &config()).unwrap();
 
     assert_eq!(
-        original.selected_recovery_weight,
-        rerun.selected_recovery_weight
+        original.selected_m2_recovery_weight,
+        rerun.selected_m2_recovery_weight
+    );
+    assert_eq!(
+        original.selected_m3_recovery_weight,
+        rerun.selected_m3_recovery_weight
     );
     assert_eq!(
         original.exact_training.development_model,
@@ -96,7 +100,8 @@ fn config() -> M4DualHeadTrainingConfig {
             embargo_events: 1,
             ..M4TrainingConfig::default()
         },
-        recovery_weight_grid: vec![0.10, 0.25, 0.50],
+        m2_recovery_weight_grid: vec![0.0, 0.10, 0.25],
+        m3_recovery_weight_grid: vec![0.10, 0.25, 0.50],
     }
 }
 
