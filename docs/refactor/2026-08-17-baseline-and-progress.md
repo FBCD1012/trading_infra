@@ -127,6 +127,9 @@ release commit. The target is not considered met from raw Git deletion counts.
     configuration, launcher, or artifact-reader references. Its full implementation now lives
     under `tests/support/` for the two ignored historical research suites, so no test assertion
     or fixture behavior was deleted.
+22. Narrowed the one-release `trading-research` compatibility crate to only `trading-core` and
+    `trading-infra`; duplicate direct metric, JSON, and hashing dependencies were removed and
+    the architecture test now guards that boundary.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
