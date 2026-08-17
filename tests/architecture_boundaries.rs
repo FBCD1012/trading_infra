@@ -127,6 +127,24 @@ fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
 }
 
 #[test]
+fn app_runtime_has_no_legacy_or_shadow_settlement_dispatch_branch() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = fs::read_to_string(root.join("src/app.rs")).expect("app source");
+    assert!(
+        !source.contains("SettlementLaneMode::Shadow"),
+        "runtime App must not execute retired shadow settlement branches"
+    );
+    assert!(
+        !source.contains("reconcile_shadow"),
+        "runtime App must not write legacy-vs-kernel shadow comparisons"
+    );
+    assert!(
+        source.contains("dispatch_due_report("),
+        "runtime App must dispatch settlement results through the Kernel"
+    );
+}
+
+#[test]
 fn oos_launchers_share_one_signal_and_child_lifecycle_library() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     assert!(root.join("scripts/lib/oos_supervisor.sh").is_file());
