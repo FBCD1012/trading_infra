@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fs::OpenOptions, io::Write, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::app::csv_writer::{CsvHeaderPolicy, append_csv_rows};
+use crate::storage::csv_writer::{CsvHeaderPolicy, append_csv_rows};
 
 use super::domain::types::{FlowWindowSummary, MultiWindowFlowProfile, MultiWindowFlowState};
 

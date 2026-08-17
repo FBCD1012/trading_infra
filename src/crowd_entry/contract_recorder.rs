@@ -8,13 +8,13 @@ use std::{
 use anyhow::ensure;
 
 use crate::{
-    app::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
     crowd_entry::{
         advice::{ADVICE_VERSION, StructuralAdviceV1},
         advice_recorder::ADVICE_CSV_HEADER,
         contract::RegisteredContract,
         features::FEATURE_VERSION,
     },
+    storage::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
 };
 
 pub const CONTRACT_FORECAST_SCHEMA_VERSION: &str = "crowd_entry_contract_forecast.v3";

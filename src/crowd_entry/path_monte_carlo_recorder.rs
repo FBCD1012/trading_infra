@@ -8,11 +8,11 @@ use std::{
 use anyhow::ensure;
 
 use crate::{
-    app::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
     crowd_entry::{
         monte_carlo::{MONTE_CARLO_VERSION, MonteCarloEstimateV1, MonteCarloReadiness},
         path_monte_carlo::{CROWD_PATH_VERSION, CrowdPathAdvice, select_path_advice},
     },
+    storage::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
 };
 
 pub const CROWD_PATH_PROBABILITY_SCHEMA_VERSION: &str = "crowd_path_probability.v3";

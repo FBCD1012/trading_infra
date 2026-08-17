@@ -16,6 +16,7 @@ use tracing::warn;
 
 pub(crate) mod atomic_json;
 pub(crate) mod csv;
+pub(crate) mod csv_writer;
 
 struct ManagedPathLocks {
     writer: Mutex<()>,

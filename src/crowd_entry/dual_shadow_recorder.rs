@@ -8,13 +8,13 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    app::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
     crowd_entry::{
         dual_shadow::{ShadowComparisonFreezeV1, ShadowModelKindV1, ShadowProbabilityFreezeV1},
         joint_path_model::JointPathCalibrationStateV1,
         recorder::CrowdEntryOutputLayout,
     },
     liquidity::microstructure::DepthBehaviorSnapshotV1,
+    storage::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
 };
 
 pub const DUAL_SHADOW_EVALUATION_SCHEMA_VERSION: &str = "crowd_entry_dual_shadow_evaluation.v1";

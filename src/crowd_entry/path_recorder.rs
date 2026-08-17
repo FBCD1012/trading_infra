@@ -9,8 +9,8 @@ use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    app::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
     crowd_entry::contract::{ContractCandidate, RegisteredContract},
+    storage::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
 };
 
 pub const PATH_SCHEMA_VERSION: &str = "crowd_entry_path.v2";

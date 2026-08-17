@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::storage::csv::escape_field;
+use super::csv::escape_field;
 use anyhow::Context;
 use chrono::Utc;
 

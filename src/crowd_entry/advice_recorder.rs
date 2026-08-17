@@ -8,8 +8,8 @@ use std::{
 use anyhow::ensure;
 
 use crate::{
-    app::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
     crowd_entry::advice::{ADVICE_VERSION, StructuralAdviceV1},
+    storage::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
 };
 
 pub const ADVICE_CSV_HEADER: &str = "advice_version,forecast_id,zone_id,signal_ts_ms,target_ts_ms,crowd_direction,crowd_strength,price_response,depth_pressure_response,withdrawal_response,market_response,data_quality,structural_up_probability,structural_down_probability,calibrated,action,recommended_direction,reason_codes,missing_data_codes";

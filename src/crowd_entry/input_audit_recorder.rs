@@ -8,10 +8,10 @@ use std::{
 use anyhow::ensure;
 
 use crate::{
-    app::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
     crowd_entry::{
         monte_carlo_input::MonteCarloInputV1, trade_reservoir::TradeReservoirDiagnosticsV1,
     },
+    storage::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
 };
 
 pub const MONTE_CARLO_INPUT_AUDIT_SCHEMA_VERSION: &str = "crowd_entry_monte_carlo_input.v1";

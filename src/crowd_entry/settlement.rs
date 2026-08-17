@@ -9,7 +9,6 @@ use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    app::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
     config::{Config, SettlementLane},
     crowd_entry::{
         advice::{EventContractDirection, StructuralAdviceV1},
@@ -42,6 +41,7 @@ use crate::{
         SettlementKernel, SettlementTaskDraft, SettlementTrade, SqliteSettlementStore,
         StoredSettlementResult, StoredSettlementTask,
     },
+    storage::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
     types::MarketDirection,
 };
 
