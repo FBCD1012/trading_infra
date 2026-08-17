@@ -14,7 +14,6 @@ pub mod oos_kernel;
 pub mod poly_markov;
 pub mod poly_two_leg_report;
 pub mod probability_metrics;
-pub mod staircase_transition;
 pub mod ten_minute_candidates;
 pub mod ten_minute_fair_value;
 pub mod ten_minute_m0_dataset;

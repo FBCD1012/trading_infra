@@ -159,3 +159,16 @@ fn lead5m_uses_shared_oos_lock_and_hash_kernel() {
     assert!(!source.contains("fn lock_file_exclusive"));
     assert!(!source.contains("fn sha256_hex"));
 }
+
+#[test]
+fn retired_staircase_transition_exploration_has_an_auditable_recovery_record() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(!root.join("src/research/staircase_transition.rs").exists());
+    assert!(!root.join("tests/staircase_transition.rs").exists());
+    assert!(!root.join("tests/staircase_transition_research.rs").exists());
+    let manifest = fs::read_to_string(root.join("docs/refactor/retired-research-modules.md"))
+        .expect("research retirement manifest");
+    assert!(manifest.contains("staircase_transition"));
+    assert!(manifest.contains("pre-refactor-20260817"));
+    assert!(manifest.contains("15dd37f6741112b389ac4277e8f9027065329cd0"));
+}
