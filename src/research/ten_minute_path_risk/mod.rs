@@ -1,5 +1,6 @@
 mod artifact;
 mod dataset;
+mod dynamic_features;
 mod future_oos;
 mod l2_sweep;
 mod metrics;
@@ -14,6 +15,10 @@ pub use dataset::{
     PATH_RISK_DATASET_SCHEMA_VERSION, PATH_RISK_FEATURE_NAMES, PathRiskDataset,
     PathRiskDatasetConfig, PathRiskDatasetManifest, PathRiskDatasetRow, PathRiskPathPoint,
     PathRiskPhase, PathRiskSourceProvenance, build_path_risk_dataset,
+};
+pub use dynamic_features::{
+    DynamicPathFeatureRecipe, DynamicPathFeatureRow, DynamicPathFeatureVector,
+    DynamicPathPricePoint, derive_dynamic_path_features,
 };
 pub use future_oos::{
     PATH_RISK_COVERAGE_SETTLEMENTS_FILE, PATH_RISK_IDENTITY_FILE, PATH_RISK_OOS_REPORT_FILE,
