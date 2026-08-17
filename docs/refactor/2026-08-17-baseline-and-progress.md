@@ -67,14 +67,14 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
 
 - Plan baseline: approximately 120,476 non-test source lines.
 - Release target: at most approximately 90,350 non-test source lines.
-- Physical Rust lines currently present under `src/` and `crates/`: 150,276 using the current
+- Physical Rust lines currently present under `src/` and `crates/`: 149,531 using the current
   non-comment counting pass. This deliberately
   includes in-file test modules and is not directly comparable to the plan's non-test measure.
 - Physical Rust lines in standalone `tests/`: 35,292 using the same current counting pass.
 - The current branch diff against the recovery commit contains 2,472 inserted and 4,137 deleted
   lines across 99 files. This is a progress signal only; it is not the final non-test line gate.
-- A stable `#[cfg(test)]`-aware counting pass currently reports approximately 130,983 non-test
-  Rust lines, down from approximately 132,905 at the recovery point. This is still above the
+- A stable test-directory- and `#[cfg(test)]`-aware counting pass currently reports approximately
+  117,167 non-test Rust lines, down from approximately 119,687 at the recovery point. This is still above the
   approximately 90,350 release target; the remaining reduction must come from genuine runtime
   ownership removal or research-only retirement, not test deletion.
 

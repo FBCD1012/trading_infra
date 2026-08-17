@@ -13,9 +13,6 @@ use trading_system::research::microstructure_edge::{
     build_windowed_edge_baseline_reports, filter_recent_records, format_edge_baseline_report,
     load_microstructure_markout_window, load_microstructure_markouts_csv,
 };
-use trading_system::research::three_state_backtest::{
-    ThreeStateBacktestConfig, build_three_state_backtest_from_paths,
-};
 use trading_system::types::MarketDirection;
 
 fn minute(ts: i64) -> HistoricalMicrostructureMinute {
@@ -131,48 +128,6 @@ fn late_markouts_are_excluded_from_formal_edge_evaluation() {
 
     assert_eq!(report.evaluated_rows, 1);
     assert_eq!(report.excluded_late_markout_rows, 1);
-}
-
-#[test]
-fn three_state_backtest_joins_legacy_markouts_by_sample_time() {
-    let state_path = temp_path("three-state-backtest-state");
-    let markout_path = temp_path("three-state-backtest-markout");
-    let state_header = "sample_id,sample_time,data_confidence,execution_grade,cvd_trend,flow_state,depth_pressure,price_change_60s_bps,price_change_300s_bps,price_change_600s_bps,max_latency_ms,orderbook_age_ms,vp_10m_position";
-    let state_rows = [
-        "state-1,2026-07-09T01:00:00+00:00,High,true,Down,ValidContinuation,SellStrengthening,-2.0,-3.0,-4.0,100,50,InsideValueArea",
-        "state-2,2026-07-09T01:10:00+00:00,High,true,Down,ValidContinuation,SellStrengthening,-2.0,-3.0,-4.0,100,50,InsideValueArea",
-    ]
-    .join("\n");
-    fs::write(&state_path, format!("{state_header}\n{state_rows}\n")).unwrap();
-
-    let markout_header = "sample_time,horizon_sec,raw_markout_bps,sample_type,flow_state,cvd_trend,depth_pressure,data_confidence,execution_grade";
-    let markout_rows = [
-        "2026-07-09T01:00:00+00:00,600,-1.0,periodic,ValidContinuation,Down,SellStrengthening,High,true",
-        "2026-07-09T01:10:00+00:00,600,1.0,periodic,ValidContinuation,Down,SellStrengthening,High,true",
-    ]
-    .join("\n");
-    fs::write(&markout_path, format!("{markout_header}\n{markout_rows}\n")).unwrap();
-
-    let report = build_three_state_backtest_from_paths(
-        std::slice::from_ref(&state_path),
-        std::slice::from_ref(&markout_path),
-        ThreeStateBacktestConfig {
-            train_fraction: 0.5,
-            ..ThreeStateBacktestConfig::default()
-        },
-    )
-    .expect("historical backtest should join legacy markouts");
-
-    assert_eq!(report.state_rows, 2);
-    assert_eq!(report.markout_rows, 2);
-    assert_eq!(report.joined_rows, 2);
-    assert_eq!(report.eligible_rows, 2);
-    assert_eq!(report.clustered_rows, 2);
-    assert_eq!(report.train.action_reports[0].expectancy_r, 0.8);
-    assert_eq!(report.evaluation.action_reports[0].expectancy_r, -1.0);
-
-    fs::remove_file(state_path).unwrap();
-    fs::remove_file(markout_path).unwrap();
 }
 
 #[test]

@@ -415,18 +415,6 @@ fn fixed_event_research_cli_rejects_variable_horizon_and_payout() {
         vec!["trading_system", "microstructure-edge", "--payout-r", "1.0"],
         vec![
             "trading_system",
-            "three-state-backtest",
-            "--horizon-sec",
-            "300",
-        ],
-        vec![
-            "trading_system",
-            "three-state-backtest",
-            "--payout-r",
-            "1.0",
-        ],
-        vec![
-            "trading_system",
             "alpha-context-edge",
             "--horizon-sec",
             "300",
@@ -629,39 +617,6 @@ fn microstructure_asof_reversal_accepts_window_and_horizon_options() {
         } if path == PathBuf::from("logs/microstructure_markouts_v4.csv")
             && horizons_sec == "30,60,180,600"
             && output_json == PathBuf::from("artifacts/research_runs/asof.json")
-    ));
-}
-
-#[test]
-fn three_state_backtest_accepts_historical_options() {
-    let cli = Cli::try_parse_from([
-        "trading_system",
-        "three-state-backtest",
-        "--state-path",
-        "logs/state.csv",
-        "--markout-path",
-        "logs/markout.csv",
-        "--include-legacy",
-        "--train-fraction",
-        "0.7",
-        "--output-json",
-        "artifacts/backtest.json.gz",
-    ])
-    .expect("three-state-backtest should accept historical options");
-
-    assert!(matches!(
-        cli.command,
-        Command::ThreeStateBacktest {
-            state_path,
-            markout_path,
-            include_legacy: true,
-            train_fraction,
-            output_json: Some(output_json),
-            ..
-        } if state_path == PathBuf::from("logs/state.csv")
-            && markout_path == PathBuf::from("logs/markout.csv")
-            && train_fraction == 0.7
-            && output_json == PathBuf::from("artifacts/backtest.json.gz")
     ));
 }
 

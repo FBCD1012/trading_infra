@@ -92,10 +92,6 @@ fn build_inventory(resolved: &ResolvedOptions) -> anyhow::Result<Vec<PathBuf>> {
             PathKind::Template,
         ),
         (
-            &config.research_outputs.three_state_backtest_report_template,
-            PathKind::Template,
-        ),
-        (
             &config.research_outputs.ten_minute_pricing_report_template,
             PathKind::Template,
         ),

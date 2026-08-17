@@ -47,7 +47,6 @@ pub(super) fn command_owner(command: &OsStr) -> CommandOwner {
         | "microstructure-edge"
         | "microstructure-asof-reversal"
         | "microstructure-freeze-update"
-        | "three-state-backtest"
         | "alpha-context-edge" => CommandOwner::Research,
         _ => CommandOwner::Unknown,
     }

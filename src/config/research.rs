@@ -158,8 +158,6 @@ pub struct ResearchOutputConfig {
     pub microstructure_edge_report_template: String,
     #[serde(default = "default_microstructure_asof_reversal_report_template")]
     pub microstructure_asof_reversal_report_template: String,
-    #[serde(default = "default_three_state_backtest_report_template")]
-    pub three_state_backtest_report_template: String,
     #[serde(default = "default_ten_minute_pricing_report_template")]
     pub ten_minute_pricing_report_template: String,
     #[serde(default = "default_poly_two_leg_report_template")]
@@ -180,7 +178,6 @@ impl Default for ResearchOutputConfig {
             microstructure_edge_report_template: default_microstructure_edge_report_template(),
             microstructure_asof_reversal_report_template:
                 default_microstructure_asof_reversal_report_template(),
-            three_state_backtest_report_template: default_three_state_backtest_report_template(),
             ten_minute_pricing_report_template: default_ten_minute_pricing_report_template(),
             poly_two_leg_report_template: default_poly_two_leg_report_template(),
             forward_edge_report_template: default_forward_edge_report_template(),
@@ -1230,10 +1227,6 @@ fn default_microstructure_edge_report_template() -> String {
 
 fn default_microstructure_asof_reversal_report_template() -> String {
     "artifacts/research_runs/microstructure_asof_reversal_{timestamp}.json".into()
-}
-
-fn default_three_state_backtest_report_template() -> String {
-    "artifacts/research_runs/three_state_backtest_{timestamp}.json.gz".into()
 }
 
 fn default_ten_minute_pricing_report_template() -> String {

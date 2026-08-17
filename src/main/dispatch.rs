@@ -48,7 +48,7 @@ use trading_system::{
         },
         ten_minute_m0_dataset, ten_minute_m0_lead5m, ten_minute_m0_lead5m_oos,
         ten_minute_m0_probability, ten_minute_m0_validation, ten_minute_m2, ten_minute_m4,
-        ten_minute_path_risk, ten_minute_pricing, three_state_backtest,
+        ten_minute_path_risk, ten_minute_pricing,
     },
     risk_report, ruleset,
     settlement::{
@@ -4208,54 +4208,6 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 state_path.display(),
                 output_json.display()
             );
-        }
-        Command::ThreeStateBacktest {
-            config: config_path,
-            state_path,
-            markout_path,
-            include_legacy,
-            train_fraction,
-            output_json,
-        } => {
-            let runtime_config = load_required_config(&config_path)?;
-            let state_paths =
-                three_state_backtest::discover_history_paths(&state_path, include_legacy);
-            let markout_paths =
-                three_state_backtest::discover_history_paths(&markout_path, include_legacy);
-            let backtest_config = three_state_backtest::ThreeStateBacktestConfig { train_fraction };
-            let report = three_state_backtest::build_three_state_backtest_from_paths(
-                &state_paths,
-                &markout_paths,
-                backtest_config,
-            )?;
-            println!(
-                "历史文件 | state={} | markout={}",
-                state_paths
-                    .iter()
-                    .map(|path| path.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                markout_paths
-                    .iter()
-                    .map(|path| path.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-            println!(
-                "{}",
-                three_state_backtest::format_three_state_backtest_report(&report)
-            );
-            let output_json = output_json.unwrap_or_else(|| {
-                render_research_output_path(
-                    &runtime_config
-                        .research_outputs
-                        .three_state_backtest_report_template,
-                    None,
-                    None,
-                )
-            });
-            let output_json = three_state_backtest::write_compressed_json(&report, &output_json)?;
-            println!("三态历史回放 JSON.GZ 已写入 {}", output_json.display());
         }
         Command::AlphaContextEdge {
             config,

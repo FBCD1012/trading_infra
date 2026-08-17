@@ -109,7 +109,6 @@ research_outputs:
   alpha_context_edge_report_template: artifacts/research_runs/alpha_strategy_test_{timestamp}.json
   microstructure_edge_report_template: artifacts/research_runs/microstructure_edge_{timestamp}.json
   microstructure_asof_reversal_report_template: artifacts/research_runs/microstructure_asof_reversal_{timestamp}.json
-  three_state_backtest_report_template: artifacts/research_runs/three_state_backtest_{timestamp}.json.gz
   ten_minute_pricing_report_template: artifacts/research_runs/ten_minute_pricing_{timestamp}.json.gz
   poly_two_leg_report_template: artifacts/research_runs/poly_two_leg_report_{timestamp}.json.gz
   forward_edge_report_template: artifacts/research_runs/microstructure_edge_forward_{window_start}_{window_end}.json

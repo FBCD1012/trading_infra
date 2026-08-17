@@ -405,20 +405,6 @@ pub(super) enum Command {
         #[arg(long)]
         output_json: Option<PathBuf>,
     },
-    ThreeStateBacktest {
-        #[arg(long, default_value = "config.yaml")]
-        config: String,
-        #[arg(long, default_value = "logs/microstructure_state_samples_v4.csv")]
-        state_path: PathBuf,
-        #[arg(long, default_value = "logs/microstructure_markouts_v4.csv")]
-        markout_path: PathBuf,
-        #[arg(long)]
-        include_legacy: bool,
-        #[arg(long, default_value_t = 0.7)]
-        train_fraction: f64,
-        #[arg(long)]
-        output_json: Option<PathBuf>,
-    },
     AlphaContextEdge {
         #[arg(long, default_value = "config.yaml")]
         config: String,

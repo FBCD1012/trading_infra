@@ -97,8 +97,6 @@ pub(super) fn isolated_test_config(test_name: &str) -> Config {
         output("artifacts/research_runs/alpha_strategy_test_{timestamp}.json");
     config.research_outputs.microstructure_edge_report_template =
         output("artifacts/research_runs/microstructure_edge_{timestamp}.json");
-    config.research_outputs.three_state_backtest_report_template =
-        output("artifacts/research_runs/three_state_backtest_{timestamp}.json.gz");
     config.research_outputs.ten_minute_pricing_report_template =
         output("artifacts/research_runs/ten_minute_pricing_{timestamp}.json.gz");
     config.research_outputs.forward_edge_report_template = output(
