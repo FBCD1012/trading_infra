@@ -37,16 +37,20 @@ The join is possible because the original event's three-minute sample at `T0+180
 
 These samples are sufficient for preliminary chronological training and a sealed holdout, but not for release authorization.
 
+The recovery ledger establishes label feasibility, but it is not the primary source of phase probabilities. Recomputing phase probabilities with a model fitted on the same recovered events would leak training information. The primary training table therefore uses the append-only future-OOS event stream, whose probabilities were emitted by already-frozen models. A strict audit found 410 events containing M2-Z, M2-momentum, and M3 OOS predictions plus a non-flat post-pair label within the five-second price tolerance.
+
 ## Candidate models
 
-Compute frozen M2 and M3 probabilities causally from the recovered phase features. Compare a small, regularized candidate family:
+Use the previously emitted frozen OOS probabilities without refitting their source models. Compare a small, regularized candidate family:
 
-1. M2 probability only;
-2. M3 probability only;
-3. joint M2 and M3 logits;
-4. joint logits plus one bounded disagreement or interaction term.
+1. M2-Z probability only;
+2. M2-momentum probability only;
+3. M3 probability only;
+4. joint M2-Z and M3 logits;
+5. joint M2-momentum and M3 logits;
+6. the better joint pair plus one bounded disagreement or interaction term.
 
-Use chronological expanding folds for development selection. Do not randomize events. Select by development OOF Log Loss, then Brier, while enforcing ECE and high-confidence-error non-regression. Seal approximately the latest 100 independent events as the final holdout.
+Use chronological expanding folds for development selection. Do not randomize events. Select by development OOF Log Loss, then Brier, while enforcing ECE and high-confidence-error non-regression. Seal the latest 100 independent events as the final holdout and keep the earlier approximately 310 events for development.
 
 The joint model may be called a fusion model only if it beats fixed `0.5`, M2-only, and M3-only baselines on the same sealed holdout. Otherwise persist the comparison as rejected research evidence and do not create a candidate.
 
