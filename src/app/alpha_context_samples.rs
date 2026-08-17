@@ -102,6 +102,7 @@ pub(super) struct PendingAlphaContext {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg(test)]
 pub(super) struct AlphaContextSettlement {
     pub compatibility: crate::settlement::SettlementCompatibilityContract,
 }
@@ -460,6 +461,7 @@ fn directional_bps(direction: MarketDirection, entry: f64, price: f64) -> f64 {
     }
 }
 
+#[cfg(test)]
 fn append_settlement(
     path: &Path,
     retention: &crate::storage::StorageRetention,
