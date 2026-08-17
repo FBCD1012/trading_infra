@@ -30,9 +30,17 @@ fn ten_minute_m4_post_pair_shadow_launcher_is_isolated_and_research_only() {
         "CHILD_PID",
         "trap",
     ] {
-        assert!(source.contains(required), "missing M4 launcher contract: {required}");
+        assert!(
+            source.contains(required),
+            "missing M4 launcher contract: {required}"
+        );
     }
-    for forbidden in ["cargo ", " paper", " live", "start_all_strategy_research.sh"] {
+    for forbidden in [
+        "cargo ",
+        " paper",
+        " live",
+        "start_all_strategy_research.sh",
+    ] {
         assert!(
             !source.to_lowercase().contains(forbidden),
             "M4 launcher contains forbidden behavior: {forbidden}"
