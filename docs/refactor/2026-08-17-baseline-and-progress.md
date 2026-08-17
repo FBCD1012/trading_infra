@@ -149,6 +149,9 @@ release commit. The target is not considered met from raw Git deletion counts.
 28. Reused shared SHA-256 helpers for Path Risk dataset files, serialized training identities,
     L2 sweep IDs, and shape-calibration identities. Raw versus prefixed output conventions remain
     unchanged, and the Path Risk dataset/training/sweep regression suites pass.
+29. Added an order-preserving shared segmented SHA-256 helper and migrated Crowd Entry joint-path
+    artifact/protocol identity construction. The field order, little-endian cutoff bytes, and
+    serialized feature/config payloads are unchanged; a shared-kernel regression locks this down.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

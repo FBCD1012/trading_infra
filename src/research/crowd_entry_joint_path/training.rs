@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::crowd_entry::{
     joint_path::{
@@ -18,6 +17,7 @@ use crate::crowd_entry::{
         joint_path_feature_values, simulate_joint_paths_with_cache,
     },
 };
+use crate::research::oos_kernel::sha256_prefixed_parts;
 
 use super::{
     calibration::{
@@ -94,11 +94,13 @@ pub fn compute_artifact_id(
     training_cutoff_ms: i64,
     feature_spec: &JointPathFeatureSpecV1,
 ) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(protocol_hash.as_bytes());
-    hasher.update(training_cutoff_ms.to_le_bytes());
-    hasher.update(serde_json::to_vec(feature_spec).unwrap_or_default());
-    format!("sha256:{:x}", hasher.finalize())
+    let cutoff = training_cutoff_ms.to_le_bytes();
+    let encoded_spec = serde_json::to_vec(feature_spec).unwrap_or_default();
+    sha256_prefixed_parts([
+        protocol_hash.as_bytes(),
+        cutoff.as_slice(),
+        encoded_spec.as_slice(),
+    ])
 }
 
 pub fn train_joint_path_candidate(
@@ -378,11 +380,12 @@ fn validate_training_config(config: &JointPathTrainingConfigV1) -> anyhow::Resul
 pub fn compute_training_protocol_hash(config: &JointPathTrainingConfigV1) -> String {
     let mut protocol = config.clone();
     protocol.built_at_ms = 0;
-    let mut hasher = Sha256::new();
-    hasher.update(JOINT_PATH_PROTOCOL_VERSION.as_bytes());
-    hasher.update(CALIBRATION_SELECTION_PROTOCOL_VERSION.as_bytes());
-    hasher.update(serde_json::to_vec(&protocol).unwrap_or_default());
-    format!("sha256:{:x}", hasher.finalize())
+    let encoded_protocol = serde_json::to_vec(&protocol).unwrap_or_default();
+    sha256_prefixed_parts([
+        JOINT_PATH_PROTOCOL_VERSION.as_bytes(),
+        CALIBRATION_SELECTION_PROTOCOL_VERSION.as_bytes(),
+        encoded_protocol.as_slice(),
+    ])
 }
 
 fn build_feature_spec(

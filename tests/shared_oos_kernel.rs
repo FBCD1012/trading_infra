@@ -1,6 +1,7 @@
 use serde::Serialize;
 use trading_system::research::oos_kernel::{
     ExclusiveUpdateLock, serialized_sha256_prefixed, sha256_hex, sha256_prefixed,
+    sha256_prefixed_parts,
 };
 
 #[test]
@@ -40,5 +41,18 @@ fn shared_identity_hash_supports_existing_prefixed_and_plain_contracts() {
         })
         .unwrap(),
         sha256_prefixed(bytes)
+    );
+}
+
+#[test]
+fn shared_identity_hash_preserves_ordered_parts() {
+    let parts = [
+        b"protocol".as_slice(),
+        b":".as_slice(),
+        b"cutoff".as_slice(),
+    ];
+    assert_eq!(
+        sha256_prefixed_parts(parts),
+        sha256_prefixed(b"protocol:cutoff")
     );
 }
