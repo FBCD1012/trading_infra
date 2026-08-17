@@ -1,7 +1,12 @@
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::research::ten_minute_m2::M2Phase;
 
@@ -10,6 +15,9 @@ use super::{
     M4ScoredRow, M4TrainingConfig, fit_m4_model, m4_probability_diagnostics,
     predict_m4_probability, train_m4_development,
 };
+
+pub const M4_PHASE_STRUCTURE_REPORT_FILE: &str = "m4_phase_structure_development.json";
+const M4_PHASE_STRUCTURE_REPORT_SCHEMA: &str = "ten-minute-m4-phase-structure-development.v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -66,6 +74,34 @@ pub struct M4PhaseStructureComparison {
     pub actionable: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M4PhaseStructureSummary {
+    pub structure: M4PhaseStructure,
+    pub selected_l2: f64,
+    pub diagnostics: M4ProbabilityDiagnostics,
+    pub fold_diagnostics: Vec<M4ProbabilityDiagnostics>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M4PhaseStructureDevelopmentReport {
+    pub schema_version: String,
+    pub report_sha256: String,
+    pub source_dataset_sha256: String,
+    pub development_dataset_sha256: String,
+    pub development_events: usize,
+    pub holdout_events: usize,
+    pub fold_count: usize,
+    pub oof_rows: usize,
+    pub oof_independent_events: usize,
+    pub effective_event_weight: f64,
+    pub incumbent_selected_l2: f64,
+    pub incumbent_diagnostics: M4ProbabilityDiagnostics,
+    pub results: Vec<M4PhaseStructureSummary>,
+    pub development_winner: M4PhaseStructure,
+    pub source_dataset_path: Option<PathBuf>,
+    pub actionable: bool,
+}
+
 pub fn compare_m4_phase_structures(
     dataset: &M4Dataset,
     config: &M4TrainingConfig,
@@ -88,6 +124,135 @@ pub fn compare_m4_phase_structures(
         results,
         actionable: false,
     })
+}
+
+pub fn persist_m4_phase_structure_report(
+    output_dir: &Path,
+    comparison: &M4PhaseStructureComparison,
+) -> anyhow::Result<M4PhaseStructureDevelopmentReport> {
+    ensure!(
+        !comparison.actionable,
+        "M4 phase comparison cannot be actionable"
+    );
+    fs::create_dir_all(output_dir)
+        .with_context(|| format!("failed to create {}", output_dir.display()))?;
+    let report_path = output_dir.join(M4_PHASE_STRUCTURE_REPORT_FILE);
+    let candidate_path = output_dir.join(super::M4_CANDIDATE_FILE);
+    ensure!(
+        !report_path.exists() && !candidate_path.exists(),
+        "refusing to overwrite M4 phase evidence or coexist with a candidate"
+    );
+    let mut report = build_report(comparison)?;
+    report.report_sha256 = phase_report_hash(&report)?;
+    crate::storage::atomic_json::write_pretty_durable(&report_path, &report)?;
+    Ok(report)
+}
+
+pub fn load_m4_phase_structure_report(
+    path: &Path,
+) -> anyhow::Result<M4PhaseStructureDevelopmentReport> {
+    let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    let report: M4PhaseStructureDevelopmentReport = serde_json::from_slice(&bytes)
+        .with_context(|| format!("invalid M4 phase report {}", path.display()))?;
+    validate_phase_report(&report)?;
+    Ok(report)
+}
+
+fn build_report(
+    comparison: &M4PhaseStructureComparison,
+) -> anyhow::Result<M4PhaseStructureDevelopmentReport> {
+    ensure!(
+        comparison.results.len() == M4PhaseStructure::ALL.len()
+            && comparison.fold_count > 0
+            && comparison.development_events > 0
+            && !comparison.holdout_event_ids.is_empty()
+            && !comparison.incumbent_oof_predictions.is_empty(),
+        "M4 phase comparison is incomplete"
+    );
+    let results = comparison
+        .results
+        .iter()
+        .map(|result| M4PhaseStructureSummary {
+            structure: result.structure,
+            selected_l2: result.selected_l2,
+            diagnostics: result.diagnostics.clone(),
+            fold_diagnostics: result.fold_diagnostics.clone(),
+        })
+        .collect::<Vec<_>>();
+    let development_winner = results
+        .iter()
+        .enumerate()
+        .min_by(|(left_index, left), (right_index, right)| {
+            (
+                left.diagnostics.overall.log_loss,
+                left.diagnostics.overall.brier,
+                *left_index,
+            )
+                .partial_cmp(&(
+                    right.diagnostics.overall.log_loss,
+                    right.diagnostics.overall.brier,
+                    *right_index,
+                ))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|(_, result)| result.structure)
+        .context("M4 phase comparison has no results")?;
+    Ok(M4PhaseStructureDevelopmentReport {
+        schema_version: M4_PHASE_STRUCTURE_REPORT_SCHEMA.to_string(),
+        report_sha256: String::new(),
+        source_dataset_sha256: comparison.source_dataset_sha256.clone(),
+        development_dataset_sha256: comparison.development_dataset_sha256.clone(),
+        development_events: comparison.development_events,
+        holdout_events: comparison.holdout_event_ids.len(),
+        fold_count: comparison.fold_count,
+        oof_rows: comparison.incumbent_oof_predictions.len(),
+        oof_independent_events: comparison.incumbent_diagnostics.overall.independent_events,
+        effective_event_weight: comparison
+            .incumbent_diagnostics
+            .overall
+            .effective_event_weight,
+        incumbent_selected_l2: comparison.incumbent_selected_l2,
+        incumbent_diagnostics: comparison.incumbent_diagnostics.clone(),
+        results,
+        development_winner,
+        source_dataset_path: None,
+        actionable: false,
+    })
+}
+
+fn validate_phase_report(report: &M4PhaseStructureDevelopmentReport) -> anyhow::Result<()> {
+    let structures = report
+        .results
+        .iter()
+        .map(|result| result.structure)
+        .collect::<Vec<_>>();
+    ensure!(
+        report.schema_version == M4_PHASE_STRUCTURE_REPORT_SCHEMA
+            && report.report_sha256 == phase_report_hash(report)?
+            && report.source_dataset_sha256.starts_with("sha256:")
+            && report.development_dataset_sha256.starts_with("sha256:")
+            && report.development_events > 0
+            && report.holdout_events > 0
+            && report.fold_count > 0
+            && report.oof_rows > 0
+            && report.oof_independent_events > 0
+            && report.effective_event_weight.is_finite()
+            && report.effective_event_weight > 0.0
+            && structures == M4PhaseStructure::ALL
+            && structures.contains(&report.development_winner)
+            && !report.actionable,
+        "M4 phase-structure report validation failed"
+    );
+    Ok(())
+}
+
+fn phase_report_hash(report: &M4PhaseStructureDevelopmentReport) -> anyhow::Result<String> {
+    let mut unsigned = report.clone();
+    unsigned.report_sha256.clear();
+    Ok(format!(
+        "sha256:{:x}",
+        Sha256::digest(serde_json::to_vec(&unsigned)?)
+    ))
 }
 
 fn select_structure(

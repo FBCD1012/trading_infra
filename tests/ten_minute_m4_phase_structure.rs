@@ -3,8 +3,10 @@ use std::collections::BTreeSet;
 use trading_system::research::{
     ten_minute_m2::{M2DatasetRow, M2Phase},
     ten_minute_m4::{
-        M4Dataset, M4PhaseStructure, M4SourceFile, M4SourceProvenance, M4TrainingConfig,
-        build_m4_dataset_from_m2_rows, compare_m4_phase_structures,
+        M4_CANDIDATE_FILE, M4_PHASE_STRUCTURE_REPORT_FILE, M4Dataset, M4PhaseStructure,
+        M4SourceFile, M4SourceProvenance, M4TrainingConfig, build_m4_dataset_from_m2_rows,
+        compare_m4_phase_structures, load_m4_phase_structure_report,
+        persist_m4_phase_structure_report,
     },
 };
 
@@ -28,6 +30,32 @@ fn feature_recipes_are_strictly_nested() {
         M4PhaseStructure::PhaseInterceptZSlope.name(),
         "phase_intercept_z_slope"
     );
+}
+
+#[test]
+fn immutable_report_is_non_actionable_and_never_creates_candidate() {
+    let comparison =
+        compare_m4_phase_structures(&dataset(264), &M4TrainingConfig::default()).unwrap();
+    let root = std::env::temp_dir().join(format!(
+        "m4-phase-structure-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+
+    let report = persist_m4_phase_structure_report(&root, &comparison).unwrap();
+    assert!(!report.actionable);
+    assert_eq!(report.results.len(), 3);
+    assert_eq!(report.oof_independent_events, 64);
+    assert!(root.join(M4_PHASE_STRUCTURE_REPORT_FILE).is_file());
+    assert!(!root.join(M4_CANDIDATE_FILE).exists());
+    assert_eq!(
+        report,
+        load_m4_phase_structure_report(&root.join(M4_PHASE_STRUCTURE_REPORT_FILE)).unwrap()
+    );
+    assert!(persist_m4_phase_structure_report(&root, &comparison).is_err());
+    assert!(!root.join(M4_CANDIDATE_FILE).exists());
+    std::fs::remove_dir_all(root).ok();
 }
 
 #[test]

@@ -28,8 +28,9 @@ pub use model::{
     fit_m4_model, predict_m4_probability, validate_m4_model,
 };
 pub use phase_structure::{
-    M4PhaseStructure, M4PhaseStructureComparison, M4PhaseStructureResult,
-    compare_m4_phase_structures,
+    M4_PHASE_STRUCTURE_REPORT_FILE, M4PhaseStructure, M4PhaseStructureComparison,
+    M4PhaseStructureDevelopmentReport, M4PhaseStructureResult, M4PhaseStructureSummary,
+    compare_m4_phase_structures, load_m4_phase_structure_report, persist_m4_phase_structure_report,
 };
 pub use report::{
     M4_CANDIDATE_FILE, M4_RELIABILITY_FILE, M4_TRAINING_REPORT_FILE, M4CandidateArtifact,
