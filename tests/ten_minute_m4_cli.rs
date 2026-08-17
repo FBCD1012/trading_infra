@@ -1,7 +1,7 @@
 use std::process::Command;
 
 #[test]
-fn standalone_m4_cli_exposes_train_and_status_without_runtime_commands() {
+fn help_keeps_fixed_window_and_retires_post_pair() {
     let output = Command::new(env!("CARGO_BIN_EXE_trading_system"))
         .args(["ten-minute-m4", "--help"])
         .output()
@@ -17,9 +17,9 @@ fn standalone_m4_cli_exposes_train_and_status_without_runtime_commands() {
     assert!(stdout.contains("train-recovered"));
     assert!(stdout.contains("train-dual-head"));
     assert!(stdout.contains("dual-head-status"));
-    assert!(stdout.contains("train-post-pair"));
-    assert!(stdout.contains("post-pair-status"));
-    assert!(stdout.contains("shadow"));
+    assert!(!stdout.contains("train-post-pair"));
+    assert!(!stdout.contains("post-pair-status"));
+    assert!(!stdout.contains("shadow"));
     assert!(!stdout.contains("trade"));
 }
 
