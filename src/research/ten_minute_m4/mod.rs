@@ -3,6 +3,7 @@ mod baseline;
 mod dataset;
 mod dataset_v2;
 mod dual_head_dataset;
+mod dual_head_model;
 mod metrics;
 mod model;
 mod phase_structure;
@@ -33,6 +34,11 @@ pub use dual_head_dataset::{
     M4_DUAL_HEAD_DATASET_SCHEMA_VERSION, M4DualHeadDataset, M4DualHeadDatasetKind,
     M4DualHeadDatasetPair, M4DualHeadDatasetRow, build_m4_dual_head_datasets,
     validate_m4_dual_head_dataset,
+};
+pub use dual_head_model::{
+    M4_DUAL_HEAD_MODEL_SCHEMA_VERSION, M4DualHeadLinearModel, M4DualHeadProbabilityModel,
+    M4DualHeadProbabilityPrediction, fit_m4_dual_head_model, predict_m4_dual_head_probability,
+    validate_m4_dual_head_model,
 };
 pub use metrics::{
     M4ProbabilityDiagnostics, M4ProbabilityMetrics, M4ReliabilityBin, M4ScoredRow,
