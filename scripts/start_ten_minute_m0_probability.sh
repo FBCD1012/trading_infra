@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 CONFIG_PATH="${1:-$PROJECT_ROOT/config.yaml}"
-BINARY="$PROJECT_ROOT/target/release/trading_system"
+BINARY="${TEN_MINUTE_M0_BINARY:-$PROJECT_ROOT/target/release/trading_research}"
 
 if [[ ! -x "$BINARY" ]]; then
   echo "未找到 release 程序：$BINARY" >&2

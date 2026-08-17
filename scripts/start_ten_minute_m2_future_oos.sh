@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BINARY="${M2_OOS_BINARY:-$ROOT_DIR/target/release/trading_system}"
+BINARY="${M2_OOS_BINARY:-$ROOT_DIR/target/release/trading_research}"
 MARKOUTS="${M2_OOS_MARKOUTS:-/Users/dongqing/trading_system/logs/ten_minute_pricing_markouts_v4.csv}"
 MICROSTRUCTURE="${M2_OOS_MICROSTRUCTURE:-/Users/dongqing/trading_system/logs/microstructure_state_samples_v4.csv}"
 MODELS_DIR="${M2_OOS_MODELS_DIR:-}"

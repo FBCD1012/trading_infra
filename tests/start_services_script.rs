@@ -18,7 +18,7 @@ fn m4_future_oos_launcher_is_prebuilt_isolated_and_fail_closed() {
     let path = "scripts/start_ten_minute_m4_future_oos.sh";
     let script = fs::read_to_string(path).expect("M4 future OOS launcher should exist");
     for required in [
-        "target/release/trading_system",
+        "target/release/trading_research",
         "ten-minute-m4 oos init",
         "ten-minute-m4 oos update",
         "ten_minute_m4_dashboard.py",
@@ -177,7 +177,7 @@ fn lead5m_future_oos_launcher_reuses_existing_poly_markouts_and_release_binary()
         "kill \"$CHILD_PID\"",
         "interruptible_sleep",
         "wait \"$CHILD_PID\"",
-        "target/release/trading_system",
+        "target/release/trading_research",
     ] {
         assert!(
             source.contains(required),
@@ -1193,7 +1193,7 @@ fn ten_minute_m2_future_oos_launcher_is_prebuilt_explicit_and_fail_closed() {
     let path = "scripts/start_ten_minute_m2_future_oos.sh";
     let script = fs::read_to_string(path).expect("M2 future OOS launcher should exist");
     for required in [
-        "target/release/trading_system",
+        "target/release/trading_research",
         "ten_minute_pricing_markouts_v4.csv",
         "microstructure_state_samples_v4.csv",
         "ten_minute_m2_v2_20260813/models",
@@ -1229,7 +1229,7 @@ fn ten_minute_m2_shadow_launcher_is_prebuilt_research_only_and_interruptible() {
     let path = "scripts/start_ten_minute_m2_shadow.sh";
     let script = fs::read_to_string(path).expect("M2 live shadow launcher should exist");
     for required in [
-        "target/release/trading_system",
+        "target/release/trading_research",
         "ten_minute_pricing_samples_v4.csv",
         "ten_minute_m2_future_oos_v2",
         "m2_future_oos_state_v2.json",
@@ -2216,7 +2216,7 @@ fn ten_minute_m0_launcher_is_a_single_read_only_exec() {
     let script = fs::read_to_string("scripts/start_ten_minute_m0_probability.sh")
         .expect("M0 probability launcher should exist");
 
-    assert!(script.contains("target/release/trading_system"));
+    assert!(script.contains("target/release/trading_research"));
     assert!(script.contains("ten-minute-m0-probability"));
     assert!(script.contains("--config"));
     assert!(script.contains("exec \"$BINARY\""));

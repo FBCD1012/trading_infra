@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BINARY="${M4_OOS_BINARY:-$ROOT_DIR/target/release/trading_system}"
+BINARY="${M4_OOS_BINARY:-$ROOT_DIR/target/release/trading_research}"
 SOURCE_DIR="${M4_OOS_SOURCE_DIR:-$ROOT_DIR/logs/ten_minute_m2_future_oos_v2}"
 MODEL="${M4_OOS_MODEL:-$ROOT_DIR/artifacts/research_runs/ten_minute_m4_recovery_v2_20260817_r2/m4_dual_head_blended_model_v3.json}"
 OUTPUT_DIR="${M4_OOS_OUTPUT_DIR:-$ROOT_DIR/logs/ten_minute_m4_future_oos_v1}"

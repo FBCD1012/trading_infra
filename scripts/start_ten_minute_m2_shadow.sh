@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/scripts/lib/single_instance.sh"
-BINARY="${TRADING_SYSTEM_BIN_PATH:-${M2_SHADOW_BINARY:-$ROOT_DIR/target/release/trading_system}}"
+BINARY="${TRADING_RESEARCH_BIN_PATH:-${TRADING_SYSTEM_BIN_PATH:-${M2_SHADOW_BINARY:-$ROOT_DIR/target/release/trading_research}}}"
 SAMPLES="${M2_SAMPLES_PATH:-$ROOT_DIR/logs/ten_minute_pricing_samples_v4.csv}"
 OUTPUT_DIR="${M2_OUTPUT_DIR:-$ROOT_DIR/logs/ten_minute_m2_future_oos_v2}"
 INTERVAL_SEC="${M2_SHADOW_INTERVAL_SEC:-5}"

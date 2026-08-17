@@ -98,3 +98,11 @@ fn workspace_runtime_depends_on_core_and_infra_but_not_research() {
     assert!(manifest.contains("trading-infra"));
     assert!(!manifest.contains("trading-research"));
 }
+
+#[test]
+fn root_package_exposes_dedicated_research_binary_without_changing_default_run() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("workspace manifest");
+    assert!(manifest.contains("default-run = \"trading_system\""));
+    assert!(root.join("src/bin/trading_research.rs").is_file());
+}

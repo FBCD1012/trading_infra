@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/scripts/lib/single_instance.sh"
 
-BINARY="${PATH_RISK_BINARY_PATH:-$ROOT_DIR/target/release/trading_system}"
+BINARY="${PATH_RISK_BINARY_PATH:-$ROOT_DIR/target/release/trading_research}"
 OUTPUT_DIR="${PATH_RISK_OUTPUT_DIR:-$ROOT_DIR/artifacts/research_runs/ten_minute_path_risk_oos_v1}"
 INTERVAL_SEC="${PATH_RISK_INTERVAL_SEC:-5}"
 ONCE="0"

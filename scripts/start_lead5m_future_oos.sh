@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BINARY="${LEAD5M_BINARY:-$ROOT_DIR/target/release/trading_system}"
+BINARY="${LEAD5M_BINARY:-$ROOT_DIR/target/release/trading_research}"
 POLY_MARKOUTS="${LEAD5M_POLY_MARKOUTS:-/Users/dongqing/trading_system/logs/poly_two_leg_markouts_v4.csv}"
 OUTPUT_DIR="${LEAD5M_OUTPUT_DIR:-/Users/dongqing/trading_system/logs/lead5m_future_oos_v1}"
 INTERVAL_SEC="${LEAD5M_INTERVAL_SEC:-60}"
