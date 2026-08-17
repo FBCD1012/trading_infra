@@ -12,8 +12,8 @@ use cli::{
     ArchiveGenerationCommand, Command, CrowdEntryJointPathCommand, EntryModeArg, FusionDatasetArg,
     GovernanceCommand, LiquidityOutputMode, ReplayCommand, RulesetCommand, SloCommand,
     TenMinuteM0Lead5mOosCommand, TenMinuteM2Command, TenMinuteM2OosCommand,
-    TenMinuteM2ShadowCommand, TenMinuteM4Command, TenMinutePathRiskCommand,
-    TenMinutePathRiskOosCommand,
+    TenMinuteM2ShadowCommand, TenMinuteM4Command, TenMinuteM4ShadowCommand,
+    TenMinutePathRiskCommand, TenMinutePathRiskOosCommand,
 };
 #[cfg(test)]
 use dispatch::{

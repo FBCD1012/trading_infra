@@ -793,6 +793,35 @@ fn dispatch_ten_minute_m2(command: TenMinuteM2Command) -> anyhow::Result<()> {
 
 fn dispatch_ten_minute_m4(command: TenMinuteM4Command) -> anyhow::Result<()> {
     match command {
+        TenMinuteM4Command::Shadow { command } => match command {
+            TenMinuteM4ShadowCommand::Init {
+                model,
+                phase_models_dir,
+                pricing_samples,
+                microstructure,
+                output_dir,
+            } => {
+                ten_minute_m4::initialize_m4_post_pair_shadow(
+                    &model,
+                    &phase_models_dir,
+                    &pricing_samples,
+                    &microstructure,
+                    &output_dir,
+                    chrono::Utc::now().timestamp_millis(),
+                )?;
+                let report = ten_minute_m4::load_m4_post_pair_shadow_report(&output_dir)?;
+                print_m4_post_pair_shadow_status("已初始化", &report, &output_dir);
+            }
+            TenMinuteM4ShadowCommand::Update { output_dir } => {
+                let result = ten_minute_m4::update_m4_post_pair_shadow(&output_dir)?;
+                print_m4_post_pair_shadow_status("已更新", &result.report, &output_dir);
+                println!("本次新增终态记录={}", result.appended_rows);
+            }
+            TenMinuteM4ShadowCommand::Status { output_dir } => {
+                let report = ten_minute_m4::load_m4_post_pair_shadow_report(&output_dir)?;
+                print_m4_post_pair_shadow_status("状态", &report, &output_dir);
+            }
+        },
         TenMinuteM4Command::TrainPostPair {
             future_oos_events,
             pricing_samples,
@@ -987,6 +1016,62 @@ fn dispatch_ten_minute_m4(command: TenMinuteM4Command) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn print_m4_post_pair_shadow_status(
+    label: &str,
+    report: &ten_minute_m4::M4PostPairShadowReport,
+    output_dir: &Path,
+) {
+    println!("M4 Post-Pair Shadow {label} · RESEARCH ONLY · NO TRADE · actionable=false");
+    println!(
+        "状态内={} · 激活={} · 已结算={} · 不可评估={}",
+        report.total_events_in_state,
+        report.active_events,
+        report.settled_events,
+        report.not_evaluable_events
+    );
+    if let Some(event) = &report.latest_event {
+        println!(
+            "最新事件={} · 生命周期={:?} · M2-Z={} · M2动量={} · M3={}",
+            event.event_cluster_id,
+            event.lifecycle,
+            format_shadow_probability(event.m2_z_up_probability),
+            format_shadow_probability(event.m2_momentum_up_probability),
+            format_shadow_probability(event.m3_up_probability)
+        );
+        if let Some(activation) = &event.activation {
+            let disagreement = [
+                event.m2_z_up_probability,
+                event.m2_momentum_up_probability,
+                event.m3_up_probability,
+            ]
+            .into_iter()
+            .flatten()
+            .map(|probability| (probability - activation.up_probability).abs())
+            .fold(0.0_f64, f64::max);
+            println!(
+                "融合UP={:.1}% · 最大分歧={:.1}点 · 新结算线={:.2}@{} · 目标={}",
+                activation.up_probability * 100.0,
+                disagreement * 100.0,
+                activation.strike_price,
+                activation.activated_at_ms,
+                activation.target_settlement_ms
+            );
+        } else {
+            println!("融合=未激活 · 等待所需阶段概率齐备");
+        }
+        if let Some(reason) = &event.reason {
+            println!("阻断={reason}");
+        }
+    }
+    println!("产物目录={}", output_dir.display());
+}
+
+fn format_shadow_probability(value: Option<f64>) -> String {
+    value
+        .map(|value| format!("{:.1}%", value * 100.0))
+        .unwrap_or_else(|| "待定".to_string())
 }
 
 fn print_m4_post_pair_status(report: &ten_minute_m4::M4PostPairTrainingReport, output_dir: &Path) {

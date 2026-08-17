@@ -156,6 +156,16 @@ microstructure.v3,settle,1970-01-01T00:29:40.200Z,101.2,AggTradeLast,,High,true\
         1_000_000,
     )
     .unwrap();
+    let overwrite = initialize_m4_post_pair_shadow(
+        &fusion_path,
+        &phase_dir,
+        &pricing_path,
+        &micro_path,
+        &output_dir,
+        1_000_001,
+    )
+    .expect_err("refuse incompatible reinitialization");
+    assert!(overwrite.to_string().contains("refusing to overwrite"));
     let first = update_m4_post_pair_shadow_at(&output_dir, 1_781_000).unwrap();
     assert_eq!(first.appended_rows, 1);
     assert_eq!(
