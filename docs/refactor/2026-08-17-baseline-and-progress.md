@@ -71,7 +71,7 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   non-comment counting pass. This deliberately
   includes in-file test modules and is not directly comparable to the plan's non-test measure.
 - Physical Rust lines in standalone `tests/`: 35,292 using the same current counting pass.
-- The current branch diff against the recovery commit contains 2,459 inserted and 4,137 deleted
+- The current branch diff against the recovery commit contains 2,472 inserted and 4,137 deleted
   lines across 99 files. This is a progress signal only; it is not the final non-test line gate.
 
 A final report must use one stable non-test counting script against both the recovery tag and the
@@ -119,3 +119,5 @@ gates remain outstanding.
   - `trading_research`: `b4fd34d1915a450d36d15338826468be908a731c5cdcadb2425355a1bca1de02`
 - Runtime/research CLI help, architecture boundaries, research forwarding and 76 startup-script
   tests passed. No service or data process was started by this checkpoint.
+- `cargo tree` confirms `trading-runtime` has no `trading-research` dependency, and `trading-core`
+  has no infra/runtime/research dependency.
