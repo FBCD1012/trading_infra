@@ -5,6 +5,7 @@ mod dataset_v2;
 mod dual_head_dataset;
 mod dual_head_model;
 mod dual_head_training;
+mod future_oos;
 mod metrics;
 mod model;
 mod phase_structure;
@@ -47,6 +48,12 @@ pub use dual_head_training::{
     M4_DUAL_HEAD_TRAINING_COMPARISON_FILE, M4DualHeadDevelopmentTraining,
     M4DualHeadTrainingComparison, M4DualHeadTrainingConfig, load_m4_dual_head_training_comparison,
     persist_m4_dual_head_training_outputs, train_m4_dual_head_recovery_comparison,
+};
+pub use future_oos::{
+    M4_FUTURE_EVENTS_FILE, M4_FUTURE_IDENTITY_FILE, M4_FUTURE_MODEL_FILE,
+    M4_FUTURE_REPORT_FILE, M4_FUTURE_STATE_FILE, M4FutureOosIdentity, M4FutureOosReport,
+    M4FutureOosState, initialize_m4_future_oos_at, load_m4_future_identity,
+    load_m4_future_report, load_m4_future_state,
 };
 pub use metrics::{
     M4ProbabilityDiagnostics, M4ProbabilityMetrics, M4ReliabilityBin, M4ScoredRow,
