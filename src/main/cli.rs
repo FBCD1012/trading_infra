@@ -495,6 +495,10 @@ pub(super) enum TenMinuteM2Command {
         #[command(subcommand)]
         command: TenMinuteM2ShadowCommand,
     },
+    CalibrateV3 {
+        #[command(subcommand)]
+        command: TenMinuteM3V3Command,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -590,6 +594,59 @@ pub(super) enum TenMinuteM2ShadowCommand {
         output_dir: PathBuf,
         #[arg(long, default_value = "logs/ten_minute_pricing_samples_v4.csv")]
         samples: PathBuf,
+    },
+    Status {
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum TenMinuteM3V3Command {
+    #[command(name = "fit-v3-1")]
+    FitV31 {
+        #[arg(long)]
+        source_v2_dir: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long)]
+        cutoff_ms: i64,
+        #[arg(long, default_value_t = 300)]
+        min_events: usize,
+        #[arg(long, default_value_t = 240)]
+        outer_initial_training_events: usize,
+        #[arg(long, default_value_t = 40)]
+        outer_fold_events: usize,
+        #[arg(long, default_value_t = 120)]
+        inner_initial_training_events: usize,
+        #[arg(long, default_value_t = 40)]
+        inner_fold_events: usize,
+    },
+    Fit {
+        #[arg(long)]
+        source_v2_dir: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long)]
+        cutoff_ms: i64,
+        #[arg(long, default_value_t = 120)]
+        min_events: usize,
+        #[arg(long, default_value_t = 80)]
+        min_training_events: usize,
+        #[arg(long, default_value_t = 40)]
+        fold_events: usize,
+    },
+    Init {
+        #[arg(long)]
+        candidate_dir: PathBuf,
+        #[arg(long)]
+        source_v2_dir: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
+    Update {
+        #[arg(long)]
+        output_dir: PathBuf,
     },
     Status {
         #[arg(long)]

@@ -1,4 +1,5 @@
 mod artifact;
+mod calibration_v3;
 mod dataset;
 mod future_oos;
 mod live_shadow;
@@ -9,6 +10,25 @@ mod training;
 pub use artifact::{
     load_m2_dataset, load_m2_model, persist_m2_dataset_atomic, persist_m2_model_atomic,
     persist_m2_report_atomic,
+};
+pub use calibration_v3::{
+    M3_V3_1_CALIBRATION_SCHEMA_VERSION, M3_V3_1_CANDIDATE_FILE, M3_V3_1_TRAINING_REPORT_FILE,
+    M3_V3_CALIBRATION_SCHEMA_VERSION, M3_V3_CANDIDATE_FILE, M3_V3_FUTURE_EVENTS_FILE,
+    M3_V3_FUTURE_IDENTITY_FILE, M3_V3_FUTURE_LOCK_FILE, M3_V3_FUTURE_REPORT_FILE,
+    M3_V3_FUTURE_STATE_FILE, M3_V3_TRAINING_REPORT_FILE, M3V3CalibrationArtifact,
+    M3V3CalibrationParameters, M3V3FitConfig, M3V3FitOutput, M3V3FutureEvent,
+    M3V3FutureGateEvidence, M3V3FutureIdentity, M3V3FutureInterval, M3V3FutureReadiness,
+    M3V3FutureReport, M3V3FutureRequirements, M3V3FutureState, M3V3FutureUpdateResult, M3V3OofFold,
+    M3V3TrainingReport, M3V31BetaParameters, M3V31CalibrationArtifact, M3V31CalibrationMethod,
+    M3V31CandidateEvaluation, M3V31MethodSpec, M3V31NestedConfig, M3V31NestedFitOutput,
+    M3V31NestedTrainingReport, M3V31OuterFold, M3V31PiecewiseParameters, M3V31ReliabilityBin,
+    build_m3_v3_future_report, calibrate_m3_probability, calibrate_m3_v3_1_probability,
+    fit_m3_v3_1_from_v2_source, fit_m3_v3_1_method, fit_m3_v3_1_nested, fit_m3_v3_calibrator,
+    fit_m3_v3_from_v2_source, freeze_m3_v3_1_calibration_artifact,
+    freeze_m3_v3_calibration_artifact, initialize_m3_v3_future_oos, load_m3_v3_future_report,
+    load_m3_v3_future_state, m3_v3_1_candidate_blockers, m3_v3_future_release_blockers,
+    update_m3_v3_future_oos, validate_m3_v3_1_calibration_artifact,
+    validate_m3_v3_calibration_artifact,
 };
 pub use dataset::{
     M2_DATASET_SCHEMA_VERSION, M2Dataset, M2DatasetConfig, M2DatasetManifest, M2DatasetRow,
