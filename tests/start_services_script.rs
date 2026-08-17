@@ -1018,6 +1018,8 @@ fn clean_research_launcher_scopes_cleanup_and_targets_v3_data() {
     assert!(script.contains("source scripts/lib/project_process_cleanup.sh"));
     assert!(script.contains("lsof"));
     assert!(cleanup.contains("-d cwd"));
+    assert!(cleanup.contains("target/release/trading_research"));
+    assert!(cleanup.contains("target/debug/trading_research"));
     assert!(script.contains("trading_s"));
     assert!(script.contains("target/(debug|release)/trading_system"));
     assert!(script.contains("scripts/start_services.sh"));
