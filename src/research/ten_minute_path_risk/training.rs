@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, ensure};
 use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+
+use crate::research::oos_kernel::sha256_hex;
 
 use super::{
     FrozenPathRiskModel, LinearPathHead, PathQuantileModel, PathRiskDataset, PathRiskDatasetRow,
@@ -935,9 +936,7 @@ fn source_identity(dataset: &PathRiskDataset) -> anyhow::Result<String> {
 }
 
 fn hash_serialized<T: Serialize>(value: &T) -> anyhow::Result<String> {
-    let bytes = serde_json::to_vec(value)?;
-    let digest = Sha256::digest(bytes);
-    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(sha256_hex(&serde_json::to_vec(value)?))
 }
 
 fn linear_value(head: &LinearPathHead, features: &[f64]) -> f64 {

@@ -146,6 +146,9 @@ release commit. The target is not considered met from raw Git deletion counts.
 27. Reused the shared serialized SHA-256 primitive across the remaining M4 dataset, dual-head,
     phase-structure, baseline, and report identity helpers. The JSON serialization call remains
     at the same boundary and all `sha256:<hex>` values are protocol-compatible.
+28. Reused shared SHA-256 helpers for Path Risk dataset files, serialized training identities,
+    L2 sweep IDs, and shape-calibration identities. Raw versus prefixed output conventions remain
+    unchanged, and the Path Risk dataset/training/sweep regression suites pass.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

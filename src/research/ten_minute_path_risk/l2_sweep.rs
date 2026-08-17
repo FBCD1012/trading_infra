@@ -2,13 +2,13 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::{
     PathRiskDataset, PathRiskDatasetManifest, PathRiskPhase, PathRiskTrainingConfig,
     PathRiskTrainingOutput, chronological_window_split, persist_path_risk_artifact_atomic,
     predict_path_distribution, train_path_risk_model,
 };
+use crate::research::oos_kernel::serialized_sha256_prefixed;
 
 pub const PATH_RISK_L2_SWEEP_SCHEMA_VERSION: &str = "ten-minute-path-risk-l2-sweep.v1";
 
@@ -261,8 +261,5 @@ fn write_new_json<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
 }
 
 fn digest_id<T: Serialize>(value: &T) -> anyhow::Result<String> {
-    Ok(format!(
-        "sha256:{:x}",
-        Sha256::digest(serde_json::to_vec(value)?)
-    ))
+    serialized_sha256_prefixed(value)
 }

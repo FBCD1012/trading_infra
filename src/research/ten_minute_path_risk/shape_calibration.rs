@@ -6,7 +6,6 @@ use std::{
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::{
     FrozenPathRiskModel, PATH_RISK_MODEL_SCHEMA_VERSION, PathDistributionPrediction,
@@ -17,6 +16,7 @@ use super::{
     structural_sweep::{rows_for_phase_and_windows, transform_dataset_rows},
     training::{evaluate_path_risk_phase_for_research, fit_path_risk_phase_for_research},
 };
+use crate::research::oos_kernel::serialized_sha256_prefixed;
 
 pub const PATH_SHAPE_CALIBRATION_SCHEMA_VERSION: &str = "ten-minute-path-shape-calibration.v1";
 
@@ -775,10 +775,7 @@ fn plan_final_calibration_slice(
 }
 
 fn content_identity<T: Serialize>(value: &T) -> anyhow::Result<String> {
-    let bytes = serde_json::to_vec(value)?;
-    let mut digest = Sha256::new();
-    digest.update(bytes);
-    Ok(format!("sha256:{:x}", digest.finalize()))
+    serialized_sha256_prefixed(value)
 }
 
 fn write_new_calibration_json<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
