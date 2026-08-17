@@ -9,10 +9,11 @@ use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::research::oos_kernel::sha256_prefixed;
 use crate::{
     event_contract::SETTLEMENT_PRICE_PROTOCOL,
     research::{
-        oos_kernel::{AdvisoryUpdateLock, sha256_hex, sha256_prefixed},
+        oos_kernel::{AdvisoryUpdateLock, sha256_hex},
         poly_two_leg_report::{
             PolyTwoLegParseRejectionReasonV1, PolyTwoLegReportRow, load_poly_two_leg_markouts,
         },
