@@ -8,6 +8,39 @@ use std::{
 };
 
 #[test]
+fn ten_minute_m4_post_pair_shadow_launcher_is_isolated_and_research_only() {
+    let path = Path::new("scripts/start_ten_minute_m4_shadow.sh");
+    let syntax = Command::new("bash")
+        .args(["-n", path.to_str().unwrap()])
+        .output()
+        .expect("check M4 post-pair launcher syntax");
+    assert!(syntax.status.success());
+    let source = fs::read_to_string(path).unwrap();
+    for required in [
+        "scripts/lib/single_instance.sh",
+        "acquire_single_instance_lock",
+        "release_single_instance_lock",
+        "ten-minute-m4 shadow init",
+        "ten-minute-m4 shadow update",
+        "ten-minute-m4 shadow status",
+        "m4_post_pair_shadow_runtime_v1.lock",
+        "RESEARCH ONLY",
+        "NO TRADE",
+        "exit 78",
+        "CHILD_PID",
+        "trap",
+    ] {
+        assert!(source.contains(required), "missing M4 launcher contract: {required}");
+    }
+    for forbidden in ["cargo ", " paper", " live", "start_all_strategy_research.sh"] {
+        assert!(
+            !source.to_lowercase().contains(forbidden),
+            "M4 launcher contains forbidden behavior: {forbidden}"
+        );
+    }
+}
+
+#[test]
 fn path_shape_oos_launcher_is_separate_from_directional_models() {
     let script = Path::new("scripts/start_path_shape_oos.sh");
     let syntax = Command::new("bash")
