@@ -27,7 +27,10 @@ pub use model::{
     M4_MODEL_SCHEMA_VERSION, M4FitConfig, M4ProbabilityModel, M4ProbabilityPrediction,
     fit_m4_model, predict_m4_probability, validate_m4_model,
 };
-pub use phase_structure::M4PhaseStructure;
+pub use phase_structure::{
+    M4PhaseStructure, M4PhaseStructureComparison, M4PhaseStructureResult,
+    compare_m4_phase_structures,
+};
 pub use report::{
     M4_CANDIDATE_FILE, M4_RELIABILITY_FILE, M4_TRAINING_REPORT_FILE, M4CandidateArtifact,
     M4EvaluationOutput, M4PreflightRejection, M4ReleaseRequirements, M4TrainingReport,
