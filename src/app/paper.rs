@@ -1,4 +1,6 @@
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -12,7 +14,6 @@ use super::{
         optional_i64_label,
     },
     logging::{env_flag_enabled, join_text, to_json_string},
-    paper_csv::prepare_alpha_paper_settlement_csv,
     paper_registration::{alpha_paper_registration_blockers, alpha_startup_warmup_blockers},
 };
 use crate::{
@@ -29,6 +30,8 @@ use crate::{
     types::{DataHealth, MarketDecision, MarketDirection},
 };
 
+#[cfg(test)]
+use super::paper_csv::prepare_alpha_paper_settlement_csv;
 #[cfg(test)]
 use super::{
     display::{style_terminal_pulse, terminal_effects_enabled},
@@ -100,10 +103,12 @@ pub(super) fn pending_alpha_paper_settlements_path(config: &crate::config::Confi
     ))
 }
 
+#[cfg(test)]
 pub(super) fn disabled_pending_alpha_paper_settlements_path(path: &Path) -> PathBuf {
     PathBuf::from(format!("{}.disabled", path.display()))
 }
 
+#[cfg(test)]
 fn quarantine_pending_alpha_paper_settlements(path: &Path) -> anyhow::Result<PathBuf> {
     let primary = disabled_pending_alpha_paper_settlements_path(path);
     let destination = if primary.exists() {
@@ -119,6 +124,7 @@ fn quarantine_pending_alpha_paper_settlements(path: &Path) -> anyhow::Result<Pat
     Ok(destination)
 }
 
+#[cfg(test)]
 pub(super) fn load_pending_alpha_paper_settlements(
     config: &crate::config::Config,
 ) -> Vec<PendingAlphaPaperSettlement> {

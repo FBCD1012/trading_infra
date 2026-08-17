@@ -1,8 +1,9 @@
-use std::path::PathBuf;
-
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
 use super::csv_writer::{CsvHeaderPolicy, append_csv_row, prepare_csv_header};
+#[cfg(test)]
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct AlphaPaperSettlementCsvRow {
@@ -67,6 +68,7 @@ pub(super) struct AlphaPaperSettlementCsvRow {
     pub(super) cumulative_win_rate: f64,
 }
 
+#[cfg(test)]
 pub(super) fn append_alpha_paper_settlement_csv(
     path: PathBuf,
     row: &AlphaPaperSettlementCsvRow,
@@ -154,6 +156,7 @@ pub(super) fn alpha_paper_settlement_fields(row: &AlphaPaperSettlementCsvRow) ->
     ]
 }
 
+#[cfg(test)]
 pub(super) fn prepare_alpha_paper_settlement_csv(path: PathBuf) -> anyhow::Result<()> {
     prepare_csv_header(
         path,
