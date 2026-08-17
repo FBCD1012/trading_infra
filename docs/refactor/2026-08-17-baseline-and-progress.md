@@ -67,11 +67,12 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
 
 - Plan baseline: approximately 120,476 non-test source lines.
 - Release target: at most approximately 90,350 non-test source lines.
-- Physical Rust lines currently present under `src/` and `crates/`: 151,691. This deliberately
+- Physical Rust lines currently present under `src/` and `crates/`: 151,107 using the current
+  non-comment counting pass. This deliberately
   includes in-file test modules and is not directly comparable to the plan's non-test measure.
-- Physical Rust lines in standalone `tests/`: 35,211.
-- Through retirement commit `c9496b2`, the branch diff against the recovery commit contains 1,829
-  inserted and 3,350 deleted lines across 87 files.
+- Physical Rust lines in standalone `tests/`: 35,292 using the same current counting pass.
+- The current branch diff against the recovery commit contains 2,182 inserted and 4,110 deleted
+  lines across 95 files. This is a progress signal only; it is not the final non-test line gate.
 
 A final report must use one stable non-test counting script against both the recovery tag and the
 release commit. The target is not considered met from raw Git deletion counts.
@@ -87,6 +88,13 @@ release commit. The target is not considered met from raw Git deletion counts.
 6. Dedicated `trading_research` binary plus one-version compatibility forwarding.
 7. Shared OOS launcher supervision.
 8. Retirement of the unowned Staircase transition exploration, with a separate recovery record.
+9. Runtime settlement dispatch now routes through Kernel ownership; the service panel reports
+   `KERNEL` instead of a hard-coded legacy label.
+10. Legacy Alpha paper and Alpha context writers are retained for adapter-equivalence tests but
+    excluded from production compilation where they are no longer called.
+11. Ten-minute pricing keeps the live context-to-Kernel sampling path, while its legacy/shadow
+    pending queue, per-trade settlement loop and recovery helpers compile only for historical
+    compatibility tests.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
