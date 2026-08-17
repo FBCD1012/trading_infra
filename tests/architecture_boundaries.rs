@@ -108,6 +108,19 @@ fn root_package_exposes_dedicated_research_binary_without_changing_default_run()
 }
 
 #[test]
+fn root_package_does_not_pull_research_crate_into_runtime() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("root manifest");
+    assert!(
+        !manifest.lines().any(|line| {
+            line.trim_start().starts_with("trading-research")
+                && line.contains("path = \"crates/trading-research\"")
+        }),
+        "the realtime root package must not depend on trading-research"
+    );
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [

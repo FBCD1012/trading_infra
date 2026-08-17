@@ -118,6 +118,11 @@ release commit. The target is not considered met from raw Git deletion counts.
 19. Retired the one-time legacy-pending archive copier after the offline reset verified that all
     six known paths were absent; the Kernel SQLite health path and explicit historical readers
     remain, and no data or reset archive was deleted.
+20. Moved the shared probability diagnostics and OOS locking/hash primitives into
+    `trading-core`. The root realtime package now depends only on core/infra/runtime; the
+    `trading-research` crate keeps a compatibility re-export for one release, and the research
+    implementation files were removed rather than duplicated. Fixed input/output behavior is
+    covered by the existing shared metric, OOS, and architecture tests.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
