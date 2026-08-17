@@ -419,7 +419,7 @@ print_settlement_control_plane() {
   local settlement_fields settlement_state settlement_database settlement_modes
   local settlement_health settlement_trace settlement_integrity
   settlement_database="logs/settlement_control_v1.sqlite3"
-  settlement_modes="ten_minute_pricing=legacy,poly_two_leg=legacy,cross_market_probability=legacy,alpha_context=legacy,alpha_paper=legacy,microstructure=legacy"
+  settlement_modes="ten_minute_pricing=kernel,poly_two_leg=kernel,cross_market_probability=kernel,alpha_context=kernel,alpha_paper=kernel,microstructure=kernel,crowd_entry_forecast=kernel"
   settlement_state="warming"
   settlement_health="open=waiting | journal_mode=- | quick_check=deferred | pending=0 overdue=0 retry=0 quarantined=0 unacked=0"
 
@@ -438,9 +438,10 @@ lane_names = [
     "alpha_context",
     "alpha_paper",
     "microstructure",
+    "crowd_entry_forecast",
 ]
 database = "logs/settlement_control_v1.sqlite3"
-modes = {lane: "legacy" for lane in lane_names}
+modes = {lane: "kernel" for lane in lane_names}
 
 try:
     lines = config_path.read_text().splitlines()

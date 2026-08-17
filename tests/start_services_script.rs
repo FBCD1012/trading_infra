@@ -48,6 +48,25 @@ fn m4_future_oos_launcher_is_prebuilt_isolated_and_fail_closed() {
 }
 
 #[test]
+fn settlement_panel_defaults_to_kernel_for_all_supported_lanes() {
+    let script = fs::read_to_string("scripts/start_services.sh").unwrap();
+    assert!(
+        script.contains(
+            "settlement_modes=\"ten_minute_pricing=kernel,poly_two_leg=kernel,cross_market_probability=kernel,alpha_context=kernel,alpha_paper=kernel,microstructure=kernel,crowd_entry_forecast=kernel\""
+        ),
+        "settlement panel must not advertise retired legacy ownership"
+    );
+    assert!(
+        script.contains("\"crowd_entry_forecast\""),
+        "settlement panel must include the Crowd Entry lane"
+    );
+    assert!(
+        script.contains("modes = {lane: \"kernel\" for lane in lane_names}"),
+        "settlement panel parser must use Kernel as its compatibility default"
+    );
+}
+
+#[test]
 fn path_shape_oos_launcher_is_separate_from_directional_models() {
     let script = Path::new("scripts/start_path_shape_oos.sh");
     let syntax = Command::new("bash")
