@@ -1,9 +1,12 @@
+use std::{collections::HashMap, path::PathBuf};
+#[cfg(test)]
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashSet, VecDeque},
     fs,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
+#[cfg(test)]
 use anyhow::Context;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -17,9 +20,11 @@ use super::{
     logging::{env_flag_enabled, join_text},
     polymarket_context::ResearchSampleRef,
 };
+#[cfg(test)]
+use crate::config::SettlementLaneMode;
 use crate::{
     alpha::AlphaRuleId,
-    config::{AlphaRuleStage, Config, SettlementLaneMode},
+    config::{AlphaRuleStage, Config},
     event_contract::{EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_SECS},
     liquidity::{
         domain::types::{CvdTrend, DepthPressure, MultiWindowFlowState, VolumeProfilePosition},
@@ -36,11 +41,14 @@ const HORIZON_SEC: i64 = SETTLEMENT_HORIZON_SECS as i64;
 #[derive(Debug, Clone)]
 pub(super) struct AlphaContextSampleCollector {
     enabled: bool,
+    #[cfg(test)]
     pending_path: PathBuf,
+    #[cfg(test)]
     pending: VecDeque<PendingAlphaContext>,
     stages: HashMap<AlphaRuleId, AlphaRuleStage>,
     slo_dir: PathBuf,
     max_markout_lag_ms: i64,
+    #[cfg(test)]
     mode: SettlementLaneMode,
 }
 
@@ -51,6 +59,7 @@ struct AlphaSignalKey {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg(test)]
 struct PersistedCollectorState {
     #[serde(default)]
     pending: VecDeque<PendingAlphaContext>,
@@ -128,6 +137,7 @@ struct RealtimeContext {
 
 impl AlphaContextSampleCollector {
     pub(super) fn new(config: &Config) -> Self {
+        #[cfg(test)]
         let mode = config
             .settlement
             .mode(crate::config::SettlementLane::AlphaContext);
@@ -139,15 +149,20 @@ impl AlphaContextSampleCollector {
         ) {
             warn!("failed to prepare alpha context markout CSV: {error:#}");
         }
+        #[cfg(test)]
         let pending_path = PathBuf::from(format!("{}.pending.json", path.display()));
+        #[cfg(test)]
         let mut state = load_collector_state(&pending_path).unwrap_or_else(|err| {
             warn!("failed to restore pending alpha context samples: {err:#}");
             PersistedCollectorState::default()
         });
+        #[cfg(test)]
         if mode != SettlementLaneMode::Kernel {
             reconcile_settled_pending(&mut state, &path, &pending_path);
         }
+        #[cfg(test)]
         state.active_signals.clear();
+        #[cfg(test)]
         let pending = if mode == SettlementLaneMode::Kernel {
             VecDeque::new()
         } else {
@@ -160,7 +175,9 @@ impl AlphaContextSampleCollector {
                     .alpha_context_markouts_csv_path
                     .trim()
                     .is_empty(),
+            #[cfg(test)]
             pending_path,
+            #[cfg(test)]
             pending,
             stages: AlphaRuleId::default_order()
                 .into_iter()
@@ -173,6 +190,7 @@ impl AlphaContextSampleCollector {
                 .collect(),
             slo_dir: PathBuf::from(&config.slo.artifacts_dir),
             max_markout_lag_ms: config.microstructure_samples.max_markout_lag_ms.max(0),
+            #[cfg(test)]
             mode,
         }
     }
@@ -195,6 +213,7 @@ impl AlphaContextSampleCollector {
         if !self.enabled {
             return Vec::new();
         }
+        #[cfg(test)]
         let pending_len_before = self.pending.len();
         let Some(snapshot) = decision.liquidity_context.as_ref() else {
             return Vec::new();
@@ -207,6 +226,7 @@ impl AlphaContextSampleCollector {
         let pre_strategy_context =
             pre_strategy_context.unwrap_or_else(|| classify_pre_strategy_market_state(snapshot));
         let selected = decision.alpha_decision.as_ref();
+        #[cfg(test)]
         let mut added = false;
         let mut sample_refs = Vec::new();
 
@@ -275,6 +295,7 @@ impl AlphaContextSampleCollector {
                 worst_price: entry_price,
             };
             sample_refs.push(research_sample_ref(&pending));
+            #[cfg(test)]
             if self.mode != SettlementLaneMode::Legacy {
                 let Some(kernel) = kernel.as_deref_mut() else {
                     self.record_storage_failure(
@@ -303,11 +324,43 @@ impl AlphaContextSampleCollector {
                     continue;
                 }
             }
+            #[cfg(not(test))]
+            {
+                let Some(kernel) = kernel.as_deref_mut() else {
+                    self.record_storage_failure(
+                        "alpha_context_kernel_registration",
+                        &anyhow::anyhow!("alpha context settlement kernel is required"),
+                    );
+                    sample_refs.pop();
+                    continue;
+                };
+                let draft = match super::alpha_context_settlement::task_draft(
+                    &pending,
+                    self.max_markout_lag_ms,
+                ) {
+                    Ok(draft) => draft,
+                    Err(error) => {
+                        self.record_storage_failure("alpha_context_task_draft", &error);
+                        sample_refs.pop();
+                        continue;
+                    }
+                };
+                if let Err(error) = kernel.register(&draft, signal_ts) {
+                    self.record_storage_failure("alpha_context_kernel_registration", &error);
+                    sample_refs.pop();
+                    continue;
+                }
+            }
+            #[cfg(test)]
             if self.mode != SettlementLaneMode::Kernel {
                 self.pending.push_back(pending);
             }
-            added = true;
+            #[cfg(test)]
+            {
+                added = true;
+            }
         }
+        #[cfg(test)]
         if added && self.mode != SettlementLaneMode::Kernel && !self.persist_pending() {
             self.pending.truncate(pending_len_before);
             return Vec::new();
@@ -315,6 +368,7 @@ impl AlphaContextSampleCollector {
         sample_refs
     }
 
+    #[cfg(test)]
     fn persist_pending(&self) -> bool {
         if let Err(err) = persist_collector_state(&self.pending_path, &self.pending) {
             self.record_storage_failure("alpha_context_pending", &err);
@@ -609,6 +663,7 @@ fn optional_i64(value: Option<i64>) -> String {
     value.map(|value| value.to_string()).unwrap_or_default()
 }
 
+#[cfg(test)]
 fn load_collector_state(path: &Path) -> anyhow::Result<PersistedCollectorState> {
     if !path.exists() {
         return Ok(PersistedCollectorState::default());
@@ -625,6 +680,7 @@ fn load_collector_state(path: &Path) -> anyhow::Result<PersistedCollectorState> 
     })
 }
 
+#[cfg(test)]
 fn persist_collector_state(
     path: &Path,
     pending: &VecDeque<PendingAlphaContext>,
@@ -642,6 +698,7 @@ fn persist_collector_state(
     crate::storage::atomic_json::write_pretty(path, &state)
 }
 
+#[cfg(test)]
 fn reconcile_settled_pending(
     state: &mut PersistedCollectorState,
     markouts_path: &Path,
