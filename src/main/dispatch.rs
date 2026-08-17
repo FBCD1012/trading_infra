@@ -793,6 +793,31 @@ fn dispatch_ten_minute_m2(command: TenMinuteM2Command) -> anyhow::Result<()> {
 
 fn dispatch_ten_minute_m4(command: TenMinuteM4Command) -> anyhow::Result<()> {
     match command {
+        TenMinuteM4Command::TrainPostPair {
+            future_oos_events,
+            pricing_samples,
+            output_dir,
+            holdout_events,
+        } => {
+            let dataset = ten_minute_m4::build_m4_post_pair_dataset(
+                &future_oos_events,
+                &pricing_samples,
+                &ten_minute_m4::M4PostPairDatasetConfig::default(),
+            )?;
+            let training = ten_minute_m4::train_m4_post_pair(
+                &dataset,
+                &ten_minute_m4::M4PostPairTrainingConfig {
+                    holdout_events,
+                    ..ten_minute_m4::M4PostPairTrainingConfig::default()
+                },
+            )?;
+            ten_minute_m4::persist_m4_post_pair_training_outputs(&output_dir, &dataset, &training)?;
+            print_m4_post_pair_status(&training.report, &output_dir);
+        }
+        TenMinuteM4Command::PostPairStatus { output_dir } => {
+            let report = ten_minute_m4::load_m4_post_pair_training_report(&output_dir)?;
+            print_m4_post_pair_status(&report, &output_dir);
+        }
         TenMinuteM4Command::Recover {
             markouts,
             microstructure,
@@ -962,6 +987,51 @@ fn dispatch_ten_minute_m4(command: TenMinuteM4Command) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn print_m4_post_pair_status(report: &ten_minute_m4::M4PostPairTrainingReport, output_dir: &Path) {
+    let selected = &report.selected_holdout_metrics;
+    println!("M4 Post-Pair Ten-Minute · RESEARCH ONLY · NO TRADE · actionable=false");
+    println!(
+        "样本={} · 开发={} · 封存留出={} · 选择={:?} · L2={:.4}",
+        report.total_events,
+        report.development_event_ids.len(),
+        report.holdout_event_ids.len(),
+        report.selected_spec,
+        report.selected_l2_penalty
+    );
+    println!(
+        "留出 · Brier={:.6} · LogLoss={:.6} · ECE={:.6} · AUC={:.6} · 高置信错判={}",
+        selected.brier,
+        selected.log_loss,
+        selected.ece,
+        selected.auc,
+        selected
+            .high_confidence_error_rate
+            .map(|value| format!("{:.1}%", value * 100.0))
+            .unwrap_or_else(|| "无样本".to_string())
+    );
+    println!(
+        "基线Brier · 0.5={:.6} · M2-Z={:.6} · M2动量={:.6} · M3={:.6}",
+        report.holdout_baselines.fixed_half.brier,
+        report.holdout_baselines.m2_z.brier,
+        report.holdout_baselines.m2_momentum.brier,
+        report.holdout_baselines.m3.brier
+    );
+    println!(
+        "候选={} · 发布阻断={}",
+        if report.candidate_created {
+            "已创建（仍不可交易）"
+        } else {
+            "未创建"
+        },
+        if report.blockers.is_empty() {
+            "无；研究产物仍不可执行".to_string()
+        } else {
+            report.blockers.join(",")
+        }
+    );
+    println!("产物目录={}", output_dir.display());
 }
 
 fn print_m4_dual_head_status(

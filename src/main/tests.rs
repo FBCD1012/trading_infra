@@ -884,6 +884,44 @@ fn ten_minute_m4_accepts_dual_head_commands() {
 }
 
 #[test]
+fn ten_minute_m4_accepts_post_pair_commands() {
+    let train = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m4",
+        "train-post-pair",
+        "--future-oos-events",
+        "future.csv",
+        "--pricing-samples",
+        "pricing.csv",
+        "--output-dir",
+        "m4-post-pair",
+    ])
+    .expect("parse M4 post-pair training");
+    assert!(matches!(train.command, Command::TenMinuteM4 {
+        command: TenMinuteM4Command::TrainPostPair {
+            future_oos_events,
+            pricing_samples,
+            output_dir,
+            holdout_events: 100,
+        }
+    } if future_oos_events == PathBuf::from("future.csv")
+        && pricing_samples == PathBuf::from("pricing.csv")
+        && output_dir == PathBuf::from("m4-post-pair")));
+
+    let status = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m4",
+        "post-pair-status",
+        "--output-dir",
+        "m4-post-pair",
+    ])
+    .expect("parse M4 post-pair status");
+    assert!(matches!(status.command, Command::TenMinuteM4 {
+        command: TenMinuteM4Command::PostPairStatus { output_dir }
+    } if output_dir == PathBuf::from("m4-post-pair")));
+}
+
+#[test]
 fn ten_minute_m2_oos_accepts_init_update_and_status_commands() {
     let init = Cli::try_parse_from([
         "trading_system",
