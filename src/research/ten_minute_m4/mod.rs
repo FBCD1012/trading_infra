@@ -1,6 +1,7 @@
 mod artifact;
 mod baseline;
 mod dataset;
+mod dataset_v2;
 mod metrics;
 mod model;
 mod phase_structure;
@@ -20,6 +21,11 @@ pub use artifact::{
 pub use dataset::{
     M4_DATASET_SCHEMA_VERSION, M4_FEATURE_NAMES, M4Dataset, M4DatasetConfig, M4DatasetRow,
     M4SourceFile, M4SourceProvenance, build_m4_dataset_from_m2_rows, validate_m4_dataset,
+};
+pub use dataset_v2::{
+    M4_RECOVERY_DATASET_SCHEMA_VERSION, M4RecoveryDataset, M4RecoveryDatasetKind,
+    M4RecoveryDatasetPair, M4RecoveryDatasetRow, materialize_m4_recovery_datasets,
+    persist_m4_recovery_datasets, validate_m4_recovery_dataset,
 };
 pub use metrics::{
     M4ProbabilityDiagnostics, M4ProbabilityMetrics, M4ReliabilityBin, M4ScoredRow,
