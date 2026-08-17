@@ -43,8 +43,9 @@ pub use phase_structure::{
 };
 pub use recovery::{
     M4_RECOVERY_LEDGER_SCHEMA_VERSION, M4FrozenProbabilityRecovery, M4RecoveredFeatures,
-    M4RecoveryAudit, M4RecoveryInputRow, M4RecoveryLedger, M4RecoveryLedgerRow, M4RecoveryMethod,
-    M4RecoveryQuality, build_recovery_ledger, recover_frozen_probability_features,
+    M4RecoveryAudit, M4RecoveryHead, M4RecoveryInputRow, M4RecoveryLedger, M4RecoveryLedgerRow,
+    M4RecoveryMethod, M4RecoveryQuality, build_recovery_ledger,
+    recover_frozen_probability_features, recovery_row_is_trainable_for_head,
     validate_recovery_ledger,
 };
 pub use recovery_artifact::{

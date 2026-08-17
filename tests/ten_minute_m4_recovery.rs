@@ -3,10 +3,62 @@ use trading_system::research::{
         FrozenM2ProbabilityModel, M2Candidate, M2ModelState, M2ModelTrainingSummary, M2Phase,
     },
     ten_minute_m4::{
-        M4RecoveredFeatures, M4RecoveryInputRow, M4RecoveryMethod, M4RecoveryQuality,
-        build_recovery_ledger, recover_frozen_probability_features,
+        M4RecoveredFeatures, M4RecoveryHead, M4RecoveryInputRow, M4RecoveryMethod,
+        M4RecoveryQuality, build_recovery_ledger, recover_frozen_probability_features,
+        recovery_row_is_trainable_for_head,
     },
 };
+
+#[test]
+fn m3_distance_recovery_is_trainable_only_for_the_m3_head() {
+    let mut m3 = input(
+        "event-m3",
+        M2Phase::M3,
+        M4RecoveryQuality::Partial,
+        M4RecoveryMethod::FrozenProbabilityInversion,
+        "future-oos",
+        M4RecoveredFeatures {
+            z_remaining: None,
+            price_change_60s_bps: None,
+            distance_to_strike_bps: Some(14.0),
+            remaining_volatility_bps: None,
+        },
+    );
+    m3.reason = Some("missing_remaining_volatility".to_string());
+    let mut rejected = input(
+        "event-rejected",
+        M2Phase::M3,
+        M4RecoveryQuality::Rejected,
+        M4RecoveryMethod::Unavailable,
+        "future-oos",
+        M4RecoveredFeatures::default(),
+    );
+    rejected.reason = Some("unavailable".to_string());
+    let ledger = build_recovery_ledger(&[m3, rejected]).unwrap();
+    let recovered = ledger
+        .rows
+        .iter()
+        .find(|row| row.event_cluster_id == "event-m3")
+        .unwrap();
+    let rejected = ledger
+        .rows
+        .iter()
+        .find(|row| row.event_cluster_id == "event-rejected")
+        .unwrap();
+
+    assert!(recovery_row_is_trainable_for_head(
+        recovered,
+        M4RecoveryHead::M3Distance
+    ));
+    assert!(!recovery_row_is_trainable_for_head(
+        recovered,
+        M4RecoveryHead::M2ZMomentum
+    ));
+    assert!(!recovery_row_is_trainable_for_head(
+        rejected,
+        M4RecoveryHead::M3Distance
+    ));
+}
 
 #[test]
 fn recovery_ledger_prefers_exact_and_never_promotes_reconstructed_quality() {

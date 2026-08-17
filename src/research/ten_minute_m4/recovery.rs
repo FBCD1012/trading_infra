@@ -26,6 +26,13 @@ pub enum M4RecoveryMethod {
     RawCausalSnapshot,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum M4RecoveryHead {
+    M2ZMomentum,
+    M3Distance,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct M4RecoveredFeatures {
     pub z_remaining: Option<f64>,
@@ -95,6 +102,38 @@ pub struct M4RecoveryLedger {
     pub rows: Vec<M4RecoveryLedgerRow>,
     pub audit: M4RecoveryAudit,
     pub actionable: bool,
+}
+
+pub fn recovery_row_is_trainable_for_head(row: &M4RecoveryLedgerRow, head: M4RecoveryHead) -> bool {
+    if row.actionable
+        || row.quality == M4RecoveryQuality::Rejected
+        || row.method == M4RecoveryMethod::Unavailable
+    {
+        return false;
+    }
+    match head {
+        M4RecoveryHead::M2ZMomentum => {
+            row.phase == M2Phase::M2
+                && matches!(
+                    row.quality,
+                    M4RecoveryQuality::Exact | M4RecoveryQuality::Reconstructed
+                )
+                && row.features.z_remaining.is_some_and(f64::is_finite)
+        }
+        M4RecoveryHead::M3Distance => {
+            row.phase == M2Phase::M3
+                && row
+                    .features
+                    .distance_to_strike_bps
+                    .is_some_and(f64::is_finite)
+                && (matches!(
+                    row.quality,
+                    M4RecoveryQuality::Exact | M4RecoveryQuality::Reconstructed
+                ) || (row.quality == M4RecoveryQuality::Partial
+                    && row.method == M4RecoveryMethod::FrozenProbabilityInversion
+                    && row.reason.as_deref() == Some("missing_remaining_volatility")))
+        }
+    }
 }
 
 pub fn build_recovery_ledger(inputs: &[M4RecoveryInputRow]) -> anyhow::Result<M4RecoveryLedger> {
