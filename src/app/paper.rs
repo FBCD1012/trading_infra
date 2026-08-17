@@ -9,13 +9,10 @@ use super::{
     display::{
         cn_direction, format_estimated_liquidation_map_compact, format_liquidation_flow_compact,
         format_local_time, format_local_time_ms, format_volume_profiles_compact,
-        optional_i64_label, style_terminal_pulse, terminal_effects_enabled,
+        optional_i64_label,
     },
     logging::{env_flag_enabled, join_text, to_json_string},
-    paper_csv::{
-        AlphaPaperSettlementCsvRow, append_alpha_paper_settlement_csv,
-        prepare_alpha_paper_settlement_csv,
-    },
+    paper_csv::prepare_alpha_paper_settlement_csv,
     paper_registration::{alpha_paper_registration_blockers, alpha_startup_warmup_blockers},
 };
 use crate::{
@@ -29,9 +26,16 @@ use crate::{
         EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_MINUTES, SETTLEMENT_PRICE_PROTOCOL,
         directional_outcome,
     },
-    storage::{StorageRetention, rotate_compressed_if_needed},
     types::{DataHealth, MarketDecision, MarketDirection},
 };
+
+#[cfg(test)]
+use super::{
+    display::{style_terminal_pulse, terminal_effects_enabled},
+    paper_csv::{AlphaPaperSettlementCsvRow, append_alpha_paper_settlement_csv},
+};
+#[cfg(test)]
+use crate::storage::{StorageRetention, rotate_compressed_if_needed};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct PendingAlphaPaperSettlement {
