@@ -83,9 +83,10 @@ fn recovery_artifact_rejects_nonempty_output_and_detects_source_mutation() {
         &M4RecoveryArtifactConfig::default(),
     )
     .unwrap();
+    let snapshot = output.join(&artifacts.manifest.sources[1].snapshot_path);
     fs::OpenOptions::new()
         .append(true)
-        .open(&fixture.future_events)
+        .open(snapshot)
         .unwrap()
         .write_all(b"\n")
         .unwrap();

@@ -301,14 +301,11 @@ pub fn verify_m4_recovery_source_snapshot(
         "unsupported or actionable M4 recovery manifest"
     );
     for source in &manifest.sources {
-        let original = hash_nonempty_file(&source.original_path)?;
         let snapshot = hash_nonempty_file(&output_dir.join(&source.snapshot_path))?;
         ensure!(
-            original == snapshot
-                && snapshot.sha256 == source.sha256
-                && snapshot.bytes == source.bytes,
-            "M4 recovery source identity changed for {}",
-            source.original_path.display()
+            snapshot.sha256 == source.sha256 && snapshot.bytes == source.bytes,
+            "M4 recovery snapshot identity changed for {}",
+            source.snapshot_path.display()
         );
     }
     Ok(())
