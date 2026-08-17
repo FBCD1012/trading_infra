@@ -211,11 +211,15 @@ impl SqliteSettlementStore {
              WHERE settlement_id IN (
                    SELECT results.settlement_id
                    FROM settlement_results AS results
-                   JOIN settlement_tasks AS tasks
-                     ON tasks.settlement_id = results.settlement_id
-                   WHERE tasks.state = 'acknowledged'
-                     AND results.acknowledged_at_ms IS NOT NULL
+                        INDEXED BY settlement_results_acknowledged_at
+                   WHERE results.acknowledged_at_ms IS NOT NULL
                      AND results.acknowledged_at_ms < ?1
+                     AND EXISTS (
+                         SELECT 1
+                         FROM settlement_tasks AS tasks
+                         WHERE tasks.settlement_id = results.settlement_id
+                           AND tasks.state = 'acknowledged'
+                     )
                    ORDER BY results.acknowledged_at_ms, results.settlement_id
                    LIMIT ?2
                )",

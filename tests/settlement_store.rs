@@ -332,11 +332,18 @@ fn maintenance_query_plan_uses_retention_indexes() {
     let result_plan = connection
         .prepare(
             "EXPLAIN QUERY PLAN
-             SELECT settlement_id
-             FROM settlement_results
-             WHERE acknowledged_at_ms IS NOT NULL
-               AND acknowledged_at_ms < ?1
-             ORDER BY acknowledged_at_ms, settlement_id
+             SELECT results.settlement_id
+             FROM settlement_results AS results
+                  INDEXED BY settlement_results_acknowledged_at
+             WHERE results.acknowledged_at_ms IS NOT NULL
+               AND results.acknowledged_at_ms < ?1
+               AND EXISTS (
+                   SELECT 1
+                   FROM settlement_tasks AS tasks
+                   WHERE tasks.settlement_id = results.settlement_id
+                     AND tasks.state = 'acknowledged'
+               )
+             ORDER BY results.acknowledged_at_ms, results.settlement_id
              LIMIT ?2",
         )
         .unwrap()
@@ -350,6 +357,10 @@ fn maintenance_query_plan_uses_retention_indexes() {
     assert!(
         result_plan.contains("settlement_results_acknowledged_at"),
         "unexpected result retention plan: {result_plan}"
+    );
+    assert!(
+        !result_plan.contains("TEMP B-TREE"),
+        "result cleanup must preserve retention-index order: {result_plan}"
     );
 
     let shadow_plan = connection
