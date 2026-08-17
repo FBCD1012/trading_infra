@@ -324,8 +324,8 @@ fn activation_uses_m3_snapshot_as_new_strike_and_adds_600_seconds() {
 }
 
 #[test]
-fn missing_momentum_uses_the_explicit_missingness_feature() {
-    // M4 M2 prediction remains evaluable when momentum is absent.
+fn missing_momentum_fails_closed_when_the_selected_spec_requires_it() {
+    // The source M2-momentum model has no missingness feature.
 }
 
 #[test]
@@ -360,7 +360,7 @@ m4_post_pair_shadow_state_v1.lock
 
 Initialization freezes copies and hashes of the selected post-pair research model and the three phase models. The update path reads raw pricing samples and microstructure snapshots directly; it must not load `m2_live_shadow_state_v1.json`.
 
-At `T0+120s`, compute both M2-Z and M2-momentum predictions. At `T0+180s`, compute M3, apply the selected post-pair spec, freeze the M3 snapshot price, and target `snapshot_time+600_000`. Reconcile settlement from the first `AggTradeLast` microstructure sample in `[target, target+5_000]`. Persist state atomically and append terminal CSV rows once.
+At `T0+120s`, compute M2-Z and compute M2-momentum only when causal momentum exists. At `T0+180s`, compute M3 and activate only when every source probability required by the selected post-pair specification exists. A selected momentum specification fails closed when momentum is absent; it never substitutes zero. Freeze the M3 snapshot price and target `snapshot_time+600_000`. Reconcile settlement from the first `AggTradeLast` microstructure sample in `[target, target+5_000]`. Persist state atomically and append terminal CSV rows once.
 
 **Step 4: Run the test and verify GREEN**
 

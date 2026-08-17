@@ -68,7 +68,7 @@ The state engine performs this lifecycle:
 6. settle at `T*+600s`;
 7. append one immutable terminal record and update OOS diagnostics.
 
-M2 accepts missing 60-second momentum through the frozen model's explicit missingness feature. Both stages still require a fresh, high-confidence, execution-grade causal snapshot.
+The runtime requires exactly the source probabilities used by the selected post-pair specification. If the selected specification uses M2 momentum and the causal snapshot lacks 60-second momentum, the event is not evaluable; the frozen source model does not contain a missingness feature. A specification using M2-Z and M3 does not require momentum. Both stages still require a fresh, high-confidence, execution-grade causal snapshot.
 
 ## CLI and launcher
 
