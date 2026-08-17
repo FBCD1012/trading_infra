@@ -4,7 +4,7 @@
 
 Add an isolated, research-only future-OOS lifecycle for the retained M4 dual-head
 model. The recorder freezes the current blended v3 artifact, consumes causal M2/M3
-feature-ledger rows, predicts the original fixed ten-minute target, and reports
+live-shadow predictions, predicts the original fixed ten-minute target, and reports
 probability quality after settlement without changing any trading behavior.
 
 ## Frozen target and model
@@ -20,10 +20,12 @@ probability quality after settlement without changing any trading behavior.
 ## Architecture
 
 The implementation belongs in `research::ten_minute_m4` and adds a dedicated
-`future_oos` module. It reads the append-only
-`m2_future_feature_ledger_v3.csv`, validates its schema and causal timestamps,
-converts each complete phase row to the corresponding M4 dual-head input, and
-scores it using the frozen model.
+`future_oos` module. It reads `m2_live_shadow_state_v1.json`, validates its identity
+and causal timestamps, extracts the Z-plus-momentum values frozen by the M2 momentum
+candidate and the strike-distance value frozen by the M3 candidate, converts them
+to the corresponding M4 dual-head inputs, and scores them using the frozen model.
+The source state already records these features at observation time and adds the
+settlement later, so no upstream schema change is required.
 
 The CLI exposes a nested lifecycle:
 
@@ -34,20 +36,20 @@ ten-minute-m4 oos status
 ```
 
 An operational launcher repeatedly calls `update` and `status`. It does not own or
-restart the upstream M2/M3 recorder; missing or stale upstream data is displayed as
+restart the upstream M2/M3 live shadow; missing or stale upstream data is displayed as
 a data-health blocker instead of being hidden.
 
 ## Genuine future-OOS boundary
 
-Initialization stores `oos_start_ms`. Only feature rows whose observation time and
-target window are strictly after the frozen boundary are eligible. Existing ledger
-rows are never backfilled into the future cohort. Re-running `update` is idempotent
+Initialization stores `oos_start_ms`. Only live predictions whose prediction time and
+target window are strictly after the frozen boundary are eligible. Existing shadow
+events are never backfilled into the future cohort. Re-running `update` is idempotent
 by `(event_cluster_id, phase, observation_time_ms, target_settlement_ms)`.
 
 The updater refuses to proceed when:
 
 - the frozen model copy or its identity changes;
-- the feature-ledger schema changes;
+- the M2 live-shadow identity or schema changes;
 - a row is non-causal, non-finite, actionable, or inconsistent with the fixed target;
 - duplicate keys disagree;
 - a settled M2/M3 pair disagrees on the event label.
@@ -73,14 +75,14 @@ and high-confidence error rate. Combined metrics use equal total event weight: w
 both phases exist, each phase receives half of that event's weight. Phase reports
 remain separate so M3 volume cannot hide M2 degradation.
 
-Status output also includes pending rows, complete paired events, source-ledger age,
+Status output also includes pending rows, complete paired events, source-state age,
 latest observation time, model hash, OOS start time, and explicit blockers. No
 direction is presented as a trading recommendation.
 
 ## Operations
 
 The launcher is `scripts/start_ten_minute_m4_future_oos.sh`. Defaults point to the
-current v3 blended model, the M2/M3 feature ledger, and a new isolated directory
+current v3 blended model, the M2/M3 live-shadow directory, and a new isolated directory
 `logs/ten_minute_m4_future_oos_v1`. It initializes only when no state exists, then
 polls at a configurable interval. Signal handling waits for the active child and
 exits cleanly without spawning a restart loop.

@@ -4,7 +4,7 @@
 
 **Goal:** Add a standalone, restart-safe future-OOS recorder for the frozen M4 dual-head blended v3 model under the original `T0 -> T0+600s` settlement protocol.
 
-**Architecture:** A new `research::ten_minute_m4::future_oos` module freezes and validates the dual-head artifact, consumes the existing causal M2/M3 feature ledger, scores only rows after an immutable OOS start boundary, and atomically persists events/state/report. Thin CLI adapters expose init/update/status, while a shell launcher provides the long-running polling loop without owning the upstream data service.
+**Architecture:** A new `research::ten_minute_m4::future_oos` module freezes and validates the dual-head artifact, consumes the existing causal M2/M3 live-shadow state, scores only predictions after an immutable OOS start boundary, and atomically persists events/state/report. Thin CLI adapters expose init/update/status, while a shell launcher provides the long-running polling loop without owning the upstream data service.
 
 **Tech Stack:** Rust, serde/serde_json, csv, SHA-256, clap, existing M4 dual-head prediction and probability metrics, Bash launcher tests.
 
@@ -20,7 +20,7 @@
 **Step 1: Write the failing initialization tests**
 
 Add tests requiring `initialize_m4_future_oos_at` to validate and copy a dual-head
-v3 model, hash the source ledger contract, store `oos_start_ms`, create empty
+v3 model, bind the M2 live-shadow identity, store `oos_start_ms`, create empty
 state/events/report artifacts, set `actionable=false`, and reject non-empty outputs.
 
 **Step 2: Run the tests and verify RED**
@@ -69,8 +69,8 @@ Expected: failure because update logic is absent.
 
 **Step 3: Implement strict ledger parsing and scoring**
 
-Parse the exact 17-column v3 ledger, validate phase/timestamps/numerics/actionable,
-derive phase-specific `M4DualHeadDatasetRow` inputs, call
+Load the exact M2 live-shadow v1 state, validate identity/timestamps/numerics/actionable,
+derive M2 inputs from the momentum candidate and M3 inputs from the distance candidate, call
 `predict_m4_dual_head_probability`, and persist deterministically keyed prediction
 rows. Reject conflicting duplicate keys, model/hash changes, and invalid target
 windows.
@@ -140,7 +140,7 @@ git commit -m "feat: settle and score M4 future OOS"
 Require:
 
 ```text
-ten-minute-m4 oos init --feature-ledger ... --model ... --output-dir ...
+ten-minute-m4 oos init --source-dir ... --model ... --output-dir ...
 ten-minute-m4 oos update --output-dir ...
 ten-minute-m4 oos status --output-dir ...
 ```
@@ -182,7 +182,7 @@ git commit -m "feat: expose M4 fixed-window OOS CLI"
 
 **Step 1: Write failing launcher contract tests**
 
-Require release-binary use, explicit current model/ledger/output defaults, init only
+Require release-binary use, explicit current model/source/output defaults, init only
 when state is absent, update/status polling, positive interval validation, no build
 inside the loop, clean INT/TERM handling, and no reference to Post-Pair.
 
@@ -194,7 +194,7 @@ Expected: failure because the launcher is missing.
 
 **Step 3: Implement the launcher**
 
-Create the fail-closed Bash supervisor with `--binary`, `--feature-ledger`, `--model`,
+Create the fail-closed Bash supervisor with `--binary`, `--source-dir`, `--model`,
 `--output-dir`, `--interval-sec`, and `--once` options.
 
 **Step 4: Run syntax and contract tests**
@@ -224,16 +224,16 @@ Run: `cargo build --release`
 
 Expected: PASS and the current binary exposes `ten-minute-m4 oos --help`.
 
-**Step 2: Ensure the upstream feature ledger exists**
+**Step 2: Ensure the upstream live shadow exists**
 
-Run the existing M2/M3 future-OOS updater once with the rebuilt binary. Verify
-`logs/ten_minute_m2_future_oos_v2/m2_future_feature_ledger_v3.csv` has the exact
-schema. Do not reset or rewrite existing M2/M3 OOS evidence.
+Run the existing M2/M3 live-shadow updater once with the rebuilt binary. Verify
+`logs/ten_minute_m2_future_oos_v2/m2_live_shadow_state_v1.json` has the exact
+schema and causal feature values. Do not reset or rewrite existing M2/M3 OOS evidence.
 
 **Step 3: Initialize M4 future OOS once**
 
-Run the new launcher with `--once`, the blended v3 model, and the live feature
-ledger. Verify the frozen copy/hash, zero historical backfill, and research-only
+Run the new launcher with `--once`, the blended v3 model, and the live source
+directory. Verify the frozen copy/hash, zero historical backfill, and research-only
 status.
 
 **Step 4: Record the evidence**
