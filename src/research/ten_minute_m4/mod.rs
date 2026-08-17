@@ -53,8 +53,9 @@ pub use future_oos::{
     M4_FUTURE_EVENTS_FILE, M4_FUTURE_IDENTITY_FILE, M4_FUTURE_MODEL_FILE,
     M4_FUTURE_REPORT_FILE, M4_FUTURE_STATE_FILE, M4FutureOosEvent, M4FutureOosIdentity,
     M4FutureOosReport, M4FutureOosState, M4FutureOosUpdateResult,
-    initialize_m4_future_oos_at, load_m4_future_identity, load_m4_future_report,
-    load_m4_future_state, update_m4_future_oos_at,
+    initialize_m4_future_oos, initialize_m4_future_oos_at, load_m4_future_identity,
+    load_m4_future_report, load_m4_future_state, update_m4_future_oos,
+    update_m4_future_oos_at,
 };
 pub use metrics::{
     M4ProbabilityDiagnostics, M4ProbabilityMetrics, M4ReliabilityBin, M4ScoredRow,

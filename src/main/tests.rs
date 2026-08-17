@@ -5,8 +5,9 @@ use super::{
     ArchiveGenerationCommand, Cli, Command, CrowdEntryJointPathCommand, EntryModeArg,
     FusionDatasetArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand, RulesetCommand,
     SloCommand, TenMinuteM0Lead5mOosCommand, TenMinuteM2Command, TenMinuteM2OosCommand,
-    TenMinuteM2ShadowCommand, TenMinuteM3V3Command, TenMinuteM4Command, TenMinutePathRiskCommand,
-    TenMinutePathRiskOosCommand, load_required_config, research_paths_refer_same_location,
+    TenMinuteM2ShadowCommand, TenMinuteM3V3Command, TenMinuteM4Command,
+    TenMinuteM4OosCommand, TenMinutePathRiskCommand, TenMinutePathRiskOosCommand,
+    load_required_config, research_paths_refer_same_location,
     validate_liquidity_output_mode,
 };
 
@@ -881,6 +882,51 @@ fn ten_minute_m4_accepts_dual_head_commands() {
     assert!(matches!(status.command, Command::TenMinuteM4 {
         command: TenMinuteM4Command::DualHeadStatus { output_dir }
     } if output_dir == PathBuf::from("m4-recovery")));
+}
+
+#[test]
+fn ten_minute_m4_accepts_future_oos_lifecycle() {
+    let init = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-m4",
+        "oos",
+        "init",
+        "--source-dir",
+        "logs/m2-oos",
+        "--model",
+        "m4.json",
+        "--output-dir",
+        "logs/m4-oos",
+    ])
+    .expect("parse M4 OOS init");
+    assert!(matches!(init.command, Command::TenMinuteM4 {
+        command: TenMinuteM4Command::Oos {
+            command: TenMinuteM4OosCommand::Init { source_dir, model, output_dir }
+        }
+    } if source_dir == PathBuf::from("logs/m2-oos")
+        && model == PathBuf::from("m4.json")
+        && output_dir == PathBuf::from("logs/m4-oos")));
+
+    for action in ["update", "status"] {
+        let parsed = Cli::try_parse_from([
+            "trading_system",
+            "ten-minute-m4",
+            "oos",
+            action,
+            "--output-dir",
+            "logs/m4-oos",
+        ])
+        .expect("parse M4 OOS command");
+        assert!(match (action, parsed.command) {
+            ("update", Command::TenMinuteM4 { command: TenMinuteM4Command::Oos {
+                command: TenMinuteM4OosCommand::Update { output_dir }
+            }}) => output_dir == PathBuf::from("logs/m4-oos"),
+            ("status", Command::TenMinuteM4 { command: TenMinuteM4Command::Oos {
+                command: TenMinuteM4OosCommand::Status { output_dir }
+            }}) => output_dir == PathBuf::from("logs/m4-oos"),
+            _ => false,
+        });
+    }
 }
 
 #[test]

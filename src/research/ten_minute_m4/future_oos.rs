@@ -183,6 +183,19 @@ pub fn initialize_m4_future_oos_at(
     Ok(identity)
 }
 
+pub fn initialize_m4_future_oos(
+    source_dir: &Path,
+    model_source: &Path,
+    output_dir: &Path,
+) -> anyhow::Result<M4FutureOosIdentity> {
+    initialize_m4_future_oos_at(
+        source_dir,
+        model_source,
+        output_dir,
+        chrono::Utc::now().timestamp_millis(),
+    )
+}
+
 pub fn load_m4_future_identity(output_dir: &Path) -> anyhow::Result<M4FutureOosIdentity> {
     let identity: M4FutureOosIdentity = load_json(&output_dir.join(M4_FUTURE_IDENTITY_FILE))?;
     validate_identity(&identity)?;
@@ -335,6 +348,10 @@ pub fn update_m4_future_oos_at(
         added_predictions,
         newly_settled,
     })
+}
+
+pub fn update_m4_future_oos(output_dir: &Path) -> anyhow::Result<M4FutureOosUpdateResult> {
+    update_m4_future_oos_at(output_dir, chrono::Utc::now().timestamp_millis())
 }
 
 fn report_from_state(state: &M4FutureOosState) -> anyhow::Result<M4FutureOosReport> {
