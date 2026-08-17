@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashSet},
     fs,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
@@ -9,6 +9,8 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+#[cfg(test)]
+use crate::config::SettlementLaneMode;
 use crate::{
     alpha::{
         ConsensusCalibrationConfig, ConsensusCalibrationObservation, CrossMarketAction,
@@ -18,10 +20,7 @@ use crate::{
         TargetProbabilityPoint, build_raw_ten_minute_consensus, calibrate_market_consensus,
         estimate_fair_probability, evaluate_cross_market_probability,
     },
-    config::{
-        Config, PolymarketAssetConfig, PolymarketContractKind, PolymarketSignalDirection,
-        SettlementLaneMode,
-    },
+    config::{Config, PolymarketAssetConfig, PolymarketContractKind, PolymarketSignalDirection},
     event_contract::{EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_SECS},
     liquidity::domain::types::{
         CvdTrend, DepthPressure, MultiWindowFlowState, VolumeProfilePosition,
@@ -29,6 +28,8 @@ use crate::{
     storage::csv::parse_line,
     types::{MarketDecision, MarketDirection},
 };
+#[cfg(test)]
+use std::collections::VecDeque;
 
 use super::{
     csv_writer::{CsvHeaderPolicy, prepare_csv_header},
@@ -77,7 +78,9 @@ pub(super) struct CrossMarketProbabilityCollector {
     config: crate::config::CrossMarketProbabilityConfig,
     latest_quotes_path: PathBuf,
     resolved_assets_path: PathBuf,
+    #[cfg(test)]
     pending_path: PathBuf,
+    #[cfg(test)]
     pending: VecDeque<PendingGuidanceSample>,
     seen_clusters: HashSet<String>,
     fair_history: Vec<SettledProbabilityObservation>,
@@ -85,6 +88,7 @@ pub(super) struct CrossMarketProbabilityCollector {
     latest_registered_signal_ts_ms: Option<i64>,
     slo_dir: PathBuf,
     last_state: Option<CrossMarketState>,
+    #[cfg(test)]
     mode: SettlementLaneMode,
     applied_history_clusters: HashSet<String>,
 }
@@ -92,6 +96,7 @@ pub(super) struct CrossMarketProbabilityCollector {
 impl CrossMarketProbabilityCollector {
     pub(super) fn new(config: &Config) -> Self {
         let settings = config.cross_market_probability.clone();
+        #[cfg(test)]
         let mode = config
             .settlement
             .mode(crate::config::SettlementLane::CrossMarketProbability);
@@ -111,7 +116,9 @@ impl CrossMarketProbabilityCollector {
         ) {
             warn!("failed to prepare XPA-10M signal CSV: {error:#}");
         }
+        #[cfg(test)]
         let pending_path = PathBuf::from(&settings.pending_path);
+        #[cfg(test)]
         let mut pending: VecDeque<PendingGuidanceSample> = if mode == SettlementLaneMode::Kernel {
             VecDeque::new()
         } else {
@@ -126,19 +133,26 @@ impl CrossMarketProbabilityCollector {
                 (Vec::new(), Vec::new(), HashSet::new())
             });
         settled_clusters.extend(settled_ids_before_rotation);
+        #[cfg(test)]
         let restored_pending = pending.len();
+        #[cfg(test)]
         pending.retain(|sample| !settled_clusters.contains(&sample.event_cluster_id));
+        #[cfg(test)]
         if mode != SettlementLaneMode::Kernel
             && pending.len() != restored_pending
             && let Err(error) = persist_json_atomic(&pending_path, &pending)
         {
             warn!("failed to remove already-settled XPA-10M pending samples: {error:#}");
         }
+        #[cfg(test)]
         let latest_registered_signal_ts_ms = settled_fair
             .iter()
             .map(|sample| sample.signal_ts_ms)
             .chain(pending.iter().map(|sample| sample.signal_ts_ms))
             .max();
+        #[cfg(not(test))]
+        let latest_registered_signal_ts_ms =
+            settled_fair.iter().map(|sample| sample.signal_ts_ms).max();
         if settings.seed_fair_from_alpha_history {
             match load_alpha_fair_history(Path::new(&config.alert.alpha_context_markouts_csv_path))
             {
@@ -147,14 +161,20 @@ impl CrossMarketProbabilityCollector {
             }
         }
         let applied_history_clusters = settled_clusters.clone();
+        #[cfg(test)]
         let mut seen_clusters = settled_clusters;
+        #[cfg(not(test))]
+        let seen_clusters = settled_clusters;
+        #[cfg(test)]
         seen_clusters.extend(pending.iter().map(|sample| sample.event_cluster_id.clone()));
         Self {
             enabled: settings.enabled,
             config: settings,
             latest_quotes_path: PathBuf::from(&config.polymarket.latest_quotes_path),
             resolved_assets_path: PathBuf::from(&config.polymarket.resolved_assets_path),
+            #[cfg(test)]
             pending_path,
+            #[cfg(test)]
             pending,
             seen_clusters,
             fair_history: settled_fair,
@@ -162,6 +182,7 @@ impl CrossMarketProbabilityCollector {
             latest_registered_signal_ts_ms,
             slo_dir: PathBuf::from(&config.slo.artifacts_dir),
             last_state: None,
+            #[cfg(test)]
             mode,
             applied_history_clusters,
         }
@@ -309,6 +330,7 @@ impl CrossMarketProbabilityCollector {
             nearest_lower_target_probability: raw.nearest_lower_target_probability,
             blockers: guidance.blockers.clone(),
         };
+        #[cfg(test)]
         if self.mode != SettlementLaneMode::Legacy {
             let Some(kernel) = kernel else {
                 self.seen_clusters.remove(&event_cluster_id);
@@ -335,6 +357,34 @@ impl CrossMarketProbabilityCollector {
                 return None;
             }
         }
+        #[cfg(not(test))]
+        {
+            let Some(kernel) = kernel else {
+                self.seen_clusters.remove(&event_cluster_id);
+                self.record_failure(
+                    "kernel_registration",
+                    &anyhow::anyhow!("XPA settlement kernel is required"),
+                );
+                return None;
+            };
+            let draft = match super::cross_market_probability_settlement::task_draft(
+                &pending,
+                self.config.max_markout_lag_ms,
+            ) {
+                Ok(draft) => draft,
+                Err(error) => {
+                    self.seen_clusters.remove(&event_cluster_id);
+                    self.record_failure("task_draft", &error);
+                    return None;
+                }
+            };
+            if let Err(error) = kernel.register(&draft, signal_ts_ms) {
+                self.seen_clusters.remove(&event_cluster_id);
+                self.record_failure("kernel_registration", &error);
+                return None;
+            }
+        }
+        #[cfg(test)]
         if self.mode != SettlementLaneMode::Kernel {
             self.pending.push_back(pending);
             if let Err(error) = persist_json_atomic(&self.pending_path, &self.pending) {
@@ -701,10 +751,12 @@ fn optional_f64(value: Option<f64>) -> String {
     value.map(|value| format!("{value:.8}")).unwrap_or_default()
 }
 
+#[cfg(test)]
 fn persist_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
     crate::storage::atomic_json::write_pretty(path, value)
 }
 
+#[cfg(test)]
 fn load_json_or_default<T>(path: &Path) -> anyhow::Result<T>
 where
     T: serde::de::DeserializeOwned + Default,
