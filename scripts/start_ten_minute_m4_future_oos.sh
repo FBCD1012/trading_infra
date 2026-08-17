@@ -85,11 +85,29 @@ run_child() {
   return "$child_status"
 }
 
+run_oos_child() {
+  local child_status
+  mkdir -p "$OUTPUT_DIR"
+  set +e
+  run_child "$@" >>"$RUNTIME_LOG" 2>&1
+  child_status=$?
+  set -e
+  if [[ "$STOP_REQUESTED" == "1" ]]; then
+    return 130
+  fi
+  if [[ "$child_status" -ne 0 ]]; then
+    printf '[M4 OOS] 后台更新失败 · status=%s · 详情=%s\n' \
+      "$child_status" "$RUNTIME_LOG" >&2
+  fi
+  return "$child_status"
+}
+
 trap request_stop INT TERM
 
 SOURCE_STATE="$SOURCE_DIR/m2_live_shadow_state_v1.json"
 STATE_PATH="$OUTPUT_DIR/m4_future_oos_state_v1.json"
 CURSOR_FILE="$OUTPUT_DIR/m4_future_oos_dashboard_cursor_v1.txt"
+RUNTIME_LOG="$OUTPUT_DIR/m4_future_oos_runtime.log"
 
 render_dashboard() {
   local mode="$1"
@@ -130,14 +148,14 @@ emit_new_events() {
 }
 
 if [[ ! -f "$OUTPUT_DIR/m4_future_oos_state_v1.json" ]]; then
-  run_child "$BINARY" ten-minute-m4 oos init \
+  run_oos_child "$BINARY" ten-minute-m4 oos init \
     --source-dir "$SOURCE_DIR" \
     --model "$MODEL" \
     --output-dir "$OUTPUT_DIR"
 fi
 
 while [[ "$STOP_REQUESTED" == "0" ]]; do
-  run_child "$BINARY" ten-minute-m4 oos update --output-dir "$OUTPUT_DIR"
+  run_oos_child "$BINARY" ten-minute-m4 oos update --output-dir "$OUTPUT_DIR"
   [[ "$STOP_REQUESTED" == "1" ]] && break
 
   if event_output="$(render_dashboard events)"; then

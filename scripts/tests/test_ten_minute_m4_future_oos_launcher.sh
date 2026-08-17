@@ -14,6 +14,8 @@ CALLS="$TMP_DIR/calls"
 cat >"$FAKE_BINARY" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${M4_TEST_CALLS:?}"
+printf 'M4 固定十分钟 Future OOS · RESEARCH ONLY · NO TRADE\n'
+printf '整体 · Brier=0.230873 · LogLoss=0.653248 · AUC=0.500000 · ECE=0.469013\n'
 if [[ "$*" == *" oos init "* ]]; then
   output=""
   while [[ $# -gt 0 ]]; do
@@ -58,9 +60,13 @@ grep -F "[窗口开始]" "$TMP_DIR/first-output"
 grep -F "[M4预测]" "$TMP_DIR/first-output"
 grep -F "[窗口]" "$TMP_DIR/first-output"
 grep -F "[状态]" "$TMP_DIR/first-output"
+if grep -Fq "M4 固定十分钟 Future OOS" "$TMP_DIR/first-output"; then exit 1; fi
+if grep -Fq "Brier=" "$TMP_DIR/first-output"; then exit 1; fi
 if grep -Fq "08:06:40" "$TMP_DIR/first-output"; then exit 1; fi
 if grep -Fq "实际=UP" "$TMP_DIR/first-output"; then exit 1; fi
 test -s "$TMP_DIR/output/m4_future_oos_dashboard_cursor_v1.txt"
+grep -F "M4 固定十分钟 Future OOS" "$TMP_DIR/output/m4_future_oos_runtime.log"
+grep -F "Brier=0.230873" "$TMP_DIR/output/m4_future_oos_runtime.log"
 
 M4_TEST_CALLS="$CALLS" bash "$ROOT_DIR/scripts/start_ten_minute_m4_future_oos.sh" \
   --binary "$FAKE_BINARY" \
@@ -74,3 +80,4 @@ if grep -Fq "[窗口开始]" "$TMP_DIR/second-output"; then exit 1; fi
 if grep -Fq "[M4预测]" "$TMP_DIR/second-output"; then exit 1; fi
 grep -F "[窗口]" "$TMP_DIR/second-output"
 grep -F "[状态]" "$TMP_DIR/second-output"
+if grep -Fq "Brier=" "$TMP_DIR/second-output"; then exit 1; fi
