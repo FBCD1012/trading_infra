@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
-use crate::research::ten_minute_m2::M2Phase;
+use crate::research::ten_minute_m2::{
+    FrozenM2ProbabilityModel, M2Candidate, M2Phase, validate_m2_model,
+};
 
 pub const M4_RECOVERY_LEDGER_SCHEMA_VERSION: &str = "ten-minute-m4-recovery-ledger.v2";
 
@@ -30,6 +32,15 @@ pub struct M4RecoveredFeatures {
     pub price_change_60s_bps: Option<f64>,
     pub distance_to_strike_bps: Option<f64>,
     pub remaining_volatility_bps: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M4FrozenProbabilityRecovery {
+    pub quality: M4RecoveryQuality,
+    pub features: M4RecoveredFeatures,
+    pub replay_probability: f64,
+    pub replay_residual: f64,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -215,6 +226,137 @@ pub fn build_recovery_ledger(inputs: &[M4RecoveryInputRow]) -> anyhow::Result<M4
         audit,
         actionable: false,
     })
+}
+
+pub fn recover_frozen_probability_features(
+    model: &FrozenM2ProbabilityModel,
+    saved_model_version: &str,
+    up_probability: f64,
+    known_z_remaining: Option<f64>,
+    remaining_volatility_bps: Option<f64>,
+    replay_tolerance: f64,
+) -> anyhow::Result<M4FrozenProbabilityRecovery> {
+    validate_m2_model(model)?;
+    ensure!(
+        model.model_version == saved_model_version,
+        "M4 recovery model version mismatch"
+    );
+    ensure!(
+        up_probability.is_finite() && (1e-12..=1.0 - 1e-12).contains(&up_probability),
+        "M4 recovery probability is saturated or invalid"
+    );
+    ensure!(
+        replay_tolerance.is_finite() && replay_tolerance >= 0.0,
+        "M4 recovery replay tolerance is invalid"
+    );
+    if let Some(volatility) = remaining_volatility_bps {
+        ensure!(
+            volatility.is_finite() && volatility > 0.0,
+            "M4 recovery remaining volatility is invalid"
+        );
+    }
+
+    let saved_logit = (up_probability / (1.0 - up_probability)).ln();
+    let mut features = M4RecoveredFeatures::default();
+    let mut reason = None;
+    let quality = match model.candidate {
+        M2Candidate::M2ZOnly => {
+            features.z_remaining = Some(invert_feature(model, saved_logit, 0, 0.0)?);
+            M4RecoveryQuality::Reconstructed
+        }
+        M2Candidate::M2ZMomentum => {
+            let z = known_z_remaining
+                .filter(|value| value.is_finite())
+                .ok_or_else(|| anyhow::anyhow!("M4 momentum recovery requires recovered M2 Z"))?;
+            let known_contribution = normalized_contribution(model, 0, z)?;
+            features.z_remaining = Some(z);
+            features.price_change_60s_bps =
+                Some(invert_feature(model, saved_logit, 1, known_contribution)?);
+            M4RecoveryQuality::Reconstructed
+        }
+        M2Candidate::M3DistanceShadow => {
+            let distance = invert_feature(model, saved_logit, 0, 0.0)?;
+            features.distance_to_strike_bps = Some(distance);
+            features.remaining_volatility_bps = remaining_volatility_bps;
+            if let Some(volatility) = remaining_volatility_bps {
+                let remaining_fraction = M2Phase::M3.remaining_secs() as f64 / 600.0;
+                features.z_remaining = Some(distance / (volatility * remaining_fraction.sqrt()));
+                M4RecoveryQuality::Reconstructed
+            } else {
+                reason = Some("missing_remaining_volatility".to_string());
+                M4RecoveryQuality::Partial
+            }
+        }
+    };
+
+    let replay_logit = match model.candidate {
+        M2Candidate::M2ZOnly => {
+            model.coefficients[0]
+                + normalized_contribution(model, 0, features.z_remaining.unwrap())?
+        }
+        M2Candidate::M2ZMomentum => {
+            model.coefficients[0]
+                + normalized_contribution(model, 0, features.z_remaining.unwrap())?
+                + normalized_contribution(model, 1, features.price_change_60s_bps.unwrap())?
+        }
+        M2Candidate::M3DistanceShadow => {
+            model.coefficients[0]
+                + normalized_contribution(model, 0, features.distance_to_strike_bps.unwrap())?
+        }
+    };
+    let replay_probability = sigmoid(replay_logit);
+    let replay_residual = (replay_probability - up_probability).abs();
+    ensure!(
+        replay_residual <= replay_tolerance,
+        "M4 recovery replay residual exceeds tolerance"
+    );
+
+    Ok(M4FrozenProbabilityRecovery {
+        quality,
+        features,
+        replay_probability,
+        replay_residual,
+        reason,
+    })
+}
+
+fn invert_feature(
+    model: &FrozenM2ProbabilityModel,
+    target_logit: f64,
+    feature_index: usize,
+    known_contribution: f64,
+) -> anyhow::Result<f64> {
+    let coefficient = model.coefficients[feature_index + 1];
+    ensure!(
+        coefficient.abs() > 1e-12,
+        "M4 recovery coefficient is not invertible"
+    );
+    let normalized = (target_logit - model.coefficients[0] - known_contribution) / coefficient;
+    let value =
+        model.feature_means[feature_index] + model.feature_scales[feature_index] * normalized;
+    ensure!(value.is_finite(), "M4 recovered feature is not finite");
+    Ok(value)
+}
+
+fn normalized_contribution(
+    model: &FrozenM2ProbabilityModel,
+    feature_index: usize,
+    value: f64,
+) -> anyhow::Result<f64> {
+    ensure!(value.is_finite(), "M4 replay feature is not finite");
+    Ok(
+        model.coefficients[feature_index + 1] * (value - model.feature_means[feature_index])
+            / model.feature_scales[feature_index],
+    )
+}
+
+fn sigmoid(value: f64) -> f64 {
+    if value >= 0.0 {
+        1.0 / (1.0 + (-value).exp())
+    } else {
+        let exp = value.exp();
+        exp / (1.0 + exp)
+    }
 }
 
 fn validate_input(input: &M4RecoveryInputRow) -> anyhow::Result<()> {

@@ -34,9 +34,9 @@ pub use phase_structure::{
     compare_m4_phase_structures, load_m4_phase_structure_report, persist_m4_phase_structure_report,
 };
 pub use recovery::{
-    M4_RECOVERY_LEDGER_SCHEMA_VERSION, M4RecoveredFeatures, M4RecoveryAudit, M4RecoveryInputRow,
-    M4RecoveryLedger, M4RecoveryLedgerRow, M4RecoveryMethod, M4RecoveryQuality,
-    build_recovery_ledger,
+    M4_RECOVERY_LEDGER_SCHEMA_VERSION, M4FrozenProbabilityRecovery, M4RecoveredFeatures,
+    M4RecoveryAudit, M4RecoveryInputRow, M4RecoveryLedger, M4RecoveryLedgerRow, M4RecoveryMethod,
+    M4RecoveryQuality, build_recovery_ledger, recover_frozen_probability_features,
 };
 pub use report::{
     M4_CANDIDATE_FILE, M4_RELIABILITY_FILE, M4_TRAINING_REPORT_FILE, M4CandidateArtifact,
