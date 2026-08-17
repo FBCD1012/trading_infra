@@ -1,4 +1,8 @@
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use chrono::{SecondsFormat, TimeZone, Utc};
 use trading_system::research::{
@@ -250,12 +254,15 @@ struct SourceFixture {
     microstructure: PathBuf,
 }
 
+static NEXT_FIXTURE_ID: AtomicU64 = AtomicU64::new(0);
+
 impl SourceFixture {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!(
-            "ten-minute-m4-dataset-{}-{}",
+            "ten-minute-m4-dataset-{}-{}-{}",
             std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            Utc::now().timestamp_nanos_opt().unwrap_or_default(),
+            NEXT_FIXTURE_ID.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&root).unwrap();
         let markouts = root.join("markouts.csv");
