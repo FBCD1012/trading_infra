@@ -72,3 +72,16 @@ fn workspace_has_trading_infra_built_on_core_without_runtime_or_research() {
     assert!(!manifest.contains("trading-runtime"));
     assert!(!manifest.contains("trading-research"));
 }
+
+#[test]
+fn workspace_has_trading_research_built_on_core_and_infra_only() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace = fs::read_to_string(root.join("Cargo.toml")).expect("workspace manifest");
+    assert!(workspace.contains("crates/trading-research"));
+
+    let manifest = fs::read_to_string(root.join("crates/trading-research/Cargo.toml"))
+        .expect("research manifest");
+    assert!(manifest.contains("trading-core"));
+    assert!(manifest.contains("trading-infra"));
+    assert!(!manifest.contains("trading-runtime"));
+}
