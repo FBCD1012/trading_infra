@@ -21,7 +21,8 @@ fn m4_future_oos_launcher_is_prebuilt_isolated_and_fail_closed() {
         "target/release/trading_system",
         "ten-minute-m4 oos init",
         "ten-minute-m4 oos update",
-        "ten-minute-m4 oos status",
+        "ten_minute_m4_dashboard.py",
+        "m4_future_oos_dashboard_cursor_v1.txt",
         "m2_live_shadow_state_v1.json",
         "m4_dual_head_blended_model_v3.json",
         "ten_minute_m4_future_oos_v1",
@@ -31,6 +32,8 @@ fn m4_future_oos_launcher_is_prebuilt_isolated_and_fail_closed() {
         "--interval-sec",
         "--once",
         "trap request_stop INT TERM",
+        "RESEARCH ONLY",
+        "NO TRADE",
     ] {
         assert!(
             script.contains(required),
@@ -38,6 +41,7 @@ fn m4_future_oos_launcher_is_prebuilt_isolated_and_fail_closed() {
         );
     }
     assert!(!script.contains("cargo build"));
+    assert!(!script.contains("ten-minute-m4 oos status"));
     assert!(!script.contains("post-pair"));
     assert!(!script.contains("train-post-pair"));
 }
