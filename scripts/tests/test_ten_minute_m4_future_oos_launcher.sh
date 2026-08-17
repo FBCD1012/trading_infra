@@ -33,6 +33,8 @@ import sys
 
 mode = sys.argv[sys.argv.index("--mode") + 1]
 if mode == "events":
+    print("window:old-event:400000\t[窗口开始] 08:06:40→08:16:40 | M2出数=08:08:40 | M3出数=08:09:40")
+    print("settlement:old-event:1000164\t[结果结算] 实际=UP | M2头=HIT | M3头=HIT | lag=164ms")
     print("window:live-event:1000000\t[窗口开始] 08:16:40→08:26:40 | M2出数=08:18:40 | M3出数=08:19:40")
     print("prediction-start:live-event:1120500\t[M4预测] M2头=UP 55.8% | M3头=WAIT")
 else:
@@ -51,11 +53,13 @@ M4_TEST_CALLS="$CALLS" bash "$ROOT_DIR/scripts/start_ten_minute_m4_future_oos.sh
 
 grep -F "ten-minute-m4 oos init" "$CALLS"
 grep -F "ten-minute-m4 oos update" "$CALLS"
-! grep -F "ten-minute-m4 oos status" "$CALLS"
+if grep -Fq "ten-minute-m4 oos status" "$CALLS"; then exit 1; fi
 grep -F "[窗口开始]" "$TMP_DIR/first-output"
 grep -F "[M4预测]" "$TMP_DIR/first-output"
 grep -F "[窗口]" "$TMP_DIR/first-output"
 grep -F "[状态]" "$TMP_DIR/first-output"
+if grep -Fq "08:06:40" "$TMP_DIR/first-output"; then exit 1; fi
+if grep -Fq "实际=UP" "$TMP_DIR/first-output"; then exit 1; fi
 test -s "$TMP_DIR/output/m4_future_oos_dashboard_cursor_v1.txt"
 
 M4_TEST_CALLS="$CALLS" bash "$ROOT_DIR/scripts/start_ten_minute_m4_future_oos.sh" \
@@ -66,7 +70,7 @@ M4_TEST_CALLS="$CALLS" bash "$ROOT_DIR/scripts/start_ten_minute_m4_future_oos.sh
   --renderer "$FAKE_RENDERER" \
   --once >"$TMP_DIR/second-output"
 
-! grep -F "[窗口开始]" "$TMP_DIR/second-output"
-! grep -F "[M4预测]" "$TMP_DIR/second-output"
+if grep -Fq "[窗口开始]" "$TMP_DIR/second-output"; then exit 1; fi
+if grep -Fq "[M4预测]" "$TMP_DIR/second-output"; then exit 1; fi
 grep -F "[窗口]" "$TMP_DIR/second-output"
 grep -F "[状态]" "$TMP_DIR/second-output"

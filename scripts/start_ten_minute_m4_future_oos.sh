@@ -101,15 +101,28 @@ render_dashboard() {
 
 emit_new_events() {
   local event_output="$1"
-  local cursor_tmp event_key event_line
+  local cursor_tmp event_key event_line fresh_cursor latest_window_key emit_current
   mkdir -p "$OUTPUT_DIR"
+  fresh_cursor="0"
+  [[ -s "$CURSOR_FILE" ]] || fresh_cursor="1"
   touch "$CURSOR_FILE"
   cursor_tmp="$(mktemp "$OUTPUT_DIR/.m4-dashboard-cursor.XXXXXX")"
   cp "$CURSOR_FILE" "$cursor_tmp"
+  latest_window_key=""
+  if [[ "$fresh_cursor" == "1" ]]; then
+    while IFS=$'\t' read -r event_key event_line; do
+      case "$event_key" in
+        window:*) latest_window_key="$event_key" ;;
+      esac
+    done <<<"$event_output"
+  fi
+  emit_current="1"
+  [[ "$fresh_cursor" == "1" && -n "$latest_window_key" ]] && emit_current="0"
   while IFS=$'\t' read -r event_key event_line; do
     [[ -n "$event_key" ]] || continue
+    [[ "$event_key" == "$latest_window_key" ]] && emit_current="1"
     if ! grep -Fqx -- "$event_key" "$cursor_tmp"; then
-      printf '%s\n' "$event_line"
+      [[ "$emit_current" == "0" ]] || printf '%s\n' "$event_line"
       printf '%s\n' "$event_key" >>"$cursor_tmp"
     fi
   done <<<"$event_output"
