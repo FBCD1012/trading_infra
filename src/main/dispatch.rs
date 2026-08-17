@@ -29,7 +29,7 @@ use trading_system::{
     ops_report, optimization, replay,
     research::{
         alpha_context, cross_market_fusion_state, cross_market_fusion_training,
-        cross_market_probability, crowd_entry_dual_shadow,
+        cross_market_probability,
         crowd_entry_joint_path::{
             dataset::build_joint_frame_dataset,
             report::{
@@ -2226,46 +2226,6 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             )?,
             CrowdEntryJointPathCommand::Validate { artifact } => {
                 validate_crowd_entry_joint_path_artifact(&artifact)?
-            }
-        },
-        Command::CrowdEntryDualShadow { command } => match command {
-            CrowdEntryDualShadowCommand::Report { input_dir, output } => {
-                let report = crowd_entry_dual_shadow::build_dual_shadow_health_report(
-                    &input_dir,
-                    chrono::Utc::now().timestamp_millis(),
-                )?;
-                crowd_entry_dual_shadow::persist_dual_shadow_health_report_atomic(
-                    &output, &report,
-                )?;
-                println!("Crowd Entry dual-shadow health");
-                println!(
-                    "events: first-ready={} paired={} duplicates={} late={} flat={} missing={} mismatch={}",
-                    report.counts.independent_scored_first_ready_events,
-                    report.counts.exact_paired_comparisons,
-                    report.counts.duplicate_rows,
-                    report.counts.late_settlements,
-                    report.counts.flat_settlements,
-                    report.counts.missing_settlements,
-                    report.counts.timestamp_mismatches,
-                );
-                println!(
-                    "72h pilot: {} · 14d promotion: {}",
-                    if report.pilot_72h.ready {
-                        "ready"
-                    } else {
-                        "blocked"
-                    },
-                    if report.promotion_14d.ready {
-                        "ready"
-                    } else {
-                        "blocked"
-                    },
-                );
-                for blocker in &report.promotion_14d.blockers {
-                    println!("blocker: {blocker}");
-                }
-                println!("report: {}", output.display());
-                println!("Paper/Live: unchanged");
             }
         },
         Command::ArchiveGeneration { command } => match command {

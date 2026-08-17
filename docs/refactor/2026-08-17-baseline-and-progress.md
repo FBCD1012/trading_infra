@@ -67,12 +67,16 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
 
 - Plan baseline: approximately 120,476 non-test source lines.
 - Release target: at most approximately 90,350 non-test source lines.
-- Physical Rust lines currently present under `src/` and `crates/`: 151,342 using the current
+- Physical Rust lines currently present under `src/` and `crates/`: 150,276 using the current
   non-comment counting pass. This deliberately
   includes in-file test modules and is not directly comparable to the plan's non-test measure.
 - Physical Rust lines in standalone `tests/`: 35,292 using the same current counting pass.
 - The current branch diff against the recovery commit contains 2,472 inserted and 4,137 deleted
   lines across 99 files. This is a progress signal only; it is not the final non-test line gate.
+- A stable `#[cfg(test)]`-aware counting pass currently reports approximately 130,983 non-test
+  Rust lines, down from approximately 132,905 at the recovery point. This is still above the
+  approximately 90,350 release target; the remaining reduction must come from genuine runtime
+  ownership removal or research-only retirement, not test deletion.
 
 A final report must use one stable non-test counting script against both the recovery tag and the
 release commit. The target is not considered met from raw Git deletion counts.
@@ -102,6 +106,11 @@ release commit. The target is not considered met from raw Git deletion counts.
     pending markout queue, checkpoint/reconciliation and shutdown recovery compile only for tests.
 14. Paper CSV/pending quarantine and writer helpers are now test-only compatibility support; the
     production path retains Kernel registration and the frozen artifact schema.
+15. Retired the superseded single-watcher research session launcher and shadow-queue-only launcher;
+    the underlying shadow CSV configuration and historical readers remain available.
+16. Retired the unowned V5/V6 dual-shadow health-report CLI and report module. The live dual-shadow
+    recorder, settlement payloads, and compatibility tests remain because they are separate runtime
+    responsibilities.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

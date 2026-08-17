@@ -23,7 +23,6 @@ pub(super) fn command_owner(command: &OsStr) -> CommandOwner {
             CommandOwner::Operations
         }
         "crowd-entry-joint-path"
-        | "crowd-entry-dual-shadow"
         | "cross-market-probability-report"
         | "ten-minute-pricing-report"
         | "ten-minute-m2"
