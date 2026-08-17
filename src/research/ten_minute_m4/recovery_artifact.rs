@@ -5,17 +5,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, ensure};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-
 use crate::{
+    research::oos_kernel::sha256_prefixed,
     research::ten_minute_m2::{
         FrozenM2ProbabilityModel, M2Candidate, M2DatasetConfig, M2Phase, build_m2_dataset,
         load_m2_model,
     },
     storage::csv::{escape_field, parse_line},
 };
+use anyhow::{Context, ensure};
+use serde::{Deserialize, Serialize};
 
 use super::{
     M4RecoveredFeatures, M4RecoveryInputRow, M4RecoveryLedger, M4RecoveryMethod, M4RecoveryQuality,
@@ -348,7 +347,7 @@ fn hash_nonempty_file(path: &Path) -> anyhow::Result<FileIdentity> {
         path.display()
     );
     Ok(FileIdentity {
-        sha256: format!("sha256:{:x}", Sha256::digest(&bytes)),
+        sha256: sha256_prefixed(&bytes),
         bytes: bytes.len() as u64,
     })
 }

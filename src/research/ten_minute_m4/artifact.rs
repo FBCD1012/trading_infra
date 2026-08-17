@@ -3,12 +3,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, ensure};
-use sha2::{Digest, Sha256};
-
+use crate::research::oos_kernel::sha256_prefixed;
 use crate::research::ten_minute_m2::{
     M2_DATASET_SCHEMA_VERSION, M2DatasetConfig, build_m2_dataset,
 };
+use anyhow::{Context, ensure};
 
 use super::{
     M4Dataset, M4DatasetConfig, M4SourceFile, M4SourceProvenance, build_m4_dataset_from_m2_rows,
@@ -120,7 +119,7 @@ fn hash_nonempty_file(path: &Path) -> anyhow::Result<FileIdentity> {
         path.display()
     );
     Ok(FileIdentity {
-        sha256: format!("sha256:{:x}", Sha256::digest(&bytes)),
+        sha256: sha256_prefixed(&bytes),
         bytes: bytes.len() as u64,
     })
 }

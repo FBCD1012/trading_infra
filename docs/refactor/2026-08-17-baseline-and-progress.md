@@ -137,6 +137,9 @@ release commit. The target is not considered met from raw Git deletion counts.
     and Path Risk structural sweeps. These changes are byte-equivalent compatibility rewrites:
     no schema, seed, or model identity value changes, and no duplicate `sha2` implementation
     remains in those paths.
+25. Reused the shared prefixed SHA-256 primitive for M3 calibration artifacts and M4 source-file
+    and recovery identities. The exact serialized bytes and `sha256:<hex>` protocol values are
+    unchanged; the model-specific modules no longer own duplicate digest formatting.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

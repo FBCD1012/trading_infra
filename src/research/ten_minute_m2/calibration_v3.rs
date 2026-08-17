@@ -5,14 +5,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, ensure};
-use chrono::Utc;
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-
 use super::{
     M2Candidate, M2FutureEvent, M2ProbabilityMetrics, load_m2_future_state, m2_probability_metrics,
 };
+use crate::research::oos_kernel::sha256_prefixed;
+use anyhow::{Context, ensure};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
 
 pub const M3_V3_CALIBRATION_SCHEMA_VERSION: &str = "ten-minute-m3-calibration.v3";
 pub const M3_V3_1_CALIBRATION_SCHEMA_VERSION: &str = "ten-minute-m3-calibration.v3.1";
@@ -921,7 +920,7 @@ fn validate_m3_v3_1_nested_inputs(
 
 fn m3_v3_1_nested_config_hash(config: &M3V31NestedConfig) -> anyhow::Result<String> {
     let encoded = serde_json::to_vec(config).context("failed to encode M3 v3.1 nested config")?;
-    Ok(format!("sha256:{:x}", Sha256::digest(encoded)))
+    Ok(sha256_prefixed(&encoded))
 }
 
 pub fn validate_m3_v3_1_calibration_artifact(
@@ -1514,7 +1513,7 @@ fn artifact_hash(artifact: &M3V3CalibrationArtifact) -> anyhow::Result<String> {
     let mut unsigned = artifact.clone();
     unsigned.artifact_sha256.clear();
     let bytes = serde_json::to_vec(&unsigned)?;
-    Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
+    Ok(sha256_prefixed(&bytes))
 }
 
 fn fit_beta_parameters(
@@ -1819,7 +1818,7 @@ fn m3_v3_1_artifact_hash(artifact: &M3V31CalibrationArtifact) -> anyhow::Result<
     let mut unsigned = artifact.clone();
     unsigned.artifact_sha256.clear();
     let bytes = serde_json::to_vec(&unsigned)?;
-    Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
+    Ok(sha256_prefixed(&bytes))
 }
 
 fn load_m3_v3_calibration_artifact(
@@ -1892,7 +1891,7 @@ fn future_identity_hash(identity: &M3V3FutureIdentity) -> anyhow::Result<String>
     let mut unsigned = identity.clone();
     unsigned.identity_sha256.clear();
     let bytes = serde_json::to_vec(&unsigned)?;
-    Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
+    Ok(sha256_prefixed(&bytes))
 }
 
 pub fn build_m3_v3_future_report(state: &M3V3FutureState) -> anyhow::Result<M3V3FutureReport> {
