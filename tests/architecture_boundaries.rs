@@ -147,3 +147,15 @@ fn oos_launchers_share_one_signal_and_child_lifecycle_library() {
         assert!(!source.contains("run_child() {"), "{relative}");
     }
 }
+
+#[test]
+fn lead5m_uses_shared_oos_lock_and_hash_kernel() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = fs::read_to_string(root.join("src/research/ten_minute_m0_lead5m_oos.rs"))
+        .expect("Lead5m OOS source");
+    assert!(source.contains("AdvisoryUpdateLock"));
+    assert!(source.contains("oos_kernel::{AdvisoryUpdateLock, sha256_hex}"));
+    assert!(!source.contains("struct FutureOosLock"));
+    assert!(!source.contains("fn lock_file_exclusive"));
+    assert!(!source.contains("fn sha256_hex"));
+}

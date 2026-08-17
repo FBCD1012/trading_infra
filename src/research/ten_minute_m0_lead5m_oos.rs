@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use anyhow::{Context, ensure};
@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     event_contract::SETTLEMENT_PRICE_PROTOCOL,
     research::{
+        oos_kernel::{AdvisoryUpdateLock, sha256_hex},
         poly_two_leg_report::{
             PolyTwoLegParseRejectionReasonV1, PolyTwoLegReportRow, load_poly_two_leg_markouts,
         },
@@ -843,7 +844,10 @@ pub fn update_lead5m_future_oos(
     poly_markouts_path: &Path,
     output_dir: &Path,
 ) -> anyhow::Result<Lead5mFutureUpdateResultV1> {
-    let _lock = FutureOosLock::acquire(&output_dir.join(LEAD5M_FUTURE_LOCK_FILE))?;
+    let _lock = AdvisoryUpdateLock::acquire(
+        &output_dir.join(LEAD5M_FUTURE_LOCK_FILE),
+        "Lead5m future OOS updater is already locked",
+    )?;
     let state_path = output_dir.join(LEAD5M_FUTURE_STATE_FILE);
     let mut state: Lead5mFutureStateV1 =
         serde_json::from_slice(&fs::read(&state_path).with_context(|| {
@@ -1439,57 +1443,6 @@ fn future_event_hash(event: &Lead5mFutureEventV1) -> anyhow::Result<String> {
     Ok(format!("sha256:{}", sha256_hex(&bytes)))
 }
 
-struct FutureOosLock {
-    _file: File,
-    _path: PathBuf,
-}
-
-impl FutureOosLock {
-    fn acquire(path: &Path) -> anyhow::Result<Self> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)?;
-        lock_file_exclusive(&file).with_context(|| {
-            format!(
-                "Lead5m future OOS updater is already locked: {}",
-                path.display()
-            )
-        })?;
-        Ok(Self {
-            _file: file,
-            _path: path.to_path_buf(),
-        })
-    }
-}
-
-#[cfg(unix)]
-fn lock_file_exclusive(file: &File) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd;
-
-    const LOCK_EX: i32 = 2;
-    const LOCK_NB: i32 = 4;
-    unsafe extern "C" {
-        fn flock(fd: i32, operation: i32) -> i32;
-    }
-    let result = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
-}
-
-#[cfg(not(unix))]
-fn lock_file_exclusive(_file: &File) -> std::io::Result<()> {
-    Ok(())
-}
-
 fn frozen_quantile(sorted: &[f64], numerator: usize, denominator: usize) -> f64 {
     let index = (sorted.len() - 1) * numerator / denominator;
     sorted[index]
@@ -1497,8 +1450,4 @@ fn frozen_quantile(sorted: &[f64], numerator: usize, denominator: usize) -> f64 
 
 fn finite_inside(value: f64, minimum: f64, maximum: f64) -> bool {
     value.is_finite() && (minimum..=maximum).contains(&value)
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
 }
