@@ -168,6 +168,7 @@ struct App {
     hysteresis: HysteresisState,
     last_scan_key: Option<(i64, u32)>,
     last_idle_display_minute: Option<i64>,
+    #[cfg(test)]
     pending_alpha_paper_settlements: Vec<PendingAlphaPaperSettlement>,
     alpha_paper_kernel_registrations: Vec<PendingAlphaPaperSettlement>,
     alpha_registration_ready_since: Option<DateTime<Utc>>,
@@ -219,6 +220,7 @@ impl App {
                 "{}",
                 display::style_terminal_pulse(&summary, display::terminal_effects_enabled())
             );
+            #[cfg(test)]
             if let Some(summary) = paper::format_pending_alpha_paper_restore_summary(
                 &self.pending_alpha_paper_settlements,
                 chrono::Utc::now().timestamp_millis(),

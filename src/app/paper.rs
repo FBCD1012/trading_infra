@@ -1,5 +1,6 @@
 #[cfg(test)]
 use std::path::Path;
+#[cfg(test)]
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
@@ -10,8 +11,7 @@ use super::{
     App,
     display::{
         cn_direction, format_estimated_liquidation_map_compact, format_liquidation_flow_compact,
-        format_local_time, format_local_time_ms, format_volume_profiles_compact,
-        optional_i64_label,
+        format_local_time, format_volume_profiles_compact, optional_i64_label,
     },
     logging::{env_flag_enabled, join_text, to_json_string},
     paper_registration::{alpha_paper_registration_blockers, alpha_startup_warmup_blockers},
@@ -34,7 +34,7 @@ use crate::{
 use super::paper_csv::prepare_alpha_paper_settlement_csv;
 #[cfg(test)]
 use super::{
-    display::{style_terminal_pulse, terminal_effects_enabled},
+    display::{format_local_time_ms, style_terminal_pulse, terminal_effects_enabled},
     paper_csv::{AlphaPaperSettlementCsvRow, append_alpha_paper_settlement_csv},
 };
 #[cfg(test)]
@@ -96,6 +96,7 @@ pub(super) struct PendingAlphaPaperSettlement {
     pub(super) liquidity_snapshot_json: String,
 }
 
+#[cfg(test)]
 pub(super) fn pending_alpha_paper_settlements_path(config: &crate::config::Config) -> PathBuf {
     PathBuf::from(format!(
         "{}.pending.json",
@@ -190,6 +191,7 @@ pub(super) fn load_pending_alpha_paper_settlements(
     }
 }
 
+#[cfg(test)]
 pub(super) fn persist_pending_alpha_paper_settlements(
     config: &crate::config::Config,
     samples: &[PendingAlphaPaperSettlement],
@@ -401,6 +403,7 @@ pub(super) fn format_alpha_paper_terminal_settlement(
     )
 }
 
+#[cfg(test)]
 pub(super) fn format_pending_alpha_paper_restore_summary(
     pending: &[PendingAlphaPaperSettlement],
     now_ts: i64,
@@ -561,12 +564,25 @@ impl App {
             .as_ref()
             .map(|event| event.window_end_ms)
             .unwrap_or_else(|| aligned_window_end_ms(signal_ts));
-        if self
+        let already_registered = self
+            .alpha_paper_kernel_registrations
+            .iter()
+            .any(|sample| sample.signal_id == signal_id);
+        #[cfg(test)]
+        let already_pending = self
             .pending_alpha_paper_settlements
             .iter()
-            .chain(self.alpha_paper_kernel_registrations.iter())
-            .any(|sample| sample.signal_id == signal_id)
-        {
+            .any(|sample| sample.signal_id == signal_id);
+        if already_registered || {
+            #[cfg(test)]
+            {
+                already_pending
+            }
+            #[cfg(not(test))]
+            {
+                false
+            }
+        } {
             return false;
         }
         let liquidity_generated_at = decision
@@ -660,10 +676,12 @@ impl App {
             },
             liquidity_snapshot_json,
         };
+        #[cfg(test)]
         let mode = self
             .config
             .settlement
             .mode(crate::config::SettlementLane::AlphaPaper);
+        #[cfg(test)]
         if mode != crate::config::SettlementLaneMode::Legacy {
             let draft = match super::paper_settlement::task_draft(
                 &pending,
@@ -680,6 +698,24 @@ impl App {
                 return false;
             }
         }
+        #[cfg(not(test))]
+        {
+            let draft = match super::paper_settlement::task_draft(
+                &pending,
+                self.config.microstructure_samples.max_markout_lag_ms.max(0),
+            ) {
+                Ok(draft) => draft,
+                Err(error) => {
+                    warn!("failed to build alpha paper settlement task: {error:#}");
+                    return false;
+                }
+            };
+            if let Err(error) = self.settlement_kernel.register(&draft, signal_ts) {
+                warn!("failed to register alpha paper settlement task: {error:#}");
+                return false;
+            }
+        }
+        #[cfg(test)]
         if mode == crate::config::SettlementLaneMode::Kernel {
             self.alpha_paper_kernel_registrations.push(pending);
         } else {
@@ -693,6 +729,8 @@ impl App {
                 return false;
             }
         }
+        #[cfg(not(test))]
+        self.alpha_paper_kernel_registrations.push(pending);
         if self.quiet_startup {
             println!(
                 "[纸面登记] {} {} | 入场={:.2} | 结算={}分钟后 | CSV={}",
