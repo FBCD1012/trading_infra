@@ -47,6 +47,16 @@ pub struct DailyReport {
 }
 
 impl PendingSettlementSummary {
+    pub fn kernel_owned() -> Self {
+        Self {
+            pending_path: "settlement-kernel.sqlite3".to_string(),
+            pending_count: 0,
+            overdue_count: 0,
+            oldest_due_age_minutes: None,
+            oldest_alpha_label: None,
+        }
+    }
+
     pub fn from_pending_file(
         path: &Path,
         now: DateTime<Utc>,

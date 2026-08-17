@@ -67,12 +67,12 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
 
 - Plan baseline: approximately 120,476 non-test source lines.
 - Release target: at most approximately 90,350 non-test source lines.
-- Physical Rust lines currently present under `src/` and `crates/`: 149,192 using the current
+- Physical Rust lines currently present under `src/` and `crates/`: 148,909 using the current
   non-comment counting pass. This deliberately
   includes in-file test modules and is not directly comparable to the plan's non-test measure.
-- Physical Rust lines in standalone `tests/`: 35,292 using the same current counting pass.
-- The current branch diff against the recovery commit contains 2,472 inserted and 4,137 deleted
-  lines across 99 files. This is a progress signal only; it is not the final non-test line gate.
+- Physical Rust lines in standalone `tests/`: 35,086 using the same current counting pass.
+- The current branch diff against the recovery commit contains 2,733 inserted and 7,413 deleted
+  lines across 117 files. This is a progress signal only; it is not the final non-test line gate.
 - A stable test-directory- and `#[cfg(test)]`-aware counting pass currently reports approximately
   116,828 non-test Rust lines, down from approximately 119,687 at the recovery point. This is still above the
   approximately 90,350 release target; the remaining reduction must come from genuine runtime
@@ -115,6 +115,9 @@ release commit. The target is not considered met from raw Git deletion counts.
     freeze reports remain the supported microstructure research surfaces.
 18. Replaced the standalone full fusion-validation module with a focused Poly two-leg benchmark
     helper, preserving the benchmark feature mapping and fit loop used by the active report.
+19. Retired the one-time legacy-pending archive copier after the offline reset verified that all
+    six known paths were absent; the Kernel SQLite health path and explicit historical readers
+    remain, and no data or reset archive was deleted.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

@@ -52,8 +52,7 @@ use trading_system::{
     },
     risk_report, ruleset,
     settlement::{
-        SettlementMaintenance, SqliteSettlementStore, archive_kernel_legacy_pending_files,
-        format_trace, known_legacy_pending_files, load_health, load_trace,
+        SettlementMaintenance, SqliteSettlementStore, format_trace, load_health, load_trace,
     },
     slo,
     strategy::liquidity_link::StrategyLiquidityLink,
@@ -3809,27 +3808,16 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             });
             let outcomes = risk_report::load_paper_outcomes_from_csv(&paper_csv)?;
             let slo_summaries = ops_report::load_slo_summaries_from_dir(&slo_dir)?;
-            let pending_summary = if let Some(pending_json) = pending_json {
-                daily_report::PendingSettlementSummary::from_pending_file(
-                    &pending_json,
-                    now,
-                    config.daily_report.pending_overdue_minutes,
-                )?
-            } else {
-                let legacy_paths = known_legacy_pending_files(&config)
-                    .into_iter()
-                    .filter(|file| {
-                        config.settlement.mode(file.lane)
-                            != trading_system::config::SettlementLaneMode::Kernel
-                    })
-                    .map(|file| file.path)
-                    .collect::<Vec<_>>();
-                daily_report::PendingSettlementSummary::from_pending_files(
-                    &legacy_paths,
-                    now,
-                    config.daily_report.pending_overdue_minutes,
-                )?
-            };
+            let pending_summary = pending_json
+                .map(|path| {
+                    daily_report::PendingSettlementSummary::from_pending_file(
+                        &path,
+                        now,
+                        config.daily_report.pending_overdue_minutes,
+                    )
+                })
+                .transpose()?
+                .unwrap_or_else(daily_report::PendingSettlementSummary::kernel_owned);
             let settlement_store = SqliteSettlementStore::open(
                 &config.settlement.database_path,
                 config.settlement.busy_timeout_ms,
@@ -3855,20 +3843,6 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             daily_report::write_daily_report_json(&report, &output)?;
             println!("{}", daily_report::format_daily_report(&report));
             println!("日报已写入 {}", output.display());
-            let daily_artifacts = PathBuf::from(&config.daily_report.artifacts_dir);
-            let runtime_resets_dir = daily_artifacts
-                .parent()
-                .unwrap_or_else(|| Path::new("artifacts"))
-                .join("runtime_resets");
-            let run_id = format!("daily-{}-{}", now.timestamp_millis(), std::process::id());
-            if let Some(archive) =
-                archive_kernel_legacy_pending_files(&config, &runtime_resets_dir, &run_id)?
-            {
-                println!(
-                    "旧 pending 已安全归档并验证：{}",
-                    archive.archive_path.display()
-                );
-            }
         }
         Command::MicrostructureEdge {
             config,
