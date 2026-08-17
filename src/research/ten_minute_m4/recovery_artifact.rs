@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::{BufRead, BufReader, BufWriter, Write},
+    io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -363,19 +363,30 @@ fn snapshot_one(
     expected: &FileIdentity,
     manifest: &mut Vec<M4RecoverySourceFile>,
 ) -> anyhow::Result<()> {
-    fs::copy(original, snapshot).with_context(|| {
+    let source = File::open(original)
+        .with_context(|| format!("failed to open M4 recovery source {}", original.display()))?;
+    let mut prefix = source.take(expected.bytes);
+    let file = File::create(snapshot)
+        .with_context(|| format!("failed to create M4 snapshot {}", snapshot.display()))?;
+    let mut writer = BufWriter::new(file);
+    let copied_bytes = std::io::copy(&mut prefix, &mut writer).with_context(|| {
         format!(
             "failed to snapshot M4 recovery source {} to {}",
             original.display(),
             snapshot.display()
         )
     })?;
-    File::open(snapshot)?.sync_all()?;
-    let original_after = hash_nonempty_file(original)?;
+    ensure!(
+        copied_bytes == expected.bytes,
+        "M4 recovery source was truncated while snapshotting: {}",
+        original.display()
+    );
+    writer.flush()?;
+    writer.get_ref().sync_all()?;
     let copied = hash_nonempty_file(snapshot)?;
     ensure!(
-        *expected == original_after && *expected == copied,
-        "M4 recovery source changed while snapshotting: {}",
+        *expected == copied,
+        "M4 recovery source prefix changed while snapshotting: {}",
         original.display()
     );
     manifest.push(M4RecoverySourceFile {
@@ -389,6 +400,38 @@ fn snapshot_one(
         bytes: copied.bytes,
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn snapshots_the_frozen_prefix_when_a_live_source_has_appended_rows() {
+        let root = std::env::temp_dir().join(format!(
+            "m4-live-prefix-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let original = root.join("live.csv");
+        let snapshot = root.join("snapshot.csv");
+        fs::write(&original, "header\nrow-1\n").unwrap();
+        let expected = hash_nonempty_file(&original).unwrap();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&original)
+            .unwrap()
+            .write_all(b"row-2\n")
+            .unwrap();
+        let mut manifest = Vec::new();
+
+        snapshot_one("live", &original, &snapshot, &expected, &mut manifest).unwrap();
+
+        assert_eq!(fs::read_to_string(snapshot).unwrap(), "header\nrow-1\n");
+        assert_eq!(manifest[0].bytes, expected.bytes);
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 fn load_models(
