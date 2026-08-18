@@ -72,11 +72,11 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 118,145 production lines versus 120,894 at the recovery
-  tag, a reduction of 2,749 lines. It reports 148,906 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 2,889 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 118,161 production lines versus 120,894 at the recovery
+  tag, a reduction of 2,733 lines. It reports 148,922 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 2,873 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
-- Files above the default 800-line production threshold decreased from 43 to 34. This remains far
+- Files above the default 800-line production threshold decreased from 43 to 33. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
 
 The approximately 90,350-line release target remains unmet. Final approval must rerun this exact
@@ -251,6 +251,12 @@ secondary progress signal.
     fell from 35 to 34. Twenty-one display tests, failure-pattern and joint-path observability
     suites, workspace checks, formatting, and the full workspace regression passed; probability
     decisions, direction labels, numeric formatting, and terminal output text remain unchanged.
+53. Split the 1,454-line Lead5m Future OOS owner into a 313-line protocol/type owner plus report
+    (519 lines), lifecycle (254 lines), persistence/audit (256 lines), and admission (128 lines)
+    modules. The oversized production-file count fell from 34 to 33. Fifteen focused Future OOS
+    tests, seven M0 CLI tests, architecture checks, workspace checks, formatting, and the full
+    workspace regression passed; score gates, block bootstrap, frozen thresholds, rejection
+    reasons, event hashes, CSV/JSON schemas, and public function paths remain unchanged.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
