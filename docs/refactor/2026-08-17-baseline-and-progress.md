@@ -72,11 +72,11 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 117,889 production lines versus 120,894 at the recovery
-  tag, a reduction of 3,005 lines. It reports 148,654 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 3,141 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 117,965 production lines versus 120,894 at the recovery
+  tag, a reduction of 2,929 lines. It reports 148,730 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 3,065 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
-- Files above the default 800-line production threshold decreased from 43 to 42. This remains far
+- Files above the default 800-line production threshold decreased from 43 to 41. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
 
 The approximately 90,350-line release target remains unmet. Final approval must rerun this exact
@@ -186,6 +186,15 @@ secondary progress signal.
 39. Extracted ten-minute pricing reports, Poly two-leg reports, cross-market fusion updates, and
     ten-minute candidate updates into a research-report module. The top-level dispatcher is now
     1,161 lines, while both extracted command modules remain below 600 lines.
+40. Extracted Crowd Entry runtime, strategy runtime, Liquidity client/server, Polymarket collection,
+    and the live M0 probability monitor into a 122-line runtime command module. Runtime output-mode
+    validation remains shared with the existing CLI tests and no service behavior changed.
+41. Extracted backtest, optimization, ruleset, risk, governance, SLO, replay, Ops, and daily-report
+    commands into a 252-line governance module. Network-backed backtest behavior and all offline
+    report formats remain unchanged.
+42. Extracted Microstructure Edge, as-of reversal, freeze updates, and Alpha Context Edge into a
+    468-line research command module. The top-level dispatcher is now a 395-line router, down from
+    4,493 lines before command-family extraction, and the oversized-file count dropped to 41.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
