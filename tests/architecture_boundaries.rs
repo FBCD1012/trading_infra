@@ -915,7 +915,7 @@ fn lead5m_future_oos_delegates_report_lifecycle_admission_and_persistence() {
         ("report", "fn build_lead5m_future_report("),
         ("lifecycle", "fn update_lead5m_future_oos("),
         ("admission", "fn admit_future_row("),
-        ("persistence", "fn append_future_event("),
+        ("persistence", "fn persist_future_event("),
     ];
     for (module, helper) in modules {
         let source = fs::read_to_string(
