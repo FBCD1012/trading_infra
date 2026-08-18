@@ -72,9 +72,10 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 117,805 production lines versus 120,894 at the recovery
-  tag, a reduction of 3,089 lines. It reports 148,570 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 3,225 lines.
+- The reproducible audit currently reports 117,850 production lines versus 120,894 at the recovery
+  tag, a reduction of 3,044 lines. It reports 148,615 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 3,180 lines. Ownership modules intentionally add a small number of
+  routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 42. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
 
@@ -172,6 +173,12 @@ secondary progress signal.
 35. Added the reproducible `refactor-source-metrics.v1` audit and a regression test that evaluates
     both the current worktree and the frozen recovery tag. Code-reduction and oversized-file claims
     no longer depend on an undocumented one-off counting pass.
+36. Extracted Crowd Entry joint-path build, validation, publication checks, CSV parsing, provenance,
+    and durable artifact writes into a dedicated command module. Existing build/validate CLI tests
+    and the full fixed-protocol regression remain unchanged.
+37. Extracted generation archive and offline Settlement trace/check/maintenance commands into an
+    operations-owned module. The top-level dispatcher is now 2,305 lines; archive verification,
+    retention safeguards, database checks, output text, and start-after behavior are unchanged.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
