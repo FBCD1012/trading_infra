@@ -386,6 +386,32 @@ fn crowd_entry_runtime_delegates_snapshot_and_joint_path_processing() {
 }
 
 #[test]
+fn crowd_entry_runtime_delegates_market_event_ingestion() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let runtime = fs::read_to_string(root.join("src/crowd_entry/runtime.rs"))
+        .expect("Crowd Entry runtime source");
+    let ingestion = fs::read_to_string(root.join("src/crowd_entry/runtime/event_ingestion.rs"))
+        .expect("Crowd Entry event ingestion module");
+
+    assert!(runtime.contains("mod event_ingestion;"));
+    for helper in [
+        "fn replace_latest_event",
+        "fn spawn_event_forwarder",
+        "fn process_event(",
+        "fn update_open_interest_history",
+    ] {
+        assert!(ingestion.contains(helper), "{helper}");
+        assert!(!runtime.contains(helper), "{helper} remains in runtime.rs");
+    }
+    let production_owner = runtime
+        .split("#[cfg(test)]\nmod tests")
+        .next()
+        .expect("Crowd Entry production owner");
+    assert!(production_owner.lines().count() < 800);
+    assert!(ingestion.lines().count() < 800);
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
