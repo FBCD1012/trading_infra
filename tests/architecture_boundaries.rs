@@ -512,6 +512,57 @@ fn crowd_entry_settlement_delegates_adapter_runtimes_and_delivery() {
 }
 
 #[test]
+fn m3_v3_calibration_delegates_fit_math_and_future_oos_lifecycle() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let calibration = fs::read_to_string(root.join("src/research/ten_minute_m2/calibration_v3.rs"))
+        .expect("M3 v3 calibration source");
+    let fit = fs::read_to_string(root.join("src/research/ten_minute_m2/calibration_v3/fit.rs"))
+        .expect("M3 v3 fit module");
+    let fit_math =
+        fs::read_to_string(root.join("src/research/ten_minute_m2/calibration_v3/fit_math.rs"))
+            .expect("M3 v3 fit math module");
+    let future_lifecycle = fs::read_to_string(
+        root.join("src/research/ten_minute_m2/calibration_v3/future_lifecycle.rs"),
+    )
+    .expect("M3 v3 future OOS lifecycle module");
+    let future_support = fs::read_to_string(
+        root.join("src/research/ten_minute_m2/calibration_v3/future_support.rs"),
+    )
+    .expect("M3 v3 future OOS support module");
+
+    for module in ["fit", "fit_math", "future_lifecycle", "future_support"] {
+        assert!(calibration.contains(&format!("mod {module};")), "{module}");
+        assert!(
+            calibration.contains(&format!("pub use {module}::*;")),
+            "{module} public compatibility surface"
+        );
+    }
+    for (owner, helper) in [
+        (&fit, "fn fit_m3_v3_1_nested("),
+        (&fit, "fn fit_m3_v3_calibrator("),
+        (&fit_math, "fn fit_beta_parameters("),
+        (&fit_math, "fn weighted_pava("),
+        (&future_lifecycle, "fn update_m3_v3_future_oos("),
+        (&future_support, "fn build_m3_v3_future_report("),
+        (&future_support, "fn paired_improvement_interval("),
+    ] {
+        assert!(owner.contains(helper), "{helper}");
+        assert!(
+            !calibration.contains(helper),
+            "{helper} remains in calibration_v3.rs"
+        );
+    }
+    let production_owner = calibration
+        .split("#[cfg(test)]\nmod tests")
+        .next()
+        .expect("M3 v3 calibration production owner");
+    assert!(production_owner.lines().count() < 800);
+    for module in [&fit, &fit_math, &future_lifecycle, &future_support] {
+        assert!(module.lines().count() < 800);
+    }
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
