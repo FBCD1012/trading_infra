@@ -129,6 +129,30 @@ fn root_package_does_not_pull_research_crate_into_runtime() {
 }
 
 #[test]
+fn ten_minute_command_family_is_not_owned_by_the_top_level_dispatcher() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dispatcher = fs::read_to_string(root.join("src/main/dispatch.rs"))
+        .expect("top-level command dispatcher");
+    let ten_minute = fs::read_to_string(root.join("src/main/dispatch/ten_minute.rs"))
+        .expect("ten-minute command dispatcher");
+
+    assert!(dispatcher.contains("mod ten_minute;"));
+    assert!(dispatcher.contains("ten_minute::dispatch_m2(command)?"));
+    assert!(dispatcher.contains("ten_minute::dispatch_m4(command)?"));
+    assert!(dispatcher.contains("ten_minute::dispatch_path_risk(command)?"));
+    assert!(!dispatcher.contains("fn dispatch_ten_minute_m2"));
+    assert!(!dispatcher.contains("fn dispatch_ten_minute_m4"));
+    assert!(!dispatcher.contains("fn dispatch_ten_minute_path_risk"));
+    assert!(ten_minute.contains("pub(super) fn dispatch_m2"));
+    assert!(ten_minute.contains("pub(super) fn dispatch_m4"));
+    assert!(ten_minute.contains("pub(super) fn dispatch_path_risk"));
+    assert!(
+        dispatcher.lines().count() < 3_000,
+        "top-level dispatcher must stay below 3,000 lines after ownership extraction"
+    );
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
