@@ -72,11 +72,11 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 118,005 production lines versus 120,894 at the recovery
-  tag, a reduction of 2,889 lines. It reports 148,770 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 3,025 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 118,018 production lines versus 120,894 at the recovery
+  tag, a reduction of 2,876 lines. It reports 148,783 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 3,012 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
-- Files above the default 800-line production threshold decreased from 43 to 40. This remains far
+- Files above the default 800-line production threshold decreased from 43 to 39. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
 
 The approximately 90,350-line release target remains unmet. Final approval must rerun this exact
@@ -214,6 +214,12 @@ secondary progress signal.
     available through compatibility re-exports; identity checks, signal-relative horizon checks,
     path classification, directional scores, payload schemas, and floating-point operation order
     are unchanged. The 27 focused settlement tests and full workspace regression passed.
+47. Split the remaining Crowd Entry Settlement Adapter/Runtime ownership into a 164-line legacy
+    runtime, a 660-line Monte Carlo/joint-path/dual-shadow runtime, and a 285-line contract/CSV
+    delivery runtime. The main settlement production owner now contains only constants, protocol
+    data structures, module wiring, and compatibility exports at roughly 315 lines. The oversized
+    production-file count fell from 40 to 39; Kernel registration, retries, acknowledgement,
+    restart idempotency, CSV headers, field order, and result schemas remain unchanged.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
