@@ -153,6 +153,28 @@ fn ten_minute_command_family_is_not_owned_by_the_top_level_dispatcher() {
 }
 
 #[test]
+fn crowd_entry_joint_path_commands_are_owned_by_their_command_module() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dispatcher = fs::read_to_string(root.join("src/main/dispatch.rs"))
+        .expect("top-level command dispatcher");
+    let joint_path = fs::read_to_string(root.join("src/main/dispatch/crowd_entry_joint_path.rs"))
+        .expect("Crowd Entry joint-path command module");
+
+    assert!(dispatcher.contains("mod crowd_entry_joint_path;"));
+    assert!(dispatcher.contains("crowd_entry_joint_path::build("));
+    assert!(dispatcher.contains("crowd_entry_joint_path::validate(&artifact)?"));
+    for retired_owner in [
+        "fn build_crowd_entry_joint_path",
+        "fn validate_crowd_entry_joint_path_artifact",
+        "fn load_v5_comparison_samples",
+    ] {
+        assert!(!dispatcher.contains(retired_owner), "{retired_owner}");
+    }
+    assert!(joint_path.contains("pub(super) fn build("));
+    assert!(joint_path.contains("pub(super) fn validate("));
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
