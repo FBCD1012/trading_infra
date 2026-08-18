@@ -648,6 +648,34 @@ fn path_risk_future_oos_delegates_lifecycle_runtime_report_persistence_and_locki
 }
 
 #[test]
+fn crowd_entry_display_delegates_status_review_contract_settlement_and_evidence() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = fs::read_to_string(root.join("src/crowd_entry/display.rs"))
+        .expect("Crowd Entry display owner");
+    let modules = [
+        ("status", "fn format_monte_carlo_heartbeat_line("),
+        ("review", "fn format_failure_review("),
+        ("contract_card", "fn format_contract_card("),
+        ("settlement", "fn format_contract_settlement_line("),
+        ("evidence", "fn format_registered_block("),
+    ];
+    for (module, helper) in modules {
+        let source = fs::read_to_string(root.join(format!("src/crowd_entry/display/{module}.rs")))
+            .unwrap_or_else(|error| panic!("Crowd Entry display {module}: {error}"));
+        assert!(owner.contains(&format!("mod {module};")), "{module}");
+        assert!(
+            owner.contains(&format!("pub use {module}::*;")),
+            "{module} compatibility surface"
+        );
+        assert!(source.contains(helper), "{helper}");
+        assert!(!owner.contains(helper), "{helper} remains in display owner");
+        assert!(source.lines().count() < 800, "{module}");
+    }
+    assert!(owner.contains("#[cfg(test)]\nmod tests;"));
+    assert!(owner.lines().count() < 800);
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
