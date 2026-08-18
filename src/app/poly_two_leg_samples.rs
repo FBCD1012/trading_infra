@@ -13,8 +13,6 @@ use super::{
     },
     recorder::RuntimeRecorder,
 };
-#[cfg(test)]
-use crate::config::SettlementLaneMode;
 use crate::{
     alpha::{
         FusionFilterStateV1, FusionObservationV1, PolyMarkovObservation, TenMinutePricingContextV1,
@@ -29,11 +27,7 @@ use crate::{
     features::poly_two_leg_time::{SamplePhase, TwoLegTimeProtocol},
     slo::FeedObservation,
 };
-#[cfg(test)]
-use std::{fs, path::Path};
 use trading_infra::storage::managed_csv::CsvHeaderPolicy;
-#[cfg(test)]
-use trading_infra::storage::managed_csv::prepare_csv_header;
 
 const SAMPLE_SCHEMA_VERSION: &str = "poly_two_leg_sample.v2";
 const MARKOUT_SCHEMA_VERSION: &str = "poly_two_leg_markout.v3";
@@ -82,22 +76,10 @@ pub(super) struct PendingPolyTwoLegSample {
     probability_channels: ProbabilityChannelSnapshot,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-#[cfg(test)]
-pub(super) struct PolyTwoLegSettlement {
-    pub outcome: String,
-    pub up_result_r: Option<f64>,
-    pub compatibility: crate::settlement::SettlementCompatibilityContract,
-}
-
 pub(super) struct PolyTwoLegSampleCollector {
     enabled: bool,
     run_id: String,
     samples_path: PathBuf,
-    #[cfg(test)]
-    markouts_path: PathBuf,
-    #[cfg(test)]
-    pending_path: PathBuf,
     markov_model_path: PathBuf,
     fusion_model_path: PathBuf,
     fair_model_path: PathBuf,
@@ -106,43 +88,15 @@ pub(super) struct PolyTwoLegSampleCollector {
     phase_capture_delay_ms: i64,
     phase_finalize_after_ms: i64,
     max_markout_lag_ms: i64,
-    #[cfg(test)]
-    pending: VecDeque<PendingPolyTwoLegSample>,
     kernel_context_history: VecDeque<PendingPolyTwoLegSample>,
     captured_sample_ids: HashSet<String>,
-    #[cfg(test)]
-    mode: SettlementLaneMode,
     last_persistence_error: Option<String>,
 }
 
 impl PolyTwoLegSampleCollector {
     pub(super) fn new(config: &Config) -> Self {
         let settings = &config.poly_two_leg_research;
-        #[cfg(test)]
-        let pending_path = PathBuf::from(&settings.pending_path);
-        #[cfg(test)]
-        let markouts_path = PathBuf::from(&settings.markouts_path);
         let samples_path = PathBuf::from(&settings.samples_path);
-        #[cfg(test)]
-        let mode = config
-            .settlement
-            .mode(crate::config::SettlementLane::PolyTwoLeg);
-        #[cfg(test)]
-        let mut pending = if mode == SettlementLaneMode::Kernel {
-            VecDeque::new()
-        } else {
-            load_pending(&pending_path).unwrap_or_else(|error| {
-                tracing::warn!(
-                    "failed to restore Polymarket two-leg pending state {}: {error:#}",
-                    pending_path.display()
-                );
-                VecDeque::new()
-            })
-        };
-        #[cfg(test)]
-        if mode != SettlementLaneMode::Kernel {
-            reconcile_settled_pending(&mut pending, &markouts_path, &pending_path);
-        }
         let captured_sample_ids =
             super::settlement_reconciliation::load_csv_ids(&samples_path, "sample_id")
                 .unwrap_or_else(|error| {
@@ -152,14 +106,6 @@ impl PolyTwoLegSampleCollector {
                     );
                     HashSet::new()
                 });
-        #[cfg(test)]
-        if let Err(error) = prepare_csv_header(
-            &markouts_path,
-            MARKOUT_HEADER,
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        ) {
-            tracing::warn!("failed to prepare Polymarket two-leg markout CSV: {error:#}");
-        }
         Self {
             enabled: settings.enabled,
             run_id: format!(
@@ -168,10 +114,6 @@ impl PolyTwoLegSampleCollector {
                 std::process::id()
             ),
             samples_path,
-            #[cfg(test)]
-            markouts_path,
-            #[cfg(test)]
-            pending_path,
             markov_model_path: PathBuf::from(&settings.markov_model_path),
             fusion_model_path: PathBuf::from(&settings.fusion_model_path),
             fair_model_path: PathBuf::from(&config.ten_minute_candidate_mining.fair_model_path),
@@ -188,12 +130,8 @@ impl PolyTwoLegSampleCollector {
                 .phase_finalize_after_ms
                 .clamp(settings.phase_capture_delay_ms.max(0), 59_999),
             max_markout_lag_ms: settings.max_markout_lag_ms.max(0),
-            #[cfg(test)]
-            pending,
             kernel_context_history: VecDeque::new(),
             captured_sample_ids,
-            #[cfg(test)]
-            mode,
             last_persistence_error: None,
         }
     }
@@ -214,52 +152,6 @@ impl PolyTwoLegSampleCollector {
             && !self
                 .captured_samples()
                 .any(|pending| pending.sample_id == sample_id)
-    }
-
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn observe_pair(
-        &mut self,
-        phase: SamplePhase,
-        sample_time_ms: i64,
-        strike_price: f64,
-        current_price: f64,
-        pair: PolyTwoLegPairV1,
-        recorder: &RuntimeRecorder,
-    ) -> anyhow::Result<Option<String>> {
-        self.observe_pair_with_context(
-            phase,
-            sample_time_ms,
-            strike_price,
-            current_price,
-            pair,
-            None,
-            recorder,
-        )
-    }
-
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn observe_pair_with_context(
-        &mut self,
-        phase: SamplePhase,
-        sample_time_ms: i64,
-        strike_price: f64,
-        current_price: f64,
-        pair: PolyTwoLegPairV1,
-        pricing_context: Option<&TenMinutePricingContextV1>,
-        recorder: &RuntimeRecorder,
-    ) -> anyhow::Result<Option<String>> {
-        self.observe_pair_inner(
-            phase,
-            sample_time_ms,
-            strike_price,
-            current_price,
-            pair,
-            pricing_context,
-            recorder,
-            None,
-        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -388,65 +280,19 @@ impl PolyTwoLegSampleCollector {
             pricing_context: pricing_context.cloned(),
             probability_channels,
         };
-        #[cfg(test)]
-        if self.mode != SettlementLaneMode::Legacy {
-            let kernel = kernel.context("two-leg kernel is required outside legacy mode")?;
-            let draft =
-                super::poly_two_leg_settlement::task_draft(&pending, self.max_markout_lag_ms)?;
-            kernel.register(&draft, sample_time_ms)?;
-        }
-        #[cfg(not(test))]
-        {
-            let kernel = kernel.context("two-leg kernel is required")?;
-            let draft =
-                super::poly_two_leg_settlement::task_draft(&pending, self.max_markout_lag_ms)?;
-            kernel.register(&draft, sample_time_ms)?;
-        }
-        #[cfg(test)]
-        let uses_legacy_queue = self.mode != SettlementLaneMode::Kernel;
-        #[cfg(test)]
-        if uses_legacy_queue {
-            self.pending.push_back(pending.clone());
-            if let Err(error) = persist_pending(&self.pending_path, &self.pending) {
-                self.pending.pop_back();
-                self.record_persistence_failure(&error);
-                return Err(error);
-            }
-        }
-        #[cfg(test)]
-        if !uses_legacy_queue {
-            self.kernel_context_history
-                .retain(|sample| sample.target_settlement_ms >= sample_time_ms);
-            self.kernel_context_history.push_back(pending.clone());
-        }
-        #[cfg(not(test))]
-        {
-            self.kernel_context_history
-                .retain(|sample| sample.target_settlement_ms >= sample_time_ms);
-            self.kernel_context_history.push_back(pending.clone());
-        }
+        let kernel = kernel.context("two-leg kernel is required")?;
+        let draft = super::poly_two_leg_settlement::task_draft(&pending, self.max_markout_lag_ms)?;
+        kernel.register(&draft, sample_time_ms)?;
+        self.kernel_context_history
+            .retain(|sample| sample.target_settlement_ms >= sample_time_ms);
+        self.kernel_context_history.push_back(pending);
         if let Err(error) = recorder.record_csv_row_confirmed(
             &self.samples_path,
             SAMPLE_HEADER,
             fields,
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
         ) {
-            #[cfg(test)]
-            if uses_legacy_queue {
-                self.pending.pop_back();
-            }
-            #[cfg(test)]
-            if !uses_legacy_queue {
-                self.kernel_context_history.pop_back();
-            }
-            #[cfg(not(test))]
             self.kernel_context_history.pop_back();
-            #[cfg(test)]
-            if uses_legacy_queue
-                && let Err(rollback_error) = persist_pending(&self.pending_path, &self.pending)
-            {
-                self.record_persistence_failure(&rollback_error);
-            }
             self.record_persistence_failure(&error);
             return Err(error);
         }
@@ -622,111 +468,6 @@ impl PolyTwoLegSampleCollector {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn observe_price(
-        &mut self,
-        now_ms: i64,
-        price: f64,
-        recorder: &RuntimeRecorder,
-    ) -> anyhow::Result<Vec<PolyTwoLegSettlement>> {
-        if !self.enabled || self.mode == SettlementLaneMode::Kernel || !valid_price(price) {
-            return Ok(Vec::new());
-        }
-        for pending in &mut self.pending {
-            pending.best_price = pending.best_price.max(price);
-            pending.worst_price = pending.worst_price.min(price);
-        }
-
-        let mut retained = VecDeque::with_capacity(self.pending.len());
-        let mut settlements = Vec::new();
-        while let Some(pending) = self.pending.pop_front() {
-            if now_ms < pending.target_settlement_ms {
-                retained.push_back(pending);
-                continue;
-            }
-            let lag_ms = now_ms.saturating_sub(pending.target_settlement_ms);
-            let timely = lag_ms <= self.max_markout_lag_ms;
-            let (outcome, up_result_r, up_win) =
-                fixed_payoff_outcome(timely, pending.strike_price, price);
-            let fields = markout_fields(
-                &pending,
-                now_ms,
-                lag_ms,
-                timely,
-                price,
-                up_win,
-                outcome,
-                up_result_r,
-            )?;
-            anyhow::ensure!(
-                fields.len() == MARKOUT_HEADER.split(',').count(),
-                "Poly two-leg markout schema/row width mismatch"
-            );
-            if let Err(error) = recorder.record_csv_row_confirmed(
-                &self.markouts_path,
-                MARKOUT_HEADER,
-                fields,
-                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-            ) {
-                retained.push_back(pending);
-                retained.append(&mut self.pending);
-                self.pending = retained;
-                self.record_persistence_failure(&error);
-                return Err(error);
-            }
-            let compatibility = crate::settlement::SettlementCompatibilityContract {
-                settlement_id: crate::settlement::SettlementId::new(
-                    crate::config::SettlementLane::PolyTwoLeg,
-                    settlement_id(&pending),
-                )?,
-                price,
-                outcome: outcome.into(),
-                lag_ms,
-                mfe_bps: Some(log_return_bps(pending.entry_price, pending.best_price)),
-                mae_bps: Some(log_return_bps(pending.entry_price, pending.worst_price)),
-            };
-            settlements.push(PolyTwoLegSettlement {
-                outcome: outcome.into(),
-                up_result_r,
-                compatibility,
-            });
-        }
-        self.pending = retained;
-        if !settlements.is_empty()
-            && let Err(error) = persist_pending(&self.pending_path, &self.pending)
-        {
-            self.record_persistence_failure(&error);
-            return Err(error);
-        }
-        Ok(settlements)
-    }
-
-    #[cfg(test)]
-    pub(super) fn observe_agg_trades(
-        &mut self,
-        trades: &[crate::liquidity::service::contracts::AggTradeSnapshot],
-        recorder: &RuntimeRecorder,
-    ) -> anyhow::Result<Vec<PolyTwoLegSettlement>> {
-        let mut ordered = trades
-            .iter()
-            .filter(|trade| valid_price(trade.price))
-            .collect::<Vec<_>>();
-        ordered.sort_by(|left, right| {
-            left.ts
-                .cmp(&right.ts)
-                .then_with(|| left.aggregate_trade_id.cmp(&right.aggregate_trade_id))
-        });
-        let mut settlements = Vec::new();
-        for trade in ordered {
-            settlements.extend(self.observe_price(
-                trade.ts.timestamp_millis(),
-                trade.price,
-                recorder,
-            )?);
-        }
-        Ok(settlements)
-    }
-
     fn record_persistence_failure(&mut self, error: &anyhow::Error) {
         self.last_persistence_error = Some(format!("{error:#}"));
         if let Err(slo_error) = crate::slo::append_feed_observation_jsonl(
@@ -741,32 +482,12 @@ impl PolyTwoLegSampleCollector {
     }
 
     #[cfg(test)]
-    pub(super) fn pending_len(&self) -> usize {
-        self.pending.len()
-    }
-
-    #[cfg(test)]
     pub(super) fn persistence_failed(&self) -> bool {
         self.last_persistence_error.is_some()
     }
 
     fn captured_samples(&self) -> impl Iterator<Item = &PendingPolyTwoLegSample> {
-        #[cfg(test)]
-        {
-            return self
-                .pending
-                .iter()
-                .chain(self.kernel_context_history.iter());
-        }
-        #[cfg(not(test))]
-        {
-            self.kernel_context_history.iter()
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn pending_payloads_for_test(&self) -> Vec<PendingPolyTwoLegSample> {
-        self.pending.iter().cloned().collect()
+        self.kernel_context_history.iter()
     }
 }
 
@@ -1099,56 +820,6 @@ fn missing_file(error: &anyhow::Error) -> bool {
         .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
-#[cfg(test)]
-fn load_pending(path: &Path) -> anyhow::Result<VecDeque<PendingPolyTwoLegSample>> {
-    let contents = match fs::read(path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(VecDeque::new());
-        }
-        Err(error) => {
-            return Err(error).with_context(|| format!("failed to read {}", path.display()));
-        }
-    };
-    if contents.is_empty() {
-        return Ok(VecDeque::new());
-    }
-    serde_json::from_slice(&contents)
-        .with_context(|| format!("failed to decode {}", path.display()))
-}
-
 pub(super) fn settlement_id(pending: &PendingPolyTwoLegSample) -> String {
     format!("{}-{}", pending.sample_id, pending.target_settlement_ms)
-}
-
-#[cfg(test)]
-fn reconcile_settled_pending(
-    pending: &mut VecDeque<PendingPolyTwoLegSample>,
-    markouts_path: &Path,
-    pending_path: &Path,
-) {
-    let settled =
-        match super::settlement_reconciliation::load_csv_ids(markouts_path, "settlement_id") {
-            Ok(settled) => settled,
-            Err(error) => {
-                tracing::warn!(
-                    "failed to reconcile Polymarket two-leg settlements {}: {error:#}",
-                    markouts_path.display()
-                );
-                return;
-            }
-        };
-    let before = pending.len();
-    pending.retain(|sample| !settled.contains(&settlement_id(sample)));
-    if pending.len() != before
-        && let Err(error) = persist_pending(pending_path, pending)
-    {
-        tracing::warn!("failed to persist reconciled Polymarket pending state: {error:#}");
-    }
-}
-
-#[cfg(test)]
-fn persist_pending(path: &Path, pending: &VecDeque<PendingPolyTwoLegSample>) -> anyhow::Result<()> {
-    trading_infra::storage::atomic_json::write_compact(path, pending)
-        .with_context(|| format!("failed to persist {}", path.display()))
 }

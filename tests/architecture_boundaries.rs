@@ -978,6 +978,24 @@ fn ten_minute_collector_has_no_legacy_settlement_queue() {
 }
 
 #[test]
+fn poly_two_leg_collector_has_no_legacy_settlement_queue() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = fs::read_to_string(root.join("src/app/poly_two_leg_samples.rs"))
+        .expect("Poly two-leg collector source");
+    for retired in [
+        "SettlementLaneMode",
+        "pending_path",
+        "fn persist_pending(",
+        "fn reconcile_settled_pending(",
+        "fn observe_price(",
+        "fn observe_agg_trades(",
+    ] {
+        assert!(!source.contains(retired), "retired owner: {retired}");
+    }
+    assert!(source.contains("kernel.register(&draft"));
+}
+
+#[test]
 fn app_runtime_has_no_legacy_or_shadow_settlement_dispatch_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source = fs::read_to_string(root.join("src/app.rs")).expect("app source");

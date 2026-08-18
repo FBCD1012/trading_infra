@@ -1,4 +1,10 @@
-use std::{fs, path::PathBuf};
+use std::{
+    collections::VecDeque,
+    fs,
+    path::{Path, PathBuf},
+};
+
+use anyhow::Context;
 
 use super::helpers::{Config, RuntimeRecorder, isolated_test_config};
 use crate::{
@@ -6,17 +12,295 @@ use crate::{
         TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1, TenMinutePricingContextV1,
     },
     app::{
-        poly_two_leg_samples::PolyTwoLegSampleCollector,
+        poly_two_leg_samples::{
+            MARKOUT_HEADER, PendingPolyTwoLegSample,
+            PolyTwoLegSampleCollector as LivePolyTwoLegSampleCollector, fixed_payoff_outcome,
+            log_return_bps, markout_fields, settlement_id,
+        },
         poly_two_leg_settlement::{PolyTwoLegSettlementAdapter, resolve_poly_two_leg_payload},
         polymarket_context::two_leg::{
             AsOfDirectionalQuote, DirectionalContractIdentity, LegStatus, PolyTwoLegPairV1,
         },
     },
     features::poly_two_leg_time::{SamplePhase, TwoLegTimeProtocol},
-    settlement::{SettlementAdapter, SettlementEvidence, SettlementId, StoredSettlementResult},
+    settlement::{
+        SettlementAdapter, SettlementCompatibilityContract, SettlementEvidence, SettlementId,
+        StoredSettlementResult,
+    },
     types::TenMinuteBaseFeaturesV1,
 };
 use trading_infra::storage::csv::parse_line;
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, prepare_csv_header};
+
+#[derive(Debug, Clone, PartialEq)]
+struct PolyTwoLegSettlement {
+    outcome: String,
+    up_result_r: Option<f64>,
+    compatibility: SettlementCompatibilityContract,
+}
+
+struct PolyTwoLegSampleCollector {
+    live: LivePolyTwoLegSampleCollector,
+    pending: VecDeque<PendingPolyTwoLegSample>,
+    pending_file: PathBuf,
+    markouts_file: PathBuf,
+    mode: crate::config::SettlementLaneMode,
+    max_markout_lag_ms: i64,
+}
+
+impl PolyTwoLegSampleCollector {
+    fn new(config: &Config) -> Self {
+        let pending_file = PathBuf::from(&config.poly_two_leg_research.pending_path);
+        let markouts_file = PathBuf::from(&config.poly_two_leg_research.markouts_path);
+        let mode = config
+            .settlement
+            .mode(crate::config::SettlementLane::PolyTwoLeg);
+        let mut pending = if mode == crate::config::SettlementLaneMode::Kernel {
+            VecDeque::new()
+        } else {
+            load_historical_pending(&pending_file).unwrap()
+        };
+        if mode != crate::config::SettlementLaneMode::Kernel {
+            let settled = crate::app::settlement_reconciliation::load_csv_ids(
+                &markouts_file,
+                "settlement_id",
+            )
+            .unwrap();
+            pending.retain(|sample| !settled.contains(&settlement_id(sample)));
+            persist_historical_pending(&pending_file, &pending).unwrap();
+        }
+        prepare_csv_header(
+            &markouts_file,
+            MARKOUT_HEADER,
+            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+        )
+        .unwrap();
+        Self {
+            live: LivePolyTwoLegSampleCollector::new(config),
+            pending,
+            pending_file,
+            markouts_file,
+            mode,
+            max_markout_lag_ms: config.poly_two_leg_research.max_markout_lag_ms,
+        }
+    }
+
+    fn should_sample(&self, window_start_ms: i64, as_of_ms: i64) -> bool {
+        self.live.should_sample(window_start_ms, as_of_ms)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn observe_pair(
+        &mut self,
+        phase: SamplePhase,
+        sample_time_ms: i64,
+        strike_price: f64,
+        current_price: f64,
+        pair: PolyTwoLegPairV1,
+        recorder: &RuntimeRecorder,
+    ) -> anyhow::Result<Option<String>> {
+        self.observe_pair_with_context(
+            phase,
+            sample_time_ms,
+            strike_price,
+            current_price,
+            pair,
+            None,
+            recorder,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn observe_pair_with_context(
+        &mut self,
+        phase: SamplePhase,
+        sample_time_ms: i64,
+        strike_price: f64,
+        current_price: f64,
+        pair: PolyTwoLegPairV1,
+        pricing_context: Option<&TenMinutePricingContextV1>,
+        recorder: &RuntimeRecorder,
+    ) -> anyhow::Result<Option<String>> {
+        let database = self.pending_file.with_file_name("test-settlement.sqlite3");
+        let store = crate::settlement::SqliteSettlementStore::open(database, 5_000)?;
+        let mut kernel = crate::settlement::SettlementKernel::new(store);
+        self.observe_pair_with_kernel(
+            phase,
+            sample_time_ms,
+            strike_price,
+            current_price,
+            pair,
+            pricing_context,
+            recorder,
+            &mut kernel,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn observe_pair_with_kernel(
+        &mut self,
+        phase: SamplePhase,
+        sample_time_ms: i64,
+        strike_price: f64,
+        current_price: f64,
+        pair: PolyTwoLegPairV1,
+        pricing_context: Option<&TenMinutePricingContextV1>,
+        recorder: &RuntimeRecorder,
+        kernel: &mut crate::settlement::SettlementKernel,
+    ) -> anyhow::Result<Option<String>> {
+        let mut legacy_kernel = if self.mode == crate::config::SettlementLaneMode::Legacy {
+            Some(crate::settlement::SettlementKernel::new(
+                crate::settlement::SqliteSettlementStore::open(
+                    self.pending_file.with_file_name("legacy-fixture.sqlite3"),
+                    5_000,
+                )?,
+            ))
+        } else {
+            None
+        };
+        let registration_kernel = legacy_kernel.as_mut().unwrap_or(kernel);
+        let sample = self.live.observe_pair_with_kernel(
+            phase,
+            sample_time_ms,
+            strike_price,
+            current_price,
+            pair,
+            pricing_context,
+            recorder,
+            registration_kernel,
+        )?;
+        let Some(sample_id) = sample else {
+            return Ok(None);
+        };
+        if self.mode != crate::config::SettlementLaneMode::Kernel {
+            let task = registration_kernel
+                .store()
+                .nonterminal_tasks()?
+                .into_iter()
+                .find(|task| task.payload_json["sample_id"] == sample_id)
+                .context("historical Poly two-leg fixture task")?;
+            self.pending
+                .push_back(serde_json::from_value(task.payload_json)?);
+            persist_historical_pending(&self.pending_file, &self.pending)?;
+        }
+        Ok(Some(sample_id))
+    }
+
+    fn observe_agg_trades(
+        &mut self,
+        trades: &[crate::liquidity::service::contracts::AggTradeSnapshot],
+        recorder: &RuntimeRecorder,
+    ) -> anyhow::Result<Vec<PolyTwoLegSettlement>> {
+        let mut ordered = trades
+            .iter()
+            .filter(|trade| trade.price.is_finite() && trade.price > 0.0)
+            .collect::<Vec<_>>();
+        ordered.sort_by_key(|trade| (trade.ts, trade.aggregate_trade_id));
+        let mut settlements = Vec::new();
+        for trade in ordered {
+            settlements.extend(self.observe_price(
+                trade.ts.timestamp_millis(),
+                trade.price,
+                recorder,
+            )?);
+        }
+        Ok(settlements)
+    }
+
+    fn observe_price(
+        &mut self,
+        now_ms: i64,
+        price: f64,
+        recorder: &RuntimeRecorder,
+    ) -> anyhow::Result<Vec<PolyTwoLegSettlement>> {
+        if self.mode == crate::config::SettlementLaneMode::Kernel
+            || !price.is_finite()
+            || price <= 0.0
+        {
+            return Ok(Vec::new());
+        }
+        for pending in &mut self.pending {
+            pending.best_price = pending.best_price.max(price);
+            pending.worst_price = pending.worst_price.min(price);
+        }
+        let mut retained = VecDeque::new();
+        let mut settlements = Vec::new();
+        while let Some(pending) = self.pending.pop_front() {
+            if now_ms < pending.target_settlement_ms {
+                retained.push_back(pending);
+                continue;
+            }
+            let lag_ms = now_ms.saturating_sub(pending.target_settlement_ms);
+            let timely = lag_ms <= self.max_markout_lag_ms;
+            let (outcome, up_result_r, up_win) =
+                fixed_payoff_outcome(timely, pending.strike_price, price);
+            let fields = markout_fields(
+                &pending,
+                now_ms,
+                lag_ms,
+                timely,
+                price,
+                up_win,
+                outcome,
+                up_result_r,
+            )?;
+            recorder.record_csv_row_confirmed(
+                &self.markouts_file,
+                MARKOUT_HEADER,
+                fields,
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+            )?;
+            settlements.push(PolyTwoLegSettlement {
+                outcome: outcome.into(),
+                up_result_r,
+                compatibility: SettlementCompatibilityContract {
+                    settlement_id: SettlementId::new(
+                        crate::config::SettlementLane::PolyTwoLeg,
+                        settlement_id(&pending),
+                    )?,
+                    price,
+                    outcome: outcome.into(),
+                    lag_ms,
+                    mfe_bps: Some(log_return_bps(pending.entry_price, pending.best_price)),
+                    mae_bps: Some(log_return_bps(pending.entry_price, pending.worst_price)),
+                },
+            });
+        }
+        self.pending = retained;
+        persist_historical_pending(&self.pending_file, &self.pending)?;
+        Ok(settlements)
+    }
+
+    fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+
+    fn pending_payloads_for_test(&self) -> Vec<PendingPolyTwoLegSample> {
+        self.pending.iter().cloned().collect()
+    }
+
+    fn persistence_failed(&self) -> bool {
+        self.live.persistence_failed()
+    }
+}
+
+fn load_historical_pending(path: &Path) -> anyhow::Result<VecDeque<PendingPolyTwoLegSample>> {
+    match fs::read(path) {
+        Ok(contents) if contents.is_empty() => Ok(VecDeque::new()),
+        Ok(contents) => serde_json::from_slice(&contents)
+            .with_context(|| format!("failed to decode {}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(VecDeque::new()),
+        Err(error) => Err(error).with_context(|| format!("failed to read {}", path.display())),
+    }
+}
+
+fn persist_historical_pending(
+    path: &Path,
+    pending: &VecDeque<PendingPolyTwoLegSample>,
+) -> anyhow::Result<()> {
+    trading_infra::storage::atomic_json::write_compact(path, pending)
+        .with_context(|| format!("failed to persist {}", path.display()))
+}
 
 fn agg_trade(ts_ms: i64, price: f64) -> crate::liquidity::service::contracts::AggTradeSnapshot {
     let ts = chrono::DateTime::from_timestamp_millis(ts_ms).expect("valid timestamp");
