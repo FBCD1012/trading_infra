@@ -9,7 +9,8 @@ use anyhow::{Context, ensure};
 use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::research::oos_kernel::{ExclusiveUpdateLock, serialized_sha256_prefixed};
+use crate::research::oos_kernel::serialized_sha256_prefixed;
+use trading_infra::process_lock::ExclusiveSentinelLock;
 
 use super::{
     FrozenM2ProbabilityModel, M2_DATASET_SCHEMA_VERSION, M2Candidate, M2Dataset, M2DatasetConfig,
@@ -430,7 +431,7 @@ pub fn update_m2_future_oos_with_dataset(
     output_dir: &Path,
     dataset: &M2Dataset,
 ) -> anyhow::Result<M2FutureUpdateResult> {
-    let _lock = ExclusiveUpdateLock::acquire(
+    let _lock = ExclusiveSentinelLock::acquire(
         &output_dir.join(M2_FUTURE_LOCK_FILE),
         "M2 future OOS update is already running",
     )?;

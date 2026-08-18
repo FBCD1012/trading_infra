@@ -1,14 +1,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, OpenOptions},
-    io::Write,
-    path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    fs,
+    path::Path,
+    time::Duration,
 };
 
 use anyhow::Context;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use trading_infra::process_lock::ExpiringSentinelLock;
 
 use crate::config::{
     FrozenMicrostructureCandidateConfig, MicrostructureFreezeConfig,
@@ -20,16 +20,7 @@ pub const FREEZE_STATE_SCHEMA_VERSION: &str = "microstructure-freeze.v3";
 const BOOTSTRAP_ITERATIONS: usize = 1_000;
 const FREEZE_LOCK_STALE_AFTER: Duration = Duration::from_secs(30 * 60);
 
-#[derive(Debug)]
-pub struct FreezeStateLock {
-    path: PathBuf,
-}
-
-impl Drop for FreezeStateLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
+pub type FreezeStateLock = ExpiringSentinelLock;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CandidateSignature {
@@ -476,48 +467,10 @@ pub fn acquire_freeze_state_lock(state_path: &Path) -> anyhow::Result<FreezeStat
             .unwrap_or("freeze-state.json")
     ));
 
-    for _ in 0..2 {
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-        {
-            Ok(mut file) => {
-                writeln!(
-                    file,
-                    "pid={} acquired_at_ms={}",
-                    std::process::id(),
-                    Utc::now().timestamp_millis()
-                )
-                .with_context(|| format!("failed to write {}", lock_path.display()))?;
-                file.sync_all()
-                    .with_context(|| format!("failed to sync {}", lock_path.display()))?;
-                return Ok(FreezeStateLock { path: lock_path });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale = fs::metadata(&lock_path)
-                    .and_then(|metadata| metadata.modified())
-                    .ok()
-                    .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-                    .is_some_and(|age| age > FREEZE_LOCK_STALE_AFTER);
-                if stale {
-                    fs::remove_file(&lock_path).with_context(|| {
-                        format!("failed to remove stale freeze lock {}", lock_path.display())
-                    })?;
-                    continue;
-                }
-                anyhow::bail!("freeze state {} is already locked", state_path.display());
-            }
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!("failed to lock freeze state {}", state_path.display())
-                });
-            }
-        }
-    }
-    anyhow::bail!(
-        "failed to acquire freeze state lock {}",
-        lock_path.display()
+    ExpiringSentinelLock::acquire(
+        &lock_path,
+        FREEZE_LOCK_STALE_AFTER,
+        &format!("freeze state {} is already locked", state_path.display()),
     )
 }
 

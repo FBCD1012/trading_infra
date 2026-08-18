@@ -1,14 +1,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, OpenOptions},
-    io::Write,
-    path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    fs,
+    path::Path,
+    time::Duration,
 };
 
 use anyhow::{Context, ensure};
 use chrono::{TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
+use trading_infra::process_lock::ExpiringSentinelLock;
 
 use crate::{config::CrossMarketFusionGovernanceConfig, features::poly_two_leg_time::SamplePhase};
 
@@ -139,15 +139,7 @@ pub struct FusionGovernanceReport {
     pub live_eligible: bool,
 }
 
-pub struct FusionStateLock {
-    path: PathBuf,
-}
-
-impl Drop for FusionStateLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
+pub type FusionStateLock = ExpiringSentinelLock;
 
 pub fn apply_fusion_window(
     state: &mut CrossMarketFusionState,
@@ -344,40 +336,10 @@ pub fn acquire_fusion_state_lock(state_path: &Path) -> anyhow::Result<FusionStat
             .and_then(|value| value.to_str())
             .unwrap_or("cross-market-fusion-state.json")
     ));
-    for _ in 0..2 {
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-        {
-            Ok(mut file) => {
-                writeln!(
-                    file,
-                    "pid={} acquired_at_ms={}",
-                    std::process::id(),
-                    Utc::now().timestamp_millis()
-                )?;
-                file.sync_all()?;
-                return Ok(FusionStateLock { path: lock_path });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale = fs::metadata(&lock_path)
-                    .and_then(|metadata| metadata.modified())
-                    .ok()
-                    .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-                    .is_some_and(|age| age > LOCK_STALE_AFTER);
-                if stale {
-                    fs::remove_file(&lock_path)?;
-                    continue;
-                }
-                anyhow::bail!("fusion state {} is already locked", state_path.display());
-            }
-            Err(error) => return Err(error.into()),
-        }
-    }
-    anyhow::bail!(
-        "failed to acquire fusion state lock {}",
-        state_path.display()
+    ExpiringSentinelLock::acquire(
+        &lock_path,
+        LOCK_STALE_AFTER,
+        &format!("fusion state {} is already locked", state_path.display()),
     )
 }
 

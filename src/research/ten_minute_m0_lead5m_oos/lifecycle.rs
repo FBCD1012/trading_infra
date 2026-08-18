@@ -4,7 +4,7 @@ pub fn update_lead5m_future_oos(
     poly_markouts_path: &Path,
     output_dir: &Path,
 ) -> anyhow::Result<Lead5mFutureUpdateResultV1> {
-    let _lock = AdvisoryUpdateLock::acquire(
+    let _lock = AdvisoryFileLock::acquire(
         &output_dir.join(LEAD5M_FUTURE_LOCK_FILE),
         "Lead5m future OOS updater is already locked",
     )?;

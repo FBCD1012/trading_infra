@@ -433,28 +433,3 @@ pub(super) fn persist_future_state_and_report(
         report,
     )
 }
-
-pub(super) struct M3V3UpdateLock {
-    path: PathBuf,
-}
-
-impl M3V3UpdateLock {
-    pub(super) fn acquire(path: &Path) -> anyhow::Result<Self> {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .with_context(|| {
-                format!("M3 v3 future update is already running: {}", path.display())
-            })?;
-        Ok(Self {
-            path: path.to_path_buf(),
-        })
-    }
-}
-
-impl Drop for M3V3UpdateLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}

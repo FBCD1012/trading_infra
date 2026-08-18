@@ -1,7 +1,7 @@
 use serde::Serialize;
+use trading_infra::process_lock::ExclusiveSentinelLock;
 use trading_system::research::oos_kernel::{
-    ExclusiveUpdateLock, serialized_sha256_prefixed, sha256_hex, sha256_prefixed,
-    sha256_prefixed_parts,
+    serialized_sha256_prefixed, sha256_hex, sha256_prefixed, sha256_prefixed_parts,
 };
 
 #[test]
@@ -14,11 +14,11 @@ fn shared_oos_lock_is_exclusive_and_released_on_drop() {
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("update.lock");
 
-    let first = ExclusiveUpdateLock::acquire(&path, "test update is running").unwrap();
-    assert!(ExclusiveUpdateLock::acquire(&path, "test update is running").is_err());
+    let first = ExclusiveSentinelLock::acquire(&path, "test update is running").unwrap();
+    assert!(ExclusiveSentinelLock::acquire(&path, "test update is running").is_err());
     drop(first);
     assert!(!path.exists());
-    ExclusiveUpdateLock::acquire(&path, "test update is running").unwrap();
+    ExclusiveSentinelLock::acquire(&path, "test update is running").unwrap();
     std::fs::remove_dir_all(root).ok();
 }
 

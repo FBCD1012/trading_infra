@@ -2,6 +2,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
+    time::{Duration, SystemTime},
 };
 
 use anyhow::Context;
@@ -113,6 +114,80 @@ impl Drop for RecoverablePidLock {
     }
 }
 
+#[derive(Debug)]
+pub struct ExpiringSentinelLock {
+    path: PathBuf,
+    identity: FileIdentity,
+    owner_contents: String,
+}
+
+impl ExpiringSentinelLock {
+    pub fn acquire(
+        path: &Path,
+        stale_after: Duration,
+        conflict_message: &str,
+    ) -> anyhow::Result<Self> {
+        create_parent(path)?;
+        for attempt in 0..2 {
+            match OpenOptions::new().write(true).create_new(true).open(path) {
+                Ok(mut file) => {
+                    let owner_contents = format!(
+                        "pid={} acquired_at_ms={}\n",
+                        std::process::id(),
+                        current_time_ms()
+                    );
+                    file.write_all(owner_contents.as_bytes())
+                        .with_context(|| format!("failed to write lock {}", path.display()))?;
+                    file.sync_all()
+                        .with_context(|| format!("failed to sync lock {}", path.display()))?;
+                    let identity = FileIdentity::from_file(&file)?;
+                    return Ok(Self {
+                        path: path.to_path_buf(),
+                        identity,
+                        owner_contents,
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let stale = fs::metadata(path)
+                        .and_then(|metadata| metadata.modified())
+                        .ok()
+                        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+                        .is_some_and(|age| age > stale_after);
+                    if stale && attempt == 0 {
+                        fs::remove_file(path).with_context(|| {
+                            format!("failed to recover stale lock {}", path.display())
+                        })?;
+                        continue;
+                    }
+                    anyhow::bail!("{conflict_message}");
+                }
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("failed to lock {}", path.display()));
+                }
+            }
+        }
+        unreachable!("expiring sentinel acquisition attempts are bounded")
+    }
+}
+
+impl Drop for ExpiringSentinelLock {
+    fn drop(&mut self) {
+        let still_owned = self.identity.matches_path(&self.path)
+            && fs::read_to_string(&self.path).is_ok_and(|contents| contents == self.owner_contents);
+        if still_owned {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn current_time_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
+
 fn create_parent(path: &Path) -> anyhow::Result<()> {
     if let Some(parent) = path
         .parent()
@@ -204,7 +279,9 @@ fn process_is_alive(_pid: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{AdvisoryFileLock, ExclusiveSentinelLock, RecoverablePidLock};
+    use super::{
+        AdvisoryFileLock, ExclusiveSentinelLock, ExpiringSentinelLock, RecoverablePidLock,
+    };
     use std::{fs, path::PathBuf};
 
     fn temp_root(name: &str) -> PathBuf {
@@ -293,6 +370,57 @@ mod tests {
         drop(lock);
 
         assert_eq!(fs::read(&path).unwrap(), b"999999999\n");
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn expiring_sentinel_rejects_fresh_lock_and_recovers_expired_lock() {
+        let root = temp_root("expiring");
+        let path = root.join("nested/state.lock");
+        let first = ExpiringSentinelLock::acquire(
+            &path,
+            std::time::Duration::from_secs(1_800),
+            "state is already locked",
+        )
+        .unwrap();
+        assert!(
+            ExpiringSentinelLock::acquire(
+                &path,
+                std::time::Duration::from_secs(1_800),
+                "state is already locked",
+            )
+            .is_err()
+        );
+        drop(first);
+
+        fs::write(&path, b"stale owner\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let recovered = ExpiringSentinelLock::acquire(
+            &path,
+            std::time::Duration::ZERO,
+            "state is already locked",
+        )
+        .unwrap();
+        let contents = fs::read_to_string(&path).unwrap();
+        assert!(contents.starts_with(&format!("pid={} acquired_at_ms=", std::process::id())));
+        drop(recovered);
+        assert!(!path.exists());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn expiring_sentinel_drop_preserves_replaced_owner() {
+        let root = temp_root("expiring-owner");
+        let path = root.join("state.lock");
+        let lock = ExpiringSentinelLock::acquire(
+            &path,
+            std::time::Duration::from_secs(1_800),
+            "state is already locked",
+        )
+        .unwrap();
+        fs::write(&path, b"replacement\n").unwrap();
+        drop(lock);
+        assert_eq!(fs::read(&path).unwrap(), b"replacement\n");
         fs::remove_dir_all(root).ok();
     }
 }

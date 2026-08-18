@@ -1,9 +1,10 @@
 use super::*;
 
 use super::future_support::{
-    M3V3UpdateLock, append_future_events, future_identity_hash, load_m3_v3_calibration_artifact,
+    append_future_events, future_identity_hash, load_m3_v3_calibration_artifact,
     persist_future_state_and_report, validate_future_identity, validate_future_requirements,
 };
+use trading_infra::process_lock::ExclusiveSentinelLock;
 
 pub fn initialize_m3_v3_future_oos(
     candidate_dir: &Path,
@@ -112,7 +113,10 @@ pub fn load_m3_v3_future_report(output_dir: &Path) -> anyhow::Result<M3V3FutureR
 }
 
 pub fn update_m3_v3_future_oos(output_dir: &Path) -> anyhow::Result<M3V3FutureUpdateResult> {
-    let _lock = M3V3UpdateLock::acquire(&output_dir.join(M3_V3_FUTURE_LOCK_FILE))?;
+    let _lock = ExclusiveSentinelLock::acquire(
+        &output_dir.join(M3_V3_FUTURE_LOCK_FILE),
+        "M3 v3 future update is already running",
+    )?;
     let mut state = load_m3_v3_future_state(output_dir)?;
     let source = load_m2_future_state(&state.identity.source_v2_dir)?;
     ensure!(

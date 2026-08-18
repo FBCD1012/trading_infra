@@ -9,11 +9,12 @@ use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::research::{
-    oos_kernel::{ExclusiveUpdateLock, serialized_sha256_prefixed, sha256_prefixed},
+    oos_kernel::{serialized_sha256_prefixed, sha256_prefixed},
     ten_minute_m2::{
         M2_LIVE_SCHEMA_VERSION, M2Candidate, M2LiveOutcome, M2Phase, load_m2_live_state,
     },
 };
+use trading_infra::process_lock::ExclusiveSentinelLock;
 
 use super::{
     M4DualHeadDatasetRow, M4DualHeadProbabilityModel, M4ProbabilityDiagnostics, M4RecoveryQuality,
@@ -227,7 +228,7 @@ pub fn update_m4_future_oos_at(
     now_ms: i64,
 ) -> anyhow::Result<M4FutureOosUpdateResult> {
     ensure!(now_ms > 0, "M4 future OOS update time is invalid");
-    let _lock = ExclusiveUpdateLock::acquire(
+    let _lock = ExclusiveSentinelLock::acquire(
         &output_dir.join(M4_FUTURE_LOCK_FILE),
         "M4 future OOS update is already running",
     )?;

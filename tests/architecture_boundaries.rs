@@ -819,11 +819,60 @@ fn lead5m_uses_shared_oos_lock_and_hash_kernel() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source = fs::read_to_string(root.join("src/research/ten_minute_m0_lead5m_oos.rs"))
         .expect("Lead5m OOS source");
-    assert!(source.contains("AdvisoryUpdateLock"));
-    assert!(source.contains("oos_kernel::{AdvisoryUpdateLock, sha256_hex}"));
+    assert!(source.contains("trading_infra::process_lock::AdvisoryFileLock"));
+    assert!(source.contains("oos_kernel::{sha256_hex, sha256_prefixed}"));
     assert!(!source.contains("struct FutureOosLock"));
     assert!(!source.contains("fn lock_file_exclusive"));
     assert!(!source.contains("fn sha256_hex"));
+}
+
+#[test]
+fn research_process_locks_are_owned_by_infra() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let core = fs::read_to_string(root.join("crates/trading-core/src/oos_kernel.rs"))
+        .expect("core OOS kernel");
+    for retired in [
+        "struct ExclusiveUpdateLock",
+        "struct AdvisoryUpdateLock",
+        "fn lock_file_exclusive",
+    ] {
+        assert!(!core.contains(retired), "{retired}");
+    }
+
+    for (relative, retired) in [
+        (
+            "src/research/ten_minute_m2/calibration_v3/future_support.rs",
+            "struct M3V3UpdateLock",
+        ),
+        (
+            "src/research/ten_minute_m2/live_shadow.rs",
+            "struct M2LiveUpdateLock",
+        ),
+        (
+            "src/research/microstructure_freeze.rs",
+            "struct FreezeStateLock",
+        ),
+        (
+            "src/research/cross_market_fusion_state.rs",
+            "struct FusionStateLock",
+        ),
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("research lock caller");
+        assert!(!source.contains(retired), "{relative}: {retired}");
+    }
+
+    for relative in [
+        "src/research/ten_minute_m2/future_oos.rs",
+        "src/research/ten_minute_m4/future_oos.rs",
+        "src/research/ten_minute_m0_lead5m_oos.rs",
+        "src/research/ten_minute_m2/calibration_v3/future_lifecycle.rs",
+        "src/research/ten_minute_m2/live_shadow.rs",
+        "src/research/microstructure_freeze.rs",
+        "src/research/cross_market_fusion_state.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("OOS lock caller");
+        assert!(source.contains("trading_infra::process_lock"), "{relative}");
+    }
 }
 
 #[test]

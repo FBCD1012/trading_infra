@@ -2,12 +2,13 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use anyhow::{Context, ensure};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use trading_infra::process_lock::ExclusiveSentinelLock;
 
 use super::dataset::{
     EXPECTED_MARKOUT_SCHEMA, EXPECTED_MICROSTRUCTURE_SCHEMA, csv_field, csv_indexes, parse_bool,
@@ -243,7 +244,10 @@ pub fn update_m2_live_shadow_at(
     now_ms: i64,
 ) -> anyhow::Result<M2LiveUpdateResult> {
     ensure!(now_ms > 0, "M2 live shadow update time is invalid");
-    let _lock = M2LiveUpdateLock::acquire(&output_dir.join(M2_LIVE_LOCK_FILE))?;
+    let _lock = ExclusiveSentinelLock::acquire(
+        &output_dir.join(M2_LIVE_LOCK_FILE),
+        "M2 live shadow update is already running",
+    )?;
     let future_state = load_m2_future_state(output_dir)?;
     let models = load_live_models(output_dir, &future_state.identity)?;
     let state_path = output_dir.join(M2_LIVE_STATE_FILE);
@@ -865,32 +869,4 @@ fn load_terminal_keys(path: &Path) -> anyhow::Result<BTreeSet<String>> {
         }
     }
     Ok(keys)
-}
-
-struct M2LiveUpdateLock {
-    path: PathBuf,
-}
-
-impl M2LiveUpdateLock {
-    fn acquire(path: &Path) -> anyhow::Result<Self> {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .with_context(|| {
-                format!(
-                    "M2 live shadow update is already running: {}",
-                    path.display()
-                )
-            })?;
-        Ok(Self {
-            path: path.to_path_buf(),
-        })
-    }
-}
-
-impl Drop for M2LiveUpdateLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
 }
