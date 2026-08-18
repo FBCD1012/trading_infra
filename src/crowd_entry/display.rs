@@ -18,8 +18,8 @@ use crate::{
         path_monte_carlo::{CrowdPathAdvice, CrowdPathEstimateV1, select_path_advice},
         runtime_probability::JointPathFrozenSignalV1,
         settlement::{
-            CrowdEntryContractSettlementResult, CrowdEntryJointPathSettlementResultV1,
-            CrowdEntryMonteCarloSettlementPayload, CrowdEntryMonteCarloSettlementResult,
+            CrowdEntryJointPathSettlementResultV1, CrowdEntryMonteCarloSettlementPayload,
+            CrowdEntryMonteCarloSettlementResult,
         },
         trade_reservoir::TradeReservoirDiagnosticsV1,
     },

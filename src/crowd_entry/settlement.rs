@@ -21,7 +21,7 @@ use crate::{
         dual_shadow_recorder::{
             DUAL_SHADOW_SETTLEMENT_SCHEMA_VERSION, DualShadowRecorder, DualShadowSettlementRecordV1,
         },
-        forecast::{ForecastDirection, RegisteredForecast, window_start_ms, window_target_ms},
+        forecast::{ForecastDirection, window_target_ms},
         horizon::{SIGNAL_RELATIVE_HORIZON_PROTOCOL, SignalHorizonV1},
         joint_path::JOINT_PATH_PROTOCOL_VERSION,
         joint_path_model::JointPathCalibrationStateV1,
@@ -45,23 +45,18 @@ use crate::{
 };
 use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, initialize_csv};
 
-mod contract_runtime;
+mod delivery;
 mod legacy_resolution;
-mod legacy_runtime;
 mod monte_carlo_runtime;
 mod resolution;
 mod task_drafts;
 
-pub use contract_runtime::*;
 pub use legacy_resolution::*;
-pub use legacy_runtime::*;
 pub use monte_carlo_runtime::*;
 pub use resolution::*;
 pub use task_drafts::*;
 
-use contract_runtime::{
-    advice_settlement_fields, load_settlement_ids, optional_f64, settlement_fields,
-};
+use delivery::{load_settlement_ids, optional_f64};
 
 pub const ADAPTER_VERSION: &str = "crowd_entry_forecast_adapter.v1";
 pub const LEGACY_PAYLOAD_VERSION: &str = "crowd_entry_forecast_payload.v1";
@@ -89,7 +84,6 @@ pub const DUAL_SHADOW_ADAPTER_VERSION: &str = "crowd_entry_dual_shadow_adapter.v
 pub const DUAL_SHADOW_PAYLOAD_VERSION: &str = "crowd_entry_dual_shadow_payload.v1";
 pub const DUAL_SHADOW_RESULT_VERSION: &str = "crowd_entry_dual_shadow_result.v1";
 
-const SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,forecast_id,direction,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,outcome,entry_price,settlement_price,intent_observation_protocol,observed_aggressive_direction,intent_prediction_correct,event_direction,follow_result_r,fade_result_r,mfe_bps,mae_bps,price_protocol";
 pub const ADVICE_SETTLEMENT_CSV_HEADER: &str = "schema_version,advice_version,settlement_id,forecast_id,signal_ts_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,action,recommended_direction,structural_up_probability,structural_down_probability,calibrated,event_direction,advice_correct,up_probability_squared_error,entry_price,settlement_price,price_protocol";
 pub const CONTRACT_SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,contract_id,forecast_id,primary_zone_id,resonance_zone_ids,initial_conflict_zone_ids,direction,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,outcome,entry_price,settlement_price,intent_observation_protocol,observed_aggressive_direction,intent_prediction_correct,event_direction,follow_result_r,fade_result_r,mfe_bps,mae_bps,price_protocol";
 pub const CONTRACT_ADVICE_SETTLEMENT_CSV_HEADER: &str = "schema_version,advice_version,settlement_id,contract_id,forecast_id,primary_zone_id,resonance_zone_ids,initial_conflict_zone_ids,signal_ts_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,action,recommended_direction,structural_up_probability,structural_down_probability,calibrated,event_direction,advice_correct,up_probability_squared_error,entry_price,settlement_price,price_protocol";
@@ -338,13 +332,13 @@ mod tests {
             },
             probability::CrowdProbabilitiesV1,
             settlement::{
-                ADAPTER_VERSION, ADVICE_SETTLEMENT_CSV_HEADER, CROWD_PATH_SETTLEMENT_CSV_HEADER,
+                ADAPTER_VERSION, CONTRACT_ADAPTER_VERSION, CONTRACT_PAYLOAD_VERSION,
+                CROWD_PATH_SETTLEMENT_CSV_HEADER, CrowdEntryContractSettlementPayload,
                 CrowdEntryMonteCarloSettlementPayload, CrowdEntryMonteCarloSettlementRuntime,
-                CrowdEntrySettlementPayload, CrowdEntrySettlementResult,
-                CrowdEntrySettlementRuntime, INTENT_OBSERVATION_PROTOCOL, LEGACY_PAYLOAD_VERSION,
+                CrowdEntrySettlementPayload, INTENT_OBSERVATION_PROTOCOL, LEGACY_PAYLOAD_VERSION,
                 MONTE_CARLO_ADAPTER_VERSION, MONTE_CARLO_PAYLOAD_VERSION, PAYLOAD_VERSION,
-                RESULT_VERSION, monte_carlo_task_draft, resolve_crowd_entry_monte_carlo_payload,
-                resolve_crowd_entry_payload, task_draft, validate_signal_relative_payload,
+                monte_carlo_task_draft, resolve_crowd_entry_monte_carlo_payload,
+                resolve_crowd_entry_payload, validate_signal_relative_payload,
             },
         },
         event_contract::SETTLEMENT_PRICE_PROTOCOL,
@@ -535,6 +529,89 @@ mod tests {
         }
     }
 
+    // Historical payload fixture: executable registration for these protocols is retired,
+    // while their serialized shape and resolver remain covered for archive audits.
+    fn task_draft(
+        registered: &RegisteredForecast,
+        advice: Option<&StructuralAdviceV1>,
+        max_lag_ms: i64,
+    ) -> anyhow::Result<crate::settlement::SettlementTaskDraft> {
+        let forecast_id = registered.draft.forecast_id.as_str();
+        let payload = CrowdEntrySettlementPayload {
+            forecast_id: forecast_id.to_owned(),
+            direction: registered.draft.direction,
+            signal_ts_ms: registered.draft.signal_ts_ms,
+            window_start_ms: registered.draft.window_start_ms,
+            target_ts_ms: registered.draft.target_ts_ms,
+            entry_price: registered.draft.entry_price,
+            p_crowd_long: registered.draft.crowd_probabilities.p_long,
+            p_crowd_short: registered.draft.crowd_probabilities.p_short,
+            p_crowd_inactive: registered.draft.crowd_probabilities.p_inactive,
+            advice: advice.cloned(),
+        };
+        Ok(crate::settlement::SettlementTaskDraft {
+            settlement_id: SettlementId::new(
+                crate::config::SettlementLane::CrowdEntryForecast,
+                forecast_id,
+            )?,
+            trace_id: format!("crowd-entry:{forecast_id}"),
+            lane: crate::config::SettlementLane::CrowdEntryForecast,
+            adapter_version: ADAPTER_VERSION.to_owned(),
+            payload_version: PAYLOAD_VERSION.to_owned(),
+            payload_json: serde_json::to_value(payload)?,
+            target_ts_ms: registered.draft.target_ts_ms,
+            max_lag_ms,
+            price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_owned(),
+            track_extrema: true,
+        })
+    }
+
+    fn contract_task_draft(
+        registered: &RegisteredContract,
+        max_lag_ms: i64,
+    ) -> anyhow::Result<crate::settlement::SettlementTaskDraft> {
+        let payload = CrowdEntryContractSettlementPayload {
+            contract_id: registered.contract_id.as_str().to_owned(),
+            forecast_id: registered.forecast_id.as_str().to_owned(),
+            direction: registered.primary.draft.direction,
+            signal_ts_ms: registered.signal_ts_ms,
+            window_start_ms: registered.window_start_ms,
+            target_ts_ms: registered.target_ts_ms,
+            entry_price: registered.entry_price,
+            p_crowd_long: registered.primary.draft.crowd_probabilities.p_long,
+            p_crowd_short: registered.primary.draft.crowd_probabilities.p_short,
+            p_crowd_inactive: registered.primary.draft.crowd_probabilities.p_inactive,
+            primary_zone_id: registered.primary.draft.zone_id.as_str().to_owned(),
+            resonance_zone_ids: registered
+                .resonance
+                .iter()
+                .map(|candidate| candidate.draft.zone_id.as_str().to_owned())
+                .collect(),
+            initial_conflict_zone_ids: registered
+                .initial_conflicts
+                .iter()
+                .map(|candidate| candidate.draft.zone_id.as_str().to_owned())
+                .collect(),
+            advice: registered.advice.clone(),
+        };
+        let contract_id = registered.contract_id.as_str();
+        Ok(crate::settlement::SettlementTaskDraft {
+            settlement_id: SettlementId::new(
+                crate::config::SettlementLane::CrowdEntryForecast,
+                contract_id,
+            )?,
+            trace_id: format!("crowd-entry-contract:{contract_id}"),
+            lane: crate::config::SettlementLane::CrowdEntryForecast,
+            adapter_version: CONTRACT_ADAPTER_VERSION.to_owned(),
+            payload_version: CONTRACT_PAYLOAD_VERSION.to_owned(),
+            payload_json: serde_json::to_value(payload)?,
+            target_ts_ms: registered.target_ts_ms,
+            max_lag_ms,
+            price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_owned(),
+            track_extrema: true,
+        })
+    }
+
     #[test]
     fn mid_window_forecast_targets_current_wall_clock_boundary() {
         let task =
@@ -613,58 +690,6 @@ mod tests {
     }
 
     #[test]
-    fn timely_kernel_evidence_delivers_one_independent_csv_row() {
-        let database = temp_path("timely", "sqlite3");
-        let csv = temp_path("timely", "csv");
-        let advice_csv = temp_path("timely-advice", "csv");
-        let config = Config::default();
-        let mut runtime =
-            CrowdEntrySettlementRuntime::open(&database, &csv, &advice_csv, &config).unwrap();
-        let registration = registered("default", ForecastDirection::Long);
-
-        runtime
-            .register(&registration, None, 1_600_000, 5_000)
-            .unwrap();
-        runtime
-            .observe_trades([SettlementTrade {
-                aggregate_trade_id: 9,
-                event_ts_ms: 1_800_001,
-                price: 100_100.0,
-                source: "binance_agg_trade".to_owned(),
-                aggressive_buy: Some(true),
-            }])
-            .unwrap();
-        let report = runtime.dispatch_due(1_800_002).unwrap();
-
-        assert_eq!(report.acknowledged_results.len(), 1);
-        let result: CrowdEntrySettlementResult =
-            serde_json::from_value(report.acknowledged_results[0].result_json.clone()).unwrap();
-        assert_eq!(result.result_version, RESULT_VERSION);
-        assert!(result.timely);
-        assert_eq!(fs::read_to_string(&csv).unwrap().lines().count(), 2);
-        drop(runtime);
-        let _ = fs::remove_file(database);
-        let _ = fs::remove_file(csv);
-        let _ = fs::remove_file(advice_csv);
-    }
-
-    #[test]
-    fn runtime_rejects_existing_configured_settlement_database() {
-        let config = Config::default();
-        let csv = temp_path("overlap", "csv");
-
-        let error = CrowdEntrySettlementRuntime::open(
-            PathBuf::from(&config.settlement.database_path),
-            csv,
-            temp_path("overlap-advice", "csv"),
-            &config,
-        )
-        .expect_err("crowd-entry runtime must not share the configured database");
-
-        assert!(error.to_string().contains("configured settlement database"));
-    }
-
-    #[test]
     fn settlement_id_uses_only_the_crowd_entry_lane() {
         let task =
             task_draft(&registered("default", ForecastDirection::Long), None, 5_000).unwrap();
@@ -684,7 +709,7 @@ mod tests {
     #[test]
     fn v2_task_is_owned_by_contract_and_carries_zone_evidence() {
         let contract = registered_contract();
-        let task = super::contract_task_draft(&contract, 5_000).unwrap();
+        let task = contract_task_draft(&contract, 5_000).unwrap();
         let payload: super::CrowdEntryContractSettlementPayload =
             serde_json::from_value(task.payload_json.clone()).unwrap();
 
@@ -706,81 +731,9 @@ mod tests {
     }
 
     #[test]
-    fn v2_runtime_registers_the_same_contract_only_once() {
-        let database = temp_path("contract-idempotent", "sqlite3");
-        let csv = temp_path("contract-idempotent", "csv");
-        let advice_csv = temp_path("contract-idempotent-advice", "csv");
-        let config = Config::default();
-        let contract = registered_contract();
-        let mut runtime =
-            super::CrowdEntryContractSettlementRuntime::open(&database, &csv, &advice_csv, &config)
-                .unwrap();
-
-        assert!(
-            runtime
-                .register(&contract, 1_600_000, 5_000)
-                .unwrap()
-                .inserted
-        );
-        assert!(
-            !runtime
-                .register(&contract, 1_600_001, 5_000)
-                .unwrap()
-                .inserted
-        );
-
-        drop(runtime);
-        let _ = fs::remove_file(database);
-        let _ = fs::remove_file(csv);
-        let _ = fs::remove_file(advice_csv);
-    }
-
-    #[test]
-    fn v2_timely_contract_writes_one_base_and_advice_row_across_restart() {
-        let database = temp_path("contract-timely", "sqlite3");
-        let csv = temp_path("contract-timely", "csv");
-        let advice_csv = temp_path("contract-timely-advice", "csv");
-        let config = Config::default();
-        let contract = registered_contract();
-        let mut runtime =
-            super::CrowdEntryContractSettlementRuntime::open(&database, &csv, &advice_csv, &config)
-                .unwrap();
-        runtime.register(&contract, 1_600_000, 5_000).unwrap();
-        runtime
-            .observe_trades([SettlementTrade {
-                aggregate_trade_id: 91,
-                event_ts_ms: 1_800_001,
-                price: 100_100.0,
-                source: "binance_agg_trade".to_owned(),
-                aggressive_buy: Some(true),
-            }])
-            .unwrap();
-
-        let report = runtime.dispatch_due(1_800_002).unwrap();
-        assert_eq!(report.acknowledged_results.len(), 1);
-        let result: super::CrowdEntryContractSettlementResult =
-            serde_json::from_value(report.acknowledged_results[0].result_json.clone()).unwrap();
-        assert_eq!(result.contract_id, contract.contract_id.as_str());
-        assert!(result.base.timely);
-        drop(runtime);
-
-        let mut reopened =
-            super::CrowdEntryContractSettlementRuntime::open(&database, &csv, &advice_csv, &config)
-                .unwrap();
-        reopened.dispatch_due(1_800_003).unwrap();
-        assert_eq!(fs::read_to_string(&csv).unwrap().lines().count(), 2);
-        assert_eq!(fs::read_to_string(&advice_csv).unwrap().lines().count(), 2);
-
-        drop(reopened);
-        let _ = fs::remove_file(database);
-        let _ = fs::remove_file(csv);
-        let _ = fs::remove_file(advice_csv);
-    }
-
-    #[test]
     fn v2_late_contract_result_is_invalid_without_directional_scores() {
         let contract = registered_contract();
-        let task = super::contract_task_draft(&contract, 5_000).unwrap();
+        let task = contract_task_draft(&contract, 5_000).unwrap();
         let payload: super::CrowdEntryContractSettlementPayload =
             serde_json::from_value(task.payload_json.clone()).unwrap();
 
@@ -900,48 +853,6 @@ mod tests {
 
         assert_eq!(LEGACY_PAYLOAD_VERSION, "crowd_entry_forecast_payload.v1");
         assert_eq!(payload.advice, None);
-    }
-
-    #[test]
-    fn advice_settlement_csv_is_restart_idempotent() {
-        let database = temp_path("advice-idempotent", "sqlite3");
-        let csv = temp_path("advice-idempotent-base", "csv");
-        let advice_csv = temp_path("advice-idempotent", "csv");
-        let config = Config::default();
-        let registration = registered("default", ForecastDirection::Long);
-        let frozen = advice(
-            &registration,
-            AdviceAction::FollowUp,
-            Some(EventContractDirection::Up),
-            0.72,
-        );
-        let mut runtime =
-            CrowdEntrySettlementRuntime::open(&database, &csv, &advice_csv, &config).unwrap();
-        runtime
-            .register(&registration, Some(&frozen), 1_600_000, 5_000)
-            .unwrap();
-        runtime
-            .observe_trades([SettlementTrade {
-                aggregate_trade_id: 9,
-                event_ts_ms: 1_800_001,
-                price: 100_100.0,
-                source: "binance_agg_trade".to_owned(),
-                aggressive_buy: Some(true),
-            }])
-            .unwrap();
-        runtime.dispatch_due(1_800_002).unwrap();
-        drop(runtime);
-
-        let mut reopened =
-            CrowdEntrySettlementRuntime::open(&database, &csv, &advice_csv, &config).unwrap();
-        reopened.dispatch_due(1_800_003).unwrap();
-
-        let contents = fs::read_to_string(&advice_csv).unwrap();
-        assert_eq!(contents.lines().next(), Some(ADVICE_SETTLEMENT_CSV_HEADER));
-        assert_eq!(contents.lines().count(), 2);
-        let _ = fs::remove_file(database);
-        let _ = fs::remove_file(csv);
-        let _ = fs::remove_file(advice_csv);
     }
 
     fn signal_relative_payload() -> CrowdEntryMonteCarloSettlementPayload {

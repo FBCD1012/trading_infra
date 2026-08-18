@@ -672,11 +672,7 @@ fn crowd_entry_settlement_delegates_resolution_and_task_construction() {
             "{helper} remains in settlement.rs"
         );
     }
-    for helper in [
-        "fn monte_carlo_task_draft(",
-        "fn joint_path_task_draft(",
-        "fn contract_task_draft(",
-    ] {
+    for helper in ["fn monte_carlo_task_draft(", "fn joint_path_task_draft("] {
         assert!(task_drafts.contains(helper), "{helper}");
         assert!(
             !settlement.contains(helper),
@@ -700,31 +696,36 @@ fn crowd_entry_settlement_delegates_resolution_and_task_construction() {
 }
 
 #[test]
-fn crowd_entry_settlement_delegates_adapter_runtimes_and_delivery() {
+fn crowd_entry_settlement_retires_legacy_runtimes_and_delegates_delivery() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let settlement = fs::read_to_string(root.join("src/crowd_entry/settlement.rs"))
         .expect("Crowd Entry settlement source");
-    let legacy = fs::read_to_string(root.join("src/crowd_entry/settlement/legacy_runtime.rs"))
-        .expect("Crowd Entry legacy settlement runtime");
     let monte_carlo =
         fs::read_to_string(root.join("src/crowd_entry/settlement/monte_carlo_runtime.rs"))
             .expect("Crowd Entry Monte Carlo settlement runtime");
-    let contract = fs::read_to_string(root.join("src/crowd_entry/settlement/contract_runtime.rs"))
-        .expect("Crowd Entry contract settlement runtime");
+    let delivery = fs::read_to_string(root.join("src/crowd_entry/settlement/delivery.rs"))
+        .expect("Crowd Entry settlement delivery helpers");
 
-    for module in ["legacy_runtime", "monte_carlo_runtime", "contract_runtime"] {
+    for module in ["monte_carlo_runtime", "delivery"] {
         assert!(settlement.contains(&format!("mod {module};")), "{module}");
-        assert!(
-            settlement.contains(&format!("pub use {module}::*;")),
-            "{module} public compatibility surface"
-        );
     }
+    assert!(settlement.contains("pub use monte_carlo_runtime::*;"));
+    assert!(!settlement.contains("mod legacy_runtime;"));
+    assert!(!settlement.contains("mod contract_runtime;"));
+    assert!(
+        !root
+            .join("src/crowd_entry/settlement/legacy_runtime.rs")
+            .exists()
+    );
+    assert!(
+        !root
+            .join("src/crowd_entry/settlement/contract_runtime.rs")
+            .exists()
+    );
     for (owner, helper) in [
-        (&legacy, "struct CrowdEntrySettlementRuntime"),
         (&monte_carlo, "struct CrowdEntryMonteCarloSettlementRuntime"),
         (&monte_carlo, "struct CrowdEntryJointPathSettlementAdapter"),
-        (&contract, "struct CrowdEntryContractSettlementRuntime"),
-        (&contract, "fn load_settlement_ids("),
+        (&delivery, "fn load_settlement_ids("),
     ] {
         assert!(owner.contains(helper), "{helper}");
         assert!(
@@ -737,9 +738,8 @@ fn crowd_entry_settlement_delegates_adapter_runtimes_and_delivery() {
         .next()
         .expect("Crowd Entry settlement production owner");
     assert!(production_owner.lines().count() < 800);
-    assert!(legacy.lines().count() < 800);
     assert!(monte_carlo.lines().count() < 800);
-    assert!(contract.lines().count() < 800);
+    assert!(delivery.lines().count() < 100);
 }
 
 #[test]
@@ -879,7 +879,7 @@ fn path_risk_future_oos_uses_shared_persistence_and_locking() {
 }
 
 #[test]
-fn crowd_entry_display_delegates_status_review_contract_settlement_and_evidence() {
+fn crowd_entry_display_delegates_status_review_live_settlement_and_evidence() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = fs::read_to_string(root.join("src/crowd_entry/display.rs"))
         .expect("Crowd Entry display owner");
@@ -887,7 +887,7 @@ fn crowd_entry_display_delegates_status_review_contract_settlement_and_evidence(
         ("status", "fn format_monte_carlo_heartbeat_line("),
         ("review", "fn format_failure_review("),
         ("contract_card", "fn format_contract_card("),
-        ("settlement", "fn format_contract_settlement_line("),
+        ("settlement", "fn format_monte_carlo_settlement_line("),
         ("evidence", "fn format_registered_block("),
     ];
     for (module, helper) in modules {
@@ -902,6 +902,9 @@ fn crowd_entry_display_delegates_status_review_contract_settlement_and_evidence(
         assert!(!owner.contains(helper), "{helper} remains in display owner");
         assert!(source.lines().count() < 800, "{module}");
     }
+    let settlement = fs::read_to_string(root.join("src/crowd_entry/display/settlement.rs"))
+        .expect("Crowd Entry live settlement display");
+    assert!(!settlement.contains("fn format_contract_settlement_line("));
     assert!(owner.contains("#[cfg(test)]\nmod tests;"));
     assert!(owner.lines().count() < 800);
 }

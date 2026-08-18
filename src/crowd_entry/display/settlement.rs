@@ -1,39 +1,5 @@
 use super::*;
 
-pub fn format_contract_settlement_line(result: &CrowdEntryContractSettlementResult) -> String {
-    let base = &result.base;
-    if !base.timely {
-        return format!(
-            "[结算] {} · 延迟 {}ms · 样本无效，不计胜负",
-            contract_window_label(base.window_start_ms, base.target_ts_ms),
-            base.lag_ms
-        );
-    }
-    let advice = base
-        .advice
-        .as_ref()
-        .expect("contract settlement always carries frozen advice");
-    let recommendation = recommended_direction_label(advice.recommended_direction);
-    let actual = base
-        .event_direction
-        .as_deref()
-        .map(str::to_ascii_uppercase)
-        .unwrap_or_else(|| "UNKNOWN".to_owned());
-    let verdict = match base.advice_correct {
-        Some(true) => "正确 +0.8R".to_owned(),
-        Some(false) => "错误 -1R".to_owned(),
-        None if advice.action == AdviceAction::Observe => "观望 · 不计方向胜负".to_owned(),
-        None => "平局 · 不计胜负".to_owned(),
-    };
-    let probability_error = base
-        .up_probability_squared_error
-        .map_or_else(|| "不可计算".to_owned(), |value| format!("{value:.4}"));
-    format!(
-        "[结算] {} · 建议 {recommendation} · 实际 {actual} · {verdict} · 概率误差 {probability_error}",
-        contract_window_label(base.window_start_ms, base.target_ts_ms)
-    )
-}
-
 pub fn format_monte_carlo_settlement_line(result: &CrowdEntryMonteCarloSettlementResult) -> String {
     let window = contract_window_label(result.window_start_ms, result.target_ts_ms);
     if !result.timely {
@@ -250,15 +216,5 @@ pub(super) const fn crowd_side_label(direction: ForecastDirection) -> &'static s
     match direction {
         ForecastDirection::Long => "多方",
         ForecastDirection::Short => "空方",
-    }
-}
-
-const fn recommended_direction_label(
-    direction: Option<crate::crowd_entry::advice::EventContractDirection>,
-) -> &'static str {
-    match direction {
-        Some(crate::crowd_entry::advice::EventContractDirection::Up) => "UP",
-        Some(crate::crowd_entry::advice::EventContractDirection::Down) => "DOWN",
-        None => "OBSERVE",
     }
 }

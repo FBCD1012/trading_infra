@@ -18,7 +18,6 @@ use crate::crowd_entry::{
     probability::CrowdProbabilitiesV1,
     settlement::{
         CrowdEntryMonteCarloSettlementPayload, CrowdEntryMonteCarloSettlementResult,
-        contract_task_draft, resolve_crowd_entry_contract_payload,
         resolve_crowd_entry_monte_carlo_payload,
     },
 };
@@ -523,7 +522,7 @@ fn not_ready_contract_card_lists_data_blockers_without_fake_probability() {
 }
 
 #[test]
-fn v2_conflict_and_settlement_are_single_information_dense_lines() {
+fn v2_conflict_is_a_single_information_dense_line() {
     let mut contract = registered_contract();
     contract.signal_ts_ms = 1_600_000;
     contract.window_start_ms = 1_200_000;
@@ -536,35 +535,6 @@ fn v2_conflict_and_settlement_are_single_information_dense_lines() {
     assert!(conflict.contains("空方概率 多10.0%/空80.0%"));
     assert!(conflict.contains("原建议 UP"));
     assert!(!conflict.contains('\n'));
-
-    let task = contract_task_draft(&contract, 5_000).unwrap();
-    let payload = serde_json::from_value(task.payload_json).unwrap();
-    let result = resolve_crowd_entry_contract_payload(
-        &payload,
-        &SettlementEvidence {
-            settlement_id: task.settlement_id,
-            aggregate_trade_id: 7,
-            source: "binance_agg_trade".to_owned(),
-            target_ts_ms: 1_800_000,
-            actual_ts_ms: 1_800_001,
-            price: 99_900.0,
-            lag_ms: 1,
-            timely: true,
-            aggressive_buy: Some(false),
-            high_price: Some(100_020.0),
-            high_ts_ms: Some(1_700_000),
-            low_price: Some(99_850.0),
-            low_ts_ms: Some(1_750_000),
-        },
-    )
-    .unwrap();
-    let settlement = super::format_contract_settlement_line(&result);
-    assert!(settlement.contains("[结算]"));
-    assert!(settlement.contains("建议 UP"));
-    assert!(settlement.contains("实际 DOWN"));
-    assert!(settlement.contains("错误 -1R"));
-    assert!(settlement.contains("概率误差"));
-    assert!(!settlement.contains('\n'));
 }
 
 fn monte_carlo_settlement_result(
