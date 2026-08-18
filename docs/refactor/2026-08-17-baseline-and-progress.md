@@ -162,6 +162,9 @@ release commit. The target is not considered met from raw Git deletion counts.
 32. Replaced the Path Risk dispatch JSON writer with the shared atomic pretty writer while keeping
     its explicit no-overwrite guard and no-trailing-newline output contract. Path Risk CLI, sweep,
     structural-sweep, and architecture tests pass.
+33. Routed Path Risk Future OOS JSON updates through the shared atomic pretty writer, while keeping
+    its replace/no-replace guard. The custom byte writer remains only for append-safe CSV creation,
+    and Future OOS regression tests pass.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

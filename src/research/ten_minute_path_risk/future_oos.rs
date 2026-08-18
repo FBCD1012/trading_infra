@@ -1332,7 +1332,14 @@ fn load_json<T: for<'de> Deserialize<'de>>(path: &Path) -> anyhow::Result<T> {
 }
 
 fn write_json_atomic<T: Serialize>(path: &Path, value: &T, replace: bool) -> anyhow::Result<()> {
-    write_bytes_atomic(path, &serde_json::to_vec_pretty(value)?, replace)
+    if !replace {
+        ensure!(
+            !path.exists(),
+            "PathRisk output already exists: {}",
+            path.display()
+        );
+    }
+    trading_infra::storage::atomic_json::write_pretty(path, value)
 }
 
 fn write_bytes_atomic(path: &Path, bytes: &[u8], replace: bool) -> anyhow::Result<()> {
