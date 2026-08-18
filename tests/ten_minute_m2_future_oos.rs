@@ -6,10 +6,11 @@ use std::{
 };
 
 use trading_system::research::ten_minute_m2::{
-    M2_FUTURE_FEATURE_LEDGER_FILE, M2Candidate, M2Dataset, M2DatasetConfig, M2DatasetManifest,
-    M2DatasetRow, M2FutureConfig, M2FutureEvent, M2FutureGateEvidence, M2Phase, M2SourceProvenance,
+    M2_FUTURE_EVENTS_FILE, M2_FUTURE_FEATURE_LEDGER_FILE, M2_FUTURE_REPORT_FILE,
+    M2_FUTURE_STATE_FILE, M2Candidate, M2Dataset, M2DatasetConfig, M2DatasetManifest, M2DatasetRow,
+    M2FutureConfig, M2FutureEvent, M2FutureGateEvidence, M2Phase, M2SourceProvenance,
     build_m2_future_identity, build_m2_future_report, freeze_m2_model, initialize_m2_future_oos,
-    load_m2_future_state, m2_future_release_blockers, score_m2_future_rows,
+    load_m2_future_report, load_m2_future_state, m2_future_release_blockers, score_m2_future_rows,
     update_m2_future_oos_with_dataset,
 };
 
@@ -102,24 +103,94 @@ fn persisted_future_state_survives_restart_without_duplicate_events() {
     )
     .expect("build identity");
     initialize_m2_future_oos(&root, &identity, &models).expect("initialize future OOS");
+    assert_eq!(
+        fs::read_to_string(root.join(M2_FUTURE_EVENTS_FILE)).unwrap(),
+        "candidate,model_version,event_cluster_id,observation_time_ms,target_settlement_ms,up_probability,actual_up,session,volatility_regime,actionable\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(M2_FUTURE_FEATURE_LEDGER_FILE)).unwrap(),
+        "schema_version,event_cluster_id,phase,observation_time_ms,scheduled_phase_time_ms,target_settlement_ms,strike_price,current_price,distance_to_strike_bps,remaining_volatility_bps,remaining_secs,z_remaining,price_change_60s_bps,actual_up,snapshot_age_ms,source_model_versions,actionable\n"
+    );
+    for candidate in M2Candidate::ALL {
+        assert!(
+            root.join("models")
+                .join(format!("{}.json", candidate.name()))
+                .is_file()
+        );
+    }
+    assert!(
+        fs::read(root.join(M2_FUTURE_STATE_FILE))
+            .unwrap()
+            .ends_with(b"\n")
+    );
+    assert!(
+        fs::read(root.join(M2_FUTURE_REPORT_FILE))
+            .unwrap()
+            .ends_with(b"\n")
+    );
 
-    let dataset = dataset(vec![
+    let fixture_dataset = dataset(vec![
         row("future-m2", 500_001, 980_001, M2Phase::M2, 1.0),
         row("future-m3", 500_002, 980_002, M2Phase::M3, -1.0),
     ]);
-    let first = update_m2_future_oos_with_dataset(&root, &dataset).expect("first update");
+    let first = update_m2_future_oos_with_dataset(&root, &fixture_dataset).expect("first update");
     assert_eq!(first.added_events, 3);
     assert_eq!(first.state.events.len(), 3);
 
     let restored = load_m2_future_state(&root).expect("restore state");
     assert_eq!(restored.events.len(), 3);
-    let second = update_m2_future_oos_with_dataset(&root, &dataset).expect("repeat update");
+    let second = update_m2_future_oos_with_dataset(&root, &fixture_dataset).expect("repeat update");
     assert_eq!(second.added_events, 0);
     assert_eq!(second.state.events.len(), 3);
 
-    let events =
-        fs::read_to_string(root.join("m2_future_oos_events_v2.csv")).expect("read event CSV");
-    assert_eq!(events.lines().count(), 4);
+    let events = fs::read_to_string(root.join(M2_FUTURE_EVENTS_FILE)).expect("read event CSV");
+    let expected_rows = first
+        .state
+        .events
+        .iter()
+        .map(|event| {
+            format!(
+                "{},{},{},{},{},{:.12},{},{},{},{}\n",
+                event.candidate.name(),
+                event.model_version,
+                event.event_cluster_id,
+                event.observation_time_ms,
+                event.target_settlement_ms,
+                event.up_probability,
+                event.actual_up,
+                event.session,
+                event.volatility_regime,
+                event.actionable,
+            )
+        })
+        .collect::<String>();
+    assert_eq!(
+        events,
+        format!(
+            "candidate,model_version,event_cluster_id,observation_time_ms,target_settlement_ms,up_probability,actual_up,session,volatility_regime,actionable\n{expected_rows}"
+        )
+    );
+
+    let lock_path = root.join("m2_future_oos_state_v2.lock");
+    fs::write(&lock_path, b"held").unwrap();
+    let lock_error = update_m2_future_oos_with_dataset(&root, &fixture_dataset).unwrap_err();
+    assert!(
+        lock_error
+            .to_string()
+            .contains("M2 future OOS update is already running")
+    );
+    fs::remove_file(lock_path).unwrap();
+
+    let report_path = root.join(M2_FUTURE_REPORT_FILE);
+    fs::remove_file(&report_path).unwrap();
+    fs::create_dir(&report_path).unwrap();
+    let recovery_dataset = dataset(vec![row("recovery", 500_003, 980_003, M2Phase::M3, 1.0)]);
+    assert!(update_m2_future_oos_with_dataset(&root, &recovery_dataset).is_err());
+    assert_eq!(load_m2_future_state(&root).unwrap().events.len(), 4);
+    fs::remove_dir(&report_path).unwrap();
+    let recovered = update_m2_future_oos_with_dataset(&root, &recovery_dataset).unwrap();
+    assert_eq!(recovered.added_events, 0);
+    assert_eq!(load_m2_future_report(&root).unwrap().total_events, 4);
     assert!(initialize_m2_future_oos(&root, &identity, &models).is_err());
     fs::remove_dir_all(root).expect("remove fixture");
 }
@@ -137,7 +208,8 @@ fn feature_ledger_appends_complete_rows_idempotently_and_rotates_incompatible_sc
     .unwrap();
     initialize_m2_future_oos(&root, &identity, &models).unwrap();
     let feature_path = root.join(M2_FUTURE_FEATURE_LEDGER_FILE);
-    fs::write(&feature_path, "old,incompatible,header\nlegacy,row\n").unwrap();
+    let legacy_bytes = b"old,incompatible,header\nlegacy,row\n";
+    fs::write(&feature_path, legacy_bytes).unwrap();
     let dataset = dataset(vec![
         row("future-event", 500_001, 980_001, M2Phase::M2, 1.25),
         row("future-event", 500_002, 980_001, M2Phase::M3, 1.50),
@@ -156,13 +228,18 @@ fn feature_ledger_appends_complete_rows_idempotently_and_rotates_incompatible_sc
     assert!(first.contains("ten-minute-m2-feature-ledger.v3,future-event,m2"));
     assert!(first.contains(",1.25,1.25,true,"));
     assert!(first.contains(",1.5,1.5,true,"));
-    assert!(fs::read_dir(&root).unwrap().any(|entry| {
-        entry
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .starts_with("m2_future_feature_ledger_v3.csv.legacy.")
-    }));
+    let legacy_path = fs::read_dir(&root)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("m2_future_feature_ledger_v3.csv.legacy.")
+        })
+        .expect("rotated legacy ledger");
+    assert_eq!(fs::read(legacy_path).unwrap(), legacy_bytes);
 
     update_m2_future_oos_with_dataset(&root, &dataset).unwrap();
     assert_eq!(fs::read_to_string(&feature_path).unwrap(), first);

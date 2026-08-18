@@ -154,6 +154,30 @@ fn m4_future_oos_uses_shared_lifecycle() {
 }
 
 #[test]
+fn m2_future_oos_uses_shared_lifecycle() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = fs::read_to_string(root.join("src/research/ten_minute_m2/future_oos.rs"))
+        .expect("M2 Future OOS source");
+
+    assert!(source.contains("OosRuntimeLayout"));
+    assert!(source.contains("append_preformatted_rows"));
+    assert!(source.contains("fn prepare_feature_ledger"));
+    for forbidden in [
+        "fs::read_dir(output_dir)",
+        "serde_json::from_slice(&bytes)",
+        "fn persist_state_and_report",
+        "initialize_new",
+        "OpenOptions::new()",
+        "BufWriter::new",
+    ] {
+        assert!(
+            !source.contains(forbidden),
+            "M2 Future OOS owns {forbidden}"
+        );
+    }
+}
+
+#[test]
 fn workspace_has_a_network_free_trading_core_crate() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace = fs::read_to_string(root.join("Cargo.toml")).expect("workspace manifest");

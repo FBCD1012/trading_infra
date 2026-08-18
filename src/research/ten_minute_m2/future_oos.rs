@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, OpenOptions},
-    io::{BufWriter, Write},
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -9,9 +8,9 @@ use anyhow::{Context, ensure};
 use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::research::oos_kernel::serialized_sha256_prefixed;
+use crate::research::{oos_kernel::serialized_sha256_prefixed, oos_lifecycle::OosRuntimeLayout};
 use trading_infra::process_lock::ExclusiveSentinelLock;
-use trading_infra::storage::managed_csv::initialize_new;
+use trading_infra::storage::managed_csv::{AppendDurability, append_preformatted_rows};
 
 use super::{
     FrozenM2ProbabilityModel, M2_DATASET_SCHEMA_VERSION, M2Candidate, M2Dataset, M2DatasetConfig,
@@ -28,6 +27,10 @@ const M2_FUTURE_LOCK_FILE: &str = "m2_future_oos_state_v2.lock";
 const EVENT_HEADER: &str = "candidate,model_version,event_cluster_id,observation_time_ms,target_settlement_ms,up_probability,actual_up,session,volatility_regime,actionable";
 const FEATURE_LEDGER_SCHEMA_VERSION: &str = "ten-minute-m2-feature-ledger.v3";
 const FEATURE_LEDGER_HEADER: &str = "schema_version,event_cluster_id,phase,observation_time_ms,scheduled_phase_time_ms,target_settlement_ms,strike_price,current_price,distance_to_strike_bps,remaining_volatility_bps,remaining_secs,z_remaining,price_change_60s_bps,actual_up,snapshot_age_ms,source_model_versions,actionable";
+
+fn future_layout(output_dir: &Path) -> OosRuntimeLayout {
+    OosRuntimeLayout::new(output_dir, M2_FUTURE_STATE_FILE, M2_FUTURE_REPORT_FILE)
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M2FutureRequirements {
@@ -339,16 +342,10 @@ pub fn initialize_m2_future_oos(
     models: &[FrozenM2ProbabilityModel],
 ) -> anyhow::Result<M2FutureUpdateResult> {
     validate_identity(identity)?;
-    ensure!(
-        !output_dir.exists()
-            || fs::read_dir(output_dir)
-                .with_context(|| format!("failed to inspect {}", output_dir.display()))?
-                .next()
-                .is_none(),
-        "M2 future OOS output directory is not empty"
-    );
-    fs::create_dir_all(output_dir)
-        .with_context(|| format!("failed to create {}", output_dir.display()))?;
+    let layout = future_layout(output_dir);
+    layout
+        .ensure_empty_output_dir()
+        .map_err(|error| anyhow::anyhow!("M2 future OOS output directory is not empty: {error}"))?;
     let model_dir = output_dir.join("models");
     fs::create_dir_all(&model_dir)
         .with_context(|| format!("failed to create {}", model_dir.display()))?;
@@ -368,12 +365,10 @@ pub fn initialize_m2_future_oos(
         );
         persist_m2_model_atomic(&model_path(output_dir, model.candidate), model)?;
     }
-    let events_path = output_dir.join(M2_FUTURE_EVENTS_FILE);
-    initialize_new(&events_path, EVENT_HEADER)
-        .with_context(|| format!("failed to create {}", events_path.display()))?;
-    let feature_ledger_path = output_dir.join(M2_FUTURE_FEATURE_LEDGER_FILE);
-    initialize_new(&feature_ledger_path, FEATURE_LEDGER_HEADER)
-        .with_context(|| format!("failed to create {}", feature_ledger_path.display()))?;
+    layout.initialize_csv_set(&[
+        (M2_FUTURE_EVENTS_FILE, EVENT_HEADER),
+        (M2_FUTURE_FEATURE_LEDGER_FILE, FEATURE_LEDGER_HEADER),
+    ])?;
     let state = M2FutureState {
         schema_version: M2_FUTURE_SCHEMA_VERSION.to_string(),
         identity: identity.clone(),
@@ -382,7 +377,7 @@ pub fn initialize_m2_future_oos(
         actionable: false,
     };
     let report = build_m2_future_report(&state)?;
-    persist_state_and_report(output_dir, &state, &report)?;
+    layout.persist_json_pair((&state, "state"), (&report, "report"))?;
     Ok(M2FutureUpdateResult {
         added_events: 0,
         state,
@@ -391,10 +386,8 @@ pub fn initialize_m2_future_oos(
 }
 
 pub fn load_m2_future_state(output_dir: &Path) -> anyhow::Result<M2FutureState> {
-    let path = output_dir.join(M2_FUTURE_STATE_FILE);
-    let bytes = fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
-    let state: M2FutureState = serde_json::from_slice(&bytes)
-        .with_context(|| format!("invalid M2 future OOS state {}", path.display()))?;
+    let state: M2FutureState =
+        future_layout(output_dir).load_json(M2_FUTURE_STATE_FILE, "M2 future OOS state")?;
     ensure!(
         state.schema_version == M2_FUTURE_SCHEMA_VERSION && !state.actionable,
         "unsupported or actionable M2 future OOS state"
@@ -404,10 +397,8 @@ pub fn load_m2_future_state(output_dir: &Path) -> anyhow::Result<M2FutureState> 
 }
 
 pub fn load_m2_future_report(output_dir: &Path) -> anyhow::Result<M2FutureReport> {
-    let path = output_dir.join(M2_FUTURE_REPORT_FILE);
-    let bytes = fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
-    let report: M2FutureReport = serde_json::from_slice(&bytes)
-        .with_context(|| format!("invalid M2 future OOS report {}", path.display()))?;
+    let report: M2FutureReport =
+        future_layout(output_dir).load_json(M2_FUTURE_REPORT_FILE, "M2 future OOS report")?;
     ensure!(
         report.schema_version == M2_FUTURE_SCHEMA_VERSION && !report.actionable,
         "unsupported or actionable M2 future OOS report"
@@ -471,7 +462,7 @@ pub fn update_m2_future_oos_with_dataset(
     });
     state.last_dataset_rejections = dataset.manifest.rejection_counts.clone();
     let report = build_m2_future_report(&state)?;
-    persist_state_and_report(output_dir, &state, &report)?;
+    future_layout(output_dir).persist_json_pair((&state, "state"), (&report, "report"))?;
     Ok(M2FutureUpdateResult {
         added_events,
         state,
@@ -505,34 +496,27 @@ fn model_path(output_dir: &Path, candidate: M2Candidate) -> PathBuf {
 }
 
 fn append_events(output_dir: &Path, events: &[M2FutureEvent]) -> anyhow::Result<()> {
-    if events.is_empty() {
-        return Ok(());
-    }
     let path = output_dir.join(M2_FUTURE_EVENTS_FILE);
-    let file = OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .with_context(|| format!("failed to append {}", path.display()))?;
-    let mut writer = BufWriter::new(file);
-    for event in events {
-        writeln!(
-            writer,
-            "{},{},{},{},{},{:.12},{},{},{},{}",
-            event.candidate.name(),
-            event.model_version,
-            event.event_cluster_id,
-            event.observation_time_ms,
-            event.target_settlement_ms,
-            event.up_probability,
-            event.actual_up,
-            event.session,
-            event.volatility_regime,
-            event.actionable,
-        )?;
-    }
-    writer.flush()?;
-    writer.get_ref().sync_all()?;
-    Ok(())
+    let rows = events
+        .iter()
+        .map(|event| {
+            format!(
+                "{},{},{},{},{},{:.12},{},{},{},{}",
+                event.candidate.name(),
+                event.model_version,
+                event.event_cluster_id,
+                event.observation_time_ms,
+                event.target_settlement_ms,
+                event.up_probability,
+                event.actual_up,
+                event.session,
+                event.volatility_regime,
+                event.actionable,
+            )
+        })
+        .collect::<Vec<_>>();
+    append_preformatted_rows(&path, &rows, AppendDurability::FileSync)
+        .with_context(|| format!("failed to append {}", path.display()))
 }
 
 fn sync_feature_ledger(
@@ -542,7 +526,7 @@ fn sync_feature_ledger(
     event_ids: &BTreeSet<&str>,
 ) -> anyhow::Result<()> {
     let path = output_dir.join(M2_FUTURE_FEATURE_LEDGER_FILE);
-    prepare_feature_ledger(&path)?;
+    prepare_feature_ledger(output_dir)?;
     let existing = load_feature_keys(&path)?;
     let mut rows = dataset
         .rows
@@ -560,14 +544,7 @@ fn sync_feature_ledger(
             .then_with(|| left.event_cluster_id.cmp(&right.event_cluster_id))
             .then_with(|| left.phase.cmp(&right.phase))
     });
-    if rows.is_empty() {
-        return Ok(());
-    }
-    let file = OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .with_context(|| format!("failed to append {}", path.display()))?;
-    let mut writer = BufWriter::new(file);
+    let mut rendered = Vec::with_capacity(rows.len());
     for row in rows {
         let scheduled_phase_time_ms =
             row.target_settlement_ms - i64::from(row.remaining_secs) * 1_000;
@@ -587,8 +564,7 @@ fn sync_feature_ledger(
             .map(|model| model.model_version.as_str())
             .collect::<Vec<_>>()
             .join("|");
-        writeln!(
-            writer,
+        rendered.push(format!(
             "{FEATURE_LEDGER_SCHEMA_VERSION},{},{phase},{},{},{},{},{},{},{},{},{},{},{},{},{},false",
             trading_infra::storage::csv::escape_field(&row.event_cluster_id),
             row.observation_time_ms,
@@ -606,18 +582,19 @@ fn sync_feature_ledger(
             row.actual_up,
             snapshot_age_ms,
             trading_infra::storage::csv::escape_field(&model_versions),
-        )?;
+        ));
     }
-    writer.flush()?;
-    writer.get_ref().sync_all()?;
-    Ok(())
+    append_preformatted_rows(&path, &rendered, AppendDurability::FileSync)
+        .with_context(|| format!("failed to append {}", path.display()))
 }
 
-fn prepare_feature_ledger(path: &Path) -> anyhow::Result<()> {
+fn prepare_feature_ledger(output_dir: &Path) -> anyhow::Result<()> {
+    let path = output_dir.join(M2_FUTURE_FEATURE_LEDGER_FILE);
     if !path.exists() {
-        return initialize_new(path, FEATURE_LEDGER_HEADER);
+        return future_layout(output_dir)
+            .initialize_csv_set(&[(M2_FUTURE_FEATURE_LEDGER_FILE, FEATURE_LEDGER_HEADER)]);
     }
-    let first_line = fs::read_to_string(path)?
+    let first_line = fs::read_to_string(&path)?
         .lines()
         .next()
         .unwrap_or_default()
@@ -638,14 +615,15 @@ fn prepare_feature_ledger(path: &Path) -> anyhow::Result<()> {
         }
         suffix += 1;
     };
-    fs::rename(path, &legacy).with_context(|| {
+    fs::rename(&path, &legacy).with_context(|| {
         format!(
             "failed to rotate incompatible M2 feature ledger {} to {}",
             path.display(),
             legacy.display()
         )
     })?;
-    initialize_new(path, FEATURE_LEDGER_HEADER)
+    future_layout(output_dir)
+        .initialize_csv_set(&[(M2_FUTURE_FEATURE_LEDGER_FILE, FEATURE_LEDGER_HEADER)])
 }
 
 fn load_feature_keys(path: &Path) -> anyhow::Result<BTreeSet<String>> {
@@ -916,21 +894,6 @@ fn next_index(state: &mut u64, upper: usize) -> usize {
 fn quantile(values: &[f64], probability: f64) -> f64 {
     let index = ((values.len() - 1) as f64 * probability).round() as usize;
     values[index]
-}
-
-fn persist_state_and_report(
-    output_dir: &Path,
-    state: &M2FutureState,
-    report: &M2FutureReport,
-) -> anyhow::Result<()> {
-    trading_infra::storage::atomic_json::write_pretty_durable(
-        &output_dir.join(M2_FUTURE_STATE_FILE),
-        state,
-    )?;
-    trading_infra::storage::atomic_json::write_pretty_durable(
-        &output_dir.join(M2_FUTURE_REPORT_FILE),
-        report,
-    )
 }
 
 fn validate_identity(identity: &M2FutureIdentity) -> anyhow::Result<()> {
