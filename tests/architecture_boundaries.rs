@@ -221,6 +221,31 @@ fn m0_research_commands_are_owned_by_one_command_family() {
 }
 
 #[test]
+fn ten_minute_and_cross_market_reports_are_owned_by_research_dispatch() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dispatcher = fs::read_to_string(root.join("src/main/dispatch.rs"))
+        .expect("top-level command dispatcher");
+    let reports = fs::read_to_string(root.join("src/main/dispatch/research_reports.rs"))
+        .expect("research report command module");
+
+    assert!(dispatcher.contains("mod research_reports;"));
+    for variant in [
+        "Command::CrossMarketProbabilityReport",
+        "Command::TenMinutePricingReport",
+        "Command::PolyTwoLegReport",
+        "Command::CrossMarketFusionUpdate",
+        "Command::TenMinuteCandidateUpdate",
+    ] {
+        assert!(reports.contains(variant), "{variant}");
+    }
+    assert!(dispatcher.contains("research_reports::dispatch(command)?"));
+    assert!(!dispatcher.contains("build_ten_minute_pricing_report"));
+    assert!(!dispatcher.contains("apply_fusion_window"));
+    assert!(!dispatcher.contains("apply_candidate_window"));
+    assert!(reports.contains("pub(super) fn dispatch(command: Command)"));
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
