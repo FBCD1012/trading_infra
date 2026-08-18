@@ -300,6 +300,30 @@ fn backtest_risk_and_governance_commands_are_owned_by_governance_dispatch() {
 }
 
 #[test]
+fn microstructure_research_commands_are_owned_by_microstructure_dispatch() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dispatcher = fs::read_to_string(root.join("src/main/dispatch.rs"))
+        .expect("top-level command dispatcher");
+    let microstructure = fs::read_to_string(root.join("src/main/dispatch/microstructure.rs"))
+        .expect("microstructure command module");
+
+    assert!(dispatcher.contains("mod microstructure_dispatch;"));
+    for variant in [
+        "Command::MicrostructureEdge",
+        "Command::MicrostructureAsofReversal",
+        "Command::MicrostructureFreezeUpdate",
+        "Command::AlphaContextEdge",
+    ] {
+        assert!(microstructure.contains(variant), "{variant}");
+    }
+    assert!(dispatcher.contains("microstructure_dispatch::dispatch(command)?"));
+    assert!(!dispatcher.contains("build_microstructure_edge_report"));
+    assert!(!dispatcher.contains("update_microstructure_freeze_state"));
+    assert!(!dispatcher.contains("build_alpha_context_edge_report"));
+    assert!(microstructure.contains("pub(super) fn dispatch(command: Command)"));
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
