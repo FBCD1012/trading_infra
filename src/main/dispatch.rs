@@ -3,11 +3,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
-    fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Write},
+    fs::{self, File},
+    io::{BufRead, BufReader},
     path::{Component, Path, PathBuf},
     process::Command as ProcessCommand,
-    sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
 use trading_system::{
@@ -59,8 +58,6 @@ use trading_system::{
 };
 
 use super::cli::*;
-
-static JOINT_PATH_TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn load_required_config(path: &str) -> anyhow::Result<Config> {
     Config::load(path).with_context(|| format!("failed to load config {path}"))
@@ -532,66 +529,7 @@ fn write_joint_path_json_atomic<T: serde::Serialize + ?Sized>(
     path: &Path,
     value: &T,
 ) -> anyhow::Result<()> {
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("joint-path.json");
-    let mut temporary = None;
-    for _ in 0..16 {
-        let sequence = JOINT_PATH_TEMPORARY_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let candidate = path.with_file_name(format!(
-            ".{file_name}.tmp.{}.{}",
-            std::process::id(),
-            sequence
-        ));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => {
-                temporary = Some((candidate, file));
-                break;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("failed to create {}", candidate.display()));
-            }
-        }
-    }
-    let (temporary_path, mut file) = temporary.with_context(|| {
-        format!(
-            "failed to allocate temporary file beside {}",
-            path.display()
-        )
-    })?;
-    let result = (|| -> anyhow::Result<()> {
-        let mut bytes = serde_json::to_vec_pretty(value)?;
-        bytes.push(b'\n');
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary_path, path).with_context(|| {
-            format!(
-                "failed to replace {} with {}",
-                path.display(),
-                temporary_path.display()
-            )
-        })?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary_path);
-    }
-    result
+    trading_infra::storage::atomic_json::write_pretty_durable(path, value)
 }
 
 fn parse_horizons(raw: &str) -> anyhow::Result<Vec<u64>> {

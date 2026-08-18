@@ -155,6 +155,10 @@ release commit. The target is not considered met from raw Git deletion counts.
 30. Removed redundant `sha256:` formatting in Lead5m OOS and the trivial Path Risk Future OOS
     forwarding wrapper. The append-only prefix verifier remains incremental and unchanged; the
     Lead5m and Path Risk future-OOS regression suites pass.
+31. Removed the duplicate Crowd Entry joint-path JSON atomic writer from `main/dispatch.rs` and
+    routed it through the shared durable JSON storage kernel. Pretty formatting, trailing newline,
+    parent creation, replacement semantics, and sync durability are now covered by the shared
+    storage implementation; joint-path CLI and architecture tests pass.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
