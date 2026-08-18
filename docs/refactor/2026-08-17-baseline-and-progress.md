@@ -72,11 +72,11 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 118,089 production lines versus 120,894 at the recovery
-  tag, a reduction of 2,805 lines. It reports 148,854 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 2,941 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 118,110 production lines versus 120,894 at the recovery
+  tag, a reduction of 2,784 lines. It reports 148,875 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 2,920 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
-- Files above the default 800-line production threshold decreased from 43 to 37. This remains far
+- Files above the default 800-line production threshold decreased from 43 to 36. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
 
 The approximately 90,350-line release target remains unmet. Final approval must rerun this exact
@@ -232,6 +232,13 @@ secondary progress signal.
     38 to 37. The 11 focused dataset-builder tests and full workspace regression passed; dataset
     schemas, source validation, reconciliation policy, floating-point order, and public function
     paths remain unchanged.
+50. Split the 1,677-line Path Risk Future OOS owner into a 128-line protocol/configuration owner
+    plus lifecycle (423 lines), runtime-event (454 lines), persistence (532 lines), reporting
+    (58 lines), and locking (103 lines) modules. The oversized production-file count fell from 37
+    to 36. Five focused Future OOS tests, six Path Risk CLI tests, architecture checks, workspace
+    checks, and the full workspace regression passed. Fixed-phase inference, structural candidate
+    handling, settlement coverage, CSV/JSON schemas, identity hashes, and restart locking remain
+    unchanged.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
