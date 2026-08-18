@@ -16,12 +16,16 @@ use std::{
 use anyhow::{Context, ensure};
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
+use trading_infra::storage::{
+    atomic_file::{self, Durability, WritePolicy},
+    atomic_json,
+};
 
 pub use manifest::FileRecord;
 pub use safety::WriterProcess;
 
 use inventory::{build_plan, database_path, hash_file, resolve_options};
-use manifest::{ArchiveEvent, ArchiveManifest, write_json_atomic, write_text_atomic};
+use manifest::{ArchiveEvent, ArchiveManifest};
 use transaction::MoveJournal;
 
 #[derive(Debug, Clone)]
@@ -134,7 +138,10 @@ where
             file_count: plan.file_count,
             total_bytes: plan.total_bytes,
         };
-        write_json_atomic(&plan.archive_path.join("manifest.json"), &manifest)?;
+        atomic_json::write_pretty_fully_durable(
+            &plan.archive_path.join("manifest.json"),
+            &manifest,
+        )?;
         let event = ArchiveEvent {
             schema_version: 1,
             generation_id: plan.generation_id.clone(),
@@ -149,14 +156,19 @@ where
             file_count: plan.file_count,
             total_bytes: plan.total_bytes,
         };
-        write_json_atomic(&plan.archive_path.join("archive-event.json"), &event)?;
+        atomic_json::write_pretty_fully_durable(
+            &plan.archive_path.join("archive-event.json"),
+            &event,
+        )?;
         before_bundle()?;
         let (tarball_path, tarball_sha256) =
             bundle::create_and_verify(&plan.archive_path, &plan.files, &cancelled)?;
         ensure!(!cancelled.load(Ordering::Relaxed), "archive interrupted");
-        write_text_atomic(
+        atomic_file::write_text(
             &plan.archive_path.join("research-generation.tar.gz.sha256"),
-            &format!("{tarball_sha256}  research-generation.tar.gz"),
+            &format!("{tarball_sha256}  research-generation.tar.gz\n"),
+            WritePolicy::Replace,
+            Durability::FileAndParentSync,
         )?;
         let verified = bundle::verify_directory(&plan.archive_path)?;
         Ok::<_, anyhow::Error>((tarball_path, verified.tarball_sha256))

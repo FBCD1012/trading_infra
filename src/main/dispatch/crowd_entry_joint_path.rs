@@ -90,14 +90,20 @@ pub(super) fn build(
         build_started.elapsed().as_millis() as u64,
     )?);
     validate_joint_path_publication(&output.artifact, &output.report)?;
-    write_joint_path_json_atomic(candidate_artifact, &output.artifact)?;
-    write_joint_path_json_atomic(report_path, &output.report)?;
+    trading_infra::storage::atomic_json::write_pretty_durable(
+        candidate_artifact,
+        &output.artifact,
+    )?;
+    trading_infra::storage::atomic_json::write_pretty_durable(report_path, &output.report)?;
     print_joint_path_artifact(&output.artifact);
     println!("candidate:  {}", candidate_artifact.display());
     println!("report:     {}", report_path.display());
     if output.artifact.calibration.state == JointPathCalibrationStateV1::Accepted {
         output.artifact.validate_for_runtime(now_ms)?;
-        write_joint_path_json_atomic(promoted_artifact, &output.artifact)?;
+        trading_infra::storage::atomic_json::write_pretty_durable(
+            promoted_artifact,
+            &output.artifact,
+        )?;
         println!("promoted:   {}", promoted_artifact.display());
     } else {
         println!("promoted:   unchanged (candidate was not accepted)");
@@ -415,11 +421,4 @@ fn split_joint_path_csv_line(line: &str) -> Vec<String> {
     }
     fields.push(current);
     fields
-}
-
-fn write_joint_path_json_atomic<T: serde::Serialize + ?Sized>(
-    path: &Path,
-    value: &T,
-) -> anyhow::Result<()> {
-    trading_infra::storage::atomic_json::write_pretty_durable(path, value)
 }

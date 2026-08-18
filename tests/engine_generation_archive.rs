@@ -86,6 +86,16 @@ fn archive_moves_generation_and_native_verifier_checks_every_member() {
     let verified = verify_archive(&result.archive_path).unwrap();
     assert_eq!(verified.file_count, result.file_count);
     assert_eq!(verified.tarball_sha256, result.tarball_sha256);
+    let manifest = fs::read(result.archive_path.join("manifest.json")).unwrap();
+    assert!(manifest.ends_with(b"}\n"));
+    let checksum = fs::read(
+        result
+            .archive_path
+            .join("research-generation.tar.gz.sha256"),
+    )
+    .unwrap();
+    assert!(checksum.ends_with(b"\n"));
+    assert!(!checksum.ends_with(b"\n\n"));
 
     fs::remove_dir_all(root).unwrap();
 }

@@ -41,14 +41,28 @@ pub(in crate::dispatch) fn dispatch_path_risk(
             )?;
             let artifact_path = output_dir.join("path_risk_v1.json");
             ten_minute_path_risk::persist_path_risk_artifact_atomic(&artifact_path, &output)?;
-            write_path_risk_json_atomic(
-                &output_dir.join("dataset_manifest_v1.json"),
-                &dataset.manifest,
-            )?;
-            write_path_risk_json_atomic(
-                &output_dir.join("training_report_v1.json"),
-                &output.report,
-            )?;
+            for (path, bytes) in [
+                (
+                    output_dir.join("dataset_manifest_v1.json"),
+                    serde_json::to_vec_pretty(&dataset.manifest)?,
+                ),
+                (
+                    output_dir.join("training_report_v1.json"),
+                    serde_json::to_vec_pretty(&output.report)?,
+                ),
+            ] {
+                anyhow::ensure!(
+                    !path.exists(),
+                    "PathRisk output already exists: {}",
+                    path.display()
+                );
+                trading_infra::storage::atomic_file::write_bytes(
+                    &path,
+                    &bytes,
+                    trading_infra::storage::atomic_file::WritePolicy::RejectExisting,
+                    trading_infra::storage::atomic_file::Durability::Buffered,
+                )?;
+            }
             print_path_risk_training_status(&output);
             println!("模型 {}", artifact_path.display());
         }
@@ -597,13 +611,4 @@ fn print_path_risk_training_status(output: &ten_minute_path_risk::PathRiskTraini
             }
         );
     }
-}
-
-fn write_path_risk_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        !path.exists(),
-        "PathRisk output already exists: {}",
-        path.display()
-    );
-    trading_infra::storage::atomic_json::write_pretty(path, value)
 }

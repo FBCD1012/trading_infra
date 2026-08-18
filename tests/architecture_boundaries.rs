@@ -213,6 +213,29 @@ fn offline_archive_and_settlement_maintenance_are_owned_by_operations() {
 }
 
 #[test]
+fn command_and_archive_writes_use_trading_infra() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for relative in [
+        "src/archive/manifest.rs",
+        "src/main/dispatch/crowd_entry_joint_path.rs",
+        "src/main/dispatch/ten_minute/path_risk.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("persistence caller source");
+        for retired in [
+            "fn write_json_atomic",
+            "fn write_text_atomic",
+            "fn write_bytes_atomic",
+            "fn write_joint_path_json_atomic",
+            "fn write_path_risk_json_atomic",
+        ] {
+            assert!(!source.contains(retired), "{relative}: {retired}");
+        }
+    }
+    let archive = fs::read_to_string(root.join("src/archive/mod.rs")).expect("archive source");
+    assert!(archive.contains("trading_infra::storage"));
+}
+
+#[test]
 fn m0_research_commands_are_owned_by_one_command_family() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dispatcher = fs::read_to_string(root.join("src/main/dispatch.rs"))

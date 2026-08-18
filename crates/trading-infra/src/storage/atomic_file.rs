@@ -19,6 +19,7 @@ pub enum WritePolicy {
 pub enum Durability {
     Buffered,
     FileSync,
+    FileAndParentSync,
 }
 
 pub fn write_text(
@@ -47,7 +48,7 @@ pub fn write_bytes(
     let result = (|| -> anyhow::Result<()> {
         file.write_all(bytes)
             .with_context(|| format!("failed to write {}", temporary.display()))?;
-        if durability == Durability::FileSync {
+        if durability != Durability::Buffered {
             file.sync_all()
                 .with_context(|| format!("failed to sync {}", temporary.display()))?;
         }
@@ -67,6 +68,15 @@ pub fn write_bytes(
                     format!("failed to remove temporary file {}", temporary.display())
                 })?;
             }
+        }
+        if durability == Durability::FileAndParentSync
+            && let Some(parent) = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            fs::File::open(parent)
+                .and_then(|directory| directory.sync_all())
+                .with_context(|| format!("failed to sync directory {}", parent.display()))?;
         }
         Ok(())
     })();
@@ -230,6 +240,23 @@ mod tests {
         .unwrap();
 
         assert_eq!(fs::read(buffered).unwrap(), fs::read(durable).unwrap());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn file_and_parent_durability_preserves_requested_bytes() {
+        let root = temp_root("parent-durable");
+        let path = root.join("nested/state.bin");
+
+        write_bytes(
+            &path,
+            b"durable bytes\n",
+            WritePolicy::Replace,
+            Durability::FileAndParentSync,
+        )
+        .unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"durable bytes\n");
         fs::remove_dir_all(root).ok();
     }
 }

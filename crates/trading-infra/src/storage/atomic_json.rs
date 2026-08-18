@@ -28,6 +28,20 @@ pub fn write_pretty_durable<T: Serialize + ?Sized>(path: &Path, value: &T) -> an
     atomic_file::write_bytes(path, &bytes, WritePolicy::Replace, Durability::FileSync)
 }
 
+pub fn write_pretty_fully_durable<T: Serialize + ?Sized>(
+    path: &Path,
+    value: &T,
+) -> anyhow::Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    atomic_file::write_bytes(
+        path,
+        &bytes,
+        WritePolicy::Replace,
+        Durability::FileAndParentSync,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use serde::Serialize;
@@ -108,6 +122,24 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&path).expect("read pretty json"),
             "{\n  \"name\": \"alpha\",\n  \"value\": 3\n}"
+        );
+        std::fs::remove_dir_all(path.ancestors().nth(1).expect("test root")).ok();
+    }
+
+    #[test]
+    fn fully_durable_pretty_write_preserves_archive_wire_bytes() {
+        let path = temp_path("pretty-parent-durable/manifest.json");
+        super::write_pretty_fully_durable(
+            &path,
+            &Sample {
+                name: "archive",
+                value: 4,
+            },
+        )
+        .expect("write fully durable pretty json");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read pretty json"),
+            "{\n  \"name\": \"archive\",\n  \"value\": 4\n}\n"
         );
         std::fs::remove_dir_all(path.ancestors().nth(1).expect("test root")).ok();
     }
