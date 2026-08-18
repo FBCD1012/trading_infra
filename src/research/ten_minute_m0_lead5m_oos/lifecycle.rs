@@ -82,11 +82,11 @@ pub fn update_lead5m_future_oos(
         loaded.rejection_counts,
         state.rejection_counts.clone(),
     );
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(LEAD5M_FUTURE_REPORT_FILE),
         &report,
     )?;
-    crate::storage::atomic_json::write_pretty_durable(&state_path, &state)?;
+    trading_infra::storage::atomic_json::write_pretty_durable(&state_path, &state)?;
     Ok(Lead5mFutureUpdateResultV1 {
         new_events: pending_events.len(),
         recovered_events,
@@ -240,11 +240,11 @@ pub fn initialize_lead5m_future_oos(
         generation: 0,
     };
     let report = build_lead5m_future_report(&state.identity, &[]);
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(LEAD5M_FUTURE_REPORT_FILE),
         &report,
     )?;
-    crate::storage::atomic_json::write_pretty_durable(&state_path, &state)?;
+    trading_infra::storage::atomic_json::write_pretty_durable(&state_path, &state)?;
     Ok(state)
 }
 

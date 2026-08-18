@@ -142,7 +142,7 @@ pub fn persist_m4_phase_structure_report(
     );
     let mut report = build_report(comparison)?;
     report.report_sha256 = phase_report_hash(&report)?;
-    crate::storage::atomic_json::write_pretty_durable(&report_path, &report)?;
+    trading_infra::storage::atomic_json::write_pretty_durable(&report_path, &report)?;
     Ok(report)
 }
 

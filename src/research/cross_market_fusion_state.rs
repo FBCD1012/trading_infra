@@ -312,14 +312,14 @@ pub fn persist_fusion_state_atomic(
         state.schema_version == CROSS_MARKET_FUSION_STATE_SCHEMA_VERSION,
         "refusing to persist unsupported fusion state schema"
     );
-    crate::storage::atomic_json::write_pretty_durable(path, state)
+    trading_infra::storage::atomic_json::write_pretty_durable(path, state)
 }
 
 pub fn persist_fusion_report_atomic(
     path: &Path,
     report: &FusionGovernanceReport,
 ) -> anyhow::Result<()> {
-    crate::storage::atomic_json::write_pretty_durable(path, report)
+    trading_infra::storage::atomic_json::write_pretty_durable(path, report)
 }
 
 pub fn acquire_fusion_state_lock(state_path: &Path) -> anyhow::Result<FusionStateLock> {

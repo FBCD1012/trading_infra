@@ -244,9 +244,9 @@ pub fn persist_cross_market_model_suite(
 ) -> anyhow::Result<(PathBuf, PathBuf)> {
     suite.markov.validate()?;
     suite.fusion.validate()?;
-    crate::storage::atomic_json::write_pretty_durable(markov_path, &suite.markov)
+    trading_infra::storage::atomic_json::write_pretty_durable(markov_path, &suite.markov)
         .with_context(|| format!("failed to persist {}", markov_path.display()))?;
-    crate::storage::atomic_json::write_pretty_durable(fusion_path, &suite.fusion)
+    trading_infra::storage::atomic_json::write_pretty_durable(fusion_path, &suite.fusion)
         .with_context(|| format!("failed to persist {}", fusion_path.display()))?;
     Ok((markov_path.to_path_buf(), fusion_path.to_path_buf()))
 }

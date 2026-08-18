@@ -13,8 +13,8 @@ use serde::Serialize;
 use crate::{
     alpha::ten_minute_pricing::TenMinutePricingContextV1,
     event_contract::{EventContractPayoff, EventOutcome},
-    storage::csv::parse_line,
 };
+use trading_infra::storage::csv::parse_line;
 
 const MARKOUT_SCHEMA_V1: &str = "ten_minute_pricing_markout.v1";
 const MARKOUT_SCHEMA_V2: &str = "ten_minute_pricing_markout.v2";
@@ -957,9 +957,9 @@ mod tests {
         alpha::ten_minute_pricing::{
             TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1, TenMinutePricingContextV1,
         },
-        storage::csv::escape_field,
         types::TenMinuteBaseFeaturesV1,
     };
+    use trading_infra::storage::csv::escape_field;
 
     use super::{
         PricingMarkoutRecord, TenMinutePricingReportConfig, bootstrap_mean_ci,

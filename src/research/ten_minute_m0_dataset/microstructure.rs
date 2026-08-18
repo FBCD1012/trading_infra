@@ -120,14 +120,14 @@ pub(super) fn visit_csv(
         fs::File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let mut lines = BufReader::new(file).lines();
     let header = lines.next().transpose()?.context("CSV source is empty")?;
-    let columns = crate::storage::csv::parse_line(&header);
+    let columns = trading_infra::storage::csv::parse_line(&header);
     let indexes = columns
         .iter()
         .enumerate()
         .map(|(index, name)| (name.as_str(), index))
         .collect::<BTreeMap<_, _>>();
     for line in lines {
-        let fields = crate::storage::csv::parse_line(&line?);
+        let fields = trading_infra::storage::csv::parse_line(&line?);
         if fields.iter().all(|field| field.trim().is_empty()) {
             continue;
         }

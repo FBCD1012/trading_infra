@@ -7,12 +7,10 @@ use std::{
 
 use anyhow::ensure;
 
-use crate::{
-    crowd_entry::{
-        monte_carlo_input::MonteCarloInputV1, trade_reservoir::TradeReservoirDiagnosticsV1,
-    },
-    storage::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
+use crate::crowd_entry::{
+    monte_carlo_input::MonteCarloInputV1, trade_reservoir::TradeReservoirDiagnosticsV1,
 };
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, initialize_csv};
 
 pub const MONTE_CARLO_INPUT_AUDIT_SCHEMA_VERSION: &str = "crowd_entry_monte_carlo_input.v1";
 pub const MONTE_CARLO_INPUT_AUDIT_CSV_HEADER: &str = "schema_version,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,observed_at_ms,trade_count,residual_count,buy_count,sell_count,buy_quantity,sell_quantity,history_span_ms,newest_trade_age_ms,visible_bid_depth_qty,visible_ask_depth_qty,aggressive_buy_qty_10s,aggressive_sell_qty_10s,aggressive_buy_qty_60s,aggressive_sell_qty_60s,oi_available,input_fingerprint,diagnostics_json";
@@ -152,13 +150,13 @@ fn load_contract_ids(path: &Path) -> anyhow::Result<HashSet<String>> {
     let Some(header) = lines.next().transpose()? else {
         return Ok(HashSet::new());
     };
-    let headers = crate::storage::csv::parse_line(&header);
+    let headers = trading_infra::storage::csv::parse_line(&header);
     let Some(index) = headers.iter().position(|field| field == "contract_id") else {
         return Ok(HashSet::new());
     };
     let mut ids = HashSet::new();
     for line in lines {
-        let fields = crate::storage::csv::parse_line(&line?);
+        let fields = trading_infra::storage::csv::parse_line(&line?);
         if let Some(value) = fields.get(index).filter(|value| !value.is_empty()) {
             ids.insert(value.clone());
         }

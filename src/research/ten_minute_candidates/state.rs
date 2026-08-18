@@ -890,21 +890,21 @@ pub fn persist_candidate_state_atomic(
         state.schema_version == CANDIDATE_STATE_SCHEMA_VERSION,
         "refusing to persist unsupported candidate state schema"
     );
-    crate::storage::atomic_json::write_pretty_durable(path, state)
+    trading_infra::storage::atomic_json::write_pretty_durable(path, state)
 }
 
 pub fn persist_candidate_report_atomic<T: Serialize>(
     path: &Path,
     report: &T,
 ) -> anyhow::Result<()> {
-    crate::storage::atomic_json::write_pretty_durable(path, report)
+    trading_infra::storage::atomic_json::write_pretty_durable(path, report)
 }
 
 pub fn persist_fair_model_atomic(
     path: &Path,
     model: &FrozenTenMinuteFairModel,
 ) -> anyhow::Result<()> {
-    crate::storage::atomic_json::write_pretty_durable(path, model)
+    trading_infra::storage::atomic_json::write_pretty_durable(path, model)
 }
 
 fn merge_calibration_observations(

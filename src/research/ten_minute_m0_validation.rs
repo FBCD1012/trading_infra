@@ -138,7 +138,7 @@ pub fn persist_m0_validation_state_atomic(
     expected_protocol_hash: &str,
 ) -> anyhow::Result<()> {
     validate_m0_validation_state(state, expected_protocol_hash)?;
-    crate::storage::atomic_json::write_pretty_durable(path, state)
+    trading_infra::storage::atomic_json::write_pretty_durable(path, state)
         .with_context(|| format!("failed to persist M0 validation state {}", path.display()))
 }
 

@@ -1,9 +1,9 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -14,16 +14,6 @@ use tokio::{
 };
 use tracing::warn;
 
-pub(crate) mod atomic_json;
-pub(crate) mod csv;
-pub(crate) use trading_infra::storage::managed_csv as csv_writer;
-
-struct ManagedPathLocks {
-    rotation: Mutex<()>,
-}
-
-static MANAGED_PATH_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<ManagedPathLocks>>>> =
-    OnceLock::new();
 const STORAGE_MAINTENANCE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,78 +264,27 @@ fn flush_storage_maintenance_drops(dropped_slo: &Mutex<HashMap<PathBuf, u64>>) {
     }
 }
 
-pub(crate) fn with_managed_path_lock<T>(
-    path: &Path,
-    operation: impl FnOnce() -> anyhow::Result<T>,
-) -> anyhow::Result<T> {
-    trading_infra::storage::managed_csv::with_path_lock(path, operation)
-}
-
 fn with_managed_rotation_lock<T>(
     path: &Path,
     operation: impl FnOnce() -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
-    let (key, path_locks) = managed_path_locks(path)?;
-    let _guard = path_locks
-        .rotation
-        .lock()
-        .map_err(|_| anyhow::anyhow!("managed rotation lock is poisoned for {}", key.display()))?;
-    operation()
-}
-
-fn managed_path_locks(path: &Path) -> anyhow::Result<(PathBuf, Arc<ManagedPathLocks>)> {
-    let key = normalized_managed_path(path)?;
-    let registry = MANAGED_PATH_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
-    let path_locks = {
-        let mut locks = registry
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed path lock registry is poisoned"))?;
-        if let Some(existing) = locks.get(&key).and_then(Weak::upgrade) {
-            existing
-        } else {
-            locks.retain(|_, lock| lock.strong_count() > 0);
-            let created = Arc::new(ManagedPathLocks {
-                rotation: Mutex::new(()),
-            });
-            locks.insert(key.clone(), Arc::downgrade(&created));
-            created
-        }
-    };
-    Ok((key, path_locks))
-}
-
-fn normalized_managed_path(path: &Path) -> anyhow::Result<PathBuf> {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .context("failed to resolve current directory for managed path lock")?
-            .join(path)
-    };
-    let mut normalized = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
-                normalized.push(component.as_os_str());
-            }
-        }
-    }
-    Ok(normalized)
+    let key = PathBuf::from(format!("{}.managed-rotation", path.display()));
+    trading_infra::storage::managed_csv::with_path_lock(&key, operation)
 }
 
 pub fn rotate_compressed_if_needed(
     path: &Path,
     retention: StorageRetention,
 ) -> anyhow::Result<Option<PathBuf>> {
-    let budget_root = managed_budget_root(path);
-    with_managed_path_lock(&budget_root, || {
+    let budget_root = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    trading_infra::storage::managed_csv::with_path_lock(&budget_root, || {
         with_managed_rotation_lock(path, || {
-            let raw_archive =
-                with_managed_path_lock(path, || prepare_managed_rotation(path, retention))?;
+            let raw_archive = trading_infra::storage::managed_csv::with_path_lock(path, || {
+                prepare_managed_rotation(path, retention)
+            })?;
             let Some(raw_archive) = raw_archive else {
                 return Ok(None);
             };
@@ -362,13 +301,6 @@ pub fn rotate_compressed_if_needed(
             Ok(Some(gzip_archive(path, 1)))
         })
     })
-}
-
-fn managed_budget_root(path: &Path) -> PathBuf {
-    path.parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn prepare_managed_rotation(
@@ -406,7 +338,7 @@ pub fn enforce_managed_storage_budget(
     max_bytes: u64,
     active_files: &[PathBuf],
 ) -> anyhow::Result<u64> {
-    with_managed_path_lock(root, || {
+    trading_infra::storage::managed_csv::with_path_lock(root, || {
         enforce_managed_storage_budget_unlocked(root, max_bytes, active_files)
     })
 }
@@ -545,11 +477,11 @@ mod managed_path_lock_tests {
         let archive = PathBuf::from(format!("{}.1.gz", path.display()));
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(&archive);
-        csv_writer::append_csv_row(
+        trading_infra::storage::managed_csv::append_csv_row(
             &path,
             "name",
             &["old-row".to_string()],
-            csv_writer::CsvHeaderPolicy::WriteIfMissing,
+            trading_infra::storage::managed_csv::CsvHeaderPolicy::WriteIfMissing,
         )
         .unwrap();
 
@@ -561,11 +493,11 @@ mod managed_path_lock_tests {
             },
         )
         .unwrap();
-        csv_writer::append_csv_row(
+        trading_infra::storage::managed_csv::append_csv_row(
             &path,
             "name",
             &["new-row".to_string()],
-            csv_writer::CsvHeaderPolicy::WriteIfMissing,
+            trading_infra::storage::managed_csv::CsvHeaderPolicy::WriteIfMissing,
         )
         .unwrap();
 
@@ -601,7 +533,7 @@ mod managed_path_lock_tests {
         let (locked_tx, locked_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
-            with_managed_path_lock(&holder_path, || {
+            trading_infra::storage::managed_csv::with_path_lock(&holder_path, || {
                 locked_tx.send(()).expect("signal held first path lock");
                 release_rx.recv().expect("release first path lock");
                 Ok(())
@@ -658,7 +590,7 @@ mod managed_path_lock_tests {
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
-            with_managed_path_lock(&holder_root, || {
+            trading_infra::storage::managed_csv::with_path_lock(&holder_root, || {
                 locked_tx.send(()).expect("signal held budget root lock");
                 release_rx.recv().expect("release budget root lock");
                 Ok(())
@@ -704,7 +636,7 @@ mod managed_path_lock_tests {
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
-            with_managed_path_lock(&holder_root, || {
+            trading_infra::storage::managed_csv::with_path_lock(&holder_root, || {
                 locked_tx.send(()).expect("signal held budget root lock");
                 release_rx.recv().expect("release budget root lock");
                 Ok(())
@@ -758,7 +690,7 @@ mod managed_path_lock_tests {
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let (rotation_done_tx, rotation_done_rx) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
-            with_managed_path_lock(&holder_path, || {
+            trading_infra::storage::managed_csv::with_path_lock(&holder_path, || {
                 locked_tx.send(()).expect("signal held path lock");
                 release_rx.recv().expect("release held path lock");
                 Ok(())

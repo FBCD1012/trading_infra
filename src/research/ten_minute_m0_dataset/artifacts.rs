@@ -72,7 +72,12 @@ pub fn write_m0_dataset_artifacts(
         ];
         let mut hashes = BTreeMap::new();
         for (name, bytes) in &files {
-            write_new_synced(&staging.join(name), bytes)?;
+            write_bytes(
+                &staging.join(name),
+                bytes,
+                WritePolicy::RejectExisting,
+                Durability::FileSync,
+            )?;
             hashes.insert((*name).to_string(), sha256_hex(bytes));
         }
         let manifest = M0DatasetManifestV1 {
@@ -86,7 +91,12 @@ pub fn write_m0_dataset_artifacts(
             files_sha256: hashes,
         };
         let manifest_bytes = pretty_json_bytes(&manifest)?;
-        write_new_synced(&staging.join("manifest.json"), &manifest_bytes)?;
+        write_bytes(
+            &staging.join("manifest.json"),
+            &manifest_bytes,
+            WritePolicy::RejectExisting,
+            Durability::FileSync,
+        )?;
         verify_dataset_directory(&staging, &manifest)?;
 
         if final_dir.exists() {
@@ -366,7 +376,7 @@ fn push_csv_row(output: &mut String, fields: &[String]) {
     output.push_str(
         &fields
             .iter()
-            .map(|field| crate::storage::csv::escape_field(field))
+            .map(|field| trading_infra::storage::csv::escape_field(field))
             .collect::<Vec<_>>()
             .join(","),
     );
@@ -377,13 +387,6 @@ fn pretty_json_bytes<T: Serialize>(value: &T) -> anyhow::Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');
     Ok(bytes)
-}
-
-fn write_new_synced(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    Ok(())
 }
 
 fn verify_dataset_directory(path: &Path, manifest: &M0DatasetManifestV1) -> anyhow::Result<()> {

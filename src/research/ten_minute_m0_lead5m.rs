@@ -1,13 +1,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use trading_infra::storage::atomic_file::{Durability, WritePolicy, write_bytes};
 
 use crate::{
     alpha::{
@@ -540,7 +540,7 @@ pub fn train_and_publish_lead5m_with_optional_internal(
             selected_model_version: None,
             promoted: false,
         };
-        crate::storage::atomic_json::write_pretty_durable(audit_path, &audit)
+        trading_infra::storage::atomic_json::write_pretty_durable(audit_path, &audit)
             .with_context(|| format!("failed to persist Lead5m audit {}", audit_path.display()))?;
         return Ok(Lead5mTrainingResultV1 { model: None, audit });
     }
@@ -615,7 +615,7 @@ pub fn train_and_publish_lead5m_with_optional_internal(
         promoted,
     };
 
-    crate::storage::atomic_json::write_pretty_durable(audit_path, &audit)
+    trading_infra::storage::atomic_json::write_pretty_durable(audit_path, &audit)
         .with_context(|| format!("failed to persist Lead5m audit {}", audit_path.display()))?;
     if let Some(model) = &model {
         persist_m0_model_atomic(
@@ -1021,8 +1021,18 @@ fn publish_lead5m_dataset(
     let result = (|| -> anyhow::Result<Lead5mDatasetBuildResultV1> {
         let lead_bytes = render_lead5m_csv(rows);
         let audit_bytes = pretty_json_bytes(audit)?;
-        write_new_synced(&staging.join("lead5m.csv"), &lead_bytes)?;
-        write_new_synced(&staging.join("audit.json"), &audit_bytes)?;
+        write_bytes(
+            &staging.join("lead5m.csv"),
+            &lead_bytes,
+            WritePolicy::RejectExisting,
+            Durability::FileSync,
+        )?;
+        write_bytes(
+            &staging.join("audit.json"),
+            &audit_bytes,
+            WritePolicy::RejectExisting,
+            Durability::FileSync,
+        )?;
         let files_sha256 = BTreeMap::from([
             ("audit.json".into(), sha256_hex(&audit_bytes)),
             ("lead5m.csv".into(), sha256_hex(&lead_bytes)),
@@ -1043,9 +1053,11 @@ fn publish_lead5m_dataset(
             last_quote_sample_time_ms: rows.last().map(|row| row.quote_sample_time_ms),
             files_sha256,
         };
-        write_new_synced(
+        write_bytes(
             &staging.join("manifest.json"),
             &pretty_json_bytes(&manifest)?,
+            WritePolicy::RejectExisting,
+            Durability::FileSync,
         )?;
         verify_lead5m_directory(&staging, &manifest)?;
         if final_dir.exists() {
@@ -1111,7 +1123,7 @@ fn render_lead5m_csv(rows: &[Lead5mDatasetRowV1]) -> Vec<u8> {
         output.push_str(
             &fields
                 .iter()
-                .map(|field| crate::storage::csv::escape_field(field))
+                .map(|field| trading_infra::storage::csv::escape_field(field))
                 .collect::<Vec<_>>()
                 .join(","),
         );
@@ -1124,7 +1136,7 @@ fn parse_lead5m_csv(bytes: &[u8]) -> anyhow::Result<Vec<Lead5mDatasetRowV1>> {
     let text = std::str::from_utf8(bytes)?;
     let mut lines = text.lines();
     let header = lines.next().context("Lead5m CSV is empty")?;
-    let columns = crate::storage::csv::parse_line(header);
+    let columns = trading_infra::storage::csv::parse_line(header);
     let indexes = columns
         .iter()
         .enumerate()
@@ -1133,7 +1145,7 @@ fn parse_lead5m_csv(bytes: &[u8]) -> anyhow::Result<Vec<Lead5mDatasetRowV1>> {
     lines
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
-            let fields = crate::storage::csv::parse_line(line);
+            let fields = trading_infra::storage::csv::parse_line(line);
             let get = |name: &str| {
                 indexes
                     .get(name)
@@ -1222,13 +1234,6 @@ fn increment_rejection(
     reason: Lead5mRejectionReasonV1,
 ) {
     *counts.entry(reason).or_default() += 1;
-}
-
-fn write_new_synced(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    Ok(())
 }
 
 fn pretty_json_bytes<T: Serialize>(value: &T) -> anyhow::Result<Vec<u8>> {

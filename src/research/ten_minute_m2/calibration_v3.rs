@@ -12,6 +12,7 @@ use crate::research::oos_kernel::sha256_prefixed;
 use anyhow::{Context, ensure};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use trading_infra::storage::managed_csv::initialize_new;
 
 mod fit;
 mod fit_math;

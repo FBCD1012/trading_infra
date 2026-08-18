@@ -4,7 +4,6 @@ use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    csv_writer::{CsvHeaderPolicy, append_csv_row},
     settlement_reconciliation::CsvDeliveryIndex,
     ten_minute_pricing::{
         MARKOUT_HEADER, PendingTenMinutePricing, log_return_bps, markout_fields,
@@ -19,6 +18,7 @@ use crate::{
         SettlementId, SettlementTaskDraft, StoredSettlementResult, StoredSettlementTask,
     },
 };
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 pub(super) const ADAPTER_VERSION: &str = "ten_minute_pricing_adapter.v1";
 pub(super) const PAYLOAD_VERSION: &str = "ten_minute_pricing_payload.v1";

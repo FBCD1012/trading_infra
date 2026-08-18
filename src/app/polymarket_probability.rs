@@ -18,7 +18,7 @@ use crate::{
     storage::{StorageMaintenance, StorageRetention},
 };
 
-use super::csv_writer::{CsvHeaderPolicy, append_csv_rows};
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_rows};
 
 #[path = "polymarket_probability/discovery.rs"]
 mod discovery;

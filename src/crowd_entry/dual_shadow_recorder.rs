@@ -14,8 +14,8 @@ use crate::{
         recorder::CrowdEntryOutputLayout,
     },
     liquidity::microstructure::DepthBehaviorSnapshotV1,
-    storage::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
 };
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, initialize_csv};
 
 pub const DUAL_SHADOW_EVALUATION_SCHEMA_VERSION: &str = "crowd_entry_dual_shadow_evaluation.v1";
 pub const DUAL_SHADOW_FIRST_READY_SCHEMA_VERSION: &str = "crowd_entry_dual_shadow_first_ready.v1";
@@ -285,13 +285,13 @@ fn load_ids(path: &Path, id_field: &str) -> anyhow::Result<HashSet<String>> {
     let Some(header) = lines.next().transpose()? else {
         return Ok(HashSet::new());
     };
-    let headers = crate::storage::csv::parse_line(&header);
+    let headers = trading_infra::storage::csv::parse_line(&header);
     let Some(index) = headers.iter().position(|field| field == id_field) else {
         return Ok(HashSet::new());
     };
     let mut ids = HashSet::new();
     for line in lines {
-        let fields = crate::storage::csv::parse_line(&line?);
+        let fields = trading_infra::storage::csv::parse_line(&line?);
         if let Some(id) = fields.get(index).filter(|id| !id.is_empty()) {
             ids.insert(id.clone());
         }

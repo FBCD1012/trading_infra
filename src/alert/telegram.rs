@@ -104,7 +104,7 @@ pub fn append_liquidity_readiness_log(
 
 fn append_jsonl<T: Serialize>(path: impl AsRef<Path>, value: &T) -> anyhow::Result<()> {
     let path = path.as_ref();
-    crate::storage::with_managed_path_lock(path, || {
+    trading_infra::storage::managed_csv::with_path_lock(path, || {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .with_context(|| format!("failed to create {}", parent.display()))?;
@@ -137,7 +137,7 @@ mod managed_writer_tests {
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
-            crate::storage::with_managed_path_lock(&holder_path, || {
+            trading_infra::storage::managed_csv::with_path_lock(&holder_path, || {
                 locked_tx.send(()).expect("signal held JSONL path lock");
                 release_rx.recv().expect("release JSONL path lock");
                 Ok(())

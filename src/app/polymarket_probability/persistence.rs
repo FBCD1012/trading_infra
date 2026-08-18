@@ -22,7 +22,7 @@ pub(super) fn write_latest_snapshot(
     path: &std::path::Path,
     snapshot: &LatestQuoteSnapshotV1,
 ) -> anyhow::Result<()> {
-    crate::storage::atomic_json::write_compact(path, snapshot).with_context(|| {
+    trading_infra::storage::atomic_json::write_compact(path, snapshot).with_context(|| {
         format!(
             "failed to publish Polymarket latest snapshot {}",
             path.display()
@@ -40,7 +40,7 @@ pub(super) fn write_resolved_assets(
         generated_at_ms,
         assets: assets.to_vec(),
     };
-    crate::storage::atomic_json::write_compact(path, &snapshot).with_context(|| {
+    trading_infra::storage::atomic_json::write_compact(path, &snapshot).with_context(|| {
         format!(
             "failed to publish Polymarket resolved assets {}",
             path.display()

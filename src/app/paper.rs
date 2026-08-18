@@ -203,7 +203,7 @@ pub(super) fn persist_pending_alpha_paper_settlements(
         }
         return Ok(());
     }
-    crate::storage::atomic_json::write_pretty(&path, samples)
+    trading_infra::storage::atomic_json::write_pretty(&path, samples)
 }
 
 #[derive(Debug, Clone, PartialEq)]

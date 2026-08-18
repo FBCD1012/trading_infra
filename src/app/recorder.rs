@@ -25,7 +25,7 @@ use crate::{
     storage::{StorageMaintenance, StorageRetention, rotate_compressed_if_needed},
 };
 
-use super::csv_writer::{CsvHeaderPolicy, append_csv_row, append_csv_rows};
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, append_csv_rows};
 
 pub(super) struct RuntimeRecorder {
     replay_path: PathBuf,
@@ -602,7 +602,7 @@ fn append_json_lines(path: &Path, lines: &[String]) -> anyhow::Result<()> {
     if lines.is_empty() {
         return Ok(());
     }
-    crate::storage::with_managed_path_lock(path, || {
+    trading_infra::storage::managed_csv::with_path_lock(path, || {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }

@@ -9,6 +9,7 @@ use anyhow::{Context, ensure};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use trading_infra::process_lock::ExclusiveSentinelLock;
+use trading_infra::storage::managed_csv::initialize_new;
 
 use super::dataset::{
     EXPECTED_MARKOUT_SCHEMA, EXPECTED_MICROSTRUCTURE_SCHEMA, csv_field, csv_indexes, parse_bool,
@@ -304,7 +305,7 @@ pub fn update_m2_live_shadow_at(
     }
     state.updated_at_ms = now_ms;
     let appended_rows = append_terminal_events(output_dir, &state.events)?;
-    crate::storage::atomic_json::write_pretty_durable(&state_path, &state)?;
+    trading_infra::storage::atomic_json::write_pretty_durable(&state_path, &state)?;
     let state = load_m2_live_state(output_dir)?;
     Ok(M2LiveUpdateResult {
         state,
@@ -785,13 +786,8 @@ fn load_live_models(
 fn append_terminal_events(output_dir: &Path, events: &[M2LiveEvent]) -> anyhow::Result<usize> {
     let path = output_dir.join(M2_LIVE_EVENTS_FILE);
     if !path.exists() {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
+        initialize_new(&path, LIVE_EVENT_HEADER)
             .with_context(|| format!("failed to create {}", path.display()))?;
-        writeln!(file, "{LIVE_EVENT_HEADER}")?;
-        file.sync_all()?;
     }
     let existing = load_terminal_keys(&path)?;
     let mut rows = Vec::new();

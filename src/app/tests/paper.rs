@@ -391,7 +391,7 @@ fn paper_kernel_delivery_is_shadow_safe_retryable_and_restart_idempotent() {
     };
     assert!(!restarted.deliver(&second_stored).unwrap().already_present);
     let contents = std::fs::read_to_string(&config.alert.alpha_paper_settlement_csv_path).unwrap();
-    let last_fields = crate::storage::csv::parse_line(contents.lines().last().unwrap());
+    let last_fields = trading_infra::storage::csv::parse_line(contents.lines().last().unwrap());
     assert_eq!(
         &last_fields[last_fields.len() - 3..],
         &["2".to_string(), "2".to_string(), "1.000000".to_string()]
@@ -995,7 +995,7 @@ fn alpha_paper_settlement_records_mfe_mae_from_price_path() {
         .expect("settle due paper sample");
 
     let contents = std::fs::read_to_string(&path).expect("settlement csv");
-    let legacy_fields = crate::storage::csv::parse_line(contents.lines().nth(1).unwrap());
+    let legacy_fields = trading_infra::storage::csv::parse_line(contents.lines().nth(1).unwrap());
     let actual_ts_ms = kernel_sample.settle_due_ts + 500;
     let evidence = SettlementEvidence {
         settlement_id: SettlementId::new(SettlementLane::AlphaPaper, &kernel_sample.signal_id)

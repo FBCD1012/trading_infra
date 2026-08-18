@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, OpenOptions},
-    io::{BufRead, BufReader, Write},
+    fs,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
@@ -11,6 +11,7 @@ use anyhow::{Context, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use trading_infra::storage::atomic_file::{Durability, WritePolicy, write_bytes};
 
 use crate::alpha::TenMinutePricingContextV1;
 use crate::features::ten_minute_m0_probability::{

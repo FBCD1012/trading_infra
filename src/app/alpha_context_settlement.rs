@@ -8,7 +8,6 @@ use super::{
         ALPHA_CONTEXT_HEADER, PendingAlphaContext, settlement_compatibility, settlement_fields,
         settlement_target_ts_ms,
     },
-    csv_writer::{CsvHeaderPolicy, append_csv_row},
     settlement_reconciliation::CsvDeliveryIndex,
 };
 use crate::{
@@ -19,6 +18,7 @@ use crate::{
         SettlementId, SettlementTaskDraft, StoredSettlementResult, StoredSettlementTask,
     },
 };
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 pub(super) const ADAPTER_VERSION: &str = "alpha_context_adapter.v1";
 pub(super) const PAYLOAD_VERSION: &str = "alpha_context_payload.v1";

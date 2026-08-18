@@ -2,7 +2,6 @@ use std::{collections::HashSet, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::csv_writer::{CsvHeaderPolicy, append_csv_row};
 use crate::{
     alpha::{
         M0ModelKind, M0ProbabilityInput, TenMinutePricingContextV1,
@@ -19,6 +18,7 @@ use crate::{
         },
     },
 };
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 pub const M0_RUNTIME_SCHEMA_VERSION: &str = "ten-minute-m0-runtime.v1";
 const M0_PREDICTION_SCHEMA_VERSION: &str = "ten-minute-m0-prediction.v1";
@@ -127,7 +127,10 @@ impl M0ProbabilityRuntime {
         };
 
         append_prediction(&self.predictions_path, &snapshot)?;
-        crate::storage::atomic_json::write_pretty_durable(&self.runtime_state_path, &snapshot)?;
+        trading_infra::storage::atomic_json::write_pretty_durable(
+            &self.runtime_state_path,
+            &snapshot,
+        )?;
         self.emitted_events
             .insert(snapshot.event_cluster_id.clone());
         Ok(Some(snapshot))

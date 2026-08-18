@@ -494,7 +494,7 @@ pub fn persist_frozen_validation_report_atomic(
 }
 
 fn persist_json_atomic<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
-    crate::storage::atomic_json::write_pretty_durable(path, value)
+    trading_infra::storage::atomic_json::write_pretty_durable(path, value)
 }
 
 pub fn apply_freeze_window(

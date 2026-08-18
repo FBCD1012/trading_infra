@@ -8,7 +8,6 @@ use super::{
         PendingGuidanceSample, SIGNAL_HEADER, classify_guidance_settlement,
         format_settlement_message, outcome_label, settlement_fields,
     },
-    csv_writer::{CsvHeaderPolicy, append_csv_row},
     settlement_reconciliation::CsvDeliveryIndex,
 };
 use crate::{
@@ -20,6 +19,7 @@ use crate::{
         SettlementId, SettlementTaskDraft, StoredSettlementResult, StoredSettlementTask,
     },
 };
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 pub(super) const ADAPTER_VERSION: &str = "cross_market_probability_adapter.v1";
 pub(super) const PAYLOAD_VERSION: &str = "cross_market_probability_payload.v1";

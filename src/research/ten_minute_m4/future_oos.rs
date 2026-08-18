@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeSet,
-    fs::{self, OpenOptions},
+    fs,
     io::Write,
     path::{Path, PathBuf},
 };
@@ -15,6 +15,7 @@ use crate::research::{
     },
 };
 use trading_infra::process_lock::ExclusiveSentinelLock;
+use trading_infra::storage::managed_csv::initialize_new;
 
 use super::{
     M4DualHeadDatasetRow, M4DualHeadProbabilityModel, M4ProbabilityDiagnostics, M4RecoveryQuality,
@@ -171,24 +172,19 @@ pub fn initialize_m4_future_oos_at(
         actionable: false,
     };
     let report = report_from_state(&state)?;
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M4_FUTURE_IDENTITY_FILE),
         &identity,
     )?;
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M4_FUTURE_STATE_FILE),
         &state,
     )?;
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M4_FUTURE_REPORT_FILE),
         &report,
     )?;
-    let mut events = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output_dir.join(M4_FUTURE_EVENTS_FILE))?;
-    writeln!(events, "{EVENTS_HEADER}")?;
-    events.sync_all()?;
+    initialize_new(&output_dir.join(M4_FUTURE_EVENTS_FILE), EVENTS_HEADER)?;
     Ok(identity)
 }
 
@@ -488,11 +484,11 @@ fn persist_runtime(
     report: &M4FutureOosReport,
 ) -> anyhow::Result<()> {
     write_events_csv(&output_dir.join(M4_FUTURE_EVENTS_FILE), &state.events)?;
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M4_FUTURE_STATE_FILE),
         state,
     )?;
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M4_FUTURE_REPORT_FILE),
         report,
     )
@@ -510,12 +506,12 @@ fn write_events_csv(path: &Path, events: &[M4FutureOosEvent]) -> anyhow::Result<
         writeln!(
             file,
             "ten-minute-m4-future-oos-event.v1,{},{phase},{},{},{},{},{},{},{},{},{:.12},{:.12},{},{},false",
-            crate::storage::csv::escape_field(&event.event_cluster_id),
+            trading_infra::storage::csv::escape_field(&event.event_cluster_id),
             event.observation_time_ms,
             event.predicted_at_ms,
             event.target_settlement_ms,
             event.source_candidate.name(),
-            crate::storage::csv::escape_field(&event.source_model_version),
+            trading_infra::storage::csv::escape_field(&event.source_model_version),
             option_number(event.z_remaining),
             option_number(event.price_change_60s_bps),
             option_number(event.distance_to_strike_bps),

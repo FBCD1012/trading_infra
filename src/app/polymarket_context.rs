@@ -2,12 +2,10 @@ use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use tracing::warn;
 
-use super::{
-    csv_writer::{CsvHeaderPolicy, append_csv_row},
-    polymarket_probability::{LatestQuoteSnapshotV1, ResolvedAssetsSnapshotV1},
-};
+use super::polymarket_probability::{LatestQuoteSnapshotV1, ResolvedAssetsSnapshotV1};
 use crate::alpha::TenMinuteCrossMarketFeaturesV1;
 use crate::config::{Config, PolymarketSignalDirection};
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 #[path = "polymarket_context/two_leg.rs"]
 pub(super) mod two_leg;

@@ -108,7 +108,7 @@ pub fn append_feed_observation_jsonl(
 ) -> anyhow::Result<()> {
     fs::create_dir_all(artifacts_dir)?;
     let path = artifacts_dir.join(format!("{feed}.jsonl"));
-    crate::storage::with_managed_path_lock(&path, || {
+    trading_infra::storage::managed_csv::with_path_lock(&path, || {
         let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
         writeln!(file, "{}", serde_json::to_string(&observation)?)?;
         Ok(())

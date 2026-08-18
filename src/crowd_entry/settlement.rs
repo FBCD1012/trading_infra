@@ -41,9 +41,9 @@ use crate::{
         SettlementKernel, SettlementTaskDraft, SettlementTrade, SqliteSettlementStore,
         StoredSettlementResult, StoredSettlementTask,
     },
-    storage::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
     types::MarketDirection,
 };
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, initialize_csv};
 
 mod contract_runtime;
 mod legacy_resolution;

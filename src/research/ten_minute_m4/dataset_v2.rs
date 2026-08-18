@@ -175,7 +175,7 @@ pub fn persist_m4_recovery_datasets(
     ] {
         let path = output_dir.join(name);
         ensure!(!path.exists(), "refusing to overwrite {}", path.display());
-        crate::storage::atomic_json::write_pretty_durable(&path, dataset)?;
+        trading_infra::storage::atomic_json::write_pretty_durable(&path, dataset)?;
     }
     Ok(())
 }

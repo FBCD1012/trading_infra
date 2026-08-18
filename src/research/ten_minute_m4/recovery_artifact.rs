@@ -11,10 +11,10 @@ use crate::{
         FrozenM2ProbabilityModel, M2Candidate, M2DatasetConfig, M2Phase, build_m2_dataset,
         load_m2_model,
     },
-    storage::csv::{escape_field, parse_line},
 };
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use trading_infra::storage::csv::{escape_field, parse_line};
 
 use super::{
     M4RecoveredFeatures, M4RecoveryInputRow, M4RecoveryLedger, M4RecoveryMethod, M4RecoveryQuality,
@@ -238,15 +238,15 @@ pub fn build_m4_recovery_artifacts(
     };
     verify_m4_recovery_source_snapshot(output_dir, &manifest)?;
     persist_ledger(&output_dir.join(M4_RECOVERY_LEDGER_FILE), &ledger)?;
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M4_RECOVERY_LEDGER_JSON_FILE),
         &ledger,
     )?;
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M4_RECOVERY_AUDIT_FILE),
         &ledger.audit,
     )?;
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M4_RECOVERY_MANIFEST_FILE),
         &manifest,
     )?;

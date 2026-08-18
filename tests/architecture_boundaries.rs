@@ -15,15 +15,20 @@ fn rust_sources(root: &Path, output: &mut Vec<std::path::PathBuf>) {
 fn domain_modules_do_not_depend_on_app_owned_csv_storage() {
     let project = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut sources = Vec::new();
-    rust_sources(&project.join("src/crowd_entry"), &mut sources);
-    rust_sources(&project.join("src/liquidity"), &mut sources);
+    rust_sources(&project.join("src"), &mut sources);
 
     let offenders = sources
         .into_iter()
         .filter(|path| {
-            fs::read_to_string(path)
-                .expect("read Rust source")
-                .contains("app::csv_writer")
+            let source = fs::read_to_string(path).expect("read Rust source");
+            [
+                "app::csv_writer",
+                "storage::csv_writer",
+                "super::csv_writer",
+                "crate::storage::csv",
+            ]
+            .iter()
+            .any(|forbidden| source.contains(forbidden))
         })
         .map(|path| {
             path.strip_prefix(project)
@@ -35,7 +40,7 @@ fn domain_modules_do_not_depend_on_app_owned_csv_storage() {
 
     assert!(
         offenders.is_empty(),
-        "lower-level modules import app-owned CSV storage: {}",
+        "production modules still use root/app CSV compatibility routes: {}",
         offenders.join(", ")
     );
     assert!(
@@ -53,9 +58,18 @@ fn domain_modules_do_not_depend_on_app_owned_csv_storage() {
     ] {
         assert!(infra.contains(owned), "{owned}");
     }
+    assert!(
+        !project.join("src/storage/csv.rs").exists(),
+        "root package must not re-export infra CSV parsing"
+    );
+    assert!(
+        !project.join("src/storage/atomic_json.rs").exists(),
+        "root package must not re-export infra atomic JSON"
+    );
     let storage = fs::read_to_string(project.join("src/storage.rs")).expect("root storage source");
-    assert!(storage.contains("trading_infra::storage::managed_csv as csv_writer"));
-    assert!(!storage.contains("mod csv_writer;"));
+    assert!(!storage.contains("managed_csv as csv_writer"));
+    assert!(!storage.contains("mod csv;"));
+    assert!(!storage.contains("mod atomic_json;"));
 }
 
 #[test]

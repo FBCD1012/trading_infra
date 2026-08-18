@@ -14,9 +14,9 @@ use crate::{
     },
     features::poly_two_leg_time::{SamplePhase, TwoLegTimeProtocol},
     settlement::{SettlementAdapter, SettlementEvidence, SettlementId, StoredSettlementResult},
-    storage::csv::parse_line,
     types::TenMinuteBaseFeaturesV1,
 };
+use trading_infra::storage::csv::parse_line;
 
 fn agg_trade(ts_ms: i64, price: f64) -> crate::liquidity::service::contracts::AggTradeSnapshot {
     let ts = chrono::DateTime::from_timestamp_millis(ts_ms).expect("valid timestamp");

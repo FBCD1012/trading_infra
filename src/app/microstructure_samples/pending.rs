@@ -24,5 +24,5 @@ pub(super) fn persist_pending_markouts(
         }
         return Ok(());
     }
-    crate::storage::atomic_json::write_compact(path, pending)
+    trading_infra::storage::atomic_json::write_compact(path, pending)
 }

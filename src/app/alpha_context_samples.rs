@@ -12,10 +12,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-#[cfg(test)]
-use super::csv_writer::append_csv_row;
 use super::{
-    csv_writer::{CsvHeaderPolicy, prepare_csv_header},
     display::cn_direction,
     logging::{env_flag_enabled, join_text},
     polymarket_context::ResearchSampleRef,
@@ -33,6 +30,9 @@ use crate::{
     research::three_state::{ThreeStateInput, classify_three_state},
     types::{MarketDecision, MarketDirection},
 };
+#[cfg(test)]
+use trading_infra::storage::managed_csv::append_csv_row;
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, prepare_csv_header};
 
 use super::pre_strategy::{PreStrategyMarketContext, classify_pre_strategy_market_state};
 
@@ -695,7 +695,7 @@ fn persist_collector_state(
         pending: pending.clone(),
         active_signals: HashSet::new(),
     };
-    crate::storage::atomic_json::write_pretty(path, &state)
+    trading_infra::storage::atomic_json::write_pretty(path, &state)
 }
 
 #[cfg(test)]
@@ -882,7 +882,8 @@ mod tests {
             )
             .unwrap();
             let legacy_row = std::fs::read_to_string(&legacy_path).unwrap();
-            let legacy_fields = crate::storage::csv::parse_line(legacy_row.lines().nth(1).unwrap());
+            let legacy_fields =
+                trading_infra::storage::csv::parse_line(legacy_row.lines().nth(1).unwrap());
 
             let kernel =
                 resolve_alpha_context_payload(&sample, &evidence).expect("resolve adapter");
@@ -931,7 +932,8 @@ mod tests {
         )
         .unwrap();
         let legacy_row = std::fs::read_to_string(&legacy_path).unwrap();
-        let legacy_fields = crate::storage::csv::parse_line(legacy_row.lines().nth(1).unwrap());
+        let legacy_fields =
+            trading_infra::storage::csv::parse_line(legacy_row.lines().nth(1).unwrap());
 
         let kernel = resolve_alpha_context_payload(&sample, &evidence).unwrap();
 

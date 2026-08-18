@@ -8,10 +8,8 @@ use std::{
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    crowd_entry::contract::{ContractCandidate, RegisteredContract},
-    storage::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
-};
+use crate::crowd_entry::contract::{ContractCandidate, RegisteredContract};
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, initialize_csv};
 
 pub const PATH_SCHEMA_VERSION: &str = "crowd_entry_path.v2";
 pub const PATH_CSV_HEADER: &str = "schema_version,contract_id,forecast_id,observed_at_ms,role,zone_id,zone_lower,zone_upper,zone_sources,direction,p_crowd_long,p_crowd_short,p_crowd_inactive,probability_version,feature_snapshot_json";
@@ -166,7 +164,7 @@ fn load_material_keys(path: &Path) -> anyhow::Result<HashSet<String>> {
     let _ = lines.next().transpose()?;
     let mut keys = HashSet::new();
     for line in lines {
-        let fields = crate::storage::csv::parse_line(&line?);
+        let fields = trading_infra::storage::csv::parse_line(&line?);
         if fields.len() < 15 {
             continue;
         }

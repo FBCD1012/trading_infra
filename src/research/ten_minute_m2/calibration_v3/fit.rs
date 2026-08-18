@@ -335,12 +335,12 @@ pub fn fit_m3_v3_1_from_v2_source(
     let output = fit_m3_v3_1_nested(&events, &state.identity.identity_sha256, config)?;
     fs::create_dir_all(output_dir)
         .with_context(|| format!("failed to create {}", output_dir.display()))?;
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M3_V3_1_TRAINING_REPORT_FILE),
         &output.report,
     )?;
     if let Some(artifact) = &output.artifact {
-        crate::storage::atomic_json::write_pretty_durable(
+        trading_infra::storage::atomic_json::write_pretty_durable(
             &output_dir.join(M3_V3_1_CANDIDATE_FILE),
             artifact,
         )?;
@@ -768,12 +768,12 @@ pub fn fit_m3_v3_from_v2_source(
     let output = fit_m3_v3_calibrator(&events, &state.identity.identity_sha256, config)?;
     fs::create_dir_all(output_dir)
         .with_context(|| format!("failed to create {}", output_dir.display()))?;
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M3_V3_TRAINING_REPORT_FILE),
         &output.report,
     )?;
     if let Some(artifact) = &output.artifact {
-        crate::storage::atomic_json::write_pretty_durable(
+        trading_infra::storage::atomic_json::write_pretty_durable(
             &output_dir.join(M3_V3_CANDIDATE_FILE),
             artifact,
         )?;

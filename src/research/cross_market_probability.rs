@@ -7,10 +7,8 @@ use std::{
 
 use anyhow::Context;
 
-use crate::{
-    event_contract::{EventContractPayoff, SETTLEMENT_PRICE_PROTOCOL},
-    storage::csv::parse_line,
-};
+use crate::event_contract::{EventContractPayoff, SETTLEMENT_PRICE_PROTOCOL};
+use trading_infra::storage::csv::parse_line;
 
 const SCHEMA: &str = "cross_market_probability.v2";
 const SETTLEMENT_PRICE_SOURCE: &str = "AggTradeLast";

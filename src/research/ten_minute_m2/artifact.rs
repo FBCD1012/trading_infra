@@ -9,7 +9,7 @@ use super::{
 
 pub fn persist_m2_dataset_atomic(path: &Path, dataset: &M2Dataset) -> anyhow::Result<()> {
     validate_m2_dataset(dataset)?;
-    crate::storage::atomic_json::write_pretty_durable(path, dataset)
+    trading_infra::storage::atomic_json::write_pretty_durable(path, dataset)
 }
 
 pub fn load_m2_dataset(path: &Path) -> anyhow::Result<M2Dataset> {
@@ -33,7 +33,7 @@ pub fn persist_m2_model_atomic(
             "refusing to overwrite a validated M2 research artifact"
         );
     }
-    crate::storage::atomic_json::write_pretty_durable(path, model)
+    trading_infra::storage::atomic_json::write_pretty_durable(path, model)
 }
 
 pub fn load_m2_model(path: &Path) -> anyhow::Result<FrozenM2ProbabilityModel> {
@@ -53,7 +53,7 @@ pub fn persist_m2_report_atomic<T: serde::Serialize>(
     path: &Path,
     report: &T,
 ) -> anyhow::Result<()> {
-    crate::storage::atomic_json::write_pretty_durable(path, report)
+    trading_infra::storage::atomic_json::write_pretty_durable(path, report)
 }
 
 fn validate_m2_dataset(dataset: &M2Dataset) -> anyhow::Result<()> {

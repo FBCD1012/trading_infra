@@ -3,13 +3,11 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 
 use crate::{
-    app::{
-        csv_writer::{CsvHeaderPolicy, append_csv_row},
-        display::{cn_direction, format_local_time},
-    },
+    app::display::{cn_direction, format_local_time},
     liquidity::service::contracts::LiquidityApiSnapshotV1,
     types::MarketDirection,
 };
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 use super::{directional_bps, event::AlphaLiquidityEvent, point::LiquidityTapePoint};
 

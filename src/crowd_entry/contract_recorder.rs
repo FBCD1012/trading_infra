@@ -7,15 +7,13 @@ use std::{
 
 use anyhow::ensure;
 
-use crate::{
-    crowd_entry::{
-        advice::{ADVICE_VERSION, StructuralAdviceV1},
-        advice_recorder::ADVICE_CSV_HEADER,
-        contract::RegisteredContract,
-        features::FEATURE_VERSION,
-    },
-    storage::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
+use crate::crowd_entry::{
+    advice::{ADVICE_VERSION, StructuralAdviceV1},
+    advice_recorder::ADVICE_CSV_HEADER,
+    contract::RegisteredContract,
+    features::FEATURE_VERSION,
 };
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, initialize_csv};
 
 pub const CONTRACT_FORECAST_SCHEMA_VERSION: &str = "crowd_entry_contract_forecast.v3";
 pub const CONTRACT_FORECAST_CSV_HEADER: &str = "schema_version,feature_version,probability_version,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,entry_price,crowd_direction,p_crowd_long,p_crowd_short,p_crowd_inactive,primary_zone_id,primary_zone_lower,primary_zone_upper,primary_zone_sources,resonance_zone_ids,initial_conflict_zone_ids,primary_feature_snapshot_json";
@@ -242,13 +240,13 @@ fn load_column(path: &Path, column: &str) -> anyhow::Result<HashSet<String>> {
     let Some(header) = lines.next().transpose()? else {
         return Ok(HashSet::new());
     };
-    let headers = crate::storage::csv::parse_line(&header);
+    let headers = trading_infra::storage::csv::parse_line(&header);
     let Some(index) = headers.iter().position(|field| field == column) else {
         return Ok(HashSet::new());
     };
     let mut values = HashSet::new();
     for line in lines {
-        let fields = crate::storage::csv::parse_line(&line?);
+        let fields = trading_infra::storage::csv::parse_line(&line?);
         if let Some(value) = fields.get(index).filter(|value| !value.is_empty()) {
             values.insert(value.clone());
         }

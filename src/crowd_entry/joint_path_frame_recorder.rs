@@ -5,10 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{
-    crowd_entry::joint_path::JointMarketFrameV1,
-    storage::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
-};
+use crate::crowd_entry::joint_path::JointMarketFrameV1;
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, initialize_csv};
 
 pub const JOINT_PATH_FRAME_CSV_HEADER: &str = "schema_version,sequence_id,frame_index,end_ts_ms,mid_price,log_return_5s,return_10s,return_30s,return_60s,aggressive_buy_qty,aggressive_sell_qty,trade_qty,cvd_60s,flow_imbalance,flow_state,flow_decay_score,cvd_trend,bid_depth_near,ask_depth_near,depth_pressure,spread_bps,order_book_age_ms,realized_volatility,jump_score,data_quality,open_interest,open_interest_change,liquidation_buy_qty,liquidation_sell_qty,depth_behavior_observed_at_ms,depth_behavior_window_secs,bid_pulling_share,ask_pulling_share,bid_refill_share,ask_refill_share,cancel_to_execute_log_ratio,add_to_cancel_log_ratio,execution_share,bid_add_then_cancel_share,ask_add_then_cancel_share,bid_cancel_then_refill_share,ask_cancel_then_refill_share,max_churn_score,max_vacuum_score,rapid_execution,suspected_spoof_liquidity";
 
@@ -145,13 +143,13 @@ fn load_slots(path: &Path) -> anyhow::Result<HashSet<i64>> {
     let Some(header) = lines.next().transpose()? else {
         return Ok(HashSet::new());
     };
-    let headers = crate::storage::csv::parse_line(&header);
+    let headers = trading_infra::storage::csv::parse_line(&header);
     let Some(index) = headers.iter().position(|field| field == "end_ts_ms") else {
         return Ok(HashSet::new());
     };
     let mut slots = HashSet::new();
     for line in lines {
-        let fields = crate::storage::csv::parse_line(&line?);
+        let fields = trading_infra::storage::csv::parse_line(&line?);
         if let Some(timestamp) = fields
             .get(index)
             .and_then(|value| value.parse::<i64>().ok())

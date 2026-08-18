@@ -7,10 +7,7 @@ use anyhow::Context;
 use chrono::{TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
-#[cfg(test)]
-use super::csv_writer::prepare_csv_header;
 use super::{
-    csv_writer::CsvHeaderPolicy,
     polymarket_context::two_leg::{
         AsOfDirectionalQuote, DirectionalContractIdentity, LegStatus, PolyTwoLegPairV1,
     },
@@ -34,6 +31,9 @@ use crate::{
 };
 #[cfg(test)]
 use std::{fs, path::Path};
+use trading_infra::storage::managed_csv::CsvHeaderPolicy;
+#[cfg(test)]
+use trading_infra::storage::managed_csv::prepare_csv_header;
 
 const SAMPLE_SCHEMA_VERSION: &str = "poly_two_leg_sample.v2";
 const MARKOUT_SCHEMA_VERSION: &str = "poly_two_leg_markout.v3";
@@ -1149,6 +1149,6 @@ fn reconcile_settled_pending(
 
 #[cfg(test)]
 fn persist_pending(path: &Path, pending: &VecDeque<PendingPolyTwoLegSample>) -> anyhow::Result<()> {
-    crate::storage::atomic_json::write_compact(path, pending)
+    trading_infra::storage::atomic_json::write_compact(path, pending)
         .with_context(|| format!("failed to persist {}", path.display()))
 }

@@ -7,10 +7,8 @@ use std::{
 
 use anyhow::ensure;
 
-use crate::{
-    crowd_entry::advice::{ADVICE_VERSION, StructuralAdviceV1},
-    storage::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
-};
+use crate::crowd_entry::advice::{ADVICE_VERSION, StructuralAdviceV1};
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, initialize_csv};
 
 pub const ADVICE_CSV_HEADER: &str = "advice_version,forecast_id,zone_id,signal_ts_ms,target_ts_ms,crowd_direction,crowd_strength,price_response,depth_pressure_response,withdrawal_response,market_response,data_quality,structural_up_probability,structural_down_probability,calibrated,action,recommended_direction,reason_codes,missing_data_codes";
 
@@ -87,13 +85,13 @@ fn load_forecast_ids(path: &Path) -> anyhow::Result<HashSet<String>> {
     let Some(header) = lines.next().transpose()? else {
         return Ok(HashSet::new());
     };
-    let headers = crate::storage::csv::parse_line(&header);
+    let headers = trading_infra::storage::csv::parse_line(&header);
     let Some(id_index) = headers.iter().position(|field| field == "forecast_id") else {
         return Ok(HashSet::new());
     };
     let mut ids = HashSet::new();
     for line in lines {
-        let fields = crate::storage::csv::parse_line(&line?);
+        let fields = trading_infra::storage::csv::parse_line(&line?);
         if let Some(id) = fields.get(id_index).filter(|id| !id.is_empty()) {
             ids.insert(id.clone());
         }

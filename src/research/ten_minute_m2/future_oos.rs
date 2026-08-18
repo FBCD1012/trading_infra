@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::research::oos_kernel::serialized_sha256_prefixed;
 use trading_infra::process_lock::ExclusiveSentinelLock;
+use trading_infra::storage::managed_csv::initialize_new;
 
 use super::{
     FrozenM2ProbabilityModel, M2_DATASET_SCHEMA_VERSION, M2Candidate, M2Dataset, M2DatasetConfig,
@@ -368,14 +369,11 @@ pub fn initialize_m2_future_oos(
         persist_m2_model_atomic(&model_path(output_dir, model.candidate), model)?;
     }
     let events_path = output_dir.join(M2_FUTURE_EVENTS_FILE);
-    let mut events = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&events_path)
+    initialize_new(&events_path, EVENT_HEADER)
         .with_context(|| format!("failed to create {}", events_path.display()))?;
-    writeln!(events, "{EVENT_HEADER}")?;
-    events.sync_all()?;
-    create_feature_ledger(&output_dir.join(M2_FUTURE_FEATURE_LEDGER_FILE))?;
+    let feature_ledger_path = output_dir.join(M2_FUTURE_FEATURE_LEDGER_FILE);
+    initialize_new(&feature_ledger_path, FEATURE_LEDGER_HEADER)
+        .with_context(|| format!("failed to create {}", feature_ledger_path.display()))?;
     let state = M2FutureState {
         schema_version: M2_FUTURE_SCHEMA_VERSION.to_string(),
         identity: identity.clone(),
@@ -537,17 +535,6 @@ fn append_events(output_dir: &Path, events: &[M2FutureEvent]) -> anyhow::Result<
     Ok(())
 }
 
-fn create_feature_ledger(path: &Path) -> anyhow::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .with_context(|| format!("failed to create {}", path.display()))?;
-    writeln!(file, "{FEATURE_LEDGER_HEADER}")?;
-    file.sync_all()?;
-    Ok(())
-}
-
 fn sync_feature_ledger(
     output_dir: &Path,
     dataset: &M2Dataset,
@@ -603,7 +590,7 @@ fn sync_feature_ledger(
         writeln!(
             writer,
             "{FEATURE_LEDGER_SCHEMA_VERSION},{},{phase},{},{},{},{},{},{},{},{},{},{},{},{},{},false",
-            crate::storage::csv::escape_field(&row.event_cluster_id),
+            trading_infra::storage::csv::escape_field(&row.event_cluster_id),
             row.observation_time_ms,
             scheduled_phase_time_ms,
             row.target_settlement_ms,
@@ -618,7 +605,7 @@ fn sync_feature_ledger(
                 .unwrap_or_default(),
             row.actual_up,
             snapshot_age_ms,
-            crate::storage::csv::escape_field(&model_versions),
+            trading_infra::storage::csv::escape_field(&model_versions),
         )?;
     }
     writer.flush()?;
@@ -628,7 +615,7 @@ fn sync_feature_ledger(
 
 fn prepare_feature_ledger(path: &Path) -> anyhow::Result<()> {
     if !path.exists() {
-        return create_feature_ledger(path);
+        return initialize_new(path, FEATURE_LEDGER_HEADER);
     }
     let first_line = fs::read_to_string(path)?
         .lines()
@@ -658,7 +645,7 @@ fn prepare_feature_ledger(path: &Path) -> anyhow::Result<()> {
             legacy.display()
         )
     })?;
-    create_feature_ledger(path)
+    initialize_new(path, FEATURE_LEDGER_HEADER)
 }
 
 fn load_feature_keys(path: &Path) -> anyhow::Result<BTreeSet<String>> {
@@ -670,7 +657,7 @@ fn load_feature_keys(path: &Path) -> anyhow::Result<BTreeSet<String>> {
     );
     let mut keys = BTreeSet::new();
     for line in lines.filter(|line| !line.trim().is_empty()) {
-        let fields = crate::storage::csv::parse_line(line);
+        let fields = trading_infra::storage::csv::parse_line(line);
         ensure!(fields.len() == 17, "invalid M2 feature ledger row width");
         keys.insert(format!("{}:{}", fields[1], fields[2]));
     }
@@ -936,11 +923,11 @@ fn persist_state_and_report(
     state: &M2FutureState,
     report: &M2FutureReport,
 ) -> anyhow::Result<()> {
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M2_FUTURE_STATE_FILE),
         state,
     )?;
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M2_FUTURE_REPORT_FILE),
         report,
     )

@@ -16,8 +16,8 @@ use crate::{
     research::poly_two_leg_benchmark::{
         FusionBenchmarkExample, FusionBenchmarkFeaturesV1, fit_logistic_benchmark,
     },
-    storage::csv::parse_line,
 };
+use trading_infra::storage::csv::parse_line;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PolyTwoLegReportRow {
@@ -390,7 +390,7 @@ pub fn write_poly_two_leg_report_compressed(
     } else {
         output.to_path_buf()
     };
-    crate::storage::atomic_json::write_pretty_durable(&temporary, report)?;
+    trading_infra::storage::atomic_json::write_pretty_durable(&temporary, report)?;
     let status = Command::new("gzip")
         .arg("-f")
         .arg(&temporary)

@@ -424,11 +424,11 @@ pub(super) fn persist_future_state_and_report(
     state: &M3V3FutureState,
     report: &M3V3FutureReport,
 ) -> anyhow::Result<()> {
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M3_V3_FUTURE_STATE_FILE),
         state,
     )?;
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M3_V3_FUTURE_REPORT_FILE),
         report,
     )

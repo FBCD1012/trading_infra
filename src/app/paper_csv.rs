@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
-use super::csv_writer::{CsvHeaderPolicy, append_csv_row, prepare_csv_header};
-#[cfg(test)]
 use std::path::PathBuf;
+#[cfg(test)]
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, prepare_csv_header};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct AlphaPaperSettlementCsvRow {

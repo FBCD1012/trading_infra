@@ -102,7 +102,7 @@ pub fn verify_m4_source_snapshot(
 
 pub fn persist_m4_dataset_atomic(path: &Path, dataset: &M4Dataset) -> anyhow::Result<()> {
     validate_m4_dataset(dataset)?;
-    crate::storage::atomic_json::write_pretty_durable(path, dataset)
+    trading_infra::storage::atomic_json::write_pretty_durable(path, dataset)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

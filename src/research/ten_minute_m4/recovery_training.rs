@@ -162,7 +162,7 @@ pub fn persist_m4_recovery_training_comparison(
         !path.exists(),
         "refusing to overwrite M4 recovery training comparison"
     );
-    crate::storage::atomic_json::write_pretty_durable(&path, comparison)
+    trading_infra::storage::atomic_json::write_pretty_durable(&path, comparison)
 }
 
 pub fn load_m4_recovery_training_comparison(

@@ -7,7 +7,6 @@ use anyhow::Context;
 use chrono::{TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::csv_writer::{CsvHeaderPolicy, append_csv_row};
 use crate::{
     alpha::{
         TenMinutePricingContextV1, TenMinutePricingEstimateV1, estimate_pricing_probability,
@@ -15,6 +14,7 @@ use crate::{
     },
     config::Config,
 };
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 #[cfg(test)]
 use crate::{
@@ -686,7 +686,7 @@ fn load_pending(path: &Path) -> anyhow::Result<VecDeque<PendingTenMinutePricing>
 
 #[cfg(test)]
 fn persist_pending(path: &Path, pending: &VecDeque<PendingTenMinutePricing>) -> anyhow::Result<()> {
-    crate::storage::atomic_json::write_compact(path, pending)
+    trading_infra::storage::atomic_json::write_compact(path, pending)
         .with_context(|| format!("failed to persist {}", path.display()))
 }
 
@@ -1075,7 +1075,7 @@ mod tests {
             collector.observe_price(actual_ts_ms, price).unwrap();
             let legacy = fs::read_to_string(&markouts_path).unwrap();
             let legacy_fields =
-                crate::storage::csv::parse_line(legacy.lines().nth(1).expect("legacy row"));
+                trading_infra::storage::csv::parse_line(legacy.lines().nth(1).expect("legacy row"));
             let evidence = adapter_evidence(
                 &super::settlement_id(&payload),
                 actual_ts_ms,
@@ -1103,7 +1103,7 @@ mod tests {
         collector.observe_price(600_001, 101.0).unwrap();
         let legacy = fs::read_to_string(markouts_path).unwrap();
         let legacy_fields =
-            crate::storage::csv::parse_line(legacy.lines().nth(1).expect("legacy row"));
+            trading_infra::storage::csv::parse_line(legacy.lines().nth(1).expect("legacy row"));
         let evidence = adapter_evidence(
             &super::settlement_id(&payload),
             600_001,
@@ -1221,7 +1221,7 @@ mod tests {
             actionable_sample_minutes: vec![0],
             shadow_actionable: false,
         };
-        crate::storage::atomic_json::write_pretty_durable(&model_path, &model)
+        trading_infra::storage::atomic_json::write_pretty_durable(&model_path, &model)
             .expect("write model");
 
         collector

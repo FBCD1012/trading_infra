@@ -272,7 +272,7 @@ fn load_reconciliation_markouts(
         .next()
         .transpose()?
         .context("M0 markout CSV is empty")?;
-    let columns = crate::storage::csv::parse_line(&header);
+    let columns = trading_infra::storage::csv::parse_line(&header);
     let indexes = columns
         .iter()
         .enumerate()
@@ -304,7 +304,7 @@ fn load_reconciliation_markouts(
 
     let mut rows = BTreeMap::new();
     for line in lines {
-        let fields = crate::storage::csv::parse_line(&line?);
+        let fields = trading_infra::storage::csv::parse_line(&line?);
         if fields.iter().all(|field| field.trim().is_empty()) {
             continue;
         }

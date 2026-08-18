@@ -45,7 +45,7 @@ pub fn persist_m0_model_atomic(
     expected_protocol_hash: &str,
 ) -> anyhow::Result<()> {
     validate_m0_model_identity(model, expected_kind, expected_protocol_hash)?;
-    crate::storage::atomic_json::write_pretty_durable(path, model)
+    trading_infra::storage::atomic_json::write_pretty_durable(path, model)
         .with_context(|| format!("failed to persist M0 model {}", path.display()))
 }
 

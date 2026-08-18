@@ -2,7 +2,6 @@ use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    csv_writer::CsvHeaderPolicy,
     poly_two_leg_samples::{
         MARKOUT_HEADER, PendingPolyTwoLegSample, fixed_payoff_outcome, log_return_bps,
         markout_fields, settlement_id,
@@ -18,6 +17,7 @@ use crate::{
         SettlementId, SettlementTaskDraft, StoredSettlementResult, StoredSettlementTask,
     },
 };
+use trading_infra::storage::managed_csv::CsvHeaderPolicy;
 
 pub(super) const ADAPTER_VERSION: &str = "poly_two_leg_adapter.v1";
 pub(super) const PAYLOAD_VERSION: &str = "poly_two_leg_payload.v1";

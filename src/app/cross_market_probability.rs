@@ -25,16 +25,16 @@ use crate::{
     liquidity::domain::types::{
         CvdTrend, DepthPressure, MultiWindowFlowState, VolumeProfilePosition,
     },
-    storage::csv::parse_line,
     types::{MarketDecision, MarketDirection},
 };
 #[cfg(test)]
 use std::collections::VecDeque;
 
-use super::{
-    csv_writer::{CsvHeaderPolicy, prepare_csv_header},
-    polymarket_probability::{LatestQuoteSnapshotV1, LatestQuoteV1, ResolvedAssetsSnapshotV1},
+use super::polymarket_probability::{
+    LatestQuoteSnapshotV1, LatestQuoteV1, ResolvedAssetsSnapshotV1,
 };
+use trading_infra::storage::csv::parse_line;
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, prepare_csv_header};
 
 pub(super) const SIGNAL_SCHEMA: &str = "cross_market_probability.v2";
 pub(super) const SIGNAL_HEADER: &str = "schema_version,signal_id,event_cluster_id,signal_time,target_markout_time,actual_markout_time,settlement_price_source,settlement_price_protocol,lag_ms,timely,outcome,horizon_sec,alpha_rule_id,alpha_direction,state,action,research_direction,entry_price,settle_price,up_win,guidance_win,event_result_r,raw_market_up_probability,calibrated_market_up_probability,market_calibration_samples,fair_up_probability,fair_samples,fair_backoff,edge,expectancy_r,flow_state,cvd_trend,depth_pressure,vp_position,market_regime,execution_grade,terminal_target_count,touch_target_count,terminal_ladder_monotone,nearest_upper_target_probability,nearest_lower_target_probability,blockers";
@@ -753,7 +753,7 @@ fn optional_f64(value: Option<f64>) -> String {
 
 #[cfg(test)]
 fn persist_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
-    crate::storage::atomic_json::write_pretty(path, value)
+    trading_infra::storage::atomic_json::write_pretty(path, value)
 }
 
 #[cfg(test)]

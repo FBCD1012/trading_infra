@@ -53,13 +53,8 @@ pub fn initialize_m3_v3_future_oos(
     fs::create_dir_all(output_dir)
         .with_context(|| format!("failed to create {}", output_dir.display()))?;
     let events_path = output_dir.join(M3_V3_FUTURE_EVENTS_FILE);
-    let mut events_file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&events_path)
+    initialize_new(&events_path, M3_V3_EVENT_HEADER)
         .with_context(|| format!("failed to create {}", events_path.display()))?;
-    writeln!(events_file, "{M3_V3_EVENT_HEADER}")?;
-    events_file.sync_all()?;
     let state = M3V3FutureState {
         schema_version: M3_V3_FUTURE_SCHEMA_VERSION.to_string(),
         identity: identity.clone(),
@@ -67,7 +62,7 @@ pub fn initialize_m3_v3_future_oos(
         actionable: false,
     };
     let report = build_m3_v3_future_report(&state)?;
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M3_V3_FUTURE_IDENTITY_FILE),
         &identity,
     )?;

@@ -8,10 +8,8 @@ use std::{
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    crowd_entry::monte_carlo::MONTE_CARLO_VERSION,
-    storage::csv_writer::{CsvHeaderPolicy, append_csv_row, initialize_csv},
-};
+use crate::crowd_entry::monte_carlo::MONTE_CARLO_VERSION;
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, initialize_csv};
 
 pub const FAILURE_ANALYSIS_VERSION: &str = "crowd_entry_failure_analysis.v1";
 const ANALYSIS_SAMPLE_HEADER: &str = "schema_version,settlement_id,signal_ts_ms,target_ts_ms,timely,simulation_version,raw_p_up,final_p_up,event_up,features_json";
@@ -343,7 +341,7 @@ fn load_samples(path: &Path) -> anyhow::Result<Vec<ProbabilityAnalysisSampleV1>>
     let Some(header) = lines.next().transpose()? else {
         return Ok(Vec::new());
     };
-    let headers = crate::storage::csv::parse_line(&header);
+    let headers = trading_infra::storage::csv::parse_line(&header);
     let index = |name: &str| {
         headers
             .iter()
@@ -362,7 +360,7 @@ fn load_samples(path: &Path) -> anyhow::Result<Vec<ProbabilityAnalysisSampleV1>>
     let mut samples = Vec::new();
     let mut seen = HashSet::new();
     for line in lines {
-        let fields = crate::storage::csv::parse_line(&line?);
+        let fields = trading_infra::storage::csv::parse_line(&line?);
         let field = |position: usize| {
             fields
                 .get(position)

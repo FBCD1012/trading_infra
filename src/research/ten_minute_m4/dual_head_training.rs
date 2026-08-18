@@ -203,23 +203,23 @@ pub fn persist_m4_dual_head_training_outputs(
             output_dir.join(name).display()
         );
     }
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M4_DUAL_HEAD_EXACT_DATASET_FILE),
         &datasets.exact_only,
     )?;
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M4_DUAL_HEAD_BLENDED_DATASET_FILE),
         &datasets.blended,
     )?;
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M4_DUAL_HEAD_EXACT_MODEL_FILE),
         &comparison.exact_training.development_model,
     )?;
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M4_DUAL_HEAD_BLENDED_MODEL_FILE),
         &comparison.blended_training.development_model,
     )?;
-    crate::storage::atomic_json::write_pretty_durable(
+    trading_infra::storage::atomic_json::write_pretty_durable(
         &output_dir.join(M4_DUAL_HEAD_TRAINING_COMPARISON_FILE),
         comparison,
     )

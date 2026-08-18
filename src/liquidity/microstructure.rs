@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fs::OpenOptions, io::Write, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::storage::csv_writer::{CsvHeaderPolicy, append_csv_rows};
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_rows};
 
 use super::domain::types::{FlowWindowSummary, MultiWindowFlowProfile, MultiWindowFlowState};
 
@@ -461,7 +461,7 @@ fn append_depth_delta_tape_csv_inner(
     if rows.is_empty() {
         return Ok(());
     }
-    crate::storage::with_managed_path_lock(path, || {
+    trading_infra::storage::managed_csv::with_path_lock(path, || {
         append_depth_delta_tape_csv_unlocked(path, rows)
     })
 }
@@ -1126,7 +1126,7 @@ mod managed_path_lock_tests {
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let (append_done_tx, append_done_rx) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
-            crate::storage::with_managed_path_lock(&holder_path, || {
+            trading_infra::storage::managed_csv::with_path_lock(&holder_path, || {
                 locked_tx.send(()).expect("signal held path lock");
                 release_rx.recv().expect("release held path lock");
                 Ok(())

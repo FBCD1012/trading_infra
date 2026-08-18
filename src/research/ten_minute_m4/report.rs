@@ -241,10 +241,13 @@ pub fn persist_m4_evaluation(output_dir: &Path, output: &M4EvaluationOutput) -> 
             path.display()
         );
     }
-    crate::storage::atomic_json::write_pretty_durable(&report_path, &output.report)?;
-    crate::storage::atomic_json::write_pretty_durable(&reliability_path, &output.reliability_bins)?;
+    trading_infra::storage::atomic_json::write_pretty_durable(&report_path, &output.report)?;
+    trading_infra::storage::atomic_json::write_pretty_durable(
+        &reliability_path,
+        &output.reliability_bins,
+    )?;
     if let Some(candidate) = &output.candidate {
-        crate::storage::atomic_json::write_pretty_durable(&candidate_path, candidate)?;
+        trading_infra::storage::atomic_json::write_pretty_durable(&candidate_path, candidate)?;
     }
     Ok(())
 }
@@ -278,7 +281,7 @@ pub fn persist_m4_preflight_rejection(
         actionable: false,
     };
     report.report_sha256 = preflight_hash(&report)?;
-    crate::storage::atomic_json::write_pretty_durable(&report_path, &report)?;
+    trading_infra::storage::atomic_json::write_pretty_durable(&report_path, &report)?;
     Ok(report)
 }
 

@@ -104,7 +104,7 @@ pub(super) fn append_future_event(path: &Path, event: &Lead5mFutureEventV1) -> a
         "{}",
         fields
             .iter()
-            .map(|field| crate::storage::csv::escape_field(field))
+            .map(|field| trading_infra::storage::csv::escape_field(field))
             .collect::<Vec<_>>()
             .join(",")
     )?;
@@ -133,7 +133,7 @@ pub(super) fn load_future_events(
         if line.trim().is_empty() {
             continue;
         }
-        let fields = crate::storage::csv::parse_line(&line);
+        let fields = trading_infra::storage::csv::parse_line(&line);
         let (event, recorded_hash) = parse_future_event_fields(&fields)?;
         let calculated_hash = future_event_hash(&event)?;
         ensure!(

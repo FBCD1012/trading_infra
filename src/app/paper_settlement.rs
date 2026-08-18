@@ -4,7 +4,6 @@ use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    csv_writer::{CsvHeaderPolicy, append_csv_row},
     display::{cn_direction, format_local_time, format_local_time_ms},
     paper::{
         PendingAlphaPaperSettlement, alpha_paper_excursion, alpha_paper_outcome,
@@ -24,6 +23,7 @@ use crate::{
         SettlementId, SettlementTaskDraft, StoredSettlementResult, StoredSettlementTask,
     },
 };
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 pub(super) const ADAPTER_VERSION: &str = "alpha_paper_adapter.v1";
 pub(super) const PAYLOAD_VERSION: &str = "alpha_paper_payload.v1";

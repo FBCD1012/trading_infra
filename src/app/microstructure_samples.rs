@@ -6,11 +6,7 @@ use chrono::{TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-use super::{
-    csv_writer::{CsvHeaderPolicy, append_csv_row},
-    logging::env_flag_enabled,
-    polymarket_context::ResearchSampleRef,
-};
+use super::{logging::env_flag_enabled, polymarket_context::ResearchSampleRef};
 #[cfg(test)]
 use crate::config::{SettlementLane, SettlementLaneMode};
 use crate::{
@@ -22,6 +18,7 @@ use crate::{
     },
     research::three_state::{ThreeStateInput, classify_three_state},
 };
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 #[path = "microstructure_samples/csv.rs"]
 mod csv;
