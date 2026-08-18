@@ -143,9 +143,24 @@ fn ten_minute_command_family_is_not_owned_by_the_top_level_dispatcher() {
     assert!(!dispatcher.contains("fn dispatch_ten_minute_m2"));
     assert!(!dispatcher.contains("fn dispatch_ten_minute_m4"));
     assert!(!dispatcher.contains("fn dispatch_ten_minute_path_risk"));
-    assert!(ten_minute.contains("pub(super) fn dispatch_m2"));
-    assert!(ten_minute.contains("pub(super) fn dispatch_m4"));
-    assert!(ten_minute.contains("pub(super) fn dispatch_path_risk"));
+    for (module, dispatcher_fn) in [
+        ("m2", "pub(in crate::dispatch) fn dispatch_m2"),
+        ("m4", "pub(in crate::dispatch) fn dispatch_m4"),
+        ("path_risk", "pub(in crate::dispatch) fn dispatch_path_risk"),
+    ] {
+        let source =
+            fs::read_to_string(root.join(format!("src/main/dispatch/ten_minute/{module}.rs")))
+                .unwrap_or_else(|error| panic!("ten-minute {module} dispatcher: {error}"));
+        assert!(ten_minute.contains(&format!("mod {module};")), "{module}");
+        assert!(
+            ten_minute.contains(&format!("pub(super) use {module}::*;")),
+            "{module} compatibility route"
+        );
+        assert!(source.contains(dispatcher_fn), "{dispatcher_fn}");
+        assert!(!ten_minute.contains(dispatcher_fn));
+        assert!(source.lines().count() < 800, "{module}");
+    }
+    assert!(ten_minute.lines().count() < 800);
     assert!(
         dispatcher.lines().count() < 3_000,
         "top-level dispatcher must stay below 3,000 lines after ownership extraction"
