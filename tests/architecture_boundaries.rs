@@ -469,6 +469,49 @@ fn crowd_entry_settlement_delegates_resolution_and_task_construction() {
 }
 
 #[test]
+fn crowd_entry_settlement_delegates_adapter_runtimes_and_delivery() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let settlement = fs::read_to_string(root.join("src/crowd_entry/settlement.rs"))
+        .expect("Crowd Entry settlement source");
+    let legacy = fs::read_to_string(root.join("src/crowd_entry/settlement/legacy_runtime.rs"))
+        .expect("Crowd Entry legacy settlement runtime");
+    let monte_carlo =
+        fs::read_to_string(root.join("src/crowd_entry/settlement/monte_carlo_runtime.rs"))
+            .expect("Crowd Entry Monte Carlo settlement runtime");
+    let contract = fs::read_to_string(root.join("src/crowd_entry/settlement/contract_runtime.rs"))
+        .expect("Crowd Entry contract settlement runtime");
+
+    for module in ["legacy_runtime", "monte_carlo_runtime", "contract_runtime"] {
+        assert!(settlement.contains(&format!("mod {module};")), "{module}");
+        assert!(
+            settlement.contains(&format!("pub use {module}::*;")),
+            "{module} public compatibility surface"
+        );
+    }
+    for (owner, helper) in [
+        (&legacy, "struct CrowdEntrySettlementRuntime"),
+        (&monte_carlo, "struct CrowdEntryMonteCarloSettlementRuntime"),
+        (&monte_carlo, "struct CrowdEntryJointPathSettlementAdapter"),
+        (&contract, "struct CrowdEntryContractSettlementRuntime"),
+        (&contract, "fn load_settlement_ids("),
+    ] {
+        assert!(owner.contains(helper), "{helper}");
+        assert!(
+            !settlement.contains(helper),
+            "{helper} remains in settlement.rs"
+        );
+    }
+    let production_owner = settlement
+        .split("#[cfg(test)]\nmod tests")
+        .next()
+        .expect("Crowd Entry settlement production owner");
+    assert!(production_owner.lines().count() < 800);
+    assert!(legacy.lines().count() < 800);
+    assert!(monte_carlo.lines().count() < 800);
+    assert!(contract.lines().count() < 800);
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
