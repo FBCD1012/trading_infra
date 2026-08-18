@@ -72,11 +72,11 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 118,018 production lines versus 120,894 at the recovery
-  tag, a reduction of 2,876 lines. It reports 148,783 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 3,012 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 118,054 production lines versus 120,894 at the recovery
+  tag, a reduction of 2,840 lines. It reports 148,819 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 2,976 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
-- Files above the default 800-line production threshold decreased from 43 to 39. This remains far
+- Files above the default 800-line production threshold decreased from 43 to 38. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
 
 The approximately 90,350-line release target remains unmet. Final approval must rerun this exact
@@ -220,6 +220,12 @@ secondary progress signal.
     data structures, module wiring, and compatibility exports at roughly 315 lines. The oversized
     production-file count fell from 40 to 39; Kernel registration, retries, acknowledgement,
     restart idempotency, CSV headers, field order, and result schemas remain unchanged.
+48. Split the 2,286-line M3 v3/v3.1 calibration owner into a 782-line public fit/calibration module,
+    a 460-line numerical fitting kernel, a 186-line Future OOS lifecycle, and a 460-line Future OOS
+    report/persistence module. The protocol/type owner is now 434 lines and the oversized-file count
+    fell from 39 to 38. The v3/v3.1 calibration integration suites and full workspace regression
+    passed; probability clipping, nested folds, optimization order, artifact hashes, OOS gates,
+    bootstrap intervals, state files, and public function paths remain unchanged.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
