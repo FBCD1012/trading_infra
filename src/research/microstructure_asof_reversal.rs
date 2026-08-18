@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use trading_core::bootstrap::iid_mean_ci_xorshift_star;
 
 use super::microstructure_edge::{MarkoutSchema, MicrostructureMarkoutRecord, TradeSide};
 
@@ -421,29 +422,6 @@ fn block_bootstrap_ci(points: &[(i64, f64)]) -> (f64, f64) {
         .into_values()
         .map(|values| values.iter().sum::<f64>() / values.len() as f64)
         .collect::<Vec<_>>();
-    if block_means.is_empty() {
-        return (0.0, 0.0);
-    }
-    if block_means.len() == 1 {
-        return (block_means[0], block_means[0]);
-    }
-    let mut state = 0x9E37_79B9_7F4A_7C15_u64 ^ block_means.len() as u64;
-    let mut estimates = Vec::with_capacity(BOOTSTRAP_ITERATIONS);
-    for _ in 0..BOOTSTRAP_ITERATIONS {
-        let mut sum = 0.0;
-        for _ in 0..block_means.len() {
-            state ^= state >> 12;
-            state ^= state << 25;
-            state ^= state >> 27;
-            let random = state.wrapping_mul(2_685_821_657_736_338_717);
-            sum += block_means[((random >> 32) as usize) % block_means.len()];
-        }
-        estimates.push(sum / block_means.len() as f64);
-    }
-    estimates.sort_by(f64::total_cmp);
-    let lower = ((BOOTSTRAP_ITERATIONS as f64) * 0.025).floor() as usize;
-    let upper = (((BOOTSTRAP_ITERATIONS as f64) * 0.975).ceil() as usize)
-        .saturating_sub(1)
-        .min(estimates.len() - 1);
-    (estimates[lower], estimates[upper])
+    let (lower, upper) = iid_mean_ci_xorshift_star(&block_means, BOOTSTRAP_ITERATIONS);
+    (lower.unwrap_or(0.0), upper.unwrap_or(0.0))
 }

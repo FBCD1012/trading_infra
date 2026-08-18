@@ -7,6 +7,7 @@ use std::{
 use anyhow::{Context, ensure};
 use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
+use trading_core::bootstrap::contiguous_block_mean_ci_xorshift;
 
 use crate::research::{oos_kernel::serialized_sha256_prefixed, oos_lifecycle::OosRuntimeLayout};
 use trading_infra::process_lock::ExclusiveSentinelLock;
@@ -862,38 +863,12 @@ fn bootstrap_brier_improvement_ci(
         .iter()
         .map(|event| 0.25 - (event.up_probability - f64::from(event.actual_up)).powi(2))
         .collect::<Vec<_>>();
-    let blocks = improvements.chunks(block_events).collect::<Vec<_>>();
-    let mut state = seed;
-    let mut means = Vec::with_capacity(samples);
-    for _ in 0..samples {
-        let mut sum = 0.0;
-        let mut count = 0;
-        while count < improvements.len() {
-            let block = blocks[next_index(&mut state, blocks.len())];
-            for value in block {
-                if count == improvements.len() {
-                    break;
-                }
-                sum += value;
-                count += 1;
-            }
-        }
-        means.push(sum / count as f64);
-    }
-    means.sort_by(f64::total_cmp);
-    Ok((quantile(&means, 0.025), quantile(&means, 0.975)))
-}
-
-fn next_index(state: &mut u64, upper: usize) -> usize {
-    *state ^= *state << 13;
-    *state ^= *state >> 7;
-    *state ^= *state << 17;
-    (*state as usize) % upper
-}
-
-fn quantile(values: &[f64], probability: f64) -> f64 {
-    let index = ((values.len() - 1) as f64 * probability).round() as usize;
-    values[index]
+    Ok(contiguous_block_mean_ci_xorshift(
+        &improvements,
+        samples,
+        block_events,
+        seed,
+    ))
 }
 
 fn validate_identity(identity: &M2FutureIdentity) -> anyhow::Result<()> {

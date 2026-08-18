@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, ensure};
 use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
+use trading_core::bootstrap::contiguous_block_mean_ci_lcg_interpolated;
 
 use super::model::feature_values;
 use super::{
@@ -642,27 +643,13 @@ fn bootstrap_brier_improvement_ci(
         .iter()
         .map(|(_, probability, actual)| 0.25 - (probability - f64::from(*actual)).powi(2))
         .collect::<Vec<_>>();
-    let blocks = improvements.chunks(block_events).collect::<Vec<_>>();
-    ensure!(!blocks.is_empty(), "M2 bootstrap has no blocks");
-    let mut rng_state = seed;
-    let mut means = Vec::with_capacity(samples);
-    for _ in 0..samples {
-        let mut sum = 0.0;
-        let mut count = 0;
-        while count < improvements.len() {
-            let block = blocks[next_index(&mut rng_state, blocks.len())];
-            for value in block {
-                if count == improvements.len() {
-                    break;
-                }
-                sum += value;
-                count += 1;
-            }
-        }
-        means.push(sum / count as f64);
-    }
-    means.sort_by(f64::total_cmp);
-    Ok((quantile(&means, 0.025), quantile(&means, 0.975)))
+    ensure!(!improvements.is_empty(), "M2 bootstrap has no blocks");
+    Ok(contiguous_block_mean_ci_lcg_interpolated(
+        &improvements,
+        samples,
+        block_events,
+        seed,
+    ))
 }
 
 fn coverage(rows: &[M2DatasetRow]) -> M2Coverage {
@@ -734,26 +721,4 @@ fn sigmoid(value: f64) -> f64 {
         let exp = value.exp();
         exp / (1.0 + exp)
     }
-}
-
-fn quantile(values: &[f64], probability: f64) -> f64 {
-    if values.len() == 1 {
-        return values[0];
-    }
-    let position = probability * (values.len() - 1) as f64;
-    let lower = position.floor() as usize;
-    let upper = position.ceil() as usize;
-    if lower == upper {
-        values[lower]
-    } else {
-        let weight = position - lower as f64;
-        values[lower] * (1.0 - weight) + values[upper] * weight
-    }
-}
-
-fn next_index(state: &mut u64, upper: usize) -> usize {
-    *state = state
-        .wrapping_mul(6_364_136_223_846_793_005)
-        .wrapping_add(1_442_695_040_888_963_407);
-    ((*state >> 32) as usize) % upper
 }

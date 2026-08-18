@@ -8,6 +8,7 @@ use std::{
 use anyhow::Context;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use trading_core::bootstrap::iid_mean_ci_xorshift_star;
 use trading_infra::process_lock::ExpiringSentinelLock;
 
 use crate::config::{
@@ -243,8 +244,10 @@ impl FreezeAggregate {
             .filter(|block| block.samples > 0)
             .map(|block| block.edge_sum_r / block.samples as f64)
             .collect::<Vec<_>>();
-        let (condition_lower, condition_upper) = bootstrap_mean_ci(&condition_block_means);
-        let (edge_lower, edge_upper) = bootstrap_mean_ci(&edge_block_means);
+        let (condition_lower, condition_upper) =
+            iid_mean_ci_xorshift_star(&condition_block_means, BOOTSTRAP_ITERATIONS);
+        let (edge_lower, edge_upper) =
+            iid_mean_ci_xorshift_star(&edge_block_means, BOOTSTRAP_ITERATIONS);
         self.condition_ev_ci_lower_r = condition_lower;
         self.condition_ev_ci_upper_r = condition_upper;
         self.edge_ci_lower_r = edge_lower;
@@ -781,33 +784,4 @@ fn parse_time_ms(value: &str) -> anyhow::Result<i64> {
 
 fn weighted_mean(sum: f64, count: usize) -> f64 {
     if count == 0 { 0.0 } else { sum / count as f64 }
-}
-
-fn bootstrap_mean_ci(values: &[f64]) -> (Option<f64>, Option<f64>) {
-    if values.is_empty() {
-        return (None, None);
-    }
-    if values.len() == 1 {
-        return (Some(values[0]), Some(values[0]));
-    }
-
-    let mut state = 0x9E37_79B9_7F4A_7C15_u64 ^ values.len() as u64;
-    let mut estimates = Vec::with_capacity(BOOTSTRAP_ITERATIONS);
-    for _ in 0..BOOTSTRAP_ITERATIONS {
-        let mut sum = 0.0;
-        for _ in 0..values.len() {
-            state ^= state >> 12;
-            state ^= state << 25;
-            state ^= state >> 27;
-            let random = state.wrapping_mul(2_685_821_657_736_338_717);
-            sum += values[((random >> 32) as usize) % values.len()];
-        }
-        estimates.push(sum / values.len() as f64);
-    }
-    estimates.sort_by(f64::total_cmp);
-    let lower_index = ((BOOTSTRAP_ITERATIONS as f64) * 0.025).floor() as usize;
-    let upper_index = (((BOOTSTRAP_ITERATIONS as f64) * 0.975).ceil() as usize)
-        .saturating_sub(1)
-        .min(estimates.len() - 1);
-    (Some(estimates[lower_index]), Some(estimates[upper_index]))
 }

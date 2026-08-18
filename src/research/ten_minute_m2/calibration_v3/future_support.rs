@@ -1,4 +1,5 @@
 use super::*;
+use trading_core::bootstrap::contiguous_block_mean_ci_xorshift;
 use trading_infra::storage::managed_csv::{AppendDurability, append_preformatted_rows};
 
 pub(super) fn load_m3_v3_calibration_artifact(
@@ -317,26 +318,12 @@ fn paired_improvement_interval(
             }
         })
         .collect::<Vec<_>>();
-    let blocks = improvements.chunks(block_events).collect::<Vec<_>>();
-    let mut state = seed;
-    let mut means = Vec::with_capacity(samples);
-    for _ in 0..samples {
-        let mut sum = 0.0;
-        let mut count = 0;
-        while count < improvements.len() {
-            let block = blocks[m3_v3_next_index(&mut state, blocks.len())];
-            for value in block {
-                if count == improvements.len() {
-                    break;
-                }
-                sum += value;
-                count += 1;
-            }
-        }
-        means.push(sum / count as f64);
-    }
-    means.sort_by(f64::total_cmp);
-    Ok((m3_v3_quantile(&means, 0.025), m3_v3_quantile(&means, 0.975)))
+    Ok(contiguous_block_mean_ci_xorshift(
+        &improvements,
+        samples,
+        block_events,
+        seed,
+    ))
 }
 
 fn max_slice_brier_regression<'a>(
@@ -372,18 +359,6 @@ fn binary_log_loss(probability: f64, actual_up: bool) -> f64 {
     } else {
         -(1.0 - probability).ln()
     }
-}
-
-fn m3_v3_next_index(state: &mut u64, upper: usize) -> usize {
-    *state ^= *state << 13;
-    *state ^= *state >> 7;
-    *state ^= *state << 17;
-    (*state as usize) % upper
-}
-
-fn m3_v3_quantile(values: &[f64], probability: f64) -> f64 {
-    let index = ((values.len() - 1) as f64 * probability).round() as usize;
-    values[index]
 }
 
 pub(super) fn append_future_events(

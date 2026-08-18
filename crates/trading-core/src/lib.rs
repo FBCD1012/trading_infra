@@ -1,3 +1,4 @@
+pub mod bootstrap;
 mod direction;
 pub mod event_contract;
 pub mod oos_kernel;

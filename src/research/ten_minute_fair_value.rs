@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use trading_core::bootstrap::iid_mean_ci_xorshift;
 
 use crate::{
     alpha::{
@@ -434,26 +435,9 @@ fn mean_slice(values: &[f64]) -> f64 {
 fn bootstrap_event_mean_ci(
     values: &[f64],
     iterations: usize,
-    mut state: u64,
+    state: u64,
 ) -> (Option<f64>, Option<f64>) {
-    if values.is_empty() || iterations == 0 {
-        return (None, None);
-    }
-    let mut means = Vec::with_capacity(iterations);
-    for _ in 0..iterations {
-        let mut total = 0.0;
-        for _ in 0..values.len() {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            total += values[state as usize % values.len()];
-        }
-        means.push(total / values.len() as f64);
-    }
-    means.sort_by(f64::total_cmp);
-    let low = means[((means.len() - 1) as f64 * 0.025).round() as usize];
-    let high = means[((means.len() - 1) as f64 * 0.975).round() as usize];
-    (Some(low), Some(high))
+    iid_mean_ci_xorshift(values, iterations, state)
 }
 
 fn observation_sample_minute(observation: &CandidateObservation) -> Option<u32> {

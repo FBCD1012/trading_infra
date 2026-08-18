@@ -1055,6 +1055,40 @@ fn research_process_locks_are_owned_by_infra() {
 }
 
 #[test]
+fn shared_bootstrap_owns_compatibility_rng_and_resampling_loops() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = fs::read_to_string(root.join("crates/trading-core/src/bootstrap.rs"))
+        .expect("bootstrap owner");
+    for symbol in [
+        "iid_mean_ci_xorshift",
+        "contiguous_block_mean_ci_xorshift",
+        "contiguous_block_mean_ci_lcg_interpolated",
+        "iid_mean_ci_xorshift_star",
+    ] {
+        assert!(owner.contains(&format!("fn {symbol}")), "{symbol}");
+    }
+    for relative in [
+        "src/research/microstructure_asof_reversal.rs",
+        "src/research/microstructure_edge.rs",
+        "src/research/microstructure_freeze.rs",
+        "src/research/ten_minute_fair_value.rs",
+        "src/research/ten_minute_m0_validation.rs",
+        "src/research/ten_minute_m2/calibration_v3/future_support.rs",
+        "src/research/ten_minute_m2/future_oos.rs",
+        "src/research/ten_minute_m2/training.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("bootstrap caller");
+        assert!(source.contains("trading_core::bootstrap"), "{relative}");
+        assert!(!source.contains("state ^= state << 13"), "{relative}");
+        assert!(!source.contains("state ^= state >> 12"), "{relative}");
+        assert!(
+            !source.contains("wrapping_mul(6_364_136_223_846_793_005)"),
+            "{relative}"
+        );
+    }
+}
+
+#[test]
 fn retired_staircase_transition_exploration_has_an_auditable_recovery_record() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     assert!(!root.join("src/research/staircase_transition.rs").exists());

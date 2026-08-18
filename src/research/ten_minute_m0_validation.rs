@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use trading_core::bootstrap::iid_mean_ci_xorshift;
 
 use super::{
     ten_minute_fair_value::{GamTrainingConfig, fit_weighted_logistic},
@@ -702,27 +703,6 @@ fn binary_log_loss(probability: f64, actual: f64) -> f64 {
     -(actual * probability.ln() + (1.0 - actual) * (1.0 - probability).ln())
 }
 
-fn bootstrap_mean_ci(
-    values: &[f64],
-    iterations: usize,
-    mut state: u64,
-) -> (Option<f64>, Option<f64>) {
-    if values.is_empty() || iterations == 0 {
-        return (None, None);
-    }
-    let mut means = Vec::with_capacity(iterations);
-    for _ in 0..iterations {
-        let mut total = 0.0;
-        for _ in 0..values.len() {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            total += values[state as usize % values.len()];
-        }
-        means.push(total / values.len() as f64);
-    }
-    means.sort_by(f64::total_cmp);
-    let low = means[((means.len() - 1) as f64 * 0.025).round() as usize];
-    let high = means[((means.len() - 1) as f64 * 0.975).round() as usize];
-    (Some(low), Some(high))
+fn bootstrap_mean_ci(values: &[f64], iterations: usize, state: u64) -> (Option<f64>, Option<f64>) {
+    iid_mean_ci_xorshift(values, iterations, state)
 }
