@@ -6,6 +6,10 @@ pub fn escape_field(value: &str) -> String {
     }
 }
 
+pub fn quote_field(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+
 pub fn parse_line(line: &str) -> Vec<String> {
     let mut fields = Vec::new();
     let mut current = String::new();
@@ -45,5 +49,11 @@ mod tests {
             super::parse_line("alpha,\"a,b \"\"quote\"\"\",tail"),
             vec!["alpha", "a,b \"quote\"", "tail"]
         );
+    }
+
+    #[test]
+    fn quote_field_always_quotes_for_fixed_wire_formats() {
+        assert_eq!(super::quote_field("plain"), "\"plain\"");
+        assert_eq!(super::quote_field("a\"b"), "\"a\"\"b\"");
     }
 }

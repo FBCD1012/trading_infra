@@ -1,5 +1,64 @@
 use super::*;
 
+pub(super) struct InitialPathRiskRuntime<'a> {
+    pub frozen_artifact_file: &'a str,
+    pub artifact_bytes: &'a [u8],
+    pub identity: &'a PathRiskRuntimeIdentity,
+    pub state: &'a PathRiskRuntimeState,
+    pub report: &'a PathRiskOosReport,
+}
+
+pub(super) fn persist_initial_runtime(
+    output_dir: &Path,
+    initial: InitialPathRiskRuntime<'_>,
+) -> anyhow::Result<()> {
+    let frozen_artifact_path = output_dir.join(initial.frozen_artifact_file);
+    ensure_new_output(&frozen_artifact_path)?;
+    atomic_file::write_bytes(
+        &frozen_artifact_path,
+        initial.artifact_bytes,
+        WritePolicy::RejectExisting,
+        Durability::FileSync,
+    )?;
+
+    let identity_path = output_dir.join(PATH_RISK_IDENTITY_FILE);
+    ensure_new_output(&identity_path)?;
+    atomic_json::write_pretty(&identity_path, initial.identity)?;
+
+    for (file_name, header) in [
+        (PATH_RISK_PREDICTIONS_FILE, PREDICTION_HEADER),
+        (PATH_RISK_SETTLEMENTS_FILE, SETTLEMENT_HEADER),
+        (
+            PATH_RISK_COVERAGE_SETTLEMENTS_FILE,
+            COVERAGE_SETTLEMENT_HEADER,
+        ),
+    ] {
+        let path = output_dir.join(file_name);
+        ensure!(
+            !path.exists(),
+            "PathRisk runtime CSV already exists: {}",
+            path.display()
+        );
+        managed_csv::initialize_new(&path, header)?;
+    }
+
+    let state_path = output_dir.join(PATH_RISK_RUNTIME_STATE_FILE);
+    let report_path = output_dir.join(PATH_RISK_OOS_REPORT_FILE);
+    ensure_new_output(&state_path)?;
+    ensure_new_output(&report_path)?;
+    atomic_json::write_pretty(&state_path, initial.state)?;
+    atomic_json::write_pretty(&report_path, initial.report)
+}
+
+fn ensure_new_output(path: &Path) -> anyhow::Result<()> {
+    ensure!(
+        !path.exists(),
+        "PathRisk output already exists: {}",
+        path.display()
+    );
+    Ok(())
+}
+
 pub fn load_path_risk_runtime_identity(
     output_dir: &Path,
 ) -> anyhow::Result<PathRiskRuntimeIdentity> {
@@ -58,15 +117,15 @@ pub(super) fn append_prediction_rows(
             writeln!(
                 file,
                 "{},{},{},{},{},{},{},{:.8},{},false",
-                csv_quote(&event.window_id),
+                quote_field(&event.window_id),
                 phase_label(*phase),
                 prediction.scheduled_observation_ms,
                 prediction.predicted_at_ms,
                 prediction.snapshot_time_ms,
                 prediction.snapshot_age_ms,
-                csv_quote(&prediction.observation_id),
+                quote_field(&prediction.observation_id),
                 prediction.observation_price,
-                csv_quote(&serde_json::to_string(&prediction.distribution)?),
+                quote_field(&serde_json::to_string(&prediction.distribution)?),
             )?;
         }
     }
@@ -97,7 +156,7 @@ pub(super) fn append_settlement_rows(
             writeln!(
                 file,
                 "{},{},{},{:.8},{:.8},{},{},{},{},false",
-                csv_quote(&event.window_id),
+                quote_field(&event.window_id),
                 phase_label(*phase),
                 settlement.settled_at_ms,
                 settlement.max_up_bps,
@@ -105,7 +164,7 @@ pub(super) fn append_settlement_rows(
                 settlement.max_up_offset_ms,
                 settlement.max_down_offset_ms,
                 settlement.first_material_side,
-                csv_quote(&coverage.to_string()),
+                quote_field(&coverage.to_string()),
             )?;
         }
     }
@@ -118,7 +177,8 @@ pub(super) fn append_coverage_settlement_rows(
     events: &[PathRiskRuntimeEvent],
 ) -> anyhow::Result<()> {
     let path = output_dir.join(PATH_RISK_COVERAGE_SETTLEMENTS_FILE);
-    ensure_csv(&path, COVERAGE_SETTLEMENT_HEADER)?;
+    managed_csv::ensure_exact_header(&path, COVERAGE_SETTLEMENT_HEADER)
+        .context("PathRisk runtime CSV header mismatch")?;
     let existing = existing_coverage_keys(&path)?;
     let mut file = OpenOptions::new().append(true).open(&path)?;
     for event in events {
@@ -148,15 +208,15 @@ pub(super) fn append_coverage_settlement_rows(
                 (true, true) => "both",
             };
             let fields = vec![
-                csv_quote(COVERAGE_SETTLEMENT_SCHEMA_VERSION),
-                csv_quote(&event.window_id),
+                quote_field(COVERAGE_SETTLEMENT_SCHEMA_VERSION),
+                quote_field(&event.window_id),
                 phase_label(*phase).to_string(),
-                csv_quote(&prediction.distribution.model_version),
+                quote_field(&prediction.distribution.model_version),
                 prediction.scheduled_observation_ms.to_string(),
                 prediction.predicted_at_ms.to_string(),
                 prediction.snapshot_time_ms.to_string(),
                 prediction.snapshot_age_ms.to_string(),
-                csv_quote(&prediction.observation_id),
+                quote_field(&prediction.observation_id),
                 format!("{:.8}", prediction.observation_price),
                 settlement.settled_at_ms.to_string(),
                 format!("{:.8}", upper.p50),
@@ -169,7 +229,7 @@ pub(super) fn append_coverage_settlement_rows(
                 format!("{:.8}", settlement.max_down_bps),
                 settlement.max_up_offset_ms.to_string(),
                 settlement.max_down_offset_ms.to_string(),
-                csv_quote(&settlement.first_material_side),
+                quote_field(&settlement.first_material_side),
                 coverage_status.to_string(),
                 breach_sides.to_string(),
                 coverage_bucket(settlement.max_up_bps, upper.p50, upper.p80, upper.p95).into(),
@@ -234,38 +294,6 @@ fn existing_keys(path: &Path) -> anyhow::Result<BTreeSet<String>> {
     Ok(keys)
 }
 
-pub(super) fn initialize_csv(path: &Path, header: &str) -> anyhow::Result<()> {
-    ensure!(
-        !path.exists(),
-        "PathRisk runtime CSV already exists: {}",
-        path.display()
-    );
-    let mut file = OpenOptions::new().create_new(true).write(true).open(path)?;
-    writeln!(file, "{header}")?;
-    file.sync_all()?;
-    Ok(())
-}
-
-fn ensure_csv(path: &Path, header: &str) -> anyhow::Result<()> {
-    match OpenOptions::new().create_new(true).write(true).open(path) {
-        Ok(mut file) => {
-            writeln!(file, "{header}")?;
-            file.sync_all()?;
-            Ok(())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let existing = BufReader::new(fs::File::open(path)?)
-                .lines()
-                .next()
-                .transpose()?
-                .unwrap_or_default();
-            ensure!(existing == header, "PathRisk runtime CSV header mismatch");
-            Ok(())
-        }
-        Err(error) => Err(error.into()),
-    }
-}
-
 fn phase_label(phase: PathRiskPhase) -> &'static str {
     match phase {
         PathRiskPhase::Seconds120 => "120",
@@ -282,51 +310,6 @@ pub(super) fn identity_hash(identity: &PathRiskRuntimeIdentity) -> anyhow::Resul
 fn load_json<T: for<'de> Deserialize<'de>>(path: &Path) -> anyhow::Result<T> {
     let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
     serde_json::from_slice(&bytes).with_context(|| format!("invalid JSON {}", path.display()))
-}
-
-pub(super) fn write_json_atomic<T: Serialize>(
-    path: &Path,
-    value: &T,
-    replace: bool,
-) -> anyhow::Result<()> {
-    if !replace {
-        ensure!(
-            !path.exists(),
-            "PathRisk output already exists: {}",
-            path.display()
-        );
-    }
-    trading_infra::storage::atomic_json::write_pretty(path, value)
-}
-
-pub(super) fn write_bytes_atomic(path: &Path, bytes: &[u8], replace: bool) -> anyhow::Result<()> {
-    if !replace {
-        ensure!(
-            !path.exists(),
-            "PathRisk output already exists: {}",
-            path.display()
-        );
-    }
-    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&temporary, path)?;
-        anyhow::Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
-}
-
-fn csv_quote(value: &str) -> String {
-    format!("\"{}\"", value.replace('"', "\"\""))
 }
 
 #[cfg(test)]

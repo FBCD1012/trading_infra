@@ -57,24 +57,6 @@ pub fn initialize_path_risk_future_oos(
     );
     fs::create_dir_all(output_dir)
         .with_context(|| format!("failed to create {}", output_dir.display()))?;
-    write_bytes_atomic(
-        &output_dir.join(PATH_RISK_FROZEN_ARTIFACT_FILE),
-        &artifact_bytes,
-        false,
-    )?;
-    write_json_atomic(&output_dir.join(PATH_RISK_IDENTITY_FILE), &identity, false)?;
-    initialize_csv(
-        &output_dir.join(PATH_RISK_PREDICTIONS_FILE),
-        PREDICTION_HEADER,
-    )?;
-    initialize_csv(
-        &output_dir.join(PATH_RISK_SETTLEMENTS_FILE),
-        SETTLEMENT_HEADER,
-    )?;
-    initialize_csv(
-        &output_dir.join(PATH_RISK_COVERAGE_SETTLEMENTS_FILE),
-        COVERAGE_SETTLEMENT_HEADER,
-    )?;
     let state = PathRiskRuntimeState {
         schema_version: PATH_RISK_RUNTIME_SCHEMA_VERSION.into(),
         identity_sha256: identity.identity_sha256.clone(),
@@ -83,12 +65,16 @@ pub fn initialize_path_risk_future_oos(
         actionable: false,
     };
     let report = build_path_risk_oos_report(&state);
-    write_json_atomic(
-        &output_dir.join(PATH_RISK_RUNTIME_STATE_FILE),
-        &state,
-        false,
+    persist_initial_runtime(
+        output_dir,
+        InitialPathRiskRuntime {
+            frozen_artifact_file: PATH_RISK_FROZEN_ARTIFACT_FILE,
+            artifact_bytes: &artifact_bytes,
+            identity: &identity,
+            state: &state,
+            report: &report,
+        },
     )?;
-    write_json_atomic(&output_dir.join(PATH_RISK_OOS_REPORT_FILE), &report, false)?;
     Ok(PathRiskFutureUpdateResult {
         state,
         report,
@@ -188,24 +174,6 @@ pub fn initialize_path_risk_structural_future_oos_at(
     );
     fs::create_dir_all(output_dir)
         .with_context(|| format!("failed to create {}", output_dir.display()))?;
-    write_bytes_atomic(
-        &output_dir.join(PATH_RISK_STRUCTURAL_FROZEN_ARTIFACT_FILE),
-        &artifact_bytes,
-        false,
-    )?;
-    write_json_atomic(&output_dir.join(PATH_RISK_IDENTITY_FILE), &identity, false)?;
-    initialize_csv(
-        &output_dir.join(PATH_RISK_PREDICTIONS_FILE),
-        PREDICTION_HEADER,
-    )?;
-    initialize_csv(
-        &output_dir.join(PATH_RISK_SETTLEMENTS_FILE),
-        SETTLEMENT_HEADER,
-    )?;
-    initialize_csv(
-        &output_dir.join(PATH_RISK_COVERAGE_SETTLEMENTS_FILE),
-        COVERAGE_SETTLEMENT_HEADER,
-    )?;
     let state = PathRiskRuntimeState {
         schema_version: PATH_RISK_RUNTIME_SCHEMA_VERSION.into(),
         identity_sha256: identity.identity_sha256.clone(),
@@ -214,12 +182,16 @@ pub fn initialize_path_risk_structural_future_oos_at(
         actionable: false,
     };
     let report = build_path_risk_oos_report(&state);
-    write_json_atomic(
-        &output_dir.join(PATH_RISK_RUNTIME_STATE_FILE),
-        &state,
-        false,
+    persist_initial_runtime(
+        output_dir,
+        InitialPathRiskRuntime {
+            frozen_artifact_file: PATH_RISK_STRUCTURAL_FROZEN_ARTIFACT_FILE,
+            artifact_bytes: &artifact_bytes,
+            identity: &identity,
+            state: &state,
+            report: &report,
+        },
     )?;
-    write_json_atomic(&output_dir.join(PATH_RISK_OOS_REPORT_FILE), &report, false)?;
     Ok(PathRiskFutureUpdateResult {
         state,
         report,
@@ -239,7 +211,10 @@ pub fn update_path_risk_future_oos_at(
     now_ms: i64,
 ) -> anyhow::Result<PathRiskFutureUpdateResult> {
     ensure!(now_ms > 0, "PathRisk runtime update time is invalid");
-    let _lock = RuntimeLock::acquire(&output_dir.join(PATH_RISK_RUNTIME_LOCK_FILE))?;
+    let _lock = RecoverablePidLock::acquire(
+        &output_dir.join(PATH_RISK_RUNTIME_LOCK_FILE),
+        "PathRisk runtime update is already running",
+    )?;
     let identity = load_path_risk_runtime_identity(output_dir)?;
     let inference = load_frozen_inference(output_dir, &identity)?;
     let model = inference.model();
@@ -349,8 +324,8 @@ pub fn update_path_risk_future_oos_at(
     append_settlement_rows(output_dir, &state.events)?;
     append_coverage_settlement_rows(output_dir, &state.events)?;
     let report = build_path_risk_oos_report(&state);
-    write_json_atomic(&output_dir.join(PATH_RISK_RUNTIME_STATE_FILE), &state, true)?;
-    write_json_atomic(&output_dir.join(PATH_RISK_OOS_REPORT_FILE), &report, true)?;
+    atomic_json::write_pretty(&output_dir.join(PATH_RISK_RUNTIME_STATE_FILE), &state)?;
+    atomic_json::write_pretty(&output_dir.join(PATH_RISK_OOS_REPORT_FILE), &report)?;
     Ok(PathRiskFutureUpdateResult {
         state,
         report,

@@ -611,7 +611,7 @@ fn m0_dataset_delegates_artifacts_quality_sources_sqlite_and_admission() {
 }
 
 #[test]
-fn path_risk_future_oos_delegates_lifecycle_runtime_report_persistence_and_locking() {
+fn path_risk_future_oos_uses_shared_persistence_and_locking() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = fs::read_to_string(root.join("src/research/ten_minute_path_risk/future_oos.rs"))
         .expect("Path Risk Future OOS source");
@@ -620,7 +620,6 @@ fn path_risk_future_oos_delegates_lifecycle_runtime_report_persistence_and_locki
         ("runtime_event", "fn advance_path_risk_runtime_event("),
         ("report", "fn build_path_risk_oos_report("),
         ("persistence", "fn append_coverage_settlement_rows("),
-        ("locking", "struct RuntimeLock"),
     ];
 
     for (module, helper) in modules {
@@ -629,20 +628,36 @@ fn path_risk_future_oos_delegates_lifecycle_runtime_report_persistence_and_locki
         )))
         .unwrap_or_else(|error| panic!("Path Risk Future OOS {module} module: {error}"));
         assert!(owner.contains(&format!("mod {module};")), "{module}");
-        if module == "locking" {
-            assert!(owner.contains("use locking::RuntimeLock;"));
-        } else {
-            assert!(
-                owner.contains(&format!("pub use {module}::*;")),
-                "{module} public compatibility surface"
-            );
-        }
+        assert!(
+            owner.contains(&format!("pub use {module}::*;")),
+            "{module} public compatibility surface"
+        );
         assert!(source.contains(helper), "{helper}");
         assert!(
             !owner.contains(helper),
             "{helper} remains in Future OOS owner"
         );
         assert!(source.lines().count() < 800, "{module}");
+    }
+    assert!(!owner.contains("mod locking;"));
+    assert!(
+        !root
+            .join("src/research/ten_minute_path_risk/future_oos/locking.rs")
+            .exists()
+    );
+    assert!(owner.contains("trading_infra::process_lock::RecoverablePidLock"));
+    let persistence = fs::read_to_string(
+        root.join("src/research/ten_minute_path_risk/future_oos/persistence.rs"),
+    )
+    .expect("Path Risk persistence source");
+    for retired in [
+        "fn write_json_atomic",
+        "fn write_bytes_atomic",
+        "fn initialize_csv",
+        "fn ensure_csv",
+        "fn csv_quote",
+    ] {
+        assert!(!persistence.contains(retired), "{retired}");
     }
     assert!(owner.lines().count() < 800);
 }

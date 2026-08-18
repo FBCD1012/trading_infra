@@ -48,6 +48,19 @@ fn structural_candidate_initialization_freezes_only_passed_shape_at_next_window(
     let identity = load_path_risk_runtime_identity(&output).unwrap();
 
     assert_eq!(
+        fs::read(output.join("path_risk_identity_v1.json")).unwrap(),
+        serde_json::to_vec_pretty(&identity).unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(output.join("path_risk_predictions_v1.csv")).unwrap(),
+        "window_id,phase,scheduled_observation_ms,predicted_at_ms,snapshot_time_ms,snapshot_age_ms,observation_id,observation_price,distribution_json,actionable\n"
+    );
+    assert_eq!(
+        fs::read_to_string(output.join("path_risk_settlements_v1.csv")).unwrap(),
+        "window_id,phase,settled_at_ms,max_up_bps,max_down_bps,max_up_offset_ms,max_down_offset_ms,first_material_side,coverage_json,actionable\n"
+    );
+
+    assert_eq!(
         identity.structural_candidate_id.as_deref(),
         Some(candidate.candidate_id.as_str())
     );

@@ -8,6 +8,13 @@ use std::{
 use anyhow::{Context, ensure};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use trading_infra::process_lock::RecoverablePidLock;
+use trading_infra::storage::{
+    atomic_file::{self, Durability, WritePolicy},
+    atomic_json,
+    csv::quote_field,
+    managed_csv,
+};
 
 use crate::research::oos_kernel::sha256_hex;
 
@@ -21,13 +28,11 @@ use super::{
 };
 
 mod lifecycle;
-mod locking;
 mod persistence;
 mod report;
 mod runtime_event;
 
 pub use lifecycle::*;
-use locking::RuntimeLock;
 pub use persistence::*;
 pub use report::*;
 pub use runtime_event::*;
