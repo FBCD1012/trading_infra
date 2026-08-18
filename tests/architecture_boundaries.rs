@@ -39,9 +39,23 @@ fn domain_modules_do_not_depend_on_app_owned_csv_storage() {
         offenders.join(", ")
     );
     assert!(
-        project.join("src/storage/csv_writer.rs").is_file(),
-        "managed CSV writer must be owned by storage"
+        !project.join("src/storage/csv_writer.rs").exists(),
+        "root package must not own managed CSV implementation"
     );
+    let infra = fs::read_to_string(project.join("crates/trading-infra/src/storage/managed_csv.rs"))
+        .expect("infra managed CSV source");
+    for owned in [
+        "pub enum CsvHeaderPolicy",
+        "pub fn append_csv_row(",
+        "pub fn append_csv_rows(",
+        "pub fn prepare_csv_header(",
+        "pub fn initialize_csv(",
+    ] {
+        assert!(infra.contains(owned), "{owned}");
+    }
+    let storage = fs::read_to_string(project.join("src/storage.rs")).expect("root storage source");
+    assert!(storage.contains("trading_infra::storage::managed_csv as csv_writer"));
+    assert!(!storage.contains("mod csv_writer;"));
 }
 
 #[test]

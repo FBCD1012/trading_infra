@@ -16,10 +16,9 @@ use tracing::warn;
 
 pub(crate) mod atomic_json;
 pub(crate) mod csv;
-pub(crate) mod csv_writer;
+pub(crate) use trading_infra::storage::managed_csv as csv_writer;
 
 struct ManagedPathLocks {
-    writer: Mutex<()>,
     rotation: Mutex<()>,
 }
 
@@ -279,12 +278,7 @@ pub(crate) fn with_managed_path_lock<T>(
     path: &Path,
     operation: impl FnOnce() -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
-    let (key, path_locks) = managed_path_locks(path)?;
-    let _guard = path_locks
-        .writer
-        .lock()
-        .map_err(|_| anyhow::anyhow!("managed writer lock is poisoned for {}", key.display()))?;
-    operation()
+    trading_infra::storage::managed_csv::with_path_lock(path, operation)
 }
 
 fn with_managed_rotation_lock<T>(
@@ -311,7 +305,6 @@ fn managed_path_locks(path: &Path) -> anyhow::Result<(PathBuf, Arc<ManagedPathLo
         } else {
             locks.retain(|_, lock| lock.strong_count() > 0);
             let created = Arc::new(ManagedPathLocks {
-                writer: Mutex::new(()),
                 rotation: Mutex::new(()),
             });
             locks.insert(key.clone(), Arc::downgrade(&created));
@@ -540,6 +533,52 @@ mod managed_path_lock_tests {
         schedule.complete(&path, now, interval);
         assert!(!schedule.try_schedule(&path, now + std::time::Duration::from_millis(999)));
         assert!(schedule.try_schedule(&path, now + interval));
+    }
+
+    #[test]
+    fn managed_rotation_keeps_old_and_new_csv_rows_in_separate_files() {
+        let path = std::env::temp_dir().join(format!(
+            "managed-csv-rotation-integrity-{}-{}.csv",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let archive = PathBuf::from(format!("{}.1.gz", path.display()));
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&archive);
+        csv_writer::append_csv_row(
+            &path,
+            "name",
+            &["old-row".to_string()],
+            csv_writer::CsvHeaderPolicy::WriteIfMissing,
+        )
+        .unwrap();
+
+        rotate_compressed_if_needed(
+            &path,
+            StorageRetention {
+                max_file_bytes: 1,
+                max_archives: 2,
+            },
+        )
+        .unwrap();
+        csv_writer::append_csv_row(
+            &path,
+            "name",
+            &["new-row".to_string()],
+            csv_writer::CsvHeaderPolicy::WriteIfMissing,
+        )
+        .unwrap();
+
+        let archived = std::process::Command::new("gzip")
+            .args(["-dc"])
+            .arg(&archive)
+            .output()
+            .unwrap();
+        assert!(archived.status.success());
+        assert_eq!(String::from_utf8_lossy(&archived.stdout), "name\nold-row\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "name\nnew-row\n");
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(archive);
     }
 
     #[tokio::test]
