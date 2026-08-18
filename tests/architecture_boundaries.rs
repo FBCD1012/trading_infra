@@ -324,6 +324,41 @@ fn microstructure_research_commands_are_owned_by_microstructure_dispatch() {
 }
 
 #[test]
+fn crowd_entry_runtime_delegates_path_and_probability_persistence_helpers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let runtime = fs::read_to_string(root.join("src/crowd_entry/runtime.rs"))
+        .expect("Crowd Entry runtime source");
+    let path_support = fs::read_to_string(root.join("src/crowd_entry/runtime/path_support.rs"))
+        .expect("Crowd Entry path support module");
+    let probability_persistence =
+        fs::read_to_string(root.join("src/crowd_entry/runtime/probability_persistence.rs"))
+            .expect("Crowd Entry probability persistence module");
+
+    assert!(runtime.contains("mod path_support;"));
+    assert!(runtime.contains("mod probability_persistence;"));
+    assert!(runtime.contains("use path_support::*;"));
+    assert!(runtime.contains("use probability_persistence::*;"));
+    for helper in [
+        "fn monte_carlo_heartbeat_display",
+        "fn feature_observations",
+        "fn probability_runtime_config",
+    ] {
+        assert!(path_support.contains(helper), "{helper}");
+        assert!(!runtime.contains(helper), "{helper} remains in runtime.rs");
+    }
+    for helper in [
+        "fn calibration_samples",
+        "fn record_acknowledged_probability_settlement",
+        "fn record_probability_runtime_update",
+    ] {
+        assert!(probability_persistence.contains(helper), "{helper}");
+        assert!(!runtime.contains(helper), "{helper} remains in runtime.rs");
+    }
+    assert!(path_support.lines().count() < 800);
+    assert!(probability_persistence.lines().count() < 800);
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
