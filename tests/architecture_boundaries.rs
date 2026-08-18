@@ -359,6 +359,33 @@ fn crowd_entry_runtime_delegates_path_and_probability_persistence_helpers() {
 }
 
 #[test]
+fn crowd_entry_runtime_delegates_snapshot_and_joint_path_processing() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let runtime = fs::read_to_string(root.join("src/crowd_entry/runtime.rs"))
+        .expect("Crowd Entry runtime source");
+    let snapshot = fs::read_to_string(root.join("src/crowd_entry/runtime/snapshot_processing.rs"))
+        .expect("Crowd Entry snapshot processing module");
+    let joint_path =
+        fs::read_to_string(root.join("src/crowd_entry/runtime/joint_path_processing.rs"))
+            .expect("Crowd Entry joint-path processing module");
+
+    assert!(runtime.contains("mod snapshot_processing;"));
+    assert!(runtime.contains("mod joint_path_processing;"));
+    assert!(snapshot.contains("fn process_snapshot("));
+    assert!(joint_path.contains("fn evaluate_joint_path_frame("));
+    assert!(joint_path.contains("fn evaluate_dual_shadow_frame("));
+    for helper in [
+        "fn process_snapshot(",
+        "fn evaluate_joint_path_frame(",
+        "fn evaluate_dual_shadow_frame(",
+    ] {
+        assert!(!runtime.contains(helper), "{helper} remains in runtime.rs");
+    }
+    assert!(snapshot.lines().count() < 800);
+    assert!(joint_path.lines().count() < 800);
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
