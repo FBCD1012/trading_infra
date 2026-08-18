@@ -2001,19 +2001,7 @@ fn write_path_risk_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> a
         "PathRisk output already exists: {}",
         path.display()
     );
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
-    let result = (|| {
-        fs::write(&temporary, serde_json::to_vec_pretty(value)?)?;
-        fs::rename(&temporary, path)?;
-        anyhow::Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
+    trading_infra::storage::atomic_json::write_pretty(path, value)
 }
 
 fn print_m2_live_status(label: &str, appended_rows: usize, state: &ten_minute_m2::M2LiveState) {

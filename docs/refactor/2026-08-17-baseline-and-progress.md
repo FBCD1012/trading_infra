@@ -159,6 +159,9 @@ release commit. The target is not considered met from raw Git deletion counts.
     routed it through the shared durable JSON storage kernel. Pretty formatting, trailing newline,
     parent creation, replacement semantics, and sync durability are now covered by the shared
     storage implementation; joint-path CLI and architecture tests pass.
+32. Replaced the Path Risk dispatch JSON writer with the shared atomic pretty writer while keeping
+    its explicit no-overwrite guard and no-trailing-newline output contract. Path Risk CLI, sweep,
+    structural-sweep, and architecture tests pass.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
