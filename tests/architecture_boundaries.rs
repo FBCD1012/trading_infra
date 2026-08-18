@@ -73,6 +73,35 @@ fn domain_modules_do_not_depend_on_app_owned_csv_storage() {
 }
 
 #[test]
+fn shared_oos_lifecycle_has_one_research_owner_and_infra_owns_raw_append() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let lifecycle_path = root.join("src/research/oos_lifecycle.rs");
+    let lifecycle = fs::read_to_string(&lifecycle_path).expect("shared OOS lifecycle source");
+    assert!(lifecycle.contains("pub struct OosRuntimeLayout"));
+
+    let mut sources = Vec::new();
+    rust_sources(&root.join("src"), &mut sources);
+    let duplicate_owners = sources
+        .into_iter()
+        .filter(|path| path != &lifecycle_path)
+        .filter(|path| {
+            fs::read_to_string(path)
+                .expect("read production source")
+                .contains("struct OosRuntimeLayout")
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        duplicate_owners.is_empty(),
+        "duplicate OOS runtime layout owner"
+    );
+
+    let infra = fs::read_to_string(root.join("crates/trading-infra/src/storage/managed_csv.rs"))
+        .expect("infra managed CSV source");
+    assert!(infra.contains("pub fn append_preformatted_rows("));
+    assert!(!lifecycle.contains("OpenOptions"));
+}
+
+#[test]
 fn workspace_has_a_network_free_trading_core_crate() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace = fs::read_to_string(root.join("Cargo.toml")).expect("workspace manifest");

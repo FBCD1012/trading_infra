@@ -20,6 +20,39 @@ pub enum CsvHeaderPolicy {
     RotateTimestampedLegacyExtensionOnMismatch,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppendDurability {
+    Buffered,
+    FileSync,
+}
+
+pub fn append_preformatted_rows(
+    path: impl AsRef<Path>,
+    rows: &[String],
+    durability: AppendDurability,
+) -> anyhow::Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let path = path.as_ref();
+    with_path_lock(path, || {
+        create_parent(path)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .with_context(|| format!("failed to open {}", path.display()))?;
+        for row in rows {
+            file.write_all(row.as_bytes())?;
+            file.write_all(b"\n")?;
+        }
+        if durability == AppendDurability::FileSync {
+            file.sync_all()?;
+        }
+        Ok(())
+    })
+}
+
 pub fn append_csv_row(
     path: impl AsRef<Path>,
     header: &str,
@@ -261,8 +294,9 @@ fn normalized_path(path: &Path) -> anyhow::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CsvHeaderPolicy, append_csv_row, append_csv_rows, ensure_exact_header, initialize_new,
-        prepare_csv_header, with_path_lock,
+        AppendDurability, CsvHeaderPolicy, append_csv_row, append_csv_rows,
+        append_preformatted_rows, ensure_exact_header, initialize_new, prepare_csv_header,
+        with_path_lock,
     };
     use std::{fs, path::PathBuf};
 
@@ -432,6 +466,80 @@ mod tests {
         holder.join().unwrap();
         appender.join().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "name\nlocked-row\n");
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn raw_rows_preserve_supplied_bytes_and_add_one_newline_each() {
+        let root = temp_root("raw-rows");
+        let path = root.join("events.csv");
+
+        append_preformatted_rows(
+            &path,
+            &["first,\"quoted,value\"".into(), "second,plain".into()],
+            AppendDurability::Buffered,
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "first,\"quoted,value\"\nsecond,plain\n"
+        );
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn raw_rows_empty_batch_is_a_no_op_without_creating_a_file() {
+        let root = temp_root("raw-empty");
+        let path = root.join("events.csv");
+
+        append_preformatted_rows(&path, &[], AppendDurability::FileSync).unwrap();
+
+        assert!(!path.exists());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn raw_rows_share_the_canonical_path_lock() {
+        let root = temp_root("raw-lock");
+        let path = root.join("events.csv");
+        let holder_path = path.clone();
+        let append_path = path.clone();
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+        let holder = std::thread::spawn(move || {
+            with_path_lock(&holder_path, || {
+                locked_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(())
+            })
+            .unwrap();
+        });
+        locked_rx.recv().unwrap();
+        let appender = std::thread::spawn(move || {
+            append_preformatted_rows(
+                &append_path,
+                &["raw,row".into()],
+                AppendDurability::FileSync,
+            )
+            .unwrap();
+            done_tx.send(()).unwrap();
+        });
+
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err()
+        );
+        release_tx.send(()).unwrap();
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        holder.join().unwrap();
+        appender.join().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "raw,row\n");
         fs::remove_dir_all(root).ok();
     }
 }

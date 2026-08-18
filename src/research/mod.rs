@@ -8,6 +8,7 @@ pub mod microstructure_asof_reversal;
 pub mod microstructure_edge;
 pub mod microstructure_freeze;
 pub mod oos_kernel;
+pub mod oos_lifecycle;
 pub mod poly_markov;
 pub mod poly_two_leg_benchmark;
 pub mod poly_two_leg_report;
