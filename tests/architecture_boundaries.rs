@@ -596,6 +596,43 @@ fn m0_dataset_delegates_artifacts_quality_sources_sqlite_and_admission() {
 }
 
 #[test]
+fn path_risk_future_oos_delegates_lifecycle_runtime_report_persistence_and_locking() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = fs::read_to_string(root.join("src/research/ten_minute_path_risk/future_oos.rs"))
+        .expect("Path Risk Future OOS source");
+    let modules = [
+        ("lifecycle", "fn initialize_path_risk_future_oos("),
+        ("runtime_event", "fn advance_path_risk_runtime_event("),
+        ("report", "fn build_path_risk_oos_report("),
+        ("persistence", "fn append_coverage_settlement_rows("),
+        ("locking", "struct RuntimeLock"),
+    ];
+
+    for (module, helper) in modules {
+        let source = fs::read_to_string(root.join(format!(
+            "src/research/ten_minute_path_risk/future_oos/{module}.rs"
+        )))
+        .unwrap_or_else(|error| panic!("Path Risk Future OOS {module} module: {error}"));
+        assert!(owner.contains(&format!("mod {module};")), "{module}");
+        if module == "locking" {
+            assert!(owner.contains("use locking::RuntimeLock;"));
+        } else {
+            assert!(
+                owner.contains(&format!("pub use {module}::*;")),
+                "{module} public compatibility surface"
+            );
+        }
+        assert!(source.contains(helper), "{helper}");
+        assert!(
+            !owner.contains(helper),
+            "{helper} remains in Future OOS owner"
+        );
+        assert!(source.lines().count() < 800, "{module}");
+    }
+    assert!(owner.lines().count() < 800);
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
