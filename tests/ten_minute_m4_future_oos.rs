@@ -7,9 +7,10 @@ use trading_system::research::{
     },
     ten_minute_m4::{
         M4_FUTURE_EVENTS_FILE, M4_FUTURE_IDENTITY_FILE, M4_FUTURE_REPORT_FILE,
-        M4_FUTURE_STATE_FILE, M4DualHeadDatasetRow, M4FitConfig, M4RecoveryQuality,
-        fit_m4_dual_head_model, initialize_m4_future_oos_at, load_m4_future_identity,
-        load_m4_future_report, load_m4_future_state, update_m4_future_oos_at,
+        M4_FUTURE_STATE_FILE, M4DualHeadDatasetRow, M4FitConfig, M4FutureOosEvent,
+        M4RecoveryQuality, fit_m4_dual_head_model, initialize_m4_future_oos_at,
+        load_m4_future_identity, load_m4_future_report, load_m4_future_state,
+        update_m4_future_oos_at,
     },
 };
 
@@ -51,6 +52,28 @@ fn initialization_freezes_model_and_future_boundary() {
     assert_eq!(report.identity_sha256, identity.identity_sha256);
     assert_eq!(report.settled_rows, 0);
     assert!(!state.actionable && !report.actionable);
+    assert_eq!(
+        fs::read_to_string(fixture.output.join(M4_FUTURE_EVENTS_FILE)).unwrap(),
+        "schema_version,event_cluster_id,phase,observation_time_ms,predicted_at_ms,target_settlement_ms,source_candidate,source_model_version,z_remaining,price_change_60s_bps,distance_to_strike_bps,up_probability,down_probability,actual_up,settled,actionable\n"
+    );
+    for (file, value) in [
+        (
+            M4_FUTURE_IDENTITY_FILE,
+            serde_json::to_vec_pretty(&identity).unwrap(),
+        ),
+        (
+            M4_FUTURE_STATE_FILE,
+            serde_json::to_vec_pretty(&state).unwrap(),
+        ),
+        (
+            M4_FUTURE_REPORT_FILE,
+            serde_json::to_vec_pretty(&report).unwrap(),
+        ),
+    ] {
+        let mut expected = value;
+        expected.push(b'\n');
+        assert_eq!(fs::read(fixture.output.join(file)).unwrap(), expected);
+    }
 }
 
 #[test]
@@ -138,6 +161,72 @@ fn update_records_only_new_live_m2_and_m3_predictions_idempotently() {
             .count(),
         3
     );
+    let expected_rows = repeated
+        .state
+        .events
+        .iter()
+        .map(expected_event_row)
+        .collect::<String>();
+    assert_eq!(
+        fs::read_to_string(fixture.output.join(M4_FUTURE_EVENTS_FILE)).unwrap(),
+        format!(
+            "schema_version,event_cluster_id,phase,observation_time_ms,predicted_at_ms,target_settlement_ms,source_candidate,source_model_version,z_remaining,price_change_60s_bps,distance_to_strike_bps,up_probability,down_probability,actual_up,settled,actionable\n{expected_rows}"
+        )
+    );
+
+    let lock_path = fixture.output.join("m4_future_oos_state_v1.lock");
+    fs::write(&lock_path, b"held").unwrap();
+    let error = update_m4_future_oos_at(&fixture.output, start + 902_000).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("M4 future OOS update is already running")
+    );
+    fs::remove_file(lock_path).unwrap();
+}
+
+#[test]
+fn restart_recovers_after_csv_and_state_precede_failed_report_persistence() {
+    let fixture = Fixture::new("restart-after-csv");
+    let start = 1_900_000_000_000;
+    initialize_m4_future_oos_at(&fixture.source, &fixture.model, &fixture.output, start).unwrap();
+    fixture.write_live_events(vec![live_event(
+        "recoverable",
+        start + 600_000,
+        start + 780_000,
+        1.0,
+    )]);
+    let report_path = fixture.output.join(M4_FUTURE_REPORT_FILE);
+    let initial_report = fs::read(&report_path).unwrap();
+    fs::remove_file(&report_path).unwrap();
+    fs::create_dir(&report_path).unwrap();
+
+    assert!(update_m4_future_oos_at(&fixture.output, start + 900_000).is_err());
+    assert_eq!(
+        fs::read_to_string(fixture.output.join(M4_FUTURE_EVENTS_FILE))
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
+
+    assert_eq!(
+        load_m4_future_state(&fixture.output).unwrap().events.len(),
+        2
+    );
+    fs::remove_dir(&report_path).unwrap();
+    fs::write(&report_path, initial_report).unwrap();
+
+    let recovered = update_m4_future_oos_at(&fixture.output, start + 901_000).unwrap();
+    assert_eq!(recovered.added_predictions, 0);
+    assert_eq!(recovered.state.prediction_rows, 2);
+    assert_eq!(
+        fs::read_to_string(fixture.output.join(M4_FUTURE_EVENTS_FILE))
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
 }
 
 #[test]
@@ -164,6 +253,18 @@ fn settlement_updates_labels_and_reports_combined_and_phase_metrics() {
     assert!(diagnostics.overall.brier < 0.25);
     assert!(diagnostics.overall.log_loss < std::f64::consts::LN_2);
     assert!(diagnostics.overall.auc > 0.5);
+    let expected_rows = settled
+        .state
+        .events
+        .iter()
+        .map(expected_event_row)
+        .collect::<String>();
+    assert_eq!(
+        fs::read_to_string(fixture.output.join(M4_FUTURE_EVENTS_FILE)).unwrap(),
+        format!(
+            "schema_version,event_cluster_id,phase,observation_time_ms,predicted_at_ms,target_settlement_ms,source_candidate,source_model_version,z_remaining,price_change_60s_bps,distance_to_strike_bps,up_probability,down_probability,actual_up,settled,actionable\n{expected_rows}"
+        )
+    );
 }
 
 #[test]
@@ -176,6 +277,37 @@ fn settlement_rejects_a_changed_label_for_an_already_settled_event() {
     update_m4_future_oos_at(&fixture.output, start + 1_300_000).unwrap();
     fixture.write_live_events(vec![settle(event, false)]);
     assert!(update_m4_future_oos_at(&fixture.output, start + 1_301_000).is_err());
+}
+
+fn expected_event_row(event: &M4FutureOosEvent) -> String {
+    let phase = match event.phase {
+        M2Phase::M2 => "m2",
+        M2Phase::M3 => "m3",
+    };
+    format!(
+        "ten-minute-m4-future-oos-event.v1,{},{phase},{},{},{},{},{},{},{},{},{:.12},{:.12},{},{},false\n",
+        trading_infra::storage::csv::escape_field(&event.event_cluster_id),
+        event.observation_time_ms,
+        event.predicted_at_ms,
+        event.target_settlement_ms,
+        event.source_candidate.name(),
+        trading_infra::storage::csv::escape_field(&event.source_model_version),
+        event
+            .z_remaining
+            .map_or_else(String::new, |value| value.to_string()),
+        event
+            .price_change_60s_bps
+            .map_or_else(String::new, |value| value.to_string()),
+        event
+            .distance_to_strike_bps
+            .map_or_else(String::new, |value| value.to_string()),
+        event.up_probability,
+        event.down_probability,
+        event
+            .actual_up
+            .map_or_else(String::new, |value| value.to_string()),
+        event.actual_up.is_some(),
+    )
 }
 
 struct Fixture {

@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeSet,
+    fmt::Write,
     fs,
-    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -10,12 +10,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::research::{
     oos_kernel::{serialized_sha256_prefixed, sha256_prefixed},
+    oos_lifecycle::OosRuntimeLayout,
     ten_minute_m2::{
         M2_LIVE_SCHEMA_VERSION, M2Candidate, M2LiveOutcome, M2Phase, load_m2_live_state,
     },
 };
 use trading_infra::process_lock::ExclusiveSentinelLock;
-use trading_infra::storage::managed_csv::initialize_new;
+use trading_infra::storage::atomic_file::{self, Durability, WritePolicy};
 
 use super::{
     M4DualHeadDatasetRow, M4DualHeadProbabilityModel, M4ProbabilityDiagnostics, M4RecoveryQuality,
@@ -35,6 +36,10 @@ const STATE_SCHEMA: &str = "ten-minute-m4-future-oos-state.v1";
 const REPORT_SCHEMA: &str = "ten-minute-m4-future-oos-report.v1";
 const TARGET_PROTOCOL: &str = "btc-t0-fixed-t0-plus-600s.v1";
 const EVENTS_HEADER: &str = "schema_version,event_cluster_id,phase,observation_time_ms,predicted_at_ms,target_settlement_ms,source_candidate,source_model_version,z_remaining,price_change_60s_bps,distance_to_strike_bps,up_probability,down_probability,actual_up,settled,actionable";
+
+fn future_layout(output_dir: &Path) -> OosRuntimeLayout {
+    OosRuntimeLayout::new(output_dir, M4_FUTURE_STATE_FILE, M4_FUTURE_REPORT_FILE)
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M4FutureOosEvent {
@@ -119,15 +124,6 @@ pub fn initialize_m4_future_oos_at(
         model_source.is_file(),
         "M4 future OOS model source is missing"
     );
-    ensure!(
-        !output_dir.exists()
-            || fs::read_dir(output_dir)
-                .with_context(|| format!("failed to inspect {}", output_dir.display()))?
-                .next()
-                .is_none(),
-        "M4 future OOS output directory is not empty"
-    );
-
     let live_state = load_m2_live_state(source_dir)?;
 
     let model_bytes = fs::read(model_source)
@@ -157,6 +153,10 @@ pub fn initialize_m4_future_oos_at(
     };
     identity.identity_sha256 = identity_hash(&identity)?;
 
+    let layout = future_layout(output_dir);
+    layout
+        .ensure_empty_output_dir()
+        .map_err(|error| anyhow::anyhow!("M4 future OOS output directory is not empty: {error}"))?;
     fs::create_dir_all(output_dir.join("model"))
         .with_context(|| format!("failed to create {}", output_dir.display()))?;
     fs::write(output_dir.join(M4_FUTURE_MODEL_FILE), &model_bytes)?;
@@ -173,18 +173,11 @@ pub fn initialize_m4_future_oos_at(
     };
     let report = report_from_state(&state)?;
     trading_infra::storage::atomic_json::write_pretty_durable(
-        &output_dir.join(M4_FUTURE_IDENTITY_FILE),
+        &layout.path(M4_FUTURE_IDENTITY_FILE),
         &identity,
     )?;
-    trading_infra::storage::atomic_json::write_pretty_durable(
-        &output_dir.join(M4_FUTURE_STATE_FILE),
-        &state,
-    )?;
-    trading_infra::storage::atomic_json::write_pretty_durable(
-        &output_dir.join(M4_FUTURE_REPORT_FILE),
-        &report,
-    )?;
-    initialize_new(&output_dir.join(M4_FUTURE_EVENTS_FILE), EVENTS_HEADER)?;
+    layout.persist_json_pair((&state, "state"), (&report, "report"))?;
+    layout.initialize_csv_set(&[(M4_FUTURE_EVENTS_FILE, EVENTS_HEADER)])?;
     Ok(identity)
 }
 
@@ -202,13 +195,15 @@ pub fn initialize_m4_future_oos(
 }
 
 pub fn load_m4_future_identity(output_dir: &Path) -> anyhow::Result<M4FutureOosIdentity> {
-    let identity: M4FutureOosIdentity = load_json(&output_dir.join(M4_FUTURE_IDENTITY_FILE))?;
+    let identity: M4FutureOosIdentity =
+        future_layout(output_dir).load_json(M4_FUTURE_IDENTITY_FILE, "M4 future OOS identity")?;
     validate_identity(&identity)?;
     Ok(identity)
 }
 
 pub fn load_m4_future_state(output_dir: &Path) -> anyhow::Result<M4FutureOosState> {
-    let state: M4FutureOosState = load_json(&output_dir.join(M4_FUTURE_STATE_FILE))?;
+    let state: M4FutureOosState =
+        future_layout(output_dir).load_json(M4_FUTURE_STATE_FILE, "M4 future OOS state")?;
     ensure!(
         state.schema_version == STATE_SCHEMA
             && !state.actionable
@@ -484,27 +479,19 @@ fn persist_runtime(
     report: &M4FutureOosReport,
 ) -> anyhow::Result<()> {
     write_events_csv(&output_dir.join(M4_FUTURE_EVENTS_FILE), &state.events)?;
-    trading_infra::storage::atomic_json::write_pretty_durable(
-        &output_dir.join(M4_FUTURE_STATE_FILE),
-        state,
-    )?;
-    trading_infra::storage::atomic_json::write_pretty_durable(
-        &output_dir.join(M4_FUTURE_REPORT_FILE),
-        report,
-    )
+    future_layout(output_dir).persist_json_pair((state, "state"), (report, "report"))
 }
 
 fn write_events_csv(path: &Path, events: &[M4FutureOosEvent]) -> anyhow::Result<()> {
-    let temporary = path.with_extension("csv.pending");
-    let mut file = fs::File::create(&temporary)?;
-    writeln!(file, "{EVENTS_HEADER}")?;
+    let mut contents = String::new();
+    writeln!(&mut contents, "{EVENTS_HEADER}")?;
     for event in events {
         let phase = match event.phase {
             M2Phase::M2 => "m2",
             M2Phase::M3 => "m3",
         };
         writeln!(
-            file,
+            &mut contents,
             "ten-minute-m4-future-oos-event.v1,{},{phase},{},{},{},{},{},{},{},{},{:.12},{:.12},{},{},false",
             trading_infra::storage::csv::escape_field(&event.event_cluster_id),
             event.observation_time_ms,
@@ -523,9 +510,12 @@ fn write_events_csv(path: &Path, events: &[M4FutureOosEvent]) -> anyhow::Result<
             event.actual_up.is_some(),
         )?;
     }
-    file.sync_all()?;
-    fs::rename(temporary, path)?;
-    Ok(())
+    atomic_file::write_bytes(
+        path,
+        contents.as_bytes(),
+        WritePolicy::Replace,
+        Durability::FileSync,
+    )
 }
 
 fn option_number(value: Option<f64>) -> String {
@@ -542,7 +532,8 @@ fn event_key(event: &M4FutureOosEvent) -> (String, M2Phase, i64, i64) {
 }
 
 pub fn load_m4_future_report(output_dir: &Path) -> anyhow::Result<M4FutureOosReport> {
-    let report: M4FutureOosReport = load_json(&output_dir.join(M4_FUTURE_REPORT_FILE))?;
+    let report: M4FutureOosReport =
+        future_layout(output_dir).load_json(M4_FUTURE_REPORT_FILE, "M4 future OOS report")?;
     ensure!(
         report.schema_version == REPORT_SCHEMA && !report.actionable,
         "invalid M4 future OOS report"
@@ -570,9 +561,4 @@ fn identity_hash(identity: &M4FutureOosIdentity) -> anyhow::Result<String> {
     let mut canonical = identity.clone();
     canonical.identity_sha256.clear();
     serialized_sha256_prefixed(&canonical)
-}
-
-fn load_json<T: for<'de> Deserialize<'de>>(path: &Path) -> anyhow::Result<T> {
-    let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
-    serde_json::from_slice(&bytes).with_context(|| format!("invalid JSON {}", path.display()))
 }
