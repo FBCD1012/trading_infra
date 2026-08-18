@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use trading_core::bootstrap::iid_mean_ci_xorshift;
+use trading_core::bootstrap::iid_mean_ci_xorshift as bootstrap_event_mean_ci;
+use trading_core::probability_metrics::binary_log_loss;
 
 use crate::{
     alpha::{
@@ -206,8 +207,8 @@ pub fn evaluate_model_validation(
         let weight = 1.0 / event_rows;
         fair_brier += weight * (sample.fair_probability - sample.actual_up).powi(2);
         raw_brier += weight * (sample.raw_probability - sample.actual_up).powi(2);
-        fair_log_loss += weight * binary_log_loss(sample.fair_probability, sample.actual_up);
-        raw_log_loss += weight * binary_log_loss(sample.raw_probability, sample.actual_up);
+        fair_log_loss += weight * binary_log_loss(sample.fair_probability, sample.actual_up, 1e-9);
+        raw_log_loss += weight * binary_log_loss(sample.raw_probability, sample.actual_up, 1e-9);
         let index = (sample.fair_probability * 10.0).floor().clamp(0.0, 9.0) as usize;
         calibration_bins[index].0 += weight;
         calibration_bins[index].1 += weight * sample.fair_probability;
@@ -276,8 +277,9 @@ pub fn evaluate_model_validation(
                 fair_brier += weight * (sample.fair_probability - sample.actual_up).powi(2);
                 raw_brier += weight * (sample.raw_probability - sample.actual_up).powi(2);
                 fair_log_loss +=
-                    weight * binary_log_loss(sample.fair_probability, sample.actual_up);
-                raw_log_loss += weight * binary_log_loss(sample.raw_probability, sample.actual_up);
+                    weight * binary_log_loss(sample.fair_probability, sample.actual_up, 1e-9);
+                raw_log_loss +=
+                    weight * binary_log_loss(sample.raw_probability, sample.actual_up, 1e-9);
                 let index = (sample.fair_probability * 10.0).floor().clamp(0.0, 9.0) as usize;
                 calibration_bins[index].0 += weight;
                 calibration_bins[index].1 += weight * sample.fair_probability;
@@ -432,14 +434,6 @@ fn mean_slice(values: &[f64]) -> f64 {
     values.iter().sum::<f64>() / values.len().max(1) as f64
 }
 
-fn bootstrap_event_mean_ci(
-    values: &[f64],
-    iterations: usize,
-    state: u64,
-) -> (Option<f64>, Option<f64>) {
-    iid_mean_ci_xorshift(values, iterations, state)
-}
-
 fn observation_sample_minute(observation: &CandidateObservation) -> Option<u32> {
     match observation.values.get(&CandidateFeature::SampleMinute) {
         Some(FeatureValue::Category(value)) => value.strip_prefix("M")?.parse().ok(),
@@ -500,11 +494,6 @@ fn model_feature(feature: CandidateFeature) -> Option<TenMinuteModelFeature> {
         | CandidateFeature::VacuumScore
         | CandidateFeature::MarketRawUpProbability => return None,
     })
-}
-
-fn binary_log_loss(probability: f64, actual: f64) -> f64 {
-    let probability = probability.clamp(1e-9, 1.0 - 1e-9);
-    -(actual * probability.ln() + (1.0 - actual) * (1.0 - probability).ln())
 }
 
 pub fn event_group_weights(rows: &[TenMinuteTrainingRow]) -> Vec<f64> {

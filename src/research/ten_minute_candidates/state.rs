@@ -5,6 +5,9 @@ use std::{
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
+use trading_core::bootstrap::{
+    iid_mean_ci_lcg_floor_count, iid_mean_difference_ci_lcg_floor_count,
+};
 
 use crate::{
     alpha::FrozenTenMinuteFairModel,
@@ -229,10 +232,20 @@ impl CandidateEvidenceAggregate {
             .filter(|block| block.regime_edge_eligible && block.samples > 0)
             .map(|block| block.condition_payoff_sum_r / block.samples as f64)
             .collect::<Vec<_>>();
-        let (condition_low, condition_high) = bootstrap_mean_ci(&condition);
-        let (phase_low, phase_high) = bootstrap_difference_ci(&phase_condition, &phase_baseline);
-        let (regime_low, regime_high) =
-            bootstrap_difference_ci(&regime_condition, &regime_baseline);
+        let (condition_low, condition_high) =
+            iid_mean_ci_lcg_floor_count(&condition, BOOTSTRAP_ITERATIONS, 0x544d_5043_414e_4431);
+        let (phase_low, phase_high) = iid_mean_difference_ci_lcg_floor_count(
+            &phase_condition,
+            &phase_baseline,
+            BOOTSTRAP_ITERATIONS,
+            0x544d_5045_4447_4532,
+        );
+        let (regime_low, regime_high) = iid_mean_difference_ci_lcg_floor_count(
+            &regime_condition,
+            &regime_baseline,
+            BOOTSTRAP_ITERATIONS,
+            0x544d_5045_4447_4532,
+        );
         self.condition_ev_ci_lower_r = condition_low;
         self.condition_ev_ci_upper_r = condition_high;
         self.phase_edge_ci_lower_r = phase_low;
@@ -1093,64 +1106,6 @@ fn rejection_pass(
             || (aggregate.edge_vs_regime_r() <= rejection.max_edge_vs_baseline_r
                 && aggregate.positive_regime_edge_window_ratio()
                     <= rejection.max_positive_edge_window_ratio))
-}
-
-fn bootstrap_mean_ci(values: &[f64]) -> (Option<f64>, Option<f64>) {
-    if values.is_empty() {
-        return (None, None);
-    }
-    if values.len() == 1 {
-        return (Some(values[0]), Some(values[0]));
-    }
-    let mut seed = 0x544d_5043_414e_4431_u64;
-    let mut means = Vec::with_capacity(BOOTSTRAP_ITERATIONS);
-    for _ in 0..BOOTSTRAP_ITERATIONS {
-        let mut sum = 0.0;
-        for _ in 0..values.len() {
-            seed = seed
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            sum += values[(seed as usize) % values.len()];
-        }
-        means.push(sum / values.len() as f64);
-    }
-    means.sort_by(f64::total_cmp);
-    let low = means[((means.len() as f64 * 0.025).floor() as usize).min(means.len() - 1)];
-    let high = means[((means.len() as f64 * 0.975).floor() as usize).min(means.len() - 1)];
-    (Some(low), Some(high))
-}
-
-fn bootstrap_difference_ci(condition: &[f64], baseline: &[f64]) -> (Option<f64>, Option<f64>) {
-    if condition.is_empty() || baseline.is_empty() {
-        return (None, None);
-    }
-    let mut seed = 0x544d_5045_4447_4532_u64;
-    let mut differences = Vec::with_capacity(BOOTSTRAP_ITERATIONS);
-    for _ in 0..BOOTSTRAP_ITERATIONS {
-        let mut condition_sum = 0.0;
-        for _ in 0..condition.len() {
-            seed = next_bootstrap_seed(seed);
-            condition_sum += condition[(seed as usize) % condition.len()];
-        }
-        let mut baseline_sum = 0.0;
-        for _ in 0..baseline.len() {
-            seed = next_bootstrap_seed(seed);
-            baseline_sum += baseline[(seed as usize) % baseline.len()];
-        }
-        differences
-            .push(condition_sum / condition.len() as f64 - baseline_sum / baseline.len() as f64);
-    }
-    differences.sort_by(f64::total_cmp);
-    let low = differences
-        [((differences.len() as f64 * 0.025).floor() as usize).min(differences.len() - 1)];
-    let high = differences
-        [((differences.len() as f64 * 0.975).floor() as usize).min(differences.len() - 1)];
-    (Some(low), Some(high))
-}
-
-fn next_bootstrap_seed(seed: u64) -> u64 {
-    seed.wrapping_mul(6_364_136_223_846_793_005)
-        .wrapping_add(1_442_695_040_888_963_407)
 }
 
 fn weighted_mean(sum: f64, count: usize) -> f64 {

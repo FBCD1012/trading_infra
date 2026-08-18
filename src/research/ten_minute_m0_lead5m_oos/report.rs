@@ -1,4 +1,5 @@
 use super::*;
+use trading_core::probability_metrics::binary_log_loss;
 
 pub fn build_lead5m_future_report(
     identity: &Lead5mFutureIdentityV1,
@@ -280,7 +281,7 @@ fn future_metric(
             / count,
         log_loss: pairs
             .iter()
-            .map(|(probability, actual)| binary_log_loss(*probability, *actual))
+            .map(|(probability, actual)| binary_log_loss(*probability, *actual, 1e-9))
             .sum::<f64>()
             / count,
         auc: binary_auc(&pairs),
@@ -486,11 +487,6 @@ fn binary_auc(pairs: &[(f64, f64)]) -> Option<f64> {
         (rank_sum - positives as f64 * (positives + 1) as f64 / 2.0)
             / (positives * negatives) as f64,
     )
-}
-
-fn binary_log_loss(probability: f64, actual: f64) -> f64 {
-    let probability = probability.clamp(1e-9, 1.0 - 1e-9);
-    -(actual * probability.ln() + (1.0 - actual) * (1.0 - probability).ln())
 }
 
 fn xorshift64(mut state: u64) -> u64 {

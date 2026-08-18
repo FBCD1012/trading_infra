@@ -9,6 +9,7 @@ use std::{
 use anyhow::{Context, ensure};
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
+use trading_core::bootstrap::iid_mean_ci_lcg_round;
 
 use crate::{
     event_contract::{EventContractPayoff, EventOutcome, SETTLEMENT_PRICE_PROTOCOL},
@@ -958,34 +959,11 @@ fn lead_lag_summary(rows: &[PolyTwoLegReportRow]) -> (BTreeMap<String, usize>, u
 }
 
 fn bootstrap_interval(values: &[f64], iterations: usize) -> (Option<f64>, Option<f64>) {
-    if values.is_empty() || iterations == 0 {
-        return (None, None);
-    }
-    if values.len() == 1 {
-        return (Some(values[0]), Some(values[0]));
-    }
-    let mut state = 0xd1b54a32d192ed03_u64 ^ values.len() as u64;
-    let mut estimates = Vec::with_capacity(iterations);
-    for _ in 0..iterations {
-        let mut total = 0.0;
-        for _ in 0..values.len() {
-            state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            total += values[(state as usize) % values.len()];
-        }
-        estimates.push(total / values.len() as f64);
-    }
-    estimates.sort_by(f64::total_cmp);
-    (
-        Some(quantile(&estimates, 0.025)),
-        Some(quantile(&estimates, 0.975)),
+    iid_mean_ci_lcg_round(
+        values,
+        iterations,
+        0xd1b5_4a32_d192_ed03 ^ values.len() as u64,
     )
-}
-
-fn quantile(values: &[f64], probability: f64) -> f64 {
-    let index = ((values.len() - 1) as f64 * probability).round() as usize;
-    values[index.min(values.len() - 1)]
 }
 
 fn insert_version(versions: &mut BTreeMap<String, BTreeSet<String>>, channel: &str, version: &str) {

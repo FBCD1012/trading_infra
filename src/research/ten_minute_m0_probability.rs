@@ -2,6 +2,7 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use trading_core::probability_metrics::binary_log_loss;
 
 use crate::{
     alpha::{
@@ -707,7 +708,7 @@ fn candidate_metrics(events: &[M0ScoredEvent], constant_probability: f64) -> M0C
     let log_loss = mean(
         events
             .iter()
-            .map(|event| binary_log_loss(event.probability, event.actual_up))
+            .map(|event| binary_log_loss(event.probability, event.actual_up, 1e-9))
             .collect(),
     );
     let constant_brier = mean(
@@ -719,7 +720,7 @@ fn candidate_metrics(events: &[M0ScoredEvent], constant_probability: f64) -> M0C
     let constant_log_loss = mean(
         events
             .iter()
-            .map(|event| binary_log_loss(constant_probability, event.actual_up))
+            .map(|event| binary_log_loss(constant_probability, event.actual_up, 1e-9))
             .collect(),
     );
     let raw_structural_brier = mean(
@@ -731,7 +732,9 @@ fn candidate_metrics(events: &[M0ScoredEvent], constant_probability: f64) -> M0C
     let raw_structural_log_loss = mean(
         events
             .iter()
-            .map(|event| binary_log_loss(event.raw_structural_up_probability, event.actual_up))
+            .map(|event| {
+                binary_log_loss(event.raw_structural_up_probability, event.actual_up, 1e-9)
+            })
             .collect(),
     );
     M0CandidateMetrics {
@@ -781,11 +784,6 @@ fn candidate_selection_blockers(metrics: &M0CandidateMetrics) -> Vec<String> {
         blockers.push("log_loss_not_better_than_raw_structural".to_string());
     }
     blockers
-}
-
-fn binary_log_loss(probability: f64, actual: f64) -> f64 {
-    let probability = probability.clamp(1e-9, 1.0 - 1e-9);
-    -(actual * probability.ln() + (1.0 - actual) * (1.0 - probability).ln())
 }
 
 fn validate_training_config(config: &M0TrainingConfig) -> anyhow::Result<()> {

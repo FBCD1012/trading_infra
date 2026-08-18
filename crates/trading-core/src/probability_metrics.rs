@@ -81,6 +81,11 @@ pub struct ProbabilityDiagnostics {
     pub reliability_bins: Vec<ProbabilityReliabilityBin>,
 }
 
+pub fn binary_log_loss(probability: f64, actual: f64, probability_clip: f64) -> f64 {
+    let probability = probability.clamp(probability_clip, 1.0 - probability_clip);
+    -(actual * probability.ln() + (1.0 - actual) * (1.0 - probability).ln())
+}
+
 pub fn probability_diagnostics(
     rows: &[BinaryForecastObservation],
     policy: &ProbabilityMetricPolicy,
@@ -96,16 +101,12 @@ pub fn probability_diagnostics(
     let log_loss = rows
         .iter()
         .map(|row| {
-            let probability = row.up_probability.clamp(
-                policy.log_loss_probability_clip,
-                1.0 - policy.log_loss_probability_clip,
-            );
-            let loss = if row.actual_up {
-                -probability.ln()
-            } else {
-                -(1.0 - probability).ln()
-            };
-            row.weight * loss
+            row.weight
+                * binary_log_loss(
+                    row.up_probability,
+                    f64::from(row.actual_up),
+                    policy.log_loss_probability_clip,
+                )
         })
         .sum::<f64>()
         / total_weight;

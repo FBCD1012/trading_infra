@@ -6,7 +6,8 @@ use std::{
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use trading_core::bootstrap::iid_mean_ci_xorshift;
+use trading_core::bootstrap::iid_mean_ci_xorshift as bootstrap_mean_ci;
+use trading_core::probability_metrics::binary_log_loss;
 
 use super::{
     ten_minute_fair_value::{GamTrainingConfig, fit_weighted_logistic},
@@ -365,13 +366,13 @@ fn metric_summary(
     });
     let base_brier = mean(events, |event| (base_probability - event.actual_up).powi(2));
     let log_loss = mean(events, |event| {
-        binary_log_loss(event.probability, event.actual_up)
+        binary_log_loss(event.probability, event.actual_up, 1e-9)
     });
     let raw_log_loss = mean(events, |event| {
-        binary_log_loss(event.raw_structural_up_probability, event.actual_up)
+        binary_log_loss(event.raw_structural_up_probability, event.actual_up, 1e-9)
     });
     let base_log_loss = mean(events, |event| {
-        binary_log_loss(base_probability, event.actual_up)
+        binary_log_loss(base_probability, event.actual_up, 1e-9)
     });
     let ece = expected_calibration_error(events, 10);
     let (calibration_intercept, calibration_slope) = calibration_regression(events)
@@ -696,13 +697,4 @@ fn expected_calibration_error(events: &[&M0ScoredEvent], bins: usize) -> f64 {
 
 fn mean(events: &[&M0ScoredEvent], value: impl Fn(&M0ScoredEvent) -> f64) -> f64 {
     events.iter().map(|event| value(event)).sum::<f64>() / events.len().max(1) as f64
-}
-
-fn binary_log_loss(probability: f64, actual: f64) -> f64 {
-    let probability = probability.clamp(1e-9, 1.0 - 1e-9);
-    -(actual * probability.ln() + (1.0 - actual) * (1.0 - probability).ln())
-}
-
-fn bootstrap_mean_ci(values: &[f64], iterations: usize, state: u64) -> (Option<f64>, Option<f64>) {
-    iid_mean_ci_xorshift(values, iterations, state)
 }

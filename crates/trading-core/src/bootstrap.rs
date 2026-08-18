@@ -3,20 +3,12 @@ pub fn iid_mean_ci_xorshift(
     iterations: usize,
     mut state: u64,
 ) -> (Option<f64>, Option<f64>) {
-    if values.is_empty() || iterations == 0 {
-        return (None, None);
-    }
-    let mut means = Vec::with_capacity(iterations);
-    for _ in 0..iterations {
-        let total = (0..values.len())
-            .map(|_| values[xorshift_index(&mut state, values.len())])
-            .sum::<f64>();
-        means.push(total / values.len() as f64);
-    }
-    means.sort_by(f64::total_cmp);
-    (
-        Some(round_quantile(&means, 0.025)),
-        Some(round_quantile(&means, 0.975)),
+    indexed_interval(
+        iid_means(values, iterations, |upper| {
+            xorshift_index(&mut state, upper)
+        }),
+        |len| ((len - 1) as f64 * 0.025).round() as usize,
+        |len| ((len - 1) as f64 * 0.975).round() as usize,
     )
 }
 
@@ -53,26 +45,60 @@ pub fn contiguous_block_mean_ci_lcg_interpolated(
 }
 
 pub fn iid_mean_ci_xorshift_star(values: &[f64], iterations: usize) -> (Option<f64>, Option<f64>) {
-    if values.is_empty() || iterations == 0 {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ values.len() as u64;
+    indexed_interval(
+        iid_means(values, iterations, |upper| {
+            xorshift_star_index(&mut state, upper)
+        }),
+        |len| (len as f64 * 0.025).floor() as usize,
+        |len| ((len as f64 * 0.975).ceil() as usize).saturating_sub(1),
+    )
+}
+
+pub fn iid_mean_ci_lcg_round(
+    values: &[f64],
+    iterations: usize,
+    state: u64,
+) -> (Option<f64>, Option<f64>) {
+    indexed_interval(
+        iid_means_lcg(values, iterations, state),
+        |len| ((len - 1) as f64 * 0.025).round() as usize,
+        |len| ((len - 1) as f64 * 0.975).round() as usize,
+    )
+}
+
+pub fn iid_mean_ci_lcg_floor_count(
+    values: &[f64],
+    iterations: usize,
+    state: u64,
+) -> (Option<f64>, Option<f64>) {
+    indexed_interval(
+        iid_means_lcg(values, iterations, state),
+        |len| (len as f64 * 0.025).floor() as usize,
+        |len| (len as f64 * 0.975).floor() as usize,
+    )
+}
+
+pub fn iid_mean_difference_ci_lcg_floor_count(
+    condition: &[f64],
+    baseline: &[f64],
+    iterations: usize,
+    mut state: u64,
+) -> (Option<f64>, Option<f64>) {
+    if condition.is_empty() || baseline.is_empty() || iterations == 0 {
         return (None, None);
     }
-    if values.len() == 1 {
-        return (Some(values[0]), Some(values[0]));
-    }
-    let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ values.len() as u64;
-    let mut means = Vec::with_capacity(iterations);
+    let mut differences = Vec::with_capacity(iterations);
     for _ in 0..iterations {
-        let total = (0..values.len())
-            .map(|_| values[xorshift_star_index(&mut state, values.len())])
-            .sum::<f64>();
-        means.push(total / values.len() as f64);
+        let condition_mean = lcg_sample_mean(condition, &mut state);
+        let baseline_mean = lcg_sample_mean(baseline, &mut state);
+        differences.push(condition_mean - baseline_mean);
     }
-    means.sort_by(f64::total_cmp);
-    let lower = ((iterations as f64) * 0.025).floor() as usize;
-    let upper = (((iterations as f64) * 0.975).ceil() as usize)
-        .saturating_sub(1)
-        .min(means.len() - 1);
-    (Some(means[lower]), Some(means[upper]))
+    indexed_interval(
+        differences,
+        |len| (len as f64 * 0.025).floor() as usize,
+        |len| (len as f64 * 0.975).floor() as usize,
+    )
 }
 
 fn xorshift_index(state: &mut u64, upper: usize) -> usize {
@@ -116,8 +142,63 @@ fn xorshift_star_index(state: &mut u64, upper: usize) -> usize {
     ((random >> 32) as usize) % upper
 }
 
+fn iid_means(
+    values: &[f64],
+    iterations: usize,
+    mut next_index: impl FnMut(usize) -> usize,
+) -> Vec<f64> {
+    if values.is_empty() || iterations == 0 {
+        return Vec::new();
+    }
+    (0..iterations)
+        .map(|_| {
+            (0..values.len())
+                .map(|_| values[next_index(values.len())])
+                .sum::<f64>()
+                / values.len() as f64
+        })
+        .collect()
+}
+
+fn iid_means_lcg(values: &[f64], iterations: usize, mut state: u64) -> Vec<f64> {
+    iid_means(values, iterations, |upper| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state as usize) % upper
+    })
+}
+
+fn lcg_sample_mean(values: &[f64], state: &mut u64) -> f64 {
+    let total = (0..values.len())
+        .map(|_| {
+            *state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            values[(*state as usize) % values.len()]
+        })
+        .sum::<f64>();
+    total / values.len() as f64
+}
+
 fn round_quantile(sorted: &[f64], probability: f64) -> f64 {
     sorted[((sorted.len() - 1) as f64 * probability).round() as usize]
+}
+
+fn indexed_interval(
+    mut values: Vec<f64>,
+    lower_index: impl FnOnce(usize) -> usize,
+    upper_index: impl FnOnce(usize) -> usize,
+) -> (Option<f64>, Option<f64>) {
+    if values.is_empty() {
+        return (None, None);
+    }
+    values.sort_by(f64::total_cmp);
+    let len = values.len();
+    (
+        Some(values[lower_index(len).min(len - 1)]),
+        Some(values[upper_index(len).min(len - 1)]),
+    )
 }
 
 fn interpolated_quantile(sorted: &[f64], probability: f64) -> f64 {

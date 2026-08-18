@@ -1064,6 +1064,9 @@ fn shared_bootstrap_owns_compatibility_rng_and_resampling_loops() {
         "contiguous_block_mean_ci_xorshift",
         "contiguous_block_mean_ci_lcg_interpolated",
         "iid_mean_ci_xorshift_star",
+        "iid_mean_ci_lcg_round",
+        "iid_mean_ci_lcg_floor_count",
+        "iid_mean_difference_ci_lcg_floor_count",
     ] {
         assert!(owner.contains(&format!("fn {symbol}")), "{symbol}");
     }
@@ -1076,6 +1079,8 @@ fn shared_bootstrap_owns_compatibility_rng_and_resampling_loops() {
         "src/research/ten_minute_m2/calibration_v3/future_support.rs",
         "src/research/ten_minute_m2/future_oos.rs",
         "src/research/ten_minute_m2/training.rs",
+        "src/research/ten_minute_candidates/state.rs",
+        "src/research/poly_two_leg_report.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("bootstrap caller");
         assert!(source.contains("trading_core::bootstrap"), "{relative}");
@@ -1085,6 +1090,24 @@ fn shared_bootstrap_owns_compatibility_rng_and_resampling_loops() {
             !source.contains("wrapping_mul(6_364_136_223_846_793_005)"),
             "{relative}"
         );
+    }
+}
+
+#[test]
+fn shared_probability_metrics_owns_soft_label_log_loss() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = fs::read_to_string(root.join("crates/trading-core/src/probability_metrics.rs"))
+        .expect("probability metric owner");
+    assert!(owner.contains("pub fn binary_log_loss("));
+    for relative in [
+        "src/research/ten_minute_fair_value.rs",
+        "src/research/ten_minute_m0_probability.rs",
+        "src/research/ten_minute_m0_validation.rs",
+        "src/research/ten_minute_m0_lead5m_oos/report.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("Log Loss caller");
+        assert!(source.contains("probability_metrics::binary_log_loss"));
+        assert!(!source.contains("fn binary_log_loss("), "{relative}");
     }
 }
 
