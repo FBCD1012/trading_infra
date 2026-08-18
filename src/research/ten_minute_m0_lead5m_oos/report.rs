@@ -1,4 +1,7 @@
 use super::*;
+use crate::research::probability_calibration::{
+    SoftCalibrationObservation, soft_calibration_summary,
+};
 use trading_core::probability_metrics::binary_log_loss;
 
 pub fn build_lead5m_future_report(
@@ -289,83 +292,26 @@ fn future_metric(
 }
 
 fn future_calibration(events: &[&Lead5mFutureEventV1]) -> Lead5mFutureCalibrationV1 {
-    if events.is_empty() {
-        return Lead5mFutureCalibrationV1::default();
-    }
-    let mut bins = vec![(0_usize, 0.0_f64, 0.0_f64); 10];
-    for event in events {
-        let index = ((event.active_leg_up_probability * 10.0).floor() as usize).min(9);
-        bins[index].0 += 1;
-        bins[index].1 += event.active_leg_up_probability;
-        bins[index].2 += event.actual_up;
-    }
-    let ece = bins
-        .into_iter()
-        .filter(|(count, _, _)| *count > 0)
-        .map(|(count, probability, actual)| {
-            count as f64 / events.len() as f64
-                * (probability / count as f64 - actual / count as f64).abs()
-        })
-        .sum();
-    let design = events
+    let rows = events
         .iter()
         .map(|event| {
-            let probability = event.active_leg_up_probability.clamp(1e-6, 1.0 - 1e-6);
-            vec![1.0, (probability / (1.0 - probability)).ln()]
+            SoftCalibrationObservation::new(
+                event.active_leg_up_probability,
+                event.actual_up,
+                (event.active_leg_up_probability >= 0.5) == (event.actual_up >= 0.5),
+            )
         })
         .collect::<Vec<_>>();
-    let outcomes = events
-        .iter()
-        .map(|event| event.actual_up)
-        .collect::<Vec<_>>();
-    let weights = vec![1.0; events.len()];
-    let calibration_config = GamTrainingConfig {
-        max_iterations: 200,
-        learning_rate: 1.0,
-        l2_penalty: 1e-4,
-        convergence_tolerance: 1e-7,
-        ..Default::default()
-    };
-    let (intercept, slope) =
-        fit_weighted_logistic(&design, &outcomes, &weights, 1e-4, &calibration_config)
-            .ok()
-            .filter(|coefficients| coefficients.len() == 2)
-            .map(|coefficients| (Some(coefficients[0]), Some(coefficients[1])))
-            .unwrap_or((None, None));
-    let high = events
-        .iter()
-        .filter(|event| {
-            event.active_leg_up_probability >= 0.65 || event.active_leg_up_probability <= 0.35
-        })
-        .copied()
-        .collect::<Vec<_>>();
-    let high_confidence_accuracy = (!high.is_empty()).then(|| {
-        high.iter()
-            .filter(|event| (event.active_leg_up_probability >= 0.5) == (event.actual_up >= 0.5))
-            .count() as f64
-            / high.len() as f64
-    });
-    let high_confidence_mean_confidence = (!high.is_empty()).then(|| {
-        high.iter()
-            .map(|event| {
-                event
-                    .active_leg_up_probability
-                    .max(1.0 - event.active_leg_up_probability)
-            })
-            .sum::<f64>()
-            / high.len() as f64
-    });
+    let summary = soft_calibration_summary(&rows, 10, 0.65);
     Lead5mFutureCalibrationV1 {
-        ece,
-        intercept,
-        slope,
-        high_confidence_events: high.len(),
-        high_confidence_accuracy,
-        high_confidence_mean_confidence,
-        high_confidence_calibration_gap: high_confidence_accuracy
-            .zip(high_confidence_mean_confidence)
-            .map(|(accuracy, confidence)| (accuracy - confidence).abs()),
-        high_confidence_wrong_rate: high_confidence_accuracy.map(|accuracy| 1.0 - accuracy),
+        ece: summary.ece,
+        intercept: summary.intercept,
+        slope: summary.slope,
+        high_confidence_events: summary.high_confidence_events,
+        high_confidence_accuracy: summary.high_confidence_accuracy,
+        high_confidence_mean_confidence: summary.high_confidence_mean_confidence,
+        high_confidence_calibration_gap: summary.high_confidence_calibration_gap,
+        high_confidence_wrong_rate: summary.high_confidence_wrong_rate,
     }
 }
 

@@ -1112,6 +1112,27 @@ fn shared_probability_metrics_owns_soft_label_log_loss() {
 }
 
 #[test]
+fn shared_probability_calibration_owns_soft_ece_fit_and_confidence_summary() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = fs::read_to_string(root.join("src/research/probability_calibration.rs"))
+        .expect("probability calibration owner");
+    assert!(owner.contains("pub fn soft_calibration_summary("));
+    for relative in [
+        "src/research/ten_minute_m0_validation.rs",
+        "src/research/ten_minute_m0_lead5m_oos/report.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("calibration caller");
+        assert!(source.contains("soft_calibration_summary"), "{relative}");
+        assert!(!source.contains("fn calibration_regression("), "{relative}");
+        assert!(!source.contains("let mut bins = vec!"), "{relative}");
+        assert!(
+            !source.contains("fit_weighted_logistic(&design"),
+            "{relative}"
+        );
+    }
+}
+
+#[test]
 fn retired_staircase_transition_exploration_has_an_auditable_recovery_record() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     assert!(!root.join("src/research/staircase_transition.rs").exists());

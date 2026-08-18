@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use trading_core::bootstrap::iid_mean_ci_xorshift as bootstrap_mean_ci;
 use trading_core::probability_metrics::binary_log_loss;
 
-use super::{
-    ten_minute_fair_value::{GamTrainingConfig, fit_weighted_logistic},
-    ten_minute_m0_probability::M0ScoredEvent,
+use super::ten_minute_m0_probability::M0ScoredEvent;
+use crate::research::probability_calibration::{
+    SoftCalibrationObservation, soft_calibration_summary,
 };
 
 const HOUR_MS: i64 = 3_600_000;
@@ -374,33 +374,17 @@ fn metric_summary(
     let base_log_loss = mean(events, |event| {
         binary_log_loss(base_probability, event.actual_up, 1e-9)
     });
-    let ece = expected_calibration_error(events, 10);
-    let (calibration_intercept, calibration_slope) = calibration_regression(events)
-        .map(|(intercept, slope)| (Some(intercept), Some(slope)))
-        .unwrap_or((None, None));
-    let high = events
+    let calibration_rows = events
         .iter()
-        .copied()
-        .filter(|event| event.probability >= 0.65 || event.probability <= 0.35)
+        .map(|event| {
+            SoftCalibrationObservation::new(
+                event.probability,
+                event.actual_up,
+                (event.probability >= 0.5) == (event.actual_up >= 0.5) && !event.flat,
+            )
+        })
         .collect::<Vec<_>>();
-    let (high_confidence_accuracy, high_confidence_mean_confidence) = if high.is_empty() {
-        (None, None)
-    } else {
-        let accuracy = high
-            .iter()
-            .filter(|event| (event.probability >= 0.5) == (event.actual_up >= 0.5) && !event.flat)
-            .count() as f64
-            / high.len() as f64;
-        let confidence = high
-            .iter()
-            .map(|event| event.probability.max(1.0 - event.probability))
-            .sum::<f64>()
-            / high.len() as f64;
-        (Some(accuracy), Some(confidence))
-    };
-    let high_confidence_calibration_gap = high_confidence_accuracy
-        .zip(high_confidence_mean_confidence)
-        .map(|(accuracy, confidence)| (accuracy - confidence).abs());
+    let calibration = soft_calibration_summary(&calibration_rows, 10, 0.65);
     let (benchmark_kind, _) = [
         (Benchmark::Half, 0.25),
         (Benchmark::Base(base_probability), base_brier),
@@ -437,13 +421,13 @@ fn metric_summary(
         log_loss,
         raw_log_loss,
         base_log_loss,
-        ece,
-        calibration_intercept,
-        calibration_slope,
-        high_confidence_events: high.len(),
-        high_confidence_accuracy,
-        high_confidence_mean_confidence,
-        high_confidence_calibration_gap,
+        ece: calibration.ece,
+        calibration_intercept: calibration.intercept,
+        calibration_slope: calibration.slope,
+        high_confidence_events: calibration.high_confidence_events,
+        high_confidence_accuracy: calibration.high_confidence_accuracy,
+        high_confidence_mean_confidence: calibration.high_confidence_mean_confidence,
+        high_confidence_calibration_gap: calibration.high_confidence_calibration_gap,
         brier_improvement_ci_low,
         brier_improvement_ci_high,
     }
@@ -651,48 +635,6 @@ fn volatility_bucket(event: &M0ScoredEvent, low_upper: f64, mid_upper: f64) -> &
         Some(_) => "high",
         None => "missing",
     }
-}
-
-fn calibration_regression(events: &[&M0ScoredEvent]) -> Option<(f64, f64)> {
-    let design = events
-        .iter()
-        .map(|event| {
-            let probability = event.probability.clamp(1e-6, 1.0 - 1e-6);
-            vec![1.0, (probability / (1.0 - probability)).ln()]
-        })
-        .collect::<Vec<_>>();
-    let outcomes = events
-        .iter()
-        .map(|event| event.actual_up)
-        .collect::<Vec<_>>();
-    let weights = vec![1.0; events.len()];
-    let config = GamTrainingConfig {
-        max_iterations: 200,
-        learning_rate: 1.0,
-        l2_penalty: 1e-4,
-        convergence_tolerance: 1e-7,
-        ..Default::default()
-    };
-    let coefficients = fit_weighted_logistic(&design, &outcomes, &weights, 1e-4, &config).ok()?;
-    (coefficients.len() == 2).then_some((coefficients[0], coefficients[1]))
-}
-
-fn expected_calibration_error(events: &[&M0ScoredEvent], bins: usize) -> f64 {
-    let mut totals = vec![(0_usize, 0.0_f64, 0.0_f64); bins];
-    for event in events {
-        let index = ((event.probability * bins as f64).floor() as usize).min(bins - 1);
-        totals[index].0 += 1;
-        totals[index].1 += event.probability;
-        totals[index].2 += event.actual_up;
-    }
-    totals
-        .into_iter()
-        .filter(|(count, _, _)| *count > 0)
-        .map(|(count, probability, actual)| {
-            count as f64 / events.len() as f64
-                * (probability / count as f64 - actual / count as f64).abs()
-        })
-        .sum()
 }
 
 fn mean(events: &[&M0ScoredEvent], value: impl Fn(&M0ScoredEvent) -> f64) -> f64 {

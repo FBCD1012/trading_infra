@@ -12,6 +12,7 @@ pub mod oos_lifecycle;
 pub mod poly_markov;
 pub mod poly_two_leg_benchmark;
 pub mod poly_two_leg_report;
+pub mod probability_calibration;
 pub mod probability_metrics;
 pub mod ten_minute_candidates;
 pub mod ten_minute_fair_value;
