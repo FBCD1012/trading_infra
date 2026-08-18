@@ -198,6 +198,29 @@ fn offline_archive_and_settlement_maintenance_are_owned_by_operations() {
 }
 
 #[test]
+fn m0_research_commands_are_owned_by_one_command_family() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dispatcher = fs::read_to_string(root.join("src/main/dispatch.rs"))
+        .expect("top-level command dispatcher");
+    let m0 = fs::read_to_string(root.join("src/main/dispatch/m0.rs")).expect("M0 command module");
+
+    assert!(dispatcher.contains("mod m0;"));
+    for variant in [
+        "Command::TenMinuteM0Train",
+        "Command::TenMinuteM0BuildDataset",
+        "Command::TenMinuteM0BuildLead5mDataset",
+        "Command::TenMinuteM0Lead5mOos",
+    ] {
+        assert!(m0.contains(variant), "{variant}");
+    }
+    assert!(dispatcher.contains("m0::dispatch(command).await?"));
+    assert!(!dispatcher.contains("train_m0_models_with_eligible_internal_features"));
+    assert!(!dispatcher.contains("write_m0_dataset_artifacts"));
+    assert!(!dispatcher.contains("initialize_lead5m_future_oos"));
+    assert!(m0.contains("pub(super) async fn dispatch(command: Command)"));
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
