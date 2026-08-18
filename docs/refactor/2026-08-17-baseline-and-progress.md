@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 117,965 production lines versus 120,894 at the recovery
-  tag, a reduction of 2,929 lines. It reports 148,730 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 3,065 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 117,985 production lines versus 120,894 at the recovery
+  tag, a reduction of 2,909 lines. It reports 148,750 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 3,045 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 41. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -195,6 +195,12 @@ secondary progress signal.
 42. Extracted Microstructure Edge, as-of reversal, freeze updates, and Alpha Context Edge into a
     468-line research command module. The top-level dispatcher is now a 395-line router, down from
     4,493 lines before command-family extraction, and the oversized-file count dropped to 41.
+43. Split Crowd Entry runtime path/input helpers and probability lifecycle persistence into
+    dedicated 561-line and 304-line modules. The production owner in `runtime.rs` fell from roughly
+    2,516 to 1,669 lines; fixed-seed probability behavior, persistence schemas, CLI output, and the
+    full workspace regression suite remain unchanged. The small net line increase records explicit
+    ownership and an architecture guard rather than duplicated behavior; further lifecycle
+    extraction is still required before the owner meets the 800-line target.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
