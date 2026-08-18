@@ -175,6 +175,29 @@ fn crowd_entry_joint_path_commands_are_owned_by_their_command_module() {
 }
 
 #[test]
+fn offline_archive_and_settlement_maintenance_are_owned_by_operations() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dispatcher = fs::read_to_string(root.join("src/main/dispatch.rs"))
+        .expect("top-level command dispatcher");
+    let operations = fs::read_to_string(root.join("src/main/dispatch/operations.rs"))
+        .expect("operations command module");
+
+    assert!(dispatcher.contains("mod operations;"));
+    assert!(dispatcher.contains("operations::dispatch_archive(command)?"));
+    assert!(dispatcher.contains("operations::settlement_trace("));
+    assert!(dispatcher.contains("operations::settlement_check("));
+    assert!(dispatcher.contains("operations::settlement_maintain("));
+    for implementation in [
+        "archive::archive_generation",
+        "SettlementMaintenance::open",
+        "cleanup_acknowledged_before",
+    ] {
+        assert!(!dispatcher.contains(implementation), "{implementation}");
+        assert!(operations.contains(implementation), "{implementation}");
+    }
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
