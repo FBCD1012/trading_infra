@@ -271,6 +271,35 @@ fn realtime_service_commands_are_owned_by_runtime_dispatch() {
 }
 
 #[test]
+fn backtest_risk_and_governance_commands_are_owned_by_governance_dispatch() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dispatcher = fs::read_to_string(root.join("src/main/dispatch.rs"))
+        .expect("top-level command dispatcher");
+    let governance = fs::read_to_string(root.join("src/main/dispatch/governance.rs"))
+        .expect("governance command module");
+
+    assert!(dispatcher.contains("mod governance_dispatch;"));
+    for variant in [
+        "Command::Backtest",
+        "Command::Optimize",
+        "Command::Ruleset",
+        "Command::RiskReport",
+        "Command::Governance",
+        "Command::Slo",
+        "Command::Replay",
+        "Command::OpsReport",
+        "Command::DailyReport",
+    ] {
+        assert!(governance.contains(variant), "{variant}");
+    }
+    assert!(dispatcher.contains("governance_dispatch::dispatch(command).await?"));
+    assert!(!dispatcher.contains("run_recent_binance_backtest_with_entry_mode"));
+    assert!(!dispatcher.contains("build_ops_report"));
+    assert!(!dispatcher.contains("format_daily_report"));
+    assert!(governance.contains("pub(super) async fn dispatch(command: Command)"));
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
