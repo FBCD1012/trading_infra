@@ -85,18 +85,13 @@ mod m0;
 mod operations;
 #[path = "dispatch/research_reports.rs"]
 mod research_reports;
+#[path = "dispatch/runtime.rs"]
+pub(super) mod runtime_dispatch;
 #[path = "dispatch/ten_minute.rs"]
 mod ten_minute;
 pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
     match command {
-        Command::CrowdEntryForecast {
-            config,
-            liquidity_url,
-            output_dir,
-        } => {
-            let config = load_required_config(&config)?;
-            crowd_entry::run(config, liquidity_url, output_dir).await?;
-        }
+        command @ Command::CrowdEntryForecast { .. } => runtime_dispatch::dispatch(command).await?,
         Command::TenMinuteM2 { command } => ten_minute::dispatch_m2(command)?,
         Command::TenMinuteM4 { command } => ten_minute::dispatch_m4(command)?,
         Command::TenMinutePathRisk { command } => ten_minute::dispatch_path_risk(command)?,
@@ -123,94 +118,19 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             }
         },
         Command::ArchiveGeneration { command } => operations::dispatch_archive(command)?,
-        Command::Run {
-            config,
-            dry_run,
-            liquidity_snapshot_url,
-            quiet_startup,
-        } => {
-            let mut config = load_required_config(&config)?;
-            if dry_run {
-                config.dry_run = true;
-            }
-            let liquidity_link = liquidity_snapshot_url
-                .map(StrategyLiquidityLink::http)
-                .unwrap_or_else(StrategyLiquidityLink::disabled);
-            app::run(config, liquidity_link, quiet_startup).await?;
-        }
-        Command::Liquidity {
-            config,
-            watch,
-            output,
-            interval_secs,
-            interval_ms,
-        } => {
-            validate_liquidity_output_mode(watch, output)?;
-            let config = load_required_config(&config)?;
-            if watch {
-                let refresh_interval_ms = interval_secs
-                    .map(|secs| secs.saturating_mul(1_000))
-                    .unwrap_or(interval_ms);
-                match output {
-                    LiquidityOutputMode::Text => {
-                        runtime::watch_liquidity(config, refresh_interval_ms).await?
-                    }
-                    LiquidityOutputMode::JsonStream => {
-                        runtime::watch_liquidity_json_stream(config, refresh_interval_ms).await?
-                    }
-                    LiquidityOutputMode::LatencyJsonStream => {
-                        runtime::watch_liquidity_latency_json_stream(config, refresh_interval_ms)
-                            .await?
-                    }
-                    LiquidityOutputMode::Json => unreachable!("validated above"),
-                }
-            } else {
-                match output {
-                    LiquidityOutputMode::Text => runtime::print_liquidity_once(config).await?,
-                    LiquidityOutputMode::Json => runtime::print_liquidity_json_once(config).await?,
-                    LiquidityOutputMode::JsonStream => {
-                        anyhow::bail!("`--output json-stream` 只能与 `--watch` 一起使用")
-                    }
-                    LiquidityOutputMode::LatencyJsonStream => {
-                        anyhow::bail!("`--output latency-json-stream` 只能与 `--watch` 一起使用")
-                    }
-                }
-            }
-        }
-        Command::LiquidityServe {
-            config,
-            bind,
-            interval_ms,
-        } => {
-            let config = load_required_config(&config)?;
-            runtime::serve_liquidity(config, bind, interval_ms).await?;
-        }
-        Command::PolymarketProbability {
-            config,
-            asset_ids,
-            output,
-        } => {
-            let config = load_required_config(&config)
-                .with_context(|| format!("failed to load Polymarket config {config}"))?;
-            app::run_polymarket_probability_collector(config, asset_ids, output).await?;
+        command @ Command::Run { .. } => runtime_dispatch::dispatch(command).await?,
+        command @ Command::Liquidity { .. } => runtime_dispatch::dispatch(command).await?,
+        command @ Command::LiquidityServe { .. } => runtime_dispatch::dispatch(command).await?,
+        command @ Command::PolymarketProbability { .. } => {
+            runtime_dispatch::dispatch(command).await?
         }
         command @ Command::CrossMarketProbabilityReport { .. } => {
             research_reports::dispatch(command)?
         }
         command @ Command::TenMinutePricingReport { .. } => research_reports::dispatch(command)?,
         command @ Command::TenMinuteM0Train { .. } => m0::dispatch(command).await?,
-        Command::TenMinuteM0Probability {
-            config,
-            once,
-            interval_ms,
-        } => {
-            let config = load_required_config(&config)?;
-            app::ten_minute_m0_cli::run_ten_minute_m0_probability_monitor(
-                config.ten_minute_m0_probability,
-                once,
-                interval_ms,
-            )
-            .await?;
+        command @ Command::TenMinuteM0Probability { .. } => {
+            runtime_dispatch::dispatch(command).await?
         }
         command @ Command::PolyTwoLegReport { .. } => research_reports::dispatch(command)?,
         command @ Command::CrossMarketFusionUpdate { .. } => research_reports::dispatch(command)?,
@@ -914,22 +834,6 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 eprintln!("Alpha上下文 Edge JSON 已写入 {}", output_json.display());
             }
         }
-    }
-    Ok(())
-}
-
-pub(super) fn validate_liquidity_output_mode(
-    watch: bool,
-    output: LiquidityOutputMode,
-) -> anyhow::Result<()> {
-    if watch && output == LiquidityOutputMode::Json {
-        anyhow::bail!("`liquidity --watch` 不能搭配 `--output json`，请使用 `--output json-stream`")
-    }
-    if !watch && output == LiquidityOutputMode::JsonStream {
-        anyhow::bail!("`--output json-stream` 只能与 `--watch` 一起使用")
-    }
-    if !watch && output == LiquidityOutputMode::LatencyJsonStream {
-        anyhow::bail!("`--output latency-json-stream` 只能与 `--watch` 一起使用")
     }
     Ok(())
 }

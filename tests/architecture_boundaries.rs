@@ -246,6 +246,31 @@ fn ten_minute_and_cross_market_reports_are_owned_by_research_dispatch() {
 }
 
 #[test]
+fn realtime_service_commands_are_owned_by_runtime_dispatch() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dispatcher = fs::read_to_string(root.join("src/main/dispatch.rs"))
+        .expect("top-level command dispatcher");
+    let runtime = fs::read_to_string(root.join("src/main/dispatch/runtime.rs"))
+        .expect("runtime command module");
+
+    assert!(dispatcher.contains("mod runtime_dispatch;"));
+    for variant in [
+        "Command::CrowdEntryForecast",
+        "Command::Run",
+        "Command::Liquidity",
+        "Command::LiquidityServe",
+        "Command::PolymarketProbability",
+        "Command::TenMinuteM0Probability",
+    ] {
+        assert!(runtime.contains(variant), "{variant}");
+    }
+    assert!(dispatcher.contains("runtime_dispatch::dispatch(command).await?"));
+    assert!(!dispatcher.contains("watch_liquidity_json_stream"));
+    assert!(!dispatcher.contains("run_polymarket_probability_collector"));
+    assert!(runtime.contains("pub(super) async fn dispatch(command: Command)"));
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [

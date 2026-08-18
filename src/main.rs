@@ -33,9 +33,9 @@ use cli::{
     TenMinutePathRiskCommand, TenMinutePathRiskOosCommand,
 };
 #[cfg(test)]
-use dispatch::{
-    load_required_config, research_paths_refer_same_location, validate_liquidity_output_mode,
-};
+use dispatch::runtime_dispatch::validate_liquidity_output_mode;
+#[cfg(test)]
+use dispatch::{load_required_config, research_paths_refer_same_location};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
