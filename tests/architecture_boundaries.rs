@@ -676,6 +676,34 @@ fn crowd_entry_display_delegates_status_review_contract_settlement_and_evidence(
 }
 
 #[test]
+fn lead5m_future_oos_delegates_report_lifecycle_admission_and_persistence() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = fs::read_to_string(root.join("src/research/ten_minute_m0_lead5m_oos.rs"))
+        .expect("Lead5m Future OOS owner");
+    let modules = [
+        ("report", "fn build_lead5m_future_report("),
+        ("lifecycle", "fn update_lead5m_future_oos("),
+        ("admission", "fn admit_future_row("),
+        ("persistence", "fn append_future_event("),
+    ];
+    for (module, helper) in modules {
+        let source = fs::read_to_string(
+            root.join(format!("src/research/ten_minute_m0_lead5m_oos/{module}.rs")),
+        )
+        .unwrap_or_else(|error| panic!("Lead5m Future OOS {module}: {error}"));
+        assert!(owner.contains(&format!("mod {module};")), "{module}");
+        assert!(
+            owner.contains(&format!("pub use {module}::*;")),
+            "{module} compatibility surface"
+        );
+        assert!(source.contains(helper), "{helper}");
+        assert!(!owner.contains(helper), "{helper} remains in Lead5m owner");
+        assert!(source.lines().count() < 800, "{module}");
+    }
+    assert!(owner.lines().count() < 800);
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
