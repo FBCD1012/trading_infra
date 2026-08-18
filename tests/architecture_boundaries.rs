@@ -957,6 +957,27 @@ fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
 }
 
 #[test]
+fn ten_minute_collector_has_no_legacy_settlement_queue() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = fs::read_to_string(root.join("src/app/ten_minute_pricing.rs"))
+        .expect("ten-minute collector source");
+    let production = source
+        .split("#[cfg(test)]\nmod tests")
+        .next()
+        .expect("ten-minute production owner");
+    for retired in [
+        "SettlementLaneMode",
+        "pending_path",
+        "fn persist_pending(",
+        "fn reconcile_settled_pending(",
+        "fn observe_price(",
+    ] {
+        assert!(!production.contains(retired), "retired owner: {retired}");
+    }
+    assert!(production.contains("kernel.register(&draft"));
+}
+
+#[test]
 fn app_runtime_has_no_legacy_or_shadow_settlement_dispatch_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source = fs::read_to_string(root.join("src/app.rs")).expect("app source");
