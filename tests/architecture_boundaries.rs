@@ -412,6 +412,63 @@ fn crowd_entry_runtime_delegates_market_event_ingestion() {
 }
 
 #[test]
+fn crowd_entry_settlement_delegates_resolution_and_task_construction() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let settlement = fs::read_to_string(root.join("src/crowd_entry/settlement.rs"))
+        .expect("Crowd Entry settlement source");
+    let resolution = fs::read_to_string(root.join("src/crowd_entry/settlement/resolution.rs"))
+        .expect("Crowd Entry settlement resolution module");
+    let task_drafts = fs::read_to_string(root.join("src/crowd_entry/settlement/task_drafts.rs"))
+        .expect("Crowd Entry settlement task-draft module");
+    let legacy = fs::read_to_string(root.join("src/crowd_entry/settlement/legacy_resolution.rs"))
+        .expect("Crowd Entry legacy settlement resolution module");
+
+    for module in ["resolution", "task_drafts", "legacy_resolution"] {
+        assert!(settlement.contains(&format!("mod {module};")), "{module}");
+        assert!(
+            settlement.contains(&format!("pub use {module}::*;")),
+            "{module} public compatibility surface"
+        );
+    }
+    for helper in [
+        "fn resolve_crowd_entry_monte_carlo_payload(",
+        "fn resolve_crowd_entry_joint_path_payload(",
+        "fn validate_signal_relative_payload(",
+    ] {
+        assert!(resolution.contains(helper), "{helper}");
+        assert!(
+            !settlement.contains(helper),
+            "{helper} remains in settlement.rs"
+        );
+    }
+    for helper in [
+        "fn monte_carlo_task_draft(",
+        "fn joint_path_task_draft(",
+        "fn contract_task_draft(",
+    ] {
+        assert!(task_drafts.contains(helper), "{helper}");
+        assert!(
+            !settlement.contains(helper),
+            "{helper} remains in settlement.rs"
+        );
+    }
+    for helper in [
+        "fn resolve_crowd_entry_payload(",
+        "fn resolve_crowd_entry_contract_payload(",
+        "fn directional_event_outcome(",
+    ] {
+        assert!(legacy.contains(helper), "{helper}");
+        assert!(
+            !settlement.contains(helper),
+            "{helper} remains in settlement.rs"
+        );
+    }
+    assert!(resolution.lines().count() < 800);
+    assert!(task_drafts.lines().count() < 800);
+    assert!(legacy.lines().count() < 800);
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
