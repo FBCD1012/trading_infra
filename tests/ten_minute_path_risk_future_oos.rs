@@ -10,8 +10,8 @@ use trading_system::research::ten_minute_path_risk::{
     PathRiskStructuralCandidateOutput, PathRiskVariantKind, PathTouchCurveModel,
     advance_path_risk_runtime_event, advance_path_risk_structural_runtime_event,
     initialize_path_risk_runtime_event, initialize_path_risk_structural_future_oos_at,
-    load_path_risk_runtime_identity, predict_path_risk_structural_candidate,
-    settle_path_risk_runtime_event,
+    load_path_risk_oos_report, load_path_risk_runtime_identity, load_path_risk_runtime_state,
+    predict_path_risk_structural_candidate, settle_path_risk_runtime_event,
 };
 
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
@@ -58,6 +58,20 @@ fn structural_candidate_initialization_freezes_only_passed_shape_at_next_window(
     assert_eq!(
         fs::read_to_string(output.join("path_risk_settlements_v1.csv")).unwrap(),
         "window_id,phase,settled_at_ms,max_up_bps,max_down_bps,max_up_offset_ms,max_down_offset_ms,first_material_side,coverage_json,actionable\n"
+    );
+    assert_eq!(
+        fs::read_to_string(output.join("path_risk_coverage_settlements_v2.csv")).unwrap(),
+        "schema_version,window_id,phase,model_version,scheduled_observation_ms,predicted_at_ms,snapshot_time_ms,snapshot_age_ms,observation_id,observation_price,settled_at_ms,upper_p50_bps,upper_p80_bps,upper_p95_bps,lower_p50_bps,lower_p80_bps,lower_p95_bps,max_up_bps,max_down_bps,max_up_offset_ms,max_down_offset_ms,first_material_side,p80_coverage_status,p80_breach_sides,upper_bucket,lower_bucket,interpretation,actionable\n"
+    );
+    let state = load_path_risk_runtime_state(&output).unwrap();
+    let report = load_path_risk_oos_report(&output).unwrap();
+    assert_eq!(
+        fs::read(output.join("path_risk_runtime_state_v1.json")).unwrap(),
+        serde_json::to_vec_pretty(&state).unwrap()
+    );
+    assert_eq!(
+        fs::read(output.join("path_risk_oos_report_v1.json")).unwrap(),
+        serde_json::to_vec_pretty(&report).unwrap()
     );
 
     assert_eq!(

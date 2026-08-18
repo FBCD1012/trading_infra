@@ -73,6 +73,15 @@ impl OosRuntimeLayout {
         self.persist_named_json(second.0, second.1)
     }
 
+    pub fn persist_json_pair_buffered<A: Serialize + ?Sized, B: Serialize + ?Sized>(
+        &self,
+        first: (&A, &str),
+        second: (&B, &str),
+    ) -> anyhow::Result<()> {
+        self.persist_named_json_buffered(first.0, first.1)?;
+        self.persist_named_json_buffered(second.0, second.1)
+    }
+
     fn persist_named_json<T: Serialize + ?Sized>(
         &self,
         value: &T,
@@ -84,6 +93,20 @@ impl OosRuntimeLayout {
             _ => anyhow::bail!("unknown OOS JSON artifact {artifact}"),
         };
         atomic_json::write_pretty_durable(&self.path(relative), value)
+            .with_context(|| format!("failed to persist {artifact}"))
+    }
+
+    fn persist_named_json_buffered<T: Serialize + ?Sized>(
+        &self,
+        value: &T,
+        artifact: &str,
+    ) -> anyhow::Result<()> {
+        let relative = match artifact {
+            "state" => &self.state_file,
+            "report" => &self.report_file,
+            _ => anyhow::bail!("unknown OOS JSON artifact {artifact}"),
+        };
+        atomic_json::write_pretty(&self.path(relative), value)
             .with_context(|| format!("failed to persist {artifact}"))
     }
 }

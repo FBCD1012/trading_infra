@@ -103,3 +103,25 @@ fn pair_persistence_keeps_the_callers_write_order_when_second_write_fails() {
     );
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn buffered_pair_persistence_preserves_pretty_json_without_trailing_newline() {
+    let root = temp_root("buffered-pair");
+    let layout = OosRuntimeLayout::new(&root, "state.json", "report.json");
+    let state = SampleState { sequence: 21 };
+    let report = SampleState { sequence: 22 };
+
+    layout
+        .persist_json_pair_buffered((&state, "state"), (&report, "report"))
+        .unwrap();
+
+    assert_eq!(
+        fs::read_to_string(root.join("state.json")).unwrap(),
+        "{\n  \"sequence\": 21\n}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("report.json")).unwrap(),
+        "{\n  \"sequence\": 22\n}"
+    );
+    fs::remove_dir_all(root).ok();
+}

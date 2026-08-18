@@ -1,4 +1,13 @@
 use super::*;
+use crate::research::oos_lifecycle::OosRuntimeLayout;
+
+pub(super) fn future_layout(output_dir: &Path) -> OosRuntimeLayout {
+    OosRuntimeLayout::new(
+        output_dir,
+        PATH_RISK_RUNTIME_STATE_FILE,
+        PATH_RISK_OOS_REPORT_FILE,
+    )
+}
 
 pub fn initialize_path_risk_future_oos(
     output_dir: &Path,
@@ -324,8 +333,7 @@ pub fn update_path_risk_future_oos_at(
     append_settlement_rows(output_dir, &state.events)?;
     append_coverage_settlement_rows(output_dir, &state.events)?;
     let report = build_path_risk_oos_report(&state);
-    atomic_json::write_pretty(&output_dir.join(PATH_RISK_RUNTIME_STATE_FILE), &state)?;
-    atomic_json::write_pretty(&output_dir.join(PATH_RISK_OOS_REPORT_FILE), &report)?;
+    future_layout(output_dir).persist_json_pair_buffered((&state, "state"), (&report, "report"))?;
     Ok(PathRiskFutureUpdateResult {
         state,
         report,

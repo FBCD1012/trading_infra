@@ -208,6 +208,36 @@ fn lead5m_future_oos_uses_shared_lifecycle() {
 }
 
 #[test]
+fn path_risk_future_oos_uses_shared_lifecycle() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let lifecycle =
+        fs::read_to_string(root.join("src/research/ten_minute_path_risk/future_oos/lifecycle.rs"))
+            .expect("Path Risk Future OOS lifecycle source");
+    let persistence = fs::read_to_string(
+        root.join("src/research/ten_minute_path_risk/future_oos/persistence.rs"),
+    )
+    .expect("Path Risk Future OOS persistence source");
+
+    assert!(lifecycle.contains("OosRuntimeLayout"));
+    assert!(persistence.contains("append_preformatted_rows"));
+    assert!(lifecycle.contains("RecoverablePidLock"));
+    for forbidden in [
+        "atomic_json::write_pretty(&output_dir",
+        "OpenOptions::new()",
+    ] {
+        assert!(
+            !lifecycle.contains(forbidden),
+            "Path Risk lifecycle owns {forbidden}"
+        );
+        assert!(
+            !persistence.contains(forbidden),
+            "Path Risk persistence owns {forbidden}"
+        );
+    }
+    assert!(!persistence.contains("fn load_json<"));
+}
+
+#[test]
 fn workspace_has_a_network_free_trading_core_crate() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace = fs::read_to_string(root.join("Cargo.toml")).expect("workspace manifest");

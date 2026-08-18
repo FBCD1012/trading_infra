@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, OpenOptions},
-    io::{BufRead, BufReader, Write},
+    fs,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
 };
 
@@ -13,7 +13,7 @@ use trading_infra::storage::{
     atomic_file::{self, Durability, WritePolicy},
     atomic_json,
     csv::quote_field,
-    managed_csv,
+    managed_csv::{self, AppendDurability, append_preformatted_rows},
 };
 
 use crate::research::oos_kernel::sha256_hex;

@@ -1,3 +1,4 @@
+use super::lifecycle::future_layout;
 use super::*;
 
 pub(super) struct InitialPathRiskRuntime<'a> {
@@ -25,29 +26,30 @@ pub(super) fn persist_initial_runtime(
     ensure_new_output(&identity_path)?;
     atomic_json::write_pretty(&identity_path, initial.identity)?;
 
-    for (file_name, header) in [
+    let csv_files = [
         (PATH_RISK_PREDICTIONS_FILE, PREDICTION_HEADER),
         (PATH_RISK_SETTLEMENTS_FILE, SETTLEMENT_HEADER),
         (
             PATH_RISK_COVERAGE_SETTLEMENTS_FILE,
             COVERAGE_SETTLEMENT_HEADER,
         ),
-    ] {
+    ];
+    for (file_name, _) in csv_files {
         let path = output_dir.join(file_name);
         ensure!(
             !path.exists(),
             "PathRisk runtime CSV already exists: {}",
             path.display()
         );
-        managed_csv::initialize_new(&path, header)?;
     }
+    future_layout(output_dir).initialize_csv_set(&csv_files)?;
 
     let state_path = output_dir.join(PATH_RISK_RUNTIME_STATE_FILE);
     let report_path = output_dir.join(PATH_RISK_OOS_REPORT_FILE);
     ensure_new_output(&state_path)?;
     ensure_new_output(&report_path)?;
-    atomic_json::write_pretty(&state_path, initial.state)?;
-    atomic_json::write_pretty(&report_path, initial.report)
+    future_layout(output_dir)
+        .persist_json_pair_buffered((initial.state, "state"), (initial.report, "report"))
 }
 
 fn ensure_new_output(path: &Path) -> anyhow::Result<()> {
@@ -62,8 +64,8 @@ fn ensure_new_output(path: &Path) -> anyhow::Result<()> {
 pub fn load_path_risk_runtime_identity(
     output_dir: &Path,
 ) -> anyhow::Result<PathRiskRuntimeIdentity> {
-    let path = output_dir.join(PATH_RISK_IDENTITY_FILE);
-    let identity: PathRiskRuntimeIdentity = load_json(&path)?;
+    let identity: PathRiskRuntimeIdentity = future_layout(output_dir)
+        .load_json(PATH_RISK_IDENTITY_FILE, "PathRisk runtime identity")?;
     ensure!(
         identity.schema_version == PATH_RISK_RUNTIME_SCHEMA_VERSION && !identity.actionable,
         "unsupported or actionable PathRisk identity"
@@ -76,8 +78,8 @@ pub fn load_path_risk_runtime_identity(
 }
 
 pub fn load_path_risk_runtime_state(output_dir: &Path) -> anyhow::Result<PathRiskRuntimeState> {
-    let path = output_dir.join(PATH_RISK_RUNTIME_STATE_FILE);
-    let state: PathRiskRuntimeState = load_json(&path)?;
+    let state: PathRiskRuntimeState = future_layout(output_dir)
+        .load_json(PATH_RISK_RUNTIME_STATE_FILE, "PathRisk runtime state")?;
     ensure!(
         state.schema_version == PATH_RISK_RUNTIME_SCHEMA_VERSION && !state.actionable,
         "unsupported or actionable PathRisk runtime state"
@@ -89,8 +91,8 @@ pub fn load_path_risk_runtime_state(output_dir: &Path) -> anyhow::Result<PathRis
 }
 
 pub fn load_path_risk_oos_report(output_dir: &Path) -> anyhow::Result<PathRiskOosReport> {
-    let path = output_dir.join(PATH_RISK_OOS_REPORT_FILE);
-    let report: PathRiskOosReport = load_json(&path)?;
+    let report: PathRiskOosReport =
+        future_layout(output_dir).load_json(PATH_RISK_OOS_REPORT_FILE, "PathRisk OOS report")?;
     ensure!(
         report.schema_version == PATH_RISK_RUNTIME_SCHEMA_VERSION && !report.actionable,
         "unsupported or actionable PathRisk OOS report"
@@ -104,7 +106,7 @@ pub(super) fn append_prediction_rows(
 ) -> anyhow::Result<()> {
     let path = output_dir.join(PATH_RISK_PREDICTIONS_FILE);
     let existing = existing_keys(&path)?;
-    let mut file = OpenOptions::new().append(true).open(&path)?;
+    let mut rows = Vec::new();
     for event in events {
         for (phase, phase_state) in &event.phases {
             let key = format!("{},{}", event.window_id, phase_label(*phase));
@@ -114,8 +116,7 @@ pub(super) fn append_prediction_rows(
             let Some(prediction) = &phase_state.prediction else {
                 continue;
             };
-            writeln!(
-                file,
+            rows.push(format!(
                 "{},{},{},{},{},{},{},{:.8},{},false",
                 quote_field(&event.window_id),
                 phase_label(*phase),
@@ -126,11 +127,10 @@ pub(super) fn append_prediction_rows(
                 quote_field(&prediction.observation_id),
                 prediction.observation_price,
                 quote_field(&serde_json::to_string(&prediction.distribution)?),
-            )?;
+            ));
         }
     }
-    file.sync_data()?;
-    Ok(())
+    append_preformatted_rows(&path, &rows, AppendDurability::FileSync)
 }
 
 pub(super) fn append_settlement_rows(
@@ -139,7 +139,7 @@ pub(super) fn append_settlement_rows(
 ) -> anyhow::Result<()> {
     let path = output_dir.join(PATH_RISK_SETTLEMENTS_FILE);
     let existing = existing_keys(&path)?;
-    let mut file = OpenOptions::new().append(true).open(&path)?;
+    let mut rows = Vec::new();
     for event in events {
         for (phase, phase_state) in &event.phases {
             let key = format!("{},{}", event.window_id, phase_label(*phase));
@@ -153,8 +153,7 @@ pub(super) fn append_settlement_rows(
                 "upper": [settlement.upper_p50_covered, settlement.upper_p80_covered, settlement.upper_p95_covered],
                 "lower": [settlement.lower_p50_covered, settlement.lower_p80_covered, settlement.lower_p95_covered],
             });
-            writeln!(
-                file,
+            rows.push(format!(
                 "{},{},{},{:.8},{:.8},{},{},{},{},false",
                 quote_field(&event.window_id),
                 phase_label(*phase),
@@ -165,11 +164,10 @@ pub(super) fn append_settlement_rows(
                 settlement.max_down_offset_ms,
                 settlement.first_material_side,
                 quote_field(&coverage.to_string()),
-            )?;
+            ));
         }
     }
-    file.sync_data()?;
-    Ok(())
+    append_preformatted_rows(&path, &rows, AppendDurability::FileSync)
 }
 
 pub(super) fn append_coverage_settlement_rows(
@@ -180,7 +178,7 @@ pub(super) fn append_coverage_settlement_rows(
     managed_csv::ensure_exact_header(&path, COVERAGE_SETTLEMENT_HEADER)
         .context("PathRisk runtime CSV header mismatch")?;
     let existing = existing_coverage_keys(&path)?;
-    let mut file = OpenOptions::new().append(true).open(&path)?;
+    let mut rows = Vec::new();
     for event in events {
         for (phase, phase_state) in &event.phases {
             let key = format!("{},{}", event.window_id, phase_label(*phase));
@@ -237,11 +235,10 @@ pub(super) fn append_coverage_settlement_rows(
                 "coverage_not_accuracy".into(),
                 "false".into(),
             ];
-            writeln!(file, "{}", fields.join(","))?;
+            rows.push(fields.join(","));
         }
     }
-    file.sync_data()?;
-    Ok(())
+    append_preformatted_rows(&path, &rows, AppendDurability::FileSync)
 }
 
 fn coverage_bucket(actual: f64, p50: f64, p80: f64, p95: f64) -> &'static str {
@@ -305,11 +302,6 @@ pub(super) fn identity_hash(identity: &PathRiskRuntimeIdentity) -> anyhow::Resul
     let mut unsigned = identity.clone();
     unsigned.identity_sha256.clear();
     Ok(sha256_hex(&serde_json::to_vec(&unsigned)?))
-}
-
-fn load_json<T: for<'de> Deserialize<'de>>(path: &Path) -> anyhow::Result<T> {
-    let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
-    serde_json::from_slice(&bytes).with_context(|| format!("invalid JSON {}", path.display()))
 }
 
 #[cfg(test)]
