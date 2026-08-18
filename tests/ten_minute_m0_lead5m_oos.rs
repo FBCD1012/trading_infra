@@ -16,7 +16,8 @@ use trading_system::{
             Lead5mFutureEventV1, Lead5mFutureIdentityV1, Lead5mFutureReadinessV1,
             Lead5mFutureRejectionReasonV1, Lead5mFutureRequirementsV1, Lead5mFutureSessionV1,
             Lead5mFutureVolatilityBucketV1, admit_future_row, build_lead5m_future_report,
-            initialize_lead5m_future_oos, update_lead5m_future_oos,
+            initialize_lead5m_future_oos, load_lead5m_future_report, load_lead5m_future_state,
+            update_lead5m_future_oos,
         },
     },
     types::TenMinuteBaseFeaturesV1,
@@ -313,7 +314,26 @@ fn repeated_update_scores_each_event_exactly_once() {
     assert_eq!(second.total_events, 1);
     let events = std::fs::read_to_string(output.join("lead5m_future_oos_events_v1.csv"))
         .expect("events CSV");
-    assert_eq!(events.lines().count(), 2);
+    let event = first.state.consumed_event_ids.iter().next().unwrap();
+    let fields = trading_infra::storage::csv::parse_line(events.lines().nth(1).unwrap());
+    assert_eq!(fields.len(), 21);
+    assert_eq!(fields[1], *event);
+    assert_eq!(
+        events.lines().next().unwrap(),
+        "schema_version,canonical_event_id,event_sha256,source_sample_id,source_event_cluster_id,window_start_ms,sample_time_ms,quote_event_time_ms,target_ms,actual_up,active_leg_up_probability,raw_structural_up_probability,frozen_training_rate,active_leg_quote_age_ms,active_leg_spread,remaining_volatility_bps,session,volatility_bucket,settlement_price_protocol,protocol_version,feature_version"
+    );
+    assert!(events.ends_with('\n'));
+
+    let lock_path = output.join("lead5m_future_oos_state_v1.lock");
+    let _lock =
+        trading_infra::process_lock::AdvisoryFileLock::acquire(&lock_path, "fixture lock conflict")
+            .unwrap();
+    let error = update_lead5m_future_oos(&poly, &output).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Lead5m future OOS updater is already locked")
+    );
 }
 
 #[test]
@@ -747,6 +767,22 @@ fn initialization_freezes_reference_identity_and_uses_no_historical_outcome() {
     assert_eq!(report["readiness"], "waiting_future_samples");
     assert_eq!(report["admitted_events"], 0);
     assert!(!output.join("lead5m_future_oos_events_v1.csv").exists());
+    let loaded_state = load_lead5m_future_state(&output).unwrap();
+    let loaded_report = load_lead5m_future_report(&output).unwrap();
+    for (path, value) in [
+        (
+            output.join("lead5m_future_oos_state_v1.json"),
+            serde_json::to_vec_pretty(&loaded_state).unwrap(),
+        ),
+        (
+            output.join("lead5m_future_oos_report_v1.json"),
+            serde_json::to_vec_pretty(&loaded_report).unwrap(),
+        ),
+    ] {
+        let mut expected = value;
+        expected.push(b'\n');
+        assert_eq!(std::fs::read(path).unwrap(), expected);
+    }
 }
 
 #[test]

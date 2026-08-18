@@ -1,4 +1,13 @@
 use super::*;
+use crate::research::oos_lifecycle::OosRuntimeLayout;
+
+pub(super) fn future_layout(output_dir: &Path) -> OosRuntimeLayout {
+    OosRuntimeLayout::new(
+        output_dir,
+        LEAD5M_FUTURE_STATE_FILE,
+        LEAD5M_FUTURE_REPORT_FILE,
+    )
+}
 
 pub fn update_lead5m_future_oos(
     poly_markouts_path: &Path,
@@ -8,12 +17,9 @@ pub fn update_lead5m_future_oos(
         &output_dir.join(LEAD5M_FUTURE_LOCK_FILE),
         "Lead5m future OOS updater is already locked",
     )?;
-    let state_path = output_dir.join(LEAD5M_FUTURE_STATE_FILE);
+    let layout = future_layout(output_dir);
     let mut state: Lead5mFutureStateV1 =
-        serde_json::from_slice(&fs::read(&state_path).with_context(|| {
-            format!("failed to read future OOS state {}", state_path.display())
-        })?)
-        .context("invalid Lead5m future OOS state")?;
+        layout.load_json(LEAD5M_FUTURE_STATE_FILE, "Lead5m future OOS state")?;
     validate_state_identity(&state)?;
 
     let events_path = output_dir.join(LEAD5M_FUTURE_EVENTS_FILE);
@@ -65,7 +71,7 @@ pub fn update_lead5m_future_oos(
     }
 
     for event in pending_events.values() {
-        append_future_event(&events_path, event)?;
+        persist_future_event(&events_path, event)?;
         durable_events.insert(event.canonical_event_id.clone(), event.clone());
     }
     state.consumed_event_ids = durable_events.keys().cloned().collect();
@@ -82,11 +88,7 @@ pub fn update_lead5m_future_oos(
         loaded.rejection_counts,
         state.rejection_counts.clone(),
     );
-    trading_infra::storage::atomic_json::write_pretty_durable(
-        &output_dir.join(LEAD5M_FUTURE_REPORT_FILE),
-        &report,
-    )?;
-    trading_infra::storage::atomic_json::write_pretty_durable(&state_path, &state)?;
+    layout.persist_json_pair((&report, "report"), (&state, "state"))?;
     Ok(Lead5mFutureUpdateResultV1 {
         new_events: pending_events.len(),
         recovered_events,
@@ -219,10 +221,11 @@ pub fn initialize_lead5m_future_oos(
         requirements: requirements.clone(),
     };
     let identity_sha256 = sha256_prefixed(&serde_json::to_vec(&identity)?);
-    let state_path = output_dir.join(LEAD5M_FUTURE_STATE_FILE);
+    let layout = future_layout(output_dir);
+    let state_path = layout.path(LEAD5M_FUTURE_STATE_FILE);
     if state_path.exists() {
-        let existing: Lead5mFutureStateV1 = serde_json::from_slice(&fs::read(&state_path)?)
-            .context("invalid existing Lead5m future OOS state")?;
+        let existing: Lead5mFutureStateV1 =
+            layout.load_json(LEAD5M_FUTURE_STATE_FILE, "existing Lead5m future OOS state")?;
         ensure!(
             existing.identity == identity && existing.identity_sha256 == identity_sha256,
             "Lead5m future OOS state has a different frozen identity"
@@ -240,11 +243,7 @@ pub fn initialize_lead5m_future_oos(
         generation: 0,
     };
     let report = build_lead5m_future_report(&state.identity, &[]);
-    trading_infra::storage::atomic_json::write_pretty_durable(
-        &output_dir.join(LEAD5M_FUTURE_REPORT_FILE),
-        &report,
-    )?;
-    trading_infra::storage::atomic_json::write_pretty_durable(&state_path, &state)?;
+    layout.persist_json_pair((&report, "report"), (&state, "state"))?;
     Ok(state)
 }
 

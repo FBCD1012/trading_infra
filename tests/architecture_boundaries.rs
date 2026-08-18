@@ -178,6 +178,36 @@ fn m2_future_oos_uses_shared_lifecycle() {
 }
 
 #[test]
+fn lead5m_future_oos_uses_shared_lifecycle() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let lifecycle =
+        fs::read_to_string(root.join("src/research/ten_minute_m0_lead5m_oos/lifecycle.rs"))
+            .expect("Lead5m Future OOS lifecycle source");
+    let persistence =
+        fs::read_to_string(root.join("src/research/ten_minute_m0_lead5m_oos/persistence.rs"))
+            .expect("Lead5m Future OOS persistence source");
+
+    assert!(lifecycle.contains("OosRuntimeLayout"));
+    assert!(persistence.contains("append_preformatted_rows"));
+    for forbidden in ["serde_json::from_slice", "write_pretty_durable"] {
+        assert!(
+            !lifecycle.contains(forbidden),
+            "Lead5m lifecycle owns {forbidden}"
+        );
+    }
+    for forbidden in [
+        "OpenOptions::new()",
+        "fn append_future_event",
+        "serde_json::from_slice",
+    ] {
+        assert!(
+            !persistence.contains(forbidden),
+            "Lead5m persistence owns {forbidden}"
+        );
+    }
+}
+
+#[test]
 fn workspace_has_a_network_free_trading_core_crate() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace = fs::read_to_string(root.join("Cargo.toml")).expect("workspace manifest");

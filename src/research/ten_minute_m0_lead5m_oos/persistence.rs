@@ -1,22 +1,21 @@
+use super::lifecycle::future_layout;
 use super::*;
+use trading_infra::storage::managed_csv::{
+    AppendDurability, CsvHeaderPolicy, append_preformatted_rows, ensure_exact_header,
+    initialize_csv,
+};
 
 pub fn load_lead5m_future_state(output_dir: &Path) -> anyhow::Result<Lead5mFutureStateV1> {
-    let path = output_dir.join(LEAD5M_FUTURE_STATE_FILE);
-    let state: Lead5mFutureStateV1 = serde_json::from_slice(
-        &fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?,
-    )
-    .with_context(|| format!("invalid Lead5m future OOS state {}", path.display()))?;
+    let state: Lead5mFutureStateV1 =
+        future_layout(output_dir).load_json(LEAD5M_FUTURE_STATE_FILE, "Lead5m future OOS state")?;
     validate_state_identity(&state)?;
     Ok(state)
 }
 
 pub fn load_lead5m_future_report(output_dir: &Path) -> anyhow::Result<Lead5mFutureReportV1> {
     let state = load_lead5m_future_state(output_dir)?;
-    let path = output_dir.join(LEAD5M_FUTURE_REPORT_FILE);
-    let report: Lead5mFutureReportV1 = serde_json::from_slice(
-        &fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?,
-    )
-    .with_context(|| format!("invalid Lead5m future OOS report {}", path.display()))?;
+    let report: Lead5mFutureReportV1 = future_layout(output_dir)
+        .load_json(LEAD5M_FUTURE_REPORT_FILE, "Lead5m future OOS report")?;
     ensure!(
         report.schema_version == "ten_minute_m0_lead5m_future_report.v1"
             && report.identity_sha256 == state.identity_sha256,
@@ -79,37 +78,22 @@ pub(super) fn validate_state_identity(state: &Lead5mFutureStateV1) -> anyhow::Re
     Ok(())
 }
 
-pub(super) fn append_future_event(path: &Path, event: &Lead5mFutureEventV1) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    if path.exists() && path.metadata()?.len() > 0 {
-        let mut reader = BufReader::new(File::open(path)?);
-        let mut header = String::new();
-        reader.read_line(&mut header)?;
-        ensure!(
-            header.trim_end_matches(['\r', '\n']) == LEAD5M_FUTURE_EVENTS_HEADER,
-            "incompatible Lead5m future OOS event CSV header"
-        );
-    }
-    let needs_header = path.metadata().map(|meta| meta.len() == 0).unwrap_or(true);
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    if needs_header {
-        writeln!(file, "{LEAD5M_FUTURE_EVENTS_HEADER}")?;
-    }
+pub(super) fn persist_future_event(path: &Path, event: &Lead5mFutureEventV1) -> anyhow::Result<()> {
+    initialize_csv(
+        path,
+        LEAD5M_FUTURE_EVENTS_HEADER,
+        CsvHeaderPolicy::WriteIfMissing,
+    )?;
+    ensure_exact_header(path, LEAD5M_FUTURE_EVENTS_HEADER)
+        .map_err(|_| anyhow::anyhow!("incompatible Lead5m future OOS event CSV header"))?;
     let event_hash = future_event_hash(event)?;
     let fields = future_event_fields(event, &event_hash);
-    writeln!(
-        file,
-        "{}",
-        fields
-            .iter()
-            .map(|field| trading_infra::storage::csv::escape_field(field))
-            .collect::<Vec<_>>()
-            .join(",")
-    )?;
-    file.sync_all()?;
-    Ok(())
+    let row = fields
+        .iter()
+        .map(|field| trading_infra::storage::csv::escape_field(field))
+        .collect::<Vec<_>>()
+        .join(",");
+    append_preformatted_rows(path, &[row], AppendDurability::FileSync)
 }
 
 pub(super) fn load_future_events(
