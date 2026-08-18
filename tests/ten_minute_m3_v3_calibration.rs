@@ -303,6 +303,20 @@ fn future_oos_lifecycle_is_paired_strict_idempotent_and_fail_closed() {
     );
     assert_eq!(initial.state.events.len(), 0);
     assert!(!initial.state.actionable);
+    assert_eq!(
+        fs::read_to_string(output.join(M3_V3_FUTURE_EVENTS_FILE)).unwrap(),
+        "event_cluster_id,model_version,observation_time_ms,target_settlement_ms,raw_up_probability,calibrated_up_probability,actual_up,session,volatility_regime,actionable\n"
+    );
+    assert!(
+        fs::read(output.join("m3_calibration_v3_state.json"))
+            .unwrap()
+            .ends_with(b"\n")
+    );
+    assert!(
+        fs::read(output.join("m3_calibration_v3_report.json"))
+            .unwrap()
+            .ends_with(b"\n")
+    );
 
     let mut source_events = Vec::new();
     for (index, probability, actual_up) in [(49, 0.65, true), (50, 0.65, true), (51, 0.35, false)] {
@@ -330,7 +344,32 @@ fn future_oos_lifecycle_is_paired_strict_idempotent_and_fail_closed() {
     assert_eq!(repeated.added_events, 0);
     assert_eq!(repeated.state.events.len(), 2);
     let csv = fs::read_to_string(output.join(M3_V3_FUTURE_EVENTS_FILE)).unwrap();
-    assert_eq!(csv.lines().count(), 3);
+    let expected_rows = first
+        .state
+        .events
+        .iter()
+        .map(|event| {
+            format!(
+                "{},{},{},{},{:.12},{:.12},{},{},{},{}\n",
+                event.event_cluster_id,
+                event.model_version,
+                event.observation_time_ms,
+                event.target_settlement_ms,
+                event.raw_up_probability,
+                event.calibrated_up_probability,
+                event.actual_up,
+                event.session,
+                event.volatility_regime,
+                event.actionable,
+            )
+        })
+        .collect::<String>();
+    assert_eq!(
+        csv,
+        format!(
+            "event_cluster_id,model_version,observation_time_ms,target_settlement_ms,raw_up_probability,calibrated_up_probability,actual_up,session,volatility_regime,actionable\n{expected_rows}"
+        )
+    );
 
     let state_before = fs::read(output.join("m3_calibration_v3_state.json")).unwrap();
     let report_before = fs::read(output.join("m3_calibration_v3_report.json")).unwrap();
@@ -346,14 +385,39 @@ fn future_oos_lifecycle_is_paired_strict_idempotent_and_fail_closed() {
     );
 
     fs::write(output.join(M3_V3_FUTURE_LOCK_FILE), b"held").unwrap();
-    assert!(update_m3_v3_future_oos(&output).is_err());
+    let lock_error = update_m3_v3_future_oos(&output).unwrap_err();
+    assert!(
+        lock_error
+            .to_string()
+            .contains("M3 v3 future update is already running")
+    );
     fs::remove_file(output.join(M3_V3_FUTURE_LOCK_FILE)).unwrap();
+
+    let report_path = output.join("m3_calibration_v3_report.json");
+    fs::remove_file(&report_path).unwrap();
+    fs::create_dir(&report_path).unwrap();
+    let mut recoverable = m3_event(52, 0.72, true);
+    recoverable.model_version.clone_from(&m3_model_version);
+    write_source_events(&source, &identity, vec![recoverable]);
+    assert!(update_m3_v3_future_oos(&output).is_err());
+    assert_eq!(load_m3_v3_future_state(&output).unwrap().events.len(), 3);
+    fs::remove_dir(&report_path).unwrap();
+    let recovered = update_m3_v3_future_oos(&output).expect("recover after second JSON write");
+    assert_eq!(recovered.added_events, 0);
+    assert_eq!(recovered.report.events, 3);
+    assert_eq!(
+        fs::read_to_string(output.join(M3_V3_FUTURE_EVENTS_FILE))
+            .unwrap()
+            .lines()
+            .count(),
+        4
+    );
 
     let mut mismatched = m3_event(52, 0.8, true);
     mismatched.model_version = "wrong-model".to_string();
     write_source_events(&source, &identity, vec![mismatched]);
     assert!(update_m3_v3_future_oos(&output).is_err());
-    assert_eq!(load_m3_v3_future_state(&output).unwrap().events.len(), 2);
+    assert_eq!(load_m3_v3_future_state(&output).unwrap().events.len(), 3);
 
     for root in [source, candidate_dir, output] {
         fs::remove_dir_all(root).unwrap();

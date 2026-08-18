@@ -1,4 +1,5 @@
 use super::*;
+use trading_infra::storage::managed_csv::{AppendDurability, append_preformatted_rows};
 
 pub(super) fn load_m3_v3_calibration_artifact(
     candidate_dir: &Path,
@@ -393,43 +394,24 @@ pub(super) fn append_future_events(
         return Ok(());
     }
     let path = output_dir.join(M3_V3_FUTURE_EVENTS_FILE);
-    let file = OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .with_context(|| format!("failed to append {}", path.display()))?;
-    let mut writer = BufWriter::new(file);
-    for event in events {
-        writeln!(
-            writer,
-            "{},{},{},{},{:.12},{:.12},{},{},{},{}",
-            event.event_cluster_id,
-            event.model_version,
-            event.observation_time_ms,
-            event.target_settlement_ms,
-            event.raw_up_probability,
-            event.calibrated_up_probability,
-            event.actual_up,
-            event.session,
-            event.volatility_regime,
-            event.actionable,
-        )?;
-    }
-    writer.flush()?;
-    writer.get_ref().sync_all()?;
-    Ok(())
-}
-
-pub(super) fn persist_future_state_and_report(
-    output_dir: &Path,
-    state: &M3V3FutureState,
-    report: &M3V3FutureReport,
-) -> anyhow::Result<()> {
-    trading_infra::storage::atomic_json::write_pretty_durable(
-        &output_dir.join(M3_V3_FUTURE_STATE_FILE),
-        state,
-    )?;
-    trading_infra::storage::atomic_json::write_pretty_durable(
-        &output_dir.join(M3_V3_FUTURE_REPORT_FILE),
-        report,
-    )
+    let rows = events
+        .iter()
+        .map(|event| {
+            format!(
+                "{},{},{},{},{:.12},{:.12},{},{},{},{}",
+                event.event_cluster_id,
+                event.model_version,
+                event.observation_time_ms,
+                event.target_settlement_ms,
+                event.raw_up_probability,
+                event.calibrated_up_probability,
+                event.actual_up,
+                event.session,
+                event.volatility_regime,
+                event.actionable,
+            )
+        })
+        .collect::<Vec<_>>();
+    append_preformatted_rows(&path, &rows, AppendDurability::FileSync)
+        .with_context(|| format!("failed to append {}", path.display()))
 }

@@ -2,9 +2,18 @@ use super::*;
 
 use super::future_support::{
     append_future_events, future_identity_hash, load_m3_v3_calibration_artifact,
-    persist_future_state_and_report, validate_future_identity, validate_future_requirements,
+    validate_future_identity, validate_future_requirements,
 };
+use crate::research::oos_lifecycle::OosRuntimeLayout;
 use trading_infra::process_lock::ExclusiveSentinelLock;
+
+fn future_layout(output_dir: &Path) -> OosRuntimeLayout {
+    OosRuntimeLayout::new(
+        output_dir,
+        M3_V3_FUTURE_STATE_FILE,
+        M3_V3_FUTURE_REPORT_FILE,
+    )
+}
 
 pub fn initialize_m3_v3_future_oos(
     candidate_dir: &Path,
@@ -13,14 +22,10 @@ pub fn initialize_m3_v3_future_oos(
     requirements: &M3V3FutureRequirements,
 ) -> anyhow::Result<M3V3FutureUpdateResult> {
     validate_future_requirements(requirements)?;
-    ensure!(
-        !output_dir.exists()
-            || fs::read_dir(output_dir)
-                .with_context(|| format!("failed to inspect {}", output_dir.display()))?
-                .next()
-                .is_none(),
-        "M3 v3 future OOS output directory is not empty"
-    );
+    let layout = future_layout(output_dir);
+    layout.ensure_empty_output_dir().map_err(|error| {
+        anyhow::anyhow!("M3 v3 future OOS output directory is not empty: {error}")
+    })?;
     let artifact = load_m3_v3_calibration_artifact(candidate_dir)?;
     let source = load_m2_future_state(source_v2_dir)?;
     ensure!(
@@ -50,11 +55,7 @@ pub fn initialize_m3_v3_future_oos(
     };
     identity.identity_sha256 = future_identity_hash(&identity)?;
     validate_future_identity(&identity)?;
-    fs::create_dir_all(output_dir)
-        .with_context(|| format!("failed to create {}", output_dir.display()))?;
-    let events_path = output_dir.join(M3_V3_FUTURE_EVENTS_FILE);
-    initialize_new(&events_path, M3_V3_EVENT_HEADER)
-        .with_context(|| format!("failed to create {}", events_path.display()))?;
+    layout.initialize_csv_set(&[(M3_V3_FUTURE_EVENTS_FILE, M3_V3_EVENT_HEADER)])?;
     let state = M3V3FutureState {
         schema_version: M3_V3_FUTURE_SCHEMA_VERSION.to_string(),
         identity: identity.clone(),
@@ -63,10 +64,10 @@ pub fn initialize_m3_v3_future_oos(
     };
     let report = build_m3_v3_future_report(&state)?;
     trading_infra::storage::atomic_json::write_pretty_durable(
-        &output_dir.join(M3_V3_FUTURE_IDENTITY_FILE),
+        &layout.path(M3_V3_FUTURE_IDENTITY_FILE),
         &identity,
     )?;
-    persist_future_state_and_report(output_dir, &state, &report)?;
+    layout.persist_json_pair((&state, "state"), (&report, "report"))?;
     Ok(M3V3FutureUpdateResult {
         added_events: 0,
         state,
@@ -75,10 +76,8 @@ pub fn initialize_m3_v3_future_oos(
 }
 
 pub fn load_m3_v3_future_state(output_dir: &Path) -> anyhow::Result<M3V3FutureState> {
-    let path = output_dir.join(M3_V3_FUTURE_STATE_FILE);
-    let bytes = fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
-    let state: M3V3FutureState = serde_json::from_slice(&bytes)
-        .with_context(|| format!("invalid M3 v3 future state {}", path.display()))?;
+    let state: M3V3FutureState =
+        future_layout(output_dir).load_json(M3_V3_FUTURE_STATE_FILE, "M3 v3 future state")?;
     ensure!(
         state.schema_version == M3_V3_FUTURE_SCHEMA_VERSION && !state.actionable,
         "unsupported or actionable M3 v3 future state"
@@ -96,10 +95,8 @@ pub fn load_m3_v3_future_state(output_dir: &Path) -> anyhow::Result<M3V3FutureSt
 }
 
 pub fn load_m3_v3_future_report(output_dir: &Path) -> anyhow::Result<M3V3FutureReport> {
-    let path = output_dir.join(M3_V3_FUTURE_REPORT_FILE);
-    let bytes = fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
-    let report: M3V3FutureReport = serde_json::from_slice(&bytes)
-        .with_context(|| format!("invalid M3 v3 future report {}", path.display()))?;
+    let report: M3V3FutureReport =
+        future_layout(output_dir).load_json(M3_V3_FUTURE_REPORT_FILE, "M3 v3 future report")?;
     ensure!(
         report.schema_version == M3_V3_FUTURE_SCHEMA_VERSION && !report.actionable,
         "unsupported or actionable M3 v3 future report"
@@ -176,7 +173,7 @@ pub fn update_m3_v3_future_oos(output_dir: &Path) -> anyhow::Result<M3V3FutureUp
             .then_with(|| left.event_cluster_id.cmp(&right.event_cluster_id))
     });
     let report = build_m3_v3_future_report(&state)?;
-    persist_future_state_and_report(output_dir, &state, &report)?;
+    future_layout(output_dir).persist_json_pair((&state, "state"), (&report, "report"))?;
     Ok(M3V3FutureUpdateResult {
         added_events,
         state,

@@ -102,6 +102,35 @@ fn shared_oos_lifecycle_has_one_research_owner_and_infra_owns_raw_append() {
 }
 
 #[test]
+fn m3_future_oos_uses_shared_lifecycle() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let lifecycle = fs::read_to_string(
+        root.join("src/research/ten_minute_m2/calibration_v3/future_lifecycle.rs"),
+    )
+    .expect("M3 Future OOS lifecycle source");
+    let support = fs::read_to_string(
+        root.join("src/research/ten_minute_m2/calibration_v3/future_support.rs"),
+    )
+    .expect("M3 Future OOS support source");
+
+    assert!(lifecycle.contains("OosRuntimeLayout"));
+    assert!(support.contains("append_preformatted_rows"));
+    for forbidden in ["fs::read_dir", "initialize_new", "serde_json::from_slice"] {
+        assert!(
+            !lifecycle.contains(forbidden),
+            "M3 lifecycle owns {forbidden}"
+        );
+    }
+    for forbidden in [
+        "OpenOptions::new()",
+        "BufWriter::new",
+        "fn persist_future_state_and_report",
+    ] {
+        assert!(!support.contains(forbidden), "M3 support owns {forbidden}");
+    }
+}
+
+#[test]
 fn workspace_has_a_network_free_trading_core_crate() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace = fs::read_to_string(root.join("Cargo.toml")).expect("workspace manifest");
