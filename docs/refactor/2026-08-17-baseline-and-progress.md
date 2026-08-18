@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 117,850 production lines versus 120,894 at the recovery
-  tag, a reduction of 3,044 lines. It reports 148,615 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 3,180 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 117,889 production lines versus 120,894 at the recovery
+  tag, a reduction of 3,005 lines. It reports 148,654 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 3,141 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 42. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -179,6 +179,13 @@ secondary progress signal.
 37. Extracted generation archive and offline Settlement trace/check/maintenance commands into an
     operations-owned module. The top-level dispatcher is now 2,305 lines; archive verification,
     retention safeguards, database checks, output text, and start-after behavior are unchanged.
+38. Extracted M0 training, canonical dataset construction, Lead5m dataset construction, and Lead5m
+    Future OOS into one M0 research-command module. The live M0 probability monitor deliberately
+    remains runtime-owned; model fitting, validation gates, artifact paths, and CLI output did not
+    change.
+39. Extracted ten-minute pricing reports, Poly two-leg reports, cross-market fusion updates, and
+    ten-minute candidate updates into a research-report module. The top-level dispatcher is now
+    1,161 lines, while both extracted command modules remain below 600 lines.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
