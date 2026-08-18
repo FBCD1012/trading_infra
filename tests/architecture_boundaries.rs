@@ -563,6 +563,39 @@ fn m3_v3_calibration_delegates_fit_math_and_future_oos_lifecycle() {
 }
 
 #[test]
+fn m0_dataset_delegates_artifacts_quality_sources_sqlite_and_admission() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dataset = fs::read_to_string(root.join("src/research/ten_minute_m0_dataset.rs"))
+        .expect("M0 dataset source");
+    let modules = [
+        ("artifacts", "fn write_m0_dataset_artifacts("),
+        ("quality", "fn audit_feature_eligibility("),
+        ("microstructure", "fn load_microstructure_source_files("),
+        ("sqlite_reconciliation", "struct M0SqliteSnapshotReader"),
+        ("admission", "fn admit_m0_core_row("),
+    ];
+
+    for (module, helper) in modules {
+        let source = fs::read_to_string(
+            root.join(format!("src/research/ten_minute_m0_dataset/{module}.rs")),
+        )
+        .unwrap_or_else(|error| panic!("M0 dataset {module} module: {error}"));
+        assert!(dataset.contains(&format!("mod {module};")), "{module}");
+        assert!(
+            dataset.contains(&format!("pub use {module}::*;")),
+            "{module} public compatibility surface"
+        );
+        assert!(source.contains(helper), "{helper}");
+        assert!(
+            !dataset.contains(helper),
+            "{helper} remains in dataset owner"
+        );
+        assert!(source.lines().count() < 800, "{module}");
+    }
+    assert!(dataset.lines().count() < 800);
+}
+
+#[test]
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
