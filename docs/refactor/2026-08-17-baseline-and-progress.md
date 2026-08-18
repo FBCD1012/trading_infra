@@ -67,19 +67,20 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
 
 - Plan baseline: approximately 120,476 non-test source lines.
 - Release target: at most approximately 90,350 non-test source lines.
-- Physical Rust lines currently present under `src/` and `crates/`: 148,909 using the current
-  non-comment counting pass. This deliberately
-  includes in-file test modules and is not directly comparable to the plan's non-test measure.
-- Physical Rust lines in standalone `tests/`: 35,086 using the same current counting pass.
-- The current branch diff against the recovery commit contains 2,733 inserted and 7,413 deleted
-  lines across 117 files. This is a progress signal only; it is not the final non-test line gate.
-- A stable test-directory- and `#[cfg(test)]`-aware counting pass currently reports approximately
-  116,828 non-test Rust lines, down from approximately 119,687 at the recovery point. This is still above the
-  approximately 90,350 release target; the remaining reduction must come from genuine runtime
-  ownership removal or research-only retirement, not test deletion.
+- `python3 scripts/refactor_metrics.py --baseline pre-refactor-20260817` is now the stable audit
+  command. Metric protocol `refactor-source-metrics.v1` counts physical Rust lines under `src/`
+  and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
+  `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
+  as production-code improvement.
+- The reproducible audit currently reports 117,805 production lines versus 120,894 at the recovery
+  tag, a reduction of 3,089 lines. It reports 148,570 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 3,225 lines.
+- Files above the default 800-line production threshold decreased from 43 to 42. This remains far
+  above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
 
-A final report must use one stable non-test counting script against both the recovery tag and the
-release commit. The target is not considered met from raw Git deletion counts.
+The approximately 90,350-line release target remains unmet. Final approval must rerun this exact
+metric protocol against the recovery tag and release commit; raw Git deletion counts are only a
+secondary progress signal.
 
 ## Completed reversible batches
 
@@ -165,6 +166,12 @@ release commit. The target is not considered met from raw Git deletion counts.
 33. Routed Path Risk Future OOS JSON updates through the shared atomic pretty writer, while keeping
     its replace/no-replace guard. The custom byte writer remains only for append-safe CSV creation,
     and Future OOS regression tests pass.
+34. Extracted the M2/M3, M4, and Path Risk command implementations from the top-level dispatcher
+    into a ten-minute-owned command module. The top-level dispatcher fell from 4,493 lines to 2,924
+    lines without changing CLI names, arguments, output, model calls, or persistence behavior.
+35. Added the reproducible `refactor-source-metrics.v1` audit and a regression test that evaluates
+    both the current worktree and the frozen recovery tag. Code-reduction and oversized-file claims
+    no longer depend on an undocumented one-off counting pass.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
