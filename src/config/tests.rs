@@ -1,6 +1,7 @@
 use super::{
-    AlphaRuleStage, Config, MicrostructureSampleConfig, PolymarketAssetConfig,
-    PolymarketSignalDirection, SettlementLane, SettlementLaneMode,
+    AlphaRuleStage, Config, MicrostructureSampleConfig, PolyTwoLegResearchConfig,
+    PolymarketAssetConfig, PolymarketSignalDirection, SettlementLane, SettlementLaneMode,
+    TenMinuteM0ProbabilityConfig, TenMinutePricingResearchConfig,
 };
 
 #[test]
@@ -321,6 +322,34 @@ fn ten_minute_m0_probability_defaults_to_research_only_and_isolated() {
         assert!(!m0.allow_live);
         assert!(!m0.auto_register);
     }
+}
+
+#[test]
+fn research_runtime_fields_remain_yaml_overridable() {
+    let pricing: TenMinutePricingResearchConfig =
+        serde_yaml::from_str("enabled: false\nsample_minutes: [1, 6]\nmax_markout_lag_ms: 7777\n")
+            .expect("pricing overrides should deserialize");
+    assert!(!pricing.enabled);
+    assert_eq!(pricing.sample_minutes, vec![1, 6]);
+    assert_eq!(pricing.max_markout_lag_ms, 7_777);
+    assert_eq!(pricing.sample_capture_max_delay_ms, 10_000);
+
+    let m0: TenMinuteM0ProbabilityConfig = serde_yaml::from_str(
+        "poly_quote_max_age_ms: 3210\nmin_future_events: 999\nmax_ece: 0.025\n",
+    )
+    .expect("M0 overrides should deserialize");
+    assert_eq!(m0.poly_quote_max_age_ms, 3_210);
+    assert_eq!(m0.min_future_events, 999);
+    assert_eq!(m0.max_ece, 0.025);
+    assert_eq!(m0.min_future_span_hours, 48);
+
+    let two_leg: PolyTwoLegResearchConfig =
+        serde_yaml::from_str("sample_minutes: [2, 7]\nquote_max_age_ms: 4321\nmax_spread: 0.07\n")
+            .expect("two-leg overrides should deserialize");
+    assert_eq!(two_leg.sample_minutes, vec![2, 7]);
+    assert_eq!(two_leg.quote_max_age_ms, 4_321);
+    assert_eq!(two_leg.max_spread, 0.07);
+    assert_eq!(two_leg.phase_capture_delay_ms, 5_000);
 }
 
 #[test]

@@ -335,6 +335,33 @@ fn fully_defaultable_configs_have_one_default_value_source() {
 }
 
 #[test]
+fn research_runtime_configs_do_not_duplicate_named_serde_defaults() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = fs::read_to_string(root.join("src/config/research.rs"))
+        .expect("research configuration source");
+
+    for duplicated_hook in [
+        "#[serde(default = \"default_microstructure_samples_",
+        "#[serde(default = \"default_microstructure_sample_",
+        "#[serde(default = \"default_microstructure_markout_",
+        "#[serde(default = \"default_depth_",
+        "#[serde(default = \"default_pending_markout_",
+        "#[serde(default = \"default_max_markout_lag_ms",
+        "#[serde(default = \"default_ten_minute_pricing_",
+        "#[serde(default = \"default_ten_minute_m0_",
+        "#[serde(default = \"default_poly_two_leg_",
+        "#[serde(default = \"default_poly_markov_",
+        "#[serde(default = \"default_cross_market_fusion_",
+        "#[serde(default = \"default_true",
+    ] {
+        assert!(
+            !source.contains(duplicated_hook),
+            "research.rs still carries duplicated serde hook {duplicated_hook}"
+        );
+    }
+}
+
+#[test]
 fn ten_minute_command_family_is_not_owned_by_the_top_level_dispatcher() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dispatcher = fs::read_to_string(root.join("src/main/dispatch.rs"))

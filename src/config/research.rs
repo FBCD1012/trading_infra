@@ -162,70 +162,52 @@ impl Default for ResearchOutputConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MicrostructureSampleConfig {
-    #[serde(default = "default_microstructure_samples_enabled")]
     pub enabled: bool,
-    #[serde(default = "default_microstructure_sample_interval_secs")]
     pub interval_secs: u64,
-    #[serde(default = "default_microstructure_sample_cycle_hours")]
     pub cycle_hours: u64,
-    #[serde(default = "default_depth_behavior_window_secs")]
     pub depth_behavior_window_secs: Vec<u64>,
-    #[serde(default = "default_depth_delta_tape_max_bytes")]
     pub depth_delta_tape_max_bytes: u64,
-    #[serde(default = "default_depth_delta_tape_max_archives")]
     pub depth_delta_tape_max_archives: usize,
-    #[serde(default = "default_depth_compact_archive_enabled")]
     pub depth_compact_archive_enabled: bool,
-    #[serde(default = "default_depth_compact_archive_root")]
     pub depth_compact_archive_root: String,
-    #[serde(default = "default_depth_compact_retention_days")]
     pub depth_compact_retention_days: u32,
-    #[serde(default = "default_microstructure_markout_horizons_secs")]
     pub markout_horizons_secs: Vec<u64>,
-    #[serde(default = "default_max_markout_lag_ms")]
     pub max_markout_lag_ms: i64,
-    #[serde(default = "default_pending_markout_checkpoint_interval_secs")]
     pub pending_checkpoint_interval_secs: u64,
-    #[serde(default = "default_pending_markout_checkpoint_max_mutations")]
     pub pending_checkpoint_max_mutations: usize,
 }
 
 impl Default for MicrostructureSampleConfig {
     fn default() -> Self {
         Self {
-            enabled: default_microstructure_samples_enabled(),
-            interval_secs: default_microstructure_sample_interval_secs(),
-            cycle_hours: default_microstructure_sample_cycle_hours(),
-            depth_behavior_window_secs: default_depth_behavior_window_secs(),
-            depth_delta_tape_max_bytes: default_depth_delta_tape_max_bytes(),
-            depth_delta_tape_max_archives: default_depth_delta_tape_max_archives(),
-            depth_compact_archive_enabled: default_depth_compact_archive_enabled(),
-            depth_compact_archive_root: default_depth_compact_archive_root(),
-            depth_compact_retention_days: default_depth_compact_retention_days(),
-            markout_horizons_secs: default_microstructure_markout_horizons_secs(),
-            max_markout_lag_ms: default_max_markout_lag_ms(),
-            pending_checkpoint_interval_secs: default_pending_markout_checkpoint_interval_secs(),
-            pending_checkpoint_max_mutations: default_pending_markout_checkpoint_max_mutations(),
+            enabled: true,
+            interval_secs: 5,
+            cycle_hours: 5,
+            depth_behavior_window_secs: vec![1, 5, 30, 60],
+            depth_delta_tape_max_bytes: 268_435_456,
+            depth_delta_tape_max_archives: 4,
+            depth_compact_archive_enabled: true,
+            depth_compact_archive_root: "artifacts/research_streams/depth_compact_v1".into(),
+            depth_compact_retention_days: 7,
+            markout_horizons_secs: vec![30, 60, 180, 300, 600],
+            max_markout_lag_ms: 5_000,
+            pending_checkpoint_interval_secs: 30,
+            pending_checkpoint_max_mutations: 100,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TenMinutePricingResearchConfig {
-    #[serde(default = "default_ten_minute_pricing_enabled")]
     pub enabled: bool,
-    #[serde(default = "default_ten_minute_pricing_sample_minutes")]
     pub sample_minutes: Vec<u32>,
-    #[serde(default = "default_ten_minute_pricing_sample_capture_max_delay_ms")]
     pub sample_capture_max_delay_ms: i64,
-    #[serde(default = "default_ten_minute_pricing_samples_path")]
     pub samples_path: String,
-    #[serde(default = "default_ten_minute_pricing_markouts_path")]
     pub markouts_path: String,
-    #[serde(default = "default_ten_minute_pricing_pending_path")]
     pub pending_path: String,
-    #[serde(default = "default_max_markout_lag_ms")]
     pub max_markout_lag_ms: i64,
     #[serde(default)]
     pub allow_paper: bool,
@@ -236,13 +218,13 @@ pub struct TenMinutePricingResearchConfig {
 impl Default for TenMinutePricingResearchConfig {
     fn default() -> Self {
         Self {
-            enabled: default_ten_minute_pricing_enabled(),
-            sample_minutes: default_ten_minute_pricing_sample_minutes(),
-            sample_capture_max_delay_ms: default_ten_minute_pricing_sample_capture_max_delay_ms(),
-            samples_path: default_ten_minute_pricing_samples_path(),
-            markouts_path: default_ten_minute_pricing_markouts_path(),
-            pending_path: default_ten_minute_pricing_pending_path(),
-            max_markout_lag_ms: default_max_markout_lag_ms(),
+            enabled: true,
+            sample_minutes: vec![0, 3, 5, 8],
+            sample_capture_max_delay_ms: 10_000,
+            samples_path: "logs/ten_minute_pricing_samples_v4.csv".into(),
+            markouts_path: "logs/ten_minute_pricing_markouts_v4.csv".into(),
+            pending_path: "logs/ten_minute_pricing_pending_v4.json".into(),
+            max_markout_lag_ms: 5_000,
             allow_paper: false,
             allow_live: false,
         }
@@ -250,34 +232,21 @@ impl Default for TenMinutePricingResearchConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct TenMinuteM0ProbabilityConfig {
-    #[serde(default = "default_ten_minute_m0_probability_enabled")]
     pub enabled: bool,
-    #[serde(default = "default_ten_minute_m0_sample_minute")]
     pub sample_minute: u32,
-    #[serde(default = "default_ten_minute_m0_internal_model_path")]
     pub internal_model_path: String,
-    #[serde(default = "default_ten_minute_m0_poly_model_path")]
     pub poly_model_path: String,
-    #[serde(default = "default_ten_minute_m0_validation_state_path")]
     pub validation_state_path: String,
-    #[serde(default = "default_ten_minute_m0_predictions_path")]
     pub predictions_path: String,
-    #[serde(default = "default_ten_minute_m0_runtime_state_path")]
     pub runtime_state_path: String,
-    #[serde(default = "default_ten_minute_m0_poly_quote_max_age_ms")]
     pub poly_quote_max_age_ms: i64,
-    #[serde(default = "default_ten_minute_m0_min_future_events")]
     pub min_future_events: usize,
-    #[serde(default = "default_ten_minute_m0_min_future_span_hours")]
     pub min_future_span_hours: u64,
-    #[serde(default = "default_ten_minute_m0_min_events_per_session")]
     pub min_events_per_session: usize,
-    #[serde(default = "default_ten_minute_m0_min_events_per_volatility_bucket")]
     pub min_events_per_volatility_bucket: usize,
-    #[serde(default = "default_ten_minute_m0_min_high_confidence_events")]
     pub min_high_confidence_events: usize,
-    #[serde(default = "default_ten_minute_m0_max_ece")]
     pub max_ece: f64,
     #[serde(default)]
     pub allow_paper: bool,
@@ -311,21 +280,20 @@ impl TenMinuteM0ProbabilityConfig {
 impl Default for TenMinuteM0ProbabilityConfig {
     fn default() -> Self {
         Self {
-            enabled: default_ten_minute_m0_probability_enabled(),
-            sample_minute: default_ten_minute_m0_sample_minute(),
-            internal_model_path: default_ten_minute_m0_internal_model_path(),
-            poly_model_path: default_ten_minute_m0_poly_model_path(),
-            validation_state_path: default_ten_minute_m0_validation_state_path(),
-            predictions_path: default_ten_minute_m0_predictions_path(),
-            runtime_state_path: default_ten_minute_m0_runtime_state_path(),
-            poly_quote_max_age_ms: default_ten_minute_m0_poly_quote_max_age_ms(),
-            min_future_events: default_ten_minute_m0_min_future_events(),
-            min_future_span_hours: default_ten_minute_m0_min_future_span_hours(),
-            min_events_per_session: default_ten_minute_m0_min_events_per_session(),
-            min_events_per_volatility_bucket:
-                default_ten_minute_m0_min_events_per_volatility_bucket(),
-            min_high_confidence_events: default_ten_minute_m0_min_high_confidence_events(),
-            max_ece: default_ten_minute_m0_max_ece(),
+            enabled: true,
+            sample_minute: 0,
+            internal_model_path: "logs/ten_minute_m0_internal_model_v1.json".into(),
+            poly_model_path: "logs/ten_minute_m0_poly_challenger_v1.json".into(),
+            validation_state_path: "logs/ten_minute_m0_validation_v1.json".into(),
+            predictions_path: "logs/ten_minute_m0_predictions_v1.csv".into(),
+            runtime_state_path: "logs/ten_minute_m0_runtime_v1.json".into(),
+            poly_quote_max_age_ms: 2_000,
+            min_future_events: 240,
+            min_future_span_hours: 48,
+            min_events_per_session: 50,
+            min_events_per_volatility_bucket: 50,
+            min_high_confidence_events: 50,
+            max_ece: 0.04,
             allow_paper: false,
             allow_live: false,
             auto_register: false,
@@ -334,32 +302,20 @@ impl Default for TenMinuteM0ProbabilityConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct PolyTwoLegResearchConfig {
-    #[serde(default = "default_poly_two_leg_research_enabled")]
     pub enabled: bool,
-    #[serde(default = "default_ten_minute_pricing_sample_minutes")]
     pub sample_minutes: Vec<u32>,
-    #[serde(default = "default_poly_two_leg_samples_path")]
     pub samples_path: String,
-    #[serde(default = "default_poly_two_leg_markouts_path")]
     pub markouts_path: String,
-    #[serde(default = "default_poly_two_leg_pending_path")]
     pub pending_path: String,
-    #[serde(default = "default_poly_markov_model_path")]
     pub markov_model_path: String,
-    #[serde(default = "default_cross_market_fusion_model_path")]
     pub fusion_model_path: String,
-    #[serde(default = "default_poly_two_leg_quote_max_age_ms")]
     pub quote_max_age_ms: i64,
-    #[serde(default = "default_poly_two_leg_phase_capture_delay_ms")]
     pub phase_capture_delay_ms: i64,
-    #[serde(default = "default_poly_two_leg_phase_finalize_after_ms")]
     pub phase_finalize_after_ms: i64,
-    #[serde(default = "default_poly_two_leg_contract_clock_tolerance_ms")]
     pub contract_clock_tolerance_ms: i64,
-    #[serde(default = "default_poly_two_leg_max_spread")]
     pub max_spread: f64,
-    #[serde(default = "default_max_markout_lag_ms")]
     pub max_markout_lag_ms: i64,
     #[serde(default)]
     pub governance: CrossMarketFusionGovernanceConfig,
@@ -372,19 +328,19 @@ pub struct PolyTwoLegResearchConfig {
 impl Default for PolyTwoLegResearchConfig {
     fn default() -> Self {
         Self {
-            enabled: default_poly_two_leg_research_enabled(),
-            sample_minutes: default_ten_minute_pricing_sample_minutes(),
-            samples_path: default_poly_two_leg_samples_path(),
-            markouts_path: default_poly_two_leg_markouts_path(),
-            pending_path: default_poly_two_leg_pending_path(),
-            markov_model_path: default_poly_markov_model_path(),
-            fusion_model_path: default_cross_market_fusion_model_path(),
-            quote_max_age_ms: default_poly_two_leg_quote_max_age_ms(),
-            phase_capture_delay_ms: default_poly_two_leg_phase_capture_delay_ms(),
-            phase_finalize_after_ms: default_poly_two_leg_phase_finalize_after_ms(),
-            contract_clock_tolerance_ms: default_poly_two_leg_contract_clock_tolerance_ms(),
-            max_spread: default_poly_two_leg_max_spread(),
-            max_markout_lag_ms: default_max_markout_lag_ms(),
+            enabled: true,
+            sample_minutes: vec![0, 3, 5, 8],
+            samples_path: "logs/poly_two_leg_samples_v4.csv".into(),
+            markouts_path: "logs/poly_two_leg_markouts_v4.csv".into(),
+            pending_path: "logs/poly_two_leg_pending_v3.json".into(),
+            markov_model_path: "logs/poly_markov_model_v3.json".into(),
+            fusion_model_path: "logs/cross_market_fusion_model_v3.json".into(),
+            quote_max_age_ms: 2_000,
+            phase_capture_delay_ms: 5_000,
+            phase_finalize_after_ms: 50_000,
+            contract_clock_tolerance_ms: 1_000,
+            max_spread: 0.10,
+            max_markout_lag_ms: 5_000,
             governance: CrossMarketFusionGovernanceConfig::default(),
             allow_paper: false,
             allow_live: false,
@@ -393,28 +349,18 @@ impl Default for PolyTwoLegResearchConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct CrossMarketFusionGovernanceConfig {
-    #[serde(default = "default_cross_market_fusion_governance_enabled")]
     pub enabled: bool,
-    #[serde(default = "default_cross_market_fusion_state_path")]
     pub state_path: String,
-    #[serde(default = "default_cross_market_fusion_min_calibration_events")]
     pub min_calibration_events: usize,
-    #[serde(default = "default_cross_market_fusion_min_calibration_hours")]
     pub min_calibration_hours: u64,
-    #[serde(default = "default_cross_market_fusion_min_events_per_utc_session")]
     pub min_events_per_utc_session: usize,
-    #[serde(default = "default_cross_market_fusion_min_future_events")]
     pub min_future_events: usize,
-    #[serde(default = "default_cross_market_fusion_min_future_windows")]
     pub min_future_windows: usize,
-    #[serde(default = "default_cross_market_fusion_max_ece")]
     pub max_ece: f64,
-    #[serde(default = "default_cross_market_fusion_min_positive_edge_window_ratio")]
     pub min_positive_edge_window_ratio: f64,
-    #[serde(default = "default_true")]
     pub require_positive_ev_ci_lower: bool,
-    #[serde(default = "default_true")]
     pub require_positive_edge_ci_lower: bool,
     #[serde(default)]
     pub auto_register_paper: bool,
@@ -425,16 +371,15 @@ pub struct CrossMarketFusionGovernanceConfig {
 impl Default for CrossMarketFusionGovernanceConfig {
     fn default() -> Self {
         Self {
-            enabled: default_cross_market_fusion_governance_enabled(),
-            state_path: default_cross_market_fusion_state_path(),
-            min_calibration_events: default_cross_market_fusion_min_calibration_events(),
-            min_calibration_hours: default_cross_market_fusion_min_calibration_hours(),
-            min_events_per_utc_session: default_cross_market_fusion_min_events_per_utc_session(),
-            min_future_events: default_cross_market_fusion_min_future_events(),
-            min_future_windows: default_cross_market_fusion_min_future_windows(),
-            max_ece: default_cross_market_fusion_max_ece(),
-            min_positive_edge_window_ratio:
-                default_cross_market_fusion_min_positive_edge_window_ratio(),
+            enabled: true,
+            state_path: "logs/cross_market_fusion_state_v3.json".into(),
+            min_calibration_events: 300,
+            min_calibration_hours: 72,
+            min_events_per_utc_session: 50,
+            min_future_events: 500,
+            min_future_windows: 30,
+            max_ece: 0.04,
+            min_positive_edge_window_ratio: 0.75,
             require_positive_ev_ci_lower: true,
             require_positive_edge_ci_lower: true,
             auto_register_paper: false,
@@ -743,182 +688,6 @@ impl Default for MicrostructureFreezeConfig {
     }
 }
 
-fn default_microstructure_samples_enabled() -> bool {
-    true
-}
-
-fn default_microstructure_sample_interval_secs() -> u64 {
-    5
-}
-
-fn default_microstructure_sample_cycle_hours() -> u64 {
-    5
-}
-
-fn default_ten_minute_pricing_enabled() -> bool {
-    true
-}
-
-fn default_ten_minute_pricing_sample_minutes() -> Vec<u32> {
-    vec![0, 3, 5, 8]
-}
-
-fn default_ten_minute_pricing_sample_capture_max_delay_ms() -> i64 {
-    10_000
-}
-
-fn default_ten_minute_pricing_samples_path() -> String {
-    "logs/ten_minute_pricing_samples_v4.csv".into()
-}
-
-fn default_ten_minute_pricing_markouts_path() -> String {
-    "logs/ten_minute_pricing_markouts_v4.csv".into()
-}
-
-fn default_ten_minute_pricing_pending_path() -> String {
-    "logs/ten_minute_pricing_pending_v4.json".into()
-}
-
-fn default_ten_minute_m0_probability_enabled() -> bool {
-    true
-}
-
-fn default_ten_minute_m0_sample_minute() -> u32 {
-    0
-}
-
-fn default_ten_minute_m0_internal_model_path() -> String {
-    "logs/ten_minute_m0_internal_model_v1.json".into()
-}
-
-fn default_ten_minute_m0_poly_model_path() -> String {
-    "logs/ten_minute_m0_poly_challenger_v1.json".into()
-}
-
-fn default_ten_minute_m0_validation_state_path() -> String {
-    "logs/ten_minute_m0_validation_v1.json".into()
-}
-
-fn default_ten_minute_m0_predictions_path() -> String {
-    "logs/ten_minute_m0_predictions_v1.csv".into()
-}
-
-fn default_ten_minute_m0_runtime_state_path() -> String {
-    "logs/ten_minute_m0_runtime_v1.json".into()
-}
-
-fn default_ten_minute_m0_poly_quote_max_age_ms() -> i64 {
-    2_000
-}
-
-fn default_ten_minute_m0_min_future_events() -> usize {
-    240
-}
-
-fn default_ten_minute_m0_min_future_span_hours() -> u64 {
-    48
-}
-
-fn default_ten_minute_m0_min_events_per_session() -> usize {
-    50
-}
-
-fn default_ten_minute_m0_min_events_per_volatility_bucket() -> usize {
-    50
-}
-
-fn default_ten_minute_m0_min_high_confidence_events() -> usize {
-    50
-}
-
-fn default_ten_minute_m0_max_ece() -> f64 {
-    0.04
-}
-
-fn default_poly_two_leg_research_enabled() -> bool {
-    true
-}
-
-fn default_poly_two_leg_samples_path() -> String {
-    "logs/poly_two_leg_samples_v4.csv".into()
-}
-
-fn default_poly_two_leg_markouts_path() -> String {
-    "logs/poly_two_leg_markouts_v4.csv".into()
-}
-
-fn default_poly_two_leg_pending_path() -> String {
-    "logs/poly_two_leg_pending_v3.json".into()
-}
-
-fn default_poly_markov_model_path() -> String {
-    "logs/poly_markov_model_v3.json".into()
-}
-
-fn default_cross_market_fusion_model_path() -> String {
-    "logs/cross_market_fusion_model_v3.json".into()
-}
-
-fn default_cross_market_fusion_governance_enabled() -> bool {
-    true
-}
-
-fn default_cross_market_fusion_state_path() -> String {
-    "logs/cross_market_fusion_state_v3.json".into()
-}
-
-fn default_cross_market_fusion_min_calibration_events() -> usize {
-    300
-}
-
-fn default_cross_market_fusion_min_calibration_hours() -> u64 {
-    72
-}
-
-fn default_cross_market_fusion_min_events_per_utc_session() -> usize {
-    50
-}
-
-fn default_cross_market_fusion_min_future_events() -> usize {
-    500
-}
-
-fn default_cross_market_fusion_min_future_windows() -> usize {
-    30
-}
-
-fn default_cross_market_fusion_max_ece() -> f64 {
-    0.04
-}
-
-fn default_cross_market_fusion_min_positive_edge_window_ratio() -> f64 {
-    0.75
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_poly_two_leg_quote_max_age_ms() -> i64 {
-    2_000
-}
-
-fn default_poly_two_leg_phase_capture_delay_ms() -> i64 {
-    5_000
-}
-
-fn default_poly_two_leg_phase_finalize_after_ms() -> i64 {
-    50_000
-}
-
-fn default_poly_two_leg_contract_clock_tolerance_ms() -> i64 {
-    1_000
-}
-
-fn default_poly_two_leg_max_spread() -> f64 {
-    0.10
-}
-
 fn default_ten_minute_candidate_mining_enabled() -> bool {
     true
 }
@@ -1021,46 +790,6 @@ fn default_ten_minute_candidate_rejection_max_edge_vs_baseline_r() -> f64 {
 
 fn default_ten_minute_candidate_rejection_max_positive_edge_window_ratio() -> f64 {
     0.25
-}
-
-fn default_depth_behavior_window_secs() -> Vec<u64> {
-    vec![1, 5, 30, 60]
-}
-
-fn default_depth_delta_tape_max_bytes() -> u64 {
-    268_435_456
-}
-
-fn default_depth_delta_tape_max_archives() -> usize {
-    4
-}
-
-fn default_depth_compact_archive_enabled() -> bool {
-    true
-}
-
-fn default_depth_compact_archive_root() -> String {
-    "artifacts/research_streams/depth_compact_v1".into()
-}
-
-fn default_depth_compact_retention_days() -> u32 {
-    7
-}
-
-fn default_microstructure_markout_horizons_secs() -> Vec<u64> {
-    vec![30, 60, 180, 300, 600]
-}
-
-pub(super) fn default_max_markout_lag_ms() -> i64 {
-    5_000
-}
-
-fn default_pending_markout_checkpoint_interval_secs() -> u64 {
-    30
-}
-
-fn default_pending_markout_checkpoint_max_mutations() -> usize {
-    100
 }
 
 fn default_microstructure_freeze_state_path() -> String {
