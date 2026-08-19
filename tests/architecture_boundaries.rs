@@ -1099,6 +1099,19 @@ fn alpha_paper_runtime_has_no_legacy_settlement_queue() {
 }
 
 #[test]
+fn crowd_entry_state_stores_use_shared_atomic_json_infrastructure() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = fs::read_to_string(root.join("src/crowd_entry/journal.rs"))
+        .expect("Crowd Entry journal source");
+    let production = source
+        .split("#[cfg(test)]\nmod tests")
+        .next()
+        .expect("Crowd Entry journal production owner");
+    assert!(!production.contains("temporary_path"));
+    assert!(production.contains("atomic_json::write_pretty_durable"));
+}
+
+#[test]
 fn app_runtime_has_no_legacy_or_shadow_settlement_dispatch_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source = fs::read_to_string(root.join("src/app.rs")).expect("app source");

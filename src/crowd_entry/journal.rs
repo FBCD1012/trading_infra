@@ -7,6 +7,7 @@ use std::{
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use trading_infra::storage::atomic_json;
 
 use crate::crowd_entry::{
     dual_shadow::{DUAL_SHADOW_STATE_VERSION, DualShadowEngine, DualShadowStateV1},
@@ -110,42 +111,16 @@ impl EventJournal {
 #[derive(Debug, Clone)]
 pub struct RuntimeStateStore {
     path: PathBuf,
-    temporary_path: PathBuf,
 }
 
 impl RuntimeStateStore {
     pub fn new(path: &Path) -> anyhow::Result<Self> {
         validate_owned_file(path)?;
-        let temporary_path = PathBuf::from(format!("{}.tmp", path.display()));
-        validate_owned_file(&temporary_path)?;
-        Ok(Self {
-            path: path.to_path_buf(),
-            temporary_path,
-        })
+        Ok(Self { path: path.into() })
     }
 
     pub fn save(&self, state: &LifecycleStateV1) -> anyhow::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("create state directory {}", parent.display()))?;
-        }
-        validate_owned_file(&self.path)?;
-        validate_owned_file(&self.temporary_path)?;
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&self.temporary_path)
-            .context("open temporary Crowd Entry state")?;
-        let mut writer = BufWriter::new(file);
-        serde_json::to_writer_pretty(&mut writer, state)
-            .context("serialize Crowd Entry runtime state")?;
-        writer.write_all(b"\n").context("terminate runtime state")?;
-        writer.flush().context("flush runtime state")?;
-        writer.get_ref().sync_all().context("sync runtime state")?;
-        fs::rename(&self.temporary_path, &self.path)
-            .context("atomically replace Crowd Entry runtime state")?;
-        Ok(())
+        save_durable_state(&self.path, state, "replace Crowd Entry runtime state")
     }
 
     pub fn load(&self) -> anyhow::Result<Option<LifecycleStateV1>> {
@@ -170,54 +145,23 @@ struct JointPathRuntimeStateV1 {
 #[derive(Debug, Clone)]
 pub struct JointPathRuntimeStateStore {
     path: PathBuf,
-    temporary_path: PathBuf,
 }
 
 impl JointPathRuntimeStateStore {
     pub fn new(path: &Path) -> anyhow::Result<Self> {
         validate_owned_file(path)?;
-        let temporary_path = PathBuf::from(format!("{}.tmp", path.display()));
-        validate_owned_file(&temporary_path)?;
-        Ok(Self {
-            path: path.to_path_buf(),
-            temporary_path,
-        })
+        Ok(Self { path: path.into() })
     }
 
     pub fn save(&self, frozen_signal: Option<&JointPathFrozenSignalV1>) -> anyhow::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).with_context(|| {
-                format!("create joint-path state directory {}", parent.display())
-            })?;
-        }
-        validate_owned_file(&self.path)?;
-        validate_owned_file(&self.temporary_path)?;
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&self.temporary_path)
-            .context("open temporary Crowd Entry joint-path state")?;
-        let mut writer = BufWriter::new(file);
-        serde_json::to_writer_pretty(
-            &mut writer,
+        save_durable_state(
+            &self.path,
             &JointPathRuntimeStateV1 {
                 schema_version: JOINT_PATH_RUNTIME_STATE_SCHEMA_VERSION.to_owned(),
                 frozen_signal: frozen_signal.cloned(),
             },
+            "replace Crowd Entry joint-path runtime state",
         )
-        .context("serialize Crowd Entry joint-path runtime state")?;
-        writer
-            .write_all(b"\n")
-            .context("terminate Crowd Entry joint-path runtime state")?;
-        writer.flush().context("flush joint-path runtime state")?;
-        writer
-            .get_ref()
-            .sync_all()
-            .context("sync joint-path runtime state")?;
-        fs::rename(&self.temporary_path, &self.path)
-            .context("atomically replace Crowd Entry joint-path runtime state")?;
-        Ok(())
     }
 
     pub fn load(&self) -> anyhow::Result<Option<JointPathFrozenSignalV1>> {
@@ -247,18 +191,12 @@ struct VersionedDualShadowRuntimeStateV1 {
 #[derive(Debug, Clone)]
 pub struct DualShadowRuntimeStateStore {
     path: PathBuf,
-    temporary_path: PathBuf,
 }
 
 impl DualShadowRuntimeStateStore {
     pub fn new(path: &Path) -> anyhow::Result<Self> {
         validate_owned_file(path)?;
-        let temporary_path = PathBuf::from(format!("{}.tmp", path.display()));
-        validate_owned_file(&temporary_path)?;
-        Ok(Self {
-            path: path.to_path_buf(),
-            temporary_path,
-        })
+        Ok(Self { path: path.into() })
     }
 
     pub fn save(&self, state: &DualShadowStateV1) -> anyhow::Result<()> {
@@ -267,39 +205,14 @@ impl DualShadowRuntimeStateStore {
             "unsupported Crowd Entry dual-shadow state schema {}",
             state.schema_version
         );
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).with_context(|| {
-                format!("create dual-shadow state directory {}", parent.display())
-            })?;
-        }
-        validate_owned_file(&self.path)?;
-        validate_owned_file(&self.temporary_path)?;
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&self.temporary_path)
-            .context("open temporary Crowd Entry dual-shadow state")?;
-        let mut writer = BufWriter::new(file);
-        serde_json::to_writer_pretty(
-            &mut writer,
+        save_durable_state(
+            &self.path,
             &VersionedDualShadowRuntimeStateV1 {
                 schema_version: DUAL_SHADOW_RUNTIME_STATE_SCHEMA_VERSION.to_owned(),
                 state: state.clone(),
             },
+            "replace Crowd Entry dual-shadow runtime state",
         )
-        .context("serialize Crowd Entry dual-shadow runtime state")?;
-        writer
-            .write_all(b"\n")
-            .context("terminate Crowd Entry dual-shadow runtime state")?;
-        writer.flush().context("flush dual-shadow runtime state")?;
-        writer
-            .get_ref()
-            .sync_all()
-            .context("sync dual-shadow runtime state")?;
-        fs::rename(&self.temporary_path, &self.path)
-            .context("atomically replace Crowd Entry dual-shadow runtime state")?;
-        Ok(())
     }
 
     pub fn load(&self) -> anyhow::Result<Option<DualShadowStateV1>> {
@@ -319,6 +232,15 @@ impl DualShadowRuntimeStateStore {
         let engine = DualShadowEngine::from_state(versioned.state)?;
         Ok(Some(engine.state().clone()))
     }
+}
+
+fn save_durable_state<T: Serialize + ?Sized>(
+    path: &Path,
+    state: &T,
+    operation: &'static str,
+) -> anyhow::Result<()> {
+    validate_owned_file(path)?;
+    atomic_json::write_pretty_durable(path, state).context(operation)
 }
 
 fn validate_owned_file(path: &Path) -> anyhow::Result<()> {
