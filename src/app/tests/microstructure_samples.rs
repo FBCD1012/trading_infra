@@ -1,4 +1,5 @@
 use super::helpers::*;
+use super::microstructure_legacy_fixture as microstructure_samples;
 
 #[test]
 fn app_test_storage_is_isolated_from_workspace_outputs() {

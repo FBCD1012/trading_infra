@@ -1049,6 +1049,38 @@ fn alpha_context_collector_has_no_legacy_settlement_queue() {
 }
 
 #[test]
+fn microstructure_collector_has_no_legacy_settlement_queue() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = fs::read_to_string(root.join("src/app/microstructure_samples.rs"))
+        .expect("Microstructure collector source");
+    let collector_struct = source
+        .split("pub(super) struct MicrostructureSampleCollector")
+        .nth(1)
+        .expect("Microstructure collector")
+        .split("}\n\n#[derive")
+        .next()
+        .expect("Microstructure collector fields");
+    let collector_impl = source
+        .split("impl MicrostructureSampleCollector")
+        .nth(1)
+        .expect("Microstructure collector implementation")
+        .split("fn market_session")
+        .next()
+        .expect("Microstructure collector owner");
+    let production = format!("{collector_struct}\n{collector_impl}");
+    for retired in [
+        "SettlementLaneMode",
+        "pending_markouts",
+        "pending_path",
+        "emit_due_markouts",
+        "checkpoint_pending_markouts",
+    ] {
+        assert!(!production.contains(retired), "retired owner: {retired}");
+    }
+    assert!(production.contains("kernel.register(&draft"));
+}
+
+#[test]
 fn app_runtime_has_no_legacy_or_shadow_settlement_dispatch_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source = fs::read_to_string(root.join("src/app.rs")).expect("app source");

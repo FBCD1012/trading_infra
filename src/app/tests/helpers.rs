@@ -406,7 +406,10 @@ pub(super) fn live_window_at(price: f64) -> LiveWindowState {
 }
 
 pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
-    let config = isolated_test_config("app");
+    let mut config = isolated_test_config("app");
+    // Generic App tests exercise runtime orchestration, not research sample creation.
+    // Collector-focused tests construct their own explicitly enabled configuration.
+    config.microstructure_samples.enabled = false;
     let alpha_registration_ready_since =
         Some(Utc::now() - chrono::Duration::seconds(config.alpha.registration_warmup_secs as i64));
     let runtime_recorder = RuntimeRecorder::new(&config);

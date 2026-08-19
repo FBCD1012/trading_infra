@@ -134,19 +134,6 @@ pub(super) fn append_microstructure_sample_csv(
     )
 }
 
-#[cfg(test)]
-pub(super) fn append_microstructure_markout_csv(
-    path: &Path,
-    row: &MicrostructureMarkoutRow,
-) -> anyhow::Result<()> {
-    append_csv_row(
-        path,
-        MICROSTRUCTURE_MARKOUT_HEADER,
-        &microstructure_markout_fields(row),
-        CsvHeaderPolicy::RotateDotLegacyOnMismatch,
-    )
-}
-
 pub(in crate::app) const MICROSTRUCTURE_MARKOUT_HEADER: &str = "schema_version,feature_version,run_id,observation_id,event_cluster_id,sample_id,sample_time,target_markout_time,actual_markout_time,markout_lag_ms,horizon_sec,signal_role,is_settlement_signal,settlement_horizon_sec,price,future_price,raw_markout_bps,signed_cvd_markout_bps,reversal_markout_bps,sample_type,flow_state,cvd_trend,depth_pressure,exchange_event_time_ms,transaction_time_ms,received_time_ms,engine_processed_time_ms,emitted_time_ms,depth_update_id,depth_age_ms,agg_trade_age_ms,book_ticker_age_ms,missing_feeds,missing_reason,data_confidence,execution_grade,vp_10m_poc,vp_10m_position,vp_10m_delta,market_session,volatility_60s_bps,sample_latency_ms,sample_orderbook_age_ms,research_action,research_direction,research_reason";
 
 pub(in crate::app) fn microstructure_markout_fields(row: &MicrostructureMarkoutRow) -> Vec<String> {

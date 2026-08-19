@@ -257,18 +257,19 @@ impl PendingMicrostructureMarkout {
     pub(crate) const fn sample_ts_ms(&self) -> i64 {
         self.sample_ts_ms
     }
+
+    #[cfg(test)]
+    pub(crate) const fn next_horizon_index(&self) -> usize {
+        self.next_horizon_index
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance_horizon(&mut self) {
+        self.next_horizon_index = self.next_horizon_index.saturating_add(1);
+    }
 }
 
 impl MicrostructureMarkoutRow {
-    #[cfg(test)]
-    pub(super) fn from_pending(
-        pending: &PendingMicrostructureMarkout,
-        point: &MicrostructureSamplePoint,
-        horizon_sec: u64,
-    ) -> Self {
-        Self::from_pending_evidence(pending, point.price, point.ts_ms, horizon_sec)
-    }
-
     pub(crate) fn from_pending_evidence(
         pending: &PendingMicrostructureMarkout,
         future_price: f64,

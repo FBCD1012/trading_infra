@@ -1,5 +1,3 @@
-#[cfg(test)]
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use chrono::{TimeZone, Timelike, Utc};
@@ -7,8 +5,6 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use super::{logging::env_flag_enabled, polymarket_context::ResearchSampleRef};
-#[cfg(test)]
-use crate::config::{SettlementLane, SettlementLaneMode};
 use crate::{
     config::Config,
     event_contract::SETTLEMENT_HORIZON_SECS,
@@ -22,18 +18,11 @@ use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 #[path = "microstructure_samples/csv.rs"]
 mod csv;
-#[cfg(test)]
-#[path = "microstructure_samples/pending.rs"]
-mod pending;
 #[path = "microstructure_samples/rows.rs"]
 mod rows;
 
-#[cfg(test)]
-use csv::append_microstructure_markout_csv;
 use csv::append_microstructure_sample_csv;
 pub(super) use csv::{MICROSTRUCTURE_MARKOUT_HEADER, microstructure_markout_fields};
-#[cfg(test)]
-use pending::*;
 use rows::*;
 
 const MICROSTRUCTURE_SCHEMA_VERSION: &str = "microstructure.v3";
@@ -47,8 +36,6 @@ const MODEL_BOUNDARY_OFFSETS_MS: [i64; 2] = [120_000, 180_000];
 #[derive(Debug)]
 pub(super) struct MicrostructureSampleCollector {
     enabled: bool,
-    #[cfg(test)]
-    mode: SettlementLaneMode,
     run_id: String,
     path: PathBuf,
     markout_path: PathBuf,
@@ -56,20 +43,6 @@ pub(super) struct MicrostructureSampleCollector {
     cycle_ms: i64,
     markout_horizons_secs: Vec<u64>,
     max_markout_lag_ms: i64,
-    #[cfg(test)]
-    pending_markouts: VecDeque<PendingMicrostructureMarkout>,
-    #[cfg(test)]
-    pending_path: PathBuf,
-    #[cfg(test)]
-    pending_checkpoint_interval_ms: i64,
-    #[cfg(test)]
-    pending_checkpoint_max_mutations: usize,
-    #[cfg(test)]
-    pending_dirty: bool,
-    #[cfg(test)]
-    pending_mutations_since_checkpoint: usize,
-    #[cfg(test)]
-    last_pending_checkpoint_ts: Option<i64>,
     slo_dir: PathBuf,
     retention: crate::storage::StorageRetention,
     log_budget_bytes: u64,
@@ -308,28 +281,6 @@ impl MicrostructureSampleCollector {
         let mut markout_horizons_secs = config.microstructure_samples.markout_horizons_secs.clone();
         markout_horizons_secs.sort_unstable();
         markout_horizons_secs.dedup();
-        #[cfg(test)]
-        let pending_path = pending_markouts_path(&markout_path);
-        #[cfg(test)]
-        let mode = config.settlement.mode(SettlementLane::Microstructure);
-        #[cfg(test)]
-        let mut pending_markouts = if mode == SettlementLaneMode::Kernel {
-            VecDeque::new()
-        } else {
-            load_pending_markouts(&pending_path).unwrap_or_else(|err| {
-                warn!("failed to restore pending microstructure markouts: {err:#}");
-                VecDeque::new()
-            })
-        };
-        #[cfg(test)]
-        if mode != SettlementLaneMode::Kernel {
-            reconcile_settled_markout_horizons(
-                &mut pending_markouts,
-                &markout_horizons_secs,
-                &markout_path,
-                &pending_path,
-            );
-        }
         Self {
             enabled: config.microstructure_samples.enabled
                 && !env_flag_enabled("DISABLE_MICROSTRUCTURE_SAMPLES")
@@ -338,8 +289,6 @@ impl MicrostructureSampleCollector {
                     .microstructure_state_samples_csv_path
                     .trim()
                     .is_empty(),
-            #[cfg(test)]
-            mode,
             run_id: format!(
                 "run-{}-{}",
                 Utc::now().timestamp_millis(),
@@ -351,27 +300,6 @@ impl MicrostructureSampleCollector {
             cycle_ms: (config.microstructure_samples.cycle_hours.max(1) * 60 * 60 * 1_000) as i64,
             markout_horizons_secs,
             max_markout_lag_ms: config.microstructure_samples.max_markout_lag_ms.max(0),
-            #[cfg(test)]
-            pending_markouts,
-            #[cfg(test)]
-            pending_path,
-            #[cfg(test)]
-            pending_checkpoint_interval_ms: config
-                .microstructure_samples
-                .pending_checkpoint_interval_secs
-                .max(1)
-                .saturating_mul(1_000) as i64,
-            #[cfg(test)]
-            pending_checkpoint_max_mutations: config
-                .microstructure_samples
-                .pending_checkpoint_max_mutations
-                .max(1),
-            #[cfg(test)]
-            pending_dirty: false,
-            #[cfg(test)]
-            pending_mutations_since_checkpoint: 0,
-            #[cfg(test)]
-            last_pending_checkpoint_ts: None,
             slo_dir: PathBuf::from(&config.slo.artifacts_dir),
             retention: crate::storage::StorageRetention {
                 max_file_bytes: config.storage.max_file_bytes,
@@ -388,37 +316,24 @@ impl MicrostructureSampleCollector {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn observe_snapshot(
-        &mut self,
-        snapshot: &LiquidityApiSnapshotV1,
-    ) -> Vec<ResearchSampleRef> {
-        self.observe_snapshot_inner(snapshot, None)
-    }
-
     pub(super) fn observe_snapshot_with_kernel(
         &mut self,
         snapshot: &LiquidityApiSnapshotV1,
         kernel: &mut crate::settlement::SettlementKernel,
     ) -> Vec<ResearchSampleRef> {
-        self.observe_snapshot_inner(snapshot, Some(kernel))
+        self.observe_snapshot_inner(snapshot, kernel)
     }
 
     fn observe_snapshot_inner(
         &mut self,
         snapshot: &LiquidityApiSnapshotV1,
-        mut kernel: Option<&mut crate::settlement::SettlementKernel>,
+        kernel: &mut crate::settlement::SettlementKernel,
     ) -> Vec<ResearchSampleRef> {
         if !self.enabled {
             return Vec::new();
         }
         let point = MicrostructureSamplePoint::from_snapshot(snapshot);
         let event_cluster_id = self.event_cluster_id(&point);
-        #[cfg(test)]
-        let settlement_batch_changed =
-            self.mode != SettlementLaneMode::Kernel && self.emit_due_markouts(&point);
-        #[cfg(test)]
-        let mut pending_changed = settlement_batch_changed;
         let mut rows = Vec::new();
         if self.periodic_due(point.ts_ms) {
             rows.push(MicrostructureSampleRow::from_point(
@@ -481,69 +396,21 @@ impl MicrostructureSampleCollector {
                         ..ResearchSampleRef::default()
                     });
                     let pending = PendingMicrostructureMarkout::from_sample_row(&row, point.ts_ms);
-                    #[cfg(test)]
-                    if self.mode != SettlementLaneMode::Legacy {
-                        if let Some(kernel) = kernel.as_deref_mut() {
-                            for &horizon_sec in &self.markout_horizons_secs {
-                                match super::microstructure_settlement::task_draft(
-                                    &pending,
-                                    horizon_sec,
-                                    self.max_markout_lag_ms,
-                                )
-                                .and_then(|draft| kernel.register(&draft, point.ts_ms).map(|_| ()))
-                                {
-                                    Ok(()) => {}
-                                    Err(err) => {
-                                        self.record_storage_failure("kernel_registration", &err)
-                                    }
-                                }
-                            }
-                        } else {
-                            warn!(
-                                "microstructure {:?} mode requires a settlement kernel",
-                                self.mode
-                            );
+                    for &horizon_sec in &self.markout_horizons_secs {
+                        match super::microstructure_settlement::task_draft(
+                            &pending,
+                            horizon_sec,
+                            self.max_markout_lag_ms,
+                        )
+                        .and_then(|draft| kernel.register(&draft, point.ts_ms).map(|_| ()))
+                        {
+                            Ok(()) => {}
+                            Err(err) => self.record_storage_failure("kernel_registration", &err),
                         }
-                    }
-                    #[cfg(not(test))]
-                    if let Some(kernel) = kernel.as_deref_mut() {
-                        for &horizon_sec in &self.markout_horizons_secs {
-                            match super::microstructure_settlement::task_draft(
-                                &pending,
-                                horizon_sec,
-                                self.max_markout_lag_ms,
-                            )
-                            .and_then(|draft| kernel.register(&draft, point.ts_ms).map(|_| ()))
-                            {
-                                Ok(()) => {}
-                                Err(err) => {
-                                    self.record_storage_failure("kernel_registration", &err)
-                                }
-                            }
-                        }
-                    } else {
-                        warn!(
-                            "microstructure sample skipped because settlement kernel is unavailable"
-                        );
-                    }
-                    #[cfg(test)]
-                    if self.mode != SettlementLaneMode::Kernel {
-                        self.pending_markouts.push_back(pending);
-                        pending_changed = true;
                     }
                 }
                 Err(err) => self.record_storage_failure("state_sample", &err),
             }
-        }
-        #[cfg(test)]
-        if pending_changed {
-            self.pending_dirty = true;
-            self.pending_mutations_since_checkpoint =
-                self.pending_mutations_since_checkpoint.saturating_add(1);
-        }
-        #[cfg(test)]
-        if self.mode != SettlementLaneMode::Kernel {
-            self.checkpoint_pending_markouts_if_due(point.ts_ms, settlement_batch_changed);
         }
         sample_refs
     }
@@ -612,70 +479,6 @@ impl MicrostructureSampleCollector {
         )
     }
 
-    #[cfg(test)]
-    fn emit_due_markouts(&mut self, point: &MicrostructureSamplePoint) -> bool {
-        if self.markout_horizons_secs.is_empty() {
-            return false;
-        }
-        let mut changed = false;
-        let mut dropped_late = 0_u64;
-        for pending_index in 0..self.pending_markouts.len() {
-            loop {
-                let Some(pending) = self.pending_markouts.get(pending_index) else {
-                    break;
-                };
-                let Some(&horizon_sec) = self.markout_horizons_secs.get(pending.next_horizon_index)
-                else {
-                    break;
-                };
-                let due_ms = pending.sample_ts_ms + (horizon_sec as i64) * 1_000;
-                if point.ts_ms < due_ms {
-                    break;
-                }
-                let lag_ms = point.ts_ms.saturating_sub(due_ms);
-                if lag_ms > self.max_markout_lag_ms {
-                    self.pending_markouts[pending_index].next_horizon_index += 1;
-                    dropped_late += 1;
-                    changed = true;
-                    continue;
-                }
-                let row = MicrostructureMarkoutRow::from_pending(pending, point, horizon_sec);
-                match append_microstructure_markout_csv(&self.markout_path, &row) {
-                    Ok(()) => {
-                        self.schedule_storage_maintenance(&self.markout_path);
-                        self.pending_markouts[pending_index].next_horizon_index += 1;
-                        changed = true;
-                    }
-                    Err(err) => {
-                        self.record_storage_failure("markout", &err);
-                        break;
-                    }
-                }
-            }
-        }
-        self.pending_markouts
-            .retain(|pending| pending.next_horizon_index < self.markout_horizons_secs.len());
-        if dropped_late > 0 {
-            self.record_markout_timeliness_drop(dropped_late);
-        }
-        changed
-    }
-
-    #[cfg(test)]
-    fn record_markout_timeliness_drop(&self, count: u64) {
-        warn!(
-            "dropped {count} microstructure markout horizon(s) after exceeding {}ms lag",
-            self.max_markout_lag_ms
-        );
-        if let Err(err) = crate::slo::append_feed_observation_jsonl(
-            &self.slo_dir,
-            "microstructure_markout_timeliness",
-            crate::slo::FeedObservation::dropped(count),
-        ) {
-            warn!("failed to append microstructure markout timeliness SLO: {err:#}");
-        }
-    }
-
     fn record_storage_failure(&self, operation: &str, err: &anyhow::Error) {
         warn!("microstructure {operation} write failed: {err:#}");
         if let Err(slo_err) = crate::slo::append_feed_observation_jsonl(
@@ -684,30 +487,6 @@ impl MicrostructureSampleCollector {
             crate::slo::FeedObservation::dropped(1),
         ) {
             warn!("failed to append microstructure storage SLO: {slo_err:#}");
-        }
-    }
-
-    #[cfg(test)]
-    fn checkpoint_pending_markouts_if_due(&mut self, ts_ms: i64, force: bool) {
-        if !self.pending_dirty
-            || (!force
-                && !pending_checkpoint_due(
-                    self.last_pending_checkpoint_ts,
-                    ts_ms,
-                    self.pending_mutations_since_checkpoint,
-                    self.pending_checkpoint_interval_ms,
-                    self.pending_checkpoint_max_mutations,
-                ))
-        {
-            return;
-        }
-        match persist_pending_markouts(&self.pending_path, &self.pending_markouts) {
-            Ok(()) => {
-                self.pending_dirty = false;
-                self.pending_mutations_since_checkpoint = 0;
-                self.last_pending_checkpoint_ts = Some(ts_ms);
-            }
-            Err(err) => self.record_storage_failure("pending_markout", &err),
         }
     }
 
@@ -721,63 +500,6 @@ impl MicrostructureSampleCollector {
                 vec![self.path.clone(), self.markout_path.clone()],
                 self.slo_dir.clone(),
             );
-        }
-    }
-}
-
-#[cfg(test)]
-fn reconcile_settled_markout_horizons(
-    pending: &mut VecDeque<PendingMicrostructureMarkout>,
-    horizons: &[u64],
-    markout_path: &Path,
-    pending_path: &Path,
-) {
-    let settled = match super::settlement_reconciliation::load_csv_composite_ids(
-        markout_path,
-        &["observation_id", "horizon_sec"],
-    ) {
-        Ok(settled) => settled,
-        Err(error) => {
-            warn!(
-                "failed to reconcile microstructure markouts {}: {error:#}",
-                markout_path.display()
-            );
-            return;
-        }
-    };
-    let before = pending
-        .iter()
-        .map(|sample| sample.next_horizon_index)
-        .sum::<usize>();
-    for sample in pending.iter_mut() {
-        while let Some(horizon) = horizons.get(sample.next_horizon_index) {
-            let key = format!("{}|{horizon}", sample.observation_id);
-            if !settled.contains(&key) {
-                break;
-            }
-            sample.next_horizon_index += 1;
-        }
-    }
-    pending.retain(|sample| sample.next_horizon_index < horizons.len());
-    let after = pending
-        .iter()
-        .map(|sample| sample.next_horizon_index)
-        .sum::<usize>();
-    if (before != after || pending.is_empty())
-        && let Err(error) = persist_pending_markouts(pending_path, pending)
-    {
-        warn!("failed to persist reconciled microstructure pending state: {error:#}");
-    }
-}
-
-#[cfg(test)]
-impl Drop for MicrostructureSampleCollector {
-    fn drop(&mut self) {
-        if self.mode != SettlementLaneMode::Kernel
-            && self.pending_dirty
-            && let Err(err) = persist_pending_markouts(&self.pending_path, &self.pending_markouts)
-        {
-            self.record_storage_failure("pending_markout_shutdown", &err);
         }
     }
 }
