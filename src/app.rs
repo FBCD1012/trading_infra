@@ -57,8 +57,6 @@ use cross_market_probability::CrossMarketProbabilityCollector;
 use liquidation_map::LiquidationZoneTracker;
 use microstructure_samples::MicrostructureSampleCollector;
 use paper::PendingAlphaPaperSettlement;
-#[cfg(test)]
-use paper::load_pending_alpha_paper_settlements;
 use poly_two_leg_samples::PolyTwoLegSampleCollector;
 use polymarket_context::PolymarketResearchContextCollector;
 pub use polymarket_probability::run_polymarket_probability_collector;
@@ -96,10 +94,7 @@ use market_stream::market_stream_reconnect_delay_for_attempt;
 #[cfg(test)]
 use market_stream::market_stream_urls;
 #[cfg(test)]
-use paper::{
-    alpha_paper_outcome, format_alpha_paper_terminal_settlement,
-    format_pending_alpha_paper_restore_summary,
-};
+use paper::{alpha_paper_outcome, format_alpha_paper_terminal_settlement};
 #[cfg(test)]
 use paper_csv::{AlphaPaperSettlementCsvRow, append_alpha_paper_settlement_csv};
 #[cfg(test)]
@@ -167,8 +162,6 @@ struct App {
     hysteresis: HysteresisState,
     last_scan_key: Option<(i64, u32)>,
     last_idle_display_minute: Option<i64>,
-    #[cfg(test)]
-    pending_alpha_paper_settlements: Vec<PendingAlphaPaperSettlement>,
     alpha_paper_kernel_registrations: Vec<PendingAlphaPaperSettlement>,
     alpha_registration_ready_since: Option<DateTime<Utc>>,
     storage_maintenance: Option<crate::storage::StorageMaintenance>,
@@ -219,13 +212,6 @@ impl App {
                 "{}",
                 display::style_terminal_pulse(&summary, display::terminal_effects_enabled())
             );
-            #[cfg(test)]
-            if let Some(summary) = paper::format_pending_alpha_paper_restore_summary(
-                &self.pending_alpha_paper_settlements,
-                chrono::Utc::now().timestamp_millis(),
-            ) {
-                println!("{summary}");
-            }
             return;
         }
         println!(

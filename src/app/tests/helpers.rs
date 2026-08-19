@@ -1,8 +1,5 @@
 #![allow(unused_imports)]
 
-pub(super) use super::super::paper::{
-    disabled_pending_alpha_paper_settlements_path, pending_alpha_paper_settlements_path,
-};
 pub(super) use super::super::retail_crowding;
 pub(super) use super::super::retail_crowding::{
     RetailCrowdingDisplayEvent, RetailCrowdingDisplayTracker,
@@ -14,18 +11,18 @@ pub(super) use super::super::{
     apply_liquidity_snapshot_to_decision, apply_realtime_fallback_snapshot_to_decision,
     closed_recent_seed, concise_error, due_scan_key, fetch_open_interest_with_retries,
     format_alpha_paper_terminal_settlement, format_estimated_liquidation_map_compact,
-    format_legacy_scan_decision_cn, format_pending_alpha_paper_restore_summary,
-    format_quiet_runtime_startup, format_quiet_settlement_startup_summary,
-    format_quiet_startup_summary, format_retail_crowding_event_compact, format_scan_decision_cn,
-    format_scan_reasons, format_stable_retail_crowding_compact, format_strategy_heartbeat_cn,
+    format_legacy_scan_decision_cn, format_quiet_runtime_startup,
+    format_quiet_settlement_startup_summary, format_quiet_startup_summary,
+    format_retail_crowding_event_compact, format_scan_decision_cn, format_scan_reasons,
+    format_stable_retail_crowding_compact, format_strategy_heartbeat_cn,
     futures_1m_warmup_required, high_confidence_snapshot_can_feed_strategy, initialize_live_window,
     liquidity_readiness_diagnostics, liquidity_readiness_diagnostics_with_decision,
-    liquidity_snapshot_can_feed_strategy, load_pending_alpha_paper_settlements,
-    mark_waiting_for_high_confidence, market_stream_reconnect_delay_for_attempt,
-    market_stream_urls, microstructure_samples, push_closed_candle,
-    quiet_heartbeat_first_tick_delay_secs, quiet_heartbeat_interval_secs, quiet_ticks_enabled,
-    realtime_alpha_fallback_interval_ms, should_emit_realtime_display, spot_1m_warmup_required,
-    style_terminal_pulse, update_live_window_realtime_price, wait_for_high_confidence_snapshot,
+    liquidity_snapshot_can_feed_strategy, mark_waiting_for_high_confidence,
+    market_stream_reconnect_delay_for_attempt, market_stream_urls, microstructure_samples,
+    push_closed_candle, quiet_heartbeat_first_tick_delay_secs, quiet_heartbeat_interval_secs,
+    quiet_ticks_enabled, realtime_alpha_fallback_interval_ms, should_emit_realtime_display,
+    spot_1m_warmup_required, style_terminal_pulse, update_live_window_realtime_price,
+    wait_for_high_confidence_snapshot,
 };
 pub(super) use crate::{
     buffer::rolling::RollingBuffer,
@@ -505,7 +502,6 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         hysteresis: HysteresisState::new(),
         last_scan_key: None,
         last_idle_display_minute: None,
-        pending_alpha_paper_settlements: Vec::new(),
         alpha_paper_kernel_registrations: Vec::new(),
         alpha_registration_ready_since,
         storage_maintenance: None,

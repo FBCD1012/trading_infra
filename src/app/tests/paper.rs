@@ -1,12 +1,11 @@
 use super::helpers::*;
-use crate::app::paper_csv::alpha_paper_settlement_fields;
 use crate::app::paper_settlement::{
     AlphaPaperSettlementAdapter, materialize_alpha_paper_row, resolve_alpha_paper_payload,
     task_draft,
 };
 use crate::{
     alpha::{AlphaCandidate, AlphaExpectancyGrade, AlphaRuleId, aligned_window_start_ms},
-    config::{SettlementLane, SettlementLaneMode},
+    config::SettlementLane,
     liquidity::domain::types::{PriceVolumeRelation, TradeFlowSummary, TradeWindowFlow},
     settlement::{SettlementAdapter, SettlementEvidence, SettlementId, StoredSettlementResult},
     types::CvdTrend,
@@ -121,9 +120,9 @@ fn configured_paper_registration_keeps_all_simultaneous_valid_triggers() {
     app.register_configured_alpha_paper_samples(&decision, DataHealth::Ready, &[]);
 
     assert_eq!(decision.alpha_triggered_now.len(), 2);
-    assert_eq!(app.pending_alpha_paper_settlements.len(), 2);
+    assert_eq!(app.alpha_paper_kernel_registrations.len(), 2);
     let labels = app
-        .pending_alpha_paper_settlements
+        .alpha_paper_kernel_registrations
         .iter()
         .map(|sample| sample.alpha_label.as_str())
         .collect::<std::collections::BTreeSet<_>>();
@@ -161,7 +160,7 @@ fn paper_registration_uses_trigger_identity_and_aligned_window_end() {
 
     assert!(app.register_alpha_paper_sample(&decision));
 
-    let sample = &app.pending_alpha_paper_settlements[0];
+    let sample = &app.alpha_paper_kernel_registrations[0];
     let trigger = &decision.alpha_triggered_now[0];
     assert_eq!(sample.signal_id, trigger.trigger_id);
     assert_eq!(sample.signal_ts, signal_ts);
@@ -211,7 +210,7 @@ fn paper_kernel_result_preserves_payoff_excursion_loss_and_cumulative_fields() {
     ));
     decision.features.kline_structure.position_in_range = Some(0.40);
     assert!(app.register_alpha_paper_sample(&decision));
-    let sample = app.pending_alpha_paper_settlements[0].clone();
+    let sample = app.alpha_paper_kernel_registrations[0].clone();
     let evidence = paper_evidence(
         &sample.signal_id,
         sample.signal_ts,
@@ -269,7 +268,7 @@ fn paper_kernel_late_result_is_invalid_and_does_not_increment_totals() {
     let mut decision = b_grade_decision();
     decision.alpha_decision = Some(test_alpha_decision(MarketDirection::Long, true, Vec::new()));
     assert!(app.register_alpha_paper_sample(&decision));
-    let sample = app.pending_alpha_paper_settlements[0].clone();
+    let sample = app.alpha_paper_kernel_registrations[0].clone();
     let evidence = paper_evidence(
         &sample.signal_id,
         sample.signal_ts,
@@ -294,9 +293,6 @@ fn paper_kernel_late_result_is_invalid_and_does_not_increment_totals() {
 fn paper_kernel_delivery_is_shadow_safe_retryable_and_restart_idempotent() {
     let now = Utc::now();
     let mut app = test_app_with_live_window(live_window_at(64_000.0));
-    // Build the historical pending payload through the retained compatibility collector;
-    // delivery itself remains kernel-only.
-    app.config.settlement.lanes.alpha_paper = SettlementLaneMode::Legacy;
     app.live_window.price_last_update = now;
     app.live_window.liquidity_last_update = Some(now);
     let mut decision = b_grade_decision();
@@ -306,7 +302,7 @@ fn paper_kernel_delivery_is_shadow_safe_retryable_and_restart_idempotent() {
         Vec::new(),
     ));
     assert!(app.register_alpha_paper_sample(&decision));
-    let sample = app.pending_alpha_paper_settlements[0].clone();
+    let sample = app.alpha_paper_kernel_registrations[0].clone();
     let resolved = resolve_alpha_paper_payload(
         &sample,
         &paper_evidence(
@@ -401,43 +397,28 @@ fn paper_kernel_delivery_is_shadow_safe_retryable_and_restart_idempotent() {
 }
 
 #[test]
-fn paper_lane_modes_register_durable_tasks_without_kernel_pending_json() {
-    for mode in [SettlementLaneMode::Shadow, SettlementLaneMode::Kernel] {
-        let now = Utc::now();
-        let mut app = test_app_with_live_window(live_window_at(64_000.0));
-        app.live_window.price_last_update = now;
-        app.live_window.liquidity_last_update = Some(now);
-        app.config.settlement.lanes.alpha_paper = mode;
-        let pending_path = pending_alpha_paper_settlements_path(&app.config);
-        let _ = std::fs::remove_file(&pending_path);
-        let mut decision = b_grade_decision();
-        decision.alpha_decision = Some(test_alpha_decision(
-            MarketDirection::Short,
-            true,
-            Vec::new(),
-        ));
+fn paper_registration_creates_one_durable_kernel_task() {
+    let now = Utc::now();
+    let mut app = test_app_with_live_window(live_window_at(64_000.0));
+    app.live_window.price_last_update = now;
+    app.live_window.liquidity_last_update = Some(now);
+    let mut decision = b_grade_decision();
+    decision.alpha_decision = Some(test_alpha_decision(
+        MarketDirection::Short,
+        true,
+        Vec::new(),
+    ));
 
-        assert!(app.register_alpha_paper_sample(&decision));
-        let sample = if mode == SettlementLaneMode::Kernel {
-            assert!(app.pending_alpha_paper_settlements.is_empty());
-            assert_eq!(app.alpha_paper_kernel_registrations.len(), 1);
-            assert!(!pending_path.exists());
-            &app.alpha_paper_kernel_registrations[0]
-        } else {
-            assert_eq!(app.pending_alpha_paper_settlements.len(), 1);
-            assert!(pending_path.exists());
-            &app.pending_alpha_paper_settlements[0]
-        };
-        let settlement_id =
-            SettlementId::new(SettlementLane::AlphaPaper, &sample.signal_id).unwrap();
-        assert!(
-            app.settlement_kernel
-                .task(&settlement_id)
-                .unwrap()
-                .is_some()
-        );
-        let _ = std::fs::remove_file(pending_path);
-    }
+    assert!(app.register_alpha_paper_sample(&decision));
+    assert_eq!(app.alpha_paper_kernel_registrations.len(), 1);
+    let sample = &app.alpha_paper_kernel_registrations[0];
+    let settlement_id = SettlementId::new(SettlementLane::AlphaPaper, &sample.signal_id).unwrap();
+    assert!(
+        app.settlement_kernel
+            .task(&settlement_id)
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
@@ -764,8 +745,11 @@ fn alpha_paper_registration_deduplicates_same_window_but_allows_next_window() {
     app.live_window.liquidity_last_update = Some(Utc::now());
     assert!(!app.register_alpha_paper_sample(&decision));
 
-    assert_eq!(app.pending_alpha_paper_settlements.len(), 1);
-    assert_eq!(app.pending_alpha_paper_settlements[0].entry_price, 64_000.0);
+    assert_eq!(app.alpha_paper_kernel_registrations.len(), 1);
+    assert_eq!(
+        app.alpha_paper_kernel_registrations[0].entry_price,
+        64_000.0
+    );
 
     let mut next_window = decision.clone();
     next_window.ts = window_start_ms + 600_000;
@@ -781,10 +765,10 @@ fn alpha_paper_registration_deduplicates_same_window_but_allows_next_window() {
         "next trigger id={}",
         next_window.alpha_triggered_now[0].trigger_id
     );
-    assert_eq!(app.pending_alpha_paper_settlements.len(), 2);
+    assert_eq!(app.alpha_paper_kernel_registrations.len(), 2);
     assert_ne!(
-        app.pending_alpha_paper_settlements[0].signal_id,
-        app.pending_alpha_paper_settlements[1].signal_id
+        app.alpha_paper_kernel_registrations[0].signal_id,
+        app.alpha_paper_kernel_registrations[1].signal_id
     );
 }
 
@@ -820,275 +804,7 @@ fn alpha_paper_registration_waits_for_startup_liquidity_warmup() {
 
     app.alpha_registration_ready_since = Some(now - chrono::Duration::seconds(60));
     assert!(app.register_alpha_paper_sample(&decision));
-    assert_eq!(app.pending_alpha_paper_settlements.len(), 1);
-}
-
-#[test]
-fn alpha_paper_pending_settlements_survive_restart_until_due_settlement() {
-    let now = Utc::now();
-    let live_window = LiveWindowState {
-        window_open: 64_000.0,
-        current_price: 64_000.0,
-        window_ret: 0.0,
-        window_cross_count: 0,
-        minute_in_window: 2,
-        last_update: now,
-        price_last_update: now,
-        price_source: CurrentPriceSource::AggTradeLast,
-        liquidity_last_update: Some(now),
-    };
-    let mut app = test_app_with_live_window(live_window);
-    app.config.alpha.restore_pending_on_startup = true;
-    let path = std::env::temp_dir().join(format!(
-        "alpha_paper_restart_{}_{}.csv",
-        std::process::id(),
-        now.timestamp_nanos_opt().unwrap_or_default()
-    ));
-    app.config.alert.alpha_paper_settlement_csv_path = path.to_string_lossy().to_string();
-    let pending_path = pending_alpha_paper_settlements_path(&app.config);
-    let _ = std::fs::remove_file(&pending_path);
-    let _ = std::fs::remove_file(&path);
-
-    let mut decision = b_grade_decision();
-    decision.alpha_decision = Some(test_alpha_decision(
-        MarketDirection::Short,
-        true,
-        Vec::new(),
-    ));
-    decision.features.kline_structure.position_in_range = Some(0.40);
-
-    assert!(app.register_alpha_paper_sample(&decision));
-    assert!(pending_path.exists());
-    let restored = load_pending_alpha_paper_settlements(&app.config);
-    assert_eq!(restored.len(), 1);
-    assert_eq!(restored[0].entry_price, 64_000.0);
-
-    let mut restarted_app = test_app_with_live_window(app.live_window.clone());
-    restarted_app.config.alert.alpha_paper_settlement_csv_path = path.to_string_lossy().to_string();
-    restarted_app.pending_alpha_paper_settlements = restored;
-    restarted_app.live_window.current_price = 63_900.0;
-    restarted_app.live_window.price_last_update = Utc
-        .timestamp_millis_opt(restarted_app.pending_alpha_paper_settlements[0].settle_due_ts + 500)
-        .single()
-        .expect("valid settlement timestamp");
-    restarted_app
-        .settle_due_alpha_paper_samples()
-        .expect("settle pending paper sample after restart");
-
-    assert!(
-        std::fs::read_to_string(&path)
-            .expect("settlement csv")
-            .contains("WIN")
-    );
-    assert!(!pending_path.exists());
-
-    let _ = std::fs::remove_file(path);
-}
-
-#[test]
-fn alpha_paper_pending_restore_can_be_disabled_and_quarantines_file() {
-    let now = Utc::now();
-    let live_window = LiveWindowState {
-        window_open: 64_000.0,
-        current_price: 64_000.0,
-        window_ret: 0.0,
-        window_cross_count: 0,
-        minute_in_window: 2,
-        last_update: now,
-        price_last_update: now,
-        price_source: CurrentPriceSource::AggTradeLast,
-        liquidity_last_update: Some(now),
-    };
-    let mut app = test_app_with_live_window(live_window);
-    let path = std::env::temp_dir().join(format!(
-        "alpha_paper_no_restore_{}_{}.csv",
-        std::process::id(),
-        now.timestamp_nanos_opt().unwrap_or_default()
-    ));
-    app.config.alert.alpha_paper_settlement_csv_path = path.to_string_lossy().to_string();
-    let pending_path = pending_alpha_paper_settlements_path(&app.config);
-    let quarantined_path = disabled_pending_alpha_paper_settlements_path(&pending_path);
-    let _ = std::fs::remove_file(&pending_path);
-    let _ = std::fs::remove_file(&quarantined_path);
-
-    let mut decision = b_grade_decision();
-    decision.alpha_decision = Some(test_alpha_decision(
-        MarketDirection::Short,
-        true,
-        Vec::new(),
-    ));
-    decision.features.kline_structure.position_in_range = Some(0.40);
-
-    assert!(app.register_alpha_paper_sample(&decision));
-    assert!(pending_path.exists());
-
-    app.config.alpha.restore_pending_on_startup = false;
-    let restored = load_pending_alpha_paper_settlements(&app.config);
-
-    assert!(restored.is_empty());
-    assert!(!pending_path.exists());
-    assert!(quarantined_path.exists());
-
-    let _ = std::fs::remove_file(path);
-    let _ = std::fs::remove_file(quarantined_path);
-}
-
-#[test]
-fn alpha_paper_settlement_records_mfe_mae_from_price_path() {
-    let now = Utc::now();
-    let live_window = LiveWindowState {
-        window_open: 64_000.0,
-        current_price: 64_000.0,
-        window_ret: 0.0,
-        window_cross_count: 0,
-        minute_in_window: 2,
-        last_update: now,
-        price_last_update: now,
-        price_source: CurrentPriceSource::AggTradeLast,
-        liquidity_last_update: Some(now),
-    };
-    let mut app = test_app_with_live_window(live_window);
-    let path = std::env::temp_dir().join(format!(
-        "alpha_paper_excursion_{}_{}.csv",
-        std::process::id(),
-        now.timestamp_nanos_opt().unwrap_or_default()
-    ));
-    app.config.alert.alpha_paper_settlement_csv_path = path.to_string_lossy().to_string();
-    let _ = std::fs::remove_file(&path);
-
-    let mut decision = b_grade_decision();
-    decision.alpha_decision = Some(test_alpha_decision(
-        MarketDirection::Short,
-        true,
-        Vec::new(),
-    ));
-    decision.features.kline_structure.position_in_range = Some(0.40);
-
-    assert!(app.register_alpha_paper_sample(&decision));
-    let kernel_sample = app.pending_alpha_paper_settlements[0].clone();
-    let horizon_ms = kernel_sample.settle_due_ts - kernel_sample.signal_ts;
-    let favorable_ts = kernel_sample.signal_ts + horizon_ms / 3;
-    let adverse_ts = kernel_sample.signal_ts + horizon_ms * 2 / 3;
-
-    app.live_window.current_price = 63_900.0;
-    app.live_window.price_last_update = Utc
-        .timestamp_millis_opt(favorable_ts)
-        .single()
-        .expect("valid favorable timestamp");
-    app.settle_due_alpha_paper_samples()
-        .expect("update favorable excursion before due");
-
-    app.live_window.current_price = 64_100.0;
-    app.live_window.price_last_update = Utc
-        .timestamp_millis_opt(adverse_ts)
-        .single()
-        .expect("valid adverse timestamp");
-    app.settle_due_alpha_paper_samples()
-        .expect("update adverse excursion before due");
-
-    app.live_window.current_price = 63_950.0;
-    app.live_window.price_last_update = Utc
-        .timestamp_millis_opt(kernel_sample.settle_due_ts + 500)
-        .single()
-        .expect("valid settlement timestamp");
-    app.settle_due_alpha_paper_samples()
-        .expect("settle due paper sample");
-
-    let contents = std::fs::read_to_string(&path).expect("settlement csv");
-    let legacy_fields = trading_infra::storage::csv::parse_line(contents.lines().nth(1).unwrap());
-    let actual_ts_ms = kernel_sample.settle_due_ts + 500;
-    let evidence = SettlementEvidence {
-        settlement_id: SettlementId::new(SettlementLane::AlphaPaper, &kernel_sample.signal_id)
-            .unwrap(),
-        aggregate_trade_id: 100,
-        source: format!("{:?}", CurrentPriceSource::AggTradeLast),
-        target_ts_ms: kernel_sample.settle_due_ts,
-        actual_ts_ms,
-        price: 63_950.0,
-        lag_ms: actual_ts_ms
-            .saturating_sub(kernel_sample.settle_due_ts)
-            .max(0),
-        timely: true,
-        aggressive_buy: None,
-        high_price: Some(64_100.0),
-        high_ts_ms: Some(adverse_ts),
-        low_price: Some(63_900.0),
-        low_ts_ms: Some(favorable_ts),
-    };
-    let resolved = resolve_alpha_paper_payload(
-        &kernel_sample,
-        &evidence,
-        app.config.microstructure_samples.max_markout_lag_ms,
-    )
-    .unwrap();
-    let kernel_row = materialize_alpha_paper_row(&resolved, 0, 0);
-    assert_eq!(legacy_fields, alpha_paper_settlement_fields(&kernel_row));
-    assert!(contents.contains(",63900.00,64100.00,"));
-    assert!(contents.contains(",15.6250,-15.6250,"));
-    assert!(contents.contains(&format!(
-        ",{},{},",
-        (favorable_ts - kernel_sample.signal_ts) / 1_000,
-        (adverse_ts - kernel_sample.signal_ts) / 1_000
-    )));
-    assert!(contents.contains(",WIN,0.800000,true,"));
-    assert!(
-        !contents
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .contains("mfe_r")
-    );
-
-    let _ = std::fs::remove_file(path);
-}
-
-#[test]
-fn alpha_paper_late_settlement_is_audited_but_excluded_from_results() {
-    let now = Utc::now();
-    let live_window = LiveWindowState {
-        window_open: 64_000.0,
-        current_price: 64_000.0,
-        window_ret: 0.0,
-        window_cross_count: 0,
-        minute_in_window: 2,
-        last_update: now,
-        price_last_update: now,
-        price_source: CurrentPriceSource::AggTradeLast,
-        liquidity_last_update: Some(now),
-    };
-    let mut app = test_app_with_live_window(live_window);
-    app.config.microstructure_samples.max_markout_lag_ms = 5_000;
-    let path = std::env::temp_dir().join(format!(
-        "alpha_paper_late_{}_{}.csv",
-        std::process::id(),
-        now.timestamp_nanos_opt().unwrap_or_default()
-    ));
-    app.config.alert.alpha_paper_settlement_csv_path = path.to_string_lossy().to_string();
-    let _ = std::fs::remove_file(&path);
-
-    let mut decision = b_grade_decision();
-    decision.alpha_decision = Some(test_alpha_decision(
-        MarketDirection::Short,
-        true,
-        Vec::new(),
-    ));
-    decision.features.kline_structure.position_in_range = Some(0.40);
-    assert!(app.register_alpha_paper_sample(&decision));
-
-    app.live_window.current_price = 63_900.0;
-    app.live_window.price_last_update =
-        now + chrono::Duration::minutes(10) + chrono::Duration::seconds(6);
-    app.settle_due_alpha_paper_samples()
-        .expect("audit late paper settlement");
-
-    let contents = std::fs::read_to_string(&path).expect("late settlement csv");
-    assert!(contents.contains("settlement_lag_ms,timely"));
-    assert!(contents.contains("INVALID_LATE"));
-    assert_eq!(app.alpha_paper_settled, 0);
-    assert_eq!(app.alpha_paper_wins, 0);
-    assert!(app.pending_alpha_paper_settlements.is_empty());
-
-    let _ = std::fs::remove_file(path);
+    assert_eq!(app.alpha_paper_kernel_registrations.len(), 1);
 }
 
 #[test]
@@ -1132,40 +848,4 @@ fn alpha_paper_terminal_settlement_marks_loss_and_flat_outcomes() {
 
     assert!(loss.starts_with("[结算LOSS][纸盘]"));
     assert!(flat.starts_with("[观察结算][纸盘]"));
-}
-
-#[test]
-fn pending_alpha_paper_restore_summary_explains_due_samples_after_restart() {
-    let now = Utc::now();
-    let live_window = LiveWindowState {
-        window_open: 64_000.0,
-        current_price: 64_000.0,
-        window_ret: 0.0,
-        window_cross_count: 0,
-        minute_in_window: 2,
-        last_update: now,
-        price_last_update: now,
-        price_source: CurrentPriceSource::AggTradeLast,
-        liquidity_last_update: Some(now),
-    };
-    let mut app = test_app_with_live_window(live_window);
-    let mut decision = b_grade_decision();
-    decision.alpha_decision = Some(test_alpha_decision(
-        MarketDirection::Short,
-        true,
-        Vec::new(),
-    ));
-    decision.features.kline_structure.position_in_range = Some(0.40);
-
-    assert!(app.register_alpha_paper_sample(&decision));
-    let text = format_pending_alpha_paper_restore_summary(
-        &app.pending_alpha_paper_settlements,
-        (now + chrono::Duration::minutes(11)).timestamp_millis(),
-    )
-    .expect("pending restore summary");
-
-    assert!(text.contains("[纸面恢复]"));
-    assert!(text.contains("待结算=1"));
-    assert!(text.contains("已到期=1"));
-    assert!(text.contains("补结算"));
 }

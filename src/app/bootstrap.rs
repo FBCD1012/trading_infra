@@ -117,8 +117,6 @@ impl App {
         let ten_minute_m0_probability =
             super::M0ProbabilityRuntime::new(&config.ten_minute_m0_probability);
         let poly_two_leg_samples = super::PolyTwoLegSampleCollector::new(&config);
-        #[cfg(test)]
-        let pending_alpha_paper_settlements = Vec::new();
         let runtime_recorder =
             super::RuntimeRecorder::new_async(&config, sample_storage_maintenance.clone());
         let (alpha_paper_settled, alpha_paper_wins) =
@@ -187,8 +185,6 @@ impl App {
             hysteresis: HysteresisState::new(),
             last_scan_key: None,
             last_idle_display_minute: None,
-            #[cfg(test)]
-            pending_alpha_paper_settlements,
             alpha_paper_kernel_registrations: Vec::new(),
             alpha_registration_ready_since: None,
             storage_maintenance: Some(sample_storage_maintenance),

@@ -1081,6 +1081,24 @@ fn microstructure_collector_has_no_legacy_settlement_queue() {
 }
 
 #[test]
+fn alpha_paper_runtime_has_no_legacy_settlement_queue() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source =
+        fs::read_to_string(root.join("src/app/paper.rs")).expect("Alpha Paper runtime source");
+    for retired in [
+        "SettlementLaneMode",
+        "pending_alpha_paper_settlements_path",
+        "load_pending_alpha_paper_settlements",
+        "persist_pending_alpha_paper_settlements",
+        "settle_due_alpha_paper_samples",
+        "settle_alpha_paper_at",
+    ] {
+        assert!(!source.contains(retired), "retired owner: {retired}");
+    }
+    assert!(source.contains("settlement_kernel.register(&draft"));
+}
+
+#[test]
 fn app_runtime_has_no_legacy_or_shadow_settlement_dispatch_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source = fs::read_to_string(root.join("src/app.rs")).expect("app source");

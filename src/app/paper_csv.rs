@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use std::path::PathBuf;
 #[cfg(test)]
-use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, prepare_csv_header};
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct AlphaPaperSettlementCsvRow {
@@ -154,15 +154,6 @@ pub(super) fn alpha_paper_settlement_fields(row: &AlphaPaperSettlementCsvRow) ->
         row.cumulative_wins.to_string(),
         format!("{:.6}", row.cumulative_win_rate),
     ]
-}
-
-#[cfg(test)]
-pub(super) fn prepare_alpha_paper_settlement_csv(path: PathBuf) -> anyhow::Result<()> {
-    prepare_csv_header(
-        path,
-        ALPHA_PAPER_CSV_HEADER,
-        CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-    )
 }
 
 pub(super) const ALPHA_PAPER_CSV_HEADER: &str = "signal_id,settlement_price_protocol,signal_time,settle_time,target_settle_time,settlement_lag_ms,timely,alpha,direction,grade,score,entry_price_source,settle_price_source,entry_price,settle_price,best_price,worst_price,return_bps,mfe_bps,mae_bps,time_to_mfe_sec,time_to_mae_sec,outcome,event_result_r,win,loss_category,market_regime_label,market_regime_confidence,market_regime_direction,scan_minute,expectancy_r,win_rate_at_signal,expectancy_source,kline_time,liquidity_time,liquidity_age_ms_at_signal,period,period_start_time,period_end_time,entry_reason,decision_reasons,signal_reasons,alpha_blockers,liquidity_confirmed,liquidity_blockers,data_health,kline_structure,kline_quality_score,kline_position_in_range,supertrend_1m,supertrend_5m,pullback_summary,liquidity_summary,feature_snapshot_json,alpha_candidates_json,liquidity_snapshot_json,cumulative_samples,cumulative_wins,cumulative_win_rate";

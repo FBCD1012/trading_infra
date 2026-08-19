@@ -1,8 +1,3 @@
-#[cfg(test)]
-use std::path::Path;
-#[cfg(test)]
-use std::path::PathBuf;
-
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
@@ -29,16 +24,6 @@ use crate::{
     },
     types::{DataHealth, MarketDecision, MarketDirection},
 };
-
-#[cfg(test)]
-use super::paper_csv::prepare_alpha_paper_settlement_csv;
-#[cfg(test)]
-use super::{
-    display::{format_local_time_ms, style_terminal_pulse, terminal_effects_enabled},
-    paper_csv::{AlphaPaperSettlementCsvRow, append_alpha_paper_settlement_csv},
-};
-#[cfg(test)]
-use crate::storage::{StorageRetention, rotate_compressed_if_needed};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct PendingAlphaPaperSettlement {
@@ -96,128 +81,12 @@ pub(super) struct PendingAlphaPaperSettlement {
     pub(super) liquidity_snapshot_json: String,
 }
 
-#[cfg(test)]
-pub(super) fn pending_alpha_paper_settlements_path(config: &crate::config::Config) -> PathBuf {
-    PathBuf::from(format!(
-        "{}.pending.json",
-        config.alert.alpha_paper_settlement_csv_path
-    ))
-}
-
-#[cfg(test)]
-pub(super) fn disabled_pending_alpha_paper_settlements_path(path: &Path) -> PathBuf {
-    PathBuf::from(format!("{}.disabled", path.display()))
-}
-
-#[cfg(test)]
-fn quarantine_pending_alpha_paper_settlements(path: &Path) -> anyhow::Result<PathBuf> {
-    let primary = disabled_pending_alpha_paper_settlements_path(path);
-    let destination = if primary.exists() {
-        PathBuf::from(format!(
-            "{}.{}",
-            primary.display(),
-            Utc::now().timestamp_millis()
-        ))
-    } else {
-        primary
-    };
-    std::fs::rename(path, &destination)?;
-    Ok(destination)
-}
-
-#[cfg(test)]
-pub(super) fn load_pending_alpha_paper_settlements(
-    config: &crate::config::Config,
-) -> Vec<PendingAlphaPaperSettlement> {
-    if let Err(error) = prepare_alpha_paper_settlement_csv(PathBuf::from(
-        &config.alert.alpha_paper_settlement_csv_path,
-    )) {
-        warn!("failed to prepare alpha paper settlement CSV: {error:#}");
-    }
-    let path = pending_alpha_paper_settlements_path(config);
-    if !path.exists() {
-        return Vec::new();
-    }
-    if !config.alpha.restore_pending_on_startup {
-        match quarantine_pending_alpha_paper_settlements(&path) {
-            Ok(destination) => warn!(
-                "alpha paper pending restore disabled; quarantined {} to {}",
-                path.display(),
-                destination.display()
-            ),
-            Err(err) => warn!(
-                "alpha paper pending restore disabled but failed to quarantine {}: {err:#}",
-                path.display()
-            ),
-        }
-        return Vec::new();
-    }
-    match std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<PendingAlphaPaperSettlement>>(&raw).ok())
-    {
-        Some(mut samples) => {
-            let legacy_count = samples
-                .iter()
-                .filter(|sample| sample.settlement_price_protocol != SETTLEMENT_PRICE_PROTOCOL)
-                .count();
-            samples.retain(|sample| sample.settlement_price_protocol == SETTLEMENT_PRICE_PROTOCOL);
-            if legacy_count > 0 {
-                warn!(
-                    "discarded {legacy_count} alpha paper pending sample(s) from an incompatible settlement protocol"
-                );
-            }
-            let settled = super::settlement_reconciliation::load_csv_ids(
-                Path::new(&config.alert.alpha_paper_settlement_csv_path),
-                "signal_id",
-            )
-            .unwrap_or_else(|error| {
-                warn!("failed to reconcile alpha paper settlements: {error:#}");
-                Default::default()
-            });
-            samples.retain(|sample| !settled.contains(&sample.signal_id));
-            if let Err(error) = persist_pending_alpha_paper_settlements(config, &samples) {
-                warn!("failed to persist reconciled alpha paper pending state: {error:#}");
-            }
-            samples
-        }
-        None => {
-            warn!(
-                "failed to load alpha paper pending settlements from {}; starting with empty pending queue",
-                path.display()
-            );
-            Vec::new()
-        }
-    }
-}
-
-#[cfg(test)]
-pub(super) fn persist_pending_alpha_paper_settlements(
-    config: &crate::config::Config,
-    samples: &[PendingAlphaPaperSettlement],
-) -> anyhow::Result<()> {
-    let path = pending_alpha_paper_settlements_path(config);
-    if samples.is_empty() {
-        if path.exists() {
-            std::fs::remove_file(path)?;
-        }
-        return Ok(());
-    }
-    trading_infra::storage::atomic_json::write_pretty(&path, samples)
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct AlphaPaperOutcome {
     pub(super) label: &'static str,
     pub(super) win: bool,
     pub(super) return_bps: f64,
     pub(super) event_result_r: f64,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-#[cfg(test)]
-pub(super) struct AlphaPaperSettlement {
-    pub compatibility: crate::settlement::SettlementCompatibilityContract,
 }
 
 pub(super) fn alpha_paper_outcome(
@@ -403,34 +272,6 @@ pub(super) fn format_alpha_paper_terminal_settlement(
     )
 }
 
-#[cfg(test)]
-pub(super) fn format_pending_alpha_paper_restore_summary(
-    pending: &[PendingAlphaPaperSettlement],
-    now_ts: i64,
-) -> Option<String> {
-    if pending.is_empty() {
-        return None;
-    }
-    let overdue = pending
-        .iter()
-        .filter(|sample| now_ts >= sample.settle_due_ts)
-        .count();
-    let next_due = pending.iter().map(|sample| sample.settle_due_ts).min();
-    let next_due_label = next_due
-        .map(format_local_time_ms)
-        .unwrap_or_else(|| "-".to_string());
-    let mut text = format!(
-        "[纸面恢复] 待结算={} | 已到期={} | 最近结算={}",
-        pending.len(),
-        overdue,
-        next_due_label
-    );
-    if overdue > 0 {
-        text.push_str(" | 会在拿到最新价格后补结算");
-    }
-    Some(text)
-}
-
 impl App {
     pub(super) fn register_configured_alpha_paper_samples(
         &mut self,
@@ -568,21 +409,7 @@ impl App {
             .alpha_paper_kernel_registrations
             .iter()
             .any(|sample| sample.signal_id == signal_id);
-        #[cfg(test)]
-        let already_pending = self
-            .pending_alpha_paper_settlements
-            .iter()
-            .any(|sample| sample.signal_id == signal_id);
-        if already_registered || {
-            #[cfg(test)]
-            {
-                already_pending
-            }
-            #[cfg(not(test))]
-            {
-                false
-            }
-        } {
+        if already_registered {
             return false;
         }
         let liquidity_generated_at = decision
@@ -676,60 +503,20 @@ impl App {
             },
             liquidity_snapshot_json,
         };
-        #[cfg(test)]
-        let mode = self
-            .config
-            .settlement
-            .mode(crate::config::SettlementLane::AlphaPaper);
-        #[cfg(test)]
-        if mode != crate::config::SettlementLaneMode::Legacy {
-            let draft = match super::paper_settlement::task_draft(
-                &pending,
-                self.config.microstructure_samples.max_markout_lag_ms.max(0),
-            ) {
-                Ok(draft) => draft,
-                Err(error) => {
-                    warn!("failed to build alpha paper settlement task: {error:#}");
-                    return false;
-                }
-            };
-            if let Err(error) = self.settlement_kernel.register(&draft, signal_ts) {
-                warn!("failed to register alpha paper settlement task: {error:#}");
+        let draft = match super::paper_settlement::task_draft(
+            &pending,
+            self.config.microstructure_samples.max_markout_lag_ms.max(0),
+        ) {
+            Ok(draft) => draft,
+            Err(error) => {
+                warn!("failed to build alpha paper settlement task: {error:#}");
                 return false;
             }
+        };
+        if let Err(error) = self.settlement_kernel.register(&draft, signal_ts) {
+            warn!("failed to register alpha paper settlement task: {error:#}");
+            return false;
         }
-        #[cfg(not(test))]
-        {
-            let draft = match super::paper_settlement::task_draft(
-                &pending,
-                self.config.microstructure_samples.max_markout_lag_ms.max(0),
-            ) {
-                Ok(draft) => draft,
-                Err(error) => {
-                    warn!("failed to build alpha paper settlement task: {error:#}");
-                    return false;
-                }
-            };
-            if let Err(error) = self.settlement_kernel.register(&draft, signal_ts) {
-                warn!("failed to register alpha paper settlement task: {error:#}");
-                return false;
-            }
-        }
-        #[cfg(test)]
-        if mode == crate::config::SettlementLaneMode::Kernel {
-            self.alpha_paper_kernel_registrations.push(pending);
-        } else {
-            self.pending_alpha_paper_settlements.push(pending);
-            if let Err(err) = persist_pending_alpha_paper_settlements(
-                &self.config,
-                &self.pending_alpha_paper_settlements,
-            ) {
-                warn!("failed to persist alpha paper pending settlements: {err:#}");
-                self.pending_alpha_paper_settlements.pop();
-                return false;
-            }
-        }
-        #[cfg(not(test))]
         self.alpha_paper_kernel_registrations.push(pending);
         if self.quiet_startup {
             println!(
@@ -742,216 +529,6 @@ impl App {
             );
         }
         true
-    }
-
-    #[cfg(test)]
-    pub(super) fn settle_due_alpha_paper_samples(&mut self) -> anyhow::Result<()> {
-        self.settle_alpha_paper_at(
-            self.live_window.price_last_update.timestamp_millis(),
-            self.live_window.current_price,
-            &format!("{:?}", self.live_window.price_source),
-        )
-        .map(|_| ())
-    }
-
-    #[cfg(test)]
-    fn settle_alpha_paper_at(
-        &mut self,
-        now_ts: i64,
-        settle_price: f64,
-        settle_price_source: &str,
-    ) -> anyhow::Result<Vec<AlphaPaperSettlement>> {
-        if self.pending_alpha_paper_settlements.is_empty() {
-            return Ok(Vec::new());
-        }
-        if settle_price <= 0.0 {
-            return Ok(Vec::new());
-        }
-        for sample in &mut self.pending_alpha_paper_settlements {
-            if now_ts >= sample.signal_ts {
-                update_alpha_paper_excursion(sample, settle_price, now_ts);
-            }
-        }
-
-        let mut terminal_settlements = Vec::new();
-        let mut settlements = Vec::new();
-        let max_lag_ms = self.config.microstructure_samples.max_markout_lag_ms.max(0);
-        let mut late_settlements = 0_u64;
-        let mut changed = false;
-        let mut index = 0;
-        while index < self.pending_alpha_paper_settlements.len() {
-            if now_ts < self.pending_alpha_paper_settlements[index].settle_due_ts {
-                index += 1;
-                continue;
-            }
-            let sample = self.pending_alpha_paper_settlements[index].clone();
-            let settlement_lag_ms = now_ts.saturating_sub(sample.settle_due_ts).max(0);
-            let timely = settlement_lag_ms <= max_lag_ms;
-            let outcome = alpha_paper_outcome(sample.direction, sample.entry_price, settle_price);
-            let excursion = alpha_paper_excursion(&sample);
-            let loss_category = if timely {
-                classify_alpha_paper_loss(&outcome, &sample, excursion.mfe_bps, excursion.mae_bps)
-            } else {
-                late_settlements = late_settlements.saturating_add(1);
-                "settlement_late".to_string()
-            };
-            let next_settled = self.alpha_paper_settled + usize::from(timely);
-            let next_wins = self.alpha_paper_wins + usize::from(timely && outcome.win);
-            let cumulative_win_rate = if next_settled == 0 {
-                0.0
-            } else {
-                next_wins as f64 / next_settled as f64
-            };
-            let row = AlphaPaperSettlementCsvRow {
-                signal_id: sample.signal_id.clone(),
-                settlement_price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_string(),
-                signal_time: format_local_time_ms(sample.signal_ts),
-                settle_time: format_local_time_ms(now_ts),
-                target_settle_time: format_local_time_ms(sample.settle_due_ts),
-                settlement_lag_ms,
-                timely,
-                alpha: sample.alpha_label.clone(),
-                direction: cn_direction(sample.direction).to_string(),
-                grade: sample.grade.label().to_string(),
-                score: sample.score,
-                entry_price_source: sample.entry_price_source.clone(),
-                settle_price_source: settle_price_source.to_string(),
-                entry_price: sample.entry_price,
-                settle_price,
-                best_price: sample.best_price,
-                worst_price: sample.worst_price,
-                return_bps: outcome.return_bps,
-                mfe_bps: excursion.mfe_bps,
-                mae_bps: excursion.mae_bps,
-                time_to_mfe_sec: excursion.time_to_mfe_sec,
-                time_to_mae_sec: excursion.time_to_mae_sec,
-                outcome: if timely {
-                    outcome.label.to_string()
-                } else {
-                    "INVALID_LATE".to_string()
-                },
-                event_result_r: timely.then_some(outcome.event_result_r),
-                win: timely.then_some(outcome.win),
-                loss_category,
-                market_regime_label: sample.market_regime_label.clone(),
-                market_regime_confidence: sample.market_regime_confidence,
-                market_regime_direction: sample.market_regime_direction.clone(),
-                scan_minute: sample.scan_minute,
-                expectancy_r: sample.expectancy_r,
-                win_rate_at_signal: sample.win_rate,
-                expectancy_source: sample.expectancy_source.clone(),
-                kline_time: format_local_time_ms(sample.kline_ts),
-                liquidity_time: sample
-                    .liquidity_generated_at
-                    .map(format_local_time)
-                    .unwrap_or_else(|| "-".to_string()),
-                liquidity_age_ms_at_signal: sample.liquidity_age_ms_at_signal,
-                period: sample.period.clone(),
-                period_start_time: format_local_time_ms(sample.signal_ts),
-                period_end_time: format_local_time_ms(sample.settle_due_ts),
-                entry_reason: sample.entry_reason.clone(),
-                decision_reasons: sample.decision_reasons.clone(),
-                signal_reasons: sample.signal_reasons.clone(),
-                alpha_blockers: sample.alpha_blockers.clone(),
-                liquidity_confirmed: sample.liquidity_confirmed,
-                liquidity_blockers: sample.liquidity_blockers.clone(),
-                data_health: sample.data_health.clone(),
-                kline_structure: sample.kline_structure.clone(),
-                kline_quality_score: sample.kline_quality_score,
-                kline_position_in_range: sample.kline_position_in_range,
-                supertrend_1m: sample.supertrend_1m.clone(),
-                supertrend_5m: sample.supertrend_5m.clone(),
-                pullback_summary: sample.pullback_summary.clone(),
-                liquidity_summary: sample.liquidity_summary.clone(),
-                feature_snapshot_json: sample.feature_snapshot_json.clone(),
-                alpha_candidates_json: sample.alpha_candidates_json.clone(),
-                liquidity_snapshot_json: sample.liquidity_snapshot_json.clone(),
-                cumulative_samples: next_settled,
-                cumulative_wins: next_wins,
-                cumulative_win_rate,
-            };
-            let paper_path = PathBuf::from(&self.config.alert.alpha_paper_settlement_csv_path);
-            rotate_compressed_if_needed(
-                &paper_path,
-                StorageRetention {
-                    max_file_bytes: self.config.storage.max_file_bytes,
-                    max_archives: self.config.storage.max_archives,
-                },
-            )?;
-            append_alpha_paper_settlement_csv(paper_path, &row)?;
-            settlements.push(AlphaPaperSettlement {
-                compatibility: crate::settlement::SettlementCompatibilityContract {
-                    settlement_id: crate::settlement::SettlementId::new(
-                        crate::config::SettlementLane::AlphaPaper,
-                        &sample.signal_id,
-                    )?,
-                    price: settle_price,
-                    outcome: row.outcome.clone(),
-                    lag_ms: settlement_lag_ms,
-                    mfe_bps: Some(row.mfe_bps),
-                    mae_bps: Some(row.mae_bps),
-                },
-            });
-            self.pending_alpha_paper_settlements.remove(index);
-            self.alpha_paper_settled = next_settled;
-            self.alpha_paper_wins = next_wins;
-            changed = true;
-            if timely {
-                terminal_settlements.push(format_alpha_paper_terminal_settlement(
-                    &row.alpha,
-                    &row.direction,
-                    &row.outcome,
-                    row.entry_price,
-                    row.settle_price,
-                    row.return_bps,
-                    row.mfe_bps,
-                    row.mae_bps,
-                    &row.loss_category,
-                    next_wins,
-                    next_settled,
-                    cumulative_win_rate,
-                    &row.settle_time,
-                ));
-            } else {
-                terminal_settlements.push(format!(
-                    "[纸面作废] {} | {} {} | 结算延迟={}ms > {}ms | 不计胜率/EV",
-                    row.settle_time, row.alpha, row.direction, settlement_lag_ms, max_lag_ms
-                ));
-            }
-        }
-        if late_settlements > 0
-            && let Err(err) = crate::slo::append_feed_observation_jsonl(
-                Path::new(&self.config.slo.artifacts_dir),
-                "alpha_paper_markout_timeliness",
-                crate::slo::FeedObservation::dropped(late_settlements),
-            )
-        {
-            warn!("failed to record alpha paper markout timeliness SLO: {err:#}");
-        }
-        if changed
-            && let Err(err) = persist_pending_alpha_paper_settlements(
-                &self.config,
-                &self.pending_alpha_paper_settlements,
-            )
-        {
-            if let Err(slo_error) = crate::slo::append_feed_observation_jsonl(
-                Path::new(&self.config.slo.artifacts_dir),
-                "alpha_paper_storage",
-                crate::slo::FeedObservation::dropped(1),
-            ) {
-                warn!("failed to record alpha paper storage SLO: {slo_error:#}");
-            }
-            return Err(err);
-        }
-        if self.quiet_startup {
-            for line in terminal_settlements {
-                println!(
-                    "{}",
-                    style_terminal_pulse(&line, terminal_effects_enabled())
-                );
-            }
-        }
-        Ok(settlements)
     }
 }
 
