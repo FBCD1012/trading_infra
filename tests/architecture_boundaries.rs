@@ -322,6 +322,19 @@ fn root_package_does_not_pull_research_crate_into_runtime() {
 }
 
 #[test]
+fn fully_defaultable_configs_have_one_default_value_source() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for relative in ["src/config/settlement.rs", "src/config/polymarket.rs"] {
+        let source = fs::read_to_string(root.join(relative))
+            .unwrap_or_else(|error| panic!("read {relative}: {error}"));
+        assert!(
+            !source.contains("#[serde(default = \"default_"),
+            "{relative} still duplicates defaults between serde field hooks and Default"
+        );
+    }
+}
+
+#[test]
 fn ten_minute_command_family_is_not_owned_by_the_top_level_dispatcher() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dispatcher = fs::read_to_string(root.join("src/main/dispatch.rs"))

@@ -2,121 +2,95 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct StorageConfig {
-    #[serde(default = "default_storage_max_file_bytes")]
     pub max_file_bytes: u64,
-    #[serde(default = "default_storage_max_archives")]
     pub max_archives: usize,
-    #[serde(default = "default_storage_research_budget_bytes")]
     pub research_budget_bytes: u64,
 }
 
 impl Default for StorageConfig {
     fn default() -> Self {
         Self {
-            max_file_bytes: default_storage_max_file_bytes(),
-            max_archives: default_storage_max_archives(),
-            research_budget_bytes: default_storage_research_budget_bytes(),
+            max_file_bytes: 268_435_456,
+            max_archives: 4,
+            research_budget_bytes: 8_589_934_592,
         }
     }
 }
 
-fn default_storage_max_file_bytes() -> u64 {
-    268_435_456
-}
-
-fn default_storage_max_archives() -> usize {
-    4
-}
-
-fn default_storage_research_budget_bytes() -> u64 {
-    8_589_934_592
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GovernanceConfig {
-    #[serde(default = "default_governance_state_path")]
     pub state_path: String,
-    #[serde(default = "default_governance_min_research_samples")]
     pub min_research_samples: usize,
-    #[serde(default = "default_governance_min_paper_samples")]
     pub min_paper_samples: usize,
-    #[serde(default = "default_governance_min_win_rate")]
     pub min_win_rate: f64,
-    #[serde(default = "default_governance_min_split_win_rate")]
     pub min_split_win_rate: f64,
-    #[serde(default = "default_governance_min_expectancy_r")]
     pub min_expectancy_r: f64,
-    #[serde(default = "default_governance_max_losing_streak")]
     pub max_losing_streak: usize,
-    #[serde(default = "default_governance_demote_after_failures")]
     pub demote_after_failures: usize,
 }
 
 impl Default for GovernanceConfig {
     fn default() -> Self {
         Self {
-            state_path: default_governance_state_path(),
-            min_research_samples: default_governance_min_research_samples(),
-            min_paper_samples: default_governance_min_paper_samples(),
-            min_win_rate: default_governance_min_win_rate(),
-            min_split_win_rate: default_governance_min_split_win_rate(),
-            min_expectancy_r: default_governance_min_expectancy_r(),
-            max_losing_streak: default_governance_max_losing_streak(),
-            demote_after_failures: default_governance_demote_after_failures(),
+            state_path: "artifacts/governance/alpha_governance_state.json".into(),
+            min_research_samples: 300,
+            min_paper_samples: 80,
+            min_win_rate: 0.65,
+            min_split_win_rate: 0.63,
+            min_expectancy_r: 0.12,
+            max_losing_streak: 5,
+            demote_after_failures: 2,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ReplayConfig {
-    #[serde(default = "default_replay_raw_dir")]
     pub raw_dir: String,
-    #[serde(default = "default_replay_strategy_dir")]
     pub strategy_dir: String,
-    #[serde(default = "default_replay_raw_retention_days")]
     pub raw_retention_days: u32,
     #[serde(default)]
     pub keep_strategy_snapshots_forever: bool,
-    #[serde(default = "default_replay_strategy_snapshot_interval_ms")]
     pub strategy_snapshot_interval_ms: u64,
 }
 
 impl Default for ReplayConfig {
     fn default() -> Self {
         Self {
-            raw_dir: default_replay_raw_dir(),
-            strategy_dir: default_replay_strategy_dir(),
-            raw_retention_days: default_replay_raw_retention_days(),
+            raw_dir: "logs/replay/raw".into(),
+            strategy_dir: "logs/replay/strategy".into(),
+            raw_retention_days: 90,
             keep_strategy_snapshots_forever: true,
-            strategy_snapshot_interval_ms: default_replay_strategy_snapshot_interval_ms(),
+            strategy_snapshot_interval_ms: 500,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SloConfig {
-    #[serde(default = "default_slo_artifacts_dir")]
     pub artifacts_dir: String,
-    #[serde(default = "default_slo_latency_warn_ms")]
     pub latency_warn_ms: u64,
-    #[serde(default = "default_slo_availability_warn")]
     pub availability_warn: f64,
 }
 
 impl Default for SloConfig {
     fn default() -> Self {
         Self {
-            artifacts_dir: default_slo_artifacts_dir(),
-            latency_warn_ms: default_slo_latency_warn_ms(),
-            availability_warn: default_slo_availability_warn(),
+            artifacts_dir: "artifacts/slo".into(),
+            latency_warn_ms: 2_000,
+            availability_warn: 0.995,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RiskReportingConfig {
-    #[serde(default = "default_risk_report_artifacts_dir")]
     pub artifacts_dir: String,
     #[serde(default)]
     pub include_group_breakdowns: bool,
@@ -125,64 +99,64 @@ pub struct RiskReportingConfig {
 impl Default for RiskReportingConfig {
     fn default() -> Self {
         Self {
-            artifacts_dir: default_risk_report_artifacts_dir(),
+            artifacts_dir: "artifacts/risk_reports".into(),
             include_group_breakdowns: true,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DailyReportConfig {
-    #[serde(default = "default_daily_report_artifacts_dir")]
     pub artifacts_dir: String,
-    #[serde(default = "default_daily_report_pending_overdue_minutes")]
     pub pending_overdue_minutes: i64,
 }
 
 impl Default for DailyReportConfig {
     fn default() -> Self {
         Self {
-            artifacts_dir: default_daily_report_artifacts_dir(),
-            pending_overdue_minutes: default_daily_report_pending_overdue_minutes(),
+            artifacts_dir: "artifacts/daily_reports".into(),
+            pending_overdue_minutes: 15,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ResearchOutputConfig {
-    #[serde(default = "default_research_artifacts_dir")]
     pub artifacts_dir: String,
-    #[serde(default = "default_alpha_context_edge_report_template")]
     pub alpha_context_edge_report_template: String,
-    #[serde(default = "default_microstructure_edge_report_template")]
     pub microstructure_edge_report_template: String,
-    #[serde(default = "default_microstructure_asof_reversal_report_template")]
     pub microstructure_asof_reversal_report_template: String,
-    #[serde(default = "default_ten_minute_pricing_report_template")]
     pub ten_minute_pricing_report_template: String,
-    #[serde(default = "default_poly_two_leg_report_template")]
     pub poly_two_leg_report_template: String,
-    #[serde(default = "default_forward_edge_report_template")]
     pub forward_edge_report_template: String,
-    #[serde(default = "default_forward_asof_reversal_report_template")]
     pub forward_asof_reversal_report_template: String,
-    #[serde(default = "default_forward_edge_state_path")]
     pub forward_edge_state_path: String,
 }
 
 impl Default for ResearchOutputConfig {
     fn default() -> Self {
         Self {
-            artifacts_dir: default_research_artifacts_dir(),
-            alpha_context_edge_report_template: default_alpha_context_edge_report_template(),
-            microstructure_edge_report_template: default_microstructure_edge_report_template(),
+            artifacts_dir: "artifacts/research_runs".into(),
+            alpha_context_edge_report_template:
+                "artifacts/research_runs/alpha_strategy_test_{timestamp}.json".into(),
+            microstructure_edge_report_template:
+                "artifacts/research_runs/microstructure_edge_{timestamp}.json".into(),
             microstructure_asof_reversal_report_template:
-                default_microstructure_asof_reversal_report_template(),
-            ten_minute_pricing_report_template: default_ten_minute_pricing_report_template(),
-            poly_two_leg_report_template: default_poly_two_leg_report_template(),
-            forward_edge_report_template: default_forward_edge_report_template(),
-            forward_asof_reversal_report_template: default_forward_asof_reversal_report_template(),
-            forward_edge_state_path: default_forward_edge_state_path(),
+                "artifacts/research_runs/microstructure_asof_reversal_{timestamp}.json".into(),
+            ten_minute_pricing_report_template:
+                "artifacts/research_runs/ten_minute_pricing_{timestamp}.json.gz".into(),
+            poly_two_leg_report_template:
+                "artifacts/research_runs/poly_two_leg_report_{timestamp}.json.gz".into(),
+            forward_edge_report_template:
+                "artifacts/research_runs/microstructure_edge_forward_{window_start}_{window_end}.json"
+                    .into(),
+            forward_asof_reversal_report_template:
+                "artifacts/research_runs/microstructure_asof_reversal_{window_start}_{window_end}.json"
+                    .into(),
+            forward_edge_state_path:
+                "artifacts/research_runs/microstructure_edge_forward.state".into(),
         }
     }
 }
@@ -1054,11 +1028,11 @@ fn default_depth_behavior_window_secs() -> Vec<u64> {
 }
 
 fn default_depth_delta_tape_max_bytes() -> u64 {
-    default_storage_max_file_bytes()
+    268_435_456
 }
 
 fn default_depth_delta_tape_max_archives() -> usize {
-    default_storage_max_archives()
+    4
 }
 
 fn default_depth_compact_archive_enabled() -> bool {
@@ -1139,112 +1113,4 @@ fn default_microstructure_freeze_rejection_max_edge_vs_baseline_r() -> f64 {
 
 fn default_microstructure_freeze_rejection_max_positive_edge_window_ratio() -> f64 {
     0.25
-}
-
-fn default_governance_state_path() -> String {
-    "artifacts/governance/alpha_governance_state.json".into()
-}
-
-fn default_governance_min_research_samples() -> usize {
-    300
-}
-
-fn default_governance_min_paper_samples() -> usize {
-    80
-}
-
-fn default_governance_min_win_rate() -> f64 {
-    0.65
-}
-
-fn default_governance_min_split_win_rate() -> f64 {
-    0.63
-}
-
-fn default_governance_min_expectancy_r() -> f64 {
-    0.12
-}
-
-fn default_governance_max_losing_streak() -> usize {
-    5
-}
-
-fn default_governance_demote_after_failures() -> usize {
-    2
-}
-
-fn default_replay_raw_dir() -> String {
-    "logs/replay/raw".into()
-}
-
-fn default_replay_strategy_dir() -> String {
-    "logs/replay/strategy".into()
-}
-
-fn default_replay_raw_retention_days() -> u32 {
-    90
-}
-
-fn default_replay_strategy_snapshot_interval_ms() -> u64 {
-    500
-}
-
-fn default_slo_artifacts_dir() -> String {
-    "artifacts/slo".into()
-}
-
-fn default_slo_latency_warn_ms() -> u64 {
-    2_000
-}
-
-fn default_slo_availability_warn() -> f64 {
-    0.995
-}
-
-fn default_risk_report_artifacts_dir() -> String {
-    "artifacts/risk_reports".into()
-}
-
-fn default_daily_report_artifacts_dir() -> String {
-    "artifacts/daily_reports".into()
-}
-
-fn default_daily_report_pending_overdue_minutes() -> i64 {
-    15
-}
-
-fn default_research_artifacts_dir() -> String {
-    "artifacts/research_runs".into()
-}
-
-fn default_alpha_context_edge_report_template() -> String {
-    "artifacts/research_runs/alpha_strategy_test_{timestamp}.json".into()
-}
-
-fn default_microstructure_edge_report_template() -> String {
-    "artifacts/research_runs/microstructure_edge_{timestamp}.json".into()
-}
-
-fn default_microstructure_asof_reversal_report_template() -> String {
-    "artifacts/research_runs/microstructure_asof_reversal_{timestamp}.json".into()
-}
-
-fn default_ten_minute_pricing_report_template() -> String {
-    "artifacts/research_runs/ten_minute_pricing_{timestamp}.json.gz".into()
-}
-
-fn default_poly_two_leg_report_template() -> String {
-    "artifacts/research_runs/poly_two_leg_report_{timestamp}.json.gz".into()
-}
-
-fn default_forward_edge_report_template() -> String {
-    "artifacts/research_runs/microstructure_edge_forward_{window_start}_{window_end}.json".into()
-}
-
-fn default_forward_asof_reversal_report_template() -> String {
-    "artifacts/research_runs/microstructure_asof_reversal_{window_start}_{window_end}.json".into()
-}
-
-fn default_forward_edge_state_path() -> String {
-    "artifacts/research_runs/microstructure_edge_forward.state".into()
 }

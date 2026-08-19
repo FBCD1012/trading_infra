@@ -91,22 +91,15 @@ impl SettlementLaneModes {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SettlementConfig {
-    #[serde(default = "default_database_path")]
     pub database_path: String,
-    #[serde(default = "default_busy_timeout_ms")]
     pub busy_timeout_ms: u64,
-    #[serde(default = "default_delivery_retry_base_ms")]
     pub delivery_retry_base_ms: u64,
-    #[serde(default = "default_delivery_retry_max_ms")]
     pub delivery_retry_max_ms: u64,
-    #[serde(default = "default_retention_days")]
     pub retention_days: u64,
-    #[serde(default = "default_maintenance_interval_secs")]
     pub maintenance_interval_secs: u64,
-    #[serde(default = "default_cleanup_batch_size")]
     pub cleanup_batch_size: u64,
-    #[serde(default)]
     pub lanes: SettlementLaneModes,
 }
 
@@ -119,42 +112,14 @@ impl SettlementConfig {
 impl Default for SettlementConfig {
     fn default() -> Self {
         Self {
-            database_path: default_database_path(),
-            busy_timeout_ms: default_busy_timeout_ms(),
-            delivery_retry_base_ms: default_delivery_retry_base_ms(),
-            delivery_retry_max_ms: default_delivery_retry_max_ms(),
-            retention_days: default_retention_days(),
-            maintenance_interval_secs: default_maintenance_interval_secs(),
-            cleanup_batch_size: default_cleanup_batch_size(),
+            database_path: "logs/settlement_control_v1.sqlite3".into(),
+            busy_timeout_ms: 5_000,
+            delivery_retry_base_ms: 100,
+            delivery_retry_max_ms: 30_000,
+            retention_days: 7,
+            maintenance_interval_secs: 300,
+            cleanup_batch_size: 1_000,
             lanes: SettlementLaneModes::default(),
         }
     }
-}
-
-fn default_database_path() -> String {
-    "logs/settlement_control_v1.sqlite3".into()
-}
-
-const fn default_busy_timeout_ms() -> u64 {
-    5_000
-}
-
-const fn default_delivery_retry_base_ms() -> u64 {
-    100
-}
-
-const fn default_delivery_retry_max_ms() -> u64 {
-    30_000
-}
-
-fn default_retention_days() -> u64 {
-    7
-}
-
-const fn default_maintenance_interval_secs() -> u64 {
-    300
-}
-
-const fn default_cleanup_batch_size() -> u64 {
-    1_000
 }
