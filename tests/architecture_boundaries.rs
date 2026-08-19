@@ -1017,6 +1017,38 @@ fn cross_market_collector_has_no_legacy_settlement_queue() {
 }
 
 #[test]
+fn alpha_context_collector_has_no_legacy_settlement_queue() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = fs::read_to_string(root.join("src/app/alpha_context_samples.rs"))
+        .expect("Alpha Context collector source");
+    let collector_struct = source
+        .split("pub(super) struct AlphaContextSampleCollector")
+        .nth(1)
+        .expect("Alpha Context collector")
+        .split("}\n\n#[derive")
+        .next()
+        .expect("Alpha Context collector fields");
+    let collector_impl = source
+        .split("impl AlphaContextSampleCollector")
+        .nth(1)
+        .expect("Alpha Context collector implementation")
+        .split("fn research_sample_ref")
+        .next()
+        .expect("Alpha Context collector owner");
+    let production = format!("{collector_struct}\n{collector_impl}");
+    for retired in [
+        "SettlementLaneMode",
+        "pending_path",
+        "pending: VecDeque",
+        "fn persist_pending(",
+        "fn reconcile_settled_pending(",
+    ] {
+        assert!(!production.contains(retired), "retired owner: {retired}");
+    }
+    assert!(production.contains("kernel.register(&draft"));
+}
+
+#[test]
 fn app_runtime_has_no_legacy_or_shadow_settlement_dispatch_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source = fs::read_to_string(root.join("src/app.rs")).expect("app source");

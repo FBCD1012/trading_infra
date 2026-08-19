@@ -17,8 +17,6 @@ use super::{
     logging::{env_flag_enabled, join_text},
     polymarket_context::ResearchSampleRef,
 };
-#[cfg(test)]
-use crate::config::SettlementLaneMode;
 use crate::{
     alpha::AlphaRuleId,
     config::{AlphaRuleStage, Config},
@@ -41,15 +39,9 @@ const HORIZON_SEC: i64 = SETTLEMENT_HORIZON_SECS as i64;
 #[derive(Debug, Clone)]
 pub(super) struct AlphaContextSampleCollector {
     enabled: bool,
-    #[cfg(test)]
-    pending_path: PathBuf,
-    #[cfg(test)]
-    pending: VecDeque<PendingAlphaContext>,
     stages: HashMap<AlphaRuleId, AlphaRuleStage>,
     slo_dir: PathBuf,
     max_markout_lag_ms: i64,
-    #[cfg(test)]
-    mode: SettlementLaneMode,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -137,10 +129,6 @@ struct RealtimeContext {
 
 impl AlphaContextSampleCollector {
     pub(super) fn new(config: &Config) -> Self {
-        #[cfg(test)]
-        let mode = config
-            .settlement
-            .mode(crate::config::SettlementLane::AlphaContext);
         let path = PathBuf::from(&config.alert.alpha_context_markouts_csv_path);
         if let Err(error) = prepare_csv_header(
             &path,
@@ -149,25 +137,6 @@ impl AlphaContextSampleCollector {
         ) {
             warn!("failed to prepare alpha context markout CSV: {error:#}");
         }
-        #[cfg(test)]
-        let pending_path = PathBuf::from(format!("{}.pending.json", path.display()));
-        #[cfg(test)]
-        let mut state = load_collector_state(&pending_path).unwrap_or_else(|err| {
-            warn!("failed to restore pending alpha context samples: {err:#}");
-            PersistedCollectorState::default()
-        });
-        #[cfg(test)]
-        if mode != SettlementLaneMode::Kernel {
-            reconcile_settled_pending(&mut state, &path, &pending_path);
-        }
-        #[cfg(test)]
-        state.active_signals.clear();
-        #[cfg(test)]
-        let pending = if mode == SettlementLaneMode::Kernel {
-            VecDeque::new()
-        } else {
-            state.pending
-        };
         Self {
             enabled: !env_flag_enabled("DISABLE_ALPHA_CONTEXT_SAMPLES")
                 && !config
@@ -175,10 +144,6 @@ impl AlphaContextSampleCollector {
                     .alpha_context_markouts_csv_path
                     .trim()
                     .is_empty(),
-            #[cfg(test)]
-            pending_path,
-            #[cfg(test)]
-            pending,
             stages: AlphaRuleId::default_order()
                 .into_iter()
                 .filter_map(|rule_id| {
@@ -190,8 +155,6 @@ impl AlphaContextSampleCollector {
                 .collect(),
             slo_dir: PathBuf::from(&config.slo.artifacts_dir),
             max_markout_lag_ms: config.microstructure_samples.max_markout_lag_ms.max(0),
-            #[cfg(test)]
-            mode,
         }
     }
 
@@ -201,20 +164,18 @@ impl AlphaContextSampleCollector {
         pre_strategy_context: Option<PreStrategyMarketContext>,
         kernel: &mut crate::settlement::SettlementKernel,
     ) -> Vec<ResearchSampleRef> {
-        self.observe_decision_inner(decision, pre_strategy_context, Some(kernel))
+        self.observe_decision_inner(decision, pre_strategy_context, kernel)
     }
 
     fn observe_decision_inner(
         &mut self,
         decision: &MarketDecision,
         pre_strategy_context: Option<PreStrategyMarketContext>,
-        mut kernel: Option<&mut crate::settlement::SettlementKernel>,
+        kernel: &mut crate::settlement::SettlementKernel,
     ) -> Vec<ResearchSampleRef> {
         if !self.enabled {
             return Vec::new();
         }
-        #[cfg(test)]
-        let pending_len_before = self.pending.len();
         let Some(snapshot) = decision.liquidity_context.as_ref() else {
             return Vec::new();
         };
@@ -226,8 +187,6 @@ impl AlphaContextSampleCollector {
         let pre_strategy_context =
             pre_strategy_context.unwrap_or_else(|| classify_pre_strategy_market_state(snapshot));
         let selected = decision.alpha_decision.as_ref();
-        #[cfg(test)]
-        let mut added = false;
         let mut sample_refs = Vec::new();
 
         for trigger in &decision.alpha_triggered_now {
@@ -295,86 +254,24 @@ impl AlphaContextSampleCollector {
                 worst_price: entry_price,
             };
             sample_refs.push(research_sample_ref(&pending));
-            #[cfg(test)]
-            if self.mode != SettlementLaneMode::Legacy {
-                let Some(kernel) = kernel.as_deref_mut() else {
-                    self.record_storage_failure(
-                        "alpha_context_kernel_registration",
-                        &anyhow::anyhow!(
-                            "alpha context settlement kernel is required outside legacy mode"
-                        ),
-                    );
-                    sample_refs.pop();
-                    continue;
-                };
-                let draft = match super::alpha_context_settlement::task_draft(
-                    &pending,
-                    self.max_markout_lag_ms,
-                ) {
-                    Ok(draft) => draft,
-                    Err(error) => {
-                        self.record_storage_failure("alpha_context_task_draft", &error);
-                        sample_refs.pop();
-                        continue;
-                    }
-                };
-                if let Err(error) = kernel.register(&draft, signal_ts) {
-                    self.record_storage_failure("alpha_context_kernel_registration", &error);
+            let draft = match super::alpha_context_settlement::task_draft(
+                &pending,
+                self.max_markout_lag_ms,
+            ) {
+                Ok(draft) => draft,
+                Err(error) => {
+                    self.record_storage_failure("alpha_context_task_draft", &error);
                     sample_refs.pop();
                     continue;
                 }
+            };
+            if let Err(error) = kernel.register(&draft, signal_ts) {
+                self.record_storage_failure("alpha_context_kernel_registration", &error);
+                sample_refs.pop();
+                continue;
             }
-            #[cfg(not(test))]
-            {
-                let Some(kernel) = kernel.as_deref_mut() else {
-                    self.record_storage_failure(
-                        "alpha_context_kernel_registration",
-                        &anyhow::anyhow!("alpha context settlement kernel is required"),
-                    );
-                    sample_refs.pop();
-                    continue;
-                };
-                let draft = match super::alpha_context_settlement::task_draft(
-                    &pending,
-                    self.max_markout_lag_ms,
-                ) {
-                    Ok(draft) => draft,
-                    Err(error) => {
-                        self.record_storage_failure("alpha_context_task_draft", &error);
-                        sample_refs.pop();
-                        continue;
-                    }
-                };
-                if let Err(error) = kernel.register(&draft, signal_ts) {
-                    self.record_storage_failure("alpha_context_kernel_registration", &error);
-                    sample_refs.pop();
-                    continue;
-                }
-            }
-            #[cfg(test)]
-            if self.mode != SettlementLaneMode::Kernel {
-                self.pending.push_back(pending);
-            }
-            #[cfg(test)]
-            {
-                added = true;
-            }
-        }
-        #[cfg(test)]
-        if added && self.mode != SettlementLaneMode::Kernel && !self.persist_pending() {
-            self.pending.truncate(pending_len_before);
-            return Vec::new();
         }
         sample_refs
-    }
-
-    #[cfg(test)]
-    fn persist_pending(&self) -> bool {
-        if let Err(err) = persist_collector_state(&self.pending_path, &self.pending) {
-            self.record_storage_failure("alpha_context_pending", &err);
-            return false;
-        }
-        true
     }
 
     fn record_storage_failure(&self, operation: &str, err: &anyhow::Error) {
@@ -698,49 +595,6 @@ fn persist_collector_state(
     trading_infra::storage::atomic_json::write_pretty(path, &state)
 }
 
-#[cfg(test)]
-fn reconcile_settled_pending(
-    state: &mut PersistedCollectorState,
-    markouts_path: &Path,
-    pending_path: &Path,
-) {
-    let legacy_count = state
-        .pending
-        .iter()
-        .filter(|sample| {
-            sample.settlement_price_protocol != crate::event_contract::SETTLEMENT_PRICE_PROTOCOL
-        })
-        .count();
-    state.pending.retain(|sample| {
-        sample.settlement_price_protocol == crate::event_contract::SETTLEMENT_PRICE_PROTOCOL
-    });
-    if legacy_count > 0 {
-        warn!(
-            "discarded {legacy_count} alpha context pending sample(s) from an incompatible settlement protocol"
-        );
-    }
-    let settled =
-        match super::settlement_reconciliation::load_csv_ids(markouts_path, "settlement_id") {
-            Ok(settled) => settled,
-            Err(error) => {
-                warn!(
-                    "failed to reconcile alpha context settlements {}: {error:#}",
-                    markouts_path.display()
-                );
-                return;
-            }
-        };
-    let before = state.pending.len();
-    state
-        .pending
-        .retain(|sample| !settled.contains(&sample.sample_id));
-    if state.pending.len() != before
-        && let Err(error) = persist_collector_state(pending_path, &state.pending)
-    {
-        warn!("failed to persist reconciled alpha context pending state: {error:#}");
-    }
-}
-
 fn legacy_expectancy_source() -> String {
     crate::alpha::metadata::LEGACY_EXPECTANCY_SOURCE.to_string()
 }
@@ -1003,15 +857,22 @@ mod tests {
             active_signals: HashSet::from([key]),
         };
 
-        let raw = serde_json::to_string(&state).expect("serialize collector state");
-        let restored: PersistedCollectorState =
-            serde_json::from_str(&raw).expect("restore collector state");
+        let root = std::env::temp_dir().join(format!(
+            "alpha-context-legacy-state-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("pending.json");
+        std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        let restored = load_collector_state(&path).expect("restore collector state");
 
         assert!(restored.active_signals.contains(&key));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
-    fn kernel_mode_does_not_restore_or_overwrite_legacy_pending_settlements() {
+    fn collector_leaves_legacy_pending_settlements_untouched_for_every_retired_mode() {
         let root = std::env::temp_dir().join(format!(
             "alpha-context-lane-mode-{}-{}",
             std::process::id(),
@@ -1027,15 +888,15 @@ mod tests {
         let mut config = crate::config::Config::default();
         config.alert.alpha_context_markouts_csv_path = markouts_path.display().to_string();
 
-        config.settlement.lanes.alpha_context = SettlementLaneMode::Legacy;
-        assert_eq!(AlphaContextSampleCollector::new(&config).pending.len(), 1);
-
-        config.settlement.lanes.alpha_context = SettlementLaneMode::Shadow;
-        assert_eq!(AlphaContextSampleCollector::new(&config).pending.len(), 1);
-
-        config.settlement.lanes.alpha_context = SettlementLaneMode::Kernel;
-        assert!(AlphaContextSampleCollector::new(&config).pending.is_empty());
-        assert_eq!(std::fs::read(&pending_path).unwrap(), original);
+        for mode in [
+            SettlementLaneMode::Legacy,
+            SettlementLaneMode::Shadow,
+            SettlementLaneMode::Kernel,
+        ] {
+            config.settlement.lanes.alpha_context = mode;
+            let _collector = AlphaContextSampleCollector::new(&config);
+            assert_eq!(std::fs::read(&pending_path).unwrap(), original);
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 
