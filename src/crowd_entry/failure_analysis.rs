@@ -1,12 +1,13 @@
 use std::{
     collections::HashSet,
-    fs::{self, File},
+    fs::File,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
 };
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
+use trading_infra::storage::atomic_json;
 
 use crate::crowd_entry::monte_carlo::MONTE_CARLO_VERSION;
 use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, initialize_csv};
@@ -391,16 +392,7 @@ fn load_samples(path: &Path) -> anyhow::Result<Vec<ProbabilityAnalysisSampleV1>>
 }
 
 fn persist_report(path: &Path, report: &FailurePatternReportV1) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("create failure report directory {}", parent.display()))?;
-    }
-    let mut temporary = path.as_os_str().to_os_string();
-    temporary.push(format!(".tmp-{}", std::process::id()));
-    let temporary = PathBuf::from(temporary);
-    fs::write(&temporary, serde_json::to_vec_pretty(report)?)
-        .with_context(|| format!("write failure report {}", temporary.display()))?;
-    fs::rename(&temporary, path)
+    atomic_json::write_pretty_durable(path, report)
         .with_context(|| format!("publish failure report {}", path.display()))?;
     Ok(())
 }

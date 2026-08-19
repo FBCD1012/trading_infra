@@ -1,11 +1,8 @@
-use std::{
-    collections::HashSet,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashSet, fs, path::Path};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use trading_infra::storage::atomic_json;
 
 use crate::crowd_entry::monte_carlo::MONTE_CARLO_VERSION;
 
@@ -209,22 +206,9 @@ pub fn persist_probability_calibration_model(
         model.simulation_version == MONTE_CARLO_VERSION,
         "cannot persist calibration for another Monte Carlo version"
     );
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("create calibration directory {}", parent.display()))?;
-    }
-    let temporary = temporary_path(path);
-    fs::write(&temporary, serde_json::to_vec_pretty(model)?)
-        .with_context(|| format!("write calibration model {}", temporary.display()))?;
-    fs::rename(&temporary, path)
+    atomic_json::write_pretty_durable(path, model)
         .with_context(|| format!("publish calibration model {}", path.display()))?;
     Ok(())
-}
-
-fn temporary_path(path: &Path) -> PathBuf {
-    let mut temporary = path.as_os_str().to_os_string();
-    temporary.push(format!(".tmp-{}", std::process::id()));
-    PathBuf::from(temporary)
 }
 
 fn fit_platt(samples: &[CalibrationSampleV1]) -> anyhow::Result<(f64, f64)> {
