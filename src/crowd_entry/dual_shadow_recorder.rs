@@ -1,9 +1,4 @@
-use std::{
-    collections::HashSet,
-    fs::File,
-    io::{BufRead, BufReader},
-    path::{Path, PathBuf},
-};
+use std::{collections::HashSet, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +10,9 @@ use crate::{
     },
     liquidity::microstructure::DepthBehaviorSnapshotV1,
 };
-use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, initialize_csv};
+use trading_infra::storage::managed_csv::{
+    CsvHeaderPolicy, append_csv_row, initialize_csv, load_unique_column,
+};
 
 pub const DUAL_SHADOW_EVALUATION_SCHEMA_VERSION: &str = "crowd_entry_dual_shadow_evaluation.v1";
 pub const DUAL_SHADOW_FIRST_READY_SCHEMA_VERSION: &str = "crowd_entry_dual_shadow_first_ready.v1";
@@ -94,10 +91,19 @@ impl DualShadowRecorder {
             )?;
         }
         Ok(Self {
-            evaluation_ids: load_ids(&layout.dual_shadow_evaluations_csv, "evaluation_id")?,
-            first_ready_ids: load_ids(&layout.dual_shadow_first_ready_csv, "freeze_id")?,
-            comparison_ids: load_ids(&layout.dual_shadow_comparisons_csv, "comparison_id")?,
-            settlement_ids: load_ids(&layout.dual_shadow_settlements_csv, "settlement_id")?,
+            evaluation_ids: load_unique_column(
+                &layout.dual_shadow_evaluations_csv,
+                "evaluation_id",
+            )?,
+            first_ready_ids: load_unique_column(&layout.dual_shadow_first_ready_csv, "freeze_id")?,
+            comparison_ids: load_unique_column(
+                &layout.dual_shadow_comparisons_csv,
+                "comparison_id",
+            )?,
+            settlement_ids: load_unique_column(
+                &layout.dual_shadow_settlements_csv,
+                "settlement_id",
+            )?,
             evaluations_path: layout.dual_shadow_evaluations_csv.clone(),
             first_ready_path: layout.dual_shadow_first_ready_csv.clone(),
             comparisons_path: layout.dual_shadow_comparisons_csv.clone(),
@@ -277,24 +283,4 @@ const fn calibration_state(state: JointPathCalibrationStateV1) -> &'static str {
 
 fn optional(value: Option<f64>) -> String {
     value.map(|value| value.to_string()).unwrap_or_default()
-}
-
-fn load_ids(path: &Path, id_field: &str) -> anyhow::Result<HashSet<String>> {
-    let file = File::open(path)?;
-    let mut lines = BufReader::new(file).lines();
-    let Some(header) = lines.next().transpose()? else {
-        return Ok(HashSet::new());
-    };
-    let headers = trading_infra::storage::csv::parse_line(&header);
-    let Some(index) = headers.iter().position(|field| field == id_field) else {
-        return Ok(HashSet::new());
-    };
-    let mut ids = HashSet::new();
-    for line in lines {
-        let fields = trading_infra::storage::csv::parse_line(&line?);
-        if let Some(id) = fields.get(index).filter(|id| !id.is_empty()) {
-            ids.insert(id.clone());
-        }
-    }
-    Ok(ids)
 }

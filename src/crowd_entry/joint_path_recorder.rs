@@ -1,7 +1,5 @@
 use std::{
     collections::HashSet,
-    fs::File,
-    io::{BufRead, BufReader},
     path::{Path, PathBuf},
 };
 
@@ -10,7 +8,9 @@ use crate::crowd_entry::{
     runtime_probability::{JointPathFrozenSignalV1, JointPathProbabilitySnapshotV1},
     settlement::CrowdEntryJointPathSettlementResultV1,
 };
-use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, initialize_csv};
+use trading_infra::storage::managed_csv::{
+    CsvHeaderPolicy, append_csv_row, initialize_csv, load_unique_column,
+};
 
 pub const JOINT_PATH_ESTIMATE_SCHEMA_VERSION: &str = "crowd_entry_joint_path_estimate.v2";
 pub const JOINT_PATH_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_joint_path_settlement.v2";
@@ -44,8 +44,8 @@ impl JointPathRecorder {
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
         )?;
         Ok(Self {
-            estimate_ids: load_ids(&estimates_path, "signal_id")?,
-            settlement_ids: load_ids(&settlements_path, "settlement_id")?,
+            estimate_ids: load_unique_column(&estimates_path, "signal_id")?,
+            settlement_ids: load_unique_column(&settlements_path, "settlement_id")?,
             estimates_path,
             settlements_path,
         })
@@ -239,24 +239,4 @@ const fn calibration_state(state: JointPathCalibrationStateV1) -> &'static str {
         JointPathCalibrationStateV1::Rejected => "rejected",
         JointPathCalibrationStateV1::InsufficientData => "insufficient_data",
     }
-}
-
-fn load_ids(path: &Path, id_field: &str) -> anyhow::Result<HashSet<String>> {
-    let file = File::open(path)?;
-    let mut lines = BufReader::new(file).lines();
-    let Some(header) = lines.next().transpose()? else {
-        return Ok(HashSet::new());
-    };
-    let headers = trading_infra::storage::csv::parse_line(&header);
-    let Some(index) = headers.iter().position(|field| field == id_field) else {
-        return Ok(HashSet::new());
-    };
-    let mut ids = HashSet::new();
-    for line in lines {
-        let fields = trading_infra::storage::csv::parse_line(&line?);
-        if let Some(id) = fields.get(index).filter(|id| !id.is_empty()) {
-            ids.insert(id.clone());
-        }
-    }
-    Ok(ids)
 }

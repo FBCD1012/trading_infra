@@ -1,7 +1,5 @@
 use std::{
     collections::HashSet,
-    fs::File,
-    io::{BufRead, BufReader},
     path::{Path, PathBuf},
 };
 
@@ -11,7 +9,9 @@ use crate::crowd_entry::{
     monte_carlo::{MONTE_CARLO_VERSION, MonteCarloEstimateV1, MonteCarloReadiness},
     path_monte_carlo::{CROWD_PATH_VERSION, CrowdPathAdvice, select_path_advice},
 };
-use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, initialize_csv};
+use trading_infra::storage::managed_csv::{
+    CsvHeaderPolicy, append_csv_row, initialize_csv, load_unique_column,
+};
 
 pub const CROWD_PATH_PROBABILITY_SCHEMA_VERSION: &str = "crowd_path_probability.v3";
 pub const CROWD_PATH_PROBABILITY_CSV_HEADER: &str = "schema_version,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,simulation_version,path_version,seed,path_count,primary_direction,entry_zone_lower,entry_zone_upper,adverse_zone_lower,adverse_zone_upper,p_entry_zone_touch,p_primary_activation,p_follow,p_absorb_reverse,p_sweep_reverse,p_direct_opposite,p_unresolved,p_follow_given_activation,p_absorb_reverse_given_activation,p_sweep_reverse_given_activation,p_direct_opposite_given_activation,p_reclaim_given_sweep,p_follow_relation,p_opposite_relation,p_flat_relation,p_unresolved_relation,p_direct_mechanism,p_absorption_mechanism,p_sweep_reclaim_mechanism,p_sweep_no_reclaim_mechanism,p_none_mechanism,p_follow_direct,p_follow_absorption,p_follow_sweep_reclaim,p_follow_sweep_no_reclaim,p_opposite_direct,p_opposite_absorption,p_opposite_sweep_reclaim,p_opposite_sweep_no_reclaim,p_flat_none,p_unresolved_none,p_follow_given_decisive_activation,p_opposite_given_decisive_activation,p_follow_direct_given_follow,p_follow_absorption_given_follow,p_follow_sweep_reclaim_given_follow,p_follow_sweep_no_reclaim_given_follow,p_opposite_direct_given_opposite,p_opposite_absorption_given_opposite,p_opposite_sweep_reclaim_given_opposite,p_opposite_sweep_no_reclaim_given_opposite,path_relation_explanation";
@@ -144,7 +144,7 @@ impl CrowdPathProbabilityRecorder {
             CROWD_PATH_PROBABILITY_CSV_HEADER,
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
         )?;
-        let delivered = load_contract_ids(&path)?;
+        let delivered = load_unique_column(&path, "contract_id")?;
         Ok(Self { path, delivered })
     }
 
@@ -161,26 +161,6 @@ impl CrowdPathProbabilityRecorder {
         self.delivered.insert(row.contract_id.clone());
         Ok(true)
     }
-}
-
-fn load_contract_ids(path: &Path) -> anyhow::Result<HashSet<String>> {
-    let file = File::open(path)?;
-    let mut lines = BufReader::new(file).lines();
-    let Some(header) = lines.next().transpose()? else {
-        return Ok(HashSet::new());
-    };
-    let headers = trading_infra::storage::csv::parse_line(&header);
-    let Some(index) = headers.iter().position(|field| field == "contract_id") else {
-        return Ok(HashSet::new());
-    };
-    let mut ids = HashSet::new();
-    for line in lines {
-        let fields = trading_infra::storage::csv::parse_line(&line?);
-        if let Some(value) = fields.get(index).filter(|value| !value.is_empty()) {
-            ids.insert(value.clone());
-        }
-    }
-    Ok(ids)
 }
 
 fn optional(value: Option<f64>) -> String {

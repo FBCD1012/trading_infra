@@ -1,7 +1,5 @@
 use std::{
     collections::HashSet,
-    fs::File,
-    io::{BufRead, BufReader},
     path::{Path, PathBuf},
 };
 
@@ -10,7 +8,9 @@ use anyhow::ensure;
 use crate::crowd_entry::monte_carlo::{
     MONTE_CARLO_VERSION, MonteCarloEstimateV1, MonteCarloReadiness,
 };
-use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, initialize_csv};
+use trading_infra::storage::managed_csv::{
+    CsvHeaderPolicy, append_csv_row, initialize_csv, load_unique_column,
+};
 
 pub const MONTE_CARLO_PROBABILITY_SCHEMA_VERSION: &str = "crowd_entry_monte_carlo_probability.v1";
 pub const MONTE_CARLO_PROBABILITY_CSV_HEADER: &str = "schema_version,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,simulation_version,seed,path_count,valid_path_count,readiness,blockers,window_open_price,signal_price,p_crowd_long,p_crowd_short,p_inactive,p_up,p_down,p_up_ci_low,p_up_ci_high,p_follow_given_long,p_fade_given_long,p_follow_given_short,p_fade_given_short,parameter_snapshot_json";
@@ -95,7 +95,7 @@ impl MonteCarloProbabilityRecorder {
             MONTE_CARLO_PROBABILITY_CSV_HEADER,
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
         )?;
-        let delivered = load_contract_ids(&path)?;
+        let delivered = load_unique_column(&path, "contract_id")?;
         Ok(Self { path, delivered })
     }
 
@@ -112,26 +112,6 @@ impl MonteCarloProbabilityRecorder {
         self.delivered.insert(row.contract_id.clone());
         Ok(true)
     }
-}
-
-fn load_contract_ids(path: &Path) -> anyhow::Result<HashSet<String>> {
-    let file = File::open(path)?;
-    let mut lines = BufReader::new(file).lines();
-    let Some(header) = lines.next().transpose()? else {
-        return Ok(HashSet::new());
-    };
-    let headers = trading_infra::storage::csv::parse_line(&header);
-    let Some(index) = headers.iter().position(|field| field == "contract_id") else {
-        return Ok(HashSet::new());
-    };
-    let mut ids = HashSet::new();
-    for line in lines {
-        let fields = trading_infra::storage::csv::parse_line(&line?);
-        if let Some(value) = fields.get(index).filter(|value| !value.is_empty()) {
-            ids.insert(value.clone());
-        }
-    }
-    Ok(ids)
 }
 
 const fn readiness(value: MonteCarloReadiness) -> &'static str {

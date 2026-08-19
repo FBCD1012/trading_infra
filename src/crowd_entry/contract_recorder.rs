@@ -1,7 +1,5 @@
 use std::{
     collections::HashSet,
-    fs::File,
-    io::{BufRead, BufReader},
     path::{Path, PathBuf},
 };
 
@@ -9,11 +7,13 @@ use anyhow::ensure;
 
 use crate::crowd_entry::{
     advice::{ADVICE_VERSION, StructuralAdviceV1},
-    advice_recorder::ADVICE_CSV_HEADER,
+    advice_recorder::{ADVICE_CSV_HEADER, fields as advice_fields},
     contract::RegisteredContract,
     features::FEATURE_VERSION,
 };
-use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, initialize_csv};
+use trading_infra::storage::managed_csv::{
+    CsvHeaderPolicy, append_csv_row, initialize_csv, load_unique_column,
+};
 
 pub const CONTRACT_FORECAST_SCHEMA_VERSION: &str = "crowd_entry_contract_forecast.v3";
 pub const CONTRACT_FORECAST_CSV_HEADER: &str = "schema_version,feature_version,probability_version,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,entry_price,crowd_direction,p_crowd_long,p_crowd_short,p_crowd_inactive,primary_zone_id,primary_zone_lower,primary_zone_upper,primary_zone_sources,resonance_zone_ids,initial_conflict_zone_ids,primary_feature_snapshot_json";
@@ -131,8 +131,8 @@ impl ContractForecastRecorder {
             CONTRACT_FORECAST_CSV_HEADER,
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
         )?;
-        let delivered = load_column(&path, "forecast_id")?;
-        let delivered_windows = load_column(&path, "window_start_ms")?;
+        let delivered = load_unique_column(&path, "forecast_id")?;
+        let delivered_windows = load_unique_column(&path, "window_start_ms")?;
         Ok(Self {
             path,
             delivered,
@@ -181,7 +181,7 @@ impl ContractAdviceRecorder {
             ADVICE_CSV_HEADER,
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
         )?;
-        let delivered = load_column(&path, "forecast_id")?;
+        let delivered = load_unique_column(&path, "forecast_id")?;
         Ok(Self { path, delivered })
     }
 
@@ -203,55 +203,6 @@ impl ContractAdviceRecorder {
         self.delivered.insert(advice.forecast_id.clone());
         Ok(true)
     }
-}
-
-fn advice_fields(advice: &StructuralAdviceV1) -> Vec<String> {
-    vec![
-        advice.advice_version.clone(),
-        advice.forecast_id.clone(),
-        advice.zone_id.clone(),
-        advice.signal_ts_ms.to_string(),
-        advice.target_ts_ms.to_string(),
-        advice.crowd_direction.as_str().to_owned(),
-        advice.crowd_strength.to_string(),
-        advice.price_response.to_string(),
-        advice.depth_pressure_response.to_string(),
-        advice.withdrawal_response.to_string(),
-        advice.market_response.to_string(),
-        advice.data_quality.to_string(),
-        advice.structural_up_probability.to_string(),
-        advice.structural_down_probability.to_string(),
-        advice.calibrated.to_string(),
-        advice.action.as_str().to_owned(),
-        advice
-            .recommended_direction
-            .map(|direction| direction.as_str().to_owned())
-            .unwrap_or_default(),
-        advice.reason_codes.join("|"),
-        advice.missing_data_codes.join("|"),
-    ]
-}
-
-fn load_column(path: &Path, column: &str) -> anyhow::Result<HashSet<String>> {
-    let Ok(file) = File::open(path) else {
-        return Ok(HashSet::new());
-    };
-    let mut lines = BufReader::new(file).lines();
-    let Some(header) = lines.next().transpose()? else {
-        return Ok(HashSet::new());
-    };
-    let headers = trading_infra::storage::csv::parse_line(&header);
-    let Some(index) = headers.iter().position(|field| field == column) else {
-        return Ok(HashSet::new());
-    };
-    let mut values = HashSet::new();
-    for line in lines {
-        let fields = trading_infra::storage::csv::parse_line(&line?);
-        if let Some(value) = fields.get(index).filter(|value| !value.is_empty()) {
-            values.insert(value.clone());
-        }
-    }
-    Ok(values)
 }
 
 #[cfg(test)]

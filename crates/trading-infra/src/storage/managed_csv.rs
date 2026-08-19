@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, Write},
     path::{Component, Path, PathBuf},
@@ -105,6 +105,28 @@ pub fn initialize_csv(
         }
         Ok(())
     })
+}
+
+pub fn load_unique_column(path: &Path, column: &str) -> anyhow::Result<HashSet<String>> {
+    let Ok(file) = fs::File::open(path) else {
+        return Ok(HashSet::new());
+    };
+    let mut lines = BufReader::new(file).lines();
+    let Some(header) = lines.next().transpose()? else {
+        return Ok(HashSet::new());
+    };
+    let headers = super::csv::parse_line(&header);
+    let Some(index) = headers.iter().position(|field| field == column) else {
+        return Ok(HashSet::new());
+    };
+    let mut values = HashSet::new();
+    for line in lines {
+        let fields = super::csv::parse_line(&line?);
+        if let Some(value) = fields.get(index).filter(|value| !value.is_empty()) {
+            values.insert(value.clone());
+        }
+    }
+    Ok(values)
 }
 
 fn append_csv_fields_unlocked<'a>(
@@ -295,8 +317,8 @@ fn normalized_path(path: &Path) -> anyhow::Result<PathBuf> {
 mod tests {
     use super::{
         AppendDurability, CsvHeaderPolicy, append_csv_row, append_csv_rows,
-        append_preformatted_rows, ensure_exact_header, initialize_new, prepare_csv_header,
-        with_path_lock,
+        append_preformatted_rows, ensure_exact_header, initialize_new, load_unique_column,
+        prepare_csv_header, with_path_lock,
     };
     use std::{fs, path::PathBuf};
 
@@ -358,6 +380,30 @@ mod tests {
         let contents = fs::read_to_string(&path).unwrap();
         assert!(contents.starts_with("plain,quoted,multiline\n"));
         assert!(contents.contains("alpha,\"a,b \"\"quote\"\"\",\"line1\nline2\""));
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn load_unique_column_restores_non_empty_values_by_header_name() {
+        let root = temp_root("load-unique-column");
+        let path = root.join("events.csv");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            &path,
+            "event_id,label,detail\nevent-1,alpha,plain\nevent-2,\"beta,quoted\",x\nevent-1,duplicate,y\n,missing,z\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            load_unique_column(&path, "event_id").unwrap(),
+            std::collections::HashSet::from(["event-1".to_string(), "event-2".to_string()])
+        );
+        assert!(load_unique_column(&path, "absent").unwrap().is_empty());
+        assert!(
+            load_unique_column(&root.join("missing.csv"), "event_id")
+                .unwrap()
+                .is_empty()
+        );
         fs::remove_dir_all(root).ok();
     }
 
