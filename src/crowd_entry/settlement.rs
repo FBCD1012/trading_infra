@@ -1,7 +1,4 @@
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
@@ -41,7 +38,7 @@ use crate::{
     },
     types::MarketDirection,
 };
-use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, initialize_csv};
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, IdempotentCsvLedger};
 
 mod delivery;
 mod legacy_resolution;
@@ -54,7 +51,7 @@ pub use monte_carlo_runtime::*;
 pub use resolution::*;
 pub use task_drafts::*;
 
-use delivery::{load_settlement_ids, optional_f64};
+use delivery::optional_f64;
 
 pub const ADAPTER_VERSION: &str = "crowd_entry_forecast_adapter.v1";
 pub const LEGACY_PAYLOAD_VERSION: &str = "crowd_entry_forecast_payload.v1";

@@ -1,5 +1,3 @@
-use std::{collections::HashSet, path::PathBuf};
-
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -10,9 +8,7 @@ use crate::{
     },
     liquidity::microstructure::DepthBehaviorSnapshotV1,
 };
-use trading_infra::storage::managed_csv::{
-    CsvHeaderPolicy, append_csv_row, initialize_csv, load_unique_column,
-};
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, IdempotentCsvLedger};
 
 pub const DUAL_SHADOW_EVALUATION_SCHEMA_VERSION: &str = "crowd_entry_dual_shadow_evaluation.v1";
 pub const DUAL_SHADOW_FIRST_READY_SCHEMA_VERSION: &str = "crowd_entry_dual_shadow_first_ready.v1";
@@ -66,48 +62,39 @@ pub struct DualShadowSettlementRecordV1 {
 
 #[derive(Debug)]
 pub struct DualShadowRecorder {
-    evaluations_path: PathBuf,
-    first_ready_path: PathBuf,
-    comparisons_path: PathBuf,
-    settlements_path: PathBuf,
-    evaluation_ids: HashSet<String>,
-    first_ready_ids: HashSet<String>,
-    comparison_ids: HashSet<String>,
-    settlement_ids: HashSet<String>,
+    evaluations: IdempotentCsvLedger,
+    first_ready: IdempotentCsvLedger,
+    comparisons: IdempotentCsvLedger,
+    settlements: IdempotentCsvLedger,
 }
 
 impl DualShadowRecorder {
     pub fn open(layout: &CrowdEntryOutputLayout) -> anyhow::Result<Self> {
-        for (path, header) in [
-            (&layout.dual_shadow_evaluations_csv, EVALUATION_HEADER),
-            (&layout.dual_shadow_first_ready_csv, FIRST_READY_HEADER),
-            (&layout.dual_shadow_comparisons_csv, COMPARISON_HEADER),
-            (&layout.dual_shadow_settlements_csv, SETTLEMENT_HEADER),
-        ] {
-            initialize_csv(
-                path,
-                header,
-                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-            )?;
-        }
         Ok(Self {
-            evaluation_ids: load_unique_column(
+            evaluations: IdempotentCsvLedger::open(
                 &layout.dual_shadow_evaluations_csv,
+                EVALUATION_HEADER,
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
                 "evaluation_id",
             )?,
-            first_ready_ids: load_unique_column(&layout.dual_shadow_first_ready_csv, "freeze_id")?,
-            comparison_ids: load_unique_column(
+            first_ready: IdempotentCsvLedger::open(
+                &layout.dual_shadow_first_ready_csv,
+                FIRST_READY_HEADER,
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+                "freeze_id",
+            )?,
+            comparisons: IdempotentCsvLedger::open(
                 &layout.dual_shadow_comparisons_csv,
+                COMPARISON_HEADER,
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
                 "comparison_id",
             )?,
-            settlement_ids: load_unique_column(
+            settlements: IdempotentCsvLedger::open(
                 &layout.dual_shadow_settlements_csv,
+                SETTLEMENT_HEADER,
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
                 "settlement_id",
             )?,
-            evaluations_path: layout.dual_shadow_evaluations_csv.clone(),
-            first_ready_path: layout.dual_shadow_first_ready_csv.clone(),
-            comparisons_path: layout.dual_shadow_comparisons_csv.clone(),
-            settlements_path: layout.dual_shadow_settlements_csv.clone(),
         })
     }
 
@@ -115,68 +102,32 @@ impl DualShadowRecorder {
         &mut self,
         record: &DualShadowEvaluationRecordV1,
     ) -> anyhow::Result<bool> {
-        if self.evaluation_ids.contains(&record.evaluation_id) {
-            return Ok(false);
-        }
-        append_csv_row(
-            &self.evaluations_path,
-            EVALUATION_HEADER,
-            &evaluation_fields(record)?,
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        self.evaluation_ids.insert(record.evaluation_id.clone());
-        Ok(true)
+        self.evaluations
+            .append_if_new(&record.evaluation_id, &evaluation_fields(record)?)
     }
 
     pub fn append_first_ready(
         &mut self,
         freeze: &ShadowProbabilityFreezeV1,
     ) -> anyhow::Result<bool> {
-        if self.first_ready_ids.contains(&freeze.freeze_id) {
-            return Ok(false);
-        }
-        append_csv_row(
-            &self.first_ready_path,
-            FIRST_READY_HEADER,
-            &first_ready_fields(freeze),
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        self.first_ready_ids.insert(freeze.freeze_id.clone());
-        Ok(true)
+        self.first_ready
+            .append_if_new(&freeze.freeze_id, &first_ready_fields(freeze))
     }
 
     pub fn append_comparison(
         &mut self,
         comparison: &ShadowComparisonFreezeV1,
     ) -> anyhow::Result<bool> {
-        if self.comparison_ids.contains(&comparison.comparison_id) {
-            return Ok(false);
-        }
-        append_csv_row(
-            &self.comparisons_path,
-            COMPARISON_HEADER,
-            &comparison_fields(comparison),
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        self.comparison_ids.insert(comparison.comparison_id.clone());
-        Ok(true)
+        self.comparisons
+            .append_if_new(&comparison.comparison_id, &comparison_fields(comparison))
     }
 
     pub fn append_settlement(
         &mut self,
         settlement: &DualShadowSettlementRecordV1,
     ) -> anyhow::Result<bool> {
-        if self.settlement_ids.contains(&settlement.settlement_id) {
-            return Ok(false);
-        }
-        append_csv_row(
-            &self.settlements_path,
-            SETTLEMENT_HEADER,
-            &settlement_fields(settlement),
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        self.settlement_ids.insert(settlement.settlement_id.clone());
-        Ok(true)
+        self.settlements
+            .append_if_new(&settlement.settlement_id, &settlement_fields(settlement))
     }
 }
 

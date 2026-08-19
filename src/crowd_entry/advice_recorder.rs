@@ -1,33 +1,27 @@
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-};
+use std::path::Path;
 
 use anyhow::ensure;
 
 use crate::crowd_entry::advice::{ADVICE_VERSION, StructuralAdviceV1};
-use trading_infra::storage::managed_csv::{
-    CsvHeaderPolicy, append_csv_row, initialize_csv, load_unique_column,
-};
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, IdempotentCsvLedger};
 
 pub const ADVICE_CSV_HEADER: &str = "advice_version,forecast_id,zone_id,signal_ts_ms,target_ts_ms,crowd_direction,crowd_strength,price_response,depth_pressure_response,withdrawal_response,market_response,data_quality,structural_up_probability,structural_down_probability,calibrated,action,recommended_direction,reason_codes,missing_data_codes";
 
 #[derive(Debug)]
 pub struct AdviceRecorder {
-    path: PathBuf,
-    delivered: HashSet<String>,
+    ledger: IdempotentCsvLedger,
 }
 
 impl AdviceRecorder {
     pub fn open(path: impl AsRef<Path>) -> anyhow::Result<Self> {
-        let path = path.as_ref().to_path_buf();
-        initialize_csv(
-            &path,
-            ADVICE_CSV_HEADER,
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        let delivered = load_unique_column(&path, "forecast_id")?;
-        Ok(Self { path, delivered })
+        Ok(Self {
+            ledger: IdempotentCsvLedger::open(
+                path,
+                ADVICE_CSV_HEADER,
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+                "forecast_id",
+            )?,
+        })
     }
 
     pub fn append(&mut self, advice: &StructuralAdviceV1) -> anyhow::Result<bool> {
@@ -36,17 +30,8 @@ impl AdviceRecorder {
             "unsupported crowd-entry advice version {}",
             advice.advice_version
         );
-        if self.delivered.contains(&advice.forecast_id) {
-            return Ok(false);
-        }
-        append_csv_row(
-            &self.path,
-            ADVICE_CSV_HEADER,
-            &fields(advice),
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        self.delivered.insert(advice.forecast_id.clone());
-        Ok(true)
+        self.ledger
+            .append_if_new(&advice.forecast_id, &fields(advice))
     }
 }
 

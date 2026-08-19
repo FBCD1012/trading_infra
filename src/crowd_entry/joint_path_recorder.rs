@@ -1,16 +1,11 @@
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-};
+use std::path::Path;
 
 use crate::crowd_entry::{
     joint_path_model::JointPathCalibrationStateV1,
     runtime_probability::{JointPathFrozenSignalV1, JointPathProbabilitySnapshotV1},
     settlement::CrowdEntryJointPathSettlementResultV1,
 };
-use trading_infra::storage::managed_csv::{
-    CsvHeaderPolicy, append_csv_row, initialize_csv, load_unique_column,
-};
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, IdempotentCsvLedger};
 
 pub const JOINT_PATH_ESTIMATE_SCHEMA_VERSION: &str = "crowd_entry_joint_path_estimate.v2";
 pub const JOINT_PATH_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_joint_path_settlement.v2";
@@ -20,10 +15,8 @@ pub const JOINT_PATH_SETTLEMENT_CSV_HEADER: &str = "schema_version,result_versio
 
 #[derive(Debug)]
 pub struct JointPathRecorder {
-    estimates_path: PathBuf,
-    settlements_path: PathBuf,
-    estimate_ids: HashSet<String>,
-    settlement_ids: HashSet<String>,
+    estimates: IdempotentCsvLedger,
+    settlements: IdempotentCsvLedger,
 }
 
 impl JointPathRecorder {
@@ -31,38 +24,25 @@ impl JointPathRecorder {
         estimates_path: impl AsRef<Path>,
         settlements_path: impl AsRef<Path>,
     ) -> anyhow::Result<Self> {
-        let estimates_path = estimates_path.as_ref().to_path_buf();
-        let settlements_path = settlements_path.as_ref().to_path_buf();
-        initialize_csv(
-            &estimates_path,
-            JOINT_PATH_ESTIMATE_CSV_HEADER,
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        initialize_csv(
-            &settlements_path,
-            JOINT_PATH_SETTLEMENT_CSV_HEADER,
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
         Ok(Self {
-            estimate_ids: load_unique_column(&estimates_path, "signal_id")?,
-            settlement_ids: load_unique_column(&settlements_path, "settlement_id")?,
-            estimates_path,
-            settlements_path,
+            estimates: IdempotentCsvLedger::open(
+                estimates_path,
+                JOINT_PATH_ESTIMATE_CSV_HEADER,
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+                "signal_id",
+            )?,
+            settlements: IdempotentCsvLedger::open(
+                settlements_path,
+                JOINT_PATH_SETTLEMENT_CSV_HEADER,
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+                "settlement_id",
+            )?,
         })
     }
 
     pub fn append_frozen(&mut self, signal: &JointPathFrozenSignalV1) -> anyhow::Result<bool> {
-        if self.estimate_ids.contains(&signal.signal_id) {
-            return Ok(false);
-        }
-        append_csv_row(
-            &self.estimates_path,
-            JOINT_PATH_ESTIMATE_CSV_HEADER,
-            &frozen_fields(signal)?,
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        self.estimate_ids.insert(signal.signal_id.clone());
-        Ok(true)
+        self.estimates
+            .append_if_new(&signal.signal_id, &frozen_fields(signal)?)
     }
 
     pub fn append_snapshot(
@@ -77,7 +57,7 @@ impl JointPathRecorder {
     ) -> anyhow::Result<bool> {
         let record_id =
             format!("crowd-entry-joint-path-{record_type}:{candidate_id}:{observed_at_ms}");
-        if self.estimate_ids.contains(&record_id) {
+        if self.estimates.contains(&record_id) {
             return Ok(false);
         }
         let calibrated = snapshot.calibrated_p_up.zip(snapshot.calibrated_p_down);
@@ -92,10 +72,9 @@ impl JointPathRecorder {
                 }
             })
             .unwrap_or_default();
-        append_csv_row(
-            &self.estimates_path,
-            JOINT_PATH_ESTIMATE_CSV_HEADER,
-            &vec![
+        self.estimates.append_if_new(
+            &record_id,
+            &[
                 JOINT_PATH_ESTIMATE_SCHEMA_VERSION.to_owned(),
                 record_type.to_owned(),
                 protocol_version.to_owned(),
@@ -125,27 +104,15 @@ impl JointPathRecorder {
                 snapshot.evaluation_latency_ms.to_string(),
                 crowd_path_json(snapshot.crowd_path.as_ref())?,
             ],
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        self.estimate_ids.insert(record_id);
-        Ok(true)
+        )
     }
 
     pub fn append_settlement(
         &mut self,
         result: &CrowdEntryJointPathSettlementResultV1,
     ) -> anyhow::Result<bool> {
-        if self.settlement_ids.contains(&result.settlement_id) {
-            return Ok(false);
-        }
-        append_csv_row(
-            &self.settlements_path,
-            JOINT_PATH_SETTLEMENT_CSV_HEADER,
-            &settlement_fields(result)?,
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        self.settlement_ids.insert(result.settlement_id.clone());
-        Ok(true)
+        self.settlements
+            .append_if_new(&result.settlement_id, &settlement_fields(result)?)
     }
 }
 

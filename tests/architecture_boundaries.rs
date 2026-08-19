@@ -725,7 +725,7 @@ fn crowd_entry_settlement_retires_legacy_runtimes_and_delegates_delivery() {
     for (owner, helper) in [
         (&monte_carlo, "struct CrowdEntryMonteCarloSettlementRuntime"),
         (&monte_carlo, "struct CrowdEntryJointPathSettlementAdapter"),
-        (&delivery, "fn load_settlement_ids("),
+        (&delivery, "fn optional_f64("),
     ] {
         assert!(owner.contains(helper), "{helper}");
         assert!(
@@ -733,6 +733,8 @@ fn crowd_entry_settlement_retires_legacy_runtimes_and_delegates_delivery() {
             "{helper} remains in settlement.rs"
         );
     }
+    assert!(monte_carlo.contains("IdempotentCsvLedger::open("));
+    assert!(!monte_carlo.contains("fn load_settlement_ids("));
     let production_owner = settlement
         .split("#[cfg(test)]\nmod tests")
         .next()

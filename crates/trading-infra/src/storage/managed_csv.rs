@@ -26,6 +26,47 @@ pub enum AppendDurability {
     FileSync,
 }
 
+#[derive(Debug)]
+pub struct IdempotentCsvLedger {
+    path: PathBuf,
+    header: String,
+    policy: CsvHeaderPolicy,
+    identities: HashSet<String>,
+}
+
+impl IdempotentCsvLedger {
+    pub fn open(
+        path: impl AsRef<Path>,
+        header: impl Into<String>,
+        policy: CsvHeaderPolicy,
+        identity_column: &str,
+    ) -> anyhow::Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        let header = header.into();
+        initialize_csv(&path, &header, policy)?;
+        let identities = load_unique_column(&path, identity_column)?;
+        Ok(Self {
+            path,
+            header,
+            policy,
+            identities,
+        })
+    }
+
+    pub fn contains(&self, identity: &str) -> bool {
+        self.identities.contains(identity)
+    }
+
+    pub fn append_if_new(&mut self, identity: &str, fields: &[String]) -> anyhow::Result<bool> {
+        if self.contains(identity) {
+            return Ok(false);
+        }
+        append_csv_row(&self.path, &self.header, fields, self.policy)?;
+        self.identities.insert(identity.to_owned());
+        Ok(true)
+    }
+}
+
 pub fn append_preformatted_rows(
     path: impl AsRef<Path>,
     rows: &[String],
@@ -316,7 +357,7 @@ fn normalized_path(path: &Path) -> anyhow::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppendDurability, CsvHeaderPolicy, append_csv_row, append_csv_rows,
+        AppendDurability, CsvHeaderPolicy, IdempotentCsvLedger, append_csv_row, append_csv_rows,
         append_preformatted_rows, ensure_exact_header, initialize_new, load_unique_column,
         prepare_csv_header, with_path_lock,
     };
@@ -404,6 +445,37 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn idempotent_ledger_restores_identity_and_records_only_once() {
+        let root = temp_root("idempotent-ledger");
+        let path = root.join("events.csv");
+        let header = "event_id,value";
+        let policy = CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch;
+
+        let mut ledger = IdempotentCsvLedger::open(&path, header, policy, "event_id").unwrap();
+        assert!(
+            ledger
+                .append_if_new("event,one", &["event,one".to_owned(), "first".to_owned()])
+                .unwrap()
+        );
+        assert!(!ledger.append_if_new("event,one", &[]).unwrap());
+        drop(ledger);
+
+        let mut reopened = IdempotentCsvLedger::open(&path, header, policy, "event_id").unwrap();
+        assert!(reopened.contains("event,one"));
+        assert!(!reopened.append_if_new("event,one", &[]).unwrap());
+        assert!(
+            reopened
+                .append_if_new("event-two", &["event-two".to_owned(), "second".to_owned()])
+                .unwrap()
+        );
+
+        let contents = fs::read_to_string(&path).unwrap();
+        assert_eq!(contents.lines().count(), 3);
+        assert!(contents.contains("\"event,one\",first"));
         fs::remove_dir_all(root).ok();
     }
 

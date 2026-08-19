@@ -1,16 +1,11 @@
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-};
+use std::path::Path;
 
 use anyhow::ensure;
 
 use crate::crowd_entry::{
     monte_carlo_input::MonteCarloInputV1, trade_reservoir::TradeReservoirDiagnosticsV1,
 };
-use trading_infra::storage::managed_csv::{
-    CsvHeaderPolicy, append_csv_row, initialize_csv, load_unique_column,
-};
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, IdempotentCsvLedger};
 
 pub const MONTE_CARLO_INPUT_AUDIT_SCHEMA_VERSION: &str = "crowd_entry_monte_carlo_input.v1";
 pub const MONTE_CARLO_INPUT_AUDIT_CSV_HEADER: &str = "schema_version,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,observed_at_ms,trade_count,residual_count,buy_count,sell_count,buy_quantity,sell_quantity,history_span_ms,newest_trade_age_ms,visible_bid_depth_qty,visible_ask_depth_qty,aggressive_buy_qty_10s,aggressive_sell_qty_10s,aggressive_buy_qty_60s,aggressive_sell_qty_60s,oi_available,input_fingerprint,diagnostics_json";
@@ -113,34 +108,23 @@ impl MonteCarloInputAuditCsvRow {
 
 #[derive(Debug)]
 pub struct MonteCarloInputAuditRecorder {
-    path: PathBuf,
-    delivered: HashSet<String>,
+    ledger: IdempotentCsvLedger,
 }
 
 impl MonteCarloInputAuditRecorder {
     pub fn open(path: impl AsRef<Path>) -> anyhow::Result<Self> {
-        let path = path.as_ref().to_path_buf();
-        initialize_csv(
-            &path,
-            MONTE_CARLO_INPUT_AUDIT_CSV_HEADER,
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        let delivered = load_unique_column(&path, "contract_id")?;
-        Ok(Self { path, delivered })
+        Ok(Self {
+            ledger: IdempotentCsvLedger::open(
+                path,
+                MONTE_CARLO_INPUT_AUDIT_CSV_HEADER,
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+                "contract_id",
+            )?,
+        })
     }
 
     pub fn append(&mut self, row: &MonteCarloInputAuditCsvRow) -> anyhow::Result<bool> {
-        if self.delivered.contains(&row.contract_id) {
-            return Ok(false);
-        }
-        append_csv_row(
-            &self.path,
-            MONTE_CARLO_INPUT_AUDIT_CSV_HEADER,
-            &row.fields,
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        self.delivered.insert(row.contract_id.clone());
-        Ok(true)
+        self.ledger.append_if_new(&row.contract_id, &row.fields)
     }
 }
 

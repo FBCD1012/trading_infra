@@ -1,7 +1,4 @@
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashSet, path::Path};
 
 use anyhow::ensure;
 
@@ -12,7 +9,7 @@ use crate::crowd_entry::{
     features::FEATURE_VERSION,
 };
 use trading_infra::storage::managed_csv::{
-    CsvHeaderPolicy, append_csv_row, initialize_csv, load_unique_column,
+    CsvHeaderPolicy, IdempotentCsvLedger, load_unique_column,
 };
 
 pub const CONTRACT_FORECAST_SCHEMA_VERSION: &str = "crowd_entry_contract_forecast.v3";
@@ -118,24 +115,22 @@ fn sources(candidate: &crate::crowd_entry::contract::ContractCandidate) -> Strin
 
 #[derive(Debug)]
 pub struct ContractForecastRecorder {
-    path: PathBuf,
-    delivered: HashSet<String>,
+    ledger: IdempotentCsvLedger,
     delivered_windows: HashSet<String>,
 }
 
 impl ContractForecastRecorder {
     pub fn open(path: impl AsRef<Path>) -> anyhow::Result<Self> {
-        let path = path.as_ref().to_path_buf();
-        initialize_csv(
+        let path = path.as_ref();
+        let ledger = IdempotentCsvLedger::open(
             &path,
             CONTRACT_FORECAST_CSV_HEADER,
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+            "forecast_id",
         )?;
-        let delivered = load_unique_column(&path, "forecast_id")?;
         let delivered_windows = load_unique_column(&path, "window_start_ms")?;
         Ok(Self {
-            path,
-            delivered,
+            ledger,
             delivered_windows,
         })
     }
@@ -146,16 +141,9 @@ impl ContractForecastRecorder {
             "unsupported contract forecast schema {}",
             row.schema_version
         );
-        if self.delivered.contains(&row.forecast_id) {
+        if !self.ledger.append_if_new(&row.forecast_id, &row.fields())? {
             return Ok(false);
         }
-        append_csv_row(
-            &self.path,
-            CONTRACT_FORECAST_CSV_HEADER,
-            &row.fields(),
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        self.delivered.insert(row.forecast_id.clone());
         self.delivered_windows
             .insert(row.window_start_ms.to_string());
         Ok(true)
@@ -169,20 +157,19 @@ impl ContractForecastRecorder {
 
 #[derive(Debug)]
 pub struct ContractAdviceRecorder {
-    path: PathBuf,
-    delivered: HashSet<String>,
+    ledger: IdempotentCsvLedger,
 }
 
 impl ContractAdviceRecorder {
     pub fn open(path: impl AsRef<Path>) -> anyhow::Result<Self> {
-        let path = path.as_ref().to_path_buf();
-        initialize_csv(
-            &path,
-            ADVICE_CSV_HEADER,
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        let delivered = load_unique_column(&path, "forecast_id")?;
-        Ok(Self { path, delivered })
+        Ok(Self {
+            ledger: IdempotentCsvLedger::open(
+                path,
+                ADVICE_CSV_HEADER,
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+                "forecast_id",
+            )?,
+        })
     }
 
     pub fn append(&mut self, advice: &StructuralAdviceV1) -> anyhow::Result<bool> {
@@ -191,17 +178,8 @@ impl ContractAdviceRecorder {
             "unsupported contract advice version {}",
             advice.advice_version
         );
-        if self.delivered.contains(&advice.forecast_id) {
-            return Ok(false);
-        }
-        append_csv_row(
-            &self.path,
-            ADVICE_CSV_HEADER,
-            &advice_fields(advice),
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        self.delivered.insert(advice.forecast_id.clone());
-        Ok(true)
+        self.ledger
+            .append_if_new(&advice.forecast_id, &advice_fields(advice))
     }
 }
 

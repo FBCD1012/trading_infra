@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use trading_infra::storage::atomic_json;
 
 use crate::crowd_entry::monte_carlo::MONTE_CARLO_VERSION;
-use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row, initialize_csv};
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, IdempotentCsvLedger};
 
 pub const FAILURE_ANALYSIS_VERSION: &str = "crowd_entry_failure_analysis.v1";
 const ANALYSIS_SAMPLE_HEADER: &str = "schema_version,settlement_id,signal_ts_ms,target_ts_ms,timely,simulation_version,raw_p_up,final_p_up,event_up,features_json";
@@ -102,10 +102,9 @@ pub struct FailurePatternReportV1 {
 
 #[derive(Debug)]
 pub struct ProbabilityAnalysisStoreV1 {
-    samples_path: PathBuf,
+    samples_ledger: IdempotentCsvLedger,
     report_path: PathBuf,
     samples: Vec<ProbabilityAnalysisSampleV1>,
-    settlement_ids: HashSet<String>,
     report: FailurePatternReportV1,
 }
 
@@ -116,39 +115,31 @@ impl ProbabilityAnalysisStoreV1 {
     ) -> anyhow::Result<Self> {
         let samples_path = samples_path.as_ref().to_path_buf();
         let report_path = report_path.as_ref().to_path_buf();
-        initialize_csv(
+        let samples_ledger = IdempotentCsvLedger::open(
             &samples_path,
             ANALYSIS_SAMPLE_HEADER,
             CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+            "settlement_id",
         )?;
         let samples = load_samples(&samples_path)?;
-        let settlement_ids = samples
-            .iter()
-            .map(|sample| sample.settlement_id.clone())
-            .collect();
         let report = analyze_failure_patterns(&samples);
         persist_report(&report_path, &report)?;
         Ok(Self {
-            samples_path,
+            samples_ledger,
             report_path,
             samples,
-            settlement_ids,
             report,
         })
     }
 
     pub fn append(&mut self, sample: ProbabilityAnalysisSampleV1) -> anyhow::Result<bool> {
-        if self.settlement_ids.contains(&sample.settlement_id) {
+        let fields = sample_fields(&sample)?;
+        if !self
+            .samples_ledger
+            .append_if_new(&sample.settlement_id, &fields)?
+        {
             return Ok(false);
         }
-        let fields = sample_fields(&sample)?;
-        append_csv_row(
-            &self.samples_path,
-            ANALYSIS_SAMPLE_HEADER,
-            &fields,
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        self.settlement_ids.insert(sample.settlement_id.clone());
         self.samples.push(sample);
         self.samples.sort_by_key(|sample| sample.target_ts_ms);
         self.report = analyze_failure_patterns(&self.samples);

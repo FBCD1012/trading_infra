@@ -1,16 +1,11 @@
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-};
+use std::path::Path;
 
 use anyhow::ensure;
 
 use crate::crowd_entry::monte_carlo::{
     MONTE_CARLO_VERSION, MonteCarloEstimateV1, MonteCarloReadiness,
 };
-use trading_infra::storage::managed_csv::{
-    CsvHeaderPolicy, append_csv_row, initialize_csv, load_unique_column,
-};
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, IdempotentCsvLedger};
 
 pub const MONTE_CARLO_PROBABILITY_SCHEMA_VERSION: &str = "crowd_entry_monte_carlo_probability.v1";
 pub const MONTE_CARLO_PROBABILITY_CSV_HEADER: &str = "schema_version,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,simulation_version,seed,path_count,valid_path_count,readiness,blockers,window_open_price,signal_price,p_crowd_long,p_crowd_short,p_inactive,p_up,p_down,p_up_ci_low,p_up_ci_high,p_follow_given_long,p_fade_given_long,p_follow_given_short,p_fade_given_short,parameter_snapshot_json";
@@ -83,34 +78,23 @@ impl MonteCarloProbabilityCsvRow {
 
 #[derive(Debug)]
 pub struct MonteCarloProbabilityRecorder {
-    path: PathBuf,
-    delivered: HashSet<String>,
+    ledger: IdempotentCsvLedger,
 }
 
 impl MonteCarloProbabilityRecorder {
     pub fn open(path: impl AsRef<Path>) -> anyhow::Result<Self> {
-        let path = path.as_ref().to_path_buf();
-        initialize_csv(
-            &path,
-            MONTE_CARLO_PROBABILITY_CSV_HEADER,
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        let delivered = load_unique_column(&path, "contract_id")?;
-        Ok(Self { path, delivered })
+        Ok(Self {
+            ledger: IdempotentCsvLedger::open(
+                path,
+                MONTE_CARLO_PROBABILITY_CSV_HEADER,
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+                "contract_id",
+            )?,
+        })
     }
 
     pub fn append(&mut self, row: &MonteCarloProbabilityCsvRow) -> anyhow::Result<bool> {
-        if self.delivered.contains(&row.contract_id) {
-            return Ok(false);
-        }
-        append_csv_row(
-            &self.path,
-            MONTE_CARLO_PROBABILITY_CSV_HEADER,
-            &row.fields,
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        self.delivered.insert(row.contract_id.clone());
-        Ok(true)
+        self.ledger.append_if_new(&row.contract_id, &row.fields)
     }
 }
 

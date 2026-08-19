@@ -1,10 +1,8 @@
 use super::*;
 
 struct CrowdEntryMonteCarloSettlementAdapter {
-    settlements_csv: PathBuf,
-    delivered: HashSet<String>,
-    crowd_path_settlements_csv: PathBuf,
-    crowd_path_delivered: HashSet<String>,
+    settlements: IdempotentCsvLedger,
+    crowd_path_settlements: IdempotentCsvLedger,
 }
 
 struct CrowdEntryJointPathSettlementAdapter {
@@ -130,25 +128,19 @@ impl CrowdEntryMonteCarloSettlementAdapter {
         settlements_csv: impl AsRef<Path>,
         crowd_path_settlements_csv: impl AsRef<Path>,
     ) -> anyhow::Result<Self> {
-        let settlements_csv = settlements_csv.as_ref().to_path_buf();
-        let crowd_path_settlements_csv = crowd_path_settlements_csv.as_ref().to_path_buf();
-        initialize_csv(
-            &settlements_csv,
-            MONTE_CARLO_SETTLEMENT_CSV_HEADER,
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        let delivered = load_settlement_ids(&settlements_csv)?;
-        initialize_csv(
-            &crowd_path_settlements_csv,
-            CROWD_PATH_SETTLEMENT_CSV_HEADER,
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        let crowd_path_delivered = load_settlement_ids(&crowd_path_settlements_csv)?;
         Ok(Self {
-            settlements_csv,
-            delivered,
-            crowd_path_settlements_csv,
-            crowd_path_delivered,
+            settlements: IdempotentCsvLedger::open(
+                settlements_csv,
+                MONTE_CARLO_SETTLEMENT_CSV_HEADER,
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+                "settlement_id",
+            )?,
+            crowd_path_settlements: IdempotentCsvLedger::open(
+                crowd_path_settlements_csv,
+                CROWD_PATH_SETTLEMENT_CSV_HEADER,
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+                "settlement_id",
+            )?,
         })
     }
 }
@@ -189,29 +181,18 @@ impl SettlementAdapter for CrowdEntryMonteCarloSettlementAdapter {
         let row: CrowdEntryMonteCarloSettlementResult =
             serde_json::from_value(result.result_json.clone())
                 .context("invalid Crowd Entry Monte Carlo settlement result")?;
-        let already_present = self.delivered.contains(&row.settlement_id);
-        if !already_present {
-            append_csv_row(
-                &self.settlements_csv,
-                MONTE_CARLO_SETTLEMENT_CSV_HEADER,
-                &monte_carlo_settlement_fields(&row),
-                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-            )?;
-            self.delivered.insert(row.settlement_id.clone());
-        }
+        let already_present = !self
+            .settlements
+            .append_if_new(&row.settlement_id, &monte_carlo_settlement_fields(&row))?;
         let path_expected =
             row.monte_carlo.crowd_path.is_some() && row.crowd_path_observation.is_some();
-        let path_already_present =
-            !path_expected || self.crowd_path_delivered.contains(&row.settlement_id);
-        if path_expected && !path_already_present {
-            append_csv_row(
-                &self.crowd_path_settlements_csv,
-                CROWD_PATH_SETTLEMENT_CSV_HEADER,
-                &crowd_path_settlement_fields(&row)?,
-                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-            )?;
-            self.crowd_path_delivered.insert(row.settlement_id.clone());
-        }
+        let path_already_present = if path_expected {
+            !self
+                .crowd_path_settlements
+                .append_if_new(&row.settlement_id, &crowd_path_settlement_fields(&row)?)?
+        } else {
+            true
+        };
         Ok(DeliveryReceipt {
             already_present: already_present && path_already_present,
             notification: None,
