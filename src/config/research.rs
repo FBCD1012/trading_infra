@@ -433,75 +433,50 @@ impl TenMinuteCandidateThresholdConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct TenMinuteCandidateRejectionConfig {
-    #[serde(default = "default_ten_minute_candidate_rejection_enabled")]
     pub enabled: bool,
-    #[serde(default = "default_ten_minute_candidate_rejection_min_observed_windows")]
     pub min_observed_windows: usize,
-    #[serde(default = "default_ten_minute_candidate_rejection_max_edge_ci_upper_r")]
     pub max_edge_ci_upper_r: f64,
-    #[serde(default = "default_ten_minute_candidate_rejection_max_edge_vs_baseline_r")]
     pub max_edge_vs_baseline_r: f64,
-    #[serde(default = "default_ten_minute_candidate_rejection_max_positive_edge_window_ratio")]
     pub max_positive_edge_window_ratio: f64,
 }
 
 impl Default for TenMinuteCandidateRejectionConfig {
     fn default() -> Self {
         Self {
-            enabled: default_ten_minute_candidate_rejection_enabled(),
-            min_observed_windows: default_ten_minute_candidate_rejection_min_observed_windows(),
-            max_edge_ci_upper_r: default_ten_minute_candidate_rejection_max_edge_ci_upper_r(),
-            max_edge_vs_baseline_r: default_ten_minute_candidate_rejection_max_edge_vs_baseline_r(),
-            max_positive_edge_window_ratio:
-                default_ten_minute_candidate_rejection_max_positive_edge_window_ratio(),
+            enabled: true,
+            min_observed_windows: 30,
+            max_edge_ci_upper_r: 0.0,
+            max_edge_vs_baseline_r: 0.0,
+            max_positive_edge_window_ratio: 0.25,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct TenMinuteCandidateMiningConfig {
-    #[serde(default = "default_ten_minute_candidate_mining_enabled")]
     pub enabled: bool,
-    #[serde(default = "default_ten_minute_candidate_feature_version")]
     pub feature_version: String,
-    #[serde(default = "default_ten_minute_candidate_state_path")]
     pub state_path: String,
-    #[serde(default = "default_ten_minute_candidate_report_template")]
     pub report_template: String,
-    #[serde(default = "default_ten_minute_candidate_calibration_min_events")]
     pub calibration_min_events: usize,
-    #[serde(default = "default_ten_minute_candidate_calibration_min_span_hours")]
     pub calibration_min_span_hours: u64,
-    #[serde(default = "default_ten_minute_candidate_calibration_min_events_per_session")]
     pub calibration_min_events_per_session: usize,
-    #[serde(default = "default_ten_minute_candidate_fair_model_path")]
     pub fair_model_path: String,
-    #[serde(default = "default_ten_minute_candidate_model_validation_min_events")]
     pub model_validation_min_events: usize,
-    #[serde(default = "default_ten_minute_candidate_model_validation_max_ece")]
     pub model_validation_max_ece: f64,
-    #[serde(default = "default_ten_minute_candidate_model_validation_min_actionable_events")]
     pub model_validation_min_actionable_events: usize,
-    #[serde(default = "default_ten_minute_candidate_drift_window_count")]
     pub drift_window_count: usize,
-    #[serde(default = "default_ten_minute_candidate_drift_watch_psi")]
     pub drift_watch_psi: f64,
-    #[serde(default = "default_ten_minute_candidate_drift_block_psi")]
     pub drift_block_psi: f64,
-    #[serde(default = "default_ten_minute_candidate_max_interaction_order")]
     pub max_interaction_order: usize,
-    #[serde(default = "default_ten_minute_candidate_max_candidates_per_window")]
     pub max_candidates_per_window: usize,
-    #[serde(default = "default_ten_minute_candidate_min_samples_per_window")]
     pub min_samples_per_window: usize,
-    #[serde(default = "default_ten_minute_candidate_min_window_sample_coverage_ratio")]
     pub min_window_sample_coverage_ratio: f64,
-    #[serde(default = "default_ten_minute_candidate_max_active_candidates")]
     pub max_active_candidates: usize,
-    #[serde(default = "default_ten_minute_candidate_max_active_contexts_per_family")]
     pub max_active_contexts_per_family: usize,
-    #[serde(default = "default_ten_minute_candidate_max_fdr_q")]
     pub max_fdr_q: f64,
     #[serde(default)]
     pub auto_register_paper: bool,
@@ -518,31 +493,29 @@ pub struct TenMinuteCandidateMiningConfig {
 impl Default for TenMinuteCandidateMiningConfig {
     fn default() -> Self {
         Self {
-            enabled: default_ten_minute_candidate_mining_enabled(),
-            feature_version: default_ten_minute_candidate_feature_version(),
-            state_path: default_ten_minute_candidate_state_path(),
-            report_template: default_ten_minute_candidate_report_template(),
-            calibration_min_events: default_ten_minute_candidate_calibration_min_events(),
-            calibration_min_span_hours: default_ten_minute_candidate_calibration_min_span_hours(),
-            calibration_min_events_per_session:
-                default_ten_minute_candidate_calibration_min_events_per_session(),
-            fair_model_path: default_ten_minute_candidate_fair_model_path(),
-            model_validation_min_events: default_ten_minute_candidate_model_validation_min_events(),
-            model_validation_max_ece: default_ten_minute_candidate_model_validation_max_ece(),
-            model_validation_min_actionable_events:
-                default_ten_minute_candidate_model_validation_min_actionable_events(),
-            drift_window_count: default_ten_minute_candidate_drift_window_count(),
-            drift_watch_psi: default_ten_minute_candidate_drift_watch_psi(),
-            drift_block_psi: default_ten_minute_candidate_drift_block_psi(),
-            max_interaction_order: default_ten_minute_candidate_max_interaction_order(),
-            max_candidates_per_window: default_ten_minute_candidate_max_candidates_per_window(),
-            min_samples_per_window: default_ten_minute_candidate_min_samples_per_window(),
-            min_window_sample_coverage_ratio:
-                default_ten_minute_candidate_min_window_sample_coverage_ratio(),
-            max_active_candidates: default_ten_minute_candidate_max_active_candidates(),
-            max_active_contexts_per_family:
-                default_ten_minute_candidate_max_active_contexts_per_family(),
-            max_fdr_q: default_ten_minute_candidate_max_fdr_q(),
+            enabled: true,
+            feature_version: "ten-minute-context-v4-anchor".into(),
+            state_path: "logs/ten_minute_candidate_validation_v6.json".into(),
+            report_template:
+                "artifacts/research_runs/ten_minute_candidates/ten_minute_candidates_v6_{timestamp}.json"
+                    .into(),
+            calibration_min_events: 600,
+            calibration_min_span_hours: 120,
+            calibration_min_events_per_session: 120,
+            fair_model_path: "logs/ten_minute_fair_model_v3.json".into(),
+            model_validation_min_events: 144,
+            model_validation_max_ece: 0.04,
+            model_validation_min_actionable_events: 36,
+            drift_window_count: 3,
+            drift_watch_psi: 0.10,
+            drift_block_psi: 0.25,
+            max_interaction_order: 2,
+            max_candidates_per_window: 50_000,
+            min_samples_per_window: 3,
+            min_window_sample_coverage_ratio: 1.0,
+            max_active_candidates: 20,
+            max_active_contexts_per_family: 2,
+            max_fdr_q: 0.10,
             auto_register_paper: false,
             auto_register_live: false,
             nomination: TenMinuteCandidateThresholdConfig::nomination_defaults(),
@@ -616,44 +589,35 @@ pub struct FrozenMicrostructureCandidateConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct MicrostructureFreezeRejectionConfig {
-    #[serde(default = "default_microstructure_freeze_rejection_enabled")]
     pub enabled: bool,
-    #[serde(default = "default_microstructure_freeze_rejection_min_observed_windows")]
     pub min_observed_windows: usize,
-    #[serde(default = "default_microstructure_freeze_rejection_max_edge_ci_upper_r")]
     pub max_edge_ci_upper_r: f64,
-    #[serde(default = "default_microstructure_freeze_rejection_max_edge_vs_baseline_r")]
     pub max_edge_vs_baseline_r: f64,
-    #[serde(default = "default_microstructure_freeze_rejection_max_positive_edge_window_ratio")]
     pub max_positive_edge_window_ratio: f64,
 }
 
 impl Default for MicrostructureFreezeRejectionConfig {
     fn default() -> Self {
         Self {
-            enabled: default_microstructure_freeze_rejection_enabled(),
-            min_observed_windows: default_microstructure_freeze_rejection_min_observed_windows(),
-            max_edge_ci_upper_r: default_microstructure_freeze_rejection_max_edge_ci_upper_r(),
-            max_edge_vs_baseline_r: default_microstructure_freeze_rejection_max_edge_vs_baseline_r(
-            ),
-            max_positive_edge_window_ratio:
-                default_microstructure_freeze_rejection_max_positive_edge_window_ratio(),
+            enabled: true,
+            min_observed_windows: 30,
+            max_edge_ci_upper_r: 0.0,
+            max_edge_vs_baseline_r: 0.0,
+            max_positive_edge_window_ratio: 0.25,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct MicrostructureFreezeConfig {
     #[serde(default)]
     pub enabled: bool,
-    #[serde(default = "default_microstructure_freeze_state_path")]
     pub state_path: String,
-    #[serde(default = "default_microstructure_freeze_report_template")]
     pub report_template: String,
-    #[serde(default = "default_microstructure_freeze_max_active_candidates")]
     pub max_active_candidates: usize,
-    #[serde(default = "default_microstructure_freeze_max_active_contexts_per_family")]
     pub max_active_contexts_per_family: usize,
     #[serde(default)]
     pub auto_register_paper: bool,
@@ -673,11 +637,12 @@ impl Default for MicrostructureFreezeConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            state_path: default_microstructure_freeze_state_path(),
-            report_template: default_microstructure_freeze_report_template(),
-            max_active_candidates: default_microstructure_freeze_max_active_candidates(),
-            max_active_contexts_per_family:
-                default_microstructure_freeze_max_active_contexts_per_family(),
+            state_path: "logs/frozen_microstructure_validation_v3.json".into(),
+            report_template:
+                "artifacts/research_runs/frozen_validation/frozen_validation_v3_{timestamp}.json"
+                    .into(),
+            max_active_candidates: 20,
+            max_active_contexts_per_family: 2,
             auto_register_paper: false,
             auto_register_live: false,
             nomination: MicrostructureFreezeThresholdConfig::nomination_defaults(),
@@ -686,126 +651,6 @@ impl Default for MicrostructureFreezeConfig {
             candidates: Vec::new(),
         }
     }
-}
-
-fn default_ten_minute_candidate_mining_enabled() -> bool {
-    true
-}
-
-fn default_ten_minute_candidate_feature_version() -> String {
-    "ten-minute-context-v4-anchor".into()
-}
-
-fn default_ten_minute_candidate_state_path() -> String {
-    "logs/ten_minute_candidate_validation_v6.json".into()
-}
-
-fn default_ten_minute_candidate_report_template() -> String {
-    "artifacts/research_runs/ten_minute_candidates/ten_minute_candidates_v6_{timestamp}.json".into()
-}
-
-fn default_ten_minute_candidate_calibration_min_events() -> usize {
-    600
-}
-
-fn default_ten_minute_candidate_calibration_min_span_hours() -> u64 {
-    120
-}
-
-fn default_ten_minute_candidate_calibration_min_events_per_session() -> usize {
-    120
-}
-
-fn default_ten_minute_candidate_fair_model_path() -> String {
-    "logs/ten_minute_fair_model_v3.json".into()
-}
-
-fn default_ten_minute_candidate_model_validation_min_events() -> usize {
-    144
-}
-
-fn default_ten_minute_candidate_model_validation_max_ece() -> f64 {
-    0.04
-}
-
-fn default_ten_minute_candidate_model_validation_min_actionable_events() -> usize {
-    36
-}
-
-fn default_ten_minute_candidate_drift_window_count() -> usize {
-    3
-}
-
-fn default_ten_minute_candidate_drift_watch_psi() -> f64 {
-    0.10
-}
-
-fn default_ten_minute_candidate_drift_block_psi() -> f64 {
-    0.25
-}
-
-fn default_ten_minute_candidate_max_interaction_order() -> usize {
-    2
-}
-
-fn default_ten_minute_candidate_max_candidates_per_window() -> usize {
-    50_000
-}
-
-fn default_ten_minute_candidate_min_samples_per_window() -> usize {
-    3
-}
-
-fn default_ten_minute_candidate_min_window_sample_coverage_ratio() -> f64 {
-    1.0
-}
-
-fn default_ten_minute_candidate_max_active_candidates() -> usize {
-    20
-}
-
-fn default_ten_minute_candidate_max_active_contexts_per_family() -> usize {
-    2
-}
-
-fn default_ten_minute_candidate_max_fdr_q() -> f64 {
-    0.10
-}
-
-fn default_ten_minute_candidate_rejection_enabled() -> bool {
-    true
-}
-
-fn default_ten_minute_candidate_rejection_min_observed_windows() -> usize {
-    30
-}
-
-fn default_ten_minute_candidate_rejection_max_edge_ci_upper_r() -> f64 {
-    0.0
-}
-
-fn default_ten_minute_candidate_rejection_max_edge_vs_baseline_r() -> f64 {
-    0.0
-}
-
-fn default_ten_minute_candidate_rejection_max_positive_edge_window_ratio() -> f64 {
-    0.25
-}
-
-fn default_microstructure_freeze_state_path() -> String {
-    "logs/frozen_microstructure_validation_v3.json".into()
-}
-
-fn default_microstructure_freeze_report_template() -> String {
-    "artifacts/research_runs/frozen_validation/frozen_validation_v3_{timestamp}.json".into()
-}
-
-fn default_microstructure_freeze_max_active_candidates() -> usize {
-    20
-}
-
-fn default_microstructure_freeze_max_active_contexts_per_family() -> usize {
-    2
 }
 
 fn default_frozen_candidate_version() -> u32 {
@@ -822,24 +667,4 @@ fn default_frozen_candidate_feature_version() -> String {
 
 fn default_frozen_candidate_cluster_gap_sec() -> u64 {
     15
-}
-
-fn default_microstructure_freeze_rejection_enabled() -> bool {
-    true
-}
-
-fn default_microstructure_freeze_rejection_min_observed_windows() -> usize {
-    30
-}
-
-fn default_microstructure_freeze_rejection_max_edge_ci_upper_r() -> f64 {
-    0.0
-}
-
-fn default_microstructure_freeze_rejection_max_edge_vs_baseline_r() -> f64 {
-    0.0
-}
-
-fn default_microstructure_freeze_rejection_max_positive_edge_window_ratio() -> f64 {
-    0.25
 }

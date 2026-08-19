@@ -1,7 +1,8 @@
 use super::{
-    AlphaRuleStage, Config, MicrostructureSampleConfig, PolyTwoLegResearchConfig,
-    PolymarketAssetConfig, PolymarketSignalDirection, SettlementLane, SettlementLaneMode,
-    TenMinuteM0ProbabilityConfig, TenMinutePricingResearchConfig,
+    AlphaRuleStage, Config, MicrostructureFreezeConfig, MicrostructureSampleConfig,
+    PolyTwoLegResearchConfig, PolymarketAssetConfig, PolymarketSignalDirection, SettlementLane,
+    SettlementLaneMode, TenMinuteCandidateMiningConfig, TenMinuteM0ProbabilityConfig,
+    TenMinutePricingResearchConfig,
 };
 
 #[test]
@@ -350,6 +351,24 @@ fn research_runtime_fields_remain_yaml_overridable() {
     assert_eq!(two_leg.quote_max_age_ms, 4_321);
     assert_eq!(two_leg.max_spread, 0.07);
     assert_eq!(two_leg.phase_capture_delay_ms, 5_000);
+
+    let mining: TenMinuteCandidateMiningConfig = serde_yaml::from_str(
+        "calibration_min_events: 777\nmax_fdr_q: 0.03\nmax_active_candidates: 9\n",
+    )
+    .expect("candidate-mining overrides should deserialize");
+    assert_eq!(mining.calibration_min_events, 777);
+    assert_eq!(mining.max_fdr_q, 0.03);
+    assert_eq!(mining.max_active_candidates, 9);
+    assert_eq!(mining.calibration_min_span_hours, 120);
+
+    let freeze: MicrostructureFreezeConfig = serde_yaml::from_str(
+        "enabled: true\nmax_active_candidates: 8\nstate_path: custom/freeze.json\n",
+    )
+    .expect("microstructure-freeze overrides should deserialize");
+    assert!(freeze.enabled);
+    assert_eq!(freeze.max_active_candidates, 8);
+    assert_eq!(freeze.state_path, "custom/freeze.json");
+    assert_eq!(freeze.max_active_contexts_per_family, 2);
 }
 
 #[test]

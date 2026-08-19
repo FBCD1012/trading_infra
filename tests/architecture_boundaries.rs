@@ -353,6 +353,8 @@ fn research_runtime_configs_do_not_duplicate_named_serde_defaults() {
         "#[serde(default = \"default_poly_markov_",
         "#[serde(default = \"default_cross_market_fusion_",
         "#[serde(default = \"default_true",
+        "#[serde(default = \"default_ten_minute_candidate_",
+        "#[serde(default = \"default_microstructure_freeze_",
     ] {
         assert!(
             !source.contains(duplicated_hook),
