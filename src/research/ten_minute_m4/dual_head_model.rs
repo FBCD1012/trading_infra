@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use crate::research::{oos_kernel::serialized_sha256_prefixed, ten_minute_m2::M2Phase};
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use trading_core::probability_math::stable_sigmoid as sigmoid;
 
 use super::{M4DualHeadDatasetRow, M4FitConfig};
 
@@ -420,13 +421,4 @@ fn model_hash(model: &M4DualHeadProbabilityModel) -> anyhow::Result<String> {
     let mut unsigned = model.clone();
     unsigned.artifact_sha256.clear();
     serialized_sha256_prefixed(&unsigned)
-}
-
-fn sigmoid(value: f64) -> f64 {
-    if value >= 0.0 {
-        1.0 / (1.0 + (-value).exp())
-    } else {
-        let exp = value.exp();
-        exp / (1.0 + exp)
-    }
 }

@@ -4,6 +4,7 @@ use anyhow::{Context, ensure};
 use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use trading_core::bootstrap::contiguous_block_mean_ci_lcg_interpolated;
+use trading_core::probability_math::sigmoid_clamped_35 as sigmoid;
 
 use super::model::feature_values;
 use super::{
@@ -711,14 +712,4 @@ fn dot(left: &[f64], right: &[f64]) -> f64 {
         .zip(right)
         .map(|(left, right)| left * right)
         .sum()
-}
-
-fn sigmoid(value: f64) -> f64 {
-    let value = value.clamp(-35.0, 35.0);
-    if value >= 0.0 {
-        1.0 / (1.0 + (-value).exp())
-    } else {
-        let exp = value.exp();
-        exp / (1.0 + exp)
-    }
 }

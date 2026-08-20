@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use trading_core::probability_math::stable_sigmoid as sigmoid;
 
 use super::{M4_FEATURE_NAMES, M4DatasetRow};
 use crate::research::oos_kernel::sha256_prefixed;
@@ -386,13 +387,4 @@ fn model_hash(model: &M4ProbabilityModel) -> anyhow::Result<String> {
 
 fn dot(left: &[f64; PARAMETER_COUNT], right: &[f64; PARAMETER_COUNT]) -> f64 {
     left.iter().zip(right).map(|(a, b)| a * b).sum()
-}
-
-fn sigmoid(value: f64) -> f64 {
-    if value >= 0.0 {
-        1.0 / (1.0 + (-value).exp())
-    } else {
-        let exponential = value.exp();
-        exponential / (1.0 + exponential)
-    }
 }

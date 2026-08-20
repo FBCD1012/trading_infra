@@ -8,6 +8,7 @@ use crate::research::{
 };
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use trading_core::probability_math::stable_sigmoid as sigmoid;
 
 use super::{M4DatasetRow, M4ScoredRow};
 
@@ -284,13 +285,4 @@ fn v3_hash(artifact: &M3V3BaselineArtifact) -> anyhow::Result<String> {
     let mut unsigned = artifact.clone();
     unsigned.artifact_sha256.clear();
     serialized_sha256_prefixed(&unsigned)
-}
-
-fn sigmoid(value: f64) -> f64 {
-    if value >= 0.0 {
-        1.0 / (1.0 + (-value).exp())
-    } else {
-        let exponential = value.exp();
-        exponential / (1.0 + exponential)
-    }
 }

@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
+use crate::probability_math::stable_sigmoid;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BinaryForecastObservation {
     pub event_id: String,
@@ -290,7 +292,7 @@ fn calibration_line(
             let linear = policy
                 .calibration_sigmoid_input_clip
                 .map_or(linear, |clip| linear.clamp(-clip, clip));
-            let probability = sigmoid(linear);
+            let probability = stable_sigmoid(linear);
             let residual = probability - f64::from(row.actual_up);
             let curvature = (probability * (1.0 - probability)).max(1e-9);
             gradient[0] += row.weight * residual;
@@ -319,13 +321,4 @@ fn calibration_line(
         "probability calibration fit is non-finite"
     );
     Ok((intercept, slope))
-}
-
-fn sigmoid(value: f64) -> f64 {
-    if value >= 0.0 {
-        1.0 / (1.0 + (-value).exp())
-    } else {
-        let exponential = value.exp();
-        exponential / (1.0 + exponential)
-    }
 }

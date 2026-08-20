@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, ensure};
 use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
+use trading_core::probability_math::stable_sigmoid as sigmoid;
 
 use crate::research::oos_kernel::sha256_hex;
 
@@ -946,15 +947,6 @@ fn linear_value(head: &LinearPathHead, features: &[f64]) -> f64 {
         .fold(head.intercept, |total, (coefficient, feature)| {
             total + coefficient * feature
         })
-}
-
-fn sigmoid(value: f64) -> f64 {
-    if value >= 0.0 {
-        1.0 / (1.0 + (-value).exp())
-    } else {
-        let exp = value.exp();
-        exp / (1.0 + exp)
-    }
 }
 
 fn softmax(logits: [f64; 3]) -> [f64; 3] {

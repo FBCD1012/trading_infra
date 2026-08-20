@@ -2,6 +2,7 @@ use std::{collections::HashSet, path::Path};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use trading_core::probability_math::stable_sigmoid as sigmoid;
 use trading_infra::storage::atomic_json;
 
 use crate::crowd_entry::monte_carlo::MONTE_CARLO_VERSION;
@@ -284,15 +285,6 @@ fn log_loss(probability: f64, event_up: bool) -> f64 {
 fn logit(probability: f64) -> f64 {
     let probability = probability.clamp(LOGIT_EPSILON, 1.0 - LOGIT_EPSILON);
     (probability / (1.0 - probability)).ln()
-}
-
-fn sigmoid(value: f64) -> f64 {
-    if value >= 0.0 {
-        1.0 / (1.0 + (-value).exp())
-    } else {
-        let exponential = value.exp();
-        exponential / (1.0 + exponential)
-    }
 }
 
 fn valid_probability(value: f64) -> bool {

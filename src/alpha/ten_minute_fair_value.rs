@@ -1,5 +1,6 @@
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use trading_core::probability_math::sigmoid_clamped_35;
 
 use crate::features::ten_minute_model::{
     TenMinuteModelFeature, TenMinuteModelInput, TenMinuteModelValue,
@@ -178,13 +179,7 @@ fn dot(left: &[f64], right: &[f64]) -> anyhow::Result<f64> {
 }
 
 pub fn sigmoid(value: f64) -> f64 {
-    let value = value.clamp(-35.0, 35.0);
-    if value >= 0.0 {
-        1.0 / (1.0 + (-value).exp())
-    } else {
-        let exp = value.exp();
-        exp / (1.0 + exp)
-    }
+    sigmoid_clamped_35(value)
 }
 
 fn validate_frozen_fair_model(model: &FrozenTenMinuteFairModel) -> anyhow::Result<()> {

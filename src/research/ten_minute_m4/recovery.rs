@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
+use trading_core::probability_math::stable_sigmoid as sigmoid;
 
 use crate::research::ten_minute_m2::{
     FrozenM2ProbabilityModel, M2Candidate, M2Phase, validate_m2_model,
@@ -420,15 +421,6 @@ fn normalized_contribution(
         model.coefficients[feature_index + 1] * (value - model.feature_means[feature_index])
             / model.feature_scales[feature_index],
     )
-}
-
-fn sigmoid(value: f64) -> f64 {
-    if value >= 0.0 {
-        1.0 / (1.0 + (-value).exp())
-    } else {
-        let exp = value.exp();
-        exp / (1.0 + exp)
-    }
 }
 
 fn validate_input(input: &M4RecoveryInputRow) -> anyhow::Result<()> {

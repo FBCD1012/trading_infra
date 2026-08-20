@@ -1,5 +1,6 @@
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
+use trading_core::probability_math::stable_sigmoid as sigmoid;
 
 use crate::crowd_entry::joint_path_model::JointPathCalibrationMethodV1;
 
@@ -501,13 +502,4 @@ fn valid_probability(value: f64) -> bool {
 fn logit(probability: f64) -> f64 {
     let probability = probability.clamp(LOGIT_EPSILON, 1.0 - LOGIT_EPSILON);
     (probability / (1.0 - probability)).ln()
-}
-
-fn sigmoid(value: f64) -> f64 {
-    if value >= 0.0 {
-        1.0 / (1.0 + (-value).exp())
-    } else {
-        let exponential = value.exp();
-        exponential / (1.0 + exponential)
-    }
 }

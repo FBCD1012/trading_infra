@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use trading_core::probability_math::stable_sigmoid as sigmoid;
 
 use super::PathRiskPhase;
 
@@ -378,15 +379,6 @@ fn predict_touch_curve(
         barriers_bps: model.barriers_bps.clone(),
         probabilities,
     })
-}
-
-fn sigmoid(value: f64) -> f64 {
-    if value >= 0.0 {
-        1.0 / (1.0 + (-value).exp())
-    } else {
-        let exp = value.exp();
-        exp / (1.0 + exp)
-    }
 }
 
 fn softmax(logits: [f64; 3]) -> anyhow::Result<[f64; 3]> {

@@ -11,6 +11,7 @@ use crate::research::oos_kernel::sha256_prefixed;
 use anyhow::{Context, ensure};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use trading_core::probability_math::sigmoid_clamped_35 as sigmoid;
 
 mod fit;
 mod fit_math;
@@ -420,14 +421,4 @@ pub struct M3V3FutureUpdateResult {
     pub added_events: usize,
     pub state: M3V3FutureState,
     pub report: M3V3FutureReport,
-}
-
-fn sigmoid(value: f64) -> f64 {
-    let value = value.clamp(-35.0, 35.0);
-    if value >= 0.0 {
-        1.0 / (1.0 + (-value).exp())
-    } else {
-        let exp = value.exp();
-        exp / (1.0 + exp)
-    }
 }

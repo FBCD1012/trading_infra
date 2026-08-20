@@ -1,5 +1,6 @@
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
+use trading_core::probability_math::sigmoid_clamped_35 as sigmoid;
 
 use super::{M2DatasetRow, M2Phase};
 use crate::research::oos_kernel::sha256_hex;
@@ -297,14 +298,4 @@ fn stable_model_version(
         .take(24)
         .collect::<String>();
     format!("{}-{short}", candidate.name())
-}
-
-fn sigmoid(value: f64) -> f64 {
-    let value = value.clamp(-35.0, 35.0);
-    if value >= 0.0 {
-        1.0 / (1.0 + (-value).exp())
-    } else {
-        let exp = value.exp();
-        exp / (1.0 + exp)
-    }
 }
