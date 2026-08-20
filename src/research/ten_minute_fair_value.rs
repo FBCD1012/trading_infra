@@ -4,6 +4,7 @@ use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 use trading_core::bootstrap::iid_mean_ci_xorshift as bootstrap_event_mean_ci;
 use trading_core::probability_metrics::binary_log_loss;
+use trading_core::stable_hash::fnv1a64_hex;
 
 use crate::{
     alpha::{
@@ -917,12 +918,7 @@ fn dot(left: &[f64], right: &[f64]) -> f64 {
 }
 
 fn stable_hash(value: &str) -> String {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in value.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{hash:016x}")
+    fnv1a64_hex(value.as_bytes())
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use anyhow::ensure;
+use trading_core::stable_hash::fnv1a64_hex;
 
 use crate::crowd_entry::{
     monte_carlo_input::MonteCarloInputV1, trade_reservoir::TradeReservoirDiagnosticsV1,
@@ -58,7 +59,7 @@ impl MonteCarloInputAuditCsvRow {
             "input audit residual count does not match reservoir diagnostics"
         );
 
-        let input_fingerprint = stable_fingerprint(&serde_json::to_vec(input)?);
+        let input_fingerprint = fnv1a64_hex(&serde_json::to_vec(input)?);
         let fields = vec![
             MONTE_CARLO_INPUT_AUDIT_SCHEMA_VERSION.to_owned(),
             contract_id.to_owned(),
@@ -126,15 +127,6 @@ impl MonteCarloInputAuditRecorder {
     pub fn append(&mut self, row: &MonteCarloInputAuditCsvRow) -> anyhow::Result<bool> {
         self.ledger.append_if_new(&row.contract_id, &row.fields)
     }
-}
-
-fn stable_fingerprint(value: &[u8]) -> String {
-    let mut hash = 0xcbf29ce484222325_u64;
-    for byte in value {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("{hash:016x}")
 }
 
 #[cfg(test)]

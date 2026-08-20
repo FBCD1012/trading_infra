@@ -1,4 +1,5 @@
 use anyhow::ensure;
+use trading_core::stable_hash::{StableFnv1a64, fnv1a64};
 
 use crate::config::{CrowdEntryForecastConfig, CrowdEntryJointPathMode};
 use crate::crowd_entry::{
@@ -645,18 +646,13 @@ pub fn joint_path_runtime_seed(
     candidate_id: &str,
     evaluation_ts_ms: i64,
 ) -> u64 {
-    let mut hash = 0xcbf29ce484222325_u64;
+    let mut hash = StableFnv1a64::new();
     for part in [protocol, artifact_id, candidate_id] {
-        for byte in part.as_bytes().iter().chain(std::iter::once(&0xff)) {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
+        hash.update(part.as_bytes());
+        hash.update(&[0xff]);
     }
-    for byte in evaluation_ts_ms.to_le_bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash.max(1)
+    hash.update(&evaluation_ts_ms.to_le_bytes());
+    hash.finish().max(1)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1029,12 +1025,7 @@ fn required(value: Option<f64>, field: &str) -> anyhow::Result<f64> {
 }
 
 fn stable_seed(value: &str) -> u64 {
-    let mut hash = 0xcbf29ce484222325u64;
-    for byte in value.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash.max(1)
+    fnv1a64(value.as_bytes()).max(1)
 }
 
 #[cfg(test)]

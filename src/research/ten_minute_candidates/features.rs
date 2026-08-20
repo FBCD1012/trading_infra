@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
+use trading_core::stable_hash::fnv1a64_hex;
 
 use crate::research::ten_minute_pricing::PricingMarkoutRecord;
 
@@ -689,12 +690,7 @@ fn bin_hash(
 }
 
 pub(crate) fn stable_hash(value: &str) -> String {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in value.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{hash:016x}")
+    fnv1a64_hex(value.as_bytes())
 }
 
 #[cfg(test)]

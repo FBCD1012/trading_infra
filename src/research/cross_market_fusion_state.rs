@@ -8,6 +8,7 @@ use std::{
 use anyhow::{Context, ensure};
 use chrono::{TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
+use trading_core::stable_hash::fnv1a64_hex;
 use trading_infra::process_lock::ExpiringSentinelLock;
 
 use crate::{config::CrossMarketFusionGovernanceConfig, features::poly_two_leg_time::SamplePhase};
@@ -596,10 +597,5 @@ fn report(state: &CrossMarketFusionState) -> FusionGovernanceReport {
 }
 
 fn stable_hash(value: &str) -> String {
-    let mut hash = 0xcbf29ce484222325_u64;
-    for byte in value.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("{hash:016x}")
+    fnv1a64_hex(value.as_bytes())
 }

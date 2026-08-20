@@ -1,5 +1,6 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+use trading_core::stable_hash::StableFnv1a64;
 
 use crate::crowd_entry::monte_carlo_input::MonteCarloInputV1;
 use crate::crowd_entry::path_monte_carlo::{
@@ -697,12 +698,10 @@ fn sampled_step_quantity(rng: &mut DeterministicRng, expected: f64, marks: &[f64
 }
 
 fn stable_seed(contract_id: &str) -> u64 {
-    let mut hash = 0xcbf29ce484222325_u64;
-    for byte in contract_id.bytes().chain(MONTE_CARLO_VERSION.bytes()) {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
+    let mut hash = StableFnv1a64::new();
+    hash.update(contract_id.as_bytes());
+    hash.update(MONTE_CARLO_VERSION.as_bytes());
+    hash.finish()
 }
 
 struct DeterministicRng {

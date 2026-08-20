@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::ensure;
+use trading_core::stable_hash::fnv1a64_hex;
 
 use crate::{
     alpha::cross_market_fusion::{
@@ -144,16 +145,7 @@ pub fn train_cross_market_fusion_model(
         .map(|event| format!("{}:{:?}", event.event_id, event.phase))
         .collect::<BTreeSet<_>>();
     let content = serde_json::to_vec(&(&model, training_ids))?;
-    model.model_version = format!("cross-market-fusion-v1-{}", stable_hash_bytes(&content));
+    model.model_version = format!("cross-market-fusion-v1-{}", fnv1a64_hex(&content));
     model.validate()?;
     Ok(model)
-}
-
-fn stable_hash_bytes(value: &[u8]) -> String {
-    let mut hash = 0xcbf29ce484222325_u64;
-    for byte in value {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("{hash:016x}")
 }

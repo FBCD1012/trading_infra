@@ -9,6 +9,7 @@ use anyhow::Context;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use trading_core::bootstrap::iid_mean_ci_xorshift_star;
+use trading_core::stable_hash::fnv1a64_hex;
 use trading_infra::process_lock::ExpiringSentinelLock;
 use trading_infra::storage::atomic_json;
 
@@ -98,12 +99,7 @@ impl CandidateSignature {
 }
 
 fn stable_hash(value: &str) -> String {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in value.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{hash:016x}")
+    fnv1a64_hex(value.as_bytes())
 }
 
 fn canonical_market_session(value: &str) -> anyhow::Result<String> {
