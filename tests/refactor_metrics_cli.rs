@@ -24,4 +24,20 @@ fn refactor_metrics_reports_reproducible_current_and_recovery_counts() {
     assert!(report["baseline"]["production_lines"].as_u64().unwrap() > 90_000);
     assert!(report["change"]["production_lines"].is_i64());
     assert!(report["current"]["oversized_files"].is_array());
+    for owner in [
+        "root",
+        "trading_core",
+        "trading_infra",
+        "trading_runtime",
+        "trading_research",
+    ] {
+        assert!(
+            report["current"]["owners"][owner].is_number(),
+            "missing current production-line count for {owner}"
+        );
+        assert!(
+            report["baseline"]["owners"][owner].is_number(),
+            "missing baseline production-line count for {owner}"
+        );
+    }
 }

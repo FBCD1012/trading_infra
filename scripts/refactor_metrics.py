@@ -21,6 +21,13 @@ import sys
 SCHEMA_VERSION = "refactor-source-metrics.v1"
 SOURCE_ROOTS = ("src", "crates")
 TEST_FILE_NAMES = {"test.rs", "tests.rs"}
+SOURCE_OWNERS = (
+    "root",
+    "trading_core",
+    "trading_infra",
+    "trading_runtime",
+    "trading_research",
+)
 
 
 def git(root: Path, *args: str) -> bytes:
@@ -44,6 +51,18 @@ def is_rust_source(path: str) -> bool:
 def is_standalone_test(path: str) -> bool:
     candidate = PurePosixPath(path)
     return "tests" in candidate.parts or candidate.name in TEST_FILE_NAMES
+
+
+def source_owner(path: str) -> str:
+    if path.startswith("crates/trading-core/"):
+        return "trading_core"
+    if path.startswith("crates/trading-infra/"):
+        return "trading_infra"
+    if path.startswith("crates/trading-runtime/"):
+        return "trading_runtime"
+    if path.startswith("crates/trading-research/"):
+        return "trading_research"
+    return "root"
 
 
 def current_sources(root: Path) -> dict[str, str]:
@@ -143,12 +162,16 @@ def summarize(revision: str, sources: dict[str, str]) -> dict[str, object]:
         for path, lines in sorted(per_file.items(), key=lambda item: (-item[1], item[0]))
         if lines > 800
     ]
+    owners = {owner: 0 for owner in SOURCE_OWNERS}
+    for path, lines in per_file.items():
+        owners[source_owner(path)] += lines
     return {
         "revision": revision,
         "rust_files": len(sources),
         "raw_rust_lines": raw_lines,
         "standalone_test_lines": standalone_test_lines,
         "production_lines": sum(per_file.values()),
+        "owners": owners,
         "oversized_file_count": len(oversized),
         "oversized_files": oversized,
     }
