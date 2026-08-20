@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use trading_infra::storage::atomic_json;
 
 use super::{
     FrozenPathRiskModel, PATH_RISK_FEATURE_NAMES, PATH_RISK_MODEL_SCHEMA_VERSION,
@@ -826,8 +827,7 @@ fn write_new_structural_json<T: Serialize>(path: &Path, value: &T) -> anyhow::Re
         "PathRisk structural output already exists: {}",
         path.display()
     );
-    fs::write(path, serde_json::to_vec_pretty(value)?)?;
-    Ok(())
+    atomic_json::write_pretty_new(path, value)
 }
 
 fn content_identity(value: &impl Serialize) -> anyhow::Result<String> {

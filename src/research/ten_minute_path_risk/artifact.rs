@@ -1,6 +1,7 @@
-use std::{fs, path::Path};
+use std::path::Path;
 
 use anyhow::{Context, ensure};
+use trading_infra::storage::atomic_json;
 
 use super::{PathRiskTrainingOutput, validate_path_risk_model};
 
@@ -14,19 +15,12 @@ pub fn persist_path_risk_artifact_atomic(
         path.display()
     );
     validate_output(output)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-    let temp = path.with_extension(format!("tmp-{}", std::process::id()));
-    let bytes = serde_json::to_vec_pretty(output)?;
-    fs::write(&temp, bytes).with_context(|| format!("failed to write {}", temp.display()))?;
-    fs::rename(&temp, path).with_context(|| format!("failed to replace {}", path.display()))?;
-    Ok(())
+    atomic_json::write_pretty_new(path, output)
+        .with_context(|| format!("failed to create PathRisk artifact {}", path.display()))
 }
 
 pub fn load_path_risk_artifact(path: &Path) -> anyhow::Result<PathRiskTrainingOutput> {
-    let output = trading_infra::storage::atomic_json::read::<PathRiskTrainingOutput>(path)
+    let output = atomic_json::read::<PathRiskTrainingOutput>(path)
         .with_context(|| format!("invalid PathRisk artifact {}", path.display()))?;
     validate_output(&output)?;
     Ok(output)

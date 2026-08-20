@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use trading_infra::storage::atomic_json;
 
 use super::{
     FrozenPathRiskModel, PATH_RISK_MODEL_SCHEMA_VERSION, PathDistributionPrediction,
@@ -779,9 +780,8 @@ fn content_identity<T: Serialize>(value: &T) -> anyhow::Result<String> {
 }
 
 fn write_new_calibration_json<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
-    let mut bytes = serde_json::to_vec_pretty(value)?;
-    bytes.push(b'\n');
-    fs::write(path, bytes).with_context(|| format!("failed to write {}", path.display()))
+    atomic_json::write_pretty_durable_new(path, value)
+        .with_context(|| format!("failed to write {}", path.display()))
 }
 
 fn calibrated_quantiles(

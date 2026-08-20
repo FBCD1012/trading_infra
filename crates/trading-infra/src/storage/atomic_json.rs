@@ -44,10 +44,33 @@ pub fn write_pretty<T: Serialize + ?Sized>(path: &Path, value: &T) -> anyhow::Re
     )
 }
 
+pub fn write_pretty_new<T: Serialize + ?Sized>(path: &Path, value: &T) -> anyhow::Result<()> {
+    atomic_file::write_bytes(
+        path,
+        &serde_json::to_vec_pretty(value)?,
+        WritePolicy::RejectExisting,
+        Durability::Buffered,
+    )
+}
+
 pub fn write_pretty_durable<T: Serialize + ?Sized>(path: &Path, value: &T) -> anyhow::Result<()> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');
     atomic_file::write_bytes(path, &bytes, WritePolicy::Replace, Durability::FileSync)
+}
+
+pub fn write_pretty_durable_new<T: Serialize + ?Sized>(
+    path: &Path,
+    value: &T,
+) -> anyhow::Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    atomic_file::write_bytes(
+        path,
+        &bytes,
+        WritePolicy::RejectExisting,
+        Durability::FileSync,
+    )
 }
 
 pub fn write_pretty_fully_durable<T: Serialize + ?Sized>(
@@ -144,6 +167,54 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&path).expect("read pretty json"),
             "{\n  \"name\": \"alpha\",\n  \"value\": 3\n}"
+        );
+        std::fs::remove_dir_all(path.ancestors().nth(1).expect("test root")).ok();
+    }
+
+    #[test]
+    fn pretty_new_rejects_replacement_and_preserves_original_bytes() {
+        let path = temp_path("pretty-new/artifact.json");
+        super::write_pretty_new(
+            &path,
+            &Sample {
+                name: "original".to_owned(),
+                value: 8,
+            },
+        )
+        .expect("write immutable JSON");
+        let original = std::fs::read(&path).expect("read original JSON");
+
+        assert!(
+            super::write_pretty_new(
+                &path,
+                &Sample {
+                    name: "replacement".to_owned(),
+                    value: 9,
+                },
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&path).expect("read preserved JSON"), original);
+        assert!(!original.ends_with(b"\n"));
+        std::fs::remove_dir_all(path.ancestors().nth(1).expect("test root")).ok();
+    }
+
+    #[test]
+    fn durable_pretty_new_preserves_the_trailing_newline_contract() {
+        let path = temp_path("pretty-durable-new/artifact.json");
+        super::write_pretty_durable_new(
+            &path,
+            &Sample {
+                name: "immutable".to_owned(),
+                value: 10,
+            },
+        )
+        .expect("write durable immutable JSON");
+
+        assert!(
+            std::fs::read(&path)
+                .expect("read durable JSON")
+                .ends_with(b"}\n")
         );
         std::fs::remove_dir_all(path.ancestors().nth(1).expect("test root")).ok();
     }

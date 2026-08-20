@@ -2,6 +2,7 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use trading_infra::storage::atomic_json;
 
 use super::{
     PathRiskDataset, PathRiskDatasetManifest, PathRiskPhase, PathRiskTrainingConfig,
@@ -256,8 +257,7 @@ fn write_new_json<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
         "PathRisk L2 output already exists: {}",
         path.display()
     );
-    fs::write(path, serde_json::to_vec_pretty(value)?)?;
-    Ok(())
+    atomic_json::write_pretty_new(path, value)
 }
 
 fn digest_id<T: Serialize>(value: &T) -> anyhow::Result<String> {
