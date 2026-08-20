@@ -14,7 +14,7 @@ use super::{
     PathRiskPhase, PathRiskPhaseModel, PathRiskTrainingConfig, predict_path_distribution,
     training::{evaluate_path_risk_phase_for_research, fit_path_risk_phase_for_research},
 };
-use crate::research::oos_kernel::sha256_prefixed;
+use crate::oos_kernel::sha256_prefixed;
 
 const STABLE_FEATURE_NAMES: [&str; 8] = [
     "price_change_10s_bps",

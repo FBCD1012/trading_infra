@@ -1,4 +1,4 @@
-use trading_system::research::ten_minute_path_risk::{
+use trading_research::ten_minute_path_risk::{
     FrozenPathRiskModel, LinearPathHead, PathQuantileModel, PathRiskFirstSideModel,
     PathRiskModelState, PathRiskPhase, PathRiskPhaseModel, PathTouchCurveModel,
     predict_path_distribution, validate_path_risk_model,

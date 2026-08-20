@@ -15,7 +15,7 @@ use super::{
     structural_sweep::{rows_for_phase_and_windows, transform_dataset_rows},
     training::{evaluate_path_risk_phase_for_research, fit_path_risk_phase_for_research},
 };
-use crate::research::oos_kernel::serialized_sha256_prefixed;
+use crate::oos_kernel::serialized_sha256_prefixed;
 
 pub const PATH_SHAPE_CALIBRATION_SCHEMA_VERSION: &str = "ten-minute-path-shape-calibration.v1";
 

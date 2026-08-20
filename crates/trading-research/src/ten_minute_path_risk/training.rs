@@ -5,7 +5,7 @@ use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use trading_core::probability_math::stable_sigmoid as sigmoid;
 
-use crate::research::oos_kernel::sha256_hex;
+use crate::oos_kernel::sha256_hex;
 
 use super::{
     FrozenPathRiskModel, LinearPathHead, PathQuantileModel, PathRiskDataset, PathRiskDatasetRow,

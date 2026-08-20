@@ -1,4 +1,4 @@
-use trading_system::research::ten_minute_path_risk::{
+use trading_research::ten_minute_path_risk::{
     DynamicPathFeatureRecipe, DynamicPathPricePoint, PATH_RISK_FEATURE_NAMES, PathRiskPhase,
     derive_dynamic_path_features,
 };

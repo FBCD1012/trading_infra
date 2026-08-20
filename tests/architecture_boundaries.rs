@@ -36,6 +36,16 @@ fn m2_and_m4_research_are_physically_owned_by_trading_research() {
 }
 
 #[test]
+fn path_risk_is_physically_owned_by_trading_research() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        root.join("crates/trading-research/src/ten_minute_path_risk/mod.rs")
+            .is_file()
+    );
+    assert!(!root.join("src/research/ten_minute_path_risk").exists());
+}
+
+#[test]
 fn microstructure_path_classification_and_shape_calibration_have_focused_owners() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let boundaries = [
@@ -51,9 +61,9 @@ fn microstructure_path_classification_and_shape_calibration_have_focused_owners(
             ["src/crowd_entry/path_monte_carlo/estimate.rs", ""],
         ),
         (
-            "src/research/ten_minute_path_risk/shape_calibration.rs",
+            "crates/trading-research/src/ten_minute_path_risk/shape_calibration.rs",
             [
-                "src/research/ten_minute_path_risk/shape_calibration/persistence.rs",
+                "crates/trading-research/src/ten_minute_path_risk/shape_calibration/persistence.rs",
                 "",
             ],
         ),
@@ -309,11 +319,12 @@ fn lead5m_future_oos_uses_shared_lifecycle() {
 #[test]
 fn path_risk_future_oos_uses_shared_lifecycle() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let lifecycle =
-        fs::read_to_string(root.join("src/research/ten_minute_path_risk/future_oos/lifecycle.rs"))
-            .expect("Path Risk Future OOS lifecycle source");
+    let lifecycle = fs::read_to_string(
+        root.join("crates/trading-research/src/ten_minute_path_risk/future_oos/lifecycle.rs"),
+    )
+    .expect("Path Risk Future OOS lifecycle source");
     let persistence = fs::read_to_string(
-        root.join("src/research/ten_minute_path_risk/future_oos/persistence.rs"),
+        root.join("crates/trading-research/src/ten_minute_path_risk/future_oos/persistence.rs"),
     )
     .expect("Path Risk Future OOS persistence source");
 
@@ -1001,8 +1012,10 @@ fn m0_dataset_delegates_artifacts_quality_sources_sqlite_and_admission() {
 #[test]
 fn path_risk_future_oos_uses_shared_persistence_and_locking() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let owner = fs::read_to_string(root.join("src/research/ten_minute_path_risk/future_oos.rs"))
-        .expect("Path Risk Future OOS source");
+    let owner = fs::read_to_string(
+        root.join("crates/trading-research/src/ten_minute_path_risk/future_oos.rs"),
+    )
+    .expect("Path Risk Future OOS source");
     let modules = [
         ("lifecycle", "fn initialize_path_risk_future_oos("),
         ("runtime_event", "fn advance_path_risk_runtime_event("),
@@ -1012,7 +1025,7 @@ fn path_risk_future_oos_uses_shared_persistence_and_locking() {
 
     for (module, helper) in modules {
         let source = fs::read_to_string(root.join(format!(
-            "src/research/ten_minute_path_risk/future_oos/{module}.rs"
+            "crates/trading-research/src/ten_minute_path_risk/future_oos/{module}.rs"
         )))
         .unwrap_or_else(|error| panic!("Path Risk Future OOS {module} module: {error}"));
         assert!(owner.contains(&format!("mod {module};")), "{module}");
@@ -1030,12 +1043,12 @@ fn path_risk_future_oos_uses_shared_persistence_and_locking() {
     assert!(!owner.contains("mod locking;"));
     assert!(
         !root
-            .join("src/research/ten_minute_path_risk/future_oos/locking.rs")
+            .join("crates/trading-research/src/ten_minute_path_risk/future_oos/locking.rs")
             .exists()
     );
     assert!(owner.contains("trading_infra::process_lock::RecoverablePidLock"));
     let persistence = fs::read_to_string(
-        root.join("src/research/ten_minute_path_risk/future_oos/persistence.rs"),
+        root.join("crates/trading-research/src/ten_minute_path_risk/future_oos/persistence.rs"),
     )
     .expect("Path Risk persistence source");
     for retired in [

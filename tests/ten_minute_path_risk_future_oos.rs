@@ -3,7 +3,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use trading_system::research::ten_minute_path_risk::{
+use trading_research::ten_minute_path_risk::{
     FrozenPathRiskModel, LinearPathHead, PathQuantileModel, PathRiskDatasetRow,
     PathRiskFeatureRecipe, PathRiskFirstSideModel, PathRiskLiveAnchor, PathRiskLiveLifecycle,
     PathRiskLiveSnapshot, PathRiskModelState, PathRiskPathPoint, PathRiskPhase, PathRiskPhaseModel,
@@ -173,7 +173,7 @@ fn structural_live_prediction_transforms_raw_features_for_both_phases() {
         .unwrap(),
         2
     );
-    let raw_names = trading_system::research::ten_minute_path_risk::PATH_RISK_FEATURE_NAMES
+    let raw_names = trading_research::ten_minute_path_risk::PATH_RISK_FEATURE_NAMES
         .iter()
         .map(|name| (*name).to_string())
         .collect::<Vec<_>>();

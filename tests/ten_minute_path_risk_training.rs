@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use trading_system::research::ten_minute_path_risk::{
+use trading_research::ten_minute_path_risk::{
     PATH_RISK_DATASET_SCHEMA_VERSION, PathRiskDataset, PathRiskDatasetManifest, PathRiskDatasetRow,
     PathRiskPathPoint, PathRiskPhase, PathRiskSourceProvenance, PathRiskTrainingConfig,
     chronological_window_split, pinball_loss, predict_path_distribution, train_path_risk_model,

@@ -6,7 +6,7 @@ use std::{
 };
 
 use chrono::{SecondsFormat, TimeZone, Utc};
-use trading_system::research::ten_minute_path_risk::{
+use trading_research::ten_minute_path_risk::{
     FrozenPathRiskModel, LinearPathHead, PATH_RISK_COVERAGE_SETTLEMENTS_FILE,
     PATH_RISK_IDENTITY_FILE, PATH_RISK_OOS_REPORT_FILE, PATH_RISK_PREDICTIONS_FILE,
     PATH_RISK_RUNTIME_STATE_FILE, PATH_RISK_SETTLEMENTS_FILE,

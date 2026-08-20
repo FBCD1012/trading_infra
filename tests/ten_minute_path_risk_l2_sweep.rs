@@ -4,7 +4,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use trading_system::research::ten_minute_path_risk::{
+use trading_research::ten_minute_path_risk::{
     PATH_RISK_DATASET_SCHEMA_VERSION, PathRiskDataset, PathRiskDatasetManifest, PathRiskDatasetRow,
     PathRiskPathPoint, PathRiskPhase, PathRiskSourceProvenance, PathRiskTrainingConfig,
     persist_path_risk_l2_sweep_atomic, train_path_risk_l2_sweep,

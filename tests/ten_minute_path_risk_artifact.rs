@@ -3,7 +3,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use trading_system::research::ten_minute_path_risk::{
+use trading_research::ten_minute_path_risk::{
     FrozenPathRiskModel, LinearPathHead, PathQuantileModel, PathRiskFirstSideModel,
     PathRiskModelState, PathRiskPhase, PathRiskPhaseModel, PathRiskTrainingOutput,
     PathRiskTrainingReport, PathTouchCurveModel, load_path_risk_artifact,

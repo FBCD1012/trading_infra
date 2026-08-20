@@ -5,7 +5,7 @@ use std::{
 };
 
 use chrono::{SecondsFormat, TimeZone, Utc};
-use trading_system::research::ten_minute_path_risk::{
+use trading_research::ten_minute_path_risk::{
     PathRiskDatasetConfig, PathRiskPhase, build_path_risk_dataset,
 };
 

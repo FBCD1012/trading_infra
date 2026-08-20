@@ -9,7 +9,7 @@ use super::{
     PathRiskTrainingOutput, chronological_window_split, persist_path_risk_artifact_atomic,
     predict_path_distribution, train_path_risk_model,
 };
-use crate::research::oos_kernel::serialized_sha256_prefixed;
+use crate::oos_kernel::serialized_sha256_prefixed;
 
 pub const PATH_RISK_L2_SWEEP_SCHEMA_VERSION: &str = "ten-minute-path-risk-l2-sweep.v1";
 
