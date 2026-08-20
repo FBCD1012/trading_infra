@@ -4,6 +4,7 @@ use anyhow::Context;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
+use trading_infra::storage::atomic_json;
 
 use crate::{
     config::Config,
@@ -95,15 +96,10 @@ impl WallStateStore {
 
     pub fn save(&self, path: &str) -> anyhow::Result<()> {
         let path = Path::new(path);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create wall state dir {}", parent.display()))?;
-        }
         let file = WallStateFile {
             entries: self.entries.values().cloned().collect(),
         };
-        let raw = serde_json::to_string_pretty(&file).context("failed to serialize wall state")?;
-        fs::write(path, raw)
+        atomic_json::write_pretty(path, &file)
             .with_context(|| format!("failed to write wall state {}", path.display()))?;
         Ok(())
     }

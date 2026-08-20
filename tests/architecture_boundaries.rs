@@ -471,6 +471,26 @@ fn command_and_archive_writes_use_trading_infra() {
 }
 
 #[test]
+fn remaining_runtime_and_research_json_state_uses_shared_atomic_infrastructure() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for relative in [
+        "src/daily_report.rs",
+        "src/liquidity/wall_state.rs",
+        "src/main/dispatch/microstructure.rs",
+        "src/research/microstructure_freeze.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("JSON persistence caller");
+        assert!(
+            source.contains("trading_infra::storage::atomic_json"),
+            "{relative}"
+        );
+        assert!(!source.contains("fs::write(path"), "{relative}");
+        assert!(!source.contains("std::fs::write("), "{relative}");
+        assert!(!source.contains("fn persist_json_atomic"), "{relative}");
+    }
+}
+
+#[test]
 fn m0_research_commands_are_owned_by_one_command_family() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dispatcher = fs::read_to_string(root.join("src/main/dispatch.rs"))

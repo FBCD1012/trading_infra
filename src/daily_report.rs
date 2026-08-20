@@ -7,6 +7,7 @@ use anyhow::Context;
 use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use trading_infra::storage::atomic_json;
 
 use crate::{
     governance::GovernanceThresholds,
@@ -251,12 +252,7 @@ pub fn build_daily_report(input: DailyReportInput) -> DailyReport {
 }
 
 pub fn write_daily_report_json(report: &DailyReport, path: &Path) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create daily report dir {}", parent.display()))?;
-    }
-    let json = serde_json::to_string_pretty(report).context("failed to serialize daily report")?;
-    fs::write(path, json)
+    atomic_json::write_pretty(path, report)
         .with_context(|| format!("failed to write daily report {}", path.display()))
 }
 

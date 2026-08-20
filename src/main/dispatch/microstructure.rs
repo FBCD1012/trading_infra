@@ -171,15 +171,13 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
                 };
                 render_research_output_path(template, window_start_ms, window_end_ms)
             });
-            if let Some(parent) = output_json.parent() {
-                if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(parent).with_context(|| {
-                        format!("failed to create output dir {}", parent.display())
-                    })?;
-                }
-            }
-            std::fs::write(&output_json, output_payload)
-                .with_context(|| format!("failed to write {}", output_json.display()))?;
+            trading_infra::storage::atomic_file::write_text(
+                &output_json,
+                &output_payload,
+                trading_infra::storage::atomic_file::WritePolicy::Replace,
+                trading_infra::storage::atomic_file::Durability::Buffered,
+            )
+            .with_context(|| format!("failed to write {}", output_json.display()))?;
             eprintln!("edge 报表 JSON 已写入 {}", output_json.display());
         }
 
@@ -247,14 +245,7 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
                 };
                 render_research_output_path(template, window_start_ms, window_end_ms)
             });
-            if let Some(parent) = output_json.parent() {
-                if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(parent).with_context(|| {
-                        format!("failed to create output dir {}", parent.display())
-                    })?;
-                }
-            }
-            std::fs::write(&output_json, serde_json::to_string_pretty(&report)?)
+            trading_infra::storage::atomic_json::write_pretty(&output_json, &report)
                 .with_context(|| format!("failed to write {}", output_json.display()))?;
             eprintln!("as-of 反转报告 JSON 已写入 {}", output_json.display());
         }
@@ -449,14 +440,7 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
                         None,
                     )
                 });
-                if let Some(parent) = output_json.parent() {
-                    if !parent.as_os_str().is_empty() {
-                        std::fs::create_dir_all(parent).with_context(|| {
-                            format!("failed to create output dir {}", parent.display())
-                        })?;
-                    }
-                }
-                std::fs::write(&output_json, serde_json::to_vec_pretty(&report)?)
+                trading_infra::storage::atomic_json::write_pretty(&output_json, &report)
                     .with_context(|| format!("failed to write {}", output_json.display()))?;
                 eprintln!("Alpha上下文 Edge JSON 已写入 {}", output_json.display());
             }

@@ -10,6 +10,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use trading_core::bootstrap::iid_mean_ci_xorshift_star;
 use trading_infra::process_lock::ExpiringSentinelLock;
+use trading_infra::storage::atomic_json;
 
 use crate::config::{
     FrozenMicrostructureCandidateConfig, MicrostructureFreezeConfig,
@@ -486,18 +487,14 @@ pub fn persist_freeze_state_atomic(
         "refusing to persist unsupported freeze state schema `{}`",
         state.schema_version
     );
-    persist_json_atomic(path, state)
+    atomic_json::write_pretty_durable(path, state)
 }
 
 pub fn persist_frozen_validation_report_atomic(
     path: &Path,
     report: &FrozenValidationReport,
 ) -> anyhow::Result<()> {
-    persist_json_atomic(path, report)
-}
-
-fn persist_json_atomic<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
-    trading_infra::storage::atomic_json::write_pretty_durable(path, value)
+    atomic_json::write_pretty_durable(path, report)
 }
 
 pub fn apply_freeze_window(
