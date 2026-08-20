@@ -5,7 +5,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use trading_system::research::ten_minute_m2::{
+use trading_research::ten_minute_m2::{
     M2Candidate, M2DatasetRow, M2FutureConfig, M2FutureEvent, M2FutureState, M2Phase,
     M3_V3_CANDIDATE_FILE, M3_V3_FUTURE_EVENTS_FILE, M3_V3_FUTURE_LOCK_FILE,
     M3_V3_TRAINING_REPORT_FILE, M3V3CalibrationArtifact, M3V3CalibrationParameters, M3V3FitConfig,
@@ -490,12 +490,11 @@ fn report_and_gates_require_paired_probability_quality_and_coverage() {
         })
         .collect();
 
-    let checkpoint =
-        build_m3_v3_future_report(&trading_system::research::ten_minute_m2::M3V3FutureState {
-            events: state.events[..200].to_vec(),
-            ..state.clone()
-        })
-        .expect("initial checkpoint report");
+    let checkpoint = build_m3_v3_future_report(&trading_research::ten_minute_m2::M3V3FutureState {
+        events: state.events[..200].to_vec(),
+        ..state.clone()
+    })
+    .expect("initial checkpoint report");
     assert!(checkpoint.initial_checkpoint_reached);
     assert_eq!(checkpoint.readiness, M3V3FutureReadiness::InitialCheckpoint);
     assert!(
@@ -578,7 +577,7 @@ fn m3_event(index: i64, probability: f64, actual_up: bool) -> M2FutureEvent {
     }
 }
 
-fn frozen_models() -> Vec<trading_system::research::ten_minute_m2::FrozenM2ProbabilityModel> {
+fn frozen_models() -> Vec<trading_research::ten_minute_m2::FrozenM2ProbabilityModel> {
     [
         (M2Candidate::M2ZOnly, vec![0.0, 1.0]),
         (M2Candidate::M2ZMomentum, vec![0.0, 1.0, 0.0]),
@@ -638,7 +637,7 @@ fn temp_root(prefix: &str) -> PathBuf {
 
 fn write_source_events(
     source: &std::path::Path,
-    identity: &trading_system::research::ten_minute_m2::M2FutureIdentity,
+    identity: &trading_research::ten_minute_m2::M2FutureIdentity,
     events: Vec<M2FutureEvent>,
 ) {
     let state = M2FutureState {

@@ -5,7 +5,7 @@ use std::{
 };
 
 use chrono::{SecondsFormat, TimeZone, Utc};
-use trading_system::research::{
+use trading_research::{
     ten_minute_m2::{M2DatasetRow, M2Phase},
     ten_minute_m4::{
         M4_DATASET_SCHEMA_VERSION, M4_FEATURE_NAMES, M4Dataset, M4DatasetConfig, M4SourceFile,

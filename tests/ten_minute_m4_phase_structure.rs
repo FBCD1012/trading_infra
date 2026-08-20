@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use trading_system::research::{
+use trading_research::{
     ten_minute_m2::{M2DatasetRow, M2Phase},
     ten_minute_m4::{
         M4_CANDIDATE_FILE, M4_PHASE_STRUCTURE_REPORT_FILE, M4Dataset, M4PhaseStructure,
@@ -93,7 +93,7 @@ fn comparisons_reuse_identical_oof_keys_weights_and_seal_holdout() {
 }
 
 fn keys(
-    rows: &[trading_system::research::ten_minute_m4::M4ScoredRow],
+    rows: &[trading_research::ten_minute_m4::M4ScoredRow],
 ) -> BTreeSet<(String, M2Phase, i64, i64)> {
     rows.iter()
         .map(|row| {

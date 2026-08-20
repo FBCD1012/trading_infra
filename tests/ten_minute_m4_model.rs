@@ -1,4 +1,4 @@
-use trading_system::research::{
+use trading_research::{
     ten_minute_m2::M2Phase,
     ten_minute_m4::{
         M4_FEATURE_NAMES, M4DatasetRow, M4FitConfig, fit_m4_model, predict_m4_probability,

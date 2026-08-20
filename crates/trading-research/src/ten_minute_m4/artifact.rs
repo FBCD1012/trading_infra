@@ -3,10 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::research::oos_kernel::sha256_prefixed;
-use crate::research::ten_minute_m2::{
-    M2_DATASET_SCHEMA_VERSION, M2DatasetConfig, build_m2_dataset,
-};
+use crate::oos_kernel::sha256_prefixed;
+use crate::ten_minute_m2::{M2_DATASET_SCHEMA_VERSION, M2DatasetConfig, build_m2_dataset};
 use anyhow::{Context, ensure};
 
 use super::{

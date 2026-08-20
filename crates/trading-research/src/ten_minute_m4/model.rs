@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use trading_core::probability_math::stable_sigmoid as sigmoid;
 
 use super::{M4_FEATURE_NAMES, M4DatasetRow};
-use crate::research::oos_kernel::sha256_prefixed;
+use crate::oos_kernel::sha256_prefixed;
 
 pub const M4_MODEL_SCHEMA_VERSION: &str = "ten-minute-m4-probability-model.v1";
 const M4_MODEL_VERSION: &str = "m4-phase-aware-logistic.v1";

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use trading_system::research::{
+use trading_research::{
     ten_minute_m2::{M2DatasetRow, M2Phase},
     ten_minute_m4::{
         M4Dataset, M4ScoredRow, M4TrainingConfig, build_m4_dataset_from_m2_rows,
@@ -191,9 +191,9 @@ fn m2_row(
     }
 }
 
-fn super_provenance() -> trading_system::research::ten_minute_m4::M4SourceProvenance {
+fn super_provenance() -> trading_research::ten_minute_m4::M4SourceProvenance {
     use std::path::PathBuf;
-    use trading_system::research::ten_minute_m4::{M4SourceFile, M4SourceProvenance};
+    use trading_research::ten_minute_m4::{M4SourceFile, M4SourceProvenance};
     M4SourceProvenance {
         source_m2_schema_version: "ten-minute-m2-dataset.v2".to_string(),
         max_markout_lag_ms: 5_000,

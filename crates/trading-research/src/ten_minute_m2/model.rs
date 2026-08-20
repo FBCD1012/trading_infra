@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use trading_core::probability_math::sigmoid_clamped_35 as sigmoid;
 
 use super::{M2DatasetRow, M2Phase};
-use crate::research::oos_kernel::sha256_hex;
+use crate::oos_kernel::sha256_hex;
 
 pub const M2_MODEL_SCHEMA_VERSION: &str = "ten-minute-m2-probability-model.v2";
 

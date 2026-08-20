@@ -1,4 +1,4 @@
-use trading_system::research::{
+use trading_research::{
     ten_minute_m2::{
         FrozenM2ProbabilityModel, M2Candidate, M2ModelState, M2ModelTrainingSummary, M2Phase,
     },
@@ -33,7 +33,7 @@ fn matched_baselines_use_only_the_correct_phase_and_identical_keys() {
     ];
     let scores = score_m4_matched_baselines(&rows, &baselines).unwrap();
 
-    let keys = |values: &[trading_system::research::ten_minute_m4::M4ScoredRow]| {
+    let keys = |values: &[trading_research::ten_minute_m4::M4ScoredRow]| {
         values
             .iter()
             .map(|row| (row.event_cluster_id.clone(), row.phase))

@@ -8,7 +8,7 @@ use super::{
     M4ScoredRow, fit_m4_model, m4_probability_diagnostics, predict_m4_probability,
     validate_m4_dataset,
 };
-use crate::research::oos_kernel::sha256_prefixed;
+use crate::oos_kernel::sha256_prefixed;
 
 const FROZEN_L2_GRID: [f64; 6] = [0.001, 0.003, 0.01, 0.03, 0.1, 0.3];
 

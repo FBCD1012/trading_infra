@@ -5,7 +5,7 @@ use std::{
 };
 
 use chrono::{SecondsFormat, TimeZone, Utc};
-use trading_system::research::ten_minute_m2::{M2DatasetConfig, M2Phase, build_m2_dataset};
+use trading_research::ten_minute_m2::{M2DatasetConfig, M2Phase, build_m2_dataset};
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 

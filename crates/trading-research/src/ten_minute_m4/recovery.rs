@@ -4,9 +4,7 @@ use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 use trading_core::probability_math::stable_sigmoid as sigmoid;
 
-use crate::research::ten_minute_m2::{
-    FrozenM2ProbabilityModel, M2Candidate, M2Phase, validate_m2_model,
-};
+use crate::ten_minute_m2::{FrozenM2ProbabilityModel, M2Candidate, M2Phase, validate_m2_model};
 
 pub const M4_RECOVERY_LEDGER_SCHEMA_VERSION: &str = "ten-minute-m4-recovery-ledger.v2";
 

@@ -7,7 +7,7 @@ use std::{
 use super::{
     M2Candidate, M2FutureEvent, M2ProbabilityMetrics, load_m2_future_state, m2_probability_metrics,
 };
-use crate::research::oos_kernel::sha256_prefixed;
+use crate::oos_kernel::sha256_prefixed;
 use anyhow::{Context, ensure};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};

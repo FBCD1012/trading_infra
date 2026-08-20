@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
-use trading_system::research::{
+use trading_research::{
     ten_minute_m2::{
         M2_LIVE_SCHEMA_VERSION, M2_LIVE_STATE_FILE, M2Candidate, M2LiveCandidateState, M2LiveEvent,
         M2LiveLifecycle, M2LiveOutcome, M2LivePrediction, M2LiveSettlement, M2LiveState, M2Phase,
@@ -378,7 +378,7 @@ impl Drop for Fixture {
     }
 }
 
-fn fitted_model() -> trading_system::research::ten_minute_m4::M4DualHeadProbabilityModel {
+fn fitted_model() -> trading_research::ten_minute_m4::M4DualHeadProbabilityModel {
     fit_m4_dual_head_model("sha256:fixture", &training_rows(), &M4FitConfig::default()).unwrap()
 }
 

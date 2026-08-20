@@ -9,7 +9,7 @@ use anyhow::{Context, ensure};
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 
-use crate::research::oos_kernel::sha256_hex;
+use crate::oos_kernel::sha256_hex;
 
 pub const M2_DATASET_SCHEMA_VERSION: &str = "ten-minute-m2-dataset.v2";
 pub(super) const EXPECTED_MARKOUT_SCHEMA: &str = "ten_minute_pricing_markout.v4";

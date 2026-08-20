@@ -7,8 +7,8 @@ use anyhow::{Context, ensure};
 use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::research::oos_kernel::sha256_prefixed;
-use crate::research::ten_minute_m2::{M2_DATASET_SCHEMA_VERSION, M2DatasetRow, M2Phase};
+use crate::oos_kernel::sha256_prefixed;
+use crate::ten_minute_m2::{M2_DATASET_SCHEMA_VERSION, M2DatasetRow, M2Phase};
 
 pub const M4_DATASET_SCHEMA_VERSION: &str = "ten-minute-m4-dataset.v1";
 pub const M4_FEATURE_NAMES: [&str; 6] = [

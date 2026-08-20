@@ -1,4 +1,4 @@
-use trading_system::research::{
+use trading_research::{
     ten_minute_m2::M2Phase,
     ten_minute_m4::{
         M4DualHeadDatasetRow, M4FitConfig, M4RecoveryQuality, fit_m4_dual_head_model,

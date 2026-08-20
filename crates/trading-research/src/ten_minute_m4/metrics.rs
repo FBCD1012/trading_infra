@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
-use crate::research::{
+use crate::{
     probability_metrics::{
         BinaryForecastObservation, ProbabilityDiagnostics, ProbabilityMetricPolicy,
         probability_diagnostics,

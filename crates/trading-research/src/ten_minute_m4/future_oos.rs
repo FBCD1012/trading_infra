@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::research::{
+use crate::{
     oos_kernel::{serialized_sha256_prefixed, sha256_prefixed},
     oos_lifecycle::OosRuntimeLayout,
     ten_minute_m2::{
@@ -397,7 +397,7 @@ fn report_from_state(state: &M4FutureOosState) -> anyhow::Result<M4FutureOosRepo
 }
 
 fn apply_settlements(
-    source: &crate::research::ten_minute_m2::M2LiveState,
+    source: &crate::ten_minute_m2::M2LiveState,
     events: &mut [M4FutureOosEvent],
 ) -> anyhow::Result<usize> {
     let mut newly_settled = 0;

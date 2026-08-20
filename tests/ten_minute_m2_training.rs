@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use trading_system::research::ten_minute_m2::{
+use trading_research::ten_minute_m2::{
     M2Candidate, M2DatasetRow, M2GateEvidence, M2ModelState, M2Phase, M2TrainingConfig,
     chronological_event_split, m2_probability_metrics, m2_release_blockers, train_m2_candidate,
 };
@@ -141,7 +141,7 @@ fn frozen_training_cutoff_includes_labels_not_only_observations() {
         .map(|row| row.observation_time_ms)
         .max()
         .unwrap();
-    let result = trading_system::research::ten_minute_m2::freeze_m2_model(
+    let result = trading_research::ten_minute_m2::freeze_m2_model(
         M2Candidate::M2ZOnly,
         "protocol-v1",
         cutoff_before_labels,

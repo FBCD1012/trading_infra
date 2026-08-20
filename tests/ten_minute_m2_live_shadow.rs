@@ -4,7 +4,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use trading_system::research::ten_minute_m2::{
+use trading_research::ten_minute_m2::{
     M2_LIVE_EVENTS_FILE, M2Candidate, M2DatasetRow, M2FutureConfig, M2LiveAnchor, M2LiveLifecycle,
     M2LiveOutcome, M2LiveResult, M2LiveSnapshot, M2Phase, build_m2_future_identity,
     freeze_m2_model, initialize_m2_future_oos, initialize_m2_live_event,
@@ -411,7 +411,7 @@ fn snapshot(
     }
 }
 
-fn frozen_models() -> Vec<trading_system::research::ten_minute_m2::FrozenM2ProbabilityModel> {
+fn frozen_models() -> Vec<trading_research::ten_minute_m2::FrozenM2ProbabilityModel> {
     [
         (M2Candidate::M2ZOnly, vec![0.0, 1.0]),
         (M2Candidate::M2ZMomentum, vec![0.0, 1.0, 0.0]),

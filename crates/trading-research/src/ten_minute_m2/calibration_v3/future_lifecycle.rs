@@ -4,7 +4,7 @@ use super::future_support::{
     append_future_events, future_identity_hash, load_m3_v3_calibration_artifact,
     validate_future_identity, validate_future_requirements,
 };
-use crate::research::oos_lifecycle::OosRuntimeLayout;
+use crate::oos_lifecycle::OosRuntimeLayout;
 use trading_infra::process_lock::ExclusiveSentinelLock;
 
 fn future_layout(output_dir: &Path) -> OosRuntimeLayout {

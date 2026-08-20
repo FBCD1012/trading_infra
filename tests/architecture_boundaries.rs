@@ -21,6 +21,21 @@ fn production_line_count(source: &str) -> usize {
 }
 
 #[test]
+fn m2_and_m4_research_are_physically_owned_by_trading_research() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        root.join("crates/trading-research/src/ten_minute_m2/mod.rs")
+            .is_file()
+    );
+    assert!(
+        root.join("crates/trading-research/src/ten_minute_m4/mod.rs")
+            .is_file()
+    );
+    assert!(!root.join("src/research/ten_minute_m2").exists());
+    assert!(!root.join("src/research/ten_minute_m4").exists());
+}
+
+#[test]
 fn microstructure_path_classification_and_shape_calibration_have_focused_owners() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let boundaries = [
@@ -74,8 +89,8 @@ fn poly_two_leg_samples_and_m2_live_shadow_delegate_persistence_shapes() {
             "fn sample_fields(",
         ),
         (
-            "src/research/ten_minute_m2/live_shadow.rs",
-            "src/research/ten_minute_m2/live_shadow/persistence.rs",
+            "crates/trading-research/src/ten_minute_m2/live_shadow.rs",
+            "crates/trading-research/src/ten_minute_m2/live_shadow/persistence.rs",
             "fn append_terminal_events(",
         ),
     ];
@@ -157,7 +172,7 @@ fn domain_modules_do_not_depend_on_app_owned_csv_storage() {
 #[test]
 fn shared_oos_lifecycle_has_one_research_owner_and_infra_owns_raw_append() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let lifecycle_path = root.join("src/research/oos_lifecycle.rs");
+    let lifecycle_path = root.join("crates/trading-research/src/oos_lifecycle.rs");
     let lifecycle = fs::read_to_string(&lifecycle_path).expect("shared OOS lifecycle source");
     assert!(lifecycle.contains("pub struct OosRuntimeLayout"));
 
@@ -187,11 +202,11 @@ fn shared_oos_lifecycle_has_one_research_owner_and_infra_owns_raw_append() {
 fn m3_future_oos_uses_shared_lifecycle() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let lifecycle = fs::read_to_string(
-        root.join("src/research/ten_minute_m2/calibration_v3/future_lifecycle.rs"),
+        root.join("crates/trading-research/src/ten_minute_m2/calibration_v3/future_lifecycle.rs"),
     )
     .expect("M3 Future OOS lifecycle source");
     let support = fs::read_to_string(
-        root.join("src/research/ten_minute_m2/calibration_v3/future_support.rs"),
+        root.join("crates/trading-research/src/ten_minute_m2/calibration_v3/future_support.rs"),
     )
     .expect("M3 Future OOS support source");
 
@@ -215,8 +230,9 @@ fn m3_future_oos_uses_shared_lifecycle() {
 #[test]
 fn m4_future_oos_uses_shared_lifecycle() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = fs::read_to_string(root.join("src/research/ten_minute_m4/future_oos.rs"))
-        .expect("M4 Future OOS source");
+    let source =
+        fs::read_to_string(root.join("crates/trading-research/src/ten_minute_m4/future_oos.rs"))
+            .expect("M4 Future OOS source");
 
     assert!(source.contains("OosRuntimeLayout"));
     assert!(source.contains("atomic_file::write_bytes"));
@@ -238,8 +254,9 @@ fn m4_future_oos_uses_shared_lifecycle() {
 #[test]
 fn m2_future_oos_uses_shared_lifecycle() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = fs::read_to_string(root.join("src/research/ten_minute_m2/future_oos.rs"))
-        .expect("M2 Future OOS source");
+    let source =
+        fs::read_to_string(root.join("crates/trading-research/src/ten_minute_m2/future_oos.rs"))
+            .expect("M2 Future OOS source");
 
     assert!(source.contains("OosRuntimeLayout"));
     assert!(source.contains("append_preformatted_rows"));
@@ -359,12 +376,13 @@ fn workspace_has_trading_research_built_on_core_and_infra_only() {
     assert!(manifest.contains("trading-core"));
     assert!(manifest.contains("trading-infra"));
     assert!(!manifest.contains("trading-runtime"));
-    for implementation_dependency in ["anyhow", "serde_json", "sha2"] {
+    assert!(!manifest.contains("trading_system"));
+    for implementation_dependency in ["anyhow", "chrono", "serde", "serde_json"] {
         assert!(
-            !manifest
+            manifest
                 .lines()
                 .any(|line| line.trim_start().starts_with(implementation_dependency)),
-            "research compatibility crate must not duplicate {implementation_dependency}"
+            "physical research owner must declare {implementation_dependency}"
         );
     }
 }
@@ -391,16 +409,19 @@ fn root_package_exposes_dedicated_research_binary_without_changing_default_run()
 }
 
 #[test]
-fn root_package_does_not_pull_research_crate_into_runtime() {
+fn root_research_dependency_is_transitional_and_runtime_stays_research_free() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("root manifest");
     assert!(
-        !manifest.lines().any(|line| {
+        manifest.lines().any(|line| {
             line.trim_start().starts_with("trading-research")
                 && line.contains("path = \"crates/trading-research\"")
         }),
-        "the realtime root package must not depend on trading-research"
+        "root command compatibility must route migrated research commands to their physical owner"
     );
+    let runtime = fs::read_to_string(root.join("crates/trading-runtime/Cargo.toml"))
+        .expect("runtime manifest");
+    assert!(!runtime.contains("trading-research"));
 }
 
 #[test]
@@ -891,19 +912,24 @@ fn crowd_entry_settlement_retires_legacy_runtimes_and_delegates_delivery() {
 #[test]
 fn m3_v3_calibration_delegates_fit_math_and_future_oos_lifecycle() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let calibration = fs::read_to_string(root.join("src/research/ten_minute_m2/calibration_v3.rs"))
-        .expect("M3 v3 calibration source");
-    let fit = fs::read_to_string(root.join("src/research/ten_minute_m2/calibration_v3/fit.rs"))
-        .expect("M3 v3 fit module");
-    let fit_math =
-        fs::read_to_string(root.join("src/research/ten_minute_m2/calibration_v3/fit_math.rs"))
-            .expect("M3 v3 fit math module");
+    let calibration = fs::read_to_string(
+        root.join("crates/trading-research/src/ten_minute_m2/calibration_v3.rs"),
+    )
+    .expect("M3 v3 calibration source");
+    let fit = fs::read_to_string(
+        root.join("crates/trading-research/src/ten_minute_m2/calibration_v3/fit.rs"),
+    )
+    .expect("M3 v3 fit module");
+    let fit_math = fs::read_to_string(
+        root.join("crates/trading-research/src/ten_minute_m2/calibration_v3/fit_math.rs"),
+    )
+    .expect("M3 v3 fit math module");
     let future_lifecycle = fs::read_to_string(
-        root.join("src/research/ten_minute_m2/calibration_v3/future_lifecycle.rs"),
+        root.join("crates/trading-research/src/ten_minute_m2/calibration_v3/future_lifecycle.rs"),
     )
     .expect("M3 v3 future OOS lifecycle module");
     let future_support = fs::read_to_string(
-        root.join("src/research/ten_minute_m2/calibration_v3/future_support.rs"),
+        root.join("crates/trading-research/src/ten_minute_m2/calibration_v3/future_support.rs"),
     )
     .expect("M3 v3 future OOS support module");
 
@@ -1340,11 +1366,11 @@ fn research_process_locks_are_owned_by_infra() {
 
     for (relative, retired) in [
         (
-            "src/research/ten_minute_m2/calibration_v3/future_support.rs",
+            "crates/trading-research/src/ten_minute_m2/calibration_v3/future_support.rs",
             "struct M3V3UpdateLock",
         ),
         (
-            "src/research/ten_minute_m2/live_shadow.rs",
+            "crates/trading-research/src/ten_minute_m2/live_shadow.rs",
             "struct M2LiveUpdateLock",
         ),
         (
@@ -1361,11 +1387,11 @@ fn research_process_locks_are_owned_by_infra() {
     }
 
     for relative in [
-        "src/research/ten_minute_m2/future_oos.rs",
-        "src/research/ten_minute_m4/future_oos.rs",
+        "crates/trading-research/src/ten_minute_m2/future_oos.rs",
+        "crates/trading-research/src/ten_minute_m4/future_oos.rs",
         "src/research/ten_minute_m0_lead5m_oos.rs",
-        "src/research/ten_minute_m2/calibration_v3/future_lifecycle.rs",
-        "src/research/ten_minute_m2/live_shadow.rs",
+        "crates/trading-research/src/ten_minute_m2/calibration_v3/future_lifecycle.rs",
+        "crates/trading-research/src/ten_minute_m2/live_shadow.rs",
         "src/research/microstructure_freeze.rs",
         "src/research/cross_market_fusion_state.rs",
     ] {
@@ -1396,9 +1422,9 @@ fn shared_bootstrap_owns_compatibility_rng_and_resampling_loops() {
         "src/research/microstructure_freeze.rs",
         "src/research/ten_minute_fair_value.rs",
         "src/research/ten_minute_m0_validation.rs",
-        "src/research/ten_minute_m2/calibration_v3/future_support.rs",
-        "src/research/ten_minute_m2/future_oos.rs",
-        "src/research/ten_minute_m2/training.rs",
+        "crates/trading-research/src/ten_minute_m2/calibration_v3/future_support.rs",
+        "crates/trading-research/src/ten_minute_m2/future_oos.rs",
+        "crates/trading-research/src/ten_minute_m2/training.rs",
         "src/research/ten_minute_candidates/state.rs",
         "src/research/poly_two_leg_report.rs",
     ] {

@@ -6,7 +6,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use trading_system::research::ten_minute_m2::{
+use trading_research::ten_minute_m2::{
     M2Candidate, M2DatasetRow, M2FutureConfig, M2FutureEvent, M2FutureState, M2Phase,
     M3_V3_1_CANDIDATE_FILE, M3_V3_1_TRAINING_REPORT_FILE, M3_V3_CANDIDATE_FILE,
     M3V3CalibrationParameters, M3V3FutureRequirements, build_m2_future_identity, freeze_m2_model,

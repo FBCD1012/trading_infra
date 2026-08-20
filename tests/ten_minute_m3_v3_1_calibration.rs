@@ -5,7 +5,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use trading_system::research::ten_minute_m2::{
+use trading_research::ten_minute_m2::{
     M2Candidate, M2DatasetRow, M2FutureConfig, M2FutureEvent, M2FutureState, M2Phase,
     M3_V3_1_CANDIDATE_FILE, M3_V3_1_TRAINING_REPORT_FILE, M3_V3_CANDIDATE_FILE,
     M3V3CalibrationParameters, M3V31BetaParameters, M3V31CalibrationArtifact,
@@ -410,8 +410,8 @@ fn metric_fixture(
     brier: f64,
     log_loss: f64,
     ece: f64,
-) -> trading_system::research::ten_minute_m2::M2ProbabilityMetrics {
-    trading_system::research::ten_minute_m2::M2ProbabilityMetrics {
+) -> trading_research::ten_minute_m2::M2ProbabilityMetrics {
+    trading_research::ten_minute_m2::M2ProbabilityMetrics {
         events: 100,
         brier,
         log_loss,
@@ -432,7 +432,7 @@ fn beta_target(probability: f64, intercept: f64, alpha: f64, beta: f64) -> f64 {
 fn metrics_for(
     events: &[M2FutureEvent],
     method: &M3V31CalibrationMethod,
-) -> trading_system::research::ten_minute_m2::M2ProbabilityMetrics {
+) -> trading_research::ten_minute_m2::M2ProbabilityMetrics {
     let predictions = events
         .iter()
         .map(|event| {
@@ -461,7 +461,7 @@ fn event(index: i64, probability: f64, actual_up: bool) -> M2FutureEvent {
     }
 }
 
-fn frozen_models() -> Vec<trading_system::research::ten_minute_m2::FrozenM2ProbabilityModel> {
+fn frozen_models() -> Vec<trading_research::ten_minute_m2::FrozenM2ProbabilityModel> {
     [
         (M2Candidate::M2ZOnly, vec![0.0, 1.0]),
         (M2Candidate::M2ZMomentum, vec![0.0, 1.0, 0.0]),

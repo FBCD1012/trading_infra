@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, fs, path::PathBuf};
 
-use trading_system::research::{
+use trading_research::{
     ten_minute_m2::{
         FrozenM2ProbabilityModel, M2Candidate, M2DatasetRow, M2ModelState, M2ModelTrainingSummary,
         M2Phase,
@@ -193,13 +193,11 @@ fn coverage(first: &str, second: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn synthetic_dataset() -> trading_system::research::ten_minute_m4::M4Dataset {
+fn synthetic_dataset() -> trading_research::ten_minute_m4::M4Dataset {
     synthetic_dataset_with_events(240)
 }
 
-fn synthetic_dataset_with_events(
-    events: usize,
-) -> trading_system::research::ten_minute_m4::M4Dataset {
+fn synthetic_dataset_with_events(events: usize) -> trading_research::ten_minute_m4::M4Dataset {
     let mut rows = Vec::new();
     for index in 0..events {
         let actual_up = index % 2 == 0;

@@ -1,6 +1,6 @@
 use std::fs;
 
-use trading_system::research::{
+use trading_research::{
     ten_minute_m2::M2Phase,
     ten_minute_m4::{
         M4DualHeadTrainingConfig, M4RecoveredFeatures, M4RecoveryInputRow, M4RecoveryMethod,
@@ -105,7 +105,7 @@ fn config() -> M4DualHeadTrainingConfig {
     }
 }
 
-fn synthetic_ledger() -> trading_system::research::ten_minute_m4::M4RecoveryLedger {
+fn synthetic_ledger() -> trading_research::ten_minute_m4::M4RecoveryLedger {
     let mut inputs = Vec::new();
     for index in 0..12 {
         let start = 1_790_000_000_000 + index * 600_000;

@@ -6,8 +6,8 @@ use std::{
 };
 
 use crate::{
-    research::oos_kernel::sha256_prefixed,
-    research::ten_minute_m2::{
+    oos_kernel::sha256_prefixed,
+    ten_minute_m2::{
         FrozenM2ProbabilityModel, M2Candidate, M2DatasetConfig, M2Phase, build_m2_dataset,
         load_m2_model,
     },

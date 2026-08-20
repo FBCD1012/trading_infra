@@ -1,4 +1,4 @@
-use trading_system::research::ten_minute_m2::{
+use trading_research::ten_minute_m2::{
     M2Candidate, M2DatasetRow, M2ModelState, M2Phase, candidate_feature_names, freeze_m2_model,
     predict_m2_probability,
 };

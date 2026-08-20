@@ -1,4 +1,4 @@
-use trading_system::research::{
+use trading_research::{
     ten_minute_m2::{
         FrozenM2ProbabilityModel, M2Candidate, M2ModelState, M2ModelTrainingSummary, M2Phase,
     },

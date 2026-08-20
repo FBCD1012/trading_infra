@@ -4,7 +4,7 @@ use std::{
     path::Path,
 };
 
-use crate::research::oos_kernel::serialized_sha256_prefixed;
+use crate::oos_kernel::serialized_sha256_prefixed;
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 

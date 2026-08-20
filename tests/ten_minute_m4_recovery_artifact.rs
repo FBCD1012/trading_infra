@@ -1,7 +1,7 @@
 use std::{fs, path::PathBuf};
 
 use chrono::{SecondsFormat, TimeZone, Utc};
-use trading_system::research::{
+use trading_research::{
     ten_minute_m2::{FrozenM2ProbabilityModel, M2Candidate, M2ModelState, M2ModelTrainingSummary},
     ten_minute_m4::{
         M4RecoveryArtifactConfig, M4RecoveryQuality, M4RecoverySources,

@@ -1775,6 +1775,10 @@ dependencies = [
 name = "trading-research"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "chrono",
+ "serde",
+ "serde_json",
  "trading-core",
  "trading-infra",
 ]
@@ -1814,6 +1818,7 @@ dependencies = [
  "tracing-subscriber",
  "trading-core",
  "trading-infra",
+ "trading-research",
  "trading-runtime",
 ]
 

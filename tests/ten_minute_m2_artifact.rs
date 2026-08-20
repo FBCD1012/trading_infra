@@ -4,7 +4,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use trading_system::research::ten_minute_m2::{
+use trading_research::ten_minute_m2::{
     FrozenM2ProbabilityModel, M2Candidate, M2Dataset, M2DatasetManifest, M2ModelState,
     M2ModelTrainingSummary, M2SourceProvenance, load_m2_dataset, load_m2_model,
     persist_m2_dataset_atomic, persist_m2_model_atomic,

@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use crate::research::{
+use crate::{
     oos_kernel::serialized_sha256_prefixed,
     ten_minute_m2::{
         FrozenM2ProbabilityModel, M2Candidate, M2Phase, load_m2_model, validate_m2_model,
