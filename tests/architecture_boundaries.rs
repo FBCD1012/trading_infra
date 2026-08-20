@@ -46,6 +46,27 @@ fn path_risk_is_physically_owned_by_trading_research() {
 }
 
 #[test]
+fn shared_m0_contracts_are_owned_by_core_and_infra() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let context = root.join("crates/trading-core/src/ten_minute_context.rs");
+    let features = root.join("crates/trading-core/src/ten_minute_m0_probability.rs");
+    let depth = root.join("crates/trading-infra/src/depth_compact_contract.rs");
+    assert!(context.is_file());
+    assert!(features.is_file());
+    assert!(depth.is_file());
+
+    let root_features = fs::read_to_string(root.join("src/features/ten_minute_m0_probability.rs"))
+        .expect("M0 feature compatibility surface");
+    assert!(root_features.contains("pub use trading_core::ten_minute_m0_probability::*;"));
+    assert!(!root_features.contains("pub enum M0InternalFeature"));
+
+    let root_depth = fs::read_to_string(root.join("src/liquidity/depth_compact_archive.rs"))
+        .expect("depth compact runtime owner");
+    assert!(root_depth.contains("pub use trading_infra::depth_compact_contract"));
+    assert!(!root_depth.contains("pub struct DepthCompactSecondV1"));
+}
+
+#[test]
 fn microstructure_path_classification_and_shape_calibration_have_focused_owners() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let boundaries = [

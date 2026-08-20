@@ -1,152 +1,17 @@
 use serde::{Deserialize, Serialize};
+pub use trading_core::ten_minute_context::{
+    TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1, TenMinutePricingContextV1,
+};
 
 use crate::{
     alpha::ten_minute_fair_value::{FrozenTenMinuteFairModel, predict_fair_probability},
     event_contract::EventContractPayoff,
     features::ten_minute_model::build_ten_minute_model_input,
     liquidity::{
-        domain::types::{DataConfidence, DepthPressure, FlowWindowSummary, MultiWindowFlowState},
+        domain::types::{DataConfidence, FlowWindowSummary, MultiWindowFlowState},
         service::contracts::LiquidityApiSnapshotV1,
     },
-    types::{CvdTrend, TenMinuteBaseFeaturesV1},
 };
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct TenMinuteOrderBookFeaturesV1 {
-    pub schema_version: String,
-    pub generated_at_ms: i64,
-    pub ready: bool,
-    pub blockers: Vec<String>,
-    pub execution_grade: bool,
-    pub max_latency_ms: Option<i64>,
-    pub orderbook_age_ms: Option<i64>,
-    pub spread_bps: Option<f64>,
-    pub microprice_offset_bps: Option<f64>,
-    pub depth_imbalance_l1: Option<f64>,
-    pub depth_imbalance_l5: Option<f64>,
-    pub depth_imbalance_l10: Option<f64>,
-    pub mlofi_l1: Option<f64>,
-    pub mlofi_l5: Option<f64>,
-    pub mlofi_l10: Option<f64>,
-    pub cancel_execute_imbalance: Option<f64>,
-    pub vacuum_score: Option<f64>,
-    pub flow_imbalance_10s: Option<f64>,
-    pub flow_imbalance_30s: Option<f64>,
-    pub flow_imbalance_60s: Option<f64>,
-    pub flow_imbalance_180s: Option<f64>,
-    pub flow_imbalance_300s: Option<f64>,
-    pub flow_imbalance_600s: Option<f64>,
-    pub impact_efficiency_10s: Option<f64>,
-    pub impact_efficiency_60s: Option<f64>,
-    pub impact_efficiency_600s: Option<f64>,
-    pub flow_decay_score: Option<f64>,
-    pub flow_state: Option<MultiWindowFlowState>,
-    pub cvd_trend: Option<CvdTrend>,
-    pub depth_pressure: Option<DepthPressure>,
-    pub absorption_score: Option<f64>,
-    pub refill_score: Option<f64>,
-    pub liquidation_impulse_usdt: Option<f64>,
-}
-
-impl Default for TenMinuteOrderBookFeaturesV1 {
-    fn default() -> Self {
-        Self {
-            schema_version: "ten_minute_orderbook.v1".to_string(),
-            generated_at_ms: 0,
-            ready: false,
-            blockers: vec!["not_built".to_string()],
-            execution_grade: false,
-            max_latency_ms: None,
-            orderbook_age_ms: None,
-            spread_bps: None,
-            microprice_offset_bps: None,
-            depth_imbalance_l1: None,
-            depth_imbalance_l5: None,
-            depth_imbalance_l10: None,
-            mlofi_l1: None,
-            mlofi_l5: None,
-            mlofi_l10: None,
-            cancel_execute_imbalance: None,
-            vacuum_score: None,
-            flow_imbalance_10s: None,
-            flow_imbalance_30s: None,
-            flow_imbalance_60s: None,
-            flow_imbalance_180s: None,
-            flow_imbalance_300s: None,
-            flow_imbalance_600s: None,
-            impact_efficiency_10s: None,
-            impact_efficiency_60s: None,
-            impact_efficiency_600s: None,
-            flow_decay_score: None,
-            flow_state: None,
-            cvd_trend: None,
-            depth_pressure: None,
-            absorption_score: None,
-            refill_score: None,
-            liquidation_impulse_usdt: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct TenMinuteCrossMarketFeaturesV1 {
-    pub schema_version: String,
-    pub generated_at_ms: i64,
-    pub ready: bool,
-    pub blockers: Vec<String>,
-    pub source_market_key: String,
-    pub source_contract_horizon_secs: Option<u64>,
-    pub source_contract_start_time_ms: Option<i64>,
-    pub source_contract_end_time_ms: Option<i64>,
-    pub window_start_alignment_ms: Option<i64>,
-    pub settlement_alignment_ms: Option<i64>,
-    pub market_up_probability: Option<f64>,
-    pub calibrated_up_probability: Option<f64>,
-    pub probability_change_10s: Option<f64>,
-    pub probability_change_30s: Option<f64>,
-    pub spread: Option<f64>,
-    pub quote_age_ms: Option<i64>,
-    pub remaining_secs: Option<i64>,
-    pub nearest_upper_target_probability: Option<f64>,
-    pub nearest_lower_target_probability: Option<f64>,
-}
-
-impl Default for TenMinuteCrossMarketFeaturesV1 {
-    fn default() -> Self {
-        Self {
-            schema_version: "ten_minute_cross_market.v1".to_string(),
-            generated_at_ms: 0,
-            ready: false,
-            blockers: vec!["cross_market_not_built".to_string()],
-            source_market_key: String::new(),
-            source_contract_horizon_secs: None,
-            source_contract_start_time_ms: None,
-            source_contract_end_time_ms: None,
-            window_start_alignment_ms: None,
-            settlement_alignment_ms: None,
-            market_up_probability: None,
-            calibrated_up_probability: None,
-            probability_change_10s: None,
-            probability_change_30s: None,
-            spread: None,
-            quote_age_ms: None,
-            remaining_secs: None,
-            nearest_upper_target_probability: None,
-            nearest_lower_target_probability: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct TenMinutePricingContextV1 {
-    pub schema_version: String,
-    pub generated_at_ms: i64,
-    pub base: TenMinuteBaseFeaturesV1,
-    pub order_book: TenMinuteOrderBookFeaturesV1,
-    pub cross_market: TenMinuteCrossMarketFeaturesV1,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TenMinutePricingEstimateV1 {

@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+pub use trading_core::ten_minute_context::{CvdTrend, DepthPressure, MultiWindowFlowState};
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum OrderBookStatus {
     Ready,
@@ -56,25 +58,9 @@ pub enum DataConfidence {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum CvdTrend {
-    Up,
-    Down,
-    Flat,
-    Unavailable,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum PriceVolumeRelation {
     Consistent,
     Divergent,
-    Unavailable,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum DepthPressure {
-    BuyStrengthening,
-    SellStrengthening,
-    Mixed,
     Unavailable,
 }
 
@@ -240,26 +226,6 @@ pub struct TradeWindowFlow {
     pub aggressive_buy_qty: f64,
     pub aggressive_sell_qty: f64,
     pub net_qty: f64,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum MultiWindowFlowState {
-    Unavailable,
-    ImpulseOnly,
-    EffectiveImpulse,
-    AbsorbedFlow,
-    AbsorptionConfirmed,
-    ContinuationFlow,
-    ValidContinuation,
-    ExhaustedContinuation,
-    LateChaseRisk,
-    MeanReversionRisk,
-}
-
-impl Default for MultiWindowFlowState {
-    fn default() -> Self {
-        Self::Unavailable
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
