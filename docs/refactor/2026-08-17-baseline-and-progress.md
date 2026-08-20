@@ -257,6 +257,15 @@ secondary progress signal.
     tests, seven M0 CLI tests, architecture checks, workspace checks, formatting, and the full
     workspace regression passed; score gates, block bootstrap, frozen thresholds, rejection
     reasons, event hashes, CSV/JSON schemas, and public function paths remain unchanged.
+54. Reduced three remaining oversized owners by separating Liquidity microstructure CSV and shadow
+    queue responsibilities, Crowd Entry path-estimate support, and Path-Shape calibration
+    persistence. The Liquidity owner's two inline persistence tests moved to its adjacent test
+    module without deleting assertions. The oversized production-file count fell from 28 to 25;
+    the reproducible audit now reports 114,226 production lines versus 120,894 at the recovery tag.
+    This batch does not count test relocation as implementation reduction. Focused microstructure,
+    fixed-path, calibration, architecture, workspace-check, formatting, and full workspace tests
+    passed; probability arithmetic, thresholds, schemas, serialized bytes, and public routes are
+    unchanged.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

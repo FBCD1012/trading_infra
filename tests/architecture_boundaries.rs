@@ -11,6 +11,59 @@ fn rust_sources(root: &Path, output: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+fn production_line_count(source: &str) -> usize {
+    source
+        .split("#[cfg(test)]")
+        .next()
+        .unwrap_or(source)
+        .lines()
+        .count()
+}
+
+#[test]
+fn microstructure_path_classification_and_shape_calibration_have_focused_owners() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let boundaries = [
+        (
+            "src/liquidity/microstructure.rs",
+            [
+                "src/liquidity/microstructure/persistence.rs",
+                "src/liquidity/microstructure/shadow_queue.rs",
+            ],
+        ),
+        (
+            "src/crowd_entry/path_monte_carlo.rs",
+            ["src/crowd_entry/path_monte_carlo/estimate.rs", ""],
+        ),
+        (
+            "src/research/ten_minute_path_risk/shape_calibration.rs",
+            [
+                "src/research/ten_minute_path_risk/shape_calibration/persistence.rs",
+                "",
+            ],
+        ),
+    ];
+
+    for (owner, modules) in boundaries {
+        let source = fs::read_to_string(root.join(owner))
+            .unwrap_or_else(|error| panic!("read {owner}: {error}"));
+        assert!(
+            production_line_count(&source) < 800,
+            "{owner} still owns {} production lines",
+            production_line_count(&source)
+        );
+        for module in modules.into_iter().filter(|module| !module.is_empty()) {
+            let module_source = fs::read_to_string(root.join(module))
+                .unwrap_or_else(|error| panic!("read {module}: {error}"));
+            assert!(
+                production_line_count(&module_source) < 800,
+                "{module} owns {} production lines",
+                production_line_count(&module_source)
+            );
+        }
+    }
+}
+
 #[test]
 fn domain_modules_do_not_depend_on_app_owned_csv_storage() {
     let project = Path::new(env!("CARGO_MANIFEST_DIR"));
