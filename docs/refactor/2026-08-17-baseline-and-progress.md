@@ -266,6 +266,13 @@ secondary progress signal.
     fixed-path, calibration, architecture, workspace-check, formatting, and full workspace tests
     passed; probability arithmetic, thresholds, schemas, serialized bytes, and public routes are
     unchanged.
+55. Extracted Poly Two-leg CSV field construction and M2/M3 live-shadow terminal-event persistence
+    into adjacent focused modules. The oversized production-file count fell from 25 to 23; the
+    reproducible audit now reports 114,246 production lines versus 120,894 at the recovery tag.
+    This boundary-first batch adds 20 production lines for explicit module ownership rather than
+    claiming a net line reduction. Focused Poly Two-leg, M2 live-shadow, architecture, workspace
+    checks, formatting, and the full workspace regression passed; CSV fields and order, terminal
+    deduplication, file-sync behavior, model arithmetic, protocols, and public output are unchanged.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

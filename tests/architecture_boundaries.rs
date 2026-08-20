@@ -65,6 +65,35 @@ fn microstructure_path_classification_and_shape_calibration_have_focused_owners(
 }
 
 #[test]
+fn poly_two_leg_samples_and_m2_live_shadow_delegate_persistence_shapes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let boundaries = [
+        (
+            "src/app/poly_two_leg_samples.rs",
+            "src/app/poly_two_leg_samples/fields.rs",
+            "fn sample_fields(",
+        ),
+        (
+            "src/research/ten_minute_m2/live_shadow.rs",
+            "src/research/ten_minute_m2/live_shadow/persistence.rs",
+            "fn append_terminal_events(",
+        ),
+    ];
+
+    for (owner, module, delegated_helper) in boundaries {
+        let owner_source = fs::read_to_string(root.join(owner))
+            .unwrap_or_else(|error| panic!("read {owner}: {error}"));
+        let module_source = fs::read_to_string(root.join(module))
+            .unwrap_or_else(|error| panic!("read {module}: {error}"));
+        assert!(owner_source.contains("mod "));
+        assert!(!owner_source.contains(delegated_helper));
+        assert!(module_source.contains(delegated_helper));
+        assert!(production_line_count(&owner_source) < 800, "{owner}");
+        assert!(production_line_count(&module_source) < 800, "{module}");
+    }
+}
+
+#[test]
 fn domain_modules_do_not_depend_on_app_owned_csv_storage() {
     let project = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut sources = Vec::new();
