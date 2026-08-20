@@ -1,8 +1,4 @@
-use std::{
-    fs::{self, OpenOptions},
-    io::Write,
-    path::Path,
-};
+use std::path::Path;
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -25,19 +21,8 @@ pub struct FeedObservation {
 }
 
 pub fn load_feed_observations_jsonl(path: &Path) -> anyhow::Result<Vec<FeedObservation>> {
-    let raw = fs::read_to_string(path)
-        .with_context(|| format!("failed to read feed slo observations {}", path.display()))?;
-    let mut observations = Vec::new();
-    for line in raw.lines().filter(|line| !line.trim().is_empty()) {
-        for observation in serde_json::Deserializer::from_str(line).into_iter::<FeedObservation>() {
-            observations.push(
-                observation.with_context(|| {
-                    format!("failed to parse feed slo observation line: {line}")
-                })?,
-            );
-        }
-    }
-    Ok(observations)
+    trading_infra::storage::jsonl::read_all(path)
+        .with_context(|| format!("failed to load feed slo observations {}", path.display()))
 }
 
 impl FeedObservation {
@@ -106,13 +91,8 @@ pub fn append_feed_observation_jsonl(
     feed: &str,
     observation: FeedObservation,
 ) -> anyhow::Result<()> {
-    fs::create_dir_all(artifacts_dir)?;
     let path = artifacts_dir.join(format!("{feed}.jsonl"));
-    trading_infra::storage::managed_csv::with_path_lock(&path, || {
-        let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
-        writeln!(file, "{}", serde_json::to_string(&observation)?)?;
-        Ok(())
-    })
+    trading_infra::storage::jsonl::append(path, &observation)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -1,8 +1,30 @@
-use std::path::Path;
+use std::{fs, path::Path};
 
-use serde::Serialize;
+use anyhow::Context;
+use serde::{Serialize, de::DeserializeOwned};
 
 use super::atomic_file::{self, Durability, WritePolicy};
+
+pub fn read<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
+    let bytes =
+        fs::read(path).with_context(|| format!("failed to read JSON {}", path.display()))?;
+    serde_json::from_slice(&bytes)
+        .with_context(|| format!("failed to parse JSON {}", path.display()))
+}
+
+pub fn read_or_default<T: DeserializeOwned + Default>(path: &Path) -> anyhow::Result<T> {
+    match read(path) {
+        Ok(value) => Ok(value),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|source| source.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(T::default())
+        }
+        Err(error) => Err(error),
+    }
+}
 
 pub fn write_compact<T: Serialize + ?Sized>(path: &Path, value: &T) -> anyhow::Result<()> {
     atomic_file::write_bytes(
@@ -44,11 +66,11 @@ pub fn write_pretty_fully_durable<T: Serialize + ?Sized>(
 
 #[cfg(test)]
 mod tests {
-    use serde::Serialize;
+    use serde::{Deserialize, Serialize};
 
-    #[derive(Serialize)]
+    #[derive(Debug, Default, Deserialize, PartialEq, Serialize)]
     struct Sample {
-        name: &'static str,
+        name: String,
         value: u64,
     }
 
@@ -71,7 +93,7 @@ mod tests {
         super::write_compact(
             &path,
             &Sample {
-                name: "old",
+                name: "old".to_owned(),
                 value: 1,
             },
         )
@@ -79,7 +101,7 @@ mod tests {
         super::write_compact(
             &path,
             &Sample {
-                name: "new",
+                name: "new".to_owned(),
                 value: 2,
             },
         )
@@ -97,7 +119,7 @@ mod tests {
         super::write_pretty_durable(
             &path,
             &Sample {
-                name: "alpha",
+                name: "alpha".to_owned(),
                 value: 3,
             },
         )
@@ -114,7 +136,7 @@ mod tests {
         super::write_pretty(
             &path,
             &Sample {
-                name: "alpha",
+                name: "alpha".to_owned(),
                 value: 3,
             },
         )
@@ -132,7 +154,7 @@ mod tests {
         super::write_pretty_fully_durable(
             &path,
             &Sample {
-                name: "archive",
+                name: "archive".to_owned(),
                 value: 4,
             },
         )
@@ -141,6 +163,36 @@ mod tests {
             std::fs::read_to_string(&path).expect("read pretty json"),
             "{\n  \"name\": \"archive\",\n  \"value\": 4\n}\n"
         );
+        std::fs::remove_dir_all(path.ancestors().nth(1).expect("test root")).ok();
+    }
+
+    #[test]
+    fn read_and_read_or_default_share_strict_json_loading() {
+        let path = temp_path("read/state.json");
+        super::write_compact(
+            &path,
+            &Sample {
+                name: "loaded".to_owned(),
+                value: 7,
+            },
+        )
+        .expect("write fixture");
+
+        let loaded: Sample = super::read(&path).expect("read JSON");
+        assert_eq!(
+            loaded,
+            Sample {
+                name: "loaded".to_owned(),
+                value: 7
+            }
+        );
+        let missing: Vec<String> =
+            super::read_or_default(&path.with_file_name("missing.json")).expect("missing default");
+        assert!(missing.is_empty());
+
+        std::fs::write(&path, b"not-json").expect("write invalid fixture");
+        assert!(super::read::<Sample>(&path).is_err());
+        assert!(super::read_or_default::<Sample>(&path).is_err());
         std::fs::remove_dir_all(path.ancestors().nth(1).expect("test root")).ok();
     }
 }

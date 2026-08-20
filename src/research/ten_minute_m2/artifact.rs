@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::path::Path;
 
 use anyhow::{Context, ensure};
 
@@ -13,8 +13,7 @@ pub fn persist_m2_dataset_atomic(path: &Path, dataset: &M2Dataset) -> anyhow::Re
 }
 
 pub fn load_m2_dataset(path: &Path) -> anyhow::Result<M2Dataset> {
-    let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
-    let dataset: M2Dataset = serde_json::from_slice(&bytes)
+    let dataset: M2Dataset = trading_infra::storage::atomic_json::read(path)
         .with_context(|| format!("invalid M2 dataset {}", path.display()))?;
     validate_m2_dataset(&dataset)?;
     Ok(dataset)
@@ -37,8 +36,7 @@ pub fn persist_m2_model_atomic(
 }
 
 pub fn load_m2_model(path: &Path) -> anyhow::Result<FrozenM2ProbabilityModel> {
-    let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
-    let model: FrozenM2ProbabilityModel = serde_json::from_slice(&bytes)
+    let model: FrozenM2ProbabilityModel = trading_infra::storage::atomic_json::read(path)
         .with_context(|| format!("invalid M2 model {}", path.display()))?;
     ensure!(
         model.schema_version == M2_MODEL_SCHEMA_VERSION,

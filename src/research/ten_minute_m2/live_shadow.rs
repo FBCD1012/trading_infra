@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, OpenOptions},
-    io::{BufRead, BufReader, Write},
+    fs,
+    io::{BufRead, BufReader},
     path::Path,
 };
 
@@ -837,14 +837,12 @@ fn append_terminal_events(output_dir: &Path, events: &[M2LiveEvent]) -> anyhow::
     if rows.is_empty() {
         return Ok(0);
     }
-    let mut file = OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .with_context(|| format!("failed to append {}", path.display()))?;
-    for row in &rows {
-        writeln!(file, "{row}")?;
-    }
-    file.sync_all()?;
+    trading_infra::storage::managed_csv::append_preformatted_rows(
+        &path,
+        &rows,
+        trading_infra::storage::managed_csv::AppendDurability::FileSync,
+    )
+    .with_context(|| format!("failed to append {}", path.display()))?;
     Ok(rows.len())
 }
 

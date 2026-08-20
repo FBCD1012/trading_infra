@@ -58,10 +58,8 @@ impl OosRuntimeLayout {
 
     pub fn load_json<T: DeserializeOwned>(&self, file: &str, label: &str) -> anyhow::Result<T> {
         let path = self.path(file);
-        let bytes = fs::read(&path)
-            .with_context(|| format!("failed to read {label} at {}", path.display()))?;
-        serde_json::from_slice(&bytes)
-            .with_context(|| format!("failed to parse {label} at {}", path.display()))
+        atomic_json::read(&path)
+            .with_context(|| format!("failed to load {label} at {}", path.display()))
     }
 
     pub fn persist_json_pair<A: Serialize + ?Sized, B: Serialize + ?Sized>(

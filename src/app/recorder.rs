@@ -1,7 +1,5 @@
 use std::{
     collections::HashMap,
-    fs::OpenOptions,
-    io::{BufWriter, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -599,21 +597,11 @@ fn append_json_line<T: serde::Serialize>(path: &Path, value: &T) -> anyhow::Resu
 }
 
 fn append_json_lines(path: &Path, lines: &[String]) -> anyhow::Result<()> {
-    if lines.is_empty() {
-        return Ok(());
-    }
-    trading_infra::storage::managed_csv::with_path_lock(path, || {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let file = OpenOptions::new().create(true).append(true).open(path)?;
-        let mut writer = BufWriter::new(file);
-        for line in lines {
-            writeln!(writer, "{line}")?;
-        }
-        writer.flush()?;
-        Ok(())
-    })
+    trading_infra::storage::managed_csv::append_preformatted_rows(
+        path,
+        lines,
+        trading_infra::storage::managed_csv::AppendDurability::Buffered,
+    )
 }
 
 #[cfg(test)]

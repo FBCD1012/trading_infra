@@ -1,4 +1,4 @@
-use std::{fs::OpenOptions, io::Write, path::PathBuf};
+use std::path::PathBuf;
 
 use anyhow::Context;
 use serde::Serialize;
@@ -29,10 +29,6 @@ pub(super) fn append_alpha_shadow_log(
     let Some(alpha) = decision.alpha_decision.as_ref() else {
         return Ok(());
     };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
     rotate_managed_log(config, &path)?;
     let record = AlphaShadowLogRecord {
         ts: decision.ts,
@@ -42,14 +38,8 @@ pub(super) fn append_alpha_shadow_log(
         score: decision.score,
         alpha,
     };
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .with_context(|| format!("failed to open {}", path.display()))?;
-    let line = serde_json::to_string(&record)?;
-    writeln!(file, "{line}")?;
-    Ok(())
+    trading_infra::storage::jsonl::append(&path, &record)
+        .with_context(|| format!("failed to append {}", path.display()))
 }
 
 pub(super) fn join_text(values: &[String]) -> String {

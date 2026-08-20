@@ -353,10 +353,8 @@ fn logit(probability: f64) -> f64 {
 pub fn load_frozen_cross_market_fusion_model(
     path: &std::path::Path,
 ) -> anyhow::Result<FrozenCrossMarketFusionModelV1> {
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("failed to read fusion model {}", path.display()))?;
-    let model: FrozenCrossMarketFusionModelV1 = serde_json::from_slice(&bytes)
-        .with_context(|| format!("failed to decode fusion model {}", path.display()))?;
+    let model: FrozenCrossMarketFusionModelV1 = trading_infra::storage::atomic_json::read(path)
+        .with_context(|| format!("failed to load fusion model {}", path.display()))?;
     model.validate()?;
     Ok(model)
 }

@@ -219,10 +219,8 @@ fn validate_frozen_fair_model(model: &FrozenTenMinuteFairModel) -> anyhow::Resul
 }
 
 pub fn load_frozen_fair_model(path: &std::path::Path) -> anyhow::Result<FrozenTenMinuteFairModel> {
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("failed to read fair model {}", path.display()))?;
-    let model: FrozenTenMinuteFairModel = serde_json::from_slice(&bytes)
-        .with_context(|| format!("failed to decode fair model {}", path.display()))?;
+    let model: FrozenTenMinuteFairModel = trading_infra::storage::atomic_json::read(path)
+        .with_context(|| format!("failed to load fair model {}", path.display()))?;
     validate_frozen_fair_model(&model)?;
     Ok(model)
 }

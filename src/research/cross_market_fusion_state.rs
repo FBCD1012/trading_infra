@@ -292,10 +292,8 @@ pub fn load_fusion_state(path: &Path) -> anyhow::Result<CrossMarketFusionState> 
     if !path.exists() {
         return Ok(CrossMarketFusionState::default());
     }
-    let bytes = fs::read(path)
-        .with_context(|| format!("failed to read fusion state {}", path.display()))?;
-    let state: CrossMarketFusionState = serde_json::from_slice(&bytes)
-        .with_context(|| format!("failed to parse fusion state {}", path.display()))?;
+    let state: CrossMarketFusionState = trading_infra::storage::atomic_json::read(path)
+        .with_context(|| format!("failed to load fusion state {}", path.display()))?;
     ensure!(
         state.schema_version == CROSS_MARKET_FUSION_STATE_SCHEMA_VERSION,
         "unsupported fusion state schema `{}`",

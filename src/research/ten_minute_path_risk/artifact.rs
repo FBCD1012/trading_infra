@@ -26,8 +26,7 @@ pub fn persist_path_risk_artifact_atomic(
 }
 
 pub fn load_path_risk_artifact(path: &Path) -> anyhow::Result<PathRiskTrainingOutput> {
-    let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
-    let output = serde_json::from_slice::<PathRiskTrainingOutput>(&bytes)
+    let output = trading_infra::storage::atomic_json::read::<PathRiskTrainingOutput>(path)
         .with_context(|| format!("invalid PathRisk artifact {}", path.display()))?;
     validate_output(&output)?;
     Ok(output)

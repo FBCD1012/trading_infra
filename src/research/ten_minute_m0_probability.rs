@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, path::Path};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
@@ -55,10 +55,8 @@ pub fn load_m0_model(
     expected_kind: M0ModelKind,
     expected_protocol_hash: &str,
 ) -> anyhow::Result<FrozenM0ProbabilityModelV1> {
-    let bytes =
-        fs::read(path).with_context(|| format!("failed to read M0 model {}", path.display()))?;
-    let model: FrozenM0ProbabilityModelV1 = serde_json::from_slice(&bytes)
-        .with_context(|| format!("failed to decode M0 model {}", path.display()))?;
+    let model: FrozenM0ProbabilityModelV1 = trading_infra::storage::atomic_json::read(path)
+        .with_context(|| format!("failed to load M0 model {}", path.display()))?;
     validate_m0_model_identity(&model, expected_kind, expected_protocol_hash)?;
     Ok(model)
 }

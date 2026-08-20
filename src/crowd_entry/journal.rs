@@ -1,7 +1,6 @@
 use std::{
     collections::HashSet,
-    fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, BufWriter, Write},
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -62,22 +61,15 @@ impl EventJournal {
             fs::create_dir_all(parent)
                 .with_context(|| format!("create journal directory {}", parent.display()))?;
         }
-        let mut seen_event_ids = HashSet::new();
-        if path.exists() {
-            for line in BufReader::new(
-                File::open(path).with_context(|| format!("open journal {}", path.display()))?,
-            )
-            .lines()
-            {
-                let line = line.context("read journal line")?;
-                if line.trim().is_empty() {
-                    continue;
-                }
-                let event: VersionedJournalEventV1 = serde_json::from_str(&line)
-                    .with_context(|| format!("parse journal event in {}", path.display()))?;
-                seen_event_ids.insert(event.event_id);
-            }
-        }
+        let seen_event_ids = if path.exists() {
+            trading_infra::storage::jsonl::read_all::<VersionedJournalEventV1>(path)
+                .with_context(|| format!("parse journal events in {}", path.display()))?
+                .into_iter()
+                .map(|event| event.event_id)
+                .collect()
+        } else {
+            HashSet::new()
+        };
         Ok(Self {
             path: path.to_path_buf(),
             seen_event_ids,
@@ -93,16 +85,8 @@ impl EventJournal {
             return Ok(false);
         }
         validate_owned_file(&self.path)?;
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
+        trading_infra::storage::jsonl::append_durable(&self.path, event)
             .with_context(|| format!("append journal {}", self.path.display()))?;
-        let mut writer = BufWriter::new(file);
-        serde_json::to_writer(&mut writer, event).context("serialize journal event")?;
-        writer.write_all(b"\n").context("terminate journal event")?;
-        writer.flush().context("flush journal event")?;
-        writer.get_ref().sync_data().context("sync journal event")?;
         self.seen_event_ids.insert(event.event_id.clone());
         Ok(true)
     }
@@ -128,10 +112,7 @@ impl RuntimeStateStore {
             return Ok(None);
         }
         validate_owned_file(&self.path)?;
-        let state = serde_json::from_reader(
-            File::open(&self.path).context("open Crowd Entry runtime state")?,
-        )
-        .context("parse Crowd Entry runtime state")?;
+        let state = atomic_json::read(&self.path).context("parse Crowd Entry runtime state")?;
         Ok(Some(state))
     }
 }
@@ -169,10 +150,8 @@ impl JointPathRuntimeStateStore {
             return Ok(None);
         }
         validate_owned_file(&self.path)?;
-        let state: JointPathRuntimeStateV1 = serde_json::from_reader(
-            File::open(&self.path).context("open Crowd Entry joint-path runtime state")?,
-        )
-        .context("parse Crowd Entry joint-path runtime state")?;
+        let state: JointPathRuntimeStateV1 =
+            atomic_json::read(&self.path).context("parse Crowd Entry joint-path runtime state")?;
         ensure!(
             state.schema_version == JOINT_PATH_RUNTIME_STATE_SCHEMA_VERSION,
             "unsupported Crowd Entry joint-path runtime state schema {}",
@@ -220,10 +199,8 @@ impl DualShadowRuntimeStateStore {
             return Ok(None);
         }
         validate_owned_file(&self.path)?;
-        let versioned: VersionedDualShadowRuntimeStateV1 = serde_json::from_reader(
-            File::open(&self.path).context("open Crowd Entry dual-shadow runtime state")?,
-        )
-        .context("parse Crowd Entry dual-shadow runtime state")?;
+        let versioned: VersionedDualShadowRuntimeStateV1 =
+            atomic_json::read(&self.path).context("parse Crowd Entry dual-shadow runtime state")?;
         ensure!(
             versioned.schema_version == DUAL_SHADOW_RUNTIME_STATE_SCHEMA_VERSION,
             "unsupported Crowd Entry dual-shadow runtime state schema {}",

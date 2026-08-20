@@ -1,4 +1,4 @@
-use std::{collections::HashSet, fs, path::Path};
+use std::{collections::HashSet, path::Path};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
@@ -177,10 +177,8 @@ pub fn load_probability_calibration_model(
     if !path.exists() {
         return Ok(None);
     }
-    let model: ProbabilityCalibrationModelV1 = serde_json::from_slice(
-        &fs::read(path).with_context(|| format!("read calibration model {}", path.display()))?,
-    )
-    .with_context(|| format!("parse calibration model {}", path.display()))?;
+    let model: ProbabilityCalibrationModelV1 = trading_infra::storage::atomic_json::read(path)
+        .with_context(|| format!("load calibration model {}", path.display()))?;
     ensure!(
         model.version == CALIBRATION_VERSION,
         "unsupported probability calibration version {}",

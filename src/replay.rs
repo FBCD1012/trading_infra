@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::path::Path;
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -77,23 +77,10 @@ pub fn verify_no_future_inputs(
 }
 
 pub fn replay_events_to_jsonl(events: &[ReplayEventEnvelope]) -> anyhow::Result<String> {
-    let mut output = String::new();
-    for event in events {
-        let line = serde_json::to_string(event).context("failed to serialize replay event")?;
-        output.push_str(&line);
-        output.push('\n');
-    }
-    Ok(output)
+    trading_infra::storage::jsonl::encode_all(events).context("failed to serialize replay events")
 }
 
 pub fn load_replay_events_jsonl(path: &Path) -> anyhow::Result<Vec<ReplayEventEnvelope>> {
-    let raw = fs::read_to_string(path)
-        .with_context(|| format!("failed to read replay events {}", path.display()))?;
-    raw.lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            serde_json::from_str::<ReplayEventEnvelope>(line)
-                .with_context(|| format!("failed to parse replay event line: {line}"))
-        })
-        .collect()
+    trading_infra::storage::jsonl::read_all(path)
+        .with_context(|| format!("failed to load replay events {}", path.display()))
 }
