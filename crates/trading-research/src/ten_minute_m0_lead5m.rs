@@ -7,26 +7,26 @@ use std::{
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use trading_infra::storage::atomic_file::{Durability, WritePolicy, write_bytes};
-
-use crate::{
-    alpha::{
+use trading_core::{
+    event_contract::SETTLEMENT_PRICE_PROTOCOL,
+    oos_kernel::{sha256_hex, sha256_prefixed},
+    ten_minute_m0_model::{
         FrozenM0ProbabilityModelV1, M0ModelKind, M0ProbabilityInput, predict_m0_probability,
         validate_m0_model,
     },
-    event_contract::SETTLEMENT_PRICE_PROTOCOL,
-    features::ten_minute_m0_probability::{M0Lead5mInput, build_m0_internal_input},
-    research::{
-        oos_kernel::{sha256_hex, sha256_prefixed},
-        poly_two_leg_report::{PolyTwoLegReportRow, load_poly_two_leg_markouts},
-        ten_minute_m0_dataset::{M0CoreRowV1, load_verified_m0_dataset},
-        ten_minute_m0_probability::{
-            M0CandidateAudit, M0ScoredEvent, M0TrainingConfig, M0TrainingRow,
-            persist_m0_model_atomic, train_m0_fixed_channel,
-        },
-        ten_minute_m0_validation::{
-            M0MetricSummary, M0ValidationRequirements, evaluate_m0_probability_quality,
-        },
+    ten_minute_m0_probability::{M0Lead5mInput, build_m0_internal_input},
+};
+use trading_infra::storage::atomic_file::{Durability, WritePolicy, write_bytes};
+
+use crate::{
+    poly_two_leg_report::{PolyTwoLegReportRow, load_poly_two_leg_markouts},
+    ten_minute_m0_dataset::{M0CoreRowV1, load_verified_m0_dataset},
+    ten_minute_m0_probability::{
+        M0CandidateAudit, M0ScoredEvent, M0TrainingConfig, M0TrainingRow, persist_m0_model_atomic,
+        train_m0_fixed_channel,
+    },
+    ten_minute_m0_validation::{
+        M0MetricSummary, M0ValidationRequirements, evaluate_m0_probability_quality,
     },
 };
 
@@ -695,7 +695,7 @@ struct PairedBenchmarks {
 fn paired_benchmarks(
     lead_events: &[M0ScoredEvent],
     rows_by_event: &BTreeMap<&str, &Lead5mDatasetRowV1>,
-    internal_by_event: &BTreeMap<&str, crate::features::ten_minute_m0_probability::M0InternalInput>,
+    internal_by_event: &BTreeMap<&str, trading_core::ten_minute_m0_probability::M0InternalInput>,
     internal_model: Option<&FrozenM0ProbabilityModelV1>,
     constant_probability: f64,
     blockers: &mut Vec<String>,

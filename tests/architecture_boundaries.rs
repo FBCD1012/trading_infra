@@ -50,15 +50,22 @@ fn shared_m0_contracts_are_owned_by_core_and_infra() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let context = root.join("crates/trading-core/src/ten_minute_context.rs");
     let features = root.join("crates/trading-core/src/ten_minute_m0_probability.rs");
+    let model = root.join("crates/trading-core/src/ten_minute_m0_model.rs");
     let depth = root.join("crates/trading-infra/src/depth_compact_contract.rs");
     assert!(context.is_file());
     assert!(features.is_file());
+    assert!(model.is_file());
     assert!(depth.is_file());
 
     let root_features = fs::read_to_string(root.join("src/features/ten_minute_m0_probability.rs"))
         .expect("M0 feature compatibility surface");
     assert!(root_features.contains("pub use trading_core::ten_minute_m0_probability::*;"));
     assert!(!root_features.contains("pub enum M0InternalFeature"));
+
+    let root_model = fs::read_to_string(root.join("src/alpha/ten_minute_m0_probability.rs"))
+        .expect("M0 model compatibility surface");
+    assert!(root_model.contains("pub use trading_core::ten_minute_m0_model::*;"));
+    assert!(!root_model.contains("pub struct FrozenM0ProbabilityModelV1"));
 
     let root_depth = fs::read_to_string(root.join("src/liquidity/depth_compact_archive.rs"))
         .expect("depth compact runtime owner");
@@ -75,6 +82,35 @@ fn soft_probability_calibration_is_owned_by_core() {
         .expect("probability calibration compatibility surface");
     assert!(compatibility.contains("pub use trading_core::probability_calibration::*;"));
     assert!(!compatibility.contains("pub fn soft_calibration_summary("));
+}
+
+#[test]
+fn m0_and_lead5m_are_physically_owned_by_trading_research() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for module in [
+        "ten_minute_m0_dataset.rs",
+        "ten_minute_m0_probability.rs",
+        "ten_minute_m0_validation.rs",
+        "ten_minute_m0_lead5m.rs",
+        "ten_minute_m0_lead5m_oos.rs",
+    ] {
+        assert!(
+            root.join("crates/trading-research/src")
+                .join(module)
+                .is_file()
+        );
+        assert!(!root.join("src/research").join(module).exists());
+    }
+    assert!(
+        root.join("crates/trading-research/src/ten_minute_m0_dataset")
+            .is_dir()
+    );
+    assert!(
+        root.join("crates/trading-research/src/ten_minute_m0_lead5m_oos")
+            .is_dir()
+    );
+    assert!(!root.join("src/research/ten_minute_m0_dataset").exists());
+    assert!(!root.join("src/research/ten_minute_m0_lead5m_oos").exists());
 }
 
 #[test]
@@ -321,12 +357,14 @@ fn m2_future_oos_uses_shared_lifecycle() {
 #[test]
 fn lead5m_future_oos_uses_shared_lifecycle() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let lifecycle =
-        fs::read_to_string(root.join("src/research/ten_minute_m0_lead5m_oos/lifecycle.rs"))
-            .expect("Lead5m Future OOS lifecycle source");
-    let persistence =
-        fs::read_to_string(root.join("src/research/ten_minute_m0_lead5m_oos/persistence.rs"))
-            .expect("Lead5m Future OOS persistence source");
+    let lifecycle = fs::read_to_string(
+        root.join("crates/trading-research/src/ten_minute_m0_lead5m_oos/lifecycle.rs"),
+    )
+    .expect("Lead5m Future OOS lifecycle source");
+    let persistence = fs::read_to_string(
+        root.join("crates/trading-research/src/ten_minute_m0_lead5m_oos/persistence.rs"),
+    )
+    .expect("Lead5m Future OOS persistence source");
 
     assert!(lifecycle.contains("OosRuntimeLayout"));
     assert!(persistence.contains("append_preformatted_rows"));
@@ -1011,8 +1049,9 @@ fn m3_v3_calibration_delegates_fit_math_and_future_oos_lifecycle() {
 #[test]
 fn m0_dataset_delegates_artifacts_quality_sources_sqlite_and_admission() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let dataset = fs::read_to_string(root.join("src/research/ten_minute_m0_dataset.rs"))
-        .expect("M0 dataset source");
+    let dataset =
+        fs::read_to_string(root.join("crates/trading-research/src/ten_minute_m0_dataset.rs"))
+            .expect("M0 dataset source");
     let modules = [
         ("artifacts", "fn write_m0_dataset_artifacts("),
         ("quality", "fn audit_feature_eligibility("),
@@ -1022,9 +1061,9 @@ fn m0_dataset_delegates_artifacts_quality_sources_sqlite_and_admission() {
     ];
 
     for (module, helper) in modules {
-        let source = fs::read_to_string(
-            root.join(format!("src/research/ten_minute_m0_dataset/{module}.rs")),
-        )
+        let source = fs::read_to_string(root.join(format!(
+            "crates/trading-research/src/ten_minute_m0_dataset/{module}.rs"
+        )))
         .unwrap_or_else(|error| panic!("M0 dataset {module} module: {error}"));
         assert!(dataset.contains(&format!("mod {module};")), "{module}");
         assert!(
@@ -1129,8 +1168,9 @@ fn crowd_entry_display_delegates_status_review_live_settlement_and_evidence() {
 #[test]
 fn lead5m_future_oos_delegates_report_lifecycle_admission_and_persistence() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let owner = fs::read_to_string(root.join("src/research/ten_minute_m0_lead5m_oos.rs"))
-        .expect("Lead5m Future OOS owner");
+    let owner =
+        fs::read_to_string(root.join("crates/trading-research/src/ten_minute_m0_lead5m_oos.rs"))
+            .expect("Lead5m Future OOS owner");
     let modules = [
         ("report", "fn build_lead5m_future_report("),
         ("lifecycle", "fn update_lead5m_future_oos("),
@@ -1138,9 +1178,9 @@ fn lead5m_future_oos_delegates_report_lifecycle_admission_and_persistence() {
         ("persistence", "fn persist_future_event("),
     ];
     for (module, helper) in modules {
-        let source = fs::read_to_string(
-            root.join(format!("src/research/ten_minute_m0_lead5m_oos/{module}.rs")),
-        )
+        let source = fs::read_to_string(root.join(format!(
+            "crates/trading-research/src/ten_minute_m0_lead5m_oos/{module}.rs"
+        )))
         .unwrap_or_else(|error| panic!("Lead5m Future OOS {module}: {error}"));
         assert!(owner.contains(&format!("mod {module};")), "{module}");
         assert!(
@@ -1387,8 +1427,9 @@ fn oos_launchers_share_one_signal_and_child_lifecycle_library() {
 #[test]
 fn lead5m_uses_shared_oos_lock_and_hash_kernel() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = fs::read_to_string(root.join("src/research/ten_minute_m0_lead5m_oos.rs"))
-        .expect("Lead5m OOS source");
+    let source =
+        fs::read_to_string(root.join("crates/trading-research/src/ten_minute_m0_lead5m_oos.rs"))
+            .expect("Lead5m OOS source");
     assert!(source.contains("trading_infra::process_lock::AdvisoryFileLock"));
     assert!(source.contains("oos_kernel::{sha256_hex, sha256_prefixed}"));
     assert!(!source.contains("struct FutureOosLock"));
@@ -1434,7 +1475,7 @@ fn research_process_locks_are_owned_by_infra() {
     for relative in [
         "crates/trading-research/src/ten_minute_m2/future_oos.rs",
         "crates/trading-research/src/ten_minute_m4/future_oos.rs",
-        "src/research/ten_minute_m0_lead5m_oos.rs",
+        "crates/trading-research/src/ten_minute_m0_lead5m_oos.rs",
         "crates/trading-research/src/ten_minute_m2/calibration_v3/future_lifecycle.rs",
         "crates/trading-research/src/ten_minute_m2/live_shadow.rs",
         "src/research/microstructure_freeze.rs",
@@ -1466,12 +1507,12 @@ fn shared_bootstrap_owns_compatibility_rng_and_resampling_loops() {
         "src/research/microstructure_edge.rs",
         "src/research/microstructure_freeze.rs",
         "src/research/ten_minute_fair_value.rs",
-        "src/research/ten_minute_m0_validation.rs",
+        "crates/trading-research/src/ten_minute_m0_validation.rs",
         "crates/trading-research/src/ten_minute_m2/calibration_v3/future_support.rs",
         "crates/trading-research/src/ten_minute_m2/future_oos.rs",
         "crates/trading-research/src/ten_minute_m2/training.rs",
         "src/research/ten_minute_candidates/state.rs",
-        "src/research/poly_two_leg_report.rs",
+        "crates/trading-research/src/poly_two_leg_report.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("bootstrap caller");
         assert!(source.contains("trading_core::bootstrap"), "{relative}");
@@ -1492,9 +1533,9 @@ fn shared_probability_metrics_owns_soft_label_log_loss() {
     assert!(owner.contains("pub fn binary_log_loss("));
     for relative in [
         "src/research/ten_minute_fair_value.rs",
-        "src/research/ten_minute_m0_probability.rs",
-        "src/research/ten_minute_m0_validation.rs",
-        "src/research/ten_minute_m0_lead5m_oos/report.rs",
+        "crates/trading-research/src/ten_minute_m0_probability.rs",
+        "crates/trading-research/src/ten_minute_m0_validation.rs",
+        "crates/trading-research/src/ten_minute_m0_lead5m_oos/report.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("Log Loss caller");
         assert!(source.contains("probability_metrics::binary_log_loss"));
@@ -1509,8 +1550,8 @@ fn shared_probability_calibration_owns_soft_ece_fit_and_confidence_summary() {
         .expect("probability calibration owner");
     assert!(owner.contains("pub fn soft_calibration_summary("));
     for relative in [
-        "src/research/ten_minute_m0_validation.rs",
-        "src/research/ten_minute_m0_lead5m_oos/report.rs",
+        "crates/trading-research/src/ten_minute_m0_validation.rs",
+        "crates/trading-research/src/ten_minute_m0_lead5m_oos/report.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("calibration caller");
         assert!(source.contains("soft_calibration_summary"), "{relative}");

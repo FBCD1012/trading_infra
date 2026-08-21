@@ -1,10 +1,10 @@
+use trading_research::{
+    ten_minute_m0_probability::build_m0_dataset,
+    ten_minute_pricing::{LoadedTenMinutePricingMarkouts, PricingMarkoutRecord},
+};
 use trading_system::{
     alpha::{
         TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1, TenMinutePricingContextV1,
-    },
-    research::{
-        ten_minute_m0_probability::build_m0_dataset,
-        ten_minute_pricing::{LoadedTenMinutePricingMarkouts, PricingMarkoutRecord},
     },
     types::TenMinuteBaseFeaturesV1,
 };

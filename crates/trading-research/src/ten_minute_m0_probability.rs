@@ -2,24 +2,24 @@ use std::{collections::BTreeSet, path::Path};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use trading_core::probability_metrics::binary_log_loss;
-
-use crate::{
-    alpha::{
+use trading_core::{
+    logistic_training::{LogisticTrainingConfig as GamTrainingConfig, fit_weighted_logistic},
+    oos_kernel::sha256_hex,
+    probability_metrics::binary_log_loss,
+    ten_minute_context::TenMinutePricingContextV1,
+    ten_minute_m0_model::{
         FrozenM0Feature, FrozenM0ProbabilityModelV1, M0CandidateFamily, M0ModelFeature,
-        M0ModelKind, M0ProbabilityInput, M0TrainingSummary, TenMinutePricingContextV1,
-        encode_m0_feature_specs, predict_m0_probability, validate_m0_model,
+        M0ModelKind, M0ProbabilityInput, M0TrainingSummary, encode_m0_feature_specs,
+        predict_m0_probability, validate_m0_model,
     },
-    features::ten_minute_m0_probability::{
+    ten_minute_m0_probability::{
         M0FeatureValue, M0InternalFeature, M0InternalInput, M0Lead5mFeature, M0Lead5mInput,
         M0PolyFeature, M0PolyInput, PolyEligibility, build_m0_internal_input, build_m0_poly_input,
     },
-    research::{
-        oos_kernel::sha256_hex,
-        ten_minute_fair_value::{GamTrainingConfig, fit_weighted_logistic},
-        ten_minute_m0_dataset::M0CoreRowV1,
-        ten_minute_pricing::LoadedTenMinutePricingMarkouts,
-    },
+};
+
+use crate::{
+    ten_minute_m0_dataset::M0CoreRowV1, ten_minute_pricing::LoadedTenMinutePricingMarkouts,
 };
 
 const TEN_MINUTE_MS: i64 = 600_000;

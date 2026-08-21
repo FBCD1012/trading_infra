@@ -1,5 +1,5 @@
 use super::*;
-use crate::research::oos_lifecycle::OosRuntimeLayout;
+use crate::oos_lifecycle::OosRuntimeLayout;
 
 pub(super) fn future_layout(output_dir: &Path) -> OosRuntimeLayout {
     OosRuntimeLayout::new(

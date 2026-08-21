@@ -1,4 +1,4 @@
-use trading_system::research::{
+use trading_research::{
     ten_minute_m0_probability::M0ScoredEvent,
     ten_minute_m0_validation::{
         M0ProbabilityReadiness, M0ValidationRequirements, evaluate_m0_future_oos,

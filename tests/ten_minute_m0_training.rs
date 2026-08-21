@@ -1,18 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use trading_core::logistic_training::LogisticTrainingConfig as GamTrainingConfig;
+use trading_research::ten_minute_m0_probability::{
+    M0TrainingConfig, M0TrainingRow, chronological_m0_split, freeze_m0_candidate_feature_specs,
+    freeze_m0_candidate_feature_specs_with_eligible, train_m0_models,
+};
 use trading_system::{
     alpha::ten_minute_m0_probability::{
         M0CandidateFamily, M0ModelFeature, M0ModelKind, M0ProbabilityInput, predict_m0_probability,
     },
     features::ten_minute_m0_probability::{M0FeatureValue, M0InternalFeature, M0InternalInput},
-    research::{
-        ten_minute_fair_value::GamTrainingConfig,
-        ten_minute_m0_probability::{
-            M0TrainingConfig, M0TrainingRow, chronological_m0_split,
-            freeze_m0_candidate_feature_specs, freeze_m0_candidate_feature_specs_with_eligible,
-            train_m0_models,
-        },
-    },
 };
 
 fn row(event: usize, z: f64, up_win: bool) -> M0TrainingRow {

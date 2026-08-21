@@ -3,12 +3,9 @@ use std::{fs, path::Path};
 use chrono::{Local, TimeZone, Utc};
 
 use super::ten_minute_m0_probability::{M0_RUNTIME_SCHEMA_VERSION, M0RuntimeSnapshotV1};
-use crate::{
-    config::TenMinuteM0ProbabilityConfig,
-    research::{
-        ten_minute_m0_probability::M0CandidateAudit,
-        ten_minute_m0_validation::M0ProbabilityReadiness,
-    },
+use crate::config::TenMinuteM0ProbabilityConfig;
+use trading_research::{
+    ten_minute_m0_probability::M0CandidateAudit, ten_minute_m0_validation::M0ProbabilityReadiness,
 };
 
 pub fn format_m0_candidate_audits(channel: &str, audits: &[M0CandidateAudit]) -> String {

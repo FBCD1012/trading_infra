@@ -1,9 +1,5 @@
-use trading_system::{
-    alpha::{
-        TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1, TenMinutePricingContextV1,
-    },
-    liquidity::depth_compact_archive::DepthCompactSecondV1,
-    research::ten_minute_m0_dataset::{
+use trading_research::{
+    ten_minute_m0_dataset::{
         M0BehaviorWindowV1, M0CoreAdmissionConfigV1, M0CoreEvidenceV1, M0CorePayloadV1,
         M0CoreResultIdentityV1, M0CoreTaskV1, M0DatasetArtifactsInputV1, M0DatasetQualityConfigV1,
         M0DepthDeltaV1, M0FeatureObservationV1, M0FeatureQualityBlockerV1,
@@ -13,7 +9,13 @@ use trading_system::{
         audit_feature_eligibility, core_feature_observations, load_core_sqlite_snapshot,
         load_verified_m0_dataset, reconcile_m0_core_with_markouts, write_m0_dataset_artifacts,
     },
-    research::ten_minute_m0_probability::training_rows_from_core_rows,
+    ten_minute_m0_probability::training_rows_from_core_rows,
+};
+use trading_system::{
+    alpha::{
+        TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1, TenMinutePricingContextV1,
+    },
+    liquidity::depth_compact_archive::DepthCompactSecondV1,
     settlement::SqliteSettlementStore,
     types::TenMinuteBaseFeaturesV1,
 };
@@ -124,7 +126,7 @@ fn csv_escape(value: &str) -> String {
 
 fn write_markout_fixture(
     path: &std::path::Path,
-    row: &trading_system::research::ten_minute_m0_dataset::M0CoreRowV1,
+    row: &trading_research::ten_minute_m0_dataset::M0CoreRowV1,
     target_ms: i64,
 ) {
     let external_id = row
@@ -785,7 +787,7 @@ fn deterministic_artifacts_are_identical_and_never_overwrite_different_content()
     .unwrap();
     let input = M0DatasetArtifactsInputV1 {
         dataset_id: "fixture-dataset".to_string(),
-        core_snapshot: trading_system::research::ten_minute_m0_dataset::M0CoreSqliteSnapshotV1 {
+        core_snapshot: trading_research::ten_minute_m0_dataset::M0CoreSqliteSnapshotV1 {
             cutoff_ms: TARGET_MS + 10_000,
             high_water: M0SqliteHighWaterV1 {
                 task_rowid: 1,

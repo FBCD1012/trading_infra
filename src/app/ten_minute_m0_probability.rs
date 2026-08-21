@@ -11,14 +11,12 @@ use crate::{
     features::ten_minute_m0_probability::{
         PolyEligibility, build_m0_internal_input, build_m0_poly_input,
     },
-    research::{
-        ten_minute_m0_probability::load_m0_model,
-        ten_minute_m0_validation::{
-            M0MetricSummary, M0ProbabilityReadiness, load_m0_validation_state,
-        },
-    },
 };
 use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
+use trading_research::{
+    ten_minute_m0_probability::load_m0_model,
+    ten_minute_m0_validation::{M0MetricSummary, M0ProbabilityReadiness, load_m0_validation_state},
+};
 
 pub const M0_RUNTIME_SCHEMA_VERSION: &str = "ten-minute-m0-runtime.v1";
 const M0_PREDICTION_SCHEMA_VERSION: &str = "ten-minute-m0-prediction.v1";

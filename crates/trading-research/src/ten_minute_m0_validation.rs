@@ -7,12 +7,10 @@ use std::{
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 use trading_core::bootstrap::iid_mean_ci_xorshift as bootstrap_mean_ci;
+use trading_core::probability_calibration::{SoftCalibrationObservation, soft_calibration_summary};
 use trading_core::probability_metrics::binary_log_loss;
 
 use super::ten_minute_m0_probability::M0ScoredEvent;
-use crate::research::probability_calibration::{
-    SoftCalibrationObservation, soft_calibration_summary,
-};
 
 const HOUR_MS: i64 = 3_600_000;
 pub const M0_VALIDATION_SCHEMA_VERSION: &str = "ten-minute-m0-validation.v1";

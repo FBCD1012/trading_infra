@@ -1,6 +1,4 @@
-use anyhow::{Context, ensure};
-
-use crate::probability_math::sigmoid_clamped_35 as sigmoid;
+use crate::logistic_training::{LogisticTrainingConfig, fit_weighted_logistic};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SoftCalibrationObservation {
@@ -63,7 +61,14 @@ pub fn soft_calibration_summary(
         .collect::<Vec<_>>();
     let outcomes = rows.iter().map(|row| row.actual).collect::<Vec<_>>();
     let weights = vec![1.0; rows.len()];
-    let coefficients = fit_weighted_logistic(&design, &outcomes, &weights)
+    let config = LogisticTrainingConfig {
+        max_iterations: 200,
+        learning_rate: 1.0,
+        l2_penalty: 1e-4,
+        convergence_tolerance: 1e-7,
+        ..Default::default()
+    };
+    let coefficients = fit_weighted_logistic(&design, &outcomes, &weights, 1e-4, &config)
         .ok()
         .filter(|coefficients| coefficients.len() == 2);
     let high = rows
@@ -93,118 +98,4 @@ pub fn soft_calibration_summary(
             .map(|(accuracy, confidence)| (accuracy - confidence).abs()),
         high_confidence_wrong_rate: high_confidence_accuracy.map(|accuracy| 1.0 - accuracy),
     }
-}
-
-fn fit_weighted_logistic(
-    design: &[Vec<f64>],
-    outcomes: &[f64],
-    weights: &[f64],
-) -> anyhow::Result<Vec<f64>> {
-    ensure!(
-        !design.is_empty() && design.len() == outcomes.len() && design.len() == weights.len(),
-        "invalid logistic training matrix"
-    );
-    let width = design[0].len();
-    ensure!(width > 0, "logistic training matrix has no columns");
-    ensure!(
-        design.iter().all(|row| row.len() == width),
-        "ragged design matrix"
-    );
-    let mut coefficients = vec![0.0; width];
-    let total_weight = weights.iter().sum::<f64>().max(f64::EPSILON);
-    let positive = outcomes
-        .iter()
-        .zip(weights)
-        .map(|(outcome, weight)| outcome * weight)
-        .sum::<f64>();
-    let initial_probability = ((positive + 0.5) / (total_weight + 1.0)).clamp(1e-6, 1.0 - 1e-6);
-    coefficients[0] = (initial_probability / (1.0 - initial_probability)).ln();
-
-    let mut converged = false;
-    for _ in 0..200 {
-        let mut gradient = vec![0.0; width];
-        let mut hessian = vec![vec![0.0; width]; width];
-        for ((row, outcome), weight) in design.iter().zip(outcomes).zip(weights) {
-            let probability = sigmoid(dot(row, &coefficients));
-            let residual = (probability - outcome) * weight / total_weight;
-            let curvature = probability * (1.0 - probability) * weight / total_weight;
-            for column in 0..width {
-                gradient[column] += residual * row[column];
-                for other in 0..width {
-                    hessian[column][other] += curvature * row[column] * row[other];
-                }
-            }
-        }
-        for column in 1..width {
-            gradient[column] += 1e-4 * coefficients[column];
-            hessian[column][column] += 1e-4;
-        }
-        for (column, row) in hessian.iter_mut().enumerate() {
-            row[column] += 1e-8;
-        }
-        let delta = solve_linear_system(hessian, gradient)?;
-        let max_delta = delta.iter().map(|value| value.abs()).fold(0.0, f64::max);
-        for (coefficient, delta) in coefficients.iter_mut().zip(delta) {
-            *coefficient -= delta.clamp(-5.0, 5.0);
-        }
-        ensure!(
-            coefficients.iter().all(|value| value.is_finite()),
-            "logistic coefficients became non-finite"
-        );
-        if max_delta <= 1e-7_f64.sqrt() {
-            converged = true;
-            break;
-        }
-    }
-    ensure!(converged, "logistic optimizer did not converge");
-    Ok(coefficients)
-}
-
-fn solve_linear_system(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> anyhow::Result<Vec<f64>> {
-    let size = rhs.len();
-    for pivot in 0..size {
-        let best = (pivot..size)
-            .max_by(|left, right| {
-                matrix[*left][pivot]
-                    .abs()
-                    .total_cmp(&matrix[*right][pivot].abs())
-            })
-            .context("empty linear system")?;
-        ensure!(
-            matrix[best][pivot].abs() > 1e-12,
-            "singular logistic Hessian"
-        );
-        matrix.swap(pivot, best);
-        rhs.swap(pivot, best);
-        let divisor = matrix[pivot][pivot];
-        for column in pivot..size {
-            matrix[pivot][column] /= divisor;
-        }
-        rhs[pivot] /= divisor;
-        for row in 0..size {
-            if row == pivot {
-                continue;
-            }
-            let factor = matrix[row][pivot];
-            if factor == 0.0 {
-                continue;
-            }
-            for column in pivot..size {
-                matrix[row][column] -= factor * matrix[pivot][column];
-            }
-            rhs[row] -= factor * rhs[pivot];
-        }
-    }
-    ensure!(
-        rhs.iter().all(|value| value.is_finite()),
-        "linear solve is non-finite"
-    );
-    Ok(rhs)
-}
-
-fn dot(left: &[f64], right: &[f64]) -> f64 {
-    left.iter()
-        .zip(right)
-        .map(|(left, right)| left * right)
-        .sum()
 }

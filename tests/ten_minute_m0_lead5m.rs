@@ -1,24 +1,24 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
+use trading_core::logistic_training::LogisticTrainingConfig as GamTrainingConfig;
+use trading_research::{
+    ten_minute_m0_dataset::{
+        M0CoreRowV1, M0CoreSqliteSnapshotV1, M0DatasetArtifactsInputV1, M0DatasetQualityConfigV1,
+        M0ReconciliationV1, M0SqliteHighWaterV1, audit_feature_eligibility,
+        core_feature_observations, write_m0_dataset_artifacts,
+    },
+    ten_minute_m0_lead5m::{
+        Lead5mCohortV1, Lead5mDatasetBuildConfigV1, Lead5mRejectionReasonV1,
+        Lead5mTrainingConfigV1, build_lead5m_dataset, load_verified_lead5m_dataset,
+        train_and_publish_lead5m, train_and_publish_lead5m_with_optional_internal,
+    },
+    ten_minute_m0_probability::M0TrainingConfig,
+    ten_minute_m0_validation::M0ValidationRequirements,
+};
 use trading_system::{
     alpha::{
         FrozenM0ProbabilityModelV1, M0CandidateFamily, M0ModelKind, M0TrainingSummary,
         TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1, TenMinutePricingContextV1,
-    },
-    research::{
-        ten_minute_fair_value::GamTrainingConfig,
-        ten_minute_m0_dataset::{
-            M0CoreRowV1, M0CoreSqliteSnapshotV1, M0DatasetArtifactsInputV1,
-            M0DatasetQualityConfigV1, M0ReconciliationV1, M0SqliteHighWaterV1,
-            audit_feature_eligibility, core_feature_observations, write_m0_dataset_artifacts,
-        },
-        ten_minute_m0_lead5m::{
-            Lead5mCohortV1, Lead5mDatasetBuildConfigV1, Lead5mRejectionReasonV1,
-            Lead5mTrainingConfigV1, build_lead5m_dataset, load_verified_lead5m_dataset,
-            train_and_publish_lead5m, train_and_publish_lead5m_with_optional_internal,
-        },
-        ten_minute_m0_probability::M0TrainingConfig,
-        ten_minute_m0_validation::M0ValidationRequirements,
     },
     types::TenMinuteBaseFeaturesV1,
 };

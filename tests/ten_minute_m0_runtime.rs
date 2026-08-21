@@ -4,6 +4,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use trading_research::ten_minute_m0_probability::persist_m0_model_atomic;
 use trading_system::{
     alpha::{
         FrozenM0ProbabilityModelV1, M0ModelKind, M0TrainingSummary, TenMinuteCrossMarketFeaturesV1,
@@ -13,7 +14,6 @@ use trading_system::{
         M0_RUNTIME_SCHEMA_VERSION, M0ProbabilityRuntime, M0RuntimeSnapshotV1,
     },
     config::TenMinuteM0ProbabilityConfig,
-    research::ten_minute_m0_probability::persist_m0_model_atomic,
     types::TenMinuteBaseFeaturesV1,
 };
 

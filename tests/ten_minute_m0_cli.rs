@@ -5,6 +5,18 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use trading_research::{
+    ten_minute_m0_lead5m_oos::{
+        Lead5mFutureBootstrapV1, Lead5mFutureCalibrationV1, Lead5mFutureIdentityV1,
+        Lead5mFutureMetricV1, Lead5mFutureReadinessV1, Lead5mFutureReportV1,
+        Lead5mFutureRequirementsV1, Lead5mFutureStateV1,
+    },
+    ten_minute_m0_probability::{load_m0_model, persist_m0_model_atomic},
+    ten_minute_m0_validation::{
+        M0HistoricalEvaluationKind, M0ProbabilityReadiness, M0ValidationReport,
+        M0ValidationStateV1, load_m0_validation_state, persist_m0_validation_state_atomic,
+    },
+};
 use trading_system::{
     alpha::ten_minute_m0_probability::{
         FrozenM0ProbabilityModelV1, M0ModelKind, M0TrainingSummary,
@@ -18,19 +30,7 @@ use trading_system::{
         M0_RUNTIME_SCHEMA_VERSION, M0RuntimeChannelV1, M0RuntimeSnapshotV1, M0RuntimeValidationV1,
     },
     config::Config,
-    research::{
-        ten_minute_candidates::state::{CandidateInputProtocol, candidate_protocol_hash},
-        ten_minute_m0_lead5m_oos::{
-            Lead5mFutureBootstrapV1, Lead5mFutureCalibrationV1, Lead5mFutureIdentityV1,
-            Lead5mFutureMetricV1, Lead5mFutureReadinessV1, Lead5mFutureReportV1,
-            Lead5mFutureRequirementsV1, Lead5mFutureStateV1,
-        },
-        ten_minute_m0_probability::{load_m0_model, persist_m0_model_atomic},
-        ten_minute_m0_validation::{
-            M0HistoricalEvaluationKind, M0ProbabilityReadiness, M0ValidationReport,
-            M0ValidationStateV1, load_m0_validation_state, persist_m0_validation_state_atomic,
-        },
-    },
+    research::ten_minute_candidates::state::{CandidateInputProtocol, candidate_protocol_hash},
     types::TenMinuteBaseFeaturesV1,
 };
 
@@ -328,7 +328,7 @@ fn runtime_snapshot(readiness: M0ProbabilityReadiness) -> M0RuntimeSnapshotV1 {
             readiness,
             future_events: 231,
             required_future_events: 240,
-            metrics: trading_system::research::ten_minute_m0_validation::M0MetricSummary {
+            metrics: trading_research::ten_minute_m0_validation::M0MetricSummary {
                 events: 231,
                 brier: 0.238,
                 log_loss: 0.664,

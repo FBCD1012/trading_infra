@@ -1,24 +1,24 @@
 use std::path::PathBuf;
 
+use trading_research::{
+    poly_two_leg_report::PolyTwoLegReportRow,
+    ten_minute_m0_dataset::{
+        M0CoreRowV1, M0CoreSqliteSnapshotV1, M0DatasetArtifactsInputV1, M0DatasetQualityConfigV1,
+        M0ReconciliationV1, M0SqliteHighWaterV1, audit_feature_eligibility,
+        core_feature_observations, write_m0_dataset_artifacts,
+    },
+    ten_minute_m0_lead5m::{Lead5mDatasetBuildConfigV1, build_lead5m_dataset},
+    ten_minute_m0_lead5m_oos::{
+        Lead5mFutureEventV1, Lead5mFutureIdentityV1, Lead5mFutureReadinessV1,
+        Lead5mFutureRejectionReasonV1, Lead5mFutureRequirementsV1, Lead5mFutureSessionV1,
+        Lead5mFutureVolatilityBucketV1, admit_future_row, build_lead5m_future_report,
+        initialize_lead5m_future_oos, load_lead5m_future_report, load_lead5m_future_state,
+        update_lead5m_future_oos,
+    },
+};
 use trading_system::{
     alpha::{
         TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1, TenMinutePricingContextV1,
-    },
-    research::{
-        poly_two_leg_report::PolyTwoLegReportRow,
-        ten_minute_m0_dataset::{
-            M0CoreRowV1, M0CoreSqliteSnapshotV1, M0DatasetArtifactsInputV1,
-            M0DatasetQualityConfigV1, M0ReconciliationV1, M0SqliteHighWaterV1,
-            audit_feature_eligibility, core_feature_observations, write_m0_dataset_artifacts,
-        },
-        ten_minute_m0_lead5m::{Lead5mDatasetBuildConfigV1, build_lead5m_dataset},
-        ten_minute_m0_lead5m_oos::{
-            Lead5mFutureEventV1, Lead5mFutureIdentityV1, Lead5mFutureReadinessV1,
-            Lead5mFutureRejectionReasonV1, Lead5mFutureRequirementsV1, Lead5mFutureSessionV1,
-            Lead5mFutureVolatilityBucketV1, admit_future_row, build_lead5m_future_report,
-            initialize_lead5m_future_oos, load_lead5m_future_report, load_lead5m_future_state,
-            update_lead5m_future_oos,
-        },
     },
     types::TenMinuteBaseFeaturesV1,
 };
@@ -116,7 +116,7 @@ fn initialize_runtime(
 ) -> (
     PathBuf,
     PathBuf,
-    trading_system::research::ten_minute_m0_lead5m_oos::Lead5mFutureStateV1,
+    trading_research::ten_minute_m0_lead5m_oos::Lead5mFutureStateV1,
 ) {
     let (reference, poly, cutoff_ms) = build_reference(root);
     let output = root.0.join("future-oos");

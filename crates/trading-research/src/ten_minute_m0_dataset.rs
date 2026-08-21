@@ -11,14 +11,13 @@ use anyhow::{Context, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use trading_infra::storage::atomic_file::{Durability, WritePolicy, write_bytes};
-
-use crate::alpha::TenMinutePricingContextV1;
-use crate::features::ten_minute_m0_probability::{
-    M0FeatureValue, M0InternalFeature, build_m0_internal_input,
+use trading_core::{
+    oos_kernel::sha256_hex,
+    ten_minute_context::TenMinutePricingContextV1,
+    ten_minute_m0_probability::{M0FeatureValue, M0InternalFeature, build_m0_internal_input},
 };
-use crate::liquidity::depth_compact_archive::{DEPTH_COMPACT_SCHEMA_V1, DepthCompactSecondV1};
-use crate::research::oos_kernel::sha256_hex;
+use trading_infra::depth_compact_contract::{DEPTH_COMPACT_SCHEMA_V1, DepthCompactSecondV1};
+use trading_infra::storage::atomic_file::{Durability, WritePolicy, write_bytes};
 
 mod admission;
 mod artifacts;

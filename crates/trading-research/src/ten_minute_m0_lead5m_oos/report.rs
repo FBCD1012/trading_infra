@@ -1,7 +1,5 @@
 use super::*;
-use crate::research::probability_calibration::{
-    SoftCalibrationObservation, soft_calibration_summary,
-};
+use trading_core::probability_calibration::{SoftCalibrationObservation, soft_calibration_summary};
 use trading_core::probability_metrics::binary_log_loss;
 
 pub fn build_lead5m_future_report(
