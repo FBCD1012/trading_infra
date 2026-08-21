@@ -1,6 +1,4 @@
-use trading_system::research::probability_calibration::{
-    SoftCalibrationObservation, soft_calibration_summary,
-};
+use trading_core::probability_calibration::{SoftCalibrationObservation, soft_calibration_summary};
 
 #[test]
 fn shared_soft_calibration_preserves_ece_and_high_confidence_semantics() {
@@ -21,6 +19,8 @@ fn shared_soft_calibration_preserves_ece_and_high_confidence_semantics() {
     );
     assert!(summary.intercept.is_some());
     assert!(summary.slope.is_some());
+    assert!((summary.intercept.unwrap() - -7.764_730_137_225_563_5).abs() < 1e-12);
+    assert!((summary.slope.unwrap() - 9.196_169_615_925_802).abs() < 1e-12);
 }
 
 #[test]

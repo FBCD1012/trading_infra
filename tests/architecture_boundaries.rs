@@ -67,6 +67,17 @@ fn shared_m0_contracts_are_owned_by_core_and_infra() {
 }
 
 #[test]
+fn soft_probability_calibration_is_owned_by_core() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-core/src/probability_calibration.rs");
+    assert!(owner.is_file());
+    let compatibility = fs::read_to_string(root.join("src/research/probability_calibration.rs"))
+        .expect("probability calibration compatibility surface");
+    assert!(compatibility.contains("pub use trading_core::probability_calibration::*;"));
+    assert!(!compatibility.contains("pub fn soft_calibration_summary("));
+}
+
+#[test]
 fn microstructure_path_classification_and_shape_calibration_have_focused_owners() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let boundaries = [
@@ -1494,7 +1505,7 @@ fn shared_probability_metrics_owns_soft_label_log_loss() {
 #[test]
 fn shared_probability_calibration_owns_soft_ece_fit_and_confidence_summary() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let owner = fs::read_to_string(root.join("src/research/probability_calibration.rs"))
+    let owner = fs::read_to_string(root.join("crates/trading-core/src/probability_calibration.rs"))
         .expect("probability calibration owner");
     assert!(owner.contains("pub fn soft_calibration_summary("));
     for relative in [
