@@ -42,19 +42,14 @@ use crate::{
         },
     },
     liquidity::{
-        domain::types::{DataConfidence, LiquidityMap, OrderBookStatus},
+        domain::types::OrderBookStatus,
         microstructure::{
             DepthBehaviorSnapshotV1, DepthBehaviorWindowAccumulator, DepthDeltaTapeMetadata,
             DepthDeltaTapeRow, DepthLevel, PriceBucketSide, classify_depth_delta_levels,
         },
         monitor::{AggTradeSample, MinuteVolumeBuckets},
         orderbook::OrderBook,
-        service::contracts::{
-            AggTradeSnapshot, BookTickerSnapshot, HighSignalDisplayMode, HighSignalSnapshot,
-            LiquidityApiEventV1, LiquidityApiSnapshotV1, LiquidityFeedKind,
-            LiquidityLatencySnapshot, LiquiditySnapshotPayloadV1, MarketClockSnapshot,
-            PinnedHighSignalSnapshot,
-        },
+        service::contracts::{LiquidityApiEventV1, LiquidityApiSnapshotV1, LiquidityFeedKind},
         tape_recorder::{DepthTapeRecorder, DepthTapeRecorderConfig},
         wall_state::WallStateStore,
     },
@@ -72,7 +67,7 @@ const ORDERBOOK_RESYNC_SECOND_BACKOFF: Duration = Duration::from_secs(2);
 const ORDERBOOK_RESYNC_MAX_BACKOFF: Duration = Duration::from_secs(5);
 const REST_FALLBACK_MIN_INTERVAL: Duration = Duration::from_secs(1);
 const REST_FALLBACK_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
-const LIQUIDITY_SCHEMA_VERSION: &str = "v1";
+pub use trading_core::liquidity_engine::{LiquidityEngineSnapshot, PinnedHighSignal};
 const FUTURES_SEED_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
 
 type AggTradeRestFallbackResult = Result<AggTradeEvent, String>;
@@ -95,26 +90,6 @@ pub(crate) struct FeedTiming {
     exchange_event_time: Option<DateTime<Utc>>,
     transaction_time: Option<DateTime<Utc>>,
     local_received_at: Option<DateTime<Utc>>,
-}
-
-pub type PinnedHighSignal = PinnedHighSignalSnapshot;
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct LiquidityEngineSnapshot {
-    pub generated_at: DateTime<Utc>,
-    pub symbol: String,
-    pub refresh_ms: u64,
-    pub map: LiquidityMap,
-    pub high_signal: Option<HighSignalSnapshot>,
-    pub pinned_high_signal: Option<PinnedHighSignal>,
-    pub latency: LiquidityLatencySnapshot,
-    pub market_clock: MarketClockSnapshot,
-    pub signal_age_ms: Option<i64>,
-    pub is_execution_grade: bool,
-    pub book_ticker: Option<BookTickerSnapshot>,
-    pub recent_agg_trades: Vec<AggTradeSnapshot>,
-    pub depth_behavior: Option<DepthBehaviorSnapshotV1>,
-    pub open_interest: crate::open_interest::OpenInterestSnapshotV1,
 }
 
 pub struct LiquidityWatchHandle {
@@ -1054,47 +1029,6 @@ pub(crate) fn depth_resync_delay_for_failure(failures: u32) -> Duration {
 
 fn should_log_depth_resync_failure(failures: u32) -> bool {
     failures <= 3 || failures % 5 == 0
-}
-
-impl LiquidityEngineSnapshot {
-    pub fn to_api_snapshot(&self) -> LiquidityApiSnapshotV1 {
-        let mut liquidity_map = self.map.clone();
-        liquidity_map.monitor = None;
-        LiquidityApiSnapshotV1 {
-            schema_version: LIQUIDITY_SCHEMA_VERSION.to_string(),
-            generated_at: self.generated_at,
-            symbol: self.symbol.clone(),
-            refresh_ms: self.refresh_ms,
-            snapshot: LiquiditySnapshotPayloadV1 {
-                liquidity_map,
-                monitor: self.map.monitor.clone(),
-                high_signal: self.high_signal.clone(),
-                pinned_high_signal: self.pinned_high_signal.clone(),
-                high_signal_display_mode: match (
-                    self.high_signal.is_some(),
-                    self.pinned_high_signal.is_some(),
-                ) {
-                    (true, _) => HighSignalDisplayMode::Live,
-                    (false, true) => HighSignalDisplayMode::Pinned,
-                    (false, false) => HighSignalDisplayMode::None,
-                },
-                orderbook_status: self.map.orderbook_status,
-                data_confidence: self
-                    .map
-                    .monitor
-                    .as_ref()
-                    .map(|monitor| monitor.data_confidence)
-                    .unwrap_or(DataConfidence::Low),
-                latency: self.latency.clone(),
-                market_clock: self.market_clock.clone(),
-                recent_agg_trades: self.recent_agg_trades.clone(),
-                depth_behavior: self.depth_behavior.clone(),
-                open_interest: self.open_interest.clone(),
-                signal_age_ms: self.signal_age_ms,
-                is_execution_grade: self.is_execution_grade,
-            },
-        }
-    }
 }
 
 #[cfg(test)]

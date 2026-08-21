@@ -2029,3 +2029,29 @@ fn liquidity_service_wire_contract_is_owned_by_core() {
     assert!(!compatibility.contains("pub struct LiquidityApiSnapshotV1"));
     assert!(!compatibility.contains("pub enum LiquidityApiEventPayloadV1"));
 }
+
+#[test]
+fn liquidity_runtime_neutral_state_and_events_are_owned_by_core() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for owner in [
+        "crates/trading-core/src/rolling_buffer.rs",
+        "crates/trading-core/src/liquidity_engine.rs",
+    ] {
+        assert!(root.join(owner).is_file(), "missing core owner: {owner}");
+    }
+
+    let rolling = fs::read_to_string(root.join("src/buffer/rolling.rs"))
+        .expect("rolling buffer compatibility module");
+    assert!(rolling.contains("pub use trading_core::rolling_buffer::*;"));
+    assert!(!rolling.contains("pub struct RollingBuffer"));
+
+    let events = fs::read_to_string(root.join("src/liquidity/engine/events.rs"))
+        .expect("liquidity event compatibility module");
+    assert!(events.contains("pub use trading_core::liquidity_engine::build_api_events;"));
+    assert!(!events.contains("pub fn build_api_events"));
+
+    let api = fs::read_to_string(root.join("src/liquidity/service/api.rs"))
+        .expect("liquidity API compatibility module");
+    assert!(api.contains("pub use trading_core::liquidity_engine"));
+    assert!(!api.contains("pub struct LiquidityServiceHealthV1"));
+}
