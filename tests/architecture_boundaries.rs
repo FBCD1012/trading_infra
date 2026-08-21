@@ -1614,6 +1614,30 @@ fn microstructure_research_family_is_owned_by_trading_research() {
 }
 
 #[test]
+fn ten_minute_model_and_fair_inference_are_owned_by_trading_core() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        root.join("crates/trading-core/src/ten_minute_model.rs")
+            .is_file()
+    );
+    assert!(
+        root.join("crates/trading-core/src/ten_minute_fair_value.rs")
+            .is_file()
+    );
+    for relative in [
+        "src/features/ten_minute_model.rs",
+        "src/alpha/ten_minute_fair_value.rs",
+    ] {
+        let compatibility = fs::read_to_string(root.join(relative)).expect("compatibility facade");
+        assert!(
+            compatibility.contains("pub use trading_core::"),
+            "{relative}"
+        );
+        assert!(!compatibility.contains("pub fn predict_fair_probability"));
+    }
+}
+
+#[test]
 fn shared_bootstrap_owns_compatibility_rng_and_resampling_loops() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = fs::read_to_string(root.join("crates/trading-core/src/bootstrap.rs"))

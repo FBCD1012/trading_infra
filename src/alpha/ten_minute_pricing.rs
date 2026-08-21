@@ -4,13 +4,15 @@ pub use trading_core::ten_minute_context::{
 };
 
 use crate::{
-    alpha::ten_minute_fair_value::{FrozenTenMinuteFairModel, predict_fair_probability},
     event_contract::EventContractPayoff,
-    features::ten_minute_model::build_ten_minute_model_input,
     liquidity::{
         domain::types::{DataConfidence, FlowWindowSummary, MultiWindowFlowState},
         service::contracts::LiquidityApiSnapshotV1,
     },
+};
+use trading_core::{
+    ten_minute_fair_value::{FrozenTenMinuteFairModel, predict_fair_probability},
+    ten_minute_model::build_ten_minute_model_input,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
