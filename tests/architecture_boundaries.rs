@@ -114,6 +114,17 @@ fn m0_and_lead5m_are_physically_owned_by_trading_research() {
 }
 
 #[test]
+fn alpha_context_research_is_physically_owned_by_trading_research() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-research/src/alpha_context.rs");
+    assert!(owner.is_file());
+    let compatibility = fs::read_to_string(root.join("src/research/alpha_context.rs"))
+        .expect("Alpha Context compatibility surface");
+    assert!(compatibility.contains("pub use trading_research::alpha_context::*;"));
+    assert!(!compatibility.contains("pub fn build_alpha_context_edge_report("));
+}
+
+#[test]
 fn microstructure_path_classification_and_shape_calibration_have_focused_owners() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let boundaries = [
