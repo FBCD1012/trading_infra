@@ -1,13 +1,13 @@
-use trading_system::research::{
+use trading_core::{
+    poly_markov::{DistanceState, MarkovLeg},
+    poly_two_leg_time::SamplePhase,
+};
+use trading_research::{
     cross_market_fusion_training::{
         cross_market_model_suite_readiness, persist_cross_market_model_suite,
         train_cross_market_model_suite,
     },
     poly_two_leg_report::PolyTwoLegReportRow,
-};
-use trading_system::{
-    alpha::poly_markov::{DistanceState, MarkovLeg},
-    features::poly_two_leg_time::SamplePhase,
 };
 
 fn rows() -> Vec<PolyTwoLegReportRow> {

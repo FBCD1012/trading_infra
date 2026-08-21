@@ -159,6 +159,29 @@ fn cross_market_inference_contracts_are_owned_by_core() {
 }
 
 #[test]
+fn cross_market_training_is_physically_owned_by_trading_research() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for module in [
+        "cross_market_fusion.rs",
+        "cross_market_fusion_training.rs",
+        "poly_markov.rs",
+    ] {
+        assert!(
+            root.join("crates/trading-research/src")
+                .join(module)
+                .is_file()
+        );
+        let compatibility = fs::read_to_string(root.join("src/research").join(module))
+            .expect("cross-market training compatibility surface");
+        assert!(
+            compatibility.contains("pub use trading_research::"),
+            "{module}"
+        );
+        assert!(!compatibility.contains("pub fn train_"), "{module}");
+    }
+}
+
+#[test]
 fn microstructure_path_classification_and_shape_calibration_have_focused_owners() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let boundaries = [

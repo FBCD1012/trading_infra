@@ -5,7 +5,7 @@ use trading_core::{
     },
     poly_two_leg_time::SamplePhase,
 };
-use trading_system::research::cross_market_fusion::{
+use trading_research::cross_market_fusion::{
     CrossMarketFusionTrainingEvent, train_cross_market_fusion_model,
 };
 

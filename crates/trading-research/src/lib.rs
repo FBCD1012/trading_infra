@@ -1,8 +1,11 @@
 pub mod alpha_context;
+pub mod cross_market_fusion;
+pub mod cross_market_fusion_training;
 pub mod cross_market_probability;
 pub use trading_core::oos_kernel;
 pub use trading_core::probability_metrics;
 pub mod oos_lifecycle;
+pub mod poly_markov;
 pub mod poly_two_leg_benchmark;
 pub mod poly_two_leg_report;
 pub mod ten_minute_m0_dataset;

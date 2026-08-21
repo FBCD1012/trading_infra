@@ -5,7 +5,7 @@ use trading_core::{
     },
     poly_two_leg_time::SamplePhase,
 };
-use trading_system::research::poly_markov::{PolyMarkovTrainingEvent, train_poly_markov_model};
+use trading_research::poly_markov::{PolyMarkovTrainingEvent, train_poly_markov_model};
 
 fn row(
     leg: MarkovLeg,

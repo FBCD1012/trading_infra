@@ -1,15 +1,13 @@
+use trading_research::{
+    cross_market_fusion_training::{POLY_TIME_PROTOCOL_VERSION, train_cross_market_model_suite},
+    poly_two_leg_report::PolyTwoLegReportRow,
+};
 use trading_system::{
     alpha::{
         CrossMarketAction, FusedResearchGuidanceInput, PolyMarkovObservation,
         ProbabilityRelationshipState, evaluate_fused_research_guidance, project_poly_path,
     },
     features::poly_two_leg_time::{SamplePhase, TwoLegTimeProtocol},
-    research::{
-        cross_market_fusion_training::{
-            POLY_TIME_PROTOCOL_VERSION, train_cross_market_model_suite,
-        },
-        poly_two_leg_report::PolyTwoLegReportRow,
-    },
 };
 
 fn calibration_rows() -> Vec<PolyTwoLegReportRow> {
