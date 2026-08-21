@@ -1,14 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use trading_system::{
-    config::CrossMarketFusionGovernanceConfig,
-    features::poly_two_leg_time::SamplePhase,
-    research::cross_market_fusion_state::{
-        CrossMarketFusionState, FusionDataset, FusionGovernanceObservation, FusionGovernanceStage,
-        FusionValidationEvidence, FusionVersionBinding, FusionWindowUpdate,
-        acquire_fusion_state_lock, apply_fusion_window, fusion_state_hash, load_fusion_state,
-        persist_fusion_state_atomic, wait_for_fusion_training_inputs,
-    },
+use trading_core::poly_two_leg_time::SamplePhase;
+use trading_research::cross_market_fusion_state::{
+    CrossMarketFusionGovernanceConfig, CrossMarketFusionState, FusionDataset,
+    FusionGovernanceObservation, FusionGovernanceStage, FusionValidationEvidence,
+    FusionVersionBinding, FusionWindowUpdate, acquire_fusion_state_lock, apply_fusion_window,
+    fusion_state_hash, load_fusion_state, persist_fusion_state_atomic,
+    wait_for_fusion_training_inputs,
 };
 
 fn config() -> CrossMarketFusionGovernanceConfig {

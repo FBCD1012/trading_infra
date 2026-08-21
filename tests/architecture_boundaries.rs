@@ -1532,7 +1532,7 @@ fn research_process_locks_are_owned_by_infra() {
             "struct FreezeStateLock",
         ),
         (
-            "src/research/cross_market_fusion_state.rs",
+            "crates/trading-research/src/cross_market_fusion_state.rs",
             "struct FusionStateLock",
         ),
     ] {
@@ -1547,11 +1547,24 @@ fn research_process_locks_are_owned_by_infra() {
         "crates/trading-research/src/ten_minute_m2/calibration_v3/future_lifecycle.rs",
         "crates/trading-research/src/ten_minute_m2/live_shadow.rs",
         "src/research/microstructure_freeze.rs",
-        "src/research/cross_market_fusion_state.rs",
+        "crates/trading-research/src/cross_market_fusion_state.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("OOS lock caller");
         assert!(source.contains("trading_infra::process_lock"), "{relative}");
     }
+}
+
+#[test]
+fn cross_market_fusion_governance_is_owned_by_trading_research() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-research/src/cross_market_fusion_state.rs");
+    assert!(owner.is_file(), "fusion governance owner is missing");
+
+    let compatibility = fs::read_to_string(root.join("src/research/cross_market_fusion_state.rs"))
+        .expect("fusion governance compatibility module");
+    assert!(compatibility.contains("pub use trading_research::"));
+    assert!(!compatibility.contains("pub fn apply_fusion_window"));
+    assert!(!compatibility.contains("struct CrossMarketFusionState"));
 }
 
 #[test]
