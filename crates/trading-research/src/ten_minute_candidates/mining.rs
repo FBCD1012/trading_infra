@@ -3,14 +3,15 @@ use std::collections::BTreeMap;
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    event_contract::{EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_SECS, STANDARD_WIN_R},
-    research::ten_minute_candidates::{
-        calibration::{MarketSession, market_session},
-        features::{
-            CandidateFeature, CandidateObservation, CandidatePredicate, FeatureValue,
-            FrozenFeatureBins, NumericBucket, predicates_for_observation, stable_hash,
-        },
+use trading_core::event_contract::{
+    EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_SECS, STANDARD_WIN_R,
+};
+
+use crate::ten_minute_candidates::{
+    calibration::{MarketSession, market_session},
+    features::{
+        CandidateFeature, CandidateObservation, CandidatePredicate, FeatureValue,
+        FrozenFeatureBins, NumericBucket, predicates_for_observation, stable_hash,
     },
 };
 
@@ -697,7 +698,7 @@ fn log_binomial_coefficient(samples: usize, successes: usize) -> f64 {
 mod tests {
     use std::collections::BTreeMap;
 
-    use crate::research::ten_minute_candidates::{
+    use crate::ten_minute_candidates::{
         features::{
             CandidateFeature, CandidateObservation, FeatureValue, FrozenFeatureBins, NumericTertile,
         },
@@ -948,9 +949,7 @@ mod tests {
                     && metric.signature.predicates.len() == 1
                     && metric.signature.predicates[0].feature == CandidateFeature::ZToStrike
                     && metric.signature.predicates[0].numeric_bucket
-                        == Some(
-                            crate::research::ten_minute_candidates::features::NumericBucket::Low,
-                        )
+                        == Some(crate::ten_minute_candidates::features::NumericBucket::Low)
             })
             .expect("low-z candidate");
 
@@ -1063,9 +1062,7 @@ mod tests {
                 metric.signature.predicates.len() == 1
                     && metric.signature.predicates[0].feature == CandidateFeature::ZToStrike
                     && metric.signature.predicates[0].numeric_bucket
-                        == Some(
-                            crate::research::ten_minute_candidates::features::NumericBucket::Low,
-                        )
+                        == Some(crate::ten_minute_candidates::features::NumericBucket::Low)
             })
             .collect::<Vec<_>>();
         assert_eq!(low.len(), 2);

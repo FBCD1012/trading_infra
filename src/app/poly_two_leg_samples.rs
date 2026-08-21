@@ -124,9 +124,7 @@ impl PolyTwoLegSampleCollector {
             expected_binance_protocol_hash:
                 crate::research::ten_minute_candidates::state::candidate_protocol_hash(
                     &config.ten_minute_candidate_mining,
-                    &crate::research::ten_minute_candidates::state::CandidateInputProtocol::from(
-                        &config.ten_minute_pricing,
-                    ),
+                    &config.ten_minute_pricing.candidate_input_protocol(),
                 ),
             slo_dir: PathBuf::from(&config.slo.artifacts_dir),
             phase_capture_delay_ms: settings.phase_capture_delay_ms.clamp(0, 59_999),

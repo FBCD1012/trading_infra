@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use trading_core::stable_hash::fnv1a64_hex;
 
-use crate::research::ten_minute_pricing::PricingMarkoutRecord;
+use crate::ten_minute_pricing::PricingMarkoutRecord;
 
 use super::calibration::{MarketSession, market_session};
 
@@ -696,17 +696,15 @@ pub(crate) fn stable_hash(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use crate::{
-        alpha::ten_minute_pricing::{
-            TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1, TenMinutePricingContextV1,
+        ten_minute_candidates::features::{
+            CandidateFeature, FeatureValue, NumericBucket, calibrate_feature_bins,
+            observation_from_record, predicates_for_observation,
         },
-        research::{
-            ten_minute_candidates::features::{
-                CandidateFeature, FeatureValue, NumericBucket, calibrate_feature_bins,
-                observation_from_record, predicates_for_observation,
-            },
-            ten_minute_pricing::PricingMarkoutRecord,
-        },
-        types::TenMinuteBaseFeaturesV1,
+        ten_minute_pricing::PricingMarkoutRecord,
+    };
+    use trading_core::ten_minute_context::{
+        TenMinuteBaseFeaturesV1, TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1,
+        TenMinutePricingContextV1,
     };
 
     fn record(event: usize, z: f64) -> PricingMarkoutRecord {

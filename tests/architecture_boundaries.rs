@@ -1638,6 +1638,29 @@ fn ten_minute_model_and_fair_inference_are_owned_by_trading_core() {
 }
 
 #[test]
+fn candidate_mining_and_fair_training_are_owned_by_trading_research() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        root.join("crates/trading-research/src/ten_minute_candidates/mod.rs")
+            .is_file()
+    );
+    assert!(
+        root.join("crates/trading-research/src/ten_minute_fair_value.rs")
+            .is_file()
+    );
+
+    let candidates = fs::read_to_string(root.join("src/research/ten_minute_candidates/mod.rs"))
+        .expect("candidate compatibility module");
+    assert!(candidates.contains("pub use trading_research::ten_minute_candidates::*"));
+    assert!(!candidates.contains("pub mod state"));
+
+    let fair = fs::read_to_string(root.join("src/research/ten_minute_fair_value.rs"))
+        .expect("fair training compatibility module");
+    assert!(fair.contains("pub use trading_research::ten_minute_fair_value::*"));
+    assert!(!fair.contains("pub fn train_fair_model"));
+}
+
+#[test]
 fn shared_bootstrap_owns_compatibility_rng_and_resampling_loops() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = fs::read_to_string(root.join("crates/trading-core/src/bootstrap.rs"))
@@ -1657,12 +1680,12 @@ fn shared_bootstrap_owns_compatibility_rng_and_resampling_loops() {
         "crates/trading-research/src/microstructure_asof_reversal.rs",
         "crates/trading-research/src/microstructure_edge.rs",
         "crates/trading-research/src/microstructure_freeze.rs",
-        "src/research/ten_minute_fair_value.rs",
+        "crates/trading-research/src/ten_minute_fair_value.rs",
         "crates/trading-research/src/ten_minute_m0_validation.rs",
         "crates/trading-research/src/ten_minute_m2/calibration_v3/future_support.rs",
         "crates/trading-research/src/ten_minute_m2/future_oos.rs",
         "crates/trading-research/src/ten_minute_m2/training.rs",
-        "src/research/ten_minute_candidates/state.rs",
+        "crates/trading-research/src/ten_minute_candidates/state.rs",
         "crates/trading-research/src/poly_two_leg_report.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("bootstrap caller");
@@ -1683,7 +1706,7 @@ fn shared_probability_metrics_owns_soft_label_log_loss() {
         .expect("probability metric owner");
     assert!(owner.contains("pub fn binary_log_loss("));
     for relative in [
-        "src/research/ten_minute_fair_value.rs",
+        "crates/trading-research/src/ten_minute_fair_value.rs",
         "crates/trading-research/src/ten_minute_m0_probability.rs",
         "crates/trading-research/src/ten_minute_m0_validation.rs",
         "crates/trading-research/src/ten_minute_m0_lead5m_oos/report.rs",

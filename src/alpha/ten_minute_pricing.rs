@@ -10,6 +10,7 @@ use crate::{
         service::contracts::LiquidityApiSnapshotV1,
     },
 };
+pub use trading_core::ten_minute_fair_value::structural_up_probability_from_z;
 use trading_core::{
     ten_minute_fair_value::{FrozenTenMinuteFairModel, predict_fair_probability},
     ten_minute_model::build_ten_minute_model_input,
@@ -214,25 +215,6 @@ pub fn build_binance_ten_minute_probability(
         model_version,
         trained_through_ms,
         blockers,
-    }
-}
-
-pub fn structural_up_probability_from_z(value: f64) -> f64 {
-    if value == 0.0 {
-        return 0.5;
-    }
-    let x = value.abs();
-    let t = 1.0 / (1.0 + 0.231_641_9 * x);
-    let polynomial = t
-        * (0.319_381_530
-            + t * (-0.356_563_782
-                + t * (1.781_477_937 + t * (-1.821_255_978 + t * 1.330_274_429))));
-    let density = (-0.5 * x * x).exp() / (2.0 * std::f64::consts::PI).sqrt();
-    let positive = 1.0 - density * polynomial;
-    if value > 0.0 {
-        positive.clamp(0.0, 1.0)
-    } else {
-        (1.0 - positive).clamp(0.0, 1.0)
     }
 }
 

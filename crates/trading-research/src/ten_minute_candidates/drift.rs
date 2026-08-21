@@ -154,7 +154,7 @@ pub fn update_drift_status(
 mod tests {
     use std::collections::BTreeMap;
 
-    use crate::research::ten_minute_candidates::{
+    use crate::ten_minute_candidates::{
         drift::{
             DriftStatus, DriftWindowSummary, build_drift_window_summary,
             population_stability_index, update_drift_status,

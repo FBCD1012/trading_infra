@@ -71,8 +71,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 !m0.allow_paper && !m0.allow_live && !m0.auto_register,
                 "ten-minute M0 probability training must remain research-only"
             );
-            let input_protocol =
-                candidate_state::CandidateInputProtocol::from(&config.ten_minute_pricing);
+            let input_protocol = config.ten_minute_pricing.candidate_input_protocol();
             let source_protocol_hash = candidate_state::candidate_protocol_hash(
                 &config.ten_minute_candidate_mining,
                 &input_protocol,
@@ -381,8 +380,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             let output_dir = output_dir.unwrap_or_else(|| PathBuf::from("artifacts/research_runs"));
             let dataset_id =
                 dataset_id.unwrap_or_else(|| format!("ten_minute_m0_dataset_{cutoff_ms}"));
-            let input_protocol =
-                candidate_state::CandidateInputProtocol::from(&config.ten_minute_pricing);
+            let input_protocol = config.ten_minute_pricing.candidate_input_protocol();
             let protocol_hash = candidate_state::candidate_protocol_hash(
                 &config.ten_minute_candidate_mining,
                 &input_protocol,

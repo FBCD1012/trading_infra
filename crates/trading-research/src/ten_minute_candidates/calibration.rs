@@ -121,7 +121,7 @@ pub fn evaluate_calibration_readiness(
 mod tests {
     use std::collections::BTreeMap;
 
-    use crate::research::ten_minute_candidates::{
+    use crate::ten_minute_candidates::{
         calibration::{
             CalibrationRequirements, CalibrationStatus, MarketSession,
             evaluate_calibration_readiness,

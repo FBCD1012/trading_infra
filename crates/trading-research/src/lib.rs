@@ -12,6 +12,8 @@ pub mod oos_lifecycle;
 pub mod poly_markov;
 pub mod poly_two_leg_benchmark;
 pub mod poly_two_leg_report;
+pub mod ten_minute_candidates;
+pub mod ten_minute_fair_value;
 pub mod ten_minute_m0_dataset;
 pub mod ten_minute_m0_lead5m;
 pub mod ten_minute_m0_lead5m_oos;

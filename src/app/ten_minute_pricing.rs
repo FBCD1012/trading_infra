@@ -70,9 +70,7 @@ impl TenMinutePricingCollector {
             expected_protocol_hash:
                 crate::research::ten_minute_candidates::state::candidate_protocol_hash(
                     &config.ten_minute_candidate_mining,
-                    &crate::research::ten_minute_candidates::state::CandidateInputProtocol::from(
-                        &config.ten_minute_pricing,
-                    ),
+                    &config.ten_minute_pricing.candidate_input_protocol(),
                 ),
             max_markout_lag_ms: settings.max_markout_lag_ms.max(0),
             sample_capture_max_delay_ms: settings.sample_capture_max_delay_ms.max(0),

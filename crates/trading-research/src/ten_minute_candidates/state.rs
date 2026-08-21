@@ -8,17 +8,20 @@ use serde::{Deserialize, Serialize};
 use trading_core::bootstrap::{
     iid_mean_ci_lcg_floor_count, iid_mean_difference_ci_lcg_floor_count,
 };
+use trading_core::{
+    event_contract::{SETTLEMENT_PRICE_PROTOCOL, STANDARD_LOSS_R, STANDARD_WIN_R},
+    ten_minute_fair_value::FrozenTenMinuteFairModel,
+};
 
 use crate::{
-    alpha::FrozenTenMinuteFairModel,
-    config::{
-        TenMinuteCandidateMiningConfig, TenMinuteCandidateRejectionConfig,
-        TenMinuteCandidateThresholdConfig, TenMinutePricingResearchConfig,
-    },
-    research::ten_minute_candidates::{
+    ten_minute_candidates::{
         calibration::{
             CalibrationReadiness, CalibrationRequirements, CalibrationStatus,
             evaluate_calibration_readiness,
+        },
+        config::{
+            TenMinuteCandidateMiningConfig, TenMinuteCandidateRejectionConfig,
+            TenMinuteCandidateThresholdConfig,
         },
         drift::{DriftAssessment, DriftStatus, build_drift_window_summary, update_drift_status},
         features::{
@@ -34,7 +37,7 @@ use crate::{
             TenMinuteCandidateSignature, build_candidate_window_metrics,
         },
     },
-    research::ten_minute_fair_value::{
+    ten_minute_fair_value::{
         FairModelValidationState, FairModelValidationSummary, GamTrainingConfig,
         evaluate_model_validation, observe_future_model_validation, train_fair_model,
         training_row_from_observation,
@@ -338,13 +341,17 @@ pub struct CandidateInputProtocol {
     pub settlement_price_protocol: String,
 }
 
-impl From<&TenMinutePricingResearchConfig> for CandidateInputProtocol {
-    fn from(config: &TenMinutePricingResearchConfig) -> Self {
+impl CandidateInputProtocol {
+    pub fn new(
+        sample_minutes: Vec<u32>,
+        max_markout_lag_ms: i64,
+        sample_capture_max_delay_ms: i64,
+    ) -> Self {
         Self {
-            sample_minutes: config.sample_minutes.clone(),
-            max_markout_lag_ms: config.max_markout_lag_ms,
-            sample_capture_max_delay_ms: config.sample_capture_max_delay_ms,
-            settlement_price_protocol: crate::event_contract::SETTLEMENT_PRICE_PROTOCOL.to_string(),
+            sample_minutes,
+            max_markout_lag_ms,
+            sample_capture_max_delay_ms,
+            settlement_price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_string(),
         }
     }
 }
@@ -858,8 +865,8 @@ pub fn candidate_protocol_hash(
         "order_book_schema": ORDER_BOOK_SCHEMA_VERSION,
         "cross_market_schema": CROSS_MARKET_SCHEMA_VERSION,
         "feature_version": config.feature_version,
-        "payout_win_r": crate::event_contract::STANDARD_WIN_R,
-        "payout_loss_r": crate::event_contract::STANDARD_LOSS_R,
+        "payout_win_r": STANDARD_WIN_R,
+        "payout_loss_r": STANDARD_LOSS_R,
         "sample_minutes": input_protocol.sample_minutes,
         "max_markout_lag_ms": input_protocol.max_markout_lag_ms,
         "sample_capture_max_delay_ms": input_protocol.sample_capture_max_delay_ms,
@@ -1119,21 +1126,21 @@ mod tests {
         fs,
         time::{SystemTime, UNIX_EPOCH},
     };
+    use trading_core::{
+        event_contract::SETTLEMENT_PRICE_PROTOCOL, ten_minute_fair_value::FrozenTenMinuteFairModel,
+    };
 
-    use crate::{
+    use crate::ten_minute_candidates::{
+        calibration::CalibrationStatus,
         config::TenMinuteCandidateMiningConfig,
-        research::ten_minute_candidates::{
-            calibration::CalibrationStatus,
-            drift::DriftStatus,
-            features::{CandidateFeature, CandidateObservation, FeatureValue},
-            mining::CandidateDirection,
-            state::{
-                CandidateInputProtocol, CandidateMiningState, CandidateValidationStatus,
-                CandidateWindowUpdate,
-                apply_candidate_window as apply_candidate_window_with_protocol,
-                candidate_governance_policy_hash, candidate_protocol_hash, load_candidate_state,
-                persist_fair_model_atomic,
-            },
+        drift::DriftStatus,
+        features::{CandidateFeature, CandidateObservation, FeatureValue},
+        mining::CandidateDirection,
+        state::{
+            CandidateInputProtocol, CandidateMiningState, CandidateValidationStatus,
+            CandidateWindowUpdate, apply_candidate_window as apply_candidate_window_with_protocol,
+            candidate_governance_policy_hash, candidate_protocol_hash, load_candidate_state,
+            persist_fair_model_atomic,
         },
     };
 
@@ -1190,7 +1197,7 @@ mod tests {
             sample_minutes: vec![0],
             max_markout_lag_ms: 5_000,
             sample_capture_max_delay_ms: 10_000,
-            settlement_price_protocol: crate::event_contract::SETTLEMENT_PRICE_PROTOCOL.to_string(),
+            settlement_price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_string(),
         }
     }
 
@@ -1300,7 +1307,10 @@ mod tests {
             std::process::id()
         ));
         persist_fair_model_atomic(&path, model).expect("persist fair model");
-        let restored = crate::alpha::load_frozen_fair_model(&path).expect("load fair model");
+        let restored: FrozenTenMinuteFairModel =
+            trading_infra::storage::atomic_json::read(&path).expect("load fair model");
+        trading_core::ten_minute_fair_value::validate_frozen_fair_model(&restored)
+            .expect("validate fair model");
         assert_eq!(restored.model_version, model.model_version);
         assert_eq!(restored.protocol_hash, model.protocol_hash);
         assert_eq!(restored.coefficients, model.coefficients);
@@ -1701,7 +1711,7 @@ mod tests {
             sample_minutes: vec![0],
             max_markout_lag_ms: 1_000,
             sample_capture_max_delay_ms: 10_000,
-            settlement_price_protocol: crate::event_contract::SETTLEMENT_PRICE_PROTOCOL.to_string(),
+            settlement_price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_string(),
         };
         let second = CandidateWindowUpdate {
             window_id: "second".to_string(),
@@ -1755,7 +1765,7 @@ mod tests {
             sample_minutes: vec![0, 3, 5, 8],
             max_markout_lag_ms: 5_000,
             sample_capture_max_delay_ms: 10_000,
-            settlement_price_protocol: crate::event_contract::SETTLEMENT_PRICE_PROTOCOL.to_string(),
+            settlement_price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_string(),
         };
         let window_start_ms = 60_000;
         let window_end_ms = window_start_ms + 7_200_000;

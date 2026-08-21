@@ -20,8 +20,7 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
             output_json,
         } => {
             let config = load_required_config(&config)?;
-            let input_protocol =
-                candidate_state::CandidateInputProtocol::from(&config.ten_minute_pricing);
+            let input_protocol = config.ten_minute_pricing.candidate_input_protocol();
             let expected_protocol_hash = candidate_state::candidate_protocol_hash(
                 &config.ten_minute_candidate_mining,
                 &input_protocol,
@@ -428,8 +427,7 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
                     && !config.ten_minute_candidate_mining.auto_register_live,
                 "automatic Paper or Live registration is forbidden"
             );
-            let input_protocol =
-                candidate_state::CandidateInputProtocol::from(&config.ten_minute_pricing);
+            let input_protocol = config.ten_minute_pricing.candidate_input_protocol();
             let expected_protocol_hash = candidate_state::candidate_protocol_hash(
                 &config.ten_minute_candidate_mining,
                 &input_protocol,

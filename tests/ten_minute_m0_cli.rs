@@ -30,7 +30,7 @@ use trading_system::{
         M0_RUNTIME_SCHEMA_VERSION, M0RuntimeChannelV1, M0RuntimeSnapshotV1, M0RuntimeValidationV1,
     },
     config::Config,
-    research::ten_minute_candidates::state::{CandidateInputProtocol, candidate_protocol_hash},
+    research::ten_minute_candidates::state::candidate_protocol_hash,
     types::TenMinuteBaseFeaturesV1,
 };
 
@@ -423,7 +423,7 @@ fn trainer_smoke_creates_research_artifacts_without_future_oos_approval() {
         fixture.path("runtime.json").display().to_string();
     let source_protocol = candidate_protocol_hash(
         &config.ten_minute_candidate_mining,
-        &CandidateInputProtocol::from(&config.ten_minute_pricing),
+        &config.ten_minute_pricing.candidate_input_protocol(),
     );
     fs::write(
         &markouts,
@@ -492,7 +492,7 @@ fn no_winner_preserves_existing_artifacts() {
     config.ten_minute_pricing.markouts_path = markouts.display().to_string();
     let source_protocol = candidate_protocol_hash(
         &config.ten_minute_candidate_mining,
-        &CandidateInputProtocol::from(&config.ten_minute_pricing),
+        &config.ten_minute_pricing.candidate_input_protocol(),
     );
     fs::write(
         &markouts,
