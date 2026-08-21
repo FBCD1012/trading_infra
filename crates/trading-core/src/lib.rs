@@ -1,5 +1,7 @@
 pub mod bootstrap;
 pub mod cross_market_fusion;
+pub mod crowd_entry_joint_path;
+pub mod crowd_entry_joint_path_model;
 mod direction;
 pub mod event_contract;
 pub mod logistic_training;

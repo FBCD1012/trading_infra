@@ -74,6 +74,51 @@ fn shared_m0_contracts_are_owned_by_core_and_infra() {
 }
 
 #[test]
+fn crowd_entry_joint_path_contracts_are_owned_by_core() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (owner, compatibility, forbidden) in [
+        (
+            "crates/trading-core/src/crowd_entry_joint_path.rs",
+            "src/crowd_entry/joint_path.rs",
+            "pub struct JointMarketFrameV1",
+        ),
+        (
+            "crates/trading-core/src/crowd_entry_joint_path_model.rs",
+            "src/crowd_entry/joint_path_model.rs",
+            "pub struct CrowdEntryJointPathArtifactV1",
+        ),
+    ] {
+        assert!(root.join(owner).is_file(), "{owner}");
+        let compatibility = fs::read_to_string(root.join(compatibility))
+            .expect("Crowd Entry joint-path compatibility surface");
+        assert!(compatibility.contains("pub use trading_core::"));
+        assert!(!compatibility.contains(forbidden), "{forbidden}");
+    }
+}
+
+#[test]
+fn crowd_entry_joint_path_dataset_and_validation_are_owned_by_research() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for module in ["calibration.rs", "dataset.rs", "walk_forward.rs"] {
+        assert!(
+            root.join("crates/trading-research/src/crowd_entry_joint_path")
+                .join(module)
+                .is_file(),
+            "{module}"
+        );
+        let compatibility = fs::read_to_string(
+            root.join("src/research/crowd_entry_joint_path")
+                .join(module),
+        )
+        .expect("Crowd Entry joint-path research compatibility surface");
+        assert!(
+            compatibility.contains("pub use trading_research::crowd_entry_joint_path::"),
+            "{module}"
+        );
+    }
+}
+
+#[test]
 fn soft_probability_calibration_is_owned_by_core() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-core/src/probability_calibration.rs");
