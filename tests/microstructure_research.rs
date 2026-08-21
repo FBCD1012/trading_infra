@@ -7,10 +7,10 @@ use microstructure_support::{
     HistoricalMicrostructureCache, HistoricalMicrostructureMinute, MicrostructureSourceCoverage,
     directional_factors,
 };
-use trading_system::research::microstructure_asof_reversal::{
+use trading_research::microstructure_asof_reversal::{
     AsOfReversalConfig, build_asof_reversal_report,
 };
-use trading_system::research::microstructure_edge::{
+use trading_research::microstructure_edge::{
     EdgeBaselineConfig, ForwardWindowSpec, MarkoutSchema, MicrostructureMarkoutRecord, TradeSide,
     build_edge_baseline_report, build_forward_window_edge_report, build_out_of_sample_edge_report,
     build_windowed_edge_baseline_reports, filter_recent_records, format_edge_baseline_report,

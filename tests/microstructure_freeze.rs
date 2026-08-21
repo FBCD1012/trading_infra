@@ -1,16 +1,16 @@
-use trading_system::{
-    config::{
-        FrozenMicrostructureCandidateConfig, MicrostructureFreezeConfig,
-        MicrostructureFreezeRejectionConfig, MicrostructureFreezeThresholdConfig,
-    },
-    research::microstructure_edge::{
+use trading_research::{
+    microstructure_edge::{
         EdgeBaselineConfig, MarkoutSchema, MicrostructureMarkoutRecord, build_freeze_window_metrics,
     },
-    research::microstructure_freeze::{
+    microstructure_freeze::{
         CandidateSignature, FreezeBlockEvidence, FreezeWindowMetric, FreezeWindowUpdate,
         FrozenCandidateStatus, MicrostructureFreezeState, ProcessedFreezeWindow,
         acquire_freeze_state_lock, apply_freeze_window, load_freeze_state,
         persist_freeze_state_atomic,
+    },
+    microstructure_freeze::{
+        FrozenMicrostructureCandidateConfig, MicrostructureFreezeConfig,
+        MicrostructureFreezeRejectionConfig, MicrostructureFreezeThresholdConfig,
     },
 };
 

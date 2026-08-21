@@ -729,7 +729,7 @@ fn remaining_runtime_and_research_json_state_uses_shared_atomic_infrastructure()
         "src/daily_report.rs",
         "src/liquidity/wall_state.rs",
         "src/main/dispatch/microstructure.rs",
-        "src/research/microstructure_freeze.rs",
+        "crates/trading-research/src/microstructure_freeze.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("JSON persistence caller");
         assert!(
@@ -1528,7 +1528,7 @@ fn research_process_locks_are_owned_by_infra() {
             "struct M2LiveUpdateLock",
         ),
         (
-            "src/research/microstructure_freeze.rs",
+            "crates/trading-research/src/microstructure_freeze.rs",
             "struct FreezeStateLock",
         ),
         (
@@ -1546,7 +1546,7 @@ fn research_process_locks_are_owned_by_infra() {
         "crates/trading-research/src/ten_minute_m0_lead5m_oos.rs",
         "crates/trading-research/src/ten_minute_m2/calibration_v3/future_lifecycle.rs",
         "crates/trading-research/src/ten_minute_m2/live_shadow.rs",
-        "src/research/microstructure_freeze.rs",
+        "crates/trading-research/src/microstructure_freeze.rs",
         "crates/trading-research/src/cross_market_fusion_state.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("OOS lock caller");
@@ -1592,6 +1592,28 @@ fn realtime_three_state_classifier_is_owned_by_trading_core() {
 }
 
 #[test]
+fn microstructure_research_family_is_owned_by_trading_research() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for name in [
+        "microstructure_edge",
+        "microstructure_asof_reversal",
+        "microstructure_freeze",
+    ] {
+        assert!(
+            root.join(format!("crates/trading-research/src/{name}.rs"))
+                .is_file(),
+            "missing research owner for {name}"
+        );
+        let compatibility = fs::read_to_string(root.join(format!("src/research/{name}.rs")))
+            .expect("microstructure compatibility module");
+        assert!(
+            compatibility.contains("pub use trading_research::"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn shared_bootstrap_owns_compatibility_rng_and_resampling_loops() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = fs::read_to_string(root.join("crates/trading-core/src/bootstrap.rs"))
@@ -1608,9 +1630,9 @@ fn shared_bootstrap_owns_compatibility_rng_and_resampling_loops() {
         assert!(owner.contains(&format!("fn {symbol}")), "{symbol}");
     }
     for relative in [
-        "src/research/microstructure_asof_reversal.rs",
-        "src/research/microstructure_edge.rs",
-        "src/research/microstructure_freeze.rs",
+        "crates/trading-research/src/microstructure_asof_reversal.rs",
+        "crates/trading-research/src/microstructure_edge.rs",
+        "crates/trading-research/src/microstructure_freeze.rs",
         "src/research/ten_minute_fair_value.rs",
         "crates/trading-research/src/ten_minute_m0_validation.rs",
         "crates/trading-research/src/ten_minute_m2/calibration_v3/future_support.rs",
