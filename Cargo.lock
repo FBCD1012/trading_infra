@@ -1755,6 +1755,7 @@ name = "trading-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "serde",
  "serde_json",
  "sha2",
@@ -1766,8 +1767,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "futures-util",
+ "reqwest",
  "serde",
  "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
  "trading-core",
 ]
 
@@ -1789,7 +1795,9 @@ dependencies = [
 name = "trading-runtime"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "tokio",
+ "tracing",
  "trading-core",
  "trading-infra",
 ]

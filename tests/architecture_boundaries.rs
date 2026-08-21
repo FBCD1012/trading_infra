@@ -612,6 +612,78 @@ fn workspace_has_trading_infra_built_on_core_without_runtime_or_research() {
 }
 
 #[test]
+fn websocket_transport_and_polymarket_protocol_are_owned_by_infra() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (owner, compatibility, forbidden) in [
+        (
+            "crates/trading-infra/src/websocket_transport.rs",
+            "src/exchange/binance_transport.rs",
+            "pub async fn connect_websocket(",
+        ),
+        (
+            "crates/trading-infra/src/polymarket_ws.rs",
+            "src/exchange/polymarket_ws.rs",
+            "pub enum MarketEvent",
+        ),
+    ] {
+        assert!(root.join(owner).is_file(), "{owner}");
+        let compatibility = fs::read_to_string(root.join(compatibility))
+            .expect("exchange infrastructure compatibility surface");
+        assert!(compatibility.contains("pub use trading_infra::"));
+        assert!(!compatibility.contains(forbidden), "{forbidden}");
+    }
+}
+
+#[test]
+fn market_data_contracts_and_binance_websocket_are_owned_by_core_and_infra() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        root.join("crates/trading-core/src/market_data.rs")
+            .is_file()
+    );
+    let types = fs::read_to_string(root.join("src/types.rs")).expect("root type compatibility");
+    assert!(types.contains("pub use trading_core::market_data::{Candle, FundingPoint, OiPoint};"));
+    assert!(!types.contains("pub struct Candle"));
+
+    assert!(
+        root.join("crates/trading-infra/src/binance_ws.rs")
+            .is_file()
+    );
+    let compatibility = fs::read_to_string(root.join("src/exchange/binance_ws.rs"))
+        .expect("Binance websocket compatibility surface");
+    assert!(compatibility.contains("pub use trading_infra::binance_ws::*;"));
+    assert!(!compatibility.contains("pub struct AggTradeEvent"));
+}
+
+#[test]
+fn binance_rest_depth_and_orderbook_are_owned_by_infra() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (owner, compatibility, forbidden) in [
+        (
+            "crates/trading-infra/src/orderbook.rs",
+            "src/liquidity/orderbook.rs",
+            "pub struct OrderBook",
+        ),
+        (
+            "crates/trading-infra/src/binance_depth.rs",
+            "src/exchange/binance_depth.rs",
+            "pub fn parse_depth_snapshot(",
+        ),
+        (
+            "crates/trading-infra/src/binance_rest.rs",
+            "src/exchange/binance_rest.rs",
+            "pub struct BinanceRestClient",
+        ),
+    ] {
+        assert!(root.join(owner).is_file(), "{owner}");
+        let compatibility = fs::read_to_string(root.join(compatibility))
+            .expect("Binance infrastructure compatibility surface");
+        assert!(compatibility.contains("pub use trading_infra::"));
+        assert!(!compatibility.contains(forbidden), "{forbidden}");
+    }
+}
+
+#[test]
 fn workspace_has_trading_research_built_on_core_and_infra_only() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace = fs::read_to_string(root.join("Cargo.toml")).expect("workspace manifest");
@@ -1846,4 +1918,33 @@ fn retired_staircase_transition_exploration_has_an_auditable_recovery_record() {
     assert!(manifest.contains("staircase_transition"));
     assert!(manifest.contains("pre-refactor-20260817"));
     assert!(manifest.contains("15dd37f6741112b389ac4277e8f9027065329cd0"));
+}
+
+#[test]
+fn market_stream_reconnect_lifecycle_is_owned_by_runtime() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-runtime/src/market_stream.rs");
+    assert!(owner.is_file(), "runtime must own market stream reconnects");
+
+    let compatibility = fs::read_to_string(root.join("src/app/market_stream.rs"))
+        .expect("market stream compatibility module");
+    assert!(compatibility.contains("pub use trading_runtime::market_stream::*;"));
+    assert!(!compatibility.contains("subscribe_market_stream"));
+
+    let runtime_manifest = fs::read_to_string(root.join("crates/trading-runtime/Cargo.toml"))
+        .expect("runtime manifest");
+    assert!(runtime_manifest.contains("trading-infra"));
+    assert!(!runtime_manifest.contains("trading-research"));
+}
+
+#[test]
+fn realized_volatility_facts_are_owned_by_core() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-core/src/realized_volatility.rs");
+    assert!(owner.is_file(), "core must own realized volatility facts");
+
+    let compatibility = fs::read_to_string(root.join("src/liquidity/volatility.rs"))
+        .expect("volatility compatibility module");
+    assert!(compatibility.contains("pub use trading_core::realized_volatility::*;"));
+    assert!(!compatibility.contains("struct RealizedVolatilityTracker"));
 }

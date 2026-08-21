@@ -3,13 +3,7 @@ use serde::{Deserialize, Serialize};
 pub use trading_core::ten_minute_context::{
     CvdTrend, DepthPressure, MultiWindowFlowState, VolumeProfilePosition,
 };
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum OrderBookStatus {
-    Ready,
-    Stale,
-    Unavailable,
-}
+pub use trading_infra::orderbook::OrderBookStatus;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum LiquidityStatus {

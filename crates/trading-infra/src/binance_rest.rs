@@ -1,0 +1,734 @@
+use anyhow::Context;
+use chrono::{DateTime, Utc};
+use reqwest::{Client, Proxy, StatusCode, header::RETRY_AFTER};
+use serde::{Deserialize, de::DeserializeOwned};
+use std::time::Duration;
+use tokio::time::sleep;
+
+use crate::binance_ws::{AggTradeEvent, BookTickerEvent};
+use crate::orderbook::{DepthSnapshot, OrderBookLevel};
+use trading_core::market_data::{Candle, FundingPoint, OiPoint};
+
+const FUTURES_CONTINUOUS_KLINES_PAGE_LIMIT: usize = 1_500;
+const SPOT_KLINES_PAGE_LIMIT: usize = 1_000;
+const PAGINATED_KLINE_SLEEP_MS: u64 = 250;
+const KLINE_PAGE_RETRY_DELAYS_MS: [u64; 5] = [1_000, 2_000, 5_000, 10_000, 20_000];
+
+#[derive(Debug, Deserialize)]
+struct FuturesBookTickerResponse {
+    symbol: String,
+    #[serde(rename = "bidPrice")]
+    bid_price: String,
+    #[serde(rename = "bidQty")]
+    bid_qty: String,
+    #[serde(rename = "askPrice")]
+    ask_price: String,
+    #[serde(rename = "askQty")]
+    ask_qty: String,
+    time: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct BinanceRestClient {
+    client: Client,
+    futures_base: String,
+    spot_base: String,
+}
+
+impl BinanceRestClient {
+    pub fn new() -> Self {
+        Self::with_proxy(None)
+    }
+
+    pub fn with_proxy(proxy_url: Option<&str>) -> Self {
+        Self {
+            client: build_rest_client(proxy_url).expect("reqwest client should build"),
+            futures_base: std::env::var("BINANCE_FUTURES_REST")
+                .unwrap_or_else(|_| "https://fapi.binance.com".into()),
+            spot_base: std::env::var("BINANCE_SPOT_REST")
+                .unwrap_or_else(|_| "https://api.binance.com".into()),
+        }
+    }
+
+    pub async fn fetch_continuous_klines(
+        &self,
+        pair: &str,
+        contract_type: &str,
+        interval: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<Candle>> {
+        self.fetch_continuous_klines_page(pair, contract_type, interval, limit, None)
+            .await
+    }
+
+    pub async fn fetch_recent_continuous_klines(
+        &self,
+        pair: &str,
+        contract_type: &str,
+        interval: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<Candle>> {
+        let mut candles = Vec::new();
+        let mut end_time = None;
+        while candles.len() < limit {
+            let page_limit = (limit - candles.len()).min(FUTURES_CONTINUOUS_KLINES_PAGE_LIMIT);
+            let mut page = self
+                .fetch_continuous_klines_page(pair, contract_type, interval, page_limit, end_time)
+                .await?;
+            if page.is_empty() {
+                break;
+            }
+            page.sort_by_key(|candle| candle.open_time);
+            let next_end_time = page
+                .first()
+                .map(|candle| candle.open_time.saturating_sub(1));
+            candles.extend(page);
+            trim_sort_dedup_recent(&mut candles, limit);
+            if candles.len() >= limit || next_end_time == end_time || next_end_time.is_none() {
+                break;
+            }
+            end_time = next_end_time;
+            sleep(Duration::from_millis(PAGINATED_KLINE_SLEEP_MS)).await;
+        }
+        trim_sort_dedup_recent(&mut candles, limit);
+        Ok(candles)
+    }
+
+    async fn fetch_continuous_klines_page(
+        &self,
+        pair: &str,
+        contract_type: &str,
+        interval: &str,
+        limit: usize,
+        end_time: Option<i64>,
+    ) -> anyhow::Result<Vec<Candle>> {
+        let mut query = vec![
+            ("pair".to_string(), pair.to_string()),
+            ("contractType".to_string(), contract_type.to_string()),
+            ("interval".to_string(), interval.to_string()),
+            (
+                "limit".to_string(),
+                limit.min(FUTURES_CONTINUOUS_KLINES_PAGE_LIMIT).to_string(),
+            ),
+        ];
+        if let Some(end_time) = end_time {
+            query.push(("endTime".to_string(), end_time.to_string()));
+        }
+        let rows: Vec<Vec<serde_json::Value>> = self
+            .get_json_with_retry(
+                &format!("{}/fapi/v1/continuousKlines", self.futures_base),
+                &query,
+                "continuous klines",
+            )
+            .await?;
+        rows.into_iter().map(parse_rest_candle).collect()
+    }
+
+    pub async fn fetch_open_interest(&self, symbol: &str) -> anyhow::Result<OiPoint> {
+        #[derive(Deserialize)]
+        struct OpenInterestResponse {
+            #[serde(rename = "openInterest")]
+            open_interest: String,
+            time: i64,
+        }
+
+        let response: OpenInterestResponse = self
+            .get_json_with_retry(
+                &format!("{}/fapi/v1/openInterest", self.futures_base),
+                &[("symbol".to_string(), symbol.to_string())],
+                "open interest",
+            )
+            .await?;
+        Ok(OiPoint {
+            ts: response.time,
+            open_interest: response
+                .open_interest
+                .parse()
+                .context("invalid open interest")?,
+        })
+    }
+
+    pub async fn fetch_open_interest_once(
+        &self,
+        symbol: &str,
+        request_timeout: Duration,
+    ) -> anyhow::Result<OiPoint> {
+        #[derive(Deserialize)]
+        struct OpenInterestResponse {
+            #[serde(rename = "openInterest")]
+            open_interest: String,
+            time: i64,
+        }
+
+        let response = self
+            .client
+            .get(format!("{}/fapi/v1/openInterest", self.futures_base))
+            .query(&[("symbol", symbol)])
+            .timeout(request_timeout)
+            .send()
+            .await
+            .context("failed to request open interest")?
+            .error_for_status()
+            .context("open interest request failed")?
+            .json::<OpenInterestResponse>()
+            .await
+            .context("failed to parse open interest")?;
+        Ok(OiPoint {
+            ts: response.time,
+            open_interest: response
+                .open_interest
+                .parse()
+                .context("invalid open interest")?,
+        })
+    }
+
+    pub async fn fetch_depth_snapshot(
+        &self,
+        symbol: &str,
+        limit: usize,
+    ) -> anyhow::Result<DepthSnapshot> {
+        #[derive(Deserialize)]
+        struct DepthResponse {
+            #[serde(rename = "lastUpdateId")]
+            last_update_id: u64,
+            bids: Vec<[String; 2]>,
+            asks: Vec<[String; 2]>,
+        }
+
+        let response: DepthResponse = self
+            .client
+            .get(format!("{}/fapi/v1/depth", self.futures_base))
+            .query(&[("symbol", symbol), ("limit", &limit.to_string())])
+            .send()
+            .await
+            .context("failed to request futures depth snapshot")?
+            .error_for_status()
+            .context("futures depth snapshot request failed")?
+            .json()
+            .await
+            .context("failed to parse futures depth snapshot")?;
+        Ok(DepthSnapshot {
+            last_update_id: response.last_update_id,
+            bids: parse_depth_levels(response.bids)?,
+            asks: parse_depth_levels(response.asks)?,
+        })
+    }
+
+    pub async fn fetch_book_ticker(&self, symbol: &str) -> anyhow::Result<BookTickerEvent> {
+        let text = self
+            .client
+            .get(format!("{}/fapi/v1/ticker/bookTicker", self.futures_base))
+            .query(&[("symbol", symbol)])
+            .send()
+            .await
+            .context("failed to request futures book ticker")?
+            .error_for_status()
+            .context("futures book ticker request failed")?
+            .text()
+            .await
+            .context("failed to read futures book ticker")?;
+        parse_futures_book_ticker(&text, Utc::now())
+    }
+
+    pub async fn fetch_latest_agg_trade(&self, symbol: &str) -> anyhow::Result<AggTradeEvent> {
+        let text = self
+            .client
+            .get(format!("{}/fapi/v1/aggTrades", self.futures_base))
+            .query(&[("symbol", symbol), ("limit", "1")])
+            .send()
+            .await
+            .context("failed to request futures agg trade")?
+            .error_for_status()
+            .context("futures agg trade request failed")?
+            .text()
+            .await
+            .context("failed to read futures agg trade")?;
+        parse_futures_agg_trade(&text, symbol, Utc::now())
+    }
+
+    pub async fn fetch_spot_klines(
+        &self,
+        symbol: &str,
+        interval: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<Candle>> {
+        self.fetch_spot_klines_page(symbol, interval, limit, None)
+            .await
+    }
+
+    pub async fn fetch_recent_spot_klines(
+        &self,
+        symbol: &str,
+        interval: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<Candle>> {
+        let mut candles = Vec::new();
+        let mut end_time = None;
+        while candles.len() < limit {
+            let page_limit = (limit - candles.len()).min(SPOT_KLINES_PAGE_LIMIT);
+            let mut page = self
+                .fetch_spot_klines_page(symbol, interval, page_limit, end_time)
+                .await?;
+            if page.is_empty() {
+                break;
+            }
+            page.sort_by_key(|candle| candle.open_time);
+            let next_end_time = page
+                .first()
+                .map(|candle| candle.open_time.saturating_sub(1));
+            candles.extend(page);
+            trim_sort_dedup_recent(&mut candles, limit);
+            if candles.len() >= limit || next_end_time == end_time || next_end_time.is_none() {
+                break;
+            }
+            end_time = next_end_time;
+            sleep(Duration::from_millis(PAGINATED_KLINE_SLEEP_MS)).await;
+        }
+        trim_sort_dedup_recent(&mut candles, limit);
+        Ok(candles)
+    }
+
+    async fn fetch_spot_klines_page(
+        &self,
+        symbol: &str,
+        interval: &str,
+        limit: usize,
+        end_time: Option<i64>,
+    ) -> anyhow::Result<Vec<Candle>> {
+        let mut query = vec![
+            ("symbol".to_string(), symbol.to_string()),
+            ("interval".to_string(), interval.to_string()),
+            (
+                "limit".to_string(),
+                limit.min(SPOT_KLINES_PAGE_LIMIT).to_string(),
+            ),
+        ];
+        if let Some(end_time) = end_time {
+            query.push(("endTime".to_string(), end_time.to_string()));
+        }
+        let rows: Vec<Vec<serde_json::Value>> = self
+            .get_json_with_retry(
+                &format!("{}/api/v3/klines", self.spot_base),
+                &query,
+                "spot klines",
+            )
+            .await?;
+        rows.into_iter().map(parse_rest_candle).collect()
+    }
+
+    pub async fn fetch_open_interest_hist(
+        &self,
+        symbol: &str,
+        period: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<OiPoint>> {
+        #[derive(Deserialize)]
+        struct OiHistResponse {
+            #[serde(rename = "sumOpenInterest")]
+            open_interest: String,
+            timestamp: i64,
+        }
+
+        let rows: Vec<OiHistResponse> = self
+            .get_json_with_retry(
+                &format!("{}/futures/data/openInterestHist", self.futures_base),
+                &[
+                    ("symbol".to_string(), symbol.to_string()),
+                    ("period".to_string(), period.to_string()),
+                    ("limit".to_string(), limit.to_string()),
+                ],
+                "open interest history",
+            )
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(OiPoint {
+                    ts: row.timestamp,
+                    open_interest: row
+                        .open_interest
+                        .parse()
+                        .context("invalid history open interest")?,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn fetch_funding_rate(
+        &self,
+        symbol: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<FundingPoint>> {
+        #[derive(Deserialize)]
+        struct FundingResponse {
+            #[serde(rename = "fundingTime")]
+            funding_time: i64,
+            #[serde(rename = "fundingRate")]
+            funding_rate: String,
+        }
+
+        let rows: Vec<FundingResponse> = self
+            .client
+            .get(format!("{}/fapi/v1/fundingRate", self.futures_base))
+            .query(&[("symbol", symbol), ("limit", &limit.to_string())])
+            .send()
+            .await
+            .context("failed to request funding rate")?
+            .error_for_status()
+            .context("funding rate request failed")?
+            .json()
+            .await
+            .context("failed to parse funding rate")?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(FundingPoint {
+                    ts: row.funding_time,
+                    funding_rate: row.funding_rate.parse().context("invalid funding rate")?,
+                })
+            })
+            .collect()
+    }
+
+    async fn get_json_with_retry<T>(
+        &self,
+        url: &str,
+        query: &[(String, String)],
+        label: &str,
+    ) -> anyhow::Result<T>
+    where
+        T: DeserializeOwned,
+    {
+        for attempt in 0..=KLINE_PAGE_RETRY_DELAYS_MS.len() {
+            let response = self.client.get(url).query(query).send().await;
+            match response {
+                Ok(response) => {
+                    if response.status() == StatusCode::TOO_MANY_REQUESTS
+                        && attempt < KLINE_PAGE_RETRY_DELAYS_MS.len()
+                    {
+                        let delay = retry_after_delay_ms(
+                            attempt,
+                            response
+                                .headers()
+                                .get(RETRY_AFTER)
+                                .and_then(|value| value.to_str().ok()),
+                        );
+                        tracing::warn!(
+                            "{} request hit Binance rate limit; retrying in {}ms",
+                            label,
+                            delay
+                        );
+                        sleep(Duration::from_millis(delay)).await;
+                        continue;
+                    }
+                    return response
+                        .error_for_status()
+                        .with_context(|| format!("{} request failed", label))?
+                        .json()
+                        .await
+                        .with_context(|| format!("failed to parse {}", label));
+                }
+                Err(err)
+                    if attempt < KLINE_PAGE_RETRY_DELAYS_MS.len()
+                        && is_retryable_kline_error(&err) =>
+                {
+                    let delay = KLINE_PAGE_RETRY_DELAYS_MS[attempt];
+                    tracing::warn!(
+                        "{} request failed transiently: {}; retrying in {}ms",
+                        label,
+                        err,
+                        delay
+                    );
+                    sleep(Duration::from_millis(delay)).await;
+                    continue;
+                }
+                Err(err) => {
+                    return Err(err).with_context(|| format!("failed to request {}", label));
+                }
+            }
+        }
+        anyhow::bail!("{} request retry loop exhausted", label)
+    }
+}
+
+fn build_rest_client(configured_proxy_url: Option<&str>) -> anyhow::Result<Client> {
+    let connect_timeout = Duration::from_millis(env_u64("BINANCE_REST_CONNECT_TIMEOUT_MS", 2_000));
+    let request_timeout = Duration::from_millis(env_u64("BINANCE_REST_TIMEOUT_MS", 6_000));
+    let pool_idle_timeout = Duration::from_millis(env_u64("BINANCE_REST_POOL_IDLE_MS", 90_000));
+    let pool_max_idle_per_host = env_usize("BINANCE_REST_POOL_MAX_IDLE_PER_HOST", 8);
+
+    let mut builder = Client::builder()
+        .connect_timeout(connect_timeout)
+        .timeout(request_timeout)
+        .pool_idle_timeout(pool_idle_timeout)
+        .pool_max_idle_per_host(pool_max_idle_per_host)
+        .tcp_nodelay(true);
+
+    let proxy_url = configured_proxy_url
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            first_nonempty_env(&[
+                "BINANCE_PROXY",
+                "HTTPS_PROXY",
+                "https_proxy",
+                "HTTP_PROXY",
+                "http_proxy",
+                "ALL_PROXY",
+                "all_proxy",
+            ])
+        });
+    if let Some(proxy_url) = proxy_url {
+        builder = builder.proxy(Proxy::all(&proxy_url)?);
+    }
+
+    Ok(builder.build()?)
+}
+
+fn first_nonempty_env(keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|value| !value.trim().is_empty())
+}
+
+fn env_u64(key: &str, fallback: u64) -> u64 {
+    std::env::var(key)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(fallback)
+}
+
+fn env_usize(key: &str, fallback: usize) -> usize {
+    std::env::var(key)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(fallback)
+}
+
+pub fn parse_futures_book_ticker(
+    text: &str,
+    local_received_at: DateTime<Utc>,
+) -> anyhow::Result<BookTickerEvent> {
+    let response: FuturesBookTickerResponse =
+        serde_json::from_str(text).context("failed to parse futures book ticker")?;
+    Ok(BookTickerEvent {
+        event_time: response.time,
+        transaction_time: response.time,
+        update_id: 0,
+        symbol: response.symbol,
+        bid_price: response.bid_price,
+        bid_qty: response.bid_qty,
+        ask_price: response.ask_price,
+        ask_qty: response.ask_qty,
+        local_received_at,
+    })
+}
+
+pub fn parse_futures_agg_trade(
+    text: &str,
+    symbol: &str,
+    local_received_at: DateTime<Utc>,
+) -> anyhow::Result<AggTradeEvent> {
+    #[derive(Deserialize)]
+    struct FuturesAggTradeResponse {
+        #[serde(rename = "a")]
+        aggregate_trade_id: Option<u64>,
+        #[serde(rename = "p")]
+        price: String,
+        #[serde(rename = "q")]
+        quantity: String,
+        #[serde(rename = "T")]
+        trade_time: i64,
+        #[serde(rename = "m")]
+        is_buyer_maker: bool,
+    }
+
+    let mut rows: Vec<FuturesAggTradeResponse> =
+        serde_json::from_str(text).context("failed to parse futures agg trade")?;
+    let response = rows.pop().context("futures agg trade response was empty")?;
+    Ok(AggTradeEvent {
+        aggregate_trade_id: response.aggregate_trade_id,
+        event_time: response.trade_time,
+        symbol: symbol.to_string(),
+        price: response.price,
+        quantity: response.quantity,
+        is_buyer_maker: response.is_buyer_maker,
+        trade_time: response.trade_time,
+        local_received_at,
+    })
+}
+
+fn parse_depth_levels(raw: Vec<[String; 2]>) -> anyhow::Result<Vec<OrderBookLevel>> {
+    raw.into_iter()
+        .map(|[price, quantity]| {
+            Ok(OrderBookLevel {
+                price: price.parse().context("invalid depth price")?,
+                quantity: quantity.parse().context("invalid depth quantity")?,
+            })
+        })
+        .collect()
+}
+
+fn trim_sort_dedup_recent(candles: &mut Vec<Candle>, limit: usize) {
+    candles.sort_by_key(|candle| candle.open_time);
+    candles.dedup_by_key(|candle| candle.open_time);
+    if candles.len() > limit {
+        let keep_from = candles.len() - limit;
+        candles.drain(..keep_from);
+    }
+}
+
+fn is_retryable_kline_error(err: &reqwest::Error) -> bool {
+    err.is_connect() || err.is_timeout() || err.is_request() || err.is_body()
+}
+
+fn retry_after_delay_ms(attempt: usize, retry_after: Option<&str>) -> u64 {
+    retry_after
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(|seconds| seconds.saturating_mul(1_000).max(1_000))
+        .unwrap_or_else(|| KLINE_PAGE_RETRY_DELAYS_MS[attempt])
+}
+
+fn parse_rest_candle(row: Vec<serde_json::Value>) -> anyhow::Result<Candle> {
+    Ok(Candle {
+        open_time: row
+            .first()
+            .and_then(|v| v.as_i64())
+            .context("missing open time")?,
+        open: row
+            .get(1)
+            .and_then(|v| v.as_str())
+            .context("missing open")?
+            .parse()
+            .context("invalid open")?,
+        high: row
+            .get(2)
+            .and_then(|v| v.as_str())
+            .context("missing high")?
+            .parse()
+            .context("invalid high")?,
+        low: row
+            .get(3)
+            .and_then(|v| v.as_str())
+            .context("missing low")?
+            .parse()
+            .context("invalid low")?,
+        close: row
+            .get(4)
+            .and_then(|v| v.as_str())
+            .context("missing close")?
+            .parse()
+            .context("invalid close")?,
+        volume: row
+            .get(5)
+            .and_then(|v| v.as_str())
+            .context("missing volume")?
+            .parse()
+            .context("invalid volume")?,
+        close_time: row
+            .get(6)
+            .and_then(|v| v.as_i64())
+            .context("missing close time")?,
+        is_closed: true,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    use super::*;
+
+    #[test]
+    fn paginated_kline_sleep_keeps_large_backtests_under_rate_limit_pressure() {
+        assert!(PAGINATED_KLINE_SLEEP_MS >= 250);
+    }
+
+    #[test]
+    fn retry_after_delay_uses_exchange_hint_when_present() {
+        assert_eq!(retry_after_delay_ms(0, Some("3")), 3_000);
+    }
+
+    #[test]
+    fn retry_after_delay_falls_back_to_attempt_schedule() {
+        assert_eq!(retry_after_delay_ms(2, None), 5_000);
+        assert_eq!(retry_after_delay_ms(1, Some("not-a-number")), 2_000);
+    }
+
+    #[tokio::test]
+    async fn open_interest_once_does_not_enter_shared_retry_loop() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let server_requests = Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            while let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(Duration::from_millis(250), listener.accept()).await
+            {
+                server_requests.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0_u8; 1_024];
+                let _ = stream.read(&mut request).await;
+                stream
+                    .write_all(
+                        b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nRetry-After: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        let client = BinanceRestClient {
+            client: Client::builder().no_proxy().build().unwrap(),
+            futures_base: format!("http://{address}"),
+            spot_base: format!("http://{address}"),
+        };
+
+        assert!(
+            client
+                .fetch_open_interest_once("BTCUSDT", Duration::from_secs(1))
+                .await
+                .is_err()
+        );
+        server.await.unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn open_interest_once_honors_its_explicit_request_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 1_024];
+            let _ = stream.read(&mut request).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 64\r\nConnection: close\r\n\r\n{\"openInterest\":\"12345.0\",\"symbol\":\"BTCUSDT\",\"time\":1800000}",
+                )
+                .await;
+        });
+        let client = BinanceRestClient {
+            client: Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap(),
+            futures_base: format!("http://{address}"),
+            spot_base: format!("http://{address}"),
+        };
+
+        let error = client
+            .fetch_open_interest_once("BTCUSDT", Duration::from_millis(20))
+            .await
+            .expect_err("OI-specific timeout must override the shared client default");
+
+        assert!(format!("{error:#}").contains("timed out"));
+        server.await.unwrap();
+    }
+}
