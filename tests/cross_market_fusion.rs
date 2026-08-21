@@ -1,12 +1,12 @@
-use trading_system::{
-    alpha::cross_market_fusion::{
+use trading_core::{
+    cross_market_fusion::{
         FrozenCrossMarketFusionModelV1, FrozenFusionValidation, FrozenLikelihoodTable,
         FusionFilterStateV1, FusionObservationV1, update_fused_probability,
     },
-    features::poly_two_leg_time::SamplePhase,
-    research::cross_market_fusion::{
-        CrossMarketFusionTrainingEvent, train_cross_market_fusion_model,
-    },
+    poly_two_leg_time::SamplePhase,
+};
+use trading_system::research::cross_market_fusion::{
+    CrossMarketFusionTrainingEvent, train_cross_market_fusion_model,
 };
 
 fn likelihood(

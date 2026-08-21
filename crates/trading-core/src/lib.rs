@@ -1,8 +1,10 @@
 pub mod bootstrap;
+pub mod cross_market_fusion;
 mod direction;
 pub mod event_contract;
 pub mod logistic_training;
 pub mod oos_kernel;
+pub mod poly_markov;
 pub mod poly_two_leg_time;
 pub mod probability_calibration;
 pub mod probability_math;

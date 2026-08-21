@@ -1,11 +1,11 @@
-use trading_system::{
-    alpha::poly_markov::{
+use trading_core::{
+    poly_markov::{
         DistanceState, FrozenPolyMarkovModelV1, FrozenTransitionTable, MarkovLeg,
         PolyMarkovObservation, project_poly_path,
     },
-    features::poly_two_leg_time::SamplePhase,
-    research::poly_markov::{PolyMarkovTrainingEvent, train_poly_markov_model},
+    poly_two_leg_time::SamplePhase,
 };
+use trading_system::research::poly_markov::{PolyMarkovTrainingEvent, train_poly_markov_model};
 
 fn row(
     leg: MarkovLeg,

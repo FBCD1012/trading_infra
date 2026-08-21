@@ -136,6 +136,29 @@ fn cross_market_probability_report_is_physically_owned_by_trading_research() {
 }
 
 #[test]
+fn cross_market_inference_contracts_are_owned_by_core() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (owner, compatibility, forbidden) in [
+        (
+            "crates/trading-core/src/cross_market_fusion.rs",
+            "src/alpha/cross_market_fusion.rs",
+            "pub struct FrozenCrossMarketFusionModelV1",
+        ),
+        (
+            "crates/trading-core/src/poly_markov.rs",
+            "src/alpha/poly_markov.rs",
+            "pub struct FrozenPolyMarkovModelV1",
+        ),
+    ] {
+        assert!(root.join(owner).is_file(), "{owner}");
+        let compatibility = fs::read_to_string(root.join(compatibility))
+            .expect("cross-market inference compatibility surface");
+        assert!(compatibility.contains("pub use trading_core::"));
+        assert!(!compatibility.contains(forbidden), "{forbidden}");
+    }
+}
+
+#[test]
 fn microstructure_path_classification_and_shape_calibration_have_focused_owners() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let boundaries = [
