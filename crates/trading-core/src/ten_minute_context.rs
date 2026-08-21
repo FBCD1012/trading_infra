@@ -17,6 +17,14 @@ pub enum DepthPressure {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum VolumeProfilePosition {
+    BelowValueArea,
+    InsideValueArea,
+    AboveValueArea,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum MultiWindowFlowState {
     Unavailable,
     ImpulseOnly,

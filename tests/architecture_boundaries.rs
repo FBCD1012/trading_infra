@@ -1568,6 +1568,30 @@ fn cross_market_fusion_governance_is_owned_by_trading_research() {
 }
 
 #[test]
+fn realtime_three_state_classifier_is_owned_by_trading_core() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        root.join("crates/trading-core/src/three_state.rs")
+            .is_file()
+    );
+
+    let compatibility = fs::read_to_string(root.join("src/research/three_state.rs"))
+        .expect("three-state compatibility module");
+    assert!(compatibility.contains("pub use trading_core::three_state::*"));
+    assert!(!compatibility.contains("pub fn classify_three_state"));
+
+    for relative in [
+        "src/app/microstructure_samples.rs",
+        "src/app/liquidity_apply.rs",
+        "src/app/alpha_context_samples.rs",
+        "src/app/microstructure_samples/rows.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("three-state runtime caller");
+        assert!(!source.contains("research::three_state"), "{relative}");
+    }
+}
+
+#[test]
 fn shared_bootstrap_owns_compatibility_rng_and_resampling_loops() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = fs::read_to_string(root.join("crates/trading-core/src/bootstrap.rs"))

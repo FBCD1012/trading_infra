@@ -25,9 +25,9 @@ use crate::{
         domain::types::{CvdTrend, DepthPressure, MultiWindowFlowState, VolumeProfilePosition},
         service::contracts::LiquidityApiSnapshotV1,
     },
-    research::three_state::{ThreeStateInput, classify_three_state},
     types::{MarketDecision, MarketDirection},
 };
+use trading_core::three_state::{ThreeStateInput, classify_three_state};
 #[cfg(test)]
 use trading_infra::storage::managed_csv::append_csv_row;
 use trading_infra::storage::managed_csv::{CsvHeaderPolicy, prepare_csv_header};

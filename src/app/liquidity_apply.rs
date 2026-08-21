@@ -15,11 +15,11 @@ use crate::{
         domain::types::{CurrentPriceSource, DataConfidence, DepthPressure, VolumeProfilePosition},
         service::contracts::LiquidityApiSnapshotV1,
     },
-    research::three_state::{ResearchDirection, ThreeStateInput, research_filter_blocker},
     types::{
         AlertSeverity, DataHealth, LiveWindowState, MarketAdvice, MarketDecision, MarketDirection,
     },
 };
+use trading_core::three_state::{ResearchDirection, ThreeStateInput, research_filter_blocker};
 
 fn push_unique(items: &mut Vec<String>, value: String) {
     if !items.iter().any(|item| item == &value) {

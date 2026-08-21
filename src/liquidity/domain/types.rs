@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-pub use trading_core::ten_minute_context::{CvdTrend, DepthPressure, MultiWindowFlowState};
+pub use trading_core::ten_minute_context::{
+    CvdTrend, DepthPressure, MultiWindowFlowState, VolumeProfilePosition,
+};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum OrderBookStatus {
@@ -99,14 +101,6 @@ impl Default for CurrentPriceSource {
     fn default() -> Self {
         Self::Unavailable
     }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum VolumeProfilePosition {
-    BelowValueArea,
-    InsideValueArea,
-    AboveValueArea,
-    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
