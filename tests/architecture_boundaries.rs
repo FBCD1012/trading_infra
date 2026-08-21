@@ -119,6 +119,55 @@ fn crowd_entry_joint_path_dataset_and_validation_are_owned_by_research() {
 }
 
 #[test]
+fn crowd_entry_joint_path_reporting_is_owned_by_research() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-research/src/crowd_entry_joint_path/report.rs");
+    assert!(owner.is_file());
+    let compatibility =
+        fs::read_to_string(root.join("src/research/crowd_entry_joint_path/report.rs"))
+            .expect("Crowd Entry joint-path report compatibility surface");
+    assert!(compatibility.contains("pub use trading_research::crowd_entry_joint_path::report::*;"));
+    assert!(!compatibility.contains("pub fn build_replay_analysis("));
+}
+
+#[test]
+fn crowd_entry_path_inference_is_owned_by_core() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (owner, compatibility, forbidden) in [
+        (
+            "crates/trading-core/src/crowd_entry_path_monte_carlo.rs",
+            "src/crowd_entry/path_monte_carlo.rs",
+            "pub struct CrowdPathTracker",
+        ),
+        (
+            "crates/trading-core/src/crowd_entry_joint_path_monte_carlo.rs",
+            "src/crowd_entry/joint_path_monte_carlo.rs",
+            "pub fn simulate_joint_paths_with_cache(",
+        ),
+    ] {
+        assert!(root.join(owner).is_file(), "{owner}");
+        let compatibility = fs::read_to_string(root.join(compatibility))
+            .expect("Crowd Entry path inference compatibility surface");
+        assert!(compatibility.contains("pub use trading_core::"));
+        assert!(!compatibility.contains(forbidden), "{forbidden}");
+    }
+}
+
+#[test]
+fn crowd_entry_joint_path_training_is_owned_by_research() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-research/src/crowd_entry_joint_path/training.rs");
+    assert!(owner.is_file());
+    let compatibility =
+        fs::read_to_string(root.join("src/research/crowd_entry_joint_path/training.rs"))
+            .expect("Crowd Entry joint-path training compatibility surface");
+    assert!(
+        compatibility.contains("pub use trading_research::crowd_entry_joint_path::training::*;")
+    );
+    assert!(!compatibility.contains("pub fn train_joint_path_candidate("));
+}
+
+#[test]
 fn soft_probability_calibration_is_owned_by_core() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-core/src/probability_calibration.rs");
@@ -238,8 +287,11 @@ fn microstructure_path_classification_and_shape_calibration_have_focused_owners(
             ],
         ),
         (
-            "src/crowd_entry/path_monte_carlo.rs",
-            ["src/crowd_entry/path_monte_carlo/estimate.rs", ""],
+            "crates/trading-core/src/crowd_entry_path_monte_carlo.rs",
+            [
+                "crates/trading-core/src/crowd_entry_path_monte_carlo_estimate.rs",
+                "",
+            ],
         ),
         (
             "crates/trading-research/src/ten_minute_path_risk/shape_calibration.rs",

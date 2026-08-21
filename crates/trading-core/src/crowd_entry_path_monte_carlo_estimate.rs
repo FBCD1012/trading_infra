@@ -1,6 +1,6 @@
 use anyhow::{Result, ensure};
 
-use crate::crowd_entry::forecast::{ForecastDirection, ZoneBand};
+use crate::crowd_entry_path_contracts::{ForecastDirection, ZoneBand};
 
 use super::{CrowdPathAdvice, CrowdPathContextV1, CrowdPathEstimateV1};
 
