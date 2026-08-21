@@ -1,14 +1,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum OrderBookStatus {
-    Ready,
-    Stale,
-    Unavailable,
-}
+use trading_core::liquidity_domain::OrderBookStatus;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OrderBookLevel {

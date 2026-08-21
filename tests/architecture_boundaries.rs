@@ -1948,3 +1948,84 @@ fn realized_volatility_facts_are_owned_by_core() {
     assert!(compatibility.contains("pub use trading_core::realized_volatility::*;"));
     assert!(!compatibility.contains("struct RealizedVolatilityTracker"));
 }
+
+#[test]
+fn liquidity_domain_and_deterministic_maps_are_owned_by_core() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for owner in [
+        "crates/trading-core/src/liquidity_domain.rs",
+        "crates/trading-core/src/liquidation_map.rs",
+        "crates/trading-core/src/retail_crowding.rs",
+    ] {
+        assert!(root.join(owner).is_file(), "missing core owner: {owner}");
+    }
+
+    for (compatibility, expected, forbidden) in [
+        (
+            "src/liquidity/domain/types.rs",
+            "pub use trading_core::liquidity_domain::*;",
+            "pub struct LiquidityMap",
+        ),
+        (
+            "src/liquidation_map.rs",
+            "pub use trading_core::liquidation_map::*;",
+            "pub fn estimate_liquidation_map",
+        ),
+        (
+            "src/observation/retail_crowding.rs",
+            "pub use trading_core::retail_crowding::*;",
+            "pub struct RetailCrowdingSnapshot",
+        ),
+    ] {
+        let source = fs::read_to_string(root.join(compatibility)).expect("compatibility module");
+        assert!(source.contains(expected), "{compatibility}");
+        assert!(!source.contains(forbidden), "{compatibility}");
+    }
+
+    let orderbook = fs::read_to_string(root.join("crates/trading-infra/src/orderbook.rs"))
+        .expect("infra orderbook");
+    assert!(orderbook.contains("trading_core::liquidity_domain::OrderBookStatus"));
+    assert!(!orderbook.contains("pub enum OrderBookStatus"));
+}
+
+#[test]
+fn open_interest_public_contract_is_owned_by_core() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-core/src/open_interest.rs");
+    assert!(owner.is_file(), "core must own the OI wire contract");
+
+    let runtime = fs::read_to_string(root.join("src/open_interest.rs"))
+        .expect("open-interest runtime adapter");
+    assert!(runtime.contains("pub use trading_core::open_interest"));
+    assert!(!runtime.contains("pub struct OpenInterestSnapshotV1"));
+    assert!(!runtime.contains("pub enum OpenInterestAvailabilityV1"));
+}
+
+#[test]
+fn deterministic_liquidity_microstructure_is_owned_by_core() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-core/src/liquidity_microstructure.rs");
+    assert!(
+        owner.is_file(),
+        "core must own depth behavior classification"
+    );
+
+    let compatibility = fs::read_to_string(root.join("src/liquidity/microstructure.rs"))
+        .expect("microstructure compatibility module");
+    assert!(compatibility.contains("pub use trading_core::liquidity_microstructure::*;"));
+    assert!(compatibility.contains("mod persistence;"));
+    assert!(!compatibility.contains("pub struct DepthBehaviorSnapshotV1"));
+}
+
+#[test]
+fn liquidity_service_wire_contract_is_owned_by_core() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-core/src/liquidity_service.rs");
+    assert!(owner.is_file(), "core must own the liquidity wire schema");
+
+    let compatibility = fs::read_to_string(root.join("src/liquidity/service/contracts.rs"))
+        .expect("liquidity service compatibility module");
+    assert!(compatibility.contains("pub use trading_core::liquidity_service::*;"));
+    assert!(!compatibility.contains("pub struct LiquidityApiSnapshotV1"));
+    assert!(!compatibility.contains("pub enum LiquidityApiEventPayloadV1"));
+}
