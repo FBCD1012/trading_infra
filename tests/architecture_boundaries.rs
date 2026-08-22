@@ -2435,6 +2435,42 @@ fn liquidity_watch_lifecycle_is_owned_by_runtime() {
 }
 
 #[test]
+fn liquidity_driver_policy_and_fallback_logic_are_owned_by_runtime() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-runtime/src/liquidity_driver_policy.rs");
+    assert!(owner.is_file(), "runtime must own liquidity driver policy");
+
+    let runtime = fs::read_to_string(owner).expect("runtime liquidity driver policy owner");
+    assert!(runtime.contains("pub struct LiquidityDriverPolicy"));
+    assert!(runtime.contains("pub fn build_liquidity_stream_urls"));
+    assert!(runtime.contains("pub fn rest_fallback_retry_delay_after_error"));
+    assert!(runtime.contains("pub fn depth_resync_delay_for_failure"));
+    assert!(!runtime.contains("crate::config"));
+    assert!(!runtime.contains("trading_system"));
+
+    let adapter = fs::read_to_string(root.join("src/liquidity/engine/driver_policy.rs"))
+        .expect("root liquidity driver policy adapter");
+    assert!(adapter.contains("pub use trading_runtime::liquidity_driver_policy::*;"));
+    assert!(adapter.contains("pub fn policy_from_config"));
+    for field in [
+        "futures_pair",
+        "futures_contract_type",
+        "depth_speed",
+        "depth_ws_idle_timeout_ms",
+        "book_ticker_ws_idle_timeout_ms",
+        "agg_trade_ws_idle_timeout_ms",
+        "liquidation_ws_idle_timeout_ms",
+        "book_ticker_rest_fallback_timeout_ms",
+        "agg_trade_rest_fallback_timeout_ms",
+    ] {
+        assert!(
+            adapter.contains(field),
+            "dynamic policy must preserve {field}"
+        );
+    }
+}
+
+#[test]
 fn depth_compact_archive_is_physically_owned_by_infra() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-infra/src/depth_compact_archive.rs");

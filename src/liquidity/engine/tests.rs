@@ -444,9 +444,10 @@ fn depth_resync_delay_uses_capped_exponential_backoff() {
 #[test]
 fn book_ticker_rest_fallback_timeout_uses_network_tolerant_config() {
     let config = crate::config::Config::default();
+    let policy = super::driver_policy::policy_from_config(&config);
 
     assert_eq!(
-        super::book_ticker_rest_fallback_timeout(&config),
+        super::book_ticker_rest_fallback_timeout(&policy),
         StdDuration::from_millis(3_000)
     );
 }
@@ -454,9 +455,10 @@ fn book_ticker_rest_fallback_timeout_uses_network_tolerant_config() {
 #[test]
 fn agg_trade_rest_fallback_timeout_uses_network_tolerant_config() {
     let config = crate::config::Config::default();
+    let policy = super::driver_policy::policy_from_config(&config);
 
     assert_eq!(
-        super::agg_trade_rest_fallback_timeout(&config),
+        super::agg_trade_rest_fallback_timeout(&policy),
         StdDuration::from_millis(3_000)
     );
 }
@@ -518,9 +520,10 @@ fn depth_delta_tape_rows_use_recent_trades_to_split_execute_and_cancel() {
 #[test]
 fn agg_trade_websocket_idle_timeout_is_not_the_execution_latency_gate() {
     let config = crate::config::Config::default();
+    let policy = super::driver_policy::policy_from_config(&config);
 
     assert_eq!(
-        super::agg_trade_websocket_idle_timeout(&config),
+        super::agg_trade_websocket_idle_timeout(&policy),
         StdDuration::from_secs(30)
     );
     assert_eq!(config.liquidity.max_signal_latency_ms, 2_000);
@@ -530,9 +533,10 @@ fn agg_trade_websocket_idle_timeout_is_not_the_execution_latency_gate() {
 fn configured_liquidation_timeout_drives_stream_reconnect() {
     let mut config = crate::config::Config::default();
     config.liquidity.liquidation_ws_idle_timeout_ms = 12_345;
+    let policy = super::driver_policy::policy_from_config(&config);
 
     assert_eq!(
-        super::liquidation_websocket_idle_timeout(&config),
+        super::liquidation_websocket_idle_timeout(&policy),
         StdDuration::from_millis(12_345)
     );
 }
@@ -540,13 +544,14 @@ fn configured_liquidation_timeout_drives_stream_reconnect() {
 #[test]
 fn liquidity_websocket_idle_timeouts_are_not_the_execution_latency_gate() {
     let config = crate::config::Config::default();
+    let policy = super::driver_policy::policy_from_config(&config);
 
     assert_eq!(
-        super::depth_websocket_idle_timeout(&config),
+        super::depth_websocket_idle_timeout(&policy),
         StdDuration::from_secs(30)
     );
     assert_eq!(
-        super::book_ticker_websocket_idle_timeout(&config),
+        super::book_ticker_websocket_idle_timeout(&policy),
         StdDuration::from_secs(30)
     );
     assert_eq!(config.liquidity.max_signal_latency_ms, 2_000);
@@ -555,6 +560,7 @@ fn liquidity_websocket_idle_timeouts_are_not_the_execution_latency_gate() {
 #[test]
 fn rest_fallback_trigger_uses_feed_idle_timeout_not_execution_latency_gate() {
     let config = crate::config::Config::default();
+    let policy = super::driver_policy::policy_from_config(&config);
     let now = Utc::now();
     let recent_trade = crate::liquidity::monitor::AggTradeSample {
         aggregate_trade_id: None,
@@ -587,22 +593,22 @@ fn rest_fallback_trigger_uses_feed_idle_timeout_not_execution_latency_gate() {
     };
 
     assert!(!super::agg_trade_needs_rest_fallback(
-        &config,
+        &policy,
         Some(&recent_trade),
         now
     ));
     assert!(super::agg_trade_needs_rest_fallback(
-        &config,
+        &policy,
         Some(&stale_trade),
         now
     ));
     assert!(!super::book_ticker_needs_rest_fallback(
-        &config,
+        &policy,
         Some(&recent_book_ticker),
         now
     ));
     assert!(super::book_ticker_needs_rest_fallback(
-        &config,
+        &policy,
         Some(&stale_book_ticker),
         now
     ));
@@ -640,7 +646,9 @@ fn rest_fallback_retry_delay_backs_off_and_cools_down_rate_limits() {
 
 #[test]
 fn liquidity_book_ticker_uses_public_routed_endpoint() {
-    let urls = super::build_liquidity_stream_urls(&crate::config::Config::default());
+    let config = crate::config::Config::default();
+    let policy = super::driver_policy::policy_from_config(&config);
+    let urls = super::build_liquidity_stream_urls(&policy);
 
     assert!(urls.trade.contains("/market/stream?"));
     assert!(urls.book_ticker.contains("/public/ws/"));

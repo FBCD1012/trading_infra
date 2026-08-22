@@ -1,4 +1,5 @@
 mod bootstrap;
+mod driver_policy;
 mod events;
 mod ingest;
 mod snapshot;
@@ -15,6 +16,7 @@ use tracing::{debug, warn};
 
 use self::{
     bootstrap::{build_initial_snapshot, snapshot_once_detailed as snapshot_once_detailed_impl},
+    driver_policy::*,
     events::build_api_events,
     ingest::{
         agg_trade_sample_from_event, apply_futures_message, liquidation_sample_from_event,
@@ -27,13 +29,8 @@ use crate::{
     buffer::rolling::RollingBuffer,
     config::Config,
     exchange::{
-        binance_depth::depth_stream_name,
         binance_rest::BinanceRestClient,
-        binance_ws::{
-            AggTradeEvent, BookTickerEvent, build_agg_trade_stream_name,
-            build_book_ticker_stream_name, build_continuous_stream_name,
-            build_liquidation_order_stream_name, combined_stream_url, single_stream_url,
-        },
+        binance_ws::{AggTradeEvent, BookTickerEvent},
     },
     liquidity::{
         domain::types::OrderBookStatus,
@@ -43,7 +40,7 @@ use crate::{
         },
         monitor::{AggTradeSample, MinuteVolumeBuckets},
         orderbook::OrderBook,
-        service::contracts::{LiquidityApiEventV1, LiquidityApiSnapshotV1},
+        service::contracts::LiquidityApiSnapshotV1,
         tape_recorder::{DepthTapeRecorder, config_from_config},
         wall_state::WallStateStore,
     },
@@ -55,40 +52,13 @@ use state::LiquidityEngineState;
 #[cfg(test)]
 use trading_runtime::liquidity_signals::update_pinned_signal;
 
-const FUTURES_MARKET_WS_BASE: &str = "wss://fstream.binance.com/market";
-const FUTURES_PUBLIC_WS_BASE: &str = "wss://fstream.binance.com/public";
 const DEPTH_LIMIT: usize = 1000;
-const ORDERBOOK_RESYNC_FIRST_BACKOFF: Duration = Duration::from_secs(1);
-const ORDERBOOK_RESYNC_SECOND_BACKOFF: Duration = Duration::from_secs(2);
-const ORDERBOOK_RESYNC_MAX_BACKOFF: Duration = Duration::from_secs(5);
 const REST_FALLBACK_MIN_INTERVAL: Duration = Duration::from_secs(1);
-const REST_FALLBACK_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
 pub use trading_core::liquidity_engine::{LiquidityEngineSnapshot, PinnedHighSignal};
-const FUTURES_SEED_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
 pub use trading_runtime::liquidity_watch::*;
 
 type AggTradeRestFallbackResult = Result<AggTradeEvent, String>;
 type BookTickerRestFallbackResult = Result<BookTickerEvent, String>;
-
-pub(crate) fn futures_seed_retry_delay(attempt: u32) -> Duration {
-    let delay_secs = match attempt {
-        0 => 1,
-        1 => 5,
-        2 => 15,
-        3 => 30,
-        _ => FUTURES_SEED_RETRY_MAX_DELAY.as_secs(),
-    };
-    Duration::from_secs(delay_secs).min(FUTURES_SEED_RETRY_MAX_DELAY)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct LiquidityStreamUrls {
-    futures: String,
-    depth: String,
-    trade: String,
-    liquidation: String,
-    book_ticker: String,
-}
 
 pub async fn snapshot_once(config: Config) -> anyhow::Result<LiquidityApiSnapshotV1> {
     let snapshot = snapshot_once_detailed(config, 0).await?;
@@ -125,7 +95,8 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
         mpsc::channel::<BookTickerRestFallbackResult>(8);
     let (oi_refresh_tx, mut oi_refresh_rx) = mpsc::channel::<OiRefreshOutcome>(1);
 
-    let urls = build_liquidity_stream_urls(&config);
+    let driver_policy = driver_policy::policy_from_config(&config);
+    let urls = build_liquidity_stream_urls(&driver_policy);
     let binance_proxy_url = config.liquidity.binance_proxy_url.clone();
 
     let (futures_seed_tx, mut futures_seed_rx) = mpsc::channel(1);
@@ -170,19 +141,19 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
         tokio::spawn(run_depth_stream(
             urls.depth,
             depth_tx,
-            depth_websocket_idle_timeout(&config),
+            depth_websocket_idle_timeout(&driver_policy),
             binance_proxy_url.clone(),
         )),
         tokio::spawn(run_agg_trade_stream(
             urls.trade,
             trade_tx,
-            agg_trade_websocket_idle_timeout(&config),
+            agg_trade_websocket_idle_timeout(&driver_policy),
             binance_proxy_url.clone(),
         )),
         tokio::spawn(run_liquidation_order_stream(
             urls.liquidation,
             liquidation_tx,
-            liquidation_websocket_idle_timeout(&config),
+            liquidation_websocket_idle_timeout(&driver_policy),
             binance_proxy_url.clone(),
         )),
     ];
@@ -192,7 +163,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
         tasks.push(tokio::spawn(run_book_ticker_stream(
             urls.book_ticker,
             book_ticker_tx,
-            book_ticker_websocket_idle_timeout(&config),
+            book_ticker_websocket_idle_timeout(&driver_policy),
             binance_proxy_url.clone(),
         )));
     }
@@ -594,7 +565,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
                         }
                     }
 
-                    if agg_trade_needs_rest_fallback(&driver_config, state.trade_buffer.last(), Utc::now())
+                    if agg_trade_needs_rest_fallback(&driver_policy, state.trade_buffer.last(), Utc::now())
                         && state.last_agg_trade_rest_attempt.elapsed() >= agg_trade_rest_retry_delay
                         && !agg_trade_rest_in_flight
                     {
@@ -602,7 +573,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
                         agg_trade_rest_in_flight = true;
                         let rest_client = rest.clone();
                         let symbol = driver_config.futures_pair.clone();
-                        let timeout = agg_trade_rest_fallback_timeout(&driver_config);
+                        let timeout = agg_trade_rest_fallback_timeout(&driver_policy);
                         let result_tx = agg_trade_rest_tx.clone();
                         tokio::spawn(async move {
                             let result = match time::timeout(
@@ -625,7 +596,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
                     }
 
                     if driver_config.liquidity.enable_book_ticker
-                        && book_ticker_needs_rest_fallback(&driver_config, state.latest_book_ticker.as_ref(), Utc::now())
+                        && book_ticker_needs_rest_fallback(&driver_policy, state.latest_book_ticker.as_ref(), Utc::now())
                         && state.last_book_ticker_rest_attempt.elapsed() >= book_ticker_rest_retry_delay
                         && !book_ticker_rest_in_flight
                     {
@@ -633,7 +604,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
                         book_ticker_rest_in_flight = true;
                         let rest_client = rest.clone();
                         let symbol = driver_config.futures_pair.clone();
-                        let timeout = book_ticker_rest_fallback_timeout(&driver_config);
+                        let timeout = book_ticker_rest_fallback_timeout(&driver_policy);
                         let result_tx = book_ticker_rest_tx.clone();
                         tokio::spawn(async move {
                             let result = match time::timeout(
@@ -769,134 +740,6 @@ fn executed_depth_levels(
             quantity,
         })
         .collect()
-}
-
-fn build_liquidity_stream_urls(config: &Config) -> LiquidityStreamUrls {
-    LiquidityStreamUrls {
-        futures: combined_stream_url(
-            FUTURES_MARKET_WS_BASE,
-            &[build_continuous_stream_name(
-                &config.futures_pair,
-                &config.futures_contract_type,
-                "1m",
-            )],
-        ),
-        depth: combined_stream_url(
-            FUTURES_PUBLIC_WS_BASE,
-            &[depth_stream_name(
-                &config.futures_pair,
-                &config.liquidity.depth_speed,
-            )],
-        ),
-        trade: combined_stream_url(
-            FUTURES_MARKET_WS_BASE,
-            &[build_agg_trade_stream_name(&config.futures_pair)],
-        ),
-        liquidation: combined_stream_url(
-            FUTURES_MARKET_WS_BASE,
-            &[build_liquidation_order_stream_name(&config.futures_pair)],
-        ),
-        book_ticker: single_stream_url(
-            FUTURES_PUBLIC_WS_BASE,
-            &build_book_ticker_stream_name(&config.futures_pair),
-        ),
-    }
-}
-
-fn book_ticker_needs_rest_fallback(
-    config: &Config,
-    latest_book_ticker: Option<&crate::exchange::binance_ws::BookTickerEvent>,
-    now: DateTime<Utc>,
-) -> bool {
-    latest_book_ticker
-        .map(|book_ticker| {
-            (now - book_ticker.local_received_at).num_milliseconds()
-                > config.liquidity.book_ticker_ws_idle_timeout_ms as i64
-        })
-        .unwrap_or(true)
-}
-
-fn agg_trade_needs_rest_fallback(
-    config: &Config,
-    latest_trade: Option<&crate::liquidity::monitor::AggTradeSample>,
-    now: DateTime<Utc>,
-) -> bool {
-    latest_trade
-        .map(|trade| {
-            (now - trade.local_received_at).num_milliseconds()
-                > config.liquidity.agg_trade_ws_idle_timeout_ms as i64
-        })
-        .unwrap_or(true)
-}
-
-fn book_ticker_rest_fallback_timeout(config: &Config) -> Duration {
-    Duration::from_millis(config.liquidity.book_ticker_rest_fallback_timeout_ms)
-}
-
-fn agg_trade_rest_fallback_timeout(config: &Config) -> Duration {
-    Duration::from_millis(config.liquidity.agg_trade_rest_fallback_timeout_ms)
-}
-
-fn depth_websocket_idle_timeout(config: &Config) -> Duration {
-    Duration::from_millis(config.liquidity.depth_ws_idle_timeout_ms)
-}
-
-fn book_ticker_websocket_idle_timeout(config: &Config) -> Duration {
-    Duration::from_millis(config.liquidity.book_ticker_ws_idle_timeout_ms)
-}
-
-fn agg_trade_websocket_idle_timeout(config: &Config) -> Duration {
-    Duration::from_millis(config.liquidity.agg_trade_ws_idle_timeout_ms)
-}
-
-fn liquidation_websocket_idle_timeout(config: &Config) -> Duration {
-    Duration::from_millis(config.liquidity.liquidation_ws_idle_timeout_ms)
-}
-
-pub(crate) fn rest_fallback_retry_delay_for_failures(failures: u32) -> Duration {
-    match failures {
-        0 => REST_FALLBACK_MIN_INTERVAL,
-        1 => Duration::from_secs(5),
-        2 => Duration::from_secs(15),
-        _ => REST_FALLBACK_RATE_LIMIT_COOLDOWN,
-    }
-}
-
-pub(crate) fn rest_fallback_retry_delay_after_error(error: &str, failures: u32) -> Duration {
-    if error.contains("HTTP status client error (429")
-        || error.contains("Too Many Requests")
-        || error.contains("HTTP status client error (418")
-        || error.contains("I'm a teapot")
-    {
-        return REST_FALLBACK_RATE_LIMIT_COOLDOWN;
-    }
-    rest_fallback_retry_delay_for_failures(failures)
-}
-
-fn emit_engine_snapshot(
-    snapshot_tx: &watch::Sender<LiquidityEngineSnapshot>,
-    event_tx: &broadcast::Sender<LiquidityApiEventV1>,
-    previous_snapshot: &mut LiquidityEngineSnapshot,
-    next_snapshot: LiquidityEngineSnapshot,
-) {
-    let _ = snapshot_tx.send(next_snapshot.clone());
-    for event in build_api_events(Some(previous_snapshot), &next_snapshot) {
-        let _ = event_tx.send(event);
-    }
-    *previous_snapshot = next_snapshot;
-}
-
-pub(crate) fn depth_resync_delay_for_failure(failures: u32) -> Duration {
-    match failures {
-        0 => Duration::ZERO,
-        1 => ORDERBOOK_RESYNC_FIRST_BACKOFF,
-        2 => ORDERBOOK_RESYNC_SECOND_BACKOFF,
-        _ => ORDERBOOK_RESYNC_MAX_BACKOFF,
-    }
-}
-
-fn should_log_depth_resync_failure(failures: u32) -> bool {
-    failures <= 3 || failures % 5 == 0
 }
 
 #[cfg(test)]
