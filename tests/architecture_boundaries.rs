@@ -2389,6 +2389,29 @@ fn liquidity_ingest_and_reconnect_are_owned_by_runtime() {
 }
 
 #[test]
+fn liquidity_bootstrap_snapshot_assembly_is_owned_by_runtime() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-runtime/src/liquidity_bootstrap.rs");
+    assert!(
+        owner.is_file(),
+        "runtime must own liquidity bootstrap assembly"
+    );
+
+    let runtime = fs::read_to_string(owner).expect("runtime liquidity bootstrap owner");
+    assert!(runtime.contains("pub fn build_initial_snapshot_with_policy"));
+    assert!(runtime.contains("pub fn build_single_snapshot_from_seed"));
+    assert!(!runtime.contains("BinanceRestClient"));
+    assert!(!runtime.contains("crate::config"));
+    assert!(!runtime.contains("trading_system"));
+
+    let adapter = fs::read_to_string(root.join("src/liquidity/engine/bootstrap.rs"))
+        .expect("root liquidity bootstrap adapter");
+    assert!(adapter.contains("pub use trading_runtime::liquidity_bootstrap::*;"));
+    assert!(adapter.contains("build_single_snapshot_from_seed"));
+    assert!(adapter.contains("snapshot::policy_from_config"));
+}
+
+#[test]
 fn depth_compact_archive_is_physically_owned_by_infra() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-infra/src/depth_compact_archive.rs");

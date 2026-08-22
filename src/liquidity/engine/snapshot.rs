@@ -1,20 +1,14 @@
 pub use trading_runtime::liquidity_engine_snapshot::*;
 
-use chrono::{DateTime, Utc};
 use trading_core::liquidity_engine::LiquidityEngineSnapshot;
 
 use crate::{
-    buffer::rolling::RollingBuffer,
     config::Config,
-    exchange::binance_ws::BookTickerEvent,
     liquidity::{
-        domain::types::LiquidityMap,
         levels::policy_from_config as level_policy_from_config,
-        monitor::{AggTradeSample, policy_from_config as monitor_policy_from_config},
-        orderbook::OrderBook,
+        monitor::policy_from_config as monitor_policy_from_config,
         wall_state::policy_from_config as wall_policy_from_config,
     },
-    types::Candle,
 };
 
 use super::state::LiquidityEngineState;
@@ -39,38 +33,4 @@ pub fn build_engine_snapshot(
     state: &mut LiquidityEngineState,
 ) -> LiquidityEngineSnapshot {
     build_engine_snapshot_with_policy(&policy_from_config(config), refresh_ms, state)
-}
-
-pub fn current_liquidity_map(
-    config: &Config,
-    futures_1m: &RollingBuffer<Candle>,
-    live_candle: Option<&Candle>,
-    orderbook: Option<&OrderBook>,
-    latest_trade_price: Option<f64>,
-) -> LiquidityMap {
-    current_liquidity_map_with_policy(
-        &policy_from_config(config),
-        futures_1m,
-        live_candle,
-        orderbook,
-        latest_trade_price,
-    )
-}
-
-pub fn build_latency_snapshot(
-    config: &Config,
-    orderbook: Option<&OrderBook>,
-    latest_trade: Option<&AggTradeSample>,
-    latest_book_ticker: Option<&BookTickerEvent>,
-    engine_processed_at: DateTime<Utc>,
-    emitted_at: DateTime<Utc>,
-) -> trading_core::liquidity_service::LiquidityLatencySnapshot {
-    build_latency_snapshot_with_policy(
-        &policy_from_config(config),
-        orderbook,
-        latest_trade,
-        latest_book_ticker,
-        engine_processed_at,
-        emitted_at,
-    )
 }

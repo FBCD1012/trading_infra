@@ -1,4 +1,5 @@
 pub mod error;
+pub mod liquidity_bootstrap;
 pub mod liquidity_display;
 pub mod liquidity_engine_snapshot;
 pub mod liquidity_engine_state;

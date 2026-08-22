@@ -56,7 +56,8 @@ use crate::{
     },
 };
 use state::LiquidityEngineState;
-use trading_runtime::liquidity_signals::{detect_high_signal, update_pinned_signal};
+#[cfg(test)]
+use trading_runtime::liquidity_signals::update_pinned_signal;
 
 const FUTURES_MARKET_WS_BASE: &str = "wss://fstream.binance.com/market";
 const FUTURES_PUBLIC_WS_BASE: &str = "wss://fstream.binance.com/public";
