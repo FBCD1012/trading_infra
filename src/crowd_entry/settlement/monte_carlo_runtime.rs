@@ -43,18 +43,14 @@ impl SettlementAdapter for CrowdEntryJointPathSettlementAdapter {
             "unsupported Crowd Entry joint-path payload version {}",
             task.payload_version
         );
-        let payload: CrowdEntryJointPathSettlementPayloadV1 =
-            serde_json::from_value(task.payload_json.clone())
-                .context("invalid Crowd Entry joint-path settlement payload")?;
+        let payload: CrowdEntryJointPathSettlementPayloadV1 = task.decode_payload()?;
         Ok(serde_json::to_value(
             resolve_crowd_entry_joint_path_payload(&payload, evidence)?,
         )?)
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
-        let row: CrowdEntryJointPathSettlementResultV1 =
-            serde_json::from_value(result.result_json.clone())
-                .context("invalid Crowd Entry joint-path settlement result")?;
+        let row: CrowdEntryJointPathSettlementResultV1 = result.decode_result()?;
         let appended = self.recorder.append_settlement(&row)?;
         Ok(DeliveryReceipt::silent(!appended))
     }
@@ -87,18 +83,14 @@ impl SettlementAdapter for CrowdEntryDualShadowSettlementAdapter {
             "unsupported Crowd Entry dual-shadow payload version {}",
             task.payload_version
         );
-        let payload: CrowdEntryDualShadowSettlementPayloadV1 =
-            serde_json::from_value(task.payload_json.clone())
-                .context("invalid Crowd Entry dual-shadow settlement payload")?;
+        let payload: CrowdEntryDualShadowSettlementPayloadV1 = task.decode_payload()?;
         Ok(serde_json::to_value(
             resolve_crowd_entry_dual_shadow_payload(&payload, evidence)?,
         )?)
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
-        let result: CrowdEntryDualShadowSettlementResultV1 =
-            serde_json::from_value(result.result_json.clone())
-                .context("invalid Crowd Entry dual-shadow settlement result")?;
+        let result: CrowdEntryDualShadowSettlementResultV1 = result.decode_result()?;
         ensure!(
             result.schema_version == DUAL_SHADOW_SETTLEMENT_SCHEMA_VERSION
                 && result.result_version == DUAL_SHADOW_RESULT_VERSION,
@@ -151,18 +143,14 @@ impl SettlementAdapter for CrowdEntryMonteCarloSettlementAdapter {
             "unsupported Crowd Entry Monte Carlo payload version {}",
             task.payload_version
         );
-        let payload: CrowdEntryMonteCarloSettlementPayload =
-            serde_json::from_value(task.payload_json.clone())
-                .context("invalid Crowd Entry Monte Carlo settlement payload")?;
+        let payload: CrowdEntryMonteCarloSettlementPayload = task.decode_payload()?;
         Ok(serde_json::to_value(
             resolve_crowd_entry_monte_carlo_payload(&payload, evidence)?,
         )?)
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
-        let row: CrowdEntryMonteCarloSettlementResult =
-            serde_json::from_value(result.result_json.clone())
-                .context("invalid Crowd Entry Monte Carlo settlement result")?;
+        let row: CrowdEntryMonteCarloSettlementResult = result.decode_result()?;
         let already_present = !self
             .settlements
             .append_if_new(&row.settlement_id, &monte_carlo_settlement_fields(&row))?;
@@ -403,9 +391,7 @@ impl CrowdEntryMonteCarloSettlementRuntime {
                     task.adapter_version == MONTE_CARLO_ADAPTER_VERSION,
                     "pending Monte Carlo task adapter changed"
                 );
-                let payload: CrowdEntryMonteCarloSettlementPayload =
-                    serde_json::from_value(task.payload_json.clone())
-                        .context("invalid pending Crowd Entry Monte Carlo payload")?;
+                let payload: CrowdEntryMonteCarloSettlementPayload = task.decode_payload()?;
                 let expected_id =
                     SettlementId::new(SettlementLane::CrowdEntryForecast, &payload.contract_id)?;
                 ensure!(
@@ -434,9 +420,7 @@ impl CrowdEntryMonteCarloSettlementRuntime {
                         && task.adapter_version == JOINT_PATH_ADAPTER_VERSION,
                     "pending joint-path task identity changed"
                 );
-                let payload: CrowdEntryJointPathSettlementPayloadV1 =
-                    serde_json::from_value(task.payload_json)
-                        .context("invalid pending Crowd Entry joint-path payload")?;
+                let payload: CrowdEntryJointPathSettlementPayloadV1 = task.decode_payload()?;
                 ensure!(
                     task.target_ts_ms == payload.signal.target_ts_ms,
                     "pending Crowd Entry joint-path target changed"

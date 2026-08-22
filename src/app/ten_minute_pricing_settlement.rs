@@ -138,17 +138,14 @@ impl SettlementAdapter for TenMinutePricingSettlementAdapter {
         task: &StoredSettlementTask,
         evidence: &SettlementEvidence,
     ) -> anyhow::Result<serde_json::Value> {
-        let payload: PendingTenMinutePricing = serde_json::from_value(task.payload_json.clone())
-            .context("invalid ten-minute settlement payload")?;
+        let payload: PendingTenMinutePricing = task.decode_payload()?;
         Ok(serde_json::to_value(resolve_ten_minute_payload(
             &payload, evidence,
         )?)?)
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
-        let result: TenMinutePricingAdapterResult =
-            serde_json::from_value(result.result_json.clone())
-                .context("invalid ten-minute settlement result")?;
+        let result: TenMinutePricingAdapterResult = result.decode_result()?;
         let external_id = result
             .fields
             .get(3)

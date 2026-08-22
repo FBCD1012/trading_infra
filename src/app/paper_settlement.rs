@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use anyhow::{Context, ensure};
+use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -232,9 +232,7 @@ impl SettlementAdapter for AlphaPaperSettlementAdapter {
         task: &StoredSettlementTask,
         evidence: &SettlementEvidence,
     ) -> anyhow::Result<serde_json::Value> {
-        let payload: PendingAlphaPaperSettlement =
-            serde_json::from_value(task.payload_json.clone())
-                .context("invalid alpha paper settlement payload")?;
+        let payload: PendingAlphaPaperSettlement = task.decode_payload()?;
         Ok(serde_json::to_value(resolve_alpha_paper_payload(
             &payload,
             evidence,
@@ -243,8 +241,7 @@ impl SettlementAdapter for AlphaPaperSettlementAdapter {
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
-        let result: AlphaPaperAdapterResult = serde_json::from_value(result.result_json.clone())
-            .context("invalid alpha paper settlement result")?;
+        let result: AlphaPaperAdapterResult = result.decode_result()?;
         let signal_id = result.row.signal_id.clone();
         let row = materialize_alpha_paper_row(&result, self.wins, self.settled);
         let already_present =

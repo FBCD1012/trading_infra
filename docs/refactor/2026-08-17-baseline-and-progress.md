@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 114,907 production lines versus 120,894 at the recovery
-  tag, a reduction of 5,987 lines. It reports 146,907 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 4,888 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 114,897 production lines versus 120,894 at the recovery
+  tag, a reduction of 5,997 lines. It reports 146,897 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,898 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -327,6 +327,13 @@ secondary progress signal.
     same contract API, and an architecture gate prevents production adapters from restoring three
     parallel metadata implementations. Focused Settlement/Crowd Entry and full workspace
     all-feature regressions pass with unchanged registration namespaces and protocol versions.
+65. Added typed `decode_payload` and `decode_result` entry points to stored Settlement artifacts
+    and migrated every production App and Crowd Entry adapter plus pending-task recovery to them.
+    Decode errors now identify the frozen payload/result protocol and settlement ID instead of
+    relying on nine manually maintained context strings. An architecture gate rejects direct
+    result JSON decoding in production adapters, and malformed-artifact tests prove both protocol
+    and identity remain visible. Full all-feature regression passes; schemas and serialized bytes
+    are unchanged because only the read path and error context were consolidated.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

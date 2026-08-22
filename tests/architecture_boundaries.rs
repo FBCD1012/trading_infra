@@ -2721,3 +2721,22 @@ fn settlement_adapters_share_one_object_safe_metadata_contract() {
         assert!(!source.contains("fn result_version(&self) -> &'static str"));
     }
 }
+
+#[test]
+fn settlement_adapters_use_contextual_stored_json_decoders() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for relative in [
+        "src/app/alpha_context_settlement.rs",
+        "src/app/cross_market_probability_settlement.rs",
+        "src/app/microstructure_settlement.rs",
+        "src/app/paper_settlement.rs",
+        "src/app/poly_two_leg_settlement.rs",
+        "src/app/ten_minute_pricing_settlement.rs",
+        "src/crowd_entry/settlement/monte_carlo_runtime.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("Settlement adapter");
+        assert!(source.contains(".decode_payload("));
+        assert!(source.contains(".decode_result("));
+        assert!(!source.contains("serde_json::from_value(result.result_json.clone())"));
+    }
+}

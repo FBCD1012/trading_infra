@@ -126,16 +126,14 @@ impl SettlementAdapter for AlphaContextSettlementAdapter {
         task: &StoredSettlementTask,
         evidence: &SettlementEvidence,
     ) -> anyhow::Result<serde_json::Value> {
-        let payload: PendingAlphaContext = serde_json::from_value(task.payload_json.clone())
-            .context("invalid alpha context settlement payload")?;
+        let payload: PendingAlphaContext = task.decode_payload()?;
         Ok(serde_json::to_value(resolve_alpha_context_payload(
             &payload, evidence,
         )?)?)
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
-        let result: AlphaContextAdapterResult = serde_json::from_value(result.result_json.clone())
-            .context("invalid alpha context settlement result")?;
+        let result: AlphaContextAdapterResult = result.decode_result()?;
         let settlement_id = result
             .fields
             .get(1)

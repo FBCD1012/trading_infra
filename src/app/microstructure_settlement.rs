@@ -156,15 +156,12 @@ impl SettlementAdapter for MicrostructureSettlementAdapter {
         task: &StoredSettlementTask,
         evidence: &SettlementEvidence,
     ) -> anyhow::Result<serde_json::Value> {
-        let payload: MicrostructurePayload = serde_json::from_value(task.payload_json.clone())
-            .context("invalid microstructure settlement payload")?;
+        let payload: MicrostructurePayload = task.decode_payload()?;
         Ok(serde_json::to_value(resolve_payload(&payload, evidence)?)?)
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
-        let result: MicrostructureAdapterResult =
-            serde_json::from_value(result.result_json.clone())
-                .context("invalid microstructure settlement result")?;
+        let result: MicrostructureAdapterResult = result.decode_result()?;
         let key = format!("{}|{}", result.observation_id, result.horizon_sec);
         let already_present = self.delivery_index.deliver_once(
             &self.markout_path,

@@ -180,17 +180,14 @@ impl SettlementAdapter for CrossMarketProbabilitySettlementAdapter {
         task: &StoredSettlementTask,
         evidence: &SettlementEvidence,
     ) -> anyhow::Result<serde_json::Value> {
-        let payload: PendingGuidanceSample = serde_json::from_value(task.payload_json.clone())
-            .context("invalid cross-market settlement payload")?;
+        let payload: PendingGuidanceSample = task.decode_payload()?;
         Ok(serde_json::to_value(resolve_cross_market_payload(
             &payload, evidence,
         )?)?)
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
-        let result: CrossMarketProbabilityAdapterResult =
-            serde_json::from_value(result.result_json.clone())
-                .context("invalid cross-market settlement result")?;
+        let result: CrossMarketProbabilityAdapterResult = result.decode_result()?;
         let event_cluster_id = result
             .fields
             .get(2)

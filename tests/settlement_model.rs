@@ -1,6 +1,9 @@
 use trading_system::{
     config::{Config, SettlementLane},
-    settlement::{SettlementId, SettlementState, SettlementTaskDraft, SettlementTrade},
+    settlement::{
+        SettlementId, SettlementState, SettlementTaskDraft, SettlementTrade,
+        StoredSettlementResult, StoredSettlementTask,
+    },
 };
 
 #[test]
@@ -60,4 +63,46 @@ fn invalid_tasks_and_trades_fail_closed() {
         trade.validate().is_err(),
         "nonfinite prices must be rejected"
     );
+}
+
+#[test]
+fn stored_json_decode_errors_identify_artifact_and_settlement() {
+    let settlement_id = SettlementId::new(SettlementLane::AlphaPaper, "decode-1").unwrap();
+    let task = StoredSettlementTask {
+        settlement_id: settlement_id.clone(),
+        trace_id: "trace-decode-1".into(),
+        lane: SettlementLane::AlphaPaper,
+        adapter_version: "alpha-paper.v1".into(),
+        payload_version: "alpha-paper-payload.v1".into(),
+        payload_json: serde_json::json!({"unexpected": true}),
+        target_ts_ms: 600_000,
+        max_lag_ms: 5_000,
+        price_protocol: "first-post-boundary-agg-trade.v1".into(),
+        track_extrema: true,
+        state: SettlementState::Armed,
+        retry_count: 0,
+        next_retry_ts_ms: None,
+        last_error: None,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+    let result = StoredSettlementResult {
+        settlement_id,
+        result_version: "alpha-paper-result.v1".into(),
+        result_json: serde_json::json!({"unexpected": true}),
+        created_at_ms: 2,
+        acknowledged_at_ms: None,
+    };
+
+    let payload_error = task
+        .decode_payload::<Vec<String>>()
+        .expect_err("invalid payload must fail");
+    let result_error = result
+        .decode_result::<Vec<String>>()
+        .expect_err("invalid result must fail");
+
+    for message in [payload_error.to_string(), result_error.to_string()] {
+        assert!(message.contains("alpha-paper"));
+        assert!(message.contains("alpha_paper:decode-1"));
+    }
 }

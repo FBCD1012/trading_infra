@@ -7,7 +7,7 @@ use anyhow::{Context, ensure};
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior, params,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::SettlementShadowComparison;
 use super::{
@@ -36,6 +36,17 @@ pub struct StoredSettlementTask {
     pub updated_at_ms: i64,
 }
 
+impl StoredSettlementTask {
+    pub fn decode_payload<T: DeserializeOwned>(&self) -> anyhow::Result<T> {
+        serde_json::from_value(self.payload_json.clone()).with_context(|| {
+            format!(
+                "invalid settlement payload {} for {}",
+                self.payload_version, self.settlement_id
+            )
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Registration {
     pub inserted: bool,
@@ -49,6 +60,17 @@ pub struct StoredSettlementResult {
     pub result_json: serde_json::Value,
     pub created_at_ms: i64,
     pub acknowledged_at_ms: Option<i64>,
+}
+
+impl StoredSettlementResult {
+    pub fn decode_result<T: DeserializeOwned>(&self) -> anyhow::Result<T> {
+        serde_json::from_value(self.result_json.clone()).with_context(|| {
+            format!(
+                "invalid settlement result {} for {}",
+                self.result_version, self.settlement_id
+            )
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

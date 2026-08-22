@@ -123,16 +123,14 @@ impl SettlementAdapter for PolyTwoLegSettlementAdapter {
         task: &StoredSettlementTask,
         evidence: &SettlementEvidence,
     ) -> anyhow::Result<serde_json::Value> {
-        let payload: PendingPolyTwoLegSample = serde_json::from_value(task.payload_json.clone())
-            .context("invalid two-leg settlement payload")?;
+        let payload: PendingPolyTwoLegSample = task.decode_payload()?;
         Ok(serde_json::to_value(resolve_poly_two_leg_payload(
             &payload, evidence,
         )?)?)
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
-        let result: PolyTwoLegAdapterResult = serde_json::from_value(result.result_json.clone())
-            .context("invalid two-leg settlement result")?;
+        let result: PolyTwoLegAdapterResult = result.decode_result()?;
         let external_id = result
             .fields
             .get(1)
