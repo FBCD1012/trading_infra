@@ -36,6 +36,22 @@ fn m2_and_m4_research_are_physically_owned_by_trading_research() {
 }
 
 #[test]
+fn crowd_entry_runtime_is_physically_owned_by_trading_runtime() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        root.join("crates/trading-runtime/src/crowd_entry/mod.rs")
+            .exists()
+    );
+    assert!(
+        !root.join("src/crowd_entry").exists(),
+        "root crate must not retain the Crowd Entry production owner"
+    );
+    let runtime_manifest =
+        fs::read_to_string(root.join("crates/trading-runtime/Cargo.toml")).unwrap();
+    assert!(!runtime_manifest.contains("trading-research"));
+}
+
+#[test]
 fn path_risk_is_physically_owned_by_trading_research() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     assert!(
@@ -79,12 +95,12 @@ fn crowd_entry_joint_path_contracts_are_owned_by_core() {
     for (owner, compatibility, forbidden) in [
         (
             "crates/trading-core/src/crowd_entry_joint_path.rs",
-            "src/crowd_entry/joint_path.rs",
+            "crates/trading-runtime/src/crowd_entry/joint_path.rs",
             "pub struct JointMarketFrameV1",
         ),
         (
             "crates/trading-core/src/crowd_entry_joint_path_model.rs",
-            "src/crowd_entry/joint_path_model.rs",
+            "crates/trading-runtime/src/crowd_entry/joint_path_model.rs",
             "pub struct CrowdEntryJointPathArtifactV1",
         ),
     ] {
@@ -136,12 +152,12 @@ fn crowd_entry_path_inference_is_owned_by_core() {
     for (owner, compatibility, forbidden) in [
         (
             "crates/trading-core/src/crowd_entry_path_monte_carlo.rs",
-            "src/crowd_entry/path_monte_carlo.rs",
+            "crates/trading-runtime/src/crowd_entry/path_monte_carlo.rs",
             "pub struct CrowdPathTracker",
         ),
         (
             "crates/trading-core/src/crowd_entry_joint_path_monte_carlo.rs",
-            "src/crowd_entry/joint_path_monte_carlo.rs",
+            "crates/trading-runtime/src/crowd_entry/joint_path_monte_carlo.rs",
             "pub fn simulate_joint_paths_with_cache(",
         ),
     ] {
@@ -745,7 +761,10 @@ fn root_research_dependency_is_transitional_and_runtime_stays_research_free() {
 #[test]
 fn fully_defaultable_configs_have_one_default_value_source() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for relative in ["src/config/settlement.rs", "src/config/polymarket.rs"] {
+    for relative in [
+        "crates/trading-runtime/src/config/settlement.rs",
+        "crates/trading-runtime/src/config/polymarket.rs",
+    ] {
         let source = fs::read_to_string(root.join(relative))
             .unwrap_or_else(|error| panic!("read {relative}: {error}"));
         assert!(
@@ -758,7 +777,7 @@ fn fully_defaultable_configs_have_one_default_value_source() {
 #[test]
 fn research_runtime_configs_do_not_duplicate_named_serde_defaults() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = fs::read_to_string(root.join("src/config/research.rs"))
+    let source = fs::read_to_string(root.join("crates/trading-runtime/src/config/research.rs"))
         .expect("research configuration source");
 
     for duplicated_hook in [
@@ -1186,13 +1205,17 @@ fn microstructure_research_commands_are_owned_by_microstructure_dispatch() {
 #[test]
 fn crowd_entry_runtime_delegates_path_and_probability_persistence_helpers() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let runtime = fs::read_to_string(root.join("src/crowd_entry/runtime.rs"))
-        .expect("Crowd Entry runtime source");
-    let path_support = fs::read_to_string(root.join("src/crowd_entry/runtime/path_support.rs"))
-        .expect("Crowd Entry path support module");
-    let probability_persistence =
-        fs::read_to_string(root.join("src/crowd_entry/runtime/probability_persistence.rs"))
-            .expect("Crowd Entry probability persistence module");
+    let runtime =
+        fs::read_to_string(root.join("crates/trading-runtime/src/crowd_entry/runtime.rs"))
+            .expect("Crowd Entry runtime source");
+    let path_support = fs::read_to_string(
+        root.join("crates/trading-runtime/src/crowd_entry/runtime/path_support.rs"),
+    )
+    .expect("Crowd Entry path support module");
+    let probability_persistence = fs::read_to_string(
+        root.join("crates/trading-runtime/src/crowd_entry/runtime/probability_persistence.rs"),
+    )
+    .expect("Crowd Entry probability persistence module");
 
     assert!(runtime.contains("mod path_support;"));
     assert!(runtime.contains("mod probability_persistence;"));
@@ -1221,13 +1244,17 @@ fn crowd_entry_runtime_delegates_path_and_probability_persistence_helpers() {
 #[test]
 fn crowd_entry_runtime_delegates_snapshot_and_joint_path_processing() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let runtime = fs::read_to_string(root.join("src/crowd_entry/runtime.rs"))
-        .expect("Crowd Entry runtime source");
-    let snapshot = fs::read_to_string(root.join("src/crowd_entry/runtime/snapshot_processing.rs"))
-        .expect("Crowd Entry snapshot processing module");
-    let joint_path =
-        fs::read_to_string(root.join("src/crowd_entry/runtime/joint_path_processing.rs"))
-            .expect("Crowd Entry joint-path processing module");
+    let runtime =
+        fs::read_to_string(root.join("crates/trading-runtime/src/crowd_entry/runtime.rs"))
+            .expect("Crowd Entry runtime source");
+    let snapshot = fs::read_to_string(
+        root.join("crates/trading-runtime/src/crowd_entry/runtime/snapshot_processing.rs"),
+    )
+    .expect("Crowd Entry snapshot processing module");
+    let joint_path = fs::read_to_string(
+        root.join("crates/trading-runtime/src/crowd_entry/runtime/joint_path_processing.rs"),
+    )
+    .expect("Crowd Entry joint-path processing module");
 
     assert!(runtime.contains("mod snapshot_processing;"));
     assert!(runtime.contains("mod joint_path_processing;"));
@@ -1248,10 +1275,13 @@ fn crowd_entry_runtime_delegates_snapshot_and_joint_path_processing() {
 #[test]
 fn crowd_entry_runtime_delegates_market_event_ingestion() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let runtime = fs::read_to_string(root.join("src/crowd_entry/runtime.rs"))
-        .expect("Crowd Entry runtime source");
-    let ingestion = fs::read_to_string(root.join("src/crowd_entry/runtime/event_ingestion.rs"))
-        .expect("Crowd Entry event ingestion module");
+    let runtime =
+        fs::read_to_string(root.join("crates/trading-runtime/src/crowd_entry/runtime.rs"))
+            .expect("Crowd Entry runtime source");
+    let ingestion = fs::read_to_string(
+        root.join("crates/trading-runtime/src/crowd_entry/runtime/event_ingestion.rs"),
+    )
+    .expect("Crowd Entry event ingestion module");
 
     assert!(runtime.contains("mod event_ingestion;"));
     for helper in [
@@ -1274,14 +1304,21 @@ fn crowd_entry_runtime_delegates_market_event_ingestion() {
 #[test]
 fn crowd_entry_settlement_delegates_resolution_and_task_construction() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let settlement = fs::read_to_string(root.join("src/crowd_entry/settlement.rs"))
-        .expect("Crowd Entry settlement source");
-    let resolution = fs::read_to_string(root.join("src/crowd_entry/settlement/resolution.rs"))
-        .expect("Crowd Entry settlement resolution module");
-    let task_drafts = fs::read_to_string(root.join("src/crowd_entry/settlement/task_drafts.rs"))
-        .expect("Crowd Entry settlement task-draft module");
-    let legacy = fs::read_to_string(root.join("src/crowd_entry/settlement/legacy_resolution.rs"))
-        .expect("Crowd Entry legacy settlement resolution module");
+    let settlement =
+        fs::read_to_string(root.join("crates/trading-runtime/src/crowd_entry/settlement.rs"))
+            .expect("Crowd Entry settlement source");
+    let resolution = fs::read_to_string(
+        root.join("crates/trading-runtime/src/crowd_entry/settlement/resolution.rs"),
+    )
+    .expect("Crowd Entry settlement resolution module");
+    let task_drafts = fs::read_to_string(
+        root.join("crates/trading-runtime/src/crowd_entry/settlement/task_drafts.rs"),
+    )
+    .expect("Crowd Entry settlement task-draft module");
+    let legacy = fs::read_to_string(
+        root.join("crates/trading-runtime/src/crowd_entry/settlement/legacy_resolution.rs"),
+    )
+    .expect("Crowd Entry legacy settlement resolution module");
 
     for module in ["resolution", "task_drafts", "legacy_resolution"] {
         assert!(settlement.contains(&format!("mod {module};")), "{module}");
@@ -1327,13 +1364,17 @@ fn crowd_entry_settlement_delegates_resolution_and_task_construction() {
 #[test]
 fn crowd_entry_settlement_retires_legacy_runtimes_and_delegates_delivery() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let settlement = fs::read_to_string(root.join("src/crowd_entry/settlement.rs"))
-        .expect("Crowd Entry settlement source");
-    let monte_carlo =
-        fs::read_to_string(root.join("src/crowd_entry/settlement/monte_carlo_runtime.rs"))
-            .expect("Crowd Entry Monte Carlo settlement runtime");
-    let delivery = fs::read_to_string(root.join("src/crowd_entry/settlement/delivery.rs"))
-        .expect("Crowd Entry settlement delivery helpers");
+    let settlement =
+        fs::read_to_string(root.join("crates/trading-runtime/src/crowd_entry/settlement.rs"))
+            .expect("Crowd Entry settlement source");
+    let monte_carlo = fs::read_to_string(
+        root.join("crates/trading-runtime/src/crowd_entry/settlement/monte_carlo_runtime.rs"),
+    )
+    .expect("Crowd Entry Monte Carlo settlement runtime");
+    let delivery = fs::read_to_string(
+        root.join("crates/trading-runtime/src/crowd_entry/settlement/delivery.rs"),
+    )
+    .expect("Crowd Entry settlement delivery helpers");
 
     for module in ["monte_carlo_runtime", "delivery"] {
         assert!(settlement.contains(&format!("mod {module};")), "{module}");
@@ -1343,12 +1384,12 @@ fn crowd_entry_settlement_retires_legacy_runtimes_and_delegates_delivery() {
     assert!(!settlement.contains("mod contract_runtime;"));
     assert!(
         !root
-            .join("src/crowd_entry/settlement/legacy_runtime.rs")
+            .join("crates/trading-runtime/src/crowd_entry/settlement/legacy_runtime.rs")
             .exists()
     );
     assert!(
         !root
-            .join("src/crowd_entry/settlement/contract_runtime.rs")
+            .join("crates/trading-runtime/src/crowd_entry/settlement/contract_runtime.rs")
             .exists()
     );
     for (owner, helper) in [
@@ -1520,7 +1561,7 @@ fn path_risk_future_oos_uses_shared_persistence_and_locking() {
 #[test]
 fn crowd_entry_display_delegates_status_review_live_settlement_and_evidence() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let owner = fs::read_to_string(root.join("src/crowd_entry/display.rs"))
+    let owner = fs::read_to_string(root.join("crates/trading-runtime/src/crowd_entry/display.rs"))
         .expect("Crowd Entry display owner");
     let modules = [
         ("status", "fn format_monte_carlo_heartbeat_line("),
@@ -1530,8 +1571,10 @@ fn crowd_entry_display_delegates_status_review_live_settlement_and_evidence() {
         ("evidence", "fn format_registered_block("),
     ];
     for (module, helper) in modules {
-        let source = fs::read_to_string(root.join(format!("src/crowd_entry/display/{module}.rs")))
-            .unwrap_or_else(|error| panic!("Crowd Entry display {module}: {error}"));
+        let source = fs::read_to_string(root.join(format!(
+            "crates/trading-runtime/src/crowd_entry/display/{module}.rs"
+        )))
+        .unwrap_or_else(|error| panic!("Crowd Entry display {module}: {error}"));
         assert!(owner.contains(&format!("mod {module};")), "{module}");
         assert!(
             owner.contains(&format!("pub use {module}::*;")),
@@ -1541,8 +1584,10 @@ fn crowd_entry_display_delegates_status_review_live_settlement_and_evidence() {
         assert!(!owner.contains(helper), "{helper} remains in display owner");
         assert!(source.lines().count() < 800, "{module}");
     }
-    let settlement = fs::read_to_string(root.join("src/crowd_entry/display/settlement.rs"))
-        .expect("Crowd Entry live settlement display");
+    let settlement = fs::read_to_string(
+        root.join("crates/trading-runtime/src/crowd_entry/display/settlement.rs"),
+    )
+    .expect("Crowd Entry live settlement display");
     assert!(!settlement.contains("fn format_contract_settlement_line("));
     assert!(owner.contains("#[cfg(test)]\nmod tests;"));
     assert!(owner.lines().count() < 800);
@@ -1599,9 +1644,11 @@ fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
 #[test]
 fn settlement_configuration_has_no_executable_three_state_mode() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let settlement = fs::read_to_string(root.join("src/config/settlement.rs"))
-        .expect("settlement configuration source");
-    let config = fs::read_to_string(root.join("src/config.rs")).expect("configuration owner");
+    let settlement =
+        fs::read_to_string(root.join("crates/trading-runtime/src/config/settlement.rs"))
+            .expect("settlement configuration source");
+    let config = fs::read_to_string(root.join("crates/trading-runtime/src/config.rs"))
+        .expect("configuration owner");
 
     assert!(
         !settlement.contains("enum SettlementLaneMode")
@@ -1759,7 +1806,7 @@ fn alpha_paper_runtime_has_no_legacy_settlement_queue() {
 #[test]
 fn crowd_entry_state_stores_use_shared_atomic_json_infrastructure() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = fs::read_to_string(root.join("src/crowd_entry/journal.rs"))
+    let source = fs::read_to_string(root.join("crates/trading-runtime/src/crowd_entry/journal.rs"))
         .expect("Crowd Entry journal source");
     let production = source
         .split("#[cfg(test)]\nmod tests")
@@ -1773,8 +1820,8 @@ fn crowd_entry_state_stores_use_shared_atomic_json_infrastructure() {
 fn crowd_entry_artifacts_use_shared_atomic_json_infrastructure() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
-        "src/crowd_entry/calibration.rs",
-        "src/crowd_entry/failure_analysis.rs",
+        "crates/trading-runtime/src/crowd_entry/calibration.rs",
+        "crates/trading-runtime/src/crowd_entry/failure_analysis.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("Crowd Entry artifact owner");
         assert!(!source.contains(".tmp-"), "{relative}");
@@ -2728,7 +2775,7 @@ fn runtime_app_does_not_depend_on_research_implementations() {
         "runtime App must not depend on research implementations or types: {violations:?}"
     );
 
-    let config = fs::read_to_string(root.join("src/config/research.rs"))
+    let config = fs::read_to_string(root.join("crates/trading-runtime/src/config/research.rs"))
         .expect("root research config compatibility surface");
     assert!(!config.contains("trading_research::"));
 }
@@ -2827,7 +2874,7 @@ fn settlement_adapters_share_one_object_safe_metadata_contract() {
         "src/app/paper_settlement.rs",
         "src/app/poly_two_leg_settlement.rs",
         "src/app/ten_minute_pricing_settlement.rs",
-        "src/crowd_entry/settlement/monte_carlo_runtime.rs",
+        "crates/trading-runtime/src/crowd_entry/settlement/monte_carlo_runtime.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("Settlement adapter");
         assert!(source.contains("fn contract(&self) -> SettlementAdapterContract"));
@@ -2857,8 +2904,10 @@ fn settlement_adapters_use_contextual_stored_json_decoders() {
         assert!(source.contains(".decode_result("));
         assert!(!source.contains("serde_json::from_value(result.result_json.clone())"));
     }
-    let crowd = fs::read_to_string(root.join("src/crowd_entry/settlement/monte_carlo_runtime.rs"))
-        .expect("Crowd Entry Settlement adapters");
+    let crowd = fs::read_to_string(
+        root.join("crates/trading-runtime/src/crowd_entry/settlement/monte_carlo_runtime.rs"),
+    )
+    .expect("Crowd Entry Settlement adapters");
     assert_eq!(crowd.matches("resolve_typed_payload(").count(), 3);
     assert_eq!(crowd.matches(".decode_payload(").count(), 2);
     assert!(crowd.contains(".decode_result("));

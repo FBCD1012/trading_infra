@@ -1,4 +1,4 @@
-use trading_system::crowd_entry::dual_shadow::{
+use trading_runtime::crowd_entry::dual_shadow::{
     DualShadowCandidateV1, DualShadowEngine, DualShadowObservationV1, ShadowModelEvaluationV1,
     ShadowModelKindV1,
 };

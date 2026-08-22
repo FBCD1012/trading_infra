@@ -4,9 +4,11 @@ use super::{
     TenMinuteCandidateMiningConfig, TenMinuteM0ProbabilityConfig, TenMinutePricingResearchConfig,
 };
 
+const SAMPLE_CONFIG_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config.yaml");
+
 #[test]
 fn production_config_routes_every_settlement_lane_through_kernel() {
-    let config = Config::load("config.yaml").expect("config.yaml should load");
+    let config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
 
     assert_eq!(
         serde_yaml::to_value(&config.settlement.lanes).unwrap(),
@@ -55,7 +57,7 @@ fn settlement_configuration_is_kernel_only() {
 
 #[test]
 fn sample_config_routes_binance_through_local_proxy() {
-    let config = Config::load("config.yaml").expect("config.yaml should load");
+    let config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert_eq!(
         config.liquidity.binance_proxy_url.as_deref(),
         Some("http://127.0.0.1:7897")
@@ -64,7 +66,7 @@ fn sample_config_routes_binance_through_local_proxy() {
 
 #[test]
 fn sample_config_routes_polymarket_through_local_proxy() {
-    let config = Config::load("config.yaml").expect("config.yaml should load");
+    let config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert_eq!(
         config.polymarket.proxy_url.as_deref(),
         Some("http://127.0.0.1:7897")
@@ -259,7 +261,7 @@ fn ten_minute_candidate_mining_defaults_to_research_only() {
             .auto_register_live
     );
 
-    let sample = Config::load("config.yaml").expect("config.yaml should load");
+    let sample = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert!(sample.ten_minute_candidate_mining.enabled);
     assert_eq!(
         sample.ten_minute_candidate_mining.calibration_min_events,
@@ -296,7 +298,7 @@ fn ten_minute_candidate_mining_defaults_to_research_only() {
 fn ten_minute_m0_probability_defaults_to_research_only_and_isolated() {
     for config in [
         Config::default(),
-        Config::load("config.yaml").expect("config.yaml should load"),
+        Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load"),
     ] {
         let m0 = &config.ten_minute_m0_probability;
         assert!(m0.enabled);
@@ -444,7 +446,7 @@ fn cross_market_probability_defaults_to_research_guidance_only() {
     );
     assert!(!default_config.cross_market_probability.live_enabled);
 
-    let sample = Config::load("config.yaml").expect("config.yaml should load");
+    let sample = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert!(sample.cross_market_probability.enabled);
     assert!(!sample.cross_market_probability.live_enabled);
 }
@@ -496,7 +498,7 @@ fn polymarket_probability_collector_is_public_and_opt_in_by_default() {
     assert_eq!(default_config.polymarket.discovery_rollover_lead_secs, 45);
     assert_eq!(default_config.polymarket.discovery_rollover_grace_secs, 30);
 
-    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    let sample_config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert!(sample_config.polymarket.assets.is_empty());
     assert_eq!(sample_config.polymarket.auto_markets.len(), 2);
     assert_eq!(
@@ -575,7 +577,7 @@ contract_end_time_ms: 1784256300000
 
 #[test]
 fn sample_config_scan_minutes_include_three_minute_checkpoint() {
-    let config = Config::load("config.yaml").expect("config.yaml should load");
+    let config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
 
     assert_eq!(config.scan_minutes, vec![0, 3, 5, 8]);
 }
@@ -586,7 +588,7 @@ fn default_liquidity_latency_thresholds_match_ten_minute_strategy() {
     assert_eq!(default_config.liquidity.max_signal_latency_ms, 2_000);
     assert_eq!(default_config.liquidity.max_orderbook_age_ms, 5_000);
 
-    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    let sample_config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert_eq!(sample_config.liquidity.max_signal_latency_ms, 2_000);
     assert_eq!(sample_config.liquidity.max_orderbook_age_ms, 5_000);
 }
@@ -605,7 +607,7 @@ fn book_ticker_rest_fallback_timeout_is_configurable_for_slow_networks() {
         3_000
     );
 
-    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    let sample_config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert_eq!(
         sample_config.liquidity.book_ticker_rest_fallback_timeout_ms,
         3_000
@@ -621,7 +623,7 @@ fn wall_state_save_interval_is_throttled_by_default() {
     let default_config = Config::default();
     assert_eq!(default_config.liquidity.wall_state_save_interval_secs, 30);
 
-    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    let sample_config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert_eq!(sample_config.liquidity.wall_state_save_interval_secs, 30);
 }
 
@@ -634,7 +636,7 @@ fn agg_trade_websocket_idle_timeout_is_separate_from_execution_latency_gate() {
         30_000
     );
 
-    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    let sample_config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert_eq!(sample_config.liquidity.max_signal_latency_ms, 2_000);
     assert_eq!(sample_config.liquidity.agg_trade_ws_idle_timeout_ms, 30_000);
 }
@@ -649,7 +651,7 @@ fn liquidity_websocket_idle_timeouts_are_separate_from_execution_latency_gate() 
         30_000
     );
 
-    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    let sample_config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert_eq!(sample_config.liquidity.max_signal_latency_ms, 2_000);
     assert_eq!(sample_config.liquidity.depth_ws_idle_timeout_ms, 30_000);
     assert_eq!(
@@ -663,7 +665,7 @@ fn liquidity_snapshots_are_coalesced_on_refresh_tick_by_default() {
     let default_config = Config::default();
     assert!(!default_config.liquidity.event_driven_signals);
 
-    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    let sample_config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert!(!sample_config.liquidity.event_driven_signals);
 }
 
@@ -677,7 +679,7 @@ fn open_interest_refresh_uses_background_retry_defaults() {
         vec![1_000, 2_000, 5_000]
     );
 
-    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    let sample_config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert_eq!(sample_config.oi.refresh_interval_secs, 60);
     assert_eq!(sample_config.oi.refresh_timeout_ms, 8_000);
     assert_eq!(
@@ -764,7 +766,7 @@ fn poly_two_leg_research_defaults_are_shadow_only_and_configurable() {
     assert!(!governance.auto_register_paper);
     assert!(!governance.auto_register_live);
 
-    let sample = Config::load("config.yaml").expect("config.yaml should load");
+    let sample = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert_eq!(sample.poly_two_leg_research, config.poly_two_leg_research);
 }
 
@@ -778,7 +780,7 @@ fn default_kline_structure_matches_35k_plan() {
     assert_eq!(default_config.kline_structure.min_quality_for_b, 55);
     assert_eq!(default_config.kline_structure.min_quality_for_a, 70);
 
-    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    let sample_config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert_eq!(sample_config.kline_structure.window, 35);
     assert_eq!(sample_config.kline_structure.probe_bars, 3);
     assert_eq!(sample_config.kline_structure.swing_left_right, 2);
@@ -852,7 +854,7 @@ fn governance_replay_slo_and_risk_reporting_have_config_boundaries() {
             .contains("{window_start}")
     );
 
-    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    let sample_config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert_eq!(sample_config.governance.min_win_rate, 0.65);
     assert_eq!(sample_config.governance.min_split_win_rate, 0.63);
     assert_eq!(sample_config.governance.demote_after_failures, 2);
@@ -908,7 +910,7 @@ fn microstructure_freeze_defaults_and_sample_candidate_are_configured() {
     assert_eq!(default_config.microstructure_freeze.review.min_samples, 500);
     assert!(default_config.microstructure_freeze.candidates.is_empty());
 
-    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    let sample_config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert!(sample_config.microstructure_freeze.enabled);
     assert_eq!(
         sample_config
@@ -963,7 +965,7 @@ fn sample_config_controls_alpha_strategy_layers() {
         "SSE-LONG-CONT".to_string(),
         "SSE-SHORT-BREAK".to_string(),
     ];
-    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    let sample_config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert_eq!(sample_config.alpha.evaluation_interval_ms, 500);
     assert_eq!(sample_config.alpha.registration_warmup_secs, 60);
     assert!(!sample_config.alpha.restore_pending_on_startup);
@@ -1131,7 +1133,7 @@ fn alpha_event_liquidity_tape_paths_have_defaults_and_sample_values() {
         vec![30, 60, 180, 300, 600]
     );
 
-    let sample_config = Config::load("config.yaml").expect("config.yaml should load");
+    let sample_config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert_eq!(
         sample_config.alert.alpha_paper_settlement_csv_path,
         "logs/alpha_paper_settlements_microstructure_v4.csv"

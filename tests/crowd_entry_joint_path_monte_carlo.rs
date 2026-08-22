@@ -1,4 +1,4 @@
-use trading_system::crowd_entry::{
+use trading_runtime::crowd_entry::{
     forecast::{ForecastDirection, ZoneBand},
     joint_path::{
         JOINT_FRAME_SCHEMA_VERSION, JOINT_PATH_PROTOCOL_VERSION, JointMarketFrameV1,

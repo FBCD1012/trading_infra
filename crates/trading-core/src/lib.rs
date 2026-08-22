@@ -1,3 +1,4 @@
+pub mod alpha_rule;
 pub mod bootstrap;
 pub mod candidate_protocol;
 pub mod cross_market_fusion;

@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, str::FromStr};
 
 use serde::{Deserialize, Serialize};
+use trading_core::alpha_rule::AlphaRuleId;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlphaConfig {
@@ -81,7 +82,7 @@ impl AlphaConfig {
         }
     }
 
-    pub fn stage_for_rule_id(&self, rule_id: crate::alpha::AlphaRuleId) -> Option<AlphaRuleStage> {
+    pub fn stage_for_rule_id(&self, rule_id: AlphaRuleId) -> Option<AlphaRuleStage> {
         self.stage_for_label(rule_id.label())
     }
 
@@ -89,13 +90,11 @@ impl AlphaConfig {
         !self.live.is_empty() || !self.paper.is_empty() || !self.research.is_empty()
     }
 
-    pub fn rule_overrides_by_id(
-        &self,
-    ) -> BTreeMap<crate::alpha::AlphaRuleId, AlphaRuleOverrideConfig> {
+    pub fn rule_overrides_by_id(&self) -> BTreeMap<AlphaRuleId, AlphaRuleOverrideConfig> {
         self.rules
             .iter()
             .filter_map(|(label, config)| {
-                crate::alpha::AlphaRuleId::from_str(label)
+                AlphaRuleId::from_str(label)
                     .ok()
                     .map(|rule_id| (rule_id, config.clone()))
             })
