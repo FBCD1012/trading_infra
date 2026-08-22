@@ -1994,11 +1994,15 @@ fn open_interest_public_contract_is_owned_by_core() {
     let owner = root.join("crates/trading-core/src/open_interest.rs");
     assert!(owner.is_file(), "core must own the OI wire contract");
 
-    let runtime = fs::read_to_string(root.join("src/open_interest.rs"))
-        .expect("open-interest runtime adapter");
+    let runtime = fs::read_to_string(root.join("crates/trading-runtime/src/open_interest.rs"))
+        .expect("open-interest runtime owner");
     assert!(runtime.contains("pub use trading_core::open_interest"));
     assert!(!runtime.contains("pub struct OpenInterestSnapshotV1"));
     assert!(!runtime.contains("pub enum OpenInterestAvailabilityV1"));
+
+    let facade = fs::read_to_string(root.join("src/open_interest.rs"))
+        .expect("open-interest compatibility adapter");
+    assert!(facade.contains("pub use trading_runtime::open_interest::*;"));
 }
 
 #[test]
@@ -2279,6 +2283,30 @@ fn storage_maintenance_and_rotation_are_owned_by_infra() {
         facade.trim(),
         "pub use trading_infra::storage_maintenance::*;"
     );
+}
+
+#[test]
+fn open_interest_refresh_state_is_owned_by_runtime_with_dynamic_policy_adapter() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-runtime/src/open_interest.rs");
+    assert!(
+        owner.is_file(),
+        "runtime must own open-interest refresh state"
+    );
+
+    let runtime = fs::read_to_string(owner).expect("runtime open-interest owner");
+    assert!(runtime.contains("pub struct OpenInterestFeedState"));
+    assert!(runtime.contains("pub struct OiRefreshOutcome"));
+    assert!(runtime.contains("pub fn spawn_open_interest_refresh"));
+    assert!(!runtime.contains("Config"));
+    assert!(!runtime.contains("trading_system"));
+
+    let adapter = fs::read_to_string(root.join("src/open_interest.rs"))
+        .expect("root open-interest policy adapter");
+    assert!(adapter.contains("pub use trading_runtime::open_interest::*;"));
+    assert!(adapter.contains("pub fn oi_refresh_timeout"));
+    assert!(adapter.contains("config.oi.refresh_timeout_ms"));
+    assert!(adapter.contains("refresh_retry_delays_ms"));
 }
 
 #[test]
