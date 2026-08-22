@@ -133,6 +133,156 @@ pub struct LiquidityServiceHealthV1 {
     pub open_interest_consecutive_failures: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiquidityHealthPolicy {
+    pub max_signal_latency_ms: i64,
+    pub max_orderbook_age_ms: i64,
+    pub liquidation_idle_timeout_ms: i64,
+}
+
+pub fn missing_liquidity_feeds(
+    policy: LiquidityHealthPolicy,
+    snapshot: Option<&LiquidityApiSnapshotV1>,
+) -> Vec<String> {
+    let Some(snapshot) = snapshot else {
+        return vec![
+            "depth".to_string(),
+            "agg_trade".to_string(),
+            "book_ticker".to_string(),
+        ];
+    };
+    let latency = &snapshot.snapshot.latency;
+    [
+        ("depth", latency.depth.as_ref()),
+        ("agg_trade", latency.agg_trade.as_ref()),
+        ("book_ticker", latency.book_ticker.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(name, feed)| (!feed_latency_is_fresh(policy, feed)).then(|| name.to_string()))
+    .collect()
+}
+
+pub fn high_confidence_liquidity_ready(
+    policy: LiquidityHealthPolicy,
+    snapshot: &LiquidityApiSnapshotV1,
+) -> bool {
+    let latency = &snapshot.snapshot.latency;
+    snapshot.snapshot.data_confidence == DataConfidence::High
+        && snapshot.snapshot.orderbook_status == OrderBookStatus::Ready
+        && snapshot.snapshot.is_execution_grade
+        && feed_latency_is_fresh(policy, latency.depth.as_ref())
+        && feed_latency_is_fresh(policy, latency.agg_trade.as_ref())
+        && feed_latency_is_fresh(policy, latency.book_ticker.as_ref())
+        && latency.is_execution_grade
+        && latency
+            .max_total_latency_ms
+            .is_some_and(|value| value <= policy.max_signal_latency_ms)
+        && latency
+            .max_orderbook_age_ms
+            .is_some_and(|value| value <= policy.max_orderbook_age_ms)
+}
+
+pub fn build_liquidity_service_health(
+    policy: LiquidityHealthPolicy,
+    snapshot: &LiquidityApiSnapshotV1,
+    engine_started_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> LiquidityServiceHealthV1 {
+    let missing_feeds = missing_liquidity_feeds(policy, Some(snapshot));
+    let latency = &snapshot.snapshot.latency;
+    let monitor = snapshot.snapshot.monitor.as_ref().or(snapshot
+        .snapshot
+        .liquidity_map
+        .monitor
+        .as_ref());
+    let last_liquidation_age_ms = monitor
+        .and_then(|monitor| monitor.liquidation_flow.as_ref())
+        .and_then(|flow| flow.last_age_ms);
+    let liquidation_feed_fresh =
+        last_liquidation_age_ms.is_some_and(|age| age <= policy.liquidation_idle_timeout_ms);
+    let realized_volatility = monitor
+        .and_then(|monitor| monitor.trade_flow.as_ref())
+        .map(|flow| flow.realized_volatility.clone())
+        .unwrap_or_else(RealizedVolatilitySnapshot::unavailable);
+
+    LiquidityServiceHealthV1 {
+        symbol: snapshot.symbol.clone(),
+        refresh_ms: snapshot.refresh_ms,
+        engine_started_at,
+        feeds_connected: [
+            ("depth", latency.depth.as_ref()),
+            ("agg_trade", latency.agg_trade.as_ref()),
+            ("book_ticker", latency.book_ticker.as_ref()),
+        ]
+        .into_iter()
+        .filter_map(|(name, feed)| feed_latency_is_usable(feed).then(|| name.to_string()))
+        .collect(),
+        high_confidence_ready: high_confidence_liquidity_ready(policy, snapshot),
+        missing_feeds,
+        latest_orderbook_status: snapshot.snapshot.orderbook_status,
+        latest_data_confidence: snapshot.snapshot.data_confidence,
+        latest_execution_grade: snapshot.snapshot.is_execution_grade,
+        max_total_latency_ms: latency.max_total_latency_ms,
+        max_orderbook_age_ms: latency.max_orderbook_age_ms,
+        last_depth_age_ms: feed_age_ms(latency.depth.as_ref(), now),
+        last_agg_trade_age_ms: feed_age_ms(latency.agg_trade.as_ref(), now),
+        last_book_ticker_age_ms: feed_age_ms(latency.book_ticker.as_ref(), now),
+        liquidation_feed_observed: last_liquidation_age_ms.is_some(),
+        liquidation_feed_fresh,
+        last_liquidation_age_ms,
+        liquidation_status_reason: match last_liquidation_age_ms {
+            None => "never_observed",
+            Some(_) if liquidation_feed_fresh => "fresh",
+            Some(_) => "idle_timeout_elapsed",
+        }
+        .to_string(),
+        trade_flow_ready: monitor
+            .and_then(|monitor| monitor.trade_flow.as_ref())
+            .is_some_and(|flow| flow.cvd_trend != crate::liquidity_domain::CvdTrend::Unavailable),
+        realized_volatility_ready: realized_volatility.all_ready(),
+        realized_volatility,
+        depth_pressure_ready: monitor.is_some_and(|monitor| {
+            monitor.depth_pressure != crate::liquidity_domain::DepthPressure::Unavailable
+        }),
+        book_ticker_ready: feed_latency_is_fresh(policy, latency.book_ticker.as_ref()),
+        open_interest_contract_version: snapshot.snapshot.open_interest.contract_version,
+        open_interest_availability: snapshot.snapshot.open_interest.availability,
+        open_interest_observed: snapshot.snapshot.open_interest.value.is_some(),
+        open_interest_fresh: snapshot.snapshot.open_interest.fresh,
+        open_interest_age_ms: snapshot.snapshot.open_interest.age_ms,
+        open_interest_last_error: snapshot.snapshot.open_interest.last_error.clone(),
+        open_interest_last_error_kind: snapshot.snapshot.open_interest.last_error_kind,
+        open_interest_last_attempt_at: snapshot.snapshot.open_interest.last_attempt_at,
+        open_interest_last_success_at: snapshot.snapshot.open_interest.last_success_at,
+        open_interest_last_refresh_latency_ms: snapshot
+            .snapshot
+            .open_interest
+            .last_refresh_latency_ms,
+        open_interest_last_attempts: snapshot.snapshot.open_interest.last_attempts,
+        open_interest_consecutive_failures: snapshot.snapshot.open_interest.consecutive_failures,
+    }
+}
+
+fn feed_latency_is_usable(feed: Option<&crate::liquidity_service::FeedLatencySnapshot>) -> bool {
+    feed.is_some_and(|feed| feed.total_latency_ms.is_some())
+}
+
+fn feed_age_ms(
+    feed: Option<&crate::liquidity_service::FeedLatencySnapshot>,
+    now: DateTime<Utc>,
+) -> Option<i64> {
+    feed.and_then(|feed| feed.local_received_at)
+        .map(|received_at| (now - received_at).num_milliseconds().max(0))
+}
+
+fn feed_latency_is_fresh(
+    policy: LiquidityHealthPolicy,
+    feed: Option<&crate::liquidity_service::FeedLatencySnapshot>,
+) -> bool {
+    feed.and_then(|feed| feed.total_latency_ms)
+        .is_some_and(|value| value <= policy.max_signal_latency_ms)
+}
+
 fn distance_bps(a: f64, b: f64) -> f64 {
     if b.abs() < f64::EPSILON {
         0.0

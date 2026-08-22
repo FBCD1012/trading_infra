@@ -2055,3 +2055,32 @@ fn liquidity_runtime_neutral_state_and_events_are_owned_by_core() {
     assert!(api.contains("pub use trading_core::liquidity_engine"));
     assert!(!api.contains("pub struct LiquidityServiceHealthV1"));
 }
+
+#[test]
+fn liquidity_health_policy_and_calculation_are_owned_by_core() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = fs::read_to_string(root.join("crates/trading-core/src/liquidity_engine.rs"))
+        .expect("core liquidity engine owner");
+    for required in [
+        "pub struct LiquidityHealthPolicy",
+        "pub fn build_liquidity_service_health",
+        "pub fn missing_liquidity_feeds",
+        "pub fn high_confidence_liquidity_ready",
+    ] {
+        assert!(
+            owner.contains(required),
+            "missing core health API: {required}"
+        );
+    }
+
+    let service = fs::read_to_string(root.join("src/liquidity/service/mod.rs"))
+        .expect("liquidity service adapter");
+    assert!(service.contains("build_liquidity_service_health"));
+    assert!(!service.contains("fn feed_latency_is_fresh"));
+    assert!(!service.contains("fn missing_liquidity_feeds"));
+
+    let readiness = fs::read_to_string(root.join("src/app/liquidity_readiness.rs"))
+        .expect("app liquidity readiness adapter");
+    assert!(readiness.contains("trading_core::liquidity_engine"));
+    assert!(!readiness.contains("fn feed_latency_is_fresh"));
+}

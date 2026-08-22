@@ -2,6 +2,10 @@ use std::{future::Future, time::Instant};
 
 use chrono::Utc;
 use tokio::time::{Duration, timeout};
+use trading_core::liquidity_engine::{
+    LiquidityHealthPolicy, high_confidence_liquidity_ready as core_high_confidence_ready,
+    missing_liquidity_feeds as core_missing_liquidity_feeds,
+};
 
 use super::display::is_liquidity_execution_wait_reason;
 use crate::{
@@ -251,38 +255,7 @@ pub(super) fn missing_liquidity_feeds(
     config: &Config,
     snapshot: Option<&LiquidityApiSnapshotV1>,
 ) -> Vec<String> {
-    let Some(snapshot) = snapshot else {
-        return vec![
-            "depth".to_string(),
-            "agg_trade".to_string(),
-            "book_ticker".to_string(),
-        ];
-    };
-    [
-        (
-            "depth",
-            !feed_latency_is_fresh(config, snapshot.snapshot.latency.depth.as_ref()),
-        ),
-        (
-            "agg_trade",
-            !feed_latency_is_fresh(config, snapshot.snapshot.latency.agg_trade.as_ref()),
-        ),
-        (
-            "book_ticker",
-            !feed_latency_is_fresh(config, snapshot.snapshot.latency.book_ticker.as_ref()),
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(feed, missing)| missing.then(|| feed.to_string()))
-    .collect()
-}
-
-fn feed_latency_is_fresh(
-    config: &Config,
-    feed: Option<&crate::liquidity::service::contracts::FeedLatencySnapshot>,
-) -> bool {
-    feed.and_then(|feed| feed.total_latency_ms)
-        .is_some_and(|value| value <= config.liquidity.max_signal_latency_ms)
+    core_missing_liquidity_feeds(liquidity_health_policy(config), snapshot)
 }
 
 #[cfg(test)]
@@ -303,20 +276,15 @@ pub(super) fn high_confidence_liquidity_ready(
     config: &Config,
     liquidity_snapshot: &LiquidityApiSnapshotV1,
 ) -> bool {
-    let latency = &liquidity_snapshot.snapshot.latency;
-    liquidity_snapshot.snapshot.data_confidence == DataConfidence::High
-        && liquidity_snapshot.snapshot.orderbook_status == OrderBookStatus::Ready
-        && liquidity_snapshot.snapshot.is_execution_grade
-        && feed_latency_is_fresh(config, latency.depth.as_ref())
-        && feed_latency_is_fresh(config, latency.agg_trade.as_ref())
-        && feed_latency_is_fresh(config, latency.book_ticker.as_ref())
-        && latency.is_execution_grade
-        && latency
-            .max_total_latency_ms
-            .is_some_and(|value| value <= config.liquidity.max_signal_latency_ms)
-        && latency
-            .max_orderbook_age_ms
-            .is_some_and(|value| value <= config.liquidity.max_orderbook_age_ms)
+    core_high_confidence_ready(liquidity_health_policy(config), liquidity_snapshot)
+}
+
+fn liquidity_health_policy(config: &Config) -> LiquidityHealthPolicy {
+    LiquidityHealthPolicy {
+        max_signal_latency_ms: config.liquidity.max_signal_latency_ms,
+        max_orderbook_age_ms: config.liquidity.max_orderbook_age_ms,
+        liquidation_idle_timeout_ms: config.liquidity.liquidation_ws_idle_timeout_ms as i64,
+    }
 }
 
 pub(super) fn mark_waiting_for_high_confidence(decision: &mut MarketDecision) {
