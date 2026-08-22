@@ -258,20 +258,6 @@ pub(super) fn missing_liquidity_feeds(
     core_missing_liquidity_feeds(liquidity_health_policy(config), snapshot)
 }
 
-#[cfg(test)]
-#[allow(dead_code)]
-pub(super) fn high_confidence_snapshot_can_feed_strategy(
-    config: &Config,
-    liquidity_snapshot: &LiquidityApiSnapshotV1,
-    health: DataHealth,
-) -> bool {
-    liquidity_snapshot.snapshot.data_confidence == DataConfidence::High
-        && liquidity_snapshot.snapshot.orderbook_status == OrderBookStatus::Ready
-        && liquidity_snapshot.snapshot.is_execution_grade
-        && health == DataHealth::Ready
-        && high_confidence_liquidity_ready(config, liquidity_snapshot)
-}
-
 pub(super) fn high_confidence_liquidity_ready(
     config: &Config,
     liquidity_snapshot: &LiquidityApiSnapshotV1,
@@ -301,30 +287,6 @@ pub(super) fn mark_waiting_for_high_confidence(decision: &mut MarketDecision) {
     }
     decision.market_structure_context = None;
     let reason = "高可信盘口未就绪，跳过执行级分析".to_string();
-    if !decision.reasons.iter().any(|existing| existing == &reason) {
-        decision.reasons.push(reason);
-    }
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-pub(super) fn mark_waiting_for_strategy_data(decision: &mut MarketDecision, health: DataHealth) {
-    decision.advice = MarketAdvice::NoTrade;
-    if matches!(decision.severity, AlertSeverity::Info) {
-        decision.severity = AlertSeverity::Warning;
-    }
-    decision.market_structure_context = None;
-    let stale_high_confidence_reason = "高可信盘口未就绪，跳过执行级分析";
-    decision
-        .reasons
-        .retain(|reason| !reason.contains(stale_high_confidence_reason));
-    let reason = match health {
-        DataHealth::WarmingUp => "盘口已高可信，但策略仍在预热，跳过执行级分析",
-        DataHealth::Stale => "盘口已高可信，但策略行情过期，跳过执行级分析",
-        DataHealth::Degraded => "盘口已高可信，但策略行情连接降级/重连中，跳过执行级分析",
-        DataHealth::Ready => "盘口已高可信，但策略数据未就绪，跳过执行级分析",
-    }
-    .to_string();
     if !decision.reasons.iter().any(|existing| existing == &reason) {
         decision.reasons.push(reason);
     }

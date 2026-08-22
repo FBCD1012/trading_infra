@@ -15,9 +15,8 @@ pub(super) use super::super::{
     format_quiet_settlement_startup_summary, format_quiet_startup_summary,
     format_retail_crowding_event_compact, format_scan_decision_cn, format_scan_reasons,
     format_stable_retail_crowding_compact, format_strategy_heartbeat_cn,
-    futures_1m_warmup_required, high_confidence_snapshot_can_feed_strategy, initialize_live_window,
-    liquidity_readiness_diagnostics, liquidity_readiness_diagnostics_with_decision,
-    liquidity_snapshot_can_feed_strategy, mark_waiting_for_high_confidence,
+    futures_1m_warmup_required, initialize_live_window, liquidity_readiness_diagnostics,
+    liquidity_readiness_diagnostics_with_decision, mark_waiting_for_high_confidence,
     market_stream_reconnect_delay_for_attempt, market_stream_urls, microstructure_samples,
     push_closed_candle, quiet_heartbeat_first_tick_delay_secs, quiet_heartbeat_interval_secs,
     quiet_ticks_enabled, realtime_alpha_fallback_interval_ms, should_emit_realtime_display,
@@ -58,6 +57,33 @@ pub(super) use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 pub(super) use std::time::Duration;
+
+pub(super) fn liquidity_snapshot_can_feed_strategy(
+    data_confidence: DataConfidence,
+    orderbook_status: OrderBookStatus,
+    is_execution_grade: bool,
+    health: DataHealth,
+) -> bool {
+    data_confidence == DataConfidence::High
+        && orderbook_status == OrderBookStatus::Ready
+        && is_execution_grade
+        && health == DataHealth::Ready
+}
+
+pub(super) fn high_confidence_snapshot_can_feed_strategy(
+    config: &Config,
+    liquidity_snapshot: &LiquidityApiSnapshotV1,
+    health: DataHealth,
+) -> bool {
+    liquidity_snapshot.snapshot.data_confidence == DataConfidence::High
+        && liquidity_snapshot.snapshot.orderbook_status == OrderBookStatus::Ready
+        && liquidity_snapshot.snapshot.is_execution_grade
+        && health == DataHealth::Ready
+        && super::super::liquidity_readiness::high_confidence_liquidity_ready(
+            config,
+            liquidity_snapshot,
+        )
+}
 
 static TEST_STORAGE_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 

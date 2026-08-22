@@ -82,9 +82,8 @@ use liquidity_apply::{
 };
 #[cfg(test)]
 use liquidity_readiness::{
-    high_confidence_snapshot_can_feed_strategy, liquidity_readiness_diagnostics,
-    liquidity_readiness_diagnostics_with_decision, mark_waiting_for_high_confidence,
-    missing_liquidity_feeds, wait_for_high_confidence_snapshot,
+    liquidity_readiness_diagnostics, liquidity_readiness_diagnostics_with_decision,
+    mark_waiting_for_high_confidence, wait_for_high_confidence_snapshot,
 };
 #[cfg(test)]
 use market_stream::market_stream_reconnect_delay_for_attempt;
@@ -99,12 +98,6 @@ use paper_registration::{
     alpha_paper_registration_blockers, alpha_registration_freshness_blockers,
 };
 
-#[cfg(test)]
-use crate::liquidity::domain::types::{DataConfidence, OrderBookStatus};
-#[cfg(test)]
-use crate::market_structure::evaluate_market_structure;
-#[cfg(test)]
-use crate::types::{AlertSeverity, DataHealth, MarketAdvice};
 #[cfg(test)]
 use market_data::initialize_live_window;
 #[cfg(test)]
@@ -400,198 +393,6 @@ fn format_quiet_startup_summary(app: &App) -> String {
     )
 }
 
-#[cfg(test)]
-#[allow(dead_code)]
-fn apply_candidate_liquidity_snapshot_to_decision(
-    config: &Config,
-    live_window: &LiveWindowState,
-    decision: &mut MarketDecision,
-    health: DataHealth,
-    liquidity_snapshot: crate::liquidity::service::contracts::LiquidityApiSnapshotV1,
-) -> bool {
-    if health == DataHealth::Stale || !decision.grade.shows_key_levels() {
-        return false;
-    }
-
-    let mut context = evaluate_market_structure(
-        config,
-        &decision.features,
-        &liquidity_snapshot,
-        live_window,
-        health,
-        decision.direction,
-    );
-    if context.trigger_level.is_none() {
-        return false;
-    }
-
-    context.safety_buffer_grade = crate::market_structure::SafetyBufferGrade::C;
-    context.execution_allowed = false;
-    if !context.liquidity_reason.contains("候选位置") {
-        context.liquidity_reason = format!(
-            "候选位置：{}；当前盘口未达执行级新鲜确认，只生成计划，禁止开仓",
-            context.liquidity_reason
-        );
-    }
-    if health != DataHealth::Ready && !context.liquidity_reason.contains("策略数据未就绪") {
-        context.liquidity_reason = format!(
-            "候选位置：策略数据未就绪；{}；只生成参考位置，禁止开仓",
-            context.liquidity_reason.trim_start_matches("候选位置：")
-        );
-    }
-
-    decision.advice = MarketAdvice::NoTrade;
-    if matches!(decision.severity, AlertSeverity::Info) {
-        decision.severity = AlertSeverity::Warning;
-    }
-    decision
-        .reasons
-        .retain(|reason| !reason.contains("高可信盘口未就绪"));
-    decision
-        .reasons
-        .retain(|reason| !is_strategy_data_wait_reason(reason));
-    let reason = if health == DataHealth::Ready {
-        "高可信执行确认未就绪，候选位置已生成；等待 HIGH + execution-grade 再允许开仓"
-    } else {
-        "策略数据未就绪，候选位置已生成；等待策略数据 Ready 后再允许开仓"
-    }
-    .to_string();
-    if !decision.reasons.iter().any(|existing| existing == &reason) {
-        decision.reasons.push(reason);
-    }
-    append_missing_data_reason(config, health, decision, Some(&liquidity_snapshot));
-    decision.market_structure_context = Some(context);
-    decision.liquidity_context = Some(liquidity_snapshot);
-    true
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-fn enforce_grade_and_kline_execution_gates(
-    decision: &mut MarketDecision,
-    context: &mut crate::market_structure::MarketStructureContext,
-) {
-    if decision.grade == crate::types::MarketGrade::B {
-        context.execution_allowed = false;
-        if !context.liquidity_reason.contains("B级仅候选") {
-            context
-                .liquidity_reason
-                .push_str("；B级仅候选，A-以上才允许执行");
-        }
-        let reason = "B级仅候选，A-以上才允许执行".to_string();
-        if !decision.reasons.iter().any(|existing| existing == &reason) {
-            decision.reasons.push(reason);
-        }
-        return;
-    }
-
-    if !decision.grade.is_a_tier() {
-        return;
-    }
-
-    if market_structure_conflicts_with_35k(decision, context.setup_type) {
-        context.execution_allowed = false;
-        if !context.liquidity_reason.contains("35K结构冲突") {
-            context.liquidity_reason.push_str("；35K结构冲突，禁止执行");
-        }
-        let reason = "35K结构冲突，禁止执行".to_string();
-        if !decision.reasons.iter().any(|existing| existing == &reason) {
-            decision.reasons.push(reason);
-        }
-        return;
-    }
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-fn market_structure_conflicts_with_35k(
-    decision: &MarketDecision,
-    setup_type: crate::market_structure::SetupType,
-) -> bool {
-    use crate::market_structure::SetupType;
-    use crate::types::{KlineStructureBias, MarketDirection};
-
-    let structure_direction = match setup_type {
-        SetupType::BreakoutRetestLong | SetupType::LowerSweepFailureLong => MarketDirection::Long,
-        SetupType::BreakdownRetestShort | SetupType::UpperSweepFailureShort => {
-            MarketDirection::Short
-        }
-        SetupType::None => MarketDirection::Range,
-    };
-    if structure_direction == MarketDirection::Range || !decision.features.kline_structure.ready {
-        return false;
-    }
-
-    matches!(
-        (decision.features.kline_structure.bias, structure_direction),
-        (KlineStructureBias::Long, MarketDirection::Short)
-            | (KlineStructureBias::Short, MarketDirection::Long)
-    )
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-fn append_missing_data_reason(
-    config: &Config,
-    health: DataHealth,
-    decision: &mut MarketDecision,
-    snapshot: Option<&crate::liquidity::service::contracts::LiquidityApiSnapshotV1>,
-) {
-    let mut gaps = Vec::new();
-    match health {
-        DataHealth::Ready => {}
-        DataHealth::WarmingUp => gaps.push("策略K线/现货确认预热".to_string()),
-        DataHealth::Degraded => gaps.push("策略行情连接降级/重连中".to_string()),
-        DataHealth::Stale => gaps.push("策略行情过期".to_string()),
-    }
-
-    let Some(snapshot) = snapshot else {
-        gaps.push("盘口快照缺失".to_string());
-        push_missing_data_reason(decision, gaps);
-        return;
-    };
-
-    let missing_feeds = missing_liquidity_feeds(config, Some(snapshot));
-    if !missing_feeds.is_empty() {
-        gaps.push("策略缺盘口数据".to_string());
-        gaps.push(format!("盘口缺{}", display_feed_list(&missing_feeds)));
-    }
-    if snapshot.snapshot.data_confidence != DataConfidence::High {
-        gaps.push(format!(
-            "盘口可信度={:?}",
-            snapshot.snapshot.data_confidence
-        ));
-    }
-    if snapshot.snapshot.orderbook_status != OrderBookStatus::Ready {
-        gaps.push(format!(
-            "订单簿状态={:?}",
-            snapshot.snapshot.orderbook_status
-        ));
-    }
-    if let Some(value) = snapshot.snapshot.latency.max_total_latency_ms {
-        if value > config.liquidity.max_signal_latency_ms {
-            gaps.push(format!(
-                "盘口总延迟={}ms>{}ms",
-                value, config.liquidity.max_signal_latency_ms
-            ));
-        }
-    } else {
-        gaps.push("盘口总延迟缺失".to_string());
-    }
-    if let Some(value) = snapshot.snapshot.latency.max_orderbook_age_ms {
-        if value > config.liquidity.max_orderbook_age_ms {
-            gaps.push(format!(
-                "订单簿age={}ms>{}ms",
-                value, config.liquidity.max_orderbook_age_ms
-            ));
-        }
-    } else {
-        gaps.push("订单簿age缺失".to_string());
-    }
-
-    push_missing_data_reason(decision, gaps);
-}
-
 fn append_warmup_progress_reason(decision: &mut MarketDecision, warmup: Option<&WarmupStatus>) {
     let Some(warmup) = warmup else {
         return;
@@ -613,51 +414,6 @@ fn append_warmup_progress_reason(decision: &mut MarketDecision, warmup: Option<&
 
 fn is_warmup_progress_reason(reason: &str) -> bool {
     reason.starts_with("样本提示：") || reason.starts_with("K线背景提示：")
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-fn push_missing_data_reason(decision: &mut MarketDecision, mut gaps: Vec<String>) {
-    gaps.sort();
-    gaps.dedup();
-    if gaps.is_empty() {
-        return;
-    }
-    decision
-        .reasons
-        .retain(|reason| !reason.starts_with("缺失数据："));
-    decision
-        .reasons
-        .push(format!("缺失数据：{}", gaps.join("；")));
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-fn display_feed_list(feeds: &[String]) -> String {
-    feeds
-        .iter()
-        .map(|feed| match feed.as_str() {
-            "depth" => "depth",
-            "agg_trade" => "aggTrade",
-            "book_ticker" => "bookTicker",
-            other => other,
-        })
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-fn liquidity_snapshot_can_feed_strategy(
-    data_confidence: DataConfidence,
-    orderbook_status: OrderBookStatus,
-    is_execution_grade: bool,
-    health: DataHealth,
-) -> bool {
-    data_confidence == DataConfidence::High
-        && orderbook_status == OrderBookStatus::Ready
-        && is_execution_grade
-        && health == DataHealth::Ready
 }
 
 fn concise_error(err: &anyhow::Error) -> String {

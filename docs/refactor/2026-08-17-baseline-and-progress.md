@@ -633,6 +633,16 @@ secondary progress signal.
     focused tests, 132 architecture gates, formatting, all-target checks, and the complete workspace
     all-target regression pass without changing model arithmetic, JSON state, or CSV schemas.
 
+99. Removed obsolete App liquidity-gating prototypes that were compiled only for tests but had no
+    remaining caller or assertion, and moved the two predicates still exercised by the Liquidity
+    readiness suite into the adjacent test helper module. The active readiness policy remains the
+    single production implementation and all thresholds continue to come from dynamic
+    configuration. An architecture gate prevents the retired prototypes and duplicate predicates
+    from returning to production owners. This is a real reduction of 282 production lines
+    (115,318 to 115,036), without deleting any test case or assertion. Nineteen focused Liquidity
+    readiness tests, formatting, workspace all-target checks, architecture gates, and the complete
+    workspace regression pass without changing runtime behavior, schemas, or terminal output.
+
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
 gates remain outstanding.

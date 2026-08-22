@@ -3377,3 +3377,40 @@ fn managed_csv_owns_row_width_validation_for_all_settlement_lanes() {
         );
     }
 }
+
+#[test]
+fn app_production_owners_do_not_retain_test_only_liquidity_predicates() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let app = fs::read_to_string(root.join("crates/trading-runtime/src/app/mod.rs"))
+        .expect("App production owner");
+    let readiness =
+        fs::read_to_string(root.join("crates/trading-runtime/src/app/liquidity_readiness.rs"))
+            .expect("Liquidity readiness production owner");
+    let helpers = fs::read_to_string(root.join("crates/trading-runtime/src/app/tests/helpers.rs"))
+        .expect("App test helpers");
+
+    for helper in [
+        "fn liquidity_snapshot_can_feed_strategy(",
+        "fn high_confidence_snapshot_can_feed_strategy(",
+    ] {
+        assert!(helpers.contains(helper), "missing test helper: {helper}");
+        assert!(!app.contains(helper), "{helper} remains in App owner");
+        assert!(
+            !readiness.contains(helper),
+            "{helper} remains in readiness owner"
+        );
+    }
+    for retired in [
+        "fn apply_candidate_liquidity_snapshot_to_decision(",
+        "fn enforce_grade_and_kline_execution_gates(",
+        "fn market_structure_conflicts_with_35k(",
+        "fn append_missing_data_reason(",
+        "fn mark_waiting_for_strategy_data(",
+    ] {
+        assert!(!app.contains(retired), "retired helper returned: {retired}");
+        assert!(
+            !readiness.contains(retired),
+            "retired helper returned: {retired}"
+        );
+    }
+}
