@@ -1,0 +1,120 @@
+pub mod api;
+pub mod contracts;
+pub mod http;
+
+use chrono::Utc;
+use std::{future::Future, pin::Pin};
+use tokio::sync::{broadcast, watch};
+
+use crate::config::Config;
+use crate::liquidity::engine;
+use trading_core::liquidity_engine::{LiquidityHealthPolicy, build_liquidity_service_health};
+
+pub use api::LiquidityServiceHealthV1;
+pub use api::{
+    BookTickerSnapshot, FeedLatencySnapshot, HighSignalDisplayMode, HighSignalSnapshot,
+    LiquidityApiEventPayloadV1, LiquidityApiEventV1, LiquidityApiSnapshotV1,
+    LiquidityEngineSnapshot, LiquidityEventKind, LiquidityLatencySnapshot,
+    LiquiditySnapshotPayloadV1, MarketClockSnapshot, PinnedHighSignal, PinnedHighSignalSnapshot,
+};
+pub use contracts::AggTradeSnapshot;
+
+pub struct LiquidityEngine;
+
+#[derive(Clone)]
+pub struct LiquidityEngineHandle {
+    inner: engine::LiquidityWatchHandle,
+    started_at: chrono::DateTime<Utc>,
+    config: Config,
+}
+
+impl LiquidityEngine {
+    pub async fn snapshot_once(config: Config) -> anyhow::Result<LiquidityApiSnapshotV1> {
+        engine::snapshot_once(config).await
+    }
+
+    pub async fn snapshot_once_detailed(
+        config: Config,
+        refresh_ms: u64,
+    ) -> anyhow::Result<LiquidityEngineSnapshot> {
+        engine::snapshot_once_detailed(config, refresh_ms).await
+    }
+
+    pub async fn start(config: Config, refresh_ms: u64) -> anyhow::Result<LiquidityEngineHandle> {
+        Ok(LiquidityEngineHandle {
+            inner: engine::watch(config.clone(), refresh_ms).await?,
+            started_at: Utc::now(),
+            config,
+        })
+    }
+}
+
+impl LiquidityEngineHandle {
+    pub fn latest_snapshot(&self) -> LiquidityApiSnapshotV1 {
+        self.inner.snapshot_receiver().borrow().to_api_snapshot()
+    }
+
+    pub fn latest_engine_snapshot(&self) -> LiquidityEngineSnapshot {
+        self.inner.snapshot_receiver().borrow().clone()
+    }
+
+    pub fn subscribe_snapshots(&self) -> watch::Receiver<LiquidityEngineSnapshot> {
+        self.inner.snapshot_receiver()
+    }
+
+    pub fn subscribe_events(&self) -> broadcast::Receiver<LiquidityApiEventV1> {
+        self.inner.event_receiver()
+    }
+
+    pub async fn shutdown(&self) -> anyhow::Result<()> {
+        self.inner.shutdown().await
+    }
+
+    pub fn health(&self) -> LiquidityServiceHealthV1 {
+        let snapshot = self.latest_snapshot();
+        build_liquidity_service_health(
+            liquidity_health_policy(&self.config),
+            &snapshot,
+            self.started_at,
+            Utc::now(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_engine_watch_handle_for_tests(
+        inner: engine::LiquidityWatchHandle,
+        started_at: chrono::DateTime<Utc>,
+    ) -> Self {
+        Self {
+            inner,
+            started_at,
+            config: Config::default(),
+        }
+    }
+}
+
+impl crate::liquidity_http::LiquidityServiceHandle for LiquidityEngineHandle {
+    fn latest_snapshot(&self) -> LiquidityApiSnapshotV1 {
+        LiquidityEngineHandle::latest_snapshot(self)
+    }
+
+    fn health(&self) -> LiquidityServiceHealthV1 {
+        LiquidityEngineHandle::health(self)
+    }
+
+    fn subscribe_events(&self) -> broadcast::Receiver<LiquidityApiEventV1> {
+        LiquidityEngineHandle::subscribe_events(self)
+    }
+
+    fn shutdown(&self) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>> {
+        Box::pin(LiquidityEngineHandle::shutdown(self))
+    }
+}
+
+fn liquidity_health_policy(config: &Config) -> LiquidityHealthPolicy {
+    LiquidityHealthPolicy {
+        max_signal_latency_ms: config.liquidity.max_signal_latency_ms,
+        max_orderbook_age_ms: config.liquidity.max_orderbook_age_ms,
+        liquidation_idle_timeout_ms: config.liquidity.liquidation_ws_idle_timeout_ms as i64,
+    }
+}

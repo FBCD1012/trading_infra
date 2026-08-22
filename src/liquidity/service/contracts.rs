@@ -1,1 +1,1 @@
-pub use trading_core::liquidity_service::*;
+pub use trading_runtime::liquidity::service::contracts::*;

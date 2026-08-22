@@ -1,0 +1,71 @@
+mod bootstrap;
+mod driver_policy;
+mod snapshot;
+mod state;
+
+use std::path::PathBuf;
+
+use crate::{
+    config::Config,
+    liquidity::{service::contracts::LiquidityApiSnapshotV1, tape_recorder::config_from_config},
+    open_interest_policy::{oi_refresh_retry_delays, oi_refresh_timeout},
+};
+use trading_infra::storage_maintenance::StorageRetention;
+
+pub use crate::liquidity_watch::*;
+use bootstrap::snapshot_once_detailed as snapshot_once_detailed_impl;
+pub use trading_core::liquidity_engine::{LiquidityEngineSnapshot, PinnedHighSignal};
+
+const DEPTH_LIMIT: usize = 1000;
+
+pub async fn snapshot_once(config: Config) -> anyhow::Result<LiquidityApiSnapshotV1> {
+    let snapshot = snapshot_once_detailed(config, 0).await?;
+    Ok(snapshot.to_api_snapshot())
+}
+
+pub async fn snapshot_once_detailed(
+    config: Config,
+    refresh_ms: u64,
+) -> anyhow::Result<LiquidityEngineSnapshot> {
+    snapshot_once_detailed_impl(config, refresh_ms, DEPTH_LIMIT).await
+}
+
+fn watch_policy_from_config(config: &Config) -> crate::liquidity_driver::LiquidityWatchPolicy {
+    crate::liquidity_driver::LiquidityWatchPolicy {
+        driver: driver_policy::policy_from_config(config),
+        snapshot: snapshot::policy_from_config(config),
+        state: state::policy_from_config(config),
+        binance_proxy_url: config.liquidity.binance_proxy_url.clone(),
+        enable_book_ticker: config.liquidity.enable_book_ticker,
+        event_driven_signals: config.liquidity.event_driven_signals,
+        wall_state_path: config.liquidity.wall_state_path.clone(),
+        kline_1m_lookback: config.lookback.kline_1m,
+        tape_recorder: config_from_config(config),
+        depth_delta_tape_path: PathBuf::from(&config.alert.depth_delta_tape_csv_path),
+        depth_behavior_windows_path: PathBuf::from(&config.alert.depth_behavior_windows_csv_path),
+        storage_retention: StorageRetention {
+            max_file_bytes: config.storage.max_file_bytes,
+            max_archives: config.storage.max_archives,
+        },
+        research_budget_bytes: config.storage.research_budget_bytes,
+        slo_artifacts_dir: PathBuf::from(&config.slo.artifacts_dir),
+        oi_refresh_interval_secs: config.oi.refresh_interval_secs,
+        oi_refresh_timeout: oi_refresh_timeout(config),
+        oi_refresh_retry_delays: oi_refresh_retry_delays(config),
+    }
+}
+
+pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<LiquidityWatchHandle> {
+    crate::liquidity_driver::watch(watch_policy_from_config(&config), interval_ms).await
+}
+
+#[cfg(test)]
+use crate::{
+    liquidity_depth_delta::build_depth_delta_tape_rows, liquidity_driver_policy::*,
+    liquidity_signals::update_pinned_signal,
+};
+#[cfg(test)]
+use trading_core::liquidity_engine::build_api_events;
+
+#[cfg(test)]
+mod tests;

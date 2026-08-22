@@ -2601,11 +2601,16 @@ fn liquidity_service_wire_contract_is_owned_by_core() {
     let owner = root.join("crates/trading-core/src/liquidity_service.rs");
     assert!(owner.is_file(), "core must own the liquidity wire schema");
 
+    let runtime_contracts =
+        fs::read_to_string(root.join("crates/trading-runtime/src/liquidity/service/contracts.rs"))
+            .expect("runtime liquidity service contract adapter");
+    assert!(runtime_contracts.contains("pub use trading_core::liquidity_service::*;"));
     let compatibility = fs::read_to_string(root.join("src/liquidity/service/contracts.rs"))
         .expect("liquidity service compatibility module");
-    assert!(compatibility.contains("pub use trading_core::liquidity_service::*;"));
-    assert!(!compatibility.contains("pub struct LiquidityApiSnapshotV1"));
-    assert!(!compatibility.contains("pub enum LiquidityApiEventPayloadV1"));
+    assert_eq!(
+        compatibility.trim(),
+        "pub use trading_runtime::liquidity::service::contracts::*;"
+    );
 }
 
 #[test]
@@ -2628,8 +2633,8 @@ fn liquidity_runtime_neutral_state_and_events_are_owned_by_core() {
     assert!(events.contains("pub use trading_core::liquidity_engine::build_api_events;"));
     assert!(!events.contains("pub fn build_api_events"));
 
-    let api = fs::read_to_string(root.join("src/liquidity/service/api.rs"))
-        .expect("liquidity API compatibility module");
+    let api = fs::read_to_string(root.join("crates/trading-runtime/src/liquidity/service/api.rs"))
+        .expect("runtime liquidity API adapter");
     assert!(api.contains("pub use trading_core::liquidity_engine"));
     assert!(!api.contains("pub struct LiquidityServiceHealthV1"));
 }
@@ -2651,8 +2656,9 @@ fn liquidity_health_policy_and_calculation_are_owned_by_core() {
         );
     }
 
-    let service = fs::read_to_string(root.join("src/liquidity/service/mod.rs"))
-        .expect("liquidity service adapter");
+    let service =
+        fs::read_to_string(root.join("crates/trading-runtime/src/liquidity/service/mod.rs"))
+            .expect("runtime liquidity service adapter");
     assert!(service.contains("build_liquidity_service_health"));
     assert!(!service.contains("fn feed_latency_is_fresh"));
     assert!(!service.contains("fn missing_liquidity_feeds"));
@@ -2678,9 +2684,60 @@ fn liquidity_http_lifecycle_is_owned_by_runtime_without_root_dependency() {
 
     let compatibility = fs::read_to_string(root.join("src/liquidity/service/http.rs"))
         .expect("root liquidity HTTP compatibility surface");
-    assert!(compatibility.contains("pub use trading_runtime::liquidity_http"));
+    assert_eq!(
+        compatibility.trim(),
+        "pub use trading_runtime::liquidity::service::http::*;"
+    );
     assert!(!compatibility.contains("axum::serve"));
     assert!(!compatibility.contains("crate::shutdown"));
+}
+
+#[test]
+fn liquidity_service_assembly_and_cli_are_physically_owned_by_runtime() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for owner in [
+        "crates/trading-runtime/src/liquidity/engine/mod.rs",
+        "crates/trading-runtime/src/liquidity/service/mod.rs",
+        "crates/trading-runtime/src/liquidity/runtime.rs",
+    ] {
+        assert!(root.join(owner).is_file(), "missing runtime owner: {owner}");
+    }
+
+    let cli = fs::read_to_string(root.join("crates/trading-runtime/src/liquidity/runtime.rs"))
+        .expect("runtime liquidity CLI owner");
+    assert!(cli.contains("pub async fn watch_liquidity"));
+    assert!(cli.contains("pub async fn serve_liquidity"));
+    assert!(!cli.contains("trading_system"));
+
+    for (facade, expected) in [
+        (
+            "src/liquidity/runtime.rs",
+            "pub use trading_runtime::liquidity::runtime::*;",
+        ),
+        (
+            "src/liquidity/engine/mod.rs",
+            "pub use trading_runtime::liquidity::engine::*;",
+        ),
+        (
+            "src/liquidity/levels.rs",
+            "pub use trading_runtime::liquidity::levels::*;",
+        ),
+        (
+            "src/liquidity/monitor.rs",
+            "pub use trading_runtime::liquidity::monitor::*;",
+        ),
+        (
+            "src/liquidity/tape_recorder.rs",
+            "pub use trading_runtime::liquidity::tape_recorder::*;",
+        ),
+        (
+            "src/liquidity/wall_state.rs",
+            "pub use trading_runtime::liquidity::wall_state::*;",
+        ),
+    ] {
+        let contents = fs::read_to_string(root.join(facade)).expect("root liquidity facade");
+        assert_eq!(contents.trim(), expected, "facade drifted: {facade}");
+    }
 }
 
 #[test]
@@ -2716,9 +2773,9 @@ fn liquidity_monitor_is_owned_by_runtime_with_dynamic_policy_adapter() {
     assert!(!runtime.contains("trading_system"));
     assert!(!runtime.contains("crate::config::Config"));
 
-    let adapter = fs::read_to_string(root.join("src/liquidity/monitor.rs"))
-        .expect("root liquidity monitor policy adapter");
-    assert!(adapter.contains("pub use trading_runtime::liquidity_monitor::*;"));
+    let adapter = fs::read_to_string(root.join("crates/trading-runtime/src/liquidity/monitor.rs"))
+        .expect("runtime liquidity monitor policy adapter");
+    assert!(adapter.contains("pub use crate::liquidity_monitor::*;"));
     assert!(adapter.contains("LiquidityMonitorPolicy"));
     assert!(adapter.contains("let liquidity = &config.liquidity;"));
     assert!(!adapter.contains("struct AggTradeSample"));
@@ -2740,8 +2797,9 @@ fn liquidity_high_signal_detection_is_owned_by_runtime_without_config_coupling()
     let driver = fs::read_to_string(root.join("crates/trading-runtime/src/liquidity_driver.rs"))
         .expect("runtime liquidity driver");
     assert!(driver.contains("liquidity_engine_snapshot"));
-    let engine = fs::read_to_string(root.join("src/liquidity/engine/mod.rs"))
-        .expect("root liquidity engine adapter");
+    let engine =
+        fs::read_to_string(root.join("crates/trading-runtime/src/liquidity/engine/mod.rs"))
+            .expect("runtime liquidity engine adapter");
     assert!(!engine.contains("mod signals;"));
 }
 
@@ -2757,9 +2815,10 @@ fn liquidity_wall_state_is_owned_by_runtime_with_dynamic_policy_adapter() {
     assert!(!runtime.contains("Config"));
     assert!(!runtime.contains("trading_system"));
 
-    let adapter = fs::read_to_string(root.join("src/liquidity/wall_state.rs"))
-        .expect("root wall-state policy adapter");
-    assert!(adapter.contains("pub use trading_runtime::liquidity_wall_state::*;"));
+    let adapter =
+        fs::read_to_string(root.join("crates/trading-runtime/src/liquidity/wall_state.rs"))
+            .expect("runtime wall-state policy adapter");
+    assert!(adapter.contains("pub use crate::liquidity_wall_state::*;"));
     assert!(adapter.contains("pub fn policy_from_config"));
     assert!(adapter.contains("let liquidity = &config.liquidity;"));
     assert!(!adapter.contains("struct WallStateEntry"));
@@ -2797,8 +2856,9 @@ fn depth_tape_recorder_is_owned_by_infra_with_dynamic_config_adapter() {
     assert!(!infra.contains("crate::config::Config"));
     assert!(!infra.contains("trading_system"));
 
-    let adapter = fs::read_to_string(root.join("src/liquidity/tape_recorder.rs"))
-        .expect("root depth tape recorder adapter");
+    let adapter =
+        fs::read_to_string(root.join("crates/trading-runtime/src/liquidity/tape_recorder.rs"))
+            .expect("runtime depth tape recorder adapter");
     assert!(adapter.contains("pub use trading_infra::depth_tape_recorder::*;"));
     assert!(adapter.contains("pub fn config_from_config"));
     assert!(!adapter.contains("struct DepthTapeRecorderAtomicStats"));
@@ -2819,9 +2879,9 @@ fn liquidity_level_calculation_is_owned_by_runtime_with_complete_dynamic_policy(
     assert!(!runtime.contains("Config"));
     assert!(!runtime.contains("trading_system"));
 
-    let adapter = fs::read_to_string(root.join("src/liquidity/levels.rs"))
-        .expect("root liquidity level policy adapter");
-    assert!(adapter.contains("pub use trading_runtime::liquidity_levels::*;"));
+    let adapter = fs::read_to_string(root.join("crates/trading-runtime/src/liquidity/levels.rs"))
+        .expect("runtime liquidity level policy adapter");
+    assert!(adapter.contains("pub use crate::liquidity_levels::*;"));
     assert!(adapter.contains("pub fn policy_from_config"));
     for field in [
         "range_window_1m",
@@ -2900,9 +2960,10 @@ fn liquidity_engine_mutable_state_is_owned_by_runtime() {
     assert!(!runtime.contains("crate::config"));
     assert!(!runtime.contains("trading_system"));
 
-    let facade = fs::read_to_string(root.join("src/liquidity/engine/state.rs"))
-        .expect("root liquidity engine state facade");
-    assert!(facade.contains("pub use trading_runtime::liquidity_engine_state::*;"));
+    let facade =
+        fs::read_to_string(root.join("crates/trading-runtime/src/liquidity/engine/state.rs"))
+            .expect("runtime liquidity engine state adapter");
+    assert!(facade.contains("pub use crate::liquidity_engine_state::*;"));
     assert!(facade.contains("pub fn policy_from_config"));
     assert!(facade.contains("kline_1m"));
     assert!(facade.contains("wall_state_save_interval_secs"));
@@ -2924,9 +2985,10 @@ fn liquidity_engine_snapshot_is_owned_by_runtime_with_complete_dynamic_policy() 
     assert!(!runtime.contains("crate::config"));
     assert!(!runtime.contains("trading_system"));
 
-    let adapter = fs::read_to_string(root.join("src/liquidity/engine/snapshot.rs"))
-        .expect("root liquidity snapshot policy adapter");
-    assert!(adapter.contains("pub use trading_runtime::liquidity_engine_snapshot::*;"));
+    let adapter =
+        fs::read_to_string(root.join("crates/trading-runtime/src/liquidity/engine/snapshot.rs"))
+            .expect("runtime liquidity snapshot policy adapter");
+    assert!(adapter.contains("pub use crate::liquidity_engine_snapshot::*;"));
     assert!(adapter.contains("pub fn policy_from_config"));
     for field in [
         "futures_pair",
@@ -2984,9 +3046,10 @@ fn liquidity_bootstrap_snapshot_assembly_is_owned_by_runtime() {
     assert!(!runtime.contains("crate::config"));
     assert!(!runtime.contains("trading_system"));
 
-    let adapter = fs::read_to_string(root.join("src/liquidity/engine/bootstrap.rs"))
-        .expect("root liquidity bootstrap adapter");
-    assert!(adapter.contains("pub use trading_runtime::liquidity_bootstrap::*;"));
+    let adapter =
+        fs::read_to_string(root.join("crates/trading-runtime/src/liquidity/engine/bootstrap.rs"))
+            .expect("runtime liquidity bootstrap adapter");
+    assert!(adapter.contains("pub use crate::liquidity_bootstrap::*;"));
     assert!(adapter.contains("build_single_snapshot_from_seed"));
     assert!(adapter.contains("snapshot::policy_from_config"));
 }
@@ -3007,9 +3070,10 @@ fn liquidity_watch_lifecycle_is_owned_by_runtime() {
     assert!(runtime.contains("pub async fn shutdown"));
     assert!(!runtime.contains("trading_system"));
 
-    let engine = fs::read_to_string(root.join("src/liquidity/engine/mod.rs"))
-        .expect("root liquidity engine");
-    assert!(engine.contains("pub use trading_runtime::liquidity_watch::*;"));
+    let engine =
+        fs::read_to_string(root.join("crates/trading-runtime/src/liquidity/engine/mod.rs"))
+            .expect("runtime liquidity engine");
+    assert!(engine.contains("pub use crate::liquidity_watch::*;"));
     assert!(!engine.contains("struct LiquidityTaskSet"));
     assert!(!engine.contains("struct LiquidityRuntime"));
 }
@@ -3028,9 +3092,11 @@ fn liquidity_driver_policy_and_fallback_logic_are_owned_by_runtime() {
     assert!(!runtime.contains("crate::config"));
     assert!(!runtime.contains("trading_system"));
 
-    let adapter = fs::read_to_string(root.join("src/liquidity/engine/driver_policy.rs"))
-        .expect("root liquidity driver policy adapter");
-    assert!(adapter.contains("pub use trading_runtime::liquidity_driver_policy::*;"));
+    let adapter = fs::read_to_string(
+        root.join("crates/trading-runtime/src/liquidity/engine/driver_policy.rs"),
+    )
+    .expect("runtime liquidity driver policy adapter");
+    assert!(adapter.contains("pub use crate::liquidity_driver_policy::*;"));
     assert!(adapter.contains("pub fn policy_from_config"));
     for field in [
         "futures_pair",
@@ -3087,14 +3153,15 @@ fn liquidity_main_event_driver_is_owned_by_runtime_with_dynamic_policy_adapter()
     assert!(!runtime.contains("crate::config"));
     assert!(!runtime.contains("trading_system"));
 
-    let engine = fs::read_to_string(root.join("src/liquidity/engine/mod.rs"))
-        .expect("root liquidity engine adapter");
-    assert!(engine.contains("trading_runtime::liquidity_driver"));
+    let engine =
+        fs::read_to_string(root.join("crates/trading-runtime/src/liquidity/engine/mod.rs"))
+            .expect("runtime liquidity engine adapter");
+    assert!(engine.contains("crate::liquidity_driver"));
     assert!(engine.contains("fn watch_policy_from_config"));
     assert!(!engine.contains("tokio::select!"));
     assert!(
         engine.lines().count() <= 180,
-        "root engine must be a thin adapter"
+        "runtime engine assembly must remain a thin adapter"
     );
 }
 

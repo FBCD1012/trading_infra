@@ -602,6 +602,18 @@ secondary progress signal.
     claim. Six archive integration tests, 131 architecture gates, formatting, all-target checks,
     and the complete workspace all-target regression pass without changing archive manifests,
     checksums, source selection, safety policy, terminal output, or dynamic configuration.
+96. Moved the remaining Liquidity service assembly into `trading-runtime`: dynamic level,
+    monitoring, wall-state, tape-recorder, engine-state, snapshot, driver, bootstrap, health,
+    HTTP-handle, terminal-watch, and CLI lifecycle adapters now live beside the Runtime-owned
+    engine. The realtime CLI calls that owner directly, while Root exposes thin compatibility
+    modules for existing Rust paths. All configuration fields remain dynamically translated; no
+    policy value was frozen or removed. Root ownership falls by 610 production lines to 2,331.
+    The explicit Runtime namespace and stronger architecture assertions add 21 net production
+    lines, so this is an ownership/dependency reduction rather than a source-reduction claim.
+    Twenty-six Liquidity tests, 132 architecture gates, formatting, all-target checks, dependency
+    inspection, and the complete workspace all-target regression pass. Runtime depends only on
+    Core and Infra, with no Root or Research reverse dependency; HTTP schema, CLI text, latency
+    filtering, shutdown behavior, snapshot arithmetic, and dynamic configuration remain unchanged.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

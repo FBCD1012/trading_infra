@@ -1,4 +1,4 @@
-pub use trading_runtime::liquidity_bootstrap::*;
+pub use crate::liquidity_bootstrap::*;
 
 use tracing::warn;
 

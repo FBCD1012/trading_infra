@@ -23,3 +23,4 @@ trading-infra = { path = "../trading-infra" }
 
 [dev-dependencies]
 rusqlite = { version = "0.32.1", features = ["bundled"] }
+tower = { version = "0.5", features = ["util"] }
