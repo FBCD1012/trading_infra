@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 114,865 production lines versus 120,894 at the recovery
-  tag, a reduction of 6,029 lines. It reports 146,826 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 4,969 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 114,863 production lines versus 120,894 at the recovery
+  tag, a reduction of 6,031 lines. It reports 146,824 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,971 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -288,6 +288,10 @@ secondary progress signal.
     serializes the frozen seven-field schema, accepts omitted fields as Kernel, and rejects
     `legacy` or `shadow` while loading. Historical adapter-equivalence tests retain test-local
     fixture modes, but production configuration and runtime can only execute Kernel settlement.
+59. Moved the live M0 runtime-state reader, terminal formatter, and monitor loop out of
+    `trading-research` into `trading-runtime`. The realtime command no longer calls a research
+    implementation; its seven CLI/model-state regressions preserve the exact status wording,
+    validation labels, stale-data handling, and read-only monitor behavior.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

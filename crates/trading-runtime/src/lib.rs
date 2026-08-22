@@ -16,3 +16,4 @@ pub mod liquidity_watch;
 pub mod market_stream;
 pub mod open_interest;
 pub mod shutdown;
+pub mod ten_minute_m0_monitor;

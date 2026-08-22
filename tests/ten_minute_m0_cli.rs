@@ -6,7 +6,6 @@ use std::{
 };
 
 use trading_research::{
-    ten_minute_m0_cli::{format_m0_runtime_file, format_m0_runtime_snapshot},
     ten_minute_m0_lead5m_oos::{
         Lead5mFutureBootstrapV1, Lead5mFutureCalibrationV1, Lead5mFutureIdentityV1,
         Lead5mFutureMetricV1, Lead5mFutureReadinessV1, Lead5mFutureReportV1,
@@ -19,6 +18,7 @@ use trading_research::{
         M0ValidationStateV1, load_m0_validation_state, persist_m0_validation_state_atomic,
     },
 };
+use trading_runtime::ten_minute_m0_monitor::{format_m0_runtime_file, format_m0_runtime_snapshot};
 use trading_system::{
     alpha::ten_minute_m0_probability::{
         FrozenM0ProbabilityModelV1, M0ModelKind, M0TrainingSummary,
@@ -390,7 +390,7 @@ fn monitor_missing_file_waits_for_main_pipeline_and_source_is_read_only() {
     let output = format_m0_runtime_file(&fixture.path("missing.json"), 1_800_000_000_500);
     assert!(output.contains("等待主管道数据源"));
 
-    let monitor_source = include_str!("../crates/trading-research/src/ten_minute_m0_cli.rs");
+    let monitor_source = include_str!("../crates/trading-runtime/src/ten_minute_m0_monitor.rs");
     for forbidden in [
         "app::run(",
         "liquidity_serve",

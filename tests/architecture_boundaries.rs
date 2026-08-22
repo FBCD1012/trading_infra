@@ -985,6 +985,30 @@ fn realtime_service_commands_are_owned_by_runtime_dispatch() {
 }
 
 #[test]
+fn m0_runtime_monitor_is_owned_by_runtime_without_research_dependency() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let runtime_dispatch = fs::read_to_string(root.join("src/main/dispatch/runtime.rs"))
+        .expect("runtime command dispatcher");
+    let runtime_owner = root.join("crates/trading-runtime/src/ten_minute_m0_monitor.rs");
+    let research_cli =
+        fs::read_to_string(root.join("crates/trading-research/src/ten_minute_m0_cli.rs"))
+            .expect("M0 research CLI owner");
+
+    assert!(
+        runtime_owner.is_file(),
+        "M0 runtime monitor must live in runtime"
+    );
+    assert!(
+        !runtime_dispatch.contains("trading_research"),
+        "runtime commands must not call research implementations"
+    );
+    assert!(
+        !research_cli.contains("run_ten_minute_m0_probability_monitor"),
+        "research CLI must not own the live monitor lifecycle"
+    );
+}
+
+#[test]
 fn backtest_risk_and_governance_commands_are_owned_by_governance_dispatch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dispatcher = fs::read_to_string(root.join("src/main/dispatch.rs"))
