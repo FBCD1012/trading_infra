@@ -1101,6 +1101,12 @@ fn m0_research_commands_are_owned_by_one_command_family() {
     assert!(!m0.contains("build_lead5m_dataset("));
     assert!(!m0.contains("initialize_lead5m_future_oos("));
     assert!(!m0.contains("update_lead5m_future_oos("));
+    let dataset =
+        fs::read_to_string(root.join("crates/trading-research/src/command_dispatch/m0_dataset.rs"))
+            .expect("Research-owned M0 dataset command execution");
+    assert!(dataset.contains("pub fn build_dataset("));
+    assert!(!m0.contains("load_core_sqlite_snapshot("));
+    assert!(!m0.contains("write_m0_dataset_artifacts("));
 }
 
 #[test]

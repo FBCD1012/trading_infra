@@ -543,6 +543,14 @@ secondary progress signal.
     ownership by 61 lines, so this is an ownership/dependency reduction rather than net reduction.
     Formatting, all-target checks, 131 architecture gates, and the complete workspace all-target
     regression pass without CLI, model, dataset, OOS state, or terminal-output changes.
+89. Moved canonical M0 dataset execution into `trading-research`: SQLite snapshot admission,
+    SQLite/CSV reconciliation, compact-depth versus legacy microstructure source selection, causal
+    aggregation, feature-eligibility audit, artifact persistence, and status output. Root now only
+    resolves dynamic paths, futures pair, protocol identity, and timing thresholds into a typed
+    request. No configuration value was frozen, and explicit compact-depth path validation remains
+    unchanged. The request boundary adds 35 net production lines while reducing Root ownership by
+    88 lines. Formatting, all-target checks, 131 architecture gates, and the complete workspace
+    all-target regression pass without dataset schema, rejection policy, output, or path changes.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
