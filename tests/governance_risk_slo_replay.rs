@@ -1,11 +1,8 @@
+use trading_core::governance::{
+    AlphaGovernanceDecision, AlphaGovernanceState, GovernanceThresholds, assess_rule_governance,
+};
 use trading_system::{
-    daily_report::{
-        DailyReportInput, PendingSettlementSummary, build_daily_report, write_daily_report_json,
-    },
     event_contract::{EventContractPayoff, EventOutcome},
-    governance::{
-        AlphaGovernanceDecision, AlphaGovernanceState, GovernanceThresholds, assess_rule_governance,
-    },
     replay::{
         ReplayEventEnvelope, ReplayEventType, load_replay_events_jsonl, replay_events_to_jsonl,
         sort_replay_events, verify_no_future_inputs,
@@ -19,7 +16,12 @@ use trading_system::{
     slo::{FeedObservation, FeedSloSummary, load_feed_observations_jsonl, summarize_feed_slo},
 };
 
-use trading_system::ops_report::{OpsReportInput, build_ops_report, format_ops_report};
+use trading_research::{
+    daily_report::{
+        DailyReportInput, PendingSettlementSummary, build_daily_report, write_daily_report_json,
+    },
+    ops_report::{OpsReportInput, build_ops_report, format_ops_report},
+};
 
 #[test]
 fn event_contract_payoff_is_shared_as_positive_point_eight_and_negative_one() {

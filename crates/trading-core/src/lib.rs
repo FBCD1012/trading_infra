@@ -10,6 +10,7 @@ pub mod crowd_entry_path_contracts;
 pub mod crowd_entry_path_monte_carlo;
 mod direction;
 pub mod event_contract;
+pub mod governance;
 pub mod liquidation_map;
 pub mod liquidity_domain;
 pub mod liquidity_engine;

@@ -1,11 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use std::collections::BTreeMap;
-
-use crate::{
-    config::{AlphaConfig, AlphaRuleStage},
-    risk_report::{StrategyOutcome, StrategyRiskMetrics, calculate_strategy_risk_metrics},
-};
+use crate::strategy_risk::StrategyRiskMetrics;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -140,75 +135,5 @@ pub fn assess_rule_governance(
         decision,
         consecutive_failures,
         reasons,
-    }
-}
-
-pub fn format_governance_evaluation(
-    alpha_config: &AlphaConfig,
-    outcomes: &[StrategyOutcome],
-    thresholds: &GovernanceThresholds,
-) -> String {
-    let mut by_rule = BTreeMap::<String, Vec<StrategyOutcome>>::new();
-    for outcome in outcomes {
-        by_rule
-            .entry(outcome.rule_id.clone())
-            .or_default()
-            .push(outcome.clone());
-    }
-
-    let mut labels = alpha_config.active_rule_labels();
-    labels.extend(alpha_config.research_rule_labels());
-    for label in by_rule.keys() {
-        if !labels.iter().any(|existing| existing == label) {
-            labels.push(label.clone());
-        }
-    }
-    labels.dedup();
-
-    let mut output = String::new();
-    output.push_str("Alpha治理评估\n");
-    if labels.is_empty() {
-        output.push_str("  无 Alpha 规则或纸面样本\n");
-        return output;
-    }
-
-    for label in labels {
-        let stage = alpha_config
-            .stage_for_label(&label)
-            .map(AlphaStage::from)
-            .unwrap_or(AlphaStage::Research);
-        let rule_outcomes = by_rule.remove(&label).unwrap_or_default();
-        let metrics = calculate_strategy_risk_metrics(&label, &rule_outcomes);
-        let state = AlphaGovernanceState {
-            rule_id: label.clone(),
-            stage,
-            consecutive_failures: 0,
-        };
-        let assessment = assess_rule_governance(&state, &metrics, thresholds);
-        output.push_str(&format!(
-            "  {} | stage={:?} n={} win={:.1}% exp={:+.3}R streak={} => {:?}",
-            label,
-            stage,
-            metrics.samples,
-            metrics.win_rate * 100.0,
-            metrics.expectancy_r,
-            metrics.max_losing_streak,
-            assessment.decision
-        ));
-        if !assessment.reasons.is_empty() {
-            output.push_str(&format!(" | {}", assessment.reasons.join("; ")));
-        }
-        output.push('\n');
-    }
-    output
-}
-
-impl From<AlphaRuleStage> for AlphaStage {
-    fn from(value: AlphaRuleStage) -> Self {
-        match value {
-            AlphaRuleStage::Live => AlphaStage::Live,
-            AlphaRuleStage::Paper => AlphaStage::Paper,
-            AlphaRuleStage::Research => AlphaStage::Research,
-        }
     }
 }

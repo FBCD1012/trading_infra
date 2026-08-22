@@ -5,15 +5,14 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
+use trading_core::{
     governance::{
         AlphaGovernanceAssessment, AlphaGovernanceState, GovernanceThresholds,
         assess_rule_governance,
     },
-    risk_report::{StrategyOutcome, StrategyRiskMetrics, calculate_strategy_risk_metrics},
-    slo::FeedSloSummary,
-    slo::{load_feed_observations_jsonl, summarize_feed_slo},
+    strategy_risk::{StrategyOutcome, StrategyRiskMetrics, calculate_strategy_risk_metrics},
 };
+use trading_infra::feed_slo::{FeedSloSummary, load_feed_observations_jsonl, summarize_feed_slo};
 
 const DEFAULT_SLO_FEEDS: &[&str] = &[
     "price",
@@ -142,7 +141,7 @@ fn format_optional_ms(value: Option<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::slo::{FeedObservation, append_feed_observation_jsonl};
+    use trading_infra::feed_slo::{FeedObservation, append_feed_observation_jsonl};
 
     #[test]
     fn default_ops_report_loads_runtime_storage_slo_feeds() {

@@ -7,15 +7,10 @@ use anyhow::Context;
 use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use trading_infra::storage::atomic_json;
+use trading_core::{governance::GovernanceThresholds, strategy_risk::StrategyOutcome};
+use trading_infra::{feed_slo::FeedSloSummary, settlement::SettlementHealth, storage::atomic_json};
 
-use crate::{
-    governance::GovernanceThresholds,
-    ops_report::{OpsReport, OpsReportInput, build_ops_report},
-    risk_report::StrategyOutcome,
-    settlement::SettlementHealth,
-    slo::FeedSloSummary,
-};
+use crate::ops_report::{OpsReport, OpsReportInput, build_ops_report};
 
 #[derive(Debug, Clone)]
 pub struct DailyReportInput {

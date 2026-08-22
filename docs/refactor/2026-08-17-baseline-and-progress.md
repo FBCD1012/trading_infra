@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 115,051 production lines versus 120,894 at the recovery
-  tag, a reduction of 5,843 lines. It reports 147,082 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 4,713 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 115,036 production lines versus 120,894 at the recovery
+  tag, a reduction of 5,858 lines. It reports 147,067 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,728 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -435,6 +435,15 @@ secondary progress signal.
     Daily reporting into `trading-research` without creating a Runtime-to-Research edge. Exact
     drawdown, losing-streak, expectancy, profit-factor, and empty-sample behavior pass the existing
     20-test governance/risk suite, 123 architecture gates, and complete workspace regression.
+77. Moved model-neutral Alpha governance state, thresholds, decisions, and assessment rules into
+    `trading-core`, and physically moved Ops and Daily reporting into `trading-research`. The root
+    library no longer compiles or exports Governance, Ops, or Daily report owners. Dynamic
+    `AlphaConfig` labels and stages remain runtime-configurable and are translated only at the
+    research CLI boundary; no field, default, threshold, or report text was frozen or changed.
+    Settlement health continues to come from infra, and SLO files continue to use the shared infra
+    reader. The batch removes 15 net production lines and prevents Runtime-to-Research dependency
+    growth. The 20 governance/risk/report tests, 124 architecture gates, CLI forwarding tests, and
+    complete workspace all-target regression pass.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

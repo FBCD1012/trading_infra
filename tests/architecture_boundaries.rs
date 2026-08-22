@@ -1055,16 +1055,13 @@ fn dynamic_gaussian_elimination_is_owned_by_research_numerics() {
 fn remaining_runtime_and_research_json_state_uses_shared_atomic_infrastructure() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
-        "src/daily_report.rs",
+        "crates/trading-research/src/daily_report.rs",
         "crates/trading-runtime/src/liquidity_wall_state.rs",
         "src/main/dispatch/microstructure.rs",
         "crates/trading-research/src/microstructure_freeze.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("JSON persistence caller");
-        assert!(
-            source.contains("trading_infra::storage::atomic_json"),
-            "{relative}"
-        );
+        assert!(source.contains("atomic_json"), "{relative}");
         assert!(!source.contains("fs::write(path"), "{relative}");
         assert!(!source.contains("std::fs::write("), "{relative}");
         assert!(!source.contains("fn persist_json_atomic"), "{relative}");
@@ -1242,6 +1239,24 @@ fn model_neutral_strategy_risk_metrics_are_owned_by_core() {
         assert!(!runtime.contains(symbol), "{symbol}");
     }
     assert!(runtime.contains("pub use trading_core::strategy_risk::"));
+}
+
+#[test]
+fn governance_and_operations_reports_follow_core_research_boundaries() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let core = fs::read_to_string(root.join("crates/trading-core/src/governance.rs"))
+        .expect("core governance owner");
+    let research_lib = fs::read_to_string(root.join("crates/trading-research/src/lib.rs"))
+        .expect("research library owner");
+    let root_lib = fs::read_to_string(root.join("src/lib.rs")).expect("root compatibility library");
+
+    assert!(core.contains("pub fn assess_rule_governance"));
+    assert!(!core.contains("AlphaConfig"));
+    assert!(research_lib.contains("pub mod ops_report;"));
+    assert!(research_lib.contains("pub mod daily_report;"));
+    assert!(!root_lib.contains("pub mod governance;"));
+    assert!(!root_lib.contains("pub mod ops_report;"));
+    assert!(!root_lib.contains("pub mod daily_report;"));
 }
 
 #[test]

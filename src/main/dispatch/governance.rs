@@ -134,8 +134,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                         .unwrap_or(config.governance.max_losing_streak),
                     demote_after_failures: config.governance.demote_after_failures,
                 };
-                let report =
-                    governance::format_governance_evaluation(&config.alpha, &outcomes, &thresholds);
+                let report = format_governance_evaluation(&config.alpha, &outcomes, &thresholds);
                 println!("{report}");
             }
         },
@@ -250,4 +249,72 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
         _ => unreachable!("non-governance command routed to governance dispatcher"),
     }
     Ok(())
+}
+
+fn format_governance_evaluation(
+    alpha_config: &trading_system::config::AlphaConfig,
+    outcomes: &[risk_report::StrategyOutcome],
+    thresholds: &GovernanceThresholds,
+) -> String {
+    use trading_core::governance::{AlphaGovernanceState, AlphaStage, assess_rule_governance};
+
+    let mut by_rule = BTreeMap::<String, Vec<risk_report::StrategyOutcome>>::new();
+    for outcome in outcomes {
+        by_rule
+            .entry(outcome.rule_id.clone())
+            .or_default()
+            .push(outcome.clone());
+    }
+
+    let mut labels = alpha_config.active_rule_labels();
+    labels.extend(alpha_config.research_rule_labels());
+    for label in by_rule.keys() {
+        if !labels.iter().any(|existing| existing == label) {
+            labels.push(label.clone());
+        }
+    }
+    labels.dedup();
+
+    let mut output = String::from("Alpha治理评估\n");
+    if labels.is_empty() {
+        output.push_str("  无 Alpha 规则或纸面样本\n");
+        return output;
+    }
+
+    for label in labels {
+        let stage = alpha_config
+            .stage_for_label(&label)
+            .map(|stage| match stage {
+                trading_system::config::AlphaRuleStage::Live => AlphaStage::Live,
+                trading_system::config::AlphaRuleStage::Paper => AlphaStage::Paper,
+                trading_system::config::AlphaRuleStage::Research => AlphaStage::Research,
+            })
+            .unwrap_or(AlphaStage::Research);
+        let rule_outcomes = by_rule.remove(&label).unwrap_or_default();
+        let metrics = risk_report::calculate_strategy_risk_metrics(&label, &rule_outcomes);
+        let assessment = assess_rule_governance(
+            &AlphaGovernanceState {
+                rule_id: label.clone(),
+                stage,
+                consecutive_failures: 0,
+            },
+            &metrics,
+            thresholds,
+        );
+        output.push_str(&format!(
+            "  {} | stage={:?} n={} win={:.1}% exp={:+.3}R streak={} => {:?}",
+            label,
+            stage,
+            metrics.samples,
+            metrics.win_rate * 100.0,
+            metrics.expectancy_r,
+            metrics.max_losing_streak,
+            assessment.decision
+        ));
+        if !assessment.reasons.is_empty() {
+            output.push_str(&format!(" | {}", assessment.reasons.join("; ")));
+        }
+        output.push('\n');
+    }
+    output
 }

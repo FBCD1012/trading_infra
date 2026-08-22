@@ -6,17 +6,14 @@ pub mod backtest;
 pub mod buffer;
 pub mod config;
 pub mod crowd_entry;
-pub mod daily_report;
 pub mod event_contract;
 pub mod exchange;
 pub mod features;
-pub mod governance;
 pub mod liquidation_map;
 pub mod liquidity;
 pub mod market_structure;
 pub mod observation;
 pub mod open_interest;
-pub mod ops_report;
 pub mod optimization;
 pub mod replay;
 #[cfg(feature = "research-cli")]
