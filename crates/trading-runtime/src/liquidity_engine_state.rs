@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use trading_core::{
     liquidity_engine::PinnedHighSignal,
@@ -37,4 +37,42 @@ pub struct LiquidityEngineState {
     pub pinned_signal: Option<PinnedHighSignal>,
     pub latest_book_ticker: Option<BookTickerEvent>,
     pub open_interest: OpenInterestFeedState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiquidityEngineStatePolicy {
+    pub futures_1m_capacity: usize,
+    pub wall_state_save_interval_secs: u64,
+    pub depth_behavior_window_secs: Vec<u64>,
+}
+
+impl LiquidityEngineState {
+    pub fn new(policy: &LiquidityEngineStatePolicy, wall_state: WallStateStore) -> Self {
+        Self {
+            futures_1m: RollingBuffer::new(policy.futures_1m_capacity),
+            live_candle: None,
+            orderbook: None,
+            needs_orderbook_resync: true,
+            last_resync_attempt: Instant::now(),
+            orderbook_resync_failures: 0,
+            last_agg_trade_rest_attempt: Instant::now() - Duration::from_secs(1),
+            last_book_ticker_rest_attempt: Instant::now() - Duration::from_secs(1),
+            last_wall_state_save_attempt: Instant::now()
+                - Duration::from_secs(policy.wall_state_save_interval_secs),
+            wall_state,
+            trade_buffer: RollingBuffer::new(20_000),
+            realized_volatility: RealizedVolatilityTracker::default(),
+            minute_volume_buckets: MinuteVolumeBuckets::new(24 * 60 + 1),
+            liquidation_buffer: RollingBuffer::new(2_000),
+            depth_history: RollingBuffer::new(600),
+            last_depth_delta_tape_at: None,
+            depth_behavior_windows: DepthBehaviorWindowAccumulator::new(
+                policy.depth_behavior_window_secs.clone(),
+            ),
+            latest_depth_behavior: None,
+            pinned_signal: None,
+            latest_book_ticker: None,
+            open_interest: OpenInterestFeedState::default(),
+        }
+    }
 }

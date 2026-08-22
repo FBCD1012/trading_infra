@@ -26,7 +26,6 @@ use self::{
     snapshot::build_engine_snapshot,
 };
 use crate::{
-    buffer::rolling::RollingBuffer,
     config::Config,
     exchange::{
         binance_rest::BinanceRestClient,
@@ -34,10 +33,7 @@ use crate::{
     },
     liquidity::{
         domain::types::OrderBookStatus,
-        microstructure::{
-            DepthBehaviorSnapshotV1, DepthBehaviorWindowAccumulator, DepthDeltaTapeMetadata,
-        },
-        monitor::MinuteVolumeBuckets,
+        microstructure::{DepthBehaviorSnapshotV1, DepthDeltaTapeMetadata},
         orderbook::OrderBook,
         service::contracts::LiquidityApiSnapshotV1,
         tape_recorder::{DepthTapeRecorder, config_from_config},
@@ -75,15 +71,6 @@ pub async fn snapshot_once_detailed(
 pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<LiquidityWatchHandle> {
     let refresh_ms = interval_ms.clamp(250, 3_000);
     let rest = BinanceRestClient::with_proxy(config.liquidity.binance_proxy_url.as_deref());
-
-    // Do not make the HTTP service wait for Binance REST warmup. DNS or REST
-    // outages are expected to degrade readiness temporarily, not prevent the
-    // service from binding its health/snapshot endpoints. The driver retries
-    // the depth snapshot, while the historical candle seed is merged when it
-    // eventually arrives.
-    let futures_1m = RollingBuffer::new(config.lookback.kline_1m);
-    let orderbook = None;
-    let state_last_resync_attempt = Instant::now();
 
     let (futures_tx, mut futures_rx) = mpsc::channel(256);
     let (depth_tx, mut depth_rx) = mpsc::channel(1024);
@@ -168,36 +155,12 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
         )));
     }
 
-    let mut state = LiquidityEngineState {
-        futures_1m,
-        live_candle: None,
-        orderbook,
-        needs_orderbook_resync: false,
-        last_resync_attempt: state_last_resync_attempt,
-        orderbook_resync_failures: 0,
-        last_agg_trade_rest_attempt: Instant::now() - REST_FALLBACK_MIN_INTERVAL,
-        last_book_ticker_rest_attempt: Instant::now() - REST_FALLBACK_MIN_INTERVAL,
-        last_wall_state_save_attempt: Instant::now()
-            - Duration::from_secs(config.liquidity.wall_state_save_interval_secs),
-        wall_state: WallStateStore::load(&config.liquidity.wall_state_path),
-        trade_buffer: RollingBuffer::new(20_000),
-        realized_volatility: crate::liquidity::volatility::RealizedVolatilityTracker::default(),
-        minute_volume_buckets: MinuteVolumeBuckets::new(24 * 60 + 1),
-        liquidation_buffer: RollingBuffer::new(2_000),
-        depth_history: RollingBuffer::new(600),
-        last_depth_delta_tape_at: None,
-        depth_behavior_windows: DepthBehaviorWindowAccumulator::new(
-            config
-                .microstructure_samples
-                .depth_behavior_window_secs
-                .clone(),
-        ),
-        latest_depth_behavior: None,
-        pinned_signal: None,
-        latest_book_ticker: None,
-        open_interest: crate::open_interest::OpenInterestFeedState::default(),
-    };
-    state.needs_orderbook_resync = state.orderbook.is_none();
+    // Bind the service before remote warmup. The runtime state starts degraded
+    // and becomes ready as deferred candles and depth snapshots arrive.
+    let mut state = LiquidityEngineState::new(
+        &state::policy_from_config(&config),
+        WallStateStore::load(&config.liquidity.wall_state_path),
+    );
 
     let initial_snapshot = build_initial_snapshot(&config, &mut state, refresh_ms);
 

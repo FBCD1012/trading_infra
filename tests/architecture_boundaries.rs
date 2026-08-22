@@ -2317,16 +2317,19 @@ fn liquidity_engine_mutable_state_is_owned_by_runtime() {
 
     let runtime = fs::read_to_string(owner).expect("runtime liquidity engine state owner");
     assert!(runtime.contains("pub struct LiquidityEngineState"));
+    assert!(runtime.contains("pub struct LiquidityEngineStatePolicy"));
+    assert!(runtime.contains("pub fn new("));
     assert!(runtime.contains("pub open_interest: OpenInterestFeedState"));
     assert!(!runtime.contains("crate::config"));
     assert!(!runtime.contains("trading_system"));
 
     let facade = fs::read_to_string(root.join("src/liquidity/engine/state.rs"))
         .expect("root liquidity engine state facade");
-    assert_eq!(
-        facade.trim(),
-        "pub use trading_runtime::liquidity_engine_state::*;"
-    );
+    assert!(facade.contains("pub use trading_runtime::liquidity_engine_state::*;"));
+    assert!(facade.contains("pub fn policy_from_config"));
+    assert!(facade.contains("kline_1m"));
+    assert!(facade.contains("wall_state_save_interval_secs"));
+    assert!(facade.contains("depth_behavior_window_secs"));
 }
 
 #[test]
