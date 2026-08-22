@@ -122,8 +122,8 @@ impl PolyTwoLegSampleCollector {
             fusion_model_path: PathBuf::from(&settings.fusion_model_path),
             fair_model_path: PathBuf::from(&config.ten_minute_candidate_mining.fair_model_path),
             expected_binance_protocol_hash:
-                crate::research::ten_minute_candidates::state::candidate_protocol_hash(
-                    &config.ten_minute_candidate_mining,
+                trading_core::candidate_protocol::candidate_protocol_hash(
+                    &config.ten_minute_candidate_mining.feature_version,
                     &config.ten_minute_pricing.candidate_input_protocol(),
                 ),
             slo_dir: PathBuf::from(&config.slo.artifacts_dir),

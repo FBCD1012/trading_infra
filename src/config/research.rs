@@ -243,8 +243,8 @@ impl Default for TenMinutePricingResearchConfig {
 impl TenMinutePricingResearchConfig {
     pub fn candidate_input_protocol(
         &self,
-    ) -> trading_research::ten_minute_candidates::state::CandidateInputProtocol {
-        trading_research::ten_minute_candidates::state::CandidateInputProtocol::new(
+    ) -> trading_core::candidate_protocol::CandidateInputProtocol {
+        trading_core::candidate_protocol::CandidateInputProtocol::new(
             self.sample_minutes.clone(),
             self.max_markout_lag_ms,
             self.sample_capture_max_delay_ms,

@@ -457,7 +457,7 @@ fn load_alpha_fair_history(path: &Path) -> anyhow::Result<Vec<SettledProbability
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let records = crate::research::alpha_context::load_alpha_context_markouts_csv(path)?;
+    let records = trading_infra::alpha_context_markout::load_alpha_context_markouts_csv(path)?;
     Ok(records
         .into_iter()
         .filter(|record| record.horizon_sec == SETTLEMENT_HORIZON_SECS)

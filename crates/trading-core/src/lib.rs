@@ -1,4 +1,5 @@
 pub mod bootstrap;
+pub mod candidate_protocol;
 pub mod cross_market_fusion;
 pub mod crowd_entry_joint_path;
 pub mod crowd_entry_joint_path_model;

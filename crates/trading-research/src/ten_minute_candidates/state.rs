@@ -8,10 +8,8 @@ use serde::{Deserialize, Serialize};
 use trading_core::bootstrap::{
     iid_mean_ci_lcg_floor_count, iid_mean_difference_ci_lcg_floor_count,
 };
-use trading_core::{
-    event_contract::{SETTLEMENT_PRICE_PROTOCOL, STANDARD_LOSS_R, STANDARD_WIN_R},
-    ten_minute_fair_value::FrozenTenMinuteFairModel,
-};
+pub use trading_core::candidate_protocol::CandidateInputProtocol;
+use trading_core::{candidate_protocol, ten_minute_fair_value::FrozenTenMinuteFairModel};
 
 use crate::{
     ten_minute_candidates::{
@@ -24,10 +22,7 @@ use crate::{
             TenMinuteCandidateThresholdConfig,
         },
         drift::{DriftAssessment, DriftStatus, build_drift_window_summary, update_drift_status},
-        features::{
-            BASE_SCHEMA_VERSION, CONTEXT_SCHEMA_VERSION, CROSS_MARKET_SCHEMA_VERSION,
-            ORDER_BOOK_SCHEMA_VERSION, stable_hash,
-        },
+        features::stable_hash,
         features::{
             CandidateFeature, CandidateObservation, FeatureValue, FrozenFeatureBins,
             calibrate_observation_bins,
@@ -46,7 +41,6 @@ use crate::{
 
 pub const CANDIDATE_STATE_SCHEMA_VERSION: &str = "ten-minute-candidate-state.v6";
 const CANDIDATE_ALGORITHM_VERSION: &str = "ten-minute-candidate-miner.v7";
-const CANDIDATE_DATA_PROTOCOL_VERSION: &str = "ten-minute-data-protocol.v1";
 const SETTLEMENT_DELAY_MS: i64 = 600_000;
 const BOOTSTRAP_ITERATIONS: usize = 1_000;
 
@@ -331,29 +325,6 @@ pub struct CandidateWindowUpdate {
     pub window_end_ms: i64,
     pub finalized_at_ms: i64,
     pub observations: Vec<CandidateObservation>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CandidateInputProtocol {
-    pub sample_minutes: Vec<u32>,
-    pub max_markout_lag_ms: i64,
-    pub sample_capture_max_delay_ms: i64,
-    pub settlement_price_protocol: String,
-}
-
-impl CandidateInputProtocol {
-    pub fn new(
-        sample_minutes: Vec<u32>,
-        max_markout_lag_ms: i64,
-        sample_capture_max_delay_ms: i64,
-    ) -> Self {
-        Self {
-            sample_minutes,
-            max_markout_lag_ms,
-            sample_capture_max_delay_ms,
-            settlement_price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_string(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -858,21 +829,7 @@ pub fn candidate_protocol_hash(
     config: &TenMinuteCandidateMiningConfig,
     input_protocol: &CandidateInputProtocol,
 ) -> String {
-    let value = serde_json::json!({
-        "data_protocol_version": CANDIDATE_DATA_PROTOCOL_VERSION,
-        "context_schema": CONTEXT_SCHEMA_VERSION,
-        "base_schema": BASE_SCHEMA_VERSION,
-        "order_book_schema": ORDER_BOOK_SCHEMA_VERSION,
-        "cross_market_schema": CROSS_MARKET_SCHEMA_VERSION,
-        "feature_version": config.feature_version,
-        "payout_win_r": STANDARD_WIN_R,
-        "payout_loss_r": STANDARD_LOSS_R,
-        "sample_minutes": input_protocol.sample_minutes,
-        "max_markout_lag_ms": input_protocol.max_markout_lag_ms,
-        "sample_capture_max_delay_ms": input_protocol.sample_capture_max_delay_ms,
-        "settlement_price_protocol": input_protocol.settlement_price_protocol,
-    });
-    stable_hash(&value.to_string())
+    candidate_protocol::candidate_protocol_hash(&config.feature_version, input_protocol)
 }
 
 pub fn candidate_governance_policy_hash(config: &TenMinuteCandidateMiningConfig) -> String {

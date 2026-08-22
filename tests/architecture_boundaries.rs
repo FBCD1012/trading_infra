@@ -2103,3 +2103,32 @@ fn liquidity_http_lifecycle_is_owned_by_runtime_without_root_dependency() {
     assert!(!compatibility.contains("axum::serve"));
     assert!(!compatibility.contains("crate::shutdown"));
 }
+
+#[test]
+fn runtime_app_does_not_depend_on_research_implementations() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut violations = Vec::new();
+    rust_sources(&root.join("src/app"), &mut violations);
+    let violations = violations
+        .into_iter()
+        .filter_map(|path| {
+            let source = fs::read_to_string(&path).ok()?;
+            source.contains("crate::research::").then(|| {
+                path.strip_prefix(root)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string()
+            })
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        violations.is_empty(),
+        "runtime App must not call research implementations: {violations:?}"
+    );
+
+    let config = fs::read_to_string(root.join("src/config/research.rs"))
+        .expect("root research config compatibility surface");
+    assert!(
+        !config.contains("trading_research::ten_minute_candidates::state::CandidateInputProtocol")
+    );
+}
