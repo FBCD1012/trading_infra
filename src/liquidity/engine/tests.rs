@@ -62,11 +62,7 @@ async fn liquidity_task_set_notifies_drain_task_and_joins_every_owner() {
         drained_by_task.store(true, Ordering::SeqCst);
     });
     let abort_task = tokio::spawn(std::future::pending::<()>());
-    let tasks = super::LiquidityTaskSet {
-        shutdown_tx,
-        abort_tasks: vec![abort_task],
-        drain_tasks: vec![drain_task],
-    };
+    let tasks = super::LiquidityTaskSet::new(shutdown_tx, vec![abort_task], vec![drain_task]);
 
     tasks.shutdown().await.unwrap();
 
@@ -86,11 +82,8 @@ async fn liquidity_task_set_joins_remaining_drains_after_one_task_fails() {
         tokio::time::sleep(StdDuration::from_millis(50)).await;
         second_drained_by_task.store(true, Ordering::SeqCst);
     });
-    let tasks = super::LiquidityTaskSet {
-        shutdown_tx,
-        abort_tasks: Vec::new(),
-        drain_tasks: vec![failed_task, remaining_task],
-    };
+    let tasks =
+        super::LiquidityTaskSet::new(shutdown_tx, Vec::new(), vec![failed_task, remaining_task]);
 
     assert!(tasks.shutdown().await.is_err());
     assert!(

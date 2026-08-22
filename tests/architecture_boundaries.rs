@@ -2412,6 +2412,29 @@ fn liquidity_bootstrap_snapshot_assembly_is_owned_by_runtime() {
 }
 
 #[test]
+fn liquidity_watch_lifecycle_is_owned_by_runtime() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-runtime/src/liquidity_watch.rs");
+    assert!(
+        owner.is_file(),
+        "runtime must own liquidity watch lifecycle"
+    );
+
+    let runtime = fs::read_to_string(owner).expect("runtime liquidity watch owner");
+    assert!(runtime.contains("pub struct LiquidityWatchHandle"));
+    assert!(runtime.contains("pub struct LiquidityTaskSet"));
+    assert!(runtime.contains("pub struct LiquidityRuntime"));
+    assert!(runtime.contains("pub async fn shutdown"));
+    assert!(!runtime.contains("trading_system"));
+
+    let engine = fs::read_to_string(root.join("src/liquidity/engine/mod.rs"))
+        .expect("root liquidity engine");
+    assert!(engine.contains("pub use trading_runtime::liquidity_watch::*;"));
+    assert!(!engine.contains("struct LiquidityTaskSet"));
+    assert!(!engine.contains("struct LiquidityRuntime"));
+}
+
+#[test]
 fn depth_compact_archive_is_physically_owned_by_infra() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-infra/src/depth_compact_archive.rs");

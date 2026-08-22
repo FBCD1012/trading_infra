@@ -4,15 +4,11 @@ mod ingest;
 mod snapshot;
 mod state;
 
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use tokio::{
-    sync::{Mutex, broadcast, mpsc, watch},
-    task::JoinHandle,
+    sync::{broadcast, mpsc, watch},
     time,
 };
 use tracing::{debug, warn};
@@ -69,6 +65,7 @@ const REST_FALLBACK_MIN_INTERVAL: Duration = Duration::from_secs(1);
 const REST_FALLBACK_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
 pub use trading_core::liquidity_engine::{LiquidityEngineSnapshot, PinnedHighSignal};
 const FUTURES_SEED_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
+pub use trading_runtime::liquidity_watch::*;
 
 type AggTradeRestFallbackResult = Result<AggTradeEvent, String>;
 type BookTickerRestFallbackResult = Result<BookTickerEvent, String>;
@@ -82,120 +79,6 @@ pub(crate) fn futures_seed_retry_delay(attempt: u32) -> Duration {
         _ => FUTURES_SEED_RETRY_MAX_DELAY.as_secs(),
     };
     Duration::from_secs(delay_secs).min(FUTURES_SEED_RETRY_MAX_DELAY)
-}
-
-pub struct LiquidityWatchHandle {
-    snapshot_rx: watch::Receiver<LiquidityEngineSnapshot>,
-    event_rx: broadcast::Receiver<LiquidityApiEventV1>,
-    event_tx: broadcast::Sender<LiquidityApiEventV1>,
-    runtime: Arc<Mutex<Option<LiquidityRuntime>>>,
-}
-
-struct LiquidityTaskSet {
-    shutdown_tx: watch::Sender<bool>,
-    abort_tasks: Vec<JoinHandle<()>>,
-    drain_tasks: Vec<JoinHandle<()>>,
-}
-
-struct LiquidityRuntime {
-    tasks: LiquidityTaskSet,
-    maintenance: crate::storage::StorageMaintenance,
-    maintenance_task: JoinHandle<()>,
-}
-
-impl LiquidityTaskSet {
-    async fn shutdown(self) -> anyhow::Result<()> {
-        let _ = self.shutdown_tx.send(true);
-        let mut first_error = None;
-        for task in &self.abort_tasks {
-            task.abort();
-        }
-        for task in self.drain_tasks {
-            if let Err(error) = task.await {
-                first_error.get_or_insert_with(|| anyhow::Error::from(error));
-            }
-        }
-        for task in self.abort_tasks {
-            match task.await {
-                Ok(()) => {}
-                Err(error) if error.is_cancelled() => {}
-                Err(error) => {
-                    first_error.get_or_insert_with(|| anyhow::Error::from(error));
-                }
-            }
-        }
-        if let Some(error) = first_error {
-            return Err(error);
-        }
-        Ok(())
-    }
-}
-
-impl LiquidityRuntime {
-    async fn shutdown(self) -> anyhow::Result<()> {
-        let mut first_error = self.tasks.shutdown().await.err();
-        if let Err(error) = self.maintenance.shutdown().await {
-            first_error.get_or_insert(error);
-        }
-        if let Err(error) = self.maintenance_task.await {
-            first_error.get_or_insert_with(|| anyhow::Error::from(error));
-        }
-        if let Some(error) = first_error {
-            return Err(error);
-        }
-        Ok(())
-    }
-}
-
-impl Clone for LiquidityWatchHandle {
-    fn clone(&self) -> Self {
-        Self {
-            snapshot_rx: self.snapshot_rx.clone(),
-            event_rx: self.event_tx.subscribe(),
-            event_tx: self.event_tx.clone(),
-            runtime: Arc::clone(&self.runtime),
-        }
-    }
-}
-
-impl LiquidityWatchHandle {
-    pub fn snapshot_receiver(&self) -> watch::Receiver<LiquidityEngineSnapshot> {
-        self.snapshot_rx.clone()
-    }
-
-    pub fn event_receiver(&self) -> broadcast::Receiver<LiquidityApiEventV1> {
-        self.event_tx.subscribe()
-    }
-
-    pub async fn shutdown(&self) -> anyhow::Result<()> {
-        let runtime = self.runtime.lock().await.take();
-        if let Some(runtime) = runtime {
-            runtime.shutdown().await?;
-        }
-        Ok(())
-    }
-
-    pub fn into_receivers(
-        self,
-    ) -> (
-        watch::Receiver<LiquidityEngineSnapshot>,
-        broadcast::Receiver<LiquidityApiEventV1>,
-    ) {
-        (self.snapshot_rx, self.event_rx)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_parts_for_tests(
-        snapshot_rx: watch::Receiver<LiquidityEngineSnapshot>,
-        event_tx: broadcast::Sender<LiquidityApiEventV1>,
-    ) -> Self {
-        Self {
-            snapshot_rx,
-            event_rx: event_tx.subscribe(),
-            event_tx,
-            runtime: Arc::new(Mutex::new(None)),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -349,7 +232,6 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
 
     let (snapshot_tx, snapshot_rx) = watch::channel(initial_snapshot.clone());
     let (event_tx, _) = broadcast::channel(256);
-    let event_rx = event_tx.subscribe();
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
     for event in build_api_events(None, &initial_snapshot) {
@@ -794,20 +676,15 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
         }
     });
 
-    Ok(LiquidityWatchHandle {
+    Ok(LiquidityWatchHandle::new(
         snapshot_rx,
-        event_rx,
         event_tx,
-        runtime: Arc::new(Mutex::new(Some(LiquidityRuntime {
-            tasks: LiquidityTaskSet {
-                shutdown_tx,
-                abort_tasks: tasks,
-                drain_tasks: vec![driver_task],
-            },
-            maintenance: storage_maintenance,
-            maintenance_task: storage_maintenance_task,
-        }))),
-    })
+        LiquidityRuntime::new(
+            LiquidityTaskSet::new(shutdown_tx, tasks, vec![driver_task]),
+            storage_maintenance,
+            storage_maintenance_task,
+        ),
+    ))
 }
 
 fn build_depth_delta_tape_rows(
