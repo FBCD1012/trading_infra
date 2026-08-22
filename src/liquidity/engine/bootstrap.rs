@@ -8,7 +8,7 @@ use crate::{
     liquidity::{orderbook::OrderBook, wall_state::WallStateStore},
 };
 
-use super::{LiquidityEngineSnapshot, state::LiquidityEngineState};
+use super::LiquidityEngineSnapshot;
 
 pub async fn snapshot_once_detailed(
     config: Config,
@@ -47,16 +47,4 @@ pub async fn snapshot_once_detailed(
         orderbook,
         wall_state,
     ))
-}
-
-pub fn build_initial_snapshot(
-    config: &Config,
-    state: &mut LiquidityEngineState,
-    refresh_ms: u64,
-) -> LiquidityEngineSnapshot {
-    build_initial_snapshot_with_policy(
-        &super::snapshot::policy_from_config(config),
-        state,
-        refresh_ms,
-    )
 }

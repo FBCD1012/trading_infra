@@ -1,7 +1,5 @@
 pub use trading_runtime::liquidity_engine_snapshot::*;
 
-use trading_core::liquidity_engine::LiquidityEngineSnapshot;
-
 use crate::{
     config::Config,
     liquidity::{
@@ -10,8 +8,6 @@ use crate::{
         wall_state::policy_from_config as wall_policy_from_config,
     },
 };
-
-use super::state::LiquidityEngineState;
 
 pub fn policy_from_config(config: &Config) -> LiquiditySnapshotPolicy {
     LiquiditySnapshotPolicy {
@@ -25,12 +21,4 @@ pub fn policy_from_config(config: &Config) -> LiquiditySnapshotPolicy {
         max_orderbook_age_ms: config.liquidity.max_orderbook_age_ms,
         open_interest_stale_after_secs: config.oi.stale_after_secs,
     }
-}
-
-pub fn build_engine_snapshot(
-    config: &Config,
-    refresh_ms: u64,
-    state: &mut LiquidityEngineState,
-) -> LiquidityEngineSnapshot {
-    build_engine_snapshot_with_policy(&policy_from_config(config), refresh_ms, state)
 }

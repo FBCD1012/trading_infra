@@ -2162,9 +2162,11 @@ fn liquidity_high_signal_detection_is_owned_by_runtime_without_config_coupling()
     assert!(!runtime.contains("trading_system"));
     assert!(!root.join("src/liquidity/engine/signals.rs").exists());
 
+    let driver = fs::read_to_string(root.join("crates/trading-runtime/src/liquidity_driver.rs"))
+        .expect("runtime liquidity driver");
+    assert!(driver.contains("liquidity_engine_snapshot"));
     let engine = fs::read_to_string(root.join("src/liquidity/engine/mod.rs"))
-        .expect("root liquidity engine");
-    assert!(engine.contains("trading_runtime::liquidity_signals"));
+        .expect("root liquidity engine adapter");
     assert!(!engine.contains("mod signals;"));
 }
 
@@ -2488,10 +2490,37 @@ fn liquidity_depth_delta_classification_is_owned_by_runtime() {
     assert!(!runtime.contains("crate::config"));
     assert!(!runtime.contains("trading_system"));
 
+    let driver = fs::read_to_string(root.join("crates/trading-runtime/src/liquidity_driver.rs"))
+        .expect("runtime liquidity driver");
+    assert!(driver.contains("liquidity_depth_delta::build_depth_delta_tape_rows"));
+    assert!(!driver.contains("fn executed_depth_levels"));
+}
+
+#[test]
+fn liquidity_main_event_driver_is_owned_by_runtime_with_dynamic_policy_adapter() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-runtime/src/liquidity_driver.rs");
+    assert!(
+        owner.is_file(),
+        "runtime must own the liquidity event driver"
+    );
+
+    let runtime = fs::read_to_string(owner).expect("runtime liquidity event driver owner");
+    assert!(runtime.contains("pub struct LiquidityWatchPolicy"));
+    assert!(runtime.contains("pub async fn watch"));
+    assert!(runtime.contains("tokio::select!"));
+    assert!(!runtime.contains("crate::config"));
+    assert!(!runtime.contains("trading_system"));
+
     let engine = fs::read_to_string(root.join("src/liquidity/engine/mod.rs"))
-        .expect("root liquidity engine");
-    assert!(engine.contains("trading_runtime::liquidity_depth_delta::build_depth_delta_tape_rows"));
-    assert!(!engine.contains("fn executed_depth_levels"));
+        .expect("root liquidity engine adapter");
+    assert!(engine.contains("trading_runtime::liquidity_driver"));
+    assert!(engine.contains("fn watch_policy_from_config"));
+    assert!(!engine.contains("tokio::select!"));
+    assert!(
+        engine.lines().count() <= 180,
+        "root engine must be a thin adapter"
+    );
 }
 
 #[test]

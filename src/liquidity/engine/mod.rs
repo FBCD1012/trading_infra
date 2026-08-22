@@ -1,60 +1,22 @@
 mod bootstrap;
 mod driver_policy;
-mod events;
-mod ingest;
 mod snapshot;
 mod state;
 
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
 
-use chrono::Utc;
-use tokio::{
-    sync::{broadcast, mpsc, watch},
-    time,
-};
-use tracing::{debug, warn};
-
-use self::{
-    bootstrap::{build_initial_snapshot, snapshot_once_detailed as snapshot_once_detailed_impl},
-    driver_policy::*,
-    events::build_api_events,
-    ingest::{
-        agg_trade_sample_from_event, apply_futures_message, liquidation_sample_from_event,
-        merge_closed_candle_seed, run_agg_trade_stream, run_book_ticker_stream, run_depth_stream,
-        run_futures_stream, run_liquidation_order_stream,
-    },
-    snapshot::build_engine_snapshot,
-};
 use crate::{
     config::Config,
-    exchange::{
-        binance_rest::BinanceRestClient,
-        binance_ws::{AggTradeEvent, BookTickerEvent},
-    },
-    liquidity::{
-        domain::types::OrderBookStatus,
-        microstructure::{DepthBehaviorSnapshotV1, DepthDeltaTapeMetadata},
-        orderbook::OrderBook,
-        service::contracts::LiquidityApiSnapshotV1,
-        tape_recorder::{DepthTapeRecorder, config_from_config},
-        wall_state::WallStateStore,
-    },
-    open_interest::{
-        OiRefreshOutcome, oi_refresh_retry_delays, oi_refresh_timeout, spawn_open_interest_refresh,
-    },
+    liquidity::{service::contracts::LiquidityApiSnapshotV1, tape_recorder::config_from_config},
+    open_interest::{oi_refresh_retry_delays, oi_refresh_timeout},
 };
-use state::LiquidityEngineState;
-use trading_runtime::liquidity_depth_delta::build_depth_delta_tape_rows;
-#[cfg(test)]
-use trading_runtime::liquidity_signals::update_pinned_signal;
+use trading_infra::storage_maintenance::StorageRetention;
 
-const DEPTH_LIMIT: usize = 1000;
-const REST_FALLBACK_MIN_INTERVAL: Duration = Duration::from_secs(1);
+use bootstrap::snapshot_once_detailed as snapshot_once_detailed_impl;
 pub use trading_core::liquidity_engine::{LiquidityEngineSnapshot, PinnedHighSignal};
 pub use trading_runtime::liquidity_watch::*;
 
-type AggTradeRestFallbackResult = Result<AggTradeEvent, String>;
-type BookTickerRestFallbackResult = Result<BookTickerEvent, String>;
+const DEPTH_LIMIT: usize = 1000;
 
 pub async fn snapshot_once(config: Config) -> anyhow::Result<LiquidityApiSnapshotV1> {
     let snapshot = snapshot_once_detailed(config, 0).await?;
@@ -68,558 +30,44 @@ pub async fn snapshot_once_detailed(
     snapshot_once_detailed_impl(config, refresh_ms, DEPTH_LIMIT).await
 }
 
-pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<LiquidityWatchHandle> {
-    let refresh_ms = interval_ms.clamp(250, 3_000);
-    let rest = BinanceRestClient::with_proxy(config.liquidity.binance_proxy_url.as_deref());
-
-    let (futures_tx, mut futures_rx) = mpsc::channel(256);
-    let (depth_tx, mut depth_rx) = mpsc::channel(1024);
-    let (trade_tx, mut trade_rx) = mpsc::channel(4096);
-    let (liquidation_tx, mut liquidation_rx) = mpsc::channel(1024);
-    let (book_ticker_tx, mut book_ticker_rx) = mpsc::channel(4096);
-    let (agg_trade_rest_tx, mut agg_trade_rest_rx) = mpsc::channel::<AggTradeRestFallbackResult>(8);
-    let (book_ticker_rest_tx, mut book_ticker_rest_rx) =
-        mpsc::channel::<BookTickerRestFallbackResult>(8);
-    let (oi_refresh_tx, mut oi_refresh_rx) = mpsc::channel::<OiRefreshOutcome>(1);
-
-    let driver_policy = driver_policy::policy_from_config(&config);
-    let urls = build_liquidity_stream_urls(&driver_policy);
-    let binance_proxy_url = config.liquidity.binance_proxy_url.clone();
-
-    let (futures_seed_tx, mut futures_seed_rx) = mpsc::channel(1);
-    let seed_rest = rest.clone();
-    let seed_pair = config.futures_pair.clone();
-    let seed_contract_type = config.futures_contract_type.clone();
-    let seed_limit = config.lookback.kline_1m;
-    let bootstrap_task = tokio::spawn(async move {
-        let mut attempt = 0u32;
-        loop {
-            match seed_rest
-                .fetch_continuous_klines(&seed_pair, &seed_contract_type, "1m", seed_limit)
-                .await
-            {
-                Ok(seed) if !seed.is_empty() => {
-                    if futures_seed_tx.send(seed).await.is_err() {
-                        break;
-                    }
-                    break;
-                }
-                Ok(_) => warn!(
-                    "deferred futures 1m seed returned no candles; retrying in {}s",
-                    futures_seed_retry_delay(attempt).as_secs()
-                ),
-                Err(err) => warn!(
-                    "deferred futures 1m seed unavailable; retrying in {}s: {err:#}",
-                    futures_seed_retry_delay(attempt).as_secs()
-                ),
-            }
-            time::sleep(futures_seed_retry_delay(attempt)).await;
-            attempt = attempt.saturating_add(1);
-        }
-    });
-
-    let mut tasks = vec![
-        bootstrap_task,
-        tokio::spawn(run_futures_stream(
-            urls.futures,
-            futures_tx,
-            binance_proxy_url.clone(),
-        )),
-        tokio::spawn(run_depth_stream(
-            urls.depth,
-            depth_tx,
-            depth_websocket_idle_timeout(&driver_policy),
-            binance_proxy_url.clone(),
-        )),
-        tokio::spawn(run_agg_trade_stream(
-            urls.trade,
-            trade_tx,
-            agg_trade_websocket_idle_timeout(&driver_policy),
-            binance_proxy_url.clone(),
-        )),
-        tokio::spawn(run_liquidation_order_stream(
-            urls.liquidation,
-            liquidation_tx,
-            liquidation_websocket_idle_timeout(&driver_policy),
-            binance_proxy_url.clone(),
-        )),
-    ];
-    let (storage_maintenance, storage_maintenance_task) =
-        crate::storage::StorageMaintenance::start(64);
-    if config.liquidity.enable_book_ticker {
-        tasks.push(tokio::spawn(run_book_ticker_stream(
-            urls.book_ticker,
-            book_ticker_tx,
-            book_ticker_websocket_idle_timeout(&driver_policy),
-            binance_proxy_url.clone(),
-        )));
+fn watch_policy_from_config(
+    config: &Config,
+) -> trading_runtime::liquidity_driver::LiquidityWatchPolicy {
+    trading_runtime::liquidity_driver::LiquidityWatchPolicy {
+        driver: driver_policy::policy_from_config(config),
+        snapshot: snapshot::policy_from_config(config),
+        state: state::policy_from_config(config),
+        binance_proxy_url: config.liquidity.binance_proxy_url.clone(),
+        enable_book_ticker: config.liquidity.enable_book_ticker,
+        event_driven_signals: config.liquidity.event_driven_signals,
+        wall_state_path: config.liquidity.wall_state_path.clone(),
+        kline_1m_lookback: config.lookback.kline_1m,
+        tape_recorder: config_from_config(config),
+        depth_delta_tape_path: PathBuf::from(&config.alert.depth_delta_tape_csv_path),
+        depth_behavior_windows_path: PathBuf::from(&config.alert.depth_behavior_windows_csv_path),
+        storage_retention: StorageRetention {
+            max_file_bytes: config.storage.max_file_bytes,
+            max_archives: config.storage.max_archives,
+        },
+        research_budget_bytes: config.storage.research_budget_bytes,
+        slo_artifacts_dir: PathBuf::from(&config.slo.artifacts_dir),
+        oi_refresh_interval_secs: config.oi.refresh_interval_secs,
+        oi_refresh_timeout: oi_refresh_timeout(config),
+        oi_refresh_retry_delays: oi_refresh_retry_delays(config),
     }
-
-    // Bind the service before remote warmup. The runtime state starts degraded
-    // and becomes ready as deferred candles and depth snapshots arrive.
-    let mut state = LiquidityEngineState::new(
-        &state::policy_from_config(&config),
-        WallStateStore::load(&config.liquidity.wall_state_path),
-    );
-
-    let initial_snapshot = build_initial_snapshot(&config, &mut state, refresh_ms);
-
-    let (snapshot_tx, snapshot_rx) = watch::channel(initial_snapshot.clone());
-    let (event_tx, _) = broadcast::channel(256);
-    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-
-    for event in build_api_events(None, &initial_snapshot) {
-        let _ = event_tx.send(event);
-    }
-
-    let driver_config = config.clone();
-    let event_tx_driver = event_tx.clone();
-    let storage_maintenance_driver = storage_maintenance.clone();
-    let depth_tape_recorder = DepthTapeRecorder::start(config_from_config(&config));
-    let driver_task = tokio::spawn(async move {
-        let mut refresh_tick = time::interval(Duration::from_millis(refresh_ms));
-        refresh_tick.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
-        let mut previous_snapshot = initial_snapshot;
-        let mut agg_trade_rest_in_flight = false;
-        let mut book_ticker_rest_in_flight = false;
-        let mut agg_trade_rest_failures: u32 = 0;
-        let mut book_ticker_rest_failures: u32 = 0;
-        let mut agg_trade_rest_retry_delay = REST_FALLBACK_MIN_INTERVAL;
-        let mut book_ticker_rest_retry_delay = REST_FALLBACK_MIN_INTERVAL;
-        let mut oi_refresh_tick = time::interval(Duration::from_secs(
-            driver_config.oi.refresh_interval_secs.max(1),
-        ));
-        oi_refresh_tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-        let mut oi_refresh_in_flight = false;
-
-        loop {
-            tokio::select! {
-                changed = shutdown_rx.changed() => {
-                    if changed.is_err() || *shutdown_rx.borrow() {
-                        break;
-                    }
-                }
-                _ = oi_refresh_tick.tick() => {
-                    if !oi_refresh_in_flight {
-                        oi_refresh_in_flight = true;
-                        spawn_open_interest_refresh(
-                            rest.clone(),
-                            driver_config.futures_pair.clone(),
-                            oi_refresh_timeout(&driver_config),
-                            oi_refresh_retry_delays(&driver_config),
-                            oi_refresh_tx.clone(),
-                        );
-                    }
-                }
-                Some(outcome) = oi_refresh_rx.recv() => {
-                    oi_refresh_in_flight = false;
-                    let attempts = outcome.attempts;
-                    let error = outcome.error.clone();
-                    let recovered = outcome.point.is_some() && attempts > 1;
-                    state.open_interest.apply(outcome);
-                    if recovered {
-                        debug!(attempts, "shared open interest refresh recovered");
-                    } else if let Some(error) = error {
-                        warn!(attempts, "shared open interest refresh failed; retaining last good point: {error}");
-                    }
-                    let next_snapshot = build_engine_snapshot(
-                        &driver_config,
-                        refresh_ms,
-                        &mut state,
-                    );
-                    emit_engine_snapshot(
-                        &snapshot_tx,
-                        &event_tx_driver,
-                        &mut previous_snapshot,
-                        next_snapshot,
-                    );
-                }
-                Some(seed) = futures_seed_rx.recv() => {
-                    merge_closed_candle_seed(&mut state.futures_1m, seed);
-                    let next_snapshot = build_engine_snapshot(
-                        &driver_config,
-                        refresh_ms,
-                        &mut state,
-                    );
-                    emit_engine_snapshot(
-                        &snapshot_tx,
-                        &event_tx_driver,
-                        &mut previous_snapshot,
-                        next_snapshot,
-                    );
-                }
-                Some(message) = futures_rx.recv() => {
-                    match apply_futures_message(&mut state.futures_1m, &mut state.live_candle, message) {
-                        Ok(_) => {}
-                        Err(err) => warn!("failed to decode liquidity futures candle: {err:#}"),
-                    }
-                }
-                Some(update) = depth_rx.recv() => {
-                    match state.orderbook.as_mut() {
-                        Some(book) => {
-                            let old_bids = book.bids();
-                            let old_asks = book.asks();
-                            let update_received_at = update.local_received_at;
-                            let tape_metadata = DepthDeltaTapeMetadata {
-                                schema_version: "depth.v3".to_string(),
-                                observation_id: format!(
-                                    "depth:{}:{}",
-                                    driver_config.futures_pair, update.final_update_id
-                                ),
-                                symbol: driver_config.futures_pair.clone(),
-                                exchange_event_time_ms: Some(update.event_time),
-                                transaction_time_ms: update.transaction_time,
-                                received_time_ms: update_received_at.timestamp_millis(),
-                                first_update_id: update.first_update_id,
-                                final_update_id: update.final_update_id,
-                                previous_final_update_id: update.previous_final_update_id,
-                            };
-                            let since = state
-                                .last_depth_delta_tape_at
-                                .unwrap_or(update_received_at - chrono::Duration::seconds(1));
-                            if !book.apply_update(update) {
-                                state.needs_orderbook_resync = true;
-                            } else {
-                                let rows = build_depth_delta_tape_rows(
-                                    update_received_at.timestamp_millis(),
-                                    &tape_metadata,
-                                    &old_bids,
-                                    &old_asks,
-                                    &book.bids(),
-                                    &book.asks(),
-                                    &state.trade_buffer,
-                                    since,
-                                    update_received_at,
-                                );
-                                if !rows.is_empty() {
-                                    let depth_path = std::path::PathBuf::from(
-                                        &driver_config.alert.depth_delta_tape_csv_path,
-                                    );
-                                    let behavior_rows = state
-                                        .depth_behavior_windows
-                                        .observe(update_received_at.timestamp_millis(), &rows);
-                                    if let Some(latest) = behavior_rows.iter().max_by_key(|row| {
-                                        (
-                                            row.window_start_ms.saturating_add(
-                                                i64::try_from(row.window_secs)
-                                                    .unwrap_or(i64::MAX)
-                                                    .saturating_mul(1_000),
-                                            ),
-                                            u64::MAX - row.window_secs,
-                                        )
-                                    }) {
-                                        state.latest_depth_behavior =
-                                            Some(DepthBehaviorSnapshotV1::from_window(latest));
-                                    }
-                                    let behavior_path = std::path::PathBuf::from(
-                                        &driver_config.alert.depth_behavior_windows_csv_path,
-                                    );
-                                    depth_tape_recorder.try_record(rows, behavior_rows);
-                                    storage_maintenance_driver.enqueue(
-                                        depth_path,
-                                        crate::storage::StorageRetention {
-                                            max_file_bytes: driver_config.storage.max_file_bytes,
-                                            max_archives: driver_config.storage.max_archives,
-                                        },
-                                        std::path::PathBuf::from("logs"),
-                                        driver_config.storage.research_budget_bytes.saturating_mul(3) / 4,
-                                        vec![
-                                            std::path::PathBuf::from(
-                                                &driver_config.alert.depth_delta_tape_csv_path,
-                                            ),
-                                            std::path::PathBuf::from(
-                                                &driver_config.alert.depth_behavior_windows_csv_path,
-                                            ),
-                                        ],
-                                        std::path::PathBuf::from(&driver_config.slo.artifacts_dir),
-                                    );
-                                    storage_maintenance_driver.enqueue(
-                                        behavior_path,
-                                        crate::storage::StorageRetention {
-                                            max_file_bytes: driver_config.storage.max_file_bytes,
-                                            max_archives: driver_config.storage.max_archives,
-                                        },
-                                        std::path::PathBuf::from("logs"),
-                                        driver_config.storage.research_budget_bytes.saturating_mul(3) / 4,
-                                        vec![
-                                            std::path::PathBuf::from(
-                                                &driver_config.alert.depth_delta_tape_csv_path,
-                                            ),
-                                            std::path::PathBuf::from(
-                                                &driver_config.alert.depth_behavior_windows_csv_path,
-                                            ),
-                                        ],
-                                        std::path::PathBuf::from(&driver_config.slo.artifacts_dir),
-                                    );
-                                }
-                                state.last_depth_delta_tape_at = Some(update_received_at);
-                            }
-                        }
-                        None => state.needs_orderbook_resync = true,
-                    }
-                    if driver_config.liquidity.event_driven_signals {
-                        let next_snapshot = build_engine_snapshot(
-                            &driver_config,
-                            refresh_ms,
-                            &mut state,
-                        );
-                        emit_engine_snapshot(
-                            &snapshot_tx,
-                            &event_tx_driver,
-                            &mut previous_snapshot,
-                            next_snapshot,
-                        );
-                    }
-                }
-                Some(trade) = trade_rx.recv() => {
-                    if let Some(sample) = agg_trade_sample_from_event(&trade) {
-                        state.realized_volatility.observe(sample.ts, sample.price);
-                        state.minute_volume_buckets.push(sample.clone());
-                        state.trade_buffer.push(sample);
-                    }
-                    if driver_config.liquidity.event_driven_signals {
-                        let next_snapshot = build_engine_snapshot(
-                            &driver_config,
-                            refresh_ms,
-                            &mut state,
-                        );
-                        emit_engine_snapshot(
-                            &snapshot_tx,
-                            &event_tx_driver,
-                            &mut previous_snapshot,
-                            next_snapshot,
-                        );
-                    }
-                }
-                Some(liquidation) = liquidation_rx.recv() => {
-                    if let Some(sample) = liquidation_sample_from_event(&liquidation) {
-                        state.liquidation_buffer.push(sample);
-                    } else {
-                        warn!("liquidation websocket returned an unparsable sample");
-                    }
-                    if driver_config.liquidity.event_driven_signals {
-                        let next_snapshot = build_engine_snapshot(
-                            &driver_config,
-                            refresh_ms,
-                            &mut state,
-                        );
-                        emit_engine_snapshot(
-                            &snapshot_tx,
-                            &event_tx_driver,
-                            &mut previous_snapshot,
-                            next_snapshot,
-                        );
-                    }
-                }
-                Some(result) = agg_trade_rest_rx.recv() => {
-                    agg_trade_rest_in_flight = false;
-                    match result {
-                        Ok(trade) => {
-                            agg_trade_rest_failures = 0;
-                            agg_trade_rest_retry_delay = REST_FALLBACK_MIN_INTERVAL;
-                            if let Some(sample) = agg_trade_sample_from_event(&trade) {
-                                state.realized_volatility.observe(sample.ts, sample.price);
-                                state.minute_volume_buckets.push(sample.clone());
-                                state.trade_buffer.push(sample);
-                            } else {
-                                warn!("agg trade REST fallback returned an unparsable trade sample");
-                            }
-                        }
-                        Err(err) => {
-                            agg_trade_rest_failures = agg_trade_rest_failures.saturating_add(1);
-                            agg_trade_rest_retry_delay = rest_fallback_retry_delay_after_error(
-                                &err,
-                                agg_trade_rest_failures,
-                            );
-                            debug!(
-                                "{err}; agg trade REST fallback cooling down for {}s",
-                                agg_trade_rest_retry_delay.as_secs()
-                            );
-                        }
-                    }
-                    if driver_config.liquidity.event_driven_signals {
-                        let next_snapshot = build_engine_snapshot(
-                            &driver_config,
-                            refresh_ms,
-                            &mut state,
-                        );
-                        emit_engine_snapshot(
-                            &snapshot_tx,
-                            &event_tx_driver,
-                            &mut previous_snapshot,
-                            next_snapshot,
-                        );
-                    }
-                }
-                Some(book_ticker) = book_ticker_rx.recv() => {
-                    state.latest_book_ticker = Some(book_ticker);
-                    if driver_config.liquidity.event_driven_signals {
-                        let next_snapshot = build_engine_snapshot(
-                            &driver_config,
-                            refresh_ms,
-                            &mut state,
-                        );
-                        emit_engine_snapshot(
-                            &snapshot_tx,
-                            &event_tx_driver,
-                            &mut previous_snapshot,
-                            next_snapshot,
-                        );
-                    }
-                }
-                Some(result) = book_ticker_rest_rx.recv() => {
-                    book_ticker_rest_in_flight = false;
-                    match result {
-                        Ok(book_ticker) => {
-                            book_ticker_rest_failures = 0;
-                            book_ticker_rest_retry_delay = REST_FALLBACK_MIN_INTERVAL;
-                            state.latest_book_ticker = Some(book_ticker);
-                        }
-                        Err(err) => {
-                            book_ticker_rest_failures = book_ticker_rest_failures.saturating_add(1);
-                            book_ticker_rest_retry_delay = rest_fallback_retry_delay_after_error(
-                                &err,
-                                book_ticker_rest_failures,
-                            );
-                            debug!(
-                                "{err}; book ticker REST fallback cooling down for {}s",
-                                book_ticker_rest_retry_delay.as_secs()
-                            );
-                        }
-                    }
-                    if driver_config.liquidity.event_driven_signals {
-                        let next_snapshot = build_engine_snapshot(
-                            &driver_config,
-                            refresh_ms,
-                            &mut state,
-                        );
-                        emit_engine_snapshot(
-                            &snapshot_tx,
-                            &event_tx_driver,
-                            &mut previous_snapshot,
-                            next_snapshot,
-                        );
-                    }
-                }
-                _ = refresh_tick.tick() => {
-                    if state.orderbook.as_ref().is_some_and(|book| book.status() == OrderBookStatus::Stale) {
-                        state.needs_orderbook_resync = true;
-                    }
-
-                    let resync_delay = depth_resync_delay_for_failure(state.orderbook_resync_failures);
-                    if state.needs_orderbook_resync && state.last_resync_attempt.elapsed() >= resync_delay {
-                        state.last_resync_attempt = Instant::now();
-                        match rest.fetch_depth_snapshot(&driver_config.futures_pair, DEPTH_LIMIT).await {
-                            Ok(snapshot) => {
-                                state.orderbook = Some(OrderBook::from_snapshot(snapshot));
-                                state.needs_orderbook_resync = false;
-                                state.orderbook_resync_failures = 0;
-                            }
-                            Err(err) => {
-                                state.orderbook_resync_failures = state.orderbook_resync_failures.saturating_add(1);
-                                if should_log_depth_resync_failure(state.orderbook_resync_failures) {
-                                    let next_delay = depth_resync_delay_for_failure(state.orderbook_resync_failures);
-                                    warn!(
-                                        "depth resync failed; next retry in {}s: {err:#}",
-                                        next_delay.as_secs()
-                                    );
-                                }
-                            }
-                        }
-                    }
-
-                    if agg_trade_needs_rest_fallback(&driver_policy, state.trade_buffer.last(), Utc::now())
-                        && state.last_agg_trade_rest_attempt.elapsed() >= agg_trade_rest_retry_delay
-                        && !agg_trade_rest_in_flight
-                    {
-                        state.last_agg_trade_rest_attempt = Instant::now();
-                        agg_trade_rest_in_flight = true;
-                        let rest_client = rest.clone();
-                        let symbol = driver_config.futures_pair.clone();
-                        let timeout = agg_trade_rest_fallback_timeout(&driver_policy);
-                        let result_tx = agg_trade_rest_tx.clone();
-                        tokio::spawn(async move {
-                            let result = match time::timeout(
-                                timeout,
-                                rest_client.fetch_latest_agg_trade(&symbol),
-                            )
-                            .await
-                            {
-                                Ok(Ok(trade)) => Ok(trade),
-                                Ok(Err(err)) => {
-                                    Err(format!("agg trade REST fallback failed: {err:#}"))
-                                }
-                                Err(_) => Err(format!(
-                                    "agg trade REST fallback timed out after {}ms; websocket driver kept responsive",
-                                    timeout.as_millis()
-                                )),
-                            };
-                            let _ = result_tx.send(result).await;
-                        });
-                    }
-
-                    if driver_config.liquidity.enable_book_ticker
-                        && book_ticker_needs_rest_fallback(&driver_policy, state.latest_book_ticker.as_ref(), Utc::now())
-                        && state.last_book_ticker_rest_attempt.elapsed() >= book_ticker_rest_retry_delay
-                        && !book_ticker_rest_in_flight
-                    {
-                        state.last_book_ticker_rest_attempt = Instant::now();
-                        book_ticker_rest_in_flight = true;
-                        let rest_client = rest.clone();
-                        let symbol = driver_config.futures_pair.clone();
-                        let timeout = book_ticker_rest_fallback_timeout(&driver_policy);
-                        let result_tx = book_ticker_rest_tx.clone();
-                        tokio::spawn(async move {
-                            let result = match time::timeout(
-                                timeout,
-                                rest_client.fetch_book_ticker(&symbol),
-                            )
-                            .await
-                            {
-                                Ok(Ok(book_ticker)) => Ok(book_ticker),
-                                Ok(Err(err)) => {
-                                    Err(format!("book ticker REST fallback failed: {err:#}"))
-                                }
-                                Err(_) => Err(format!(
-                                    "book ticker REST fallback timed out after {}ms; websocket driver kept responsive",
-                                    timeout.as_millis()
-                                )),
-                            };
-                            let _ = result_tx.send(result).await;
-                        });
-                    }
-
-                    let next_snapshot = build_engine_snapshot(
-                        &driver_config,
-                        refresh_ms,
-                        &mut state,
-                    );
-                    emit_engine_snapshot(
-                        &snapshot_tx,
-                        &event_tx_driver,
-                        &mut previous_snapshot,
-                        next_snapshot,
-                    );
-                }
-            }
-        }
-        match tokio::task::spawn_blocking(move || depth_tape_recorder.shutdown()).await {
-            Ok(Ok(_stats)) => {}
-            Ok(Err(error)) => warn!("depth tape recorder shutdown failed: {error:#}"),
-            Err(error) => warn!("depth tape recorder shutdown task failed: {error}"),
-        }
-    });
-
-    Ok(LiquidityWatchHandle::new(
-        snapshot_rx,
-        event_tx,
-        LiquidityRuntime::new(
-            LiquidityTaskSet::new(shutdown_tx, tasks, vec![driver_task]),
-            storage_maintenance,
-            storage_maintenance_task,
-        ),
-    ))
 }
+
+pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<LiquidityWatchHandle> {
+    trading_runtime::liquidity_driver::watch(watch_policy_from_config(&config), interval_ms).await
+}
+
+#[cfg(test)]
+use trading_core::liquidity_engine::build_api_events;
+#[cfg(test)]
+use trading_runtime::{
+    liquidity_depth_delta::build_depth_delta_tape_rows, liquidity_driver_policy::*,
+    liquidity_signals::update_pinned_signal,
+};
 
 #[cfg(test)]
 mod tests;
