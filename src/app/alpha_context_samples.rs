@@ -612,7 +612,7 @@ mod tests {
         AlphaContextSettlementAdapter, resolve_alpha_context_payload, task_draft,
     };
     use crate::{
-        config::{SettlementLane, SettlementLaneMode},
+        config::SettlementLane,
         settlement::{SettlementAdapter, SettlementEvidence, SettlementId, StoredSettlementResult},
     };
 
@@ -888,15 +888,8 @@ mod tests {
         let mut config = crate::config::Config::default();
         config.alert.alpha_context_markouts_csv_path = markouts_path.display().to_string();
 
-        for mode in [
-            SettlementLaneMode::Legacy,
-            SettlementLaneMode::Shadow,
-            SettlementLaneMode::Kernel,
-        ] {
-            config.settlement.lanes.alpha_context = mode;
-            let _collector = AlphaContextSampleCollector::new(&config);
-            assert_eq!(std::fs::read(&pending_path).unwrap(), original);
-        }
+        let _collector = AlphaContextSampleCollector::new(&config);
+        assert_eq!(std::fs::read(&pending_path).unwrap(), original);
         let _ = std::fs::remove_dir_all(root);
     }
 

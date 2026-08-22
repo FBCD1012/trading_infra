@@ -957,7 +957,7 @@ mod tests {
         alpha::{CrossMarketAction, CrossMarketDecision, CrossMarketState, ProbabilityEstimate},
         config::{
             PolymarketAssetConfig, PolymarketContractKind, PolymarketSignalDirection,
-            SettlementLane, SettlementLaneMode,
+            SettlementLane,
         },
         settlement::{SettlementAdapter, SettlementEvidence, SettlementId, StoredSettlementResult},
         types::MarketDirection,
@@ -1523,15 +1523,8 @@ mod tests {
         config.cross_market_probability.signals_csv_path = signals_path.display().to_string();
         config.cross_market_probability.seed_fair_from_alpha_history = false;
 
-        for mode in [
-            SettlementLaneMode::Legacy,
-            SettlementLaneMode::Shadow,
-            SettlementLaneMode::Kernel,
-        ] {
-            config.settlement.lanes.cross_market_probability = mode;
-            let _collector = super::CrossMarketProbabilityCollector::new(&config);
-            assert_eq!(std::fs::read(&pending_path).unwrap(), original);
-        }
+        let _collector = super::CrossMarketProbabilityCollector::new(&config);
+        assert_eq!(std::fs::read(&pending_path).unwrap(), original);
 
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1550,7 +1543,6 @@ mod tests {
         config.cross_market_probability.signals_csv_path =
             root.join("signals.csv").display().to_string();
         config.cross_market_probability.seed_fair_from_alpha_history = false;
-        config.settlement.lanes.cross_market_probability = SettlementLaneMode::Kernel;
         let mut collector = super::CrossMarketProbabilityCollector::new(&config);
         let resolved = resolve_cross_market_payload(
             &pending_sample(MarketDirection::Long),

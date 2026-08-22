@@ -1,7 +1,7 @@
 use super::helpers::*;
 
 use crate::{
-    config::{SettlementLane, SettlementLaneMode},
+    config::SettlementLane,
     liquidity::service::contracts::AggTradeSnapshot,
     settlement::{
         SettlementCompatibilityContract, SettlementId, SettlementTaskDraft, reconcile_shadow,
@@ -25,7 +25,6 @@ fn agg_trade(id: u64, ts_ms: i64, price: f64) -> AggTradeSnapshot {
 #[test]
 fn one_liquidity_snapshot_is_submitted_to_kernel_once() {
     let mut app = test_app_with_live_window(live_window_at(100.0));
-    app.config.settlement.lanes.ten_minute_pricing = SettlementLaneMode::Kernel;
     let settlement_id =
         SettlementId::new(SettlementLane::TenMinutePricing, "single-batch").unwrap();
     app.settlement_kernel
@@ -66,11 +65,6 @@ fn one_liquidity_snapshot_is_submitted_to_kernel_once() {
 fn kernel_runtime_observes_market_data_without_inventing_settlement_work() {
     let mut app = test_app_with_live_window(live_window_at(100.0));
     app.config.settlement.lanes = Default::default();
-    assert!(
-        SettlementLane::ALL
-            .into_iter()
-            .all(|lane| app.config.settlement.mode(lane) == SettlementLaneMode::Kernel)
-    );
     let official_path = std::path::PathBuf::from(&app.config.ten_minute_pricing.markouts_path);
     let mut snapshot = high_confidence_liquidity_snapshot_with_entry_at(101.0);
     snapshot.snapshot.recent_agg_trades = vec![agg_trade(1, 600_001, 101.0)];
@@ -106,7 +100,6 @@ fn contract(
 #[test]
 fn shadow_mode_records_match_without_writing_official_csv() {
     let mut app = test_app_with_live_window(live_window_at(100.0));
-    app.config.settlement.lanes.ten_minute_pricing = SettlementLaneMode::Shadow;
     let settlement_id =
         SettlementId::new(SettlementLane::TenMinutePricing, "shadow-match").unwrap();
     let legacy = contract(&settlement_id, 101.0, "win");

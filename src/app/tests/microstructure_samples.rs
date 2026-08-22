@@ -136,7 +136,6 @@ fn kernel_mode_registers_one_independent_task_per_microstructure_horizon() {
     let now = Utc.timestamp_millis_opt(18_000_000).single().unwrap();
     let mut config = isolated_test_config("microstructure_kernel_horizons");
     config.microstructure_samples.markout_horizons_secs = vec![30, 60, 180, 600];
-    config.settlement.lanes.microstructure = crate::config::SettlementLaneMode::Kernel;
     let pending_path = std::path::PathBuf::from(format!(
         "{}.pending.json",
         config.alert.microstructure_markouts_csv_path
@@ -185,7 +184,6 @@ fn kernel_microstructure_horizons_restart_and_ack_independently_with_exact_rows(
     let mut config = isolated_test_config("microstructure_kernel_delivery");
     config.microstructure_samples.markout_horizons_secs = vec![30, 60, 180, 600];
     config.microstructure_samples.max_markout_lag_ms = 250;
-    config.settlement.lanes.microstructure = crate::config::SettlementLaneMode::Kernel;
     let mut collector = microstructure_samples::MicrostructureSampleCollector::new(&config);
     let mut registration_kernel = crate::settlement::SettlementKernel::new(
         crate::settlement::SqliteSettlementStore::open(
@@ -267,7 +265,6 @@ fn late_kernel_microstructure_horizon_is_acked_without_markout_row() {
     let mut config = isolated_test_config("microstructure_kernel_late");
     config.microstructure_samples.markout_horizons_secs = vec![30];
     config.microstructure_samples.max_markout_lag_ms = 100;
-    config.settlement.lanes.microstructure = crate::config::SettlementLaneMode::Kernel;
     let mut collector = microstructure_samples::MicrostructureSampleCollector::new(&config);
     let mut kernel = crate::settlement::SettlementKernel::new(
         crate::settlement::SqliteSettlementStore::open(

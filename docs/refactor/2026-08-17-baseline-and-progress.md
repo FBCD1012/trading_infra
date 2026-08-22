@@ -72,11 +72,11 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 118,161 production lines versus 120,894 at the recovery
-  tag, a reduction of 2,733 lines. It reports 148,922 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 2,873 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 114,865 production lines versus 120,894 at the recovery
+  tag, a reduction of 6,029 lines. It reports 146,826 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,969 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
-- Files above the default 800-line production threshold decreased from 43 to 33. This remains far
+- Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
 
 The approximately 90,350-line release target remains unmet. Final approval must rerun this exact
@@ -273,6 +273,21 @@ secondary progress signal.
     claiming a net line reduction. Focused Poly Two-leg, M2 live-shadow, architecture, workspace
     checks, formatting, and the full workspace regression passed; CSV fields and order, terminal
     deduplication, file-sync behavior, model arithmetic, protocols, and public output are unchanged.
+56. Physically moved M2/M3/M4, Path Risk, M0/Lead5m, Alpha Context, Cross-market, Microstructure,
+    candidate-mining, and joint-path research ownership into `trading-research`; moved shared
+    inference and probability contracts into `trading-core`; and moved exchange, storage, archive,
+    and feed infrastructure into `trading-infra`. Architecture tests enforce core -> infra ->
+    runtime/research dependency direction and prohibit runtime from depending on research.
+57. Moved Liquidity display, monitor, health, level calculation, wall state, snapshots, ingestion,
+    reconnect, bootstrap, mutable state, open-interest refresh, watch lifecycle, driver policy,
+    depth-delta classification, and the main event driver into `trading-runtime`. Dynamic settings
+    remain supplied through explicit policy adapters; no threshold was made static. The root
+    Liquidity engine owner is now a thin compatibility shell.
+58. Removed the executable Settlement three-state ownership type and every production
+    `settlement.mode(...)` decision. The one-release `settlement.lanes` compatibility shell still
+    serializes the frozen seven-field schema, accepts omitted fields as Kernel, and rejects
+    `legacy` or `shadow` while loading. Historical adapter-equivalence tests retain test-local
+    fixture modes, but production configuration and runtime can only execute Kernel settlement.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

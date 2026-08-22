@@ -71,17 +71,6 @@ pub(super) fn isolated_test_config(test_name: &str) -> Config {
     ));
     let output = |relative: &str| root.join(relative).to_string_lossy().into_owned();
     let mut config = Config::default();
-    // Most collector tests exercise compatibility with historical pending files and
-    // therefore intentionally use the legacy collector path. Runtime configuration
-    // validation remains kernel-only; kernel tests opt in explicitly per lane.
-    config.settlement.lanes.ten_minute_pricing = crate::config::SettlementLaneMode::Legacy;
-    config.settlement.lanes.poly_two_leg = crate::config::SettlementLaneMode::Legacy;
-    config.settlement.lanes.cross_market_probability = crate::config::SettlementLaneMode::Legacy;
-    config.settlement.lanes.alpha_context = crate::config::SettlementLaneMode::Legacy;
-    config.settlement.lanes.alpha_paper = crate::config::SettlementLaneMode::Legacy;
-    config.settlement.lanes.microstructure = crate::config::SettlementLaneMode::Legacy;
-    config.settlement.lanes.crowd_entry_forecast = crate::config::SettlementLaneMode::Legacy;
-
     config.governance.state_path = output("artifacts/governance/state.json");
     config.settlement.database_path = output("logs/settlement_control_v1.sqlite3");
     config.replay.raw_dir = output("logs/replay/raw");

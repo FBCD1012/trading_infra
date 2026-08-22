@@ -39,28 +39,36 @@ struct PolyTwoLegSettlement {
     compatibility: SettlementCompatibilityContract,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoricalSettlementMode {
+    Legacy,
+    Shadow,
+    Kernel,
+}
+
 struct PolyTwoLegSampleCollector {
     live: LivePolyTwoLegSampleCollector,
     pending: VecDeque<PendingPolyTwoLegSample>,
     pending_file: PathBuf,
     markouts_file: PathBuf,
-    mode: crate::config::SettlementLaneMode,
+    mode: HistoricalSettlementMode,
     max_markout_lag_ms: i64,
 }
 
 impl PolyTwoLegSampleCollector {
     fn new(config: &Config) -> Self {
+        Self::new_with_mode(config, HistoricalSettlementMode::Legacy)
+    }
+
+    fn new_with_mode(config: &Config, mode: HistoricalSettlementMode) -> Self {
         let pending_file = PathBuf::from(&config.poly_two_leg_research.pending_path);
         let markouts_file = PathBuf::from(&config.poly_two_leg_research.markouts_path);
-        let mode = config
-            .settlement
-            .mode(crate::config::SettlementLane::PolyTwoLeg);
-        let mut pending = if mode == crate::config::SettlementLaneMode::Kernel {
+        let mut pending = if mode == HistoricalSettlementMode::Kernel {
             VecDeque::new()
         } else {
             load_historical_pending(&pending_file).unwrap()
         };
-        if mode != crate::config::SettlementLaneMode::Kernel {
+        if mode != HistoricalSettlementMode::Kernel {
             let settled = crate::app::settlement_reconciliation::load_csv_ids(
                 &markouts_file,
                 "settlement_id",
@@ -148,7 +156,7 @@ impl PolyTwoLegSampleCollector {
         recorder: &RuntimeRecorder,
         kernel: &mut crate::settlement::SettlementKernel,
     ) -> anyhow::Result<Option<String>> {
-        let mut legacy_kernel = if self.mode == crate::config::SettlementLaneMode::Legacy {
+        let mut legacy_kernel = if self.mode == HistoricalSettlementMode::Legacy {
             Some(crate::settlement::SettlementKernel::new(
                 crate::settlement::SqliteSettlementStore::open(
                     self.pending_file.with_file_name("legacy-fixture.sqlite3"),
@@ -172,7 +180,7 @@ impl PolyTwoLegSampleCollector {
         let Some(sample_id) = sample else {
             return Ok(None);
         };
-        if self.mode != crate::config::SettlementLaneMode::Kernel {
+        if self.mode != HistoricalSettlementMode::Kernel {
             let task = registration_kernel
                 .store()
                 .nonterminal_tasks()?
@@ -213,10 +221,7 @@ impl PolyTwoLegSampleCollector {
         price: f64,
         recorder: &RuntimeRecorder,
     ) -> anyhow::Result<Vec<PolyTwoLegSettlement>> {
-        if self.mode == crate::config::SettlementLaneMode::Kernel
-            || !price.is_finite()
-            || price <= 0.0
-        {
+        if self.mode == HistoricalSettlementMode::Kernel || !price.is_finite() || price <= 0.0 {
             return Ok(Vec::new());
         }
         for pending in &mut self.pending {
@@ -318,7 +323,6 @@ fn agg_trade(ts_ms: i64, price: f64) -> crate::liquidity::service::contracts::Ag
 
 fn config(label: &str) -> Config {
     let mut config = isolated_test_config(label);
-    config.settlement.lanes.poly_two_leg = crate::config::SettlementLaneMode::Legacy;
     let root = std::env::temp_dir().join(format!(
         "poly-two-leg-samples-{}-{}",
         std::process::id(),
@@ -789,10 +793,9 @@ fn poly_two_leg_adapter_matches_legacy_rows_and_extrema() {
 
 #[test]
 fn poly_two_leg_duplicate_delivery_after_restart_is_idempotent() {
-    let mut config = config("adapter-dedupe");
+    let config = config("adapter-dedupe");
     // Build a historical pending payload through the retained compatibility collector;
     // the delivery adapter itself is kernel-only.
-    config.settlement.lanes.poly_two_leg = crate::config::SettlementLaneMode::Legacy;
     let recorder = RuntimeRecorder::new(&config);
     let mut collector = PolyTwoLegSampleCollector::new(&config);
     collector
@@ -843,33 +846,17 @@ fn poly_two_leg_duplicate_delivery_after_restart_is_idempotent() {
 #[test]
 fn poly_two_leg_lane_modes_control_pending_and_kernel_registration() {
     for (label, mode, expected_pending, expected_kernel_tasks) in [
-        (
-            "mode-legacy",
-            crate::config::SettlementLaneMode::Legacy,
-            1,
-            0,
-        ),
-        (
-            "mode-shadow",
-            crate::config::SettlementLaneMode::Shadow,
-            1,
-            1,
-        ),
-        (
-            "mode-kernel",
-            crate::config::SettlementLaneMode::Kernel,
-            0,
-            1,
-        ),
+        ("mode-legacy", HistoricalSettlementMode::Legacy, 1, 0),
+        ("mode-shadow", HistoricalSettlementMode::Shadow, 1, 1),
+        ("mode-kernel", HistoricalSettlementMode::Kernel, 0, 1),
     ] {
-        let mut config = config(label);
-        config.settlement.lanes.poly_two_leg = mode;
+        let config = config(label);
         let store =
             crate::settlement::SqliteSettlementStore::open(&config.settlement.database_path, 5_000)
                 .unwrap();
         let mut kernel = crate::settlement::SettlementKernel::new(store);
         let recorder = RuntimeRecorder::new(&config);
-        let mut collector = PolyTwoLegSampleCollector::new(&config);
+        let mut collector = PolyTwoLegSampleCollector::new_with_mode(&config, mode);
 
         collector
             .observe_pair_with_kernel(

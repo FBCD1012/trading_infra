@@ -327,9 +327,7 @@ fn format_settlement_startup_summary(app: &App) -> anyhow::Result<String> {
     )?;
     let modes = crate::config::SettlementLane::ALL
         .into_iter()
-        .map(|lane| {
-            format!("{}={:?}", lane.as_str(), app.config.settlement.mode(lane)).to_lowercase()
-        })
+        .map(|lane| format!("{}=kernel", lane.as_str()))
         .collect::<Vec<_>>()
         .join(",");
     let unacknowledged = health
@@ -367,15 +365,6 @@ fn format_quiet_settlement_startup_summary(app: &App) -> anyhow::Result<String> 
         app.settlement_kernel.store(),
         chrono::Utc::now().timestamp_millis(),
     )?;
-    let modes = crate::config::SettlementLane::ALL
-        .into_iter()
-        .map(|lane| app.config.settlement.mode(lane))
-        .collect::<Vec<_>>();
-    let lane_mode = modes
-        .first()
-        .filter(|mode| modes.iter().all(|candidate| candidate == *mode))
-        .map(|mode| format!("{mode:?}").to_uppercase())
-        .unwrap_or_else(|| "MIXED".to_string());
     Ok(format!(
         "[SETTLEMENT] {}/{} · pending {} · overdue {} · retry {} · lanes {}",
         diagnostics.journal_mode.to_uppercase(),
@@ -383,7 +372,7 @@ fn format_quiet_settlement_startup_summary(app: &App) -> anyhow::Result<String> 
         health.pending,
         health.overdue,
         health.retryable_error,
-        lane_mode,
+        "KERNEL",
     ))
 }
 

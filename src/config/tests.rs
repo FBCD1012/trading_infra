@@ -1,22 +1,17 @@
 use super::{
     AlphaRuleStage, Config, MicrostructureFreezeConfig, MicrostructureSampleConfig,
     PolyTwoLegResearchConfig, PolymarketAssetConfig, PolymarketSignalDirection, SettlementLane,
-    SettlementLaneMode, TenMinuteCandidateMiningConfig, TenMinuteM0ProbabilityConfig,
-    TenMinutePricingResearchConfig,
+    TenMinuteCandidateMiningConfig, TenMinuteM0ProbabilityConfig, TenMinutePricingResearchConfig,
 };
 
 #[test]
 fn production_config_routes_every_settlement_lane_through_kernel() {
     let config = Config::load("config.yaml").expect("config.yaml should load");
 
-    for lane in SettlementLane::ALL {
-        assert_eq!(
-            config.settlement.mode(lane),
-            SettlementLaneMode::Kernel,
-            "{} must be owned by the settlement kernel",
-            lane.as_str()
-        );
-    }
+    assert_eq!(
+        serde_yaml::to_value(&config.settlement.lanes).unwrap(),
+        serde_yaml::to_value(&Config::default().settlement.lanes).unwrap()
+    );
 }
 
 #[test]
@@ -36,16 +31,24 @@ fn default_config_passes_semantic_validation() {
 
 #[test]
 fn settlement_configuration_is_kernel_only() {
-    let defaults = Config::default();
+    let encoded = serde_yaml::to_string(&Config::default().settlement.lanes).unwrap();
     for lane in SettlementLane::ALL {
-        assert_eq!(defaults.settlement.mode(lane), SettlementLaneMode::Kernel);
+        assert!(
+            encoded.contains(&format!("{}: kernel", lane.as_str())),
+            "{} must remain in the compatibility schema",
+            lane.as_str()
+        );
     }
 
-    for unsupported in [SettlementLaneMode::Legacy, SettlementLaneMode::Shadow] {
-        let mut config = Config::default();
-        config.settlement.lanes.ten_minute_pricing = unsupported;
-        let error = config.validate().expect_err("non-kernel lane must fail");
-        assert!(error.to_string().contains("settlement.lanes"));
+    for unsupported in ["legacy", "shadow"] {
+        let yaml = format!("ten_minute_pricing: {unsupported}\n");
+        let error = serde_yaml::from_str::<super::SettlementLaneModes>(&yaml)
+            .expect_err("non-kernel lane must fail while loading");
+        assert!(
+            error
+                .to_string()
+                .contains("settlement.lanes.ten_minute_pricing")
+        );
         assert!(error.to_string().contains("kernel"));
     }
 }

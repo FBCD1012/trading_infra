@@ -1451,6 +1451,24 @@ fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
 }
 
 #[test]
+fn settlement_configuration_has_no_executable_three_state_mode() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let settlement = fs::read_to_string(root.join("src/config/settlement.rs"))
+        .expect("settlement configuration source");
+    let config = fs::read_to_string(root.join("src/config.rs")).expect("configuration owner");
+
+    assert!(
+        !settlement.contains("enum SettlementLaneMode")
+            && !settlement.contains("SettlementLaneMode::"),
+        "Settlement ownership is fixed to Kernel; a runtime mode type must not remain"
+    );
+    assert!(
+        !config.contains("SettlementLaneMode::"),
+        "semantic validation must not retain a retired ownership decision"
+    );
+}
+
+#[test]
 fn ten_minute_collector_has_no_legacy_settlement_queue() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source = fs::read_to_string(root.join("src/app/ten_minute_pricing.rs"))

@@ -36,7 +36,6 @@ fn attach_snapshot(decision: &mut crate::types::MarketDecision, ts_ms: i64, pric
 }
 
 fn enable_kernel_alpha_context(app: &mut App) {
-    app.config.settlement.lanes.alpha_context = crate::config::SettlementLaneMode::Kernel;
     app.alpha_context_samples =
         super::super::alpha_context_samples::AlphaContextSampleCollector::new(&app.config);
 }

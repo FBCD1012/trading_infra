@@ -353,7 +353,7 @@ mod tests {
         alpha::{
             TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1, TenMinutePricingContextV1,
         },
-        config::{Config, SettlementLane, SettlementLaneMode},
+        config::{Config, SettlementLane},
         event_contract::{EventContractPayoff, EventOutcome},
         settlement::{SettlementAdapter, SettlementEvidence, SettlementId, StoredSettlementResult},
         types::TenMinuteBaseFeaturesV1,
@@ -369,6 +369,13 @@ mod tests {
         compatibility: crate::settlement::SettlementCompatibilityContract,
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum HistoricalSettlementMode {
+        Legacy,
+        Shadow,
+        Kernel,
+    }
+
     /// Test-only historical queue used to preserve adapter-equivalence coverage after
     /// the executable Legacy/Shadow collector paths were retired.
     struct TenMinutePricingCollector {
@@ -376,7 +383,7 @@ mod tests {
         pending: VecDeque<PendingTenMinutePricing>,
         pending_path: PathBuf,
         markouts_path: PathBuf,
-        mode: SettlementLaneMode,
+        mode: HistoricalSettlementMode,
         max_markout_lag_ms: i64,
     }
 
@@ -390,17 +397,18 @@ mod tests {
 
     impl TenMinutePricingCollector {
         fn new(config: &Config) -> Self {
+            Self::new_with_mode(config, HistoricalSettlementMode::Legacy)
+        }
+
+        fn new_with_mode(config: &Config, mode: HistoricalSettlementMode) -> Self {
             let pending_path = PathBuf::from(&config.ten_minute_pricing.pending_path);
             let markouts_path = PathBuf::from(&config.ten_minute_pricing.markouts_path);
-            let mode = config
-                .settlement
-                .mode(crate::config::SettlementLane::TenMinutePricing);
-            let mut pending = if mode == SettlementLaneMode::Kernel {
+            let mut pending = if mode == HistoricalSettlementMode::Kernel {
                 VecDeque::new()
             } else {
                 load_pending(&pending_path).unwrap()
             };
-            if mode != SettlementLaneMode::Kernel {
+            if mode != HistoricalSettlementMode::Kernel {
                 let settled = super::super::settlement_reconciliation::load_csv_ids(
                     &markouts_path,
                     "settlement_id",
@@ -445,7 +453,7 @@ mod tests {
             {
                 return Ok(None);
             }
-            let mut legacy_kernel = if self.mode == SettlementLaneMode::Legacy {
+            let mut legacy_kernel = if self.mode == HistoricalSettlementMode::Legacy {
                 Some(crate::settlement::SettlementKernel::new(
                     crate::settlement::SqliteSettlementStore::open(
                         self.pending_path.with_file_name("legacy-fixture.sqlite3"),
@@ -462,7 +470,7 @@ mod tests {
             let Some(sample_id) = sample else {
                 return Ok(None);
             };
-            if self.mode != SettlementLaneMode::Kernel {
+            if self.mode != HistoricalSettlementMode::Kernel {
                 let task = registration_kernel
                     .store()
                     .nonterminal_tasks()?
@@ -617,7 +625,6 @@ mod tests {
     fn config(label: &str) -> Config {
         let (samples, markouts, pending) = paths(label);
         let mut config = Config::default();
-        config.settlement.lanes.ten_minute_pricing = SettlementLaneMode::Legacy;
         config.ten_minute_pricing.samples_path = samples.display().to_string();
         config.ten_minute_pricing.markouts_path = markouts.display().to_string();
         config.ten_minute_pricing.pending_path = pending.display().to_string();
@@ -1021,8 +1028,7 @@ mod tests {
 
     #[test]
     fn ten_minute_kernel_restart_does_not_duplicate_csv_row() {
-        let mut config = config("adapter-dedupe");
-        config.settlement.lanes.ten_minute_pricing = SettlementLaneMode::Legacy;
+        let config = config("adapter-dedupe");
         let markouts_path = PathBuf::from(&config.ten_minute_pricing.markouts_path);
         let mut collector = TenMinutePricingCollector::new(&config);
         collector.observe_context(context(1_000)).unwrap();
@@ -1061,9 +1067,9 @@ mod tests {
     #[test]
     fn ten_minute_lane_modes_control_pending_and_kernel_registration() {
         for (label, mode, expected_pending, expected_kernel_tasks) in [
-            ("mode-legacy", SettlementLaneMode::Legacy, 1, 0),
-            ("mode-shadow", SettlementLaneMode::Shadow, 1, 1),
-            ("mode-kernel", SettlementLaneMode::Kernel, 0, 1),
+            ("mode-legacy", HistoricalSettlementMode::Legacy, 1, 0),
+            ("mode-shadow", HistoricalSettlementMode::Shadow, 1, 1),
+            ("mode-kernel", HistoricalSettlementMode::Kernel, 0, 1),
         ] {
             let mut config = config(label);
             config.settlement.database_path =
@@ -1071,14 +1077,13 @@ mod tests {
                     .with_file_name("settlement.sqlite3")
                     .display()
                     .to_string();
-            config.settlement.lanes.ten_minute_pricing = mode;
             let store = crate::settlement::SqliteSettlementStore::open(
                 &config.settlement.database_path,
                 5_000,
             )
             .unwrap();
             let mut kernel = crate::settlement::SettlementKernel::new(store);
-            let mut collector = TenMinutePricingCollector::new(&config);
+            let mut collector = TenMinutePricingCollector::new_with_mode(&config, mode);
 
             collector
                 .observe_context_with_kernel(context(1_000), &mut kernel)

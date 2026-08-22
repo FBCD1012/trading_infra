@@ -1,5 +1,5 @@
 use trading_system::{
-    config::{Config, SettlementLane, SettlementLaneMode},
+    config::{Config, SettlementLane},
     settlement::{SettlementId, SettlementState, SettlementTaskDraft, SettlementTrade},
 };
 
@@ -11,12 +11,9 @@ fn settlement_defaults_are_kernel_owned() {
         config.settlement.database_path,
         "logs/settlement_control_v1.sqlite3"
     );
+    let lanes = serde_yaml::to_string(&config.settlement.lanes).unwrap();
     for lane in SettlementLane::ALL {
-        assert_eq!(
-            config.settlement.mode(lane),
-            SettlementLaneMode::Kernel,
-            "{lane:?} must be owned by the settlement kernel"
-        );
+        assert!(lanes.contains(&format!("{}: kernel", lane.as_str())));
     }
 }
 

@@ -25,7 +25,7 @@ pub use research::{
     TenMinuteCandidateThresholdConfig, TenMinuteM0ProbabilityConfig,
     TenMinutePricingResearchConfig,
 };
-pub use settlement::{SettlementConfig, SettlementLane, SettlementLaneMode, SettlementLaneModes};
+pub use settlement::{SettlementConfig, SettlementLane, SettlementLaneModes};
 pub use strategy::{
     AlphaConfig, AlphaRuleOverrideConfig, AlphaRuleStage, AtrConfig, CandleQualityConfig,
     EmaConfig, EventWindowConfig, FakeoutConfig, KlineStructureConfig, LiquidityConfig,
@@ -218,12 +218,6 @@ impl Config {
                 && self.settlement.delivery_retry_base_ms > 0
                 && self.settlement.delivery_retry_max_ms >= self.settlement.delivery_retry_base_ms,
             "settlement timeouts and retry limits must be valid positive values"
-        );
-        ensure!(
-            SettlementLane::ALL
-                .into_iter()
-                .all(|lane| self.settlement.mode(lane) == SettlementLaneMode::Kernel),
-            "settlement.lanes only accepts kernel ownership"
         );
         ensure!(
             self.liquidity.max_signal_latency_ms > 0
