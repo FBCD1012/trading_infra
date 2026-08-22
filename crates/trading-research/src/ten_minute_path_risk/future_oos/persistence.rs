@@ -105,29 +105,29 @@ pub(super) fn append_prediction_rows(
     events: &[PathRiskRuntimeEvent],
 ) -> anyhow::Result<()> {
     let path = output_dir.join(PATH_RISK_PREDICTIONS_FILE);
-    let existing = existing_keys(&path)?;
+    let mut delivery_index = CsvDeliveryIndex::default();
     let mut rows = Vec::new();
     for event in events {
         for (phase, phase_state) in &event.phases {
-            let key = format!("{},{}", event.window_id, phase_label(*phase));
-            if existing.contains(&key) {
-                continue;
-            }
             let Some(prediction) = &phase_state.prediction else {
                 continue;
             };
-            rows.push(format!(
-                "{},{},{},{},{},{},{},{:.8},{},false",
-                quote_field(&event.window_id),
-                phase_label(*phase),
-                prediction.scheduled_observation_ms,
-                prediction.predicted_at_ms,
-                prediction.snapshot_time_ms,
-                prediction.snapshot_age_ms,
-                quote_field(&prediction.observation_id),
-                prediction.observation_price,
-                quote_field(&serde_json::to_string(&prediction.distribution)?),
-            ));
+            let key = format!("{}|{}", event.window_id, phase_label(*phase));
+            delivery_index.deliver_once(&path, &["window_id", "phase"], &key, || {
+                rows.push(format!(
+                    "{},{},{},{},{},{},{},{:.8},{},false",
+                    quote_field(&event.window_id),
+                    phase_label(*phase),
+                    prediction.scheduled_observation_ms,
+                    prediction.predicted_at_ms,
+                    prediction.snapshot_time_ms,
+                    prediction.snapshot_age_ms,
+                    quote_field(&prediction.observation_id),
+                    prediction.observation_price,
+                    quote_field(&serde_json::to_string(&prediction.distribution)?),
+                ));
+                Ok(())
+            })?;
         }
     }
     append_preformatted_rows(&path, &rows, AppendDurability::FileSync)
@@ -138,14 +138,10 @@ pub(super) fn append_settlement_rows(
     events: &[PathRiskRuntimeEvent],
 ) -> anyhow::Result<()> {
     let path = output_dir.join(PATH_RISK_SETTLEMENTS_FILE);
-    let existing = existing_keys(&path)?;
+    let mut delivery_index = CsvDeliveryIndex::default();
     let mut rows = Vec::new();
     for event in events {
         for (phase, phase_state) in &event.phases {
-            let key = format!("{},{}", event.window_id, phase_label(*phase));
-            if existing.contains(&key) {
-                continue;
-            }
             let Some(settlement) = &phase_state.settlement else {
                 continue;
             };
@@ -153,18 +149,22 @@ pub(super) fn append_settlement_rows(
                 "upper": [settlement.upper_p50_covered, settlement.upper_p80_covered, settlement.upper_p95_covered],
                 "lower": [settlement.lower_p50_covered, settlement.lower_p80_covered, settlement.lower_p95_covered],
             });
-            rows.push(format!(
-                "{},{},{},{:.8},{:.8},{},{},{},{},false",
-                quote_field(&event.window_id),
-                phase_label(*phase),
-                settlement.settled_at_ms,
-                settlement.max_up_bps,
-                settlement.max_down_bps,
-                settlement.max_up_offset_ms,
-                settlement.max_down_offset_ms,
-                settlement.first_material_side,
-                quote_field(&coverage.to_string()),
-            ));
+            let key = format!("{}|{}", event.window_id, phase_label(*phase));
+            delivery_index.deliver_once(&path, &["window_id", "phase"], &key, || {
+                rows.push(format!(
+                    "{},{},{},{:.8},{:.8},{},{},{},{},false",
+                    quote_field(&event.window_id),
+                    phase_label(*phase),
+                    settlement.settled_at_ms,
+                    settlement.max_up_bps,
+                    settlement.max_down_bps,
+                    settlement.max_up_offset_ms,
+                    settlement.max_down_offset_ms,
+                    settlement.first_material_side,
+                    quote_field(&coverage.to_string()),
+                ));
+                Ok(())
+            })?;
         }
     }
     append_preformatted_rows(&path, &rows, AppendDurability::FileSync)
@@ -177,14 +177,10 @@ pub(super) fn append_coverage_settlement_rows(
     let path = output_dir.join(PATH_RISK_COVERAGE_SETTLEMENTS_FILE);
     managed_csv::ensure_exact_header(&path, COVERAGE_SETTLEMENT_HEADER)
         .context("PathRisk runtime CSV header mismatch")?;
-    let existing = existing_coverage_keys(&path)?;
+    let mut delivery_index = CsvDeliveryIndex::default();
     let mut rows = Vec::new();
     for event in events {
         for (phase, phase_state) in &event.phases {
-            let key = format!("{},{}", event.window_id, phase_label(*phase));
-            if existing.contains(&key) {
-                continue;
-            }
             let (Some(prediction), Some(settlement)) =
                 (&phase_state.prediction, &phase_state.settlement)
             else {
@@ -235,7 +231,11 @@ pub(super) fn append_coverage_settlement_rows(
                 "coverage_not_accuracy".into(),
                 "false".into(),
             ];
-            rows.push(fields.join(","));
+            let key = format!("{}|{}", event.window_id, phase_label(*phase));
+            delivery_index.deliver_once(&path, &["window_id", "phase"], &key, || {
+                rows.push(fields.join(","));
+                Ok(())
+            })?;
         }
     }
     append_preformatted_rows(&path, &rows, AppendDurability::FileSync)
@@ -251,44 +251,6 @@ fn coverage_bucket(actual: f64, p50: f64, p80: f64, p95: f64) -> &'static str {
     } else {
         "outside_p95"
     }
-}
-
-fn existing_coverage_keys(path: &Path) -> anyhow::Result<BTreeSet<String>> {
-    let file = fs::File::open(path)?;
-    let mut lines = BufReader::new(file).lines();
-    let header = lines
-        .next()
-        .transpose()?
-        .context("PathRisk coverage settlements CSV is empty")?;
-    ensure!(
-        header == COVERAGE_SETTLEMENT_HEADER,
-        "PathRisk coverage settlements CSV header mismatch"
-    );
-    let indexes = csv_indexes(&header);
-    let mut keys = BTreeSet::new();
-    for line in lines {
-        let fields = split_csv_line(&line?);
-        let Some(window_id) = csv_field(&fields, &indexes, "window_id") else {
-            continue;
-        };
-        let Some(phase) = csv_field(&fields, &indexes, "phase") else {
-            continue;
-        };
-        keys.insert(format!("{window_id},{phase}"));
-    }
-    Ok(keys)
-}
-
-fn existing_keys(path: &Path) -> anyhow::Result<BTreeSet<String>> {
-    let file = fs::File::open(path)?;
-    let mut keys = BTreeSet::new();
-    for line in BufReader::new(file).lines().skip(1) {
-        let fields = split_csv_line(&line?);
-        if fields.len() >= 2 {
-            keys.insert(format!("{},{}", fields[0], fields[1]));
-        }
-    }
-    Ok(keys)
 }
 
 fn phase_label(phase: PathRiskPhase) -> &'static str {

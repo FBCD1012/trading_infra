@@ -575,6 +575,7 @@ fn m2_future_oos_uses_shared_lifecycle() {
 
     assert!(source.contains("OosRuntimeLayout"));
     assert!(source.contains("append_preformatted_rows"));
+    assert!(source.contains("CsvDeliveryIndex"));
     assert!(source.contains("fn prepare_feature_ledger"));
     for forbidden in [
         "fs::read_dir(output_dir)",
@@ -583,6 +584,8 @@ fn m2_future_oos_uses_shared_lifecycle() {
         "initialize_new",
         "OpenOptions::new()",
         "BufWriter::new",
+        "fn load_feature_keys",
+        "fn feature_key",
     ] {
         assert!(
             !source.contains(forbidden),
@@ -637,6 +640,7 @@ fn path_risk_future_oos_uses_shared_lifecycle() {
 
     assert!(lifecycle.contains("OosRuntimeLayout"));
     assert!(persistence.contains("append_preformatted_rows"));
+    assert!(persistence.contains("CsvDeliveryIndex"));
     assert!(lifecycle.contains("RecoverablePidLock"));
     for forbidden in [
         "atomic_json::write_pretty(&output_dir",
@@ -652,6 +656,8 @@ fn path_risk_future_oos_uses_shared_lifecycle() {
         );
     }
     assert!(!persistence.contains("fn load_json<"));
+    assert!(!persistence.contains("fn existing_keys"));
+    assert!(!persistence.contains("fn existing_coverage_keys"));
 }
 
 #[test]

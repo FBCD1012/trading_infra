@@ -11,6 +11,7 @@ use trading_core::bootstrap::contiguous_block_mean_ci_xorshift;
 
 use crate::{oos_kernel::serialized_sha256_prefixed, oos_lifecycle::OosRuntimeLayout};
 use trading_infra::process_lock::ExclusiveSentinelLock;
+use trading_infra::settlement_csv::CsvDeliveryIndex;
 use trading_infra::storage::managed_csv::{AppendDurability, append_preformatted_rows};
 
 use super::{
@@ -528,7 +529,6 @@ fn sync_feature_ledger(
 ) -> anyhow::Result<()> {
     let path = output_dir.join(M2_FUTURE_FEATURE_LEDGER_FILE);
     prepare_feature_ledger(output_dir)?;
-    let existing = load_feature_keys(&path)?;
     let mut rows = dataset
         .rows
         .iter()
@@ -536,7 +536,6 @@ fn sync_feature_ledger(
             event_ids.contains(row.event_cluster_id.as_str())
                 && row.observation_time_ms > identity.frozen_cutoff_ms
                 && row.target_settlement_ms > identity.frozen_cutoff_ms
-                && !existing.contains(&feature_key(row))
         })
         .collect::<Vec<_>>();
     rows.sort_by(|left, right| {
@@ -545,6 +544,7 @@ fn sync_feature_ledger(
             .then_with(|| left.event_cluster_id.cmp(&right.event_cluster_id))
             .then_with(|| left.phase.cmp(&right.phase))
     });
+    let mut delivery_index = CsvDeliveryIndex::default();
     let mut rendered = Vec::with_capacity(rows.len());
     for row in rows {
         let scheduled_phase_time_ms =
@@ -565,25 +565,34 @@ fn sync_feature_ledger(
             .map(|model| model.model_version.as_str())
             .collect::<Vec<_>>()
             .join("|");
-        rendered.push(format!(
-            "{FEATURE_LEDGER_SCHEMA_VERSION},{},{phase},{},{},{},{},{},{},{},{},{},{},{},{},{},false",
-            trading_infra::storage::csv::escape_field(&row.event_cluster_id),
-            row.observation_time_ms,
-            scheduled_phase_time_ms,
-            row.target_settlement_ms,
-            row.strike_price,
-            row.current_price,
-            row.distance_to_strike_bps,
-            row.m0_remaining_volatility_bps,
-            row.remaining_secs,
-            row.z_remaining,
-            row.price_change_60s_bps
-                .map(|value| value.to_string())
-                .unwrap_or_default(),
-            row.actual_up,
-            snapshot_age_ms,
-            trading_infra::storage::csv::escape_field(&model_versions),
-        ));
+        let key = format!("{}|{phase}", row.event_cluster_id);
+        delivery_index.deliver_once(
+            &path,
+            &["event_cluster_id", "phase"],
+            &key,
+            || {
+                rendered.push(format!(
+                    "{FEATURE_LEDGER_SCHEMA_VERSION},{},{phase},{},{},{},{},{},{},{},{},{},{},{},{},{},false",
+                    trading_infra::storage::csv::escape_field(&row.event_cluster_id),
+                    row.observation_time_ms,
+                    scheduled_phase_time_ms,
+                    row.target_settlement_ms,
+                    row.strike_price,
+                    row.current_price,
+                    row.distance_to_strike_bps,
+                    row.m0_remaining_volatility_bps,
+                    row.remaining_secs,
+                    row.z_remaining,
+                    row.price_change_60s_bps
+                        .map(|value| value.to_string())
+                        .unwrap_or_default(),
+                    row.actual_up,
+                    snapshot_age_ms,
+                    trading_infra::storage::csv::escape_field(&model_versions),
+                ));
+                Ok(())
+            },
+        )?;
     }
     append_preformatted_rows(&path, &rendered, AppendDurability::FileSync)
         .with_context(|| format!("failed to append {}", path.display()))
@@ -625,30 +634,6 @@ fn prepare_feature_ledger(output_dir: &Path) -> anyhow::Result<()> {
     })?;
     future_layout(output_dir)
         .initialize_csv_set(&[(M2_FUTURE_FEATURE_LEDGER_FILE, FEATURE_LEDGER_HEADER)])
-}
-
-fn load_feature_keys(path: &Path) -> anyhow::Result<BTreeSet<String>> {
-    let content = fs::read_to_string(path)?;
-    let mut lines = content.lines();
-    ensure!(
-        lines.next() == Some(FEATURE_LEDGER_HEADER),
-        "M2 feature ledger header mismatch"
-    );
-    let mut keys = BTreeSet::new();
-    for line in lines.filter(|line| !line.trim().is_empty()) {
-        let fields = trading_infra::storage::csv::parse_line(line);
-        ensure!(fields.len() == 17, "invalid M2 feature ledger row width");
-        keys.insert(format!("{}:{}", fields[1], fields[2]));
-    }
-    Ok(keys)
-}
-
-fn feature_key(row: &M2DatasetRow) -> String {
-    let phase = match row.phase {
-        M2Phase::M2 => "m2",
-        M2Phase::M3 => "m3",
-    };
-    format!("{}:{phase}", row.event_cluster_id)
 }
 
 pub fn build_m2_future_report(state: &M2FutureState) -> anyhow::Result<M2FutureReport> {

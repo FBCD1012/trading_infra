@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
@@ -9,6 +9,7 @@ use anyhow::{Context, ensure};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use trading_infra::process_lock::RecoverablePidLock;
+use trading_infra::settlement_csv::CsvDeliveryIndex;
 use trading_infra::storage::{
     atomic_file::{self, Durability, WritePolicy},
     atomic_json,

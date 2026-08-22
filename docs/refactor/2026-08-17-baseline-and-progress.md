@@ -622,6 +622,16 @@ secondary progress signal.
     This is a real reduction of 63 production lines (115,433 to 115,370), not an ownership move.
     Twenty-seven Alpha tests, formatting, all-target checks, and the complete workspace all-target
     regression pass without changing fixed inputs, signal direction, rule order, or output schema.
+98. Replaced the model-local CSV deduplication scanners in M2 feature-ledger and Path Risk
+    prediction/settlement persistence with Infra's shared composite-key delivery index. The shared
+    implementation reads active files plus rotated and compressed archives, so an OOS restart after
+    rotation cannot re-emit an already archived event. M2 continues to key by
+    `event_cluster_id + phase`; Path Risk continues to key by `window_id + phase`. Rendering,
+    sorting, headers, numeric precision, append durability, and all CSV paths remain unchanged.
+    Architecture gates prohibit the three deleted local scanners from returning. This is a real
+    reduction of 52 production lines (115,370 to 115,318). Six M2 Future OOS tests, seven Path Risk
+    focused tests, 132 architecture gates, formatting, all-target checks, and the complete workspace
+    all-target regression pass without changing model arithmetic, JSON state, or CSV schemas.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
