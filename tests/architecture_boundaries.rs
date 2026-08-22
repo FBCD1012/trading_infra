@@ -68,8 +68,8 @@ fn shared_m0_contracts_are_owned_by_core_and_infra() {
     assert!(!root_model.contains("pub struct FrozenM0ProbabilityModelV1"));
 
     let root_depth = fs::read_to_string(root.join("src/liquidity/depth_compact_archive.rs"))
-        .expect("depth compact runtime owner");
-    assert!(root_depth.contains("pub use trading_infra::depth_compact_contract"));
+        .expect("depth compact compatibility surface");
+    assert!(root_depth.contains("pub use trading_infra::depth_compact_archive::*;"));
     assert!(!root_depth.contains("pub struct DepthCompactSecondV1"));
 }
 
@@ -2102,6 +2102,44 @@ fn liquidity_http_lifecycle_is_owned_by_runtime_without_root_dependency() {
     assert!(compatibility.contains("pub use trading_runtime::liquidity_http"));
     assert!(!compatibility.contains("axum::serve"));
     assert!(!compatibility.contains("crate::shutdown"));
+}
+
+#[test]
+fn liquidity_display_is_physically_owned_by_runtime() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-runtime/src/liquidity_display.rs");
+    assert!(
+        owner.is_file(),
+        "runtime must own liquidity display formatting"
+    );
+
+    let runtime = fs::read_to_string(owner).expect("runtime liquidity display owner");
+    assert!(runtime.contains("pub fn format_liquidity_map"));
+    assert!(runtime.contains("pub fn format_liquidity_watch_frame"));
+    assert!(!runtime.contains("trading_system"));
+    assert!(!runtime.contains("crate::config::Config"));
+
+    let compatibility = fs::read_to_string(root.join("src/liquidity/display.rs"))
+        .expect("root liquidity display compatibility surface");
+    assert!(compatibility.contains("pub use trading_runtime::liquidity_display::*;"));
+    assert!(!compatibility.contains("fn format_liquidity_map"));
+}
+
+#[test]
+fn depth_compact_archive_is_physically_owned_by_infra() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-infra/src/depth_compact_archive.rs");
+    assert!(owner.is_file(), "infra must own compact depth persistence");
+
+    let infra = fs::read_to_string(owner).expect("infra compact depth owner");
+    assert!(infra.contains("pub struct DepthCompactArchiveWriter"));
+    assert!(infra.contains("pub fn load_compact_depth_range"));
+    assert!(!infra.contains("trading_system"));
+
+    let compatibility = fs::read_to_string(root.join("src/liquidity/depth_compact_archive.rs"))
+        .expect("root compact depth compatibility surface");
+    assert!(compatibility.contains("pub use trading_infra::depth_compact_archive::*;"));
+    assert!(!compatibility.contains("struct DepthCompactArchiveWriter"));
 }
 
 #[test]
