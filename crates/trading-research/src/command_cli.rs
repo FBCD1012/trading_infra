@@ -4,13 +4,13 @@ use trading_core::backtest_protocol::BacktestEntryMode;
 
 #[derive(Debug, Parser)]
 #[command(name = "trading_system")]
-pub(super) struct Cli {
+pub struct Cli {
     #[command(subcommand)]
-    pub(super) command: Command,
+    pub command: Command,
 }
 
 #[derive(Debug, Subcommand)]
-pub(super) enum Command {
+pub enum Command {
     CrowdEntryForecast {
         #[arg(long, default_value = "config.yaml")]
         config: String,
@@ -438,7 +438,7 @@ pub(super) enum Command {
 }
 
 #[derive(Debug, Subcommand)]
-pub(super) enum TenMinuteM2Command {
+pub enum TenMinuteM2Command {
     Dataset {
         #[arg(long)]
         markouts: PathBuf,
@@ -484,7 +484,7 @@ pub(super) enum TenMinuteM2Command {
 }
 
 #[derive(Debug, Subcommand)]
-pub(super) enum TenMinuteM4Command {
+pub enum TenMinuteM4Command {
     Oos {
         #[command(subcommand)]
         command: TenMinuteM4OosCommand,
@@ -552,7 +552,7 @@ pub(super) enum TenMinuteM4Command {
 }
 
 #[derive(Debug, Subcommand)]
-pub(super) enum TenMinuteM4OosCommand {
+pub enum TenMinuteM4OosCommand {
     Init {
         #[arg(long)]
         source_dir: PathBuf,
@@ -572,7 +572,7 @@ pub(super) enum TenMinuteM4OosCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub(super) enum TenMinuteM2OosCommand {
+pub enum TenMinuteM2OosCommand {
     Init {
         #[arg(long)]
         markouts: PathBuf,
@@ -594,7 +594,7 @@ pub(super) enum TenMinuteM2OosCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub(super) enum TenMinuteM2ShadowCommand {
+pub enum TenMinuteM2ShadowCommand {
     Update {
         #[arg(long)]
         output_dir: PathBuf,
@@ -608,7 +608,7 @@ pub(super) enum TenMinuteM2ShadowCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub(super) enum TenMinuteM3V3Command {
+pub enum TenMinuteM3V3Command {
     #[command(name = "fit-v3-1")]
     FitV31 {
         #[arg(long)]
@@ -661,7 +661,7 @@ pub(super) enum TenMinuteM3V3Command {
 }
 
 #[derive(Debug, Subcommand)]
-pub(super) enum TenMinutePathRiskCommand {
+pub enum TenMinutePathRiskCommand {
     Train {
         #[arg(long, default_value = "logs/ten_minute_pricing_markouts_v4.csv")]
         markouts: PathBuf,
@@ -780,7 +780,7 @@ pub(super) enum TenMinutePathRiskCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub(super) enum TenMinutePathRiskOosCommand {
+pub enum TenMinutePathRiskOosCommand {
     Init {
         #[arg(
             long,
@@ -834,7 +834,7 @@ pub(super) enum TenMinutePathRiskOosCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub(super) enum CrowdEntryJointPathCommand {
+pub enum CrowdEntryJointPathCommand {
     Build {
         #[arg(long)]
         states: PathBuf,
@@ -858,7 +858,7 @@ pub(super) enum CrowdEntryJointPathCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub(super) enum TenMinuteM0Lead5mOosCommand {
+pub enum TenMinuteM0Lead5mOosCommand {
     Init {
         #[arg(long)]
         reference_dataset_dir: PathBuf,
@@ -888,7 +888,7 @@ pub(super) enum TenMinuteM0Lead5mOosCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub(super) enum ArchiveGenerationCommand {
+pub enum ArchiveGenerationCommand {
     Plan {
         #[arg(long, default_value = ".")]
         root: PathBuf,
@@ -918,7 +918,7 @@ pub(super) enum ArchiveGenerationCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub(super) enum GovernanceCommand {
+pub enum GovernanceCommand {
     Evaluate {
         #[arg(long, default_value = "config.yaml")]
         config: String,
@@ -936,7 +936,7 @@ pub(super) enum GovernanceCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub(super) enum SloCommand {
+pub enum SloCommand {
     Report {
         #[arg(long)]
         input: PathBuf,
@@ -946,7 +946,7 @@ pub(super) enum SloCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub(super) enum ReplayCommand {
+pub enum ReplayCommand {
     Verify {
         #[arg(long)]
         input: PathBuf,
@@ -956,7 +956,7 @@ pub(super) enum ReplayCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub(super) enum RulesetCommand {
+pub enum RulesetCommand {
     Validate {
         #[arg(long, default_value = "config.yaml")]
         config: String,
@@ -974,7 +974,7 @@ pub(super) enum RulesetCommand {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
-pub(super) enum LiquidityOutputMode {
+pub enum LiquidityOutputMode {
     Text,
     Json,
     JsonStream,
@@ -982,13 +982,13 @@ pub(super) enum LiquidityOutputMode {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
-pub(super) enum EntryModeArg {
+pub enum EntryModeArg {
     ScanClose,
     StructureEntry,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
-pub(super) enum FusionDatasetArg {
+pub enum FusionDatasetArg {
     Auto,
     Calibration,
     FutureValidation,

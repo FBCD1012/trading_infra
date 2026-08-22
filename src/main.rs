@@ -2,8 +2,9 @@
 #[path = "main/runtime_cli.rs"]
 mod cli;
 #[cfg(test)]
-#[path = "main/cli.rs"]
-mod cli;
+mod cli {
+    pub use trading_research::command_cli::*;
+}
 #[path = "main/runtime_router.rs"]
 mod dispatch;
 #[path = "main/ownership.rs"]

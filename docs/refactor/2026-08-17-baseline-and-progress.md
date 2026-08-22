@@ -504,6 +504,15 @@ secondary progress signal.
     boundary adds seven net production lines and is not counted as source reduction. Fifty-seven
     runtime-binary tests, four research-binary tests, three forwarding-equivalence tests, 130
     architecture gates, and the complete workspace all-target regression pass.
+85. Physically moved the 1,004-line full research/compatibility CLI definition from Root into
+    `trading-research`. The research binary imports the new physical owner directly, while Root unit
+    tests use a single compatibility re-export instead of retaining a second parser definition.
+    Runtime production continues to compile only its 141-line service CLI. Command names, defaults,
+    aliases, help text, argument conflicts, stdout/stderr, and forwarding exit codes are unchanged.
+    Total production source is unchanged because this is a physical ownership move, but Root-owned
+    production falls by approximately 1,002 lines to 7,384. Fifty-seven runtime-binary tests, four
+    research-binary tests, three forwarding-equivalence tests, 131 architecture gates,
+    `cargo check --workspace --all-targets`, and the complete workspace all-target regression pass.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

@@ -1358,7 +1358,7 @@ fn deterministic_feature_calculations_are_core_owned() {
 fn research_cli_dispatch_uses_true_crate_owners_instead_of_root_facades() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
-        "src/main/cli.rs",
+        "crates/trading-research/src/command_cli.rs",
         "src/main/dispatch/governance.rs",
         "src/main/dispatch/m0.rs",
         "src/main/dispatch/research_reports.rs",
@@ -1378,6 +1378,24 @@ fn research_cli_dispatch_uses_true_crate_owners_instead_of_root_facades() {
     let governance = fs::read_to_string(root.join("src/main/dispatch/governance.rs"))
         .expect("governance dispatcher");
     assert!(!governance.contains("backtest::"));
+}
+
+#[test]
+fn research_cli_definitions_are_physically_owned_by_research_crate() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-research/src/command_cli.rs");
+    assert!(owner.is_file(), "research CLI owner is missing");
+    assert!(
+        !root.join("src/main/cli.rs").exists(),
+        "Root must not retain the full research CLI definition"
+    );
+    let research_lib = fs::read_to_string(root.join("crates/trading-research/src/lib.rs"))
+        .expect("research library");
+    assert!(research_lib.contains("pub mod command_cli;"));
+    let binary =
+        fs::read_to_string(root.join("src/bin/trading_research.rs")).expect("research binary");
+    assert!(binary.contains("trading_research::command_cli::Cli"));
+    assert!(!binary.contains("../main/cli.rs"));
 }
 
 #[test]

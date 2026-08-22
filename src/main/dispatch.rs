@@ -42,7 +42,7 @@ use trading_research::{
 };
 use trading_runtime::{config::Config, replay};
 
-use super::cli::*;
+use trading_research::command_cli::*;
 
 pub(super) fn load_required_config(path: &str) -> anyhow::Result<Config> {
     Config::load(path).with_context(|| format!("failed to load config {path}"))

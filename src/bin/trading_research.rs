@@ -1,13 +1,11 @@
-#[path = "../main/cli.rs"]
-mod cli;
 #[path = "../main/dispatch.rs"]
 mod dispatch;
 #[path = "../main/ownership.rs"]
 mod ownership;
 
 use clap::Parser;
-use cli::Cli;
 use tracing_subscriber::{EnvFilter, fmt::format::FmtSpan};
+use trading_research::command_cli::Cli;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
