@@ -4,6 +4,27 @@ use anyhow::Context;
 
 use crate::{alpha_context, microstructure_asof_reversal, microstructure_edge};
 
+pub struct MicrostructureEdgeRequest {
+    pub input: PathBuf,
+    pub research_action: Option<String>,
+    pub min_samples: usize,
+    pub cluster_gap_sec: u64,
+    pub top: usize,
+    pub recent_hours: Option<u64>,
+    pub window_hours: Option<u64>,
+    pub train_fraction: Option<f64>,
+    pub schedule_seed: Option<u64>,
+    pub slot_start_ms: Option<i64>,
+    pub random_offset_minutes: Option<u64>,
+    pub window_start_ms: Option<i64>,
+    pub window_end_ms: Option<i64>,
+    pub settlement_delay_sec: u64,
+    pub finalized_at_ms: Option<i64>,
+    pub include_low_quality: bool,
+    pub max_markout_lag_ms: i64,
+    pub output_json: PathBuf,
+}
+
 pub struct AsOfReversalRequest {
     pub input: PathBuf,
     pub horizons_sec: String,
@@ -48,6 +69,141 @@ fn parse_horizons(raw: &str) -> anyhow::Result<Vec<u64>> {
         .collect::<anyhow::Result<Vec<_>>>()?;
     anyhow::ensure!(!horizons.is_empty(), "at least one horizon is required");
     Ok(horizons)
+}
+
+pub fn run_edge(request: MicrostructureEdgeRequest) -> anyhow::Result<()> {
+    let (mut records, window_coverage) = match (request.window_start_ms, request.window_end_ms) {
+        (Some(start_ms), Some(end_ms)) => {
+            let loaded = microstructure_edge::load_microstructure_markout_window(
+                &request.input,
+                start_ms,
+                end_ms,
+            )?;
+            (loaded.records, Some(loaded.coverage))
+        }
+        _ => (
+            microstructure_edge::load_microstructure_markouts_csv(&request.input)?,
+            None,
+        ),
+    };
+    if let Some(recent_hours) = request.recent_hours {
+        records = microstructure_edge::filter_recent_records(&records, recent_hours);
+    }
+    if let Some(research_action) = request.research_action {
+        records.retain(|record| record.research_action == research_action);
+    }
+    let edge_config = microstructure_edge::EdgeBaselineConfig {
+        min_samples: request.min_samples,
+        cluster_gap_sec: request.cluster_gap_sec,
+        high_confidence_only: !request.include_low_quality,
+        execution_grade_only: !request.include_low_quality,
+        max_markout_lag_ms: request.max_markout_lag_ms,
+    };
+    let forward_values = (
+        request.schedule_seed,
+        request.slot_start_ms,
+        request.random_offset_minutes,
+        request.window_start_ms,
+        request.window_end_ms,
+        request.finalized_at_ms,
+    );
+    let forward_spec = match forward_values {
+        (
+            Some(schedule_seed),
+            Some(slot_start_ms),
+            Some(random_offset_minutes),
+            Some(window_start_ms),
+            Some(window_end_ms),
+            Some(finalized_at_ms),
+        ) => {
+            anyhow::ensure!(
+                request.recent_hours.is_none() && request.window_hours.is_none(),
+                "forward window options cannot be combined with historical window options"
+            );
+            Some(microstructure_edge::ForwardWindowSpec {
+                schedule_seed,
+                slot_start_ms,
+                random_offset_minutes,
+                window_start_ms,
+                window_end_ms,
+                settlement_delay_sec: request.settlement_delay_sec,
+                finalized_at_ms,
+            })
+        }
+        (None, None, None, None, None, None) => None,
+        _ => anyhow::bail!(
+            "forward window requires schedule-seed, slot-start-ms, random-offset-minutes, window-start-ms, window-end-ms, and finalized-at-ms"
+        ),
+    };
+    anyhow::ensure!(
+        request.train_fraction.is_none()
+            || (forward_spec.is_none() && request.window_hours.is_none()),
+        "train-fraction cannot be combined with forward or fixed-window options"
+    );
+    let output_payload = if let Some(train_fraction) = request.train_fraction {
+        let report = microstructure_edge::build_out_of_sample_edge_report(
+            &records,
+            edge_config,
+            train_fraction,
+        )?;
+        println!(
+            "时间顺序样本外验证 | train={:.1}% | train_groups={} | train_eval={} | oos_eval={}",
+            train_fraction * 100.0,
+            report.selected_train_groups,
+            report.train.evaluated_rows,
+            report.evaluation.evaluated_rows
+        );
+        println!(
+            "训练段:\n{}验证段:\n{}",
+            microstructure_edge::format_edge_baseline_report(&report.train, request.top),
+            microstructure_edge::format_edge_baseline_report(&report.evaluation, request.top)
+        );
+        serde_json::to_string_pretty(&report)?
+    } else if let Some(spec) = forward_spec {
+        let mut report =
+            microstructure_edge::build_forward_window_edge_report(&records, edge_config, spec)?;
+        report.coverage = window_coverage;
+        println!(
+            "实时随机窗口 | slot={} | offset={}m | window={} -> {} | settle={}s",
+            report.schedule.slot_start,
+            report.schedule.random_offset_minutes,
+            report.schedule.window_start,
+            report.schedule.window_end,
+            report.schedule.settlement_delay_sec
+        );
+        println!(
+            "{}",
+            microstructure_edge::format_edge_baseline_report(&report.report, request.top)
+        );
+        serde_json::to_string_pretty(&report)?
+    } else if let Some(window_hours) = request.window_hours {
+        let reports = microstructure_edge::build_windowed_edge_baseline_reports(
+            &records,
+            edge_config,
+            window_hours,
+        );
+        println!(
+            "{}",
+            microstructure_edge::format_windowed_edge_baseline_reports(&reports, request.top)
+        );
+        serde_json::to_string_pretty(&reports)?
+    } else {
+        let report = microstructure_edge::build_edge_baseline_report(&records, edge_config);
+        println!(
+            "{}",
+            microstructure_edge::format_edge_baseline_report(&report, request.top)
+        );
+        serde_json::to_string_pretty(&report)?
+    };
+    trading_infra::storage::atomic_file::write_text(
+        &request.output_json,
+        &output_payload,
+        trading_infra::storage::atomic_file::WritePolicy::Replace,
+        trading_infra::storage::atomic_file::Durability::Buffered,
+    )
+    .with_context(|| format!("failed to write {}", request.output_json.display()))?;
+    eprintln!("edge 报表 JSON 已写入 {}", request.output_json.display());
+    Ok(())
 }
 
 pub fn run_asof_reversal(request: AsOfReversalRequest) -> anyhow::Result<()> {

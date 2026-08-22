@@ -23,131 +23,8 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
             output_json,
         } => {
             let config = load_required_config(&config)?;
-            let path = path
+            let input = path
                 .unwrap_or_else(|| PathBuf::from(&config.alert.microstructure_markouts_csv_path));
-            let (mut records, window_coverage) = match (window_start_ms, window_end_ms) {
-                (Some(start_ms), Some(end_ms)) => {
-                    let loaded = microstructure_edge::load_microstructure_markout_window(
-                        &path, start_ms, end_ms,
-                    )?;
-                    (loaded.records, Some(loaded.coverage))
-                }
-                _ => (
-                    microstructure_edge::load_microstructure_markouts_csv(&path)?,
-                    None,
-                ),
-            };
-            if let Some(recent_hours) = recent_hours {
-                records = microstructure_edge::filter_recent_records(&records, recent_hours);
-            }
-            if let Some(research_action) = research_action {
-                records.retain(|record| record.research_action == research_action);
-            }
-            let edge_config = microstructure_edge::EdgeBaselineConfig {
-                min_samples,
-                cluster_gap_sec,
-                high_confidence_only: !include_low_quality,
-                execution_grade_only: !include_low_quality,
-                max_markout_lag_ms: config.microstructure_samples.max_markout_lag_ms,
-            };
-            let forward_values = (
-                schedule_seed,
-                slot_start_ms,
-                random_offset_minutes,
-                window_start_ms,
-                window_end_ms,
-                finalized_at_ms,
-            );
-            let forward_spec = match forward_values {
-                (
-                    Some(schedule_seed),
-                    Some(slot_start_ms),
-                    Some(random_offset_minutes),
-                    Some(window_start_ms),
-                    Some(window_end_ms),
-                    Some(finalized_at_ms),
-                ) => {
-                    anyhow::ensure!(
-                        recent_hours.is_none() && window_hours.is_none(),
-                        "forward window options cannot be combined with historical window options"
-                    );
-                    Some(microstructure_edge::ForwardWindowSpec {
-                        schedule_seed,
-                        slot_start_ms,
-                        random_offset_minutes,
-                        window_start_ms,
-                        window_end_ms,
-                        settlement_delay_sec,
-                        finalized_at_ms,
-                    })
-                }
-                (None, None, None, None, None, None) => None,
-                _ => anyhow::bail!(
-                    "forward window requires schedule-seed, slot-start-ms, random-offset-minutes, window-start-ms, window-end-ms, and finalized-at-ms"
-                ),
-            };
-            anyhow::ensure!(
-                train_fraction.is_none() || (forward_spec.is_none() && window_hours.is_none()),
-                "train-fraction cannot be combined with forward or fixed-window options"
-            );
-            let output_payload = if let Some(train_fraction) = train_fraction {
-                let report = microstructure_edge::build_out_of_sample_edge_report(
-                    &records,
-                    edge_config,
-                    train_fraction,
-                )?;
-                println!(
-                    "时间顺序样本外验证 | train={:.1}% | train_groups={} | train_eval={} | oos_eval={}",
-                    train_fraction * 100.0,
-                    report.selected_train_groups,
-                    report.train.evaluated_rows,
-                    report.evaluation.evaluated_rows
-                );
-                println!(
-                    "训练段:\n{}验证段:\n{}",
-                    microstructure_edge::format_edge_baseline_report(&report.train, top),
-                    microstructure_edge::format_edge_baseline_report(&report.evaluation, top)
-                );
-                serde_json::to_string_pretty(&report)?
-            } else if let Some(spec) = forward_spec {
-                let mut report = microstructure_edge::build_forward_window_edge_report(
-                    &records,
-                    edge_config,
-                    spec,
-                )?;
-                report.coverage = window_coverage;
-                println!(
-                    "实时随机窗口 | slot={} | offset={}m | window={} -> {} | settle={}s",
-                    report.schedule.slot_start,
-                    report.schedule.random_offset_minutes,
-                    report.schedule.window_start,
-                    report.schedule.window_end,
-                    report.schedule.settlement_delay_sec
-                );
-                println!(
-                    "{}",
-                    microstructure_edge::format_edge_baseline_report(&report.report, top)
-                );
-                serde_json::to_string_pretty(&report)?
-            } else if let Some(window_hours) = window_hours {
-                let reports = microstructure_edge::build_windowed_edge_baseline_reports(
-                    &records,
-                    edge_config,
-                    window_hours,
-                );
-                println!(
-                    "{}",
-                    microstructure_edge::format_windowed_edge_baseline_reports(&reports, top)
-                );
-                serde_json::to_string_pretty(&reports)?
-            } else {
-                let report = microstructure_edge::build_edge_baseline_report(&records, edge_config);
-                println!(
-                    "{}",
-                    microstructure_edge::format_edge_baseline_report(&report, top)
-                );
-                serde_json::to_string_pretty(&report)?
-            };
             let output_json = output_json.unwrap_or_else(|| {
                 let template = if window_start_ms.is_some() {
                     &config.research_outputs.forward_edge_report_template
@@ -156,16 +33,29 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
                 };
                 render_research_output_path(template, window_start_ms, window_end_ms)
             });
-            trading_infra::storage::atomic_file::write_text(
-                &output_json,
-                &output_payload,
-                trading_infra::storage::atomic_file::WritePolicy::Replace,
-                trading_infra::storage::atomic_file::Durability::Buffered,
-            )
-            .with_context(|| format!("failed to write {}", output_json.display()))?;
-            eprintln!("edge 报表 JSON 已写入 {}", output_json.display());
+            command_dispatch::microstructure_reports::run_edge(
+                command_dispatch::microstructure_reports::MicrostructureEdgeRequest {
+                    input,
+                    research_action,
+                    min_samples,
+                    cluster_gap_sec,
+                    top,
+                    recent_hours,
+                    window_hours,
+                    train_fraction,
+                    schedule_seed,
+                    slot_start_ms,
+                    random_offset_minutes,
+                    window_start_ms,
+                    window_end_ms,
+                    settlement_delay_sec,
+                    finalized_at_ms,
+                    include_low_quality,
+                    max_markout_lag_ms: config.microstructure_samples.max_markout_lag_ms,
+                    output_json,
+                },
+            )?;
         }
-
         Command::MicrostructureAsofReversal {
             config,
             path,
@@ -211,7 +101,6 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
                 },
             )?;
         }
-
         Command::MicrostructureFreezeUpdate {
             config,
             path,
@@ -246,7 +135,6 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
                 finalized_at_ms >= window_end_ms.saturating_add(settlement_delay_ms),
                 "freeze window cannot finalize before all 600s markouts are due"
             );
-
             let path = path
                 .unwrap_or_else(|| PathBuf::from(&config.alert.microstructure_markouts_csv_path));
             let loaded = microstructure_edge::load_microstructure_markout_window(
@@ -285,7 +173,6 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
                 &window,
             )?;
             microstructure_freeze::persist_freeze_state_atomic(&state_path, &state)?;
-
             let output_json = output_json.unwrap_or_else(|| {
                 render_research_output_path(
                     &config.microstructure_freeze.report_template,
@@ -311,7 +198,6 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
                 output_json.display()
             );
         }
-
         Command::AlphaContextEdge {
             config,
             path,
@@ -357,7 +243,6 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
                 },
             )?;
         }
-
         _ => unreachable!("non-microstructure command routed to microstructure dispatcher"),
     }
     Ok(())

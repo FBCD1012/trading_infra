@@ -1524,6 +1524,9 @@ fn microstructure_research_commands_are_owned_by_microstructure_dispatch() {
     .expect("Research-owned microstructure report execution");
     assert!(reports.contains("pub fn run_asof_reversal("));
     assert!(reports.contains("pub fn run_alpha_context_edge("));
+    assert!(reports.contains("pub fn run_edge("));
+    assert!(!microstructure.contains("build_out_of_sample_edge_report("));
+    assert!(!microstructure.contains("build_forward_window_edge_report("));
     assert!(!microstructure.contains("build_asof_reversal_report("));
     assert!(!microstructure.contains("build_alpha_context_edge_report("));
 }

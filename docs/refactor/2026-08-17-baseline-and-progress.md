@@ -577,6 +577,13 @@ secondary progress signal.
     requests add 86 net production lines while reducing Root ownership by 88 lines. Sixty-one
     Microstructure tests, 131 architecture gates, formatting, all-target checks, and the complete
     workspace all-target regression pass without report, window, error-text, or artifact changes.
+93. Moved the remaining Microstructure Edge report executor into `trading-research`, including
+    historical filtering, action selection, chronological OOS, random forward windows, fixed-window
+    aggregation, formatting, and atomic text persistence. Root now supplies only dynamic input and
+    output paths plus the configured markout-lag limit. The typed request adds 41 net production
+    lines while reducing Root ownership by 115 lines. Formatting, all-target checks, 131 architecture
+    gates, the Microstructure suites, and the complete workspace all-target regression pass without
+    changing schedule validation, sample filtering, JSON payloads, report text, or output paths.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
