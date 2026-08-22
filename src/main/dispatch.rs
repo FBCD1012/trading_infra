@@ -13,12 +13,9 @@ use trading_research::{
 };
 use trading_system::{
     alpha::M0ModelKind,
-    app,
-    archive::{self, ArchiveOptions},
     backtest::{self, BacktestEntryMode},
     config::Config,
     crowd_entry::{
-        self,
         joint_path_model::{CrowdEntryJointPathArtifactV1, JointPathCalibrationStateV1},
         joint_path_monte_carlo::JointPathSimulationConfig,
     },
@@ -26,7 +23,6 @@ use trading_system::{
     event_contract::SETTLEMENT_HORIZON_MINUTES,
     features::{poly_two_leg_time::SamplePhase, ten_minute_m0_probability::M0InternalFeature},
     governance::{self, GovernanceThresholds},
-    liquidity::runtime,
     ops_report, optimization, replay,
     research::{
         alpha_context, cross_market_fusion_state, cross_market_fusion_training,
@@ -49,12 +45,7 @@ use trading_system::{
         },
         ten_minute_pricing,
     },
-    risk_report, ruleset,
-    settlement::{
-        SettlementMaintenance, SqliteSettlementStore, format_trace, load_health, load_trace,
-    },
-    slo,
-    strategy::liquidity_link::StrategyLiquidityLink,
+    risk_report, ruleset, slo,
 };
 
 use super::cli::*;
@@ -73,17 +64,12 @@ mod governance_dispatch;
 mod m0;
 #[path = "dispatch/microstructure.rs"]
 mod microstructure_dispatch;
-#[path = "dispatch/operations.rs"]
-mod operations;
 #[path = "dispatch/research_reports.rs"]
 mod research_reports;
-#[path = "dispatch/runtime.rs"]
-pub(super) mod runtime_dispatch;
 #[path = "dispatch/ten_minute.rs"]
 mod ten_minute;
 pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
     match command {
-        command @ Command::CrowdEntryForecast { .. } => runtime_dispatch::dispatch(command).await?,
         Command::TenMinuteM2 { command } => ten_minute::dispatch_m2(command)?,
         Command::TenMinuteM4 { command } => ten_minute::dispatch_m4(command)?,
         Command::TenMinutePathRisk { command } => ten_minute::dispatch_path_risk(command)?,
@@ -109,21 +95,11 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 crowd_entry_joint_path::validate(&artifact)?
             }
         },
-        Command::ArchiveGeneration { command } => operations::dispatch_archive(command)?,
-        command @ Command::Run { .. } => runtime_dispatch::dispatch(command).await?,
-        command @ Command::Liquidity { .. } => runtime_dispatch::dispatch(command).await?,
-        command @ Command::LiquidityServe { .. } => runtime_dispatch::dispatch(command).await?,
-        command @ Command::PolymarketProbability { .. } => {
-            runtime_dispatch::dispatch(command).await?
-        }
         command @ Command::CrossMarketProbabilityReport { .. } => {
             research_reports::dispatch(command)?
         }
         command @ Command::TenMinutePricingReport { .. } => research_reports::dispatch(command)?,
         command @ Command::TenMinuteM0Train { .. } => m0::dispatch(command).await?,
-        command @ Command::TenMinuteM0Probability { .. } => {
-            runtime_dispatch::dispatch(command).await?
-        }
         command @ Command::PolyTwoLegReport { .. } => research_reports::dispatch(command)?,
         command @ Command::CrossMarketFusionUpdate { .. } => research_reports::dispatch(command)?,
         command @ Command::TenMinuteCandidateUpdate { .. } => research_reports::dispatch(command)?,
@@ -135,29 +111,9 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
         command @ Command::Slo { .. } => governance_dispatch::dispatch(command).await?,
         command @ Command::Replay { .. } => governance_dispatch::dispatch(command).await?,
         command @ Command::OpsReport { .. } => governance_dispatch::dispatch(command).await?,
-        Command::SettlementTrace {
-            id,
-            config,
-            database,
-            json,
-        } => operations::settlement_trace(id, config, database, json)?,
         command @ Command::TenMinuteM0BuildDataset { .. } => m0::dispatch(command).await?,
         command @ Command::TenMinuteM0BuildLead5mDataset { .. } => m0::dispatch(command).await?,
         command @ Command::TenMinuteM0Lead5mOos { .. } => m0::dispatch(command).await?,
-        Command::SettlementCheck {
-            config,
-            database,
-            json,
-        } => operations::settlement_check(config, database, json)?,
-        Command::SettlementMaintain {
-            config,
-            database,
-            retention_days,
-            batch_size,
-            compact,
-        } => {
-            operations::settlement_maintain(config, database, retention_days, batch_size, compact)?
-        }
         command @ Command::DailyReport { .. } => governance_dispatch::dispatch(command).await?,
         command @ Command::MicrostructureEdge { .. } => microstructure_dispatch::dispatch(command)?,
         command @ Command::MicrostructureAsofReversal { .. } => {
@@ -167,6 +123,18 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             microstructure_dispatch::dispatch(command)?
         }
         command @ Command::AlphaContextEdge { .. } => microstructure_dispatch::dispatch(command)?,
+        Command::CrowdEntryForecast { .. }
+        | Command::ArchiveGeneration { .. }
+        | Command::Run { .. }
+        | Command::Liquidity { .. }
+        | Command::LiquidityServe { .. }
+        | Command::PolymarketProbability { .. }
+        | Command::TenMinuteM0Probability { .. }
+        | Command::SettlementTrace { .. }
+        | Command::SettlementCheck { .. }
+        | Command::SettlementMaintain { .. } => {
+            unreachable!("runtime or operations command rejected before research parsing")
+        }
     }
     Ok(())
 }

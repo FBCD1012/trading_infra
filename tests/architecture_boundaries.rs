@@ -925,8 +925,10 @@ fn crowd_entry_joint_path_commands_are_owned_by_their_command_module() {
 #[test]
 fn offline_archive_and_settlement_maintenance_are_owned_by_operations() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let dispatcher = fs::read_to_string(root.join("src/main/dispatch.rs"))
-        .expect("top-level command dispatcher");
+    let dispatcher = fs::read_to_string(root.join("src/main/runtime_router.rs"))
+        .expect("runtime command dispatcher");
+    let research_dispatcher =
+        fs::read_to_string(root.join("src/main/dispatch.rs")).expect("research command dispatcher");
     let operations = fs::read_to_string(root.join("src/main/dispatch/operations.rs"))
         .expect("operations command module");
 
@@ -935,6 +937,7 @@ fn offline_archive_and_settlement_maintenance_are_owned_by_operations() {
     assert!(dispatcher.contains("operations::settlement_trace("));
     assert!(dispatcher.contains("operations::settlement_check("));
     assert!(dispatcher.contains("operations::settlement_maintain("));
+    assert!(!research_dispatcher.contains("mod operations;"));
     for implementation in [
         "archive::archive_generation",
         "SettlementMaintenance::open",
@@ -1119,8 +1122,10 @@ fn ten_minute_and_cross_market_reports_are_owned_by_research_dispatch() {
 #[test]
 fn realtime_service_commands_are_owned_by_runtime_dispatch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let dispatcher = fs::read_to_string(root.join("src/main/dispatch.rs"))
-        .expect("top-level command dispatcher");
+    let dispatcher = fs::read_to_string(root.join("src/main/runtime_router.rs"))
+        .expect("runtime command dispatcher");
+    let research_dispatcher =
+        fs::read_to_string(root.join("src/main/dispatch.rs")).expect("research command dispatcher");
     let runtime = fs::read_to_string(root.join("src/main/dispatch/runtime.rs"))
         .expect("runtime command module");
 
@@ -1136,6 +1141,7 @@ fn realtime_service_commands_are_owned_by_runtime_dispatch() {
         assert!(runtime.contains(variant), "{variant}");
     }
     assert!(dispatcher.contains("runtime_dispatch::dispatch(command).await?"));
+    assert!(!research_dispatcher.contains("mod runtime_dispatch;"));
     assert!(!dispatcher.contains("watch_liquidity_json_stream"));
     assert!(!dispatcher.contains("run_polymarket_probability_collector"));
     assert!(runtime.contains("pub(super) async fn dispatch(command: Command)"));
@@ -1156,6 +1162,42 @@ fn default_binary_compiles_only_runtime_and_operations_dispatch() {
         !main.contains("#[path = \"main/dispatch.rs\"]\nmod dispatch;"),
         "full research dispatcher belongs only to trading_research"
     );
+}
+
+#[test]
+fn default_binary_uses_a_runtime_only_cli_surface() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let main = fs::read_to_string(root.join("src/main.rs")).expect("default binary source");
+    let runtime_cli =
+        fs::read_to_string(root.join("src/main/runtime_cli.rs")).expect("runtime-only CLI owner");
+
+    assert!(main.contains("#[path = \"main/runtime_cli.rs\"]"));
+    for runtime_command in [
+        "CrowdEntryForecast",
+        "Run",
+        "Liquidity",
+        "LiquidityServe",
+        "PolymarketProbability",
+        "TenMinuteM0Probability",
+        "SettlementTrace",
+        "SettlementCheck",
+        "SettlementMaintain",
+    ] {
+        assert!(runtime_cli.contains(runtime_command), "{runtime_command}");
+    }
+    for research_command in [
+        "TenMinuteM2",
+        "TenMinuteM4",
+        "TenMinutePathRisk",
+        "Backtest",
+        "Optimize",
+        "MicrostructureEdge",
+    ] {
+        assert!(
+            !runtime_cli.contains(research_command),
+            "default binary must not compile research CLI variant {research_command}"
+        );
+    }
 }
 
 #[test]

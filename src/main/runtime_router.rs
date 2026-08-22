@@ -50,6 +50,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
         } => {
             operations::settlement_maintain(config, database, retention_days, batch_size, compact)?
         }
+        #[cfg(test)]
         _ => unreachable!("research command must be forwarded before runtime parsing"),
     }
     Ok(())

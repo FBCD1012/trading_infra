@@ -1,4 +1,5 @@
 use super::*;
+use trading_infra::settlement::{SqliteSettlementStore, load_health};
 
 pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
     match command {

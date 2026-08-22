@@ -1,3 +1,7 @@
+#[cfg(not(test))]
+#[path = "main/runtime_cli.rs"]
+mod cli;
+#[cfg(test)]
 #[path = "main/cli.rs"]
 mod cli;
 #[path = "main/runtime_router.rs"]
@@ -19,9 +23,15 @@ fn forward_to_research(
     if let Some(extension) = extension {
         research.set_extension(extension);
     }
-    std::process::Command::new(research)
-        .args(arguments.iter().skip(1))
-        .status()
+    let mut command = std::process::Command::new(research);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        if let Some(program_name) = arguments.first() {
+            command.arg0(program_name);
+        }
+    }
+    command.args(arguments.iter().skip(1)).status()
 }
 
 #[cfg(test)]
@@ -42,6 +52,7 @@ async fn main() -> anyhow::Result<()> {
     let arguments = std::env::args_os().collect::<Vec<_>>();
     if arguments.get(1).is_some_and(|command| {
         ownership::command_owner(command) == ownership::CommandOwner::Research
+            || matches!(command.to_str(), Some("--help" | "-h" | "help"))
     }) {
         let status = forward_to_research(&arguments)?;
         std::process::exit(status.code().unwrap_or(1));

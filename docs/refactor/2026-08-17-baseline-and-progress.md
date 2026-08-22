@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 114,926 production lines versus 120,894 at the recovery
-  tag, a reduction of 5,968 lines. It reports 146,957 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 4,838 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 115,048 production lines versus 120,894 at the recovery
+  tag, a reduction of 5,846 lines. It reports 147,079 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,716 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -417,6 +417,16 @@ secondary progress signal.
     as net source reduction. All 619 runtime tests, 121 architecture gates, fixed-seed Monte Carlo
     suites, startup-script tests, and the complete workspace all-target regression pass; no model,
     configuration, CLI, CSV/JSON, SQLite, or artifact protocol changed.
+75. Isolated the production `trading_system` command parser from the one-release research
+    compatibility parser. The default binary now compiles a 141-line runtime/operations-only CLI
+    instead of the 1,004-line full command tree, while old research commands and top-level help are
+    forwarded to `trading_research` with the original program name, arguments, standard streams,
+    and exit status. The research dispatcher no longer imports runtime or operations
+    implementations; architecture gates enforce both directions. This explicit compatibility
+    boundary adds 122 net production lines and is therefore a runtime dependency-surface reduction,
+    not a net source reduction. Formatting, all-target workspace checks, 122 architecture tests,
+    three forwarding/help tests, and the complete workspace all-target regression pass. No runtime
+    behavior, model arithmetic, schema, artifact path, or terminal analysis text changed.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
