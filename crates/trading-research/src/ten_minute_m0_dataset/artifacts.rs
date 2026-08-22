@@ -3,11 +3,23 @@ use super::*;
 use super::microstructure::{parse_required, visit_csv};
 use super::sqlite_reconciliation::required_csv;
 
+const M0_DATASET_CONTENT_FILES: &[&str] = &[
+    "core.csv",
+    "microstructure.csv",
+    "joined.csv",
+    "rejected.csv",
+    "audit.json",
+    "manifest.json",
+];
+
 pub fn write_m0_dataset_artifacts(
     output_parent: &Path,
     input: &M0DatasetArtifactsInputV1,
 ) -> anyhow::Result<M0DatasetBuildResultV1> {
-    ensure!(valid_dataset_id(&input.dataset_id), "invalid M0 dataset id");
+    ensure!(
+        valid_artifact_id(&input.dataset_id),
+        "invalid M0 dataset id"
+    );
     ensure!(
         input
             .core_snapshot
@@ -36,99 +48,84 @@ pub fn write_m0_dataset_artifacts(
             output_parent.display()
         )
     })?;
-    let sequence = DATASET_STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let staging = output_parent.join(format!(
-        ".{}.tmp.{}.{}",
-        input.dataset_id,
-        std::process::id(),
-        sequence
-    ));
+    let staging = unique_staging_path(output_parent, &input.dataset_id);
     fs::create_dir(&staging)
         .with_context(|| format!("failed to create M0 staging {}", staging.display()))?;
     let final_dir = output_parent.join(&input.dataset_id);
-    let result = (|| -> anyhow::Result<M0DatasetBuildResultV1> {
-        let core_bytes = render_core_csv(&input.core_snapshot.accepted)?;
-        let micro_bytes = render_microstructure_csv(&microstructure)?;
-        let joined_bytes = render_joined_csv(&input.core_snapshot.accepted, &microstructure)?;
-        let rejected_bytes = render_rejected_csv(&input.core_snapshot.rejected)?;
-        let audit = M0DatasetAuditArtifactV1 {
-            schema_version: "ten_minute_m0_dataset_audit.v1".to_string(),
-            dataset_id: input.dataset_id.clone(),
-            cutoff_ms: input.core_snapshot.cutoff_ms,
-            accepted_core: input.core_snapshot.accepted.len(),
-            rejected_core: input.core_snapshot.rejected.len(),
-            enhanced_rows: microstructure.len(),
-            microstructure_source_protocols,
-            feature_audit: input.feature_audit.clone(),
-            reconciliation: input.reconciliation.clone(),
-        };
-        let audit_bytes = pretty_json_bytes(&audit)?;
-        let files = [
-            ("core.csv", core_bytes),
-            ("microstructure.csv", micro_bytes),
-            ("joined.csv", joined_bytes),
-            ("rejected.csv", rejected_bytes),
-            ("audit.json", audit_bytes),
-        ];
-        let mut hashes = BTreeMap::new();
-        for (name, bytes) in &files {
+    let manifest = publish_idempotent_directory(
+        &staging,
+        &final_dir,
+        M0_DATASET_CONTENT_FILES,
+        "M0 dataset",
+        |staging| {
+            let core_bytes = render_core_csv(&input.core_snapshot.accepted)?;
+            let micro_bytes = render_microstructure_csv(&microstructure)?;
+            let joined_bytes = render_joined_csv(&input.core_snapshot.accepted, &microstructure)?;
+            let rejected_bytes = render_rejected_csv(&input.core_snapshot.rejected)?;
+            let audit = M0DatasetAuditArtifactV1 {
+                schema_version: "ten_minute_m0_dataset_audit.v1".to_string(),
+                dataset_id: input.dataset_id.clone(),
+                cutoff_ms: input.core_snapshot.cutoff_ms,
+                accepted_core: input.core_snapshot.accepted.len(),
+                rejected_core: input.core_snapshot.rejected.len(),
+                enhanced_rows: microstructure.len(),
+                microstructure_source_protocols,
+                feature_audit: input.feature_audit.clone(),
+                reconciliation: input.reconciliation.clone(),
+            };
+            let audit_bytes = pretty_bytes(&audit)?;
+            let files = [
+                ("core.csv", core_bytes),
+                ("microstructure.csv", micro_bytes),
+                ("joined.csv", joined_bytes),
+                ("rejected.csv", rejected_bytes),
+                ("audit.json", audit_bytes),
+            ];
+            let mut hashes = BTreeMap::new();
+            for (name, bytes) in &files {
+                write_bytes(
+                    &staging.join(name),
+                    bytes,
+                    WritePolicy::RejectExisting,
+                    Durability::FileSync,
+                )?;
+                hashes.insert((*name).to_string(), sha256_hex(bytes));
+            }
+            let manifest = M0DatasetManifestV1 {
+                schema_version: "ten_minute_m0_dataset_manifest.v1".to_string(),
+                dataset_id: input.dataset_id.clone(),
+                cutoff_ms: input.core_snapshot.cutoff_ms,
+                high_water: input.core_snapshot.high_water,
+                core_rows: input.core_snapshot.accepted.len(),
+                rejected_rows: input.core_snapshot.rejected.len(),
+                microstructure_rows: microstructure.len(),
+                files_sha256: hashes,
+            };
+            let manifest_bytes = pretty_bytes(&manifest)?;
             write_bytes(
-                &staging.join(name),
-                bytes,
+                &staging.join("manifest.json"),
+                &manifest_bytes,
                 WritePolicy::RejectExisting,
                 Durability::FileSync,
             )?;
-            hashes.insert((*name).to_string(), sha256_hex(bytes));
-        }
-        let manifest = M0DatasetManifestV1 {
-            schema_version: "ten_minute_m0_dataset_manifest.v1".to_string(),
-            dataset_id: input.dataset_id.clone(),
-            cutoff_ms: input.core_snapshot.cutoff_ms,
-            high_water: input.core_snapshot.high_water,
-            core_rows: input.core_snapshot.accepted.len(),
-            rejected_rows: input.core_snapshot.rejected.len(),
-            microstructure_rows: microstructure.len(),
-            files_sha256: hashes,
-        };
-        let manifest_bytes = pretty_json_bytes(&manifest)?;
-        write_bytes(
-            &staging.join("manifest.json"),
-            &manifest_bytes,
-            WritePolicy::RejectExisting,
-            Durability::FileSync,
-        )?;
-        verify_dataset_directory(&staging, &manifest)?;
-
-        if final_dir.exists() {
-            if directories_match(&staging, &final_dir)? {
-                fs::remove_dir_all(&staging)?;
-                return Ok(M0DatasetBuildResultV1 {
-                    output_dir: final_dir,
-                    manifest,
-                });
-            }
-            anyhow::bail!(
-                "M0 dataset {} already exists with different content",
-                final_dir.display()
-            );
-        }
-        fs::rename(&staging, &final_dir).with_context(|| {
-            format!(
-                "failed to finalize M0 dataset {} -> {}",
-                staging.display(),
-                final_dir.display()
-            )
-        })?;
-        verify_dataset_directory(&final_dir, &manifest)?;
-        Ok(M0DatasetBuildResultV1 {
-            output_dir: final_dir,
-            manifest,
-        })
-    })();
-    if result.is_err() && staging.exists() {
-        let _ = fs::remove_dir_all(&staging);
-    }
-    result
+            Ok(manifest)
+        },
+        |path, manifest| verify_dataset_directory(path, manifest),
+        |staging, final_dir| {
+            fs::rename(staging, final_dir).with_context(|| {
+                format!(
+                    "failed to finalize M0 dataset {} -> {}",
+                    staging.display(),
+                    final_dir.display()
+                )
+            })?;
+            Ok(())
+        },
+    )?;
+    Ok(M0DatasetBuildResultV1 {
+        output_dir: final_dir,
+        manifest,
+    })
 }
 
 pub fn load_verified_m0_dataset(path: &Path) -> anyhow::Result<M0VerifiedDatasetV1> {
@@ -383,12 +380,6 @@ fn push_csv_row(output: &mut String, fields: &[String]) {
     output.push('\n');
 }
 
-fn pretty_json_bytes<T: Serialize>(value: &T) -> anyhow::Result<Vec<u8>> {
-    let mut bytes = serde_json::to_vec_pretty(value)?;
-    bytes.push(b'\n');
-    Ok(bytes)
-}
-
 fn verify_dataset_directory(path: &Path, manifest: &M0DatasetManifestV1) -> anyhow::Result<()> {
     for (name, expected) in &manifest.files_sha256 {
         let bytes = fs::read(path.join(name))?;
@@ -402,32 +393,6 @@ fn verify_dataset_directory(path: &Path, manifest: &M0DatasetManifestV1) -> anyh
         "M0 manifest is absent"
     );
     Ok(())
-}
-
-fn directories_match(left: &Path, right: &Path) -> anyhow::Result<bool> {
-    for name in [
-        "core.csv",
-        "microstructure.csv",
-        "joined.csv",
-        "rejected.csv",
-        "audit.json",
-        "manifest.json",
-    ] {
-        if fs::read(left.join(name))? != fs::read(right.join(name))? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-fn valid_dataset_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || "-_.".contains(character))
-        && value != "."
-        && value != ".."
 }
 
 fn canonical_core_key(row: &M0CoreRowV1) -> (i64, &str, i64, &str) {

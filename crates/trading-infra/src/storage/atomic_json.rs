@@ -53,9 +53,14 @@ pub fn write_pretty_new<T: Serialize + ?Sized>(path: &Path, value: &T) -> anyhow
     )
 }
 
-pub fn write_pretty_durable<T: Serialize + ?Sized>(path: &Path, value: &T) -> anyhow::Result<()> {
+pub fn pretty_bytes<T: Serialize + ?Sized>(value: &T) -> anyhow::Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');
+    Ok(bytes)
+}
+
+pub fn write_pretty_durable<T: Serialize + ?Sized>(path: &Path, value: &T) -> anyhow::Result<()> {
+    let bytes = pretty_bytes(value)?;
     atomic_file::write_bytes(path, &bytes, WritePolicy::Replace, Durability::FileSync)
 }
 
@@ -63,8 +68,7 @@ pub fn write_pretty_durable_new<T: Serialize + ?Sized>(
     path: &Path,
     value: &T,
 ) -> anyhow::Result<()> {
-    let mut bytes = serde_json::to_vec_pretty(value)?;
-    bytes.push(b'\n');
+    let bytes = pretty_bytes(value)?;
     atomic_file::write_bytes(
         path,
         &bytes,
@@ -77,8 +81,7 @@ pub fn write_pretty_fully_durable<T: Serialize + ?Sized>(
     path: &Path,
     value: &T,
 ) -> anyhow::Result<()> {
-    let mut bytes = serde_json::to_vec_pretty(value)?;
-    bytes.push(b'\n');
+    let bytes = pretty_bytes(value)?;
     atomic_file::write_bytes(
         path,
         &bytes,
@@ -235,6 +238,17 @@ mod tests {
             "{\n  \"name\": \"archive\",\n  \"value\": 4\n}\n"
         );
         std::fs::remove_dir_all(path.ancestors().nth(1).expect("test root")).ok();
+    }
+
+    #[test]
+    fn pretty_bytes_preserve_the_durable_json_wire_contract() {
+        let bytes = super::pretty_bytes(&Sample {
+            name: "artifact".to_owned(),
+            value: 12,
+        })
+        .expect("encode pretty JSON");
+
+        assert_eq!(bytes, b"{\n  \"name\": \"artifact\",\n  \"value\": 12\n}\n");
     }
 
     #[test]

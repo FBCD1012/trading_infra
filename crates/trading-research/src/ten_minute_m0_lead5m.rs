@@ -2,7 +2,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use anyhow::{Context, ensure};
@@ -16,7 +15,11 @@ use trading_core::{
     },
     ten_minute_m0_probability::{M0Lead5mInput, build_m0_internal_input},
 };
-use trading_infra::storage::atomic_file::{Durability, WritePolicy, write_bytes};
+use trading_infra::storage::{
+    atomic_file::{Durability, WritePolicy, write_bytes},
+    atomic_json::pretty_bytes,
+    directory_publish::{publish_idempotent_directory, unique_staging_path, valid_artifact_id},
+};
 
 use crate::{
     poly_two_leg_report::{PolyTwoLegReportRow, load_poly_two_leg_markouts},
@@ -30,7 +33,7 @@ use crate::{
     },
 };
 
-static LEAD5M_STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+const LEAD5M_DATASET_CONTENT_FILES: &[&str] = &["lead5m.csv", "audit.json", "manifest.json"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,7 +77,7 @@ pub struct Lead5mDatasetBuildConfigV1 {
 impl Lead5mDatasetBuildConfigV1 {
     fn validate(&self) -> anyhow::Result<()> {
         ensure!(
-            valid_dataset_id(&self.dataset_id),
+            valid_artifact_id(&self.dataset_id),
             "invalid Lead5m dataset id"
         );
         ensure!(
@@ -1009,83 +1012,68 @@ fn publish_lead5m_dataset(
     audit: &Lead5mDatasetAuditV1,
 ) -> anyhow::Result<Lead5mDatasetBuildResultV1> {
     fs::create_dir_all(output_parent)?;
-    let sequence = LEAD5M_STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let staging = output_parent.join(format!(
-        ".{}.tmp.{}.{}",
-        config.dataset_id,
-        std::process::id(),
-        sequence
-    ));
+    let staging = unique_staging_path(output_parent, &config.dataset_id);
     fs::create_dir(&staging)?;
     let final_dir = output_parent.join(&config.dataset_id);
-    let result = (|| -> anyhow::Result<Lead5mDatasetBuildResultV1> {
-        let lead_bytes = render_lead5m_csv(rows);
-        let audit_bytes = pretty_json_bytes(audit)?;
-        write_bytes(
-            &staging.join("lead5m.csv"),
-            &lead_bytes,
-            WritePolicy::RejectExisting,
-            Durability::FileSync,
-        )?;
-        write_bytes(
-            &staging.join("audit.json"),
-            &audit_bytes,
-            WritePolicy::RejectExisting,
-            Durability::FileSync,
-        )?;
-        let files_sha256 = BTreeMap::from([
-            ("audit.json".into(), sha256_hex(&audit_bytes)),
-            ("lead5m.csv".into(), sha256_hex(&lead_bytes)),
-        ]);
-        let manifest = Lead5mDatasetManifestV1 {
-            schema_version: "ten_minute_m0_lead5m_manifest.v1".into(),
-            dataset_id: config.dataset_id.clone(),
-            core_dataset_id: core_dataset_id.into(),
-            core_csv_sha256: core_csv_sha256.into(),
-            core_cutoff_ms,
-            poly_source_sha256,
-            poly_source_cutoff_ms: core_cutoff_ms,
-            build_config: config.clone(),
-            row_count: rows.len(),
-            first_event_id: rows.first().map(|row| row.event_cluster_id.clone()),
-            last_event_id: rows.last().map(|row| row.event_cluster_id.clone()),
-            first_quote_sample_time_ms: rows.first().map(|row| row.quote_sample_time_ms),
-            last_quote_sample_time_ms: rows.last().map(|row| row.quote_sample_time_ms),
-            files_sha256,
-        };
-        write_bytes(
-            &staging.join("manifest.json"),
-            &pretty_json_bytes(&manifest)?,
-            WritePolicy::RejectExisting,
-            Durability::FileSync,
-        )?;
-        verify_lead5m_directory(&staging, &manifest)?;
-        if final_dir.exists() {
-            if lead5m_directories_match(&staging, &final_dir)? {
-                fs::remove_dir_all(&staging)?;
-                return Ok(Lead5mDatasetBuildResultV1 {
-                    output_dir: final_dir,
-                    manifest,
-                    audit: audit.clone(),
-                });
-            }
-            anyhow::bail!(
-                "Lead5m dataset {} already exists with different content",
-                final_dir.display()
-            );
-        }
-        fs::rename(&staging, &final_dir)?;
-        verify_lead5m_directory(&final_dir, &manifest)?;
-        Ok(Lead5mDatasetBuildResultV1 {
-            output_dir: final_dir,
-            manifest,
-            audit: audit.clone(),
-        })
-    })();
-    if result.is_err() && staging.exists() {
-        let _ = fs::remove_dir_all(&staging);
-    }
-    result
+    let manifest = publish_idempotent_directory(
+        &staging,
+        &final_dir,
+        LEAD5M_DATASET_CONTENT_FILES,
+        "Lead5m dataset",
+        |staging| {
+            let lead_bytes = render_lead5m_csv(rows);
+            let audit_bytes = pretty_bytes(audit)?;
+            write_bytes(
+                &staging.join("lead5m.csv"),
+                &lead_bytes,
+                WritePolicy::RejectExisting,
+                Durability::FileSync,
+            )?;
+            write_bytes(
+                &staging.join("audit.json"),
+                &audit_bytes,
+                WritePolicy::RejectExisting,
+                Durability::FileSync,
+            )?;
+            let files_sha256 = BTreeMap::from([
+                ("audit.json".into(), sha256_hex(&audit_bytes)),
+                ("lead5m.csv".into(), sha256_hex(&lead_bytes)),
+            ]);
+            let manifest = Lead5mDatasetManifestV1 {
+                schema_version: "ten_minute_m0_lead5m_manifest.v1".into(),
+                dataset_id: config.dataset_id.clone(),
+                core_dataset_id: core_dataset_id.into(),
+                core_csv_sha256: core_csv_sha256.into(),
+                core_cutoff_ms,
+                poly_source_sha256,
+                poly_source_cutoff_ms: core_cutoff_ms,
+                build_config: config.clone(),
+                row_count: rows.len(),
+                first_event_id: rows.first().map(|row| row.event_cluster_id.clone()),
+                last_event_id: rows.last().map(|row| row.event_cluster_id.clone()),
+                first_quote_sample_time_ms: rows.first().map(|row| row.quote_sample_time_ms),
+                last_quote_sample_time_ms: rows.last().map(|row| row.quote_sample_time_ms),
+                files_sha256,
+            };
+            write_bytes(
+                &staging.join("manifest.json"),
+                &pretty_bytes(&manifest)?,
+                WritePolicy::RejectExisting,
+                Durability::FileSync,
+            )?;
+            Ok(manifest)
+        },
+        |path, manifest| verify_lead5m_directory(path, manifest),
+        |staging, final_dir| {
+            fs::rename(staging, final_dir)?;
+            Ok(())
+        },
+    )?;
+    Ok(Lead5mDatasetBuildResultV1 {
+        output_dir: final_dir,
+        manifest,
+        audit: audit.clone(),
+    })
 }
 
 fn render_lead5m_csv(rows: &[Lead5mDatasetRowV1]) -> Vec<u8> {
@@ -1210,15 +1198,6 @@ fn verify_lead5m_directory(path: &Path, manifest: &Lead5mDatasetManifestV1) -> a
     Ok(())
 }
 
-fn lead5m_directories_match(left: &Path, right: &Path) -> anyhow::Result<bool> {
-    for name in ["lead5m.csv", "audit.json", "manifest.json"] {
-        if fs::read(left.join(name))? != fs::read(right.join(name))? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 fn cohort_for_index(index: usize, training_end: usize, selection_end: usize) -> Lead5mCohortV1 {
     if index < training_end {
         Lead5mCohortV1::Training
@@ -1234,20 +1213,4 @@ fn increment_rejection(
     reason: Lead5mRejectionReasonV1,
 ) {
     *counts.entry(reason).or_default() += 1;
-}
-
-fn pretty_json_bytes<T: Serialize>(value: &T) -> anyhow::Result<Vec<u8>> {
-    let mut bytes = serde_json::to_vec_pretty(value)?;
-    bytes.push(b'\n');
-    Ok(bytes)
-}
-
-fn valid_dataset_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || "-_.".contains(character))
-        && value != "."
-        && value != ".."
 }

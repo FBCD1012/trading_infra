@@ -932,6 +932,29 @@ fn path_risk_directory_artifacts_use_shared_publish_transaction() {
 }
 
 #[test]
+fn m0_dataset_artifacts_use_shared_idempotent_publish_transaction() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for relative in [
+        "crates/trading-research/src/ten_minute_m0_dataset/artifacts.rs",
+        "crates/trading-research/src/ten_minute_m0_lead5m.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("M0 dataset artifact owner");
+        assert!(
+            source.contains("publish_idempotent_directory"),
+            "{relative}"
+        );
+        assert!(source.contains("unique_staging_path"), "{relative}");
+        assert!(source.contains("valid_artifact_id"), "{relative}");
+        assert!(!source.contains("fn directories_match"), "{relative}");
+        assert!(!source.contains("fn valid_dataset_id"), "{relative}");
+        assert!(
+            !source.contains("result.is_err() && staging.exists()"),
+            "{relative}"
+        );
+    }
+}
+
+#[test]
 fn remaining_runtime_and_research_json_state_uses_shared_atomic_infrastructure() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [

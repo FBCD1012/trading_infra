@@ -8,6 +8,7 @@ use std::{
 use crate::config::Config;
 use anyhow::{Context, ensure};
 use trading_infra::archive::hash_file;
+use trading_infra::storage::directory_publish::valid_artifact_id;
 
 use super::{ArchiveOptions, ArchivePlan, FileRecord};
 
@@ -466,13 +467,7 @@ fn validate_generation_id(run_id: Option<&str>) -> anyhow::Result<String> {
         .map(str::to_owned)
         .unwrap_or_else(|| chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string());
     ensure!(
-        !generation_id.is_empty()
-            && generation_id.len() <= 128
-            && generation_id != "."
-            && generation_id != ".."
-            && generation_id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')),
+        valid_artifact_id(&generation_id),
         "generation id must use only letters, digits, dot, underscore, or hyphen"
     );
     Ok(generation_id)

@@ -3,7 +3,6 @@ use std::{
     fs,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -17,7 +16,11 @@ use trading_core::{
     ten_minute_m0_probability::{M0FeatureValue, M0InternalFeature, build_m0_internal_input},
 };
 use trading_infra::depth_compact_contract::{DEPTH_COMPACT_SCHEMA_V1, DepthCompactSecondV1};
-use trading_infra::storage::atomic_file::{Durability, WritePolicy, write_bytes};
+use trading_infra::storage::{
+    atomic_file::{Durability, WritePolicy, write_bytes},
+    atomic_json::pretty_bytes,
+    directory_publish::{publish_idempotent_directory, unique_staging_path, valid_artifact_id},
+};
 
 mod admission;
 mod artifacts;
@@ -35,7 +38,6 @@ use quality::default_legacy_microstructure_source_protocol;
 
 const TEN_MINUTE_MS: i64 = 600_000;
 const ONE_MINUTE_MS: i64 = 60_000;
-static DATASET_STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct M0CoreAdmissionConfigV1 {
