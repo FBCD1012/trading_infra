@@ -3,16 +3,12 @@ use std::{fs, path::PathBuf};
 use anyhow::Context;
 
 #[derive(Debug, Default)]
-pub(crate) struct MoveJournal {
+pub struct MoveJournal {
     moves: Vec<(PathBuf, PathBuf)>,
 }
 
 impl MoveJournal {
-    pub(crate) fn move_file(
-        &mut self,
-        source: PathBuf,
-        destination: PathBuf,
-    ) -> anyhow::Result<()> {
+    pub fn move_file(&mut self, source: PathBuf, destination: PathBuf) -> anyhow::Result<()> {
         let parent = destination
             .parent()
             .with_context(|| format!("destination has no parent: {}", destination.display()))?;
@@ -28,7 +24,7 @@ impl MoveJournal {
         Ok(())
     }
 
-    pub(crate) fn rollback(&mut self) -> anyhow::Result<()> {
+    pub fn rollback(&mut self) -> anyhow::Result<()> {
         let mut failures = Vec::new();
         for (source, destination) in self.moves.iter().rev() {
             if source.exists() {
@@ -64,7 +60,7 @@ impl MoveJournal {
         }
     }
 
-    pub(crate) fn commit(&mut self) {
+    pub fn commit(&mut self) {
         self.moves.clear();
     }
 }

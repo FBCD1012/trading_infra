@@ -1,4 +1,5 @@
 pub mod alpha_context_markout;
+pub mod archive;
 pub mod binance_depth;
 pub mod binance_rest;
 pub mod binance_ws;

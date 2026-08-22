@@ -872,7 +872,7 @@ fn offline_archive_and_settlement_maintenance_are_owned_by_operations() {
 fn command_and_archive_writes_use_trading_infra() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
-        "src/archive/manifest.rs",
+        "crates/trading-infra/src/archive/manifest.rs",
         "src/main/dispatch/crowd_entry_joint_path.rs",
         "src/main/dispatch/ten_minute/path_risk.rs",
     ] {
@@ -889,6 +889,24 @@ fn command_and_archive_writes_use_trading_infra() {
     }
     let archive = fs::read_to_string(root.join("src/archive/mod.rs")).expect("archive source");
     assert!(archive.contains("trading_infra::storage"));
+}
+
+#[test]
+fn archive_support_is_physically_owned_by_infra() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = fs::read_to_string(root.join("crates/trading-infra/src/archive/mod.rs"))
+        .expect("Infra Archive support owner");
+    for module in ["bundle", "manifest", "safety", "transaction"] {
+        assert!(owner.contains(&format!("mod {module};")));
+        assert!(!root.join(format!("src/archive/{module}.rs")).exists());
+    }
+    let facade = fs::read_to_string(root.join("src/archive/mod.rs"))
+        .expect("root Archive orchestration owner");
+    assert!(facade.contains("trading_infra::archive"));
+    assert!(!facade.contains("mod bundle;"));
+    assert!(!facade.contains("mod manifest;"));
+    assert!(!facade.contains("mod safety;"));
+    assert!(!facade.contains("mod transaction;"));
 }
 
 #[test]

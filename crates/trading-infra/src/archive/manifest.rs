@@ -9,7 +9,7 @@ pub struct FileRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ArchiveManifest {
+pub struct ArchiveManifest {
     pub schema_version: u32,
     pub generation_id: String,
     pub created_at: String,
@@ -19,7 +19,7 @@ pub(crate) struct ArchiveManifest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ArchiveEvent {
+pub struct ArchiveEvent {
     pub schema_version: u32,
     pub generation_id: String,
     pub archived_at: String,
@@ -28,4 +28,13 @@ pub(crate) struct ArchiveEvent {
     pub config_sha256: String,
     pub file_count: usize,
     pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedArchive {
+    pub generation_id: String,
+    pub archive_path: std::path::PathBuf,
+    pub file_count: usize,
+    pub total_bytes: u64,
+    pub tarball_sha256: String,
 }

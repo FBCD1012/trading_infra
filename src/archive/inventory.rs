@@ -5,12 +5,11 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-use anyhow::{Context, ensure};
-use sha2::{Digest, Sha256};
-
 use crate::config::Config;
+use anyhow::{Context, ensure};
+use trading_infra::archive::hash_file;
 
-use super::{ArchiveOptions, ArchivePlan, manifest::FileRecord};
+use super::{ArchiveOptions, ArchivePlan, FileRecord};
 
 #[derive(Debug)]
 pub(crate) struct ResolvedOptions {
@@ -460,14 +459,6 @@ fn snapshot(root: &Path, inventory: &[PathBuf]) -> anyhow::Result<Vec<FileRecord
             })
         })
         .collect()
-}
-
-pub(crate) fn hash_file(path: &Path) -> anyhow::Result<String> {
-    let mut file =
-        fs::File::open(path).with_context(|| format!("failed to hash {}", path.display()))?;
-    let mut digest = Sha256::new();
-    std::io::copy(&mut file, &mut digest)?;
-    Ok(format!("{:x}", digest.finalize()))
 }
 
 fn validate_generation_id(run_id: Option<&str>) -> anyhow::Result<String> {

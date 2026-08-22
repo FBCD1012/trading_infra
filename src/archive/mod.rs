@@ -1,8 +1,4 @@
-mod bundle;
 mod inventory;
-mod manifest;
-mod safety;
-mod transaction;
 
 use std::{
     fs,
@@ -21,12 +17,15 @@ use trading_infra::storage::{
     atomic_json,
 };
 
-pub use manifest::FileRecord;
-pub use safety::WriterProcess;
+use trading_infra::archive::{
+    ArchiveEvent, ArchiveManifest, MoveJournal, assert_project_idle, create_and_verify, hash_file,
+    quick_check_sqlite,
+};
+pub use trading_infra::archive::{
+    FileRecord, VerifiedArchive, WriterProcess, verify_directory as verify_archive,
+};
 
-use inventory::{build_plan, database_path, hash_file, resolve_options};
-use manifest::{ArchiveEvent, ArchiveManifest};
-use transaction::MoveJournal;
+use inventory::{build_plan, database_path, resolve_options};
 
 #[derive(Debug, Clone)]
 pub struct ArchiveOptions {
@@ -67,22 +66,13 @@ pub struct ArchiveResult {
     pub tarball_sha256: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerifiedArchive {
-    pub generation_id: String,
-    pub archive_path: PathBuf,
-    pub file_count: usize,
-    pub total_bytes: u64,
-    pub tarball_sha256: String,
-}
-
 pub fn plan_generation(options: &ArchiveOptions) -> anyhow::Result<ArchivePlan> {
     let resolved = resolve_options(options)?;
     build_plan(&resolved)
 }
 
 pub fn archive_generation(options: &ArchiveOptions) -> anyhow::Result<ArchiveResult> {
-    archive_generation_with_checks(options, safety::assert_project_idle, || Ok(()))
+    archive_generation_with_checks(options, assert_project_idle, || Ok(()))
 }
 
 #[cfg(test)]
@@ -108,7 +98,7 @@ where
     let resolved = resolve_options(options)?;
     idle_check(&resolved.root)?;
     let plan = build_plan(&resolved)?;
-    safety::quick_check_sqlite(&database_path(&resolved)?)?;
+    quick_check_sqlite(&database_path(&resolved)?)?;
     ensure!(
         !plan.archive_path.exists(),
         "archive generation already exists: {}",
@@ -162,7 +152,7 @@ where
         )?;
         before_bundle()?;
         let (tarball_path, tarball_sha256) =
-            bundle::create_and_verify(&plan.archive_path, &plan.files, &cancelled)?;
+            create_and_verify(&plan.archive_path, &plan.files, &cancelled)?;
         ensure!(!cancelled.load(Ordering::Relaxed), "archive interrupted");
         atomic_file::write_text(
             &plan.archive_path.join("research-generation.tar.gz.sha256"),
@@ -170,7 +160,7 @@ where
             WritePolicy::Replace,
             Durability::FileAndParentSync,
         )?;
-        let verified = bundle::verify_directory(&plan.archive_path)?;
+        let verified = verify_archive(&plan.archive_path)?;
         Ok::<_, anyhow::Error>((tarball_path, verified.tarball_sha256))
     })();
 
@@ -202,13 +192,7 @@ where
     }
 }
 
-pub fn verify_archive(archive_path: &Path) -> anyhow::Result<VerifiedArchive> {
-    bundle::verify_directory(archive_path)
-}
-
-struct ArchiveSignalGuard {
-    registrations: Vec<signal_hook::SigId>,
-}
+struct ArchiveSignalGuard(Vec<signal_hook::SigId>);
 
 impl ArchiveSignalGuard {
     fn install(cancelled: &Arc<AtomicBool>) -> anyhow::Result<Self> {
@@ -216,13 +200,13 @@ impl ArchiveSignalGuard {
             .into_iter()
             .map(|signal| signal_hook::flag::register(signal, Arc::clone(cancelled)))
             .collect::<std::io::Result<Vec<_>>>()?;
-        Ok(Self { registrations })
+        Ok(Self(registrations))
     }
 }
 
 impl Drop for ArchiveSignalGuard {
     fn drop(&mut self) {
-        for registration in self.registrations.drain(..) {
+        for registration in self.0.drain(..) {
             signal_hook::low_level::unregister(registration);
         }
     }

@@ -14,13 +14,9 @@ use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use sha2::{Digest, Sha256};
 use tar::{Archive, Builder};
 
-use super::{
-    VerifiedArchive,
-    inventory::hash_file,
-    manifest::{ArchiveManifest, FileRecord},
-};
+use super::{ArchiveManifest, FileRecord, VerifiedArchive, hash_file};
 
-pub(crate) fn create_and_verify(
+pub fn create_and_verify(
     run_path: &Path,
     records: &[FileRecord],
     cancelled: &Arc<AtomicBool>,
@@ -78,7 +74,7 @@ impl Read for InterruptibleReader {
     }
 }
 
-pub(crate) fn verify_directory(run_path: &Path) -> anyhow::Result<VerifiedArchive> {
+pub fn verify_directory(run_path: &Path) -> anyhow::Result<VerifiedArchive> {
     let manifest_path = run_path.join("manifest.json");
     let manifest: ArchiveManifest = serde_json::from_slice(
         &fs::read(&manifest_path)

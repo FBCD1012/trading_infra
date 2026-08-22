@@ -13,7 +13,7 @@ pub struct WriterProcess {
     pub cwd: Option<PathBuf>,
 }
 
-pub(crate) fn assert_project_idle(root: &Path) -> anyhow::Result<()> {
+pub fn assert_project_idle(root: &Path) -> anyhow::Result<()> {
     let writers = find_project_writers(root)?;
     ensure!(
         writers.is_empty(),
@@ -36,7 +36,7 @@ pub(crate) fn assert_project_idle(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(crate) fn quick_check_sqlite(path: &Path) -> anyhow::Result<()> {
+pub fn quick_check_sqlite(path: &Path) -> anyhow::Result<()> {
     if !path.exists() {
         return Ok(());
     }
