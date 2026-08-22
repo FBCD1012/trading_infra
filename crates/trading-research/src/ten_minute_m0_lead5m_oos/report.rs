@@ -1,6 +1,8 @@
 use super::*;
+use trading_core::bootstrap::{legacy_percentile_interval, xorshift64};
 use trading_core::probability_calibration::{SoftCalibrationObservation, soft_calibration_summary};
 use trading_core::probability_metrics::binary_log_loss;
+use trading_core::probability_metrics::optional_binary_auc;
 
 pub fn build_lead5m_future_report(
     identity: &Lead5mFutureIdentityV1,
@@ -285,7 +287,7 @@ fn future_metric(
             .map(|(probability, actual)| binary_log_loss(*probability, *actual, 1e-9))
             .sum::<f64>()
             / count,
-        auc: binary_auc(&pairs),
+        auc: optional_binary_auc(&pairs),
     }
 }
 
@@ -381,65 +383,23 @@ fn future_block_bootstrap(
     Lead5mFutureBootstrapV1 {
         hour_blocks: blocks.len(),
         iterations,
-        auc: confidence_interval(auc_values),
+        auc: legacy_percentile_interval(auc_values)
+            .map(|(lower, upper)| Lead5mFutureIntervalV1 { lower, upper }),
         brier_improvement: brier_values
             .into_iter()
-            .filter_map(|(label, values)| confidence_interval(values).map(|ci| (label, ci)))
+            .filter_map(|(label, values)| {
+                legacy_percentile_interval(values)
+                    .map(|(lower, upper)| (label, Lead5mFutureIntervalV1 { lower, upper }))
+            })
             .collect(),
         log_loss_improvement: log_loss_values
             .into_iter()
-            .filter_map(|(label, values)| confidence_interval(values).map(|ci| (label, ci)))
+            .filter_map(|(label, values)| {
+                legacy_percentile_interval(values)
+                    .map(|(lower, upper)| (label, Lead5mFutureIntervalV1 { lower, upper }))
+            })
             .collect(),
     }
-}
-
-fn confidence_interval(mut values: Vec<f64>) -> Option<Lead5mFutureIntervalV1> {
-    if values.is_empty() {
-        return None;
-    }
-    values.sort_by(f64::total_cmp);
-    let last = values.len() - 1;
-    let lower = values[last * 25 / 1_000];
-    let upper = values[(last * 975).div_ceil(1_000)];
-    Some(Lead5mFutureIntervalV1 { lower, upper })
-}
-
-fn binary_auc(pairs: &[(f64, f64)]) -> Option<f64> {
-    let positives = pairs.iter().filter(|(_, actual)| *actual >= 0.5).count();
-    let negatives = pairs.len().saturating_sub(positives);
-    if positives == 0 || negatives == 0 {
-        return None;
-    }
-    let mut ordered = pairs.to_vec();
-    ordered.sort_by(|left, right| left.0.total_cmp(&right.0));
-    let mut rank_sum = 0.0;
-    let mut index = 0;
-    while index < ordered.len() {
-        let mut end = index + 1;
-        while end < ordered.len() && ordered[end].0 == ordered[index].0 {
-            end += 1;
-        }
-        let average_rank = (index + 1 + end) as f64 / 2.0;
-        rank_sum += ordered[index..end]
-            .iter()
-            .filter(|(_, actual)| *actual >= 0.5)
-            .count() as f64
-            * average_rank;
-        index = end;
-    }
-    Some(
-        (rank_sum - positives as f64 * (positives + 1) as f64 / 2.0)
-            / (positives * negatives) as f64,
-    )
-}
-
-fn xorshift64(mut state: u64) -> u64 {
-    if state == 0 {
-        state = 0x9e37_79b9_7f4a_7c15;
-    }
-    state ^= state << 13;
-    state ^= state >> 7;
-    state ^ (state << 17)
 }
 
 fn session_label(session: Lead5mFutureSessionV1) -> &'static str {

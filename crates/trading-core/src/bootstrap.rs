@@ -101,6 +101,27 @@ pub fn iid_mean_difference_ci_lcg_floor_count(
     )
 }
 
+pub fn xorshift64(mut state: u64) -> u64 {
+    if state == 0 {
+        state = 0x9e37_79b9_7f4a_7c15;
+    }
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^ (state << 17)
+}
+
+pub fn legacy_percentile_interval(mut values: Vec<f64>) -> Option<(f64, f64)> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f64::total_cmp);
+    let last = values.len() - 1;
+    Some((
+        values[last * 25 / 1_000],
+        values[(last * 975).div_ceil(1_000)],
+    ))
+}
+
 fn xorshift_index(state: &mut u64, upper: usize) -> usize {
     *state ^= *state << 13;
     *state ^= *state >> 7;

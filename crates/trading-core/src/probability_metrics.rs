@@ -88,6 +88,32 @@ pub fn binary_log_loss(probability: f64, actual: f64, probability_clip: f64) -> 
     -(actual * probability.ln() + (1.0 - actual) * (1.0 - probability).ln())
 }
 
+pub fn optional_binary_auc(values: &[(f64, f64)]) -> Option<f64> {
+    let positives = values
+        .iter()
+        .filter(|(_, actual)| *actual >= 0.5)
+        .collect::<Vec<_>>();
+    let negatives = values
+        .iter()
+        .filter(|(_, actual)| *actual < 0.5)
+        .collect::<Vec<_>>();
+    if positives.is_empty() || negatives.is_empty() {
+        return None;
+    }
+    let favorable = positives
+        .iter()
+        .flat_map(|positive| negatives.iter().map(move |negative| (*positive, *negative)))
+        .map(
+            |(positive, negative)| match positive.0.total_cmp(&negative.0) {
+                std::cmp::Ordering::Greater => 1.0,
+                std::cmp::Ordering::Equal => 0.5,
+                std::cmp::Ordering::Less => 0.0,
+            },
+        )
+        .sum::<f64>();
+    Some(favorable / (positives.len() * negatives.len()) as f64)
+}
+
 pub fn probability_diagnostics(
     rows: &[BinaryForecastObservation],
     policy: &ProbabilityMetricPolicy,

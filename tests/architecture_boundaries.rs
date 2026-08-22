@@ -2288,6 +2288,8 @@ fn shared_bootstrap_owns_compatibility_rng_and_resampling_loops() {
         "iid_mean_ci_lcg_round",
         "iid_mean_ci_lcg_floor_count",
         "iid_mean_difference_ci_lcg_floor_count",
+        "xorshift64",
+        "legacy_percentile_interval",
     ] {
         assert!(owner.contains(&format!("fn {symbol}")), "{symbol}");
     }
@@ -2302,6 +2304,7 @@ fn shared_bootstrap_owns_compatibility_rng_and_resampling_loops() {
         "crates/trading-research/src/ten_minute_m2/training.rs",
         "crates/trading-research/src/ten_minute_candidates/state.rs",
         "crates/trading-research/src/poly_two_leg_report.rs",
+        "crates/trading-research/src/ten_minute_m0_lead5m_oos/report.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("bootstrap caller");
         assert!(source.contains("trading_core::bootstrap"), "{relative}");
@@ -2311,6 +2314,22 @@ fn shared_bootstrap_owns_compatibility_rng_and_resampling_loops() {
             !source.contains("wrapping_mul(6_364_136_223_846_793_005)"),
             "{relative}"
         );
+    }
+}
+
+#[test]
+fn shared_probability_metrics_owns_optional_unweighted_auc() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = fs::read_to_string(root.join("crates/trading-core/src/probability_metrics.rs"))
+        .expect("probability metric owner");
+    assert!(owner.contains("pub fn optional_binary_auc("));
+    for relative in [
+        "crates/trading-research/src/ten_minute_m0_lead5m.rs",
+        "crates/trading-research/src/ten_minute_m0_lead5m_oos/report.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("AUC caller");
+        assert!(source.contains("probability_metrics::optional_binary_auc"));
+        assert!(!source.contains("fn binary_auc("), "{relative}");
     }
 }
 

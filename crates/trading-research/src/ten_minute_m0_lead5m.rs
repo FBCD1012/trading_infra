@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use trading_core::probability_metrics::optional_binary_auc;
 use trading_core::{
     event_contract::SETTLEMENT_PRICE_PROTOCOL,
     oos_kernel::{sha256_hex, sha256_prefixed},
@@ -809,36 +810,10 @@ fn benchmark_metrics(values: &[(f64, f64)]) -> Lead5mBenchmarkMetricsV1 {
             })
             .sum::<f64>()
             / count,
-        auc: binary_auc(values),
+        auc: optional_binary_auc(values),
         high_confidence_events: high_confidence.len(),
         high_confidence_wrong_rate,
     }
-}
-
-fn binary_auc(values: &[(f64, f64)]) -> Option<f64> {
-    let positives = values
-        .iter()
-        .filter(|(_, actual)| *actual >= 0.5)
-        .collect::<Vec<_>>();
-    let negatives = values
-        .iter()
-        .filter(|(_, actual)| *actual < 0.5)
-        .collect::<Vec<_>>();
-    if positives.is_empty() || negatives.is_empty() {
-        return None;
-    }
-    let favorable = positives
-        .iter()
-        .flat_map(|positive| negatives.iter().map(move |negative| (*positive, *negative)))
-        .map(
-            |(positive, negative)| match positive.0.total_cmp(&negative.0) {
-                std::cmp::Ordering::Greater => 1.0,
-                std::cmp::Ordering::Equal => 0.5,
-                std::cmp::Ordering::Less => 0.0,
-            },
-        )
-        .sum::<f64>();
-    Some(favorable / (positives.len() * negatives.len()) as f64)
 }
 
 fn apply_benchmark_gates(
