@@ -2740,3 +2740,25 @@ fn settlement_adapters_use_contextual_stored_json_decoders() {
         assert!(!source.contains("serde_json::from_value(result.result_json.clone())"));
     }
 }
+
+#[test]
+fn managed_csv_owns_row_width_validation_for_all_settlement_lanes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = fs::read_to_string(root.join("crates/trading-infra/src/storage/managed_csv.rs"))
+        .expect("managed CSV owner");
+    assert!(owner.contains("fn validate_csv_row_width"));
+    assert!(owner.contains("validate_csv_row_width(header, fields)?"));
+
+    for relative in [
+        "src/app/alpha_context_settlement.rs",
+        "src/app/cross_market_probability_settlement.rs",
+        "src/app/microstructure_settlement.rs",
+        "src/app/poly_two_leg_settlement.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("Settlement CSV lane");
+        assert!(
+            !source.contains("split(',').count()"),
+            "{relative} must not reimplement CSV row-width policy"
+        );
+    }
+}

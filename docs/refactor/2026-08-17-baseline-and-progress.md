@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 114,897 production lines versus 120,894 at the recovery
-  tag, a reduction of 5,997 lines. It reports 146,897 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 4,898 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 114,891 production lines versus 120,894 at the recovery
+  tag, a reduction of 6,003 lines. It reports 146,909 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,886 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -334,6 +334,13 @@ secondary progress signal.
     result JSON decoding in production adapters, and malformed-artifact tests prove both protocol
     and identity remain visible. Full all-feature regression passes; schemas and serialized bytes
     are unchanged because only the read path and error context were consolidated.
+66. Moved CSV row-width enforcement into the shared `trading-infra` managed CSV append path for
+    both single-row and batch writes. Validation runs before managed header creation or rotation,
+    so malformed rows fail closed without mutating the target file. Removed four adapter-local
+    width checks and the Poly two-leg sample-local check; all remaining Settlement lanes and other
+    managed CSV callers now receive the same protection automatically. Compression retention stays
+    in Storage Maintenance rather than being folded into a second append abstraction. Managed CSV,
+    App, Poly replay, Settlement end-to-end, architecture, and full workspace regressions pass.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

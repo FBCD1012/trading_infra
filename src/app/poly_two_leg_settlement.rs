@@ -80,10 +80,6 @@ pub(super) fn resolve_poly_two_leg_payload(
         outcome,
         up_result_r,
     )?;
-    ensure!(
-        fields.len() == MARKOUT_HEADER.split(',').count(),
-        "Poly two-leg adapter schema/row width mismatch"
-    );
     Ok(PolyTwoLegAdapterResult {
         compatibility: SettlementCompatibilityContract {
             settlement_id: expected_id,

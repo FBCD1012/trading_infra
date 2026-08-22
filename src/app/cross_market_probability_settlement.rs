@@ -129,10 +129,6 @@ pub(super) fn resolve_cross_market_payload(
         _ => None,
     };
     let fields = settlement_fields(payload, settlement, evidence.price);
-    ensure!(
-        fields.len() == SIGNAL_HEADER.split(',').count(),
-        "cross-market adapter schema/row width mismatch"
-    );
     Ok(CrossMarketProbabilityAdapterResult {
         fields,
         compatibility: SettlementCompatibilityContract {

@@ -169,10 +169,6 @@ impl SettlementAdapter for MicrostructureSettlementAdapter {
             &key,
             || {
                 if let Some(fields) = &result.fields {
-                    ensure!(
-                        fields.len() == MICROSTRUCTURE_MARKOUT_HEADER.split(',').count(),
-                        "microstructure adapter schema/row width mismatch"
-                    );
                     crate::storage::rotate_compressed_if_needed(
                         &self.markout_path,
                         self.retention,

@@ -80,10 +80,6 @@ pub(super) fn resolve_alpha_context_payload(
         evidence.actual_ts_ms,
         evidence.timely,
     );
-    ensure!(
-        fields.len() == ALPHA_CONTEXT_HEADER.split(',').count(),
-        "alpha context adapter schema/row width mismatch"
-    );
     let compatibility = settlement_compatibility(
         &payload,
         evidence.price,

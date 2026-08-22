@@ -263,10 +263,6 @@ impl PolyTwoLegSampleCollector {
             &probability_channels,
             pricing_context,
         )?;
-        anyhow::ensure!(
-            fields.len() == SAMPLE_HEADER.split(',').count(),
-            "Poly two-leg sample schema/row width mismatch"
-        );
         let pending = PendingPolyTwoLegSample {
             run_id: self.run_id.clone(),
             sample_id: sample_id.clone(),

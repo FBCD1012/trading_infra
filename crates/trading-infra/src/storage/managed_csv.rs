@@ -100,6 +100,7 @@ pub fn append_csv_row(
     fields: &[String],
     policy: CsvHeaderPolicy,
 ) -> anyhow::Result<()> {
+    validate_csv_row_width(header, fields)?;
     let path = path.as_ref();
     with_path_lock(path, || {
         append_csv_fields_unlocked(path, header, std::iter::once(fields), policy)
@@ -115,10 +116,23 @@ pub fn append_csv_rows(
     if rows.is_empty() {
         return Ok(());
     }
+    for fields in rows {
+        validate_csv_row_width(header, fields)?;
+    }
     let path = path.as_ref();
     with_path_lock(path, || {
         append_csv_fields_unlocked(path, header, rows.iter().map(Vec::as_slice), policy)
     })
+}
+
+fn validate_csv_row_width(header: &str, fields: &[String]) -> anyhow::Result<()> {
+    let expected = super::csv::parse_line(header).len();
+    ensure!(
+        fields.len() == expected,
+        "CSV row width mismatch: expected {expected}, got {}",
+        fields.len()
+    );
+    Ok(())
 }
 
 pub fn prepare_csv_header(
@@ -421,6 +435,24 @@ mod tests {
         let contents = fs::read_to_string(&path).unwrap();
         assert!(contents.starts_with("plain,quoted,multiline\n"));
         assert!(contents.contains("alpha,\"a,b \"\"quote\"\"\",\"line1\nline2\""));
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn append_rejects_row_width_mismatch_before_creating_or_rotating_files() {
+        let root = temp_root("width-mismatch");
+        let path = root.join("events.csv");
+
+        let error = append_csv_row(
+            &path,
+            "event_id,value",
+            &["event-1".into()],
+            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+        )
+        .expect_err("short row must fail closed");
+
+        assert!(error.to_string().contains("CSV row width mismatch"));
+        assert!(!path.exists());
         fs::remove_dir_all(root).ok();
     }
 
