@@ -1,5 +1,6 @@
 use clap::Parser;
 use std::path::PathBuf;
+use trading_infra::path_identity::paths_refer_same_location as research_paths_refer_same_location;
 
 use super::{
     ArchiveGenerationCommand, Cli, Command, CrowdEntryJointPathCommand, EntryModeArg,
@@ -7,7 +8,7 @@ use super::{
     SloCommand, TenMinuteM0Lead5mOosCommand, TenMinuteM2Command, TenMinuteM2OosCommand,
     TenMinuteM2ShadowCommand, TenMinuteM3V3Command, TenMinuteM4Command, TenMinuteM4OosCommand,
     TenMinutePathRiskCommand, TenMinutePathRiskOosCommand, load_required_config,
-    research_paths_refer_same_location, validate_liquidity_output_mode,
+    validate_liquidity_output_mode,
 };
 
 #[test]

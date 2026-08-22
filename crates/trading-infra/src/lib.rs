@@ -8,6 +8,7 @@ pub mod depth_tape_persistence;
 pub mod depth_tape_recorder;
 pub mod feed_slo;
 pub mod orderbook;
+pub mod path_identity;
 pub mod polymarket_ws;
 pub mod process_lock;
 pub mod storage;

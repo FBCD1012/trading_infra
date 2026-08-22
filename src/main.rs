@@ -1,6 +1,6 @@
 #[path = "main/cli.rs"]
 mod cli;
-#[path = "main/dispatch.rs"]
+#[path = "main/runtime_router.rs"]
 mod dispatch;
 #[path = "main/ownership.rs"]
 mod ownership;
@@ -33,9 +33,9 @@ use cli::{
     TenMinutePathRiskCommand, TenMinutePathRiskOosCommand,
 };
 #[cfg(test)]
-use dispatch::runtime_dispatch::validate_liquidity_output_mode;
+use dispatch::load_required_config;
 #[cfg(test)]
-use dispatch::{load_required_config, research_paths_refer_same_location};
+use dispatch::runtime_dispatch::validate_liquidity_output_mode;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

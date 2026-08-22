@@ -985,6 +985,23 @@ fn realtime_service_commands_are_owned_by_runtime_dispatch() {
 }
 
 #[test]
+fn default_binary_compiles_only_runtime_and_operations_dispatch() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let main = fs::read_to_string(root.join("src/main.rs")).expect("default binary owner");
+    let router = root.join("src/main/runtime_router.rs");
+
+    assert!(router.is_file(), "default binary needs a dedicated router");
+    assert!(
+        main.contains("#[path = \"main/runtime_router.rs\"]\nmod dispatch;"),
+        "default binary must not compile the full research dispatcher"
+    );
+    assert!(
+        !main.contains("#[path = \"main/dispatch.rs\"]\nmod dispatch;"),
+        "full research dispatcher belongs only to trading_research"
+    );
+}
+
+#[test]
 fn m0_runtime_monitor_is_owned_by_runtime_without_research_dependency() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let runtime_dispatch = fs::read_to_string(root.join("src/main/dispatch/runtime.rs"))
