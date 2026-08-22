@@ -7,11 +7,6 @@ use trading_system::{
         ReplayEventEnvelope, ReplayEventType, load_replay_events_jsonl, replay_events_to_jsonl,
         sort_replay_events, verify_no_future_inputs,
     },
-    risk_report::{StrategyOutcome, calculate_strategy_risk_metrics},
-    risk_report::{
-        classify_paper_loss, format_r2s_hq_diagnostic_report, format_strategy_risk_report,
-        load_paper_outcomes_from_csv, write_strategy_risk_report,
-    },
     settlement::SettlementHealth,
     slo::{FeedObservation, FeedSloSummary, load_feed_observations_jsonl, summarize_feed_slo},
 };
@@ -21,7 +16,12 @@ use trading_research::{
         DailyReportInput, PendingSettlementSummary, build_daily_report, write_daily_report_json,
     },
     ops_report::{OpsReportInput, build_ops_report, format_ops_report},
+    risk_report::{
+        StrategyOutcome, calculate_strategy_risk_metrics, format_r2s_hq_diagnostic_report,
+        format_strategy_risk_report, load_paper_outcomes_from_csv, write_strategy_risk_report,
+    },
 };
+use trading_runtime::risk_report::classify_paper_loss;
 
 #[test]
 fn event_contract_payoff_is_shared_as_positive_point_eight_and_negative_one() {

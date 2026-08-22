@@ -72,7 +72,6 @@ fn realtime_decision_family_is_physically_owned_by_trading_runtime() {
         "features",
         "market_structure",
         "replay",
-        "risk_report",
         "state",
         "strategy",
         "types",
@@ -1238,7 +1237,7 @@ fn model_neutral_strategy_risk_metrics_are_owned_by_core() {
         assert!(core.contains(symbol), "{symbol}");
         assert!(!runtime.contains(symbol), "{symbol}");
     }
-    assert!(runtime.contains("pub use trading_core::strategy_risk::"));
+    assert!(!runtime.contains("strategy_risk"));
 }
 
 #[test]
@@ -1257,6 +1256,23 @@ fn governance_and_operations_reports_follow_core_research_boundaries() {
     assert!(!root_lib.contains("pub mod governance;"));
     assert!(!root_lib.contains("pub mod ops_report;"));
     assert!(!root_lib.contains("pub mod daily_report;"));
+}
+
+#[test]
+fn risk_reporting_is_research_owned_while_live_loss_classification_stays_runtime_owned() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let research = fs::read_to_string(root.join("crates/trading-research/src/risk_report.rs"))
+        .expect("research risk-report owner");
+    let runtime = fs::read_to_string(root.join("crates/trading-runtime/src/risk_report.rs"))
+        .expect("runtime paper-loss classifier");
+    let root_lib = fs::read_to_string(root.join("src/lib.rs")).expect("root library");
+
+    assert!(research.contains("pub fn load_paper_outcomes_from_csv"));
+    assert!(research.contains("pub fn format_strategy_risk_report"));
+    assert!(!research.contains("pub fn classify_paper_loss"));
+    assert!(runtime.contains("pub fn classify_paper_loss"));
+    assert!(!runtime.contains("pub fn load_paper_outcomes_from_csv"));
+    assert!(!root_lib.contains("pub mod risk_report;"));
 }
 
 #[test]

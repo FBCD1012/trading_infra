@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 115,036 production lines versus 120,894 at the recovery
-  tag, a reduction of 5,858 lines. It reports 147,067 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 4,728 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 115,034 production lines versus 120,894 at the recovery
+  tag, a reduction of 5,860 lines. It reports 147,065 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,730 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -444,6 +444,14 @@ secondary progress signal.
     reader. The batch removes 15 net production lines and prevents Runtime-to-Research dependency
     growth. The 20 governance/risk/report tests, 124 architecture gates, CLI forwarding tests, and
     complete workspace all-target regression pass.
+78. Split the mixed Risk Report owner by execution responsibility. Runtime now retains only the
+    41-line paper-loss classifier called while producing live paper records; the 374-line CSV
+    loader, strategy-risk formatter, R2S diagnostic, artifact path, and report writer now live in
+    `trading-research` and consume the Core risk calculation directly. The root library no longer
+    compiles or exports Risk Report, while the research CLI keeps identical command output and
+    artifact behavior. This removes two net production lines but, more importantly, removes about
+    374 report-oriented lines from the realtime dependency surface. The 20 risk/governance tests,
+    125 architecture gates, and complete workspace all-target regression pass.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

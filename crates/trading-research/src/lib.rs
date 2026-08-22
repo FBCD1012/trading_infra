@@ -16,6 +16,7 @@ pub mod ops_report;
 pub mod poly_markov;
 pub mod poly_two_leg_benchmark;
 pub mod poly_two_leg_report;
+pub mod risk_report;
 pub mod ten_minute_candidates;
 pub mod ten_minute_fair_value;
 pub mod ten_minute_m0_cli;

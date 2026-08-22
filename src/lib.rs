@@ -18,7 +18,6 @@ pub mod optimization;
 pub mod replay;
 #[cfg(feature = "research-cli")]
 pub mod research;
-pub mod risk_report;
 pub mod ruleset;
 pub mod settlement;
 pub mod shutdown;

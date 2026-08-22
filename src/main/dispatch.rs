@@ -8,7 +8,7 @@ use std::{
 use trading_core::governance::GovernanceThresholds;
 use trading_infra::path_identity::paths_refer_same_location as research_paths_refer_same_location;
 use trading_research::{
-    daily_report, ops_report, ten_minute_m0_dataset, ten_minute_m0_lead5m,
+    daily_report, ops_report, risk_report, ten_minute_m0_dataset, ten_minute_m0_lead5m,
     ten_minute_m0_lead5m_oos, ten_minute_m0_probability, ten_minute_m0_validation, ten_minute_m2,
     ten_minute_m4, ten_minute_path_risk,
 };
@@ -44,7 +44,7 @@ use trading_system::{
         },
         ten_minute_pricing,
     },
-    risk_report, ruleset, slo,
+    ruleset, slo,
 };
 
 use super::cli::*;
