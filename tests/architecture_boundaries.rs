@@ -2330,6 +2330,40 @@ fn liquidity_engine_mutable_state_is_owned_by_runtime() {
 }
 
 #[test]
+fn liquidity_engine_snapshot_is_owned_by_runtime_with_complete_dynamic_policy() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-runtime/src/liquidity_engine_snapshot.rs");
+    assert!(
+        owner.is_file(),
+        "runtime must own liquidity snapshot calculation"
+    );
+
+    let runtime = fs::read_to_string(owner).expect("runtime liquidity snapshot owner");
+    assert!(runtime.contains("pub struct LiquiditySnapshotPolicy"));
+    assert!(runtime.contains("pub fn build_engine_snapshot_with_policy"));
+    assert!(!runtime.contains("crate::config"));
+    assert!(!runtime.contains("trading_system"));
+
+    let adapter = fs::read_to_string(root.join("src/liquidity/engine/snapshot.rs"))
+        .expect("root liquidity snapshot policy adapter");
+    assert!(adapter.contains("pub use trading_runtime::liquidity_engine_snapshot::*;"));
+    assert!(adapter.contains("pub fn policy_from_config"));
+    for field in [
+        "futures_pair",
+        "max_signal_latency_ms",
+        "max_orderbook_age_ms",
+        "wall_state_path",
+        "wall_state_save_interval_secs",
+        "stale_after_secs",
+    ] {
+        assert!(
+            adapter.contains(field),
+            "dynamic policy must preserve {field}"
+        );
+    }
+}
+
+#[test]
 fn depth_compact_archive_is_physically_owned_by_infra() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-infra/src/depth_compact_archive.rs");

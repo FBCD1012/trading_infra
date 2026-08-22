@@ -47,7 +47,7 @@ use crate::{
         },
         monitor::{AggTradeSample, MinuteVolumeBuckets},
         orderbook::OrderBook,
-        service::contracts::{LiquidityApiEventV1, LiquidityApiSnapshotV1, LiquidityFeedKind},
+        service::contracts::{LiquidityApiEventV1, LiquidityApiSnapshotV1},
         tape_recorder::{DepthTapeRecorder, config_from_config},
         wall_state::WallStateStore,
     },
@@ -81,14 +81,6 @@ pub(crate) fn futures_seed_retry_delay(attempt: u32) -> Duration {
         _ => FUTURES_SEED_RETRY_MAX_DELAY.as_secs(),
     };
     Duration::from_secs(delay_secs).min(FUTURES_SEED_RETRY_MAX_DELAY)
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct FeedTiming {
-    feed: LiquidityFeedKind,
-    exchange_event_time: Option<DateTime<Utc>>,
-    transaction_time: Option<DateTime<Utc>>,
-    local_received_at: Option<DateTime<Utc>>,
 }
 
 pub struct LiquidityWatchHandle {
