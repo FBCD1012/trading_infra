@@ -1226,6 +1226,25 @@ fn root_research_compatibility_is_feature_gated_out_of_runtime_builds() {
 }
 
 #[test]
+fn model_neutral_strategy_risk_metrics_are_owned_by_core() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let core = fs::read_to_string(root.join("crates/trading-core/src/strategy_risk.rs"))
+        .expect("core strategy-risk owner");
+    let runtime = fs::read_to_string(root.join("crates/trading-runtime/src/risk_report.rs"))
+        .expect("runtime risk-report compatibility owner");
+
+    for symbol in [
+        "pub struct StrategyOutcome",
+        "pub struct StrategyRiskMetrics",
+        "pub fn calculate_strategy_risk_metrics",
+    ] {
+        assert!(core.contains(symbol), "{symbol}");
+        assert!(!runtime.contains(symbol), "{symbol}");
+    }
+    assert!(runtime.contains("pub use trading_core::strategy_risk::"));
+}
+
+#[test]
 fn m0_runtime_monitor_is_owned_by_runtime_without_research_dependency() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let runtime_dispatch = fs::read_to_string(root.join("src/main/dispatch/runtime.rs"))

@@ -31,6 +31,7 @@ pub mod rolling_buffer;
 pub mod settlement;
 pub mod shadow_queue;
 pub mod stable_hash;
+pub mod strategy_risk;
 pub mod ten_minute_candidate_config;
 pub mod ten_minute_context;
 pub mod ten_minute_fair_value;
