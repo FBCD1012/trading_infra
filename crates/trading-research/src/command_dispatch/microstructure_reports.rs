@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 
-use crate::{alpha_context, microstructure_asof_reversal, microstructure_edge};
+use crate::{
+    alpha_context, microstructure_asof_reversal, microstructure_edge, microstructure_freeze,
+};
 
 pub struct MicrostructureEdgeRequest {
     pub input: PathBuf,
@@ -23,6 +25,21 @@ pub struct MicrostructureEdgeRequest {
     pub include_low_quality: bool,
     pub max_markout_lag_ms: i64,
     pub output_json: PathBuf,
+}
+
+pub struct MicrostructureFreezeRequest {
+    pub input: PathBuf,
+    pub window_id: String,
+    pub window_start_ms: i64,
+    pub window_end_ms: i64,
+    pub settlement_delay_sec: u64,
+    pub finalized_at_ms: i64,
+    pub cluster_gap_sec: u64,
+    pub include_low_quality: bool,
+    pub max_markout_lag_ms: i64,
+    pub state_path: PathBuf,
+    pub output_json: PathBuf,
+    pub policy: microstructure_freeze::MicrostructureFreezeConfig,
 }
 
 pub struct AsOfReversalRequest {
@@ -203,6 +220,76 @@ pub fn run_edge(request: MicrostructureEdgeRequest) -> anyhow::Result<()> {
     )
     .with_context(|| format!("failed to write {}", request.output_json.display()))?;
     eprintln!("edge 报表 JSON 已写入 {}", request.output_json.display());
+    Ok(())
+}
+
+pub fn run_freeze_update(request: MicrostructureFreezeRequest) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        request.policy.enabled,
+        "microstructure freeze pipeline is disabled"
+    );
+    anyhow::ensure!(
+        !request.policy.auto_register_paper && !request.policy.auto_register_live,
+        "automatic Paper or Live registration is forbidden"
+    );
+    anyhow::ensure!(
+        request.window_end_ms > request.window_start_ms,
+        "freeze window end must be after start"
+    );
+    let settlement_delay_ms = i64::try_from(request.settlement_delay_sec)
+        .context("settlement delay exceeds i64")?
+        .saturating_mul(1_000);
+    anyhow::ensure!(
+        request.finalized_at_ms >= request.window_end_ms.saturating_add(settlement_delay_ms),
+        "freeze window cannot finalize before all 600s markouts are due"
+    );
+    let loaded = microstructure_edge::load_microstructure_markout_window(
+        &request.input,
+        request.window_start_ms,
+        request.window_end_ms,
+    )?;
+    loaded.ensure_complete()?;
+    let edge_config = microstructure_edge::EdgeBaselineConfig {
+        min_samples: 1,
+        cluster_gap_sec: request.cluster_gap_sec,
+        high_confidence_only: !request.include_low_quality,
+        execution_grade_only: !request.include_low_quality,
+        max_markout_lag_ms: request.max_markout_lag_ms,
+    };
+    let metrics = microstructure_edge::build_freeze_window_metrics(
+        &loaded.records,
+        edge_config,
+        request.window_start_ms,
+        request.window_end_ms,
+    );
+    let window = microstructure_freeze::FreezeWindowUpdate {
+        window_id: request.window_id,
+        window_start_ms: request.window_start_ms,
+        window_end_ms: request.window_end_ms,
+        finalized_at_ms: request.finalized_at_ms,
+        metrics,
+    };
+    let _state_lock = microstructure_freeze::acquire_freeze_state_lock(&request.state_path)?;
+    let mut state = microstructure_freeze::load_freeze_state(&request.state_path)?;
+    let update = microstructure_freeze::apply_freeze_window(&mut state, &request.policy, &window)?;
+    microstructure_freeze::persist_freeze_state_atomic(&request.state_path, &state)?;
+    let report = microstructure_freeze::FrozenValidationReport {
+        schema_version: microstructure_freeze::FREEZE_STATE_SCHEMA_VERSION.to_string(),
+        generated_at_ms: request.finalized_at_ms,
+        window,
+        update: update.clone(),
+        state: microstructure_freeze::FrozenValidationStateSummary::from_state(&state),
+    };
+    microstructure_freeze::persist_frozen_validation_report_atomic(&request.output_json, &report)?;
+    println!(
+        "[冻结] window={} | duplicate={} | new={} | candidates={} | state={} | report={}",
+        update.window_id,
+        update.duplicate_window,
+        update.newly_frozen.len(),
+        update.candidate_count,
+        request.state_path.display(),
+        request.output_json.display()
+    );
     Ok(())
 }
 

@@ -584,6 +584,14 @@ secondary progress signal.
     lines while reducing Root ownership by 115 lines. Formatting, all-target checks, 131 architecture
     gates, the Microstructure suites, and the complete workspace all-target regression pass without
     changing schedule validation, sample filtering, JSON payloads, report text, or output paths.
+94. Moved the complete Microstructure Freeze lifecycle into `trading-research`. The dynamic policy
+    remains a Core-owned configuration value and is cloned from Runtime configuration into the
+    request; Research now owns enablement and Paper/Live guards, finalization checks, complete-window
+    loading, metric construction, state locking, idempotent update, state persistence, report
+    persistence, and status output. Root only resolves configured paths and timing inputs. The typed
+    boundary adds 32 net production lines while reducing Root ownership by 55 lines. Twenty-one
+    Freeze tests, 131 architecture gates, formatting, all-target checks, and the complete workspace
+    all-target regression pass without governance, state schema, report, or output changes.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

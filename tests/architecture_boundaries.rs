@@ -1525,10 +1525,13 @@ fn microstructure_research_commands_are_owned_by_microstructure_dispatch() {
     assert!(reports.contains("pub fn run_asof_reversal("));
     assert!(reports.contains("pub fn run_alpha_context_edge("));
     assert!(reports.contains("pub fn run_edge("));
+    assert!(reports.contains("pub fn run_freeze_update("));
     assert!(!microstructure.contains("build_out_of_sample_edge_report("));
     assert!(!microstructure.contains("build_forward_window_edge_report("));
     assert!(!microstructure.contains("build_asof_reversal_report("));
     assert!(!microstructure.contains("build_alpha_context_edge_report("));
+    assert!(!microstructure.contains("apply_freeze_window("));
+    assert!(!microstructure.contains("persist_freeze_state_atomic("));
 }
 
 #[test]
