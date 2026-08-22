@@ -2471,6 +2471,27 @@ fn liquidity_driver_policy_and_fallback_logic_are_owned_by_runtime() {
 }
 
 #[test]
+fn liquidity_depth_delta_classification_is_owned_by_runtime() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-runtime/src/liquidity_depth_delta.rs");
+    assert!(
+        owner.is_file(),
+        "runtime must own depth delta classification"
+    );
+
+    let runtime = fs::read_to_string(owner).expect("runtime depth delta owner");
+    assert!(runtime.contains("pub fn build_depth_delta_tape_rows"));
+    assert!(runtime.contains("fn executed_depth_levels"));
+    assert!(!runtime.contains("crate::config"));
+    assert!(!runtime.contains("trading_system"));
+
+    let engine = fs::read_to_string(root.join("src/liquidity/engine/mod.rs"))
+        .expect("root liquidity engine");
+    assert!(engine.contains("trading_runtime::liquidity_depth_delta::build_depth_delta_tape_rows"));
+    assert!(!engine.contains("fn executed_depth_levels"));
+}
+
+#[test]
 fn depth_compact_archive_is_physically_owned_by_infra() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-infra/src/depth_compact_archive.rs");

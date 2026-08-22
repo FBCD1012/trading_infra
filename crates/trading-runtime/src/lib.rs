@@ -1,5 +1,6 @@
 pub mod error;
 pub mod liquidity_bootstrap;
+pub mod liquidity_depth_delta;
 pub mod liquidity_display;
 pub mod liquidity_driver_policy;
 pub mod liquidity_engine_snapshot;
