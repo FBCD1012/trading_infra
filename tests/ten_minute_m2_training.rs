@@ -74,6 +74,10 @@ fn expanding_walk_forward_is_strictly_prior_and_seed_deterministic() {
 
     assert_eq!(first.report, second.report);
     assert_eq!(first.model.model_version, second.model.model_version);
+    assert_eq!(
+        first.model.coefficients,
+        vec![-0.19099511437536054, 4.1586370279773135]
+    );
     assert!(
         first
             .report

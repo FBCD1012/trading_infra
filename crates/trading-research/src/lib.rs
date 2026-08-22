@@ -7,6 +7,7 @@ pub mod crowd_entry_joint_path;
 pub mod microstructure_asof_reversal;
 pub mod microstructure_edge;
 pub mod microstructure_freeze;
+pub mod numerics;
 pub use trading_core::oos_kernel;
 pub use trading_core::probability_metrics;
 pub mod oos_lifecycle;

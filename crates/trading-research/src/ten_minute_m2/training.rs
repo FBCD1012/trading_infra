@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use trading_core::bootstrap::contiguous_block_mean_ci_lcg_interpolated;
 use trading_core::probability_math::sigmoid_clamped_35 as sigmoid;
 
+use crate::numerics::{DenseLinearSolvePolicy, solve_dense_linear_system};
+
 use super::model::feature_values;
 use super::{
     FrozenM2ProbabilityModel, M2Candidate, M2DatasetRow, M2ModelState, M2ProbabilityMetrics,
@@ -580,7 +582,16 @@ fn fit_logistic(
         for column in 0..width {
             hessian[column][column] += 1e-8;
         }
-        let delta = solve_linear_system(hessian, gradient)?;
+        let delta = solve_dense_linear_system(
+            hessian,
+            gradient,
+            DenseLinearSolvePolicy {
+                empty_system: "empty M2 linear system",
+                singular_system: "singular M2 logistic Hessian",
+                require_finite_pivot: false,
+                non_finite_solution: None,
+            },
+        )?;
         let max_delta = delta.iter().map(|value| value.abs()).fold(0.0, f64::max);
         for (coefficient, delta) in coefficients.iter_mut().zip(delta) {
             *coefficient -= delta.clamp(-5.0, 5.0);
@@ -594,40 +605,6 @@ fn fit_logistic(
         }
     }
     anyhow::bail!("M2 logistic optimizer did not converge")
-}
-
-fn solve_linear_system(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> anyhow::Result<Vec<f64>> {
-    for pivot in 0..rhs.len() {
-        let best = (pivot..rhs.len())
-            .max_by(|left, right| {
-                matrix[*left][pivot]
-                    .abs()
-                    .total_cmp(&matrix[*right][pivot].abs())
-            })
-            .context("empty M2 linear system")?;
-        ensure!(
-            matrix[best][pivot].abs() > 1e-12,
-            "singular M2 logistic Hessian"
-        );
-        matrix.swap(pivot, best);
-        rhs.swap(pivot, best);
-        let divisor = matrix[pivot][pivot];
-        for column in pivot..rhs.len() {
-            matrix[pivot][column] /= divisor;
-        }
-        rhs[pivot] /= divisor;
-        for row in 0..rhs.len() {
-            if row == pivot {
-                continue;
-            }
-            let factor = matrix[row][pivot];
-            for column in pivot..rhs.len() {
-                matrix[row][column] -= factor * matrix[pivot][column];
-            }
-            rhs[row] -= factor * rhs[pivot];
-        }
-    }
-    Ok(rhs)
 }
 
 fn bootstrap_brier_improvement_ci(

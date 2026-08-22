@@ -4,6 +4,8 @@ use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 use trading_core::probability_math::stable_sigmoid as sigmoid;
 
+use crate::numerics::{DenseLinearSolvePolicy, solve_dense_linear_system};
+
 use super::{M4_FEATURE_NAMES, M4DatasetRow};
 use crate::oos_kernel::sha256_prefixed;
 
@@ -321,7 +323,18 @@ fn fit_weighted_logistic(
             hessian[column][column] += config.l2_penalty;
         }
         hessian[0][0] += 1e-10;
-        let delta = solve_linear_system(hessian, gradient)?;
+        let delta = solve_dense_linear_system(
+            hessian.into_iter().map(Vec::from).collect(),
+            gradient.to_vec(),
+            DenseLinearSolvePolicy {
+                empty_system: "empty M4 linear system",
+                singular_system: "singular M4 logistic Hessian",
+                require_finite_pivot: true,
+                non_finite_solution: Some("M4 Newton update is non-finite"),
+            },
+        )?;
+        let delta: [f64; PARAMETER_COUNT] =
+            delta.try_into().expect("M4 Newton update width is fixed");
         let max_delta = delta.iter().map(|value| value.abs()).fold(0.0, f64::max);
         for (coefficient, step) in coefficients.iter_mut().zip(delta) {
             *coefficient -= step.clamp(-config.max_newton_step, config.max_newton_step);
@@ -335,47 +348,6 @@ fn fit_weighted_logistic(
         }
     }
     anyhow::bail!("M4 logistic optimizer did not converge")
-}
-
-fn solve_linear_system(
-    mut matrix: [[f64; PARAMETER_COUNT]; PARAMETER_COUNT],
-    mut rhs: [f64; PARAMETER_COUNT],
-) -> anyhow::Result<[f64; PARAMETER_COUNT]> {
-    for pivot in 0..PARAMETER_COUNT {
-        let best = (pivot..PARAMETER_COUNT)
-            .max_by(|left, right| {
-                matrix[*left][pivot]
-                    .abs()
-                    .total_cmp(&matrix[*right][pivot].abs())
-            })
-            .context("empty M4 linear system")?;
-        ensure!(
-            matrix[best][pivot].is_finite() && matrix[best][pivot].abs() > 1e-12,
-            "singular M4 logistic Hessian"
-        );
-        matrix.swap(pivot, best);
-        rhs.swap(pivot, best);
-        let divisor = matrix[pivot][pivot];
-        for column in pivot..PARAMETER_COUNT {
-            matrix[pivot][column] /= divisor;
-        }
-        rhs[pivot] /= divisor;
-        for row in 0..PARAMETER_COUNT {
-            if row == pivot {
-                continue;
-            }
-            let factor = matrix[row][pivot];
-            for column in pivot..PARAMETER_COUNT {
-                matrix[row][column] -= factor * matrix[pivot][column];
-            }
-            rhs[row] -= factor * rhs[pivot];
-        }
-    }
-    ensure!(
-        rhs.iter().all(|value| value.is_finite()),
-        "M4 Newton update is non-finite"
-    );
-    Ok(rhs)
 }
 
 fn model_hash(model: &M4ProbabilityModel) -> anyhow::Result<String> {

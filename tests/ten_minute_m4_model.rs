@@ -10,6 +10,18 @@ use trading_research::{
 fn weighted_model_learns_phase_specific_relationships() {
     let rows = phase_interaction_rows();
     let model = fit_m4_model("sha256:dataset", &rows, &M4FitConfig::default()).unwrap();
+    assert_eq!(
+        model.coefficients,
+        [
+            3.517656822859818e-16,
+            0.9672103472569037,
+            0.9672103472569037,
+            2.5960442454378844e-16,
+            -1.6081838445636052,
+            -1.608183844563605,
+            0.0,
+        ]
+    );
     let m2_up = future_row("future-m2", M2Phase::M2, 2.0, 0.0, model.training_cutoff_ms);
     let m3_same_z = future_row("future-m3", M2Phase::M3, 2.0, 0.0, model.training_cutoff_ms);
 

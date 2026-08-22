@@ -5,6 +5,8 @@ use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 use trading_core::probability_math::stable_sigmoid as sigmoid;
 
+use crate::numerics::{DenseLinearSolvePolicy, solve_dense_linear_system};
+
 use super::{M4DualHeadDatasetRow, M4FitConfig};
 
 pub const M4_DUAL_HEAD_MODEL_SCHEMA_VERSION: &str = "ten-minute-m4-dual-head-model.v2";
@@ -366,7 +368,16 @@ fn fit_logistic(
             hessian[column][column] += config.l2_penalty;
         }
         hessian[0][0] += 1e-10;
-        let delta = solve_linear_system(hessian, gradient)?;
+        let delta = solve_dense_linear_system(
+            hessian,
+            gradient,
+            DenseLinearSolvePolicy {
+                empty_system: "empty M4 dual-head linear system",
+                singular_system: "singular M4 dual-head Hessian",
+                require_finite_pivot: false,
+                non_finite_solution: Some("non-finite M4 dual-head update"),
+            },
+        )?;
         let max_delta = delta.iter().map(|value| value.abs()).fold(0.0, f64::max);
         for (coefficient, step) in coefficients.iter_mut().zip(delta) {
             *coefficient -= step.clamp(-config.max_newton_step, config.max_newton_step);
@@ -376,45 +387,6 @@ fn fit_logistic(
         }
     }
     anyhow::bail!("M4 dual-head logistic optimizer did not converge")
-}
-
-fn solve_linear_system(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> anyhow::Result<Vec<f64>> {
-    let width = rhs.len();
-    for pivot in 0..width {
-        let best = (pivot..width)
-            .max_by(|left, right| {
-                matrix[*left][pivot]
-                    .abs()
-                    .total_cmp(&matrix[*right][pivot].abs())
-            })
-            .context("empty M4 dual-head linear system")?;
-        ensure!(
-            matrix[best][pivot].abs() > 1e-12,
-            "singular M4 dual-head Hessian"
-        );
-        matrix.swap(pivot, best);
-        rhs.swap(pivot, best);
-        let divisor = matrix[pivot][pivot];
-        for column in pivot..width {
-            matrix[pivot][column] /= divisor;
-        }
-        rhs[pivot] /= divisor;
-        for row in 0..width {
-            if row == pivot {
-                continue;
-            }
-            let factor = matrix[row][pivot];
-            for column in pivot..width {
-                matrix[row][column] -= factor * matrix[pivot][column];
-            }
-            rhs[row] -= factor * rhs[pivot];
-        }
-    }
-    ensure!(
-        rhs.iter().all(|value| value.is_finite()),
-        "non-finite M4 dual-head update"
-    );
-    Ok(rhs)
 }
 
 fn model_hash(model: &M4DualHeadProbabilityModel) -> anyhow::Result<String> {

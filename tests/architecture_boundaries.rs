@@ -955,6 +955,23 @@ fn m0_dataset_artifacts_use_shared_idempotent_publish_transaction() {
 }
 
 #[test]
+fn dynamic_gaussian_elimination_is_owned_by_research_numerics() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let numerics = fs::read_to_string(root.join("crates/trading-research/src/numerics.rs"))
+        .expect("shared research numerics owner");
+    assert!(numerics.contains("solve_dense_linear_system"));
+    for relative in [
+        "crates/trading-research/src/ten_minute_m2/training.rs",
+        "crates/trading-research/src/ten_minute_m4/model.rs",
+        "crates/trading-research/src/ten_minute_m4/dual_head_model.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("logistic training owner");
+        assert!(source.contains("solve_dense_linear_system"), "{relative}");
+        assert!(!source.contains("fn solve_linear_system"), "{relative}");
+    }
+}
+
+#[test]
 fn remaining_runtime_and_research_json_state_uses_shared_atomic_infrastructure() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [

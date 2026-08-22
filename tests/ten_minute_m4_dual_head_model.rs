@@ -17,6 +17,19 @@ fn m2_and_m3_heads_fit_independently() {
     assert_eq!(first.m2.feature_means, second.m2.feature_means);
     assert_eq!(first.m2.feature_scales, second.m2.feature_scales);
     assert_eq!(first.m2.coefficients, second.m2.coefficients);
+    assert_eq!(
+        first.m2.coefficients,
+        vec![
+            6.914767092810479e-16,
+            1.5204369847945227,
+            1.5204369847945216,
+            0.0,
+        ]
+    );
+    assert_eq!(
+        first.m3.coefficients,
+        vec![-5.346159163993459e-16, 2.508594807676042]
+    );
     assert_ne!(first.m3.coefficients, second.m3.coefficients);
     assert!(!first.actionable && !second.actionable);
 }

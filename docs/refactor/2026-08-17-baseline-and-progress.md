@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 114,864 production lines versus 120,894 at the recovery
-  tag, a reduction of 6,030 lines. It reports 146,893 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 4,902 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 114,839 production lines versus 120,894 at the recovery
+  tag, a reduction of 6,055 lines. It reports 146,868 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,927 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -385,6 +385,15 @@ secondary progress signal.
     existing M0 idempotency/conflict suites, Archive tests, and an architecture gate cover the
     shared behavior. The batch removes five net production lines; added invariant tests account for
     the six-line increase in raw Rust source.
+72. Added a research-owned dense Gaussian-elimination kernel and migrated the mathematically
+    identical solvers used by M2 logistic training, M4 single-head training, and M4 dual-head
+    training. The policy explicitly preserves each caller's empty/singular/non-finite errors and
+    M4's finite-pivot requirement; pivot selection, row operations, thresholds, and floating-point
+    order remain unchanged. Fixed synthetic datasets now assert the exact coefficient vectors for
+    all three callers, and an architecture gate prevents private solver copies from returning. The
+    fixed-size M4 caller converts only at the solver boundary and retains its serialized array
+    schema. Other 3-by-3 calibration solvers remain separate because they use different elimination
+    order. The batch removes 25 net production lines.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
