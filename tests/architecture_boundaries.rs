@@ -2262,6 +2262,26 @@ fn liquidity_level_calculation_is_owned_by_runtime_with_complete_dynamic_policy(
 }
 
 #[test]
+fn storage_maintenance_and_rotation_are_owned_by_infra() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-infra/src/storage_maintenance.rs");
+    assert!(owner.is_file(), "infra must own storage maintenance");
+
+    let infra = fs::read_to_string(owner).expect("infra storage maintenance owner");
+    assert!(infra.contains("pub struct StorageMaintenance"));
+    assert!(infra.contains("pub struct StorageRetention"));
+    assert!(infra.contains("pub fn rotate_compressed_if_needed"));
+    assert!(infra.contains("crate::feed_slo::append_feed_observation_jsonl"));
+    assert!(!infra.contains("trading_system"));
+
+    let facade = fs::read_to_string(root.join("src/storage.rs")).expect("root storage facade");
+    assert_eq!(
+        facade.trim(),
+        "pub use trading_infra::storage_maintenance::*;"
+    );
+}
+
+#[test]
 fn depth_compact_archive_is_physically_owned_by_infra() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-infra/src/depth_compact_archive.rs");
