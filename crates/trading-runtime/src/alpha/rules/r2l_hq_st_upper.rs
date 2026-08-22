@@ -30,10 +30,6 @@ impl AlphaRule for R2lHqStUpperRule {
         AlphaRuleId::R2lHqStUpper
     }
 
-    fn direction(&self) -> MarketDirection {
-        MarketDirection::Long
-    }
-
     fn config(&self) -> AlphaRuleConfig {
         self.config
     }

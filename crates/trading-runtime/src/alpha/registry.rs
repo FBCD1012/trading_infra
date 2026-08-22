@@ -238,3 +238,17 @@ pub fn alpha_rule_id_lookup() -> HashMap<&'static str, AlphaRuleId> {
         .map(|rule_id| (rule_id.label(), rule_id))
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::alpha::metadata::alpha_rule_metadata;
+
+    #[test]
+    fn every_rule_uses_its_canonical_metadata_direction() {
+        for rule_id in AlphaRuleId::default_order() {
+            let rule = build_rule(rule_id, default_rule_config(rule_id)).expect("registered rule");
+            assert_eq!(rule.direction(), alpha_rule_metadata(rule_id).direction);
+        }
+    }
+}

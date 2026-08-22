@@ -1,4 +1,4 @@
-use crate::types::{MarketDirection, WavePattern};
+use crate::types::WavePattern;
 
 use super::super::{
     metadata::default_rule_config,
@@ -25,10 +25,6 @@ impl Default for E3rShortRule {
 impl AlphaRule for E3rShortRule {
     fn id(&self) -> AlphaRuleId {
         AlphaRuleId::E3rShort
-    }
-
-    fn direction(&self) -> MarketDirection {
-        MarketDirection::Short
     }
 
     fn config(&self) -> AlphaRuleConfig {

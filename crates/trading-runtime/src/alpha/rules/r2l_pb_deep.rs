@@ -1,5 +1,3 @@
-use crate::types::MarketDirection;
-
 use super::super::{
     metadata::default_rule_config,
     rule::{
@@ -28,10 +26,6 @@ impl Default for R2lPbDeepRule {
 impl AlphaRule for R2lPbDeepRule {
     fn id(&self) -> AlphaRuleId {
         AlphaRuleId::R2lPbDeep
-    }
-
-    fn direction(&self) -> MarketDirection {
-        MarketDirection::Long
     }
 
     fn config(&self) -> AlphaRuleConfig {

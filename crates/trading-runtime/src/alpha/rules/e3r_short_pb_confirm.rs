@@ -30,10 +30,6 @@ impl AlphaRule for E3rShortPbConfirmRule {
         AlphaRuleId::E3rShortPbConfirm
     }
 
-    fn direction(&self) -> MarketDirection {
-        MarketDirection::Short
-    }
-
     fn config(&self) -> AlphaRuleConfig {
         self.config
     }

@@ -43,7 +43,9 @@ pub struct AlphaContext<'a> {
 
 pub trait AlphaRule: Send + Sync {
     fn id(&self) -> AlphaRuleId;
-    fn direction(&self) -> MarketDirection;
+    fn direction(&self) -> MarketDirection {
+        super::metadata::alpha_rule_metadata(self.id()).direction
+    }
     fn config(&self) -> AlphaRuleConfig;
     fn evaluate(&self, context: &AlphaContext<'_>) -> AlphaCandidate;
 

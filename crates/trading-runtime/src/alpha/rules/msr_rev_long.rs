@@ -1,6 +1,6 @@
 use crate::types::{
-    CvdTrend, DataConfidence, DepthPressure, FeatureSnapshot, MarketDirection,
-    MultiWindowFlowState, VolumeProfilePosition,
+    CvdTrend, DataConfidence, DepthPressure, FeatureSnapshot, MultiWindowFlowState,
+    VolumeProfilePosition,
 };
 
 use super::super::{
@@ -31,10 +31,6 @@ impl Default for MsrRevLongRule {
 impl AlphaRule for MsrRevLongRule {
     fn id(&self) -> AlphaRuleId {
         AlphaRuleId::MsrRevLong
-    }
-
-    fn direction(&self) -> MarketDirection {
-        MarketDirection::Long
     }
 
     fn config(&self) -> AlphaRuleConfig {

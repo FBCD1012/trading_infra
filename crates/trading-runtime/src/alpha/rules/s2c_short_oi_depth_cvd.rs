@@ -29,10 +29,6 @@ impl AlphaRule for S2cShortOiDepthCvdRule {
         AlphaRuleId::S2cShortOiDepthCvd
     }
 
-    fn direction(&self) -> MarketDirection {
-        MarketDirection::Short
-    }
-
     fn config(&self) -> AlphaRuleConfig {
         self.config
     }

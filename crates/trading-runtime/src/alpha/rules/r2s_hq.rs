@@ -31,10 +31,6 @@ impl AlphaRule for R2sHqRule {
         AlphaRuleId::R2sHq
     }
 
-    fn direction(&self) -> MarketDirection {
-        MarketDirection::Short
-    }
-
     fn config(&self) -> AlphaRuleConfig {
         self.config
     }

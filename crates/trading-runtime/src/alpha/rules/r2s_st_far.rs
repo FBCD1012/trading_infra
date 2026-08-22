@@ -31,10 +31,6 @@ impl AlphaRule for R2sStFarRule {
         AlphaRuleId::R2sStFar
     }
 
-    fn direction(&self) -> MarketDirection {
-        MarketDirection::Short
-    }
-
     fn config(&self) -> AlphaRuleConfig {
         self.config
     }

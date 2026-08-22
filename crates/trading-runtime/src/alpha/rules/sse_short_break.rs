@@ -1,4 +1,4 @@
-use crate::types::{MarketDirection, StaircasePhase};
+use crate::types::StaircasePhase;
 
 use super::super::{
     metadata::default_rule_config,
@@ -25,10 +25,6 @@ impl Default for SseShortBreakRule {
 impl AlphaRule for SseShortBreakRule {
     fn id(&self) -> AlphaRuleId {
         AlphaRuleId::SseShortBreak
-    }
-
-    fn direction(&self) -> MarketDirection {
-        MarketDirection::Short
     }
 
     fn config(&self) -> AlphaRuleConfig {

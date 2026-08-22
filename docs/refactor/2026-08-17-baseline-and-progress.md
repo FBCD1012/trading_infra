@@ -614,6 +614,14 @@ secondary progress signal.
     inspection, and the complete workspace all-target regression pass. Runtime depends only on
     Core and Infra, with no Root or Research reverse dependency; HTTP schema, CLI text, latency
     filtering, shutdown behavior, snapshot arithmetic, and dynamic configuration remain unchanged.
+97. Removed the second direction source from all fifteen Alpha rule implementations. Rule direction
+    is now derived by the object-safe `AlphaRule` default method from the canonical metadata table,
+    which already controls each rule's label, default policy, and baseline expectancy. Match
+    predicates, per-rule configuration, candidate scoring, and public rule IDs are unchanged. A
+    registry-wide test proves every constructed rule resolves to its canonical metadata direction.
+    This is a real reduction of 63 production lines (115,433 to 115,370), not an ownership move.
+    Twenty-seven Alpha tests, formatting, all-target checks, and the complete workspace all-target
+    regression pass without changing fixed inputs, signal direction, rule order, or output schema.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

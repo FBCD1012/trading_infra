@@ -1,4 +1,4 @@
-use crate::types::{MarketDirection, StaircasePhase};
+use crate::types::StaircasePhase;
 
 use super::super::{
     metadata::default_rule_config,
@@ -25,10 +25,6 @@ impl Default for SseLongContRule {
 impl AlphaRule for SseLongContRule {
     fn id(&self) -> AlphaRuleId {
         AlphaRuleId::SseLongCont
-    }
-
-    fn direction(&self) -> MarketDirection {
-        MarketDirection::Long
     }
 
     fn config(&self) -> AlphaRuleConfig {

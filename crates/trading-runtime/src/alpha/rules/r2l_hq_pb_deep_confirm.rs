@@ -1,5 +1,3 @@
-use crate::types::MarketDirection;
-
 use super::super::{
     metadata::default_rule_config,
     rule::{
@@ -29,10 +27,6 @@ impl Default for R2lHqPbDeepConfirmRule {
 impl AlphaRule for R2lHqPbDeepConfirmRule {
     fn id(&self) -> AlphaRuleId {
         AlphaRuleId::R2lHqPbDeepConfirm
-    }
-
-    fn direction(&self) -> MarketDirection {
-        MarketDirection::Long
     }
 
     fn config(&self) -> AlphaRuleConfig {

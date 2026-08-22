@@ -1,4 +1,4 @@
-use crate::types::{MarketDirection, WavePattern};
+use crate::types::WavePattern;
 
 use super::super::{
     metadata::default_rule_config,
@@ -25,10 +25,6 @@ impl Default for E3rLongRule {
 impl AlphaRule for E3rLongRule {
     fn id(&self) -> AlphaRuleId {
         AlphaRuleId::E3rLong
-    }
-
-    fn direction(&self) -> MarketDirection {
-        MarketDirection::Long
     }
 
     fn config(&self) -> AlphaRuleConfig {

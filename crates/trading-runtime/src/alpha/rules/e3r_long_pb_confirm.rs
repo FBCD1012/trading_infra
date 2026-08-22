@@ -30,10 +30,6 @@ impl AlphaRule for E3rLongPbConfirmRule {
         AlphaRuleId::E3rLongPbConfirm
     }
 
-    fn direction(&self) -> MarketDirection {
-        MarketDirection::Long
-    }
-
     fn config(&self) -> AlphaRuleConfig {
         self.config
     }
