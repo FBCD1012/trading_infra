@@ -1315,7 +1315,8 @@ fn backtest_result_protocol_is_core_owned_for_research_consumers() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let protocol = fs::read_to_string(root.join("crates/trading-core/src/backtest_protocol.rs"))
         .expect("core backtest protocol owner");
-    let backtest = fs::read_to_string(root.join("src/backtest.rs")).expect("backtest producer");
+    let backtest = fs::read_to_string(root.join("crates/trading-runtime/src/backtest.rs"))
+        .expect("backtest producer");
     let research_lib = fs::read_to_string(root.join("crates/trading-research/src/lib.rs"))
         .expect("research library");
     let root_lib = fs::read_to_string(root.join("src/lib.rs")).expect("root library");
@@ -1403,7 +1404,7 @@ fn research_cli_dispatch_uses_true_crate_owners_instead_of_root_facades() {
     assert!(!dispatcher.contains("trading_system::"));
     let backtest_adapter = fs::read_to_string(root.join("src/main/dispatch/backtest.rs"))
         .expect("root Backtest command adapter");
-    assert!(backtest_adapter.contains("use trading_system::backtest"));
+    assert!(backtest_adapter.contains("use trading_runtime::backtest"));
     assert!(backtest_adapter.contains("Command::Backtest"));
     assert!(backtest_adapter.contains("Command::Optimize"));
     assert!(backtest_adapter.contains("Command::Ruleset"));
@@ -1486,6 +1487,13 @@ fn backtest_and_governance_commands_have_separate_owners() {
     assert!(!dispatcher.contains("build_ops_report"));
     assert!(!dispatcher.contains("format_daily_report"));
     assert!(governance.contains("pub(super) async fn dispatch(command: Command)"));
+    let runtime_owner = fs::read_to_string(root.join("crates/trading-runtime/src/backtest.rs"))
+        .expect("Runtime Backtest owner");
+    let facade = fs::read_to_string(root.join("src/backtest.rs")).expect("Backtest facade");
+    assert!(runtime_owner.contains("pub async fn run_recent_binance_backtest"));
+    assert_eq!(facade.trim(), "pub use trading_runtime::backtest::*;");
+    assert!(backtest.contains("use trading_runtime::backtest"));
+    assert!(!backtest.contains("use trading_system::backtest"));
 }
 
 #[test]

@@ -560,6 +560,15 @@ secondary progress signal.
     ownership and dependency boundary, not a source-reduction claim. Formatting, all-target checks,
     131 architecture gates, and the complete workspace all-target regression pass without changing
     candidate arithmetic, validation gates, model files, lock behavior, or terminal output.
+91. Physically moved the 970-line Backtest producer into `trading-runtime`, where the realtime
+    feature engine, market classifier, Alpha rules, exchange client, and domain facts already live.
+    Root now retains a one-line compatibility export for existing Rust callers, while the research
+    CLI adapter calls the Runtime owner directly. This preserves the deliberate use of live formulas
+    without making `trading-research` depend on Runtime or maintaining a second research formula.
+    Root ownership falls by 970 production lines to 3,887; explicit module/facade documentation adds
+    four net production lines. Nine Backtest tests, 131 architecture gates, formatting, all-target
+    checks, and the complete workspace all-target regression pass without cache, fetch, feature,
+    grading, settlement-horizon, report, or CLI changes.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

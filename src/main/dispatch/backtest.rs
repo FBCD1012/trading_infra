@@ -1,5 +1,5 @@
 use super::*;
-use trading_system::backtest::{self, BacktestEntryMode};
+use trading_runtime::backtest::{self, BacktestEntryMode};
 
 pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
     match command {
