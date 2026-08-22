@@ -2310,6 +2310,26 @@ fn open_interest_refresh_state_is_owned_by_runtime_with_dynamic_policy_adapter()
 }
 
 #[test]
+fn liquidity_engine_mutable_state_is_owned_by_runtime() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-runtime/src/liquidity_engine_state.rs");
+    assert!(owner.is_file(), "runtime must own liquidity engine state");
+
+    let runtime = fs::read_to_string(owner).expect("runtime liquidity engine state owner");
+    assert!(runtime.contains("pub struct LiquidityEngineState"));
+    assert!(runtime.contains("pub open_interest: OpenInterestFeedState"));
+    assert!(!runtime.contains("crate::config"));
+    assert!(!runtime.contains("trading_system"));
+
+    let facade = fs::read_to_string(root.join("src/liquidity/engine/state.rs"))
+        .expect("root liquidity engine state facade");
+    assert_eq!(
+        facade.trim(),
+        "pub use trading_runtime::liquidity_engine_state::*;"
+    );
+}
+
+#[test]
 fn depth_compact_archive_is_physically_owned_by_infra() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-infra/src/depth_compact_archive.rs");

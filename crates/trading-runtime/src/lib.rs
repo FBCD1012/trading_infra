@@ -1,5 +1,6 @@
 pub mod error;
 pub mod liquidity_display;
+pub mod liquidity_engine_state;
 pub mod liquidity_http;
 pub mod liquidity_levels;
 pub mod liquidity_monitor;
