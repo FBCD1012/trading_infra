@@ -868,27 +868,28 @@ fn ten_minute_command_family_is_not_owned_by_the_top_level_dispatcher() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dispatcher = fs::read_to_string(root.join("src/main/dispatch.rs"))
         .expect("top-level command dispatcher");
-    let ten_minute = fs::read_to_string(root.join("src/main/dispatch/ten_minute.rs"))
-        .expect("ten-minute command dispatcher");
+    let ten_minute =
+        fs::read_to_string(root.join("crates/trading-research/src/command_dispatch/ten_minute.rs"))
+            .expect("ten-minute command dispatcher");
 
-    assert!(dispatcher.contains("mod ten_minute;"));
-    assert!(dispatcher.contains("ten_minute::dispatch_m2(command)?"));
-    assert!(dispatcher.contains("ten_minute::dispatch_m4(command)?"));
-    assert!(dispatcher.contains("ten_minute::dispatch_path_risk(command)?"));
+    assert!(dispatcher.contains("command_dispatch::dispatch_m2(command)?"));
+    assert!(dispatcher.contains("command_dispatch::dispatch_m4(command)?"));
+    assert!(dispatcher.contains("command_dispatch::dispatch_path_risk(command)?"));
     assert!(!dispatcher.contains("fn dispatch_ten_minute_m2"));
     assert!(!dispatcher.contains("fn dispatch_ten_minute_m4"));
     assert!(!dispatcher.contains("fn dispatch_ten_minute_path_risk"));
     for (module, dispatcher_fn) in [
-        ("m2", "pub(in crate::dispatch) fn dispatch_m2"),
-        ("m4", "pub(in crate::dispatch) fn dispatch_m4"),
-        ("path_risk", "pub(in crate::dispatch) fn dispatch_path_risk"),
+        ("m2", "pub fn dispatch_m2"),
+        ("m4", "pub fn dispatch_m4"),
+        ("path_risk", "pub fn dispatch_path_risk"),
     ] {
-        let source =
-            fs::read_to_string(root.join(format!("src/main/dispatch/ten_minute/{module}.rs")))
-                .unwrap_or_else(|error| panic!("ten-minute {module} dispatcher: {error}"));
+        let source = fs::read_to_string(root.join(format!(
+            "crates/trading-research/src/command_dispatch/ten_minute/{module}.rs"
+        )))
+        .unwrap_or_else(|error| panic!("ten-minute {module} dispatcher: {error}"));
         assert!(ten_minute.contains(&format!("mod {module};")), "{module}");
         assert!(
-            ten_minute.contains(&format!("pub(super) use {module}::*;")),
+            ten_minute.contains(&format!("pub use {module}::*;")),
             "{module} compatibility route"
         );
         assert!(source.contains(dispatcher_fn), "{dispatcher_fn}");
@@ -907,12 +908,13 @@ fn crowd_entry_joint_path_commands_are_owned_by_their_command_module() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dispatcher = fs::read_to_string(root.join("src/main/dispatch.rs"))
         .expect("top-level command dispatcher");
-    let joint_path = fs::read_to_string(root.join("src/main/dispatch/crowd_entry_joint_path.rs"))
-        .expect("Crowd Entry joint-path command module");
+    let joint_path = fs::read_to_string(
+        root.join("crates/trading-research/src/command_dispatch/crowd_entry_joint_path.rs"),
+    )
+    .expect("Crowd Entry joint-path command module");
 
-    assert!(dispatcher.contains("mod crowd_entry_joint_path;"));
-    assert!(dispatcher.contains("crowd_entry_joint_path::build("));
-    assert!(dispatcher.contains("crowd_entry_joint_path::validate(&artifact)?"));
+    assert!(dispatcher.contains("command_dispatch::build_joint_path("));
+    assert!(dispatcher.contains("command_dispatch::validate_joint_path(&artifact)?"));
     for retired_owner in [
         "fn build_crowd_entry_joint_path",
         "fn validate_crowd_entry_joint_path_artifact",
@@ -920,8 +922,8 @@ fn crowd_entry_joint_path_commands_are_owned_by_their_command_module() {
     ] {
         assert!(!dispatcher.contains(retired_owner), "{retired_owner}");
     }
-    assert!(joint_path.contains("pub(super) fn build("));
-    assert!(joint_path.contains("pub(super) fn validate("));
+    assert!(joint_path.contains("pub fn build("));
+    assert!(joint_path.contains("pub fn validate("));
 }
 
 #[test]
@@ -955,8 +957,8 @@ fn command_and_archive_writes_use_trading_infra() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
         "crates/trading-infra/src/archive/manifest.rs",
-        "src/main/dispatch/crowd_entry_joint_path.rs",
-        "src/main/dispatch/ten_minute/path_risk.rs",
+        "crates/trading-research/src/command_dispatch/crowd_entry_joint_path.rs",
+        "crates/trading-research/src/command_dispatch/ten_minute/path_risk.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("persistence caller source");
         for retired in [

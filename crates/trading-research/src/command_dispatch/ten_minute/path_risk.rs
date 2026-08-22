@@ -1,8 +1,6 @@
 use super::super::*;
 
-pub(in crate::dispatch) fn dispatch_path_risk(
-    command: TenMinutePathRiskCommand,
-) -> anyhow::Result<()> {
+pub fn dispatch_path_risk(command: TenMinutePathRiskCommand) -> anyhow::Result<()> {
     match command {
         TenMinutePathRiskCommand::Train {
             markouts,

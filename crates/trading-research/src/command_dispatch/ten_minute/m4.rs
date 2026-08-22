@@ -1,6 +1,6 @@
 use super::super::*;
 
-pub(in crate::dispatch) fn dispatch_m4(command: TenMinuteM4Command) -> anyhow::Result<()> {
+pub fn dispatch_m4(command: TenMinuteM4Command) -> anyhow::Result<()> {
     match command {
         TenMinuteM4Command::Oos { command } => match command {
             TenMinuteM4OosCommand::Init {

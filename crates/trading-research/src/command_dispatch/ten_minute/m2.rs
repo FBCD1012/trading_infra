@@ -1,6 +1,6 @@
 use super::super::*;
 
-pub(in crate::dispatch) fn dispatch_m2(command: TenMinuteM2Command) -> anyhow::Result<()> {
+pub fn dispatch_m2(command: TenMinuteM2Command) -> anyhow::Result<()> {
     match command {
         TenMinuteM2Command::Dataset {
             markouts,

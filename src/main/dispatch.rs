@@ -6,39 +6,22 @@ use std::{
     process::Command as ProcessCommand,
 };
 use trading_core::{
-    crowd_entry_joint_path_model::{CrowdEntryJointPathArtifactV1, JointPathCalibrationStateV1},
-    crowd_entry_joint_path_monte_carlo::JointPathSimulationConfig,
-    event_contract::SETTLEMENT_HORIZON_MINUTES,
-    governance::GovernanceThresholds,
-    poly_two_leg_time::SamplePhase,
-    ten_minute_m0_model::M0ModelKind,
+    event_contract::SETTLEMENT_HORIZON_MINUTES, governance::GovernanceThresholds,
+    poly_two_leg_time::SamplePhase, ten_minute_m0_model::M0ModelKind,
     ten_minute_m0_probability::M0InternalFeature,
 };
 use trading_infra::{
     feed_slo as slo, path_identity::paths_refer_same_location as research_paths_refer_same_location,
 };
 use trading_research::{
-    alpha_context, cross_market_fusion_state, cross_market_fusion_training,
-    cross_market_probability,
-    crowd_entry_joint_path::{
-        dataset::build_joint_frame_dataset,
-        report::{
-            ArtifactAcceptanceConfigV1, JointPathReportProvenanceV1, JointPathTrainingReportV1,
-        },
-        training::{
-            JOINT_PATH_TRAINING_FEATURE_NAMES_V2, JointPathTrainingConfigV1, V5ComparisonSampleV1,
-            train_joint_path_candidate,
-        },
-        walk_forward::PurgedWalkForwardConfigV1,
-    },
-    daily_report, microstructure_asof_reversal, microstructure_edge, microstructure_freeze,
-    ops_report, optimization, poly_two_leg_report, risk_report, ruleset,
+    alpha_context, command_dispatch, cross_market_fusion_state, cross_market_fusion_training,
+    cross_market_probability, daily_report, microstructure_asof_reversal, microstructure_edge,
+    microstructure_freeze, ops_report, optimization, poly_two_leg_report, risk_report, ruleset,
     ten_minute_candidates::{
         calibration::MarketSession, features as candidate_features, state as candidate_state,
     },
     ten_minute_m0_dataset, ten_minute_m0_lead5m, ten_minute_m0_lead5m_oos,
-    ten_minute_m0_probability, ten_minute_m0_validation, ten_minute_m2, ten_minute_m4,
-    ten_minute_path_risk, ten_minute_pricing,
+    ten_minute_m0_probability, ten_minute_m0_validation, ten_minute_pricing,
 };
 use trading_runtime::{config::Config, replay};
 
@@ -50,10 +33,8 @@ pub(super) fn load_required_config(path: &str) -> anyhow::Result<Config> {
 
 #[path = "dispatch/backtest.rs"]
 mod backtest_dispatch;
-#[path = "dispatch/crowd_entry_joint_path.rs"]
-mod crowd_entry_joint_path;
 #[cfg(test)]
-use crowd_entry_joint_path::load_v5_comparison_samples;
+use command_dispatch::load_v5_comparison_samples;
 #[path = "dispatch/governance.rs"]
 mod governance_dispatch;
 #[path = "dispatch/m0.rs"]
@@ -62,13 +43,11 @@ mod m0;
 mod microstructure_dispatch;
 #[path = "dispatch/research_reports.rs"]
 mod research_reports;
-#[path = "dispatch/ten_minute.rs"]
-mod ten_minute;
 pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
     match command {
-        Command::TenMinuteM2 { command } => ten_minute::dispatch_m2(command)?,
-        Command::TenMinuteM4 { command } => ten_minute::dispatch_m4(command)?,
-        Command::TenMinutePathRisk { command } => ten_minute::dispatch_path_risk(command)?,
+        Command::TenMinuteM2 { command } => command_dispatch::dispatch_m2(command)?,
+        Command::TenMinuteM4 { command } => command_dispatch::dispatch_m4(command)?,
+        Command::TenMinutePathRisk { command } => command_dispatch::dispatch_path_risk(command)?,
         Command::CrowdEntryJointPath { command } => match command {
             CrowdEntryJointPathCommand::Build {
                 states,
@@ -78,7 +57,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 promoted_artifact,
                 report,
                 paths,
-            } => crowd_entry_joint_path::build(
+            } => command_dispatch::build_joint_path(
                 &states,
                 &markouts,
                 &v5_samples,
@@ -88,7 +67,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 paths,
             )?,
             CrowdEntryJointPathCommand::Validate { artifact } => {
-                crowd_entry_joint_path::validate(&artifact)?
+                command_dispatch::validate_joint_path(&artifact)?
             }
         },
         command @ Command::CrossMarketProbabilityReport { .. } => {

@@ -513,6 +513,17 @@ secondary progress signal.
     production falls by approximately 1,002 lines to 7,384. Fifty-seven runtime-binary tests, four
     research-binary tests, three forwarding-equivalence tests, 131 architecture gates,
     `cargo check --workspace --all-targets`, and the complete workspace all-target regression pass.
+86. Physically moved the configuration-free research command implementations for Crowd Entry joint
+    path, M2/M3, M4, and Path Risk into `trading-research`. Root now routes these commands through
+    the Research-owned dispatcher and no longer owns their approximately 2,050 implementation
+    lines; configuration-dependent M0, Microstructure, report, governance, and live-formula
+    Backtest adapters intentionally remain at the boundary so Research still has no Runtime or Root
+    dependency. New architecture gates enforce the physical owner and shared Infra persistence.
+    Explicit dispatcher imports add 19 net production lines, so this is an ownership/dependency
+    reduction rather than a source-reduction claim. Root-owned production falls from 7,384 to
+    5,348 lines; Research owns 42,190. Formatting, all-target workspace checks, 131 architecture
+    gates, and the complete workspace all-target regression pass without changing model arithmetic,
+    dynamic configuration, CLI text, or CSV/JSON/SQLite/artifact protocols.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

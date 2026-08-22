@@ -5,6 +5,6 @@ mod m4;
 #[path = "ten_minute/path_risk.rs"]
 mod path_risk;
 
-pub(super) use m2::*;
-pub(super) use m4::*;
-pub(super) use path_risk::*;
+pub use m2::*;
+pub use m4::*;
+pub use path_risk::*;

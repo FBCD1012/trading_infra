@@ -1,5 +1,6 @@
 pub mod alpha_context;
 pub mod command_cli;
+pub mod command_dispatch;
 pub mod cross_market_fusion;
 pub mod cross_market_fusion_state;
 pub mod cross_market_fusion_training;

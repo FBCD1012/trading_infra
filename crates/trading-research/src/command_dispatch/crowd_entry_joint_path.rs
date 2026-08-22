@@ -6,7 +6,7 @@ use std::{
     time::Instant,
 };
 
-pub(super) fn build(
+pub fn build(
     states: &Path,
     markouts: &Path,
     v5_samples: &Path,
@@ -160,7 +160,7 @@ fn sha256_bytes(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-pub(super) fn validate(path: &Path) -> anyhow::Result<()> {
+pub fn validate(path: &Path) -> anyhow::Result<()> {
     let bytes = fs::read(path)
         .with_context(|| format!("failed to read joint-path artifact {}", path.display()))?;
     let artifact: CrowdEntryJointPathArtifactV1 = serde_json::from_slice(&bytes)
@@ -282,7 +282,7 @@ fn validate_joint_path_build_paths(
     Ok(())
 }
 
-pub(super) fn load_v5_comparison_samples(path: &Path) -> anyhow::Result<Vec<V5ComparisonSampleV1>> {
+pub fn load_v5_comparison_samples(path: &Path) -> anyhow::Result<Vec<V5ComparisonSampleV1>> {
     let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let mut lines = BufReader::new(file).lines();
     let header = lines
