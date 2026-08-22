@@ -569,6 +569,14 @@ secondary progress signal.
     four net production lines. Nine Backtest tests, 131 architecture gates, formatting, all-target
     checks, and the complete workspace all-target regression pass without cache, fetch, feature,
     grading, settlement-horizon, report, or CLI changes.
+92. Moved As-of Reversal and Alpha Context report execution into `trading-research`: historical
+    and exact-window loading, provenance validation, horizon parsing, quality filtering, metric
+    construction, formatting, empty-output policy, and atomic JSON persistence. Root now resolves
+    dynamic input/output templates and maximum markout lag, then builds typed requests. The Freeze
+    command remains Root-owned because it applies the Runtime-configured governance policy. Typed
+    requests add 86 net production lines while reducing Root ownership by 88 lines. Sixty-one
+    Microstructure tests, 131 architecture gates, formatting, all-target checks, and the complete
+    workspace all-target regression pass without report, window, error-text, or artifact changes.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

@@ -1061,7 +1061,7 @@ fn remaining_runtime_and_research_json_state_uses_shared_atomic_infrastructure()
     for relative in [
         "crates/trading-research/src/daily_report.rs",
         "crates/trading-runtime/src/liquidity_wall_state.rs",
-        "src/main/dispatch/microstructure.rs",
+        "crates/trading-research/src/command_dispatch/microstructure_reports.rs",
         "crates/trading-research/src/microstructure_freeze.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("JSON persistence caller");
@@ -1518,6 +1518,14 @@ fn microstructure_research_commands_are_owned_by_microstructure_dispatch() {
     assert!(!dispatcher.contains("update_microstructure_freeze_state"));
     assert!(!dispatcher.contains("build_alpha_context_edge_report"));
     assert!(microstructure.contains("pub(super) fn dispatch(command: Command)"));
+    let reports = fs::read_to_string(
+        root.join("crates/trading-research/src/command_dispatch/microstructure_reports.rs"),
+    )
+    .expect("Research-owned microstructure report execution");
+    assert!(reports.contains("pub fn run_asof_reversal("));
+    assert!(reports.contains("pub fn run_alpha_context_edge("));
+    assert!(!microstructure.contains("build_asof_reversal_report("));
+    assert!(!microstructure.contains("build_alpha_context_edge_report("));
 }
 
 #[test]

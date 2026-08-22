@@ -36,6 +36,7 @@ mod crowd_entry_joint_path;
 pub mod m0_dataset;
 pub mod m0_lead5m;
 pub mod m0_train;
+pub mod microstructure_reports;
 pub mod reports;
 mod ten_minute;
 

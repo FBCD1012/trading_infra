@@ -1,20 +1,5 @@
 use super::*;
 
-fn parse_horizons(raw: &str) -> anyhow::Result<Vec<u64>> {
-    let horizons = raw
-        .split(',')
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|value| {
-            value
-                .parse::<u64>()
-                .with_context(|| format!("invalid horizon `{value}`"))
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    anyhow::ensure!(!horizons.is_empty(), "at least one horizon is required");
-    Ok(horizons)
-}
-
 pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
     match command {
         Command::MicrostructureEdge {
@@ -196,43 +181,8 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
             output_json,
         } => {
             let config = load_required_config(&config)?;
-            anyhow::ensure!(
-                window_start_ms.is_some() == window_end_ms.is_some(),
-                "as-of reversal window requires both window-start-ms and window-end-ms"
-            );
             let path = path
                 .unwrap_or_else(|| PathBuf::from(&config.alert.microstructure_markouts_csv_path));
-            let records = if let (Some(start_ms), Some(end_ms)) = (window_start_ms, window_end_ms) {
-                let history_start_ms = start_ms.saturating_sub(history_hours as i64 * 3_600_000);
-                microstructure_edge::load_microstructure_markout_window(
-                    &path,
-                    history_start_ms,
-                    end_ms,
-                )?
-                .records
-            } else {
-                microstructure_edge::load_microstructure_markouts_csv(&path)?
-            };
-            let report = microstructure_asof_reversal::build_asof_reversal_report(
-                &records,
-                microstructure_asof_reversal::AsOfReversalConfig {
-                    horizons_sec: parse_horizons(&horizons_sec)?,
-                    min_samples,
-                    min_baseline_samples,
-                    cluster_gap_sec,
-                    high_confidence_only: !include_low_quality,
-                    execution_grade_only: !include_low_quality,
-                    max_markout_lag_ms,
-                    candidate_window_ms: window_start_ms.zip(window_end_ms),
-                },
-            );
-            println!(
-                "as-of 反转报告 | 输入={} | 历史有效={} | 当前窗口={} | 组合={}",
-                report.input_rows,
-                report.eligible_rows,
-                report.clustered_rows,
-                report.groups.len()
-            );
             let output_json = output_json.unwrap_or_else(|| {
                 let template = if window_start_ms.is_some() {
                     &config
@@ -245,9 +195,21 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
                 };
                 render_research_output_path(template, window_start_ms, window_end_ms)
             });
-            trading_infra::storage::atomic_json::write_pretty(&output_json, &report)
-                .with_context(|| format!("failed to write {}", output_json.display()))?;
-            eprintln!("as-of 反转报告 JSON 已写入 {}", output_json.display());
+            command_dispatch::microstructure_reports::run_asof_reversal(
+                command_dispatch::microstructure_reports::AsOfReversalRequest {
+                    input: path,
+                    horizons_sec,
+                    min_samples,
+                    min_baseline_samples,
+                    cluster_gap_sec,
+                    history_hours,
+                    window_start_ms,
+                    window_end_ms,
+                    max_markout_lag_ms,
+                    include_low_quality,
+                    output_json,
+                },
+            )?;
         }
 
         Command::MicrostructureFreezeUpdate {
@@ -369,81 +331,31 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
             let config = load_required_config(&config)?;
             let path = path
                 .unwrap_or_else(|| PathBuf::from(&config.alert.alpha_context_markouts_csv_path));
-            let mut records = alpha_context::load_alpha_context_markouts_csv(&path)?;
-            anyhow::ensure!(
-                recent_hours.is_none() || (window_start_ms.is_none() && window_end_ms.is_none()),
-                "--recent-hours cannot be combined with an exact Alpha window"
-            );
-            if let Some(recent_hours) = recent_hours {
-                records =
-                    alpha_context::filter_recent_alpha_context_records(&records, recent_hours);
-            }
-            let window = match (window_start_ms, window_end_ms) {
-                (Some(window_start_ms), Some(window_end_ms)) => {
-                    let generation_id = generation_id
-                        .filter(|value| !value.trim().is_empty())
-                        .context("--generation-id is required for an exact Alpha window")?;
-                    let finalized_at_ms = finalized_at_ms
-                        .context("--finalized-at-ms is required for an exact Alpha window")?;
-                    anyhow::ensure!(
-                        finalized_at_ms >= window_end_ms,
-                        "Alpha window cannot be finalized before its end"
-                    );
-                    records = alpha_context::filter_alpha_context_records_by_window(
-                        &records,
-                        window_start_ms,
-                        window_end_ms,
-                    )?;
-                    Some(alpha_context::AlphaContextWindowFinalization {
-                        generation_id,
-                        window_start_ms,
-                        window_end_ms,
-                        finalized_at_ms,
-                    })
-                }
-                (None, None) => {
-                    anyhow::ensure!(
-                        generation_id.is_none() && finalized_at_ms.is_none(),
-                        "Alpha window provenance requires --window-start-ms and --window-end-ms"
-                    );
-                    None
-                }
-                _ => {
-                    anyhow::bail!("--window-start-ms and --window-end-ms must be provided together")
-                }
-            };
-            let mut report = alpha_context::build_alpha_context_edge_report(
-                &records,
-                alpha_context::AlphaContextEdgeConfig {
+            let output_json = output_json.unwrap_or_else(|| {
+                render_research_output_path(
+                    &config.research_outputs.alpha_context_edge_report_template,
+                    None,
+                    None,
+                )
+            });
+            command_dispatch::microstructure_reports::run_alpha_context_edge(
+                command_dispatch::microstructure_reports::AlphaContextEdgeRequest {
+                    input: path,
+                    cluster_gap_sec,
                     min_samples,
+                    top,
+                    recent_hours,
+                    window_start_ms,
+                    window_end_ms,
+                    generation_id,
+                    finalized_at_ms,
                     selected_only,
                     execution_allowed_only,
-                    cluster_gap_sec,
+                    skip_empty_output,
                     max_markout_lag_ms: config.microstructure_samples.max_markout_lag_ms,
+                    output_json,
                 },
-            );
-            report.window = window;
-            println!(
-                "{}",
-                alpha_context::format_alpha_context_edge_report(&report, top)
-            );
-            if !alpha_context::alpha_context_edge_output_required(&report, skip_empty_output) {
-                eprintln!(
-                    "Alpha上下文窗口无合格 Edge；未写入 Edge JSON | input={} evaluated={}",
-                    report.input_rows, report.evaluated_rows
-                );
-            } else {
-                let output_json = output_json.unwrap_or_else(|| {
-                    render_research_output_path(
-                        &config.research_outputs.alpha_context_edge_report_template,
-                        None,
-                        None,
-                    )
-                });
-                trading_infra::storage::atomic_json::write_pretty(&output_json, &report)
-                    .with_context(|| format!("failed to write {}", output_json.display()))?;
-                eprintln!("Alpha上下文 Edge JSON 已写入 {}", output_json.display());
-            }
+            )?;
         }
 
         _ => unreachable!("non-microstructure command routed to microstructure dispatcher"),

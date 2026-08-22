@@ -1,0 +1,173 @@
+use std::path::PathBuf;
+
+use anyhow::Context;
+
+use crate::{alpha_context, microstructure_asof_reversal, microstructure_edge};
+
+pub struct AsOfReversalRequest {
+    pub input: PathBuf,
+    pub horizons_sec: String,
+    pub min_samples: usize,
+    pub min_baseline_samples: usize,
+    pub cluster_gap_sec: u64,
+    pub history_hours: u64,
+    pub window_start_ms: Option<i64>,
+    pub window_end_ms: Option<i64>,
+    pub max_markout_lag_ms: i64,
+    pub include_low_quality: bool,
+    pub output_json: PathBuf,
+}
+
+pub struct AlphaContextEdgeRequest {
+    pub input: PathBuf,
+    pub cluster_gap_sec: u64,
+    pub min_samples: usize,
+    pub top: usize,
+    pub recent_hours: Option<u64>,
+    pub window_start_ms: Option<i64>,
+    pub window_end_ms: Option<i64>,
+    pub generation_id: Option<String>,
+    pub finalized_at_ms: Option<i64>,
+    pub selected_only: bool,
+    pub execution_allowed_only: bool,
+    pub skip_empty_output: bool,
+    pub max_markout_lag_ms: i64,
+    pub output_json: PathBuf,
+}
+
+fn parse_horizons(raw: &str) -> anyhow::Result<Vec<u64>> {
+    let horizons = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            value
+                .parse::<u64>()
+                .with_context(|| format!("invalid horizon `{value}`"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    anyhow::ensure!(!horizons.is_empty(), "at least one horizon is required");
+    Ok(horizons)
+}
+
+pub fn run_asof_reversal(request: AsOfReversalRequest) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        request.window_start_ms.is_some() == request.window_end_ms.is_some(),
+        "as-of reversal window requires both window-start-ms and window-end-ms"
+    );
+    let records = if let (Some(start_ms), Some(end_ms)) =
+        (request.window_start_ms, request.window_end_ms)
+    {
+        let history_start_ms = start_ms.saturating_sub(request.history_hours as i64 * 3_600_000);
+        microstructure_edge::load_microstructure_markout_window(
+            &request.input,
+            history_start_ms,
+            end_ms,
+        )?
+        .records
+    } else {
+        microstructure_edge::load_microstructure_markouts_csv(&request.input)?
+    };
+    let report = microstructure_asof_reversal::build_asof_reversal_report(
+        &records,
+        microstructure_asof_reversal::AsOfReversalConfig {
+            horizons_sec: parse_horizons(&request.horizons_sec)?,
+            min_samples: request.min_samples,
+            min_baseline_samples: request.min_baseline_samples,
+            cluster_gap_sec: request.cluster_gap_sec,
+            high_confidence_only: !request.include_low_quality,
+            execution_grade_only: !request.include_low_quality,
+            max_markout_lag_ms: request.max_markout_lag_ms,
+            candidate_window_ms: request.window_start_ms.zip(request.window_end_ms),
+        },
+    );
+    println!(
+        "as-of 反转报告 | 输入={} | 历史有效={} | 当前窗口={} | 组合={}",
+        report.input_rows,
+        report.eligible_rows,
+        report.clustered_rows,
+        report.groups.len()
+    );
+    trading_infra::storage::atomic_json::write_pretty(&request.output_json, &report)
+        .with_context(|| format!("failed to write {}", request.output_json.display()))?;
+    eprintln!(
+        "as-of 反转报告 JSON 已写入 {}",
+        request.output_json.display()
+    );
+    Ok(())
+}
+
+pub fn run_alpha_context_edge(request: AlphaContextEdgeRequest) -> anyhow::Result<()> {
+    let mut records = alpha_context::load_alpha_context_markouts_csv(&request.input)?;
+    anyhow::ensure!(
+        request.recent_hours.is_none()
+            || (request.window_start_ms.is_none() && request.window_end_ms.is_none()),
+        "--recent-hours cannot be combined with an exact Alpha window"
+    );
+    if let Some(recent_hours) = request.recent_hours {
+        records = alpha_context::filter_recent_alpha_context_records(&records, recent_hours);
+    }
+    let window = match (request.window_start_ms, request.window_end_ms) {
+        (Some(window_start_ms), Some(window_end_ms)) => {
+            let generation_id = request
+                .generation_id
+                .filter(|value| !value.trim().is_empty())
+                .context("--generation-id is required for an exact Alpha window")?;
+            let finalized_at_ms = request
+                .finalized_at_ms
+                .context("--finalized-at-ms is required for an exact Alpha window")?;
+            anyhow::ensure!(
+                finalized_at_ms >= window_end_ms,
+                "Alpha window cannot be finalized before its end"
+            );
+            records = alpha_context::filter_alpha_context_records_by_window(
+                &records,
+                window_start_ms,
+                window_end_ms,
+            )?;
+            Some(alpha_context::AlphaContextWindowFinalization {
+                generation_id,
+                window_start_ms,
+                window_end_ms,
+                finalized_at_ms,
+            })
+        }
+        (None, None) => {
+            anyhow::ensure!(
+                request.generation_id.is_none() && request.finalized_at_ms.is_none(),
+                "Alpha window provenance requires --window-start-ms and --window-end-ms"
+            );
+            None
+        }
+        _ => anyhow::bail!("--window-start-ms and --window-end-ms must be provided together"),
+    };
+    let mut report = alpha_context::build_alpha_context_edge_report(
+        &records,
+        alpha_context::AlphaContextEdgeConfig {
+            min_samples: request.min_samples,
+            selected_only: request.selected_only,
+            execution_allowed_only: request.execution_allowed_only,
+            cluster_gap_sec: request.cluster_gap_sec,
+            max_markout_lag_ms: request.max_markout_lag_ms,
+        },
+    );
+    report.window = window;
+    println!(
+        "{}",
+        alpha_context::format_alpha_context_edge_report(&report, request.top)
+    );
+    if !alpha_context::alpha_context_edge_output_required(&report, request.skip_empty_output) {
+        eprintln!(
+            "Alpha上下文窗口无合格 Edge；未写入 Edge JSON | input={} evaluated={}",
+            report.input_rows, report.evaluated_rows
+        );
+    } else {
+        trading_infra::storage::atomic_json::write_pretty(&request.output_json, &report)
+            .with_context(|| format!("failed to write {}", request.output_json.display()))?;
+        eprintln!(
+            "Alpha上下文 Edge JSON 已写入 {}",
+            request.output_json.display()
+        );
+    }
+    Ok(())
+}
