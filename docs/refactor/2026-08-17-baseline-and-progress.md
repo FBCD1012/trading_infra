@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 114,915 production lines versus 120,894 at the recovery
-  tag, a reduction of 5,979 lines. It reports 146,873 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 4,922 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 114,914 production lines versus 120,894 at the recovery
+  tag, a reduction of 5,980 lines. It reports 146,914 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,881 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -312,6 +312,14 @@ secondary progress signal.
     implementation retains all four focused recovery/idempotency tests, and an architecture test
     prevents a second App implementation from returning. External CSV paths, headers, composite
     keys, gzip handling, and delivery behavior are unchanged.
+63. Added one failure-safe `CsvDeliveryIndex::deliver_once` lifecycle and migrated all six App
+    Kernel CSV adapters to it. A key enters the in-memory delivery index only after its lane-specific
+    write, rotation, recorder, or late-observation callback succeeds; failed writes remain retryable,
+    and duplicate deliveries skip the callback. Crowd Entry adapters also share the canonical
+    silent delivery receipt constructor. Focused failure/retry, App, Crowd Entry, end-to-end
+    settlement, architecture, and full workspace regressions pass. This batch is deliberately a
+    small net production reduction rather than a line-count claim; its value is removing six
+    subtly different idempotency control flows before the larger adapter-template consolidation.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

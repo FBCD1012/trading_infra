@@ -2672,3 +2672,27 @@ fn settlement_csv_reconciliation_is_owned_by_infra() {
         "App must not retain a duplicate settlement CSV owner"
     );
 }
+
+#[test]
+fn kernel_csv_adapters_share_failure_safe_delivery_lifecycle() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for relative in [
+        "src/app/alpha_context_settlement.rs",
+        "src/app/cross_market_probability_settlement.rs",
+        "src/app/microstructure_settlement.rs",
+        "src/app/paper_settlement.rs",
+        "src/app/poly_two_leg_settlement.rs",
+        "src/app/ten_minute_pricing_settlement.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("Kernel CSV adapter");
+        assert!(
+            source.contains(".deliver_once("),
+            "{relative} must use the shared failure-safe delivery lifecycle"
+        );
+        assert!(
+            !source.contains("delivery_index.insert(")
+                && !source.contains("delivery_index.contains("),
+            "{relative} must not reimplement delivery indexing"
+        );
+    }
+}

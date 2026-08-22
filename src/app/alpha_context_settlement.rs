@@ -144,24 +144,21 @@ impl SettlementAdapter for AlphaContextSettlementAdapter {
             .get(1)
             .context("alpha context result is missing settlement id")?
             .clone();
-        let already_present = self.delivery_index.contains(
-            &self.markouts_path,
+        let markouts_path = &self.markouts_path;
+        let already_present = self.delivery_index.deliver_once(
+            markouts_path,
             &["settlement_id"],
             &settlement_id,
+            || {
+                crate::storage::rotate_compressed_if_needed(markouts_path, self.retention)?;
+                append_csv_row(
+                    markouts_path,
+                    ALPHA_CONTEXT_HEADER,
+                    &result.fields,
+                    CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+                )
+            },
         )?;
-        if !already_present {
-            crate::storage::rotate_compressed_if_needed(&self.markouts_path, self.retention)?;
-            append_csv_row(
-                &self.markouts_path,
-                ALPHA_CONTEXT_HEADER,
-                &result.fields,
-                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-            )?;
-            self.delivery_index.insert(settlement_id);
-        }
-        Ok(DeliveryReceipt {
-            already_present,
-            notification: None,
-        })
+        Ok(DeliveryReceipt::silent(already_present))
     }
 }

@@ -169,36 +169,36 @@ impl SettlementAdapter for MicrostructureSettlementAdapter {
             serde_json::from_value(result.result_json.clone())
                 .context("invalid microstructure settlement result")?;
         let key = format!("{}|{}", result.observation_id, result.horizon_sec);
-        let already_present = self.delivery_index.contains(
+        let already_present = self.delivery_index.deliver_once(
             &self.markout_path,
             &["observation_id", "horizon_sec"],
             &key,
+            || {
+                if let Some(fields) = &result.fields {
+                    ensure!(
+                        fields.len() == MICROSTRUCTURE_MARKOUT_HEADER.split(',').count(),
+                        "microstructure adapter schema/row width mismatch"
+                    );
+                    crate::storage::rotate_compressed_if_needed(
+                        &self.markout_path,
+                        self.retention,
+                    )?;
+                    append_csv_row(
+                        &self.markout_path,
+                        MICROSTRUCTURE_MARKOUT_HEADER,
+                        fields,
+                        CsvHeaderPolicy::RotateDotLegacyOnMismatch,
+                    )?;
+                } else {
+                    crate::slo::append_feed_observation_jsonl(
+                        &self.slo_dir,
+                        "microstructure_markout_timeliness",
+                        crate::slo::FeedObservation::dropped(1),
+                    )?;
+                }
+                Ok(())
+            },
         )?;
-        if !already_present {
-            if let Some(fields) = &result.fields {
-                ensure!(
-                    fields.len() == MICROSTRUCTURE_MARKOUT_HEADER.split(',').count(),
-                    "microstructure adapter schema/row width mismatch"
-                );
-                crate::storage::rotate_compressed_if_needed(&self.markout_path, self.retention)?;
-                append_csv_row(
-                    &self.markout_path,
-                    MICROSTRUCTURE_MARKOUT_HEADER,
-                    fields,
-                    CsvHeaderPolicy::RotateDotLegacyOnMismatch,
-                )?;
-            } else {
-                crate::slo::append_feed_observation_jsonl(
-                    &self.slo_dir,
-                    "microstructure_markout_timeliness",
-                    crate::slo::FeedObservation::dropped(1),
-                )?;
-            }
-            self.delivery_index.insert(key);
-        }
-        Ok(DeliveryReceipt {
-            already_present,
-            notification: None,
-        })
+        Ok(DeliveryReceipt::silent(already_present))
     }
 }

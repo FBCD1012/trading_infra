@@ -157,21 +157,19 @@ impl SettlementAdapter for TenMinutePricingSettlementAdapter {
             .get(3)
             .context("ten-minute result is missing settlement id")?
             .clone();
-        let already_present =
-            self.delivery_index
-                .contains(&self.markouts_path, &["settlement_id"], &external_id)?;
-        if !already_present {
-            append_csv_row(
-                &self.markouts_path,
-                MARKOUT_HEADER,
-                &result.fields,
-                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-            )?;
-            self.delivery_index.insert(external_id);
-        }
-        Ok(DeliveryReceipt {
-            already_present,
-            notification: None,
-        })
+        let already_present = self.delivery_index.deliver_once(
+            &self.markouts_path,
+            &["settlement_id"],
+            &external_id,
+            || {
+                append_csv_row(
+                    &self.markouts_path,
+                    MARKOUT_HEADER,
+                    &result.fields,
+                    CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+                )
+            },
+        )?;
+        Ok(DeliveryReceipt::silent(already_present))
     }
 }

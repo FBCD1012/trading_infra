@@ -199,20 +199,19 @@ impl SettlementAdapter for CrossMarketProbabilitySettlementAdapter {
             .get(2)
             .context("cross-market result is missing event cluster id")?
             .clone();
-        let already_present = self.delivery_index.contains(
+        let already_present = self.delivery_index.deliver_once(
             &self.signals_path,
             &["event_cluster_id"],
             &event_cluster_id,
+            || {
+                append_csv_row(
+                    &self.signals_path,
+                    SIGNAL_HEADER,
+                    &result.fields,
+                    CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+                )
+            },
         )?;
-        if !already_present {
-            append_csv_row(
-                &self.signals_path,
-                SIGNAL_HEADER,
-                &result.fields,
-                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-            )?;
-            self.delivery_index.insert(event_cluster_id);
-        }
         Ok(DeliveryReceipt {
             already_present,
             notification: (!already_present).then_some(result.notification),

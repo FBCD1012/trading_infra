@@ -60,10 +60,7 @@ impl SettlementAdapter for CrowdEntryJointPathSettlementAdapter {
             serde_json::from_value(result.result_json.clone())
                 .context("invalid Crowd Entry joint-path settlement result")?;
         let appended = self.recorder.append_settlement(&row)?;
-        Ok(DeliveryReceipt {
-            already_present: !appended,
-            notification: None,
-        })
+        Ok(DeliveryReceipt::silent(!appended))
     }
 }
 
@@ -116,10 +113,7 @@ impl SettlementAdapter for CrowdEntryDualShadowSettlementAdapter {
             "unsupported Crowd Entry dual-shadow settlement result"
         );
         let appended = self.recorder.append_settlement(&result.record)?;
-        Ok(DeliveryReceipt {
-            already_present: !appended,
-            notification: None,
-        })
+        Ok(DeliveryReceipt::silent(!appended))
     }
 }
 
@@ -193,10 +187,9 @@ impl SettlementAdapter for CrowdEntryMonteCarloSettlementAdapter {
         } else {
             true
         };
-        Ok(DeliveryReceipt {
-            already_present: already_present && path_already_present,
-            notification: None,
-        })
+        Ok(DeliveryReceipt::silent(
+            already_present && path_already_present,
+        ))
     }
 }
 

@@ -14,12 +14,7 @@ pub struct CsvDeliveryIndex {
 }
 
 impl CsvDeliveryIndex {
-    pub fn contains(
-        &mut self,
-        path: &Path,
-        id_columns: &[&str],
-        key: &str,
-    ) -> anyhow::Result<bool> {
+    fn contains(&mut self, path: &Path, id_columns: &[&str], key: &str) -> anyhow::Result<bool> {
         if self.ids.is_none() {
             self.ids = Some(load_csv_composite_ids(path, id_columns)?);
         }
@@ -29,8 +24,21 @@ impl CsvDeliveryIndex {
             .is_some_and(|existing| existing.contains(key)))
     }
 
-    pub fn insert(&mut self, key: String) {
-        self.ids.get_or_insert_with(HashSet::new).insert(key);
+    pub fn deliver_once(
+        &mut self,
+        path: &Path,
+        id_columns: &[&str],
+        key: &str,
+        deliver: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<bool> {
+        let already_present = self.contains(path, id_columns, key)?;
+        if !already_present {
+            deliver()?;
+            self.ids
+                .get_or_insert_with(HashSet::new)
+                .insert(key.to_string());
+        }
+        Ok(already_present)
     }
 }
 
@@ -238,20 +246,62 @@ mod tests {
 
         assert!(
             index
-                .contains(&path, &["settlement_id"], "existing")
+                .deliver_once(&path, &["settlement_id"], "existing", || Ok(()))
                 .unwrap()
         );
         std::fs::remove_file(&path).expect("remove fixture after initial load");
         assert!(
             index
-                .contains(&path, &["settlement_id"], "existing")
+                .deliver_once(&path, &["settlement_id"], "existing", || Ok(()))
                 .unwrap()
         );
-        assert!(!index.contains(&path, &["settlement_id"], "new").unwrap());
+        assert!(
+            !index
+                .deliver_once(&path, &["settlement_id"], "new", || Ok(()))
+                .unwrap()
+        );
+        assert!(
+            index
+                .deliver_once(&path, &["settlement_id"], "new", || Ok(()))
+                .unwrap()
+        );
+    }
 
-        index.insert("new".to_string());
+    #[test]
+    fn delivery_index_records_only_successful_delivery_and_skips_duplicates() {
+        let path = std::env::temp_dir().join(format!(
+            "settlement-deliver-once-{}-{}.csv",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let mut index = CsvDeliveryIndex::default();
+        let mut attempts = 0;
 
-        assert!(index.contains(&path, &["settlement_id"], "new").unwrap());
+        let failure = index.deliver_once(&path, &["settlement_id"], "sample", || {
+            attempts += 1;
+            anyhow::bail!("simulated write failure")
+        });
+        assert!(failure.is_err());
+
+        assert_eq!(
+            index
+                .deliver_once(&path, &["settlement_id"], "sample", || {
+                    attempts += 1;
+                    Ok(())
+                })
+                .unwrap(),
+            false
+        );
+        assert_eq!(
+            index
+                .deliver_once(&path, &["settlement_id"], "sample", || {
+                    attempts += 1;
+                    Ok(())
+                })
+                .unwrap(),
+            true
+        );
+        assert_eq!(attempts, 2);
     }
 
     #[test]

@@ -145,21 +145,19 @@ impl SettlementAdapter for PolyTwoLegSettlementAdapter {
             .get(1)
             .context("two-leg result is missing settlement id")?
             .clone();
-        let already_present =
-            self.delivery_index
-                .contains(&self.markouts_path, &["settlement_id"], &external_id)?;
-        if !already_present {
-            self.recorder.record_csv_row_confirmed(
-                &self.markouts_path,
-                MARKOUT_HEADER,
-                result.fields,
-                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-            )?;
-            self.delivery_index.insert(external_id);
-        }
-        Ok(DeliveryReceipt {
-            already_present,
-            notification: None,
-        })
+        let already_present = self.delivery_index.deliver_once(
+            &self.markouts_path,
+            &["settlement_id"],
+            &external_id,
+            || {
+                self.recorder.record_csv_row_confirmed(
+                    &self.markouts_path,
+                    MARKOUT_HEADER,
+                    result.fields,
+                    CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+                )
+            },
+        )?;
+        Ok(DeliveryReceipt::silent(already_present))
     }
 }

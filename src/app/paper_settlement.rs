@@ -253,24 +253,21 @@ impl SettlementAdapter for AlphaPaperSettlementAdapter {
         let result: AlphaPaperAdapterResult = serde_json::from_value(result.result_json.clone())
             .context("invalid alpha paper settlement result")?;
         let signal_id = result.row.signal_id.clone();
+        let row = materialize_alpha_paper_row(&result, self.wins, self.settled);
         let already_present =
             self.delivery_index
-                .contains(&self.path, &["signal_id"], &signal_id)?;
+                .deliver_once(&self.path, &["signal_id"], &signal_id, || {
+                    crate::storage::rotate_compressed_if_needed(&self.path, self.retention)?;
+                    append_csv_row(
+                        &self.path,
+                        ALPHA_PAPER_CSV_HEADER,
+                        &alpha_paper_settlement_fields(&row),
+                        CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+                    )
+                })?;
         if already_present {
-            return Ok(DeliveryReceipt {
-                already_present: true,
-                notification: None,
-            });
+            return Ok(DeliveryReceipt::silent(true));
         }
-        let row = materialize_alpha_paper_row(&result, self.wins, self.settled);
-        crate::storage::rotate_compressed_if_needed(&self.path, self.retention)?;
-        append_csv_row(
-            &self.path,
-            ALPHA_PAPER_CSV_HEADER,
-            &alpha_paper_settlement_fields(&row),
-            CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-        )?;
-        self.delivery_index.insert(signal_id);
         self.settled = row.cumulative_samples;
         self.wins = row.cumulative_wins;
         if !row.timely {

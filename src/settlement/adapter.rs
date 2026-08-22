@@ -11,6 +11,15 @@ pub struct DeliveryReceipt {
     pub notification: Option<String>,
 }
 
+impl DeliveryReceipt {
+    pub const fn silent(already_present: bool) -> Self {
+        Self {
+            already_present,
+            notification: None,
+        }
+    }
+}
+
 pub trait SettlementAdapter: Send {
     fn lane(&self) -> SettlementLane;
     fn adapter_version(&self) -> &'static str;
