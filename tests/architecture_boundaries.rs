@@ -1327,6 +1327,34 @@ fn model_neutral_feature_facts_are_core_owned() {
 }
 
 #[test]
+fn deterministic_feature_calculations_are_core_owned() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for module in [
+        "indicators",
+        "wave",
+        "staircase",
+        "trend",
+        "dynamic_structure",
+        "regime",
+    ] {
+        assert!(
+            root.join(format!("crates/trading-core/src/features/{module}.rs"))
+                .is_file(),
+            "core feature owner missing for {module}"
+        );
+        let facade = fs::read_to_string(
+            root.join(format!("crates/trading-runtime/src/features/{module}.rs")),
+        )
+        .unwrap_or_else(|error| panic!("runtime feature facade missing for {module}: {error}"));
+        assert_eq!(
+            facade.trim(),
+            format!("pub use trading_core::features::{module}::*;"),
+            "runtime feature facade must remain compatibility-only for {module}"
+        );
+    }
+}
+
+#[test]
 fn m0_runtime_monitor_is_owned_by_runtime_without_research_dependency() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let runtime_dispatch = fs::read_to_string(root.join("src/main/dispatch/runtime.rs"))

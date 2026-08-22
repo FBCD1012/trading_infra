@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 115,056 production lines versus 120,894 at the recovery
-  tag, a reduction of 5,838 lines. It reports 147,087 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 4,708 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 115,071 production lines versus 120,894 at the recovery
+  tag, a reduction of 5,823 lines. It reports 147,102 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,693 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -471,6 +471,15 @@ secondary progress signal.
     are unchanged. The explicit boundary adds three net production lines but removes about 476
     model-neutral lines from Runtime ownership. All 619 Runtime tests, 59 Alpha tests, nine Backtest
     tests, 127 architecture gates, and the complete workspace all-target regression pass.
+81. Physically moved the deterministic indicator, wave, staircase, trend, dynamic-structure, and
+    regime calculations into `trading-core`. Runtime keeps six one-line compatibility facades, while
+    the configuration-dependent feature engine and kline structure remain Runtime-owned so every
+    tunable field stays dynamic. The formulas and their original inline tests moved together without
+    reordering floating-point operations; approximately 1,450 calculation lines leave the realtime
+    ownership surface. Explicit Core module wiring, compatibility facades, and the architecture gate
+    add 15 net production lines, so this is recorded as a dependency-surface reduction rather than
+    total source reduction. Core tests, 59 Alpha tests, nine Backtest tests, 128 architecture gates,
+    `cargo check --workspace --all-targets`, and the complete workspace all-target regression pass.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

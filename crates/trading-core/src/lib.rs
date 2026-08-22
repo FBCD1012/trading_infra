@@ -12,6 +12,7 @@ pub mod crowd_entry_path_monte_carlo;
 mod direction;
 pub mod event_contract;
 pub mod feature_facts;
+pub mod features;
 pub mod governance;
 pub mod liquidation_map;
 pub mod liquidity_domain;
