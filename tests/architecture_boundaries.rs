@@ -2224,6 +2224,44 @@ fn depth_tape_recorder_is_owned_by_infra_with_dynamic_config_adapter() {
 }
 
 #[test]
+fn liquidity_level_calculation_is_owned_by_runtime_with_complete_dynamic_policy() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-runtime/src/liquidity_levels.rs");
+    assert!(
+        owner.is_file(),
+        "runtime must own liquidity level calculation"
+    );
+
+    let runtime = fs::read_to_string(owner).expect("runtime liquidity level owner");
+    assert!(runtime.contains("pub struct LiquidityLevelPolicy"));
+    assert!(runtime.contains("pub fn build_liquidity_map"));
+    assert!(!runtime.contains("Config"));
+    assert!(!runtime.contains("trading_system"));
+
+    let adapter = fs::read_to_string(root.join("src/liquidity/levels.rs"))
+        .expect("root liquidity level policy adapter");
+    assert!(adapter.contains("pub use trading_runtime::liquidity_levels::*;"));
+    assert!(adapter.contains("pub fn policy_from_config"));
+    for field in [
+        "range_window_1m",
+        "swing_left_right",
+        "equal_level_tolerance_bps",
+        "wall_search_bps",
+        "orderbook_bucket_usdt",
+        "min_wall_notional_usdt",
+        "wall_median_multiplier",
+        "top_n_levels",
+        "profile_top_n",
+        "profile_band_bps",
+    ] {
+        assert!(
+            adapter.contains(field),
+            "dynamic policy must preserve {field}"
+        );
+    }
+}
+
+#[test]
 fn depth_compact_archive_is_physically_owned_by_infra() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-infra/src/depth_compact_archive.rs");
