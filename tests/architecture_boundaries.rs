@@ -896,7 +896,7 @@ fn remaining_runtime_and_research_json_state_uses_shared_atomic_infrastructure()
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
         "src/daily_report.rs",
-        "src/liquidity/wall_state.rs",
+        "crates/trading-runtime/src/liquidity_wall_state.rs",
         "src/main/dispatch/microstructure.rs",
         "crates/trading-research/src/microstructure_freeze.rs",
     ] {
@@ -2162,6 +2162,26 @@ fn liquidity_high_signal_detection_is_owned_by_runtime_without_config_coupling()
         .expect("root liquidity engine");
     assert!(engine.contains("trading_runtime::liquidity_signals"));
     assert!(!engine.contains("mod signals;"));
+}
+
+#[test]
+fn liquidity_wall_state_is_owned_by_runtime_with_dynamic_policy_adapter() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-runtime/src/liquidity_wall_state.rs");
+    assert!(owner.is_file(), "runtime must own wall-state lifecycle");
+
+    let runtime = fs::read_to_string(owner).expect("runtime wall-state owner");
+    assert!(runtime.contains("pub struct WallStatePolicy"));
+    assert!(runtime.contains("pub struct WallStateStore"));
+    assert!(!runtime.contains("Config"));
+    assert!(!runtime.contains("trading_system"));
+
+    let adapter = fs::read_to_string(root.join("src/liquidity/wall_state.rs"))
+        .expect("root wall-state policy adapter");
+    assert!(adapter.contains("pub use trading_runtime::liquidity_wall_state::*;"));
+    assert!(adapter.contains("pub fn policy_from_config"));
+    assert!(adapter.contains("let liquidity = &config.liquidity;"));
+    assert!(!adapter.contains("struct WallStateEntry"));
 }
 
 #[test]

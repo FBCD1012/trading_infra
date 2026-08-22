@@ -14,6 +14,7 @@ use crate::{
             AggTradeSnapshot, BookTickerSnapshot, FeedLatencySnapshot, LiquidityLatencySnapshot,
             MarketClockSnapshot,
         },
+        wall_state::policy_from_config,
     },
     types::Candle,
 };
@@ -43,7 +44,7 @@ pub fn build_engine_snapshot(
         state.depth_history.push(depth_sample);
     }
     state.wall_state.apply_watch(
-        config,
+        policy_from_config(config),
         &config.futures_pair,
         &mut map.structure_profiles,
         now,

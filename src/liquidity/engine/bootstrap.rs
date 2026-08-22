@@ -9,7 +9,7 @@ use crate::{
         monitor::{MinuteVolumeBuckets, build_monitor_snapshot},
         orderbook::OrderBook,
         volatility::RealizedVolatilityTracker,
-        wall_state::WallStateStore,
+        wall_state::{WallStateStore, policy_from_config},
     },
 };
 
@@ -55,7 +55,7 @@ pub async fn snapshot_once_detailed(
     let now = Utc::now();
     let mut wall_state = WallStateStore::load(&config.liquidity.wall_state_path);
     wall_state.apply_snapshot(
-        &config,
+        policy_from_config(&config),
         &config.futures_pair,
         &mut map.structure_profiles,
         now,
@@ -133,7 +133,7 @@ pub fn build_initial_snapshot(
         state.depth_history.push(depth_sample);
     }
     state.wall_state.apply_watch(
-        config,
+        policy_from_config(config),
         &config.futures_pair,
         &mut initial_map.structure_profiles,
         initial_now,
