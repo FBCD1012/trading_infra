@@ -13,7 +13,7 @@ use crate::{
     settlement::{
         DeliveryReceipt, SettlementAdapter, SettlementAdapterContract,
         SettlementCompatibilityContract, SettlementEvidence, SettlementId, SettlementTaskDraft,
-        StoredSettlementResult, StoredSettlementTask,
+        StoredSettlementResult, StoredSettlementTask, resolve_typed_payload,
     },
 };
 use trading_infra::settlement_csv::CsvDeliveryIndex;
@@ -138,10 +138,7 @@ impl SettlementAdapter for TenMinutePricingSettlementAdapter {
         task: &StoredSettlementTask,
         evidence: &SettlementEvidence,
     ) -> anyhow::Result<serde_json::Value> {
-        let payload: PendingTenMinutePricing = task.decode_payload()?;
-        Ok(serde_json::to_value(resolve_ten_minute_payload(
-            &payload, evidence,
-        )?)?)
+        resolve_typed_payload(task, evidence, resolve_ten_minute_payload)
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {

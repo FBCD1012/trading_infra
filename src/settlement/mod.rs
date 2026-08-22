@@ -9,7 +9,10 @@ mod shadow;
 mod store;
 mod trace;
 
-pub use adapter::{AdapterRegistry, DeliveryReceipt, SettlementAdapter, SettlementAdapterContract};
+pub use adapter::{
+    AdapterRegistry, DeliveryReceipt, SettlementAdapter, SettlementAdapterContract,
+    resolve_typed_payload,
+};
 pub use dispatcher::{SettlementDispatchReport, SettlementDispatcher};
 pub use engine::SettlementKernel;
 pub use health::{SettlementHealth, load_health};

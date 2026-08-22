@@ -2725,6 +2725,9 @@ fn settlement_adapters_share_one_object_safe_metadata_contract() {
 #[test]
 fn settlement_adapters_use_contextual_stored_json_decoders() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = fs::read_to_string(root.join("src/settlement/adapter.rs"))
+        .expect("Settlement adapter owner");
+    assert!(owner.contains("pub fn resolve_typed_payload"));
     for relative in [
         "src/app/alpha_context_settlement.rs",
         "src/app/cross_market_probability_settlement.rs",
@@ -2732,13 +2735,19 @@ fn settlement_adapters_use_contextual_stored_json_decoders() {
         "src/app/paper_settlement.rs",
         "src/app/poly_two_leg_settlement.rs",
         "src/app/ten_minute_pricing_settlement.rs",
-        "src/crowd_entry/settlement/monte_carlo_runtime.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("Settlement adapter");
-        assert!(source.contains(".decode_payload("));
+        assert!(source.contains("resolve_typed_payload("));
+        assert!(!source.contains(".decode_payload("));
         assert!(source.contains(".decode_result("));
         assert!(!source.contains("serde_json::from_value(result.result_json.clone())"));
     }
+    let crowd = fs::read_to_string(root.join("src/crowd_entry/settlement/monte_carlo_runtime.rs"))
+        .expect("Crowd Entry Settlement adapters");
+    assert_eq!(crowd.matches("resolve_typed_payload(").count(), 3);
+    assert_eq!(crowd.matches(".decode_payload(").count(), 2);
+    assert!(crowd.contains(".decode_result("));
+    assert!(!crowd.contains("serde_json::from_value(result.result_json.clone())"));
 }
 
 #[test]

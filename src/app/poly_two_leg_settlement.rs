@@ -14,7 +14,7 @@ use crate::{
     settlement::{
         DeliveryReceipt, SettlementAdapter, SettlementAdapterContract,
         SettlementCompatibilityContract, SettlementEvidence, SettlementId, SettlementTaskDraft,
-        StoredSettlementResult, StoredSettlementTask,
+        StoredSettlementResult, StoredSettlementTask, resolve_typed_payload,
     },
 };
 use trading_infra::settlement_csv::CsvDeliveryIndex;
@@ -119,10 +119,7 @@ impl SettlementAdapter for PolyTwoLegSettlementAdapter {
         task: &StoredSettlementTask,
         evidence: &SettlementEvidence,
     ) -> anyhow::Result<serde_json::Value> {
-        let payload: PendingPolyTwoLegSample = task.decode_payload()?;
-        Ok(serde_json::to_value(resolve_poly_two_leg_payload(
-            &payload, evidence,
-        )?)?)
+        resolve_typed_payload(task, evidence, resolve_poly_two_leg_payload)
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {

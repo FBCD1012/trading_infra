@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use anyhow::ensure;
+use serde::{Serialize, de::DeserializeOwned};
 
 use super::{SettlementEvidence, StoredSettlementResult, StoredSettlementTask};
 use crate::config::SettlementLane;
@@ -63,6 +64,19 @@ pub trait SettlementAdapter: Send {
     ) -> anyhow::Result<serde_json::Value>;
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt>;
+}
+
+pub fn resolve_typed_payload<P, R>(
+    task: &StoredSettlementTask,
+    evidence: &SettlementEvidence,
+    resolver: impl FnOnce(&P, &SettlementEvidence) -> anyhow::Result<R>,
+) -> anyhow::Result<serde_json::Value>
+where
+    P: DeserializeOwned,
+    R: Serialize,
+{
+    let payload = task.decode_payload()?;
+    Ok(serde_json::to_value(resolver(&payload, evidence)?)?)
 }
 
 #[derive(Default)]

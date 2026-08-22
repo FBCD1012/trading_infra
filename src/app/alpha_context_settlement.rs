@@ -13,7 +13,7 @@ use crate::{
     settlement::{
         DeliveryReceipt, SettlementAdapter, SettlementAdapterContract,
         SettlementCompatibilityContract, SettlementEvidence, SettlementId, SettlementTaskDraft,
-        StoredSettlementResult, StoredSettlementTask,
+        StoredSettlementResult, StoredSettlementTask, resolve_typed_payload,
     },
 };
 use trading_infra::settlement_csv::CsvDeliveryIndex;
@@ -122,10 +122,7 @@ impl SettlementAdapter for AlphaContextSettlementAdapter {
         task: &StoredSettlementTask,
         evidence: &SettlementEvidence,
     ) -> anyhow::Result<serde_json::Value> {
-        let payload: PendingAlphaContext = task.decode_payload()?;
-        Ok(serde_json::to_value(resolve_alpha_context_payload(
-            &payload, evidence,
-        )?)?)
+        resolve_typed_payload(task, evidence, resolve_alpha_context_payload)
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {

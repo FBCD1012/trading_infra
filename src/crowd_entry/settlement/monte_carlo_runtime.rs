@@ -43,10 +43,7 @@ impl SettlementAdapter for CrowdEntryJointPathSettlementAdapter {
             "unsupported Crowd Entry joint-path payload version {}",
             task.payload_version
         );
-        let payload: CrowdEntryJointPathSettlementPayloadV1 = task.decode_payload()?;
-        Ok(serde_json::to_value(
-            resolve_crowd_entry_joint_path_payload(&payload, evidence)?,
-        )?)
+        resolve_typed_payload(task, evidence, resolve_crowd_entry_joint_path_payload)
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
@@ -83,10 +80,7 @@ impl SettlementAdapter for CrowdEntryDualShadowSettlementAdapter {
             "unsupported Crowd Entry dual-shadow payload version {}",
             task.payload_version
         );
-        let payload: CrowdEntryDualShadowSettlementPayloadV1 = task.decode_payload()?;
-        Ok(serde_json::to_value(
-            resolve_crowd_entry_dual_shadow_payload(&payload, evidence)?,
-        )?)
+        resolve_typed_payload(task, evidence, resolve_crowd_entry_dual_shadow_payload)
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
@@ -143,10 +137,7 @@ impl SettlementAdapter for CrowdEntryMonteCarloSettlementAdapter {
             "unsupported Crowd Entry Monte Carlo payload version {}",
             task.payload_version
         );
-        let payload: CrowdEntryMonteCarloSettlementPayload = task.decode_payload()?;
-        Ok(serde_json::to_value(
-            resolve_crowd_entry_monte_carlo_payload(&payload, evidence)?,
-        )?)
+        resolve_typed_payload(task, evidence, resolve_crowd_entry_monte_carlo_payload)
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {

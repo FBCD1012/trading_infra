@@ -14,7 +14,7 @@ use crate::{
     settlement::{
         DeliveryReceipt, SettlementAdapter, SettlementAdapterContract,
         SettlementCompatibilityContract, SettlementEvidence, SettlementId, SettlementTaskDraft,
-        StoredSettlementResult, StoredSettlementTask,
+        StoredSettlementResult, StoredSettlementTask, resolve_typed_payload,
     },
 };
 use trading_infra::settlement_csv::CsvDeliveryIndex;
@@ -176,10 +176,7 @@ impl SettlementAdapter for CrossMarketProbabilitySettlementAdapter {
         task: &StoredSettlementTask,
         evidence: &SettlementEvidence,
     ) -> anyhow::Result<serde_json::Value> {
-        let payload: PendingGuidanceSample = task.decode_payload()?;
-        Ok(serde_json::to_value(resolve_cross_market_payload(
-            &payload, evidence,
-        )?)?)
+        resolve_typed_payload(task, evidence, resolve_cross_market_payload)
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
