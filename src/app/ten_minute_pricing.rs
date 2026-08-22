@@ -53,14 +53,15 @@ impl TenMinutePricingCollector {
         let settings = &config.ten_minute_pricing;
         let samples_path = PathBuf::from(&settings.samples_path);
         let captured_sample_ids =
-            super::settlement_reconciliation::load_csv_ids(&samples_path, "sample_id")
-                .unwrap_or_else(|error| {
+            trading_infra::settlement_csv::load_csv_ids(&samples_path, "sample_id").unwrap_or_else(
+                |error| {
                     tracing::warn!(
                         "failed to restore ten-minute captured sample ids {}: {error:#}",
                         samples_path.display()
                     );
                     HashSet::new()
-                });
+                },
+            );
         Self {
             enabled: settings.enabled,
             sample_minutes: settings.sample_minutes.clone(),
@@ -409,11 +410,9 @@ mod tests {
                 load_pending(&pending_path).unwrap()
             };
             if mode != HistoricalSettlementMode::Kernel {
-                let settled = super::super::settlement_reconciliation::load_csv_ids(
-                    &markouts_path,
-                    "settlement_id",
-                )
-                .unwrap();
+                let settled =
+                    trading_infra::settlement_csv::load_csv_ids(&markouts_path, "settlement_id")
+                        .unwrap();
                 pending.retain(|sample| !settled.contains(&settlement_id(sample)));
                 persist_pending(&pending_path, &pending).unwrap();
             }

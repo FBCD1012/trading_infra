@@ -3,12 +3,9 @@ use std::path::PathBuf;
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{
-    cross_market_probability::{
-        PendingGuidanceSample, SIGNAL_HEADER, classify_guidance_settlement,
-        format_settlement_message, outcome_label, settlement_fields,
-    },
-    settlement_reconciliation::CsvDeliveryIndex,
+use super::cross_market_probability::{
+    PendingGuidanceSample, SIGNAL_HEADER, classify_guidance_settlement, format_settlement_message,
+    outcome_label, settlement_fields,
 };
 use crate::{
     alpha::{ConsensusCalibrationObservation, SettledProbabilityObservation},
@@ -19,6 +16,7 @@ use crate::{
         SettlementId, SettlementTaskDraft, StoredSettlementResult, StoredSettlementTask,
     },
 };
+use trading_infra::settlement_csv::CsvDeliveryIndex;
 use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 pub(super) const ADAPTER_VERSION: &str = "cross_market_probability_adapter.v1";

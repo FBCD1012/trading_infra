@@ -7,7 +7,6 @@ use super::{
         markout_fields, settlement_id,
     },
     recorder::RuntimeRecorder,
-    settlement_reconciliation::CsvDeliveryIndex,
 };
 use crate::{
     config::{Config, SettlementLane},
@@ -17,6 +16,7 @@ use crate::{
         SettlementId, SettlementTaskDraft, StoredSettlementResult, StoredSettlementTask,
     },
 };
+use trading_infra::settlement_csv::CsvDeliveryIndex;
 use trading_infra::storage::managed_csv::CsvHeaderPolicy;
 
 pub(super) const ADAPTER_VERSION: &str = "poly_two_leg_adapter.v1";

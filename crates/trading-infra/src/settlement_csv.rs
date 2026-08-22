@@ -9,12 +9,12 @@ use std::{
 use anyhow::{Context, ensure};
 
 #[derive(Debug, Default)]
-pub(super) struct CsvDeliveryIndex {
+pub struct CsvDeliveryIndex {
     ids: Option<HashSet<String>>,
 }
 
 impl CsvDeliveryIndex {
-    pub(super) fn contains(
+    pub fn contains(
         &mut self,
         path: &Path,
         id_columns: &[&str],
@@ -29,19 +29,16 @@ impl CsvDeliveryIndex {
             .is_some_and(|existing| existing.contains(key)))
     }
 
-    pub(super) fn insert(&mut self, key: String) {
+    pub fn insert(&mut self, key: String) {
         self.ids.get_or_insert_with(HashSet::new).insert(key);
     }
 }
 
-pub(super) fn load_csv_ids(path: &Path, id_column: &str) -> anyhow::Result<HashSet<String>> {
+pub fn load_csv_ids(path: &Path, id_column: &str) -> anyhow::Result<HashSet<String>> {
     load_csv_composite_ids(path, &[id_column])
 }
 
-pub(super) fn load_csv_composite_ids(
-    path: &Path,
-    id_columns: &[&str],
-) -> anyhow::Result<HashSet<String>> {
+pub fn load_csv_composite_ids(path: &Path, id_columns: &[&str]) -> anyhow::Result<HashSet<String>> {
     let mut ids = HashSet::new();
     for source in settlement_sources(path)? {
         if source
@@ -71,7 +68,7 @@ pub(super) fn load_csv_composite_ids(
     Ok(ids)
 }
 
-pub(super) fn load_csv_max_usize_pair(
+pub fn load_csv_max_usize_pair(
     path: &Path,
     first_column: &str,
     second_column: &str,
@@ -128,7 +125,7 @@ fn read_max_usize_pair<R: BufRead>(
     let Some(header) = lines.next().transpose()? else {
         return Ok(());
     };
-    let headers = trading_infra::storage::csv::parse_line(&header);
+    let headers = crate::storage::csv::parse_line(&header);
     let Some(first_index) = headers.iter().position(|column| column == first_column) else {
         return Ok(());
     };
@@ -136,7 +133,7 @@ fn read_max_usize_pair<R: BufRead>(
         return Ok(());
     };
     for line in lines {
-        let fields = trading_infra::storage::csv::parse_line(
+        let fields = crate::storage::csv::parse_line(
             &line.with_context(|| format!("failed to read {}", source.display()))?,
         );
         let pair = fields
@@ -166,7 +163,7 @@ fn read_ids<R: BufRead>(
     let Some(header) = lines.next().transpose()? else {
         return Ok(());
     };
-    let headers = trading_infra::storage::csv::parse_line(&header);
+    let headers = crate::storage::csv::parse_line(&header);
     let indexes = id_columns
         .iter()
         .map(|id_column| headers.iter().position(|column| column == id_column))
@@ -176,7 +173,7 @@ fn read_ids<R: BufRead>(
         return Ok(());
     }
     for line in lines {
-        let fields = trading_infra::storage::csv::parse_line(
+        let fields = crate::storage::csv::parse_line(
             &line.with_context(|| format!("failed to read {}", source.display()))?,
         );
         let components = indexes

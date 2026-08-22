@@ -87,7 +87,7 @@ impl CrossMarketProbabilityCollector {
         let settings = config.cross_market_probability.clone();
         let signals_path = PathBuf::from(&settings.signals_csv_path);
         let settled_ids_before_rotation =
-            super::settlement_reconciliation::load_csv_ids(&signals_path, "event_cluster_id")
+            trading_infra::settlement_csv::load_csv_ids(&signals_path, "event_cluster_id")
                 .unwrap_or_else(|error| {
                     warn!(
                         "failed to read XPA-10M settlement ids before schema rotation: {error:#}"

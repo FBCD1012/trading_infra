@@ -11,6 +11,7 @@ pub mod orderbook;
 pub mod path_identity;
 pub mod polymarket_ws;
 pub mod process_lock;
+pub mod settlement_csv;
 pub mod storage;
 pub mod storage_maintenance;
 pub mod ten_minute_m0_artifact;

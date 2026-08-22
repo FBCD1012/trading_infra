@@ -3,12 +3,9 @@ use std::path::PathBuf;
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{
-    alpha_context_samples::{
-        ALPHA_CONTEXT_HEADER, PendingAlphaContext, settlement_compatibility, settlement_fields,
-        settlement_target_ts_ms,
-    },
-    settlement_reconciliation::CsvDeliveryIndex,
+use super::alpha_context_samples::{
+    ALPHA_CONTEXT_HEADER, PendingAlphaContext, settlement_compatibility, settlement_fields,
+    settlement_target_ts_ms,
 };
 use crate::{
     config::SettlementLane,
@@ -18,6 +15,7 @@ use crate::{
         SettlementId, SettlementTaskDraft, StoredSettlementResult, StoredSettlementTask,
     },
 };
+use trading_infra::settlement_csv::CsvDeliveryIndex;
 use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 pub(super) const ADAPTER_VERSION: &str = "alpha_context_adapter.v1";

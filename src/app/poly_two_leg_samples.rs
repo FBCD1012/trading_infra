@@ -102,14 +102,15 @@ impl PolyTwoLegSampleCollector {
         let settings = &config.poly_two_leg_research;
         let samples_path = PathBuf::from(&settings.samples_path);
         let captured_sample_ids =
-            super::settlement_reconciliation::load_csv_ids(&samples_path, "sample_id")
-                .unwrap_or_else(|error| {
+            trading_infra::settlement_csv::load_csv_ids(&samples_path, "sample_id").unwrap_or_else(
+                |error| {
                     tracing::warn!(
                         "failed to restore Polymarket two-leg sample ids {}: {error:#}",
                         samples_path.display()
                     );
                     HashSet::new()
-                });
+                },
+            );
         Self {
             enabled: settings.enabled,
             run_id: format!(

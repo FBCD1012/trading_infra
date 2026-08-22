@@ -13,7 +13,6 @@ use super::{
     paper_csv::{
         ALPHA_PAPER_CSV_HEADER, AlphaPaperSettlementCsvRow, alpha_paper_settlement_fields,
     },
-    settlement_reconciliation::{CsvDeliveryIndex, load_csv_max_usize_pair},
 };
 use crate::{
     config::SettlementLane,
@@ -23,6 +22,7 @@ use crate::{
         SettlementId, SettlementTaskDraft, StoredSettlementResult, StoredSettlementTask,
     },
 };
+use trading_infra::settlement_csv::{CsvDeliveryIndex, load_csv_max_usize_pair};
 use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 pub(super) const ADAPTER_VERSION: &str = "alpha_paper_adapter.v1";

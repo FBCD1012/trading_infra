@@ -69,11 +69,9 @@ impl PolyTwoLegSampleCollector {
             load_historical_pending(&pending_file).unwrap()
         };
         if mode != HistoricalSettlementMode::Kernel {
-            let settled = crate::app::settlement_reconciliation::load_csv_ids(
-                &markouts_file,
-                "settlement_id",
-            )
-            .unwrap();
+            let settled =
+                trading_infra::settlement_csv::load_csv_ids(&markouts_file, "settlement_id")
+                    .unwrap();
             pending.retain(|sample| !settled.contains(&settlement_id(sample)));
             persist_historical_pending(&pending_file, &pending).unwrap();
         }

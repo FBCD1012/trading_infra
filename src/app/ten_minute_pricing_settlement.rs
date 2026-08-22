@@ -3,12 +3,9 @@ use std::path::PathBuf;
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{
-    settlement_reconciliation::CsvDeliveryIndex,
-    ten_minute_pricing::{
-        MARKOUT_HEADER, PendingTenMinutePricing, log_return_bps, markout_fields,
-        same_contract_price, settlement_id,
-    },
+use super::ten_minute_pricing::{
+    MARKOUT_HEADER, PendingTenMinutePricing, log_return_bps, markout_fields, same_contract_price,
+    settlement_id,
 };
 use crate::{
     config::SettlementLane,
@@ -18,6 +15,7 @@ use crate::{
         SettlementId, SettlementTaskDraft, StoredSettlementResult, StoredSettlementTask,
     },
 };
+use trading_infra::settlement_csv::CsvDeliveryIndex;
 use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 pub(super) const ADAPTER_VERSION: &str = "ten_minute_pricing_adapter.v1";

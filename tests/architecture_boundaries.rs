@@ -2652,3 +2652,23 @@ fn runtime_app_does_not_depend_on_research_implementations() {
         .expect("root research config compatibility surface");
     assert!(!config.contains("trading_research::"));
 }
+
+#[test]
+fn settlement_csv_reconciliation_is_owned_by_infra() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-infra/src/settlement_csv.rs");
+    assert!(
+        owner.is_file(),
+        "infra must own settlement CSV reconciliation"
+    );
+
+    let infra = fs::read_to_string(owner).expect("infra settlement CSV owner");
+    assert!(infra.contains("pub struct CsvDeliveryIndex"));
+    assert!(infra.contains("pub fn load_csv_composite_ids"));
+    assert!(infra.contains("pub fn load_csv_max_usize_pair"));
+    assert!(!infra.contains("trading_system"));
+    assert!(
+        !root.join("src/app/settlement_reconciliation.rs").exists(),
+        "App must not retain a duplicate settlement CSV owner"
+    );
+}

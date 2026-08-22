@@ -3,12 +3,9 @@ use std::path::PathBuf;
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{
-    microstructure_samples::{
-        MICROSTRUCTURE_MARKOUT_HEADER, MicrostructureMarkoutRow, PendingMicrostructureMarkout,
-        microstructure_markout_fields,
-    },
-    settlement_reconciliation::CsvDeliveryIndex,
+use super::microstructure_samples::{
+    MICROSTRUCTURE_MARKOUT_HEADER, MicrostructureMarkoutRow, PendingMicrostructureMarkout,
+    microstructure_markout_fields,
 };
 use crate::{
     config::SettlementLane,
@@ -18,6 +15,7 @@ use crate::{
         SettlementId, SettlementTaskDraft, StoredSettlementResult, StoredSettlementTask,
     },
 };
+use trading_infra::settlement_csv::CsvDeliveryIndex;
 use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 pub(super) const ADAPTER_VERSION: &str = "microstructure_adapter.v1";
