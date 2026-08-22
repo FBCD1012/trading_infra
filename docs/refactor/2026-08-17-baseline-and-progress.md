@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 115,049 production lines versus 120,894 at the recovery
-  tag, a reduction of 5,845 lines. It reports 147,080 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 4,715 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 115,056 production lines versus 120,894 at the recovery
+  tag, a reduction of 5,838 lines. It reports 147,087 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,708 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -496,6 +496,14 @@ secondary progress signal.
     tree. Import consolidation removes four net production lines. Three forwarding-equivalence
     tests, 57 runtime-binary tests, four research-binary tests, 130 architecture gates,
     `cargo check --workspace --all-targets`, and the complete workspace all-target regression pass.
+84. Isolated the Root-owned Backtest producer behind a dedicated 88-line command adapter. Backtest,
+    Optimize, and Ruleset retain the same live feature/state engine and CLI behavior, while Risk,
+    Governance, SLO, Replay, Ops, and Daily reporting remain in their research/governance owner.
+    The general research dispatcher now has no `trading_system` dependency, removing the final
+    dependency cycle that prevented its physical move into `trading-research`. The explicit module
+    boundary adds seven net production lines and is not counted as source reduction. Fifty-seven
+    runtime-binary tests, four research-binary tests, three forwarding-equivalence tests, 130
+    architecture gates, and the complete workspace all-target regression pass.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

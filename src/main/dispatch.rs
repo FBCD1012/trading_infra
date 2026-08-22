@@ -41,7 +41,6 @@ use trading_research::{
     ten_minute_path_risk, ten_minute_pricing,
 };
 use trading_runtime::{config::Config, replay};
-use trading_system::backtest::{self, BacktestEntryMode};
 
 use super::cli::*;
 
@@ -49,6 +48,8 @@ pub(super) fn load_required_config(path: &str) -> anyhow::Result<Config> {
     Config::load(path).with_context(|| format!("failed to load config {path}"))
 }
 
+#[path = "dispatch/backtest.rs"]
+mod backtest_dispatch;
 #[path = "dispatch/crowd_entry_joint_path.rs"]
 mod crowd_entry_joint_path;
 #[cfg(test)]
@@ -98,9 +99,9 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
         command @ Command::PolyTwoLegReport { .. } => research_reports::dispatch(command)?,
         command @ Command::CrossMarketFusionUpdate { .. } => research_reports::dispatch(command)?,
         command @ Command::TenMinuteCandidateUpdate { .. } => research_reports::dispatch(command)?,
-        command @ Command::Backtest { .. } => governance_dispatch::dispatch(command).await?,
-        command @ Command::Optimize { .. } => governance_dispatch::dispatch(command).await?,
-        command @ Command::Ruleset { .. } => governance_dispatch::dispatch(command).await?,
+        command @ Command::Backtest { .. } => backtest_dispatch::dispatch(command).await?,
+        command @ Command::Optimize { .. } => backtest_dispatch::dispatch(command).await?,
+        command @ Command::Ruleset { .. } => backtest_dispatch::dispatch(command).await?,
         command @ Command::RiskReport { .. } => governance_dispatch::dispatch(command).await?,
         command @ Command::Governance { .. } => governance_dispatch::dispatch(command).await?,
         command @ Command::Slo { .. } => governance_dispatch::dispatch(command).await?,

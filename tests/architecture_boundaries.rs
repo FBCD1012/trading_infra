@@ -1368,12 +1368,16 @@ fn research_cli_dispatch_uses_true_crate_owners_instead_of_root_facades() {
     }
     let dispatcher =
         fs::read_to_string(root.join("src/main/dispatch.rs")).expect("research dispatcher source");
-    assert_eq!(
-        dispatcher.matches("trading_system::").count(),
-        1,
-        "only the root-owned Backtest producer may remain"
-    );
-    assert!(dispatcher.contains("use trading_system::backtest"));
+    assert!(!dispatcher.contains("trading_system::"));
+    let backtest_adapter = fs::read_to_string(root.join("src/main/dispatch/backtest.rs"))
+        .expect("root Backtest command adapter");
+    assert!(backtest_adapter.contains("use trading_system::backtest"));
+    assert!(backtest_adapter.contains("Command::Backtest"));
+    assert!(backtest_adapter.contains("Command::Optimize"));
+    assert!(backtest_adapter.contains("Command::Ruleset"));
+    let governance = fs::read_to_string(root.join("src/main/dispatch/governance.rs"))
+        .expect("governance dispatcher");
+    assert!(!governance.contains("backtest::"));
 }
 
 #[test]
@@ -1401,18 +1405,22 @@ fn m0_runtime_monitor_is_owned_by_runtime_without_research_dependency() {
 }
 
 #[test]
-fn backtest_risk_and_governance_commands_are_owned_by_governance_dispatch() {
+fn backtest_and_governance_commands_have_separate_owners() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dispatcher = fs::read_to_string(root.join("src/main/dispatch.rs"))
         .expect("top-level command dispatcher");
     let governance = fs::read_to_string(root.join("src/main/dispatch/governance.rs"))
         .expect("governance command module");
+    let backtest = fs::read_to_string(root.join("src/main/dispatch/backtest.rs"))
+        .expect("Backtest command adapter");
 
     assert!(dispatcher.contains("mod governance_dispatch;"));
+    assert!(dispatcher.contains("mod backtest_dispatch;"));
+    for variant in ["Command::Backtest", "Command::Optimize", "Command::Ruleset"] {
+        assert!(backtest.contains(variant), "{variant}");
+        assert!(!governance.contains(variant), "{variant}");
+    }
     for variant in [
-        "Command::Backtest",
-        "Command::Optimize",
-        "Command::Ruleset",
         "Command::RiskReport",
         "Command::Governance",
         "Command::Slo",
@@ -1422,6 +1430,7 @@ fn backtest_risk_and_governance_commands_are_owned_by_governance_dispatch() {
     ] {
         assert!(governance.contains(variant), "{variant}");
     }
+    assert!(dispatcher.contains("backtest_dispatch::dispatch(command).await?"));
     assert!(dispatcher.contains("governance_dispatch::dispatch(command).await?"));
     assert!(!dispatcher.contains("run_recent_binance_backtest_with_entry_mode"));
     assert!(!dispatcher.contains("build_ops_report"));
