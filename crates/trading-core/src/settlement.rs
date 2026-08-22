@@ -1,7 +1,48 @@
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::config::SettlementLane;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettlementLane {
+    TenMinutePricing,
+    PolyTwoLeg,
+    CrossMarketProbability,
+    AlphaContext,
+    AlphaPaper,
+    Microstructure,
+    CrowdEntryForecast,
+}
+
+impl SettlementLane {
+    pub const ALL: [Self; 7] = [
+        Self::TenMinutePricing,
+        Self::PolyTwoLeg,
+        Self::CrossMarketProbability,
+        Self::AlphaContext,
+        Self::AlphaPaper,
+        Self::Microstructure,
+        Self::CrowdEntryForecast,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TenMinutePricing => "ten_minute_pricing",
+            Self::PolyTwoLeg => "poly_two_leg",
+            Self::CrossMarketProbability => "cross_market_probability",
+            Self::AlphaContext => "alpha_context",
+            Self::AlphaPaper => "alpha_paper",
+            Self::Microstructure => "microstructure",
+            Self::CrowdEntryForecast => "crowd_entry_forecast",
+        }
+    }
+
+    pub fn parse(value: &str) -> anyhow::Result<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|lane| lane.as_str() == value)
+            .with_context(|| format!("unknown settlement lane `{value}`"))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]

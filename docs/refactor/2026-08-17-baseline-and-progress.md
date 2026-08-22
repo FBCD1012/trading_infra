@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 114,883 production lines versus 120,894 at the recovery
-  tag, a reduction of 6,011 lines. It reports 146,901 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 4,894 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 114,879 production lines versus 120,894 at the recovery
+  tag, a reduction of 6,015 lines. It reports 146,897 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,898 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -350,6 +350,16 @@ secondary progress signal.
     architecture gate prevents adapter implementations from restoring parallel decode/serialize
     flows. The batch removes eight net production lines, and focused Settlement/Crowd Entry tests
     plus the full all-target/all-feature workspace regression pass.
+68. Physically moved the Settlement domain and execution owners out of the root crate. Immutable
+    lane, identity, state, task, trade, and evidence types now live in `trading-core`; SQLite schema,
+    store, Kernel, dispatcher, adapter contract, maintenance, health, shadow compatibility, and
+    trace handling now live in `trading-infra`. The root `trading_system::settlement` path is a
+    one-line compatibility facade, so existing App, Crowd Entry, tests, and external Rust callers
+    retain their public path while the root owner falls by 2,466 production lines. The core crate
+    remains free of SQLite and higher-layer dependencies. `SettlementLane::parse` now derives from
+    the canonical `ALL`/`as_str` mapping instead of maintaining a second seven-string match. The
+    batch reduces total production source by four lines, preserves every SQL/schema/state-machine
+    behavior, and passes all-target/all-feature workspace tests.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

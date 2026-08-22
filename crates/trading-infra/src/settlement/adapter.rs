@@ -4,7 +4,7 @@ use anyhow::ensure;
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{SettlementEvidence, StoredSettlementResult, StoredSettlementTask};
-use crate::config::SettlementLane;
+use trading_core::settlement::SettlementLane;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeliveryReceipt {

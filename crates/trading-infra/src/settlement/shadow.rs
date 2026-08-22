@@ -2,7 +2,7 @@ use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
 use super::{SettlementId, SqliteSettlementStore};
-use crate::config::SettlementLane;
+use trading_core::settlement::SettlementLane;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettlementCompatibilityContract {

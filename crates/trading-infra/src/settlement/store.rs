@@ -14,7 +14,7 @@ use super::{
     DeliveryReceipt, SettlementEvidence, SettlementId, SettlementState, SettlementTaskDraft,
     SettlementTrade, schema,
 };
-use crate::config::SettlementLane;
+use trading_core::settlement::SettlementLane;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredSettlementTask {

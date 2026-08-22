@@ -2674,6 +2674,41 @@ fn settlement_csv_reconciliation_is_owned_by_infra() {
 }
 
 #[test]
+fn settlement_domain_and_kernel_have_physical_crate_owners() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let core = fs::read_to_string(root.join("crates/trading-core/src/settlement.rs"))
+        .expect("Core Settlement domain owner");
+    assert!(core.contains("pub enum SettlementLane"));
+    assert!(core.contains("pub struct SettlementId"));
+
+    let infra = fs::read_to_string(root.join("crates/trading-infra/src/settlement/mod.rs"))
+        .expect("Infra Settlement Kernel owner");
+    assert!(infra.contains("pub use store::"));
+    assert!(infra.contains("pub use engine::SettlementKernel"));
+
+    let facade = fs::read_to_string(root.join("src/settlement/mod.rs"))
+        .expect("root Settlement compatibility facade");
+    assert_eq!(facade.trim(), "pub use trading_infra::settlement::*;");
+    for retired in [
+        "src/settlement/adapter.rs",
+        "src/settlement/dispatcher.rs",
+        "src/settlement/engine.rs",
+        "src/settlement/health.rs",
+        "src/settlement/maintenance.rs",
+        "src/settlement/model.rs",
+        "src/settlement/schema.rs",
+        "src/settlement/shadow.rs",
+        "src/settlement/store.rs",
+        "src/settlement/trace.rs",
+    ] {
+        assert!(
+            !root.join(retired).exists(),
+            "retired root owner remains: {retired}"
+        );
+    }
+}
+
+#[test]
 fn kernel_csv_adapters_share_failure_safe_delivery_lifecycle() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
@@ -2700,7 +2735,7 @@ fn kernel_csv_adapters_share_failure_safe_delivery_lifecycle() {
 #[test]
 fn settlement_adapters_share_one_object_safe_metadata_contract() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let owner = fs::read_to_string(root.join("src/settlement/adapter.rs"))
+    let owner = fs::read_to_string(root.join("crates/trading-infra/src/settlement/adapter.rs"))
         .expect("Settlement adapter contract owner");
     assert!(owner.contains("pub struct SettlementAdapterContract"));
     assert!(owner.contains("fn contract(&self) -> SettlementAdapterContract"));
@@ -2725,7 +2760,7 @@ fn settlement_adapters_share_one_object_safe_metadata_contract() {
 #[test]
 fn settlement_adapters_use_contextual_stored_json_decoders() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let owner = fs::read_to_string(root.join("src/settlement/adapter.rs"))
+    let owner = fs::read_to_string(root.join("crates/trading-infra/src/settlement/adapter.rs"))
         .expect("Settlement adapter owner");
     assert!(owner.contains("pub fn resolve_typed_payload"));
     for relative in [

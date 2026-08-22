@@ -1,53 +1,6 @@
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SettlementLane {
-    TenMinutePricing,
-    PolyTwoLeg,
-    CrossMarketProbability,
-    AlphaContext,
-    AlphaPaper,
-    Microstructure,
-    CrowdEntryForecast,
-}
-
-impl SettlementLane {
-    pub const ALL: [Self; 7] = [
-        Self::TenMinutePricing,
-        Self::PolyTwoLeg,
-        Self::CrossMarketProbability,
-        Self::AlphaContext,
-        Self::AlphaPaper,
-        Self::Microstructure,
-        Self::CrowdEntryForecast,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::TenMinutePricing => "ten_minute_pricing",
-            Self::PolyTwoLeg => "poly_two_leg",
-            Self::CrossMarketProbability => "cross_market_probability",
-            Self::AlphaContext => "alpha_context",
-            Self::AlphaPaper => "alpha_paper",
-            Self::Microstructure => "microstructure",
-            Self::CrowdEntryForecast => "crowd_entry_forecast",
-        }
-    }
-
-    pub fn parse(value: &str) -> anyhow::Result<Self> {
-        match value {
-            "ten_minute_pricing" => Ok(Self::TenMinutePricing),
-            "poly_two_leg" => Ok(Self::PolyTwoLeg),
-            "cross_market_probability" => Ok(Self::CrossMarketProbability),
-            "alpha_context" => Ok(Self::AlphaContext),
-            "alpha_paper" => Ok(Self::AlphaPaper),
-            "microstructure" => Ok(Self::Microstructure),
-            "crowd_entry_forecast" => Ok(Self::CrowdEntryForecast),
-            _ => anyhow::bail!("unknown settlement lane `{value}`"),
-        }
-    }
-}
+pub use trading_core::settlement::SettlementLane;
 
 /// One-release compatibility shell for the historical `settlement.lanes` mapping.
 ///
