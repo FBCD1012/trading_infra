@@ -1,7 +1,7 @@
 use std::{fs, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
-use trading_system::research::oos_lifecycle::OosRuntimeLayout;
+use trading_research::oos_lifecycle::OosRuntimeLayout;
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 struct SampleState {

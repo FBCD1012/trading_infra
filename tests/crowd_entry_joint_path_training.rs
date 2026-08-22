@@ -1,30 +1,28 @@
-use trading_system::{
-    crowd_entry::{
-        joint_path::{JOINT_FRAME_SCHEMA_VERSION, JointMarketFrameV1, JointPathFeatureSpecV1},
-        joint_path_model::{
-            JointPathCalibrationMethodV1, JointPathCalibrationStateV1, JointPathValidationMetricsV1,
-        },
-        joint_path_monte_carlo::JointPathSimulationConfig,
+use trading_research::crowd_entry_joint_path::{
+    calibration::{
+        FoldPredictionV1, NestedCalibrationSelectionV1, fit_prior_fold_calibrator,
+        select_nested_prior_calibration,
     },
-    research::crowd_entry_joint_path::{
-        calibration::{
-            FoldPredictionV1, NestedCalibrationSelectionV1, fit_prior_fold_calibrator,
-            select_nested_prior_calibration,
-        },
-        dataset::{
-            JointFrameDatasetSummaryV1, JointFrameDatasetV1, JointFrameOutcomeV1,
-            JointFrameSampleV1, JointFrameTargetV1,
-        },
-        report::{
-            ArtifactAcceptanceConfigV1, evaluate_artifact_acceptance,
-            evaluate_artifact_acceptance_for_selection,
-        },
-        training::{
-            JOINT_PATH_TRAINING_FEATURE_NAMES_V2, JointPathTrainingConfigV1, V5ComparisonSampleV1,
-            compute_artifact_id, compute_training_protocol_hash, train_joint_path_candidate,
-        },
-        walk_forward::PurgedWalkForwardConfigV1,
+    dataset::{
+        JointFrameDatasetSummaryV1, JointFrameDatasetV1, JointFrameOutcomeV1, JointFrameSampleV1,
+        JointFrameTargetV1,
     },
+    report::{
+        ArtifactAcceptanceConfigV1, evaluate_artifact_acceptance,
+        evaluate_artifact_acceptance_for_selection,
+    },
+    training::{
+        JOINT_PATH_TRAINING_FEATURE_NAMES_V2, JointPathTrainingConfigV1, V5ComparisonSampleV1,
+        compute_artifact_id, compute_training_protocol_hash, train_joint_path_candidate,
+    },
+    walk_forward::PurgedWalkForwardConfigV1,
+};
+use trading_system::crowd_entry::{
+    joint_path::{JOINT_FRAME_SCHEMA_VERSION, JointMarketFrameV1, JointPathFeatureSpecV1},
+    joint_path_model::{
+        JointPathCalibrationMethodV1, JointPathCalibrationStateV1, JointPathValidationMetricsV1,
+    },
+    joint_path_monte_carlo::JointPathSimulationConfig,
 };
 
 fn predictions(fold_index: usize, count: usize) -> Vec<FoldPredictionV1> {

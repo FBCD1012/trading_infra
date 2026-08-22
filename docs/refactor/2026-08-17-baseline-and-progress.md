@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 114,923 production lines versus 120,894 at the recovery
-  tag, a reduction of 5,971 lines. It reports 146,885 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 4,910 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 114,924 production lines versus 120,894 at the recovery
+  tag, a reduction of 5,970 lines. It reports 146,886 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,909 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -298,6 +298,13 @@ secondary progress signal.
     and test code use one implementation. This boundary batch adds routing lines and is not
     counted as net reduction; the next batch must remove the root research compatibility
     dependency to realize the binary-source reduction.
+61. Made the root `trading-research` dependency optional behind the `research-cli` feature and
+    required that feature for the `trading_research` binary. A default `trading_system` build now
+    reaches only `trading-core`, `trading-infra`, and `trading-runtime`; integration tests import
+    research contracts from their real owning crate instead of keeping the compatibility facade
+    compiled. Research launchers explicitly build the feature-gated binary, while the M0 live
+    monitor launcher correctly uses the runtime binary. Architecture, launcher, forwarding, and
+    full workspace all-feature regressions pass without changing model arithmetic or file schemas.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

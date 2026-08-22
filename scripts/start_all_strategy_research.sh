@@ -119,8 +119,9 @@ if [[ -n "${TRADING_SYSTEM_BIN_PATH:-}" ]]; then
   ui_status info "复用上层已构建 trading_system | ${SHARED_BIN_PATH}"
 else
   ui_status wait "在健康监督启动前构建 trading_system --release"
-  cargo build --release --quiet
-  ui_status ready "统一构建完成 | binary=${SHARED_BIN_PATH}"
+  cargo build --release --quiet --bin trading_system
+  cargo build --release --quiet --bin trading_research --features research-cli
+  ui_status ready "Runtime/Research 构建完成 | binary=${SHARED_BIN_PATH}"
 fi
 
 listener_pid() {

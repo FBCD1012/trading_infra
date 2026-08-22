@@ -1,6 +1,7 @@
 use std::{fs, path::PathBuf};
 
 use chrono::{TimeZone, Utc};
+use trading_research::crowd_entry_joint_path::dataset::HISTORICAL_JOINT_PATH_FEATURE_NAMES_V1;
 use trading_system::{
     config::Config,
     crowd_entry::{
@@ -26,7 +27,6 @@ use trading_system::{
             LiquiditySnapshotPayloadV1, MarketClockSnapshot,
         },
     },
-    research::crowd_entry_joint_path::dataset::HISTORICAL_JOINT_PATH_FEATURE_NAMES_V1,
 };
 
 fn limits() -> JointPathInputLimitsV1 {

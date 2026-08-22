@@ -731,13 +731,18 @@ fi
 fn all_strategy_research_builds_before_starting_health_supervision() {
     let script = fs::read_to_string("scripts/start_all_strategy_research.sh")
         .expect("all-strategy launcher should exist");
-    let build = script.find("cargo build --release --quiet").expect("build");
+    let runtime_build = script
+        .find("cargo build --release --quiet --bin trading_system")
+        .expect("runtime build");
+    let research_build = script
+        .find("cargo build --release --quiet --bin trading_research --features research-cli")
+        .expect("research build");
     let supervisor = script
         .find("bash scripts/start_research_supervised.sh")
         .expect("supervisor start");
     assert!(
-        build < supervisor,
-        "build must finish before health polling"
+        runtime_build < supervisor && research_build < supervisor,
+        "both binaries must finish before health polling"
     );
     assert!(script.contains("TRADING_SYSTEM_BIN_PATH=\"$SHARED_BIN_PATH\""));
 
@@ -2202,7 +2207,8 @@ fn ten_minute_m0_launcher_is_a_single_read_only_exec() {
     let script = fs::read_to_string("scripts/start_ten_minute_m0_probability.sh")
         .expect("M0 probability launcher should exist");
 
-    assert!(script.contains("target/release/trading_research"));
+    assert!(script.contains("target/release/trading_system"));
+    assert!(!script.contains("target/release/trading_research"));
     assert!(script.contains("ten-minute-m0-probability"));
     assert!(script.contains("--config"));
     assert!(script.contains("exec \"$BINARY\""));

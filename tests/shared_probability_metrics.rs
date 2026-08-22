@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use trading_research::ten_minute_m2::{M2Phase, m2_probability_metrics};
-use trading_research::ten_minute_m4::{M4ScoredRow, m4_probability_diagnostics};
-use trading_system::research::probability_metrics::{
+use trading_core::probability_metrics::{
     BinaryForecastObservation, ProbabilityMetricPolicy, probability_diagnostics,
 };
+use trading_research::ten_minute_m2::{M2Phase, m2_probability_metrics};
+use trading_research::ten_minute_m4::{M4ScoredRow, m4_probability_diagnostics};
 
 #[test]
 fn shared_probability_kernel_scores_weighted_binary_forecasts() {

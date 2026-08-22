@@ -1,12 +1,10 @@
 use std::collections::HashSet;
 
-use trading_system::{
-    crowd_entry::joint_path::{JOINT_FRAME_SCHEMA_VERSION, JointMarketFrameV1},
-    research::crowd_entry_joint_path::{
-        dataset::{JointFrameOutcomeV1, JointFrameSampleV1, JointFrameTargetV1},
-        walk_forward::{PurgedWalkForwardConfigV1, build_purged_walk_forward},
-    },
+use trading_research::crowd_entry_joint_path::{
+    dataset::{JointFrameOutcomeV1, JointFrameSampleV1, JointFrameTargetV1},
+    walk_forward::{PurgedWalkForwardConfigV1, build_purged_walk_forward},
 };
+use trading_system::crowd_entry::joint_path::{JOINT_FRAME_SCHEMA_VERSION, JointMarketFrameV1};
 
 fn sample(index: usize, signal_ts_ms: i64) -> JointFrameSampleV1 {
     JointFrameSampleV1 {

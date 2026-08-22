@@ -1,12 +1,12 @@
-use trading_system::{
-    crowd_entry::joint_path_model::{JointPathCalibrationStateV1, JointPathValidationMetricsV1},
-    research::crowd_entry_joint_path::{
-        report::{
-            ArtifactAcceptanceConfigV1, ReplayObservationV1, build_replay_analysis,
-            evaluate_artifact_acceptance,
-        },
-        training::V5ComparisonSampleV1,
+use trading_research::crowd_entry_joint_path::{
+    report::{
+        ArtifactAcceptanceConfigV1, ReplayObservationV1, build_replay_analysis,
+        evaluate_artifact_acceptance,
     },
+    training::V5ComparisonSampleV1,
+};
+use trading_system::crowd_entry::joint_path_model::{
+    JointPathCalibrationStateV1, JointPathValidationMetricsV1,
 };
 
 fn observation(

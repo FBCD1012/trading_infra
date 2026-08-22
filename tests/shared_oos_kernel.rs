@@ -1,8 +1,8 @@
 use serde::Serialize;
-use trading_infra::process_lock::ExclusiveSentinelLock;
-use trading_system::research::oos_kernel::{
+use trading_core::oos_kernel::{
     serialized_sha256_prefixed, sha256_hex, sha256_prefixed, sha256_prefixed_parts,
 };
+use trading_infra::process_lock::ExclusiveSentinelLock;
 
 #[test]
 fn shared_oos_lock_is_exclusive_and_released_on_drop() {

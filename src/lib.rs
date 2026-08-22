@@ -19,6 +19,7 @@ pub mod open_interest;
 pub mod ops_report;
 pub mod optimization;
 pub mod replay;
+#[cfg(feature = "research-cli")]
 pub mod research;
 pub mod risk_report;
 pub mod ruleset;

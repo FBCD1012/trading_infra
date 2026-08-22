@@ -1002,6 +1002,31 @@ fn default_binary_compiles_only_runtime_and_operations_dispatch() {
 }
 
 #[test]
+fn root_research_compatibility_is_feature_gated_out_of_runtime_builds() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("root manifest");
+    let library = fs::read_to_string(root.join("src/lib.rs")).expect("root library");
+
+    assert!(
+        manifest.contains("research-cli = [\"dep:trading-research\"]"),
+        "research compatibility needs an explicit opt-in feature"
+    );
+    assert!(
+        manifest.contains("required-features = [\"research-cli\"]"),
+        "the research binary must be the only feature-gated owner"
+    );
+    assert!(
+        manifest
+            .contains("trading-research = { path = \"crates/trading-research\", optional = true }"),
+        "runtime builds must not have a mandatory research dependency"
+    );
+    assert!(
+        library.contains("#[cfg(feature = \"research-cli\")]\npub mod research;"),
+        "root Rust compatibility facades must be absent from runtime builds"
+    );
+}
+
+#[test]
 fn m0_runtime_monitor_is_owned_by_runtime_without_research_dependency() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let runtime_dispatch = fs::read_to_string(root.join("src/main/dispatch/runtime.rs"))

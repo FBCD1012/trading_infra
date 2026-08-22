@@ -5,7 +5,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use trading_system::research::crowd_entry_joint_path::dataset::{
+use trading_research::crowd_entry_joint_path::dataset::{
     JointFrameOutcomeV1, build_joint_frame_dataset,
 };
 

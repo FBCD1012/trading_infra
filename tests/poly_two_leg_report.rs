@@ -1,6 +1,6 @@
 use std::{fs, process::Command};
 
-use trading_system::research::poly_two_leg_report::{
+use trading_research::poly_two_leg_report::{
     PolyTwoLegParseRejectionReasonV1, PolyTwoLegReportConfig, build_poly_two_leg_report,
     load_poly_two_leg_markouts, write_poly_two_leg_report_compressed,
 };
@@ -132,10 +132,10 @@ fn report_loader_rejects_legacy_or_non_aggtrade_settlements() {
 #[test]
 fn report_computes_channel_quality_edge_and_backoff_usage() {
     let rows = vec![
-        trading_system::research::poly_two_leg_report::PolyTwoLegReportRow::from_complete_event(
+        trading_research::poly_two_leg_report::PolyTwoLegReportRow::from_complete_event(
             "event-a", "M0", 10_000, true, 0.70, 0.60, 0.75,
         ),
-        trading_system::research::poly_two_leg_report::PolyTwoLegReportRow::from_complete_event(
+        trading_research::poly_two_leg_report::PolyTwoLegReportRow::from_complete_event(
             "event-b", "M5", 20_000, false, 0.30, 0.40, 0.25,
         ),
     ];
@@ -168,7 +168,7 @@ fn report_writer_always_emits_compressed_json() {
     fs::create_dir_all(&root).unwrap();
     let report = build_poly_two_leg_report(
         &[
-            trading_system::research::poly_two_leg_report::PolyTwoLegReportRow::from_complete_event(
+            trading_research::poly_two_leg_report::PolyTwoLegReportRow::from_complete_event(
                 "event-a", "M0", 10_000, true, 0.70, 0.60, 0.75,
             ),
         ],
@@ -201,7 +201,7 @@ fn report_produces_out_of_sample_base_rate_logistic_and_ev_intervals() {
             [("M0", 0), ("M3", 180_000), ("M5", 300_000), ("M8", 480_000)]
                 .into_iter()
                 .map(move |(phase, offset)| {
-                    let mut row = trading_system::research::poly_two_leg_report::PolyTwoLegReportRow::from_complete_event(
+                    let mut row = trading_research::poly_two_leg_report::PolyTwoLegReportRow::from_complete_event(
                         &format!("event-{event_index}"),
                         phase,
                         event_start_ms + offset,
@@ -234,16 +234,15 @@ fn report_produces_out_of_sample_base_rate_logistic_and_ev_intervals() {
 
 #[test]
 fn flat_outcome_is_a_loss_for_both_up_and_down_guidance() {
-    let mut row =
-        trading_system::research::poly_two_leg_report::PolyTwoLegReportRow::from_complete_event(
-            "flat-event",
-            "M5",
-            10_000,
-            false,
-            0.30,
-            0.30,
-            0.20,
-        );
+    let mut row = trading_research::poly_two_leg_report::PolyTwoLegReportRow::from_complete_event(
+        "flat-event",
+        "M5",
+        10_000,
+        false,
+        0.30,
+        0.30,
+        0.20,
+    );
     row.outcome = "FLAT".to_string();
     row.up_result_r = -1.0;
     let report = build_poly_two_leg_report(
@@ -263,22 +262,21 @@ fn flat_outcome_is_a_loss_for_both_up_and_down_guidance() {
 #[test]
 fn report_drops_entire_boundary_event_until_training_settlement_is_prior() {
     let mut training =
-        trading_system::research::poly_two_leg_report::PolyTwoLegReportRow::from_complete_event(
+        trading_research::poly_two_leg_report::PolyTwoLegReportRow::from_complete_event(
             "train", "M0", 0, true, 0.60, 0.60, 0.70,
         );
     training.target_markout_ms = 1_000;
     let boundary_m0 =
-        trading_system::research::poly_two_leg_report::PolyTwoLegReportRow::from_complete_event(
+        trading_research::poly_two_leg_report::PolyTwoLegReportRow::from_complete_event(
             "boundary", "M0", 1_000, true, 0.60, 0.60, 0.70,
         );
     let boundary_m3 =
-        trading_system::research::poly_two_leg_report::PolyTwoLegReportRow::from_complete_event(
+        trading_research::poly_two_leg_report::PolyTwoLegReportRow::from_complete_event(
             "boundary", "M3", 1_300, true, 0.60, 0.60, 0.70,
         );
-    let future =
-        trading_system::research::poly_two_leg_report::PolyTwoLegReportRow::from_complete_event(
-            "future", "M0", 2_000, true, 0.60, 0.60, 0.70,
-        );
+    let future = trading_research::poly_two_leg_report::PolyTwoLegReportRow::from_complete_event(
+        "future", "M0", 2_000, true, 0.60, 0.60, 0.70,
+    );
     let report = build_poly_two_leg_report(
         &[training, boundary_m0, boundary_m3, future],
         &[],

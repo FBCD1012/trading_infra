@@ -6,6 +6,7 @@ use std::{
 };
 
 use trading_research::{
+    ten_minute_candidates::state::candidate_protocol_hash,
     ten_minute_m0_lead5m_oos::{
         Lead5mFutureBootstrapV1, Lead5mFutureCalibrationV1, Lead5mFutureIdentityV1,
         Lead5mFutureMetricV1, Lead5mFutureReadinessV1, Lead5mFutureReportV1,
@@ -30,7 +31,6 @@ use trading_system::{
         M0_RUNTIME_SCHEMA_VERSION, M0RuntimeChannelV1, M0RuntimeSnapshotV1, M0RuntimeValidationV1,
     },
     config::Config,
-    research::ten_minute_candidates::state::candidate_protocol_hash,
     types::TenMinuteBaseFeaturesV1,
 };
 

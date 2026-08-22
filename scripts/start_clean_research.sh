@@ -209,11 +209,13 @@ if [[ -n "${TRADING_SYSTEM_BIN_PATH:-}" ]]; then
 else
   ui_status wait "统一构建 trading_system | release=${RELEASE}"
   if [[ "$RELEASE" == "1" ]]; then
-    cargo build --release --quiet
+    cargo build --release --quiet --bin trading_system
+    cargo build --release --quiet --bin trading_research --features research-cli
   else
-    cargo build --quiet
+    cargo build --quiet --bin trading_system
+    cargo build --quiet --bin trading_research --features research-cli
   fi
-  ui_status ready "统一构建完成 | binary=${SHARED_BIN_PATH}"
+  ui_status ready "Runtime/Research 构建完成 | binary=${SHARED_BIN_PATH}"
 fi
 xpa_signals_path="$(config_section_value cross_market_probability signals_csv_path logs/cross_market_probability_signals_v4.csv)"
 xpa_pending_path="$(config_section_value cross_market_probability pending_path logs/cross_market_probability_pending_v1.json)"
