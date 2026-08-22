@@ -270,9 +270,9 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 );
             }
 
-            trading_system::alpha::validate_m0_model(selected_internal)?;
+            trading_core::ten_minute_m0_model::validate_m0_model(selected_internal)?;
             if let Some(model) = &trained.poly_model {
-                trading_system::alpha::validate_m0_model(model)?;
+                trading_core::ten_minute_m0_model::validate_m0_model(model)?;
             }
             let _artifact_lock =
                 microstructure_freeze::acquire_freeze_state_lock(&validation_state)?;
@@ -429,7 +429,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             }
             let use_compact_depth = depth_compact_root.is_dir();
             let microstructure = if use_compact_depth {
-                let range = trading_system::liquidity::depth_compact_archive::load_compact_depth_range(
+                let range = trading_infra::depth_compact_archive::load_compact_depth_range(
                     &depth_compact_root,
                     &config.futures_pair,
                     lower_ms,

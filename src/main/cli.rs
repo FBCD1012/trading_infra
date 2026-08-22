@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use std::{net::SocketAddr, path::PathBuf};
-use trading_system::backtest::BacktestEntryMode;
+use trading_core::backtest_protocol::BacktestEntryMode;
 
 #[derive(Debug, Parser)]
 #[command(name = "trading_system")]

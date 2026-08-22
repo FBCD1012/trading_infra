@@ -5,47 +5,43 @@ use std::{
     path::{Path, PathBuf},
     process::Command as ProcessCommand,
 };
-use trading_core::governance::GovernanceThresholds;
-use trading_infra::path_identity::paths_refer_same_location as research_paths_refer_same_location;
-use trading_research::{
-    daily_report, ops_report, optimization, risk_report, ruleset, ten_minute_m0_dataset,
-    ten_minute_m0_lead5m, ten_minute_m0_lead5m_oos, ten_minute_m0_probability,
-    ten_minute_m0_validation, ten_minute_m2, ten_minute_m4, ten_minute_path_risk,
-};
-use trading_system::{
-    alpha::M0ModelKind,
-    backtest::{self, BacktestEntryMode},
-    config::Config,
-    crowd_entry::{
-        joint_path_model::{CrowdEntryJointPathArtifactV1, JointPathCalibrationStateV1},
-        joint_path_monte_carlo::JointPathSimulationConfig,
-    },
+use trading_core::{
+    crowd_entry_joint_path_model::{CrowdEntryJointPathArtifactV1, JointPathCalibrationStateV1},
+    crowd_entry_joint_path_monte_carlo::JointPathSimulationConfig,
     event_contract::SETTLEMENT_HORIZON_MINUTES,
-    features::{poly_two_leg_time::SamplePhase, ten_minute_m0_probability::M0InternalFeature},
-    replay,
-    research::{
-        alpha_context, cross_market_fusion_state, cross_market_fusion_training,
-        cross_market_probability,
-        crowd_entry_joint_path::{
-            dataset::build_joint_frame_dataset,
-            report::{
-                ArtifactAcceptanceConfigV1, JointPathReportProvenanceV1, JointPathTrainingReportV1,
-            },
-            training::{
-                JOINT_PATH_TRAINING_FEATURE_NAMES_V2, JointPathTrainingConfigV1,
-                V5ComparisonSampleV1, train_joint_path_candidate,
-            },
-            walk_forward::PurgedWalkForwardConfigV1,
-        },
-        microstructure_asof_reversal, microstructure_edge, microstructure_freeze,
-        poly_two_leg_report,
-        ten_minute_candidates::{
-            calibration::MarketSession, features as candidate_features, state as candidate_state,
-        },
-        ten_minute_pricing,
-    },
-    slo,
+    governance::GovernanceThresholds,
+    poly_two_leg_time::SamplePhase,
+    ten_minute_m0_model::M0ModelKind,
+    ten_minute_m0_probability::M0InternalFeature,
 };
+use trading_infra::{
+    feed_slo as slo, path_identity::paths_refer_same_location as research_paths_refer_same_location,
+};
+use trading_research::{
+    alpha_context, cross_market_fusion_state, cross_market_fusion_training,
+    cross_market_probability,
+    crowd_entry_joint_path::{
+        dataset::build_joint_frame_dataset,
+        report::{
+            ArtifactAcceptanceConfigV1, JointPathReportProvenanceV1, JointPathTrainingReportV1,
+        },
+        training::{
+            JOINT_PATH_TRAINING_FEATURE_NAMES_V2, JointPathTrainingConfigV1, V5ComparisonSampleV1,
+            train_joint_path_candidate,
+        },
+        walk_forward::PurgedWalkForwardConfigV1,
+    },
+    daily_report, microstructure_asof_reversal, microstructure_edge, microstructure_freeze,
+    ops_report, optimization, poly_two_leg_report, risk_report, ruleset,
+    ten_minute_candidates::{
+        calibration::MarketSession, features as candidate_features, state as candidate_state,
+    },
+    ten_minute_m0_dataset, ten_minute_m0_lead5m, ten_minute_m0_lead5m_oos,
+    ten_minute_m0_probability, ten_minute_m0_validation, ten_minute_m2, ten_minute_m4,
+    ten_minute_path_risk, ten_minute_pricing,
+};
+use trading_runtime::{config::Config, replay};
+use trading_system::backtest::{self, BacktestEntryMode};
 
 use super::cli::*;
 
@@ -247,7 +243,7 @@ fn channel_versions_are_mixed(rows: &[poly_two_leg_report::PolyTwoLegReportRow])
 #[cfg(test)]
 mod tests {
     use super::*;
-    use trading_system::research::poly_two_leg_report::PolyTwoLegReportRow;
+    use trading_research::poly_two_leg_report::PolyTwoLegReportRow;
 
     #[test]
     fn v5_comparison_loader_rejects_ambiguous_event_labels() {

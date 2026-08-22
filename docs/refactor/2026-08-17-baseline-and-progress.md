@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 115,053 production lines versus 120,894 at the recovery
-  tag, a reduction of 5,841 lines. It reports 147,084 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 4,711 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 115,049 production lines versus 120,894 at the recovery
+  tag, a reduction of 5,845 lines. It reports 147,080 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,715 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -488,6 +488,14 @@ secondary progress signal.
     fields, blockers, or model outputs. Seven Lead5m tests, 15 Lead5m Future OOS tests, 129
     architecture gates, `cargo check --workspace --all-targets`, and the complete workspace
     all-target regression pass with local loopback enabled for the REST fixtures.
+83. Removed the research CLI dispatcher's dependency on Root compatibility facades for Core facts,
+    Infra storage/SLO, Runtime configuration/model loading, and Research algorithms. CLI parsing now
+    imports the Core-owned Backtest protocol directly; all research modules use their physical crate
+    owners. The only remaining `trading_system` dependency is the live-formula Backtest producer,
+    making that producer the explicit final blocker before physically moving the research command
+    tree. Import consolidation removes four net production lines. Three forwarding-equivalence
+    tests, 57 runtime-binary tests, four research-binary tests, 130 architecture gates,
+    `cargo check --workspace --all-targets`, and the complete workspace all-target regression pass.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

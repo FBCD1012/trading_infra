@@ -1355,6 +1355,28 @@ fn deterministic_feature_calculations_are_core_owned() {
 }
 
 #[test]
+fn research_cli_dispatch_uses_true_crate_owners_instead_of_root_facades() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for relative in [
+        "src/main/cli.rs",
+        "src/main/dispatch/governance.rs",
+        "src/main/dispatch/m0.rs",
+        "src/main/dispatch/research_reports.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("research CLI source");
+        assert!(!source.contains("trading_system::"), "{relative}");
+    }
+    let dispatcher =
+        fs::read_to_string(root.join("src/main/dispatch.rs")).expect("research dispatcher source");
+    assert_eq!(
+        dispatcher.matches("trading_system::").count(),
+        1,
+        "only the root-owned Backtest producer may remain"
+    );
+    assert!(dispatcher.contains("use trading_system::backtest"));
+}
+
+#[test]
 fn m0_runtime_monitor_is_owned_by_runtime_without_research_dependency() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let runtime_dispatch = fs::read_to_string(root.join("src/main/dispatch/runtime.rs"))

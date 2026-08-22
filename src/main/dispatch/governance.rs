@@ -252,7 +252,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
 }
 
 fn format_governance_evaluation(
-    alpha_config: &trading_system::config::AlphaConfig,
+    alpha_config: &trading_runtime::config::AlphaConfig,
     outcomes: &[risk_report::StrategyOutcome],
     thresholds: &GovernanceThresholds,
 ) -> String {
@@ -285,9 +285,9 @@ fn format_governance_evaluation(
         let stage = alpha_config
             .stage_for_label(&label)
             .map(|stage| match stage {
-                trading_system::config::AlphaRuleStage::Live => AlphaStage::Live,
-                trading_system::config::AlphaRuleStage::Paper => AlphaStage::Paper,
-                trading_system::config::AlphaRuleStage::Research => AlphaStage::Research,
+                trading_runtime::config::AlphaRuleStage::Live => AlphaStage::Live,
+                trading_runtime::config::AlphaRuleStage::Paper => AlphaStage::Paper,
+                trading_runtime::config::AlphaRuleStage::Research => AlphaStage::Research,
             })
             .unwrap_or(AlphaStage::Research);
         let rule_outcomes = by_rule.remove(&label).unwrap_or_default();

@@ -255,9 +255,9 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
                     })
                     .cloned()
                     .collect::<Vec<_>>();
-                if let Ok(markov) = trading_system::alpha::load_frozen_poly_markov_model(Path::new(
-                    &config.poly_two_leg_research.markov_model_path,
-                )) {
+                if let Ok(markov) = trading_runtime::alpha::load_frozen_poly_markov_model(
+                    Path::new(&config.poly_two_leg_research.markov_model_path),
+                ) {
                     cross_market_fusion_training::replay_prior_poly_projections(
                         &mut governance_rows,
                         &markov,
