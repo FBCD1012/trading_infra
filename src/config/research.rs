@@ -1,11 +1,11 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-pub use trading_research::cross_market_fusion_state::CrossMarketFusionGovernanceConfig;
-pub use trading_research::microstructure_freeze::{
+pub use trading_core::cross_market_fusion_config::CrossMarketFusionGovernanceConfig;
+pub use trading_core::microstructure_freeze_config::{
     FrozenMicrostructureCandidateConfig, MicrostructureFreezeConfig,
     MicrostructureFreezeRejectionConfig, MicrostructureFreezeThresholdConfig,
 };
-pub use trading_research::ten_minute_candidates::{
+pub use trading_core::ten_minute_candidate_config::{
     TenMinuteCandidateMiningConfig, TenMinuteCandidateRejectionConfig,
     TenMinuteCandidateThresholdConfig,
 };

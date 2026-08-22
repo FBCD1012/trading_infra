@@ -1,6 +1,7 @@
 pub mod bootstrap;
 pub mod candidate_protocol;
 pub mod cross_market_fusion;
+pub mod cross_market_fusion_config;
 pub mod crowd_entry_joint_path;
 pub mod crowd_entry_joint_path_model;
 pub mod crowd_entry_joint_path_monte_carlo;
@@ -15,6 +16,7 @@ pub mod liquidity_microstructure;
 pub mod liquidity_service;
 pub mod logistic_training;
 pub mod market_data;
+pub mod microstructure_freeze_config;
 pub mod oos_kernel;
 pub mod open_interest;
 pub mod poly_markov;
@@ -26,10 +28,12 @@ pub mod realized_volatility;
 pub mod retail_crowding;
 pub mod rolling_buffer;
 pub mod stable_hash;
+pub mod ten_minute_candidate_config;
 pub mod ten_minute_context;
 pub mod ten_minute_fair_value;
 pub mod ten_minute_m0_model;
 pub mod ten_minute_m0_probability;
+pub mod ten_minute_m0_validation;
 pub mod ten_minute_model;
 pub mod three_state;
 

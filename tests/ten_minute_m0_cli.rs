@@ -6,11 +6,13 @@ use std::{
 };
 
 use trading_research::{
+    ten_minute_m0_cli::{format_m0_runtime_file, format_m0_runtime_snapshot},
     ten_minute_m0_lead5m_oos::{
         Lead5mFutureBootstrapV1, Lead5mFutureCalibrationV1, Lead5mFutureIdentityV1,
         Lead5mFutureMetricV1, Lead5mFutureReadinessV1, Lead5mFutureReportV1,
         Lead5mFutureRequirementsV1, Lead5mFutureStateV1,
     },
+    ten_minute_m0_lead5m_oos_cli::format_lead5m_future_report,
     ten_minute_m0_probability::{load_m0_model, persist_m0_model_atomic},
     ten_minute_m0_validation::{
         M0HistoricalEvaluationKind, M0ProbabilityReadiness, M0ValidationReport,
@@ -24,8 +26,6 @@ use trading_system::{
     alpha::{
         TenMinuteCrossMarketFeaturesV1, TenMinuteOrderBookFeaturesV1, TenMinutePricingContextV1,
     },
-    app::ten_minute_m0_cli::{format_m0_runtime_file, format_m0_runtime_snapshot},
-    app::ten_minute_m0_lead5m_oos_cli::format_lead5m_future_report,
     app::ten_minute_m0_probability::{
         M0_RUNTIME_SCHEMA_VERSION, M0RuntimeChannelV1, M0RuntimeSnapshotV1, M0RuntimeValidationV1,
     },
@@ -141,7 +141,8 @@ fn lead5m_oos_status_uses_only_approved_research_labels_and_no_direction() {
         }
     }
 
-    let status_source = include_str!("../src/app/ten_minute_m0_lead5m_oos_cli.rs");
+    let status_source =
+        include_str!("../crates/trading-research/src/ten_minute_m0_lead5m_oos_cli.rs");
     for forbidden in [
         "update_lead5m_future_oos",
         "initialize_lead5m_future_oos",
@@ -389,7 +390,7 @@ fn monitor_missing_file_waits_for_main_pipeline_and_source_is_read_only() {
     let output = format_m0_runtime_file(&fixture.path("missing.json"), 1_800_000_000_500);
     assert!(output.contains("等待主管道数据源"));
 
-    let monitor_source = include_str!("../src/app/ten_minute_m0_cli.rs");
+    let monitor_source = include_str!("../crates/trading-research/src/ten_minute_m0_cli.rs");
     for forbidden in [
         "app::run(",
         "liquidity_serve",

@@ -7,4 +7,5 @@ pub mod orderbook;
 pub mod polymarket_ws;
 pub mod process_lock;
 pub mod storage;
+pub mod ten_minute_m0_artifact;
 pub mod websocket_transport;

@@ -149,7 +149,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             println!("{input_status}");
             println!(
                 "{}",
-                app::ten_minute_m0_cli::format_m0_candidate_audits(
+                trading_research::ten_minute_m0_cli::format_m0_candidate_audits(
                     "Internal",
                     &trained.internal_candidate_audits,
                 )
@@ -157,7 +157,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             if !trained.poly_candidate_audits.is_empty() {
                 println!(
                     "{}",
-                    app::ten_minute_m0_cli::format_m0_candidate_audits(
+                    trading_research::ten_minute_m0_cli::format_m0_candidate_audits(
                         "Poly",
                         &trained.poly_candidate_audits,
                     )
@@ -554,7 +554,9 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 )?;
                 println!(
                     "{}",
-                    app::ten_minute_m0_lead5m_oos_cli::format_lead5m_future_files(&output_dir)?
+                    trading_research::ten_minute_m0_lead5m_oos_cli::format_lead5m_future_files(
+                        &output_dir
+                    )?
                 );
             }
             TenMinuteM0Lead5mOosCommand::Update {
@@ -567,7 +569,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 )?;
                 println!(
                     "{}",
-                    app::ten_minute_m0_lead5m_oos_cli::format_lead5m_future_report(
+                    trading_research::ten_minute_m0_lead5m_oos_cli::format_lead5m_future_report(
                         &result.state,
                         &result.report,
                     )
@@ -578,7 +580,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
                 watch,
                 interval_ms,
             } => {
-                app::ten_minute_m0_lead5m_oos_cli::run_lead5m_future_status(
+                trading_research::ten_minute_m0_lead5m_oos_cli::run_lead5m_future_status(
                     &output_dir,
                     watch,
                     interval_ms,

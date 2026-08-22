@@ -2,10 +2,12 @@ use std::{fs, path::Path};
 
 use chrono::{Local, TimeZone, Utc};
 
-use super::ten_minute_m0_probability::{M0_RUNTIME_SCHEMA_VERSION, M0RuntimeSnapshotV1};
-use crate::config::TenMinuteM0ProbabilityConfig;
-use trading_research::{
-    ten_minute_m0_probability::M0CandidateAudit, ten_minute_m0_validation::M0ProbabilityReadiness,
+use crate::ten_minute_m0_probability::M0CandidateAudit;
+use trading_core::{
+    ten_minute_m0_model::M0CandidateFamily,
+    ten_minute_m0_validation::{
+        M0_RUNTIME_SCHEMA_VERSION, M0ProbabilityReadiness, M0RuntimeSnapshotV1,
+    },
 };
 
 pub fn format_m0_candidate_audits(channel: &str, audits: &[M0CandidateAudit]) -> String {
@@ -16,9 +18,9 @@ pub fn format_m0_candidate_audits(channel: &str, audits: &[M0CandidateAudit]) ->
             format!(
                 "[M0候选:{channel}] {} · width={} · OOF={} · slope={} · Brier={}（常数={} / 结构={}） · LogLoss={}（常数={} / 结构={}） · {}",
                 match audit.family {
-                    crate::alpha::M0CandidateFamily::CoreLinear => "core_linear",
-                    crate::alpha::M0CandidateFamily::AllLinear => "all_linear",
-                    crate::alpha::M0CandidateFamily::FullGam => "full_gam",
+                    M0CandidateFamily::CoreLinear => "core_linear",
+                    M0CandidateFamily::AllLinear => "all_linear",
+                    M0CandidateFamily::FullGam => "full_gam",
                 },
                 audit.encoded_width,
                 audit.oof_events,
@@ -167,16 +169,15 @@ pub fn format_m0_runtime_snapshot(snapshot: &M0RuntimeSnapshotV1, now_ms: i64) -
 }
 
 pub async fn run_ten_minute_m0_probability_monitor(
-    config: TenMinuteM0ProbabilityConfig,
+    runtime_path: &Path,
     once: bool,
     interval_ms: u64,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(interval_ms > 0, "M0 monitor interval must be positive");
-    let runtime_path = std::path::PathBuf::from(config.runtime_state_path);
     loop {
         println!(
             "{}",
-            format_m0_runtime_file(&runtime_path, Utc::now().timestamp_millis())
+            format_m0_runtime_file(runtime_path, Utc::now().timestamp_millis())
         );
         if once {
             return Ok(());

@@ -92,8 +92,8 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             interval_ms,
         } => {
             let config = load_required_config(&config)?;
-            app::ten_minute_m0_cli::run_ten_minute_m0_probability_monitor(
-                config.ten_minute_m0_probability,
+            trading_research::ten_minute_m0_cli::run_ten_minute_m0_probability_monitor(
+                std::path::Path::new(&config.ten_minute_m0_probability.runtime_state_path),
                 once,
                 interval_ms,
             )

@@ -8,6 +8,7 @@ use std::{
 use anyhow::{Context, ensure};
 use chrono::{TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
+pub use trading_core::cross_market_fusion_config::CrossMarketFusionGovernanceConfig;
 use trading_core::poly_two_leg_time::SamplePhase;
 use trading_core::stable_hash::fnv1a64_hex;
 use trading_infra::process_lock::ExpiringSentinelLock;
@@ -15,46 +16,6 @@ use trading_infra::process_lock::ExpiringSentinelLock;
 pub const CROSS_MARKET_FUSION_STATE_SCHEMA_VERSION: &str = "cross-market-fusion-state.v2";
 const TWO_HOURS_MS: i64 = 7_200_000;
 const LOCK_STALE_AFTER: Duration = Duration::from_secs(30 * 60);
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct CrossMarketFusionGovernanceConfig {
-    pub enabled: bool,
-    pub state_path: String,
-    pub min_calibration_events: usize,
-    pub min_calibration_hours: u64,
-    pub min_events_per_utc_session: usize,
-    pub min_future_events: usize,
-    pub min_future_windows: usize,
-    pub max_ece: f64,
-    pub min_positive_edge_window_ratio: f64,
-    pub require_positive_ev_ci_lower: bool,
-    pub require_positive_edge_ci_lower: bool,
-    #[serde(default)]
-    pub auto_register_paper: bool,
-    #[serde(default)]
-    pub auto_register_live: bool,
-}
-
-impl Default for CrossMarketFusionGovernanceConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            state_path: "logs/cross_market_fusion_state_v3.json".into(),
-            min_calibration_events: 300,
-            min_calibration_hours: 72,
-            min_events_per_utc_session: 50,
-            min_future_events: 500,
-            min_future_windows: 30,
-            max_ece: 0.04,
-            min_positive_edge_window_ratio: 0.75,
-            require_positive_ev_ci_lower: true,
-            require_positive_edge_ci_lower: true,
-            auto_register_paper: false,
-            auto_register_live: false,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -1,137 +1,22 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::Path,
 };
 
-use anyhow::{Context, ensure};
-use serde::{Deserialize, Serialize};
+use anyhow::Context;
 use trading_core::bootstrap::iid_mean_ci_xorshift as bootstrap_mean_ci;
 use trading_core::probability_calibration::{SoftCalibrationObservation, soft_calibration_summary};
 use trading_core::probability_metrics::binary_log_loss;
 
-use super::ten_minute_m0_probability::M0ScoredEvent;
+use trading_core::ten_minute_m0_validation::validate_m0_validation_state;
+pub use trading_core::ten_minute_m0_validation::{
+    M0_VALIDATION_SCHEMA_VERSION, M0ChallengerComparison, M0HistoricalEvaluationKind,
+    M0MetricSummary, M0ProbabilityReadiness, M0ScoredEvent, M0ValidationReport,
+    M0ValidationRequirements, M0ValidationStateV1,
+};
+pub use trading_infra::ten_minute_m0_artifact::load_m0_validation_state;
 
 const HOUR_MS: i64 = 3_600_000;
-pub const M0_VALIDATION_SCHEMA_VERSION: &str = "ten-minute-m0-validation.v1";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum M0ProbabilityReadiness {
-    ResearchProbability,
-    FutureOosPassed,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct M0ValidationRequirements {
-    pub min_future_events: usize,
-    pub min_future_span_hours: u64,
-    pub min_events_per_session: usize,
-    pub min_events_per_volatility_bucket: usize,
-    pub min_high_confidence_events: usize,
-    pub max_ece: f64,
-    pub min_calibration_slope: f64,
-    pub max_calibration_slope: f64,
-    pub max_abs_calibration_intercept: f64,
-    pub max_high_confidence_calibration_gap: f64,
-    pub min_slice_events: usize,
-    pub max_slice_brier_degradation: f64,
-    pub bootstrap_iterations: usize,
-    pub bootstrap_seed: u64,
-}
-
-impl Default for M0ValidationRequirements {
-    fn default() -> Self {
-        Self {
-            min_future_events: 240,
-            min_future_span_hours: 48,
-            min_events_per_session: 50,
-            min_events_per_volatility_bucket: 50,
-            min_high_confidence_events: 50,
-            max_ece: 0.04,
-            min_calibration_slope: 0.80,
-            max_calibration_slope: 1.20,
-            max_abs_calibration_intercept: 0.15,
-            max_high_confidence_calibration_gap: 0.10,
-            min_slice_events: 30,
-            max_slice_brier_degradation: 0.02,
-            bootstrap_iterations: 2_000,
-            bootstrap_seed: 0x4d30_4f4f_5301,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct M0MetricSummary {
-    pub events: usize,
-    pub up_rate: f64,
-    pub mean_probability: f64,
-    pub brier: f64,
-    pub raw_brier: f64,
-    pub base_brier: f64,
-    pub log_loss: f64,
-    pub raw_log_loss: f64,
-    pub base_log_loss: f64,
-    pub ece: f64,
-    pub calibration_intercept: Option<f64>,
-    pub calibration_slope: Option<f64>,
-    pub high_confidence_events: usize,
-    pub high_confidence_accuracy: Option<f64>,
-    pub high_confidence_mean_confidence: Option<f64>,
-    pub high_confidence_calibration_gap: Option<f64>,
-    pub brier_improvement_ci_low: Option<f64>,
-    pub brier_improvement_ci_high: Option<f64>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct M0ChallengerComparison {
-    pub matched_events: usize,
-    pub internal_brier: f64,
-    pub poly_brier: f64,
-    pub internal_log_loss: f64,
-    pub poly_log_loss: f64,
-    pub brier_delta_ci_low: Option<f64>,
-    pub brier_delta_ci_high: Option<f64>,
-    pub enhancement_useful: bool,
-    pub blockers: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct M0ValidationReport {
-    pub readiness: M0ProbabilityReadiness,
-    pub internal: M0MetricSummary,
-    pub session_events: BTreeMap<String, usize>,
-    pub volatility_events: BTreeMap<String, usize>,
-    pub slice_metrics: BTreeMap<String, M0MetricSummary>,
-    pub poly_comparison: Option<M0ChallengerComparison>,
-    pub blockers: Vec<String>,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum M0HistoricalEvaluationKind {
-    #[default]
-    SealedOos,
-    HistoricalChronologicalHoldout,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct M0ValidationStateV1 {
-    pub schema_version: String,
-    pub protocol_hash: String,
-    pub internal_model_version: String,
-    pub poly_model_version: Option<String>,
-    pub frozen_at_ms: i64,
-    #[serde(default)]
-    pub historical_evaluation_kind: M0HistoricalEvaluationKind,
-    pub sealed_oos_internal_events: Vec<M0ScoredEvent>,
-    pub sealed_oos_poly_events: Vec<M0ScoredEvent>,
-    pub sealed_oos_report: M0ValidationReport,
-    pub future_internal_events: Vec<M0ScoredEvent>,
-    pub future_poly_events: Vec<M0ScoredEvent>,
-    pub future_report: M0ValidationReport,
-}
-
 pub fn persist_m0_validation_state_atomic(
     path: &Path,
     state: &M0ValidationStateV1,
@@ -140,41 +25,6 @@ pub fn persist_m0_validation_state_atomic(
     validate_m0_validation_state(state, expected_protocol_hash)?;
     trading_infra::storage::atomic_json::write_pretty_durable(path, state)
         .with_context(|| format!("failed to persist M0 validation state {}", path.display()))
-}
-
-pub fn load_m0_validation_state(
-    path: &Path,
-    expected_protocol_hash: &str,
-) -> anyhow::Result<M0ValidationStateV1> {
-    let bytes = fs::read(path)
-        .with_context(|| format!("failed to read M0 validation state {}", path.display()))?;
-    let state: M0ValidationStateV1 = serde_json::from_slice(&bytes)
-        .with_context(|| format!("failed to decode M0 validation state {}", path.display()))?;
-    validate_m0_validation_state(&state, expected_protocol_hash)?;
-    Ok(state)
-}
-
-fn validate_m0_validation_state(
-    state: &M0ValidationStateV1,
-    expected_protocol_hash: &str,
-) -> anyhow::Result<()> {
-    ensure!(
-        state.schema_version == M0_VALIDATION_SCHEMA_VERSION,
-        "unsupported M0 validation state schema"
-    );
-    ensure!(
-        !expected_protocol_hash.trim().is_empty() && state.protocol_hash == expected_protocol_hash,
-        "M0 validation state protocol mismatch"
-    );
-    ensure!(
-        !state.internal_model_version.trim().is_empty(),
-        "M0 validation state is missing Internal model identity"
-    );
-    ensure!(
-        state.frozen_at_ms >= 0,
-        "M0 validation state frozen timestamp is invalid"
-    );
-    Ok(())
 }
 
 pub fn evaluate_m0_future_oos(

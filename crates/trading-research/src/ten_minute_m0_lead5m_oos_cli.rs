@@ -2,7 +2,7 @@ use std::path::Path;
 
 use chrono::{Local, TimeZone};
 
-use trading_research::ten_minute_m0_lead5m_oos::{
+use crate::ten_minute_m0_lead5m_oos::{
     Lead5mFutureReadinessV1, Lead5mFutureReportV1, Lead5mFutureSessionV1, Lead5mFutureStateV1,
     Lead5mFutureVolatilityBucketV1, load_lead5m_future_report, load_lead5m_future_state,
 };

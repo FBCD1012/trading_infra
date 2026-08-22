@@ -2113,22 +2113,22 @@ fn runtime_app_does_not_depend_on_research_implementations() {
         .into_iter()
         .filter_map(|path| {
             let source = fs::read_to_string(&path).ok()?;
-            source.contains("crate::research::").then(|| {
-                path.strip_prefix(root)
-                    .unwrap_or(&path)
-                    .display()
-                    .to_string()
-            })
+            (source.contains("crate::research::") || source.contains("trading_research::")).then(
+                || {
+                    path.strip_prefix(root)
+                        .unwrap_or(&path)
+                        .display()
+                        .to_string()
+                },
+            )
         })
         .collect::<Vec<_>>();
     assert!(
         violations.is_empty(),
-        "runtime App must not call research implementations: {violations:?}"
+        "runtime App must not depend on research implementations or types: {violations:?}"
     );
 
     let config = fs::read_to_string(root.join("src/config/research.rs"))
         .expect("root research config compatibility surface");
-    assert!(
-        !config.contains("trading_research::ten_minute_candidates::state::CandidateInputProtocol")
-    );
+    assert!(!config.contains("trading_research::"));
 }

@@ -2,6 +2,7 @@ use std::{collections::BTreeSet, path::Path};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+pub use trading_core::ten_minute_m0_validation::M0ScoredEvent;
 use trading_core::{
     logistic_training::{LogisticTrainingConfig as GamTrainingConfig, fit_weighted_logistic},
     oos_kernel::sha256_hex,
@@ -17,6 +18,7 @@ use trading_core::{
         M0PolyFeature, M0PolyInput, PolyEligibility, build_m0_internal_input, build_m0_poly_input,
     },
 };
+pub use trading_infra::ten_minute_m0_artifact::load_m0_model;
 
 use crate::{
     ten_minute_m0_dataset::M0CoreRowV1, ten_minute_pricing::LoadedTenMinutePricingMarkouts,
@@ -48,17 +50,6 @@ pub fn persist_m0_model_atomic(
     validate_m0_model_identity(model, expected_kind, expected_protocol_hash)?;
     trading_infra::storage::atomic_json::write_pretty_durable(path, model)
         .with_context(|| format!("failed to persist M0 model {}", path.display()))
-}
-
-pub fn load_m0_model(
-    path: &Path,
-    expected_kind: M0ModelKind,
-    expected_protocol_hash: &str,
-) -> anyhow::Result<FrozenM0ProbabilityModelV1> {
-    let model: FrozenM0ProbabilityModelV1 = trading_infra::storage::atomic_json::read(path)
-        .with_context(|| format!("failed to load M0 model {}", path.display()))?;
-    validate_m0_model_identity(&model, expected_kind, expected_protocol_hash)?;
-    Ok(model)
 }
 
 fn validate_m0_model_identity(
@@ -259,19 +250,6 @@ pub struct M0ChronologicalSplit {
     pub train: Vec<M0TrainingRow>,
     pub calibration: Vec<M0TrainingRow>,
     pub sealed_oos: Vec<M0TrainingRow>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct M0ScoredEvent {
-    pub event_cluster_id: String,
-    pub sample_time_ms: i64,
-    pub target_ms: i64,
-    pub probability: f64,
-    pub raw_structural_up_probability: f64,
-    pub actual_up: f64,
-    pub flat: bool,
-    pub remaining_volatility_bps: Option<f64>,
-    pub internal_missing_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

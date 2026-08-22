@@ -1,7 +1,5 @@
 use std::{collections::HashSet, path::PathBuf};
 
-use serde::{Deserialize, Serialize};
-
 use crate::{
     alpha::{
         M0ModelKind, M0ProbabilityInput, TenMinutePricingContextV1,
@@ -12,50 +10,15 @@ use crate::{
         PolyEligibility, build_m0_internal_input, build_m0_poly_input,
     },
 };
-use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
-use trading_research::{
-    ten_minute_m0_probability::load_m0_model,
-    ten_minute_m0_validation::{M0MetricSummary, M0ProbabilityReadiness, load_m0_validation_state},
+pub use trading_core::ten_minute_m0_validation::{
+    M0_RUNTIME_SCHEMA_VERSION, M0MetricSummary, M0ProbabilityReadiness, M0RuntimeChannelV1,
+    M0RuntimeSnapshotV1, M0RuntimeValidationV1,
 };
+use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
+use trading_infra::ten_minute_m0_artifact::{load_m0_model, load_m0_validation_state};
 
-pub const M0_RUNTIME_SCHEMA_VERSION: &str = "ten-minute-m0-runtime.v1";
 const M0_PREDICTION_SCHEMA_VERSION: &str = "ten-minute-m0-prediction.v1";
 const PREDICTION_HEADER: &str = "schema_version,event_cluster_id,sample_time_ms,target_settlement_ms,protocol_hash,raw_structural_up_probability,internal_model_version,internal_up_probability,poly_model_version,poly_up_probability,readiness,future_events,blockers,order_book_ready,poly_quote_age_ms";
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct M0RuntimeChannelV1 {
-    pub available: bool,
-    pub model_version: Option<String>,
-    pub up_probability: Option<f64>,
-    pub down_probability: Option<f64>,
-    pub blockers: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct M0RuntimeValidationV1 {
-    pub readiness: M0ProbabilityReadiness,
-    pub future_events: usize,
-    pub required_future_events: usize,
-    pub metrics: M0MetricSummary,
-    pub blockers: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct M0RuntimeSnapshotV1 {
-    pub schema_version: String,
-    pub generated_at_ms: i64,
-    pub event_cluster_id: String,
-    pub window_start_ms: i64,
-    pub target_settlement_ms: i64,
-    pub protocol_hash: String,
-    pub raw_structural_up_probability: Option<f64>,
-    pub internal: M0RuntimeChannelV1,
-    pub poly: M0RuntimeChannelV1,
-    pub validation: M0RuntimeValidationV1,
-    pub order_book_ready: bool,
-    pub poly_quote_age_ms: Option<i64>,
-    pub blockers: Vec<String>,
-}
 
 pub struct M0ProbabilityRuntime {
     enabled: bool,
