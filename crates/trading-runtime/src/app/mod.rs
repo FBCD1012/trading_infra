@@ -67,13 +67,15 @@ use warmup::{futures_1m_warmup_required, spot_1m_warmup_required};
 #[cfg(test)]
 use crate::open_interest::fetch_open_interest_with_retries;
 #[cfg(test)]
+use display::tests::format_legacy_scan_decision_cn;
+#[cfg(test)]
 #[allow(unused_imports)]
 use display::{
     append_polymarket_status_cn, cn_data_health, cn_direction,
-    format_estimated_liquidation_map_compact, format_legacy_scan_decision_cn,
-    format_liquidity_diagnostics_cn, format_retail_crowding_event_compact, format_scan_decision_cn,
-    format_scan_reasons, format_stable_retail_crowding_compact, format_strategy_heartbeat_cn,
-    is_strategy_data_wait_reason, should_emit_realtime_display, style_terminal_pulse,
+    format_estimated_liquidation_map_compact, format_liquidity_diagnostics_cn,
+    format_retail_crowding_event_compact, format_scan_decision_cn, format_scan_reasons,
+    format_stable_retail_crowding_compact, format_strategy_heartbeat_cn,
+    should_emit_realtime_display, style_terminal_pulse,
 };
 #[cfg(test)]
 use liquidity_apply::{

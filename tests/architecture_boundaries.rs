@@ -3414,3 +3414,16 @@ fn app_production_owners_do_not_retain_test_only_liquidity_predicates() {
         );
     }
 }
+
+#[test]
+fn legacy_scan_formatter_is_owned_by_the_display_test_module() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = fs::read_to_string(root.join("crates/trading-runtime/src/app/display.rs"))
+        .expect("App display owner");
+    let production = source
+        .split("#[cfg(test)]\npub(super) mod tests")
+        .next()
+        .expect("display production section");
+    assert!(!production.contains("fn format_legacy_scan_decision_cn("));
+    assert!(source.contains("pub(in crate::app) fn format_legacy_scan_decision_cn("));
+}

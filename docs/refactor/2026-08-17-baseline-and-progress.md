@@ -643,6 +643,14 @@ secondary progress signal.
     readiness tests, formatting, workspace all-target checks, architecture gates, and the complete
     workspace regression pass without changing runtime behavior, schemas, or terminal output.
 
+100. Isolated the legacy scan-decision formatter and its private rendering helpers inside the
+    adjacent Display test module. Golden terminal-text tests retain the complete legacy formatter,
+    while the production Display owner no longer carries that compatibility implementation. No
+    current formatter, CLI route, schema, threshold, or model behavior changed. This removes a
+    further 136 production lines from the measured surface (115,036 to 114,900); 30 Display tests,
+    19 Liquidity readiness tests, formatting, workspace all-target checks, and architecture gates
+    pass.
+
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
 gates remain outstanding.
