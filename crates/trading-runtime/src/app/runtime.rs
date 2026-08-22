@@ -23,10 +23,8 @@ use super::{
 use crate::{
     exchange::binance_ws::{build_continuous_stream_name, build_spot_stream_name},
     features::engine::build_feature_snapshot,
-    open_interest::{
-        OiRefreshOutcome, format_oi_age, oi_refresh_retry_delays, oi_refresh_timeout,
-        spawn_open_interest_refresh,
-    },
+    open_interest::{OiRefreshOutcome, format_oi_age, spawn_open_interest_refresh},
+    open_interest_policy::{oi_refresh_retry_delays, oi_refresh_timeout},
 };
 
 impl App {

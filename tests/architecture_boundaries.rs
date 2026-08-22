@@ -52,6 +52,59 @@ fn crowd_entry_runtime_is_physically_owned_by_trading_runtime() {
 }
 
 #[test]
+fn app_runtime_is_physically_owned_by_trading_runtime() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(root.join("crates/trading-runtime/src/app/mod.rs").exists());
+    assert!(
+        !root.join("src/app").exists(),
+        "root crate must not retain the App production owner"
+    );
+    let facade = fs::read_to_string(root.join("src/app.rs")).expect("root App facade");
+    assert_eq!(facade.trim(), "pub use trading_runtime::app::*;");
+}
+
+#[test]
+fn realtime_decision_family_is_physically_owned_by_trading_runtime() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for module in [
+        "alert",
+        "alpha",
+        "features",
+        "market_structure",
+        "replay",
+        "risk_report",
+        "state",
+        "strategy",
+        "types",
+    ] {
+        assert!(
+            root.join(format!("crates/trading-runtime/src/{module}"))
+                .with_extension("rs")
+                .exists()
+                || root
+                    .join(format!("crates/trading-runtime/src/{module}/mod.rs"))
+                    .exists(),
+            "runtime owner missing for {module}"
+        );
+        assert!(
+            !root
+                .join(format!("src/{module}"))
+                .with_extension("rs")
+                .is_dir()
+                && !root.join(format!("src/{module}/mod.rs")).exists(),
+            "root implementation remains for {module}"
+        );
+        let facade = fs::read_to_string(root.join(format!("src/{module}.rs")))
+            .unwrap_or_else(|error| panic!("root facade missing for {module}: {error}"));
+        assert_eq!(
+            facade.trim(),
+            format!("pub use trading_runtime::{module}::*;"),
+            "root facade must remain a one-line compatibility export for {module}"
+        );
+    }
+}
+
+#[test]
 fn path_risk_is_physically_owned_by_trading_research() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     assert!(
@@ -73,13 +126,17 @@ fn shared_m0_contracts_are_owned_by_core_and_infra() {
     assert!(model.is_file());
     assert!(depth.is_file());
 
-    let root_features = fs::read_to_string(root.join("src/features/ten_minute_m0_probability.rs"))
-        .expect("M0 feature compatibility surface");
+    let root_features = fs::read_to_string(
+        root.join("crates/trading-runtime/src/features/ten_minute_m0_probability.rs"),
+    )
+    .expect("M0 feature compatibility surface");
     assert!(root_features.contains("pub use trading_core::ten_minute_m0_probability::*;"));
     assert!(!root_features.contains("pub enum M0InternalFeature"));
 
-    let root_model = fs::read_to_string(root.join("src/alpha/ten_minute_m0_probability.rs"))
-        .expect("M0 model compatibility surface");
+    let root_model = fs::read_to_string(
+        root.join("crates/trading-runtime/src/alpha/ten_minute_m0_probability.rs"),
+    )
+    .expect("M0 model compatibility surface");
     assert!(root_model.contains("pub use trading_core::ten_minute_m0_model::*;"));
     assert!(!root_model.contains("pub struct FrozenM0ProbabilityModelV1"));
 
@@ -251,12 +308,12 @@ fn cross_market_inference_contracts_are_owned_by_core() {
     for (owner, compatibility, forbidden) in [
         (
             "crates/trading-core/src/cross_market_fusion.rs",
-            "src/alpha/cross_market_fusion.rs",
+            "crates/trading-runtime/src/alpha/cross_market_fusion.rs",
             "pub struct FrozenCrossMarketFusionModelV1",
         ),
         (
             "crates/trading-core/src/poly_markov.rs",
-            "src/alpha/poly_markov.rs",
+            "crates/trading-runtime/src/alpha/poly_markov.rs",
             "pub struct FrozenPolyMarkovModelV1",
         ),
     ] {
@@ -299,7 +356,7 @@ fn microstructure_path_classification_and_shape_calibration_have_focused_owners(
             "src/liquidity/microstructure.rs",
             [
                 "src/liquidity/microstructure/persistence.rs",
-                "src/liquidity/microstructure/shadow_queue.rs",
+                "crates/trading-core/src/shadow_queue.rs",
             ],
         ),
         (
@@ -343,8 +400,8 @@ fn poly_two_leg_samples_and_m2_live_shadow_delegate_persistence_shapes() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let boundaries = [
         (
-            "src/app/poly_two_leg_samples.rs",
-            "src/app/poly_two_leg_samples/fields.rs",
+            "crates/trading-runtime/src/app/poly_two_leg_samples.rs",
+            "crates/trading-runtime/src/app/poly_two_leg_samples/fields.rs",
             "fn sample_fields(",
         ),
         (
@@ -657,7 +714,8 @@ fn market_data_contracts_and_binance_websocket_are_owned_by_core_and_infra() {
         root.join("crates/trading-core/src/market_data.rs")
             .is_file()
     );
-    let types = fs::read_to_string(root.join("src/types.rs")).expect("root type compatibility");
+    let types = fs::read_to_string(root.join("crates/trading-runtime/src/types.rs"))
+        .expect("runtime type compatibility");
     assert!(types.contains("pub use trading_core::market_data::{Candle, FundingPoint, OiPoint};"));
     assert!(!types.contains("pub struct Candle"));
 
@@ -1626,12 +1684,12 @@ fn lead5m_future_oos_delegates_report_lifecycle_admission_and_persistence() {
 fn settlement_delivery_adapters_have_no_legacy_or_shadow_mode_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
-        "src/app/ten_minute_pricing_settlement.rs",
-        "src/app/poly_two_leg_settlement.rs",
-        "src/app/cross_market_probability_settlement.rs",
-        "src/app/alpha_context_settlement.rs",
-        "src/app/paper_settlement.rs",
-        "src/app/microstructure_settlement.rs",
+        "crates/trading-runtime/src/app/ten_minute_pricing_settlement.rs",
+        "crates/trading-runtime/src/app/poly_two_leg_settlement.rs",
+        "crates/trading-runtime/src/app/cross_market_probability_settlement.rs",
+        "crates/trading-runtime/src/app/alpha_context_settlement.rs",
+        "crates/trading-runtime/src/app/paper_settlement.rs",
+        "crates/trading-runtime/src/app/microstructure_settlement.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("settlement adapter");
         assert!(
@@ -1664,8 +1722,9 @@ fn settlement_configuration_has_no_executable_three_state_mode() {
 #[test]
 fn ten_minute_collector_has_no_legacy_settlement_queue() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = fs::read_to_string(root.join("src/app/ten_minute_pricing.rs"))
-        .expect("ten-minute collector source");
+    let source =
+        fs::read_to_string(root.join("crates/trading-runtime/src/app/ten_minute_pricing.rs"))
+            .expect("ten-minute collector source");
     let production = source
         .split("#[cfg(test)]\nmod tests")
         .next()
@@ -1685,8 +1744,9 @@ fn ten_minute_collector_has_no_legacy_settlement_queue() {
 #[test]
 fn poly_two_leg_collector_has_no_legacy_settlement_queue() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = fs::read_to_string(root.join("src/app/poly_two_leg_samples.rs"))
-        .expect("Poly two-leg collector source");
+    let source =
+        fs::read_to_string(root.join("crates/trading-runtime/src/app/poly_two_leg_samples.rs"))
+            .expect("Poly two-leg collector source");
     for retired in [
         "SettlementLaneMode",
         "pending_path",
@@ -1703,8 +1763,9 @@ fn poly_two_leg_collector_has_no_legacy_settlement_queue() {
 #[test]
 fn cross_market_collector_has_no_legacy_settlement_queue() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = fs::read_to_string(root.join("src/app/cross_market_probability.rs"))
-        .expect("cross-market collector source");
+    let source =
+        fs::read_to_string(root.join("crates/trading-runtime/src/app/cross_market_probability.rs"))
+            .expect("cross-market collector source");
     let production = source
         .split("#[cfg(test)]\nmod tests")
         .next()
@@ -1724,8 +1785,9 @@ fn cross_market_collector_has_no_legacy_settlement_queue() {
 #[test]
 fn alpha_context_collector_has_no_legacy_settlement_queue() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = fs::read_to_string(root.join("src/app/alpha_context_samples.rs"))
-        .expect("Alpha Context collector source");
+    let source =
+        fs::read_to_string(root.join("crates/trading-runtime/src/app/alpha_context_samples.rs"))
+            .expect("Alpha Context collector source");
     let collector_struct = source
         .split("pub(super) struct AlphaContextSampleCollector")
         .nth(1)
@@ -1756,8 +1818,9 @@ fn alpha_context_collector_has_no_legacy_settlement_queue() {
 #[test]
 fn microstructure_collector_has_no_legacy_settlement_queue() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = fs::read_to_string(root.join("src/app/microstructure_samples.rs"))
-        .expect("Microstructure collector source");
+    let source =
+        fs::read_to_string(root.join("crates/trading-runtime/src/app/microstructure_samples.rs"))
+            .expect("Microstructure collector source");
     let collector_struct = source
         .split("pub(super) struct MicrostructureSampleCollector")
         .nth(1)
@@ -1788,8 +1851,8 @@ fn microstructure_collector_has_no_legacy_settlement_queue() {
 #[test]
 fn alpha_paper_runtime_has_no_legacy_settlement_queue() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source =
-        fs::read_to_string(root.join("src/app/paper.rs")).expect("Alpha Paper runtime source");
+    let source = fs::read_to_string(root.join("crates/trading-runtime/src/app/paper.rs"))
+        .expect("Alpha Paper runtime source");
     for retired in [
         "SettlementLaneMode",
         "pending_alpha_paper_settlements_path",
@@ -1835,7 +1898,8 @@ fn crowd_entry_artifacts_use_shared_atomic_json_infrastructure() {
 #[test]
 fn app_runtime_has_no_legacy_or_shadow_settlement_dispatch_branch() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = fs::read_to_string(root.join("src/app.rs")).expect("app source");
+    let source =
+        fs::read_to_string(root.join("crates/trading-runtime/src/app/mod.rs")).expect("app source");
     assert!(
         !source.contains("SettlementLaneMode::Shadow"),
         "runtime App must not execute retired shadow settlement branches"
@@ -1961,10 +2025,10 @@ fn realtime_three_state_classifier_is_owned_by_trading_core() {
     assert!(!compatibility.contains("pub fn classify_three_state"));
 
     for relative in [
-        "src/app/microstructure_samples.rs",
-        "src/app/liquidity_apply.rs",
-        "src/app/alpha_context_samples.rs",
-        "src/app/microstructure_samples/rows.rs",
+        "crates/trading-runtime/src/app/microstructure_samples.rs",
+        "crates/trading-runtime/src/app/liquidity_apply.rs",
+        "crates/trading-runtime/src/app/alpha_context_samples.rs",
+        "crates/trading-runtime/src/app/microstructure_samples/rows.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("three-state runtime caller");
         assert!(!source.contains("research::three_state"), "{relative}");
@@ -2005,8 +2069,8 @@ fn ten_minute_model_and_fair_inference_are_owned_by_trading_core() {
             .is_file()
     );
     for relative in [
-        "src/features/ten_minute_model.rs",
-        "src/alpha/ten_minute_fair_value.rs",
+        "crates/trading-runtime/src/features/ten_minute_model.rs",
+        "crates/trading-runtime/src/alpha/ten_minute_fair_value.rs",
     ] {
         let compatibility = fs::read_to_string(root.join(relative)).expect("compatibility facade");
         assert!(
@@ -2137,9 +2201,10 @@ fn market_stream_reconnect_lifecycle_is_owned_by_runtime() {
     let owner = root.join("crates/trading-runtime/src/market_stream.rs");
     assert!(owner.is_file(), "runtime must own market stream reconnects");
 
-    let compatibility = fs::read_to_string(root.join("src/app/market_stream.rs"))
-        .expect("market stream compatibility module");
-    assert!(compatibility.contains("pub use trading_runtime::market_stream::*;"));
+    let compatibility =
+        fs::read_to_string(root.join("crates/trading-runtime/src/app/market_stream.rs"))
+            .expect("market stream compatibility module");
+    assert!(compatibility.contains("pub use crate::market_stream::*;"));
     assert!(!compatibility.contains("subscribe_market_stream"));
 
     let runtime_manifest = fs::read_to_string(root.join("crates/trading-runtime/Cargo.toml"))
@@ -2294,8 +2359,9 @@ fn liquidity_health_policy_and_calculation_are_owned_by_core() {
     assert!(!service.contains("fn feed_latency_is_fresh"));
     assert!(!service.contains("fn missing_liquidity_feeds"));
 
-    let readiness = fs::read_to_string(root.join("src/app/liquidity_readiness.rs"))
-        .expect("app liquidity readiness adapter");
+    let readiness =
+        fs::read_to_string(root.join("crates/trading-runtime/src/app/liquidity_readiness.rs"))
+            .expect("app liquidity readiness adapter");
     assert!(readiness.contains("trading_core::liquidity_engine"));
     assert!(!readiness.contains("fn feed_latency_is_fresh"));
 }
@@ -2514,9 +2580,9 @@ fn open_interest_refresh_state_is_owned_by_runtime_with_dynamic_policy_adapter()
     assert!(!runtime.contains("Config"));
     assert!(!runtime.contains("trading_system"));
 
-    let adapter = fs::read_to_string(root.join("src/open_interest.rs"))
-        .expect("root open-interest policy adapter");
-    assert!(adapter.contains("pub use trading_runtime::open_interest::*;"));
+    let adapter =
+        fs::read_to_string(root.join("crates/trading-runtime/src/open_interest_policy.rs"))
+            .expect("runtime open-interest policy adapter");
     assert!(adapter.contains("pub fn oi_refresh_timeout"));
     assert!(adapter.contains("config.oi.refresh_timeout_ms"));
     assert!(adapter.contains("refresh_retry_delays_ms"));
@@ -2755,7 +2821,10 @@ fn depth_compact_archive_is_physically_owned_by_infra() {
 fn runtime_app_does_not_depend_on_research_implementations() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut violations = Vec::new();
-    rust_sources(&root.join("src/app"), &mut violations);
+    rust_sources(
+        &root.join("crates/trading-runtime/src/app"),
+        &mut violations,
+    );
     let violations = violations
         .into_iter()
         .filter_map(|path| {
@@ -2795,7 +2864,9 @@ fn settlement_csv_reconciliation_is_owned_by_infra() {
     assert!(infra.contains("pub fn load_csv_max_usize_pair"));
     assert!(!infra.contains("trading_system"));
     assert!(
-        !root.join("src/app/settlement_reconciliation.rs").exists(),
+        !root
+            .join("crates/trading-runtime/src/app/settlement_reconciliation.rs")
+            .exists(),
         "App must not retain a duplicate settlement CSV owner"
     );
 }
@@ -2839,12 +2910,12 @@ fn settlement_domain_and_kernel_have_physical_crate_owners() {
 fn kernel_csv_adapters_share_failure_safe_delivery_lifecycle() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
-        "src/app/alpha_context_settlement.rs",
-        "src/app/cross_market_probability_settlement.rs",
-        "src/app/microstructure_settlement.rs",
-        "src/app/paper_settlement.rs",
-        "src/app/poly_two_leg_settlement.rs",
-        "src/app/ten_minute_pricing_settlement.rs",
+        "crates/trading-runtime/src/app/alpha_context_settlement.rs",
+        "crates/trading-runtime/src/app/cross_market_probability_settlement.rs",
+        "crates/trading-runtime/src/app/microstructure_settlement.rs",
+        "crates/trading-runtime/src/app/paper_settlement.rs",
+        "crates/trading-runtime/src/app/poly_two_leg_settlement.rs",
+        "crates/trading-runtime/src/app/ten_minute_pricing_settlement.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("Kernel CSV adapter");
         assert!(
@@ -2868,12 +2939,12 @@ fn settlement_adapters_share_one_object_safe_metadata_contract() {
     assert!(owner.contains("fn contract(&self) -> SettlementAdapterContract"));
 
     for relative in [
-        "src/app/alpha_context_settlement.rs",
-        "src/app/cross_market_probability_settlement.rs",
-        "src/app/microstructure_settlement.rs",
-        "src/app/paper_settlement.rs",
-        "src/app/poly_two_leg_settlement.rs",
-        "src/app/ten_minute_pricing_settlement.rs",
+        "crates/trading-runtime/src/app/alpha_context_settlement.rs",
+        "crates/trading-runtime/src/app/cross_market_probability_settlement.rs",
+        "crates/trading-runtime/src/app/microstructure_settlement.rs",
+        "crates/trading-runtime/src/app/paper_settlement.rs",
+        "crates/trading-runtime/src/app/poly_two_leg_settlement.rs",
+        "crates/trading-runtime/src/app/ten_minute_pricing_settlement.rs",
         "crates/trading-runtime/src/crowd_entry/settlement/monte_carlo_runtime.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("Settlement adapter");
@@ -2891,12 +2962,12 @@ fn settlement_adapters_use_contextual_stored_json_decoders() {
         .expect("Settlement adapter owner");
     assert!(owner.contains("pub fn resolve_typed_payload"));
     for relative in [
-        "src/app/alpha_context_settlement.rs",
-        "src/app/cross_market_probability_settlement.rs",
-        "src/app/microstructure_settlement.rs",
-        "src/app/paper_settlement.rs",
-        "src/app/poly_two_leg_settlement.rs",
-        "src/app/ten_minute_pricing_settlement.rs",
+        "crates/trading-runtime/src/app/alpha_context_settlement.rs",
+        "crates/trading-runtime/src/app/cross_market_probability_settlement.rs",
+        "crates/trading-runtime/src/app/microstructure_settlement.rs",
+        "crates/trading-runtime/src/app/paper_settlement.rs",
+        "crates/trading-runtime/src/app/poly_two_leg_settlement.rs",
+        "crates/trading-runtime/src/app/ten_minute_pricing_settlement.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("Settlement adapter");
         assert!(source.contains("resolve_typed_payload("));
@@ -2923,10 +2994,10 @@ fn managed_csv_owns_row_width_validation_for_all_settlement_lanes() {
     assert!(owner.contains("validate_csv_row_width(header, fields)?"));
 
     for relative in [
-        "src/app/alpha_context_settlement.rs",
-        "src/app/cross_market_probability_settlement.rs",
-        "src/app/microstructure_settlement.rs",
-        "src/app/poly_two_leg_settlement.rs",
+        "crates/trading-runtime/src/app/alpha_context_settlement.rs",
+        "crates/trading-runtime/src/app/cross_market_probability_settlement.rs",
+        "crates/trading-runtime/src/app/microstructure_settlement.rs",
+        "crates/trading-runtime/src/app/poly_two_leg_settlement.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("Settlement CSV lane");
         assert!(

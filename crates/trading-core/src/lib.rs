@@ -29,6 +29,7 @@ pub mod realized_volatility;
 pub mod retail_crowding;
 pub mod rolling_buffer;
 pub mod settlement;
+pub mod shadow_queue;
 pub mod stable_hash;
 pub mod ten_minute_candidate_config;
 pub mod ten_minute_context;

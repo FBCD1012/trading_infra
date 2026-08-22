@@ -310,7 +310,7 @@ fn runtime_write_failure_is_isolated_from_the_existing_pricing_collector() {
         "the fixture must exercise a real runtime persistence failure"
     );
 
-    let scan_source = include_str!("../src/app/scan.rs");
+    let scan_source = include_str!("../crates/trading-runtime/src/app/scan.rs");
     let function = scan_source
         .split("fn observe_ten_minute_pricing_context")
         .nth(1)

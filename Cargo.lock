@@ -1811,6 +1811,7 @@ dependencies = [
  "sha2",
  "tokio",
  "tokio-stream",
+ "tokio-tungstenite",
  "tracing",
  "trading-core",
  "trading-infra",

@@ -2194,7 +2194,8 @@ fn ten_minute_display_does_not_recompute_model_or_trade_decisions() {
 
 #[test]
 fn default_runtime_startup_hides_internal_sample_reference() {
-    let app = fs::read_to_string("src/app.rs").expect("src/app.rs should exist");
+    let app = fs::read_to_string("crates/trading-runtime/src/app/mod.rs")
+        .expect("runtime App owner should exist");
 
     assert!(app.contains("[STRATEGY] LIVE {} · PAPER {} · RESEARCH {}"));
     assert!(!app.contains("策略模式：实时 Alpha"));

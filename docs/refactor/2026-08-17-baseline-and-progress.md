@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 114,875 production lines versus 120,894 at the recovery
-  tag, a reduction of 6,019 lines. It reports 146,906 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 4,889 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 114,926 production lines versus 120,894 at the recovery
+  tag, a reduction of 5,968 lines. It reports 146,957 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,838 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -405,6 +405,18 @@ secondary progress signal.
     this batch is recorded as ownership reduction rather than falsely claimed as net source
     reduction. Architecture gates, 251 runtime unit tests, every Crowd Entry integration suite, and
     the full workspace all-target regression pass.
+74. Physically moved App plus its causally complete realtime decision family into
+    `trading-runtime`: Alpha evaluation and registry, feature construction, market-structure and
+    state classification, runtime aggregate types, alerts, strategy-to-liquidity linking, replay,
+    and risk-report formatting. Root compatibility is now limited to one-line exports for those
+    public paths. The pure shadow queue order state moved to `trading-core`; exchange, storage,
+    SLO, Settlement, and Liquidity wire contracts continue to resolve from their existing core or
+    infra owners. Root-owned production source fell from 36,374 to 9,824 lines, while runtime owns
+    48,340 lines and still depends only on core and infra, never research. This ownership boundary
+    adds 51 production lines for explicit compatibility and policy adapters, so it is not claimed
+    as net source reduction. All 619 runtime tests, 121 architecture gates, fixed-seed Monte Carlo
+    suites, startup-script tests, and the complete workspace all-target regression pass; no model,
+    configuration, CLI, CSV/JSON, SQLite, or artifact protocol changed.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
