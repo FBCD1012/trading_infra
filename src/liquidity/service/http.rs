@@ -1,134 +1,4 @@
-use std::{convert::Infallible, future::Future, net::SocketAddr, sync::Arc};
-
-use anyhow::Context;
-use axum::{
-    Json, Router,
-    body::{Body, Bytes},
-    extract::State,
-    http::StatusCode,
-    response::IntoResponse,
-    routing::get,
-};
-use futures_util::StreamExt;
-use tokio_stream::wrappers::BroadcastStream;
-
-use super::{
-    LiquidityApiEventV1, LiquidityApiSnapshotV1, LiquidityEngineHandle, LiquidityServiceHealthV1,
-};
-
-#[derive(Clone)]
-struct HttpState {
-    handle: Arc<LiquidityEngineHandle>,
-    shutdown_rx: tokio::sync::watch::Receiver<bool>,
-}
-
-pub async fn serve(handle: LiquidityEngineHandle, bind: SocketAddr) -> anyhow::Result<()> {
-    let listener = tokio::net::TcpListener::bind(bind)
-        .await
-        .with_context(|| format!("failed to bind liquidity service on {bind}"))?;
-    let result = serve_on_listener_until(handle, listener, async {
-        match crate::shutdown::wait_for_shutdown().await {
-            Ok(reason) => {
-                tracing::info!(?reason, "liquidity shutdown signal received");
-                println!("[停止] 正在排空盘口记录器并关闭行情任务...");
-            }
-            Err(error) => tracing::warn!("failed to listen for liquidity shutdown: {error}"),
-        }
-    })
-    .await;
-    if result.is_ok() {
-        println!("[完成] 盘口服务已安全退出");
-    }
-    result
-}
-
-async fn serve_on_listener_until<F>(
-    handle: LiquidityEngineHandle,
-    listener: tokio::net::TcpListener,
-    shutdown: F,
-) -> anyhow::Result<()>
-where
-    F: Future<Output = ()> + Send + 'static,
-{
-    let shutdown_handle = handle.clone();
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let coordinated_shutdown = async move {
-        shutdown.await;
-        let _ = shutdown_tx.send(true);
-    };
-    let server_result = axum::serve(listener, app_with_shutdown(handle, shutdown_rx))
-        .with_graceful_shutdown(coordinated_shutdown)
-        .await
-        .context("liquidity http service stopped unexpectedly");
-    let drain_result = shutdown_handle.shutdown().await;
-    server_result?;
-    drain_result
-}
-
-#[cfg(test)]
-pub(crate) fn app(handle: LiquidityEngineHandle) -> Router {
-    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    app_with_shutdown(handle, shutdown_rx)
-}
-
-fn app_with_shutdown(
-    handle: LiquidityEngineHandle,
-    shutdown_rx: tokio::sync::watch::Receiver<bool>,
-) -> Router {
-    let state = HttpState {
-        handle: Arc::new(handle),
-        shutdown_rx,
-    };
-    Router::new()
-        .route("/v1/liquidity/snapshot", get(snapshot))
-        .route("/v1/liquidity/events", get(events))
-        .route("/v1/liquidity/health", get(health))
-        .with_state(state)
-}
-
-async fn snapshot(State(state): State<HttpState>) -> Json<LiquidityApiSnapshotV1> {
-    Json(state.handle.latest_snapshot())
-}
-
-async fn health(State(state): State<HttpState>) -> Json<LiquidityServiceHealthV1> {
-    Json(state.handle.health())
-}
-
-async fn events(State(state): State<HttpState>) -> impl IntoResponse {
-    let rx = state.handle.subscribe_events();
-    let shutdown_rx = state.shutdown_rx.clone();
-    let stream = BroadcastStream::new(rx).filter_map(|result| async move {
-        match result {
-            Ok(event) => Some(Ok::<Bytes, Infallible>(serialize_event_line(&event))),
-            Err(_) => None,
-        }
-    });
-    let stream = stream.take_until(wait_for_http_shutdown(shutdown_rx));
-
-    (
-        StatusCode::OK,
-        [("content-type", "application/x-ndjson")],
-        Body::from_stream(stream),
-    )
-}
-
-async fn wait_for_http_shutdown(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) {
-    if *shutdown_rx.borrow() {
-        return;
-    }
-    while shutdown_rx.changed().await.is_ok() {
-        if *shutdown_rx.borrow() {
-            return;
-        }
-    }
-    std::future::pending::<()>().await;
-}
-
-fn serialize_event_line(event: &LiquidityApiEventV1) -> Bytes {
-    let mut line = serde_json::to_vec(event).unwrap_or_else(|_| b"{}".to_vec());
-    line.push(b'\n');
-    Bytes::from(line)
-}
+pub use trading_runtime::liquidity_http::{app, serve, serve_on_listener_until};
 
 #[cfg(test)]
 mod tests {
@@ -144,7 +14,7 @@ mod tests {
         engine::LiquidityEngineSnapshot,
         service::{
             HighSignalDisplayMode, LiquidityApiSnapshotV1, LiquidityEngineHandle,
-            LiquidityLatencySnapshot, MarketClockSnapshot,
+            LiquidityLatencySnapshot, LiquidityServiceHealthV1, MarketClockSnapshot,
         },
     };
     use tokio::sync::{broadcast, watch};
@@ -267,7 +137,7 @@ mod tests {
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("body");
-        let health: super::LiquidityServiceHealthV1 = serde_json::from_slice(&body).expect("json");
+        let health: LiquidityServiceHealthV1 = serde_json::from_slice(&body).expect("json");
         assert_eq!(health.symbol, "BTCUSDT");
         assert!(!health.latest_execution_grade);
         assert!(!health.high_confidence_ready);

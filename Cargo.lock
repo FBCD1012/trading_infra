@@ -1796,7 +1796,11 @@ name = "trading-runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
+ "futures-util",
+ "serde_json",
  "tokio",
+ "tokio-stream",
  "tracing",
  "trading-core",
  "trading-infra",

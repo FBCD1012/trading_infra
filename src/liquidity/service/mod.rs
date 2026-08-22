@@ -3,6 +3,7 @@ pub mod contracts;
 pub mod http;
 
 use chrono::Utc;
+use std::{future::Future, pin::Pin};
 use tokio::sync::{broadcast, watch};
 
 use crate::config::Config;
@@ -89,6 +90,24 @@ impl LiquidityEngineHandle {
             started_at,
             config: Config::default(),
         }
+    }
+}
+
+impl trading_runtime::liquidity_http::LiquidityServiceHandle for LiquidityEngineHandle {
+    fn latest_snapshot(&self) -> LiquidityApiSnapshotV1 {
+        LiquidityEngineHandle::latest_snapshot(self)
+    }
+
+    fn health(&self) -> LiquidityServiceHealthV1 {
+        LiquidityEngineHandle::health(self)
+    }
+
+    fn subscribe_events(&self) -> broadcast::Receiver<LiquidityApiEventV1> {
+        LiquidityEngineHandle::subscribe_events(self)
+    }
+
+    fn shutdown(&self) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>> {
+        Box::pin(LiquidityEngineHandle::shutdown(self))
     }
 }
 

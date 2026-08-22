@@ -5,7 +5,11 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0"
-tokio = { version = "1.39", features = ["macros", "signal", "sync", "time"] }
+axum = { version = "0.7", features = ["http1", "json"] }
+futures-util = "0.3"
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+tokio = { version = "1.39", features = ["macros", "net", "signal", "sync", "time"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
 tracing = "0.1"
 trading-core = { path = "../trading-core" }
 trading-infra = { path = "../trading-infra" }

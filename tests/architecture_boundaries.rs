@@ -2084,3 +2084,22 @@ fn liquidity_health_policy_and_calculation_are_owned_by_core() {
     assert!(readiness.contains("trading_core::liquidity_engine"));
     assert!(!readiness.contains("fn feed_latency_is_fresh"));
 }
+
+#[test]
+fn liquidity_http_lifecycle_is_owned_by_runtime_without_root_dependency() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-runtime/src/liquidity_http.rs");
+    assert!(owner.is_file(), "runtime must own liquidity HTTP lifecycle");
+
+    let runtime = fs::read_to_string(owner).expect("runtime liquidity HTTP owner");
+    assert!(runtime.contains("pub trait LiquidityServiceHandle"));
+    assert!(runtime.contains("pub async fn serve"));
+    assert!(!runtime.contains("trading_system"));
+    assert!(!runtime.contains("crate::config::Config"));
+
+    let compatibility = fs::read_to_string(root.join("src/liquidity/service/http.rs"))
+        .expect("root liquidity HTTP compatibility surface");
+    assert!(compatibility.contains("pub use trading_runtime::liquidity_http"));
+    assert!(!compatibility.contains("axum::serve"));
+    assert!(!compatibility.contains("crate::shutdown"));
+}
