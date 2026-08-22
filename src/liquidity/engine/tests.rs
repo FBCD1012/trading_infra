@@ -316,13 +316,7 @@ fn non_execution_grade_latency_does_not_clear_pinned_high_display_snapshot() {
     slow_latency.is_execution_grade = false;
     slow_latency.max_total_latency_ms = Some(900);
 
-    update_pinned_signal(
-        &Config::default(),
-        &mut pinned,
-        &base_map(),
-        &slow_latency,
-        Utc::now(),
-    );
+    update_pinned_signal(&mut pinned, &base_map(), &slow_latency, Utc::now());
 
     assert!(
         pinned.is_some(),

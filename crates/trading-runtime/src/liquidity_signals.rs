@@ -1,17 +1,13 @@
 use chrono::{DateTime, Utc};
 
-use crate::{
-    config::Config,
-    liquidity::{
-        domain::types::{
-            DataConfidence, LiquidityMap, LiquiditySide, LiquiditySource, LiquidityWallSnapshot,
-            OrderBookStatus, WallQuality,
-        },
-        service::contracts::{HighSignalSnapshot, HighSignalType, LiquidityLatencySnapshot},
+use trading_core::{
+    liquidity_domain::{
+        DataConfidence, LiquidityMap, LiquiditySide, LiquiditySource, LiquidityWallSnapshot,
+        OrderBookStatus, WallQuality,
     },
+    liquidity_engine::PinnedHighSignal,
+    liquidity_service::{HighSignalSnapshot, HighSignalType, LiquidityLatencySnapshot},
 };
-
-use super::PinnedHighSignal;
 
 #[derive(Debug, Clone)]
 pub struct HighSignal {
@@ -21,7 +17,6 @@ pub struct HighSignal {
 }
 
 pub fn update_pinned_signal(
-    config: &Config,
     pinned_signal: &mut Option<PinnedHighSignal>,
     map: &LiquidityMap,
     latency: &LiquidityLatencySnapshot,
@@ -31,7 +26,7 @@ pub fn update_pinned_signal(
         return;
     }
 
-    if let Some(signal) = detect_high_signal(config, map, latency, captured_at) {
+    if let Some(signal) = detect_high_signal(map, latency, captured_at) {
         match pinned_signal {
             Some(current) if current.message == signal.message => {}
             Some(current) if current.signal_type == signal.signal_type => {
@@ -57,7 +52,6 @@ pub fn update_pinned_signal(
 }
 
 pub fn detect_high_signal(
-    _config: &Config,
     map: &LiquidityMap,
     latency: &LiquidityLatencySnapshot,
     captured_at: DateTime<Utc>,
@@ -233,7 +227,7 @@ pub fn distance_bps(target: f64, current: f64) -> f64 {
 
 fn format_signal_band(
     side: LiquiditySide,
-    band: &crate::liquidity::domain::types::NeighborhoodBandProfile,
+    band: &trading_core::liquidity_domain::NeighborhoodBandProfile,
 ) -> String {
     match side {
         LiquiditySide::Above => format!(

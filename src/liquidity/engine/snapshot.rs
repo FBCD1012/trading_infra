@@ -68,7 +68,7 @@ pub fn build_engine_snapshot(
         now,
         emitted_at,
     );
-    update_pinned_signal(config, &mut state.pinned_signal, &map, &latency, now);
+    update_pinned_signal(&mut state.pinned_signal, &map, &latency, now);
     maybe_save_wall_state(config, state);
     let signal_age_ms = state.pinned_signal.as_ref().and_then(|signal| {
         signal

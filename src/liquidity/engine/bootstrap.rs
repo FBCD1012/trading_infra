@@ -86,7 +86,7 @@ pub async fn snapshot_once_detailed(
         emitted_at,
     );
     let market_clock = build_market_clock(&latency, now, emitted_at);
-    let high_signal = super::detect_high_signal(&config, &map, &latency, now);
+    let high_signal = super::detect_high_signal(&map, &latency, now);
     let pinned_high_signal = high_signal.as_ref().map(|signal| super::PinnedHighSignal {
         signal_type: signal.signal_type,
         message: signal.message.clone(),
@@ -158,7 +158,6 @@ pub fn build_initial_snapshot(
         initial_now,
     );
     update_pinned_signal(
-        config,
         &mut state.pinned_signal,
         &initial_map,
         &initial_latency,

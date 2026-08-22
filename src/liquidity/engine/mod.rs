@@ -1,7 +1,6 @@
 mod bootstrap;
 mod events;
 mod ingest;
-mod signals;
 mod snapshot;
 mod state;
 
@@ -26,7 +25,6 @@ use self::{
         merge_closed_candle_seed, run_agg_trade_stream, run_book_ticker_stream, run_depth_stream,
         run_futures_stream, run_liquidation_order_stream,
     },
-    signals::{detect_high_signal, update_pinned_signal},
     snapshot::build_engine_snapshot,
 };
 use crate::{
@@ -58,6 +56,7 @@ use crate::{
     },
 };
 use state::LiquidityEngineState;
+use trading_runtime::liquidity_signals::{detect_high_signal, update_pinned_signal};
 
 const FUTURES_MARKET_WS_BASE: &str = "wss://fstream.binance.com/market";
 const FUTURES_PUBLIC_WS_BASE: &str = "wss://fstream.binance.com/public";

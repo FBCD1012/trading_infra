@@ -2146,6 +2146,25 @@ fn liquidity_monitor_is_owned_by_runtime_with_dynamic_policy_adapter() {
 }
 
 #[test]
+fn liquidity_high_signal_detection_is_owned_by_runtime_without_config_coupling() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-runtime/src/liquidity_signals.rs");
+    assert!(owner.is_file(), "runtime must own high-signal detection");
+
+    let runtime = fs::read_to_string(owner).expect("runtime high-signal owner");
+    assert!(runtime.contains("pub fn detect_high_signal"));
+    assert!(runtime.contains("pub fn update_pinned_signal"));
+    assert!(!runtime.contains("Config"));
+    assert!(!runtime.contains("trading_system"));
+    assert!(!root.join("src/liquidity/engine/signals.rs").exists());
+
+    let engine = fs::read_to_string(root.join("src/liquidity/engine/mod.rs"))
+        .expect("root liquidity engine");
+    assert!(engine.contains("trading_runtime::liquidity_signals"));
+    assert!(!engine.contains("mod signals;"));
+}
+
+#[test]
 fn depth_compact_archive_is_physically_owned_by_infra() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-infra/src/depth_compact_archive.rs");
