@@ -8,9 +8,9 @@ use std::{
 use trading_core::governance::GovernanceThresholds;
 use trading_infra::path_identity::paths_refer_same_location as research_paths_refer_same_location;
 use trading_research::{
-    daily_report, ops_report, risk_report, ten_minute_m0_dataset, ten_minute_m0_lead5m,
-    ten_minute_m0_lead5m_oos, ten_minute_m0_probability, ten_minute_m0_validation, ten_minute_m2,
-    ten_minute_m4, ten_minute_path_risk,
+    daily_report, ops_report, optimization, risk_report, ruleset, ten_minute_m0_dataset,
+    ten_minute_m0_lead5m, ten_minute_m0_lead5m_oos, ten_minute_m0_probability,
+    ten_minute_m0_validation, ten_minute_m2, ten_minute_m4, ten_minute_path_risk,
 };
 use trading_system::{
     alpha::M0ModelKind,
@@ -22,7 +22,7 @@ use trading_system::{
     },
     event_contract::SETTLEMENT_HORIZON_MINUTES,
     features::{poly_two_leg_time::SamplePhase, ten_minute_m0_probability::M0InternalFeature},
-    optimization, replay,
+    replay,
     research::{
         alpha_context, cross_market_fusion_state, cross_market_fusion_training,
         cross_market_probability,
@@ -44,7 +44,7 @@ use trading_system::{
         },
         ten_minute_pricing,
     },
-    ruleset, slo,
+    slo,
 };
 
 use super::cli::*;

@@ -1,7 +1,10 @@
-use trading_system::{
-    backtest::{BacktestEntryMode, BacktestOutcome, BacktestReport, BacktestSignalResult},
-    optimization::{OptimizationConfig, OptimizationRecommendation, optimize_report},
-    types::{KlineStructureBias, KlineStructureSetup, MarketDirection, MarketGrade, WavePattern},
+use trading_core::{
+    MarketDirection,
+    backtest_protocol::{BacktestEntryMode, BacktestOutcome, BacktestReport, BacktestSignalResult},
+    market_facts::{KlineStructureBias, KlineStructureSetup, MarketGrade, WavePattern},
+};
+use trading_research::optimization::{
+    OptimizationConfig, OptimizationRecommendation, optimize_report,
 };
 
 fn signal(

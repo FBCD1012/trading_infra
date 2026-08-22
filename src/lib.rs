@@ -14,11 +14,9 @@ pub mod liquidity;
 pub mod market_structure;
 pub mod observation;
 pub mod open_interest;
-pub mod optimization;
 pub mod replay;
 #[cfg(feature = "research-cli")]
 pub mod research;
-pub mod ruleset;
 pub mod settlement;
 pub mod shutdown;
 pub mod slo;

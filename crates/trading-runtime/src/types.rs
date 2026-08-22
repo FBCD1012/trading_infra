@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 
 pub use trading_core::MarketDirection;
 pub use trading_core::market_data::{Candle, FundingPoint, OiPoint};
+pub use trading_core::market_facts::{
+    KlineStructureBias, KlineStructureSetup, MarketGrade, WavePattern,
+};
 pub use trading_core::ten_minute_context::TenMinuteBaseFeaturesV1;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -11,39 +14,6 @@ pub enum DataHealth {
     WarmingUp,
     Degraded,
     Stale,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-pub enum MarketGrade {
-    #[serde(rename = "A+")]
-    APlus,
-    A,
-    #[serde(rename = "A-")]
-    AMinus,
-    B,
-    C,
-    D,
-}
-
-impl MarketGrade {
-    pub fn label(self) -> &'static str {
-        match self {
-            MarketGrade::APlus => "A+",
-            MarketGrade::A => "A",
-            MarketGrade::AMinus => "A-",
-            MarketGrade::B => "B",
-            MarketGrade::C => "C",
-            MarketGrade::D => "D",
-        }
-    }
-
-    pub fn is_a_tier(self) -> bool {
-        self <= MarketGrade::AMinus
-    }
-
-    pub fn shows_key_levels(self) -> bool {
-        self <= MarketGrade::B
-    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -112,29 +82,6 @@ impl Default for MarketRegimeSnapshot {
             reasons: vec!["CUSUM无事件".to_string()],
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum KlineStructureBias {
-    Long,
-    Short,
-    Range,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum KlineStructureSetup {
-    None,
-    LongSweepReclaim,
-    ShortSweepRejection,
-    LongContinuation,
-    ShortContinuation,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum WavePattern {
-    None,
-    ThreePushPullbackLong,
-    ThreePushPullbackShort,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

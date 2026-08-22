@@ -1,8 +1,9 @@
-use trading_system::{
-    backtest::{BacktestEntryMode, BacktestOutcome, BacktestReport, BacktestSignalResult},
-    ruleset::{RulesetConfig, RulesetRecommendation, validate_rulesets},
-    types::{KlineStructureBias, KlineStructureSetup, MarketDirection, MarketGrade, WavePattern},
+use trading_core::{
+    MarketDirection,
+    backtest_protocol::{BacktestEntryMode, BacktestOutcome, BacktestReport, BacktestSignalResult},
+    market_facts::{KlineStructureBias, KlineStructureSetup, MarketGrade, WavePattern},
 };
+use trading_research::ruleset::{RulesetConfig, RulesetRecommendation, validate_rulesets};
 
 fn signal(
     grade: MarketGrade,

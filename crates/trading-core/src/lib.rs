@@ -1,4 +1,5 @@
 pub mod alpha_rule;
+pub mod backtest_protocol;
 pub mod bootstrap;
 pub mod candidate_protocol;
 pub mod cross_market_fusion;
@@ -18,6 +19,7 @@ pub mod liquidity_microstructure;
 pub mod liquidity_service;
 pub mod logistic_training;
 pub mod market_data;
+pub mod market_facts;
 pub mod microstructure_freeze_config;
 pub mod oos_kernel;
 pub mod open_interest;

@@ -11,6 +11,7 @@ use crate::{
     },
     types::{DataHealth, FeatureSnapshot, LiveWindowState, MarketDirection},
 };
+pub use trading_core::market_facts::{PriceZone, SetupType};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum MarketStructurePhase {
@@ -23,25 +24,10 @@ pub enum MarketStructurePhase {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum SetupType {
-    None,
-    BreakdownRetestShort,
-    BreakoutRetestLong,
-    UpperSweepFailureShort,
-    LowerSweepFailureLong,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum SafetyBufferGrade {
     A,
     B,
     C,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-pub struct PriceZone {
-    pub low: f64,
-    pub high: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

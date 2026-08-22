@@ -1276,6 +1276,32 @@ fn risk_reporting_is_research_owned_while_live_loss_classification_stays_runtime
 }
 
 #[test]
+fn backtest_result_protocol_is_core_owned_for_research_consumers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let protocol = fs::read_to_string(root.join("crates/trading-core/src/backtest_protocol.rs"))
+        .expect("core backtest protocol owner");
+    let backtest = fs::read_to_string(root.join("src/backtest.rs")).expect("backtest producer");
+    let research_lib = fs::read_to_string(root.join("crates/trading-research/src/lib.rs"))
+        .expect("research library");
+    let root_lib = fs::read_to_string(root.join("src/lib.rs")).expect("root library");
+
+    for symbol in [
+        "pub enum BacktestEntryMode",
+        "pub struct BacktestReport",
+        "pub struct BacktestSignalResult",
+        "pub struct BacktestOutcome",
+    ] {
+        assert!(protocol.contains(symbol), "{symbol}");
+        assert!(!backtest.contains(symbol), "{symbol}");
+    }
+    assert!(backtest.contains("pub use trading_core::backtest_protocol::"));
+    assert!(research_lib.contains("pub mod optimization;"));
+    assert!(research_lib.contains("pub mod ruleset;"));
+    assert!(!root_lib.contains("pub mod optimization;"));
+    assert!(!root_lib.contains("pub mod ruleset;"));
+}
+
+#[test]
 fn m0_runtime_monitor_is_owned_by_runtime_without_research_dependency() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let runtime_dispatch = fs::read_to_string(root.join("src/main/dispatch/runtime.rs"))

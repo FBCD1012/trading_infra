@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 115,034 production lines versus 120,894 at the recovery
-  tag, a reduction of 5,860 lines. It reports 147,065 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 4,730 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 115,053 production lines versus 120,894 at the recovery
+  tag, a reduction of 5,841 lines. It reports 147,084 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,711 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -452,6 +452,16 @@ secondary progress signal.
     artifact behavior. This removes two net production lines but, more importantly, removes about
     374 report-oriented lines from the realtime dependency surface. The 20 risk/governance tests,
     125 architecture gates, and complete workspace all-target regression pass.
+79. Added a Core-owned backtest result protocol and moved the model-neutral grade, kline setup,
+    wave pattern, structure setup, and price-zone facts it serializes into Core. The live Backtest
+    producer re-exports the exact same Rust types and continues to invoke the realtime feature,
+    state, and Alpha engines, preventing research/live formula drift. Optimization and Ruleset,
+    together about 875 lines, were physically moved into `trading-research` and now consume only
+    the Core protocol; the root library no longer compiles or exports them. Explicit protocol and
+    compatibility imports add 19 net production lines, so this is recorded as a dependency and
+    ownership reduction rather than net source reduction. Nine backtest tests, four optimization
+    tests, the Ruleset suite, 126 architecture gates, CLI forwarding tests, and the complete
+    workspace all-target regression pass without output, payout, threshold, or rule changes.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

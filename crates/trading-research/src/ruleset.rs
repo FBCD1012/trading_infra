@@ -2,13 +2,14 @@ use std::fmt::Write;
 
 use serde::Serialize;
 
-use crate::{
-    alpha::AlphaRuleId,
-    backtest::{BacktestOutcome, BacktestReport, BacktestSignalResult},
+use trading_core::{
+    MarketDirection,
+    alpha_rule::AlphaRuleId,
+    backtest_protocol::{BacktestOutcome, BacktestReport, BacktestSignalResult},
     event_contract::{
         EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_MINUTES, STANDARD_WIN_R,
     },
-    types::{KlineStructureSetup, MarketDirection, MarketGrade, WavePattern},
+    market_facts::{KlineStructureSetup, MarketGrade, WavePattern},
 };
 
 #[derive(Debug, Clone)]

@@ -3,12 +3,12 @@ use std::fmt::Write;
 
 use serde::Serialize;
 
-use crate::{
-    backtest::{BacktestOutcome, BacktestReport, BacktestSignalResult},
+use trading_core::{
+    backtest_protocol::{BacktestOutcome, BacktestReport, BacktestSignalResult},
     event_contract::{
         EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_MINUTES, STANDARD_WIN_R,
     },
-    types::MarketGrade,
+    market_facts::MarketGrade,
 };
 
 #[derive(Debug, Clone, Copy)]
