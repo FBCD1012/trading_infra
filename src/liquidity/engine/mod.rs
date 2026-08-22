@@ -48,7 +48,7 @@ use crate::{
         monitor::{AggTradeSample, MinuteVolumeBuckets},
         orderbook::OrderBook,
         service::contracts::{LiquidityApiEventV1, LiquidityApiSnapshotV1, LiquidityFeedKind},
-        tape_recorder::{DepthTapeRecorder, DepthTapeRecorderConfig},
+        tape_recorder::{DepthTapeRecorder, config_from_config},
         wall_state::WallStateStore,
     },
     open_interest::{
@@ -366,8 +366,7 @@ pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<Liquidity
     let driver_config = config.clone();
     let event_tx_driver = event_tx.clone();
     let storage_maintenance_driver = storage_maintenance.clone();
-    let depth_tape_recorder =
-        DepthTapeRecorder::start(DepthTapeRecorderConfig::from_config(&config));
+    let depth_tape_recorder = DepthTapeRecorder::start(config_from_config(&config));
     let driver_task = tokio::spawn(async move {
         let mut refresh_tick = time::interval(Duration::from_millis(refresh_ms));
         refresh_tick.set_missed_tick_behavior(time::MissedTickBehavior::Delay);

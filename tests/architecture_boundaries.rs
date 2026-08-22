@@ -2185,6 +2185,45 @@ fn liquidity_wall_state_is_owned_by_runtime_with_dynamic_policy_adapter() {
 }
 
 #[test]
+fn feed_slo_contract_and_jsonl_persistence_are_owned_by_infra() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-infra/src/feed_slo.rs");
+    assert!(
+        owner.is_file(),
+        "infra must own the shared feed SLO contract"
+    );
+
+    let infra = fs::read_to_string(owner).expect("infra feed SLO owner");
+    assert!(infra.contains("pub struct FeedObservation"));
+    assert!(infra.contains("pub struct FeedSloSummary"));
+    assert!(infra.contains("pub fn append_feed_observation_jsonl"));
+    assert!(infra.contains("crate::storage::jsonl::append"));
+    assert!(!infra.contains("trading_system"));
+
+    let facade = fs::read_to_string(root.join("src/slo.rs")).expect("root SLO facade");
+    assert_eq!(facade.trim(), "pub use trading_infra::feed_slo::*;");
+}
+
+#[test]
+fn depth_tape_recorder_is_owned_by_infra_with_dynamic_config_adapter() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-infra/src/depth_tape_recorder.rs");
+    assert!(owner.is_file(), "infra must own the depth tape recorder");
+
+    let infra = fs::read_to_string(owner).expect("infra depth tape recorder owner");
+    assert!(infra.contains("pub struct DepthTapeRecorderConfig"));
+    assert!(infra.contains("pub struct DepthTapeRecorder"));
+    assert!(!infra.contains("crate::config::Config"));
+    assert!(!infra.contains("trading_system"));
+
+    let adapter = fs::read_to_string(root.join("src/liquidity/tape_recorder.rs"))
+        .expect("root depth tape recorder adapter");
+    assert!(adapter.contains("pub use trading_infra::depth_tape_recorder::*;"));
+    assert!(adapter.contains("pub fn config_from_config"));
+    assert!(!adapter.contains("struct DepthTapeRecorderAtomicStats"));
+}
+
+#[test]
 fn depth_compact_archive_is_physically_owned_by_infra() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-infra/src/depth_compact_archive.rs");
