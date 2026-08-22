@@ -512,82 +512,21 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             max_capture_delay_ms,
             max_quote_age_ms,
         } => {
-            let result = ten_minute_m0_lead5m::build_lead5m_dataset(
-                &core_dataset_dir,
-                &poly_markouts,
-                &output_dir,
-                &ten_minute_m0_lead5m::Lead5mDatasetBuildConfigV1 {
+            command_dispatch::m0_lead5m::build_dataset(
+                command_dispatch::m0_lead5m::Lead5mDatasetRequest {
+                    core_dataset_dir,
+                    poly_markouts,
+                    output_dir,
                     dataset_id,
                     max_capture_delay_ms,
                     max_quote_age_ms,
                 },
             )?;
-            println!(
-                "[Lead5m数据集] 核心={} · 纳入={} · 拒绝={} · parser拒绝={} · 输出 {}",
-                result.audit.core_rows,
-                result.audit.admitted_rows,
-                result.audit.rejected_events,
-                result.audit.source_parser_rejected_rows,
-                result.output_dir.display(),
-            );
-            for (reason, count) in &result.audit.rejection_counts {
-                println!("  - {reason:?}: {count}");
-            }
-            println!("[状态] 研究数据集 · Lead5m 与十分钟 Poly 分离 · 未接入 Paper/Live");
         }
 
-        Command::TenMinuteM0Lead5mOos { command } => match command {
-            TenMinuteM0Lead5mOosCommand::Init {
-                reference_dataset_dir,
-                poly_markouts,
-                output_dir,
-                freeze_at_ms,
-                max_spread,
-            } => {
-                ten_minute_m0_lead5m_oos::initialize_lead5m_future_oos(
-                    &reference_dataset_dir,
-                    &poly_markouts,
-                    &output_dir,
-                    freeze_at_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
-                    max_spread,
-                    &ten_minute_m0_lead5m_oos::Lead5mFutureRequirementsV1::default(),
-                )?;
-                println!(
-                    "{}",
-                    trading_research::ten_minute_m0_lead5m_oos_cli::format_lead5m_future_files(
-                        &output_dir
-                    )?
-                );
-            }
-            TenMinuteM0Lead5mOosCommand::Update {
-                poly_markouts,
-                output_dir,
-            } => {
-                let result = ten_minute_m0_lead5m_oos::update_lead5m_future_oos(
-                    &poly_markouts,
-                    &output_dir,
-                )?;
-                println!(
-                    "{}",
-                    trading_research::ten_minute_m0_lead5m_oos_cli::format_lead5m_future_report(
-                        &result.state,
-                        &result.report,
-                    )
-                );
-            }
-            TenMinuteM0Lead5mOosCommand::Status {
-                output_dir,
-                watch,
-                interval_ms,
-            } => {
-                trading_research::ten_minute_m0_lead5m_oos_cli::run_lead5m_future_status(
-                    &output_dir,
-                    watch,
-                    interval_ms,
-                )
-                .await?;
-            }
-        },
+        Command::TenMinuteM0Lead5mOos { command } => {
+            command_dispatch::m0_lead5m::dispatch_oos(command).await?
+        }
 
         _ => unreachable!("non-M0 command routed to M0 dispatcher"),
     }

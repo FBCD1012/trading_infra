@@ -1093,6 +1093,14 @@ fn m0_research_commands_are_owned_by_one_command_family() {
     assert!(!dispatcher.contains("write_m0_dataset_artifacts"));
     assert!(!dispatcher.contains("initialize_lead5m_future_oos"));
     assert!(m0.contains("pub(super) async fn dispatch(command: Command)"));
+    let lead5m =
+        fs::read_to_string(root.join("crates/trading-research/src/command_dispatch/m0_lead5m.rs"))
+            .expect("Research-owned Lead5m command execution");
+    assert!(lead5m.contains("pub fn build_dataset("));
+    assert!(lead5m.contains("pub async fn dispatch_oos("));
+    assert!(!m0.contains("build_lead5m_dataset("));
+    assert!(!m0.contains("initialize_lead5m_future_oos("));
+    assert!(!m0.contains("update_lead5m_future_oos("));
 }
 
 #[test]

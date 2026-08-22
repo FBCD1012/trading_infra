@@ -534,6 +534,15 @@ secondary progress signal.
     so this is deliberately recorded as dependency separation rather than source reduction.
     Formatting, all-target checks, 131 architecture gates, and the complete workspace all-target
     regression pass with no configuration, report text, metric, or artifact protocol change.
+88. Moved the configuration-free Lead5m dataset builder and complete Future OOS command lifecycle
+    into `trading-research`. Dataset admission, rejection reporting, OOS initialization, update,
+    status/watch output, and default freeze-time behavior now execute from the Research owner;
+    Root retains M0 training and canonical dataset construction because those still translate
+    dynamic Runtime configuration. Architecture gates prevent these Lead5m paths from returning to
+    the Root adapter. The explicit request owner adds 29 net production lines while reducing Root
+    ownership by 61 lines, so this is an ownership/dependency reduction rather than net reduction.
+    Formatting, all-target checks, 131 architecture gates, and the complete workspace all-target
+    regression pass without CLI, model, dataset, OOS state, or terminal-output changes.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
