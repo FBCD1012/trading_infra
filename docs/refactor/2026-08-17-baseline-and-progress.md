@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 114,914 production lines versus 120,894 at the recovery
-  tag, a reduction of 5,980 lines. It reports 146,914 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 4,881 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 114,907 production lines versus 120,894 at the recovery
+  tag, a reduction of 5,987 lines. It reports 146,907 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,888 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -320,6 +320,13 @@ secondary progress signal.
     settlement, architecture, and full workspace regressions pass. This batch is deliberately a
     small net production reduction rather than a line-count claim; its value is removing six
     subtly different idempotency control flows before the larger adapter-template consolidation.
+64. Replaced the repeated lane/adapter-version/result-version methods in all nine production
+    Settlement adapters with one object-safe `SettlementAdapterContract`. Dispatcher lookup keeps
+    using the same public methods, now derived from the immutable contract; adapter-specific
+    resolution and delivery remain independent. Acceptance, dispatcher, and trace fixtures use the
+    same contract API, and an architecture gate prevents production adapters from restoring three
+    parallel metadata implementations. Focused Settlement/Crowd Entry and full workspace
+    all-feature regressions pass with unchanged registration namespaces and protocol versions.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

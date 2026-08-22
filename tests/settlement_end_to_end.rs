@@ -10,10 +10,10 @@ use trading_system::{
     config::SettlementLane,
     event_contract::SETTLEMENT_PRICE_PROTOCOL,
     settlement::{
-        AdapterRegistry, DeliveryReceipt, SettlementAdapter, SettlementCompatibilityContract,
-        SettlementDispatcher, SettlementId, SettlementKernel, SettlementTaskDraft, SettlementTrade,
-        SqliteSettlementStore, StoredSettlementResult, StoredSettlementTask, load_health,
-        load_trace, reconcile_shadow,
+        AdapterRegistry, DeliveryReceipt, SettlementAdapter, SettlementAdapterContract,
+        SettlementCompatibilityContract, SettlementDispatcher, SettlementId, SettlementKernel,
+        SettlementTaskDraft, SettlementTrade, SqliteSettlementStore, StoredSettlementResult,
+        StoredSettlementTask, load_health, load_trace, reconcile_shadow,
     },
 };
 
@@ -41,16 +41,8 @@ struct AcceptanceAdapter {
 }
 
 impl SettlementAdapter for AcceptanceAdapter {
-    fn lane(&self) -> SettlementLane {
-        self.lane
-    }
-
-    fn adapter_version(&self) -> &'static str {
-        ADAPTER_VERSION
-    }
-
-    fn result_version(&self) -> &'static str {
-        RESULT_VERSION
+    fn contract(&self) -> SettlementAdapterContract {
+        SettlementAdapterContract::new(self.lane, ADAPTER_VERSION, RESULT_VERSION)
     }
 
     fn resolve(

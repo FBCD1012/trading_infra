@@ -11,8 +11,9 @@ use crate::{
     config::SettlementLane,
     event_contract::SETTLEMENT_PRICE_PROTOCOL,
     settlement::{
-        DeliveryReceipt, SettlementAdapter, SettlementCompatibilityContract, SettlementEvidence,
-        SettlementId, SettlementTaskDraft, StoredSettlementResult, StoredSettlementTask,
+        DeliveryReceipt, SettlementAdapter, SettlementAdapterContract,
+        SettlementCompatibilityContract, SettlementEvidence, SettlementId, SettlementTaskDraft,
+        StoredSettlementResult, StoredSettlementTask,
     },
 };
 use trading_infra::settlement_csv::CsvDeliveryIndex;
@@ -142,16 +143,12 @@ impl MicrostructureSettlementAdapter {
 }
 
 impl SettlementAdapter for MicrostructureSettlementAdapter {
-    fn lane(&self) -> SettlementLane {
-        SettlementLane::Microstructure
-    }
-
-    fn adapter_version(&self) -> &'static str {
-        ADAPTER_VERSION
-    }
-
-    fn result_version(&self) -> &'static str {
-        RESULT_VERSION
+    fn contract(&self) -> SettlementAdapterContract {
+        SettlementAdapterContract::new(
+            SettlementLane::Microstructure,
+            ADAPTER_VERSION,
+            RESULT_VERSION,
+        )
     }
 
     fn resolve(

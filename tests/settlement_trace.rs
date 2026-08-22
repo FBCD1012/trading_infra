@@ -3,9 +3,10 @@ use std::path::PathBuf;
 use trading_system::{
     config::SettlementLane,
     settlement::{
-        AdapterRegistry, DeliveryReceipt, SettlementAdapter, SettlementDispatcher, SettlementId,
-        SettlementKernel, SettlementTaskDraft, SettlementTrade, SqliteSettlementStore,
-        StoredSettlementResult, StoredSettlementTask, format_trace, load_health, load_trace,
+        AdapterRegistry, DeliveryReceipt, SettlementAdapter, SettlementAdapterContract,
+        SettlementDispatcher, SettlementId, SettlementKernel, SettlementTaskDraft, SettlementTrade,
+        SqliteSettlementStore, StoredSettlementResult, StoredSettlementTask, format_trace,
+        load_health, load_trace,
     },
 };
 
@@ -20,16 +21,12 @@ fn database_path(label: &str) -> PathBuf {
 struct TraceAdapter;
 
 impl SettlementAdapter for TraceAdapter {
-    fn lane(&self) -> SettlementLane {
-        SettlementLane::AlphaPaper
-    }
-
-    fn adapter_version(&self) -> &'static str {
-        "alpha-paper.v1"
-    }
-
-    fn result_version(&self) -> &'static str {
-        "alpha-paper-result.v1"
+    fn contract(&self) -> SettlementAdapterContract {
+        SettlementAdapterContract::new(
+            SettlementLane::AlphaPaper,
+            "alpha-paper.v1",
+            "alpha-paper-result.v1",
+        )
     }
 
     fn resolve(

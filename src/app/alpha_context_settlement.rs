@@ -11,8 +11,9 @@ use crate::{
     config::SettlementLane,
     event_contract::SETTLEMENT_PRICE_PROTOCOL,
     settlement::{
-        DeliveryReceipt, SettlementAdapter, SettlementCompatibilityContract, SettlementEvidence,
-        SettlementId, SettlementTaskDraft, StoredSettlementResult, StoredSettlementTask,
+        DeliveryReceipt, SettlementAdapter, SettlementAdapterContract,
+        SettlementCompatibilityContract, SettlementEvidence, SettlementId, SettlementTaskDraft,
+        StoredSettlementResult, StoredSettlementTask,
     },
 };
 use trading_infra::settlement_csv::CsvDeliveryIndex;
@@ -112,16 +113,12 @@ impl AlphaContextSettlementAdapter {
 }
 
 impl SettlementAdapter for AlphaContextSettlementAdapter {
-    fn lane(&self) -> SettlementLane {
-        SettlementLane::AlphaContext
-    }
-
-    fn adapter_version(&self) -> &'static str {
-        ADAPTER_VERSION
-    }
-
-    fn result_version(&self) -> &'static str {
-        RESULT_VERSION
+    fn contract(&self) -> SettlementAdapterContract {
+        SettlementAdapterContract::new(
+            SettlementLane::AlphaContext,
+            ADAPTER_VERSION,
+            RESULT_VERSION,
+        )
     }
 
     fn resolve(

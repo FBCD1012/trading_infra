@@ -20,10 +20,41 @@ impl DeliveryReceipt {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettlementAdapterContract {
+    pub lane: SettlementLane,
+    pub adapter_version: &'static str,
+    pub result_version: &'static str,
+}
+
+impl SettlementAdapterContract {
+    pub const fn new(
+        lane: SettlementLane,
+        adapter_version: &'static str,
+        result_version: &'static str,
+    ) -> Self {
+        Self {
+            lane,
+            adapter_version,
+            result_version,
+        }
+    }
+}
+
 pub trait SettlementAdapter: Send {
-    fn lane(&self) -> SettlementLane;
-    fn adapter_version(&self) -> &'static str;
-    fn result_version(&self) -> &'static str;
+    fn contract(&self) -> SettlementAdapterContract;
+
+    fn lane(&self) -> SettlementLane {
+        self.contract().lane
+    }
+
+    fn adapter_version(&self) -> &'static str {
+        self.contract().adapter_version
+    }
+
+    fn result_version(&self) -> &'static str {
+        self.contract().result_version
+    }
 
     fn resolve(
         &self,

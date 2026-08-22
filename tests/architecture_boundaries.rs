@@ -2696,3 +2696,28 @@ fn kernel_csv_adapters_share_failure_safe_delivery_lifecycle() {
         );
     }
 }
+
+#[test]
+fn settlement_adapters_share_one_object_safe_metadata_contract() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = fs::read_to_string(root.join("src/settlement/adapter.rs"))
+        .expect("Settlement adapter contract owner");
+    assert!(owner.contains("pub struct SettlementAdapterContract"));
+    assert!(owner.contains("fn contract(&self) -> SettlementAdapterContract"));
+
+    for relative in [
+        "src/app/alpha_context_settlement.rs",
+        "src/app/cross_market_probability_settlement.rs",
+        "src/app/microstructure_settlement.rs",
+        "src/app/paper_settlement.rs",
+        "src/app/poly_two_leg_settlement.rs",
+        "src/app/ten_minute_pricing_settlement.rs",
+        "src/crowd_entry/settlement/monte_carlo_runtime.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("Settlement adapter");
+        assert!(source.contains("fn contract(&self) -> SettlementAdapterContract"));
+        assert!(!source.contains("fn lane(&self) -> SettlementLane"));
+        assert!(!source.contains("fn adapter_version(&self) -> &'static str"));
+        assert!(!source.contains("fn result_version(&self) -> &'static str"));
+    }
+}

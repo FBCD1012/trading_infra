@@ -32,9 +32,9 @@ use crate::{
     },
     settlement::{
         AdapterRegistry, DeliveryReceipt, Registration, SettlementAdapter,
-        SettlementDispatchReport, SettlementDispatcher, SettlementEvidence, SettlementId,
-        SettlementKernel, SettlementTaskDraft, SettlementTrade, SqliteSettlementStore,
-        StoredSettlementResult, StoredSettlementTask,
+        SettlementAdapterContract, SettlementDispatchReport, SettlementDispatcher,
+        SettlementEvidence, SettlementId, SettlementKernel, SettlementTaskDraft, SettlementTrade,
+        SqliteSettlementStore, StoredSettlementResult, StoredSettlementTask,
     },
     types::MarketDirection,
 };

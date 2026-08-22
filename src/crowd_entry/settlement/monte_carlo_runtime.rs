@@ -25,16 +25,12 @@ impl CrowdEntryJointPathSettlementAdapter {
 }
 
 impl SettlementAdapter for CrowdEntryJointPathSettlementAdapter {
-    fn lane(&self) -> SettlementLane {
-        SettlementLane::CrowdEntryForecast
-    }
-
-    fn adapter_version(&self) -> &'static str {
-        JOINT_PATH_ADAPTER_VERSION
-    }
-
-    fn result_version(&self) -> &'static str {
-        JOINT_PATH_RESULT_VERSION
+    fn contract(&self) -> SettlementAdapterContract {
+        SettlementAdapterContract::new(
+            SettlementLane::CrowdEntryForecast,
+            JOINT_PATH_ADAPTER_VERSION,
+            JOINT_PATH_RESULT_VERSION,
+        )
     }
 
     fn resolve(
@@ -73,16 +69,12 @@ impl CrowdEntryDualShadowSettlementAdapter {
 }
 
 impl SettlementAdapter for CrowdEntryDualShadowSettlementAdapter {
-    fn lane(&self) -> SettlementLane {
-        SettlementLane::CrowdEntryForecast
-    }
-
-    fn adapter_version(&self) -> &'static str {
-        DUAL_SHADOW_ADAPTER_VERSION
-    }
-
-    fn result_version(&self) -> &'static str {
-        DUAL_SHADOW_RESULT_VERSION
+    fn contract(&self) -> SettlementAdapterContract {
+        SettlementAdapterContract::new(
+            SettlementLane::CrowdEntryForecast,
+            DUAL_SHADOW_ADAPTER_VERSION,
+            DUAL_SHADOW_RESULT_VERSION,
+        )
     }
 
     fn resolve(
@@ -140,16 +132,12 @@ impl CrowdEntryMonteCarloSettlementAdapter {
 }
 
 impl SettlementAdapter for CrowdEntryMonteCarloSettlementAdapter {
-    fn lane(&self) -> SettlementLane {
-        SettlementLane::CrowdEntryForecast
-    }
-
-    fn adapter_version(&self) -> &'static str {
-        MONTE_CARLO_ADAPTER_VERSION
-    }
-
-    fn result_version(&self) -> &'static str {
-        MONTE_CARLO_RESULT_VERSION
+    fn contract(&self) -> SettlementAdapterContract {
+        SettlementAdapterContract::new(
+            SettlementLane::CrowdEntryForecast,
+            MONTE_CARLO_ADAPTER_VERSION,
+            MONTE_CARLO_RESULT_VERSION,
+        )
     }
 
     fn resolve(

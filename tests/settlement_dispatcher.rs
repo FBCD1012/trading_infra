@@ -7,9 +7,9 @@ use anyhow::bail;
 use trading_system::{
     config::SettlementLane,
     settlement::{
-        AdapterRegistry, DeliveryReceipt, SettlementAdapter, SettlementDispatcher, SettlementId,
-        SettlementKernel, SettlementTaskDraft, SettlementTrade, SqliteSettlementStore,
-        StoredSettlementResult, StoredSettlementTask,
+        AdapterRegistry, DeliveryReceipt, SettlementAdapter, SettlementAdapterContract,
+        SettlementDispatcher, SettlementId, SettlementKernel, SettlementTaskDraft, SettlementTrade,
+        SqliteSettlementStore, StoredSettlementResult, StoredSettlementTask,
     },
 };
 
@@ -70,16 +70,12 @@ struct FakeAdapter {
 }
 
 impl SettlementAdapter for FakeAdapter {
-    fn lane(&self) -> SettlementLane {
-        SettlementLane::AlphaPaper
-    }
-
-    fn adapter_version(&self) -> &'static str {
-        "alpha-paper.v1"
-    }
-
-    fn result_version(&self) -> &'static str {
-        "alpha-paper-result.v1"
+    fn contract(&self) -> SettlementAdapterContract {
+        SettlementAdapterContract::new(
+            SettlementLane::AlphaPaper,
+            "alpha-paper.v1",
+            "alpha-paper-result.v1",
+        )
     }
 
     fn resolve(
