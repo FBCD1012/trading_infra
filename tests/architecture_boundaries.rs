@@ -1102,6 +1102,9 @@ fn ten_minute_and_cross_market_reports_are_owned_by_research_dispatch() {
         .expect("top-level command dispatcher");
     let reports = fs::read_to_string(root.join("src/main/dispatch/research_reports.rs"))
         .expect("research report command module");
+    let execution =
+        fs::read_to_string(root.join("crates/trading-research/src/command_dispatch/reports.rs"))
+            .expect("Research-owned report execution");
 
     assert!(dispatcher.contains("mod research_reports;"));
     for variant in [
@@ -1115,6 +1118,12 @@ fn ten_minute_and_cross_market_reports_are_owned_by_research_dispatch() {
     }
     assert!(dispatcher.contains("research_reports::dispatch(command)?"));
     assert!(!dispatcher.contains("build_ten_minute_pricing_report"));
+    assert!(!reports.contains("build_ten_minute_pricing_report"));
+    assert!(!reports.contains("cross_market_probability::build_report"));
+    assert!(reports.contains("run_poly_two_leg_report("));
+    assert!(execution.contains("pub fn run_ten_minute_pricing_report"));
+    assert!(execution.contains("pub fn run_poly_two_leg_report"));
+    assert!(execution.contains("pub fn run_cross_market_probability_report"));
     assert!(!dispatcher.contains("apply_fusion_window"));
     assert!(!dispatcher.contains("apply_candidate_window"));
     assert!(reports.contains("pub(super) fn dispatch(command: Command)"));

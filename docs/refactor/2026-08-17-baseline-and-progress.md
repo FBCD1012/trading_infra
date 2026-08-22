@@ -524,6 +524,16 @@ secondary progress signal.
     5,348 lines; Research owns 42,190. Formatting, all-target workspace checks, 131 architecture
     gates, and the complete workspace all-target regression pass without changing model arithmetic,
     dynamic configuration, CLI text, or CSV/JSON/SQLite/artifact protocols.
+87. Split three report commands at the dynamic-configuration boundary. Root now resolves YAML
+    paths, protocol hashes, feature versions, bootstrap settings, and research storage budgets,
+    then passes explicit requests to Research-owned Cross-market Probability, ten-minute pricing,
+    and Poly Two-leg report executors. Formatting, parsing, metrics, compressed persistence, and
+    terminal output are now owned by trading-research; Fusion and Candidate governance remain in
+    the Root adapter because they still load Runtime-owned frozen models or translate dynamic
+    policy. The typed boundary adds 60 net production lines and reduces Root ownership by 44 lines,
+    so this is deliberately recorded as dependency separation rather than source reduction.
+    Formatting, all-target checks, 131 architecture gates, and the complete workspace all-target
+    regression pass with no configuration, report text, metric, or artifact protocol change.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

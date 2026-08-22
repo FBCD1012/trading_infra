@@ -33,6 +33,7 @@ use crate::{
 };
 
 mod crowd_entry_joint_path;
+pub mod reports;
 mod ten_minute;
 
 pub use crowd_entry_joint_path::{

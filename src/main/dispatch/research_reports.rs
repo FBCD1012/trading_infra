@@ -7,8 +7,7 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
             let path = path.unwrap_or_else(|| {
                 PathBuf::from(&config.cross_market_probability.signals_csv_path)
             });
-            let report = cross_market_probability::build_report(&path)?;
-            println!("{}", cross_market_probability::format_report(&report));
+            command_dispatch::reports::run_cross_market_probability_report(&path)?;
         }
 
         Command::TenMinutePricingReport {
@@ -27,34 +26,6 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
             );
             let path =
                 path.unwrap_or_else(|| PathBuf::from(&config.ten_minute_pricing.markouts_path));
-            let loaded = ten_minute_pricing::load_ten_minute_pricing_markouts_for_protocol(
-                &path,
-                config.ten_minute_pricing.max_markout_lag_ms,
-                &config.ten_minute_candidate_mining.feature_version,
-                &expected_protocol_hash,
-            )?;
-            let report = ten_minute_pricing::build_ten_minute_pricing_report(
-                &loaded.accepted,
-                ten_minute_pricing::TenMinutePricingReportConfig {
-                    train_fraction,
-                    ece_bins,
-                    bootstrap_iterations,
-                    ..Default::default()
-                },
-            )?;
-            println!(
-                "输入={} 接受={} 拒绝旧schema={} 迟到={} 不完整={} 合约冲突={}",
-                loaded.input_rows,
-                loaded.accepted.len(),
-                loaded.rejected_legacy_schema,
-                loaded.rejected_late,
-                loaded.rejected_incomplete,
-                loaded.rejected_inconsistent_contract
-            );
-            println!(
-                "{}",
-                ten_minute_pricing::format_ten_minute_pricing_report(&report)
-            );
             let output_json = output_json.unwrap_or_else(|| {
                 render_research_output_path(
                     &config.research_outputs.ten_minute_pricing_report_template,
@@ -62,11 +33,18 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
                     None,
                 )
             });
-            let output_json = ten_minute_pricing::write_ten_minute_pricing_report_compressed(
-                &report,
-                &output_json,
+            command_dispatch::reports::run_ten_minute_pricing_report(
+                command_dispatch::reports::TenMinutePricingReportRequest {
+                    input: path,
+                    max_markout_lag_ms: config.ten_minute_pricing.max_markout_lag_ms,
+                    feature_version: config.ten_minute_candidate_mining.feature_version.clone(),
+                    protocol_hash: expected_protocol_hash,
+                    train_fraction,
+                    ece_bins,
+                    bootstrap_iterations,
+                    output_json,
+                },
             )?;
-            println!("10分钟定价研究 JSON.GZ 已写入 {}", output_json.display());
         }
         Command::PolyTwoLegReport {
             config,
@@ -79,28 +57,6 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
             let config = load_required_config(&config)?;
             let path =
                 path.unwrap_or_else(|| PathBuf::from(&config.poly_two_leg_research.markouts_path));
-            let loaded = poly_two_leg_report::load_poly_two_leg_markouts(&path)?;
-            let report = poly_two_leg_report::build_poly_two_leg_report(
-                &loaded.rows,
-                &loaded.source_files,
-                poly_two_leg_report::PolyTwoLegReportConfig {
-                    train_fraction,
-                    training_event_count: None,
-                    ece_bins,
-                    bootstrap_iterations,
-                },
-            )?;
-            println!(
-                "输入={} 接受={} 拒绝={} 来源文件={}",
-                loaded.input_rows,
-                loaded.rows.len(),
-                loaded.rejected_rows,
-                loaded.source_files.len()
-            );
-            println!(
-                "{}",
-                poly_two_leg_report::format_poly_two_leg_report(&report)
-            );
             let output_json = output_json.unwrap_or_else(|| {
                 render_research_output_path(
                     &config.research_outputs.poly_two_leg_report_template,
@@ -108,16 +64,16 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
                     None,
                 )
             });
-            let budget_root = output_json
-                .parent()
-                .unwrap_or_else(|| Path::new("artifacts/research_runs"));
-            let output_json = poly_two_leg_report::write_poly_two_leg_report_compressed(
-                &report,
-                &output_json,
-                budget_root,
-                config.storage.research_budget_bytes,
+            command_dispatch::reports::run_poly_two_leg_report(
+                command_dispatch::reports::PolyTwoLegReportRequest {
+                    input: path,
+                    train_fraction,
+                    ece_bins,
+                    bootstrap_iterations,
+                    output_json,
+                    research_budget_bytes: config.storage.research_budget_bytes,
+                },
             )?;
-            println!("两腿概率研究 JSON.GZ 已写入 {}", output_json.display());
         }
 
         Command::CrossMarketFusionUpdate {
