@@ -13,9 +13,13 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 serde_yaml = "0.9"
 sha2 = "0.10"
+signal-hook = "0.3"
 tokio = { version = "1.39", features = ["macros", "net", "signal", "sync", "time"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-tungstenite = { version = "0.23", features = ["rustls-tls-webpki-roots"] }
 tracing = "0.1"
 trading-core = { path = "../trading-core" }
 trading-infra = { path = "../trading-infra" }
+
+[dev-dependencies]
+rusqlite = { version = "0.32.1", features = ["bundled"] }

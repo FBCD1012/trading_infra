@@ -1,3 +1,5 @@
+//! Dynamic-config inventory resolution for generation archives.
+
 use std::{
     collections::BTreeSet,
     fs,

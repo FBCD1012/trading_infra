@@ -592,6 +592,16 @@ secondary progress signal.
     boundary adds 32 net production lines while reducing Root ownership by 55 lines. Twenty-one
     Freeze tests, 131 architecture gates, formatting, all-target checks, and the complete workspace
     all-target regression pass without governance, state schema, report, or output changes.
+95. Moved archive orchestration and inventory discovery into `trading-runtime`, while retaining
+    low-level bundle, manifest, safety, and transaction primitives in `trading-infra`. Runtime now
+    owns dynamic configuration expansion, shutdown handling, archive source inventory, and command
+    execution; Root retains a one-line compatibility export. Architecture gates enforce this split
+    and prevent the orchestration from returning to Root. Root ownership falls by 688 production
+    lines to 2,941; Runtime owns 47,703 lines. Module documentation and the compatibility boundary
+    add six net production lines, so this is an ownership reduction rather than a source-reduction
+    claim. Six archive integration tests, 131 architecture gates, formatting, all-target checks,
+    and the complete workspace all-target regression pass without changing archive manifests,
+    checksums, source selection, safety policy, terminal output, or dynamic configuration.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

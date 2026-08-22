@@ -1,6 +1,7 @@
 pub mod alert;
 pub mod alpha;
 pub mod app;
+pub mod archive;
 pub mod backtest;
 pub mod config;
 pub mod crowd_entry;

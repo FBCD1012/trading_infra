@@ -971,7 +971,8 @@ fn command_and_archive_writes_use_trading_infra() {
             assert!(!source.contains(retired), "{relative}: {retired}");
         }
     }
-    let archive = fs::read_to_string(root.join("src/archive/mod.rs")).expect("archive source");
+    let archive = fs::read_to_string(root.join("crates/trading-runtime/src/archive/mod.rs"))
+        .expect("archive source");
     assert!(archive.contains("trading_infra::storage"));
 }
 
@@ -984,9 +985,13 @@ fn archive_support_is_physically_owned_by_infra() {
         assert!(owner.contains(&format!("mod {module};")));
         assert!(!root.join(format!("src/archive/{module}.rs")).exists());
     }
+    let runtime = fs::read_to_string(root.join("crates/trading-runtime/src/archive/mod.rs"))
+        .expect("Runtime Archive orchestration owner");
+    assert!(runtime.contains("trading_infra::archive"));
+    assert!(runtime.contains("mod inventory;"));
     let facade = fs::read_to_string(root.join("src/archive/mod.rs"))
-        .expect("root Archive orchestration owner");
-    assert!(facade.contains("trading_infra::archive"));
+        .expect("root Archive compatibility facade");
+    assert_eq!(facade.trim(), "pub use trading_runtime::archive::*;");
     assert!(!facade.contains("mod bundle;"));
     assert!(!facade.contains("mod manifest;"));
     assert!(!facade.contains("mod safety;"));
