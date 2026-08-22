@@ -2364,6 +2364,31 @@ fn liquidity_engine_snapshot_is_owned_by_runtime_with_complete_dynamic_policy() 
 }
 
 #[test]
+fn liquidity_ingest_and_reconnect_are_owned_by_runtime() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-runtime/src/liquidity_ingest.rs");
+    assert!(
+        owner.is_file(),
+        "runtime must own liquidity ingest lifecycle"
+    );
+
+    let runtime = fs::read_to_string(owner).expect("runtime liquidity ingest owner");
+    assert!(runtime.contains("pub async fn run_futures_stream"));
+    assert!(runtime.contains("pub async fn run_depth_stream"));
+    assert!(runtime.contains("struct ReconnectBackoff"));
+    assert!(runtime.contains("pub fn apply_futures_message"));
+    assert!(!runtime.contains("trading_system"));
+    assert!(!runtime.contains("crate::config"));
+
+    let facade = fs::read_to_string(root.join("src/liquidity/engine/ingest.rs"))
+        .expect("root liquidity ingest facade");
+    assert_eq!(
+        facade.trim(),
+        "pub use trading_runtime::liquidity_ingest::*;"
+    );
+}
+
+#[test]
 fn depth_compact_archive_is_physically_owned_by_infra() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-infra/src/depth_compact_archive.rs");

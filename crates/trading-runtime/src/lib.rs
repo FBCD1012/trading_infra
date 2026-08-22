@@ -3,6 +3,7 @@ pub mod liquidity_display;
 pub mod liquidity_engine_snapshot;
 pub mod liquidity_engine_state;
 pub mod liquidity_http;
+pub mod liquidity_ingest;
 pub mod liquidity_levels;
 pub mod liquidity_monitor;
 pub mod liquidity_signals;
