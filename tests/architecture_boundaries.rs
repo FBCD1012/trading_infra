@@ -2126,6 +2126,26 @@ fn liquidity_display_is_physically_owned_by_runtime() {
 }
 
 #[test]
+fn liquidity_monitor_is_owned_by_runtime_with_dynamic_policy_adapter() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = root.join("crates/trading-runtime/src/liquidity_monitor.rs");
+    assert!(owner.is_file(), "runtime must own liquidity monitoring");
+
+    let runtime = fs::read_to_string(owner).expect("runtime liquidity monitor owner");
+    assert!(runtime.contains("pub struct LiquidityMonitorPolicy"));
+    assert!(runtime.contains("pub fn build_monitor_snapshot_with_policy"));
+    assert!(!runtime.contains("trading_system"));
+    assert!(!runtime.contains("crate::config::Config"));
+
+    let adapter = fs::read_to_string(root.join("src/liquidity/monitor.rs"))
+        .expect("root liquidity monitor policy adapter");
+    assert!(adapter.contains("pub use trading_runtime::liquidity_monitor::*;"));
+    assert!(adapter.contains("LiquidityMonitorPolicy"));
+    assert!(adapter.contains("let liquidity = &config.liquidity;"));
+    assert!(!adapter.contains("struct AggTradeSample"));
+}
+
+#[test]
 fn depth_compact_archive_is_physically_owned_by_infra() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-infra/src/depth_compact_archive.rs");
