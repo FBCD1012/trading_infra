@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 115,053 production lines versus 120,894 at the recovery
-  tag, a reduction of 5,841 lines. It reports 147,084 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 4,711 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 115,056 production lines versus 120,894 at the recovery
+  tag, a reduction of 5,838 lines. It reports 147,087 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,708 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -462,6 +462,15 @@ secondary progress signal.
     ownership reduction rather than net source reduction. Nine backtest tests, four optimization
     tests, the Ruleset suite, 126 architecture gates, CLI forwarding tests, and the complete
     workspace all-target regression pass without output, payout, threshold, or rule changes.
+80. Physically moved the model-neutral feature facts into `trading-core`: data health, market
+    state/regime, staircase, wave, kline, supertrend, dynamic-structure, pullback, microstructure,
+    `FeatureSnapshot`, `LiveWindowState`, and timestamped values. The Runtime `types` owner fell
+    from roughly 500 lines to 61 lines and now contains only the Alpha/market-structure-composed
+    `MarketDecision` and operational `LiquidityReadinessDiagnostics`, while re-exporting the Core
+    facts for source compatibility. Existing serde field names/defaults and fact construction order
+    are unchanged. The explicit boundary adds three net production lines but removes about 476
+    model-neutral lines from Runtime ownership. All 619 Runtime tests, 59 Alpha tests, nine Backtest
+    tests, 127 architecture gates, and the complete workspace all-target regression pass.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

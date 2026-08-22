@@ -715,7 +715,10 @@ fn market_data_contracts_and_binance_websocket_are_owned_by_core_and_infra() {
     );
     let types = fs::read_to_string(root.join("crates/trading-runtime/src/types.rs"))
         .expect("runtime type compatibility");
-    assert!(types.contains("pub use trading_core::market_data::{Candle, FundingPoint, OiPoint};"));
+    let facts = fs::read_to_string(root.join("crates/trading-core/src/feature_facts.rs"))
+        .expect("core feature facts");
+    assert!(types.contains("pub use trading_core::feature_facts::*;"));
+    assert!(facts.contains("pub use crate::market_data::{Candle, FundingPoint, OiPoint};"));
     assert!(!types.contains("pub struct Candle"));
 
     assert!(
@@ -1299,6 +1302,28 @@ fn backtest_result_protocol_is_core_owned_for_research_consumers() {
     assert!(research_lib.contains("pub mod ruleset;"));
     assert!(!root_lib.contains("pub mod optimization;"));
     assert!(!root_lib.contains("pub mod ruleset;"));
+}
+
+#[test]
+fn model_neutral_feature_facts_are_core_owned() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let core = fs::read_to_string(root.join("crates/trading-core/src/feature_facts.rs"))
+        .expect("core feature facts owner");
+    let runtime = fs::read_to_string(root.join("crates/trading-runtime/src/types.rs"))
+        .expect("runtime decision types owner");
+
+    for symbol in [
+        "pub struct FeatureSnapshot",
+        "pub struct LiveWindowState",
+        "pub enum DataHealth",
+        "pub enum MarketRegime",
+    ] {
+        assert!(core.contains(symbol), "{symbol}");
+        assert!(!runtime.contains(symbol), "{symbol}");
+    }
+    assert!(runtime.contains("pub use trading_core::feature_facts::*;"));
+    assert!(runtime.contains("pub struct MarketDecision"));
+    assert!(runtime.contains("pub struct LiquidityReadinessDiagnostics"));
 }
 
 #[test]
