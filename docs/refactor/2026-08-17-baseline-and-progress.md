@@ -551,6 +551,15 @@ secondary progress signal.
     unchanged. The request boundary adds 35 net production lines while reducing Root ownership by
     88 lines. Formatting, all-target checks, 131 architecture gates, and the complete workspace
     all-target regression pass without dataset schema, rejection policy, output, or path changes.
+90. Moved M0 training, candidate selection, sealed-OOS evaluation, validation-state construction,
+    artifact collision checks, freeze locking, atomic model publication, and optional Lead5m joint
+    training into `trading-research`. Root now validates the research-only policy and translates
+    dynamic Runtime configuration into an explicit request containing protocol hashes, feature and
+    timing policy, validation requirements, and artifact paths. The M0 Root adapter falls by 298
+    production lines; the typed Research owner adds 342, for 44 net production lines. This is an
+    ownership and dependency boundary, not a source-reduction claim. Formatting, all-target checks,
+    131 architecture gates, and the complete workspace all-target regression pass without changing
+    candidate arithmetic, validation gates, model files, lock behavior, or terminal output.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

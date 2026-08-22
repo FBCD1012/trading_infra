@@ -7,8 +7,7 @@ use std::{
 };
 use trading_core::{
     event_contract::SETTLEMENT_HORIZON_MINUTES, governance::GovernanceThresholds,
-    poly_two_leg_time::SamplePhase, ten_minute_m0_model::M0ModelKind,
-    ten_minute_m0_probability::M0InternalFeature,
+    poly_two_leg_time::SamplePhase,
 };
 use trading_infra::{
     feed_slo as slo, path_identity::paths_refer_same_location as research_paths_refer_same_location,
@@ -20,8 +19,7 @@ use trading_research::{
     ten_minute_candidates::{
         calibration::MarketSession, features as candidate_features, state as candidate_state,
     },
-    ten_minute_m0_dataset, ten_minute_m0_lead5m, ten_minute_m0_probability,
-    ten_minute_m0_validation, ten_minute_pricing,
+    ten_minute_m0_dataset, ten_minute_m0_validation, ten_minute_pricing,
 };
 use trading_runtime::{config::Config, replay};
 

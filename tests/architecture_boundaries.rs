@@ -1107,6 +1107,13 @@ fn m0_research_commands_are_owned_by_one_command_family() {
     assert!(dataset.contains("pub fn build_dataset("));
     assert!(!m0.contains("load_core_sqlite_snapshot("));
     assert!(!m0.contains("write_m0_dataset_artifacts("));
+    let training =
+        fs::read_to_string(root.join("crates/trading-research/src/command_dispatch/m0_train.rs"))
+            .expect("Research-owned M0 training execution");
+    assert!(training.contains("pub fn train("));
+    assert!(!m0.contains("train_m0_models_with_eligible_internal_features("));
+    assert!(!m0.contains("evaluate_m0_future_oos("));
+    assert!(!m0.contains("persist_m0_model_atomic("));
 }
 
 #[test]
