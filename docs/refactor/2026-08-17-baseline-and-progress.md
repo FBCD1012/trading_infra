@@ -72,9 +72,9 @@ Kernel-owned SQLite tasks are not legacy pending files and must survive the refa
   and `crates/`, keeps comments, and excludes standalone test paths/files plus conventional inline
   `#[cfg(test)] mod tests` blocks. Keeping comments prevents documentation deletion from appearing
   as production-code improvement.
-- The reproducible audit currently reports 114,878 production lines versus 120,894 at the recovery
-  tag, a reduction of 6,016 lines. It reports 146,896 total physical Rust lines versus 151,795 at
-  recovery, a reduction of 4,899 lines. Ownership modules intentionally add a small number of
+- The reproducible audit currently reports 114,869 production lines versus 120,894 at the recovery
+  tag, a reduction of 6,025 lines. It reports 146,887 total physical Rust lines versus 151,795 at
+  recovery, a reduction of 4,908 lines. Ownership modules intentionally add a small number of
   routing lines; this is accepted only when they materially reduce a mixed-responsibility owner.
 - Files above the default 800-line production threshold decreased from 43 to 21. This remains far
   above the desired end state and is now emitted as a path-by-path JSON list by the audit command.
@@ -368,6 +368,13 @@ secondary progress signal.
     reduces total production source by one line without changing archive layout, hashes, database
     checks, process detection, or recovery behavior; focused Archive tests and the full
     all-target/all-feature workspace regression pass.
+70. Added one `trading-infra` transaction for publishing a new artifact directory and migrated the
+    Path Risk L2 sweep, shape calibration, and structural sweep to it. Target-exists rejection,
+    temporary-directory collision handling, population-failure cleanup, and final same-filesystem
+    rename now have one owner. Model validation, candidate layout, JSON schemas, filenames, durable
+    per-file writes, and all existing operational error text remain unchanged. Four direct behavior
+    tests and an architecture gate prevent the three research callers from restoring private
+    rename/cleanup flows. The batch removes nine net production lines.
 
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency

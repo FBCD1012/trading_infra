@@ -1,8 +1,8 @@
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, path::Path};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use trading_infra::storage::atomic_json;
+use trading_infra::storage::{atomic_json, directory_publish::publish_new_directory};
 
 use super::{
     PathRiskDataset, PathRiskDatasetManifest, PathRiskPhase, PathRiskTrainingConfig,
@@ -128,46 +128,29 @@ pub fn persist_path_risk_l2_sweep_atomic(
         output.schema_version == PATH_RISK_L2_SWEEP_SCHEMA_VERSION && !output.actionable,
         "unsupported or actionable PathRisk L2 sweep"
     );
-    ensure!(
-        !output_dir.exists(),
-        "PathRisk L2 sweep output already exists: {}",
-        output_dir.display()
-    );
-    let parent = output_dir.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
-    let file_name = output_dir
-        .file_name()
-        .and_then(|value| value.to_str())
-        .context("PathRisk L2 sweep output directory name is invalid")?;
-    let temporary = parent.join(format!(".{file_name}.tmp-{}", std::process::id()));
-    ensure!(
-        !temporary.exists(),
-        "PathRisk L2 sweep temporary directory already exists"
-    );
-    fs::create_dir(&temporary)?;
-    let result = (|| {
-        for candidate in &output.candidates {
-            ensure!(
-                !candidate.actionable
-                    && !candidate.output.model.actionable
-                    && !candidate.output.report.actionable,
-                "PathRisk L2 candidate must be non-actionable"
-            );
-            let candidate_dir = temporary.join(l2_slug(candidate.l2));
-            persist_path_risk_artifact_atomic(
-                &candidate_dir.join("path_risk_v1.json"),
-                &candidate.output,
-            )?;
-        }
-        write_new_json(&temporary.join("dataset_manifest_v1.json"), manifest)?;
-        write_new_json(&temporary.join("l2_sweep_report_v1.json"), output)?;
-        fs::rename(&temporary, output_dir)?;
-        anyhow::Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_dir_all(&temporary);
-    }
-    result
+    publish_new_directory(
+        output_dir,
+        "PathRisk L2 sweep",
+        "PathRisk L2 sweep",
+        |temporary| {
+            for candidate in &output.candidates {
+                ensure!(
+                    !candidate.actionable
+                        && !candidate.output.model.actionable
+                        && !candidate.output.report.actionable,
+                    "PathRisk L2 candidate must be non-actionable"
+                );
+                let candidate_dir = temporary.join(l2_slug(candidate.l2));
+                persist_path_risk_artifact_atomic(
+                    &candidate_dir.join("path_risk_v1.json"),
+                    &candidate.output,
+                )?;
+            }
+            write_new_json(&temporary.join("dataset_manifest_v1.json"), manifest)?;
+            write_new_json(&temporary.join("l2_sweep_report_v1.json"), output)?;
+            Ok(())
+        },
+    )
 }
 
 fn pairwise_differences(

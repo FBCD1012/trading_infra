@@ -910,6 +910,28 @@ fn archive_support_is_physically_owned_by_infra() {
 }
 
 #[test]
+fn path_risk_directory_artifacts_use_shared_publish_transaction() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        root.join("crates/trading-infra/src/storage/directory_publish.rs")
+            .exists()
+    );
+    for relative in [
+        "crates/trading-research/src/ten_minute_path_risk/l2_sweep.rs",
+        "crates/trading-research/src/ten_minute_path_risk/shape_calibration/persistence.rs",
+        "crates/trading-research/src/ten_minute_path_risk/structural_sweep.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("Path Risk persistence owner");
+        assert!(source.contains("publish_new_directory"), "{relative}");
+        assert!(!source.contains("fs::rename(&temporary"), "{relative}");
+        assert!(
+            !source.contains("fs::remove_dir_all(&temporary"),
+            "{relative}"
+        );
+    }
+}
+
+#[test]
 fn remaining_runtime_and_research_json_state_uses_shared_atomic_infrastructure() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [

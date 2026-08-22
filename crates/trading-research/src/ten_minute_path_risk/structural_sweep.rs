@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use trading_infra::storage::atomic_json;
+use trading_infra::storage::{atomic_json, directory_publish::publish_new_directory};
 
 use super::{
     FrozenPathRiskModel, PATH_RISK_FEATURE_NAMES, PATH_RISK_MODEL_SCHEMA_VERSION,
@@ -583,45 +583,28 @@ pub fn persist_path_risk_structural_sweep_atomic(
         output.schema_version == PATH_RISK_STRUCTURAL_SWEEP_SCHEMA_VERSION && !output.actionable,
         "unsupported or actionable PathRisk structural sweep"
     );
-    ensure!(
-        !output_dir.exists(),
-        "PathRisk structural sweep output already exists: {}",
-        output_dir.display()
-    );
-    let parent = output_dir.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
-    let file_name = output_dir
-        .file_name()
-        .and_then(|value| value.to_str())
-        .context("PathRisk structural output directory name is invalid")?;
-    let temporary = parent.join(format!(".{file_name}.tmp-{}", std::process::id()));
-    ensure!(
-        !temporary.exists(),
-        "PathRisk structural temporary directory already exists"
-    );
-    fs::create_dir(&temporary)?;
-    let result = (|| {
-        for candidate in &output.candidates {
-            ensure!(
-                !candidate.actionable && !candidate.model.actionable,
-                "PathRisk structural candidate must be non-actionable"
-            );
-            let candidate_dir = temporary.join(candidate.kind.artifact_slug());
-            fs::create_dir(&candidate_dir)?;
-            write_new_structural_json(
-                &candidate_dir.join("path_risk_structural_v1.json"),
-                candidate,
-            )?;
-        }
-        write_new_structural_json(&temporary.join("dataset_manifest_v1.json"), manifest)?;
-        write_new_structural_json(&temporary.join("structural_sweep_report_v1.json"), output)?;
-        fs::rename(&temporary, output_dir)?;
-        anyhow::Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_dir_all(&temporary);
-    }
-    result
+    publish_new_directory(
+        output_dir,
+        "PathRisk structural sweep",
+        "PathRisk structural",
+        |temporary| {
+            for candidate in &output.candidates {
+                ensure!(
+                    !candidate.actionable && !candidate.model.actionable,
+                    "PathRisk structural candidate must be non-actionable"
+                );
+                let candidate_dir = temporary.join(candidate.kind.artifact_slug());
+                fs::create_dir(&candidate_dir)?;
+                write_new_structural_json(
+                    &candidate_dir.join("path_risk_structural_v1.json"),
+                    candidate,
+                )?;
+            }
+            write_new_structural_json(&temporary.join("dataset_manifest_v1.json"), manifest)?;
+            write_new_structural_json(&temporary.join("structural_sweep_report_v1.json"), output)?;
+            Ok(())
+        },
+    )
 }
 
 pub fn load_path_risk_structural_candidate(
