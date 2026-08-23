@@ -1,0 +1,557 @@
+#!/usr/bin/env python3
+"""Causal Binance Vision primitives for ten-minute research replay."""
+
+from __future__ import annotations
+
+import hashlib
+import csv
+import io
+import json
+import math
+import os
+import pathlib
+import tempfile
+import zipfile
+from bisect import bisect_left, bisect_right
+from collections import Counter
+from typing import NamedTuple
+
+
+PROTOCOL_VERSION = "ten_minute_binance_vision_replay.v1"
+EVENT_COLUMNS = (
+    "event_cluster_id",
+    "window_start_ms",
+    "target_settlement_ms",
+    "phase",
+    "scheduled_observation_ms",
+    "observation_time_ms",
+    "snapshot_age_ms",
+    "strike_price",
+    "current_price",
+    "distance_to_strike_bps",
+    "remaining_volatility_bps",
+    "remaining_secs",
+    "z_remaining",
+    "price_change_60s_bps",
+    "settlement_time_ms",
+    "settlement_lag_ms",
+    "settlement_price",
+    "actual_up",
+    "source_quality",
+)
+
+
+class AggregateTrade(NamedTuple):
+    aggregate_id: int
+    price: float
+    quantity: float
+    first_trade_id: int
+    last_trade_id: int
+    timestamp_ms: int
+    buyer_was_maker: bool
+
+
+class Kline(NamedTuple):
+    open_time_ms: int
+    close_time_ms: int
+    close: float
+
+
+def normalize_timestamp_ms(value: str | int) -> int:
+    timestamp = int(value)
+    if timestamp > 10_000_000_000_000:
+        timestamp //= 1_000
+    return timestamp
+
+
+def parse_agg_trade_rows(rows: list[list[str]]) -> list[AggregateTrade]:
+    by_id: dict[int, AggregateTrade] = {}
+    for row in rows:
+        if not row or row[0].strip().lower() in {
+            "agg_trade_id",
+            "aggregate tradeid",
+            "id",
+        }:
+            continue
+        if len(row) < 7:
+            raise ValueError("aggregate trade row has fewer than seven columns")
+        trade = AggregateTrade(
+            aggregate_id=int(row[0]),
+            price=float(row[1]),
+            quantity=float(row[2]),
+            first_trade_id=int(row[3]),
+            last_trade_id=int(row[4]),
+            timestamp_ms=normalize_timestamp_ms(row[5]),
+            buyer_was_maker=row[6].strip().lower() == "true",
+        )
+        if trade.price <= 0 or trade.quantity < 0:
+            raise ValueError("aggregate trade contains invalid price or quantity")
+        previous = by_id.get(trade.aggregate_id)
+        if previous is not None and previous != trade:
+            raise ValueError(
+                f"conflicting aggregate trade id={trade.aggregate_id}"
+            )
+        by_id[trade.aggregate_id] = trade
+    return sorted(by_id.values(), key=lambda trade: (trade.timestamp_ms, trade.aggregate_id))
+
+
+def parse_kline_rows(rows: list[list[str]]) -> list[Kline]:
+    klines = []
+    for row in rows:
+        if not row or row[0].strip().lower() in {"open_time", "open time"}:
+            continue
+        if len(row) < 7:
+            raise ValueError("kline row has fewer than seven columns")
+        kline = Kline(
+            open_time_ms=normalize_timestamp_ms(row[0]),
+            close_time_ms=normalize_timestamp_ms(row[6]),
+            close=float(row[4]),
+        )
+        if kline.close <= 0 or kline.close_time_ms < kline.open_time_ms:
+            raise ValueError("kline contains invalid price or time boundary")
+        klines.append(kline)
+    return sorted(klines, key=lambda kline: (kline.close_time_ms, kline.open_time_ms))
+
+
+def zip_csv_rows(data: bytes) -> list[list[str]]:
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        names = sorted(name for name in archive.namelist() if name.lower().endswith(".csv"))
+        if len(names) != 1:
+            raise ValueError(f"archive must contain exactly one CSV, found={len(names)}")
+        with archive.open(names[0]) as raw:
+            text = io.TextIOWrapper(raw, encoding="utf-8", newline="")
+            return list(csv.reader(text))
+
+
+def parse_replay_agg_trade_zip(data: bytes) -> list[AggregateTrade]:
+    """Stream only trade regions required by T0, M2, M3 and settlement math."""
+    by_id: dict[int, AggregateTrade] = {}
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        names = sorted(name for name in archive.namelist() if name.lower().endswith(".csv"))
+        if len(names) != 1:
+            raise ValueError(f"archive must contain exactly one CSV, found={len(names)}")
+        with archive.open(names[0]) as raw:
+            text = io.TextIOWrapper(raw, encoding="utf-8", newline="")
+            for row in csv.reader(text):
+                parsed = parse_agg_trade_rows([row])
+                if not parsed:
+                    continue
+                trade = parsed[0]
+                offset_ms = trade.timestamp_ms % 600_000
+                if not (offset_ms <= 10_000 or 58_000 <= offset_ms <= 180_000):
+                    continue
+                previous = by_id.get(trade.aggregate_id)
+                if previous is not None and previous != trade:
+                    raise ValueError(
+                        f"conflicting aggregate trade id={trade.aggregate_id}"
+                    )
+                by_id[trade.aggregate_id] = trade
+    return sorted(by_id.values(), key=lambda trade: (trade.timestamp_ms, trade.aggregate_id))
+
+
+def verify_checksum(data: bytes, checksum_text: str) -> str:
+    parts = checksum_text.strip().split()
+    if not parts or len(parts[0]) != 64:
+        raise ValueError("invalid checksum document")
+    expected = parts[0].lower()
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != expected:
+        raise ValueError(f"checksum mismatch expected={expected} actual={actual}")
+    return actual
+
+
+def sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def build_artifact_payloads(
+    events: list[dict], manifest_fields: dict, audit: dict
+) -> dict[str, str]:
+    ordered_events = sorted(events, key=lambda event: event["window_start_ms"])
+    dataset_payload = {
+        "schema_version": PROTOCOL_VERSION,
+        "source_quality": "reconstructed",
+        "events": ordered_events,
+    }
+    dataset_text = _json_text(dataset_payload)
+    audit_text = _json_text(audit)
+    csv_text = _events_csv(ordered_events)
+    manifest = {
+        "protocol_version": PROTOCOL_VERSION,
+        "source_quality": "reconstructed",
+        **manifest_fields,
+        "accepted_events": len(ordered_events),
+        "artifact_sha256": {
+            "reconstructed_events.csv": sha256_text(csv_text),
+            "reconstructed_dataset.json": sha256_text(dataset_text),
+            "overlap_audit.json": sha256_text(audit_text),
+        },
+    }
+    return {
+        "manifest.json": _json_text(manifest),
+        "reconstructed_events.csv": csv_text,
+        "reconstructed_dataset.json": dataset_text,
+        "overlap_audit.json": audit_text,
+    }
+
+
+def write_artifact_directory(output_dir: pathlib.Path, payloads: dict[str, str]) -> None:
+    output_dir = pathlib.Path(output_dir)
+    if output_dir.exists():
+        raise FileExistsError(f"artifact output already exists: {output_dir}")
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging = pathlib.Path(
+        tempfile.mkdtemp(prefix=f".{output_dir.name}.staging-", dir=output_dir.parent)
+    )
+    try:
+        for filename, payload in sorted(payloads.items()):
+            path = staging / filename
+            path.write_text(payload, encoding="utf-8")
+            with path.open("rb") as handle:
+                os.fsync(handle.fileno())
+        os.replace(staging, output_dir)
+    except Exception:
+        for path in staging.iterdir():
+            path.unlink()
+        staging.rmdir()
+        raise
+
+
+def audit_live_overlap(
+    events: list[dict], live_rows: list[dict[str, str]], minimum_common_events: int
+) -> dict:
+    reconstructed: dict[tuple[int, str], tuple[dict, dict]] = {}
+    for event in events:
+        for phase_name, phase in event["phases"].items():
+            reconstructed[(event["window_start_ms"], phase_name)] = (event, phase)
+    live: dict[tuple[int, str], dict[str, str]] = {}
+    for row in live_rows:
+        phase_name = row.get("phase", "").lower()
+        target_ms = _int_field(row, "target_settlement_ms")
+        if phase_name not in {"m2", "m3"} or target_ms is None:
+            continue
+        live[(target_ms - 600_000, phase_name)] = row
+    common_keys = sorted(set(reconstructed) & set(live))
+    event_phase_counts = Counter(window for window, _ in common_keys)
+    complete_events = sum(count == 2 for count in event_phase_counts.values())
+    label_matches = 0
+    boundary_matches = 0
+    phase_errors: dict[str, dict[str, list[tuple[float, int]]]] = {
+        "m2": _empty_error_fields(),
+        "m3": _empty_error_fields(),
+    }
+    for key in common_keys:
+        event, phase = reconstructed[key]
+        row = live[key]
+        live_actual = row.get("actual_up", "").strip().lower() == "true"
+        label_matches += live_actual == event["actual_up"]
+        boundary_matches += (
+            _int_field(row, "scheduled_phase_time_ms")
+            == phase["scheduled_observation_ms"]
+            and _int_field(row, "target_settlement_ms")
+            == event["target_settlement_ms"]
+        )
+        for field, live_field, reconstructed_value in (
+            ("strike_price", "strike_price", event["strike_price"]),
+            ("current_price", "current_price", phase["current_price"]),
+            (
+                "distance_to_strike_bps",
+                "distance_to_strike_bps",
+                phase["distance_to_strike_bps"],
+            ),
+            (
+                "remaining_volatility_bps",
+                "remaining_volatility_bps",
+                event["m0_remaining_volatility_bps"],
+            ),
+            ("z_remaining", "z_remaining", phase["z_remaining"]),
+            (
+                "price_change_60s_bps",
+                "price_change_60s_bps",
+                phase["price_change_60s_bps"],
+            ),
+        ):
+            live_value = _float_field(row, live_field)
+            if live_value is not None:
+                phase_errors[key[1]][field].append(
+                    (abs(live_value - reconstructed_value), event["window_start_ms"])
+                )
+    common_count = len(common_keys)
+    label_rate = label_matches / common_count if common_count else 0.0
+    boundary_rate = boundary_matches / common_count if common_count else 0.0
+    blockers = []
+    if complete_events < minimum_common_events:
+        blockers.append("insufficient_overlap")
+    if common_count and label_rate < 1.0:
+        blockers.append("label_mismatch")
+    if common_count and boundary_rate < 1.0:
+        blockers.append("boundary_mismatch")
+    return {
+        "common_events": len(event_phase_counts),
+        "complete_common_events": complete_events,
+        "common_phase_rows": common_count,
+        "minimum_common_events": minimum_common_events,
+        "label_match_rate": label_rate,
+        "boundary_match_rate": boundary_rate,
+        "phase_errors": {
+            phase: {field: _error_summary(values) for field, values in fields.items()}
+            for phase, fields in phase_errors.items()
+        },
+        "hard_blockers": blockers,
+        "eligible_for_expansion": not blockers,
+    }
+
+
+def _json_text(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+
+
+def _events_csv(events: list[dict]) -> str:
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=EVENT_COLUMNS, lineterminator="\n")
+    writer.writeheader()
+    for event in events:
+        for phase_name in ("m2", "m3"):
+            phase = event["phases"][phase_name]
+            writer.writerow(
+                {
+                    "event_cluster_id": event["event_cluster_id"],
+                    "window_start_ms": event["window_start_ms"],
+                    "target_settlement_ms": event["target_settlement_ms"],
+                    "phase": phase_name,
+                    "scheduled_observation_ms": phase["scheduled_observation_ms"],
+                    "observation_time_ms": phase["observation_time_ms"],
+                    "snapshot_age_ms": phase["snapshot_age_ms"],
+                    "strike_price": event["strike_price"],
+                    "current_price": phase["current_price"],
+                    "distance_to_strike_bps": phase["distance_to_strike_bps"],
+                    "remaining_volatility_bps": event["m0_remaining_volatility_bps"],
+                    "remaining_secs": phase["remaining_secs"],
+                    "z_remaining": phase["z_remaining"],
+                    "price_change_60s_bps": phase["price_change_60s_bps"],
+                    "settlement_time_ms": event["settlement_time_ms"],
+                    "settlement_lag_ms": event["settlement_lag_ms"],
+                    "settlement_price": event["settlement_price"],
+                    "actual_up": str(event["actual_up"]).lower(),
+                    "source_quality": "reconstructed",
+                }
+            )
+    return output.getvalue()
+
+
+def _empty_error_fields() -> dict[str, list[tuple[float, int]]]:
+    return {
+        "strike_price": [],
+        "current_price": [],
+        "distance_to_strike_bps": [],
+        "remaining_volatility_bps": [],
+        "z_remaining": [],
+        "price_change_60s_bps": [],
+    }
+
+
+def _error_summary(
+    values: list[tuple[float, int]],
+) -> dict[str, float | int | None]:
+    if not values:
+        return {
+            "n": 0,
+            "mean_abs": None,
+            "p50_abs": None,
+            "p95_abs": None,
+            "p99_abs": None,
+            "max_abs": None,
+            "max_event_window_start_ms": None,
+        }
+    ordered = sorted(values)
+    errors = [value for value, _ in ordered]
+    maximum, maximum_event = max(values, key=lambda item: item[0])
+    return {
+        "n": len(values),
+        "mean_abs": sum(errors) / len(errors),
+        "p50_abs": _quantile(errors, 0.50),
+        "p95_abs": _quantile(errors, 0.95),
+        "p99_abs": _quantile(errors, 0.99),
+        "max_abs": maximum,
+        "max_event_window_start_ms": maximum_event,
+    }
+
+
+def _quantile(ordered_values: list[float], probability: float) -> float:
+    if len(ordered_values) == 1:
+        return ordered_values[0]
+    position = (len(ordered_values) - 1) * probability
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    if lower == upper:
+        return ordered_values[lower]
+    fraction = position - lower
+    return ordered_values[lower] * (1.0 - fraction) + ordered_values[upper] * fraction
+
+
+def _int_field(row: dict[str, str], name: str) -> int | None:
+    value = row.get(name)
+    return int(value) if value not in (None, "") else None
+
+
+def _float_field(row: dict[str, str], name: str) -> float | None:
+    value = row.get(name)
+    return float(value) if value not in (None, "") else None
+
+
+def reconstruct_ten_minute_events(
+    trades: list[AggregateTrade],
+    klines: list[Kline],
+    range_start_ms: int,
+    range_end_ms: int,
+) -> tuple[list[dict], dict[str, int]]:
+    if range_start_ms % 600_000 or range_end_ms % 600_000:
+        raise ValueError("replay range must align to UTC ten-minute boundaries")
+    if range_start_ms >= range_end_ms:
+        raise ValueError("replay range must be non-empty")
+    ordered_trades = sorted(trades, key=lambda trade: (trade.timestamp_ms, trade.aggregate_id))
+    timestamps = [trade.timestamp_ms for trade in ordered_trades]
+    ordered_klines = sorted(klines, key=lambda kline: kline.close_time_ms)
+    kline_close_times = [kline.close_time_ms for kline in ordered_klines]
+    events: list[dict] = []
+    rejections: Counter[str] = Counter()
+    for window_start_ms in range(range_start_ms, range_end_ms, 600_000):
+        target_settlement_ms = window_start_ms + 600_000
+        anchor = _first_trade_at_or_after(ordered_trades, timestamps, window_start_ms)
+        if anchor is None:
+            rejections["missing_anchor_trade"] += 1
+            continue
+        if anchor.timestamp_ms - window_start_ms > 10_000:
+            rejections["late_anchor_trade"] += 1
+            continue
+        settlement = _first_trade_at_or_after(
+            ordered_trades, timestamps, target_settlement_ms
+        )
+        if settlement is None:
+            rejections["missing_settlement_trade"] += 1
+            continue
+        settlement_lag_ms = settlement.timestamp_ms - target_settlement_ms
+        if settlement_lag_ms > 5_000:
+            rejections["late_settlement_trade"] += 1
+            continue
+        if settlement.price == anchor.price:
+            rejections["flat_settlement"] += 1
+            continue
+        remaining_volatility = _remaining_volatility_bps(
+            ordered_klines,
+            kline_close_times,
+            anchor.timestamp_ms,
+            target_settlement_ms,
+        )
+        if remaining_volatility is None:
+            rejections["remaining_volatility_unavailable"] += 1
+            continue
+        phases: dict[str, dict] = {}
+        phase_rejection = None
+        for phase, elapsed_ms, remaining_secs in (
+            ("m2", 120_000, 480),
+            ("m3", 180_000, 420),
+        ):
+            scheduled_ms = window_start_ms + elapsed_ms
+            observation = _last_trade_at_or_before(
+                ordered_trades, timestamps, scheduled_ms
+            )
+            if observation is None:
+                phase_rejection = f"missing_{phase}_trade"
+                break
+            snapshot_age_ms = scheduled_ms - observation.timestamp_ms
+            if snapshot_age_ms > 2_000:
+                phase_rejection = f"stale_{phase}_trade"
+                break
+            momentum_base = _first_trade_in_window(
+                ordered_trades,
+                timestamps,
+                observation.timestamp_ms - 60_000,
+                observation.timestamp_ms,
+            )
+            if momentum_base is None:
+                phase_rejection = f"missing_{phase}_momentum"
+                break
+            distance_to_strike_bps = (observation.price / anchor.price - 1.0) * 10_000.0
+            denominator = remaining_volatility * math.sqrt(remaining_secs / 600.0)
+            phases[phase] = {
+                "phase": phase,
+                "scheduled_observation_ms": scheduled_ms,
+                "observation_time_ms": observation.timestamp_ms,
+                "snapshot_age_ms": snapshot_age_ms,
+                "current_price": observation.price,
+                "distance_to_strike_bps": distance_to_strike_bps,
+                "remaining_secs": remaining_secs,
+                "z_remaining": distance_to_strike_bps / denominator,
+                "price_change_60s_bps": (
+                    observation.price / momentum_base.price - 1.0
+                )
+                * 10_000.0,
+            }
+        if phase_rejection is not None:
+            rejections[phase_rejection] += 1
+            continue
+        events.append(
+            {
+                "event_cluster_id": f"binance-vision-v1-{window_start_ms}",
+                "window_start_ms": window_start_ms,
+                "target_settlement_ms": target_settlement_ms,
+                "anchor_time_ms": anchor.timestamp_ms,
+                "anchor_lag_ms": anchor.timestamp_ms - window_start_ms,
+                "strike_price": anchor.price,
+                "settlement_time_ms": settlement.timestamp_ms,
+                "settlement_lag_ms": settlement_lag_ms,
+                "settlement_price": settlement.price,
+                "actual_up": settlement.price > anchor.price,
+                "m0_remaining_volatility_bps": remaining_volatility,
+                "source_quality": "reconstructed",
+                "phases": phases,
+            }
+        )
+    return events, dict(sorted(rejections.items()))
+
+
+def _first_trade_at_or_after(
+    trades: list[AggregateTrade], timestamps: list[int], target_ms: int
+) -> AggregateTrade | None:
+    index = bisect_left(timestamps, target_ms)
+    return trades[index] if index < len(trades) else None
+
+
+def _last_trade_at_or_before(
+    trades: list[AggregateTrade], timestamps: list[int], target_ms: int
+) -> AggregateTrade | None:
+    index = bisect_right(timestamps, target_ms) - 1
+    return trades[index] if index >= 0 else None
+
+
+def _first_trade_in_window(
+    trades: list[AggregateTrade],
+    timestamps: list[int],
+    start_ms: int,
+    end_ms: int,
+) -> AggregateTrade | None:
+    index = bisect_left(timestamps, start_ms)
+    if index >= len(trades) or trades[index].timestamp_ms > end_ms:
+        return None
+    return trades[index]
+
+
+def _remaining_volatility_bps(
+    klines: list[Kline],
+    close_times: list[int],
+    anchor_time_ms: int,
+    target_settlement_ms: int,
+) -> float | None:
+    start = bisect_left(close_times, anchor_time_ms - 600_000)
+    end = bisect_right(close_times, anchor_time_ms)
+    selected = [kline for kline in klines[start:end] if kline.close > 0]
+    if len(selected) < 2:
+        return None
+    variance_sum = sum(
+        (math.log(right.close / left.close) * 10_000.0) ** 2
+        for left, right in zip(selected, selected[1:])
+    )
+    coverage_ms = max(selected[-1].close_time_ms - selected[0].close_time_ms, 60_000)
+    remaining_ms = max(target_settlement_ms - anchor_time_ms, 0)
+    return max(math.sqrt(variance_sum) * math.sqrt(remaining_ms / coverage_ms), 0.01)

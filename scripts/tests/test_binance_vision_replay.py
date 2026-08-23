@@ -1,0 +1,409 @@
+import importlib.util
+import io
+import json
+import math
+import pathlib
+import subprocess
+import tempfile
+import unittest
+import zipfile
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+MODULE_PATH = ROOT / "scripts" / "lib" / "binance_vision_replay.py"
+
+
+def load_module():
+    if not MODULE_PATH.exists():
+        raise AssertionError(f"historical replay module is missing: {MODULE_PATH}")
+    spec = importlib.util.spec_from_file_location("binance_vision_replay", MODULE_PATH)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+class BinanceVisionArchiveContractTests(unittest.TestCase):
+    def test_aggregate_trade_parser_accepts_header_and_normalizes_microseconds(self):
+        replay = load_module()
+        rows = [
+            [
+                "agg_trade_id",
+                "price",
+                "quantity",
+                "first_trade_id",
+                "last_trade_id",
+                "transact_time",
+                "is_buyer_maker",
+            ],
+            ["2", "100.20", "0.3", "20", "21", "1735689600200000", "false"],
+            ["1", "100.10", "0.2", "10", "11", "1735689600100000", "true"],
+            ["2", "100.20", "0.3", "20", "21", "1735689600200000", "false"],
+        ]
+
+        trades = replay.parse_agg_trade_rows(rows)
+
+        self.assertEqual([trade.aggregate_id for trade in trades], [1, 2])
+        self.assertEqual(
+            [trade.timestamp_ms for trade in trades],
+            [1_735_689_600_100, 1_735_689_600_200],
+        )
+        self.assertEqual(trades[1].price, 100.20)
+
+    def test_aggregate_trade_parser_accepts_headerless_futures_rows(self):
+        replay = load_module()
+
+        trades = replay.parse_agg_trade_rows(
+            [["7", "101.5", "0.4", "70", "71", "60010", "true"]]
+        )
+
+        self.assertEqual(len(trades), 1)
+        self.assertEqual(trades[0].aggregate_id, 7)
+        self.assertEqual(trades[0].timestamp_ms, 60_010)
+        self.assertEqual(trades[0].price, 101.5)
+
+    def test_conflicting_duplicate_trade_is_rejected(self):
+        replay = load_module()
+        rows = [
+            ["7", "101.5", "0.4", "70", "71", "60010", "true"],
+            ["7", "102.5", "0.4", "70", "71", "60010", "true"],
+        ]
+
+        with self.assertRaisesRegex(ValueError, "conflicting aggregate trade"):
+            replay.parse_agg_trade_rows(rows)
+
+    def test_checksum_mismatch_fails_closed(self):
+        replay = load_module()
+
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            replay.verify_checksum(b"archive", "0" * 64 + "  archive.zip")
+
+    def test_zip_and_kline_parser_accept_binance_daily_schema(self):
+        replay = load_module()
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr(
+                "BTCUSDT-1m.csv",
+                "open_time,open,high,low,close,volume,close_time\n"
+                "1200000,99,101,98,100.5,12,1259999\n",
+            )
+
+        rows = replay.zip_csv_rows(buffer.getvalue())
+        klines = replay.parse_kline_rows(rows)
+
+        self.assertEqual(
+            klines,
+            [replay.Kline(open_time_ms=1_200_000, close_time_ms=1_259_999, close=100.5)],
+        )
+
+    def test_streaming_replay_trade_loader_discards_irrelevant_window_regions(self):
+        replay = load_module()
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr(
+                "BTCUSDT-aggTrades.csv",
+                "1,100,1,1,1,1200100,false\n"
+                "2,100,1,2,2,1230000,false\n"
+                "3,101,1,3,3,1258000,false\n"
+                "4,102,1,4,4,1380000,false\n"
+                "5,999,1,5,5,1400000,false\n",
+            )
+
+        trades = replay.parse_replay_agg_trade_zip(buffer.getvalue())
+
+        self.assertEqual([trade.aggregate_id for trade in trades], [1, 3, 4])
+
+
+class TenMinuteReplayContractTests(unittest.TestCase):
+    def test_reconstruction_is_causal_and_matches_fixed_window_math(self):
+        replay = load_module()
+        self.assertTrue(hasattr(replay, "Kline"), "Kline replay contract is missing")
+        self.assertTrue(
+            hasattr(replay, "reconstruct_ten_minute_events"),
+            "ten-minute replay contract is missing",
+        )
+        start = 1_200_000
+        trades = [
+            trade(replay, 1, start + 100, 100.0),
+            trade(replay, 2, start + 59_900, 100.5),
+            trade(replay, 3, start + 119_900, 101.0),
+            trade(replay, 4, start + 120_100, 999.0),
+            trade(replay, 5, start + 179_900, 102.0),
+            trade(replay, 6, start + 180_100, 888.0),
+            trade(replay, 7, start + 600_100, 103.0),
+        ]
+        closes = [99.0, 99.1, 99.3, 99.2, 99.5, 99.4, 99.8, 99.7, 99.9, 100.0]
+        klines = [
+            replay.Kline(
+                open_time_ms=start - 600_000 + index * 60_000,
+                close_time_ms=start - 600_000 + (index + 1) * 60_000 - 1,
+                close=price,
+            )
+            for index, price in enumerate(closes)
+        ]
+
+        events, rejections = replay.reconstruct_ten_minute_events(
+            trades, klines, start, start + 600_000
+        )
+
+        self.assertEqual(rejections, {})
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual(event["window_start_ms"], start)
+        self.assertEqual(event["target_settlement_ms"], start + 600_000)
+        self.assertEqual(event["strike_price"], 100.0)
+        self.assertEqual(event["settlement_price"], 103.0)
+        self.assertEqual(event["settlement_lag_ms"], 100)
+        self.assertTrue(event["actual_up"])
+        self.assertEqual(event["source_quality"], "reconstructed")
+
+        m2 = event["phases"]["m2"]
+        m3 = event["phases"]["m3"]
+        self.assertEqual(m2["observation_time_ms"], start + 119_900)
+        self.assertEqual(m2["current_price"], 101.0)
+        self.assertEqual(m3["observation_time_ms"], start + 179_900)
+        self.assertEqual(m3["current_price"], 102.0)
+        self.assertNotEqual(m2["current_price"], 999.0)
+        self.assertNotEqual(m3["current_price"], 888.0)
+        self.assertAlmostEqual(
+            m2["price_change_60s_bps"], (101.0 / 100.5 - 1.0) * 10_000.0
+        )
+        variance_sum = sum(
+            (math.log(right / left) * 10_000.0) ** 2
+            for left, right in zip(closes, closes[1:])
+        )
+        expected_volatility = math.sqrt(variance_sum) * math.sqrt(599_900 / 540_000)
+        self.assertAlmostEqual(
+            event["m0_remaining_volatility_bps"], expected_volatility
+        )
+        expected_distance = (101.0 / 100.0 - 1.0) * 10_000.0
+        self.assertAlmostEqual(m2["distance_to_strike_bps"], expected_distance)
+        self.assertAlmostEqual(
+            m2["z_remaining"],
+            expected_distance / (expected_volatility * math.sqrt(480 / 600)),
+        )
+
+    def test_stale_phase_trade_rejects_the_whole_paired_event(self):
+        replay = load_module()
+        self.assertTrue(
+            hasattr(replay, "reconstruct_ten_minute_events"),
+            "ten-minute replay contract is missing",
+        )
+        start = 1_200_000
+        trades = [
+            trade(replay, 1, start + 100, 100.0),
+            trade(replay, 2, start + 117_999, 101.0),
+            trade(replay, 3, start + 179_900, 102.0),
+            trade(replay, 4, start + 600_100, 103.0),
+        ]
+
+        events, rejections = replay.reconstruct_ten_minute_events(
+            trades, stable_klines(replay, start), start, start + 600_000
+        )
+
+        self.assertEqual(events, [])
+        self.assertEqual(rejections, {"stale_m2_trade": 1})
+
+    def test_flat_settlement_is_rejected_without_binary_label(self):
+        replay = load_module()
+        self.assertTrue(
+            hasattr(replay, "reconstruct_ten_minute_events"),
+            "ten-minute replay contract is missing",
+        )
+        start = 1_200_000
+        trades = [
+            trade(replay, 1, start + 100, 100.0),
+            trade(replay, 2, start + 59_900, 100.0),
+            trade(replay, 3, start + 119_900, 101.0),
+            trade(replay, 4, start + 179_900, 102.0),
+            trade(replay, 5, start + 600_100, 100.0),
+        ]
+
+        events, rejections = replay.reconstruct_ten_minute_events(
+            trades, stable_klines(replay, start), start, start + 600_000
+        )
+
+        self.assertEqual(events, [])
+        self.assertEqual(rejections, {"flat_settlement": 1})
+
+
+class ReplayArtifactContractTests(unittest.TestCase):
+    def test_builder_cli_exposes_only_explicit_isolated_inputs_and_outputs(self):
+        script = ROOT / "scripts" / "build_ten_minute_binance_vision_replay.py"
+        result = subprocess.run(
+            ["python3", str(script), "--help"],
+            cwd=ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        for option in (
+            "--start",
+            "--end",
+            "--archive-dir",
+            "--live-ledger",
+            "--output-dir",
+            "--minimum-common-events",
+        ):
+            self.assertIn(option, result.stdout)
+
+    def test_artifacts_are_deterministic_and_existing_output_is_never_overwritten(self):
+        replay = load_module()
+        event = reconstructed_event()
+        payloads_a = replay.build_artifact_payloads(
+            [event], {"range_start_ms": 1_200_000, "range_end_ms": 1_800_000}, {}
+        )
+        payloads_b = replay.build_artifact_payloads(
+            [event], {"range_end_ms": 1_800_000, "range_start_ms": 1_200_000}, {}
+        )
+        self.assertEqual(payloads_a, payloads_b)
+        self.assertEqual(
+            set(payloads_a),
+            {
+                "manifest.json",
+                "reconstructed_events.csv",
+                "reconstructed_dataset.json",
+                "overlap_audit.json",
+            },
+        )
+        manifest = json.loads(payloads_a["manifest.json"])
+        self.assertEqual(manifest["protocol_version"], "ten_minute_binance_vision_replay.v1")
+        self.assertEqual(manifest["source_quality"], "reconstructed")
+        self.assertEqual(manifest["artifact_sha256"]["reconstructed_dataset.json"], replay.sha256_text(payloads_a["reconstructed_dataset.json"]))
+
+        with tempfile.TemporaryDirectory() as temp:
+            output = pathlib.Path(temp) / "run"
+            replay.write_artifact_directory(output, payloads_a)
+            first = (output / "manifest.json").read_bytes()
+            with self.assertRaisesRegex(FileExistsError, "already exists"):
+                replay.write_artifact_directory(output, payloads_a)
+            self.assertEqual((output / "manifest.json").read_bytes(), first)
+
+    def test_overlap_audit_blocks_label_mismatch_and_reports_phase_errors(self):
+        replay = load_module()
+        event = reconstructed_event()
+        rows = live_rows_for(event)
+        rows[1]["actual_up"] = "false"
+
+        audit = replay.audit_live_overlap([event], rows, minimum_common_events=1)
+
+        self.assertEqual(audit["common_events"], 1)
+        self.assertEqual(audit["common_phase_rows"], 2)
+        self.assertEqual(audit["boundary_match_rate"], 1.0)
+        self.assertEqual(audit["label_match_rate"], 0.5)
+        self.assertIn("label_mismatch", audit["hard_blockers"])
+        self.assertAlmostEqual(
+            audit["phase_errors"]["m2"]["current_price"]["max_abs"], 0.25
+        )
+        self.assertEqual(
+            audit["phase_errors"]["m2"]["current_price"]["max_event_window_start_ms"],
+            1_200_000,
+        )
+        self.assertAlmostEqual(
+            audit["phase_errors"]["m2"]["current_price"]["p95_abs"], 0.25
+        )
+
+    def test_overlap_audit_requires_enough_complete_paired_events(self):
+        replay = load_module()
+        event = reconstructed_event()
+
+        audit = replay.audit_live_overlap(
+            [event], live_rows_for(event), minimum_common_events=2
+        )
+
+        self.assertEqual(audit["complete_common_events"], 1)
+        self.assertIn("insufficient_overlap", audit["hard_blockers"])
+
+
+def reconstructed_event():
+    return {
+        "event_cluster_id": "binance-vision-v1-1200000",
+        "window_start_ms": 1_200_000,
+        "target_settlement_ms": 1_800_000,
+        "anchor_time_ms": 1_200_100,
+        "anchor_lag_ms": 100,
+        "strike_price": 100.0,
+        "settlement_time_ms": 1_800_100,
+        "settlement_lag_ms": 100,
+        "settlement_price": 103.0,
+        "actual_up": True,
+        "m0_remaining_volatility_bps": 12.0,
+        "source_quality": "reconstructed",
+        "phases": {
+            "m2": {
+                "phase": "m2",
+                "scheduled_observation_ms": 1_320_000,
+                "observation_time_ms": 1_319_900,
+                "snapshot_age_ms": 100,
+                "current_price": 101.0,
+                "distance_to_strike_bps": 100.0,
+                "remaining_secs": 480,
+                "z_remaining": 9.316949906,
+                "price_change_60s_bps": 49.75124378,
+            },
+            "m3": {
+                "phase": "m3",
+                "scheduled_observation_ms": 1_380_000,
+                "observation_time_ms": 1_379_900,
+                "snapshot_age_ms": 100,
+                "current_price": 102.0,
+                "distance_to_strike_bps": 200.0,
+                "remaining_secs": 420,
+                "z_remaining": 19.92047682,
+                "price_change_60s_bps": 99.00990099,
+            },
+        },
+    }
+
+
+def live_rows_for(event):
+    rows = []
+    for phase_name, phase in event["phases"].items():
+        rows.append(
+            {
+                "event_cluster_id": "tmp-event-v1-1200000",
+                "phase": phase_name,
+                "observation_time_ms": str(phase["observation_time_ms"]),
+                "scheduled_phase_time_ms": str(phase["scheduled_observation_ms"]),
+                "target_settlement_ms": str(event["target_settlement_ms"]),
+                "strike_price": str(event["strike_price"]),
+                "current_price": str(phase["current_price"] + (0.25 if phase_name == "m2" else 0.0)),
+                "distance_to_strike_bps": str(phase["distance_to_strike_bps"]),
+                "remaining_volatility_bps": str(event["m0_remaining_volatility_bps"]),
+                "remaining_secs": str(phase["remaining_secs"]),
+                "z_remaining": str(phase["z_remaining"]),
+                "price_change_60s_bps": str(phase["price_change_60s_bps"]),
+                "actual_up": "true",
+                "snapshot_age_ms": str(phase["snapshot_age_ms"]),
+            }
+        )
+    return rows
+
+
+def trade(module, aggregate_id: int, timestamp_ms: int, price: float):
+    return module.AggregateTrade(
+        aggregate_id=aggregate_id,
+        price=price,
+        quantity=1.0,
+        first_trade_id=aggregate_id,
+        last_trade_id=aggregate_id,
+        timestamp_ms=timestamp_ms,
+        buyer_was_maker=False,
+    )
+
+
+def stable_klines(module, start: int):
+    return [
+        module.Kline(
+            open_time_ms=start - 600_000 + index * 60_000,
+            close_time_ms=start - 600_000 + (index + 1) * 60_000 - 1,
+            close=99.0 + index * 0.1,
+        )
+        for index in range(10)
+    ]
+
+
+if __name__ == "__main__":
+    unittest.main()
