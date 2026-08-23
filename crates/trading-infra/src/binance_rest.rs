@@ -7,7 +7,10 @@ use tokio::time::sleep;
 
 use crate::binance_ws::{AggTradeEvent, BookTickerEvent};
 use crate::orderbook::{DepthSnapshot, OrderBookLevel};
-use trading_core::market_data::{Candle, FundingPoint, OiPoint};
+use trading_core::{
+    market_data::{Candle, FundingPoint, OiPoint},
+    recent_series::sort_dedup_keep_recent_by_key,
+};
 
 const FUTURES_CONTINUOUS_KLINES_PAGE_LIMIT: usize = 1_500;
 const SPOT_KLINES_PAGE_LIMIT: usize = 1_000;
@@ -83,14 +86,14 @@ impl BinanceRestClient {
                 .first()
                 .map(|candle| candle.open_time.saturating_sub(1));
             candles.extend(page);
-            trim_sort_dedup_recent(&mut candles, limit);
+            sort_dedup_keep_recent_by_key(&mut candles, limit, |candle| candle.open_time);
             if candles.len() >= limit || next_end_time == end_time || next_end_time.is_none() {
                 break;
             }
             end_time = next_end_time;
             sleep(Duration::from_millis(PAGINATED_KLINE_SLEEP_MS)).await;
         }
-        trim_sort_dedup_recent(&mut candles, limit);
+        sort_dedup_keep_recent_by_key(&mut candles, limit, |candle| candle.open_time);
         Ok(candles)
     }
 
@@ -277,14 +280,14 @@ impl BinanceRestClient {
                 .first()
                 .map(|candle| candle.open_time.saturating_sub(1));
             candles.extend(page);
-            trim_sort_dedup_recent(&mut candles, limit);
+            sort_dedup_keep_recent_by_key(&mut candles, limit, |candle| candle.open_time);
             if candles.len() >= limit || next_end_time == end_time || next_end_time.is_none() {
                 break;
             }
             end_time = next_end_time;
             sleep(Duration::from_millis(PAGINATED_KLINE_SLEEP_MS)).await;
         }
-        trim_sort_dedup_recent(&mut candles, limit);
+        sort_dedup_keep_recent_by_key(&mut candles, limit, |candle| candle.open_time);
         Ok(candles)
     }
 
@@ -565,15 +568,6 @@ fn parse_depth_levels(raw: Vec<[String; 2]>) -> anyhow::Result<Vec<OrderBookLeve
             })
         })
         .collect()
-}
-
-fn trim_sort_dedup_recent(candles: &mut Vec<Candle>, limit: usize) {
-    candles.sort_by_key(|candle| candle.open_time);
-    candles.dedup_by_key(|candle| candle.open_time);
-    if candles.len() > limit {
-        let keep_from = candles.len() - limit;
-        candles.drain(..keep_from);
-    }
 }
 
 fn is_retryable_kline_error(err: &reqwest::Error) -> bool {

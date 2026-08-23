@@ -12,6 +12,7 @@ pub use trading_core::backtest_protocol::{
     BacktestEntryMode, BacktestGradeHorizonSummary, BacktestOutcome, BacktestReport,
     BacktestSignalResult,
 };
+use trading_core::recent_series::sort_dedup_keep_recent_by_key;
 
 use crate::{
     buffer::rolling::RollingBuffer,
@@ -109,7 +110,7 @@ impl BacktestSeriesCache {
         let bytes = fs::read(&path).with_context(|| format!("failed to read {:?}", path))?;
         let mut candles: Vec<Candle> = serde_json::from_slice(&bytes)
             .with_context(|| format!("failed to parse candle cache {:?}", path))?;
-        trim_sort_dedup_recent_local(&mut candles, limit);
+        sort_dedup_keep_recent_by_key(&mut candles, limit, |candle| candle.open_time);
         Ok(Some(candles))
     }
 
@@ -122,7 +123,7 @@ impl BacktestSeriesCache {
         fs::create_dir_all(&self.root)
             .with_context(|| format!("failed to create cache dir {:?}", self.root))?;
         let mut candles = candles.to_vec();
-        trim_sort_dedup_recent_local(&mut candles, limit);
+        sort_dedup_keep_recent_by_key(&mut candles, limit, |candle| candle.open_time);
         let path = self.path_for(key);
         let bytes = serde_json::to_vec(&candles)?;
         fs::write(&path, bytes).with_context(|| format!("failed to write {:?}", path))?;
@@ -141,7 +142,7 @@ impl BacktestSeriesCache {
         let bytes = fs::read(&path).with_context(|| format!("failed to read {:?}", path))?;
         let mut points: Vec<OiPoint> = serde_json::from_slice(&bytes)
             .with_context(|| format!("failed to parse oi cache {:?}", path))?;
-        trim_sort_dedup_recent_oi_points_local(&mut points, limit);
+        sort_dedup_keep_recent_by_key(&mut points, limit, |point| point.ts);
         Ok(Some(points))
     }
 
@@ -154,7 +155,7 @@ impl BacktestSeriesCache {
         fs::create_dir_all(&self.root)
             .with_context(|| format!("failed to create cache dir {:?}", self.root))?;
         let mut points = points.to_vec();
-        trim_sort_dedup_recent_oi_points_local(&mut points, limit);
+        sort_dedup_keep_recent_by_key(&mut points, limit, |point| point.ts);
         let path = self.path_for(key);
         let bytes = serde_json::to_vec(&points)?;
         fs::write(&path, bytes).with_context(|| format!("failed to write {:?}", path))?;
@@ -628,22 +629,6 @@ fn sanitize_cache_part(value: &str) -> String {
             }
         })
         .collect()
-}
-
-fn trim_sort_dedup_recent_local(candles: &mut Vec<Candle>, limit: usize) {
-    candles.sort_by_key(|candle| candle.open_time);
-    candles.dedup_by_key(|candle| candle.open_time);
-    if candles.len() > limit {
-        candles.drain(0..candles.len() - limit);
-    }
-}
-
-fn trim_sort_dedup_recent_oi_points_local(points: &mut Vec<OiPoint>, limit: usize) {
-    points.sort_by_key(|point| point.ts);
-    points.dedup_by_key(|point| point.ts);
-    if points.len() > limit {
-        points.drain(0..points.len() - limit);
-    }
 }
 
 pub fn format_backtest_report(report: &BacktestReport) -> String {

@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use trading_core::recent_series::sort_dedup_keep_recent_by_key;
 
 use crate::{buffer::rolling::RollingBuffer, config::Config, types::Candle};
 
@@ -68,13 +69,8 @@ pub(super) fn closed_recent_seed(
 ) -> Vec<Candle> {
     let now_ms = now.timestamp_millis();
     candles.retain(|candle| candle.is_closed && candle.close_time <= now_ms);
-    candles.sort_by_key(|candle| candle.open_time);
-    candles.dedup_by_key(|candle| candle.open_time);
-    if candles.len() > limit {
-        candles.split_off(candles.len() - limit)
-    } else {
-        candles
-    }
+    sort_dedup_keep_recent_by_key(&mut candles, limit, |candle| candle.open_time);
+    candles
 }
 
 pub(super) fn push_closed_candle(buffer: &mut RollingBuffer<Candle>, candle: Candle) {

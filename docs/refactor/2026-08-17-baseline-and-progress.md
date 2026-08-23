@@ -706,6 +706,13 @@ secondary progress signal.
     lifecycle consistency gate rather than a line-reduction claim. An architecture test prevents
     model-local clone/normalize/serialize implementations from returning.
 
+107. Centralized ordered recent-series normalization in Core and migrated Binance REST pagination,
+    Backtest candle/OI caches, and Runtime startup seeding. All consumers preserve stable ascending
+    ordering, first-row retention for duplicate timestamps, zero-limit behavior, and the exact most
+    recent-N truncation. This removes 12 net production lines (114,927 to 114,915), deletes three
+    private normalization implementations, and adds an architecture gate preventing them from
+    returning. Cache file formats, REST limits, warmup filtering, and runtime behavior are unchanged.
+
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
 gates remain outstanding.

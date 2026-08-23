@@ -31,6 +31,7 @@ pub mod probability_calibration;
 pub mod probability_math;
 pub mod probability_metrics;
 pub mod realized_volatility;
+pub mod recent_series;
 pub mod retail_crowding;
 pub mod rolling_buffer;
 pub mod settlement;

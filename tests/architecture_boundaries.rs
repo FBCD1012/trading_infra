@@ -2472,6 +2472,32 @@ fn shared_oos_kernel_owns_canonical_identity_hashing() {
 }
 
 #[test]
+fn core_owns_recent_series_sort_dedup_and_trimming() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = fs::read_to_string(root.join("crates/trading-core/src/recent_series.rs"))
+        .expect("recent series owner");
+    assert!(owner.contains("pub fn sort_dedup_keep_recent_by_key"));
+
+    for relative in [
+        "crates/trading-infra/src/binance_rest.rs",
+        "crates/trading-runtime/src/backtest.rs",
+        "crates/trading-runtime/src/app/warmup.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("recent series consumer");
+        assert!(
+            source.contains("sort_dedup_keep_recent_by_key"),
+            "{relative}"
+        );
+    }
+    let backtest = fs::read_to_string(root.join("crates/trading-runtime/src/backtest.rs"))
+        .expect("Backtest consumer");
+    assert!(!backtest.contains("fn trim_sort_dedup_recent_local"));
+    let infra = fs::read_to_string(root.join("crates/trading-infra/src/binance_rest.rs"))
+        .expect("Binance REST consumer");
+    assert!(!infra.contains("fn trim_sort_dedup_recent("));
+}
+
+#[test]
 fn shared_probability_metrics_owns_optional_unweighted_auc() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = fs::read_to_string(root.join("crates/trading-core/src/probability_metrics.rs"))
