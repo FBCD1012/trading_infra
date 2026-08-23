@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context, ensure};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use trading_infra::process_lock::ExclusiveSentinelLock;
+use trading_infra::process_lock::RecoverablePidLock;
 
 mod persistence;
 use persistence::append_terminal_events;
@@ -247,7 +247,7 @@ pub fn update_m2_live_shadow_at(
     now_ms: i64,
 ) -> anyhow::Result<M2LiveUpdateResult> {
     ensure!(now_ms > 0, "M2 live shadow update time is invalid");
-    let _lock = ExclusiveSentinelLock::acquire(
+    let _lock = RecoverablePidLock::acquire(
         &output_dir.join(M2_LIVE_LOCK_FILE),
         "M2 live shadow update is already running",
     )?;

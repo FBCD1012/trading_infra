@@ -384,6 +384,40 @@ fn persisted_live_shadow_survives_restart_and_appends_terminal_rows_once() {
     fs::remove_dir_all(root).expect("remove fixture root");
 }
 
+#[test]
+fn abandoned_live_lock_is_recovered() {
+    let root = temp_root();
+    let output_dir = root.join("oos");
+    fs::create_dir_all(&root).expect("create fixture root");
+    let samples = root.join("samples.csv");
+    let microstructure = root.join("microstructure.csv");
+    let markouts = root.join("markouts.csv");
+    write_sample_fixture(&samples);
+    write_microstructure_fixture(&microstructure, 100.2, 100.5);
+    write_markout_fixture(&markouts, None);
+    let models = frozen_models();
+    let identity = build_m2_future_identity(
+        markouts,
+        microstructure,
+        &models,
+        &M2FutureConfig::default(),
+    )
+    .expect("build future identity");
+    initialize_m2_future_oos(&output_dir, &identity, &models).expect("initialize future OOS");
+    let lock_path = output_dir.join("m2_live_shadow_state_v1.lock");
+    fs::write(&lock_path, []).expect("write abandoned zero-byte lock");
+
+    let update = update_m2_live_shadow_at(&output_dir, &samples, 1_180_500)
+        .expect("recover abandoned lock and update");
+
+    assert_eq!(update.state.events.len(), 1);
+    assert!(
+        !lock_path.exists(),
+        "completed update must release recovered lock"
+    );
+    fs::remove_dir_all(root).expect("remove fixture root");
+}
+
 fn anchor() -> M2LiveAnchor {
     M2LiveAnchor {
         event_cluster_id: "live-event".to_string(),

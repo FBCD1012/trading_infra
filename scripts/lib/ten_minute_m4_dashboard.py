@@ -100,8 +100,16 @@ def render_compact_status(
     grouped = _m4_events(m4_state)
     sources = _source_events(source_state)
     updated_at_ms = int(source_state.get("updated_at_ms", 0) or 0)
+    latest_source_target_ms = max(
+        (
+            int(event.get("target_settlement_ms", 0) or 0)
+            for event in sources.values()
+        ),
+        default=0,
+    )
     source_is_live = bool(
         updated_at_ms and 0 <= now_ms - updated_at_ms <= LIVE_HEALTH_MAX_AGE_MS
+        and latest_source_target_ms >= now_ms
     )
     if not source_is_live:
         window_line = (
