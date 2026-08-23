@@ -1,0 +1,391 @@
+use super::*;
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DepthSecondAccumulatorStats {
+    pub emitted_seconds: u64,
+    pub missing_seconds: u64,
+    pub late_rows: u64,
+    pub dropped_rows: u64,
+}
+
+#[derive(Debug)]
+pub struct DepthSecondAccumulator {
+    symbol: String,
+    current: Option<DepthSecondState>,
+    pending_behavior: BTreeMap<i64, DepthBehaviorWindowRow>,
+    pending_late_rows: u64,
+    pending_dropped_rows: u64,
+    stats: DepthSecondAccumulatorStats,
+}
+
+#[derive(Debug)]
+struct DepthSecondState {
+    bucket_start_ms: i64,
+    last_exchange_event_time_ms: Option<i64>,
+    last_received_time_ms: i64,
+    input_row_count: u64,
+    update_ids: BTreeSet<u64>,
+    bid_add_qty: f64,
+    ask_add_qty: f64,
+    bid_cancel_qty: f64,
+    ask_cancel_qty: f64,
+    bid_execute_qty: f64,
+    ask_execute_qty: f64,
+    bid_pulling_count: u64,
+    ask_pulling_count: u64,
+    bid_refill_count: u64,
+    ask_refill_count: u64,
+    max_churn_score: f64,
+    max_vacuum_score: f64,
+    execute_count: u64,
+}
+
+impl DepthSecondAccumulator {
+    pub fn new(symbol: impl Into<String>) -> Self {
+        Self {
+            symbol: symbol.into(),
+            current: None,
+            pending_behavior: BTreeMap::new(),
+            pending_late_rows: 0,
+            pending_dropped_rows: 0,
+            stats: DepthSecondAccumulatorStats::default(),
+        }
+    }
+
+    pub fn stats(&self) -> DepthSecondAccumulatorStats {
+        self.stats
+    }
+
+    pub fn push(
+        &mut self,
+        row: DepthDeltaTapeRow,
+        behavior: Option<DepthBehaviorWindowRow>,
+    ) -> anyhow::Result<Option<DepthCompactSecondV1>> {
+        if let Some(behavior) = behavior {
+            self.observe_behavior(behavior);
+        }
+
+        ensure!(
+            row.symbol == self.symbol,
+            "depth compact symbol mismatch: expected {}, found {}",
+            self.symbol,
+            row.symbol
+        );
+        ensure_finite_non_negative(&row)?;
+
+        let bucket_start_ms = row.ts_ms.div_euclid(SECOND_MS) * SECOND_MS;
+        let bucket_end_ms = bucket_start_ms.saturating_add(SECOND_MS);
+        if row.received_time_ms > bucket_end_ms
+            || row
+                .exchange_event_time_ms
+                .is_some_and(|value| value > bucket_end_ms)
+            || row
+                .transaction_time_ms
+                .is_some_and(|value| value > bucket_end_ms)
+        {
+            self.stats.dropped_rows = self.stats.dropped_rows.saturating_add(1);
+            self.pending_dropped_rows = self.pending_dropped_rows.saturating_add(1);
+            anyhow::bail!(
+                "depth source timestamp exceeds bucket close {bucket_end_ms} for row {}",
+                row.observation_id
+            );
+        }
+
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|current| bucket_start_ms < current.bucket_start_ms)
+        {
+            self.stats.late_rows = self.stats.late_rows.saturating_add(1);
+            self.pending_late_rows = self.pending_late_rows.saturating_add(1);
+            return Ok(None);
+        }
+
+        let emitted = if let Some(current_start_ms) = self
+            .current
+            .as_ref()
+            .map(|current| current.bucket_start_ms)
+            .filter(|current_start_ms| bucket_start_ms > *current_start_ms)
+        {
+            let elapsed_seconds = bucket_start_ms
+                .saturating_sub(current_start_ms)
+                .div_euclid(SECOND_MS);
+            self.stats.missing_seconds = self
+                .stats
+                .missing_seconds
+                .saturating_add(elapsed_seconds.saturating_sub(1) as u64);
+            self.emit_current()
+        } else {
+            None
+        };
+
+        let state = self
+            .current
+            .get_or_insert_with(|| DepthSecondState::new(bucket_start_ms));
+        state.observe(&row);
+        Ok(emitted)
+    }
+
+    pub fn flush(&mut self) -> Option<DepthCompactSecondV1> {
+        self.emit_current()
+    }
+
+    pub fn observe_behavior_window(&mut self, behavior: DepthBehaviorWindowRow) {
+        self.observe_behavior(behavior);
+    }
+
+    fn observe_behavior(&mut self, behavior: DepthBehaviorWindowRow) {
+        if behavior.window_secs != 1 {
+            return;
+        }
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|current| behavior.window_start_ms < current.bucket_start_ms)
+        {
+            self.stats.late_rows = self
+                .stats
+                .late_rows
+                .saturating_add(behavior.row_count as u64);
+            self.pending_late_rows = self
+                .pending_late_rows
+                .saturating_add(behavior.row_count as u64);
+            return;
+        }
+        self.pending_behavior
+            .entry(behavior.window_start_ms)
+            .and_modify(|existing| merge_behavior(existing, &behavior))
+            .or_insert(behavior);
+    }
+
+    fn emit_current(&mut self) -> Option<DepthCompactSecondV1> {
+        let current = self.current.take()?;
+        let behavior = self.pending_behavior.remove(&current.bucket_start_ms);
+        let late_rows = std::mem::take(&mut self.pending_late_rows);
+        let dropped_rows = std::mem::take(&mut self.pending_dropped_rows);
+        self.stats.emitted_seconds = self.stats.emitted_seconds.saturating_add(1);
+        Some(current.finish(&self.symbol, behavior.as_ref(), late_rows, dropped_rows))
+    }
+}
+
+impl DepthSecondState {
+    fn new(bucket_start_ms: i64) -> Self {
+        Self {
+            bucket_start_ms,
+            last_exchange_event_time_ms: None,
+            last_received_time_ms: i64::MIN,
+            input_row_count: 0,
+            update_ids: BTreeSet::new(),
+            bid_add_qty: 0.0,
+            ask_add_qty: 0.0,
+            bid_cancel_qty: 0.0,
+            ask_cancel_qty: 0.0,
+            bid_execute_qty: 0.0,
+            ask_execute_qty: 0.0,
+            bid_pulling_count: 0,
+            ask_pulling_count: 0,
+            bid_refill_count: 0,
+            ask_refill_count: 0,
+            max_churn_score: 0.0,
+            max_vacuum_score: 0.0,
+            execute_count: 0,
+        }
+    }
+
+    fn observe(&mut self, row: &DepthDeltaTapeRow) {
+        self.input_row_count = self.input_row_count.saturating_add(1);
+        self.update_ids.insert(row.final_update_id);
+        self.last_exchange_event_time_ms =
+            match (self.last_exchange_event_time_ms, row.exchange_event_time_ms) {
+                (Some(left), Some(right)) => Some(left.max(right)),
+                (None, value) | (value, None) => value,
+            };
+        self.last_received_time_ms = self.last_received_time_ms.max(row.received_time_ms);
+        match row.side {
+            PriceBucketSide::Bid => {
+                self.bid_add_qty += row.add_qty;
+                self.bid_cancel_qty += row.cancel_qty_est;
+                self.bid_execute_qty += row.execute_qty_est;
+            }
+            PriceBucketSide::Ask => {
+                self.ask_add_qty += row.add_qty;
+                self.ask_cancel_qty += row.cancel_qty_est;
+                self.ask_execute_qty += row.execute_qty_est;
+            }
+        }
+        match (row.side, row.behavior.as_str()) {
+            (PriceBucketSide::Bid, "BidPulling" | "BidPullingWithExecution") => {
+                self.bid_pulling_count = self.bid_pulling_count.saturating_add(1)
+            }
+            (PriceBucketSide::Ask, "AskPulling" | "AskPullingWithExecution") => {
+                self.ask_pulling_count = self.ask_pulling_count.saturating_add(1)
+            }
+            (PriceBucketSide::Bid, "Refill") => {
+                self.bid_refill_count = self.bid_refill_count.saturating_add(1)
+            }
+            (PriceBucketSide::Ask, "Refill") => {
+                self.ask_refill_count = self.ask_refill_count.saturating_add(1)
+            }
+            _ => {}
+        }
+        if row.execute_qty_est > 0.0 || row.behavior == "Execute" {
+            self.execute_count = self.execute_count.saturating_add(1);
+        }
+        self.max_churn_score = self.max_churn_score.max(row.churn_score);
+        self.max_vacuum_score = self.max_vacuum_score.max(row.vacuum_score);
+    }
+
+    fn finish(
+        self,
+        symbol: &str,
+        behavior: Option<&DepthBehaviorWindowRow>,
+        late_rows: u64,
+        dropped_rows: u64,
+    ) -> DepthCompactSecondV1 {
+        let cancel_qty = self.bid_cancel_qty + self.ask_cancel_qty;
+        let execute_qty = self.bid_execute_qty + self.ask_execute_qty;
+        let cancel_to_execute_ratio = finite_ratio(cancel_qty, execute_qty);
+        let cancel_asymmetry = if cancel_qty > f64::EPSILON {
+            Some(((self.bid_cancel_qty - self.ask_cancel_qty) / cancel_qty).clamp(-1.0, 1.0))
+        } else {
+            None
+        };
+        let behavior_snapshot = behavior.map(DepthBehaviorSnapshotV1::from_window);
+        let mut data_quality_flags = Vec::new();
+        if late_rows > 0 {
+            data_quality_flags.push("late_source_rows".into());
+        }
+        if dropped_rows > 0 {
+            data_quality_flags.push("dropped_source_rows".into());
+        }
+        DepthCompactSecondV1 {
+            schema_version: DEPTH_COMPACT_SCHEMA_V1.into(),
+            symbol: symbol.into(),
+            bucket_start_ms: self.bucket_start_ms,
+            bucket_end_ms: self.bucket_start_ms.saturating_add(SECOND_MS),
+            last_exchange_event_time_ms: self.last_exchange_event_time_ms,
+            last_received_time_ms: self.last_received_time_ms,
+            input_row_count: self.input_row_count,
+            distinct_update_count: self.update_ids.len() as u64,
+            bid_add_qty: self.bid_add_qty,
+            ask_add_qty: self.ask_add_qty,
+            bid_cancel_qty: self.bid_cancel_qty,
+            ask_cancel_qty: self.ask_cancel_qty,
+            bid_execute_qty: self.bid_execute_qty,
+            ask_execute_qty: self.ask_execute_qty,
+            bid_pulling_count: behavior
+                .map(|row| row.bid_pulling_count as u64)
+                .unwrap_or(self.bid_pulling_count),
+            ask_pulling_count: behavior
+                .map(|row| row.ask_pulling_count as u64)
+                .unwrap_or(self.ask_pulling_count),
+            bid_refill_count: behavior
+                .map(|row| row.bid_refill_count as u64)
+                .unwrap_or(self.bid_refill_count),
+            ask_refill_count: behavior
+                .map(|row| row.ask_refill_count as u64)
+                .unwrap_or(self.ask_refill_count),
+            bid_add_then_cancel_qty: behavior
+                .map(|row| row.bid_add_then_cancel_qty)
+                .unwrap_or(0.0),
+            ask_add_then_cancel_qty: behavior
+                .map(|row| row.ask_add_then_cancel_qty)
+                .unwrap_or(0.0),
+            bid_cancel_then_refill_qty: behavior
+                .map(|row| row.bid_cancel_then_refill_qty)
+                .unwrap_or(0.0),
+            ask_cancel_then_refill_qty: behavior
+                .map(|row| row.ask_cancel_then_refill_qty)
+                .unwrap_or(0.0),
+            cancel_to_execute_ratio,
+            cancel_asymmetry,
+            max_churn_score: behavior
+                .map(|row| row.max_churn_score)
+                .unwrap_or(self.max_churn_score)
+                .max(self.max_churn_score),
+            max_vacuum_score: behavior
+                .map(|row| row.max_vacuum_score)
+                .unwrap_or(self.max_vacuum_score)
+                .max(self.max_vacuum_score),
+            rapid_execution_count: behavior_snapshot
+                .as_ref()
+                .map(|row| u64::from(row.rapid_execution))
+                .unwrap_or(self.execute_count.min(1)),
+            suspected_spoof_count: behavior_snapshot
+                .as_ref()
+                .map(|row| u64::from(row.suspected_spoof_liquidity))
+                .unwrap_or(0),
+            late_source_row_count: late_rows,
+            dropped_source_row_count: dropped_rows,
+            data_quality_flags,
+        }
+    }
+}
+
+fn ensure_finite_non_negative(row: &DepthDeltaTapeRow) -> anyhow::Result<()> {
+    for (name, value) in [
+        ("add_qty", row.add_qty),
+        ("cancel_qty_est", row.cancel_qty_est),
+        ("execute_qty_est", row.execute_qty_est),
+        ("churn_score", row.churn_score),
+        ("vacuum_score", row.vacuum_score),
+    ] {
+        ensure!(
+            value.is_finite() && value >= 0.0,
+            "invalid {name} for depth row {}",
+            row.observation_id
+        );
+    }
+    ensure!(
+        row.price.is_finite() && row.price > 0.0,
+        "invalid price for depth row {}",
+        row.observation_id
+    );
+    Ok(())
+}
+
+fn finite_ratio(numerator: f64, denominator: f64) -> Option<f64> {
+    if numerator.is_finite() && denominator.is_finite() && denominator > f64::EPSILON {
+        let ratio = numerator / denominator;
+        ratio.is_finite().then_some(ratio)
+    } else {
+        None
+    }
+}
+
+fn merge_behavior(target: &mut DepthBehaviorWindowRow, source: &DepthBehaviorWindowRow) {
+    target.row_count = target.row_count.saturating_add(source.row_count);
+    target.bid_pulling_count = target
+        .bid_pulling_count
+        .saturating_add(source.bid_pulling_count);
+    target.ask_pulling_count = target
+        .ask_pulling_count
+        .saturating_add(source.ask_pulling_count);
+    target.bid_refill_count = target
+        .bid_refill_count
+        .saturating_add(source.bid_refill_count);
+    target.ask_refill_count = target
+        .ask_refill_count
+        .saturating_add(source.ask_refill_count);
+    target.execute_count = target.execute_count.saturating_add(source.execute_count);
+    target.cancel_qty_est += source.cancel_qty_est;
+    target.add_qty += source.add_qty;
+    target.execute_qty_est += source.execute_qty_est;
+    target.max_churn_score = target.max_churn_score.max(source.max_churn_score);
+    target.max_vacuum_score = target.max_vacuum_score.max(source.max_vacuum_score);
+    target.bid_add_then_cancel_qty += source.bid_add_then_cancel_qty;
+    target.ask_add_then_cancel_qty += source.ask_add_then_cancel_qty;
+    target.bid_cancel_then_refill_qty += source.bid_cancel_then_refill_qty;
+    target.ask_cancel_then_refill_qty += source.ask_cancel_then_refill_qty;
+    target.bid_add_then_cancel_share = target
+        .bid_add_then_cancel_share
+        .max(source.bid_add_then_cancel_share);
+    target.ask_add_then_cancel_share = target
+        .ask_add_then_cancel_share
+        .max(source.ask_add_then_cancel_share);
+    target.bid_cancel_then_refill_share = target
+        .bid_cancel_then_refill_share
+        .max(source.bid_cancel_then_refill_share);
+    target.ask_cancel_then_refill_share = target
+        .ask_cancel_then_refill_share
+        .max(source.ask_cancel_then_refill_share);
+}

@@ -3354,7 +3354,11 @@ fn depth_compact_archive_is_physically_owned_by_infra() {
     assert!(owner.is_file(), "infra must own compact depth persistence");
 
     let infra = fs::read_to_string(owner).expect("infra compact depth owner");
-    assert!(infra.contains("pub struct DepthCompactArchiveWriter"));
+    let writer =
+        fs::read_to_string(root.join("crates/trading-infra/src/depth_compact_archive/writer.rs"))
+            .expect("infra compact depth writer owner");
+    assert!(infra.contains("pub use writer::DepthCompactArchiveWriter"));
+    assert!(writer.contains("pub struct DepthCompactArchiveWriter"));
     assert!(infra.contains("pub fn load_compact_depth_range"));
     assert!(!infra.contains("trading_system"));
 
@@ -3631,7 +3635,7 @@ fn research_csv_consumers_use_the_infra_parser() {
         "crates/trading-research/src/ten_minute_path_risk/dataset.rs",
         "crates/trading-research/src/crowd_entry_joint_path/dataset.rs",
         "crates/trading-research/src/command_dispatch/crowd_entry_joint_path.rs",
-        "crates/trading-research/src/microstructure_edge.rs",
+        "crates/trading-research/src/microstructure_edge/input.rs",
         "crates/trading-research/src/risk_report.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("research CSV consumer");
@@ -3642,6 +3646,37 @@ fn research_csv_consumers_use_the_infra_parser() {
         assert!(
             source.contains("trading_infra::storage::csv::parse_line"),
             "{relative} must delegate CSV parsing to Infra"
+        );
+    }
+}
+
+#[test]
+fn m6a_large_production_files_are_below_the_module_limit() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for relative in [
+        "crates/trading-research/src/microstructure_edge.rs",
+        "crates/trading-infra/src/settlement/store.rs",
+        "crates/trading-runtime/src/app/polymarket_context.rs",
+        "crates/trading-infra/src/depth_compact_archive.rs",
+        "crates/trading-runtime/src/liquidity_display.rs",
+        "crates/trading-research/src/microstructure_edge/formatting.rs",
+        "crates/trading-research/src/microstructure_edge/input.rs",
+        "crates/trading-research/src/microstructure_edge/lifecycle.rs",
+        "crates/trading-infra/src/settlement/store/operations.rs",
+        "crates/trading-runtime/src/app/polymarket_context/context_rows.rs",
+        "crates/trading-runtime/src/app/polymarket_context/features.rs",
+        "crates/trading-runtime/src/app/polymarket_context/terminal.rs",
+        "crates/trading-infra/src/depth_compact_archive/accumulator.rs",
+        "crates/trading-infra/src/depth_compact_archive/writer.rs",
+        "crates/trading-runtime/src/liquidity_display/flows.rs",
+        "crates/trading-runtime/src/liquidity_display/levels.rs",
+        "crates/trading-runtime/src/liquidity_display/structures.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("M6-A production module");
+        let lines = production_line_count(&source);
+        assert!(
+            lines <= 800,
+            "{relative} has {lines} production lines; M6-A limit is 800"
         );
     }
 }

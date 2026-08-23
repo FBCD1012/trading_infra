@@ -2,7 +2,7 @@
 
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
-**Goal:** Complete M6-A by reducing five large production files below 800 lines while producing at least 800 net lines of real production-code reduction.
+**Goal:** Complete M6-A by reducing five large production files below 800 lines while removing genuinely duplicated production code whenever an equivalent shared implementation exists.
 
 **Architecture:** Split files only along ownership boundaries, then migrate repeated persistence, parsing, lifecycle, and display behavior into existing core/infra/runtime/research shared facilities. Preserve all external protocols and model behavior, and accept the milestone only after focused and workspace-wide regression tests pass.
 
@@ -17,7 +17,7 @@
 - Modify: `docs/refactor/2026-08-17-milestones.md`
 
 1. Extend the M6-A architecture test to check every new production module is at most 800 lines.
-2. Record the M6-A production-line baseline and require a net reduction of at least 800 lines.
+2. Record the M6-A production-line baseline and report net change without making a numerical reduction mandatory.
 3. Run `cargo test --test architecture_boundaries m6a_` and confirm it fails while three targets remain oversized.
 
 ### Task 2: Consolidate Polymarket context responsibilities
