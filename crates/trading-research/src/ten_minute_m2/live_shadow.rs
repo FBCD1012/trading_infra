@@ -169,10 +169,7 @@ pub fn initialize_m2_live_event(
         anchor.m0_remaining_volatility_bps.is_finite() && anchor.m0_remaining_volatility_bps > 0.0,
         "M2 live event M0 volatility is invalid"
     );
-    ensure!(
-        models.len() == M2Candidate::ALL.len(),
-        "M2 live event requires three frozen models"
-    );
+    ensure!(!models.is_empty(), "M2 live event requires frozen models");
     let mut seen = BTreeSet::new();
     let mut candidates = BTreeMap::new();
     for model in models {
@@ -762,19 +759,16 @@ fn load_live_models(
     output_dir: &Path,
     identity: &super::M2FutureIdentity,
 ) -> anyhow::Result<Vec<FrozenM2ProbabilityModel>> {
-    M2Candidate::ALL
-        .into_iter()
-        .map(|candidate| {
+    identity
+        .models
+        .iter()
+        .map(|expected| {
+            let candidate = expected.candidate;
             let model = load_m2_model(
                 &output_dir
                     .join("models")
                     .join(format!("{}.json", candidate.name())),
             )?;
-            let expected = identity
-                .models
-                .iter()
-                .find(|expected| expected.candidate == candidate)
-                .context("M2 live identity is missing a candidate")?;
             ensure!(
                 model.model_version == expected.model_version
                     && model.protocol_hash == expected.protocol_hash,

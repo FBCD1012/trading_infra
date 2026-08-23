@@ -212,10 +212,7 @@ pub fn build_m2_future_identity(
     models: &[FrozenM2ProbabilityModel],
     config: &M2FutureConfig,
 ) -> anyhow::Result<M2FutureIdentity> {
-    ensure!(
-        models.len() == M2Candidate::ALL.len(),
-        "M2 future OOS requires three frozen models"
-    );
+    ensure!(!models.is_empty(), "M2 future OOS requires frozen models");
     ensure!(
         markout_path != microstructure_path,
         "M2 future OOS source paths must differ"
@@ -249,8 +246,11 @@ pub fn build_m2_future_identity(
         });
     }
     ensure!(
-        candidates == M2Candidate::ALL.into_iter().collect(),
-        "M2 future OOS candidate set is incomplete"
+        candidates.contains(&M2Candidate::M3DistanceShadow)
+            && candidates
+                .iter()
+                .any(|candidate| candidate.phase() == M2Phase::M2),
+        "M2 future OOS requires M3 and at least one M2 candidate"
     );
     ensure!(
         protocol_hashes.len() == 1,

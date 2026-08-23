@@ -15,6 +15,41 @@ use trading_research::ten_minute_m2::{
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
 #[test]
+fn live_shadow_loads_only_candidates_selected_by_future_identity() {
+    let root = temp_root();
+    let output_dir = root.join("oos");
+    fs::create_dir_all(&root).expect("create fixture root");
+    let samples = root.join("samples.csv");
+    let microstructure = root.join("microstructure.csv");
+    let markouts = root.join("markouts.csv");
+    write_sample_fixture(&samples);
+    write_microstructure_fixture(&microstructure, 100.2, 100.5);
+    write_markout_fixture(&markouts, None);
+    let models = frozen_models()
+        .into_iter()
+        .filter(|model| model.candidate != M2Candidate::M2ZMomentum)
+        .collect::<Vec<_>>();
+    let identity = build_m2_future_identity(
+        markouts,
+        microstructure,
+        &models,
+        &M2FutureConfig::default(),
+    )
+    .expect("build selected-candidate identity");
+    initialize_m2_future_oos(&output_dir, &identity, &models)
+        .expect("initialize selected-candidate future OOS");
+
+    let update = update_m2_live_shadow_at(&output_dir, &samples, 1_180_500)
+        .expect("update selected-candidate live shadow");
+    let candidates = &update.state.events[0].candidates;
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.contains_key("m2_z_only.v2"));
+    assert!(candidates.contains_key("m3_distance_shadow.v2"));
+    assert!(!candidates.contains_key("m2_z_momentum.v2"));
+    fs::remove_dir_all(root).expect("remove fixture root");
+}
+
+#[test]
 fn live_event_waits_then_freezes_m2_and_m3_predictions() {
     let models = frozen_models();
     let mut event = initialize_m2_live_event(anchor(), &models).expect("initialize live event");

@@ -17,6 +17,53 @@ use trading_research::ten_minute_m2::{
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
 #[test]
+fn future_identity_and_scoring_support_selected_m2_z_and_m3_candidates() {
+    let root = temp_root();
+    let models = frozen_models()
+        .into_iter()
+        .filter(|model| model.candidate != M2Candidate::M2ZMomentum)
+        .collect::<Vec<_>>();
+    let identity = build_m2_future_identity(
+        PathBuf::from("markouts.csv"),
+        PathBuf::from("microstructure.csv"),
+        &models,
+        &M2FutureConfig::default(),
+    )
+    .expect("build selected-candidate identity");
+
+    assert_eq!(
+        identity
+            .models
+            .iter()
+            .map(|model| model.candidate)
+            .collect::<Vec<_>>(),
+        vec![M2Candidate::M2ZOnly, M2Candidate::M3DistanceShadow]
+    );
+    initialize_m2_future_oos(&root, &identity, &models).expect("initialize selected candidates");
+    assert!(root.join("models/m2_z_only.v2.json").is_file());
+    assert!(root.join("models/m3_distance_shadow.v2.json").is_file());
+    assert!(!root.join("models/m2_z_momentum.v2.json").exists());
+
+    let events = score_m2_future_rows(
+        &identity,
+        &models,
+        &[
+            row("selected-m2", 500_001, 980_001, M2Phase::M2, 1.0),
+            row("selected-m3", 500_002, 980_002, M2Phase::M3, -1.0),
+        ],
+        &BTreeSet::new(),
+    )
+    .expect("score selected candidates");
+    assert_eq!(events.len(), 2);
+    assert!(
+        events
+            .iter()
+            .all(|event| event.candidate != M2Candidate::M2ZMomentum)
+    );
+    fs::remove_dir_all(root).expect("remove fixture");
+}
+
+#[test]
 fn future_identity_binds_corrected_protocol_and_frozen_models() {
     let models = frozen_models();
     let identity = build_m2_future_identity(
