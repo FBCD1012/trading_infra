@@ -770,6 +770,15 @@ secondary progress signal.
      newline behavior, write order, durability policy, and all OOS state/report schemas remain
      unchanged. This removes 9 production lines (114,845 to 114,836).
 
+114. Retired the Crowd Entry V5/V6 Dual Shadow comparison execution chain while retaining both
+     models as independent predictors and Settlement Kernel lanes. The paired opportunity state
+     machine, first-ready/comparison writer, runtime state writer, settlement adapter, four stale
+     configuration fields, and execution-only tests are gone. Historical state, evaluation,
+     freeze, comparison, settlement payload/result, CSV, JSON, SQLite, and artifact readability
+     remain owned by a read-only archive module. Across the complete retirement batch the measured
+     production surface falls from 110,085 to 108,460 lines; relative to the 120,894-line baseline,
+     the cumulative reduction is 12,434 lines and all oversized production files remain eliminated.
+
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
 gates remain outstanding.

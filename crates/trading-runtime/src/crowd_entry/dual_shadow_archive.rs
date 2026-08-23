@@ -13,14 +13,10 @@ use crate::{
 pub const DUAL_SHADOW_STATE_VERSION: &str = "crowd_entry_dual_shadow_state.v1";
 pub const DUAL_SHADOW_RUNTIME_STATE_SCHEMA_VERSION: &str =
     "crowd_entry_dual_shadow_runtime_state.v1";
-pub const DUAL_SHADOW_EVALUATION_SCHEMA_VERSION: &str =
-    "crowd_entry_dual_shadow_evaluation.v1";
-pub const DUAL_SHADOW_FIRST_READY_SCHEMA_VERSION: &str =
-    "crowd_entry_dual_shadow_first_ready.v1";
-pub const DUAL_SHADOW_COMPARISON_SCHEMA_VERSION: &str =
-    "crowd_entry_dual_shadow_comparison.v1";
-pub const DUAL_SHADOW_SETTLEMENT_SCHEMA_VERSION: &str =
-    "crowd_entry_dual_shadow_settlement.v1";
+pub const DUAL_SHADOW_EVALUATION_SCHEMA_VERSION: &str = "crowd_entry_dual_shadow_evaluation.v1";
+pub const DUAL_SHADOW_FIRST_READY_SCHEMA_VERSION: &str = "crowd_entry_dual_shadow_first_ready.v1";
+pub const DUAL_SHADOW_COMPARISON_SCHEMA_VERSION: &str = "crowd_entry_dual_shadow_comparison.v1";
+pub const DUAL_SHADOW_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_dual_shadow_settlement.v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -143,8 +139,12 @@ pub struct DualShadowSettlementRecordV1 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "freeze_kind", rename_all = "snake_case")]
 pub enum CrowdEntryDualShadowSettlementPayloadV1 {
-    FirstReady { freeze: ShadowProbabilityFreezeV1 },
-    Comparison { comparison: ShadowComparisonFreezeV1 },
+    FirstReady {
+        freeze: ShadowProbabilityFreezeV1,
+    },
+    Comparison {
+        comparison: ShadowComparisonFreezeV1,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,9 +154,7 @@ pub struct CrowdEntryDualShadowSettlementResultV1 {
     pub record: DualShadowSettlementRecordV1,
 }
 
-pub fn validate_runtime_state(
-    archived: &ArchivedDualShadowRuntimeStateV1,
-) -> anyhow::Result<()> {
+pub fn validate_runtime_state(archived: &ArchivedDualShadowRuntimeStateV1) -> anyhow::Result<()> {
     anyhow::ensure!(
         archived.schema_version == DUAL_SHADOW_RUNTIME_STATE_SCHEMA_VERSION,
         "unsupported Crowd Entry dual-shadow runtime state schema {}",

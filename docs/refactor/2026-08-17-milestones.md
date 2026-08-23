@@ -166,6 +166,17 @@ Monte Carlo 生命周期、联合路径冻结、跨市场报价构建、结算�
 - 相对 `45f1c33` 净减少 4,817 行生产 Rust，达到整批减码门槛。
 - 退休清单与恢复点见 `docs/refactor/retired/2026-08-23-m4-historical-research.md`。
 
+#### M6-K — Crowd Entry Dual Shadow 比较执行链退休（已完成）
+
+- 保留 V5 Monte Carlo 与 V6 Joint Path 的独立预测、记录和结算，不修改两者模型数学。
+- 退休配对机会状态机、比较控制器、专属写入器、Kernel 任务适配和四个失效配置项。
+- 历史状态、evaluation、freeze、comparison、settlement payload/result 集中由只读 archive
+  模块负责，旧 YAML 字段保持可读取，历史运行数据不删除。
+- 从上一测量点 110,085 行降至 108,460 行生产 Rust，净减少 1,625 行；相对重构基线
+  累计减少 12,434 行，超大生产文件保持为 0。
+- 退休清单与恢复点见
+  `docs/refactor/retired/2026-08-24-crowd-entry-dual-shadow-runtime.md`。
+
 ### M7 — 发布验证与恢复运行（未开始）
 
 - 两个 release 二进制构建、依赖/体积报告、只读配置验证。

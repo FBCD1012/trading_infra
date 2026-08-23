@@ -9,15 +9,11 @@ use serde::{Deserialize, Serialize};
 use trading_infra::storage::atomic_json;
 
 use crate::crowd_entry::{
-    dual_shadow::{DUAL_SHADOW_STATE_VERSION, DualShadowEngine, DualShadowStateV1},
-    runtime_probability::JointPathFrozenSignalV1,
-    signal_lifecycle::LifecycleStateV1,
+    runtime_probability::JointPathFrozenSignalV1, signal_lifecycle::LifecycleStateV1,
 };
 
 pub const JOURNAL_SCHEMA_VERSION: &str = "crowd_entry_probability_journal.v1";
 pub const JOINT_PATH_RUNTIME_STATE_SCHEMA_VERSION: &str = "crowd_entry_joint_path_runtime_state.v1";
-pub const DUAL_SHADOW_RUNTIME_STATE_SCHEMA_VERSION: &str =
-    "crowd_entry_dual_shadow_runtime_state.v1";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VersionedJournalEventV1 {
@@ -158,56 +154,6 @@ impl JointPathRuntimeStateStore {
             state.schema_version
         );
         Ok(state.frozen_signal)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct VersionedDualShadowRuntimeStateV1 {
-    schema_version: String,
-    state: DualShadowStateV1,
-}
-
-#[derive(Debug, Clone)]
-pub struct DualShadowRuntimeStateStore {
-    path: PathBuf,
-}
-
-impl DualShadowRuntimeStateStore {
-    pub fn new(path: &Path) -> anyhow::Result<Self> {
-        validate_owned_file(path)?;
-        Ok(Self { path: path.into() })
-    }
-
-    pub fn save(&self, state: &DualShadowStateV1) -> anyhow::Result<()> {
-        ensure!(
-            state.schema_version == DUAL_SHADOW_STATE_VERSION,
-            "unsupported Crowd Entry dual-shadow state schema {}",
-            state.schema_version
-        );
-        save_durable_state(
-            &self.path,
-            &VersionedDualShadowRuntimeStateV1 {
-                schema_version: DUAL_SHADOW_RUNTIME_STATE_SCHEMA_VERSION.to_owned(),
-                state: state.clone(),
-            },
-            "replace Crowd Entry dual-shadow runtime state",
-        )
-    }
-
-    pub fn load(&self) -> anyhow::Result<Option<DualShadowStateV1>> {
-        if !self.path.exists() {
-            return Ok(None);
-        }
-        validate_owned_file(&self.path)?;
-        let versioned: VersionedDualShadowRuntimeStateV1 =
-            atomic_json::read(&self.path).context("parse Crowd Entry dual-shadow runtime state")?;
-        ensure!(
-            versioned.schema_version == DUAL_SHADOW_RUNTIME_STATE_SCHEMA_VERSION,
-            "unsupported Crowd Entry dual-shadow runtime state schema {}",
-            versioned.schema_version
-        );
-        let engine = DualShadowEngine::from_state(versioned.state)?;
-        Ok(Some(engine.state().clone()))
     }
 }
 

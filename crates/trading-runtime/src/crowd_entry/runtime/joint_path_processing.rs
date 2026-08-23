@@ -8,13 +8,19 @@ impl RuntimeState {
     ) -> anyhow::Result<()> {
         self.joint_path_probability_controller
             .release_pending_tie_if_due(frame.end_ts_ms);
-        if self.joint_path_probability_controller.formal_evaluation_complete() {
+        if self
+            .joint_path_probability_controller
+            .formal_evaluation_complete()
+        {
             return Ok(());
         }
         let Some(artifact) = self.joint_path_probability_controller.artifact().cloned() else {
             return Ok(());
         };
-        let candidate_id = format!("{}:{}:{}", frame.sequence_id, frame.frame_index, frame.end_ts_ms);
+        let candidate_id = format!(
+            "{}:{}:{}",
+            frame.sequence_id, frame.frame_index, frame.end_ts_ms
+        );
         let seed = joint_path_runtime_seed(
             &artifact.protocol_version,
             &artifact.artifact_id,
@@ -36,20 +42,22 @@ impl RuntimeState {
             seed,
             path_context,
         )?;
-        let update = self.joint_path_probability_controller.observe(JointPathRuntimeInputV1 {
-            candidate_id: candidate_id.clone(),
-            observed_at_ms: frame.end_ts_ms,
-            entry_price: frame.mid_price,
-            estimate,
-            input_fresh: true,
-            frame_valid: true,
-            legacy_gates: JointPathLegacyGateSnapshotV1 {
-                market_transmission: false,
-                probability_gap: 0.0,
-                conservative_probability: 0.0,
-                batch_direction_agreement: 0.0,
-            },
-        })?;
+        let update = self
+            .joint_path_probability_controller
+            .observe(JointPathRuntimeInputV1 {
+                candidate_id: candidate_id.clone(),
+                observed_at_ms: frame.end_ts_ms,
+                entry_price: frame.mid_price,
+                estimate,
+                input_fresh: true,
+                frame_valid: true,
+                legacy_gates: JointPathLegacyGateSnapshotV1 {
+                    market_transmission: false,
+                    probability_gap: 0.0,
+                    conservative_probability: 0.0,
+                    batch_direction_agreement: 0.0,
+                },
+            })?;
         match update {
             JointPathRuntimeUpdateV1::Shadow(snapshot) => {
                 self.joint_path_recorder.append_snapshot(
@@ -82,7 +90,10 @@ impl RuntimeState {
                 let is_new = self.joint_path_recorder.append_frozen(&signal)?;
                 self.joint_path_runtime_state_store.save(Some(&signal))?;
                 if is_new {
-                    println!("{}", format_joint_path_freeze_card(&self.config.futures_pair, &signal));
+                    println!(
+                        "{}",
+                        format_joint_path_freeze_card(&self.config.futures_pair, &signal)
+                    );
                 }
             }
             JointPathRuntimeUpdateV1::Off
@@ -93,10 +104,10 @@ impl RuntimeState {
     }
 
     pub(super) fn emit_monte_carlo_heartbeat(&mut self, observed_at_ms: i64) {
-        if self.heartbeat_log_gate.should_run(
-            observed_at_ms,
-            MONTE_CARLO_HEARTBEAT_INTERVAL_MS,
-        ) {
+        if self
+            .heartbeat_log_gate
+            .should_run(observed_at_ms, MONTE_CARLO_HEARTBEAT_INTERVAL_MS)
+        {
             println!(
                 "{}",
                 format_runtime_probability_heartbeat_line(

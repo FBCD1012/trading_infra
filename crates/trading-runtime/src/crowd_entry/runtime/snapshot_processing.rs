@@ -204,11 +204,8 @@ impl RuntimeState {
                 let (observation_id, probability_observed_at_ms) =
                     probability_observation_identity(primary, primary.features.observed_at_ms);
                 let simulation_seed = probability_controller.simulation_seed(&observation_id);
-                let observation = monte_carlo_observation(
-                    &snapshot,
-                    primary,
-                    reservoir_snapshot.trades.clone(),
-                );
+                let observation =
+                    monte_carlo_observation(&snapshot, primary, reservoir_snapshot.trades.clone());
                 let input = build_monte_carlo_input(observation, min_recent_trades)?;
                 let base_estimate =
                     simulate_order_flow_with_seed(&input, monte_carlo_config, simulation_seed)?;

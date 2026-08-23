@@ -28,10 +28,6 @@ pub struct CrowdEntryForecastConfig {
     pub monte_carlo_step_secs: u64,
     pub monte_carlo_min_recent_trades: usize,
     pub monte_carlo_advice_threshold: f64,
-    pub dual_shadow_sampling_enabled: bool,
-    pub dual_shadow_opportunity_ttl_secs: u64,
-    pub dual_shadow_min_data_quality: f64,
-    pub dual_shadow_max_evaluation_latency_ms: u64,
     pub allow_paper: bool,
     pub allow_live: bool,
 }
@@ -55,10 +51,6 @@ impl Default for CrowdEntryForecastConfig {
             monte_carlo_step_secs: 5,
             monte_carlo_min_recent_trades: 20,
             monte_carlo_advice_threshold: 0.57,
-            dual_shadow_sampling_enabled: false,
-            dual_shadow_opportunity_ttl_secs: 60,
-            dual_shadow_min_data_quality: 0.75,
-            dual_shadow_max_evaluation_latency_ms: 2_000,
             allow_paper: false,
             allow_live: false,
         }
@@ -100,20 +92,6 @@ impl CrowdEntryForecastConfig {
             self.formal_min_conservative_probability >= 0.5,
             "formal conservative probability must be at least 0.5"
         );
-        anyhow::ensure!(
-            self.dual_shadow_opportunity_ttl_secs > 0
-                && self.dual_shadow_opportunity_ttl_secs <= 600,
-            "dual-shadow opportunity TTL must be within 1..=600 seconds"
-        );
-        anyhow::ensure!(
-            self.dual_shadow_min_data_quality.is_finite()
-                && (0.0..=1.0).contains(&self.dual_shadow_min_data_quality),
-            "dual-shadow minimum data quality must be within [0, 1]"
-        );
-        anyhow::ensure!(
-            self.dual_shadow_max_evaluation_latency_ms > 0,
-            "dual-shadow maximum evaluation latency must be positive"
-        );
         Ok(())
     }
 }
@@ -132,10 +110,6 @@ mod tests {
         assert_eq!(config.min_probability_gap, 0.08);
         assert_eq!(config.min_reverse_migration, 0.08);
         assert_eq!(config.min_batch_direction_agreement, 0.80);
-        assert!(!config.dual_shadow_sampling_enabled);
-        assert_eq!(config.dual_shadow_opportunity_ttl_secs, 60);
-        assert_eq!(config.dual_shadow_min_data_quality, 0.75);
-        assert_eq!(config.dual_shadow_max_evaluation_latency_ms, 2_000);
     }
 
     #[test]
@@ -154,5 +128,18 @@ mod tests {
             serde_json::to_value(CrowdEntryForecastConfig::default()).expect("config serializes");
 
         assert!(value.get("oi_poll_interval_secs").is_none());
+    }
+
+    #[test]
+    fn retired_dual_shadow_keys_remain_load_compatible() {
+        let config: CrowdEntryForecastConfig = serde_yaml::from_str(
+            "dual_shadow_sampling_enabled: true\ndual_shadow_opportunity_ttl_secs: 60\n\
+             dual_shadow_min_data_quality: 0.75\ndual_shadow_max_evaluation_latency_ms: 2000\n",
+        )
+        .expect("legacy Dual Shadow configuration remains readable");
+
+        config.validate_probability_boundaries().unwrap();
+        let value = serde_json::to_value(config).unwrap();
+        assert!(value.get("dual_shadow_sampling_enabled").is_none());
     }
 }

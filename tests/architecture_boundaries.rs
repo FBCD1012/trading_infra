@@ -1630,12 +1630,7 @@ fn crowd_entry_runtime_delegates_snapshot_and_joint_path_processing() {
     assert!(runtime.contains("mod joint_path_processing;"));
     assert!(snapshot.contains("fn process_snapshot("));
     assert!(joint_path.contains("fn evaluate_joint_path_frame("));
-    assert!(joint_path.contains("fn evaluate_dual_shadow_frame("));
-    for helper in [
-        "fn process_snapshot(",
-        "fn evaluate_joint_path_frame(",
-        "fn evaluate_dual_shadow_frame(",
-    ] {
+    for helper in ["fn process_snapshot(", "fn evaluate_joint_path_frame("] {
         assert!(!runtime.contains(helper), "{helper} remains in runtime.rs");
     }
     assert!(snapshot.lines().count() < 800);
@@ -3604,7 +3599,7 @@ fn settlement_adapters_use_contextual_stored_json_decoders() {
         root.join("crates/trading-runtime/src/crowd_entry/settlement/monte_carlo_runtime.rs"),
     )
     .expect("Crowd Entry Settlement adapters");
-    assert_eq!(crowd.matches("resolve_typed_payload(").count(), 3);
+    assert_eq!(crowd.matches("resolve_typed_payload(").count(), 2);
     assert_eq!(crowd.matches(".decode_payload(").count(), 2);
     assert!(crowd.contains(".decode_result("));
     assert!(!crowd.contains("serde_json::from_value(result.result_json.clone())"));
@@ -3806,7 +3801,6 @@ fn m6d_runtime_probability_modules_stay_below_the_module_limit() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for relative in [
         "crates/trading-runtime/src/crowd_entry/runtime_probability.rs",
-        "crates/trading-runtime/src/crowd_entry/runtime_probability/dual_shadow_runtime.rs",
         "crates/trading-runtime/src/crowd_entry/runtime_probability/joint_path_runtime.rs",
         "crates/trading-runtime/src/app/cross_market_probability.rs",
         "crates/trading-runtime/src/app/cross_market_probability/support.rs",

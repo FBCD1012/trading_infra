@@ -14,7 +14,6 @@ use axum::{Json, Router, extract::State, response::IntoResponse, routing::get};
 use chrono::Utc;
 use trading_system::{
     config::{Config, CrowdEntryJointPathMode},
-    crowd_entry::recorder::CrowdEntryOutputLayout,
     liquidity::{
         domain::types::{
             CurrentPriceSource, CvdTrend, DataConfidence, DepthBandTrend, DepthPressure,
@@ -29,33 +28,6 @@ use trading_system::{
         },
     },
 };
-
-#[test]
-fn dual_shadow_output_layout_owns_versioned_files() {
-    let output = temp_output_dir().join("dual-shadow-layout");
-    let layout = CrowdEntryOutputLayout::resolve(&output, &Config::default()).unwrap();
-
-    assert_eq!(
-        layout.dual_shadow_evaluations_csv.file_name().unwrap(),
-        "dual_shadow_evaluations_v1.csv"
-    );
-    assert_eq!(
-        layout.dual_shadow_first_ready_csv.file_name().unwrap(),
-        "dual_shadow_first_ready_v1.csv"
-    );
-    assert_eq!(
-        layout.dual_shadow_comparisons_csv.file_name().unwrap(),
-        "dual_shadow_comparisons_v1.csv"
-    );
-    assert_eq!(
-        layout.dual_shadow_settlements_csv.file_name().unwrap(),
-        "dual_shadow_settlements_v1.csv"
-    );
-    assert_eq!(
-        layout.dual_shadow_runtime_state_json.file_name().unwrap(),
-        "dual_shadow_runtime_state_v1.json"
-    );
-}
 
 #[derive(Default)]
 struct RequestCounts {
@@ -583,7 +555,6 @@ fn standalone_command_rejects_paper_or_live_configuration_before_connecting() {
         fs::create_dir_all(&test_root).unwrap();
         let config_path = test_root.join("config.yaml");
         let mut config = Config::default();
-        config.crowd_entry_forecast.dual_shadow_sampling_enabled = true;
         config.crowd_entry_forecast.allow_paper = execution_mode == "paper";
         config.crowd_entry_forecast.allow_live = execution_mode == "live";
         fs::write(&config_path, serde_yaml::to_string(&config).unwrap()).unwrap();
