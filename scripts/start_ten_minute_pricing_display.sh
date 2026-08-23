@@ -12,7 +12,8 @@ ALL_STRATEGY_LAUNCHER="${ALL_STRATEGY_LAUNCHER:-scripts/start_all_strategy_resea
 DISPLAY_INTERVAL_SEC="${DISPLAY_INTERVAL_SEC:-5}"
 DISPLAY_HEARTBEAT_SEC="${DISPLAY_HEARTBEAT_SEC:-60}"
 RESEARCH_LOG="${RESEARCH_LOG:-logs/all_strategy_research_runtime.log}"
-M2_OUTPUT_DIR="${M2_OUTPUT_DIR:-logs/ten_minute_m2_future_oos_v3}"
+RUNTIME_ROOT="${TRADING_RUNTIME_ROOT:-/Users/dongqing/trading_system}"
+M2_OUTPUT_DIR="${M2_OUTPUT_DIR:-$RUNTIME_ROOT/logs/ten_minute_m2_future_oos_v3}"
 M2_LIVE_STATE_PATH="${M2_LIVE_STATE_PATH:-${M2_OUTPUT_DIR}/m2_live_shadow_state_v1.json}"
 M2_REPORT_PATH="${M2_REPORT_PATH:-${M2_OUTPUT_DIR}/m2_future_oos_report_v2.json}"
 M2_DASHBOARD_RENDERER="${M2_DASHBOARD_RENDERER:-scripts/lib/ten_minute_m2_dashboard.py}"
@@ -147,13 +148,14 @@ trap cleanup EXIT INT TERM
 mkdir -p "$(dirname "$RESEARCH_LOG")"
 
 ui_session_header "TEN-MINUTE PRICING + M2/M3" "双模型实时研究看板 | RESEARCH ONLY | NO TRADE"
-ui_panel "3-MODEL EVENT STREAM" research \
-  "Models     M2-Z | M2-Z+60s动量 | M3结算距离" \
+ui_panel "2-MODEL EVENT STREAM" research \
+  "Models     M2-Z | M3结算距离" \
   "Events     窗口开始 → 预测开始 → 预测完成 → 结果结算" \
   "Details    $(ui_repo_path "$RESEARCH_LOG")"
 
 if [[ "$RESTART_BACKEND" == "1" ]] || ! backend_is_healthy; then
   VERBOSE=0 CONFIG_PATH="$CONFIG_PATH" BIND_ADDR="$BIND_ADDR" \
+    TRADING_RUNTIME_ROOT="$RUNTIME_ROOT" M2_OUTPUT_DIR="$M2_OUTPUT_DIR" \
     bash "$ALL_STRATEGY_LAUNCHER" \
       >"$RESEARCH_LOG" 2>&1 &
   RESEARCH_PID=$!

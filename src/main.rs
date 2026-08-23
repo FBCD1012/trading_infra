@@ -50,6 +50,14 @@ use dispatch::runtime_dispatch::validate_liquidity_output_mode;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if let Some(root) = std::env::var_os("TRADING_RUNTIME_ROOT") {
+        std::env::set_current_dir(&root).map_err(|error| {
+            anyhow::anyhow!(
+                "failed to enter TRADING_RUNTIME_ROOT {}: {error}",
+                std::path::Path::new(&root).display()
+            )
+        })?;
+    }
     let arguments = std::env::args_os().collect::<Vec<_>>();
     if arguments.get(1).is_some_and(|command| {
         ownership::command_owner(command) == ownership::CommandOwner::Research

@@ -1276,6 +1276,35 @@ fn all_strategy_research_supervises_m2_oos_and_live_shadow_children() {
 }
 
 #[test]
+fn worktree_launch_routes_runtime_and_m2_data_to_canonical_root() {
+    let all_strategy = fs::read_to_string("scripts/start_all_strategy_research.sh")
+        .expect("read all-strategy launcher");
+    for required in [
+        "TRADING_RUNTIME_ROOT",
+        "M2_OOS_MARKOUTS",
+        "M2_OOS_MICROSTRUCTURE",
+        "M2_OOS_OUTPUT_DIR",
+        "M2_SAMPLES_PATH",
+        "M2_OUTPUT_DIR",
+    ] {
+        assert!(
+            all_strategy.contains(required),
+            "all-strategy launcher does not propagate {required}"
+        );
+    }
+    let display = fs::read_to_string("scripts/start_ten_minute_pricing_display.sh")
+        .expect("read ten-minute display");
+    assert!(display.contains("TRADING_RUNTIME_ROOT"));
+    assert!(display.contains("2-MODEL EVENT STREAM"));
+    assert!(!display.contains("3-MODEL EVENT STREAM"));
+    assert!(!display.contains("M2-Z+60s动量"));
+
+    let runtime_main = fs::read_to_string("src/main.rs").expect("read runtime main");
+    assert!(runtime_main.contains("TRADING_RUNTIME_ROOT"));
+    assert!(runtime_main.contains("set_current_dir"));
+}
+
+#[test]
 fn all_strategy_launcher_stops_restarting_permanently_disabled_m2_shadow() {
     let script = fs::read_to_string("scripts/start_all_strategy_research.sh")
         .expect("all-strategy launcher should exist");

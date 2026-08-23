@@ -10,6 +10,12 @@ source scripts/lib/single_instance.sh
 
 CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
 BIND_ADDR="${BIND_ADDR:-127.0.0.1:8787}"
+RUNTIME_ROOT="${TRADING_RUNTIME_ROOT:-/Users/dongqing/trading_system}"
+M2_DATA_DIR="${M2_DATA_DIR:-$RUNTIME_ROOT/logs}"
+M2_OUTPUT_DIR="${M2_OUTPUT_DIR:-$M2_DATA_DIR/ten_minute_m2_future_oos_v3}"
+M2_SAMPLES_PATH="${M2_SAMPLES_PATH:-$M2_DATA_DIR/ten_minute_pricing_samples_v4.csv}"
+M2_MARKOUTS_PATH="${M2_MARKOUTS_PATH:-$M2_DATA_DIR/ten_minute_pricing_markouts_v4.csv}"
+M2_MICROSTRUCTURE_PATH="${M2_MICROSTRUCTURE_PATH:-$M2_DATA_DIR/microstructure_state_samples_v4.csv}"
 HEALTH_URL="${HEALTH_URL:-http://${BIND_ADDR}/v1/liquidity/health}"
 STARTUP_TIMEOUT_SEC="${STARTUP_TIMEOUT_SEC:-90}"
 ALPHA_MIN_SAMPLES="${ALPHA_MIN_SAMPLES:-5}"
@@ -59,12 +65,17 @@ start_micro_watcher() {
 
 start_m2_future_oos() {
   M2_OOS_BINARY="$SHARED_BIN_PATH" \
+  M2_OOS_MARKOUTS="$M2_MARKOUTS_PATH" \
+  M2_OOS_MICROSTRUCTURE="$M2_MICROSTRUCTURE_PATH" \
+  M2_OOS_OUTPUT_DIR="$M2_OUTPUT_DIR" \
     bash scripts/start_ten_minute_m2_future_oos.sh &
   M2_FUTURE_PID=$!
 }
 
 start_m2_shadow() {
   TRADING_SYSTEM_BIN_PATH="$SHARED_BIN_PATH" \
+  M2_SAMPLES_PATH="$M2_SAMPLES_PATH" \
+  M2_OUTPUT_DIR="$M2_OUTPUT_DIR" \
     bash scripts/start_ten_minute_m2_shadow.sh &
   M2_SHADOW_PID=$!
 }
@@ -147,6 +158,7 @@ ui_panel "POLY 2x5M + BINANCE 10M" research \
 
 EXIT_GRACE_SEC="$SUPERVISOR_EXIT_GRACE_SEC" \
   CONFIG_PATH="$CONFIG_PATH" BIND_ADDR="$BIND_ADDR" STATUS_FILE="$SUPERVISOR_STATUS_FILE" \
+  TRADING_RUNTIME_ROOT="$RUNTIME_ROOT" \
   TRADING_SYSTEM_BIN_PATH="$SHARED_BIN_PATH" \
   bash scripts/start_research_supervised.sh --config "$CONFIG_PATH" --bind "$BIND_ADDR" &
 SUPERVISOR_PID=$!
