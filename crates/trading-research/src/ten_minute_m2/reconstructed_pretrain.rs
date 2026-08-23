@@ -1,11 +1,14 @@
 use std::{collections::BTreeSet, fs, path::{Path, PathBuf}};
 
 use anyhow::{Context, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::oos_kernel::sha256_hex;
 
-use super::{M2DatasetRow, M2Phase};
+use super::{
+    FrozenM2ProbabilityModel, M2Candidate, M2CandidateTrainingReport, M2DatasetRow, M2Phase,
+    M2TrainingConfig, train_m2_candidate,
+};
 
 pub const RECONSTRUCTED_PRETRAIN_PROTOCOL_VERSION: &str =
     "ten_minute_binance_vision_replay.v1";
@@ -18,6 +21,49 @@ pub struct ReconstructedPretrainingInput {
     pub source_quality: String,
     pub independent_events: usize,
     pub rows: Vec<M2DatasetRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconstructedPretrainingPolicy {
+    pub min_events: usize,
+    pub initial_walk_forward_events: usize,
+    pub walk_forward_fold_events: usize,
+    pub embargo_events: usize,
+    pub bootstrap_samples: usize,
+    pub bootstrap_block_events: usize,
+    pub seed: u64,
+}
+
+impl Default for ReconstructedPretrainingPolicy {
+    fn default() -> Self {
+        Self {
+            min_events: 2_000,
+            initial_walk_forward_events: 2_000,
+            walk_forward_fold_events: 500,
+            embargo_events: 6,
+            bootstrap_samples: 2_000,
+            bootstrap_block_events: 20,
+            seed: 7_341_991,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReconstructedCandidatePretraining {
+    pub model: FrozenM2ProbabilityModel,
+    pub report: M2CandidateTrainingReport,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReconstructedPretrainingOutput {
+    pub schema_version: String,
+    pub source_path: PathBuf,
+    pub source_sha256: String,
+    pub source_quality: String,
+    pub independent_events: usize,
+    pub rows: usize,
+    pub policy: ReconstructedPretrainingPolicy,
+    pub candidates: Vec<ReconstructedCandidatePretraining>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -100,6 +146,55 @@ pub fn load_reconstructed_pretraining_rows(
         source_quality: dataset.source_quality,
         independent_events: dataset.events.len(),
         rows,
+    })
+}
+
+pub fn pretrain_reconstructed_candidates(
+    input: &ReconstructedPretrainingInput,
+    policy: &ReconstructedPretrainingPolicy,
+) -> anyhow::Result<ReconstructedPretrainingOutput> {
+    ensure!(
+        input.protocol_version == RECONSTRUCTED_PRETRAIN_PROTOCOL_VERSION
+            && input.source_quality == "reconstructed",
+        "invalid reconstructed pretraining input identity"
+    );
+    ensure!(
+        input.independent_events * 2 == input.rows.len(),
+        "reconstructed pretraining input is not fully paired"
+    );
+    let config = M2TrainingConfig {
+        min_events: policy.min_events,
+        initial_walk_forward_events: policy.initial_walk_forward_events,
+        walk_forward_fold_events: policy.walk_forward_fold_events,
+        embargo_events: policy.embargo_events,
+        bootstrap_samples: policy.bootstrap_samples,
+        bootstrap_block_events: policy.bootstrap_block_events,
+        seed: policy.seed,
+        ..M2TrainingConfig::default()
+    };
+    let protocol_hash = format!(
+        "reconstructed:{}:{}",
+        input.protocol_version, input.source_sha256
+    );
+    let candidates = M2Candidate::ALL
+        .into_iter()
+        .map(|candidate| {
+            let output = train_m2_candidate(&input.rows, candidate, &protocol_hash, &config)?;
+            Ok(ReconstructedCandidatePretraining {
+                model: output.model,
+                report: output.report,
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(ReconstructedPretrainingOutput {
+        schema_version: "ten-minute-reconstructed-pretraining.v1".to_string(),
+        source_path: input.source_path.clone(),
+        source_sha256: input.source_sha256.clone(),
+        source_quality: input.source_quality.clone(),
+        independent_events: input.independent_events,
+        rows: input.rows.len(),
+        policy: policy.clone(),
+        candidates,
     })
 }
 
