@@ -3622,3 +3622,26 @@ fn crowd_entry_platt_fit_is_owned_by_the_shared_probability_kernel() {
         assert!(!source.contains("delta_intercept ="), "{relative}");
     }
 }
+
+#[test]
+fn research_csv_consumers_use_the_infra_parser() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for relative in [
+        "crates/trading-research/src/ten_minute_m2/dataset.rs",
+        "crates/trading-research/src/ten_minute_path_risk/dataset.rs",
+        "crates/trading-research/src/crowd_entry_joint_path/dataset.rs",
+        "crates/trading-research/src/command_dispatch/crowd_entry_joint_path.rs",
+        "crates/trading-research/src/microstructure_edge.rs",
+        "crates/trading-research/src/risk_report.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("research CSV consumer");
+        assert!(
+            !source.contains("chars.peek() == Some(&'\"')"),
+            "{relative} retains a private CSV parser"
+        );
+        assert!(
+            source.contains("trading_infra::storage::csv::parse_line"),
+            "{relative} must delegate CSV parsing to Infra"
+        );
+    }
+}

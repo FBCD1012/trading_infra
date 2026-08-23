@@ -503,25 +503,7 @@ pub(super) fn csv_field<'a>(
         .map(String::as_str)
 }
 
-pub(super) fn split_csv_line(line: &str) -> Vec<String> {
-    let mut fields = Vec::new();
-    let mut field = String::new();
-    let mut chars = line.chars().peekable();
-    let mut quoted = false;
-    while let Some(character) = chars.next() {
-        match character {
-            '"' if quoted && chars.peek() == Some(&'"') => {
-                field.push('"');
-                chars.next();
-            }
-            '"' => quoted = !quoted,
-            ',' if !quoted => fields.push(std::mem::take(&mut field)),
-            _ => field.push(character),
-        }
-    }
-    fields.push(field);
-    fields
-}
+pub(super) use trading_infra::storage::csv::parse_line as split_csv_line;
 
 pub(super) fn parse_timestamp_ms(value: &str) -> Option<i64> {
     if let Ok(value) = value.parse::<i64>() {

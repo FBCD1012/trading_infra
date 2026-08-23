@@ -350,25 +350,4 @@ fn volume_profile_bucket(summary: &str) -> &'static str {
     }
 }
 
-fn parse_csv_line(line: &str) -> Vec<String> {
-    let mut fields = Vec::new();
-    let mut field = String::new();
-    let mut chars = line.chars().peekable();
-    let mut in_quotes = false;
-    while let Some(ch) = chars.next() {
-        match ch {
-            '"' if in_quotes && chars.peek() == Some(&'"') => {
-                field.push('"');
-                chars.next();
-            }
-            '"' => in_quotes = !in_quotes,
-            ',' if !in_quotes => {
-                fields.push(field);
-                field = String::new();
-            }
-            _ => field.push(ch),
-        }
-    }
-    fields.push(field);
-    fields
-}
+use trading_infra::storage::csv::parse_line as parse_csv_line;
