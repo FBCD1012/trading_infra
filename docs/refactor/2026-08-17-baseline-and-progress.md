@@ -676,6 +676,16 @@ secondary progress signal.
     remains free of a Research dependency. The retirement inventory records the original commit,
     replacement owners, and recovery path.
 
+104. Moved the complete Ten-minute Candidate Update executor from the Root Research binary adapter
+    into `trading-research`: typed markout admission, protocol binding, window construction, path
+    collision protection, state locking, state/model/report persistence, candidate summaries, and
+    terminal status rendering now live with the candidate model lifecycle. Root only translates
+    dynamic Runtime configuration and resolves optional CLI paths/templates into a typed request.
+    Root ownership falls by 135 lines to 2,145; the explicit request boundary adds 38 net production
+    lines overall (114,823 to 114,861), so this is an ownership/dependency correction rather than a
+    total-line reduction claim. No configuration value, protocol hash, JSON field, path, terminal
+    line, Paper/Live guard, or training behavior changes.
+
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
 gates remain outstanding.

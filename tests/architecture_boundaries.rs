@@ -2375,6 +2375,20 @@ fn candidate_mining_and_fair_training_are_owned_by_trading_research() {
 }
 
 #[test]
+fn candidate_update_command_execution_is_owned_by_trading_research() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner =
+        fs::read_to_string(root.join("crates/trading-research/src/command_dispatch/reports.rs"))
+            .expect("Research report command owner");
+    let adapter = fs::read_to_string(root.join("src/main/dispatch/research_reports.rs"))
+        .expect("Research binary adapter");
+    assert!(owner.contains("pub fn run_ten_minute_candidate_update("));
+    assert!(adapter.contains("run_ten_minute_candidate_update("));
+    assert!(!adapter.contains("candidate_state::apply_candidate_window("));
+    assert!(!adapter.contains("persist_candidate_report_atomic("));
+}
+
+#[test]
 fn shared_bootstrap_owns_compatibility_rng_and_resampling_loops() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = fs::read_to_string(root.join("crates/trading-core/src/bootstrap.rs"))

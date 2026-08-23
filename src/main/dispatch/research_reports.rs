@@ -374,48 +374,9 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
             output_json,
         } => {
             let config = load_required_config(&config)?;
-            anyhow::ensure!(
-                config.ten_minute_candidate_mining.enabled,
-                "ten-minute candidate mining is disabled"
-            );
-            anyhow::ensure!(
-                !config.ten_minute_candidate_mining.auto_register_paper
-                    && !config.ten_minute_candidate_mining.auto_register_live,
-                "automatic Paper or Live registration is forbidden"
-            );
             let input_protocol = config.ten_minute_pricing.candidate_input_protocol();
-            let expected_protocol_hash = candidate_state::candidate_protocol_hash(
-                &config.ten_minute_candidate_mining,
-                &input_protocol,
-            );
             let path =
                 path.unwrap_or_else(|| PathBuf::from(&config.ten_minute_pricing.markouts_path));
-            let loaded = ten_minute_pricing::load_ten_minute_pricing_markouts_for_protocol(
-                &path,
-                config.ten_minute_pricing.max_markout_lag_ms,
-                &config.ten_minute_candidate_mining.feature_version,
-                &expected_protocol_hash,
-            )?;
-            let observations = loaded
-                .accepted
-                .iter()
-                .filter(|record| {
-                    record.sample_time_ms >= window_start_ms
-                        && record.sample_time_ms < window_end_ms
-                })
-                .filter_map(candidate_features::observation_from_record)
-                .collect::<Vec<_>>();
-            anyhow::ensure!(
-                !observations.is_empty(),
-                "ten-minute candidate window contains no complete typed observations"
-            );
-            let window = candidate_state::CandidateWindowUpdate {
-                window_id,
-                window_start_ms,
-                window_end_ms,
-                finalized_at_ms,
-                observations,
-            };
             let state_path = state_path
                 .unwrap_or_else(|| PathBuf::from(&config.ten_minute_candidate_mining.state_path));
             let output_json = output_json.unwrap_or_else(|| {
@@ -425,115 +386,23 @@ pub(super) fn dispatch(command: Command) -> anyhow::Result<()> {
                     Some(window_end_ms),
                 )
             });
-            anyhow::ensure!(
-                !research_paths_refer_same_location(&state_path, &output_json)?,
-                "candidate state path and report path must be different"
-            );
             let fair_model_path =
                 PathBuf::from(&config.ten_minute_candidate_mining.fair_model_path);
-            anyhow::ensure!(
-                !research_paths_refer_same_location(&state_path, &fair_model_path)?
-                    && !research_paths_refer_same_location(&output_json, &fair_model_path)?,
-                "candidate state, report, and fair-model paths must be different"
-            );
-            let _state_lock = microstructure_freeze::acquire_freeze_state_lock(&state_path)?;
-            let mut state = candidate_state::load_candidate_state(&state_path)?;
-            let update = candidate_state::apply_candidate_window(
-                &mut state,
-                &config.ten_minute_candidate_mining,
-                &input_protocol,
-                &window,
+            command_dispatch::reports::run_ten_minute_candidate_update(
+                command_dispatch::reports::TenMinuteCandidateUpdateRequest {
+                    input: path,
+                    max_markout_lag_ms: config.ten_minute_pricing.max_markout_lag_ms,
+                    mining_config: config.ten_minute_candidate_mining.clone(),
+                    input_protocol,
+                    window_id,
+                    window_start_ms,
+                    window_end_ms,
+                    finalized_at_ms,
+                    state_path,
+                    output_json,
+                    fair_model_path,
+                },
             )?;
-            candidate_state::persist_candidate_state_atomic(&state_path, &state)?;
-            if let Some(model) = &state.fair_model {
-                candidate_state::persist_fair_model_atomic(&fair_model_path, model)?;
-            }
-
-            let candidate_summaries = state
-                .candidates
-                .values()
-                .map(|candidate| {
-                    serde_json::json!({
-                        "id": &candidate.id,
-                        "status": candidate.status,
-                        "frozen_at_ms": candidate.frozen_at_ms,
-                        "signature": &candidate.signature,
-                        "discovery": &candidate.discovery_at_freeze,
-                        "validation": &candidate.validation,
-                    })
-                })
-                .collect::<Vec<_>>();
-            let report = serde_json::json!({
-                "schema_version": candidate_state::CANDIDATE_STATE_SCHEMA_VERSION,
-                "protocol_hash": &state.protocol_hash,
-                "governance_policy_hash": &state.governance_policy_hash,
-                "generated_at_ms": finalized_at_ms,
-                "window": {
-                    "id": window.window_id,
-                    "start_ms": window_start_ms,
-                    "end_ms": window_end_ms,
-                    "finalized_at_ms": finalized_at_ms,
-                    "observations": window.observations.len(),
-                },
-                "input": {
-                    "rows": loaded.input_rows,
-                    "accepted": loaded.accepted.len(),
-                    "rejected_legacy_schema": loaded.rejected_legacy_schema,
-                    "rejected_late": loaded.rejected_late,
-                    "rejected_incomplete": loaded.rejected_incomplete,
-                    "rejected_inconsistent_contract": loaded.rejected_inconsistent_contract,
-                    "rejected_protocol_mismatch": loaded.rejected_protocol_mismatch,
-                "rejected_settlement_source": loaded.rejected_settlement_source,
-                },
-                "update": &update,
-                "bins": &state.bins,
-                "fair_model": &state.fair_model,
-                "model_validation": &update.model_validation,
-                "drift": &state.drift,
-                "discovery_count": state.discoveries.len(),
-                "candidates": candidate_summaries,
-                "paper_live_unchanged": true,
-            });
-            candidate_state::persist_candidate_report_atomic(&output_json, &report)?;
-            let sessions = &update.calibration_readiness.session_events;
-            let model_status = match (
-                &state.fair_model,
-                &update.model_validation,
-                &update.fair_model_training_error,
-            ) {
-                (_, _, Some(_)) => "TrainingError",
-                (Some(model), _, _) if model.shadow_actionable => "Actionable",
-                (Some(_), _, _) => "Validating",
-                (None, _, _) => "Provisional",
-            };
-            println!(
-                "[TMP] window={} | calibration={}/{} span={:.1}/{}h sessions=A{}/E{}/U{} | model={} drift={:?} | tested={} frozen={} candidates={} | Paper/Live=unchanged | report={}",
-                update.window_id,
-                update.calibration_events,
-                config.ten_minute_candidate_mining.calibration_min_events,
-                update.calibration_readiness.span_hours,
-                config
-                    .ten_minute_candidate_mining
-                    .calibration_min_span_hours,
-                sessions
-                    .get(&MarketSession::Asia)
-                    .copied()
-                    .unwrap_or_default(),
-                sessions
-                    .get(&MarketSession::Europe)
-                    .copied()
-                    .unwrap_or_default(),
-                sessions
-                    .get(&MarketSession::Us)
-                    .copied()
-                    .unwrap_or_default(),
-                model_status,
-                update.drift.status,
-                update.tested_candidates,
-                update.newly_frozen.len(),
-                update.candidate_count,
-                output_json.display()
-            );
         }
 
         _ => unreachable!("non-report command routed to research report dispatcher"),
