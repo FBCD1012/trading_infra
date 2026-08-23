@@ -686,6 +686,18 @@ secondary progress signal.
     total-line reduction claim. No configuration value, protocol hash, JSON field, path, terminal
     line, Paper/Live guard, or training behavior changes.
 
+105. Moved the complete Cross-market Fusion update lifecycle from the Root adapter into
+    `trading-research`: typed phase/window admission, calibration/future partitioning, historical
+    projection replay, validation evidence, suite readiness/training, frozen artifact publication,
+    governance state/report persistence, and terminal rendering now share the Research owner. The
+    frozen Markov artifact is read through Infra storage directly instead of routing a research
+    operation through Runtime. Root now only resolves dynamic configuration and CLI paths into a
+    typed request, removing 370 net production lines from the Root owner. The new explicit Research
+    boundary and retained owner-side regression helper add 50 net production lines overall
+    (114,861 to 114,911), so this batch corrects ownership and dependency direction rather than
+    claiming total-line reduction. Model arithmetic, thresholds, version strings, JSON/state
+    schemas, artifact paths, terminal text, and Paper/Live guards remain unchanged.
+
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
 gates remain outstanding.

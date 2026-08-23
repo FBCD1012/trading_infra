@@ -33,6 +33,7 @@ use crate::{
 };
 
 mod crowd_entry_joint_path;
+pub mod fusion_update;
 pub mod m0_dataset;
 pub mod m0_lead5m;
 pub mod m0_train;

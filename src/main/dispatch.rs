@@ -127,96 +127,9 @@ fn render_research_output_path(
     )
 }
 
-fn parse_sample_phase(value: &str) -> Option<SamplePhase> {
-    match value {
-        "M0" | "m0" => Some(SamplePhase::M0),
-        "M3" | "m3" => Some(SamplePhase::M3),
-        "M5" | "m5" => Some(SamplePhase::M5),
-        "M8" | "m8" => Some(SamplePhase::M8),
-        _ => None,
-    }
-}
-
-fn expected_poly_two_leg_event_ids(
-    window_start_ms: i64,
-    window_end_ms: i64,
-) -> anyhow::Result<BTreeSet<String>> {
-    const EVENT_MS: i64 = 600_000;
-    anyhow::ensure!(
-        window_end_ms - window_start_ms == 7_200_000,
-        "cross-market fusion window must be exactly two hours"
-    );
-    anyhow::ensure!(
-        window_start_ms.rem_euclid(EVENT_MS) == 0 && window_end_ms.rem_euclid(EVENT_MS) == 0,
-        "cross-market fusion window must align to the ten-minute event grid"
-    );
-    Ok((window_start_ms..window_end_ms)
-        .step_by(EVENT_MS as usize)
-        .map(|event_start_ms| format!("poly-two-leg-event-v1-{event_start_ms}"))
-        .collect())
-}
-
-fn complete_timed_poly_event_ids(
-    rows: &[poly_two_leg_report::PolyTwoLegReportRow],
-    expected_event_ids: &BTreeSet<String>,
-) -> BTreeSet<String> {
-    let expected_phases = BTreeSet::from([
-        SamplePhase::M0,
-        SamplePhase::M3,
-        SamplePhase::M5,
-        SamplePhase::M8,
-    ]);
-    expected_event_ids
-        .iter()
-        .filter(|event_id| {
-            let phases = rows
-                .iter()
-                .filter(|row| row.timely && &row.event_cluster_id == *event_id)
-                .filter_map(|row| parse_sample_phase(&row.sample_phase))
-                .collect::<BTreeSet<_>>();
-            phases == expected_phases
-        })
-        .cloned()
-        .collect()
-}
-
-fn single_channel_version(
-    rows: &[poly_two_leg_report::PolyTwoLegReportRow],
-    value: impl Fn(&poly_two_leg_report::PolyTwoLegReportRow) -> &str,
-) -> String {
-    let versions = rows
-        .iter()
-        .map(value)
-        .filter(|version| !version.is_empty())
-        .collect::<BTreeSet<_>>();
-    match versions.len() {
-        0 => "unavailable".to_string(),
-        1 => versions
-            .into_iter()
-            .next()
-            .unwrap_or("unavailable")
-            .to_string(),
-        _ => format!(
-            "mixed:{}",
-            versions.into_iter().collect::<Vec<_>>().join("+")
-        ),
-    }
-}
-
-fn channel_versions_are_mixed(rows: &[poly_two_leg_report::PolyTwoLegReportRow]) -> bool {
-    [
-        single_channel_version(rows, |row| &row.markov_model_version),
-        single_channel_version(rows, |row| &row.binance_model_version),
-        single_channel_version(rows, |row| &row.fusion_model_version),
-    ]
-    .iter()
-    .any(|version| version.starts_with("mixed:"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use trading_research::poly_two_leg_report::PolyTwoLegReportRow;
 
     #[test]
     fn v5_comparison_loader_rejects_ambiguous_event_labels() {
@@ -256,34 +169,5 @@ mod tests {
         assert_eq!(samples.len(), 2);
         assert!(samples[0].event_up);
         assert!(!samples[1].event_up);
-    }
-
-    #[test]
-    fn complete_timed_poly_event_ids_skips_late_events() {
-        let complete_event = "poly-two-leg-event-v1-complete";
-        let late_event = "poly-two-leg-event-v1-late";
-        let mut rows = Vec::new();
-        for phase in ["M0", "M3", "M5", "M8"] {
-            rows.push(PolyTwoLegReportRow::from_complete_event(
-                complete_event,
-                phase,
-                1_000,
-                true,
-                0.5,
-                0.5,
-                0.5,
-            ));
-            let mut late = PolyTwoLegReportRow::from_complete_event(
-                late_event, phase, 1_000, true, 0.5, 0.5, 0.5,
-            );
-            late.timely = false;
-            rows.push(late);
-        }
-        let expected = BTreeSet::from([complete_event.to_string(), late_event.to_string()]);
-
-        assert_eq!(
-            complete_timed_poly_event_ids(&rows, &expected),
-            BTreeSet::from([complete_event.to_string()])
-        );
     }
 }

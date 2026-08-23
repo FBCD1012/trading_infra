@@ -2389,6 +2389,21 @@ fn candidate_update_command_execution_is_owned_by_trading_research() {
 }
 
 #[test]
+fn cross_market_fusion_update_execution_is_owned_by_trading_research() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = fs::read_to_string(
+        root.join("crates/trading-research/src/command_dispatch/fusion_update.rs"),
+    )
+    .expect("Fusion update command owner");
+    let adapter = fs::read_to_string(root.join("src/main/dispatch/research_reports.rs"))
+        .expect("Research binary adapter");
+    assert!(owner.contains("pub fn run_cross_market_fusion_update("));
+    assert!(adapter.contains("run_cross_market_fusion_update("));
+    assert!(!adapter.contains("cross_market_fusion_state::apply_fusion_window("));
+    assert!(!adapter.contains("train_cross_market_model_suite("));
+}
+
+#[test]
 fn shared_bootstrap_owns_compatibility_rng_and_resampling_loops() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = fs::read_to_string(root.join("crates/trading-core/src/bootstrap.rs"))
