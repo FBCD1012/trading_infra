@@ -33,6 +33,20 @@ class TenMinuteM4DashboardTests(unittest.TestCase):
         for verbose_field in ("Brier", "LogLoss", "AUC", "ECE"):
             self.assertNotIn(verbose_field, rendered)
 
+    def test_stale_source_reports_last_update_instead_of_old_window(self):
+        dashboard = load_module()
+
+        rendered = dashboard.render_compact_status(
+            m4_state(settled=False, include_m3=False),
+            source_state(settled=False),
+            2_000_000,
+        )
+
+        self.assertIn("[窗口] 上游已停更", rendered)
+        self.assertIn("最后更新=1970-01-01 08:19:19", rendered)
+        self.assertNotIn("08:16:40→08:26:40", rendered)
+        self.assertIn("live_shadow=STALE", rendered)
+
     def test_lifecycle_events_show_partial_complete_direction_change_and_settlement(self):
         dashboard = load_module()
         partial = dashboard.lifecycle_events(

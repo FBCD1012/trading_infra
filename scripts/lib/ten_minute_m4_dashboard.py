@@ -30,6 +30,14 @@ def format_local_time(timestamp_ms) -> str:
     return current.strftime("%H:%M:%S")
 
 
+def format_local_datetime(timestamp_ms) -> str:
+    try:
+        current = datetime.fromtimestamp(int(timestamp_ms) / 1000.0, tz=CHINA_TZ)
+    except (TypeError, ValueError, OSError, OverflowError):
+        return "--"
+    return current.strftime("%Y-%m-%d %H:%M:%S")
+
+
 def format_countdown(delta_ms) -> str:
     try:
         total_seconds = max(0, int(delta_ms) // 1000)
@@ -91,7 +99,17 @@ def render_compact_status(
     now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
     grouped = _m4_events(m4_state)
     sources = _source_events(source_state)
-    if sources:
+    updated_at_ms = int(source_state.get("updated_at_ms", 0) or 0)
+    source_is_live = bool(
+        updated_at_ms and 0 <= now_ms - updated_at_ms <= LIVE_HEALTH_MAX_AGE_MS
+    )
+    if not source_is_live:
+        window_line = (
+            f"[窗口] 上游已停更 · 最后更新={format_local_datetime(updated_at_ms)}"
+            if updated_at_ms
+            else "[窗口] 上游状态不可用"
+        )
+    elif sources:
         event_id, source_event = max(
             sources.items(),
             key=lambda item: int(item[1].get("target_settlement_ms", 0) or 0),
@@ -115,12 +133,7 @@ def render_compact_status(
             f"[窗口] {format_local_time(start)}→{format_local_time(target)} | "
             f"结算倒计时={format_countdown(target - now_ms)}"
         )
-    updated_at_ms = int(source_state.get("updated_at_ms", 0) or 0)
-    live_status = (
-        "RUNNING"
-        if updated_at_ms and now_ms - updated_at_ms <= LIVE_HEALTH_MAX_AGE_MS
-        else "STALE"
-    )
+    live_status = "RUNNING" if source_is_live else "STALE"
     return "\n".join(
         [
             window_line,
