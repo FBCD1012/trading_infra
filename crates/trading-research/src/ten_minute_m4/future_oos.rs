@@ -248,7 +248,10 @@ pub fn update_m4_future_oos_at(
     let existing = state.events.iter().map(event_key).collect::<BTreeSet<_>>();
     let mut additions = Vec::new();
     for source_event in &source.events {
-        if source_event.target_settlement_ms <= identity.oos_start_ms || source_event.actionable {
+        if source_event.target_settlement_ms <= identity.oos_start_ms
+            || source_event.target_settlement_ms <= now_ms
+            || source_event.actionable
+        {
             continue;
         }
         for candidate in [M2Candidate::M2ZMomentum, M2Candidate::M3DistanceShadow] {

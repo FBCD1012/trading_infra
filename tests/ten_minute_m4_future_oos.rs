@@ -186,6 +186,23 @@ fn update_records_only_new_live_m2_and_m3_predictions_idempotently() {
 }
 
 #[test]
+fn update_never_backfills_a_prediction_after_its_settlement_boundary() {
+    let fixture = Fixture::new("reject-retrospective-backfill");
+    let start = 1_900_000_000_000;
+    initialize_m4_future_oos_at(&fixture.source, &fixture.model, &fixture.output, start).unwrap();
+    fixture.write_live_events(vec![settle(
+        live_event("already-finished", start + 600_000, start + 780_000, 1.0),
+        true,
+    )]);
+
+    let update = update_m4_future_oos_at(&fixture.output, start + 1_200_001).unwrap();
+
+    assert_eq!(update.added_predictions, 0);
+    assert_eq!(update.newly_settled, 0);
+    assert!(update.state.events.is_empty());
+}
+
+#[test]
 fn restart_recovers_after_csv_and_state_precede_failed_report_persistence() {
     let fixture = Fixture::new("restart-after-csv");
     let start = 1_900_000_000_000;
@@ -237,6 +254,7 @@ fn settlement_updates_labels_and_reports_combined_and_phase_metrics() {
     let up = live_event("up", start + 600_000, start + 780_000, 1.0);
     let down = live_event("down", start + 1_200_000, start + 1_380_000, -1.0);
     fixture.write_live_events(vec![up.clone(), down.clone()]);
+    update_m4_future_oos_at(&fixture.output, start + 900_000).unwrap();
     update_m4_future_oos_at(&fixture.output, start + 1_500_000).unwrap();
 
     fixture.write_live_events(vec![settle(up, true), settle(down, false)]);
@@ -273,6 +291,8 @@ fn settlement_rejects_a_changed_label_for_an_already_settled_event() {
     let start = 1_900_000_000_000;
     initialize_m4_future_oos_at(&fixture.source, &fixture.model, &fixture.output, start).unwrap();
     let event = live_event("event", start + 600_000, start + 780_000, 1.0);
+    fixture.write_live_events(vec![event.clone()]);
+    update_m4_future_oos_at(&fixture.output, start + 900_000).unwrap();
     fixture.write_live_events(vec![settle(event.clone(), true)]);
     update_m4_future_oos_at(&fixture.output, start + 1_300_000).unwrap();
     fixture.write_live_events(vec![settle(event, false)]);
