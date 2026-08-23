@@ -23,6 +23,14 @@ pub enum TenMinuteM2Command {
         #[arg(long, default_value_t = 7_341_991)]
         seed: u64,
     },
+    PretrainReconstructed {
+        #[arg(long)]
+        dataset: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long, default_value_t = 7_341_991)]
+        seed: u64,
+    },
     Validate {
         #[arg(long)]
         model: PathBuf,

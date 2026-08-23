@@ -17,6 +17,65 @@ use trading_research::ten_minute_m2::{
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
 #[test]
+fn pretrain_reconstructed_cli_is_isolated_non_actionable_and_refuses_overwrite() {
+    let root = temp_root();
+    let dataset = root.join("reconstructed_dataset.json");
+    let output_dir = root.join("historical-pretrain");
+    fs::create_dir(&root).expect("create fixture root");
+    write_reconstructed_dataset(&dataset, 2_100);
+
+    let result = command()
+        .args([
+            "ten-minute-m2",
+            "pretrain-reconstructed",
+            "--dataset",
+            path(&dataset),
+            "--output-dir",
+            path(&output_dir),
+            "--seed",
+            "991",
+        ])
+        .output()
+        .expect("run reconstructed pretraining");
+    let text = combined(&result);
+    assert!(result.status.success(), "{text}");
+    for expected in [
+        "历史重建预训练",
+        "研究专用 · 不可执行",
+        "Future OOS=未读取",
+        "m2_z_only.v2",
+        "m2_z_momentum.v2",
+        "m3_distance_shadow.v2",
+    ] {
+        assert!(text.contains(expected), "missing {expected}: {text}");
+    }
+    for file in [
+        "m2_z_only.v2.json",
+        "m2_z_momentum.v2.json",
+        "m3_distance_shadow.v2.json",
+        "training_report.json",
+        "pretraining_manifest.json",
+    ] {
+        assert!(output_dir.join(file).is_file(), "missing {file}");
+    }
+
+    let repeated = command()
+        .args([
+            "ten-minute-m2",
+            "pretrain-reconstructed",
+            "--dataset",
+            path(&dataset),
+            "--output-dir",
+            path(&output_dir),
+        ])
+        .output()
+        .expect("repeat reconstructed pretraining");
+    assert!(!repeated.status.success());
+    assert!(combined(&repeated).contains("output already exists"));
+    fs::remove_dir_all(root).expect("remove fixture");
+}
+
+#[test]
 fn ten_minute_m2_oos_init_and_read_only_status_are_explicitly_non_actionable() {
     let root = temp_root();
     let models_dir = root.join("models");
@@ -295,6 +354,62 @@ fn m3_v3_1_fit_cli_prints_nested_probability_quality_and_stays_isolated() {
 fn beta_target(probability: f64, intercept: f64, alpha: f64, beta: f64) -> f64 {
     let logit = intercept + alpha * probability.ln() - beta * (1.0 - probability).ln();
     1.0 / (1.0 + (-logit).exp())
+}
+
+fn write_reconstructed_dataset(path: &Path, events: usize) {
+    let values = (0..events)
+        .map(|index| {
+            let window = 1_000_000_000_i64 + index as i64 * 600_000;
+            let actual_up = index % 2 == 0 || index % 7 == 0;
+            let direction = if actual_up { 1.0 } else { -1.0 };
+            let distance_m2 = direction * (1.0 + (index % 5) as f64);
+            let distance_m3 = direction * (1.5 + (index % 7) as f64);
+            serde_json::json!({
+                "event_cluster_id": format!("reconstructed-cli-{index}"),
+                "window_start_ms": window,
+                "target_settlement_ms": window + 600_000,
+                "strike_price": 60_000.0,
+                "actual_up": actual_up,
+                "m0_remaining_volatility_bps": 12.0 + (index % 30) as f64,
+                "source_quality": "reconstructed",
+                "phases": {
+                    "m2": replay_phase("m2", window, 120_000, 480, distance_m2, direction),
+                    "m3": replay_phase("m3", window, 180_000, 420, distance_m3, direction)
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    fs::write(
+        path,
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": "ten_minute_binance_vision_replay.v1",
+            "source_quality": "reconstructed",
+            "events": values
+        }))
+        .expect("serialize replay"),
+    )
+    .expect("write replay");
+}
+
+fn replay_phase(
+    name: &str,
+    window: i64,
+    elapsed_ms: i64,
+    remaining_secs: u32,
+    distance: f64,
+    direction: f64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "phase": name,
+        "scheduled_observation_ms": window + elapsed_ms,
+        "observation_time_ms": window + elapsed_ms - 100,
+        "snapshot_age_ms": 100,
+        "current_price": 60_000.0 * (1.0 + distance / 10_000.0),
+        "distance_to_strike_bps": distance,
+        "remaining_secs": remaining_secs,
+        "z_remaining": distance / 12.0,
+        "price_change_60s_bps": direction * 2.0
+    })
 }
 
 fn write_models(models_dir: &Path) {

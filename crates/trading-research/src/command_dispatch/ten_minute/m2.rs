@@ -83,6 +83,73 @@ pub fn dispatch_m2(command: TenMinuteM2Command) -> anyhow::Result<()> {
             }
             println!("报告 {}", report_path.display());
         }
+        TenMinuteM2Command::PretrainReconstructed {
+            dataset,
+            output_dir,
+            seed,
+        } => {
+            anyhow::ensure!(
+                dataset != output_dir,
+                "reconstructed dataset and output directory must differ"
+            );
+            let input = ten_minute_m2::load_reconstructed_pretraining_rows(&dataset)?;
+            let policy = ten_minute_m2::ReconstructedPretrainingPolicy {
+                seed,
+                ..ten_minute_m2::ReconstructedPretrainingPolicy::default()
+            };
+            let output = ten_minute_m2::pretrain_reconstructed_candidates(&input, &policy)?;
+            trading_infra::storage::directory_publish::publish_new_directory(
+                &output_dir,
+                "reconstructed pretraining",
+                "reconstructed pretraining",
+                |staging| {
+                    for candidate in &output.candidates {
+                        ten_minute_m2::persist_m2_model_atomic(
+                            &staging.join(format!("{}.json", candidate.model.candidate.name())),
+                            &candidate.model,
+                        )?;
+                    }
+                    ten_minute_m2::persist_m2_report_atomic(
+                        &staging.join("training_report.json"),
+                        &output,
+                    )?;
+                    ten_minute_m2::persist_m2_report_atomic(
+                        &staging.join("pretraining_manifest.json"),
+                        &serde_json::json!({
+                            "schema_version": output.schema_version,
+                            "source_path": output.source_path,
+                            "source_sha256": output.source_sha256,
+                            "source_quality": output.source_quality,
+                            "independent_events": output.independent_events,
+                            "rows": output.rows,
+                            "policy": output.policy,
+                            "future_oos_read": false,
+                            "actionable": false,
+                        }),
+                    )?;
+                    Ok(())
+                },
+            )?;
+            println!("M2/M3 历史重建预训练 · 研究专用 · 不可执行");
+            println!(
+                "事件={} · 行={} · 来源质量={} · Future OOS=未读取",
+                output.independent_events, output.rows, output.source_quality
+            );
+            for candidate in &output.candidates {
+                let metrics = &candidate.report.walk_forward_metrics;
+                println!(
+                    "{} · WF事件={} · Brier={:.6} · LogLoss={:.6} · AUC={:.6} · ECE={:.6} · L2={:.3}",
+                    candidate.model.candidate.name(),
+                    metrics.events,
+                    metrics.brier,
+                    metrics.log_loss,
+                    metrics.auc,
+                    metrics.ece,
+                    candidate.report.selected_l2,
+                );
+            }
+            println!("输出 {}", output_dir.display());
+        }
         TenMinuteM2Command::Validate { model } => {
             let model_value = ten_minute_m2::load_m2_model(&model)?;
             println!("M2 模型验证 · 不可执行");
