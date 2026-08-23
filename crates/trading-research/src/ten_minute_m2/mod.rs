@@ -5,6 +5,7 @@ mod future_oos;
 mod live_shadow;
 mod metrics;
 mod model;
+mod reconstructed_pretrain;
 mod training;
 
 pub use artifact::{
@@ -56,6 +57,10 @@ pub use model::{
     FrozenM2ProbabilityModel, M2_MODEL_SCHEMA_VERSION, M2Candidate, M2ModelState,
     M2ModelTrainingSummary, M2ProbabilityPrediction, candidate_feature_names, freeze_m2_model,
     predict_m2_probability, validate_m2_model,
+};
+pub use reconstructed_pretrain::{
+    RECONSTRUCTED_PRETRAIN_PROTOCOL_VERSION, ReconstructedPretrainingInput,
+    load_reconstructed_pretraining_rows,
 };
 pub use training::{
     M2CandidateTrainingOutput, M2CandidateTrainingReport, M2Coverage, M2EventSplit, M2GateEvidence,
