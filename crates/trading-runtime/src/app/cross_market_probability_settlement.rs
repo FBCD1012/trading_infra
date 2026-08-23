@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -7,6 +5,7 @@ use super::cross_market_probability::{
     PendingGuidanceSample, SIGNAL_HEADER, classify_guidance_settlement, format_settlement_message,
     outcome_label, settlement_fields,
 };
+use super::settlement_support::CsvSettlementSink;
 use crate::{
     alpha::{ConsensusCalibrationObservation, SettledProbabilityObservation},
     config::SettlementLane,
@@ -17,7 +16,6 @@ use crate::{
         StoredSettlementResult, StoredSettlementTask, resolve_typed_payload,
     },
 };
-use trading_infra::settlement_csv::CsvDeliveryIndex;
 use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 pub(super) const ADAPTER_VERSION: &str = "cross_market_probability_adapter.v1";
@@ -138,15 +136,13 @@ pub(super) fn resolve_cross_market_payload(
 }
 
 pub(super) struct CrossMarketProbabilitySettlementAdapter {
-    signals_path: PathBuf,
-    delivery_index: CsvDeliveryIndex,
+    sink: CsvSettlementSink,
 }
 
 impl CrossMarketProbabilitySettlementAdapter {
-    pub(super) fn new(signals_path: PathBuf) -> Self {
+    pub(super) fn new(signals_path: std::path::PathBuf) -> Self {
         Self {
-            signals_path,
-            delivery_index: CsvDeliveryIndex::default(),
+            sink: CsvSettlementSink::new(signals_path, &["event_cluster_id"]),
         }
     }
 }
@@ -175,19 +171,14 @@ impl SettlementAdapter for CrossMarketProbabilitySettlementAdapter {
             .get(2)
             .context("cross-market result is missing event cluster id")?
             .clone();
-        let already_present = self.delivery_index.deliver_once(
-            &self.signals_path,
-            &["event_cluster_id"],
-            &event_cluster_id,
-            || {
-                append_csv_row(
-                    &self.signals_path,
-                    SIGNAL_HEADER,
-                    &result.fields,
-                    CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-                )
-            },
-        )?;
+        let already_present = self.sink.deliver_once(&event_cluster_id, |signals_path| {
+            append_csv_row(
+                signals_path,
+                SIGNAL_HEADER,
+                &result.fields,
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+            )
+        })?;
         Ok(DeliveryReceipt {
             already_present,
             notification: (!already_present).then_some(result.notification),

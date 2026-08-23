@@ -1,33 +1,23 @@
-use std::path::PathBuf;
-
-use anyhow::Context;
-use serde::{Deserialize, Serialize};
-
 use super::alpha_context_samples::{
     ALPHA_CONTEXT_HEADER, PendingAlphaContext, settlement_compatibility, settlement_fields,
     settlement_target_ts_ms,
 };
+use super::settlement_support::{CsvSettlementResult, CsvSettlementSink};
 use crate::{
     config::SettlementLane,
     event_contract::SETTLEMENT_PRICE_PROTOCOL,
     settlement::{
-        DeliveryReceipt, SettlementAdapter, SettlementAdapterContract,
-        SettlementCompatibilityContract, SettlementEvidence, SettlementId, SettlementTaskDraft,
-        StoredSettlementResult, StoredSettlementTask, resolve_typed_payload,
+        DeliveryReceipt, SettlementAdapter, SettlementAdapterContract, SettlementEvidence,
+        SettlementId, SettlementTaskDraft, StoredSettlementResult, StoredSettlementTask,
+        resolve_typed_payload,
     },
 };
-use trading_infra::settlement_csv::CsvDeliveryIndex;
+use anyhow::Context;
 use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 pub(super) const ADAPTER_VERSION: &str = "alpha_context_adapter.v1";
 pub(super) const PAYLOAD_VERSION: &str = "alpha_context_payload.v1";
 pub(super) const RESULT_VERSION: &str = "alpha_context_result.v1";
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(super) struct AlphaContextAdapterResult {
-    pub fields: Vec<String>,
-    pub compatibility: SettlementCompatibilityContract,
-}
 
 pub(super) fn task_draft(
     payload: &PendingAlphaContext,
@@ -50,7 +40,7 @@ pub(super) fn task_draft(
 pub(super) fn resolve_alpha_context_payload(
     payload: &PendingAlphaContext,
     evidence: &SettlementEvidence,
-) -> anyhow::Result<AlphaContextAdapterResult> {
+) -> anyhow::Result<CsvSettlementResult> {
     let expected_id = SettlementId::new(SettlementLane::AlphaContext, &payload.sample_id)?;
     let expected_target = settlement_target_ts_ms(payload);
     evidence.ensure_matches(&expected_id, Some(expected_target), "alpha context")?;
@@ -78,24 +68,25 @@ pub(super) fn resolve_alpha_context_payload(
         evidence.actual_ts_ms,
         evidence.timely,
     )?;
-    Ok(AlphaContextAdapterResult {
+    Ok(CsvSettlementResult {
         fields,
         compatibility,
     })
 }
 
 pub(super) struct AlphaContextSettlementAdapter {
-    markouts_path: PathBuf,
+    sink: CsvSettlementSink,
     retention: crate::storage::StorageRetention,
-    delivery_index: CsvDeliveryIndex,
 }
 
 impl AlphaContextSettlementAdapter {
-    pub(super) fn new(markouts_path: PathBuf, retention: crate::storage::StorageRetention) -> Self {
+    pub(super) fn new(
+        markouts_path: std::path::PathBuf,
+        retention: crate::storage::StorageRetention,
+    ) -> Self {
         Self {
-            markouts_path,
+            sink: CsvSettlementSink::new(markouts_path, &["settlement_id"]),
             retention,
-            delivery_index: CsvDeliveryIndex::default(),
         }
     }
 }
@@ -118,27 +109,22 @@ impl SettlementAdapter for AlphaContextSettlementAdapter {
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
-        let result: AlphaContextAdapterResult = result.decode_result()?;
+        let result: CsvSettlementResult = result.decode_result()?;
         let settlement_id = result
             .fields
             .get(1)
             .context("alpha context result is missing settlement id")?
             .clone();
-        let markouts_path = &self.markouts_path;
-        let already_present = self.delivery_index.deliver_once(
-            markouts_path,
-            &["settlement_id"],
-            &settlement_id,
-            || {
-                crate::storage::rotate_compressed_if_needed(markouts_path, self.retention)?;
-                append_csv_row(
-                    markouts_path,
-                    ALPHA_CONTEXT_HEADER,
-                    &result.fields,
-                    CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-                )
-            },
-        )?;
+        let retention = self.retention;
+        let already_present = self.sink.deliver_once(&settlement_id, |markouts_path| {
+            crate::storage::rotate_compressed_if_needed(markouts_path, retention)?;
+            append_csv_row(
+                markouts_path,
+                ALPHA_CONTEXT_HEADER,
+                &result.fields,
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+            )
+        })?;
         Ok(DeliveryReceipt::silent(already_present))
     }
 }

@@ -1,8 +1,4 @@
-use std::path::PathBuf;
-
-use anyhow::Context;
-use serde::{Deserialize, Serialize};
-
+use super::settlement_support::{CsvSettlementResult, CsvSettlementSink};
 use super::ten_minute_pricing::{
     MARKOUT_HEADER, PendingTenMinutePricing, log_return_bps, markout_fields, same_contract_price,
     settlement_id,
@@ -16,18 +12,12 @@ use crate::{
         StoredSettlementResult, StoredSettlementTask, resolve_typed_payload,
     },
 };
-use trading_infra::settlement_csv::CsvDeliveryIndex;
+use anyhow::Context;
 use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 pub(super) const ADAPTER_VERSION: &str = "ten_minute_pricing_adapter.v1";
 pub(super) const PAYLOAD_VERSION: &str = "ten_minute_pricing_payload.v1";
 pub(super) const RESULT_VERSION: &str = "ten_minute_pricing_result.v1";
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(super) struct TenMinutePricingAdapterResult {
-    pub fields: Vec<String>,
-    pub compatibility: SettlementCompatibilityContract,
-}
 
 pub(super) fn task_draft(
     payload: &PendingTenMinutePricing,
@@ -51,7 +41,7 @@ pub(super) fn task_draft(
 pub(super) fn resolve_ten_minute_payload(
     payload: &PendingTenMinutePricing,
     evidence: &SettlementEvidence,
-) -> anyhow::Result<TenMinutePricingAdapterResult> {
+) -> anyhow::Result<CsvSettlementResult> {
     let external_id = settlement_id(payload);
     let expected_id = SettlementId::new(SettlementLane::TenMinutePricing, &external_id)?;
     evidence.ensure_matches(&expected_id, None, "ten-minute")?;
@@ -94,7 +84,7 @@ pub(super) fn resolve_ten_minute_payload(
         outcome,
         up_result_r,
     )?;
-    Ok(TenMinutePricingAdapterResult {
+    Ok(CsvSettlementResult {
         compatibility: SettlementCompatibilityContract {
             settlement_id: expected_id,
             price: evidence.price,
@@ -108,15 +98,13 @@ pub(super) fn resolve_ten_minute_payload(
 }
 
 pub(super) struct TenMinutePricingSettlementAdapter {
-    markouts_path: PathBuf,
-    delivery_index: CsvDeliveryIndex,
+    sink: CsvSettlementSink,
 }
 
 impl TenMinutePricingSettlementAdapter {
-    pub(super) fn new(markouts_path: PathBuf) -> Self {
+    pub(super) fn new(markouts_path: std::path::PathBuf) -> Self {
         Self {
-            markouts_path,
-            delivery_index: CsvDeliveryIndex::default(),
+            sink: CsvSettlementSink::new(markouts_path, &["settlement_id"]),
         }
     }
 }
@@ -139,25 +127,20 @@ impl SettlementAdapter for TenMinutePricingSettlementAdapter {
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
-        let result: TenMinutePricingAdapterResult = result.decode_result()?;
+        let result: CsvSettlementResult = result.decode_result()?;
         let external_id = result
             .fields
             .get(3)
             .context("ten-minute result is missing settlement id")?
             .clone();
-        let already_present = self.delivery_index.deliver_once(
-            &self.markouts_path,
-            &["settlement_id"],
-            &external_id,
-            || {
-                append_csv_row(
-                    &self.markouts_path,
-                    MARKOUT_HEADER,
-                    &result.fields,
-                    CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-                )
-            },
-        )?;
+        let already_present = self.sink.deliver_once(&external_id, |markouts_path| {
+            append_csv_row(
+                markouts_path,
+                MARKOUT_HEADER,
+                &result.fields,
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+            )
+        })?;
         Ok(DeliveryReceipt::silent(already_present))
     }
 }

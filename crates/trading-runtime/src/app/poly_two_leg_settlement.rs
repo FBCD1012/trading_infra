@@ -1,12 +1,10 @@
-use anyhow::Context;
-use serde::{Deserialize, Serialize};
-
 use super::{
     poly_two_leg_samples::{
         MARKOUT_HEADER, PendingPolyTwoLegSample, fixed_payoff_outcome, log_return_bps,
         markout_fields, settlement_id,
     },
     recorder::RuntimeRecorder,
+    settlement_support::{CsvSettlementResult, CsvSettlementSink},
 };
 use crate::{
     config::{Config, SettlementLane},
@@ -17,18 +15,12 @@ use crate::{
         StoredSettlementResult, StoredSettlementTask, resolve_typed_payload,
     },
 };
-use trading_infra::settlement_csv::CsvDeliveryIndex;
+use anyhow::Context;
 use trading_infra::storage::managed_csv::CsvHeaderPolicy;
 
 pub(super) const ADAPTER_VERSION: &str = "poly_two_leg_adapter.v1";
 pub(super) const PAYLOAD_VERSION: &str = "poly_two_leg_payload.v1";
 pub(super) const RESULT_VERSION: &str = "poly_two_leg_result.v1";
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(super) struct PolyTwoLegAdapterResult {
-    pub fields: Vec<String>,
-    pub compatibility: SettlementCompatibilityContract,
-}
 
 pub(super) fn task_draft(
     payload: &PendingPolyTwoLegSample,
@@ -52,7 +44,7 @@ pub(super) fn task_draft(
 pub(super) fn resolve_poly_two_leg_payload(
     payload: &PendingPolyTwoLegSample,
     evidence: &SettlementEvidence,
-) -> anyhow::Result<PolyTwoLegAdapterResult> {
+) -> anyhow::Result<CsvSettlementResult> {
     let external_id = settlement_id(payload);
     let expected_id = SettlementId::new(SettlementLane::PolyTwoLeg, &external_id)?;
     evidence.ensure_matches(&expected_id, None, "two-leg")?;
@@ -77,7 +69,7 @@ pub(super) fn resolve_poly_two_leg_payload(
         outcome,
         up_result_r,
     )?;
-    Ok(PolyTwoLegAdapterResult {
+    Ok(CsvSettlementResult {
         compatibility: SettlementCompatibilityContract {
             settlement_id: expected_id,
             price: evidence.price,
@@ -91,17 +83,18 @@ pub(super) fn resolve_poly_two_leg_payload(
 }
 
 pub(super) struct PolyTwoLegSettlementAdapter {
-    markouts_path: std::path::PathBuf,
+    sink: CsvSettlementSink,
     recorder: RuntimeRecorder,
-    delivery_index: CsvDeliveryIndex,
 }
 
 impl PolyTwoLegSettlementAdapter {
     pub(super) fn new(config: &Config) -> Self {
         Self {
-            markouts_path: config.poly_two_leg_research.markouts_path.clone().into(),
+            sink: CsvSettlementSink::new(
+                config.poly_two_leg_research.markouts_path.clone().into(),
+                &["settlement_id"],
+            ),
             recorder: RuntimeRecorder::new(config),
-            delivery_index: CsvDeliveryIndex::default(),
         }
     }
 }
@@ -120,25 +113,21 @@ impl SettlementAdapter for PolyTwoLegSettlementAdapter {
     }
 
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
-        let result: PolyTwoLegAdapterResult = result.decode_result()?;
+        let result: CsvSettlementResult = result.decode_result()?;
         let external_id = result
             .fields
             .get(1)
             .context("two-leg result is missing settlement id")?
             .clone();
-        let already_present = self.delivery_index.deliver_once(
-            &self.markouts_path,
-            &["settlement_id"],
-            &external_id,
-            || {
-                self.recorder.record_csv_row_confirmed(
-                    &self.markouts_path,
-                    MARKOUT_HEADER,
-                    result.fields,
-                    CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-                )
-            },
-        )?;
+        let recorder = &self.recorder;
+        let already_present = self.sink.deliver_once(&external_id, |markouts_path| {
+            recorder.record_csv_row_confirmed(
+                markouts_path,
+                MARKOUT_HEADER,
+                result.fields,
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+            )
+        })?;
         Ok(DeliveryReceipt::silent(already_present))
     }
 }

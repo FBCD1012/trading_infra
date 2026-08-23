@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -12,6 +10,7 @@ use super::{
     paper_csv::{
         ALPHA_PAPER_CSV_HEADER, AlphaPaperSettlementCsvRow, alpha_paper_settlement_fields,
     },
+    settlement_support::CsvSettlementSink,
 };
 use crate::{
     config::SettlementLane,
@@ -22,7 +21,7 @@ use crate::{
         StoredSettlementResult, StoredSettlementTask, resolve_typed_payload,
     },
 };
-use trading_infra::settlement_csv::{CsvDeliveryIndex, load_csv_max_usize_pair};
+use trading_infra::settlement_csv::load_csv_max_usize_pair;
 use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 pub(super) const ADAPTER_VERSION: &str = "alpha_paper_adapter.v1";
@@ -177,19 +176,21 @@ pub(super) fn materialize_alpha_paper_row(
 }
 
 pub(super) struct AlphaPaperSettlementAdapter {
-    path: PathBuf,
-    slo_dir: PathBuf,
+    sink: CsvSettlementSink,
+    slo_dir: std::path::PathBuf,
     retention: crate::storage::StorageRetention,
     settled: usize,
     wins: usize,
-    delivery_index: CsvDeliveryIndex,
 }
 
 impl AlphaPaperSettlementAdapter {
     pub(super) fn new(config: &crate::config::Config) -> Self {
         let (settled, wins) = load_alpha_paper_counters(config);
         Self {
-            path: config.alert.alpha_paper_settlement_csv_path.clone().into(),
+            sink: CsvSettlementSink::new(
+                config.alert.alpha_paper_settlement_csv_path.clone().into(),
+                &["signal_id"],
+            ),
             slo_dir: config.slo.artifacts_dir.clone().into(),
             retention: crate::storage::StorageRetention {
                 max_file_bytes: config.storage.max_file_bytes,
@@ -197,7 +198,6 @@ impl AlphaPaperSettlementAdapter {
             },
             settled,
             wins,
-            delivery_index: CsvDeliveryIndex::default(),
         }
     }
 }
@@ -232,17 +232,16 @@ impl SettlementAdapter for AlphaPaperSettlementAdapter {
         let result: AlphaPaperAdapterResult = result.decode_result()?;
         let signal_id = result.row.signal_id.clone();
         let row = materialize_alpha_paper_row(&result, self.wins, self.settled);
-        let already_present =
-            self.delivery_index
-                .deliver_once(&self.path, &["signal_id"], &signal_id, || {
-                    crate::storage::rotate_compressed_if_needed(&self.path, self.retention)?;
-                    append_csv_row(
-                        &self.path,
-                        ALPHA_PAPER_CSV_HEADER,
-                        &alpha_paper_settlement_fields(&row),
-                        CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
-                    )
-                })?;
+        let retention = self.retention;
+        let already_present = self.sink.deliver_once(&signal_id, |path| {
+            crate::storage::rotate_compressed_if_needed(path, retention)?;
+            append_csv_row(
+                path,
+                ALPHA_PAPER_CSV_HEADER,
+                &alpha_paper_settlement_fields(&row),
+                CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+            )
+        })?;
         if already_present {
             return Ok(DeliveryReceipt::silent(true));
         }

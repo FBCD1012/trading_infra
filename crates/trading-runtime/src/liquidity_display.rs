@@ -1,5 +1,8 @@
 use chrono::{DateTime, Local, Utc};
 
+use crate::display_format::{
+    compact_duration, compact_usdt, signed_compact_usdt, volume_profile_position,
+};
 use trading_core::liquidity_domain::{
     AbsorptionSignal, CurrentPriceSource, CvdTrend, DataConfidence, DepthPressure, LiquidityLevel,
     LiquidityMap, LiquiditySide, LiquiditySource, LiquidityStatus, LiquidityWallSnapshot,
@@ -727,7 +730,7 @@ fn format_tick_volume_profile(
         format_volume_node(profile.nearest_lower_hvn.as_ref()),
         format_volume_node(profile.nearest_upper_lvn.as_ref()),
         format_volume_node(profile.nearest_lower_lvn.as_ref()),
-        format_volume_profile_position(profile.current_position),
+        volume_profile_position(profile.current_position),
     )
 }
 
@@ -742,20 +745,9 @@ fn volume_profile_window_label(
         _ => "VP",
     };
     if profile.coverage_secs + 60 < profile.window_secs {
-        format!(
-            "{base}/覆盖{}",
-            format_profile_duration(profile.coverage_secs)
-        )
+        format!("{base}/覆盖{}", compact_duration(profile.coverage_secs))
     } else {
         base.to_string()
-    }
-}
-
-fn format_profile_duration(seconds: u64) -> String {
-    if seconds >= 3_600 {
-        format!("{:.1}h", seconds as f64 / 3_600.0)
-    } else {
-        format!("{}m", seconds / 60)
     }
 }
 
@@ -782,17 +774,6 @@ fn format_volume_node(node: Option<&trading_core::liquidity_domain::VolumeProfil
         .unwrap_or_else(|| "-".to_string())
 }
 
-fn format_volume_profile_position(
-    position: trading_core::liquidity_domain::VolumeProfilePosition,
-) -> &'static str {
-    match position {
-        trading_core::liquidity_domain::VolumeProfilePosition::BelowValueArea => "价值区下方",
-        trading_core::liquidity_domain::VolumeProfilePosition::InsideValueArea => "价值区内",
-        trading_core::liquidity_domain::VolumeProfilePosition::AboveValueArea => "价值区上方",
-        trading_core::liquidity_domain::VolumeProfilePosition::Unknown => "未知",
-    }
-}
-
 fn format_liquidation_flow(
     flow: &trading_core::liquidity_domain::LiquidationFlowSummary,
 ) -> String {
@@ -805,38 +786,19 @@ fn format_liquidation_flow(
     };
     format!(
         "10m多爆={} 10m空爆={} net={} 事件={} 最大单={} 结论={}；5m多爆={} 5m空爆={}；last={} age={}ms",
-        format_usdt(flow.window_10m.long_liq_usdt),
-        format_usdt(flow.window_10m.short_liq_usdt),
-        format_signed_usdt(flow.window_10m.net_long_minus_short_usdt),
+        compact_usdt(flow.window_10m.long_liq_usdt),
+        compact_usdt(flow.window_10m.short_liq_usdt),
+        signed_compact_usdt(flow.window_10m.net_long_minus_short_usdt),
         flow.window_10m.event_count,
-        format_usdt(flow.largest_liq_usdt_10m),
+        compact_usdt(flow.largest_liq_usdt_10m),
         bias,
-        format_usdt(flow.window_5m.long_liq_usdt),
-        format_usdt(flow.window_5m.short_liq_usdt),
+        compact_usdt(flow.window_5m.long_liq_usdt),
+        compact_usdt(flow.window_5m.short_liq_usdt),
         flow.last_side.as_deref().unwrap_or("-"),
         flow.last_age_ms
             .map(|age| age.to_string())
             .unwrap_or_else(|| "-".to_string())
     )
-}
-
-fn format_usdt(value: f64) -> String {
-    let abs = value.abs();
-    if abs >= 1_000_000.0 {
-        format!("{:.2}M", value / 1_000_000.0)
-    } else if abs >= 1_000.0 {
-        format!("{:.1}K", value / 1_000.0)
-    } else {
-        format!("{value:.0}")
-    }
-}
-
-fn format_signed_usdt(value: f64) -> String {
-    if value >= 0.0 {
-        format!("+{}", format_usdt(value))
-    } else {
-        format!("-{}", format_usdt(value.abs()))
-    }
 }
 
 fn format_depth_changes_section(map: &LiquidityMap) -> String {

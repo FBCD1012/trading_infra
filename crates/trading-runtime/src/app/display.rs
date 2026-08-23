@@ -2,6 +2,9 @@ use std::io::IsTerminal;
 
 use chrono::{DateTime, Local, TimeZone, Utc};
 
+use crate::display_format::{
+    compact_duration, compact_usdt, signed_compact_usdt, volume_profile_position,
+};
 use crate::{
     alpha::{AlphaDecision, assess_alpha_decision},
     config::{AlphaRuleStage, Config},
@@ -735,11 +738,11 @@ fn format_liquidation_amount_range(
     if map.stabilized && (raw_amount - stable_amount).abs() > stable_amount.abs() * 0.01 {
         format!(
             "{}~{}",
-            format_usdt_compact(stable_amount.min(raw_amount)),
-            format_usdt_compact(stable_amount.max(raw_amount))
+            compact_usdt(stable_amount.min(raw_amount)),
+            compact_usdt(stable_amount.max(raw_amount))
         )
     } else {
-        format!("≈{}", format_usdt_compact(stable_amount))
+        format!("≈{}", compact_usdt(stable_amount))
     }
 }
 
@@ -782,7 +785,7 @@ fn format_tick_volume_profile_window_compact(
         optional_price_compact(profile.value_area_low),
         optional_price_compact(profile.value_area_high),
         format_signed_btc_compact(profile.delta_volume),
-        format_volume_profile_position(profile.current_position),
+        volume_profile_position(profile.current_position),
     )
 }
 
@@ -797,20 +800,9 @@ fn volume_profile_window_label(
         _ => "VP",
     };
     if profile.coverage_secs + 60 < profile.window_secs {
-        format!(
-            "{base}/覆盖{}",
-            format_profile_duration(profile.coverage_secs)
-        )
+        format!("{base}/覆盖{}", compact_duration(profile.coverage_secs))
     } else {
         base.to_string()
-    }
-}
-
-fn format_profile_duration(seconds: u64) -> String {
-    if seconds >= 3_600 {
-        format!("{:.1}h", seconds as f64 / 3_600.0)
-    } else {
-        format!("{}m", seconds / 60)
     }
 }
 
@@ -822,17 +814,6 @@ fn optional_price_compact(value: Option<f64>) -> String {
 
 fn format_signed_btc_compact(value: f64) -> String {
     format!("{value:+.3}BTC")
-}
-
-fn format_volume_profile_position(
-    position: crate::liquidity::domain::types::VolumeProfilePosition,
-) -> &'static str {
-    match position {
-        crate::liquidity::domain::types::VolumeProfilePosition::BelowValueArea => "价值区下方",
-        crate::liquidity::domain::types::VolumeProfilePosition::InsideValueArea => "价值区内",
-        crate::liquidity::domain::types::VolumeProfilePosition::AboveValueArea => "价值区上方",
-        crate::liquidity::domain::types::VolumeProfilePosition::Unknown => "未知",
-    }
 }
 
 fn feed_latency_label(
@@ -1138,36 +1119,17 @@ pub(super) fn format_liquidation_flow_compact(
     };
     format!(
         "10m多爆={} 10m空爆={} net={} 事件={} 最大单={} 结论={} last={} {}ms",
-        format_usdt_compact(flow.window_10m.long_liq_usdt),
-        format_usdt_compact(flow.window_10m.short_liq_usdt),
-        format_signed_usdt_compact(flow.window_10m.net_long_minus_short_usdt),
+        compact_usdt(flow.window_10m.long_liq_usdt),
+        compact_usdt(flow.window_10m.short_liq_usdt),
+        signed_compact_usdt(flow.window_10m.net_long_minus_short_usdt),
         flow.window_10m.event_count,
-        format_usdt_compact(flow.largest_liq_usdt_10m),
+        compact_usdt(flow.largest_liq_usdt_10m),
         bias,
         flow.last_side.as_deref().unwrap_or("-"),
         flow.last_age_ms
             .map(|age| age.to_string())
             .unwrap_or_else(|| "-".to_string())
     )
-}
-
-fn format_usdt_compact(value: f64) -> String {
-    let abs = value.abs();
-    if abs >= 1_000_000.0 {
-        format!("{:.2}M", value / 1_000_000.0)
-    } else if abs >= 1_000.0 {
-        format!("{:.1}K", value / 1_000.0)
-    } else {
-        format!("{value:.0}")
-    }
-}
-
-fn format_signed_usdt_compact(value: f64) -> String {
-    if value >= 0.0 {
-        format!("+{}", format_usdt_compact(value))
-    } else {
-        format!("-{}", format_usdt_compact(value.abs()))
-    }
 }
 
 pub(super) fn optional_i64_label(value: Option<i64>) -> String {

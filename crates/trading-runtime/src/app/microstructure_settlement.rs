@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -7,6 +5,7 @@ use super::microstructure_samples::{
     MICROSTRUCTURE_MARKOUT_HEADER, MicrostructureMarkoutRow, PendingMicrostructureMarkout,
     microstructure_markout_fields,
 };
+use super::settlement_support::CsvSettlementSink;
 use crate::{
     config::SettlementLane,
     event_contract::SETTLEMENT_PRICE_PROTOCOL,
@@ -16,7 +15,6 @@ use crate::{
         StoredSettlementResult, StoredSettlementTask, resolve_typed_payload,
     },
 };
-use trading_infra::settlement_csv::CsvDeliveryIndex;
 use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
 
 pub(super) const ADAPTER_VERSION: &str = "microstructure_adapter.v1";
@@ -115,22 +113,23 @@ fn resolve_payload(
 }
 
 pub(super) struct MicrostructureSettlementAdapter {
-    markout_path: PathBuf,
-    slo_dir: PathBuf,
+    sink: CsvSettlementSink,
+    slo_dir: std::path::PathBuf,
     retention: crate::storage::StorageRetention,
-    delivery_index: CsvDeliveryIndex,
 }
 
 impl MicrostructureSettlementAdapter {
     pub(super) fn new(config: &crate::config::Config) -> Self {
         Self {
-            markout_path: config.alert.microstructure_markouts_csv_path.clone().into(),
+            sink: CsvSettlementSink::new(
+                config.alert.microstructure_markouts_csv_path.clone().into(),
+                &["observation_id", "horizon_sec"],
+            ),
             slo_dir: config.slo.artifacts_dir.clone().into(),
             retention: crate::storage::StorageRetention {
                 max_file_bytes: config.storage.max_file_bytes,
                 max_archives: config.storage.max_archives,
             },
-            delivery_index: CsvDeliveryIndex::default(),
         }
     }
 }
@@ -155,32 +154,26 @@ impl SettlementAdapter for MicrostructureSettlementAdapter {
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
         let result: MicrostructureAdapterResult = result.decode_result()?;
         let key = format!("{}|{}", result.observation_id, result.horizon_sec);
-        let already_present = self.delivery_index.deliver_once(
-            &self.markout_path,
-            &["observation_id", "horizon_sec"],
-            &key,
-            || {
-                if let Some(fields) = &result.fields {
-                    crate::storage::rotate_compressed_if_needed(
-                        &self.markout_path,
-                        self.retention,
-                    )?;
-                    append_csv_row(
-                        &self.markout_path,
-                        MICROSTRUCTURE_MARKOUT_HEADER,
-                        fields,
-                        CsvHeaderPolicy::RotateDotLegacyOnMismatch,
-                    )?;
-                } else {
-                    crate::slo::append_feed_observation_jsonl(
-                        &self.slo_dir,
-                        "microstructure_markout_timeliness",
-                        crate::slo::FeedObservation::dropped(1),
-                    )?;
-                }
-                Ok(())
-            },
-        )?;
+        let retention = self.retention;
+        let slo_dir = &self.slo_dir;
+        let already_present = self.sink.deliver_once(&key, |markout_path| {
+            if let Some(fields) = &result.fields {
+                crate::storage::rotate_compressed_if_needed(markout_path, retention)?;
+                append_csv_row(
+                    markout_path,
+                    MICROSTRUCTURE_MARKOUT_HEADER,
+                    fields,
+                    CsvHeaderPolicy::RotateDotLegacyOnMismatch,
+                )?;
+            } else {
+                crate::slo::append_feed_observation_jsonl(
+                    slo_dir,
+                    "microstructure_markout_timeliness",
+                    crate::slo::FeedObservation::dropped(1),
+                )?;
+            }
+            Ok(())
+        })?;
         Ok(DeliveryReceipt::silent(already_present))
     }
 }
