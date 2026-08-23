@@ -11,6 +11,7 @@ pub mod contract;
 pub mod contract_recorder;
 pub mod display;
 pub mod dual_shadow;
+pub mod dual_shadow_archive;
 pub mod dual_shadow_recorder;
 pub mod failure_analysis;
 pub mod features;
