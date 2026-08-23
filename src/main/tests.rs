@@ -783,7 +783,7 @@ fn ten_minute_m2_oos_accepts_init_update_and_status_commands() {
     .expect("parse M2 OOS init");
     assert!(matches!(init.command, Command::TenMinuteM2 {
         command: TenMinuteM2Command::Oos {
-            command: TenMinuteM2OosCommand::Init { markouts, microstructure, models_dir, output_dir }
+            command: TenMinuteM2OosCommand::Init { markouts, microstructure, models_dir, output_dir, .. }
         }
     } if markouts == PathBuf::from("markouts.csv")
         && microstructure == PathBuf::from("micro.csv")

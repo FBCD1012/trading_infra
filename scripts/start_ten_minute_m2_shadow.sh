@@ -6,7 +6,7 @@ source "$ROOT_DIR/scripts/lib/single_instance.sh"
 source "$ROOT_DIR/scripts/lib/oos_supervisor.sh"
 BINARY="${TRADING_RESEARCH_BIN_PATH:-${TRADING_SYSTEM_BIN_PATH:-${M2_SHADOW_BINARY:-$ROOT_DIR/target/release/trading_research}}}"
 SAMPLES="${M2_SAMPLES_PATH:-$ROOT_DIR/logs/ten_minute_pricing_samples_v4.csv}"
-OUTPUT_DIR="${M2_OUTPUT_DIR:-$ROOT_DIR/logs/ten_minute_m2_future_oos_v2}"
+OUTPUT_DIR="${M2_OUTPUT_DIR:-$ROOT_DIR/logs/ten_minute_m2_future_oos_v3}"
 INTERVAL_SEC="${M2_SHADOW_INTERVAL_SEC:-5}"
 ONCE="0"
 RUNTIME_LOCK_ACQUIRED="0"
@@ -69,7 +69,7 @@ if [[ ! -f "$OUTPUT_DIR/m2_future_oos_state_v2.json" ]]; then
   printf 'M2 future OOS identity is missing: %s\n' "$OUTPUT_DIR/m2_future_oos_state_v2.json" >&2
   exit 1
 fi
-for model_file in m2_z_only.v2.json m2_z_momentum.v2.json m3_distance_shadow.v2.json; do
+for model_file in m2_z_only.v2.json m3_distance_shadow.v2.json; do
   if [[ ! -f "$OUTPUT_DIR/models/$model_file" ]]; then
     printf 'M2 frozen model is missing: %s\n' "$OUTPUT_DIR/models/$model_file" >&2
     exit 1

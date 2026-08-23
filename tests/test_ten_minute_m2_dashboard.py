@@ -18,6 +18,33 @@ def load_module():
 
 
 class TenMinuteM2DashboardTests(unittest.TestCase):
+    def test_selected_candidate_generation_omits_retired_momentum_everywhere(self):
+        dashboard = load_module()
+        state = live_state(settled=True)
+        del state["events"][0]["candidates"]["m2_z_momentum.v2"]
+        selected_report = report()
+        del selected_report["candidates"]["m2_z_momentum.v2"]
+
+        lifecycle = dashboard.lifecycle_events(state)
+        complete_line = next(
+            line for key, line in lifecycle if key.startswith("prediction-complete:")
+        )
+        settlement_line = next(
+            line for key, line in lifecycle if key.startswith("settlement:")
+        )
+        rendered = dashboard.render_dashboard(state, selected_report, 1_601_289)
+
+        self.assertEqual(
+            complete_line,
+            "[预测完成] M2-Z=UP 62.1% | M3=UP 70.0% | 多数=UP 2:0",
+        )
+        self.assertEqual(
+            settlement_line,
+            "[结果结算] 实际=UP | M2-Z=HIT | M3=HIT | lag=1289ms",
+        )
+        self.assertIn("[双模型] RESEARCH ONLY", rendered)
+        self.assertNotIn("动量", rendered)
+
     def test_compact_status_keeps_only_window_health_and_safety(self):
         dashboard = load_module()
 

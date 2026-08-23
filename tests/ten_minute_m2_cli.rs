@@ -138,6 +138,56 @@ fn ten_minute_m2_oos_init_and_read_only_status_are_explicitly_non_actionable() {
 }
 
 #[test]
+fn ten_minute_m2_oos_init_accepts_an_explicit_best_candidate_subset() {
+    let root = temp_root();
+    let models_dir = root.join("models");
+    let output_dir = root.join("oos");
+    fs::create_dir_all(&models_dir).expect("create models");
+    let markouts = root.join("markouts.csv");
+    let microstructure = root.join("microstructure.csv");
+    fs::write(&markouts, "placeholder\n").expect("write markouts");
+    fs::write(&microstructure, "placeholder\n").expect("write microstructure");
+    write_models(&models_dir);
+    fs::remove_file(models_dir.join("m2_z_momentum.v2.json")).expect("remove unselected model");
+
+    let init = command()
+        .args([
+            "ten-minute-m2",
+            "oos",
+            "init",
+            "--markouts",
+            path(&markouts),
+            "--microstructure",
+            path(&microstructure),
+            "--models-dir",
+            path(&models_dir),
+            "--candidate",
+            "m2_z_only.v2",
+            "--candidate",
+            "m3_distance_shadow.v2",
+            "--output-dir",
+            path(&output_dir),
+        ])
+        .output()
+        .expect("run selected-candidate init");
+    let text = combined(&init);
+    assert!(init.status.success(), "{text}");
+    let state: M2FutureState = serde_json::from_slice(
+        &fs::read(output_dir.join("m2_future_oos_state_v2.json")).expect("read state"),
+    )
+    .expect("parse state");
+    assert_eq!(state.identity.models.len(), 2);
+    assert!(
+        state
+            .identity
+            .models
+            .iter()
+            .all(|model| model.candidate != M2Candidate::M2ZMomentum)
+    );
+    fs::remove_dir_all(root).expect("remove fixture");
+}
+
+#[test]
 fn m3_v3_status_prints_paired_metrics_cutoff_and_blockers() {
     let root = temp_root();
     let models_dir = root.join("models");

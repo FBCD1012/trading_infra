@@ -35,6 +35,14 @@ class PredictionSummary(NamedTuple):
     majority: str
 
 
+def active_model_order(candidates: dict) -> tuple[tuple[str, str], ...]:
+    return tuple(item for item in MODEL_ORDER if item[0] in candidates)
+
+
+def model_count_label(count: int) -> str:
+    return {2: "双模型", 3: "三模型"}.get(count, f"{count}模型")
+
+
 def read_json(path: Path) -> dict:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
@@ -75,7 +83,7 @@ def format_prediction_summary(candidates: dict) -> PredictionSummary:
     parts = []
     up_votes = 0
     down_votes = 0
-    for model_key, _ in MODEL_ORDER:
+    for model_key, _ in active_model_order(candidates):
         candidate = candidates.get(model_key) or {}
         prediction = candidate.get("prediction") or {}
         label = EVENT_LABELS[model_key]
@@ -162,7 +170,7 @@ def _settlement_event_line(event: dict) -> str:
     settlement = event.get("settlement") or {}
     parts = [f"[结果结算] 实际={str(settlement.get('outcome', '--')).upper()}"]
     candidates = event.get("candidates") or {}
-    for model_key, _ in MODEL_ORDER:
+    for model_key, _ in active_model_order(candidates):
         result = candidates.get(model_key, {}).get("result")
         result_text = str(result).replace("_", " ").upper() if result else "不可评估"
         parts.append(f"{EVENT_LABELS[model_key]}={result_text}")
@@ -196,7 +204,8 @@ def lifecycle_events(state: dict) -> list[tuple[str, str]]:
         )
 
         frozen = []
-        for model_key, _ in MODEL_ORDER:
+        model_order = active_model_order(candidates)
+        for model_key, _ in model_order:
             candidate = candidates.get(model_key) or {}
             prediction = candidate.get("prediction") or {}
             if prediction:
@@ -216,7 +225,7 @@ def lifecycle_events(state: dict) -> list[tuple[str, str]]:
             )
 
         terminal_candidates = []
-        for model_key, _ in MODEL_ORDER:
+        for model_key, _ in model_order:
             candidate = candidates.get(model_key) or {}
             lifecycle = str(candidate.get("lifecycle", "waiting_for_observation"))
             if candidate.get("prediction") or lifecycle not in {
@@ -224,7 +233,7 @@ def lifecycle_events(state: dict) -> list[tuple[str, str]]:
                 "waiting_for_observation",
             }:
                 terminal_candidates.append((model_key, candidate))
-        if candidates and len(terminal_candidates) == len(MODEL_ORDER):
+        if candidates and len(terminal_candidates) == len(model_order):
             identities = [
                 _prediction_identity(model_key, candidate)
                 for model_key, candidate in terminal_candidates
@@ -290,7 +299,7 @@ def format_settlement(
     ]
     results = []
     candidates = event.get("candidates") or {}
-    for model_key, _ in MODEL_ORDER:
+    for model_key, _ in active_model_order(candidates):
         candidate = candidates.get(model_key) or {}
         result = str(candidate.get("result") or "NOT EVALUABLE").replace("_", " ").upper()
         brier = candidate.get("brier")
@@ -303,7 +312,7 @@ def format_settlement(
 def format_oos_metrics(report: dict) -> list[str]:
     candidates = report.get("candidates") or {}
     lines = []
-    for model_key, label in MODEL_ORDER:
+    for model_key, label in active_model_order(candidates):
         candidate = candidates.get(model_key) or {}
         metrics = candidate.get("metrics") or {}
         if not metrics:
@@ -330,17 +339,18 @@ def render_dashboard(state: dict, report: dict, now_ms: int | None = None) -> st
             ]
         )
     event = max(events, key=lambda value: int(value.get("window_start_ms", 0)))
+    candidates = event.get("candidates") or {}
+    model_count = len(active_model_order(candidates))
     remaining_ms = int(event.get("target_settlement_ms", now_ms)) - now_ms
     lines = [
-        "[三模型] RESEARCH ONLY · NO TRADE · actionable=false",
+        f"[{model_count_label(model_count)}] RESEARCH ONLY · NO TRADE · actionable=false",
         "[窗口] "
         f"ID={event.get('event_cluster_id', '--')} · "
         f"开始={format_local_time(event.get('window_start_ms'))} · "
         f"结算={format_local_time(event.get('target_settlement_ms'))} · "
         f"剩余={format_countdown(remaining_ms)}",
     ]
-    candidates = event.get("candidates") or {}
-    for model_key, label in MODEL_ORDER:
+    for model_key, label in active_model_order(candidates):
         lines.append(format_model_row(model_key, label, candidates.get(model_key) or {}, now_ms))
     lines.extend(format_settlement(event))
     if not event.get("settlement"):

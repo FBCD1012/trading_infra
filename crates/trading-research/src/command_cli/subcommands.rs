@@ -90,6 +90,15 @@ pub enum TenMinuteM2OosCommand {
         microstructure: PathBuf,
         #[arg(long)]
         models_dir: PathBuf,
+        #[arg(
+            long = "candidate",
+            default_values = [
+                "m2_z_only.v2",
+                "m2_z_momentum.v2",
+                "m3_distance_shadow.v2"
+            ]
+        )]
+        candidates: Vec<String>,
         #[arg(long)]
         output_dir: PathBuf,
     },

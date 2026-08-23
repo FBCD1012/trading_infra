@@ -12,7 +12,7 @@ ALL_STRATEGY_LAUNCHER="${ALL_STRATEGY_LAUNCHER:-scripts/start_all_strategy_resea
 DISPLAY_INTERVAL_SEC="${DISPLAY_INTERVAL_SEC:-5}"
 DISPLAY_HEARTBEAT_SEC="${DISPLAY_HEARTBEAT_SEC:-60}"
 RESEARCH_LOG="${RESEARCH_LOG:-logs/all_strategy_research_runtime.log}"
-M2_OUTPUT_DIR="${M2_OUTPUT_DIR:-logs/ten_minute_m2_future_oos_v2}"
+M2_OUTPUT_DIR="${M2_OUTPUT_DIR:-logs/ten_minute_m2_future_oos_v3}"
 M2_LIVE_STATE_PATH="${M2_LIVE_STATE_PATH:-${M2_OUTPUT_DIR}/m2_live_shadow_state_v1.json}"
 M2_REPORT_PATH="${M2_REPORT_PATH:-${M2_OUTPUT_DIR}/m2_future_oos_report_v2.json}"
 M2_DASHBOARD_RENDERER="${M2_DASHBOARD_RENDERER:-scripts/lib/ten_minute_m2_dashboard.py}"
@@ -39,7 +39,7 @@ Options:
 
 The old Alpha, order-book, Polymarket, discovery and frozen-validation
 pipelines run in the background. This terminal displays compact 10-minute
-three-model lifecycle events (RESEARCH ONLY / NO TRADE). Detailed background
+selected-model lifecycle events (RESEARCH ONLY / NO TRADE). Detailed background
 output is written to logs/all_strategy_research_runtime.log.
 USAGE
 }
@@ -138,7 +138,7 @@ remember_event_key() {
 emit_render_error_once() {
   local error="$1"
   if [[ "$error" != "$LAST_RENDER_ERROR" ]]; then
-    printf '[三模型] 看板渲染失败 · RESEARCH ONLY · NO TRADE · %s\n' "$error"
+    printf '[模型] 看板渲染失败 · RESEARCH ONLY · NO TRADE · %s\n' "$error"
     LAST_RENDER_ERROR="$error"
   fi
 }
@@ -146,7 +146,7 @@ emit_render_error_once() {
 trap cleanup EXIT INT TERM
 mkdir -p "$(dirname "$RESEARCH_LOG")"
 
-ui_session_header "TEN-MINUTE PRICING + M2/M3" "三模型实时研究看板 | RESEARCH ONLY | NO TRADE"
+ui_session_header "TEN-MINUTE PRICING + M2/M3" "双模型实时研究看板 | RESEARCH ONLY | NO TRADE"
 ui_panel "3-MODEL EVENT STREAM" research \
   "Models     M2-Z | M2-Z+60s动量 | M3结算距离" \
   "Events     窗口开始 → 预测开始 → 预测完成 → 结果结算" \

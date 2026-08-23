@@ -185,6 +185,7 @@ pub fn dispatch_m2(command: TenMinuteM2Command) -> anyhow::Result<()> {
                 markouts,
                 microstructure,
                 models_dir,
+                candidates,
                 output_dir,
             } => {
                 anyhow::ensure!(markouts.is_file(), "M2 OOS markout source is missing");
@@ -192,11 +193,12 @@ pub fn dispatch_m2(command: TenMinuteM2Command) -> anyhow::Result<()> {
                     microstructure.is_file(),
                     "M2 OOS microstructure source is missing"
                 );
-                let models = ten_minute_m2::M2Candidate::ALL
-                    .into_iter()
+                let models = candidates
+                    .iter()
+                    .map(|candidate| parse_m2_candidate(candidate))
                     .map(|candidate| {
                         ten_minute_m2::load_m2_model(
-                            &models_dir.join(format!("{}.json", candidate.name())),
+                            &models_dir.join(format!("{}.json", candidate?.name())),
                         )
                     })
                     .collect::<anyhow::Result<Vec<_>>>()?;
@@ -424,7 +426,10 @@ fn print_m2_live_status(label: &str, appended_rows: usize, state: &ten_minute_m2
         "窗口={} · 开始={} · 固定结算={}",
         event.event_cluster_id, event.window_start_ms, event.target_settlement_ms
     );
-    for candidate in ten_minute_m2::M2Candidate::ALL {
+    for candidate in ten_minute_m2::M2Candidate::ALL
+        .into_iter()
+        .filter(|candidate| event.candidates.contains_key(candidate.name()))
+    {
         let candidate_state = &event.candidates[candidate.name()];
         if let Some(prediction) = &candidate_state.prediction {
             println!(
@@ -447,6 +452,15 @@ fn print_m2_live_status(label: &str, appended_rows: usize, state: &ten_minute_m2
     }
 }
 
+fn parse_m2_candidate(value: &str) -> anyhow::Result<ten_minute_m2::M2Candidate> {
+    match value {
+        "m2_z_only.v2" => Ok(ten_minute_m2::M2Candidate::M2ZOnly),
+        "m2_z_momentum.v2" => Ok(ten_minute_m2::M2Candidate::M2ZMomentum),
+        "m3_distance_shadow.v2" => Ok(ten_minute_m2::M2Candidate::M3DistanceShadow),
+        _ => anyhow::bail!("unsupported M2 OOS candidate: {value}"),
+    }
+}
+
 fn print_m2_future_status(
     label: &str,
     frozen_cutoff_ms: i64,
@@ -458,7 +472,10 @@ fn print_m2_future_status(
         "冻结截止={} · 正式未来OOS={} · 本次新增={}",
         frozen_cutoff_ms, report.independent_events, added_events
     );
-    for candidate in ten_minute_m2::M2Candidate::ALL {
+    for candidate in ten_minute_m2::M2Candidate::ALL
+        .into_iter()
+        .filter(|candidate| report.candidates.contains_key(candidate.name()))
+    {
         let name = candidate.name();
         let Some(candidate_report) = report.candidates.get(name) else {
             println!("{name} · 报告缺失");
