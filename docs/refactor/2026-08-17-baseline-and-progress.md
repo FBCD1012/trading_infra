@@ -667,6 +667,15 @@ secondary progress signal.
     This removes another 13 production lines (114,887 to 114,874), and architecture gates prohibit
     local lock-path reconstruction from returning.
 
+103. Retired the complete Root `src/research/*` Rust compatibility façade after repository-wide
+    reference checks proved that no supported CLI, configuration, test, runtime path, or artifact
+    reader still used `trading_system::research`. All implementations remain in `trading-research`
+    or Core, and the one-release `trading_system` process-level command forwarding remains intact.
+    The retirement removes 51 production lines and 25 source files (114,874 to 114,823); the
+    optional Research binary still builds with `research-cli`, while the default Runtime build
+    remains free of a Research dependency. The retirement inventory records the original commit,
+    replacement owners, and recovery path.
+
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
 gates remain outstanding.

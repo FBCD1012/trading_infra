@@ -15,8 +15,6 @@ pub mod market_structure;
 pub mod observation;
 pub mod open_interest;
 pub mod replay;
-#[cfg(feature = "research-cli")]
-pub mod research;
 pub mod settlement;
 pub mod shutdown;
 pub mod slo;

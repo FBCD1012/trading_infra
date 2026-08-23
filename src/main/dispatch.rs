@@ -1,9 +1,9 @@
 use anyhow::Context;
+#[cfg(test)]
+use std::fs;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::{Path, PathBuf},
-    process::Command as ProcessCommand,
 };
 use trading_core::{
     event_contract::SETTLEMENT_HORIZON_MINUTES, governance::GovernanceThresholds,
@@ -13,9 +13,8 @@ use trading_infra::{
     feed_slo as slo, path_identity::paths_refer_same_location as research_paths_refer_same_location,
 };
 use trading_research::{
-    command_dispatch, cross_market_fusion_state, cross_market_fusion_training,
-    cross_market_probability, daily_report, microstructure_freeze, ops_report, optimization,
-    poly_two_leg_report, risk_report, ruleset,
+    command_dispatch, cross_market_fusion_state, cross_market_fusion_training, daily_report,
+    microstructure_freeze, ops_report, optimization, poly_two_leg_report, risk_report, ruleset,
     ten_minute_candidates::{
         calibration::MarketSession, features as candidate_features, state as candidate_state,
     },

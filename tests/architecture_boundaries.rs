@@ -178,14 +178,12 @@ fn crowd_entry_joint_path_dataset_and_validation_are_owned_by_research() {
                 .is_file(),
             "{module}"
         );
-        let compatibility = fs::read_to_string(
-            root.join("src/research/crowd_entry_joint_path")
-                .join(module),
-        )
-        .expect("Crowd Entry joint-path research compatibility surface");
         assert!(
-            compatibility.contains("pub use trading_research::crowd_entry_joint_path::"),
-            "{module}"
+            !root
+                .join("src/research/crowd_entry_joint_path")
+                .join(module)
+                .exists(),
+            "retired façade returned: {module}"
         );
     }
 }
@@ -195,11 +193,11 @@ fn crowd_entry_joint_path_reporting_is_owned_by_research() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-research/src/crowd_entry_joint_path/report.rs");
     assert!(owner.is_file());
-    let compatibility =
-        fs::read_to_string(root.join("src/research/crowd_entry_joint_path/report.rs"))
-            .expect("Crowd Entry joint-path report compatibility surface");
-    assert!(compatibility.contains("pub use trading_research::crowd_entry_joint_path::report::*;"));
-    assert!(!compatibility.contains("pub fn build_replay_analysis("));
+    assert!(
+        !root
+            .join("src/research/crowd_entry_joint_path/report.rs")
+            .exists()
+    );
 }
 
 #[test]
@@ -230,13 +228,11 @@ fn crowd_entry_joint_path_training_is_owned_by_research() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-research/src/crowd_entry_joint_path/training.rs");
     assert!(owner.is_file());
-    let compatibility =
-        fs::read_to_string(root.join("src/research/crowd_entry_joint_path/training.rs"))
-            .expect("Crowd Entry joint-path training compatibility surface");
     assert!(
-        compatibility.contains("pub use trading_research::crowd_entry_joint_path::training::*;")
+        !root
+            .join("src/research/crowd_entry_joint_path/training.rs")
+            .exists()
     );
-    assert!(!compatibility.contains("pub fn train_joint_path_candidate("));
 }
 
 #[test]
@@ -244,10 +240,11 @@ fn soft_probability_calibration_is_owned_by_core() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-core/src/probability_calibration.rs");
     assert!(owner.is_file());
-    let compatibility = fs::read_to_string(root.join("src/research/probability_calibration.rs"))
-        .expect("probability calibration compatibility surface");
-    assert!(compatibility.contains("pub use trading_core::probability_calibration::*;"));
-    assert!(!compatibility.contains("pub fn soft_calibration_summary("));
+    assert!(
+        !root
+            .join("src/research/probability_calibration.rs")
+            .exists()
+    );
 }
 
 #[test]
@@ -284,10 +281,7 @@ fn alpha_context_research_is_physically_owned_by_trading_research() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-research/src/alpha_context.rs");
     assert!(owner.is_file());
-    let compatibility = fs::read_to_string(root.join("src/research/alpha_context.rs"))
-        .expect("Alpha Context compatibility surface");
-    assert!(compatibility.contains("pub use trading_research::alpha_context::*;"));
-    assert!(!compatibility.contains("pub fn build_alpha_context_edge_report("));
+    assert!(!root.join("src/research/alpha_context.rs").exists());
 }
 
 #[test]
@@ -295,10 +289,11 @@ fn cross_market_probability_report_is_physically_owned_by_trading_research() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-research/src/cross_market_probability.rs");
     assert!(owner.is_file());
-    let compatibility = fs::read_to_string(root.join("src/research/cross_market_probability.rs"))
-        .expect("Cross-market probability compatibility surface");
-    assert!(compatibility.contains("pub use trading_research::cross_market_probability::*;"));
-    assert!(!compatibility.contains("pub fn build_report("));
+    assert!(
+        !root
+            .join("src/research/cross_market_probability.rs")
+            .exists()
+    );
 }
 
 #[test]
@@ -337,13 +332,7 @@ fn cross_market_training_is_physically_owned_by_trading_research() {
                 .join(module)
                 .is_file()
         );
-        let compatibility = fs::read_to_string(root.join("src/research").join(module))
-            .expect("cross-market training compatibility surface");
-        assert!(
-            compatibility.contains("pub use trading_research::"),
-            "{module}"
-        );
-        assert!(!compatibility.contains("pub fn train_"), "{module}");
+        assert!(!root.join("src/research").join(module).exists(), "{module}");
     }
 }
 
@@ -1243,7 +1232,7 @@ fn default_binary_uses_a_runtime_only_cli_surface() {
 }
 
 #[test]
-fn root_research_compatibility_is_feature_gated_out_of_runtime_builds() {
+fn root_research_library_facades_are_retired_from_all_builds() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("root manifest");
     let library = fs::read_to_string(root.join("src/lib.rs")).expect("root library");
@@ -1261,10 +1250,8 @@ fn root_research_compatibility_is_feature_gated_out_of_runtime_builds() {
             .contains("trading-research = { path = \"crates/trading-research\", optional = true }"),
         "runtime builds must not have a mandatory research dependency"
     );
-    assert!(
-        library.contains("#[cfg(feature = \"research-cli\")]\npub mod research;"),
-        "root Rust compatibility facades must be absent from runtime builds"
-    );
+    assert!(!library.contains("pub mod research;"));
+    assert!(!root.join("src/research/mod.rs").exists());
 }
 
 #[test]
@@ -2298,11 +2285,11 @@ fn cross_market_fusion_governance_is_owned_by_trading_research() {
     let owner = root.join("crates/trading-research/src/cross_market_fusion_state.rs");
     assert!(owner.is_file(), "fusion governance owner is missing");
 
-    let compatibility = fs::read_to_string(root.join("src/research/cross_market_fusion_state.rs"))
-        .expect("fusion governance compatibility module");
-    assert!(compatibility.contains("pub use trading_research::"));
-    assert!(!compatibility.contains("pub fn apply_fusion_window"));
-    assert!(!compatibility.contains("struct CrossMarketFusionState"));
+    assert!(
+        !root
+            .join("src/research/cross_market_fusion_state.rs")
+            .exists()
+    );
 }
 
 #[test]
@@ -2313,10 +2300,7 @@ fn realtime_three_state_classifier_is_owned_by_trading_core() {
             .is_file()
     );
 
-    let compatibility = fs::read_to_string(root.join("src/research/three_state.rs"))
-        .expect("three-state compatibility module");
-    assert!(compatibility.contains("pub use trading_core::three_state::*"));
-    assert!(!compatibility.contains("pub fn classify_three_state"));
+    assert!(!root.join("src/research/three_state.rs").exists());
 
     for relative in [
         "crates/trading-runtime/src/app/microstructure_samples.rs",
@@ -2342,12 +2326,7 @@ fn microstructure_research_family_is_owned_by_trading_research() {
                 .is_file(),
             "missing research owner for {name}"
         );
-        let compatibility = fs::read_to_string(root.join(format!("src/research/{name}.rs")))
-            .expect("microstructure compatibility module");
-        assert!(
-            compatibility.contains("pub use trading_research::"),
-            "{name}"
-        );
+        assert!(!root.join(format!("src/research/{name}.rs")).exists());
     }
 }
 
@@ -2387,15 +2366,12 @@ fn candidate_mining_and_fair_training_are_owned_by_trading_research() {
             .is_file()
     );
 
-    let candidates = fs::read_to_string(root.join("src/research/ten_minute_candidates/mod.rs"))
-        .expect("candidate compatibility module");
-    assert!(candidates.contains("pub use trading_research::ten_minute_candidates::*"));
-    assert!(!candidates.contains("pub mod state"));
-
-    let fair = fs::read_to_string(root.join("src/research/ten_minute_fair_value.rs"))
-        .expect("fair training compatibility module");
-    assert!(fair.contains("pub use trading_research::ten_minute_fair_value::*"));
-    assert!(!fair.contains("pub fn train_fair_model"));
+    assert!(
+        !root
+            .join("src/research/ten_minute_candidates/mod.rs")
+            .exists()
+    );
+    assert!(!root.join("src/research/ten_minute_fair_value.rs").exists());
 }
 
 #[test]
