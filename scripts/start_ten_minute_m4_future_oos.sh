@@ -79,6 +79,28 @@ run_oos_child() {
   return "$child_status"
 }
 
+run_oos_init_child() {
+  local child_status init_log
+  init_log="$(mktemp "${TMPDIR:-/tmp}/m4-future-oos-init.XXXXXX")"
+  set +e
+  run_child "$@" >"$init_log" 2>&1
+  child_status=$?
+  set -e
+  if [[ "$STOP_REQUESTED" == "1" ]]; then
+    rm -f "$init_log"
+    return 130
+  fi
+  if [[ "$child_status" -ne 0 ]]; then
+    cat "$init_log" >&2
+    rm -f "$init_log"
+    printf '[M4 OOS] 初始化失败 · status=%s\n' "$child_status" >&2
+    return "$child_status"
+  fi
+  mkdir -p "$OUTPUT_DIR"
+  cat "$init_log" >>"$RUNTIME_LOG"
+  rm -f "$init_log"
+}
+
 oos_supervisor_init
 
 SOURCE_STATE="$SOURCE_DIR/m2_live_shadow_state_v1.json"
@@ -125,7 +147,7 @@ emit_new_events() {
 }
 
 if [[ ! -f "$OUTPUT_DIR/m4_future_oos_state_v1.json" ]]; then
-  run_oos_child "$BINARY" ten-minute-m4 oos init \
+  run_oos_init_child "$BINARY" ten-minute-m4 oos init \
     --source-dir "$SOURCE_DIR" \
     --model "$MODEL" \
     --output-dir "$OUTPUT_DIR"

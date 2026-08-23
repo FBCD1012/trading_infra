@@ -22,6 +22,10 @@ if [[ "$*" == *" oos init "* ]]; then
     if [[ "$1" == "--output-dir" ]]; then output="$2"; break; fi
     shift
   done
+  if [[ -d "$output" ]] && find "$output" -mindepth 1 -print -quit | grep -q .; then
+    printf 'launcher polluted M4 output before initialization\n' >&2
+    exit 79
+  fi
   mkdir -p "$output"
   printf '{"events":[]}\n' >"$output/m4_future_oos_state_v1.json"
 fi
