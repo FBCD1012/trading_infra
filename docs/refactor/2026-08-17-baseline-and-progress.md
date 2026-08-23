@@ -722,6 +722,19 @@ secondary progress signal.
     reduction rather than a total-line reduction claim. Cache paths, JSON bytes, error context,
     refresh behavior, and public Rust names remain unchanged.
 
+109. Moved recent Backtest market-data acquisition into `trading-infra`: request-plan sizing,
+     paginated Binance futures/spot retrieval, candle-cache fallback, open-interest cache policy,
+     and the Chinese OI degradation notes now have one model-neutral I/O owner. Runtime only
+     normalizes the dynamic horizon list, maps the live Config into a typed request, and executes
+     the existing feature/formula chain. The compatibility re-exports for `BacktestFetchPlan` and
+     OI policy helpers remain in Runtime, so existing callers and tests keep their public names.
+     This removes 189 production lines from the Runtime Backtest owner, but the explicit request and
+     returned-data boundary adds 71 net production lines overall (114,935 to 115,006); it is an
+     architecture/dependency correction rather than a total-line reduction claim. REST limits,
+     cache keys and bytes, refresh semantics, OI fallback wording, dynamic config values, and
+     Backtest reports remain unchanged. The new architecture gate and complete workspace regression
+     pass prevent acquisition logic from returning to Runtime.
+
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
 gates remain outstanding.

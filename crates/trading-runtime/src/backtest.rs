@@ -2,7 +2,6 @@
 
 use std::fmt::Write;
 
-use anyhow::Context;
 use chrono::{TimeZone, Timelike, Utc};
 pub use trading_core::backtest_protocol::{
     BacktestEntryMode, BacktestGradeHorizonSummary, BacktestOutcome, BacktestReport,
@@ -11,11 +10,13 @@ pub use trading_core::backtest_protocol::{
 pub use trading_infra::backtest_cache::{
     BacktestCacheKey, BacktestCacheOptions, BacktestSeriesCache,
 };
+pub use trading_infra::backtest_data::{
+    BacktestFetchPlan, resolve_backtest_oi_history, should_fetch_backtest_oi_history,
+};
 
 use crate::{
     buffer::rolling::RollingBuffer,
     config::Config,
-    exchange::binance_rest::BinanceRestClient,
     features::engine::build_feature_snapshot,
     market_structure::{PriceZone, SetupType},
     state::classifier::evaluate_market,
@@ -25,9 +26,6 @@ use crate::{
     },
 };
 
-const MAX_RECENT_BACKTEST_1M_LIMIT: usize = 2_000_000;
-const MAX_RECENT_BACKTEST_5M_LIMIT: usize = 500_000;
-
 #[derive(Debug, Clone)]
 pub struct BacktestInput<'a> {
     pub futures_1m: &'a [Candle],
@@ -35,14 +33,6 @@ pub struct BacktestInput<'a> {
     pub spot_1m: &'a [Candle],
     pub oi_points: &'a [OiPoint],
     pub horizons_minutes: Vec<usize>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BacktestFetchPlan {
-    pub futures_1m_limit: usize,
-    pub futures_5m_limit: usize,
-    pub spot_1m_limit: usize,
-    pub oi_5m_limit: usize,
 }
 
 pub fn run_backtest_on_candles(config: &Config, input: BacktestInput<'_>) -> BacktestReport {
@@ -292,97 +282,29 @@ pub async fn run_recent_binance_backtest_with_entry_mode_and_cache(
 ) -> anyhow::Result<BacktestReport> {
     let horizons = normalized_horizons(horizons_minutes);
     let fetch_plan = planned_recent_backtest_fetches(config, limit, &horizons);
-    let client = BinanceRestClient::new();
-    let cache = cache_options
-        .as_ref()
-        .map(|options| BacktestSeriesCache::new(&options.cache_dir));
-    let refresh_cache = cache_options
-        .as_ref()
-        .is_some_and(|options| options.refresh);
-
-    let futures_1m = fetch_cached_continuous_klines(
-        &client,
-        cache.as_ref(),
-        refresh_cache,
-        &config.futures_pair,
-        &config.futures_contract_type,
-        "1m",
-        fetch_plan.futures_1m_limit,
+    let market_data = trading_infra::backtest_data::fetch_backtest_market_data(
+        trading_infra::backtest_data::BacktestDataRequest {
+            futures_pair: config.futures_pair.clone(),
+            futures_contract_type: config.futures_contract_type.clone(),
+            spot_symbol: config.spot_symbol.clone(),
+            fetch_plan,
+            cache_options,
+        },
     )
-    .await
-    .context("failed to fetch futures 1m klines for backtest")?;
-    let futures_5m = fetch_cached_continuous_klines(
-        &client,
-        cache.as_ref(),
-        refresh_cache,
-        &config.futures_pair,
-        &config.futures_contract_type,
-        "5m",
-        fetch_plan.futures_5m_limit,
-    )
-    .await
-    .context("failed to fetch futures 5m klines for backtest")?;
-    let spot_1m = fetch_cached_spot_klines(
-        &client,
-        cache.as_ref(),
-        refresh_cache,
-        &config.spot_symbol,
-        "1m",
-        fetch_plan.spot_1m_limit,
-    )
-    .await
-    .context("failed to fetch spot 1m klines for backtest")?;
-
-    let mut notes = Vec::new();
-    let oi_key = BacktestCacheKey::new(
-        "oi",
-        &config.futures_pair,
-        Some(&config.futures_contract_type),
-        "5m",
-    );
-    let cached_oi_points = cache
-        .as_ref()
-        .and_then(|cache| {
-            cache
-                .load_recent_oi_points(&oi_key, fetch_plan.oi_5m_limit)
-                .transpose()
-        })
-        .transpose()?;
-    let (oi_points, oi_note) = if should_fetch_backtest_oi_history(
-        cached_oi_points.as_deref(),
-        refresh_cache,
-        fetch_plan.oi_5m_limit,
-    ) {
-        resolve_backtest_oi_history(
-            client
-                .fetch_open_interest_hist(&config.futures_pair, "5m", fetch_plan.oi_5m_limit)
-                .await,
-            cached_oi_points,
-        )
-    } else {
-        (cached_oi_points.unwrap_or_default(), None)
-    };
-    if !oi_points.is_empty() {
-        if let Some(cache) = cache.as_ref() {
-            cache.store_recent_oi_points(&oi_key, &oi_points, fetch_plan.oi_5m_limit)?;
-        }
-    }
-    if let Some(note) = oi_note {
-        notes.push(note);
-    }
+    .await?;
 
     let mut report = run_backtest_on_candles_with_entry_mode(
         config,
         BacktestInput {
-            futures_1m: &futures_1m,
-            futures_5m: &futures_5m,
-            spot_1m: &spot_1m,
-            oi_points: &oi_points,
+            futures_1m: &market_data.futures_1m,
+            futures_5m: &market_data.futures_5m,
+            spot_1m: &market_data.spot_1m,
+            oi_points: &market_data.oi_points,
             horizons_minutes: horizons,
         },
         entry_mode,
     );
-    report.notes = notes;
+    report.notes = market_data.notes;
     Ok(report)
 }
 
@@ -392,100 +314,11 @@ pub fn planned_recent_backtest_fetches(
     horizons_minutes: &[usize],
 ) -> BacktestFetchPlan {
     let horizons = normalized_horizons(horizons_minutes.to_vec());
-    let max_horizon = horizons.iter().copied().max().unwrap_or(10);
-    let requested_1m = limit
-        .max(120 + max_horizon)
-        .min(MAX_RECENT_BACKTEST_1M_LIMIT);
-    let requested_5m = ((requested_1m / 5) + config.lookback.kline_5m + 10)
-        .max(80)
-        .min(MAX_RECENT_BACKTEST_5M_LIMIT);
-    BacktestFetchPlan {
-        futures_1m_limit: requested_1m,
-        futures_5m_limit: requested_5m,
-        spot_1m_limit: requested_1m,
-        oi_5m_limit: requested_5m.min(500),
-    }
-}
-
-async fn fetch_cached_continuous_klines(
-    client: &BinanceRestClient,
-    cache: Option<&BacktestSeriesCache>,
-    refresh_cache: bool,
-    pair: &str,
-    contract_type: &str,
-    interval: &str,
-    limit: usize,
-) -> anyhow::Result<Vec<Candle>> {
-    let key = BacktestCacheKey::new("futures", pair, Some(contract_type), interval);
-    if let Some(cache) = cache
-        && !refresh_cache
-        && let Some(cached) = cache.load_recent_candles(&key, limit)?
-        && cached.len() >= limit
-    {
-        return Ok(cached);
-    }
-    let candles = client
-        .fetch_recent_continuous_klines(pair, contract_type, interval, limit)
-        .await?;
-    if let Some(cache) = cache {
-        cache.store_recent_candles(&key, &candles, limit)?;
-    }
-    Ok(candles)
-}
-
-async fn fetch_cached_spot_klines(
-    client: &BinanceRestClient,
-    cache: Option<&BacktestSeriesCache>,
-    refresh_cache: bool,
-    symbol: &str,
-    interval: &str,
-    limit: usize,
-) -> anyhow::Result<Vec<Candle>> {
-    let key = BacktestCacheKey::new("spot", symbol, Option::<String>::None, interval);
-    if let Some(cache) = cache
-        && !refresh_cache
-        && let Some(cached) = cache.load_recent_candles(&key, limit)?
-        && cached.len() >= limit
-    {
-        return Ok(cached);
-    }
-    let candles = client
-        .fetch_recent_spot_klines(symbol, interval, limit)
-        .await?;
-    if let Some(cache) = cache {
-        cache.store_recent_candles(&key, &candles, limit)?;
-    }
-    Ok(candles)
-}
-
-pub fn resolve_backtest_oi_history(
-    fetch_result: anyhow::Result<Vec<OiPoint>>,
-    cached_points: Option<Vec<OiPoint>>,
-) -> (Vec<OiPoint>, Option<String>) {
-    match fetch_result {
-        Ok(points) => (points, None),
-        Err(err) => {
-            if let Some(cached) = cached_points.filter(|points| !points.is_empty()) {
-                (
-                    cached,
-                    Some(format!("OI历史拉取失败，回退到缓存OI序列：{}", err)),
-                )
-            } else {
-                (
-                    Vec::new(),
-                    Some(format!("OI历史拉取失败，本次回测按空OI序列运行：{}", err)),
-                )
-            }
-        }
-    }
-}
-
-pub fn should_fetch_backtest_oi_history(
-    cached_points: Option<&[OiPoint]>,
-    refresh_cache: bool,
-    required_points: usize,
-) -> bool {
-    refresh_cache || cached_points.is_none_or(|points| points.len() < required_points)
+    trading_infra::backtest_data::planned_backtest_fetches(
+        limit,
+        &horizons,
+        config.lookback.kline_5m,
+    )
 }
 
 pub fn format_backtest_report(report: &BacktestReport) -> String {

@@ -2516,6 +2516,26 @@ fn infra_owns_backtest_series_cache() {
 }
 
 #[test]
+fn infra_owns_backtest_market_data_acquisition() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = fs::read_to_string(root.join("crates/trading-infra/src/backtest_data.rs"))
+        .expect("Backtest data acquisition owner");
+    let runtime = fs::read_to_string(root.join("crates/trading-runtime/src/backtest.rs"))
+        .expect("Backtest formula owner");
+    for symbol in [
+        "BacktestFetchPlan",
+        "fetch_backtest_market_data",
+        "resolve_backtest_oi_history",
+        "should_fetch_backtest_oi_history",
+    ] {
+        assert!(owner.contains(symbol), "{symbol}");
+    }
+    assert!(runtime.contains("fetch_backtest_market_data"));
+    assert!(!runtime.contains("async fn fetch_cached_continuous_klines"));
+    assert!(!runtime.contains("async fn fetch_cached_spot_klines"));
+}
+
+#[test]
 fn shared_probability_metrics_owns_optional_unweighted_auc() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = fs::read_to_string(root.join("crates/trading-core/src/probability_metrics.rs"))
