@@ -1087,7 +1087,6 @@ fn dynamic_gaussian_elimination_is_owned_by_research_numerics() {
     assert!(numerics.contains("solve_dense_linear_system"));
     for relative in [
         "crates/trading-research/src/ten_minute_m2/training.rs",
-        "crates/trading-research/src/ten_minute_m4/model.rs",
         "crates/trading-research/src/ten_minute_m4/dual_head_model.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("logistic training owner");

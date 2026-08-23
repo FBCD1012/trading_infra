@@ -7,10 +7,31 @@ use trading_core::probability_math::stable_sigmoid as sigmoid;
 
 use crate::numerics::{DenseLinearSolvePolicy, solve_dense_linear_system};
 
-use super::{M4DualHeadDatasetRow, M4FitConfig};
+use super::M4DualHeadDatasetRow;
 
 pub const M4_DUAL_HEAD_MODEL_SCHEMA_VERSION: &str = "ten-minute-m4-dual-head-model.v2";
 const M4_DUAL_HEAD_MODEL_VERSION: &str = "m4-independent-phase-heads.v2";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct M4FitConfig {
+    pub l2_penalty: f64,
+    pub max_iterations: usize,
+    pub convergence_tolerance: f64,
+    pub max_newton_step: f64,
+    pub minimum_feature_scale: f64,
+}
+
+impl Default for M4FitConfig {
+    fn default() -> Self {
+        Self {
+            l2_penalty: 0.03,
+            max_iterations: 200,
+            convergence_tolerance: 1e-9,
+            max_newton_step: 5.0,
+            minimum_feature_scale: 1e-9,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct M4DualHeadLinearModel {
