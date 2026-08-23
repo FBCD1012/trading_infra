@@ -3598,10 +3598,11 @@ fn app_production_owners_do_not_retain_test_only_liquidity_predicates() {
 #[test]
 fn legacy_scan_formatter_is_owned_by_the_display_test_module() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = fs::read_to_string(root.join("crates/trading-runtime/src/app/display.rs"))
-        .expect("App display owner");
+    let source =
+        fs::read_to_string(root.join("crates/trading-runtime/src/app/display/scan_reasons.rs"))
+            .expect("App display scan-reason owner");
     let production = source
-        .split("#[cfg(test)]\npub(super) mod tests")
+        .split("#[cfg(test)]\npub(in crate::app) mod tests")
         .next()
         .expect("display production section");
     assert!(!production.contains("fn format_legacy_scan_decision_cn("));
@@ -3677,6 +3678,31 @@ fn m6a_large_production_files_are_below_the_module_limit() {
         assert!(
             lines <= 800,
             "{relative} has {lines} production lines; M6-A limit is 800"
+        );
+    }
+}
+
+#[test]
+fn m6b_runtime_and_research_orchestrators_stay_below_the_module_limit() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for relative in [
+        "crates/trading-research/src/command_cli.rs",
+        "crates/trading-research/src/command_cli/subcommands.rs",
+        "crates/trading-runtime/src/app/display.rs",
+        "crates/trading-runtime/src/app/display/market_context.rs",
+        "crates/trading-runtime/src/app/display/scan_reasons.rs",
+        "crates/trading-runtime/src/liquidity_monitor.rs",
+        "crates/trading-runtime/src/liquidity_monitor/volume_profile.rs",
+        "crates/trading-runtime/src/app/polymarket_probability.rs",
+        "crates/trading-runtime/src/app/polymarket_probability/collector.rs",
+        "crates/trading-research/src/ten_minute_m2/future_oos.rs",
+        "crates/trading-research/src/ten_minute_m2/future_oos/report.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("M6-B production module");
+        let lines = production_line_count(&source);
+        assert!(
+            lines <= 800,
+            "{relative} has {lines} production lines; M6-B limit is 800"
         );
     }
 }
