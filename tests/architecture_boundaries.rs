@@ -3745,3 +3745,20 @@ fn m6d_runtime_probability_modules_stay_below_the_module_limit() {
         );
     }
 }
+
+#[test]
+fn m6e_ten_minute_pricing_modules_stay_below_the_module_limit() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for relative in [
+        "crates/trading-research/src/ten_minute_pricing.rs",
+        "crates/trading-research/src/ten_minute_pricing/loader.rs",
+        "crates/trading-research/src/ten_minute_pricing/analytics.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("M6-E production module");
+        let lines = production_line_count(&source);
+        assert!(
+            lines <= 800,
+            "{relative} has {lines} production lines; M6-E limit is 800"
+        );
+    }
+}
