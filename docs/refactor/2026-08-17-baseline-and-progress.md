@@ -651,6 +651,15 @@ secondary progress signal.
     19 Liquidity readiness tests, formatting, workspace all-target checks, and architecture gates
     pass.
 
+101. Unified the byte-for-byte compatible ridge-Platt fitting arithmetic used by Runtime Crowd
+    Entry calibration and Research joint-path calibration in the Core probability kernel. The
+    shared implementation preserves the historical probability clipping, initialization, ridge,
+    Newton iteration count, update order, convergence threshold, coefficient bounds, and consumer
+    error text. Runtime and Research retain their model-specific sample admission and publication
+    gates. This removes 13 production lines overall (114,900 to 114,887) while deleting both local
+    Newton solvers; golden coefficient/probability tests and an architecture gate prevent arithmetic
+    drift or solver duplication from returning.
+
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
 gates remain outstanding.

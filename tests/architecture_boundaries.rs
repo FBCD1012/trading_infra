@@ -3427,3 +3427,22 @@ fn legacy_scan_formatter_is_owned_by_the_display_test_module() {
     assert!(!production.contains("fn format_legacy_scan_decision_cn("));
     assert!(source.contains("pub(in crate::app) fn format_legacy_scan_decision_cn("));
 }
+
+#[test]
+fn crowd_entry_platt_fit_is_owned_by_the_shared_probability_kernel() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = fs::read_to_string(root.join("crates/trading-core/src/probability_metrics.rs"))
+        .expect("Probability metric owner");
+    assert!(owner.contains("pub fn fit_compatible_platt("));
+    assert!(owner.contains("pub fn apply_compatible_platt("));
+
+    for relative in [
+        "crates/trading-runtime/src/crowd_entry/calibration.rs",
+        "crates/trading-research/src/crowd_entry_joint_path/calibration.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("Platt fit consumer");
+        assert!(source.contains("fit_compatible_platt("), "{relative}");
+        assert!(!source.contains("hessian_cross +="), "{relative}");
+        assert!(!source.contains("delta_intercept ="), "{relative}");
+    }
+}

@@ -1,6 +1,7 @@
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 use trading_core::probability_math::stable_sigmoid as sigmoid;
+use trading_core::probability_metrics::fit_compatible_platt;
 
 use trading_core::crowd_entry_joint_path_model::JointPathCalibrationMethodV1;
 
@@ -329,49 +330,18 @@ pub fn probability_metrics(
 }
 
 fn fit_platt(samples: &[&FoldPredictionV1]) -> anyhow::Result<CalibrationParametersV1> {
-    let mut intercept = 0.0;
-    let mut slope = 1.0;
-    for _ in 0..50 {
-        let mut gradient_intercept = 0.0;
-        let mut gradient_slope = RIDGE_LAMBDA * slope;
-        let mut hessian_intercept = 1e-9;
-        let mut hessian_cross = 0.0;
-        let mut hessian_slope = RIDGE_LAMBDA;
-        for sample in samples {
-            let x = logit(sample.raw_p_up);
-            let y = f64::from(sample.event_up);
-            let probability = sigmoid(intercept + slope * x);
-            let error = probability - y;
-            let weight = (probability * (1.0 - probability)).max(1e-9);
-            gradient_intercept += error;
-            gradient_slope += error * x;
-            hessian_intercept += weight;
-            hessian_cross += weight * x;
-            hessian_slope += weight * x * x;
-        }
-        let determinant = hessian_intercept * hessian_slope - hessian_cross.powi(2);
-        ensure!(
-            determinant.is_finite() && determinant > 1e-12,
-            "singular joint-path Platt fit"
-        );
-        let delta_intercept =
-            (hessian_slope * gradient_intercept - hessian_cross * gradient_slope) / determinant;
-        let delta_slope = (-hessian_cross * gradient_intercept
-            + hessian_intercept * gradient_slope)
-            / determinant;
-        intercept = (intercept - delta_intercept).clamp(-10.0, 10.0);
-        slope = (slope - delta_slope).clamp(0.0, 5.0);
-        if delta_intercept.abs() + delta_slope.abs() < 1e-8 {
-            break;
-        }
-    }
-    ensure!(
-        intercept.is_finite() && slope.is_finite(),
-        "invalid joint-path Platt fit"
-    );
+    let observations = samples
+        .iter()
+        .map(|sample| (sample.raw_p_up, sample.event_up))
+        .collect::<Vec<_>>();
+    let parameters =
+        fit_compatible_platt(&observations).map_err(|error| match error.to_string().as_str() {
+            "singular Platt fit" => anyhow::anyhow!("singular joint-path Platt fit"),
+            _ => anyhow::anyhow!("invalid joint-path Platt fit"),
+        })?;
     Ok(CalibrationParametersV1 {
-        intercept,
-        slope,
+        intercept: parameters.intercept,
+        slope: parameters.slope,
         beta_log_one_minus_slope: 0.0,
     })
 }

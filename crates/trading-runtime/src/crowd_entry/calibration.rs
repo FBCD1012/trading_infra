@@ -2,7 +2,9 @@ use std::{collections::HashSet, path::Path};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use trading_core::probability_math::stable_sigmoid as sigmoid;
+use trading_core::probability_metrics::{
+    CompatiblePlattParameters, apply_compatible_platt, binary_log_loss, fit_compatible_platt,
+};
 use trading_infra::storage::atomic_json;
 
 use crate::crowd_entry::monte_carlo::MONTE_CARLO_VERSION;
@@ -14,7 +16,6 @@ const MIN_SPAN_MS: i64 = 24 * 60 * 60 * 1_000;
 const MAX_SAMPLES: usize = 500;
 const HOLDOUT_FRACTION: f64 = 0.20;
 const LOGIT_EPSILON: f64 = 1e-6;
-const RIDGE_LAMBDA: f64 = 1.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CalibrationSampleV1 {
@@ -211,55 +212,16 @@ pub fn persist_probability_calibration_model(
 }
 
 fn fit_platt(samples: &[CalibrationSampleV1]) -> anyhow::Result<(f64, f64)> {
-    let mut intercept = 0.0;
-    let mut slope = 1.0;
-    for _ in 0..50 {
-        let mut gradient_intercept = 0.0;
-        let mut gradient_slope = RIDGE_LAMBDA * slope;
-        let mut hessian_intercept = 1e-9;
-        let mut hessian_cross = 0.0;
-        let mut hessian_slope = RIDGE_LAMBDA;
-        for sample in samples {
-            let x = logit(sample.raw_p_up);
-            let y = if sample.event_up == Some(true) {
-                1.0
-            } else {
-                0.0
-            };
-            let probability = sigmoid(intercept + slope * x);
-            let error = probability - y;
-            let weight = (probability * (1.0 - probability)).max(1e-9);
-            gradient_intercept += error;
-            gradient_slope += error * x;
-            hessian_intercept += weight;
-            hessian_cross += weight * x;
-            hessian_slope += weight * x * x;
-        }
-        let determinant = hessian_intercept * hessian_slope - hessian_cross * hessian_cross;
-        ensure!(
-            determinant.is_finite() && determinant > 1e-12,
-            "singular Platt fit"
-        );
-        let delta_intercept =
-            (hessian_slope * gradient_intercept - hessian_cross * gradient_slope) / determinant;
-        let delta_slope = (-hessian_cross * gradient_intercept
-            + hessian_intercept * gradient_slope)
-            / determinant;
-        intercept = (intercept - delta_intercept).clamp(-10.0, 10.0);
-        slope = (slope - delta_slope).clamp(0.0, 5.0);
-        if delta_intercept.abs() + delta_slope.abs() < 1e-8 {
-            break;
-        }
-    }
-    ensure!(
-        intercept.is_finite() && slope.is_finite(),
-        "invalid Platt fit"
-    );
-    Ok((intercept, slope))
+    let observations = samples
+        .iter()
+        .map(|sample| (sample.raw_p_up, sample.event_up == Some(true)))
+        .collect::<Vec<_>>();
+    let parameters = fit_compatible_platt(&observations)?;
+    Ok((parameters.intercept, parameters.slope))
 }
 
 fn calibrated_probability(raw_p_up: f64, intercept: f64, slope: f64) -> f64 {
-    sigmoid(intercept + slope * logit(raw_p_up)).clamp(LOGIT_EPSILON, 1.0 - LOGIT_EPSILON)
+    apply_compatible_platt(raw_p_up, CompatiblePlattParameters { intercept, slope })
 }
 
 fn mean_metric(
@@ -274,17 +236,7 @@ fn squared_error(probability: f64, event_up: bool) -> f64 {
 }
 
 fn log_loss(probability: f64, event_up: bool) -> f64 {
-    let probability = probability.clamp(LOGIT_EPSILON, 1.0 - LOGIT_EPSILON);
-    if event_up {
-        -probability.ln()
-    } else {
-        -(1.0 - probability).ln()
-    }
-}
-
-fn logit(probability: f64) -> f64 {
-    let probability = probability.clamp(LOGIT_EPSILON, 1.0 - LOGIT_EPSILON);
-    (probability / (1.0 - probability)).ln()
+    binary_log_loss(probability, f64::from(event_up), LOGIT_EPSILON)
 }
 
 fn valid_probability(value: f64) -> bool {

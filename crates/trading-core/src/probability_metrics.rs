@@ -88,6 +88,70 @@ pub fn binary_log_loss(probability: f64, actual: f64, probability_clip: f64) -> 
     -(actual * probability.ln() + (1.0 - actual) * (1.0 - probability).ln())
 }
 
+const COMPATIBLE_PLATT_EPSILON: f64 = 1e-6;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CompatiblePlattParameters {
+    pub intercept: f64,
+    pub slope: f64,
+}
+
+/// Fits the historical Crowd Entry ridge-Platt curve without changing its
+/// iteration count, clipping, initialization, or floating-point operation order.
+pub fn fit_compatible_platt(samples: &[(f64, bool)]) -> anyhow::Result<CompatiblePlattParameters> {
+    let mut intercept = 0.0;
+    let mut slope = 1.0;
+    for _ in 0..50 {
+        let mut gradient_intercept = 0.0;
+        let mut gradient_slope = slope;
+        let mut hessian_intercept = 1e-9;
+        let mut hessian_cross = 0.0;
+        let mut hessian_slope = 1.0;
+        for (raw_probability, event_up) in samples {
+            let x = compatible_logit(*raw_probability);
+            let y = f64::from(*event_up);
+            let probability = stable_sigmoid(intercept + slope * x);
+            let error = probability - y;
+            let weight = (probability * (1.0 - probability)).max(1e-9);
+            gradient_intercept += error;
+            gradient_slope += error * x;
+            hessian_intercept += weight;
+            hessian_cross += weight * x;
+            hessian_slope += weight * x * x;
+        }
+        let determinant = hessian_intercept * hessian_slope - hessian_cross * hessian_cross;
+        ensure!(
+            determinant.is_finite() && determinant > 1e-12,
+            "singular Platt fit"
+        );
+        let delta_intercept =
+            (hessian_slope * gradient_intercept - hessian_cross * gradient_slope) / determinant;
+        let delta_slope = (-hessian_cross * gradient_intercept
+            + hessian_intercept * gradient_slope)
+            / determinant;
+        intercept = (intercept - delta_intercept).clamp(-10.0, 10.0);
+        slope = (slope - delta_slope).clamp(0.0, 5.0);
+        if delta_intercept.abs() + delta_slope.abs() < 1e-8 {
+            break;
+        }
+    }
+    ensure!(
+        intercept.is_finite() && slope.is_finite(),
+        "invalid Platt fit"
+    );
+    Ok(CompatiblePlattParameters { intercept, slope })
+}
+
+pub fn apply_compatible_platt(raw_probability: f64, parameters: CompatiblePlattParameters) -> f64 {
+    stable_sigmoid(parameters.intercept + parameters.slope * compatible_logit(raw_probability))
+        .clamp(COMPATIBLE_PLATT_EPSILON, 1.0 - COMPATIBLE_PLATT_EPSILON)
+}
+
+fn compatible_logit(probability: f64) -> f64 {
+    let probability = probability.clamp(COMPATIBLE_PLATT_EPSILON, 1.0 - COMPATIBLE_PLATT_EPSILON);
+    (probability / (1.0 - probability)).ln()
+}
+
 pub fn optional_binary_auc(values: &[(f64, f64)]) -> Option<f64> {
     let positives = values
         .iter()
@@ -347,4 +411,44 @@ fn calibration_line(
         "probability calibration fit is non-finite"
     );
     Ok((intercept, slope))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{apply_compatible_platt, fit_compatible_platt};
+
+    #[test]
+    fn compatible_platt_fit_preserves_the_crowd_entry_reference_curve() {
+        let samples = [
+            (0.12, false),
+            (0.24, false),
+            (0.38, false),
+            (0.47, true),
+            (0.58, false),
+            (0.66, true),
+            (0.79, true),
+            (0.91, true),
+        ];
+        let fitted = fit_compatible_platt(&samples).expect("fit compatible Platt model");
+        assert!(
+            (fitted.intercept - (-0.106_965_238_086_805_18)).abs() < 1e-12,
+            "{fitted:?}"
+        );
+        assert!(
+            (fitted.slope - 1.068_962_575_589_861_3).abs() < 1e-12,
+            "{fitted:?}"
+        );
+        let probability = apply_compatible_platt(0.73, fitted);
+        assert!(
+            (probability - 0.722_370_178_598_293_7).abs() < 1e-12,
+            "{probability}"
+        );
+    }
+
+    #[test]
+    fn compatible_platt_preserves_the_empty_fit_fallback() {
+        let fitted = fit_compatible_platt(&[]).expect("empty legacy fit remains defined");
+        assert_eq!(fitted.intercept, 0.0);
+        assert_eq!(fitted.slope, 0.0);
+    }
 }
