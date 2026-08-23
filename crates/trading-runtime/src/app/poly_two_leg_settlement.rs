@@ -1,4 +1,4 @@
-use anyhow::{Context, ensure};
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -55,10 +55,7 @@ pub(super) fn resolve_poly_two_leg_payload(
 ) -> anyhow::Result<PolyTwoLegAdapterResult> {
     let external_id = settlement_id(payload);
     let expected_id = SettlementId::new(SettlementLane::PolyTwoLeg, &external_id)?;
-    ensure!(
-        evidence.settlement_id == expected_id,
-        "two-leg evidence does not match payload"
-    );
+    evidence.ensure_matches(&expected_id, None, "two-leg")?;
     let mut payload = payload.clone();
     payload.best_price = payload
         .best_price

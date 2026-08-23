@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 
-use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -61,14 +60,7 @@ pub(super) fn resolve_alpha_paper_payload(
     max_lag_ms: i64,
 ) -> anyhow::Result<AlphaPaperAdapterResult> {
     let expected_id = SettlementId::new(SettlementLane::AlphaPaper, &payload.signal_id)?;
-    ensure!(
-        evidence.settlement_id == expected_id,
-        "alpha paper evidence does not match payload"
-    );
-    ensure!(
-        evidence.target_ts_ms == payload.settle_due_ts,
-        "alpha paper evidence target does not match payload"
-    );
+    evidence.ensure_matches(&expected_id, Some(payload.settle_due_ts), "alpha paper")?;
     let mut sample = payload.clone();
     for (price, ts_ms) in [
         (evidence.high_price, evidence.high_ts_ms),

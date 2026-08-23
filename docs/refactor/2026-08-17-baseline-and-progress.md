@@ -745,6 +745,15 @@ secondary progress signal.
      (115,006 to 115,026), so it is an ownership/duplication correction rather than a line-reduction
      claim; no model, settlement, CSV, JSON, or SQLite schema changes are intended.
 
+111. Centralized Settlement evidence identity/target validation in Core and migrated the six
+     production App adapters. Each adapter still computes its own expected settlement ID and,
+     where applicable, target timestamp; Core now applies the same fail-closed comparison and
+     preserves the adapter-specific error prefix. The two adapters without a target check pass
+     `None`, so their historical validation semantics remain unchanged. A Core behavior test and
+     architecture gate cover the shared owner and callers. This batch adds 4 net production lines
+     (115,006 to 115,010), so it is a small ownership/lifecycle correction rather than a
+     line-reduction claim; settlement IDs, target handling, result fields, and schemas are unchanged.
+
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
 gates remain outstanding.

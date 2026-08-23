@@ -81,18 +81,11 @@ fn resolve_payload(
             payload.horizon_sec
         ),
     )?;
-    ensure!(
-        evidence.settlement_id == expected_id,
-        "microstructure evidence does not match payload"
-    );
     let expected_target = payload
         .sample
         .sample_ts_ms()
         .saturating_add((payload.horizon_sec as i64).saturating_mul(1_000));
-    ensure!(
-        evidence.target_ts_ms == expected_target,
-        "microstructure evidence target does not match payload"
-    );
+    evidence.ensure_matches(&expected_id, Some(expected_target), "microstructure")?;
     let fields = evidence.timely.then(|| {
         microstructure_markout_fields(&MicrostructureMarkoutRow::from_pending_evidence(
             &payload.sample,

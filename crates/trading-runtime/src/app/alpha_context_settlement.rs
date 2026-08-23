@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use anyhow::{Context, ensure};
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use super::alpha_context_samples::{
@@ -52,15 +52,8 @@ pub(super) fn resolve_alpha_context_payload(
     evidence: &SettlementEvidence,
 ) -> anyhow::Result<AlphaContextAdapterResult> {
     let expected_id = SettlementId::new(SettlementLane::AlphaContext, &payload.sample_id)?;
-    ensure!(
-        evidence.settlement_id == expected_id,
-        "alpha context evidence does not match payload"
-    );
     let expected_target = settlement_target_ts_ms(payload);
-    ensure!(
-        evidence.target_ts_ms == expected_target,
-        "alpha context evidence target does not match payload"
-    );
+    evidence.ensure_matches(&expected_id, Some(expected_target), "alpha context")?;
 
     let mut payload = payload.clone();
     for price in [

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use anyhow::{Context, ensure};
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use super::ten_minute_pricing::{
@@ -54,10 +54,7 @@ pub(super) fn resolve_ten_minute_payload(
 ) -> anyhow::Result<TenMinutePricingAdapterResult> {
     let external_id = settlement_id(payload);
     let expected_id = SettlementId::new(SettlementLane::TenMinutePricing, &external_id)?;
-    ensure!(
-        evidence.settlement_id == expected_id,
-        "ten-minute evidence does not match payload"
-    );
+    evidence.ensure_matches(&expected_id, None, "ten-minute")?;
     let mut payload = payload.clone();
     payload.best_price = payload
         .best_price

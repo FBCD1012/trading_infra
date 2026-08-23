@@ -68,19 +68,12 @@ pub(super) fn resolve_cross_market_payload(
         SettlementLane::CrossMarketProbability,
         &payload.event_cluster_id,
     )?;
-    ensure!(
-        evidence.settlement_id == expected_id,
-        "cross-market evidence does not match payload"
+    let expected_target = payload.signal_ts_ms.saturating_add(
+        i64::try_from(payload.horizon_secs)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(1_000),
     );
-    ensure!(
-        evidence.target_ts_ms
-            == payload.signal_ts_ms.saturating_add(
-                i64::try_from(payload.horizon_secs)
-                    .unwrap_or(i64::MAX)
-                    .saturating_mul(1_000)
-            ),
-        "cross-market evidence target does not match payload"
-    );
+    evidence.ensure_matches(&expected_id, Some(expected_target), "cross-market")?;
     let max_lag_ms = if evidence.timely {
         evidence.lag_ms
     } else {

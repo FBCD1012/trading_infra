@@ -274,3 +274,22 @@ pub struct SettlementEvidence {
     pub low_price: Option<f64>,
     pub low_ts_ms: Option<i64>,
 }
+
+impl SettlementEvidence {
+    pub fn ensure_matches(
+        &self,
+        expected_id: &SettlementId,
+        expected_target_ts_ms: Option<i64>,
+        context: &str,
+    ) -> anyhow::Result<()> {
+        ensure!(
+            self.settlement_id == *expected_id,
+            "{context} evidence does not match payload"
+        );
+        ensure!(
+            expected_target_ts_ms.map_or(true, |target| self.target_ts_ms == target),
+            "{context} evidence target does not match payload"
+        );
+        Ok(())
+    }
+}

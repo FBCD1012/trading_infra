@@ -1,7 +1,7 @@
 use trading_system::{
     config::{Config, SettlementLane},
     settlement::{
-        SettlementId, SettlementState, SettlementTaskDraft, SettlementTrade,
+        SettlementEvidence, SettlementId, SettlementState, SettlementTaskDraft, SettlementTrade,
         StoredSettlementResult, StoredSettlementTask,
     },
 };
@@ -48,6 +48,38 @@ fn task_draft_constructor_preserves_the_kernel_wire_shape() {
     assert_eq!(task.trace_id, "alpha-paper:signal-7");
     assert_eq!(task.payload_json["signal_id"], "signal-7");
     assert!(task.validate().is_ok());
+}
+
+#[test]
+fn evidence_identity_and_target_validation_is_kernel_owned() {
+    let settlement_id = SettlementId::new(SettlementLane::AlphaPaper, "signal-9").unwrap();
+    let evidence = SettlementEvidence {
+        settlement_id: settlement_id.clone(),
+        aggregate_trade_id: 7,
+        source: "AggTradeLast".into(),
+        target_ts_ms: 600_000,
+        actual_ts_ms: 600_001,
+        price: 100.0,
+        lag_ms: 1,
+        timely: true,
+        aggressive_buy: None,
+        high_price: None,
+        high_ts_ms: None,
+        low_price: None,
+        low_ts_ms: None,
+    };
+
+    evidence
+        .ensure_matches(&settlement_id, Some(600_000), "alpha paper")
+        .expect("matching evidence should validate");
+    let error = evidence
+        .ensure_matches(&settlement_id, Some(600_001), "alpha paper")
+        .expect_err("changed target must fail closed");
+    assert!(
+        error
+            .to_string()
+            .contains("alpha paper evidence target does not match payload")
+    );
 }
 
 #[test]
