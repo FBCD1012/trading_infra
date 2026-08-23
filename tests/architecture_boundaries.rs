@@ -2050,6 +2050,36 @@ fn settlement_configuration_has_no_executable_three_state_mode() {
 }
 
 #[test]
+fn crowd_entry_dual_shadow_is_archive_only() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        root.join("crates/trading-runtime/src/crowd_entry/dual_shadow_archive.rs")
+            .is_file(),
+        "historical Dual Shadow schemas need a read-only archive owner"
+    );
+    for relative in [
+        "crates/trading-runtime/src/crowd_entry/runtime.rs",
+        "crates/trading-runtime/src/crowd_entry/runtime/snapshot_processing.rs",
+        "crates/trading-runtime/src/crowd_entry/runtime/joint_path_processing.rs",
+        "crates/trading-runtime/src/crowd_entry/settlement/monte_carlo_runtime.rs",
+        "crates/trading-runtime/src/crowd_entry/settlement/task_drafts.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("Crowd Entry production owner");
+        for retired in [
+            "dual_shadow_controller",
+            "dual_shadow_recorder",
+            "register_dual_shadow_",
+            "evaluate_dual_shadow_frame",
+        ] {
+            assert!(
+                !source.contains(retired),
+                "{relative} retains retired execution symbol {retired}"
+            );
+        }
+    }
+}
+
+#[test]
 fn ten_minute_collector_has_no_legacy_settlement_queue() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source =
