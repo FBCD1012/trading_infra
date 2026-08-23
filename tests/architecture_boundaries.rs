@@ -2270,6 +2270,15 @@ fn research_process_locks_are_owned_by_infra() {
     }
 
     for relative in [
+        "crates/trading-research/src/microstructure_freeze.rs",
+        "crates/trading-research/src/cross_market_fusion_state.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("expiring lock caller");
+        assert!(source.contains("ExpiringSentinelLock::acquire_for_artifact("));
+        assert!(!source.contains("with_file_name(format!("));
+    }
+
+    for relative in [
         "crates/trading-research/src/ten_minute_m2/future_oos.rs",
         "crates/trading-research/src/ten_minute_m4/future_oos.rs",
         "crates/trading-research/src/ten_minute_m0_lead5m_oos.rs",

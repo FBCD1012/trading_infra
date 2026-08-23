@@ -122,6 +122,20 @@ pub struct ExpiringSentinelLock {
 }
 
 impl ExpiringSentinelLock {
+    pub fn acquire_for_artifact(
+        artifact_path: &Path,
+        fallback_file_name: &str,
+        stale_after: Duration,
+        conflict_message: &str,
+    ) -> anyhow::Result<Self> {
+        let file_name = artifact_path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or(fallback_file_name);
+        let lock_path = artifact_path.with_file_name(format!("{file_name}.lock"));
+        Self::acquire(&lock_path, stale_after, conflict_message)
+    }
+
     pub fn acquire(
         path: &Path,
         stale_after: Duration,
@@ -405,6 +419,24 @@ mod tests {
         assert!(contents.starts_with(&format!("pid={} acquired_at_ms=", std::process::id())));
         drop(recovered);
         assert!(!path.exists());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn expiring_sentinel_derives_the_compatibility_lock_beside_an_artifact() {
+        let root = temp_root("expiring-artifact");
+        let artifact = root.join("nested/state.json");
+        let lock = ExpiringSentinelLock::acquire_for_artifact(
+            &artifact,
+            "fallback.json",
+            std::time::Duration::from_secs(1_800),
+            "state is already locked",
+        )
+        .unwrap();
+        let lock_path = root.join("nested/state.json.lock");
+        assert!(lock_path.is_file());
+        drop(lock);
+        assert!(!lock_path.exists());
         fs::remove_dir_all(root).ok();
     }
 

@@ -660,6 +660,13 @@ secondary progress signal.
     Newton solvers; golden coefficient/probability tests and an architecture gate prevent arithmetic
     drift or solver duplication from returning.
 
+102. Centralized artifact-adjacent expiring lock-path derivation in Infra and migrated
+    Microstructure Freeze plus Cross-market Fusion to that owner. Both callers preserve their
+    historical `.json.lock` names, stale durations, conflict text, stale-lock recovery, and public
+    lock aliases; parent-directory creation and owner-safe cleanup remain Infra responsibilities.
+    This removes another 13 production lines (114,887 to 114,874), and architecture gates prohibit
+    local lock-path reconstruction from returning.
+
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
 gates remain outstanding.

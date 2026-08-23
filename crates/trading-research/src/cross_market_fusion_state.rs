@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::Path,
     time::Duration,
 };
@@ -322,21 +321,9 @@ pub fn persist_fusion_report_atomic(
 }
 
 pub fn acquire_fusion_state_lock(state_path: &Path) -> anyhow::Result<FusionStateLock> {
-    if let Some(parent) = state_path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs::create_dir_all(parent)?;
-    }
-    let lock_path = state_path.with_file_name(format!(
-        "{}.lock",
-        state_path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("cross-market-fusion-state.json")
-    ));
-    ExpiringSentinelLock::acquire(
-        &lock_path,
+    ExpiringSentinelLock::acquire_for_artifact(
+        state_path,
+        "cross-market-fusion-state.json",
         LOCK_STALE_AFTER,
         &format!("fusion state {} is already locked", state_path.display()),
     )

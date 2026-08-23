@@ -452,23 +452,9 @@ pub fn load_freeze_state(path: &Path) -> anyhow::Result<MicrostructureFreezeStat
 }
 
 pub fn acquire_freeze_state_lock(state_path: &Path) -> anyhow::Result<FreezeStateLock> {
-    if let Some(parent) = state_path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-    let lock_path = state_path.with_file_name(format!(
-        "{}.lock",
-        state_path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("freeze-state.json")
-    ));
-
-    ExpiringSentinelLock::acquire(
-        &lock_path,
+    ExpiringSentinelLock::acquire_for_artifact(
+        state_path,
+        "freeze-state.json",
         FREEZE_LOCK_STALE_AFTER,
         &format!("freeze state {} is already locked", state_path.display()),
     )
