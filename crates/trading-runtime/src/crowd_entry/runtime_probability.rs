@@ -1,18 +1,13 @@
 use anyhow::ensure;
 use trading_core::stable_hash::{StableFnv1a64, fnv1a64};
 
-use crate::config::{CrowdEntryForecastConfig, CrowdEntryJointPathMode};
+use crate::config::CrowdEntryJointPathMode;
 use crate::crowd_entry::{
     advice::EventContractDirection,
     conflict_review::{
         ConflictDecisionConfigV1, OppositeEpisodeConfigV1, OppositeEpisodeDetector,
         OppositeEvidenceV1, PairedMonteCarloComparisonV1, decide_review, review_pair,
     },
-    dual_shadow::{
-        DualShadowEngine, DualShadowObservationV1, DualShadowStateV1, DualShadowUpdateV1,
-        ShadowModelEvaluationV1, ShadowModelKindV1,
-    },
-    dual_shadow_recorder::DualShadowEvaluationRecordV1,
     forecast::ForecastDirection,
     joint_path_model::{
         CrowdEntryJointPathArtifactV1, JointPathCalibrationStateV1, apply_joint_path_calibration,
@@ -28,12 +23,8 @@ use crate::crowd_entry::{
         SignalLifecycleConfigV1, SignalLifecycleEngine,
     },
 };
-use crate::liquidity::microstructure::DepthBehaviorSnapshotV1;
-
-mod dual_shadow_runtime;
 mod joint_path_runtime;
 
-pub use dual_shadow_runtime::*;
 pub use joint_path_runtime::*;
 
 #[derive(Debug, Clone, Copy)]

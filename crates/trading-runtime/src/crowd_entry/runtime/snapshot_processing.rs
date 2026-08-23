@@ -47,11 +47,6 @@ impl RuntimeState {
         self.settlement.observe_trades(trades)?;
         let settlement_report = self.settlement.dispatch_due(observed_at_ms)?;
         for stored in settlement_report.acknowledged_results {
-            if stored.result_version == DUAL_SHADOW_RESULT_VERSION {
-                // The dual-shadow adapter has already delivered the versioned row.
-                // It is research-only and must not mutate either production lifecycle.
-                continue;
-            }
             if stored.result_version == JOINT_PATH_RESULT_VERSION {
                 let result: CrowdEntryJointPathSettlementResultV1 =
                     serde_json::from_value(stored.result_json)
@@ -96,25 +91,9 @@ impl RuntimeState {
             );
         let signal_ts_ms = snapshot.generated_at.timestamp_millis();
         self.emit_monte_carlo_heartbeat(signal_ts_ms);
-        let dual_shadow_v6 = joint_path_frame
-            .as_ref()
-            .map(|frame| self.evaluate_joint_path_frame(&snapshot, frame))
-            .transpose()?
-            .flatten();
-        let dual_shadow_v5_reuse = if market_data_ready
-            && self.dual_shadow_controller.is_some()
-            && let (Some(frame), Some(v6)) = (joint_path_frame.as_ref(), dual_shadow_v6)
-        {
-            self.evaluate_dual_shadow_frame(
-                &snapshot,
-                frame,
-                &reservoir_snapshot,
-                observed_at_ms,
-                v6,
-            )?
-        } else {
-            None
-        };
+        if let Some(frame) = joint_path_frame.as_ref() {
+            self.evaluate_joint_path_frame(&snapshot, frame)?;
+        }
         if self.config.crowd_entry_forecast.joint_path_mode == CrowdEntryJointPathMode::Formal {
             // Formal v6 is fail-closed: regardless of whether this slot was ready,
             // the legacy v5 contract path is never used as an implicit fallback.
@@ -225,39 +204,26 @@ impl RuntimeState {
                 let (observation_id, probability_observed_at_ms) =
                     probability_observation_identity(primary, primary.features.observed_at_ms);
                 let simulation_seed = probability_controller.simulation_seed(&observation_id);
-                let reusable = dual_shadow_v5_reuse
-                    .as_ref()
-                    .filter(|cached| cached.observation_id == observation_id);
-                let (input, base_estimate) = if let Some(cached) = reusable {
-                    (cached.input.clone(), cached.estimate.clone())
-                } else {
-                    let observation = monte_carlo_observation(
-                        &snapshot,
-                        primary,
-                        reservoir_snapshot.trades.clone(),
-                    );
-                    let input = build_monte_carlo_input(observation, min_recent_trades)?;
-                    let estimate =
-                        simulate_order_flow_with_seed(&input, monte_carlo_config, simulation_seed)?;
-                    (input, estimate)
-                };
+                let observation = monte_carlo_observation(
+                    &snapshot,
+                    primary,
+                    reservoir_snapshot.trades.clone(),
+                );
+                let input = build_monte_carlo_input(observation, min_recent_trades)?;
+                let base_estimate =
+                    simulate_order_flow_with_seed(&input, monte_carlo_config, simulation_seed)?;
                 if base_estimate.readiness
                     == crate::crowd_entry::monte_carlo::MonteCarloReadiness::NotReady
                 {
                     return Ok(None);
                 }
-                let final_probability = reusable
-                    .and_then(|cached| cached.final_probability.clone())
-                    .map(Ok)
-                    .unwrap_or_else(|| {
-                        apply_probability_calibration(
-                            base_estimate
-                                .p_up
-                                .context("ready Monte Carlo estimate is missing UP probability")?,
-                            calibration_model,
-                            eligible_settlement_count,
-                        )
-                    })?;
+                let final_probability = apply_probability_calibration(
+                    base_estimate
+                        .p_up
+                        .context("ready Monte Carlo estimate is missing UP probability")?,
+                    calibration_model,
+                    eligible_settlement_count,
+                )?;
                 *latest_probability = Some(final_probability.clone());
                 let Some(probability_primary) =
                     directional_probability_primary(primary, &base_estimate)?
