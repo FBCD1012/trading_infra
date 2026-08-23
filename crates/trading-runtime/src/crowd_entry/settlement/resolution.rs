@@ -1,4 +1,9 @@
 use super::*;
+use crate::crowd_entry::{
+    dual_shadow::DUAL_SHADOW_HORIZON_MS, joint_path::JOINT_PATH_PROTOCOL_VERSION,
+    joint_path_model::JointPathCalibrationStateV1,
+};
+use anyhow::ensure;
 
 pub fn resolve_crowd_entry_monte_carlo_payload(
     payload: &CrowdEntryMonteCarloSettlementPayload,

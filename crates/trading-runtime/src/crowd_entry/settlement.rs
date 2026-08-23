@@ -1,52 +1,48 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, ensure};
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     config::{Config, SettlementLane},
     crowd_entry::{
-        advice::{EventContractDirection, StructuralAdviceV1},
+        advice::EventContractDirection,
         calibration::FinalProbabilityEstimateV1,
         contract::{ContractId, RegisteredContract},
-        dual_shadow::{
-            DUAL_SHADOW_HORIZON_MS, ShadowComparisonFreezeV1, ShadowModelKindV1,
-            ShadowProbabilityFreezeV1,
-        },
+        dual_shadow::{ShadowComparisonFreezeV1, ShadowModelKindV1, ShadowProbabilityFreezeV1},
         dual_shadow_recorder::{
             DUAL_SHADOW_SETTLEMENT_SCHEMA_VERSION, DualShadowRecorder, DualShadowSettlementRecordV1,
         },
-        forecast::{ForecastDirection, window_target_ms},
+        forecast::ForecastDirection,
         horizon::{SIGNAL_RELATIVE_HORIZON_PROTOCOL, SignalHorizonV1},
-        joint_path::JOINT_PATH_PROTOCOL_VERSION,
-        joint_path_model::JointPathCalibrationStateV1,
         joint_path_recorder::{JOINT_PATH_SETTLEMENT_SCHEMA_VERSION, JointPathRecorder},
         monte_carlo::MonteCarloEstimateV1,
         path_monte_carlo::{PathMechanism, SettlementRelation},
-        recorder::{CrowdEntryOutputLayout, normalize_path},
+        recorder::CrowdEntryOutputLayout,
         runtime_probability::JointPathFrozenSignalV1,
     },
-    event_contract::{
-        EventContractPayoff, EventOutcome, SETTLEMENT_PRICE_PROTOCOL, directional_outcome,
-        up_contract_outcome,
-    },
+    event_contract::SETTLEMENT_PRICE_PROTOCOL,
     settlement::{
         AdapterRegistry, DeliveryReceipt, Registration, SettlementAdapter,
         SettlementAdapterContract, SettlementDispatchReport, SettlementDispatcher,
         SettlementEvidence, SettlementId, SettlementKernel, SettlementTaskDraft, SettlementTrade,
         SqliteSettlementStore, StoredSettlementResult, StoredSettlementTask, resolve_typed_payload,
     },
-    types::MarketDirection,
 };
 use trading_infra::storage::managed_csv::{CsvHeaderPolicy, IdempotentCsvLedger};
 
+#[cfg(test)]
+use crate::crowd_entry::advice::StructuralAdviceV1;
+
 mod delivery;
+#[cfg(test)]
 mod legacy_resolution;
 mod monte_carlo_runtime;
 mod resolution;
 mod task_drafts;
 
-pub use legacy_resolution::*;
+#[cfg(test)]
+pub use legacy_resolution::tests::*;
 pub use monte_carlo_runtime::*;
 pub use resolution::*;
 pub use task_drafts::*;
@@ -54,15 +50,19 @@ pub use task_drafts::*;
 use delivery::optional_f64;
 
 pub const ADAPTER_VERSION: &str = "crowd_entry_forecast_adapter.v1";
+#[cfg(test)]
 pub const LEGACY_PAYLOAD_VERSION: &str = "crowd_entry_forecast_payload.v1";
 pub const PAYLOAD_VERSION: &str = "crowd_entry_forecast_payload.v2";
 pub const RESULT_VERSION: &str = "crowd_entry_forecast_result.v2";
+#[cfg(test)]
 pub const SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_settlement.v1";
 pub const ADVICE_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_advice_settlement.v1";
 pub const INTENT_OBSERVATION_PROTOCOL: &str = "first-post-boundary-agg-trade-side.v1";
 pub const CONTRACT_ADAPTER_VERSION: &str = "crowd_entry_contract_adapter.v2";
 pub const CONTRACT_PAYLOAD_VERSION: &str = "crowd_entry_contract_payload.v2";
+#[cfg(test)]
 pub const CONTRACT_RESULT_VERSION: &str = "crowd_entry_contract_result.v2";
+#[cfg(test)]
 pub const CONTRACT_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_entry_contract_settlement.v2";
 pub const CONTRACT_ADVICE_SETTLEMENT_SCHEMA_VERSION: &str =
     "crowd_entry_contract_advice_settlement.v2";
@@ -85,6 +85,7 @@ pub const CONTRACT_ADVICE_SETTLEMENT_CSV_HEADER: &str = "schema_version,advice_v
 pub const MONTE_CARLO_SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,window_open_price,signal_price,settlement_price,event_direction,simulation_version,seed,path_count,p_up,p_down,p_up_ci_low,p_up_ci_high,up_probability_squared_error,parameter_snapshot_json,price_protocol";
 pub const CROWD_PATH_SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,contract_id,forecast_id,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,path_version,primary_direction,entry_zone_lower,entry_zone_upper,adverse_zone_lower,adverse_zone_upper,p_entry_zone_touch,p_primary_activation,p_follow_given_activation,p_absorb_reverse_given_activation,p_sweep_reverse_given_activation,p_direct_opposite_given_activation,p_reclaim_given_sweep,p_follow_relation,p_opposite_relation,p_flat_relation,p_unresolved_relation,p_direct_mechanism,p_absorption_mechanism,p_sweep_reclaim_mechanism,p_sweep_no_reclaim_mechanism,p_none_mechanism,p_follow_direct,p_follow_absorption,p_follow_sweep_reclaim,p_follow_sweep_no_reclaim,p_opposite_direct,p_opposite_absorption,p_opposite_sweep_reclaim,p_opposite_sweep_no_reclaim,p_flat_none,p_unresolved_none,p_follow_given_decisive_activation,p_opposite_given_decisive_activation,p_follow_direct_given_follow,p_follow_absorption_given_follow,p_follow_sweep_reclaim_given_follow,p_follow_sweep_no_reclaim_given_follow,p_opposite_direct_given_opposite,p_opposite_absorption_given_opposite,p_opposite_sweep_reclaim_given_opposite,p_opposite_sweep_no_reclaim_given_opposite,actual_entry_zone_touched,actual_adverse_zone_touched,reclaimed_by_settlement,terminal_relation,actual_settlement_relation,actual_path_mechanism,event_direction,window_open_price,settlement_price,price_protocol";
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CrowdEntrySettlementPayload {
     pub forecast_id: String,
@@ -100,6 +101,7 @@ pub struct CrowdEntrySettlementPayload {
     pub advice: Option<StructuralAdviceV1>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CrowdEntrySettlementResult {
     pub schema_version: String,
@@ -133,6 +135,7 @@ pub struct CrowdEntrySettlementResult {
     pub up_probability_squared_error: Option<f64>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CrowdEntryContractSettlementPayload {
     pub contract_id: String,
@@ -151,6 +154,7 @@ pub struct CrowdEntryContractSettlementPayload {
     pub advice: StructuralAdviceV1,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CrowdEntryContractSettlementResult {
     pub contract_id: String,

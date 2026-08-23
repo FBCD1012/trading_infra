@@ -754,6 +754,15 @@ secondary progress signal.
      (115,006 to 115,010), so it is a small ownership/lifecycle correction rather than a
      line-reduction claim; settlement IDs, target handling, result fields, and schemas are unchanged.
 
+112. Retired the unused Crowd Entry legacy settlement resolver from the production surface. A
+     repository-wide reference audit found no runtime, CLI, configuration, artifact reader, or
+     supported integration caller; the only callers were the existing settlement unit fixtures.
+     The legacy payload/result types, resolver functions, and exports now compile only inside the
+     test module, preserving all 22 legacy behavior assertions without keeping a second executable
+     settlement path. The architecture gate records this ownership boundary. This removes 165
+     production lines (115,010 to 114,845); active Monte Carlo, Joint Path, Dual Shadow, CSV, JSON,
+     and SQLite protocols are unchanged.
+
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
 gates remain outstanding.

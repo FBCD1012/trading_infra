@@ -1,4 +1,6 @@
 use super::*;
+use crate::crowd_entry::recorder::normalize_path;
+use anyhow::ensure;
 
 struct CrowdEntryMonteCarloSettlementAdapter {
     settlements: IdempotentCsvLedger,

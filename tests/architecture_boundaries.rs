@@ -1632,6 +1632,22 @@ fn crowd_entry_runtime_delegates_market_event_ingestion() {
 }
 
 #[test]
+fn crowd_entry_legacy_resolution_is_test_only() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let settlement =
+        fs::read_to_string(root.join("crates/trading-runtime/src/crowd_entry/settlement.rs"))
+            .expect("Crowd Entry settlement source");
+    assert!(
+        settlement.contains("#[cfg(test)]\nmod legacy_resolution;"),
+        "legacy Crowd Entry resolution must be test-only"
+    );
+    assert!(
+        settlement.contains("#[cfg(test)]\npub use legacy_resolution::tests::*;"),
+        "legacy Crowd Entry exports must be test-only"
+    );
+}
+
+#[test]
 fn crowd_entry_settlement_delegates_resolution_and_task_construction() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let settlement =
@@ -1650,13 +1666,15 @@ fn crowd_entry_settlement_delegates_resolution_and_task_construction() {
     )
     .expect("Crowd Entry legacy settlement resolution module");
 
-    for module in ["resolution", "task_drafts", "legacy_resolution"] {
+    for module in ["resolution", "task_drafts"] {
         assert!(settlement.contains(&format!("mod {module};")), "{module}");
         assert!(
             settlement.contains(&format!("pub use {module}::*;")),
             "{module} public compatibility surface"
         );
     }
+    assert!(settlement.contains("#[cfg(test)]\nmod legacy_resolution;"));
+    assert!(settlement.contains("#[cfg(test)]\npub use legacy_resolution::tests::*;"));
     for helper in [
         "fn resolve_crowd_entry_monte_carlo_payload(",
         "fn resolve_crowd_entry_joint_path_payload(",

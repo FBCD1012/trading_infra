@@ -1,4 +1,8 @@
 use super::*;
+use crate::crowd_entry::{
+    joint_path::JOINT_PATH_PROTOCOL_VERSION, joint_path_model::JointPathCalibrationStateV1,
+};
+use anyhow::ensure;
 
 pub fn monte_carlo_task_draft(
     registered: &RegisteredContract,
