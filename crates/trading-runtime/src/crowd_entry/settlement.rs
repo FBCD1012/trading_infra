@@ -9,16 +9,11 @@ use crate::{
         advice::EventContractDirection,
         calibration::FinalProbabilityEstimateV1,
         contract::{ContractId, RegisteredContract},
-        dual_shadow::{ShadowComparisonFreezeV1, ShadowModelKindV1, ShadowProbabilityFreezeV1},
-        dual_shadow_recorder::{
-            DUAL_SHADOW_SETTLEMENT_SCHEMA_VERSION, DualShadowRecorder, DualShadowSettlementRecordV1,
-        },
         forecast::ForecastDirection,
         horizon::{SIGNAL_RELATIVE_HORIZON_PROTOCOL, SignalHorizonV1},
         joint_path_recorder::{JOINT_PATH_SETTLEMENT_SCHEMA_VERSION, JointPathRecorder},
         monte_carlo::MonteCarloEstimateV1,
         path_monte_carlo::{PathMechanism, SettlementRelation},
-        recorder::CrowdEntryOutputLayout,
         runtime_probability::JointPathFrozenSignalV1,
     },
     event_contract::SETTLEMENT_PRICE_PROTOCOL,
@@ -75,9 +70,6 @@ pub const CROWD_PATH_SETTLEMENT_SCHEMA_VERSION: &str = "crowd_path_settlement.v2
 pub const JOINT_PATH_ADAPTER_VERSION: &str = "crowd_entry_joint_path_adapter.v1";
 pub const JOINT_PATH_PAYLOAD_VERSION: &str = "crowd_entry_joint_path_payload.v1";
 pub const JOINT_PATH_RESULT_VERSION: &str = "crowd_entry_joint_path_result.v1";
-pub const DUAL_SHADOW_ADAPTER_VERSION: &str = "crowd_entry_dual_shadow_adapter.v1";
-pub const DUAL_SHADOW_PAYLOAD_VERSION: &str = "crowd_entry_dual_shadow_payload.v1";
-pub const DUAL_SHADOW_RESULT_VERSION: &str = "crowd_entry_dual_shadow_result.v1";
 
 pub const ADVICE_SETTLEMENT_CSV_HEADER: &str = "schema_version,advice_version,settlement_id,forecast_id,signal_ts_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,action,recommended_direction,structural_up_probability,structural_down_probability,calibrated,event_direction,advice_correct,up_probability_squared_error,entry_price,settlement_price,price_protocol";
 pub const CONTRACT_SETTLEMENT_CSV_HEADER: &str = "schema_version,result_version,settlement_id,contract_id,forecast_id,primary_zone_id,resonance_zone_ids,initial_conflict_zone_ids,direction,signal_ts_ms,window_start_ms,target_ts_ms,actual_ts_ms,lag_ms,timely,outcome,entry_price,settlement_price,intent_observation_protocol,observed_aggressive_direction,intent_prediction_correct,event_direction,follow_result_r,fade_result_r,mfe_bps,mae_bps,price_protocol";
@@ -225,72 +217,6 @@ pub struct CrowdEntryJointPathSettlementResultV1 {
     pub prediction_correct: Option<bool>,
     pub brier_score: Option<f64>,
     pub price_protocol: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "freeze_kind", rename_all = "snake_case")]
-pub enum CrowdEntryDualShadowSettlementPayloadV1 {
-    FirstReady {
-        freeze: ShadowProbabilityFreezeV1,
-    },
-    Comparison {
-        comparison: ShadowComparisonFreezeV1,
-    },
-}
-
-impl CrowdEntryDualShadowSettlementPayloadV1 {
-    pub fn comparison(&self) -> Option<&ShadowComparisonFreezeV1> {
-        match self {
-            Self::FirstReady { .. } => None,
-            Self::Comparison { comparison } => Some(comparison),
-        }
-    }
-
-    fn settlement_key(&self) -> &str {
-        match self {
-            Self::FirstReady { freeze } => &freeze.settlement_id,
-            Self::Comparison { comparison } => &comparison.settlement_id,
-        }
-    }
-
-    fn settlement_values(&self) -> (&str, &str, i64, i64, f64, Option<f64>, Option<f64>) {
-        match self {
-            Self::FirstReady { freeze } => {
-                let (v5_p_up, v6_p_up) = match freeze.model {
-                    ShadowModelKindV1::V5 => (Some(freeze.p_up), None),
-                    ShadowModelKindV1::V6 => (None, Some(freeze.p_up)),
-                };
-                (
-                    &freeze.opportunity_id,
-                    match freeze.model {
-                        ShadowModelKindV1::V5 => "v5_first_ready",
-                        ShadowModelKindV1::V6 => "v6_first_ready",
-                    },
-                    freeze.signal_ts_ms,
-                    freeze.target_ts_ms,
-                    freeze.trigger_price,
-                    v5_p_up,
-                    v6_p_up,
-                )
-            }
-            Self::Comparison { comparison } => (
-                &comparison.opportunity_id,
-                "comparison",
-                comparison.signal_ts_ms,
-                comparison.target_ts_ms,
-                comparison.trigger_price,
-                Some(comparison.v5.p_up),
-                Some(comparison.v6.p_up),
-            ),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CrowdEntryDualShadowSettlementResultV1 {
-    pub schema_version: String,
-    pub result_version: String,
-    pub record: DualShadowSettlementRecordV1,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

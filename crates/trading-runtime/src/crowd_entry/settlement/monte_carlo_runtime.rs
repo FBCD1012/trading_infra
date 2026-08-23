@@ -11,10 +11,6 @@ struct CrowdEntryJointPathSettlementAdapter {
     recorder: JointPathRecorder,
 }
 
-struct CrowdEntryDualShadowSettlementAdapter {
-    recorder: DualShadowRecorder,
-}
-
 impl CrowdEntryJointPathSettlementAdapter {
     fn open(
         estimates_csv: impl AsRef<Path>,
@@ -51,48 +47,6 @@ impl SettlementAdapter for CrowdEntryJointPathSettlementAdapter {
     fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
         let row: CrowdEntryJointPathSettlementResultV1 = result.decode_result()?;
         let appended = self.recorder.append_settlement(&row)?;
-        Ok(DeliveryReceipt::silent(!appended))
-    }
-}
-
-impl CrowdEntryDualShadowSettlementAdapter {
-    fn open(layout: &CrowdEntryOutputLayout) -> anyhow::Result<Self> {
-        Ok(Self {
-            recorder: DualShadowRecorder::open(layout)?,
-        })
-    }
-}
-
-impl SettlementAdapter for CrowdEntryDualShadowSettlementAdapter {
-    fn contract(&self) -> SettlementAdapterContract {
-        SettlementAdapterContract::new(
-            SettlementLane::CrowdEntryForecast,
-            DUAL_SHADOW_ADAPTER_VERSION,
-            DUAL_SHADOW_RESULT_VERSION,
-        )
-    }
-
-    fn resolve(
-        &self,
-        task: &StoredSettlementTask,
-        evidence: &SettlementEvidence,
-    ) -> anyhow::Result<serde_json::Value> {
-        ensure!(
-            task.payload_version == DUAL_SHADOW_PAYLOAD_VERSION,
-            "unsupported Crowd Entry dual-shadow payload version {}",
-            task.payload_version
-        );
-        resolve_typed_payload(task, evidence, resolve_crowd_entry_dual_shadow_payload)
-    }
-
-    fn deliver(&mut self, result: &StoredSettlementResult) -> anyhow::Result<DeliveryReceipt> {
-        let result: CrowdEntryDualShadowSettlementResultV1 = result.decode_result()?;
-        ensure!(
-            result.schema_version == DUAL_SHADOW_SETTLEMENT_SCHEMA_VERSION
-                && result.result_version == DUAL_SHADOW_RESULT_VERSION,
-            "unsupported Crowd Entry dual-shadow settlement result"
-        );
-        let appended = self.recorder.append_settlement(&result.record)?;
         Ok(DeliveryReceipt::silent(!appended))
     }
 }
@@ -185,7 +139,6 @@ impl CrowdEntryMonteCarloSettlementRuntime {
             settlements_csv,
             crowd_path_settlements_csv,
             None,
-            None,
             config,
         )
     }
@@ -206,46 +159,6 @@ impl CrowdEntryMonteCarloSettlementRuntime {
                 joint_path_estimates_csv.as_ref().to_path_buf(),
                 joint_path_settlements_csv.as_ref().to_path_buf(),
             )),
-            None,
-            config,
-        )
-    }
-
-    pub fn open_with_dual_shadow(
-        database_path: impl AsRef<Path>,
-        settlements_csv: impl AsRef<Path>,
-        crowd_path_settlements_csv: impl AsRef<Path>,
-        dual_shadow_layout: &CrowdEntryOutputLayout,
-        config: &Config,
-    ) -> anyhow::Result<Self> {
-        Self::open_internal(
-            database_path,
-            settlements_csv,
-            crowd_path_settlements_csv,
-            None,
-            Some(dual_shadow_layout.clone()),
-            config,
-        )
-    }
-
-    pub fn open_with_joint_path_and_dual_shadow(
-        database_path: impl AsRef<Path>,
-        settlements_csv: impl AsRef<Path>,
-        crowd_path_settlements_csv: impl AsRef<Path>,
-        joint_path_estimates_csv: impl AsRef<Path>,
-        joint_path_settlements_csv: impl AsRef<Path>,
-        dual_shadow_layout: &CrowdEntryOutputLayout,
-        config: &Config,
-    ) -> anyhow::Result<Self> {
-        Self::open_internal(
-            database_path,
-            settlements_csv,
-            crowd_path_settlements_csv,
-            Some((
-                joint_path_estimates_csv.as_ref().to_path_buf(),
-                joint_path_settlements_csv.as_ref().to_path_buf(),
-            )),
-            Some(dual_shadow_layout.clone()),
             config,
         )
     }
@@ -255,7 +168,6 @@ impl CrowdEntryMonteCarloSettlementRuntime {
         settlements_csv: impl AsRef<Path>,
         crowd_path_settlements_csv: impl AsRef<Path>,
         joint_path_paths: Option<(PathBuf, PathBuf)>,
-        dual_shadow_layout: Option<CrowdEntryOutputLayout>,
         config: &Config,
     ) -> anyhow::Result<Self> {
         let database_path = database_path.as_ref();
@@ -278,11 +190,6 @@ impl CrowdEntryMonteCarloSettlementRuntime {
             registry.register(Box::new(CrowdEntryJointPathSettlementAdapter::open(
                 estimates_csv,
                 settlements_csv,
-            )?))?;
-        }
-        if let Some(layout) = dual_shadow_layout.as_ref() {
-            registry.register(Box::new(CrowdEntryDualShadowSettlementAdapter::open(
-                layout,
             )?))?;
         }
         let dispatcher = SettlementDispatcher::new(
@@ -329,30 +236,6 @@ impl CrowdEntryMonteCarloSettlementRuntime {
     ) -> anyhow::Result<Registration> {
         self.kernel
             .register(&joint_path_task_draft(signal, max_lag_ms)?, now_ms)
-    }
-
-    pub fn register_dual_shadow_first_ready(
-        &mut self,
-        freeze: &ShadowProbabilityFreezeV1,
-        now_ms: i64,
-        max_lag_ms: i64,
-    ) -> anyhow::Result<Registration> {
-        self.kernel.register(
-            &dual_shadow_first_ready_task_draft(freeze, max_lag_ms)?,
-            now_ms,
-        )
-    }
-
-    pub fn register_dual_shadow_comparison(
-        &mut self,
-        comparison: &ShadowComparisonFreezeV1,
-        now_ms: i64,
-        max_lag_ms: i64,
-    ) -> anyhow::Result<Registration> {
-        self.kernel.register(
-            &dual_shadow_comparison_task_draft(comparison, max_lag_ms)?,
-            now_ms,
-        )
     }
 
     pub fn observe_trades(

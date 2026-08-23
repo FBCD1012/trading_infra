@@ -44,51 +44,6 @@ pub fn joint_path_task_draft(
     )
 }
 
-pub fn dual_shadow_first_ready_task_draft(
-    freeze: &ShadowProbabilityFreezeV1,
-    max_lag_ms: i64,
-) -> anyhow::Result<SettlementTaskDraft> {
-    dual_shadow_task_draft(
-        CrowdEntryDualShadowSettlementPayloadV1::FirstReady {
-            freeze: freeze.clone(),
-        },
-        max_lag_ms,
-    )
-}
-
-pub fn dual_shadow_comparison_task_draft(
-    comparison: &ShadowComparisonFreezeV1,
-    max_lag_ms: i64,
-) -> anyhow::Result<SettlementTaskDraft> {
-    dual_shadow_task_draft(
-        CrowdEntryDualShadowSettlementPayloadV1::Comparison {
-            comparison: comparison.clone(),
-        },
-        max_lag_ms,
-    )
-}
-
-fn dual_shadow_task_draft(
-    payload: CrowdEntryDualShadowSettlementPayloadV1,
-    max_lag_ms: i64,
-) -> anyhow::Result<SettlementTaskDraft> {
-    validate_dual_shadow_payload(&payload)?;
-    let settlement_key = payload.settlement_key().to_owned();
-    let (_, freeze_kind, _signal_ts_ms, target_ts_ms, _, _, _) = payload.settlement_values();
-    SettlementTaskDraft::new(
-        SettlementLane::CrowdEntryForecast,
-        &settlement_key,
-        format!("crowd-entry-dual-shadow:{freeze_kind}:{settlement_key}"),
-        DUAL_SHADOW_ADAPTER_VERSION,
-        DUAL_SHADOW_PAYLOAD_VERSION,
-        serde_json::to_value(payload)?,
-        target_ts_ms,
-        max_lag_ms,
-        SETTLEMENT_PRICE_PROTOCOL,
-        false,
-    )
-}
-
 pub fn monte_carlo_task_draft_with_probability(
     registered: &RegisteredContract,
     final_probability: Option<&FinalProbabilityEstimateV1>,

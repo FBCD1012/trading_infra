@@ -140,6 +140,20 @@ pub struct DualShadowSettlementRecordV1 {
     pub price_protocol: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "freeze_kind", rename_all = "snake_case")]
+pub enum CrowdEntryDualShadowSettlementPayloadV1 {
+    FirstReady { freeze: ShadowProbabilityFreezeV1 },
+    Comparison { comparison: ShadowComparisonFreezeV1 },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CrowdEntryDualShadowSettlementResultV1 {
+    pub schema_version: String,
+    pub result_version: String,
+    pub record: DualShadowSettlementRecordV1,
+}
+
 pub fn validate_runtime_state(
     archived: &ArchivedDualShadowRuntimeStateV1,
 ) -> anyhow::Result<()> {
