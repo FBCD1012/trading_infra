@@ -5,6 +5,7 @@ use std::{
 
 use anyhow::{Context, ensure};
 use serde::{Serialize, de::DeserializeOwned};
+use trading_infra::process_lock::ExclusiveSentinelLock;
 use trading_infra::storage::{atomic_json, managed_csv};
 
 #[derive(Debug, Clone)]
@@ -29,6 +30,14 @@ impl OosRuntimeLayout {
 
     pub fn path(&self, relative: impl AsRef<Path>) -> PathBuf {
         self.root.join(relative)
+    }
+
+    pub fn acquire_update_lock(
+        &self,
+        lock_file: impl AsRef<Path>,
+        conflict_message: &str,
+    ) -> anyhow::Result<ExclusiveSentinelLock> {
+        ExclusiveSentinelLock::acquire(&self.path(lock_file), conflict_message)
     }
 
     pub fn ensure_empty_output_dir(&self) -> anyhow::Result<()> {

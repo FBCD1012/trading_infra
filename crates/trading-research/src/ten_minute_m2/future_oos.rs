@@ -13,7 +13,6 @@ use crate::{
     oos_kernel::{canonical_serialized_bytes, sha256_prefixed},
     oos_lifecycle::OosRuntimeLayout,
 };
-use trading_infra::process_lock::ExclusiveSentinelLock;
 use trading_infra::settlement_csv::CsvDeliveryIndex;
 use trading_infra::storage::managed_csv::{AppendDurability, append_preformatted_rows};
 
@@ -428,8 +427,8 @@ pub fn update_m2_future_oos_with_dataset(
     output_dir: &Path,
     dataset: &M2Dataset,
 ) -> anyhow::Result<M2FutureUpdateResult> {
-    let _lock = ExclusiveSentinelLock::acquire(
-        &output_dir.join(M2_FUTURE_LOCK_FILE),
+    let _lock = future_layout(output_dir).acquire_update_lock(
+        M2_FUTURE_LOCK_FILE,
         "M2 future OOS update is already running",
     )?;
     let mut state = load_m2_future_state(output_dir)?;

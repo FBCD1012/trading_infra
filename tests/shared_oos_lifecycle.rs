@@ -125,3 +125,23 @@ fn buffered_pair_persistence_preserves_pretty_json_without_trailing_newline() {
     );
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn layout_scopes_exclusive_update_lock_to_its_output_directory() {
+    let root = temp_root("update-lock");
+    let layout = OosRuntimeLayout::new(&root, "state.json", "report.json");
+
+    let lock = layout
+        .acquire_update_lock("update.lock", "test update is already running")
+        .unwrap();
+    let error = layout
+        .acquire_update_lock("update.lock", "test update is already running")
+        .unwrap_err();
+
+    assert!(error.to_string().contains("test update is already running"));
+    drop(lock);
+    layout
+        .acquire_update_lock("update.lock", "test update is already running")
+        .unwrap();
+    fs::remove_dir_all(root).ok();
+}

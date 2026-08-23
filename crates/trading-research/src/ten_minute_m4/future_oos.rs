@@ -15,7 +15,6 @@ use crate::{
         M2_LIVE_SCHEMA_VERSION, M2Candidate, M2LiveOutcome, M2Phase, load_m2_live_state,
     },
 };
-use trading_infra::process_lock::ExclusiveSentinelLock;
 use trading_infra::storage::atomic_file::{self, Durability, WritePolicy};
 
 use super::{
@@ -219,8 +218,8 @@ pub fn update_m4_future_oos_at(
     now_ms: i64,
 ) -> anyhow::Result<M4FutureOosUpdateResult> {
     ensure!(now_ms > 0, "M4 future OOS update time is invalid");
-    let _lock = ExclusiveSentinelLock::acquire(
-        &output_dir.join(M4_FUTURE_LOCK_FILE),
+    let _lock = future_layout(output_dir).acquire_update_lock(
+        M4_FUTURE_LOCK_FILE,
         "M4 future OOS update is already running",
     )?;
     let identity = load_m4_future_identity(output_dir)?;

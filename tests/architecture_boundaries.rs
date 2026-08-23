@@ -2294,16 +2294,30 @@ fn research_process_locks_are_owned_by_infra() {
     }
 
     for relative in [
-        "crates/trading-research/src/ten_minute_m2/future_oos.rs",
-        "crates/trading-research/src/ten_minute_m4/future_oos.rs",
         "crates/trading-research/src/ten_minute_m0_lead5m_oos.rs",
-        "crates/trading-research/src/ten_minute_m2/calibration_v3/future_lifecycle.rs",
         "crates/trading-research/src/ten_minute_m2/live_shadow.rs",
         "crates/trading-research/src/microstructure_freeze.rs",
         "crates/trading-research/src/cross_market_fusion_state.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("OOS lock caller");
         assert!(source.contains("trading_infra::process_lock"), "{relative}");
+    }
+
+    let shared_lifecycle =
+        fs::read_to_string(root.join("crates/trading-research/src/oos_lifecycle.rs"))
+            .expect("shared OOS lifecycle");
+    assert!(shared_lifecycle.contains("trading_infra::process_lock::ExclusiveSentinelLock"));
+    for relative in [
+        "crates/trading-research/src/ten_minute_m2/future_oos.rs",
+        "crates/trading-research/src/ten_minute_m4/future_oos.rs",
+        "crates/trading-research/src/ten_minute_m2/calibration_v3/future_lifecycle.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("shared OOS lock caller");
+        assert!(source.contains(".acquire_update_lock("), "{relative}");
+        assert!(
+            !source.contains("trading_infra::process_lock"),
+            "{relative}"
+        );
     }
 }
 

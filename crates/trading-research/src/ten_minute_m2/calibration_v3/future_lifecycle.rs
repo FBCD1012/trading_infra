@@ -5,7 +5,6 @@ use super::future_support::{
     validate_future_identity, validate_future_requirements,
 };
 use crate::oos_lifecycle::OosRuntimeLayout;
-use trading_infra::process_lock::ExclusiveSentinelLock;
 
 fn future_layout(output_dir: &Path) -> OosRuntimeLayout {
     OosRuntimeLayout::new(
@@ -105,8 +104,8 @@ pub fn load_m3_v3_future_report(output_dir: &Path) -> anyhow::Result<M3V3FutureR
 }
 
 pub fn update_m3_v3_future_oos(output_dir: &Path) -> anyhow::Result<M3V3FutureUpdateResult> {
-    let _lock = ExclusiveSentinelLock::acquire(
-        &output_dir.join(M3_V3_FUTURE_LOCK_FILE),
+    let _lock = future_layout(output_dir).acquire_update_lock(
+        M3_V3_FUTURE_LOCK_FILE,
         "M3 v3 future update is already running",
     )?;
     let mut state = load_m3_v3_future_state(output_dir)?;
