@@ -10,9 +10,11 @@ use trading_infra::storage::{atomic_json, directory_publish::publish_new_directo
 
 use super::{
     FrozenPathRiskModel, PATH_RISK_FEATURE_NAMES, PATH_RISK_MODEL_SCHEMA_VERSION,
-    PathDistributionPrediction, PathRiskDataset, PathRiskDatasetRow, PathRiskModelState,
-    PathRiskPhase, PathRiskPhaseModel, PathRiskTrainingConfig, predict_path_distribution,
+    PathDistributionPrediction, PathRiskDataset, PathRiskDatasetManifest, PathRiskDatasetRow,
+    PathRiskModelState, PathRiskPhase, PathRiskPhaseModel, PathRiskTrainingConfig,
+    predict_path_distribution,
     training::{evaluate_path_risk_phase_for_research, fit_path_risk_phase_for_research},
+    validate_path_risk_model,
 };
 use crate::oos_kernel::sha256_prefixed;
 
@@ -574,61 +576,6 @@ pub fn path_risk_structural_selection_blockers(
     blockers
 }
 
-pub fn persist_path_risk_structural_sweep_atomic(
-    output_dir: &Path,
-    manifest: &super::PathRiskDatasetManifest,
-    output: &PathRiskStructuralSweepOutput,
-) -> anyhow::Result<()> {
-    ensure!(
-        output.schema_version == PATH_RISK_STRUCTURAL_SWEEP_SCHEMA_VERSION && !output.actionable,
-        "unsupported or actionable PathRisk structural sweep"
-    );
-    publish_new_directory(
-        output_dir,
-        "PathRisk structural sweep",
-        "PathRisk structural",
-        |temporary| {
-            for candidate in &output.candidates {
-                ensure!(
-                    !candidate.actionable && !candidate.model.actionable,
-                    "PathRisk structural candidate must be non-actionable"
-                );
-                let candidate_dir = temporary.join(candidate.kind.artifact_slug());
-                fs::create_dir(&candidate_dir)?;
-                write_new_structural_json(
-                    &candidate_dir.join("path_risk_structural_v1.json"),
-                    candidate,
-                )?;
-            }
-            write_new_structural_json(&temporary.join("dataset_manifest_v1.json"), manifest)?;
-            write_new_structural_json(&temporary.join("structural_sweep_report_v1.json"), output)?;
-            Ok(())
-        },
-    )
-}
-
-pub fn load_path_risk_structural_candidate(
-    path: &Path,
-) -> anyhow::Result<PathRiskStructuralCandidateOutput> {
-    let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
-    let candidate = serde_json::from_slice::<PathRiskStructuralCandidateOutput>(&bytes)
-        .with_context(|| format!("invalid PathRisk structural candidate {}", path.display()))?;
-    ensure!(
-        candidate.recipe.kind == candidate.kind
-            && candidate.recipe.transformed_feature_names
-                == candidate.kind.transformed_feature_names(),
-        "PathRisk structural candidate recipe mismatch"
-    );
-    ensure!(
-        candidate.source_identity_sha256 == candidate.model.source_identity_sha256
-            && candidate.training_cutoff_ms == candidate.model.training_cutoff_ms
-            && !candidate.actionable,
-        "PathRisk structural candidate identity mismatch"
-    );
-    super::validate_path_risk_model(&candidate.model)?;
-    Ok(candidate)
-}
-
 pub fn predict_path_risk_structural_candidate(
     candidate: &PathRiskStructuralCandidateOutput,
     phase: PathRiskPhase,
@@ -804,141 +751,11 @@ fn finalize_structural_candidate(
     Ok(candidate)
 }
 
-fn write_new_structural_json<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
-    ensure!(
-        !path.exists(),
-        "PathRisk structural output already exists: {}",
-        path.display()
-    );
-    atomic_json::write_pretty_new(path, value)
-}
+mod features;
+mod persistence;
 
-fn content_identity(value: &impl Serialize) -> anyhow::Result<String> {
-    let bytes = serde_json::to_vec(value)?;
-    Ok(sha256_prefixed(&bytes))
-}
-
-pub fn transform_path_risk_features(
-    recipe: &PathRiskFeatureRecipe,
-    phase: PathRiskPhase,
-    raw_names: &[String],
-    raw_values: &[Option<f64>],
-) -> anyhow::Result<Vec<Option<f64>>> {
-    ensure!(
-        raw_names.len() == raw_values.len(),
-        "PathRisk structural raw feature count mismatch"
-    );
-    ensure!(
-        recipe.source_feature_names
-            == PATH_RISK_FEATURE_NAMES
-                .iter()
-                .map(|name| (*name).to_string())
-                .collect::<Vec<_>>(),
-        "PathRisk structural recipe source contract is unsupported"
-    );
-    ensure!(
-        recipe.transformed_feature_names == recipe.kind.transformed_feature_names(),
-        "PathRisk structural recipe output contract is malformed"
-    );
-    let unique = raw_names.iter().collect::<BTreeSet<_>>();
-    ensure!(
-        unique.len() == raw_names.len(),
-        "PathRisk structural raw features contain duplicates"
-    );
-    let values = raw_names
-        .iter()
-        .zip(raw_values)
-        .map(|(name, value)| (name.as_str(), *value))
-        .collect::<BTreeMap<_, _>>();
-    for required in PATH_RISK_FEATURE_NAMES {
-        ensure!(
-            values.contains_key(required),
-            "PathRisk structural raw feature `{required}` is missing"
-        );
-    }
-    let value = |name: &str| values.get(name).copied().flatten();
-    let mut transformed = STABLE_FEATURE_NAMES
-        .iter()
-        .map(|name| value(name))
-        .collect::<Vec<_>>();
-
-    match recipe.kind {
-        PathRiskVariantKind::Stable => {}
-        PathRiskVariantKind::Shape => {
-            for name in [
-                "price_change_10s_bps",
-                "price_change_30s_bps",
-                "price_change_60s_bps",
-                "price_change_180s_bps",
-            ] {
-                transformed.push(value(name).map(f64::abs));
-            }
-            transformed.push(binary(
-                &value,
-                "price_change_10s_bps",
-                "price_change_60s_bps",
-                |a, b| a - b,
-            ));
-            transformed.push(binary(
-                &value,
-                "price_change_30s_bps",
-                "price_change_180s_bps",
-                |a, b| a - b,
-            ));
-            transformed.push(binary(&value, "cvd_delta_10s", "cvd_delta_60s", |a, b| {
-                a - b
-            }));
-            transformed.push(binary(
-                &value,
-                "price_change_10s_bps",
-                "cvd_delta_10s",
-                |a, b| a * b,
-            ));
-            transformed.push(binary(
-                &value,
-                "price_change_60s_bps",
-                "cvd_delta_60s",
-                |a, b| a * b,
-            ));
-            transformed.push(binary(
-                &value,
-                "price_change_180s_bps",
-                "vp_10m_delta",
-                |a, b| a * b,
-            ));
-            transformed.push(binary(
-                &value,
-                "flow_decay_score",
-                "price_change_60s_bps",
-                |a, b| a * b.abs(),
-            ));
-        }
-        PathRiskVariantKind::Pooled => {
-            let phase_indicator = if phase == PathRiskPhase::Seconds180 {
-                1.0
-            } else {
-                0.0
-            };
-            transformed.push(Some(phase_indicator));
-            transformed.extend(
-                STABLE_FEATURE_NAMES
-                    .iter()
-                    .map(|name| value(name).map(|raw| raw * phase_indicator)),
-            );
-        }
-    }
-    ensure!(
-        transformed.len() == recipe.transformed_feature_names.len(),
-        "PathRisk structural transformed feature count mismatch"
-    );
-    Ok(transformed)
-}
-
-fn binary(
-    value: &impl Fn(&str) -> Option<f64>,
-    left: &str,
-    right: &str,
-    operation: impl FnOnce(f64, f64) -> f64,
-) -> Option<f64> {
-    Some(operation(value(left)?, value(right)?))
-}
+pub use features::transform_path_risk_features;
+use persistence::content_identity;
+pub use persistence::{
+    load_path_risk_structural_candidate, persist_path_risk_structural_sweep_atomic,
+};

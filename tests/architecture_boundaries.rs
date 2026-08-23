@@ -3762,3 +3762,22 @@ fn m6e_ten_minute_pricing_modules_stay_below_the_module_limit() {
         );
     }
 }
+
+#[test]
+fn m6f_path_risk_training_modules_stay_below_the_module_limit() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for relative in [
+        "crates/trading-research/src/ten_minute_path_risk/training.rs",
+        "crates/trading-research/src/ten_minute_path_risk/training/fit.rs",
+        "crates/trading-research/src/ten_minute_path_risk/structural_sweep.rs",
+        "crates/trading-research/src/ten_minute_path_risk/structural_sweep/features.rs",
+        "crates/trading-research/src/ten_minute_path_risk/structural_sweep/persistence.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("M6-F production module");
+        let lines = production_line_count(&source);
+        assert!(
+            lines <= 800,
+            "{relative} has {lines} production lines; M6-F limit is 800"
+        );
+    }
+}
