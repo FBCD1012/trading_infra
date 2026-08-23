@@ -9,7 +9,7 @@ use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    oos_kernel::{serialized_sha256_prefixed, sha256_prefixed},
+    oos_kernel::{canonical_serialized_bytes, sha256_prefixed},
     oos_lifecycle::OosRuntimeLayout,
     ten_minute_m2::{
         M2_LIVE_SCHEMA_VERSION, M2Candidate, M2LiveOutcome, M2Phase, load_m2_live_state,
@@ -558,7 +558,8 @@ fn validate_identity(identity: &M4FutureOosIdentity) -> anyhow::Result<()> {
 }
 
 fn identity_hash(identity: &M4FutureOosIdentity) -> anyhow::Result<String> {
-    let mut canonical = identity.clone();
-    canonical.identity_sha256.clear();
-    serialized_sha256_prefixed(&canonical)
+    Ok(sha256_prefixed(&canonical_serialized_bytes(
+        identity,
+        |value| value.identity_sha256.clear(),
+    )?))
 }

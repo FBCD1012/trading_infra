@@ -261,9 +261,10 @@ fn phase_label(phase: PathRiskPhase) -> &'static str {
 }
 
 pub(super) fn identity_hash(identity: &PathRiskRuntimeIdentity) -> anyhow::Result<String> {
-    let mut unsigned = identity.clone();
-    unsigned.identity_sha256.clear();
-    Ok(sha256_hex(&serde_json::to_vec(&unsigned)?))
+    Ok(sha256_hex(&canonical_serialized_bytes(
+        identity,
+        |value| value.identity_sha256.clear(),
+    )?))
 }
 
 #[cfg(test)]

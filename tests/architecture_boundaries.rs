@@ -2446,6 +2446,32 @@ fn shared_bootstrap_owns_compatibility_rng_and_resampling_loops() {
 }
 
 #[test]
+fn shared_oos_kernel_owns_canonical_identity_hashing() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = fs::read_to_string(root.join("crates/trading-core/src/oos_kernel.rs"))
+        .expect("OOS identity kernel");
+    assert!(owner.contains("pub fn canonical_serialized_bytes"));
+
+    for relative in [
+        "crates/trading-research/src/ten_minute_m2/future_oos.rs",
+        "crates/trading-research/src/ten_minute_m2/calibration_v3/future_support.rs",
+        "crates/trading-research/src/ten_minute_m4/future_oos.rs",
+        "crates/trading-research/src/ten_minute_path_risk/future_oos/persistence.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("OOS identity consumer");
+        assert!(source.contains("canonical_serialized_bytes"), "{relative}");
+        assert!(
+            !source.contains("let mut unsigned = identity.clone()"),
+            "{relative}"
+        );
+        assert!(
+            !source.contains("let mut canonical = identity.clone()"),
+            "{relative}"
+        );
+    }
+}
+
+#[test]
 fn shared_probability_metrics_owns_optional_unweighted_auc() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = fs::read_to_string(root.join("crates/trading-core/src/probability_metrics.rs"))

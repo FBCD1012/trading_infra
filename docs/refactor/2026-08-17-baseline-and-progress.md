@@ -698,6 +698,14 @@ secondary progress signal.
     claiming total-line reduction. Model arithmetic, thresholds, version strings, JSON/state
     schemas, artifact paths, terminal text, and Paper/Live guards remain unchanged.
 
+106. Centralized canonical OOS identity serialization in Core and migrated M2, M3-v3, M4, and
+    Path Risk identities to it. Each model still clears only its historical self-referential
+    `identity_sha256` field and preserves its existing prefixed or unprefixed SHA-256 encoding, so
+    all frozen identity values and loaders remain byte-compatible. The explicit generic kernel and
+    its golden compatibility test add 16 net production lines (114,911 to 114,927); this is a
+    lifecycle consistency gate rather than a line-reduction claim. An architecture test prevents
+    model-local clone/normalize/serialize implementations from returning.
+
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
 gates remain outstanding.

@@ -71,10 +71,10 @@ pub(super) fn validate_future_identity(identity: &M3V3FutureIdentity) -> anyhow:
 }
 
 pub(super) fn future_identity_hash(identity: &M3V3FutureIdentity) -> anyhow::Result<String> {
-    let mut unsigned = identity.clone();
-    unsigned.identity_sha256.clear();
-    let bytes = serde_json::to_vec(&unsigned)?;
-    Ok(sha256_prefixed(&bytes))
+    Ok(sha256_prefixed(&canonical_serialized_bytes(
+        identity,
+        |value| value.identity_sha256.clear(),
+    )?))
 }
 
 pub fn build_m3_v3_future_report(state: &M3V3FutureState) -> anyhow::Result<M3V3FutureReport> {

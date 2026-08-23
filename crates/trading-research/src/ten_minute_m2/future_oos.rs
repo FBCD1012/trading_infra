@@ -9,7 +9,10 @@ use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use trading_core::bootstrap::contiguous_block_mean_ci_xorshift;
 
-use crate::{oos_kernel::serialized_sha256_prefixed, oos_lifecycle::OosRuntimeLayout};
+use crate::{
+    oos_kernel::{canonical_serialized_bytes, sha256_prefixed},
+    oos_lifecycle::OosRuntimeLayout,
+};
 use trading_infra::process_lock::ExclusiveSentinelLock;
 use trading_infra::settlement_csv::CsvDeliveryIndex;
 use trading_infra::storage::managed_csv::{AppendDurability, append_preformatted_rows};
@@ -877,9 +880,10 @@ fn validate_identity(identity: &M2FutureIdentity) -> anyhow::Result<()> {
 }
 
 fn identity_hash(identity: &M2FutureIdentity) -> anyhow::Result<String> {
-    let mut unsigned = identity.clone();
-    unsigned.identity_sha256.clear();
-    serialized_sha256_prefixed(&unsigned)
+    Ok(sha256_prefixed(&canonical_serialized_bytes(
+        identity,
+        |value| value.identity_sha256.clear(),
+    )?))
 }
 
 fn session(timestamp_ms: i64) -> anyhow::Result<&'static str> {
