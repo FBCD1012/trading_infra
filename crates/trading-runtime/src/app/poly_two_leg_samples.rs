@@ -27,7 +27,9 @@ use crate::{
     features::poly_two_leg_time::{SamplePhase, TwoLegTimeProtocol},
     slo::FeedObservation,
 };
-use trading_infra::storage::managed_csv::CsvHeaderPolicy;
+use trading_infra::storage::{
+    csv::optional_finite_f64_8 as format_optional, managed_csv::CsvHeaderPolicy,
+};
 
 mod fields;
 pub(super) use fields::markout_fields;
@@ -559,13 +561,6 @@ fn timestamp(timestamp_ms: i64) -> String {
         .single()
         .map(|value| value.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
         .unwrap_or_else(|| timestamp_ms.to_string())
-}
-
-fn format_optional(value: Option<f64>) -> String {
-    value
-        .filter(|value| value.is_finite())
-        .map(|value| format!("{value:.8}"))
-        .unwrap_or_default()
 }
 
 pub(super) fn log_return_bps(from: f64, to: f64) -> f64 {

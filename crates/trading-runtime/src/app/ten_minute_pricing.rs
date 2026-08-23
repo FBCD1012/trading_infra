@@ -13,7 +13,10 @@ use crate::{
     },
     config::Config,
 };
-use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
+use trading_infra::storage::{
+    csv::optional_finite_f64_8 as format_optional,
+    managed_csv::{CsvHeaderPolicy, append_csv_row},
+};
 
 const SAMPLE_HEADER: &str = "schema_version,feature_version,protocol_hash,sample_id,event_cluster_id,sample_time,window_start_time,target_settlement_time,horizon_secs,remaining_secs,strike_price,current_price,distance_to_strike_bps,remaining_volatility_bps,z_to_strike,model_version,raw_structural_up_probability,raw_structural_down_probability,fair_up_probability,fair_down_probability,up_probability,down_probability,up_expectancy_r,down_expectancy_r,pricing_ready,calibrated,shadow_actionable,blockers,base_features_json,order_book_features_json,cross_market_features_json";
 pub(super) const MARKOUT_HEADER: &str = "schema_version,feature_version,protocol_hash,settlement_id,sample_id,event_cluster_id,sample_time,target_markout_time,actual_markout_time,settlement_price_source,lag_ms,timely,horizon_secs,entry_price,strike_price,settlement_price,up_win,outcome,up_result_r,raw_return_bps,mfe_bps,mae_bps,model_version,raw_structural_up_probability,raw_structural_down_probability,fair_up_probability,fair_down_probability,up_probability,down_probability,up_expectancy_r,down_expectancy_r,pricing_ready,calibrated,shadow_actionable,context_json";
@@ -315,13 +318,6 @@ fn valid_price(price: Option<f64>) -> bool {
 pub(super) fn same_contract_price(left: f64, right: f64) -> bool {
     let tolerance = left.abs().max(right.abs()).max(1.0) * 1e-10;
     (left - right).abs() <= tolerance
-}
-
-fn format_optional(value: Option<f64>) -> String {
-    value
-        .filter(|value| value.is_finite())
-        .map(|value| format!("{value:.8}"))
-        .unwrap_or_default()
 }
 
 pub(super) fn log_return_bps(from: f64, to: f64) -> f64 {

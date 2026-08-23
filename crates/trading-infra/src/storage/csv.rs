@@ -33,6 +33,38 @@ pub fn parse_line(line: &str) -> Vec<String> {
     fields
 }
 
+pub fn optional_f64_6(value: Option<f64>) -> String {
+    value.map(|value| format!("{value:.6}")).unwrap_or_default()
+}
+
+pub fn optional_f64_8(value: Option<f64>) -> String {
+    value.map(|value| format!("{value:.8}")).unwrap_or_default()
+}
+
+pub fn optional_f64_12(value: Option<f64>) -> String {
+    value
+        .map(|value| format!("{value:.12}"))
+        .unwrap_or_default()
+}
+
+pub fn optional_finite_f64_6(value: Option<f64>) -> String {
+    value
+        .filter(|value| value.is_finite())
+        .map(|value| format!("{value:.6}"))
+        .unwrap_or_default()
+}
+
+pub fn optional_finite_f64_8(value: Option<f64>) -> String {
+    value
+        .filter(|value| value.is_finite())
+        .map(|value| format!("{value:.8}"))
+        .unwrap_or_default()
+}
+
+pub fn optional_i64(value: Option<i64>) -> String {
+    value.map(|value| value.to_string()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -55,5 +87,14 @@ mod tests {
     fn quote_field_always_quotes_for_fixed_wire_formats() {
         assert_eq!(super::quote_field("plain"), "\"plain\"");
         assert_eq!(super::quote_field("a\"b"), "\"a\"\"b\"");
+    }
+
+    #[test]
+    fn optional_scalars_preserve_precision_and_finite_policy() {
+        assert_eq!(super::optional_f64_6(Some(1.23456789)), "1.234568");
+        assert_eq!(super::optional_f64_12(Some(1.25)), "1.250000000000");
+        assert_eq!(super::optional_finite_f64_8(Some(f64::NAN)), "");
+        assert_eq!(super::optional_finite_f64_6(Some(f64::INFINITY)), "");
+        assert_eq!(super::optional_i64(Some(42)), "42");
     }
 }

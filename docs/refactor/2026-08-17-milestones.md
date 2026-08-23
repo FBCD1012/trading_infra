@@ -9,13 +9,13 @@
 
 | 指标 | 恢复基线 | 当前 | 最终门槛 | 状态 |
 | --- | ---: | ---: | ---: | --- |
-| 非测试生产 Rust 行数 | 120,894 | 114,899 | ≤90,350 | 未达成 |
+| 非测试生产 Rust 行数 | 120,894 | 114,896 | ≤90,350 | 未达成 |
 | 超过 800 行的生产文件 | 43 | 0 | 0 | 已达成 |
 | Runtime 不依赖 Research | 否 | 是 | 必须保持 | 已通过架构测试 |
 | Core 不依赖上层 crate | 否 | 是 | 必须保持 | 已通过架构测试 |
 | 模型/CSV/JSON/SQLite 协议 | 基线 | 未变 | 必须兼容 | 已通过回归 |
 
-当前相对基线减少 5,995 行（约 5.0%），距离 90,350 行还差约 24,549 行。因此项目仍处于
+当前相对基线减少 5,998 行（约 5.0%），距离 90,350 行还差约 24,546 行。因此项目仍处于
 “架构边界已建立、生产面继续瘦身”的中段，不能标记为重构完成。
 
 ## 里程碑状态
@@ -153,6 +153,12 @@ Monte Carlo 生命周期、联合路径冻结、跨市场报价构建、结算�
 验收结果：超过 800 行的生产文件由 2 个降至 0 个；模块边界增加 27 行生产代码。M0 训练、
 数据集、推理、Lead5m 训练和 Future OOS 回归用于锁定概率数值与因果边界。
 
+#### M6-I — 重复基础设施净减码（进行中）
+
+- 第一批将七个 Runtime CSV 采集器的可选浮点与整数 wire formatter 收敛到 Infra。
+- 每个历史 schema 的小数精度和非有限值策略保持不变，并由共享单元测试及采集器回归锁定。
+- 当前仅净减少 3 行生产代码，不单独视为正式减码里程碑；下一批继续处理更大的 OOS 生命周期重复。
+
 ### M7 — 发布验证与恢复运行（未开始）
 
 - 两个 release 二进制构建、依赖/体积报告、只读配置验证。
@@ -163,8 +169,8 @@ Monte Carlo 生命周期、联合路径冻结、跨市场报价构建、结算�
 
 ## 当前回滚点
 
-- 最近已验证提交：`35439fb refactor: unify shared oos json persistence`
-- 上一批回滚点：`39f371d refactor: retire legacy crowd entry settlement path`
+- 最近已验证提交：`874a93c refactor: split m0 probability model modules`
+- 上一批回滚点：`7b70e72 refactor: split cross market probability model`
 - 工作树：`/Users/dongqing/trading_system/.worktrees/project-structure-refactor`
 - 分支：`codex/project-structure-refactor`
 

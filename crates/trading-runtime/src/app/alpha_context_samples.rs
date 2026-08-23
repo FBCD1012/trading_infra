@@ -28,6 +28,7 @@ use crate::{
     types::{MarketDecision, MarketDirection},
 };
 use trading_core::three_state::{ThreeStateInput, classify_three_state};
+use trading_infra::storage::csv::{optional_f64_6 as optional_f64, optional_i64};
 #[cfg(test)]
 use trading_infra::storage::managed_csv::append_csv_row;
 use trading_infra::storage::managed_csv::{CsvHeaderPolicy, prepare_csv_header};
@@ -550,14 +551,6 @@ fn format_time_ms(ts_ms: i64) -> String {
     DateTime::from_timestamp_millis(ts_ms)
         .unwrap_or_else(Utc::now)
         .to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
-fn optional_f64(value: Option<f64>) -> String {
-    value.map(|value| format!("{value:.6}")).unwrap_or_default()
-}
-
-fn optional_i64(value: Option<i64>) -> String {
-    value.map(|value| value.to_string()).unwrap_or_default()
 }
 
 #[cfg(test)]

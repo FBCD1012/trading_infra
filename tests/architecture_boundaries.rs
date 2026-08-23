@@ -3820,3 +3820,25 @@ fn m6h_m0_probability_modules_stay_below_the_module_limit() {
         );
     }
 }
+
+#[test]
+fn runtime_csv_collectors_share_scalar_wire_formatters() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for relative in [
+        "crates/trading-runtime/src/app/poly_two_leg_samples.rs",
+        "crates/trading-runtime/src/app/ten_minute_pricing.rs",
+        "crates/trading-runtime/src/app/ten_minute_m0_probability.rs",
+        "crates/trading-runtime/src/app/alpha_context_samples.rs",
+        "crates/trading-runtime/src/app/alpha_event_tape/csv.rs",
+        "crates/trading-runtime/src/app/microstructure_samples.rs",
+        "crates/trading-runtime/src/app/cross_market_probability/support.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("runtime CSV collector");
+        assert!(
+            !source.contains("fn optional_f64(")
+                && !source.contains("fn optional_i64(")
+                && !source.contains("fn format_optional("),
+            "{relative} reintroduced a local CSV scalar formatter"
+        );
+    }
+}

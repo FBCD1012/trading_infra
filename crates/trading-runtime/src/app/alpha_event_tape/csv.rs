@@ -7,7 +7,10 @@ use crate::{
     liquidity::service::contracts::LiquidityApiSnapshotV1,
     types::MarketDirection,
 };
-use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
+use trading_infra::storage::{
+    csv::{optional_f64_6 as optional_f64, optional_i64},
+    managed_csv::{CsvHeaderPolicy, append_csv_row},
+};
 
 use super::{directional_bps, event::AlphaLiquidityEvent, point::LiquidityTapePoint};
 
@@ -335,14 +338,6 @@ pub(super) fn append_shadow_queue_csv(path: &Path, row: &ShadowQueueCsvRow) -> a
         row.fill_model.clone(),
     ];
     append_csv_row(path, HEADER, &fields, CsvHeaderPolicy::WriteIfMissing)
-}
-
-fn optional_f64(value: Option<f64>) -> String {
-    value.map(|value| format!("{value:.6}")).unwrap_or_default()
-}
-
-fn optional_i64(value: Option<i64>) -> String {
-    value.map(|value| value.to_string()).unwrap_or_default()
 }
 
 pub(super) fn format_local_time_ms(ts_ms: i64) -> String {

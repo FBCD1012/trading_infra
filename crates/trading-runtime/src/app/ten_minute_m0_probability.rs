@@ -14,7 +14,10 @@ pub use trading_core::ten_minute_m0_validation::{
     M0_RUNTIME_SCHEMA_VERSION, M0MetricSummary, M0ProbabilityReadiness, M0RuntimeChannelV1,
     M0RuntimeSnapshotV1, M0RuntimeValidationV1,
 };
-use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
+use trading_infra::storage::{
+    csv::optional_f64_12 as optional_f64,
+    managed_csv::{CsvHeaderPolicy, append_csv_row},
+};
 use trading_infra::ten_minute_m0_artifact::{load_m0_model, load_m0_validation_state};
 
 const M0_PREDICTION_SCHEMA_VERSION: &str = "ten-minute-m0-prediction.v1";
@@ -249,10 +252,4 @@ fn append_prediction(path: &std::path::Path, snapshot: &M0RuntimeSnapshotV1) -> 
         ],
         CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
     )
-}
-
-fn optional_f64(value: Option<f64>) -> String {
-    value
-        .map(|value| format!("{value:.12}"))
-        .unwrap_or_default()
 }

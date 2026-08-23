@@ -14,7 +14,10 @@ use crate::{
     },
 };
 use trading_core::three_state::{ThreeStateInput, classify_three_state};
-use trading_infra::storage::managed_csv::{CsvHeaderPolicy, append_csv_row};
+use trading_infra::storage::{
+    csv::{optional_finite_f64_6 as optional_f64, optional_i64},
+    managed_csv::{CsvHeaderPolicy, append_csv_row},
+};
 
 #[path = "microstructure_samples/csv.rs"]
 mod csv;
@@ -546,17 +549,6 @@ fn format_time_ms(ts_ms: i64) -> String {
         .unwrap_or_else(Utc::now)
         .format("%Y%m%dT%H%M%S%.3fZ")
         .to_string()
-}
-
-fn optional_f64(value: Option<f64>) -> String {
-    value
-        .filter(|value| value.is_finite())
-        .map(|value| format!("{value:.6}"))
-        .unwrap_or_default()
-}
-
-fn optional_i64(value: Option<i64>) -> String {
-    value.map(|value| value.to_string()).unwrap_or_default()
 }
 
 #[cfg(test)]

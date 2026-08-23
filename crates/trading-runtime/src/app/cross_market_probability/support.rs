@@ -1,4 +1,5 @@
 use super::*;
+use trading_infra::storage::csv::optional_f64_8 as optional_f64;
 
 pub(super) fn is_independent_signal(
     last_signal_ts_ms: Option<i64>,
@@ -285,10 +286,6 @@ pub(super) fn format_time_ms(value: i64) -> String {
     DateTime::<Utc>::from_timestamp_millis(value)
         .unwrap_or_else(Utc::now)
         .to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
-pub(super) fn optional_f64(value: Option<f64>) -> String {
-    value.map(|value| format!("{value:.8}")).unwrap_or_default()
 }
 
 pub(super) fn latest_quote_as_of<'a>(
