@@ -2480,7 +2480,7 @@ fn core_owns_recent_series_sort_dedup_and_trimming() {
 
     for relative in [
         "crates/trading-infra/src/binance_rest.rs",
-        "crates/trading-runtime/src/backtest.rs",
+        "crates/trading-infra/src/backtest_cache.rs",
         "crates/trading-runtime/src/app/warmup.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("recent series consumer");
@@ -2495,6 +2495,24 @@ fn core_owns_recent_series_sort_dedup_and_trimming() {
     let infra = fs::read_to_string(root.join("crates/trading-infra/src/binance_rest.rs"))
         .expect("Binance REST consumer");
     assert!(!infra.contains("fn trim_sort_dedup_recent("));
+}
+
+#[test]
+fn infra_owns_backtest_series_cache() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let owner = fs::read_to_string(root.join("crates/trading-infra/src/backtest_cache.rs"))
+        .expect("Backtest cache owner");
+    let runtime = fs::read_to_string(root.join("crates/trading-runtime/src/backtest.rs"))
+        .expect("Backtest producer");
+    for symbol in [
+        "BacktestCacheOptions",
+        "BacktestCacheKey",
+        "BacktestSeriesCache",
+    ] {
+        assert!(owner.contains(&format!("struct {symbol}")), "{symbol}");
+        assert!(!runtime.contains(&format!("struct {symbol}")), "{symbol}");
+    }
+    assert!(runtime.contains("pub use trading_infra::backtest_cache"));
 }
 
 #[test]

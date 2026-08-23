@@ -713,6 +713,15 @@ secondary progress signal.
     private normalization implementations, and adds an architecture gate preventing them from
     returning. Cache file formats, REST limits, warmup filtering, and runtime behavior are unchanged.
 
+108. Moved the Backtest candle/OI cache, cache-key sanitation, and cache options from Runtime into
+    `trading-infra`, while Runtime retains a compatibility re-export for existing callers. Infra now
+    owns the model-neutral JSON persistence and uses the shared recent-series normalization for both
+    data types. This removes 150 production lines from the realtime Backtest owner and advances the
+    remaining Backtest command toward Research ownership; the generic typed persistence boundary
+    adds 20 net production lines overall (114,915 to 114,935), so this is a runtime dependency-surface
+    reduction rather than a total-line reduction claim. Cache paths, JSON bytes, error context,
+    refresh behavior, and public Rust names remain unchanged.
+
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
 gates remain outstanding.

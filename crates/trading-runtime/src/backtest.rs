@@ -1,10 +1,6 @@
 //! Backtest producer using the same feature and Alpha engines as realtime execution.
 
-use std::{
-    fmt::Write,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::fmt::Write;
 
 use anyhow::Context;
 use chrono::{TimeZone, Timelike, Utc};
@@ -12,7 +8,9 @@ pub use trading_core::backtest_protocol::{
     BacktestEntryMode, BacktestGradeHorizonSummary, BacktestOutcome, BacktestReport,
     BacktestSignalResult,
 };
-use trading_core::recent_series::sort_dedup_keep_recent_by_key;
+pub use trading_infra::backtest_cache::{
+    BacktestCacheKey, BacktestCacheOptions, BacktestSeriesCache,
+};
 
 use crate::{
     buffer::rolling::RollingBuffer,
@@ -45,134 +43,6 @@ pub struct BacktestFetchPlan {
     pub futures_5m_limit: usize,
     pub spot_1m_limit: usize,
     pub oi_5m_limit: usize,
-}
-
-#[derive(Debug, Clone)]
-pub struct BacktestCacheOptions {
-    pub cache_dir: PathBuf,
-    pub refresh: bool,
-}
-
-impl Default for BacktestCacheOptions {
-    fn default() -> Self {
-        Self {
-            cache_dir: PathBuf::from(".cache/backtest"),
-            refresh: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BacktestCacheKey {
-    namespace: String,
-    symbol: String,
-    contract_type: Option<String>,
-    interval: String,
-}
-
-impl BacktestCacheKey {
-    pub fn new(
-        namespace: impl Into<String>,
-        symbol: impl Into<String>,
-        contract_type: Option<impl Into<String>>,
-        interval: impl Into<String>,
-    ) -> Self {
-        Self {
-            namespace: namespace.into(),
-            symbol: symbol.into(),
-            contract_type: contract_type.map(Into::into),
-            interval: interval.into(),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct BacktestSeriesCache {
-    root: PathBuf,
-}
-
-impl BacktestSeriesCache {
-    pub fn new(root: impl AsRef<Path>) -> Self {
-        Self {
-            root: root.as_ref().to_path_buf(),
-        }
-    }
-
-    pub fn load_recent_candles(
-        &self,
-        key: &BacktestCacheKey,
-        limit: usize,
-    ) -> anyhow::Result<Option<Vec<Candle>>> {
-        let path = self.path_for(key);
-        if !path.exists() {
-            return Ok(None);
-        }
-        let bytes = fs::read(&path).with_context(|| format!("failed to read {:?}", path))?;
-        let mut candles: Vec<Candle> = serde_json::from_slice(&bytes)
-            .with_context(|| format!("failed to parse candle cache {:?}", path))?;
-        sort_dedup_keep_recent_by_key(&mut candles, limit, |candle| candle.open_time);
-        Ok(Some(candles))
-    }
-
-    pub fn store_recent_candles(
-        &self,
-        key: &BacktestCacheKey,
-        candles: &[Candle],
-        limit: usize,
-    ) -> anyhow::Result<()> {
-        fs::create_dir_all(&self.root)
-            .with_context(|| format!("failed to create cache dir {:?}", self.root))?;
-        let mut candles = candles.to_vec();
-        sort_dedup_keep_recent_by_key(&mut candles, limit, |candle| candle.open_time);
-        let path = self.path_for(key);
-        let bytes = serde_json::to_vec(&candles)?;
-        fs::write(&path, bytes).with_context(|| format!("failed to write {:?}", path))?;
-        Ok(())
-    }
-
-    pub fn load_recent_oi_points(
-        &self,
-        key: &BacktestCacheKey,
-        limit: usize,
-    ) -> anyhow::Result<Option<Vec<OiPoint>>> {
-        let path = self.path_for(key);
-        if !path.exists() {
-            return Ok(None);
-        }
-        let bytes = fs::read(&path).with_context(|| format!("failed to read {:?}", path))?;
-        let mut points: Vec<OiPoint> = serde_json::from_slice(&bytes)
-            .with_context(|| format!("failed to parse oi cache {:?}", path))?;
-        sort_dedup_keep_recent_by_key(&mut points, limit, |point| point.ts);
-        Ok(Some(points))
-    }
-
-    pub fn store_recent_oi_points(
-        &self,
-        key: &BacktestCacheKey,
-        points: &[OiPoint],
-        limit: usize,
-    ) -> anyhow::Result<()> {
-        fs::create_dir_all(&self.root)
-            .with_context(|| format!("failed to create cache dir {:?}", self.root))?;
-        let mut points = points.to_vec();
-        sort_dedup_keep_recent_by_key(&mut points, limit, |point| point.ts);
-        let path = self.path_for(key);
-        let bytes = serde_json::to_vec(&points)?;
-        fs::write(&path, bytes).with_context(|| format!("failed to write {:?}", path))?;
-        Ok(())
-    }
-
-    fn path_for(&self, key: &BacktestCacheKey) -> PathBuf {
-        let contract = key.contract_type.as_deref().unwrap_or("none");
-        let filename = format!(
-            "{}_{}_{}_{}.json",
-            sanitize_cache_part(&key.namespace),
-            sanitize_cache_part(&key.symbol),
-            sanitize_cache_part(contract),
-            sanitize_cache_part(&key.interval)
-        );
-        self.root.join(filename)
-    }
 }
 
 pub fn run_backtest_on_candles(config: &Config, input: BacktestInput<'_>) -> BacktestReport {
@@ -616,19 +486,6 @@ pub fn should_fetch_backtest_oi_history(
     required_points: usize,
 ) -> bool {
     refresh_cache || cached_points.is_none_or(|points| points.len() < required_points)
-}
-
-fn sanitize_cache_part(value: &str) -> String {
-    value
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .collect()
 }
 
 pub fn format_backtest_report(report: &BacktestReport) -> String {
