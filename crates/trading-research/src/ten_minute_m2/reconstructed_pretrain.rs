@@ -15,8 +15,7 @@ use super::{
     M2ProbabilityMetrics, M2TrainingConfig, m2_probability_metrics, train_m2_candidate,
 };
 
-pub const RECONSTRUCTED_PRETRAIN_PROTOCOL_VERSION: &str =
-    "ten_minute_binance_vision_replay.v1";
+pub const RECONSTRUCTED_PRETRAIN_PROTOCOL_VERSION: &str = "ten_minute_binance_vision_replay.v1";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReconstructedPretrainingInput {
@@ -231,9 +230,9 @@ fn build_metric_slices(
     let mut sessions = BTreeMap::<String, Vec<(i64, f64, bool)>>::new();
     let mut volatility = BTreeMap::<String, Vec<(i64, f64, bool)>>::new();
     for prediction in predictions {
-        let row = by_time
-            .get(&prediction.0)
-            .with_context(|| format!("missing reconstructed row for prediction {}", prediction.0))?;
+        let row = by_time.get(&prediction.0).with_context(|| {
+            format!("missing reconstructed row for prediction {}", prediction.0)
+        })?;
         let hour = chrono::DateTime::<Utc>::from_timestamp_millis(row.observation_time_ms)
             .context("reconstructed prediction timestamp is invalid")?
             .hour();
@@ -297,8 +296,7 @@ fn validate_event(event: &ReplayEvent) -> anyhow::Result<()> {
         "reconstructed strike price is invalid"
     );
     ensure!(
-        event.m0_remaining_volatility_bps.is_finite()
-            && event.m0_remaining_volatility_bps > 0.0,
+        event.m0_remaining_volatility_bps.is_finite() && event.m0_remaining_volatility_bps > 0.0,
         "reconstructed remaining volatility is invalid"
     );
     Ok(())
@@ -314,7 +312,10 @@ fn convert_phase(
         M2Phase::M3 => "m3",
     };
     let scheduled_ms = event.window_start_ms + phase.elapsed_ms();
-    ensure!(replay.phase == phase_name, "reconstructed phase name mismatch");
+    ensure!(
+        replay.phase == phase_name,
+        "reconstructed phase name mismatch"
+    );
     ensure!(
         replay.scheduled_observation_ms == scheduled_ms
             && replay.observation_time_ms <= scheduled_ms

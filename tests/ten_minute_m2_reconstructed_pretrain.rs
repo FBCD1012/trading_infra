@@ -19,7 +19,10 @@ fn reconstructed_loader_converts_one_paired_event_without_upgrading_quality() {
 
     let loaded = load_reconstructed_pretraining_rows(&path).expect("load replay");
 
-    assert_eq!(loaded.protocol_version, RECONSTRUCTED_PRETRAIN_PROTOCOL_VERSION);
+    assert_eq!(
+        loaded.protocol_version,
+        RECONSTRUCTED_PRETRAIN_PROTOCOL_VERSION
+    );
     assert_eq!(loaded.source_quality, "reconstructed");
     assert_eq!(loaded.independent_events, 1);
     assert_eq!(loaded.rows.len(), 2);
@@ -35,8 +38,14 @@ fn reconstructed_loader_converts_one_paired_event_without_upgrading_quality() {
 #[test]
 fn reconstructed_loader_fails_closed_on_contract_or_event_corruption() {
     let cases = [
-        ("wrong_schema", mutate(|root| root["schema_version"] = json!("wrong.v1"))),
-        ("wrong_quality", mutate(|root| root["source_quality"] = json!("exact"))),
+        (
+            "wrong_schema",
+            mutate(|root| root["schema_version"] = json!("wrong.v1")),
+        ),
+        (
+            "wrong_quality",
+            mutate(|root| root["source_quality"] = json!("exact")),
+        ),
         (
             "missing_m3",
             mutate(|root| {
