@@ -500,6 +500,16 @@ fn shared_oos_lifecycle_has_one_research_owner_and_infra_owns_raw_append() {
         .expect("infra managed CSV source");
     assert!(infra.contains("pub fn append_preformatted_rows("));
     assert!(!lifecycle.contains("OpenOptions"));
+    assert_eq!(
+        lifecycle.matches("fn persist_named_json<").count(),
+        1,
+        "OOS JSON persistence must have one policy-aware implementation"
+    );
+    assert!(lifecycle.contains("let result = if durable"));
+    assert!(
+        !lifecycle.contains("persist_named_json_buffered"),
+        "buffered OOS persistence must not duplicate the durable implementation"
+    );
 }
 
 #[test]

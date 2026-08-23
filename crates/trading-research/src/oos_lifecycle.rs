@@ -67,8 +67,8 @@ impl OosRuntimeLayout {
         first: (&A, &str),
         second: (&B, &str),
     ) -> anyhow::Result<()> {
-        self.persist_named_json(first.0, first.1)?;
-        self.persist_named_json(second.0, second.1)
+        self.persist_named_json(first.0, first.1, true)?;
+        self.persist_named_json(second.0, second.1, true)
     }
 
     pub fn persist_json_pair_buffered<A: Serialize + ?Sized, B: Serialize + ?Sized>(
@@ -76,35 +76,26 @@ impl OosRuntimeLayout {
         first: (&A, &str),
         second: (&B, &str),
     ) -> anyhow::Result<()> {
-        self.persist_named_json_buffered(first.0, first.1)?;
-        self.persist_named_json_buffered(second.0, second.1)
+        self.persist_named_json(first.0, first.1, false)?;
+        self.persist_named_json(second.0, second.1, false)
     }
 
     fn persist_named_json<T: Serialize + ?Sized>(
         &self,
         value: &T,
         artifact: &str,
+        durable: bool,
     ) -> anyhow::Result<()> {
         let relative = match artifact {
             "state" => &self.state_file,
             "report" => &self.report_file,
             _ => anyhow::bail!("unknown OOS JSON artifact {artifact}"),
         };
-        atomic_json::write_pretty_durable(&self.path(relative), value)
-            .with_context(|| format!("failed to persist {artifact}"))
-    }
-
-    fn persist_named_json_buffered<T: Serialize + ?Sized>(
-        &self,
-        value: &T,
-        artifact: &str,
-    ) -> anyhow::Result<()> {
-        let relative = match artifact {
-            "state" => &self.state_file,
-            "report" => &self.report_file,
-            _ => anyhow::bail!("unknown OOS JSON artifact {artifact}"),
+        let result = if durable {
+            atomic_json::write_pretty_durable(&self.path(relative), value)
+        } else {
+            atomic_json::write_pretty(&self.path(relative), value)
         };
-        atomic_json::write_pretty(&self.path(relative), value)
-            .with_context(|| format!("failed to persist {artifact}"))
+        result.with_context(|| format!("failed to persist {artifact}"))
     }
 }

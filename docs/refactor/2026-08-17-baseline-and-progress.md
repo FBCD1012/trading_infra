@@ -763,6 +763,13 @@ secondary progress signal.
      production lines (115,010 to 114,845); active Monte Carlo, Joint Path, Dual Shadow, CSV, JSON,
      and SQLite protocols are unchanged.
 
+113. Unified the durable and buffered JSON pair persistence paths in the shared OOS lifecycle. The
+     public `persist_json_pair` and `persist_json_pair_buffered` APIs remain unchanged, but both
+     now use one policy-aware implementation, removing the duplicated artifact lookup and error
+     wrapping. An architecture gate prevents the buffered helper from returning. JSON bytes,
+     newline behavior, write order, durability policy, and all OOS state/report schemas remain
+     unchanged. This removes 9 production lines (114,845 to 114,836).
+
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
 gates remain outstanding.
