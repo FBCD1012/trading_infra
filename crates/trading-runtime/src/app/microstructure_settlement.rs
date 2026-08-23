@@ -50,23 +50,23 @@ pub(super) fn task_draft(
         .as_object_mut()
         .context("microstructure sample payload must be an object")?
         .remove("next_horizon_index");
-    Ok(SettlementTaskDraft {
-        settlement_id: SettlementId::new(SettlementLane::Microstructure, &external_key)?,
-        trace_id: format!("microstructure:{external_key}"),
-        lane: SettlementLane::Microstructure,
-        adapter_version: ADAPTER_VERSION.into(),
-        payload_version: PAYLOAD_VERSION.into(),
-        payload_json: serde_json::json!({
+    SettlementTaskDraft::new(
+        SettlementLane::Microstructure,
+        &external_key,
+        format!("microstructure:{external_key}"),
+        ADAPTER_VERSION,
+        PAYLOAD_VERSION,
+        serde_json::json!({
             "sample": sample_json,
             "horizon_sec": horizon_sec,
         }),
-        target_ts_ms: sample
+        sample
             .sample_ts_ms()
             .saturating_add((horizon_sec as i64).saturating_mul(1_000)),
         max_lag_ms,
-        price_protocol: SETTLEMENT_PRICE_PROTOCOL.into(),
-        track_extrema: false,
-    })
+        SETTLEMENT_PRICE_PROTOCOL,
+        false,
+    )
 }
 
 fn resolve_payload(

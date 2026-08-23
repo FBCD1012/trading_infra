@@ -33,19 +33,18 @@ pub(super) fn task_draft(
     payload: &PendingAlphaContext,
     max_lag_ms: i64,
 ) -> anyhow::Result<SettlementTaskDraft> {
-    let settlement_id = SettlementId::new(SettlementLane::AlphaContext, &payload.sample_id)?;
-    Ok(SettlementTaskDraft {
-        trace_id: format!("alpha-context:{}", payload.sample_id),
-        settlement_id,
-        lane: SettlementLane::AlphaContext,
-        adapter_version: ADAPTER_VERSION.into(),
-        payload_version: PAYLOAD_VERSION.into(),
-        payload_json: serde_json::to_value(payload)?,
-        target_ts_ms: settlement_target_ts_ms(payload),
+    SettlementTaskDraft::new(
+        SettlementLane::AlphaContext,
+        &payload.sample_id,
+        format!("alpha-context:{}", payload.sample_id),
+        ADAPTER_VERSION,
+        PAYLOAD_VERSION,
+        serde_json::to_value(payload)?,
+        settlement_target_ts_ms(payload),
         max_lag_ms,
-        price_protocol: SETTLEMENT_PRICE_PROTOCOL.into(),
-        track_extrema: true,
-    })
+        SETTLEMENT_PRICE_PROTOCOL,
+        true,
+    )
 }
 
 pub(super) fn resolve_alpha_context_payload(

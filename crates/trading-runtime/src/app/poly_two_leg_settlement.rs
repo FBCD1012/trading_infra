@@ -35,18 +35,18 @@ pub(super) fn task_draft(
     max_lag_ms: i64,
 ) -> anyhow::Result<SettlementTaskDraft> {
     let external_id = settlement_id(payload);
-    Ok(SettlementTaskDraft {
-        settlement_id: SettlementId::new(SettlementLane::PolyTwoLeg, &external_id)?,
-        trace_id: format!("poly-two-leg:{external_id}"),
-        lane: SettlementLane::PolyTwoLeg,
-        adapter_version: ADAPTER_VERSION.into(),
-        payload_version: PAYLOAD_VERSION.into(),
-        payload_json: serde_json::to_value(payload)?,
-        target_ts_ms: payload.target_settlement_ms,
+    SettlementTaskDraft::new(
+        SettlementLane::PolyTwoLeg,
+        &external_id,
+        format!("poly-two-leg:{external_id}"),
+        ADAPTER_VERSION,
+        PAYLOAD_VERSION,
+        serde_json::to_value(payload)?,
+        payload.target_settlement_ms,
         max_lag_ms,
-        price_protocol: SETTLEMENT_PRICE_PROTOCOL.into(),
-        track_extrema: true,
-    })
+        SETTLEMENT_PRICE_PROTOCOL,
+        true,
+    )
 }
 
 pub(super) fn resolve_poly_two_leg_payload(

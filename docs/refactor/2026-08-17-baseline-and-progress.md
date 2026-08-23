@@ -735,6 +735,16 @@ secondary progress signal.
      Backtest reports remain unchanged. The new architecture gate and complete workspace regression
      pass prevent acquisition logic from returning to Runtime.
 
+110. Centralized generic `SettlementTaskDraft` construction in Core and migrated the seven
+     production settlement adapters (Alpha Context, Cross-market, Microstructure, Paper,
+     Poly Two-leg, Ten-minute Pricing, and Crowd Entry). The constructor owns the shared
+     `SettlementId` derivation and common lane/trace/protocol/payload/target metadata while each
+     adapter retains its model-specific payload, lag policy, extrema tracking, and dynamic fields.
+     The resulting task IDs, JSON payloads, validation behavior, and Kernel wire shape are covered
+     by a Core golden test and an architecture gate. This batch adds 20 net production lines
+     (115,006 to 115,026), so it is an ownership/duplication correction rather than a line-reduction
+     claim; no model, settlement, CSV, JSON, or SQLite schema changes are intended.
+
 Every code batch above passed `cargo test --workspace --all-targets` before its commit. This is an
 intermediate progress record, not a release approval; the two-hour dry-run and final size/dependency
 gates remain outstanding.

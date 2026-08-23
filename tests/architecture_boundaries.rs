@@ -2536,6 +2536,27 @@ fn infra_owns_backtest_market_data_acquisition() {
 }
 
 #[test]
+fn settlement_task_draft_construction_is_core_owned() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let core = fs::read_to_string(root.join("crates/trading-core/src/settlement.rs"))
+        .expect("settlement core owner");
+    assert!(core.contains("pub fn new("));
+    for relative in [
+        "crates/trading-runtime/src/app/alpha_context_settlement.rs",
+        "crates/trading-runtime/src/app/cross_market_probability_settlement.rs",
+        "crates/trading-runtime/src/app/microstructure_settlement.rs",
+        "crates/trading-runtime/src/app/paper_settlement.rs",
+        "crates/trading-runtime/src/app/poly_two_leg_settlement.rs",
+        "crates/trading-runtime/src/app/ten_minute_pricing_settlement.rs",
+        "crates/trading-runtime/src/crowd_entry/settlement/task_drafts.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("settlement adapter");
+        assert!(source.contains("SettlementTaskDraft::new("), "{relative}");
+        assert!(!source.contains("SettlementTaskDraft {"), "{relative}");
+    }
+}
+
+#[test]
 fn shared_probability_metrics_owns_optional_unweighted_auc() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = fs::read_to_string(root.join("crates/trading-core/src/probability_metrics.rs"))

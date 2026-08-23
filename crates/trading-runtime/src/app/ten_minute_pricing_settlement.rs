@@ -34,18 +34,18 @@ pub(super) fn task_draft(
     max_lag_ms: i64,
 ) -> anyhow::Result<SettlementTaskDraft> {
     let external_id = settlement_id(payload);
-    Ok(SettlementTaskDraft {
-        settlement_id: SettlementId::new(SettlementLane::TenMinutePricing, &external_id)?,
-        trace_id: format!("ten-minute-pricing:{external_id}"),
-        lane: SettlementLane::TenMinutePricing,
-        adapter_version: ADAPTER_VERSION.into(),
-        payload_version: PAYLOAD_VERSION.into(),
-        payload_json: serde_json::to_value(payload)?,
-        target_ts_ms: payload.target_settlement_ms,
+    SettlementTaskDraft::new(
+        SettlementLane::TenMinutePricing,
+        &external_id,
+        format!("ten-minute-pricing:{external_id}"),
+        ADAPTER_VERSION,
+        PAYLOAD_VERSION,
+        serde_json::to_value(payload)?,
+        payload.target_settlement_ms,
         max_lag_ms,
-        price_protocol: "first-post-boundary-agg-trade.v1".into(),
-        track_extrema: true,
-    })
+        "first-post-boundary-agg-trade.v1",
+        true,
+    )
 }
 
 pub(super) fn resolve_ten_minute_payload(

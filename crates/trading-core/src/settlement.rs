@@ -175,6 +175,32 @@ pub struct SettlementTaskDraft {
 }
 
 impl SettlementTaskDraft {
+    pub fn new(
+        lane: SettlementLane,
+        external_key: impl AsRef<str>,
+        trace_id: impl Into<String>,
+        adapter_version: impl Into<String>,
+        payload_version: impl Into<String>,
+        payload_json: serde_json::Value,
+        target_ts_ms: i64,
+        max_lag_ms: i64,
+        price_protocol: impl Into<String>,
+        track_extrema: bool,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            settlement_id: SettlementId::new(lane, external_key)?,
+            trace_id: trace_id.into(),
+            lane,
+            adapter_version: adapter_version.into(),
+            payload_version: payload_version.into(),
+            payload_json,
+            target_ts_ms,
+            max_lag_ms,
+            price_protocol: price_protocol.into(),
+            track_extrema,
+        })
+    }
+
     pub fn validate(&self) -> anyhow::Result<()> {
         ensure!(
             self.settlement_id

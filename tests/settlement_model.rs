@@ -29,6 +29,28 @@ fn task_ids_are_namespaced_and_stable() {
 }
 
 #[test]
+fn task_draft_constructor_preserves_the_kernel_wire_shape() {
+    let task = SettlementTaskDraft::new(
+        SettlementLane::AlphaPaper,
+        "signal-7",
+        "alpha-paper:signal-7",
+        "alpha-paper.v1",
+        "alpha-paper-payload.v1",
+        serde_json::json!({"signal_id": "signal-7"}),
+        600_000,
+        5_000,
+        "first-post-boundary-agg-trade.v1",
+        true,
+    )
+    .expect("valid task draft");
+
+    assert_eq!(task.settlement_id.as_str(), "alpha_paper:signal-7");
+    assert_eq!(task.trace_id, "alpha-paper:signal-7");
+    assert_eq!(task.payload_json["signal_id"], "signal-7");
+    assert!(task.validate().is_ok());
+}
+
+#[test]
 fn acknowledged_tasks_cannot_transition_back_to_due() {
     assert!(
         !SettlementState::Acknowledged.can_transition_to(SettlementState::Due),

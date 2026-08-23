@@ -26,18 +26,18 @@ pub fn joint_path_task_draft(
     let payload = CrowdEntryJointPathSettlementPayloadV1 {
         signal: signal.clone(),
     };
-    Ok(SettlementTaskDraft {
-        settlement_id: SettlementId::new(SettlementLane::CrowdEntryForecast, &signal.signal_id)?,
-        trace_id: format!("crowd-entry-joint-path:{}", signal.signal_id),
-        lane: SettlementLane::CrowdEntryForecast,
-        adapter_version: JOINT_PATH_ADAPTER_VERSION.to_owned(),
-        payload_version: JOINT_PATH_PAYLOAD_VERSION.to_owned(),
-        payload_json: serde_json::to_value(payload)?,
-        target_ts_ms: signal.target_ts_ms,
+    SettlementTaskDraft::new(
+        SettlementLane::CrowdEntryForecast,
+        &signal.signal_id,
+        format!("crowd-entry-joint-path:{}", signal.signal_id),
+        JOINT_PATH_ADAPTER_VERSION,
+        JOINT_PATH_PAYLOAD_VERSION,
+        serde_json::to_value(payload)?,
+        signal.target_ts_ms,
         max_lag_ms,
-        price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_owned(),
-        track_extrema: true,
-    })
+        SETTLEMENT_PRICE_PROTOCOL,
+        true,
+    )
 }
 
 pub fn dual_shadow_first_ready_task_draft(
@@ -71,18 +71,18 @@ fn dual_shadow_task_draft(
     validate_dual_shadow_payload(&payload)?;
     let settlement_key = payload.settlement_key().to_owned();
     let (_, freeze_kind, _signal_ts_ms, target_ts_ms, _, _, _) = payload.settlement_values();
-    Ok(SettlementTaskDraft {
-        settlement_id: SettlementId::new(SettlementLane::CrowdEntryForecast, &settlement_key)?,
-        trace_id: format!("crowd-entry-dual-shadow:{freeze_kind}:{settlement_key}"),
-        lane: SettlementLane::CrowdEntryForecast,
-        adapter_version: DUAL_SHADOW_ADAPTER_VERSION.to_owned(),
-        payload_version: DUAL_SHADOW_PAYLOAD_VERSION.to_owned(),
-        payload_json: serde_json::to_value(payload)?,
+    SettlementTaskDraft::new(
+        SettlementLane::CrowdEntryForecast,
+        &settlement_key,
+        format!("crowd-entry-dual-shadow:{freeze_kind}:{settlement_key}"),
+        DUAL_SHADOW_ADAPTER_VERSION,
+        DUAL_SHADOW_PAYLOAD_VERSION,
+        serde_json::to_value(payload)?,
         target_ts_ms,
         max_lag_ms,
-        price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_owned(),
-        track_extrema: false,
-    })
+        SETTLEMENT_PRICE_PROTOCOL,
+        false,
+    )
 }
 
 pub fn monte_carlo_task_draft_with_probability(
@@ -121,16 +121,16 @@ pub fn monte_carlo_task_draft_with_probability(
         final_probability: final_probability.cloned(),
     };
     let contract_id = registered.contract_id.as_str();
-    Ok(SettlementTaskDraft {
-        settlement_id: SettlementId::new(SettlementLane::CrowdEntryForecast, contract_id)?,
-        trace_id: format!("crowd-entry-monte-carlo:{contract_id}"),
-        lane: SettlementLane::CrowdEntryForecast,
-        adapter_version: MONTE_CARLO_ADAPTER_VERSION.to_owned(),
-        payload_version: MONTE_CARLO_PAYLOAD_VERSION.to_owned(),
-        payload_json: serde_json::to_value(payload)?,
-        target_ts_ms: registered.target_ts_ms,
+    SettlementTaskDraft::new(
+        SettlementLane::CrowdEntryForecast,
+        contract_id,
+        format!("crowd-entry-monte-carlo:{contract_id}"),
+        MONTE_CARLO_ADAPTER_VERSION,
+        MONTE_CARLO_PAYLOAD_VERSION,
+        serde_json::to_value(payload)?,
+        registered.target_ts_ms,
         max_lag_ms,
-        price_protocol: SETTLEMENT_PRICE_PROTOCOL.to_owned(),
-        track_extrema: true,
-    })
+        SETTLEMENT_PRICE_PROTOCOL,
+        true,
+    )
 }
