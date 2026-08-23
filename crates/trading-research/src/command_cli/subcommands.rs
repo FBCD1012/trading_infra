@@ -51,66 +51,6 @@ pub enum TenMinuteM4Command {
         #[command(subcommand)]
         command: TenMinuteM4OosCommand,
     },
-    Recover {
-        #[arg(long)]
-        markouts: PathBuf,
-        #[arg(long, required = true)]
-        microstructure: Vec<PathBuf>,
-        #[arg(long)]
-        future_oos_events: PathBuf,
-        #[arg(long)]
-        m2_models_dir: PathBuf,
-        #[arg(long)]
-        output_dir: PathBuf,
-    },
-    RecoveryStatus {
-        #[arg(long)]
-        output_dir: PathBuf,
-    },
-    TrainRecovered {
-        #[arg(long)]
-        recovery_dir: PathBuf,
-        #[arg(long, default_value_t = 120)]
-        holdout_events: usize,
-    },
-    TrainDualHead {
-        #[arg(long)]
-        recovery_dir: PathBuf,
-        #[arg(long, default_value_t = 120)]
-        holdout_events: usize,
-    },
-    DualHeadStatus {
-        #[arg(long)]
-        output_dir: PathBuf,
-    },
-    Train {
-        #[arg(long)]
-        markouts: PathBuf,
-        #[arg(long)]
-        microstructure: PathBuf,
-        #[arg(long)]
-        m2_models_dir: PathBuf,
-        #[arg(long)]
-        v3_candidate: PathBuf,
-        #[arg(long)]
-        output_dir: PathBuf,
-        #[arg(long, default_value_t = 120)]
-        holdout_events: usize,
-    },
-    Status {
-        #[arg(long)]
-        output_dir: PathBuf,
-    },
-    PhaseStructure {
-        #[arg(long)]
-        dataset: PathBuf,
-        #[arg(long)]
-        output_dir: PathBuf,
-    },
-    PhaseStructureStatus {
-        #[arg(long)]
-        output_dir: PathBuf,
-    },
 }
 
 #[derive(Debug, Subcommand)]

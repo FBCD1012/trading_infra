@@ -36,6 +36,37 @@ fn m2_and_m4_research_are_physically_owned_by_trading_research() {
 }
 
 #[test]
+fn m4_cli_only_exposes_retained_future_oos_workflow() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let commands =
+        fs::read_to_string(root.join("crates/trading-research/src/command_cli/subcommands.rs"))
+            .expect("research command definitions");
+    let start = commands.find("pub enum TenMinuteM4Command").unwrap();
+    let end = commands[start..]
+        .find("pub enum TenMinuteM4OosCommand")
+        .map(|offset| start + offset)
+        .unwrap();
+    let m4 = &commands[start..end];
+
+    assert!(m4.contains("Oos"));
+    for retired in [
+        "Recover",
+        "RecoveryStatus",
+        "TrainRecovered",
+        "TrainDualHead",
+        "DualHeadStatus",
+        "Train {",
+        "Status {",
+        "PhaseStructure",
+    ] {
+        assert!(
+            !m4.contains(retired),
+            "retired M4 command remains: {retired}"
+        );
+    }
+}
+
+#[test]
 fn crowd_entry_runtime_is_physically_owned_by_trading_runtime() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     assert!(
