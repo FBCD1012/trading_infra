@@ -3706,3 +3706,23 @@ fn m6b_runtime_and_research_orchestrators_stay_below_the_module_limit() {
         );
     }
 }
+
+#[test]
+fn m6c_research_state_and_report_modules_stay_below_the_module_limit() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for relative in [
+        "crates/trading-research/src/poly_two_leg_report.rs",
+        "crates/trading-research/src/poly_two_leg_report/loader.rs",
+        "crates/trading-research/src/poly_two_leg_report/metrics.rs",
+        "crates/trading-research/src/ten_minute_candidates/state.rs",
+        "crates/trading-research/src/ten_minute_candidates/state/storage.rs",
+        "crates/trading-research/src/ten_minute_candidates/state/update.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("M6-C production module");
+        let lines = production_line_count(&source);
+        assert!(
+            lines <= 800,
+            "{relative} has {lines} production lines; M6-C limit is 800"
+        );
+    }
+}
