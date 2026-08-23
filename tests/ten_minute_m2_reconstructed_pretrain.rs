@@ -108,6 +108,17 @@ fn reconstructed_pretraining_trains_three_deterministic_non_actionable_candidate
                 .any(|blocker| blocker == "historical_discovery_not_sealed_oos")
         );
         assert_eq!(candidate.report.discovery_events, 180);
+        for regime in ["low", "medium", "high"] {
+            assert!(
+                candidate
+                    .walk_forward_slices
+                    .volatility_regimes
+                    .contains_key(regime),
+                "missing {regime} slice for {:?}",
+                candidate.model.candidate
+            );
+        }
+        assert!(!candidate.walk_forward_slices.sessions.is_empty());
     }
 
     let defaults = ReconstructedPretrainingPolicy::default();

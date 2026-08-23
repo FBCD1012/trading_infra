@@ -1,13 +1,18 @@
-use std::{collections::BTreeSet, fs, path::{Path, PathBuf}};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, ensure};
+use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::oos_kernel::sha256_hex;
 
 use super::{
     FrozenM2ProbabilityModel, M2Candidate, M2CandidateTrainingReport, M2DatasetRow, M2Phase,
-    M2TrainingConfig, train_m2_candidate,
+    M2ProbabilityMetrics, M2TrainingConfig, m2_probability_metrics, train_m2_candidate,
 };
 
 pub const RECONSTRUCTED_PRETRAIN_PROTOCOL_VERSION: &str =
@@ -52,6 +57,13 @@ impl Default for ReconstructedPretrainingPolicy {
 pub struct ReconstructedCandidatePretraining {
     pub model: FrozenM2ProbabilityModel,
     pub report: M2CandidateTrainingReport,
+    pub walk_forward_slices: ReconstructedMetricSlices,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReconstructedMetricSlices {
+    pub sessions: BTreeMap<String, M2ProbabilityMetrics>,
+    pub volatility_regimes: BTreeMap<String, M2ProbabilityMetrics>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -180,9 +192,16 @@ pub fn pretrain_reconstructed_candidates(
         .into_iter()
         .map(|candidate| {
             let output = train_m2_candidate(&input.rows, candidate, &protocol_hash, &config)?;
+            let walk_forward_slices = build_metric_slices(
+                &input.rows,
+                candidate,
+                &output.walk_forward_predictions,
+                config.high_confidence_threshold,
+            )?;
             Ok(ReconstructedCandidatePretraining {
                 model: output.model,
                 report: output.report,
+                walk_forward_slices,
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
@@ -196,6 +215,68 @@ pub fn pretrain_reconstructed_candidates(
         policy: policy.clone(),
         candidates,
     })
+}
+
+fn build_metric_slices(
+    rows: &[M2DatasetRow],
+    candidate: M2Candidate,
+    predictions: &[(i64, f64, bool)],
+    high_confidence_threshold: f64,
+) -> anyhow::Result<ReconstructedMetricSlices> {
+    let by_time = rows
+        .iter()
+        .filter(|row| row.phase == candidate.phase())
+        .map(|row| (row.observation_time_ms, row))
+        .collect::<BTreeMap<_, _>>();
+    let mut sessions = BTreeMap::<String, Vec<(i64, f64, bool)>>::new();
+    let mut volatility = BTreeMap::<String, Vec<(i64, f64, bool)>>::new();
+    for prediction in predictions {
+        let row = by_time
+            .get(&prediction.0)
+            .with_context(|| format!("missing reconstructed row for prediction {}", prediction.0))?;
+        let hour = chrono::DateTime::<Utc>::from_timestamp_millis(row.observation_time_ms)
+            .context("reconstructed prediction timestamp is invalid")?
+            .hour();
+        let session = match hour {
+            0..=7 => "asia",
+            8..=15 => "eu",
+            _ => "us",
+        };
+        let regime = if row.m0_remaining_volatility_bps < 15.0 {
+            "low"
+        } else if row.m0_remaining_volatility_bps < 30.0 {
+            "medium"
+        } else {
+            "high"
+        };
+        sessions
+            .entry(session.to_string())
+            .or_default()
+            .push(*prediction);
+        volatility
+            .entry(regime.to_string())
+            .or_default()
+            .push(*prediction);
+    }
+    Ok(ReconstructedMetricSlices {
+        sessions: score_groups(sessions, high_confidence_threshold)?,
+        volatility_regimes: score_groups(volatility, high_confidence_threshold)?,
+    })
+}
+
+fn score_groups(
+    groups: BTreeMap<String, Vec<(i64, f64, bool)>>,
+    high_confidence_threshold: f64,
+) -> anyhow::Result<BTreeMap<String, M2ProbabilityMetrics>> {
+    groups
+        .into_iter()
+        .map(|(name, predictions)| {
+            Ok((
+                name,
+                m2_probability_metrics(&predictions, high_confidence_threshold)?,
+            ))
+        })
+        .collect()
 }
 
 fn validate_event(event: &ReplayEvent) -> anyhow::Result<()> {

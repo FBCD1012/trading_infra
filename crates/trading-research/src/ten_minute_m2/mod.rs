@@ -60,8 +60,9 @@ pub use model::{
 };
 pub use reconstructed_pretrain::{
     RECONSTRUCTED_PRETRAIN_PROTOCOL_VERSION, ReconstructedCandidatePretraining,
-    ReconstructedPretrainingInput, ReconstructedPretrainingOutput, ReconstructedPretrainingPolicy,
-    load_reconstructed_pretraining_rows, pretrain_reconstructed_candidates,
+    ReconstructedMetricSlices, ReconstructedPretrainingInput, ReconstructedPretrainingOutput,
+    ReconstructedPretrainingPolicy, load_reconstructed_pretraining_rows,
+    pretrain_reconstructed_candidates,
 };
 pub use training::{
     M2CandidateTrainingOutput, M2CandidateTrainingReport, M2Coverage, M2EventSplit, M2GateEvidence,

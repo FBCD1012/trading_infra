@@ -97,6 +97,7 @@ pub struct M2CandidateTrainingReport {
 pub struct M2CandidateTrainingOutput {
     pub model: FrozenM2ProbabilityModel,
     pub report: M2CandidateTrainingReport,
+    pub walk_forward_predictions: Vec<(i64, f64, bool)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -278,6 +279,7 @@ pub fn train_m2_candidate(
             state,
             blockers,
         },
+        walk_forward_predictions,
     })
 }
 
