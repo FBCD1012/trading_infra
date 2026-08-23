@@ -3726,3 +3726,22 @@ fn m6c_research_state_and_report_modules_stay_below_the_module_limit() {
         );
     }
 }
+
+#[test]
+fn m6d_runtime_probability_modules_stay_below_the_module_limit() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for relative in [
+        "crates/trading-runtime/src/crowd_entry/runtime_probability.rs",
+        "crates/trading-runtime/src/crowd_entry/runtime_probability/dual_shadow_runtime.rs",
+        "crates/trading-runtime/src/crowd_entry/runtime_probability/joint_path_runtime.rs",
+        "crates/trading-runtime/src/app/cross_market_probability.rs",
+        "crates/trading-runtime/src/app/cross_market_probability/support.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("M6-D production module");
+        let lines = production_line_count(&source);
+        assert!(
+            lines <= 800,
+            "{relative} has {lines} production lines; M6-D limit is 800"
+        );
+    }
+}
