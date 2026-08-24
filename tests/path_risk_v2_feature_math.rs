@@ -3,6 +3,24 @@ use trading_core::path_risk_v2_features::{
 };
 
 #[test]
+fn rust_feature_math_matches_shared_python_golden_vector() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/path_risk_v2_trade_golden_v1.json"))
+            .expect("parse golden fixture");
+    let trades: Vec<PathRiskV2TradeV1> =
+        serde_json::from_value(fixture["trades"].clone()).expect("parse golden trades");
+    let actual = build_path_risk_v2_observation_features(
+        &trades,
+        fixture["scheduled_observation_ms"].as_i64().unwrap(),
+        fixture["max_observation_age_ms"].as_i64().unwrap(),
+    )
+    .expect("build golden features");
+    let actual = serde_json::to_value(actual).expect("serialize golden features");
+
+    assert_json_close(&actual, &fixture["expected"], 1e-12, "expected");
+}
+
+#[test]
 fn aggregate_trade_features_match_hand_calculated_horizons_and_variation() {
     let trades = vec![
         trade(1, 20_000, 101.0, 1.0, true),
@@ -89,5 +107,41 @@ fn trade(
         price,
         quantity,
         aggressive_buy,
+    }
+}
+
+fn assert_json_close(
+    actual: &serde_json::Value,
+    expected: &serde_json::Value,
+    tolerance: f64,
+    path: &str,
+) {
+    match (actual, expected) {
+        (serde_json::Value::Object(left), serde_json::Value::Object(right)) => {
+            assert_eq!(left.len(), right.len(), "object width differs at {path}");
+            for (key, expected_value) in right {
+                assert_json_close(
+                    &left[key],
+                    expected_value,
+                    tolerance,
+                    &format!("{path}.{key}"),
+                );
+            }
+        }
+        (serde_json::Value::Array(left), serde_json::Value::Array(right)) => {
+            assert_eq!(left.len(), right.len(), "array width differs at {path}");
+            for (index, (actual, expected)) in left.iter().zip(right).enumerate() {
+                assert_json_close(actual, expected, tolerance, &format!("{path}[{index}]"));
+            }
+        }
+        (serde_json::Value::Number(left), serde_json::Value::Number(right)) => {
+            let left = left.as_f64().unwrap();
+            let right = right.as_f64().unwrap();
+            assert!(
+                (left - right).abs() <= tolerance,
+                "number differs at {path}: {left} vs {right}"
+            );
+        }
+        _ => assert_eq!(actual, expected, "value differs at {path}"),
     }
 }

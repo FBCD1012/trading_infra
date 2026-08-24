@@ -24,6 +24,46 @@ def load_module():
 
 
 class BinanceVisionArchiveContractTests(unittest.TestCase):
+    def test_path_v2_live_feature_math_matches_golden_vector(self):
+        replay = load_module()
+        fixture = json.loads(
+            (ROOT / "tests" / "fixtures" / "path_risk_v2_trade_golden_v1.json").read_text()
+        )
+        trades = [
+            replay.AggregateTrade(
+                aggregate_id=row["aggregate_trade_id"],
+                price=row["price"],
+                quantity=row["quantity"],
+                first_trade_id=row["aggregate_trade_id"],
+                last_trade_id=row["aggregate_trade_id"],
+                timestamp_ms=row["timestamp_ms"],
+                buyer_was_maker=not row["aggressive_buy"],
+            )
+            for row in fixture["trades"]
+        ]
+
+        actual = replay.build_path_v2_observation_features(
+            trades,
+            fixture["scheduled_observation_ms"],
+            fixture["max_observation_age_ms"],
+        )
+
+        self.assert_nested_float_equal(actual, fixture["expected"], tolerance=1e-12)
+
+    def assert_nested_float_equal(self, actual, expected, tolerance):
+        if isinstance(expected, dict):
+            self.assertEqual(set(actual), set(expected))
+            for key in expected:
+                self.assert_nested_float_equal(actual[key], expected[key], tolerance)
+        elif isinstance(expected, list):
+            self.assertEqual(len(actual), len(expected))
+            for left, right in zip(actual, expected):
+                self.assert_nested_float_equal(left, right, tolerance)
+        elif isinstance(expected, float):
+            self.assertAlmostEqual(actual, expected, delta=tolerance)
+        else:
+            self.assertEqual(actual, expected)
+
     def test_aggregate_trade_parser_accepts_header_and_normalizes_microseconds(self):
         replay = load_module()
         rows = [

@@ -1,0 +1,83 @@
+{
+  "schema_version": "path_risk_v2_trade_golden.v1",
+  "scheduled_observation_ms": 200000,
+  "max_observation_age_ms": 2000,
+  "trades": [
+    {"aggregate_trade_id": 1, "timestamp_ms": 20000, "price": 101.0, "quantity": 1.0, "aggressive_buy": true},
+    {"aggregate_trade_id": 2, "timestamp_ms": 140000, "price": 102.0, "quantity": 2.0, "aggressive_buy": false},
+    {"aggregate_trade_id": 3, "timestamp_ms": 195000, "price": 103.0, "quantity": 1.0, "aggressive_buy": true},
+    {"aggregate_trade_id": 4, "timestamp_ms": 199000, "price": 104.0, "quantity": 3.0, "aggressive_buy": false},
+    {"aggregate_trade_id": 5, "timestamp_ms": 200000, "price": 105.0, "quantity": 2.0, "aggressive_buy": true}
+  ],
+  "expected": {
+    "schema_version": "path_risk_v2_observation_features.v1",
+    "observation_time_ms": 200000,
+    "current_price": 105.0,
+    "price_change_bps": {
+      "10": 194.1747572815533,
+      "30": 194.1747572815533,
+      "60": 294.1176470588225,
+      "180": 396.0396039603964
+    },
+    "variation_by_horizon_secs": {
+      "10": {
+        "realized_variance": 0.00018492691521684754,
+        "positive_semivariance": 0.00018492691521684754,
+        "negative_semivariance": 0.0,
+        "bipower_variation": 0.0001452345453368865,
+        "jump_variation": 0.00003969236987996105,
+        "jump_ratio": 0.21463814411989351,
+        "realized_quarticity": 0.000000011400375238968479,
+        "trade_count": 3,
+        "aggressive_trade_imbalance": 0.0016,
+        "high_low_range_bps": 194.1747572815533
+      },
+      "30": {
+        "realized_variance": 0.00018492691521684754,
+        "positive_semivariance": 0.00018492691521684754,
+        "negative_semivariance": 0.0,
+        "bipower_variation": 0.0001452345453368865,
+        "jump_variation": 0.00003969236987996105,
+        "jump_ratio": 0.21463814411989351,
+        "realized_quarticity": 0.000000011400375238968479,
+        "trade_count": 3,
+        "aggressive_trade_imbalance": 0.0016,
+        "high_low_range_bps": 194.1747572815533
+      },
+      "60": {
+        "realized_variance": 0.00028010986478140855,
+        "positive_semivariance": 0.00028010986478140855,
+        "negative_semivariance": 0.0,
+        "bipower_variation": 0.00029330297998645565,
+        "jump_variation": 0.0,
+        "jump_ratio": 0.0,
+        "realized_quarticity": 0.00000002616035674626249,
+        "trade_count": 4,
+        "aggressive_trade_imbalance": -0.2448733413751508,
+        "high_low_range_bps": 294.1176470588225
+      },
+      "180": {
+        "realized_variance": 0.0003771776099823884,
+        "positive_semivariance": 0.0003771776099823884,
+        "negative_semivariance": 0.0,
+        "bipower_variation": 0.00044428906600471363,
+        "jump_variation": 0.0,
+        "jump_ratio": 0.0,
+        "realized_quarticity": 0.00000004744333853955311,
+        "trade_count": 5,
+        "aggressive_trade_imbalance": -0.10967741935483871,
+        "high_low_range_bps": 396.0396039603964
+      }
+    },
+    "volatility_of_volatility": 0.014112619139318782,
+    "trade_arrival_intensity_180s": 0.027777777777777776,
+    "aggressive_trade_imbalance_180s": -0.10967741935483871,
+    "high_low_range_180s_bps": 396.0396039603964,
+    "source_first_trade_id": 1,
+    "source_last_trade_id": 5,
+    "source_trade_count": 5,
+    "source_coverage_start_ms": 20000,
+    "source_coverage_end_ms": 200000,
+    "actionable": false
+  }
+}

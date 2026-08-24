@@ -602,6 +602,94 @@ def _finish_variation_accumulator(accumulator: dict) -> dict | None:
     }
 
 
+def build_path_v2_observation_features(
+    trades: list[AggregateTrade],
+    scheduled_observation_ms: int,
+    max_observation_age_ms: int,
+) -> dict:
+    if not trades:
+        raise ValueError("Path Risk V2 trade history is empty")
+    if scheduled_observation_ms < 0 or max_observation_age_ms < 0:
+        raise ValueError("Path Risk V2 observation timing is invalid")
+    previous_key = None
+    trade_ids = set()
+    for trade in trades:
+        if trade.timestamp_ms < 0 or trade.price <= 0.0 or trade.quantity <= 0.0:
+            raise ValueError("Path Risk V2 trades contain invalid values")
+        key = (trade.timestamp_ms, trade.aggregate_id)
+        if previous_key is not None and key <= previous_key:
+            raise ValueError("Path Risk V2 trades are not causally ordered")
+        if trade.aggregate_id in trade_ids:
+            raise ValueError("Path Risk V2 trades contain duplicate aggregate IDs")
+        previous_key = key
+        trade_ids.add(trade.aggregate_id)
+    causal = [trade for trade in trades if trade.timestamp_ms <= scheduled_observation_ms]
+    if not causal:
+        raise ValueError("Path Risk V2 causal observation trade is missing")
+    observation = causal[-1]
+    if scheduled_observation_ms - observation.timestamp_ms > max_observation_age_ms:
+        raise ValueError("Path Risk V2 observation trade is stale")
+    history_start_ms = observation.timestamp_ms - 180_000
+    if not any(trade.timestamp_ms <= history_start_ms for trade in trades):
+        raise ValueError("Path Risk V2 trade history does not cover 180 seconds")
+    selected = [
+        trade
+        for trade in trades
+        if history_start_ms <= trade.timestamp_ms <= observation.timestamp_ms
+    ]
+    if len(selected) < 2:
+        raise ValueError("Path Risk V2 180-second history has insufficient trades")
+
+    changes = {}
+    variations = {}
+    scaled_volatilities = []
+    for seconds in (10, 30, 60, 180):
+        start_ms = observation.timestamp_ms - seconds * 1_000
+        horizon_trades = [trade for trade in selected if trade.timestamp_ms >= start_ms]
+        if not horizon_trades:
+            raise ValueError("Path Risk V2 horizon base trade is missing")
+        changes[str(seconds)] = (
+            observation.price / horizon_trades[0].price - 1.0
+        ) * 10_000.0
+        accumulator = _new_variation_accumulator()
+        for trade in horizon_trades:
+            _observe_variation_trade(accumulator, trade)
+        variation = _finish_variation_accumulator(accumulator)
+        variations[str(seconds)] = variation
+        if variation is not None:
+            scaled_volatilities.append(
+                math.sqrt(variation["realized_variance"])
+                * math.sqrt(180.0 / float(seconds))
+            )
+    long_horizon = variations["180"]
+    if long_horizon is None:
+        raise ValueError("Path Risk V2 180-second variation is unavailable")
+    mean_volatility = sum(scaled_volatilities) / len(scaled_volatilities)
+    volatility_of_volatility = math.sqrt(
+        sum((value - mean_volatility) ** 2 for value in scaled_volatilities)
+        / len(scaled_volatilities)
+    )
+    return {
+        "schema_version": "path_risk_v2_observation_features.v1",
+        "observation_time_ms": observation.timestamp_ms,
+        "current_price": observation.price,
+        "price_change_bps": changes,
+        "variation_by_horizon_secs": variations,
+        "volatility_of_volatility": volatility_of_volatility,
+        "trade_arrival_intensity_180s": long_horizon["trade_count"] / 180.0,
+        "aggressive_trade_imbalance_180s": long_horizon[
+            "aggressive_trade_imbalance"
+        ],
+        "high_low_range_180s_bps": long_horizon["high_low_range_bps"],
+        "source_first_trade_id": selected[0].aggregate_id,
+        "source_last_trade_id": selected[-1].aggregate_id,
+        "source_trade_count": len(selected),
+        "source_coverage_start_ms": selected[0].timestamp_ms,
+        "source_coverage_end_ms": selected[-1].timestamp_ms,
+        "actionable": False,
+    }
+
+
 def build_path_artifact_payloads(
     path_events: list[dict], manifest_fields: dict
 ) -> dict[str, str]:
