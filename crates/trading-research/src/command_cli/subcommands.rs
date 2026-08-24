@@ -181,6 +181,24 @@ pub enum TenMinuteM3V3Command {
 
 #[derive(Debug, Subcommand)]
 pub enum TenMinutePathRiskCommand {
+    PretrainV2Volatility {
+        #[arg(long)]
+        dataset: PathBuf,
+        #[arg(long)]
+        manifest: PathBuf,
+        #[arg(long)]
+        v1_artifact: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long, default_value_t = 1_200)]
+        scale_iterations: usize,
+        #[arg(long, default_value_t = 60)]
+        quantile_iterations: usize,
+        #[arg(long, default_value_t = 6)]
+        embargo_windows: usize,
+        #[arg(long, default_value_t = 32)]
+        minimum_leaf_rows: usize,
+    },
     PretrainReconstructed {
         #[arg(long)]
         dataset: PathBuf,

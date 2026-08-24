@@ -2,6 +2,79 @@ use super::super::*;
 
 pub fn dispatch_path_risk(command: TenMinutePathRiskCommand) -> anyhow::Result<()> {
     match command {
+        TenMinutePathRiskCommand::PretrainV2Volatility {
+            dataset,
+            manifest,
+            v1_artifact,
+            output_dir,
+            scale_iterations,
+            quantile_iterations,
+            embargo_windows,
+            minimum_leaf_rows,
+        } => {
+            anyhow::ensure!(dataset.is_file(), "Path Risk V2 dataset is missing");
+            anyhow::ensure!(manifest.is_file(), "Path Risk V2 manifest is missing");
+            anyhow::ensure!(v1_artifact.is_file(), "Path Risk V1 artifact is missing");
+            anyhow::ensure!(
+                !output_dir.exists(),
+                "Path Risk V2 output already exists: {}",
+                output_dir.display()
+            );
+            let loaded =
+                ten_minute_path_risk_v2::load_path_risk_v2_historical_dataset(&dataset, &manifest)?;
+            let v1 = ten_minute_path_risk::load_path_risk_artifact(&v1_artifact)?;
+            let output = ten_minute_path_risk_v2::train_v2_volatility_head(
+                &loaded,
+                Some(&v1),
+                &ten_minute_path_risk_v2::V2VolatilityTrainingConfig {
+                    scale_iterations,
+                    quantile_iterations,
+                    embargo_windows,
+                    minimum_leaf_rows,
+                    ..ten_minute_path_risk_v2::V2VolatilityTrainingConfig::default()
+                },
+            )?;
+            let parent = output_dir.parent().unwrap_or_else(|| Path::new("."));
+            fs::create_dir_all(parent)?;
+            let name = output_dir
+                .file_name()
+                .and_then(|value| value.to_str())
+                .context("Path Risk V2 output name is invalid")?;
+            let staging = parent.join(format!(".{name}.staging-{}", std::process::id()));
+            anyhow::ensure!(!staging.exists(), "Path Risk V2 staging exists");
+            fs::create_dir(&staging)?;
+            let persist_result = (|| -> anyhow::Result<()> {
+                for (path, bytes) in [
+                    (
+                        staging.join("path_risk_v2_volatility_head_v1.json"),
+                        serde_json::to_vec_pretty(&output)?,
+                    ),
+                    (
+                        staging.join("training_report_v1.json"),
+                        serde_json::to_vec_pretty(&output.report)?,
+                    ),
+                    (
+                        staging.join("source_manifest_v2.json"),
+                        fs::read(&manifest)?,
+                    ),
+                ] {
+                    trading_infra::storage::atomic_file::write_bytes(
+                        &path,
+                        &bytes,
+                        trading_infra::storage::atomic_file::WritePolicy::RejectExisting,
+                        trading_infra::storage::atomic_file::Durability::Buffered,
+                    )?;
+                }
+                fs::rename(&staging, &output_dir)?;
+                Ok(())
+            })();
+            if persist_result.is_err() {
+                let _ = fs::remove_dir_all(&staging);
+            }
+            persist_result?;
+            print_path_risk_v2_volatility_training(&output);
+            println!("输出 {}", output_dir.display());
+        }
         TenMinutePathRiskCommand::PretrainReconstructed {
             dataset,
             output_dir,
@@ -359,6 +432,36 @@ pub fn dispatch_path_risk(command: TenMinutePathRiskCommand) -> anyhow::Result<(
         },
     }
     Ok(())
+}
+
+fn print_path_risk_v2_volatility_training(
+    output: &ten_minute_path_risk_v2::V2VolatilityHeadOutput,
+) {
+    println!("[PathRisk V2] 剩余波动与路径分位数 · 历史预训练 · RESEARCH ONLY · NO TRADE");
+    for report in &output.report.phase_reports {
+        let phase = match report.phase {
+            ten_minute_path_risk_v2::PathRiskV2Phase::M2 => "M2",
+            ten_minute_path_risk_v2::PathRiskV2Phase::M3 => "M3",
+        };
+        let v1 = report
+            .v1_holdout_pinball
+            .map_or_else(|| "N/A".to_string(), |value| format!("{value:.6}"));
+        println!(
+            "{phase} · 尺度={:?} · 分位模型={} · holdout={:.6} · 常数基线={:.6} · V1={v1}",
+            report.selected_scale,
+            output
+                .phase_models
+                .iter()
+                .find(|model| model.phase == report.phase)
+                .map_or("N/A", |model| model.selected_algorithm.as_str()),
+            report.selected_holdout_pinball,
+            report.phase_baseline_holdout_pinball,
+        );
+    }
+    println!(
+        "发布状态=阻断 · actionable=false · blockers={}",
+        output.report.blockers.join(",")
+    );
 }
 
 fn print_path_risk_l2_sweep(output: &ten_minute_path_risk::PathRiskL2SweepOutput) {

@@ -482,4 +482,55 @@ mod reconstructed_path_command_tests {
         assert_eq!(optimization_iterations, 600);
         assert_eq!(embargo_windows, 6);
     }
+
+    #[test]
+    fn v2_volatility_pretraining_command_parses_isolated_inputs_and_fit_policy() {
+        let cli = Cli::try_parse_from([
+            "trading_research",
+            "ten-minute-path-risk",
+            "pretrain-v2-volatility",
+            "--dataset",
+            "path-v2.json.gz",
+            "--manifest",
+            "manifest-v2.json",
+            "--v1-artifact",
+            "path-risk-v1.json",
+            "--output-dir",
+            "isolated-v2-output",
+            "--scale-iterations",
+            "1200",
+            "--quantile-iterations",
+            "60",
+            "--embargo-windows",
+            "6",
+            "--minimum-leaf-rows",
+            "32",
+        ])
+        .expect("parse V2 volatility pretraining command");
+
+        let Command::TenMinutePathRisk {
+            command:
+                TenMinutePathRiskCommand::PretrainV2Volatility {
+                    dataset,
+                    manifest,
+                    v1_artifact,
+                    output_dir,
+                    scale_iterations,
+                    quantile_iterations,
+                    embargo_windows,
+                    minimum_leaf_rows,
+                },
+        } = cli.command
+        else {
+            panic!("unexpected command")
+        };
+        assert_eq!(dataset, PathBuf::from("path-v2.json.gz"));
+        assert_eq!(manifest, PathBuf::from("manifest-v2.json"));
+        assert_eq!(v1_artifact, PathBuf::from("path-risk-v1.json"));
+        assert_eq!(output_dir, PathBuf::from("isolated-v2-output"));
+        assert_eq!(scale_iterations, 1_200);
+        assert_eq!(quantile_iterations, 60);
+        assert_eq!(embargo_windows, 6);
+        assert_eq!(minimum_leaf_rows, 32);
+    }
 }

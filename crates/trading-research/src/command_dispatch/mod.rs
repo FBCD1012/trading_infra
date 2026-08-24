@@ -29,7 +29,7 @@ use crate::{
         },
         walk_forward::PurgedWalkForwardConfigV1,
     },
-    ten_minute_m2, ten_minute_m4, ten_minute_path_risk,
+    ten_minute_m2, ten_minute_m4, ten_minute_path_risk, ten_minute_path_risk_v2,
 };
 
 mod crowd_entry_joint_path;
