@@ -92,7 +92,7 @@ Expected: missing calibration API.
 
 **Step 3: Implement conformal artifact and inference**
 
-Add serializable per-phase/per-side/per-quantile global and regime corrections, sample counts, shrink weights, and frozen regime boundaries. Provide one inference function returning raw and calibrated P50/P80/P95 after non-negative monotonic projection.
+Add serializable per-phase/per-side/per-quantile global and regime corrections, sample counts, shrink weights, and frozen regime boundaries. Apply a zero lower bound to high-vol P95 corrections so the outer tail cannot narrow. Provide one inference function returning raw and calibrated P50/P80/P95 after non-negative monotonic projection.
 
 **Step 4: Run focused tests and commit**
 
@@ -227,4 +227,3 @@ Expected: all pass; any unrelated pre-existing failure is recorded with exact ev
 **Step 3: Verify compatibility and safety**
 
 Confirm existing V1/V2 artifacts still load, no current model file changed, no historical data was deleted, output directories refuse overwrite, and the new candidate remains non-actionable.
-

@@ -49,6 +49,7 @@
 3. 小状态样本使用 `n / (n + 200)` 向同阶段、同方向、同分位数的全局修正收缩。
 4. 校准预测为 `max(raw_prediction + correction, 0)`。
 5. 最终投影到 `P50 <= P80 <= P95`，禁止分位数交叉。
+6. high-vol 的 P95 correction 额外应用安全地板 `max(correction, 0)`：极端波动状态的最外层尾部只能保持或扩大 raw 路径范围，不允许为了平均 Pinball 向内收窄。
 
 修正量、样本量、收缩权重和状态边界全部写入新 artifact，保证推理可复现。
 
@@ -87,4 +88,3 @@ P50 仅用于诊断和分布中心校准，不作为单独发布硬门禁。
 - `path_risk_v2_future_oos_state_v1.json`
 
 已有模型与数据 schema 保持不变。所有 CLI 文案继续标记 `RESEARCH ONLY · NO TRADE · actionable=false`。
-
