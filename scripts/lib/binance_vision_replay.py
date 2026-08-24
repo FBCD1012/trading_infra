@@ -639,7 +639,22 @@ def build_path_artifact_payloads(
 def build_path_v2_artifact_payloads(
     path_events: list[dict], manifest_fields: dict
 ) -> dict[str, str]:
-    ordered_events = sorted(path_events, key=lambda event: event["window_start_ms"])
+    ordered_events = []
+    for source_event in sorted(path_events, key=lambda event: event["window_start_ms"]):
+        event = {
+            key: copy.deepcopy(value)
+            for key, value in source_event.items()
+            if key != "phases"
+        }
+        event["phases"] = {
+            phase_name: {
+                key: copy.deepcopy(value)
+                for key, value in source_event["phases"][phase_name].items()
+                if key != "path_points"
+            }
+            for phase_name in ("m2", "m3")
+        }
+        ordered_events.append(event)
     if any(event.get("actionable") is not False for event in ordered_events):
         raise ValueError("reconstructed Path Risk V2 events must be non-actionable")
     for event in ordered_events:

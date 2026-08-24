@@ -23,6 +23,11 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--replay-dir", required=True, type=pathlib.Path)
     parser.add_argument("--output-dir", required=True, type=pathlib.Path)
+    parser.add_argument(
+        "--v2-only",
+        action="store_true",
+        help="write only the compact V2 training dataset, leaving V1 artifacts untouched",
+    )
     return parser.parse_args()
 
 
@@ -85,13 +90,15 @@ def main() -> int:
         "source_reconstructed_dataset_sha256": actual_dataset_sha,
         "archives": agg_archives,
     }
-    payloads = replay.build_path_artifact_payloads(path_events, manifest_fields)
-    payloads.update(replay.build_path_v2_artifact_payloads(path_events, manifest_fields))
+    payloads = replay.build_path_v2_artifact_payloads(path_events, manifest_fields)
+    if not args.v2_only:
+        payloads.update(replay.build_path_artifact_payloads(path_events, manifest_fields))
     replay.write_artifact_directory(args.output_dir, payloads)
-    compressed_v1 = replay.compress_path_dataset(args.output_dir)
     compressed_v2 = replay.compress_path_v2_dataset(args.output_dir)
     print(f"[完成] 路径事件={len(path_events)} · 阶段={len(path_events) * 2}")
-    print(f"[压缩 V1] {compressed_v1}")
+    if not args.v2_only:
+        compressed_v1 = replay.compress_path_dataset(args.output_dir)
+        print(f"[压缩 V1] {compressed_v1}")
     print(f"[压缩 V2] {compressed_v2}")
     print(f"[输出] {args.output_dir}")
     return 0

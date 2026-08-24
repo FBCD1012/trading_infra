@@ -408,6 +408,7 @@ class ReconstructedPathContractTests(unittest.TestCase):
         self.assertFalse(dataset["actionable"])
         self.assertEqual(dataset["source_quality"], "reconstructed")
         self.assertNotIn("obi", json.dumps(dataset).lower())
+        self.assertNotIn("path_points", json.dumps(dataset))
         self.assertNotIn("historical_features_v2", json.dumps(v1_dataset))
         self.assertEqual(
             manifest["artifact_sha256"]["path_v2_dataset_v1.json"],
@@ -425,7 +426,7 @@ class ReconstructedPathContractTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(help_result.returncode, 0, help_result.stdout)
-        for option in ("--replay-dir", "--output-dir"):
+        for option in ("--replay-dir", "--output-dir", "--v2-only"):
             self.assertIn(option, help_result.stdout)
 
         with tempfile.TemporaryDirectory() as temp:
