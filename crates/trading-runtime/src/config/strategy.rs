@@ -232,6 +232,14 @@ pub struct LiquidityConfig {
     pub wall_refill_ratio_threshold: f64,
     pub wall_near_touch_bps: f64,
     pub wall_quality_min_trade_qty_btc: f64,
+    #[serde(default)]
+    pub path_risk_v2_feature_tape_enabled: bool,
+    #[serde(default = "default_path_risk_v2_feature_tape_csv_path")]
+    pub path_risk_v2_feature_tape_csv_path: String,
+    #[serde(default = "default_path_risk_v2_feature_tape_state_path")]
+    pub path_risk_v2_feature_tape_state_path: String,
+    #[serde(default = "default_path_risk_v2_max_observation_age_ms")]
+    pub path_risk_v2_max_observation_age_ms: i64,
 }
 
 fn dedup_alpha_labels(labels: Vec<String>) -> Vec<String> {
@@ -250,6 +258,18 @@ pub(super) fn default_observation_latch_secs() -> i64 {
 
 pub(super) fn default_observation_poll_interval_ms() -> u64 {
     500
+}
+
+pub(super) fn default_path_risk_v2_feature_tape_csv_path() -> String {
+    "logs/path_risk_v2_feature_tape_v1.csv".to_string()
+}
+
+pub(super) fn default_path_risk_v2_feature_tape_state_path() -> String {
+    "logs/path_risk_v2_feature_tape_state_v1.json".to_string()
+}
+
+pub(super) fn default_path_risk_v2_max_observation_age_ms() -> i64 {
+    2_000
 }
 
 pub(super) fn default_wall_state_save_interval_secs() -> u64 {

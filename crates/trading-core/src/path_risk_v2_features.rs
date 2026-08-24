@@ -6,6 +6,67 @@ use serde::{Deserialize, Serialize};
 pub const PATH_RISK_V2_HORIZONS_SECS: [u32; 4] = [10, 30, 60, 180];
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PathRiskV2CloseV1 {
+    pub close_time_ms: i64,
+    pub close: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PathRiskV2PhaseV1 {
+    M2,
+    M3,
+}
+
+impl PathRiskV2PhaseV1 {
+    pub const fn elapsed_ms(self) -> i64 {
+        match self {
+            Self::M2 => 120_000,
+            Self::M3 => 180_000,
+        }
+    }
+}
+
+pub fn estimate_m0_remaining_volatility_bps(
+    closes: &[PathRiskV2CloseV1],
+    anchor_time_ms: i64,
+    target_settlement_ms: i64,
+) -> anyhow::Result<f64> {
+    ensure!(
+        anchor_time_ms >= 0 && target_settlement_ms >= anchor_time_ms,
+        "Path Risk V2 M0 timing is invalid"
+    );
+    ensure!(
+        closes
+            .windows(2)
+            .all(|pair| pair[0].close_time_ms < pair[1].close_time_ms),
+        "Path Risk V2 M0 closes are not causally ordered"
+    );
+    let selected = closes
+        .iter()
+        .filter(|point| {
+            point.close_time_ms >= anchor_time_ms - 600_000
+                && point.close_time_ms <= anchor_time_ms
+                && point.close.is_finite()
+                && point.close > 0.0
+        })
+        .collect::<Vec<_>>();
+    ensure!(
+        selected.len() >= 2,
+        "Path Risk V2 M0 close history is insufficient"
+    );
+    let variance_sum = selected
+        .windows(2)
+        .map(|pair| ((pair[1].close / pair[0].close).ln() * 10_000.0).powi(2))
+        .sum::<f64>();
+    let coverage_ms = (selected.last().expect("selected close").close_time_ms
+        - selected.first().expect("selected close").close_time_ms)
+        .max(60_000);
+    let remaining_ms = target_settlement_ms - anchor_time_ms;
+    Ok((variance_sum.sqrt() * (remaining_ms as f64 / coverage_ms as f64).sqrt()).max(0.01))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PathRiskV2TradeV1 {
     pub aggregate_trade_id: u64,
     pub timestamp_ms: i64,

@@ -670,6 +670,29 @@ fn liquidity_snapshots_are_coalesced_on_refresh_tick_by_default() {
 }
 
 #[test]
+fn path_risk_v2_feature_tape_is_explicitly_configurable_and_research_only() {
+    let default_config = Config::default();
+    assert!(!default_config.liquidity.path_risk_v2_feature_tape_enabled);
+    assert_eq!(
+        default_config.liquidity.path_risk_v2_feature_tape_csv_path,
+        "logs/path_risk_v2_feature_tape_v1.csv"
+    );
+    assert_eq!(
+        default_config
+            .liquidity
+            .path_risk_v2_feature_tape_state_path,
+        "logs/path_risk_v2_feature_tape_state_v1.json"
+    );
+    assert_eq!(
+        default_config.liquidity.path_risk_v2_max_observation_age_ms,
+        2_000
+    );
+
+    let sample_config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
+    assert!(sample_config.liquidity.path_risk_v2_feature_tape_enabled);
+}
+
+#[test]
 fn open_interest_refresh_uses_background_retry_defaults() {
     let default_config = Config::default();
     assert_eq!(default_config.oi.refresh_interval_secs, 60);

@@ -37,6 +37,7 @@ use crate::{
     liquidity_wall_state::WallStateStore,
     liquidity_watch::{LiquidityRuntime, LiquidityTaskSet, LiquidityWatchHandle},
     open_interest::{OiRefreshOutcome, spawn_open_interest_refresh},
+    path_risk_v2_feature_tape::PathRiskV2FeatureTapeRecorder,
 };
 
 const DEPTH_LIMIT: usize = 1000;
@@ -64,6 +65,8 @@ pub struct LiquidityWatchPolicy {
     pub oi_refresh_interval_secs: u64,
     pub oi_refresh_timeout: Duration,
     pub oi_refresh_retry_delays: Vec<Duration>,
+    pub path_risk_v2_feature_tape:
+        Option<crate::path_risk_v2_feature_tape::PathRiskV2FeatureTapeConfig>,
 }
 
 pub async fn watch(
@@ -173,6 +176,18 @@ pub async fn watch(
     let event_tx_driver = event_tx.clone();
     let storage_maintenance_driver = storage_maintenance.clone();
     let depth_tape_recorder = DepthTapeRecorder::start(policy.tape_recorder.clone());
+    let mut path_risk_v2_feature_tape =
+        policy.path_risk_v2_feature_tape.clone().and_then(|config| {
+            match PathRiskV2FeatureTapeRecorder::open(config) {
+                Ok(recorder) => Some(recorder),
+                Err(error) => {
+                    warn!(
+                        "Path Risk V2 feature tape unavailable; liquidity remains active: {error:#}"
+                    );
+                    None
+                }
+            }
+        });
     let driver_task = tokio::spawn(async move {
         let mut refresh_tick = time::interval(Duration::from_millis(refresh_ms));
         refresh_tick.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
@@ -488,6 +503,29 @@ pub async fn watch(
                     }
                 }
                 _ = refresh_tick.tick() => {
+                    if let Some(recorder) = path_risk_v2_feature_tape.as_mut() {
+                        let now_ms = Utc::now().timestamp_millis();
+                        if recorder.is_runtime_tick_due(now_ms) {
+                            let candles = state.futures_1m.values();
+                            let trades = state.trade_buffer.values();
+                            match recorder.record_runtime_tick(now_ms, &candles, &trades) {
+                                Ok(results) => {
+                                    for result in
+                                        results.into_iter().filter(|result| result.appended)
+                                    {
+                                        debug!(
+                                            phase = ?result.row.phase,
+                                            quality = %result.row.quality_status,
+                                            "Path Risk V2 research feature recorded"
+                                        );
+                                    }
+                                }
+                                Err(error) => warn!(
+                                    "Path Risk V2 feature recording failed; liquidity remains active: {error:#}"
+                                ),
+                            }
+                        }
+                    }
                     if state.orderbook.as_ref().is_some_and(|book| book.status() == OrderBookStatus::Stale) {
                         state.needs_orderbook_resync = true;
                     }

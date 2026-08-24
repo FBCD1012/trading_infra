@@ -52,6 +52,34 @@ async fn liquidity_watch_does_not_wait_for_remote_bootstrap() {
         .expect("degraded liquidity watch should shut down cleanly");
 }
 
+#[test]
+fn liquidity_watch_policy_carries_path_risk_v2_feature_tape_configuration() {
+    let mut config = Config::default();
+    config.liquidity.path_risk_v2_feature_tape_enabled = true;
+    config.liquidity.path_risk_v2_feature_tape_csv_path = "logs/test-path-v2.csv".into();
+    config.liquidity.path_risk_v2_feature_tape_state_path = "logs/test-path-v2.json".into();
+    config.liquidity.path_risk_v2_max_observation_age_ms = 1_500;
+
+    let policy = super::watch_policy_from_config(&config);
+    let tape = policy.path_risk_v2_feature_tape.expect("enabled tape");
+    assert_eq!(
+        tape.feature_path,
+        std::path::PathBuf::from("logs/test-path-v2.csv")
+    );
+    assert_eq!(
+        tape.state_path,
+        std::path::PathBuf::from("logs/test-path-v2.json")
+    );
+    assert_eq!(tape.max_observation_age_ms, 1_500);
+
+    config.liquidity.path_risk_v2_feature_tape_enabled = false;
+    assert!(
+        super::watch_policy_from_config(&config)
+            .path_risk_v2_feature_tape
+            .is_none()
+    );
+}
+
 #[tokio::test]
 async fn liquidity_task_set_notifies_drain_task_and_joins_every_owner() {
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);

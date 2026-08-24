@@ -26,6 +26,7 @@ pub mod market_stream;
 pub mod market_structure;
 pub mod open_interest;
 pub mod open_interest_policy;
+pub mod path_risk_v2_feature_tape;
 pub mod replay;
 pub mod risk_report;
 pub mod shutdown;

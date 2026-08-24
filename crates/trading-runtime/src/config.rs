@@ -46,7 +46,9 @@ use strategy::{
     default_depth_ws_idle_timeout_ms, default_liquidation_ws_idle_timeout_ms,
     default_observation_latch_secs, default_observation_poll_interval_ms,
     default_oi_refresh_interval_secs, default_oi_refresh_retry_delays_ms,
-    default_oi_refresh_timeout_ms, default_wall_state_save_interval_secs,
+    default_oi_refresh_timeout_ms, default_path_risk_v2_feature_tape_csv_path,
+    default_path_risk_v2_feature_tape_state_path, default_path_risk_v2_max_observation_age_ms,
+    default_wall_state_save_interval_secs,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,6 +230,24 @@ impl Config {
                 && self.liquidity.liquidation_ws_idle_timeout_ms > 0,
             "liquidity latency and idle timeouts must be positive"
         );
+        if self.liquidity.path_risk_v2_feature_tape_enabled {
+            ensure!(
+                self.liquidity.path_risk_v2_max_observation_age_ms > 0
+                    && !self
+                        .liquidity
+                        .path_risk_v2_feature_tape_csv_path
+                        .trim()
+                        .is_empty()
+                    && !self
+                        .liquidity
+                        .path_risk_v2_feature_tape_state_path
+                        .trim()
+                        .is_empty()
+                    && self.liquidity.path_risk_v2_feature_tape_csv_path
+                        != self.liquidity.path_risk_v2_feature_tape_state_path,
+                "liquidity Path Risk V2 feature tape configuration is invalid"
+            );
+        }
         if let Some(proxy_url) = self.liquidity.binance_proxy_url.as_deref() {
             ensure!(
                 proxy_url.starts_with("http://") && proxy_url.len() > "http://".len(),
@@ -387,6 +407,11 @@ impl Default for Config {
                 wall_refill_ratio_threshold: 0.6,
                 wall_near_touch_bps: 5.0,
                 wall_quality_min_trade_qty_btc: 5.0,
+                path_risk_v2_feature_tape_enabled: false,
+                path_risk_v2_feature_tape_csv_path: default_path_risk_v2_feature_tape_csv_path(),
+                path_risk_v2_feature_tape_state_path: default_path_risk_v2_feature_tape_state_path(
+                ),
+                path_risk_v2_max_observation_age_ms: default_path_risk_v2_max_observation_age_ms(),
             },
             health: HealthConfig {
                 spot_stale_after_secs: 90,

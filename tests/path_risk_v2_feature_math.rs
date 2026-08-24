@@ -1,5 +1,6 @@
 use trading_core::path_risk_v2_features::{
-    PathRiskV2TradeV1, build_path_risk_v2_observation_features,
+    PathRiskV2CloseV1, PathRiskV2TradeV1, build_path_risk_v2_observation_features,
+    estimate_m0_remaining_volatility_bps,
 };
 
 #[test]
@@ -94,6 +95,41 @@ fn shorter_horizon_variation_can_be_missing_without_fabricating_zero() {
     assert!(features.variation_by_horizon_secs[&180].is_some());
 }
 
+#[test]
+fn m0_remaining_volatility_matches_the_causal_historical_formula() {
+    let anchor_ms = 1_000_000;
+    let target_ms = anchor_ms + 600_000;
+    let closes = vec![
+        close(anchor_ms - 660_000, 90.0),
+        close(anchor_ms - 600_000, 100.0),
+        close(anchor_ms - 300_000, 101.0),
+        close(anchor_ms, 99.0),
+        close(anchor_ms + 60_000, 200.0),
+    ];
+
+    let actual = estimate_m0_remaining_volatility_bps(&closes, anchor_ms, target_ms)
+        .expect("causal M0 volatility");
+    let variance_sum = ((101.0_f64 / 100.0).ln() * 10_000.0).powi(2)
+        + ((99.0_f64 / 101.0).ln() * 10_000.0).powi(2);
+
+    assert!((actual - variance_sum.sqrt()).abs() < 1e-12);
+}
+
+#[test]
+fn m0_remaining_volatility_rejects_missing_history_and_floors_zero_variance() {
+    assert!(
+        estimate_m0_remaining_volatility_bps(&[close(1_000_000, 100.0)], 1_000_000, 1_600_000)
+            .is_err()
+    );
+    let flat = estimate_m0_remaining_volatility_bps(
+        &[close(400_000, 100.0), close(1_000_000, 100.0)],
+        1_000_000,
+        1_600_000,
+    )
+    .expect("flat causal history");
+    assert_eq!(flat, 0.01);
+}
+
 fn trade(
     aggregate_trade_id: u64,
     timestamp_ms: i64,
@@ -107,6 +143,13 @@ fn trade(
         price,
         quantity,
         aggressive_buy,
+    }
+}
+
+fn close(close_time_ms: i64, close: f64) -> PathRiskV2CloseV1 {
+    PathRiskV2CloseV1 {
+        close_time_ms,
+        close,
     }
 }
 

@@ -52,6 +52,13 @@ fn watch_policy_from_config(config: &Config) -> crate::liquidity_driver::Liquidi
         oi_refresh_interval_secs: config.oi.refresh_interval_secs,
         oi_refresh_timeout: oi_refresh_timeout(config),
         oi_refresh_retry_delays: oi_refresh_retry_delays(config),
+        path_risk_v2_feature_tape: config.liquidity.path_risk_v2_feature_tape_enabled.then(|| {
+            crate::path_risk_v2_feature_tape::PathRiskV2FeatureTapeConfig {
+                feature_path: PathBuf::from(&config.liquidity.path_risk_v2_feature_tape_csv_path),
+                state_path: PathBuf::from(&config.liquidity.path_risk_v2_feature_tape_state_path),
+                max_observation_age_ms: config.liquidity.path_risk_v2_max_observation_age_ms,
+            }
+        }),
     }
 }
 
