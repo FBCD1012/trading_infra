@@ -33,4 +33,5 @@ pub mod ten_minute_m0_validation;
 pub mod ten_minute_m2;
 pub mod ten_minute_m4;
 pub mod ten_minute_path_risk;
+pub mod ten_minute_path_risk_v2;
 pub mod ten_minute_pricing;
