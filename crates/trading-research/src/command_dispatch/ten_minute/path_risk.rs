@@ -54,6 +54,14 @@ pub fn dispatch_path_risk(command: TenMinutePathRiskCommand) -> anyhow::Result<(
                         serde_json::to_vec_pretty(&output.report)?,
                     ),
                     (
+                        staging.join("path_risk_v2_coverage_calibration_v1.json"),
+                        serde_json::to_vec_pretty(&output.coverage_calibration)?,
+                    ),
+                    (
+                        staging.join("coverage_report_v1.json"),
+                        serde_json::to_vec_pretty(&output.coverage_report)?,
+                    ),
+                    (
                         staging.join("source_manifest_v2.json"),
                         fs::read(&manifest)?,
                     ),
@@ -458,9 +466,43 @@ fn print_path_risk_v2_volatility_training(
             report.phase_baseline_holdout_pinball,
         );
     }
+    for comparison in output
+        .coverage_report
+        .comparisons
+        .iter()
+        .filter(|comparison| {
+            comparison.regime.is_none()
+                && (comparison.quantile == 0.8 || comparison.quantile == 0.95)
+        })
+    {
+        let phase = match comparison.phase {
+            ten_minute_path_risk_v2::PathRiskV2Phase::M2 => "M2",
+            ten_minute_path_risk_v2::PathRiskV2Phase::M3 => "M3",
+        };
+        let side = match comparison.side {
+            ten_minute_path_risk_v2::PathSideV1::Upper => "上冲",
+            ten_minute_path_risk_v2::PathSideV1::Lower => "下探",
+        };
+        if let (Some(raw), Some(calibrated)) = (&comparison.raw, &comparison.calibrated) {
+            println!(
+                "{phase} {side} P{:.0} · 覆盖率 {:.1}%→{:.1}% · 目标 {:.1}% · Pinball {:.6}→{:.6}",
+                comparison.quantile * 100.0,
+                raw.empirical_coverage * 100.0,
+                calibrated.empirical_coverage * 100.0,
+                comparison.quantile * 100.0,
+                raw.pinball_loss,
+                calibrated.pinball_loss,
+            );
+        }
+    }
     println!(
-        "发布状态=阻断 · actionable=false · blockers={}",
-        output.report.blockers.join(",")
+        "历史覆盖门禁={} · actionable=false · blockers={}",
+        if output.coverage_report.historically_eligible_for_future_oos {
+            "通过"
+        } else {
+            "未通过"
+        },
+        output.coverage_report.blockers.join(",")
     );
 }
 

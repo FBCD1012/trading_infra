@@ -8,6 +8,7 @@ use super::{
     QuantileBoostModel, RemainingVolatilityScaleModel, VolatilityScaleKind,
     chronological_v2_window_split, fit_linear_quantile, fit_quantile_boosted_stumps,
     fit_remaining_volatility_scale, pinball_loss_v2, predict_remaining_volatility_bps,
+    project_non_crossing_quantiles,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18,6 +19,9 @@ pub struct V2VolatilityTrainingConfig {
     pub scale_iterations: usize,
     pub quantile_iterations: usize,
     pub minimum_leaf_rows: usize,
+    pub coverage_bootstrap_iterations: usize,
+    pub coverage_bootstrap_seed: u64,
+    pub calibration_shrinkage_prior_rows: usize,
 }
 
 impl Default for V2VolatilityTrainingConfig {
@@ -29,6 +33,9 @@ impl Default for V2VolatilityTrainingConfig {
             scale_iterations: 1_200,
             quantile_iterations: 60,
             minimum_leaf_rows: 32,
+            coverage_bootstrap_iterations: 2_000,
+            coverage_bootstrap_seed: 0x7061_7468_7632,
+            calibration_shrinkage_prior_rows: 200,
         }
     }
 }
@@ -94,6 +101,8 @@ pub struct V2VolatilityHeadOutput {
     pub schema_version: String,
     pub phase_models: Vec<V2PhaseVolatilityModel>,
     pub report: V2VolatilityTrainingReport,
+    pub coverage_calibration: super::PathRiskV2CoverageCalibrationV1,
+    pub coverage_report: super::V2CoverageTrainingReportV1,
     pub actionable: bool,
 }
 
@@ -197,6 +206,14 @@ pub fn train_v2_volatility_head(
             actionable: false,
         });
     }
+    let (coverage_calibration, coverage_report) =
+        super::coverage_training::train_coverage_calibration_and_report(
+            dataset,
+            &phase_models,
+            &split,
+            v1,
+            config,
+        )?;
     Ok(V2VolatilityHeadOutput {
         schema_version: "ten_minute_path_risk_v2_volatility_head.v1".to_string(),
         phase_models,
@@ -207,8 +224,27 @@ pub fn train_v2_volatility_head(
             blockers,
             actionable: false,
         },
+        coverage_calibration,
+        coverage_report,
         actionable: false,
     })
+}
+
+pub(super) fn predict_phase_quantiles(
+    model: &V2PhaseVolatilityModel,
+    row: &PathRiskV2Row,
+) -> anyhow::Result<([f64; 3], [f64; 3])> {
+    ensure!(model.phase == row.phase, "V2 phase prediction mismatch");
+    let features = feature_vector(row)?;
+    let scale = predict_remaining_volatility_bps(&model.scale_model, row)?;
+    let predict_side = |models: &V2PathQuantileModels| -> anyhow::Result<[f64; 3]> {
+        Ok(project_non_crossing_quantiles([
+            models.p50.predict(&features)?.max(0.0) * scale,
+            models.p80.predict(&features)?.max(0.0) * scale,
+            models.p95.predict(&features)?.max(0.0) * scale,
+        ]))
+    };
+    Ok((predict_side(&model.upper)?, predict_side(&model.lower)?))
 }
 
 fn fit_phase_models(

@@ -81,19 +81,49 @@ fn v2_volatility_head_trains_two_non_actionable_phase_models_deterministically()
         scale_iterations: 800,
         quantile_iterations: 20,
         minimum_leaf_rows: 4,
+        coverage_bootstrap_iterations: 200,
+        coverage_bootstrap_seed: 0x5eed,
+        calibration_shrinkage_prior_rows: 20,
     };
     let first = train_v2_volatility_head(&dataset, None, &config).expect("train V2 head");
     let second = train_v2_volatility_head(&dataset, None, &config).expect("repeat V2 head");
     assert_eq!(first, second);
     assert_eq!(first.phase_models.len(), 2);
     assert_eq!(first.report.phase_reports.len(), 2);
+    assert_eq!(first.coverage_calibration.phase_side_calibrations.len(), 4);
+    assert_eq!(first.coverage_report.comparisons.len(), 48);
     assert!(!first.actionable);
+    assert!(!first.coverage_calibration.actionable);
+    assert!(!first.coverage_report.actionable);
     assert!(first.phase_models.iter().all(|model| !model.actionable));
     assert!(first.report.phase_reports.iter().all(|report| {
         report.holdout_windows > 0
             && report.selected_holdout_pinball.is_finite()
             && report.phase_baseline_holdout_pinball.is_finite()
     }));
+    assert!(
+        first
+            .coverage_report
+            .comparisons
+            .iter()
+            .filter(|comparison| comparison.regime.is_none())
+            .all(|comparison| {
+                comparison.raw.as_ref().unwrap().sample_count > 0
+                    && comparison.calibrated.as_ref().unwrap().sample_count > 0
+                    && comparison.phase_baseline.as_ref().unwrap().sample_count > 0
+            })
+    );
+
+    let mut mutated_holdout = dataset.clone();
+    for row in mutated_holdout.rows.iter_mut().rev().take(8) {
+        row.max_up_bps *= 100.0;
+        row.max_down_bps *= 100.0;
+    }
+    let mutated = train_v2_volatility_head(&mutated_holdout, None, &config)
+        .expect("train after holdout mutation");
+    assert_eq!(first.phase_models, mutated.phase_models);
+    assert_eq!(first.coverage_calibration, mutated.coverage_calibration);
+    assert_ne!(first.coverage_report, mutated.coverage_report);
 }
 
 fn path_dataset(windows: usize) -> PathRiskV2Dataset {
