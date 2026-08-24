@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use trading_research::ten_minute_path_risk_v2::{
-    PathRiskV2Dataset, PathRiskV2HistoricalVariation, PathRiskV2Phase, PathRiskV2Row,
-    QuantileBoostConfig, V2VolatilityTrainingConfig, fit_linear_quantile,
-    fit_quantile_boosted_stumps, pinball_loss_v2, project_non_crossing_quantiles,
-    train_v2_volatility_head,
+    PathRiskV2Dataset, PathRiskV2HistoricalVariation, PathRiskV2LiveInputV1, PathRiskV2Phase,
+    PathRiskV2Row, QuantileBoostConfig, V2VolatilityTrainingConfig, fit_linear_quantile,
+    fit_quantile_boosted_stumps, pinball_loss_v2, predict_path_risk_v2_live,
+    predict_path_risk_v2_row, project_non_crossing_quantiles, train_v2_volatility_head,
 };
 
 #[test]
@@ -124,6 +124,49 @@ fn v2_volatility_head_trains_two_non_actionable_phase_models_deterministically()
     assert_eq!(first.phase_models, mutated.phase_models);
     assert_eq!(first.coverage_calibration, mutated.coverage_calibration);
     assert_ne!(first.coverage_report, mutated.coverage_report);
+}
+
+#[test]
+fn live_feature_prediction_matches_the_same_historical_row_without_future_labels() {
+    let dataset = path_dataset(48);
+    let artifact = train_v2_volatility_head(
+        &dataset,
+        None,
+        &V2VolatilityTrainingConfig {
+            training_fraction: 0.60,
+            selection_fraction: 0.20,
+            embargo_windows: 2,
+            scale_iterations: 200,
+            quantile_iterations: 10,
+            minimum_leaf_rows: 4,
+            coverage_bootstrap_iterations: 20,
+            coverage_bootstrap_seed: 99,
+            calibration_shrinkage_prior_rows: 20,
+        },
+    )
+    .unwrap();
+    let row = &dataset.rows[0];
+    let live = PathRiskV2LiveInputV1 {
+        event_cluster_id: row.event_cluster_id.clone(),
+        phase: row.phase,
+        window_start_ms: row.window_start_ms,
+        observation_time_ms: row.observation_time_ms,
+        target_settlement_ms: row.target_settlement_ms,
+        current_price: row.current_price,
+        remaining_volatility_bps: row.remaining_volatility_bps,
+        price_change_bps: row.price_change_bps.clone(),
+        variation_by_horizon_secs: row.variation_by_horizon_secs.clone(),
+        volatility_of_volatility: row.volatility_of_volatility,
+        trade_arrival_intensity_180s: row.trade_arrival_intensity_180s,
+        aggressive_trade_imbalance_180s: row.aggressive_trade_imbalance_180s,
+        high_low_range_180s_bps: row.high_low_range_180s_bps,
+        actionable: false,
+    };
+
+    assert_eq!(
+        predict_path_risk_v2_live(&artifact, &live).unwrap(),
+        predict_path_risk_v2_row(&artifact, row).unwrap()
+    );
 }
 
 fn path_dataset(windows: usize) -> PathRiskV2Dataset {

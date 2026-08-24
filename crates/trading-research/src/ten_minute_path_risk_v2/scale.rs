@@ -130,12 +130,39 @@ pub fn predict_remaining_volatility_bps(
     model: &RemainingVolatilityScaleModel,
     row: &PathRiskV2Row,
 ) -> anyhow::Result<f64> {
-    ensure!(row.phase == model.phase, "volatility scale phase mismatch");
+    predict_remaining_volatility_bps_from_observation(
+        model,
+        row.phase,
+        &row.variation_by_horizon_secs,
+        row.volatility_of_volatility,
+        row.trade_arrival_intensity_180s,
+        row.aggressive_trade_imbalance_180s,
+    )
+}
+
+pub(super) fn predict_remaining_volatility_bps_from_observation(
+    model: &RemainingVolatilityScaleModel,
+    phase: PathRiskV2Phase,
+    variation_by_horizon_secs: &std::collections::BTreeMap<
+        u32,
+        Option<super::PathRiskV2HistoricalVariation>,
+    >,
+    volatility_of_volatility: f64,
+    trade_arrival_intensity_180s: f64,
+    aggressive_trade_imbalance_180s: f64,
+) -> anyhow::Result<f64> {
+    ensure!(phase == model.phase, "volatility scale phase mismatch");
     ensure!(
         !model.actionable,
         "Path Risk V2 scale model must be non-actionable"
     );
-    let features = raw_features(row, model.kind)?;
+    let features = raw_features_from_observation(
+        variation_by_horizon_secs,
+        volatility_of_volatility,
+        trade_arrival_intensity_180s,
+        aggressive_trade_imbalance_180s,
+        model.kind,
+    )?;
     ensure!(
         features.len() == model.coefficients.len()
             && features.len() == model.feature_means.len()
@@ -189,10 +216,28 @@ fn feature_names(kind: VolatilityScaleKind) -> Vec<String> {
 }
 
 fn raw_features(row: &PathRiskV2Row, kind: VolatilityScaleKind) -> anyhow::Result<Vec<f64>> {
+    raw_features_from_observation(
+        &row.variation_by_horizon_secs,
+        row.volatility_of_volatility,
+        row.trade_arrival_intensity_180s,
+        row.aggressive_trade_imbalance_180s,
+        kind,
+    )
+}
+
+fn raw_features_from_observation(
+    variation_by_horizon_secs: &std::collections::BTreeMap<
+        u32,
+        Option<super::PathRiskV2HistoricalVariation>,
+    >,
+    volatility_of_volatility: f64,
+    trade_arrival_intensity_180s: f64,
+    aggressive_trade_imbalance_180s: f64,
+    kind: VolatilityScaleKind,
+) -> anyhow::Result<Vec<f64>> {
     let mut features = Vec::new();
     for horizon in [10, 30, 60, 180] {
-        let variation = row
-            .variation_by_horizon_secs
+        let variation = variation_by_horizon_secs
             .get(&horizon)
             .context("volatility scale horizon is missing")?;
         features.push(variation.as_ref().map_or(VARIANCE_EPSILON.ln(), |value| {
@@ -200,22 +245,21 @@ fn raw_features(row: &PathRiskV2Row, kind: VolatilityScaleKind) -> anyhow::Resul
         }));
         features.push(f64::from(variation.is_none()));
     }
-    let long = row
-        .variation_by_horizon_secs
+    let long = variation_by_horizon_secs
         .get(&180)
         .and_then(Option::as_ref)
         .context("volatility scale requires 180-second variation")?;
     features.extend([
         long.jump_ratio,
         (long.realized_quarticity + VARIANCE_EPSILON).ln(),
-        row.volatility_of_volatility,
-        (row.trade_arrival_intensity_180s + VARIANCE_EPSILON).ln(),
+        volatility_of_volatility,
+        (trade_arrival_intensity_180s + VARIANCE_EPSILON).ln(),
     ]);
     if kind == VolatilityScaleKind::Shar {
         features.extend([
             (long.positive_semivariance + VARIANCE_EPSILON).ln(),
             (long.negative_semivariance + VARIANCE_EPSILON).ln(),
-            row.aggressive_trade_imbalance_180s,
+            aggressive_trade_imbalance_180s,
         ]);
     }
     ensure!(

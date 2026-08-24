@@ -106,6 +106,41 @@ pub struct V2VolatilityHeadOutput {
     pub actionable: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRiskV2LiveInputV1 {
+    pub event_cluster_id: String,
+    pub phase: PathRiskV2Phase,
+    pub window_start_ms: i64,
+    pub observation_time_ms: i64,
+    pub target_settlement_ms: i64,
+    pub current_price: f64,
+    pub remaining_volatility_bps: f64,
+    pub price_change_bps: std::collections::BTreeMap<u32, f64>,
+    pub variation_by_horizon_secs:
+        std::collections::BTreeMap<u32, Option<super::PathRiskV2HistoricalVariation>>,
+    pub volatility_of_volatility: f64,
+    pub trade_arrival_intensity_180s: f64,
+    pub aggressive_trade_imbalance_180s: f64,
+    pub high_low_range_180s_bps: f64,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRiskV2LivePredictionV1 {
+    pub event_cluster_id: String,
+    pub phase: PathRiskV2Phase,
+    pub window_start_ms: i64,
+    pub observation_time_ms: i64,
+    pub target_settlement_ms: i64,
+    pub predicted_scale_bps: f64,
+    pub regime: super::VolatilityRegimeV1,
+    pub raw_upper_bps: [f64; 3],
+    pub raw_lower_bps: [f64; 3],
+    pub calibrated_upper_bps: [f64; 3],
+    pub calibrated_lower_bps: [f64; 3],
+    pub actionable: bool,
+}
+
 pub fn train_v2_volatility_head(
     dataset: &PathRiskV2Dataset,
     v1: Option<&crate::ten_minute_path_risk::PathRiskTrainingOutput>,
@@ -237,6 +272,14 @@ pub(super) fn predict_phase_quantiles(
     ensure!(model.phase == row.phase, "V2 phase prediction mismatch");
     let features = feature_vector(row)?;
     let scale = predict_remaining_volatility_bps(&model.scale_model, row)?;
+    predict_phase_quantiles_from_values(model, &features, scale)
+}
+
+fn predict_phase_quantiles_from_values(
+    model: &V2PhaseVolatilityModel,
+    features: &[f64],
+    scale: f64,
+) -> anyhow::Result<([f64; 3], [f64; 3])> {
     let predict_side = |models: &V2PathQuantileModels| -> anyhow::Result<[f64; 3]> {
         Ok(project_non_crossing_quantiles([
             models.p50.predict(&features)?.max(0.0) * scale,
@@ -245,6 +288,156 @@ pub(super) fn predict_phase_quantiles(
         ]))
     };
     Ok((predict_side(&model.upper)?, predict_side(&model.lower)?))
+}
+
+pub fn predict_path_risk_v2_row(
+    artifact: &V2VolatilityHeadOutput,
+    row: &PathRiskV2Row,
+) -> anyhow::Result<PathRiskV2LivePredictionV1> {
+    ensure!(
+        artifact.schema_version == "ten_minute_path_risk_v2_volatility_head.v1"
+            && !artifact.actionable,
+        "unsupported or actionable Path Risk V2 volatility artifact"
+    );
+    let model = artifact
+        .phase_models
+        .iter()
+        .find(|model| model.phase == row.phase)
+        .context("Path Risk V2 phase model is missing")?;
+    let (raw_upper_bps, raw_lower_bps) = predict_phase_quantiles(model, row)?;
+    let predicted_scale_bps = predict_remaining_volatility_bps(&model.scale_model, row)?;
+    let boundaries = artifact
+        .coverage_calibration
+        .regime_boundaries
+        .iter()
+        .find(|boundaries| boundaries.phase == row.phase)
+        .context("Path Risk V2 regime boundaries are missing")?;
+    let regime = super::classify_phase_regime(boundaries, row.phase, predicted_scale_bps)?;
+    let calibrated_upper_bps = super::calibrate_path_quantiles(
+        &artifact.coverage_calibration,
+        row.phase,
+        super::PathSideV1::Upper,
+        regime,
+        raw_upper_bps,
+    )?;
+    let calibrated_lower_bps = super::calibrate_path_quantiles(
+        &artifact.coverage_calibration,
+        row.phase,
+        super::PathSideV1::Lower,
+        regime,
+        raw_lower_bps,
+    )?;
+    Ok(PathRiskV2LivePredictionV1 {
+        event_cluster_id: row.event_cluster_id.clone(),
+        phase: row.phase,
+        window_start_ms: row.window_start_ms,
+        observation_time_ms: row.observation_time_ms,
+        target_settlement_ms: row.target_settlement_ms,
+        predicted_scale_bps,
+        regime,
+        raw_upper_bps,
+        raw_lower_bps,
+        calibrated_upper_bps,
+        calibrated_lower_bps,
+        actionable: false,
+    })
+}
+
+pub fn predict_path_risk_v2_live(
+    artifact: &V2VolatilityHeadOutput,
+    input: &PathRiskV2LiveInputV1,
+) -> anyhow::Result<PathRiskV2LivePredictionV1> {
+    ensure!(
+        !input.actionable,
+        "Path Risk V2 live input must be research-only"
+    );
+    ensure!(
+        artifact.schema_version == "ten_minute_path_risk_v2_volatility_head.v1"
+            && !artifact.actionable,
+        "unsupported or actionable Path Risk V2 volatility artifact"
+    );
+    let model = artifact
+        .phase_models
+        .iter()
+        .find(|model| model.phase == input.phase)
+        .context("Path Risk V2 phase model is missing")?;
+    let features = feature_vector_from_observation(
+        &input.price_change_bps,
+        &input.variation_by_horizon_secs,
+        input.volatility_of_volatility,
+        input.trade_arrival_intensity_180s,
+        input.aggressive_trade_imbalance_180s,
+        input.high_low_range_180s_bps,
+        input.remaining_volatility_bps,
+    )?;
+    let predicted_scale_bps = super::scale::predict_remaining_volatility_bps_from_observation(
+        &model.scale_model,
+        input.phase,
+        &input.variation_by_horizon_secs,
+        input.volatility_of_volatility,
+        input.trade_arrival_intensity_180s,
+        input.aggressive_trade_imbalance_180s,
+    )?;
+    let (raw_upper_bps, raw_lower_bps) =
+        predict_phase_quantiles_from_values(model, &features, predicted_scale_bps)?;
+    finish_prediction(
+        artifact,
+        input.event_cluster_id.clone(),
+        input.phase,
+        input.window_start_ms,
+        input.observation_time_ms,
+        input.target_settlement_ms,
+        predicted_scale_bps,
+        raw_upper_bps,
+        raw_lower_bps,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_prediction(
+    artifact: &V2VolatilityHeadOutput,
+    event_cluster_id: String,
+    phase: PathRiskV2Phase,
+    window_start_ms: i64,
+    observation_time_ms: i64,
+    target_settlement_ms: i64,
+    predicted_scale_bps: f64,
+    raw_upper_bps: [f64; 3],
+    raw_lower_bps: [f64; 3],
+) -> anyhow::Result<PathRiskV2LivePredictionV1> {
+    let boundaries = artifact
+        .coverage_calibration
+        .regime_boundaries
+        .iter()
+        .find(|boundaries| boundaries.phase == phase)
+        .context("Path Risk V2 regime boundaries are missing")?;
+    let regime = super::classify_phase_regime(boundaries, phase, predicted_scale_bps)?;
+    Ok(PathRiskV2LivePredictionV1 {
+        event_cluster_id,
+        phase,
+        window_start_ms,
+        observation_time_ms,
+        target_settlement_ms,
+        predicted_scale_bps,
+        regime,
+        raw_upper_bps,
+        raw_lower_bps,
+        calibrated_upper_bps: super::calibrate_path_quantiles(
+            &artifact.coverage_calibration,
+            phase,
+            super::PathSideV1::Upper,
+            regime,
+            raw_upper_bps,
+        )?,
+        calibrated_lower_bps: super::calibrate_path_quantiles(
+            &artifact.coverage_calibration,
+            phase,
+            super::PathSideV1::Lower,
+            regime,
+            raw_lower_bps,
+        )?,
+        actionable: false,
+    })
 }
 
 fn fit_phase_models(
@@ -463,18 +656,41 @@ fn rows_for<'a>(
 }
 
 fn feature_vector(row: &PathRiskV2Row) -> anyhow::Result<Vec<f64>> {
+    feature_vector_from_observation(
+        &row.price_change_bps,
+        &row.variation_by_horizon_secs,
+        row.volatility_of_volatility,
+        row.trade_arrival_intensity_180s,
+        row.aggressive_trade_imbalance_180s,
+        row.high_low_range_180s_bps,
+        row.remaining_volatility_bps,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn feature_vector_from_observation(
+    price_change_bps: &std::collections::BTreeMap<u32, f64>,
+    variation_by_horizon_secs: &std::collections::BTreeMap<
+        u32,
+        Option<super::PathRiskV2HistoricalVariation>,
+    >,
+    volatility_of_volatility: f64,
+    trade_arrival_intensity_180s: f64,
+    aggressive_trade_imbalance_180s: f64,
+    high_low_range_180s_bps: f64,
+    remaining_volatility_bps: f64,
+) -> anyhow::Result<Vec<f64>> {
     let mut values = [10, 30, 60, 180]
         .into_iter()
         .map(|horizon| {
-            row.price_change_bps
+            price_change_bps
                 .get(&horizon)
                 .copied()
                 .context("missing price horizon")
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
     for horizon in [10, 30, 60, 180] {
-        let variation = row
-            .variation_by_horizon_secs
+        let variation = variation_by_horizon_secs
             .get(&horizon)
             .context("missing variation horizon")?;
         values.push(
@@ -484,7 +700,7 @@ fn feature_vector(row: &PathRiskV2Row) -> anyhow::Result<Vec<f64>> {
         );
         values.push(if variation.is_none() { 1.0 } else { 0.0 });
     }
-    let long = row.variation_by_horizon_secs[&180]
+    let long = variation_by_horizon_secs[&180]
         .as_ref()
         .context("missing 180s variation")?;
     values.extend([
@@ -492,11 +708,11 @@ fn feature_vector(row: &PathRiskV2Row) -> anyhow::Result<Vec<f64>> {
         long.negative_semivariance.sqrt() * 10_000.0,
         long.jump_ratio,
         long.realized_quarticity.sqrt().sqrt() * 10_000.0,
-        row.volatility_of_volatility * 10_000.0,
-        row.trade_arrival_intensity_180s,
-        row.aggressive_trade_imbalance_180s,
-        row.high_low_range_180s_bps,
-        row.remaining_volatility_bps,
+        volatility_of_volatility * 10_000.0,
+        trade_arrival_intensity_180s,
+        aggressive_trade_imbalance_180s,
+        high_low_range_180s_bps,
+        remaining_volatility_bps,
     ]);
     ensure!(
         values.iter().all(|value| value.is_finite()),

@@ -41,7 +41,8 @@ pub use scale::{
 pub use split::{PathRiskV2WindowSplit, chronological_v2_window_split};
 pub use volatility::{RealizedVariationV1, realized_variation};
 pub use volatility_head::{
-    FittedQuantileModelV2, V2PathQuantileModels, V2PhaseVolatilityModel, V2VolatilityHeadOutput,
-    V2VolatilityPhaseReport, V2VolatilityTrainingConfig, V2VolatilityTrainingReport,
-    train_v2_volatility_head,
+    FittedQuantileModelV2, PathRiskV2LiveInputV1, PathRiskV2LivePredictionV1, V2PathQuantileModels,
+    V2PhaseVolatilityModel, V2VolatilityHeadOutput, V2VolatilityPhaseReport,
+    V2VolatilityTrainingConfig, V2VolatilityTrainingReport, predict_path_risk_v2_live,
+    predict_path_risk_v2_row, train_v2_volatility_head,
 };
