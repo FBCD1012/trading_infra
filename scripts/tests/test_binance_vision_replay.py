@@ -227,6 +227,112 @@ class TenMinuteReplayContractTests(unittest.TestCase):
         self.assertEqual(rejections, {"flat_settlement": 1})
 
 
+class ReconstructedPathContractTests(unittest.TestCase):
+    def test_record_extrema_path_preserves_order_and_discards_interior_prices(self):
+        replay = load_module()
+        observation_time_ms = 1_000
+        observation_price = 100.0
+        trades = [
+            trade(replay, 1, 1_100, 101.0),
+            trade(replay, 2, 1_200, 100.5),
+            trade(replay, 3, 1_300, 99.0),
+            trade(replay, 4, 1_300, 102.0),
+            trade(replay, 5, 1_400, 101.5),
+            trade(replay, 6, 2_100, 50.0),
+        ]
+
+        points = replay.record_extrema_path(
+            trades,
+            observation_time_ms=observation_time_ms,
+            observation_price=observation_price,
+            target_settlement_ms=2_000,
+            settlement_price=101.0,
+        )
+
+        self.assertEqual(
+            [(point["offset_ms"], round(point["return_bps"], 8)) for point in points],
+            [
+                (0, 0.0),
+                (100, 100.0),
+                (300, -100.0),
+                (300, 200.0),
+                (1_000, 100.0),
+            ],
+        )
+
+    def test_path_training_events_keep_m2_m3_boundaries_and_price_only_features(self):
+        replay = load_module()
+        event = reconstructed_event()
+        trades = [
+            trade(replay, 1, 1_139_900, 99.0),
+            trade(replay, 2, 1_259_900, 100.0),
+            trade(replay, 3, 1_289_900, 100.5),
+            trade(replay, 4, 1_309_900, 100.8),
+            trade(replay, 5, 1_319_900, 101.0),
+            trade(replay, 6, 1_329_900, 101.5),
+            trade(replay, 7, 1_349_900, 100.5),
+            trade(replay, 8, 1_379_900, 102.0),
+            trade(replay, 9, 1_389_900, 103.0),
+            trade(replay, 10, 1_500_000, 99.0),
+            trade(replay, 11, 1_800_100, 103.0),
+        ]
+
+        path_events = replay.build_reconstructed_path_events([event], trades)
+
+        self.assertEqual(len(path_events), 1)
+        phases = path_events[0]["phases"]
+        self.assertEqual(set(phases), {"m2", "m3"})
+        self.assertEqual(phases["m2"]["observation_time_ms"], 1_319_900)
+        self.assertEqual(phases["m3"]["observation_time_ms"], 1_379_900)
+        self.assertAlmostEqual(
+            phases["m2"]["price_change_bps"]["180"],
+            (101.0 / 99.0 - 1.0) * 10_000.0,
+        )
+        self.assertAlmostEqual(
+            phases["m3"]["price_change_bps"]["30"],
+            (102.0 / 100.5 - 1.0) * 10_000.0,
+        )
+        self.assertGreater(phases["m2"]["max_up_bps"], 0.0)
+        self.assertGreater(phases["m2"]["max_down_bps"], 0.0)
+        self.assertEqual(phases["m2"]["path_points"][-1]["offset_ms"], 480_100)
+        self.assertEqual(phases["m3"]["path_points"][-1]["offset_ms"], 420_100)
+        self.assertEqual(path_events[0]["source_quality"], "reconstructed")
+        self.assertFalse(path_events[0]["actionable"])
+
+    def test_path_artifact_is_deterministic_and_records_source_checksums(self):
+        replay = load_module()
+        event = reconstructed_event()
+        event["phases"]["m2"].update(
+            {
+                "price_change_bps": {"10": 1.0, "30": 2.0, "60": 3.0, "180": 4.0},
+                "max_up_bps": 5.0,
+                "max_down_bps": 2.0,
+                "max_up_offset_ms": 1_000,
+                "max_down_offset_ms": 2_000,
+                "path_points": [{"offset_ms": 0, "return_bps": 0.0}],
+            }
+        )
+        event["phases"]["m3"].update(event["phases"]["m2"] | {"phase": "m3"})
+        event["actionable"] = False
+        manifest_fields = {
+            "range_start": "2026-05-24",
+            "range_end": "2026-08-21",
+            "archives": [{"path": "a.zip", "sha256": "abc"}],
+        }
+
+        first = replay.build_path_artifact_payloads([event], manifest_fields)
+        second = replay.build_path_artifact_payloads([event], dict(reversed(list(manifest_fields.items()))))
+
+        self.assertEqual(first, second)
+        manifest = json.loads(first["source_manifest_v1.json"])
+        dataset = json.loads(first["path_dataset_v1.json"])
+        self.assertEqual(manifest["protocol_version"], "ten_minute_binance_vision_path_replay.v1")
+        self.assertEqual(manifest["archives"], [{"path": "a.zip", "sha256": "abc"}])
+        self.assertEqual(dataset["source_quality"], "reconstructed")
+        self.assertFalse(dataset["actionable"])
+        self.assertEqual(dataset["events"][0]["event_cluster_id"], event["event_cluster_id"])
+
+
 class ReplayArtifactContractTests(unittest.TestCase):
     def test_builder_cli_exposes_only_explicit_isolated_inputs_and_outputs(self):
         script = ROOT / "scripts" / "build_ten_minute_binance_vision_replay.py"

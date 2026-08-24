@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import csv
+import copy
 import io
 import json
 import math
@@ -18,6 +19,7 @@ from typing import NamedTuple
 
 
 PROTOCOL_VERSION = "ten_minute_binance_vision_replay.v1"
+PATH_PROTOCOL_VERSION = "ten_minute_binance_vision_path_replay.v1"
 EVENT_COLUMNS = (
     "event_cluster_id",
     "window_start_ms",
@@ -192,6 +194,146 @@ def build_artifact_payloads(
         "reconstructed_events.csv": csv_text,
         "reconstructed_dataset.json": dataset_text,
         "overlap_audit.json": audit_text,
+    }
+
+
+def record_extrema_path(
+    trades: list[AggregateTrade],
+    observation_time_ms: int,
+    observation_price: float,
+    target_settlement_ms: int,
+    settlement_price: float,
+) -> list[dict[str, float | int]]:
+    """Losslessly retain record extrema needed by the Path Risk targets."""
+    if observation_price <= 0 or settlement_price <= 0:
+        raise ValueError("path prices must be positive")
+    if target_settlement_ms <= observation_time_ms:
+        raise ValueError("path settlement must follow observation")
+    points: list[dict[str, float | int]] = [{"offset_ms": 0, "return_bps": 0.0}]
+    max_up_bps = 0.0
+    max_down_bps = 0.0
+    ordered = sorted(trades, key=lambda trade: (trade.timestamp_ms, trade.aggregate_id))
+    for item in ordered:
+        if item.timestamp_ms <= observation_time_ms:
+            continue
+        if item.timestamp_ms > target_settlement_ms:
+            break
+        return_bps = (item.price / observation_price - 1.0) * 10_000.0
+        is_record_up = return_bps > max_up_bps
+        is_record_down = -return_bps > max_down_bps
+        if not (is_record_up or is_record_down):
+            continue
+        if is_record_up:
+            max_up_bps = return_bps
+        if is_record_down:
+            max_down_bps = -return_bps
+        points.append(
+            {
+                "offset_ms": item.timestamp_ms - observation_time_ms,
+                "return_bps": return_bps,
+            }
+        )
+    settlement_point = {
+        "offset_ms": target_settlement_ms - observation_time_ms,
+        "return_bps": (settlement_price / observation_price - 1.0) * 10_000.0,
+    }
+    if points[-1]["offset_ms"] == settlement_point["offset_ms"]:
+        points[-1] = settlement_point
+    elif points[-1] != settlement_point:
+        points.append(settlement_point)
+    return points
+
+
+def build_reconstructed_path_events(
+    events: list[dict], trades: list[AggregateTrade]
+) -> list[dict]:
+    ordered = sorted(trades, key=lambda trade: (trade.timestamp_ms, trade.aggregate_id))
+    timestamps = [item.timestamp_ms for item in ordered]
+    output = []
+    for source_event in sorted(events, key=lambda item: item["window_start_ms"]):
+        event = copy.deepcopy(source_event)
+        if event.get("source_quality") != "reconstructed":
+            raise ValueError("path training requires source_quality=reconstructed")
+        target_ms = int(event["target_settlement_ms"])
+        settlement_price = float(event["settlement_price"])
+        for phase_name in ("m2", "m3"):
+            phase = event["phases"][phase_name]
+            observation_ms = int(phase["observation_time_ms"])
+            observation_price = float(phase["current_price"])
+            path_start = bisect_right(timestamps, observation_ms)
+            path_end = bisect_right(timestamps, target_ms)
+            path_points = record_extrema_path(
+                ordered[path_start:path_end],
+                observation_time_ms=observation_ms,
+                observation_price=observation_price,
+                target_settlement_ms=target_ms,
+                settlement_price=settlement_price,
+            )
+            changes = {}
+            for seconds in (10, 30, 60, 180):
+                base = _first_trade_in_window(
+                    ordered,
+                    timestamps,
+                    observation_ms - seconds * 1_000,
+                    observation_ms,
+                )
+                if base is None:
+                    raise ValueError(
+                        f"missing {seconds}s momentum base for {event['event_cluster_id']} {phase_name}"
+                    )
+                changes[str(seconds)] = (
+                    observation_price / base.price - 1.0
+                ) * 10_000.0
+            max_up = max(float(point["return_bps"]) for point in path_points)
+            max_down = max(-float(point["return_bps"]) for point in path_points)
+            phase.update(
+                {
+                    "price_change_bps": changes,
+                    "max_up_bps": max_up,
+                    "max_down_bps": max_down,
+                    "max_up_offset_ms": next(
+                        int(point["offset_ms"])
+                        for point in path_points
+                        if float(point["return_bps"]) == max_up
+                    ),
+                    "max_down_offset_ms": next(
+                        int(point["offset_ms"])
+                        for point in path_points
+                        if -float(point["return_bps"]) == max_down
+                    ),
+                    "path_points": path_points,
+                }
+            )
+        event["actionable"] = False
+        output.append(event)
+    return output
+
+
+def build_path_artifact_payloads(
+    path_events: list[dict], manifest_fields: dict
+) -> dict[str, str]:
+    ordered_events = sorted(path_events, key=lambda event: event["window_start_ms"])
+    if any(event.get("actionable") is not False for event in ordered_events):
+        raise ValueError("reconstructed path events must be non-actionable")
+    dataset_text = _json_text(
+        {
+            "schema_version": PATH_PROTOCOL_VERSION,
+            "source_quality": "reconstructed",
+            "actionable": False,
+            "events": ordered_events,
+        }
+    )
+    manifest = {
+        "protocol_version": PATH_PROTOCOL_VERSION,
+        "source_quality": "reconstructed",
+        "actionable": False,
+        **manifest_fields,
+        "accepted_events": len(ordered_events),
+        "artifact_sha256": {"path_dataset_v1.json": sha256_text(dataset_text)},
+    }
+    return {
+        "path_dataset_v1.json": dataset_text,
+        "source_manifest_v1.json": _json_text(manifest),
     }
 
 
