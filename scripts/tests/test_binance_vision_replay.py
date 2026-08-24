@@ -332,6 +332,95 @@ class ReconstructedPathContractTests(unittest.TestCase):
         self.assertFalse(dataset["actionable"])
         self.assertEqual(dataset["events"][0]["event_cluster_id"], event["event_cluster_id"])
 
+    def test_streaming_path_builder_matches_batch_builder(self):
+        replay = load_module()
+        event = reconstructed_event()
+        trades = [
+            trade(replay, 1, 1_139_900, 99.0),
+            trade(replay, 2, 1_259_900, 100.0),
+            trade(replay, 3, 1_289_900, 100.5),
+            trade(replay, 4, 1_309_900, 100.8),
+            trade(replay, 5, 1_319_900, 101.0),
+            trade(replay, 6, 1_329_900, 101.5),
+            trade(replay, 7, 1_349_900, 100.5),
+            trade(replay, 8, 1_379_900, 102.0),
+            trade(replay, 9, 1_389_900, 103.0),
+            trade(replay, 10, 1_500_000, 99.0),
+            trade(replay, 11, 1_800_100, 103.0),
+        ]
+
+        batch = replay.build_reconstructed_path_events([event], trades)
+        streamed = replay.build_reconstructed_path_events_streaming(
+            [event], iter(trades)
+        )
+
+        self.assertEqual(streamed, batch)
+
+    def test_path_builder_cli_is_explicit_and_refuses_existing_output(self):
+        script = ROOT / "scripts" / "build_ten_minute_binance_vision_path_replay.py"
+        help_result = subprocess.run(
+            ["python3", str(script), "--help"],
+            cwd=ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+        self.assertEqual(help_result.returncode, 0, help_result.stdout)
+        for option in ("--replay-dir", "--output-dir"):
+            self.assertIn(option, help_result.stdout)
+
+        with tempfile.TemporaryDirectory() as temp:
+            output = pathlib.Path(temp) / "existing"
+            output.mkdir()
+            result = subprocess.run(
+                [
+                    "python3",
+                    str(script),
+                    "--replay-dir",
+                    str(pathlib.Path(temp) / "missing"),
+                    "--output-dir",
+                    str(output),
+                ],
+                cwd=ROOT,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("already exists", result.stdout)
+
+    def test_completed_path_artifact_is_compressed_without_changing_payload(self):
+        replay = load_module()
+        event = reconstructed_event()
+        for phase in event["phases"].values():
+            phase.update(
+                {
+                    "price_change_bps": {"10": 1.0, "30": 2.0, "60": 3.0, "180": 4.0},
+                    "max_up_bps": 5.0,
+                    "max_down_bps": 2.0,
+                    "max_up_offset_ms": 1_000,
+                    "max_down_offset_ms": 2_000,
+                    "path_points": [{"offset_ms": 0, "return_bps": 0.0}],
+                }
+            )
+        event["actionable"] = False
+        payloads = replay.build_path_artifact_payloads([event], {"archives": []})
+
+        with tempfile.TemporaryDirectory() as temp:
+            output = pathlib.Path(temp) / "path-run"
+            replay.write_artifact_directory(output, payloads)
+            original = (output / "path_dataset_v1.json").read_bytes()
+
+            compressed = replay.compress_path_dataset(output)
+
+            self.assertEqual(compressed.name, "path_dataset_v1.json.gz")
+            self.assertFalse((output / "path_dataset_v1.json").exists())
+            import gzip
+
+            self.assertEqual(gzip.decompress(compressed.read_bytes()), original)
+
 
 class ReplayArtifactContractTests(unittest.TestCase):
     def test_builder_cli_exposes_only_explicit_isolated_inputs_and_outputs(self):

@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import csv
 import copy
+import gzip
 import io
 import json
 import math
@@ -69,25 +70,9 @@ def normalize_timestamp_ms(value: str | int) -> int:
 def parse_agg_trade_rows(rows: list[list[str]]) -> list[AggregateTrade]:
     by_id: dict[int, AggregateTrade] = {}
     for row in rows:
-        if not row or row[0].strip().lower() in {
-            "agg_trade_id",
-            "aggregate tradeid",
-            "id",
-        }:
+        trade = _parse_agg_trade_row(row)
+        if trade is None:
             continue
-        if len(row) < 7:
-            raise ValueError("aggregate trade row has fewer than seven columns")
-        trade = AggregateTrade(
-            aggregate_id=int(row[0]),
-            price=float(row[1]),
-            quantity=float(row[2]),
-            first_trade_id=int(row[3]),
-            last_trade_id=int(row[4]),
-            timestamp_ms=normalize_timestamp_ms(row[5]),
-            buyer_was_maker=row[6].strip().lower() == "true",
-        )
-        if trade.price <= 0 or trade.quantity < 0:
-            raise ValueError("aggregate trade contains invalid price or quantity")
         previous = by_id.get(trade.aggregate_id)
         if previous is not None and previous != trade:
             raise ValueError(
@@ -95,6 +80,29 @@ def parse_agg_trade_rows(rows: list[list[str]]) -> list[AggregateTrade]:
             )
         by_id[trade.aggregate_id] = trade
     return sorted(by_id.values(), key=lambda trade: (trade.timestamp_ms, trade.aggregate_id))
+
+
+def _parse_agg_trade_row(row: list[str]) -> AggregateTrade | None:
+    if not row or row[0].strip().lower() in {
+        "agg_trade_id",
+        "aggregate tradeid",
+        "id",
+    }:
+        return None
+    if len(row) < 7:
+        raise ValueError("aggregate trade row has fewer than seven columns")
+    trade = AggregateTrade(
+        aggregate_id=int(row[0]),
+        price=float(row[1]),
+        quantity=float(row[2]),
+        first_trade_id=int(row[3]),
+        last_trade_id=int(row[4]),
+        timestamp_ms=normalize_timestamp_ms(row[5]),
+        buyer_was_maker=row[6].strip().lower() == "true",
+    )
+    if trade.price <= 0 or trade.quantity < 0:
+        raise ValueError("aggregate trade contains invalid price or quantity")
+    return trade
 
 
 def parse_kline_rows(rows: list[list[str]]) -> list[Kline]:
@@ -149,6 +157,34 @@ def parse_replay_agg_trade_zip(data: bytes) -> list[AggregateTrade]:
                     )
                 by_id[trade.aggregate_id] = trade
     return sorted(by_id.values(), key=lambda trade: (trade.timestamp_ms, trade.aggregate_id))
+
+
+def iter_agg_trade_zip_path(path: pathlib.Path):
+    """Yield one verified archive in its causal exchange order without retaining it."""
+    previous = None
+    with zipfile.ZipFile(path) as archive:
+        names = sorted(name for name in archive.namelist() if name.lower().endswith(".csv"))
+        if len(names) != 1:
+            raise ValueError(f"archive must contain exactly one CSV, found={len(names)}")
+        with archive.open(names[0]) as raw:
+            text = io.TextIOWrapper(raw, encoding="utf-8", newline="")
+            for row in csv.reader(text):
+                item = _parse_agg_trade_row(row)
+                if item is None:
+                    continue
+                if previous is not None:
+                    previous_key = (previous.timestamp_ms, previous.aggregate_id)
+                    current_key = (item.timestamp_ms, item.aggregate_id)
+                    if current_key < previous_key:
+                        raise ValueError("aggregate trade archive is not causally ordered")
+                    if item.aggregate_id == previous.aggregate_id:
+                        if item != previous:
+                            raise ValueError(
+                                f"conflicting aggregate trade id={item.aggregate_id}"
+                            )
+                        continue
+                previous = item
+                yield item
 
 
 def verify_checksum(data: bytes, checksum_text: str) -> str:
@@ -309,6 +345,126 @@ def build_reconstructed_path_events(
     return output
 
 
+def build_reconstructed_path_events_streaming(
+    events: list[dict], trades
+) -> list[dict]:
+    ordered_events = sorted(events, key=lambda item: item["window_start_ms"])
+    by_window = {}
+    states = {}
+    for source_event in ordered_events:
+        event = copy.deepcopy(source_event)
+        if event.get("source_quality") != "reconstructed":
+            raise ValueError("path training requires source_quality=reconstructed")
+        window_start = int(event["window_start_ms"])
+        if window_start in by_window:
+            raise ValueError(f"duplicate reconstructed event window={window_start}")
+        event["actionable"] = False
+        by_window[window_start] = event
+        for phase_name in ("m2", "m3"):
+            phase = event["phases"][phase_name]
+            states[(window_start, phase_name)] = {
+                "bases": {10: None, 30: None, 60: None, 180: None},
+                "points": [{"offset_ms": 0, "return_bps": 0.0}],
+                "max_up": 0.0,
+                "max_down": 0.0,
+            }
+
+    previous_key = None
+    for item in trades:
+        key = (item.timestamp_ms, item.aggregate_id)
+        if previous_key is not None and key < previous_key:
+            raise ValueError("aggregate trade stream is not causally ordered")
+        previous_key = key
+        bucket = item.timestamp_ms // 600_000 * 600_000
+        for window_start in (bucket, bucket + 600_000):
+            event = by_window.get(window_start)
+            if event is None:
+                continue
+            target_ms = int(event["target_settlement_ms"])
+            for phase_name in ("m2", "m3"):
+                phase = event["phases"][phase_name]
+                observation_ms = int(phase["observation_time_ms"])
+                state = states[(window_start, phase_name)]
+                for seconds, base in state["bases"].items():
+                    if (
+                        base is None
+                        and observation_ms - seconds * 1_000
+                        <= item.timestamp_ms
+                        <= observation_ms
+                    ):
+                        state["bases"][seconds] = item
+                if not (observation_ms < item.timestamp_ms <= target_ms):
+                    continue
+                return_bps = (
+                    item.price / float(phase["current_price"]) - 1.0
+                ) * 10_000.0
+                is_record_up = return_bps > state["max_up"]
+                is_record_down = -return_bps > state["max_down"]
+                if is_record_up:
+                    state["max_up"] = return_bps
+                if is_record_down:
+                    state["max_down"] = -return_bps
+                if is_record_up or is_record_down:
+                    state["points"].append(
+                        {
+                            "offset_ms": item.timestamp_ms - observation_ms,
+                            "return_bps": return_bps,
+                        }
+                    )
+
+    output = []
+    for window_start in sorted(by_window):
+        event = by_window[window_start]
+        target_ms = int(event["target_settlement_ms"])
+        settlement_price = float(event["settlement_price"])
+        for phase_name in ("m2", "m3"):
+            phase = event["phases"][phase_name]
+            observation_ms = int(phase["observation_time_ms"])
+            observation_price = float(phase["current_price"])
+            state = states[(window_start, phase_name)]
+            missing = [seconds for seconds, base in state["bases"].items() if base is None]
+            if missing:
+                raise ValueError(
+                    f"missing momentum bases={missing} for {event['event_cluster_id']} {phase_name}"
+                )
+            settlement_point = {
+                "offset_ms": target_ms - observation_ms,
+                "return_bps": (settlement_price / observation_price - 1.0) * 10_000.0,
+            }
+            if state["points"][-1]["offset_ms"] == settlement_point["offset_ms"]:
+                state["points"][-1] = settlement_point
+            elif state["points"][-1] != settlement_point:
+                state["points"].append(settlement_point)
+            max_up = max(float(point["return_bps"]) for point in state["points"])
+            max_down = max(-float(point["return_bps"]) for point in state["points"])
+            phase.update(
+                {
+                    "price_change_bps": {
+                        str(seconds): (
+                            observation_price / state["bases"][seconds].price - 1.0
+                        )
+                        * 10_000.0
+                        for seconds in (10, 30, 60, 180)
+                    },
+                    "max_up_bps": max_up,
+                    "max_down_bps": max_down,
+                    "max_up_offset_ms": next(
+                        int(point["offset_ms"])
+                        for point in state["points"]
+                        if float(point["return_bps"]) == max_up
+                    ),
+                    "max_down_offset_ms": next(
+                        int(point["offset_ms"])
+                        for point in state["points"]
+                        if -float(point["return_bps"]) == max_down
+                    ),
+                    "path_points": state["points"],
+                }
+            )
+        output.append(event)
+    return output
+
+
 def build_path_artifact_payloads(
     path_events: list[dict], manifest_fields: dict
 ) -> dict[str, str]:
@@ -356,6 +512,49 @@ def write_artifact_directory(output_dir: pathlib.Path, payloads: dict[str, str])
         for path in staging.iterdir():
             path.unlink()
         staging.rmdir()
+        raise
+
+
+def compress_path_dataset(output_dir: pathlib.Path) -> pathlib.Path:
+    output_dir = pathlib.Path(output_dir)
+    source = output_dir / "path_dataset_v1.json"
+    manifest_path = output_dir / "source_manifest_v1.json"
+    if not source.is_file() or not manifest_path.is_file():
+        raise FileNotFoundError(f"path artifact is incomplete: {output_dir}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    expected = manifest["artifact_sha256"]["path_dataset_v1.json"]
+    compressed = output_dir / "path_dataset_v1.json.gz"
+    temporary = output_dir / f".{compressed.name}.part-{os.getpid()}"
+    if compressed.exists() or temporary.exists():
+        raise FileExistsError(f"compressed path dataset already exists: {compressed}")
+    source_digest = hashlib.sha256()
+    try:
+        with source.open("rb") as input_handle, temporary.open("wb") as raw_output:
+            with gzip.GzipFile(
+                filename="path_dataset_v1.json",
+                mode="wb",
+                fileobj=raw_output,
+                compresslevel=6,
+                mtime=0,
+            ) as gzip_output:
+                for block in iter(lambda: input_handle.read(1024 * 1024), b""):
+                    source_digest.update(block)
+                    gzip_output.write(block)
+            raw_output.flush()
+            os.fsync(raw_output.fileno())
+        if source_digest.hexdigest() != expected:
+            raise ValueError("path dataset checksum changed before compression")
+        restored_digest = hashlib.sha256()
+        with gzip.open(temporary, "rb") as restored:
+            for block in iter(lambda: restored.read(1024 * 1024), b""):
+                restored_digest.update(block)
+        if restored_digest.hexdigest() != expected:
+            raise ValueError("compressed path dataset failed round-trip verification")
+        os.replace(temporary, compressed)
+        source.unlink()
+        return compressed
+    except Exception:
+        temporary.unlink(missing_ok=True)
         raise
 
 
