@@ -1,4 +1,5 @@
 mod boosting;
+mod coverage;
 mod dataset;
 mod quantile;
 mod scale;
@@ -8,6 +9,10 @@ mod volatility_head;
 
 pub use boosting::{
     QuantileBoostConfig, QuantileBoostModel, QuantileStump, fit_quantile_boosted_stumps,
+};
+pub use coverage::{
+    CoverageIntervalV1, PathQuantileCoverageMetricsV1, PathQuantileObservationV1,
+    audit_path_quantile_coverage,
 };
 pub use dataset::{
     PATH_RISK_V2_DATASET_SCHEMA_VERSION, PathRiskV2Dataset, PathRiskV2HistoricalVariation,
