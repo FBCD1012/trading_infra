@@ -374,6 +374,11 @@ pub async fn watch(
                 }
                 Some(trade) = trade_rx.recv() => {
                     if let Some(sample) = agg_trade_sample_from_event(&trade) {
+                        if let Some(recorder) = path_risk_v2_feature_tape.as_mut() {
+                            if let Err(error) = recorder.observe_runtime_sample(&sample) {
+                                warn!("Path Risk V2 path accumulation failed; liquidity remains active: {error:#}");
+                            }
+                        }
                         state.realized_volatility.observe(sample.ts, sample.price);
                         state.minute_volume_buckets.push(sample.clone());
                         state.trade_buffer.push(sample);
@@ -419,6 +424,11 @@ pub async fn watch(
                             agg_trade_rest_failures = 0;
                             agg_trade_rest_retry_delay = REST_FALLBACK_MIN_INTERVAL;
                             if let Some(sample) = agg_trade_sample_from_event(&trade) {
+                                if let Some(recorder) = path_risk_v2_feature_tape.as_mut() {
+                                    if let Err(error) = recorder.observe_runtime_sample(&sample) {
+                                        warn!("Path Risk V2 fallback path accumulation failed; liquidity remains active: {error:#}");
+                                    }
+                                }
                                 state.realized_volatility.observe(sample.ts, sample.price);
                                 state.minute_volume_buckets.push(sample.clone());
                                 state.trade_buffer.push(sample);
@@ -524,6 +534,12 @@ pub async fn watch(
                                     "Path Risk V2 feature recording failed; liquidity remains active: {error:#}"
                                 ),
                             }
+                        }
+                        if let Err(error) = recorder.expire_settlements(now_ms) {
+                            warn!("Path Risk V2 settlement expiry failed; liquidity remains active: {error:#}");
+                        }
+                        if let Err(error) = recorder.checkpoint() {
+                            warn!("Path Risk V2 checkpoint failed; liquidity remains active: {error:#}");
                         }
                     }
                     if state.orderbook.as_ref().is_some_and(|book| book.status() == OrderBookStatus::Stale) {

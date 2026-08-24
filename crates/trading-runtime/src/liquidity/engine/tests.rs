@@ -58,6 +58,7 @@ fn liquidity_watch_policy_carries_path_risk_v2_feature_tape_configuration() {
     config.liquidity.path_risk_v2_feature_tape_enabled = true;
     config.liquidity.path_risk_v2_feature_tape_csv_path = "logs/test-path-v2.csv".into();
     config.liquidity.path_risk_v2_feature_tape_state_path = "logs/test-path-v2.json".into();
+    config.liquidity.path_risk_v2_settlement_tape_csv_path = "logs/test-path-v2-settle.csv".into();
     config.liquidity.path_risk_v2_max_observation_age_ms = 1_500;
 
     let policy = super::watch_policy_from_config(&config);
@@ -69,6 +70,10 @@ fn liquidity_watch_policy_carries_path_risk_v2_feature_tape_configuration() {
     assert_eq!(
         tape.state_path,
         std::path::PathBuf::from("logs/test-path-v2.json")
+    );
+    assert_eq!(
+        tape.settlement_path,
+        std::path::PathBuf::from("logs/test-path-v2-settle.csv")
     );
     assert_eq!(tape.max_observation_age_ms, 1_500);
 

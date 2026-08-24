@@ -48,6 +48,7 @@ use strategy::{
     default_oi_refresh_interval_secs, default_oi_refresh_retry_delays_ms,
     default_oi_refresh_timeout_ms, default_path_risk_v2_feature_tape_csv_path,
     default_path_risk_v2_feature_tape_state_path, default_path_risk_v2_max_observation_age_ms,
+    default_path_risk_v2_settlement_grace_ms, default_path_risk_v2_settlement_tape_csv_path,
     default_wall_state_save_interval_secs,
 };
 
@@ -233,6 +234,7 @@ impl Config {
         if self.liquidity.path_risk_v2_feature_tape_enabled {
             ensure!(
                 self.liquidity.path_risk_v2_max_observation_age_ms > 0
+                    && self.liquidity.path_risk_v2_settlement_grace_ms >= 0
                     && !self
                         .liquidity
                         .path_risk_v2_feature_tape_csv_path
@@ -243,8 +245,17 @@ impl Config {
                         .path_risk_v2_feature_tape_state_path
                         .trim()
                         .is_empty()
+                    && !self
+                        .liquidity
+                        .path_risk_v2_settlement_tape_csv_path
+                        .trim()
+                        .is_empty()
                     && self.liquidity.path_risk_v2_feature_tape_csv_path
-                        != self.liquidity.path_risk_v2_feature_tape_state_path,
+                        != self.liquidity.path_risk_v2_feature_tape_state_path
+                    && self.liquidity.path_risk_v2_feature_tape_csv_path
+                        != self.liquidity.path_risk_v2_settlement_tape_csv_path
+                    && self.liquidity.path_risk_v2_feature_tape_state_path
+                        != self.liquidity.path_risk_v2_settlement_tape_csv_path,
                 "liquidity Path Risk V2 feature tape configuration is invalid"
             );
         }
@@ -411,7 +422,10 @@ impl Default for Config {
                 path_risk_v2_feature_tape_csv_path: default_path_risk_v2_feature_tape_csv_path(),
                 path_risk_v2_feature_tape_state_path: default_path_risk_v2_feature_tape_state_path(
                 ),
+                path_risk_v2_settlement_tape_csv_path:
+                    default_path_risk_v2_settlement_tape_csv_path(),
                 path_risk_v2_max_observation_age_ms: default_path_risk_v2_max_observation_age_ms(),
+                path_risk_v2_settlement_grace_ms: default_path_risk_v2_settlement_grace_ms(),
             },
             health: HealthConfig {
                 spot_stale_after_secs: 90,

@@ -56,7 +56,11 @@ fn watch_policy_from_config(config: &Config) -> crate::liquidity_driver::Liquidi
             crate::path_risk_v2_feature_tape::PathRiskV2FeatureTapeConfig {
                 feature_path: PathBuf::from(&config.liquidity.path_risk_v2_feature_tape_csv_path),
                 state_path: PathBuf::from(&config.liquidity.path_risk_v2_feature_tape_state_path),
+                settlement_path: PathBuf::from(
+                    &config.liquidity.path_risk_v2_settlement_tape_csv_path,
+                ),
                 max_observation_age_ms: config.liquidity.path_risk_v2_max_observation_age_ms,
+                settlement_grace_ms: config.liquidity.path_risk_v2_settlement_grace_ms,
             }
         }),
     }

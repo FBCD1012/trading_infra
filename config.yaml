@@ -420,7 +420,9 @@ liquidity:
   path_risk_v2_feature_tape_enabled: true
   path_risk_v2_feature_tape_csv_path: logs/path_risk_v2_feature_tape_v1.csv
   path_risk_v2_feature_tape_state_path: logs/path_risk_v2_feature_tape_state_v1.json
+  path_risk_v2_settlement_tape_csv_path: logs/path_risk_v2_settlement_tape_v1.csv
   path_risk_v2_max_observation_age_ms: 2000
+  path_risk_v2_settlement_grace_ms: 5000
 health:
   spot_stale_after_secs: 90
   futures_stale_after_secs: 90

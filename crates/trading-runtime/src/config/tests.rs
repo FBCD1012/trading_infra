@@ -684,6 +684,16 @@ fn path_risk_v2_feature_tape_is_explicitly_configurable_and_research_only() {
         "logs/path_risk_v2_feature_tape_state_v1.json"
     );
     assert_eq!(
+        default_config
+            .liquidity
+            .path_risk_v2_settlement_tape_csv_path,
+        "logs/path_risk_v2_settlement_tape_v1.csv"
+    );
+    assert_eq!(
+        default_config.liquidity.path_risk_v2_settlement_grace_ms,
+        5_000
+    );
+    assert_eq!(
         default_config.liquidity.path_risk_v2_max_observation_age_ms,
         2_000
     );
