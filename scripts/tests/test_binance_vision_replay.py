@@ -356,6 +356,60 @@ class ReconstructedPathContractTests(unittest.TestCase):
 
         self.assertEqual(streamed, batch)
 
+    def test_v2_historical_features_are_causal_and_never_synthesize_order_book(self):
+        replay = load_module()
+        event = reconstructed_event()
+        prefix = [
+            trade(replay, 1, 1_139_900, 99.0),
+            trade(replay, 2, 1_259_900, 100.0),
+            trade(replay, 3, 1_289_900, 100.5),
+            trade(replay, 4, 1_309_900, 100.8),
+            trade(replay, 5, 1_319_900, 101.0),
+            trade(replay, 6, 1_329_900, 101.5),
+            trade(replay, 7, 1_349_900, 100.5),
+            trade(replay, 8, 1_379_900, 102.0),
+            trade(replay, 9, 1_389_900, 103.0),
+        ]
+        first = replay.build_reconstructed_path_events_streaming(
+            [event], iter(prefix + [trade(replay, 10, 1_500_000, 80.0)]),
+            include_v2_features=True,
+        )
+        second = replay.build_reconstructed_path_events_streaming(
+            [event], iter(prefix + [trade(replay, 10, 1_500_000, 120.0)]),
+            include_v2_features=True,
+        )
+
+        for phase_name in ("m2", "m3"):
+            first_features = first[0]["phases"][phase_name]["historical_features_v2"]
+            second_features = second[0]["phases"][phase_name]["historical_features_v2"]
+            self.assertEqual(first_features, second_features)
+            self.assertIsNone(first_features["microstructure_features"])
+            self.assertGreater(
+                first_features["variation_by_horizon_secs"]["180"]["realized_variance"],
+                0.0,
+            )
+            self.assertGreater(first_features["trade_arrival_intensity_180s"], 0.0)
+
+        payloads = replay.build_path_v2_artifact_payloads(
+            first,
+            {"archives": [{"path": "verified.zip", "sha256": "abc"}]},
+        )
+        v1_payloads = replay.build_path_artifact_payloads(first, {"archives": []})
+        dataset = json.loads(payloads["path_v2_dataset_v1.json"])
+        v1_dataset = json.loads(v1_payloads["path_dataset_v1.json"])
+        manifest = json.loads(payloads["source_manifest_v2.json"])
+        self.assertEqual(
+            dataset["schema_version"], "ten_minute_path_risk_v2_dataset.v1"
+        )
+        self.assertFalse(dataset["actionable"])
+        self.assertEqual(dataset["source_quality"], "reconstructed")
+        self.assertNotIn("obi", json.dumps(dataset).lower())
+        self.assertNotIn("historical_features_v2", json.dumps(v1_dataset))
+        self.assertEqual(
+            manifest["artifact_sha256"]["path_v2_dataset_v1.json"],
+            replay.sha256_text(payloads["path_v2_dataset_v1.json"]),
+        )
+
     def test_path_builder_cli_is_explicit_and_refuses_existing_output(self):
         script = ROOT / "scripts" / "build_ten_minute_binance_vision_path_replay.py"
         help_result = subprocess.run(
@@ -417,6 +471,48 @@ class ReconstructedPathContractTests(unittest.TestCase):
 
             self.assertEqual(compressed.name, "path_dataset_v1.json.gz")
             self.assertFalse((output / "path_dataset_v1.json").exists())
+            import gzip
+
+            self.assertEqual(gzip.decompress(compressed.read_bytes()), original)
+
+    def test_completed_v2_path_artifact_is_compressed_without_changing_payload(self):
+        replay = load_module()
+        event = reconstructed_event()
+        variation = {
+            "realized_variance": 0.01,
+            "positive_semivariance": 0.006,
+            "negative_semivariance": 0.004,
+            "bipower_variation": 0.008,
+            "jump_variation": 0.002,
+            "jump_ratio": 0.2,
+            "realized_quarticity": 0.0001,
+            "trade_count": 3,
+            "aggressive_trade_imbalance": 0.1,
+            "high_low_range_bps": 5.0,
+        }
+        for phase in event["phases"].values():
+            phase["historical_features_v2"] = {
+                "variation_by_horizon_secs": {
+                    str(seconds): variation for seconds in (10, 30, 60, 180)
+                },
+                "volatility_of_volatility": 0.01,
+                "trade_arrival_intensity_180s": 0.5,
+                "aggressive_trade_imbalance_180s": 0.1,
+                "high_low_range_180s_bps": 5.0,
+                "microstructure_features": None,
+            }
+        event["actionable"] = False
+        payloads = replay.build_path_v2_artifact_payloads([event], {"archives": []})
+
+        with tempfile.TemporaryDirectory() as temp:
+            output = pathlib.Path(temp) / "path-v2-run"
+            replay.write_artifact_directory(output, payloads)
+            original = (output / "path_v2_dataset_v1.json").read_bytes()
+
+            compressed = replay.compress_path_v2_dataset(output)
+
+            self.assertEqual(compressed.name, "path_v2_dataset_v1.json.gz")
+            self.assertFalse((output / "path_v2_dataset_v1.json").exists())
             import gzip
 
             self.assertEqual(gzip.decompress(compressed.read_bytes()), original)

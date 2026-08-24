@@ -72,24 +72,27 @@ def main() -> int:
             yield replay.iter_agg_trade_zip_path(path)
 
     path_events = replay.build_reconstructed_path_events_streaming(
-        source_dataset["events"], itertools.chain.from_iterable(archive_trades())
+        source_dataset["events"],
+        itertools.chain.from_iterable(archive_trades()),
+        include_v2_features=True,
     )
-    payloads = replay.build_path_artifact_payloads(
-        path_events,
-        {
-            "symbol": source_manifest["symbol"],
-            "range_start": source_manifest["range_start"],
-            "range_end": source_manifest["range_end"],
-            "source_replay_dir": str(args.replay_dir),
-            "source_replay_manifest_sha256": file_sha256(source_manifest_path),
-            "source_reconstructed_dataset_sha256": actual_dataset_sha,
-            "archives": agg_archives,
-        },
-    )
+    manifest_fields = {
+        "symbol": source_manifest["symbol"],
+        "range_start": source_manifest["range_start"],
+        "range_end": source_manifest["range_end"],
+        "source_replay_dir": str(args.replay_dir),
+        "source_replay_manifest_sha256": file_sha256(source_manifest_path),
+        "source_reconstructed_dataset_sha256": actual_dataset_sha,
+        "archives": agg_archives,
+    }
+    payloads = replay.build_path_artifact_payloads(path_events, manifest_fields)
+    payloads.update(replay.build_path_v2_artifact_payloads(path_events, manifest_fields))
     replay.write_artifact_directory(args.output_dir, payloads)
-    compressed = replay.compress_path_dataset(args.output_dir)
+    compressed_v1 = replay.compress_path_dataset(args.output_dir)
+    compressed_v2 = replay.compress_path_v2_dataset(args.output_dir)
     print(f"[完成] 路径事件={len(path_events)} · 阶段={len(path_events) * 2}")
-    print(f"[压缩] {compressed}")
+    print(f"[压缩 V1] {compressed_v1}")
+    print(f"[压缩 V2] {compressed_v2}")
     print(f"[输出] {args.output_dir}")
     return 0
 

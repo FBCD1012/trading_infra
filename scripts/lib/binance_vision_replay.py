@@ -21,6 +21,7 @@ from typing import NamedTuple
 
 PROTOCOL_VERSION = "ten_minute_binance_vision_replay.v1"
 PATH_PROTOCOL_VERSION = "ten_minute_binance_vision_path_replay.v1"
+PATH_V2_PROTOCOL_VERSION = "ten_minute_path_risk_v2_dataset.v1"
 EVENT_COLUMNS = (
     "event_cluster_id",
     "window_start_ms",
@@ -346,7 +347,7 @@ def build_reconstructed_path_events(
 
 
 def build_reconstructed_path_events_streaming(
-    events: list[dict], trades
+    events: list[dict], trades, include_v2_features: bool = False
 ) -> list[dict]:
     ordered_events = sorted(events, key=lambda item: item["window_start_ms"])
     by_window = {}
@@ -364,6 +365,10 @@ def build_reconstructed_path_events_streaming(
             phase = event["phases"][phase_name]
             states[(window_start, phase_name)] = {
                 "bases": {10: None, 30: None, 60: None, 180: None},
+                "variation": {
+                    seconds: _new_variation_accumulator()
+                    for seconds in (10, 30, 60, 180)
+                },
                 "points": [{"offset_ms": 0, "return_bps": 0.0}],
                 "max_up": 0.0,
                 "max_down": 0.0,
@@ -393,6 +398,10 @@ def build_reconstructed_path_events_streaming(
                         <= observation_ms
                     ):
                         state["bases"][seconds] = item
+                if include_v2_features:
+                    for seconds, accumulator in state["variation"].items():
+                        if observation_ms - seconds * 1_000 <= item.timestamp_ms <= observation_ms:
+                            _observe_variation_trade(accumulator, item)
                 if not (observation_ms < item.timestamp_ms <= target_ms):
                     continue
                 return_bps = (
@@ -461,16 +470,136 @@ def build_reconstructed_path_events_streaming(
                     "path_points": state["points"],
                 }
             )
+            if include_v2_features:
+                variation_by_horizon = {
+                    str(seconds): _finish_variation_accumulator(
+                        state["variation"][seconds]
+                    )
+                    for seconds in (10, 30, 60, 180)
+                }
+                long_horizon = variation_by_horizon["180"]
+                if long_horizon is None:
+                    raise ValueError(
+                        f"insufficient 180s variation history for {event['event_cluster_id']} {phase_name}"
+                    )
+                scaled_volatilities = [
+                    math.sqrt(value["realized_variance"])
+                    * math.sqrt(180.0 / float(seconds))
+                    for seconds, value in (
+                        (seconds, variation_by_horizon[str(seconds)])
+                        for seconds in (10, 30, 60, 180)
+                    )
+                    if value is not None
+                ]
+                mean_volatility = sum(scaled_volatilities) / len(scaled_volatilities)
+                phase["historical_features_v2"] = {
+                    "variation_by_horizon_secs": variation_by_horizon,
+                    "volatility_of_volatility": math.sqrt(
+                        sum(
+                            (value - mean_volatility) ** 2
+                            for value in scaled_volatilities
+                        )
+                        / len(scaled_volatilities)
+                    ),
+                    "trade_arrival_intensity_180s": long_horizon["trade_count"] / 180.0,
+                    "aggressive_trade_imbalance_180s": long_horizon[
+                        "aggressive_trade_imbalance"
+                    ],
+                    "high_low_range_180s_bps": long_horizon["high_low_range_bps"],
+                    "microstructure_features": None,
+                }
         output.append(event)
     return output
+
+
+def _new_variation_accumulator() -> dict:
+    return {
+        "last_price": None,
+        "previous_return": None,
+        "returns": 0,
+        "realized_variance": 0.0,
+        "positive_semivariance": 0.0,
+        "negative_semivariance": 0.0,
+        "bipower_sum": 0.0,
+        "quartic_sum": 0.0,
+        "trade_count": 0,
+        "buy_quote": 0.0,
+        "sell_quote": 0.0,
+        "high": None,
+        "low": None,
+    }
+
+
+def _observe_variation_trade(accumulator: dict, item: AggregateTrade) -> None:
+    accumulator["trade_count"] += 1
+    quote_notional = item.price * item.quantity
+    side = "sell_quote" if item.buyer_was_maker else "buy_quote"
+    accumulator[side] += quote_notional
+    accumulator["high"] = (
+        item.price if accumulator["high"] is None else max(accumulator["high"], item.price)
+    )
+    accumulator["low"] = (
+        item.price if accumulator["low"] is None else min(accumulator["low"], item.price)
+    )
+    previous_price = accumulator["last_price"]
+    accumulator["last_price"] = item.price
+    if previous_price is None:
+        return
+    log_return = math.log(item.price / previous_price)
+    squared = log_return * log_return
+    accumulator["returns"] += 1
+    accumulator["realized_variance"] += squared
+    accumulator[
+        "positive_semivariance" if log_return > 0.0 else "negative_semivariance"
+    ] += squared
+    previous_return = accumulator["previous_return"]
+    if previous_return is not None:
+        accumulator["bipower_sum"] += abs(previous_return) * abs(log_return)
+    accumulator["previous_return"] = log_return
+    accumulator["quartic_sum"] += log_return**4
+
+
+def _finish_variation_accumulator(accumulator: dict) -> dict | None:
+    if accumulator["returns"] < 1:
+        return None
+    realized_variance = accumulator["realized_variance"]
+    bipower_variation = math.pi / 2.0 * accumulator["bipower_sum"]
+    jump_variation = max(realized_variance - bipower_variation, 0.0)
+    quote_total = accumulator["buy_quote"] + accumulator["sell_quote"]
+    return {
+        "realized_variance": realized_variance,
+        "positive_semivariance": accumulator["positive_semivariance"],
+        "negative_semivariance": accumulator["negative_semivariance"],
+        "bipower_variation": bipower_variation,
+        "jump_variation": jump_variation,
+        "jump_ratio": jump_variation / realized_variance if realized_variance > 0.0 else 0.0,
+        "realized_quarticity": accumulator["returns"]
+        / 3.0
+        * accumulator["quartic_sum"],
+        "trade_count": accumulator["trade_count"],
+        "aggressive_trade_imbalance": (
+            (accumulator["buy_quote"] - accumulator["sell_quote"]) / quote_total
+            if quote_total > 0.0
+            else 0.0
+        ),
+        "high_low_range_bps": (
+            accumulator["high"] / accumulator["low"] - 1.0
+        )
+        * 10_000.0,
+    }
 
 
 def build_path_artifact_payloads(
     path_events: list[dict], manifest_fields: dict
 ) -> dict[str, str]:
-    ordered_events = sorted(path_events, key=lambda event: event["window_start_ms"])
+    ordered_events = copy.deepcopy(
+        sorted(path_events, key=lambda event: event["window_start_ms"])
+    )
     if any(event.get("actionable") is not False for event in ordered_events):
         raise ValueError("reconstructed path events must be non-actionable")
+    for event in ordered_events:
+        for phase_name in ("m2", "m3"):
+            event["phases"][phase_name].pop("historical_features_v2", None)
     dataset_text = _json_text(
         {
             "schema_version": PATH_PROTOCOL_VERSION,
@@ -490,6 +619,44 @@ def build_path_artifact_payloads(
     return {
         "path_dataset_v1.json": dataset_text,
         "source_manifest_v1.json": _json_text(manifest),
+    }
+
+
+def build_path_v2_artifact_payloads(
+    path_events: list[dict], manifest_fields: dict
+) -> dict[str, str]:
+    ordered_events = sorted(path_events, key=lambda event: event["window_start_ms"])
+    if any(event.get("actionable") is not False for event in ordered_events):
+        raise ValueError("reconstructed Path Risk V2 events must be non-actionable")
+    for event in ordered_events:
+        for phase_name in ("m2", "m3"):
+            features = event["phases"][phase_name].get("historical_features_v2")
+            if not isinstance(features, dict):
+                raise ValueError(
+                    f"missing historical V2 features for {event['event_cluster_id']} {phase_name}"
+                )
+            if features.get("microstructure_features") is not None:
+                raise ValueError("historical V2 data cannot contain microstructure features")
+    dataset_text = _json_text(
+        {
+            "schema_version": PATH_V2_PROTOCOL_VERSION,
+            "source_quality": "reconstructed",
+            "actionable": False,
+            "events": ordered_events,
+        }
+    )
+    manifest = {
+        "protocol_version": PATH_V2_PROTOCOL_VERSION,
+        "source_quality": "reconstructed",
+        "actionable": False,
+        **manifest_fields,
+        "accepted_events": len(ordered_events),
+        "accepted_phase_rows": len(ordered_events) * 2,
+        "artifact_sha256": {"path_v2_dataset_v1.json": sha256_text(dataset_text)},
+    }
+    return {
+        "path_v2_dataset_v1.json": dataset_text,
+        "source_manifest_v2.json": _json_text(manifest),
     }
 
 
@@ -516,14 +683,32 @@ def write_artifact_directory(output_dir: pathlib.Path, payloads: dict[str, str])
 
 
 def compress_path_dataset(output_dir: pathlib.Path) -> pathlib.Path:
+    return _compress_verified_dataset(
+        output_dir,
+        source_name="path_dataset_v1.json",
+        manifest_name="source_manifest_v1.json",
+    )
+
+
+def compress_path_v2_dataset(output_dir: pathlib.Path) -> pathlib.Path:
+    return _compress_verified_dataset(
+        output_dir,
+        source_name="path_v2_dataset_v1.json",
+        manifest_name="source_manifest_v2.json",
+    )
+
+
+def _compress_verified_dataset(
+    output_dir: pathlib.Path, source_name: str, manifest_name: str
+) -> pathlib.Path:
     output_dir = pathlib.Path(output_dir)
-    source = output_dir / "path_dataset_v1.json"
-    manifest_path = output_dir / "source_manifest_v1.json"
+    source = output_dir / source_name
+    manifest_path = output_dir / manifest_name
     if not source.is_file() or not manifest_path.is_file():
         raise FileNotFoundError(f"path artifact is incomplete: {output_dir}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    expected = manifest["artifact_sha256"]["path_dataset_v1.json"]
-    compressed = output_dir / "path_dataset_v1.json.gz"
+    expected = manifest["artifact_sha256"][source_name]
+    compressed = output_dir / f"{source_name}.gz"
     temporary = output_dir / f".{compressed.name}.part-{os.getpid()}"
     if compressed.exists() or temporary.exists():
         raise FileExistsError(f"compressed path dataset already exists: {compressed}")
@@ -531,7 +716,7 @@ def compress_path_dataset(output_dir: pathlib.Path) -> pathlib.Path:
     try:
         with source.open("rb") as input_handle, temporary.open("wb") as raw_output:
             with gzip.GzipFile(
-                filename="path_dataset_v1.json",
+                filename=source_name,
                 mode="wb",
                 fileobj=raw_output,
                 compresslevel=6,
