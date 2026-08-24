@@ -134,8 +134,13 @@ pub fn fit_path_risk_v2_coverage_calibration(
                 };
                 let shrink_weight =
                     residuals.len() as f64 / (residuals.len() + shrinkage_prior_rows) as f64;
-                let correction_bps = shrink_weight * raw_correction_bps
+                let blended_correction = shrink_weight * raw_correction_bps
                     + (1.0 - shrink_weight) * global_correction_bps;
+                let correction_bps = if regime == VolatilityRegimeV1::High && quantile == 0.95 {
+                    blended_correction.max(0.0)
+                } else {
+                    blended_correction
+                };
                 regime_corrections.push(RegimeQuantileCorrectionV1 {
                     regime,
                     sample_count: residuals.len(),

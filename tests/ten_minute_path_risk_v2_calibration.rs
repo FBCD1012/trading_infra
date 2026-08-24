@@ -64,6 +64,19 @@ fn calibration_is_non_negative_non_crossing_and_phase_safe() {
         200,
     )
     .expect("fit negative residual corrections");
+    let side = &artifact.phase_side_calibrations[0];
+    let high_p80 = side.quantile_corrections[1]
+        .regime_corrections
+        .iter()
+        .find(|correction| correction.regime == VolatilityRegimeV1::High)
+        .unwrap();
+    let high_p95 = side.quantile_corrections[2]
+        .regime_corrections
+        .iter()
+        .find(|correction| correction.regime == VolatilityRegimeV1::High)
+        .unwrap();
+    assert!(high_p80.correction_bps < 0.0);
+    assert_eq!(high_p95.correction_bps, 0.0);
 
     let calibrated = calibrate_path_quantiles(
         &artifact,
