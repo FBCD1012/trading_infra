@@ -25,6 +25,7 @@ pub mod market_facts;
 pub mod microstructure_freeze_config;
 pub mod oos_kernel;
 pub mod open_interest;
+pub mod path_risk_v2_features;
 pub mod poly_markov;
 pub mod poly_two_leg_time;
 pub mod probability_calibration;

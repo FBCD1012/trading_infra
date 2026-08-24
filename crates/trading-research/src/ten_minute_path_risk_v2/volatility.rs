@@ -22,30 +22,15 @@ pub fn realized_variation(log_returns: &[f64]) -> anyhow::Result<RealizedVariati
         "realized variation returns must be finite"
     );
 
-    let realized_variance = log_returns.iter().map(|value| value * value).sum::<f64>();
-    let positive_semivariance = log_returns
-        .iter()
-        .filter(|value| **value > 0.0)
-        .map(|value| value * value)
-        .sum::<f64>();
-    let negative_semivariance = log_returns
-        .iter()
-        .filter(|value| **value < 0.0)
-        .map(|value| value * value)
-        .sum::<f64>();
-    let bipower_variation = std::f64::consts::FRAC_PI_2
-        * log_returns
-            .windows(2)
-            .map(|pair| pair[0].abs() * pair[1].abs())
-            .sum::<f64>();
-    let jump_variation = (realized_variance - bipower_variation).max(0.0);
-    let jump_ratio = if realized_variance > 0.0 {
-        jump_variation / realized_variance
-    } else {
-        0.0
-    };
-    let realized_quarticity =
-        log_returns.len() as f64 / 3.0 * log_returns.iter().map(|value| value.powi(4)).sum::<f64>();
+    let (
+        realized_variance,
+        positive_semivariance,
+        negative_semivariance,
+        bipower_variation,
+        jump_variation,
+        jump_ratio,
+        realized_quarticity,
+    ) = trading_core::path_risk_v2_features::realized_variation_from_log_returns(log_returns)?;
 
     Ok(RealizedVariationV1 {
         realized_variance,
