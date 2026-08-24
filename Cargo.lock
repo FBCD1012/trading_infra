@@ -1788,6 +1788,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
+ "flate2",
  "rusqlite",
  "serde",
  "serde_json",

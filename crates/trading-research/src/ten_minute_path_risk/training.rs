@@ -166,6 +166,14 @@ pub fn train_path_risk_model(
     dataset: &PathRiskDataset,
     config: &PathRiskTrainingConfig,
 ) -> anyhow::Result<PathRiskTrainingOutput> {
+    train_path_risk_model_with_blockers(dataset, config, &[])
+}
+
+pub fn train_path_risk_model_with_blockers(
+    dataset: &PathRiskDataset,
+    config: &PathRiskTrainingConfig,
+    mandatory_blockers: &[String],
+) -> anyhow::Result<PathRiskTrainingOutput> {
     validate_training_inputs(dataset, config)?;
     let unique_windows = sorted_windows(&dataset.rows)?;
     ensure!(
@@ -188,7 +196,7 @@ pub fn train_path_risk_model(
         .context("PathRisk dataset cutoff is missing")?;
     let mut phase_models = Vec::new();
     let mut phase_reports = Vec::new();
-    let mut all_blockers = Vec::new();
+    let mut all_blockers = mandatory_blockers.to_vec();
 
     for phase in PathRiskPhase::ALL {
         let training = phase_rows(&dataset.rows, phase, &split.training_windows);
