@@ -50,6 +50,7 @@ fn v2_loader_accepts_identical_json_and_gzip_datasets() {
             .as_ref()
             .is_some_and(|variation| variation.realized_variance > 0.0)
             && row.microstructure_features.is_none()
+            && row.future_path_variation.realized_variance > 0.0
     }));
 
     fs::remove_dir_all(directory).expect("remove fixture");
@@ -110,6 +111,7 @@ fn valid_dataset() -> Value {
             "max_down_bps": 6.0,
             "max_up_offset_ms": 30_000,
             "max_down_offset_ms": 60_000,
+            "future_path_variation_v2": variation(),
             "historical_features_v2": {
                 "variation_by_horizon_secs": {
                     "10": variation(), "30": variation(), "60": variation(), "180": variation()

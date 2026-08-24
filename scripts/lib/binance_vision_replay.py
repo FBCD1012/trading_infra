@@ -363,12 +363,15 @@ def build_reconstructed_path_events_streaming(
         by_window[window_start] = event
         for phase_name in ("m2", "m3"):
             phase = event["phases"][phase_name]
+            future_variation = _new_variation_accumulator()
+            future_variation["last_price"] = float(phase["current_price"])
             states[(window_start, phase_name)] = {
                 "bases": {10: None, 30: None, 60: None, 180: None},
                 "variation": {
                     seconds: _new_variation_accumulator()
                     for seconds in (10, 30, 60, 180)
                 },
+                "future_variation": future_variation,
                 "points": [{"offset_ms": 0, "return_bps": 0.0}],
                 "max_up": 0.0,
                 "max_down": 0.0,
@@ -404,6 +407,8 @@ def build_reconstructed_path_events_streaming(
                             _observe_variation_trade(accumulator, item)
                 if not (observation_ms < item.timestamp_ms <= target_ms):
                     continue
+                if include_v2_features:
+                    _observe_variation_trade(state["future_variation"], item)
                 return_bps = (
                     item.price / float(phase["current_price"]) - 1.0
                 ) * 10_000.0
@@ -508,6 +513,14 @@ def build_reconstructed_path_events_streaming(
                     "high_low_range_180s_bps": long_horizon["high_low_range_bps"],
                     "microstructure_features": None,
                 }
+                future_path_variation = _finish_variation_accumulator(
+                    state["future_variation"]
+                )
+                if future_path_variation is None:
+                    raise ValueError(
+                        f"insufficient future variation path for {event['event_cluster_id']} {phase_name}"
+                    )
+                phase["future_path_variation_v2"] = future_path_variation
         output.append(event)
     return output
 
@@ -600,6 +613,7 @@ def build_path_artifact_payloads(
     for event in ordered_events:
         for phase_name in ("m2", "m3"):
             event["phases"][phase_name].pop("historical_features_v2", None)
+            event["phases"][phase_name].pop("future_path_variation_v2", None)
     dataset_text = _json_text(
         {
             "schema_version": PATH_PROTOCOL_VERSION,
@@ -637,6 +651,12 @@ def build_path_v2_artifact_payloads(
                 )
             if features.get("microstructure_features") is not None:
                 raise ValueError("historical V2 data cannot contain microstructure features")
+            if not isinstance(
+                event["phases"][phase_name].get("future_path_variation_v2"), dict
+            ):
+                raise ValueError(
+                    f"missing future V2 path variation for {event['event_cluster_id']} {phase_name}"
+                )
     dataset_text = _json_text(
         {
             "schema_version": PATH_V2_PROTOCOL_VERSION,

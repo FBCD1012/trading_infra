@@ -50,6 +50,7 @@ pub struct PathRiskV2Row {
     pub aggressive_trade_imbalance_180s: f64,
     pub high_low_range_180s_bps: f64,
     pub microstructure_features: Option<Value>,
+    pub future_path_variation: PathRiskV2HistoricalVariation,
     pub max_up_bps: f64,
     pub max_down_bps: f64,
     pub max_up_offset_ms: i64,
@@ -110,6 +111,7 @@ struct SourcePhase {
     max_down_bps: f64,
     max_up_offset_ms: i64,
     max_down_offset_ms: i64,
+    future_path_variation_v2: PathRiskV2HistoricalVariation,
     historical_features_v2: SourceHistoricalFeatures,
 }
 
@@ -301,6 +303,7 @@ fn convert_phase(
         "historical V2 rows cannot contain microstructure features"
     );
     validate_historical_features(&source.historical_features_v2)?;
+    validate_variation(&source.future_path_variation_v2)?;
 
     Ok(PathRiskV2Row {
         event_cluster_id: event_cluster_id.to_string(),
@@ -319,6 +322,7 @@ fn convert_phase(
             .aggressive_trade_imbalance_180s,
         high_low_range_180s_bps: source.historical_features_v2.high_low_range_180s_bps,
         microstructure_features: source.historical_features_v2.microstructure_features,
+        future_path_variation: source.future_path_variation_v2,
         max_up_bps: source.max_up_bps,
         max_down_bps: source.max_down_bps,
         max_up_offset_ms: source.max_up_offset_ms,
@@ -346,29 +350,34 @@ fn validate_historical_features(features: &SourceHistoricalFeatures) -> anyhow::
         "Path Risk V2 requires a 180-second variation feature"
     );
     for variation in features.variation_by_horizon_secs.values().flatten() {
-        ensure!(
-            variation.realized_variance.is_finite()
-                && variation.realized_variance >= 0.0
-                && variation.positive_semivariance.is_finite()
-                && variation.positive_semivariance >= 0.0
-                && variation.negative_semivariance.is_finite()
-                && variation.negative_semivariance >= 0.0
-                && variation.bipower_variation.is_finite()
-                && variation.bipower_variation >= 0.0
-                && variation.jump_variation.is_finite()
-                && variation.jump_variation >= 0.0
-                && variation.jump_ratio.is_finite()
-                && (0.0..=1.0).contains(&variation.jump_ratio)
-                && variation.realized_quarticity.is_finite()
-                && variation.realized_quarticity >= 0.0
-                && variation.trade_count > 0
-                && variation.aggressive_trade_imbalance.is_finite()
-                && (-1.0..=1.0).contains(&variation.aggressive_trade_imbalance)
-                && variation.high_low_range_bps.is_finite()
-                && variation.high_low_range_bps >= 0.0,
-            "Path Risk V2 realized variation feature is invalid"
-        );
+        validate_variation(variation)?;
     }
+    Ok(())
+}
+
+fn validate_variation(variation: &PathRiskV2HistoricalVariation) -> anyhow::Result<()> {
+    ensure!(
+        variation.realized_variance.is_finite()
+            && variation.realized_variance >= 0.0
+            && variation.positive_semivariance.is_finite()
+            && variation.positive_semivariance >= 0.0
+            && variation.negative_semivariance.is_finite()
+            && variation.negative_semivariance >= 0.0
+            && variation.bipower_variation.is_finite()
+            && variation.bipower_variation >= 0.0
+            && variation.jump_variation.is_finite()
+            && variation.jump_variation >= 0.0
+            && variation.jump_ratio.is_finite()
+            && (0.0..=1.0).contains(&variation.jump_ratio)
+            && variation.realized_quarticity.is_finite()
+            && variation.realized_quarticity >= 0.0
+            && variation.trade_count > 0
+            && variation.aggressive_trade_imbalance.is_finite()
+            && (-1.0..=1.0).contains(&variation.aggressive_trade_imbalance)
+            && variation.high_low_range_bps.is_finite()
+            && variation.high_low_range_bps >= 0.0,
+        "Path Risk V2 realized variation feature is invalid"
+    );
     Ok(())
 }
 

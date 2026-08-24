@@ -383,6 +383,10 @@ class ReconstructedPathContractTests(unittest.TestCase):
             first_features = first[0]["phases"][phase_name]["historical_features_v2"]
             second_features = second[0]["phases"][phase_name]["historical_features_v2"]
             self.assertEqual(first_features, second_features)
+            self.assertNotEqual(
+                first[0]["phases"][phase_name]["future_path_variation_v2"],
+                second[0]["phases"][phase_name]["future_path_variation_v2"],
+            )
             self.assertIsNone(first_features["microstructure_features"])
             self.assertGreater(
                 first_features["variation_by_horizon_secs"]["180"]["realized_variance"],
@@ -501,6 +505,7 @@ class ReconstructedPathContractTests(unittest.TestCase):
                 "high_low_range_180s_bps": 5.0,
                 "microstructure_features": None,
             }
+            phase["future_path_variation_v2"] = variation
         event["actionable"] = False
         payloads = replay.build_path_v2_artifact_payloads([event], {"archives": []})
 
