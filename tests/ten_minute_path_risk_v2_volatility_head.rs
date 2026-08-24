@@ -1,6 +1,9 @@
+use std::collections::BTreeMap;
 use trading_research::ten_minute_path_risk_v2::{
-    QuantileBoostConfig, fit_linear_quantile, fit_quantile_boosted_stumps, pinball_loss_v2,
-    project_non_crossing_quantiles,
+    PathRiskV2Dataset, PathRiskV2HistoricalVariation, PathRiskV2Phase, PathRiskV2Row,
+    QuantileBoostConfig, V2VolatilityTrainingConfig, fit_linear_quantile,
+    fit_quantile_boosted_stumps, pinball_loss_v2, project_non_crossing_quantiles,
+    train_v2_volatility_head,
 };
 
 #[test]
@@ -66,4 +69,101 @@ fn quantile_models_reject_bad_contracts_and_project_non_crossing_outputs() {
         project_non_crossing_quantiles([9.0, 3.0, 7.0]),
         [3.0, 7.0, 9.0]
     );
+}
+
+#[test]
+fn v2_volatility_head_trains_two_non_actionable_phase_models_deterministically() {
+    let dataset = path_dataset(48);
+    let config = V2VolatilityTrainingConfig {
+        training_fraction: 0.60,
+        selection_fraction: 0.20,
+        embargo_windows: 2,
+        scale_iterations: 800,
+        quantile_iterations: 20,
+        minimum_leaf_rows: 4,
+    };
+    let first = train_v2_volatility_head(&dataset, None, &config).expect("train V2 head");
+    let second = train_v2_volatility_head(&dataset, None, &config).expect("repeat V2 head");
+    assert_eq!(first, second);
+    assert_eq!(first.phase_models.len(), 2);
+    assert_eq!(first.report.phase_reports.len(), 2);
+    assert!(!first.actionable);
+    assert!(first.phase_models.iter().all(|model| !model.actionable));
+    assert!(first.report.phase_reports.iter().all(|report| {
+        report.holdout_windows > 0
+            && report.selected_holdout_pinball.is_finite()
+            && report.phase_baseline_holdout_pinball.is_finite()
+    }));
+}
+
+fn path_dataset(windows: usize) -> PathRiskV2Dataset {
+    let mut rows = Vec::new();
+    let start = 1_800_000_000_000_i64;
+    for index in 0..windows {
+        for phase in [PathRiskV2Phase::M2, PathRiskV2Phase::M3] {
+            let x = 0.00004 + index as f64 * 0.000003;
+            let signed = index as f64 / windows as f64 * 2.0 - 1.0;
+            let historical_variation = variation(x, signed);
+            let window_start_ms = start + index as i64 * 600_000;
+            let scale = x.sqrt() * 10_000.0;
+            rows.push(PathRiskV2Row {
+                event_cluster_id: format!("event-{index:03}"),
+                phase,
+                window_start_ms,
+                observation_time_ms: window_start_ms
+                    + if phase == PathRiskV2Phase::M2 {
+                        120_000
+                    } else {
+                        180_000
+                    },
+                target_settlement_ms: window_start_ms + 600_000,
+                current_price: 100.0,
+                remaining_volatility_bps: scale,
+                price_change_bps: BTreeMap::from([
+                    (10, signed),
+                    (30, signed * 2.0),
+                    (60, signed * 3.0),
+                    (180, signed * 4.0),
+                ]),
+                variation_by_horizon_secs: BTreeMap::from([
+                    (10, Some(historical_variation.clone())),
+                    (30, Some(historical_variation.clone())),
+                    (60, Some(historical_variation.clone())),
+                    (180, Some(historical_variation.clone())),
+                ]),
+                volatility_of_volatility: x.sqrt() * 0.1,
+                trade_arrival_intensity_180s: 1.0 + signed.abs(),
+                aggressive_trade_imbalance_180s: signed * 0.5,
+                high_low_range_180s_bps: scale,
+                microstructure_features: None,
+                future_path_variation: variation(x * (1.0 + signed.abs() * 0.3), signed),
+                max_up_bps: scale * (0.5 + signed * signed),
+                max_down_bps: scale * (0.6 + (signed + 0.2).powi(2)),
+                max_up_offset_ms: 100_000,
+                max_down_offset_ms: 200_000,
+            });
+        }
+    }
+    PathRiskV2Dataset {
+        schema_version: "ten_minute_path_risk_v2_dataset.v1".into(),
+        source_sha256: "synthetic".into(),
+        independent_windows: windows,
+        rows,
+        actionable: false,
+    }
+}
+
+fn variation(rv: f64, signed: f64) -> PathRiskV2HistoricalVariation {
+    PathRiskV2HistoricalVariation {
+        realized_variance: rv,
+        positive_semivariance: rv * (0.5 + signed * 0.2),
+        negative_semivariance: rv * (0.5 - signed * 0.2),
+        bipower_variation: rv * 0.8,
+        jump_variation: rv * 0.2,
+        jump_ratio: 0.2,
+        realized_quarticity: rv * rv,
+        trade_count: 100,
+        aggressive_trade_imbalance: signed * 0.5,
+        high_low_range_bps: rv.sqrt() * 10_000.0,
+    }
 }

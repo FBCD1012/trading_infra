@@ -4,6 +4,7 @@ mod quantile;
 mod scale;
 mod split;
 mod volatility;
+mod volatility_head;
 
 pub use boosting::{
     QuantileBoostConfig, QuantileBoostModel, QuantileStump, fit_quantile_boosted_stumps,
@@ -21,3 +22,8 @@ pub use scale::{
 };
 pub use split::{PathRiskV2WindowSplit, chronological_v2_window_split};
 pub use volatility::{RealizedVariationV1, realized_variation};
+pub use volatility_head::{
+    FittedQuantileModelV2, V2PathQuantileModels, V2PhaseVolatilityModel, V2VolatilityHeadOutput,
+    V2VolatilityPhaseReport, V2VolatilityTrainingConfig, V2VolatilityTrainingReport,
+    train_v2_volatility_head,
+};
