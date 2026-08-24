@@ -2,6 +2,7 @@ mod boosting;
 mod coverage;
 mod dataset;
 mod quantile;
+mod regime;
 mod scale;
 mod split;
 mod volatility;
@@ -20,6 +21,10 @@ pub use dataset::{
 };
 pub use quantile::{
     LinearQuantileModelV2, fit_linear_quantile, pinball_loss_v2, project_non_crossing_quantiles,
+};
+pub use regime::{
+    PhaseVolatilityRegimeBoundariesV1, VolatilityRegimeV1, classify_phase_regime,
+    fit_phase_regime_boundaries,
 };
 pub use scale::{
     RemainingVolatilityScaleModel, VolatilityScaleKind, fit_remaining_volatility_scale,
