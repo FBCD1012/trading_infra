@@ -1,4 +1,5 @@
 mod boosting;
+mod calibration;
 mod coverage;
 mod dataset;
 mod quantile;
@@ -10,6 +11,11 @@ mod volatility_head;
 
 pub use boosting::{
     QuantileBoostConfig, QuantileBoostModel, QuantileStump, fit_quantile_boosted_stumps,
+};
+pub use calibration::{
+    PathCalibrationObservationV1, PathRiskV2CoverageCalibrationV1, PathSideV1,
+    PhaseSideCalibrationV1, QuantileCorrectionV1, RegimeQuantileCorrectionV1,
+    calibrate_path_quantiles, fit_path_risk_v2_coverage_calibration,
 };
 pub use coverage::{
     CoverageIntervalV1, PathQuantileCoverageMetricsV1, PathQuantileObservationV1,
