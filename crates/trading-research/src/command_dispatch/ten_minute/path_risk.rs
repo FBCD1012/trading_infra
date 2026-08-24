@@ -2,6 +2,78 @@ use super::super::*;
 
 pub fn dispatch_path_risk(command: TenMinutePathRiskCommand) -> anyhow::Result<()> {
     match command {
+        TenMinutePathRiskCommand::PretrainReconstructed {
+            dataset,
+            output_dir,
+            min_windows_per_phase,
+            optimization_iterations,
+            embargo_windows,
+        } => {
+            anyhow::ensure!(
+                dataset.is_file(),
+                "reconstructed Path Risk dataset is missing"
+            );
+            anyhow::ensure!(
+                !output_dir.exists(),
+                "reconstructed Path Risk output already exists: {}",
+                output_dir.display()
+            );
+            let loaded = ten_minute_path_risk::load_reconstructed_path_risk_dataset(&dataset)?;
+            let output = ten_minute_path_risk::train_path_risk_model_with_blockers(
+                &loaded,
+                &ten_minute_path_risk::PathRiskTrainingConfig {
+                    min_windows_per_phase,
+                    optimization_iterations,
+                    embargo_windows,
+                    ..ten_minute_path_risk::PathRiskTrainingConfig::default()
+                },
+                &[
+                    "historical_reconstructed_not_future_oos".to_string(),
+                    "liquidity_features_unavailable_in_public_archive".to_string(),
+                ],
+            )?;
+            let parent = output_dir.parent().unwrap_or_else(|| Path::new("."));
+            fs::create_dir_all(parent)?;
+            let name = output_dir
+                .file_name()
+                .and_then(|value| value.to_str())
+                .context("reconstructed Path Risk output name is invalid")?;
+            let staging = parent.join(format!(".{name}.staging-{}", std::process::id()));
+            anyhow::ensure!(!staging.exists(), "reconstructed Path Risk staging exists");
+            fs::create_dir(&staging)?;
+            let persist_result = (|| -> anyhow::Result<()> {
+                ten_minute_path_risk::persist_path_risk_artifact_atomic(
+                    &staging.join("path_risk_reconstructed_v1.json"),
+                    &output,
+                )?;
+                for (path, bytes) in [
+                    (
+                        staging.join("dataset_manifest_v1.json"),
+                        serde_json::to_vec_pretty(&loaded.manifest)?,
+                    ),
+                    (
+                        staging.join("training_report_v1.json"),
+                        serde_json::to_vec_pretty(&output.report)?,
+                    ),
+                ] {
+                    trading_infra::storage::atomic_file::write_bytes(
+                        &path,
+                        &bytes,
+                        trading_infra::storage::atomic_file::WritePolicy::RejectExisting,
+                        trading_infra::storage::atomic_file::Durability::Buffered,
+                    )?;
+                }
+                fs::rename(&staging, &output_dir)?;
+                Ok(())
+            })();
+            if persist_result.is_err() {
+                let _ = fs::remove_dir_all(&staging);
+            }
+            persist_result?;
+            print_path_risk_training_status(&output);
+            println!("历史重建 · RESEARCH ONLY · NOT FUTURE OOS");
+            println!("输出 {}", output_dir.display());
+        }
         TenMinutePathRiskCommand::Train {
             markouts,
             microstructure,

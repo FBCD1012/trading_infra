@@ -439,3 +439,47 @@ pub enum Command {
         output_json: Option<PathBuf>,
     },
 }
+
+#[cfg(test)]
+mod reconstructed_path_command_tests {
+    use super::*;
+
+    #[test]
+    fn reconstructed_path_pretraining_command_parses_isolated_paths_and_policy() {
+        let cli = Cli::try_parse_from([
+            "trading_research",
+            "ten-minute-path-risk",
+            "pretrain-reconstructed",
+            "--dataset",
+            "path.json.gz",
+            "--output-dir",
+            "isolated-output",
+            "--min-windows-per-phase",
+            "2000",
+            "--optimization-iterations",
+            "600",
+            "--embargo-windows",
+            "6",
+        ])
+        .expect("parse reconstructed path command");
+
+        let Command::TenMinutePathRisk {
+            command:
+                TenMinutePathRiskCommand::PretrainReconstructed {
+                    dataset,
+                    output_dir,
+                    min_windows_per_phase,
+                    optimization_iterations,
+                    embargo_windows,
+                },
+        } = cli.command
+        else {
+            panic!("unexpected command")
+        };
+        assert_eq!(dataset, PathBuf::from("path.json.gz"));
+        assert_eq!(output_dir, PathBuf::from("isolated-output"));
+        assert_eq!(min_windows_per_phase, 2_000);
+        assert_eq!(optimization_iterations, 600);
+        assert_eq!(embargo_windows, 6);
+    }
+}

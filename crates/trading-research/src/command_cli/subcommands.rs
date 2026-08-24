@@ -181,6 +181,18 @@ pub enum TenMinuteM3V3Command {
 
 #[derive(Debug, Subcommand)]
 pub enum TenMinutePathRiskCommand {
+    PretrainReconstructed {
+        #[arg(long)]
+        dataset: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long, default_value_t = 2_000)]
+        min_windows_per_phase: usize,
+        #[arg(long, default_value_t = 600)]
+        optimization_iterations: usize,
+        #[arg(long, default_value_t = 6)]
+        embargo_windows: usize,
+    },
     Train {
         #[arg(long, default_value = "logs/ten_minute_pricing_markouts_v4.csv")]
         markouts: PathBuf,
