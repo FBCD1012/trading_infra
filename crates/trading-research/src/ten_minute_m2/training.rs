@@ -543,7 +543,7 @@ fn expanding_walk_forward(
     Ok((predictions, folds))
 }
 
-fn fit_logistic(
+pub(super) fn fit_logistic(
     design: &[Vec<f64>],
     outcomes: &[f64],
     l2_penalty: f64,

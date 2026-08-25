@@ -4,6 +4,12 @@ use trading_core::probability_math::sigmoid_clamped_35 as sigmoid;
 
 use super::{M2DatasetRow, M2Phase};
 
+mod training;
+
+pub use training::{
+    ProbabilityRebuildPhaseFit, ProbabilityRebuildTrainingConfig, fit_rebuilt_phase_probability,
+};
+
 pub const PROBABILITY_REBUILD_SCHEMA_VERSION: &str = "ten-minute-m2-m3-probability-rebuild.v1";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

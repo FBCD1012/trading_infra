@@ -60,8 +60,10 @@ pub use model::{
     predict_m2_probability, validate_m2_model,
 };
 pub use probability_rebuild::{
-    PROBABILITY_REBUILD_SCHEMA_VERSION, RebuiltProbabilityArtifactV1, RebuiltProbabilityPrediction,
-    predict_rebuilt_probability, validate_rebuilt_probability_artifact,
+    PROBABILITY_REBUILD_SCHEMA_VERSION, ProbabilityRebuildPhaseFit,
+    ProbabilityRebuildTrainingConfig, RebuiltProbabilityArtifactV1, RebuiltProbabilityPrediction,
+    fit_rebuilt_phase_probability, predict_rebuilt_probability,
+    validate_rebuilt_probability_artifact,
 };
 pub use reconstructed_pretrain::{
     RECONSTRUCTED_PRETRAIN_PROTOCOL_VERSION, ReconstructedCandidatePretraining,

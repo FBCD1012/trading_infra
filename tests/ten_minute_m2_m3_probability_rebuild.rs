@@ -1,5 +1,6 @@
 use trading_research::ten_minute_m2::{
-    M2DatasetRow, M2Phase, RebuiltProbabilityArtifactV1, predict_rebuilt_probability,
+    M2DatasetRow, M2Phase, ProbabilityRebuildTrainingConfig, RebuiltProbabilityArtifactV1,
+    fit_rebuilt_phase_probability, predict_rebuilt_probability,
     validate_rebuilt_probability_artifact,
 };
 
@@ -83,6 +84,95 @@ fn contract_rejects_non_monotone_distance_response_inside_support() {
 
     let error = validate_rebuilt_probability_artifact(&model)
         .expect_err("negative distance derivative at low volatility must fail");
+
+    assert!(error.to_string().contains("monotone"));
+}
+
+fn synthetic_phase_rows(phase: M2Phase, events: usize, inverse: bool) -> Vec<M2DatasetRow> {
+    (0..events)
+        .map(|index| {
+            let window_start_ms = 10_000_000 + index as i64 * 600_000;
+            let volatility_bps = 6.0 + (index % 40) as f64;
+            let z_remaining = -1.8 + (index % 37) as f64 * 0.1;
+            let remaining_fraction = phase.remaining_secs() as f64 / 600.0;
+            let distance_to_strike_bps = z_remaining * volatility_bps * remaining_fraction.sqrt();
+            let score = (z_remaining * 0.9).clamp(-3.0, 3.0);
+            let probability = 1.0 / (1.0 + (-score).exp());
+            let draw = ((index * 37 + usize::from(phase == M2Phase::M3) * 11) % 100) as f64 / 100.0;
+            let mut actual_up = draw < probability;
+            if inverse {
+                actual_up = !actual_up;
+            }
+            M2DatasetRow {
+                event_cluster_id: format!("synthetic-{phase:?}-{index}"),
+                phase,
+                window_start_ms,
+                observation_time_ms: window_start_ms + phase.elapsed_ms(),
+                observation_id: format!("synthetic-observation-{phase:?}-{index}"),
+                target_settlement_ms: window_start_ms + 600_000,
+                strike_price: 100_000.0,
+                current_price: 100_000.0 * (1.0 + distance_to_strike_bps / 10_000.0),
+                distance_to_strike_bps,
+                m0_remaining_volatility_bps: volatility_bps,
+                remaining_secs: phase.remaining_secs(),
+                z_remaining,
+                price_change_60s_bps: Some(0.0),
+                actual_up,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn training_is_deterministic_phase_specific_and_selects_declared_l2() -> anyhow::Result<()> {
+    let config = ProbabilityRebuildTrainingConfig {
+        l2_grid: vec![0.01, 0.1],
+        ..ProbabilityRebuildTrainingConfig::default()
+    };
+    let m2_rows = synthetic_phase_rows(M2Phase::M2, 160, false);
+    let m3_rows = synthetic_phase_rows(M2Phase::M3, 160, false);
+
+    let first = fit_rebuilt_phase_probability(
+        &m2_rows[..110],
+        &m2_rows[110..],
+        M2Phase::M2,
+        "deterministic-protocol",
+        &config,
+    )?;
+    let second = fit_rebuilt_phase_probability(
+        &m2_rows[..110],
+        &m2_rows[110..],
+        M2Phase::M2,
+        "deterministic-protocol",
+        &config,
+    )?;
+    let m3 = fit_rebuilt_phase_probability(
+        &m3_rows[..110],
+        &m3_rows[110..],
+        M2Phase::M3,
+        "deterministic-protocol",
+        &config,
+    )?;
+
+    assert_eq!(first, second);
+    assert!(config.l2_grid.contains(&first.selected_l2));
+    assert_ne!(first.artifact.model_version, m3.artifact.model_version);
+    assert_eq!(first.artifact.phase, M2Phase::M2);
+    assert_eq!(m3.artifact.phase, M2Phase::M3);
+    Ok(())
+}
+
+#[test]
+fn training_rejects_a_head_whose_distance_response_is_not_monotone() {
+    let rows = synthetic_phase_rows(M2Phase::M3, 160, true);
+    let error = fit_rebuilt_phase_probability(
+        &rows[..110],
+        &rows[110..],
+        M2Phase::M3,
+        "inverse-protocol",
+        &ProbabilityRebuildTrainingConfig::default(),
+    )
+    .expect_err("inverse direction fit must not be frozen");
 
     assert!(error.to_string().contains("monotone"));
 }
