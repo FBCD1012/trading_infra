@@ -311,7 +311,7 @@ fn score_logits(
     m2_probability_metrics(&predictions, 0.70)
 }
 
-fn score_probability_rows(
+pub(super) fn score_probability_rows(
     artifact: &RebuiltProbabilityArtifactV1,
     rows: &[M2DatasetRow],
 ) -> anyhow::Result<Vec<(i64, f64, bool)>> {

@@ -17,6 +17,26 @@ use trading_research::ten_minute_m2::{
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
 #[test]
+fn rebuild_probability_cli_exposes_only_isolated_research_inputs() {
+    let output = Command::new(env!("CARGO_BIN_EXE_trading_research"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["ten-minute-m2", "rebuild-probability", "--help"])
+        .output()
+        .expect("show probability rebuild help");
+    let text = combined(&output);
+    assert!(output.status.success(), "{text}");
+    for expected in [
+        "--dataset",
+        "--current-models-dir",
+        "--transfer-ledger",
+        "--output-dir",
+    ] {
+        assert!(text.contains(expected), "missing {expected}: {text}");
+    }
+    assert!(!text.contains("--actionable"), "{text}");
+}
+
+#[test]
 fn pretrain_reconstructed_cli_is_isolated_non_actionable_and_refuses_overwrite() {
     let root = temp_root();
     let dataset = root.join("reconstructed_dataset.json");

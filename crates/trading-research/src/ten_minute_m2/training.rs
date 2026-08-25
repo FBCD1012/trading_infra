@@ -395,7 +395,7 @@ fn rows_for_ids(rows: &[M2DatasetRow], ids: &BTreeSet<String>) -> Vec<M2DatasetR
         .collect()
 }
 
-fn select_l2(
+pub(super) fn select_l2(
     training: &[M2DatasetRow],
     selection: &[M2DatasetRow],
     candidate: M2Candidate,
@@ -417,7 +417,7 @@ fn select_l2(
     best.context("M2 L2 grid is empty")
 }
 
-fn fit_candidate_model(
+pub(super) fn fit_candidate_model(
     rows: &[M2DatasetRow],
     candidate: M2Candidate,
     protocol_hash: &str,
@@ -468,7 +468,7 @@ fn fit_candidate_model(
     )
 }
 
-fn predict_rows(
+pub(super) fn predict_rows(
     model: &FrozenM2ProbabilityModel,
     rows: &[M2DatasetRow],
 ) -> anyhow::Result<Vec<(i64, f64, bool)>> {

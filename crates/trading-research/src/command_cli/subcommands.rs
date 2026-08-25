@@ -31,6 +31,16 @@ pub enum TenMinuteM2Command {
         #[arg(long, default_value_t = 7_341_991)]
         seed: u64,
     },
+    RebuildProbability {
+        #[arg(long)]
+        dataset: PathBuf,
+        #[arg(long)]
+        current_models_dir: PathBuf,
+        #[arg(long)]
+        transfer_ledger: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
     Validate {
         #[arg(long)]
         model: PathBuf,

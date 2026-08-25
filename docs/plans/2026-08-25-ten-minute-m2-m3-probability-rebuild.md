@@ -208,8 +208,11 @@ Expected: failure because reports and persistence are absent.
 
 **Step 3: Implement comparison, transfer audit, and persistence**
 
-Score current frozen M2/M3 v2 models and rebuilt heads on identical holdout rows. Load the real v3
-feature ledger only as a post-selection transfer audit. Emit per-phase `accepted`, `blockers`, metric
+Refit the current M2-Z and M3-distance feature structures on the same chronological development
+cohort, then score those fair baselines and rebuilt heads on identical holdout rows. A fully frozen
+model trained through the end of the reconstructed dataset must not be scored on an earlier holdout,
+because that would leak training labels. Load the real v3 feature ledger only as a post-selection
+transfer audit, where the frozen current models are strictly prior. Emit per-phase `accepted`, `blockers`, metric
 deltas, reliability bins, session slices, volatility slices, high-confidence counts, and artifact
 hashes. Persist through the shared durable atomic JSON helper.
 
@@ -342,4 +345,3 @@ git diff --stat HEAD~5..HEAD
 
 Expected: no changes in active v3 model/log files, no startup-script behavior change, and unrelated
 `artifacts/research_streams/` remains untouched.
-

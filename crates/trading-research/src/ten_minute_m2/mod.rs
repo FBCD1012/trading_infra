@@ -63,12 +63,12 @@ pub use probability_rebuild::{
     PROBABILITY_REBUILD_REPORT_SCHEMA_VERSION, PROBABILITY_REBUILD_SCHEMA_VERSION,
     ProbabilityRebuildCalibrationChoice, ProbabilityRebuildGateDecision,
     ProbabilityRebuildGateEvidence, ProbabilityRebuildGateThresholds, ProbabilityRebuildPhaseFit,
-    ProbabilityRebuildRunReportV1, ProbabilityRebuildTrainingConfig,
+    ProbabilityRebuildRunOutput, ProbabilityRebuildRunReportV1, ProbabilityRebuildTrainingConfig,
     ProbabilityRebuildValidationConfig, ProbabilityRebuildValidationFold,
     ProbabilityRebuildValidationOutput, ProbabilityRebuildValidationReport,
     RebuiltProbabilityArtifactV1, RebuiltProbabilityPrediction, evaluate_probability_rebuild_gates,
     fit_rebuilt_phase_probability, persist_probability_rebuild_report_atomic,
-    predict_rebuilt_probability, validate_rebuilt_phase_probability,
+    predict_rebuilt_probability, run_probability_rebuild, validate_rebuilt_phase_probability,
     validate_rebuilt_probability_artifact,
 };
 pub use reconstructed_pretrain::{

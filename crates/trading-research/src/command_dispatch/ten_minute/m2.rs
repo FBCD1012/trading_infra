@@ -150,6 +150,82 @@ pub fn dispatch_m2(command: TenMinuteM2Command) -> anyhow::Result<()> {
             }
             println!("输出 {}", output_dir.display());
         }
+        TenMinuteM2Command::RebuildProbability {
+            dataset,
+            current_models_dir,
+            transfer_ledger,
+            output_dir,
+        } => {
+            anyhow::ensure!(dataset.is_file(), "probability rebuild dataset is missing");
+            anyhow::ensure!(
+                current_models_dir.is_dir(),
+                "probability rebuild current model directory is missing"
+            );
+            anyhow::ensure!(
+                transfer_ledger.is_file(),
+                "probability rebuild transfer ledger is missing"
+            );
+            let input = ten_minute_m2::load_reconstructed_pretraining_rows(&dataset)?;
+            let output = ten_minute_m2::run_probability_rebuild(
+                &input,
+                &current_models_dir,
+                &transfer_ledger,
+                &ten_minute_m2::ProbabilityRebuildValidationConfig::default(),
+                &ten_minute_m2::ProbabilityRebuildGateThresholds::default(),
+            )?;
+            trading_infra::storage::directory_publish::publish_new_directory(
+                &output_dir,
+                "M2 M3 probability rebuild",
+                "M2 M3 probability rebuild",
+                |staging| {
+                    for (phase, artifact) in &output.artifacts {
+                        trading_infra::storage::atomic_json::write_pretty_durable(
+                            &staging.join(format!("{phase}_probability_rebuild_v1.json")),
+                            artifact,
+                        )?;
+                    }
+                    for (phase, validation) in &output.validations {
+                        trading_infra::storage::atomic_json::write_pretty_durable(
+                            &staging.join(format!("{phase}_validation_report_v1.json")),
+                            &validation.report,
+                        )?;
+                    }
+                    ten_minute_m2::persist_probability_rebuild_report_atomic(
+                        &staging.join("probability_rebuild_report_v1.json"),
+                        &output.report,
+                    )
+                },
+            )?;
+            println!("M2/M3 概率重做 · 严格时间留出 · RESEARCH ONLY / NO TRADE");
+            println!("源哈希={}", output.report.source_sha256);
+            for (phase, decision) in &output.report.phases {
+                let current = &decision.evidence.current;
+                let challenger = &decision.evidence.challenger;
+                println!(
+                    "{} 旧结构 Brier={:.6} LogLoss={:.6} AUC={:.6} ECE={:.6}",
+                    phase, current.brier, current.log_loss, current.auc, current.ece
+                );
+                println!(
+                    "{} 新结构 Brier={:.6} LogLoss={:.6} AUC={:.6} ECE={:.6}",
+                    phase, challenger.brier, challenger.log_loss, challenger.auc, challenger.ece
+                );
+                println!(
+                    "{} 验收={} · 阻断={}",
+                    phase,
+                    if decision.accepted {
+                        "通过"
+                    } else {
+                        "拒绝"
+                    },
+                    if decision.blockers.is_empty() {
+                        "无".to_string()
+                    } else {
+                        decision.blockers.join(",")
+                    }
+                );
+            }
+            println!("输出 {}", output_dir.display());
+        }
         TenMinuteM2Command::Validate { model } => {
             let model_value = ten_minute_m2::load_m2_model(&model)?;
             println!("M2 模型验证 · 不可执行");

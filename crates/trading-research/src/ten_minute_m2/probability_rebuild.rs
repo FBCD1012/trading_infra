@@ -5,11 +5,13 @@ use trading_core::probability_math::sigmoid_clamped_35 as sigmoid;
 use super::{M2DatasetRow, M2Phase};
 
 mod persistence;
+mod pipeline;
 mod report;
 mod training;
 mod validation;
 
 pub use persistence::persist_probability_rebuild_report_atomic;
+pub use pipeline::{ProbabilityRebuildRunOutput, run_probability_rebuild};
 pub use report::{
     PROBABILITY_REBUILD_REPORT_SCHEMA_VERSION, ProbabilityRebuildGateDecision,
     ProbabilityRebuildGateEvidence, ProbabilityRebuildGateThresholds,
