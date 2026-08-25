@@ -2,9 +2,9 @@
 
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
-**Goal:** Make `start_path_risk_v2_live_oos.sh` start only the Path Risk V2 Future OOS lifecycle.
+**Goal:** Make `start_path_risk_v2_live_oos.sh` run the complete minimal Path Risk V2 feature/settlement producer and Future OOS lifecycle.
 
-**Architecture:** Remove backend ownership and health orchestration from the launcher. Keep it as a thin wrapper over the existing Future OOS launcher, with non-blocking warnings for missing input tapes.
+**Architecture:** Start or reuse only `trading_system liquidity-serve` as the Path Risk feature/settlement producer, then run the existing Future OOS launcher. Explicitly forbid the full research supervisor, Polymarket and strategy Runtime.
 
 **Tech Stack:** Bash, Rust integration tests.
 
@@ -24,9 +24,9 @@
 **Files:**
 - Modify: `scripts/start_path_risk_v2_live_oos.sh`
 
-1. Remove config, bind, startup timeout, health URL, supervisor startup, and backend ownership.
-2. Add warnings when feature or settlement tapes do not exist, while retaining the lower-level OOS input validation.
-3. Preserve signal-safe cleanup of the OOS subprocess only.
+1. Keep config, bind, startup timeout and health orchestration, but directly start only `liquidity-serve` rather than the research supervisor.
+2. Validate that Path Risk V2 feature tape collection is enabled in the selected config.
+3. Preserve signal-safe cleanup of the OOS subprocess and an owned minimal feature producer.
 4. Run `bash -n scripts/start_path_risk_v2_live_oos.sh`.
 5. Run the focused Rust test and verify it passes.
 
