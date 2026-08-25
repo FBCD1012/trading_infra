@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+import importlib.util
+import unittest
+from pathlib import Path
+
+
+MODULE_PATH = Path(__file__).parents[1] / "lib" / "ten_minute_path_risk_v2_dashboard.py"
+SPEC = importlib.util.spec_from_file_location("path_risk_v2_dashboard", MODULE_PATH)
+dashboard = importlib.util.module_from_spec(SPEC)
+assert SPEC.loader is not None
+SPEC.loader.exec_module(dashboard)
+
+
+class PathRiskV2DashboardTest(unittest.TestCase):
+    def test_empty_state_shows_aligned_window_and_phase_schedule(self):
+        window_start = 2_000_000_200_000 - (2_000_000_200_000 % 600_000)
+        now_ms = window_start + 350_000
+
+        line = dashboard.heartbeat_event({}, [], now_ms=now_ms)[1]
+
+        self.assertIn(
+            f"[窗口] {dashboard.format_local_time(window_start)}→"
+            f"{dashboard.format_local_time(window_start + 600_000)}",
+            line,
+        )
+        self.assertIn("M2出数=", line)
+        self.assertIn("M3出数=", line)
+        self.assertIn("结算倒计时=04:10", line)
+
+    def test_rejected_phase_is_emitted_once_with_reason(self):
+        window_start = 2_000_000_200_000 - (2_000_000_200_000 % 600_000)
+        features = [
+            feature(window_start, "m2", "rejected", ["missing_m0_remaining_volatility"]),
+            feature(window_start, "m3", "accepted", []),
+        ]
+
+        records = dashboard.lifecycle_events({}, {}, features, now_ms=window_start + 190_000)
+        text = "\n".join(line for _, line in records)
+
+        self.assertIn("[路径预测 M2] 不可评估(missing_m0_remaining_volatility)", text)
+        self.assertNotIn("[路径预测 M3] 不可评估", text)
+
+    def test_prediction_and_settlement_use_calibrated_path_quantiles(self):
+        window_start = 2_000_000_200_000 - (2_000_000_200_000 % 600_000)
+        state = {
+            "events": [
+                {
+                    "record_id": f"path-v2:{window_start}:m2",
+                    "predicted_at_ms": window_start + 120_100,
+                    "prediction": prediction(window_start, "m2"),
+                    "settlement": {
+                        "settlement_time_ms": window_start + 600_020,
+                        "settlement_lag_ms": 20,
+                        "max_up_bps": 8.0,
+                        "max_down_bps": 11.0,
+                    },
+                    "actionable": False,
+                }
+            ]
+        }
+
+        records = dashboard.lifecycle_events(state, {}, [], now_ms=window_start + 610_000)
+        text = "\n".join(line for _, line in records)
+
+        self.assertIn("[路径预测 M2] 波动=LOW | 尺度=14.20bps", text)
+        self.assertIn("上冲P50/P80/P95=4.20/8.40/13.00bps", text)
+        self.assertIn("下探=3.80/7.90/12.50bps", text)
+        self.assertIn("[路径覆盖结算 M2] 实际上冲/下探=8.00/11.00bps", text)
+        self.assertIn("突破P80(下)", text)
+
+    def test_report_progress_only_changes_when_statistics_change(self):
+        report = {
+            "prediction_rows": 12,
+            "complete_rows": 10,
+            "complete_windows": 5,
+            "release_ready": False,
+            "blockers": ["complete_windows_below_1000"],
+        }
+
+        first = dashboard.report_event(report)
+        second = dashboard.report_event(dict(report))
+
+        self.assertEqual(first, second)
+        self.assertIn("完整窗口=5/1000", first[1])
+        self.assertIn("发布门禁=未通过", first[1])
+
+    def test_cursor_deduplicates_lifecycle_but_allows_next_minute_heartbeat(self):
+        window_start = 2_000_000_200_000 - (2_000_000_200_000 % 600_000)
+        state = {"events": []}
+        first = [dashboard.heartbeat_event(state, [], now_ms=window_start + 10_000)]
+        seen = {first[0][0]}
+
+        same_minute = dashboard.unseen_events(
+            [dashboard.heartbeat_event(state, [], now_ms=window_start + 40_000)], seen
+        )
+        next_minute = dashboard.unseen_events(
+            [dashboard.heartbeat_event(state, [], now_ms=window_start + 70_000)], seen
+        )
+
+        self.assertEqual(same_minute, [])
+        self.assertEqual(len(next_minute), 1)
+
+
+def feature(window_start: int, phase: str, quality: str, blockers: list[str]) -> dict:
+    elapsed = 120_000 if phase == "m2" else 180_000
+    return {
+        "record_id": f"path-v2:{window_start}:{phase}",
+        "window_start_ms": window_start,
+        "phase": phase,
+        "scheduled_observation_ms": window_start + elapsed,
+        "target_settlement_ms": window_start + 600_000,
+        "quality_status": quality,
+        "blockers": blockers,
+    }
+
+
+def prediction(window_start: int, phase: str) -> dict:
+    elapsed = 120_000 if phase == "m2" else 180_000
+    return {
+        "event_cluster_id": f"path-v2:{window_start}:{phase}",
+        "phase": phase,
+        "window_start_ms": window_start,
+        "observation_time_ms": window_start + elapsed,
+        "target_settlement_ms": window_start + 600_000,
+        "predicted_scale_bps": 14.2,
+        "regime": "low",
+        "raw_upper_bps": [4.0, 8.0, 12.0],
+        "raw_lower_bps": [3.5, 7.5, 12.0],
+        "calibrated_upper_bps": [4.2, 8.4, 13.0],
+        "calibrated_lower_bps": [3.8, 7.9, 12.5],
+        "actionable": False,
+    }
+
+
+if __name__ == "__main__":
+    unittest.main()

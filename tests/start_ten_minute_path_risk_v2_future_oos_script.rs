@@ -31,11 +31,15 @@ fn launcher_initializes_then_updates_once_with_shared_supervision() {
     let script = root.join("scripts/start_ten_minute_path_risk_v2_future_oos.sh");
     let source = fs::read_to_string(&script).expect("Path Risk V2 Future OOS launcher");
     assert!(source.contains("scripts/lib/oos_supervisor.sh"));
+    assert!(source.contains("ten_minute_path_risk_v2_dashboard.py"));
     assert!(source.contains("oos_supervisor_init"));
     assert!(
         source.contains("RUNTIME_ROOT=\"${TRADING_RUNTIME_ROOT:-/Users/dongqing/trading_system}\"")
     );
     assert!(source.contains("$RUNTIME_ROOT/logs/path_risk_v2_feature_tape_v1.csv"));
+    assert!(source.contains("path_risk_v2_dashboard_cursor_v1.json"));
+    assert!(source.contains("path_risk_v2_future_oos_report_v1.json"));
+    assert!(source.contains("python3 \"$DASHBOARD_RENDERER\""));
     assert!(!source.contains("request_stop() {"));
 
     let temp = temp_dir();
@@ -61,6 +65,8 @@ if [[ "$*" == *" oos-v2 init "* ]]; then
   done
   mkdir -p "$output_dir"
   printf '{}\n' > "$output_dir/path_risk_v2_future_oos_identity_v1.json"
+  printf '{"updated_at_ms":0,"events":[],"actionable":false}\n' > "$output_dir/path_risk_v2_future_oos_state_v1.json"
+  printf '{"prediction_rows":0,"complete_rows":0,"complete_windows":0,"release_ready":false,"blockers":["complete_windows_below_1000"]}\n' > "$output_dir/path_risk_v2_future_oos_report_v1.json"
   printf '[PathRisk V2 OOS] 已初始化 · RESEARCH ONLY · NO TRADE\n'
 else
   printf '[PathRisk V2 OOS] 已更新 · RESEARCH ONLY · NO TRADE\n'
@@ -98,7 +104,9 @@ fi
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(result.status.success(), "{text}");
-    assert!(text.contains("已更新"), "{text}");
+    assert!(text.contains("[窗口]"), "{text}");
+    assert!(text.contains("[验证进度]"), "{text}");
+    assert!(!text.contains("阻断=calibrated_pinball"), "{text}");
     assert!(text.contains("RESEARCH ONLY · NO TRADE"), "{text}");
     let calls = fs::read_to_string(calls).unwrap();
     assert!(

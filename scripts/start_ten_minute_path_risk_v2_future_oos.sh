@@ -62,6 +62,11 @@ oos_supervisor_init
 
 IDENTITY_PATH="$OUTPUT_DIR/path_risk_v2_future_oos_identity_v1.json"
 RUNTIME_LOG="$OUTPUT_DIR/path_risk_v2_future_oos_runtime.log"
+STATE_PATH="$OUTPUT_DIR/path_risk_v2_future_oos_state_v1.json"
+REPORT_PATH="$OUTPUT_DIR/path_risk_v2_future_oos_report_v1.json"
+CURSOR_PATH="$OUTPUT_DIR/path_risk_v2_dashboard_cursor_v1.json"
+CONSOLE_LOG="$OUTPUT_DIR/path_risk_v2_console_v1.log"
+DASHBOARD_RENDERER="$ROOT_DIR/scripts/lib/ten_minute_path_risk_v2_dashboard.py"
 
 run_and_emit() {
   local child_status child_log
@@ -84,6 +89,47 @@ run_and_emit() {
   rm -f "$child_log"
 }
 
+run_and_log() {
+  local child_status child_log
+  child_log="$(mktemp "${TMPDIR:-/tmp}/path-risk-v2-oos.XXXXXX")"
+  set +e
+  run_child "$@" >"$child_log" 2>&1
+  child_status=$?
+  set -e
+  if [[ "$STOP_REQUESTED" == "1" ]]; then
+    rm -f "$child_log"
+    return 130
+  fi
+  mkdir -p "$OUTPUT_DIR"
+  cat "$child_log" >>"$RUNTIME_LOG"
+  if [[ "$child_status" -ne 0 ]]; then
+    cat "$child_log" >&2
+  fi
+  rm -f "$child_log"
+  return "$child_status"
+}
+
+render_dashboard() {
+  local render_status rendered
+  [[ -f "$STATE_PATH" && -f "$REPORT_PATH" ]] || return 0
+  set +e
+  rendered="$(python3 "$DASHBOARD_RENDERER" \
+    --state "$STATE_PATH" \
+    --report "$REPORT_PATH" \
+    --feature-tape "$FEATURE_TAPE" \
+    --cursor "$CURSOR_PATH" 2>>"$RUNTIME_LOG")"
+  render_status=$?
+  set -e
+  if [[ "$render_status" -ne 0 ]]; then
+    printf '[PathRisk V2] 看板渲染失败 · status=%s · 原始OOS继续运行\n' \
+      "$render_status" >&2
+    return 0
+  fi
+  if [[ -n "$rendered" ]]; then
+    printf '%s\n' "$rendered" | tee -a "$CONSOLE_LOG"
+  fi
+}
+
 if [[ ! -f "$IDENTITY_PATH" ]]; then
   run_and_emit "$BINARY" ten-minute-path-risk oos-v2 init \
     --candidate-dir "$CANDIDATE_DIR" \
@@ -94,12 +140,14 @@ fi
 
 while [[ "$STOP_REQUESTED" == "0" ]]; do
   set +e
-  run_and_emit "$BINARY" ten-minute-path-risk oos-v2 update --output-dir "$OUTPUT_DIR"
+  run_and_log "$BINARY" ten-minute-path-risk oos-v2 update --output-dir "$OUTPUT_DIR"
   status=$?
   set -e
   if [[ "$status" -ne 0 ]]; then
     [[ "$STOP_REQUESTED" == "1" ]] && break
     printf '[PathRisk V2 OOS] 更新失败 · status=%s · 15秒后重试 · RESEARCH ONLY · NO TRADE\n' "$status" >&2
+  else
+    render_dashboard
   fi
   [[ "$ONCE" == "1" || "$STOP_REQUESTED" == "1" ]] && break
   interruptible_sleep "$INTERVAL_SEC"
