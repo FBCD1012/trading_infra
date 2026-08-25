@@ -2278,6 +2278,7 @@ fn oos_launchers_share_one_signal_and_child_lifecycle_library() {
         "scripts/start_ten_minute_m2_shadow.sh",
         "scripts/start_ten_minute_m4_future_oos.sh",
         "scripts/start_ten_minute_path_risk.sh",
+        "scripts/start_ten_minute_path_risk_v2_future_oos.sh",
         "scripts/start_lead5m_future_oos.sh",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("OOS launcher");
