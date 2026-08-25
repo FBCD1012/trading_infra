@@ -326,6 +326,32 @@ pub enum TenMinutePathRiskCommand {
         #[command(subcommand)]
         command: TenMinutePathRiskOosCommand,
     },
+    OosV2 {
+        #[command(subcommand)]
+        command: TenMinutePathRiskV2OosCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TenMinutePathRiskV2OosCommand {
+    Init {
+        #[arg(long)]
+        candidate_dir: PathBuf,
+        #[arg(long, default_value = "logs/path_risk_v2_feature_tape_v1.csv")]
+        feature_tape: PathBuf,
+        #[arg(long, default_value = "logs/path_risk_v2_settlement_tape_v1.csv")]
+        settlement_tape: PathBuf,
+        #[arg(long, default_value = "logs/ten_minute_path_risk_v2_future_oos_v1")]
+        output_dir: PathBuf,
+    },
+    Update {
+        #[arg(long, default_value = "logs/ten_minute_path_risk_v2_future_oos_v1")]
+        output_dir: PathBuf,
+    },
+    Status {
+        #[arg(long, default_value = "logs/ten_minute_path_risk_v2_future_oos_v1")]
+        output_dir: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]

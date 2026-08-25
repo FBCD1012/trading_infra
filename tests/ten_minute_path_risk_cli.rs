@@ -20,6 +20,19 @@ use trading_research::ten_minute_path_risk::{
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
 #[test]
+fn v2_future_oos_cli_exposes_explicit_research_only_lifecycle() {
+    let output = command()
+        .args(["ten-minute-path-risk", "oos-v2", "--help"])
+        .output()
+        .expect("read Path Risk V2 Future OOS help");
+    let text = combined(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("init"), "{text}");
+    assert!(text.contains("update"), "{text}");
+    assert!(text.contains("status"), "{text}");
+}
+
+#[test]
 fn standalone_status_is_read_only_and_contains_no_settlement_direction() {
     let root = temp_root();
     fs::create_dir_all(&root).unwrap();

@@ -3,6 +3,7 @@ mod calibration;
 mod coverage;
 mod coverage_training;
 mod dataset;
+mod future_oos;
 mod quantile;
 mod regime;
 mod scale;
@@ -26,6 +27,16 @@ pub use coverage_training::{V2CoverageComparisonV1, V2CoverageTrainingReportV1};
 pub use dataset::{
     PATH_RISK_V2_DATASET_SCHEMA_VERSION, PathRiskV2Dataset, PathRiskV2HistoricalVariation,
     PathRiskV2Phase, PathRiskV2Row, load_path_risk_v2_historical_dataset,
+};
+pub use future_oos::{
+    PATH_RISK_V2_FUTURE_EVENTS_FILE, PATH_RISK_V2_FUTURE_IDENTITY_FILE,
+    PATH_RISK_V2_FUTURE_REPORT_FILE, PATH_RISK_V2_FUTURE_STATE_FILE, PathRiskV2FutureMetricV1,
+    PathRiskV2FutureOosEventV1, PathRiskV2FutureOosIdentityV1, PathRiskV2FutureOosReportV1,
+    PathRiskV2FutureOosStateV1, PathRiskV2FutureOosUpdateV1, PathRiskV2FutureSettlementV1,
+    initialize_path_risk_v2_future_oos, initialize_path_risk_v2_future_oos_at,
+    load_path_risk_v2_future_identity, load_path_risk_v2_future_report,
+    load_path_risk_v2_future_state, update_path_risk_v2_future_oos,
+    update_path_risk_v2_future_oos_at,
 };
 pub use quantile::{
     LinearQuantileModelV2, fit_linear_quantile, pinball_loss_v2, project_non_crossing_quantiles,

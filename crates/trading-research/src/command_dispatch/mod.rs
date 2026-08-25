@@ -16,7 +16,7 @@ use crate::{
     command_cli::{
         TenMinuteM2Command, TenMinuteM2OosCommand, TenMinuteM2ShadowCommand, TenMinuteM3V3Command,
         TenMinuteM4Command, TenMinuteM4OosCommand, TenMinutePathRiskCommand,
-        TenMinutePathRiskOosCommand,
+        TenMinutePathRiskOosCommand, TenMinutePathRiskV2OosCommand,
     },
     crowd_entry_joint_path::{
         dataset::build_joint_frame_dataset,
