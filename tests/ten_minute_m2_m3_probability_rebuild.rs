@@ -1,8 +1,13 @@
+use std::collections::BTreeMap;
+
 use trading_research::ten_minute_m2::{
-    M2DatasetRow, M2Phase, ProbabilityRebuildCalibrationChoice, ProbabilityRebuildTrainingConfig,
+    M2DatasetRow, M2Phase, M2ProbabilityMetrics, ProbabilityRebuildCalibrationChoice,
+    ProbabilityRebuildGateEvidence, ProbabilityRebuildGateThresholds,
+    ProbabilityRebuildRunReportV1, ProbabilityRebuildTrainingConfig,
     ProbabilityRebuildValidationConfig, RebuiltProbabilityArtifactV1,
-    fit_rebuilt_phase_probability, predict_rebuilt_probability, validate_rebuilt_phase_probability,
-    validate_rebuilt_probability_artifact,
+    evaluate_probability_rebuild_gates, fit_rebuilt_phase_probability,
+    persist_probability_rebuild_report_atomic, predict_rebuilt_probability,
+    validate_rebuilt_phase_probability, validate_rebuilt_probability_artifact,
 };
 
 fn row(phase: M2Phase, z_remaining: f64, volatility_bps: f64) -> M2DatasetRow {
@@ -247,4 +252,131 @@ fn chronology_identity_wins_an_exact_calibration_tie() {
         ProbabilityRebuildCalibrationChoice::select(false, false),
         ProbabilityRebuildCalibrationChoice::Identity
     );
+}
+
+fn metrics(
+    events: usize,
+    brier: f64,
+    log_loss: f64,
+    auc: f64,
+    ece: f64,
+    high_confidence_error_rate: Option<f64>,
+) -> M2ProbabilityMetrics {
+    M2ProbabilityMetrics {
+        events,
+        brier,
+        log_loss,
+        auc,
+        ece,
+        calibration_intercept: 0.0,
+        calibration_slope: 1.0,
+        high_confidence_events: high_confidence_error_rate.map_or(0, |_| 100),
+        high_confidence_error_rate,
+    }
+}
+
+fn passing_gate_evidence() -> ProbabilityRebuildGateEvidence {
+    ProbabilityRebuildGateEvidence {
+        current: metrics(500, 0.220, 0.640, 0.72, 0.045, Some(0.20)),
+        challenger: metrics(500, 0.210, 0.625, 0.72, 0.040, Some(0.18)),
+        challenger_volatility_slices: BTreeMap::from([
+            (
+                "low".to_string(),
+                metrics(300, 0.21, 0.62, 0.72, 0.04, Some(0.18)),
+            ),
+            (
+                "medium".to_string(),
+                metrics(150, 0.21, 0.62, 0.72, 0.06, Some(0.18)),
+            ),
+            (
+                "high".to_string(),
+                metrics(50, 0.21, 0.62, 0.72, 0.20, Some(0.18)),
+            ),
+        ]),
+        monotone: true,
+        transfer_current: Some(metrics(60, 0.220, 0.640, 0.72, 0.10, Some(0.20))),
+        transfer_challenger: Some(metrics(60, 0.215, 0.635, 0.72, 0.10, Some(0.19))),
+    }
+}
+
+#[test]
+fn gates_accept_each_phase_independently() {
+    let thresholds = ProbabilityRebuildGateThresholds::default();
+    let accepted = evaluate_probability_rebuild_gates(&passing_gate_evidence(), &thresholds);
+    let mut rejected_evidence = passing_gate_evidence();
+    rejected_evidence.challenger.brier = 0.230;
+    rejected_evidence.challenger.log_loss = 0.650;
+    let rejected = evaluate_probability_rebuild_gates(&rejected_evidence, &thresholds);
+
+    assert!(accepted.accepted);
+    assert!(accepted.blockers.is_empty());
+    assert!(!rejected.accepted);
+    assert!(
+        rejected
+            .blockers
+            .contains(&"holdout_brier_worse".to_string())
+    );
+    assert!(
+        rejected
+            .blockers
+            .contains(&"holdout_log_loss_worse".to_string())
+    );
+}
+
+#[test]
+fn gates_enforce_ece_auc_confidence_monotonicity_and_transfer_quality() {
+    let mut evidence = passing_gate_evidence();
+    evidence.challenger.ece = 0.06;
+    evidence
+        .challenger_volatility_slices
+        .get_mut("medium")
+        .unwrap()
+        .ece = 0.09;
+    evidence.challenger.auc = evidence.current.auc - 0.02;
+    evidence.challenger.high_confidence_error_rate = Some(0.25);
+    evidence.monotone = false;
+    evidence.transfer_challenger.as_mut().unwrap().brier = 0.230;
+    evidence.transfer_challenger.as_mut().unwrap().log_loss = 0.650;
+
+    let report =
+        evaluate_probability_rebuild_gates(&evidence, &ProbabilityRebuildGateThresholds::default());
+
+    for blocker in [
+        "holdout_ece_above_limit",
+        "volatility_slice_ece_above_limit:medium",
+        "holdout_auc_drop_above_limit",
+        "high_confidence_error_rate_worse",
+        "distance_response_not_monotone",
+        "transfer_brier_and_log_loss_worse",
+    ] {
+        assert!(report.blockers.contains(&blocker.to_string()), "{blocker}");
+    }
+}
+
+#[test]
+fn gates_persistence_refuses_a_different_immutable_identity() -> anyhow::Result<()> {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "probability-rebuild-report-{}-{unique}.json",
+        std::process::id()
+    ));
+    let report = ProbabilityRebuildRunReportV1 {
+        schema_version: "ten-minute-m2-m3-probability-rebuild-report.v1".to_string(),
+        identity_sha256: "sha256:first".to_string(),
+        source_sha256: "source".to_string(),
+        generated_at_ms: 1,
+        phases: BTreeMap::new(),
+        actionable: false,
+    };
+    persist_probability_rebuild_report_atomic(&path, &report)?;
+    persist_probability_rebuild_report_atomic(&path, &report)?;
+
+    let mut conflicting = report;
+    conflicting.identity_sha256 = "sha256:second".to_string();
+    let error = persist_probability_rebuild_report_atomic(&path, &conflicting)
+        .expect_err("immutable report identity must not rotate in place");
+    assert!(error.to_string().contains("identity"));
+    Ok(())
 }
