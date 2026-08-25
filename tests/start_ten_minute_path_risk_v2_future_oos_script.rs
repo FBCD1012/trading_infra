@@ -6,6 +6,26 @@ use std::{
 };
 
 #[test]
+fn live_oos_launcher_starts_feature_producer_before_oos_and_owns_cleanup() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = root.join("scripts/start_path_risk_v2_live_oos.sh");
+    let source = fs::read_to_string(&script).expect("Path Risk V2 live OOS launcher");
+
+    assert!(source.contains("scripts/lib/process_tree.sh"));
+    assert!(source.contains("scripts/start_research_supervised.sh"));
+    assert!(source.contains("/v1/liquidity/health"));
+    assert!(source.contains("scripts/start_ten_minute_path_risk_v2_future_oos.sh"));
+    assert!(source.contains("BACKEND_OWNED"));
+    assert!(source.contains("stop_process_tree"));
+    assert!(source.contains("--config"));
+    assert!(source.contains("--bind"));
+    assert!(source.contains("--candidate-dir"));
+    assert!(source.contains("--feature-tape"));
+    assert!(source.contains("--settlement-tape"));
+    assert!(source.contains("--output-dir"));
+}
+
+#[test]
 fn launcher_initializes_then_updates_once_with_shared_supervision() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let script = root.join("scripts/start_ten_minute_path_risk_v2_future_oos.sh");
