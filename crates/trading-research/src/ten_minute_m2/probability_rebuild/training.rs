@@ -96,7 +96,7 @@ pub fn fit_rebuilt_phase_probability(
     })
 }
 
-fn fit_artifact(
+pub(super) fn fit_artifact(
     rows: &[M2DatasetRow],
     phase: M2Phase,
     protocol_hash: &str,

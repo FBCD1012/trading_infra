@@ -1,6 +1,7 @@
 use trading_research::ten_minute_m2::{
-    M2DatasetRow, M2Phase, ProbabilityRebuildTrainingConfig, RebuiltProbabilityArtifactV1,
-    fit_rebuilt_phase_probability, predict_rebuilt_probability,
+    M2DatasetRow, M2Phase, ProbabilityRebuildCalibrationChoice, ProbabilityRebuildTrainingConfig,
+    ProbabilityRebuildValidationConfig, RebuiltProbabilityArtifactV1,
+    fit_rebuilt_phase_probability, predict_rebuilt_probability, validate_rebuilt_phase_probability,
     validate_rebuilt_probability_artifact,
 };
 
@@ -175,4 +176,75 @@ fn training_rejects_a_head_whose_distance_response_is_not_monotone() {
     .expect_err("inverse direction fit must not be frozen");
 
     assert!(error.to_string().contains("monotone"));
+}
+
+#[test]
+fn chronology_keeps_every_validation_fold_and_holdout_strictly_future() -> anyhow::Result<()> {
+    let rows = synthetic_phase_rows(M2Phase::M3, 260, false);
+    let config = ProbabilityRebuildValidationConfig {
+        initial_training_events: 80,
+        fold_events: 30,
+        embargo_events: 6,
+        ..ProbabilityRebuildValidationConfig::default()
+    };
+
+    let output =
+        validate_rebuilt_phase_probability(&rows, M2Phase::M3, "chronology-protocol", &config)?;
+
+    assert!(!output.report.folds.is_empty());
+    assert!(output.report.embargo_events >= 6);
+    assert!(output.report.development_through_ms < output.report.holdout_from_ms);
+    assert!(
+        output
+            .report
+            .folds
+            .iter()
+            .all(|fold| fold.training_through_ms < fold.validation_from_ms)
+    );
+    Ok(())
+}
+
+#[test]
+fn chronology_never_uses_holdout_labels_to_select_or_fit() -> anyhow::Result<()> {
+    let rows = synthetic_phase_rows(M2Phase::M2, 260, false);
+    let config = ProbabilityRebuildValidationConfig {
+        initial_training_events: 80,
+        fold_events: 30,
+        embargo_events: 6,
+        ..ProbabilityRebuildValidationConfig::default()
+    };
+    let original =
+        validate_rebuilt_phase_probability(&rows, M2Phase::M2, "no-holdout-tuning", &config)?;
+    let mut mutated = rows.clone();
+    for row in mutated
+        .iter_mut()
+        .filter(|row| row.observation_time_ms >= original.report.holdout_from_ms)
+    {
+        row.actual_up = !row.actual_up;
+    }
+    let after_mutation =
+        validate_rebuilt_phase_probability(&mutated, M2Phase::M2, "no-holdout-tuning", &config)?;
+
+    assert_eq!(
+        original.report.selected_l2,
+        after_mutation.report.selected_l2
+    );
+    assert_eq!(
+        original.report.selected_calibration,
+        after_mutation.report.selected_calibration
+    );
+    assert_eq!(original.artifact, after_mutation.artifact);
+    assert_ne!(
+        original.report.holdout_metrics,
+        after_mutation.report.holdout_metrics
+    );
+    Ok(())
+}
+
+#[test]
+fn chronology_identity_wins_an_exact_calibration_tie() {
+    assert_eq!(
+        ProbabilityRebuildCalibrationChoice::select(false, false),
+        ProbabilityRebuildCalibrationChoice::Identity
+    );
 }
