@@ -5,6 +5,7 @@ mod future_oos;
 mod live_shadow;
 mod metrics;
 mod model;
+mod probability_rebuild;
 mod reconstructed_pretrain;
 mod training;
 
@@ -57,6 +58,10 @@ pub use model::{
     FrozenM2ProbabilityModel, M2_MODEL_SCHEMA_VERSION, M2Candidate, M2ModelState,
     M2ModelTrainingSummary, M2ProbabilityPrediction, candidate_feature_names, freeze_m2_model,
     predict_m2_probability, validate_m2_model,
+};
+pub use probability_rebuild::{
+    PROBABILITY_REBUILD_SCHEMA_VERSION, RebuiltProbabilityArtifactV1, RebuiltProbabilityPrediction,
+    predict_rebuilt_probability, validate_rebuilt_probability_artifact,
 };
 pub use reconstructed_pretrain::{
     RECONSTRUCTED_PRETRAIN_PROTOCOL_VERSION, ReconstructedCandidatePretraining,
