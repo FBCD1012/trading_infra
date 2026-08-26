@@ -1,8 +1,10 @@
 use std::{
-    fs,
+    env, fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
+    thread,
+    time::{Duration, Instant},
 };
 
 #[test]
@@ -30,6 +32,231 @@ fn live_oos_launcher_starts_only_path_risk_feature_producer_and_oos() {
     assert!(!source.contains("scripts/start_services.sh"));
     assert!(!source.contains("polymarket-probability"));
     assert!(!source.contains(" trading_system run "));
+}
+
+#[test]
+fn live_oos_launcher_recovers_when_reused_liquidity_disappears() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = root.join("scripts/start_path_risk_v2_live_oos.sh");
+    let temp = temp_dir();
+    let fake_bin_dir = temp.join("bin");
+    let candidate = temp.join("candidate");
+    let output_dir = temp.join("runtime");
+    let feature_tape = temp.join("features.csv");
+    let settlement_tape = temp.join("settlements.csv");
+    let config = temp.join("config.yaml");
+    let health_seen = temp.join("health-seen");
+    let producer_started = temp.join("producer-started");
+    let fake_liquidity = temp.join("fake-liquidity.sh");
+    let fake_research = temp.join("fake-research.sh");
+    let console_log = temp.join("console.log");
+    fs::create_dir_all(&fake_bin_dir).unwrap();
+    fs::create_dir_all(&candidate).unwrap();
+    fs::write(candidate.join("candidate.marker"), b"fixture").unwrap();
+    fs::write(&feature_tape, b"features\n").unwrap();
+    fs::write(&settlement_tape, b"settlements\n").unwrap();
+    fs::write(
+        &config,
+        "liquidity:\n  path_risk_v2_feature_tape_enabled: true\n",
+    )
+    .unwrap();
+
+    write_executable(
+        &fake_bin_dir.join("curl"),
+        r#"#!/usr/bin/env bash
+if [[ ! -f "$FAKE_HEALTH_SEEN" ]]; then
+  touch "$FAKE_HEALTH_SEEN"
+  exit 0
+fi
+[[ -f "$FAKE_PRODUCER_STARTED" ]]
+"#,
+    );
+    write_executable(
+        &fake_liquidity,
+        r#"#!/usr/bin/env bash
+touch "$FAKE_PRODUCER_STARTED"
+trap 'exit 0' INT TERM
+while true; do sleep 1; done
+"#,
+    );
+    write_executable(
+        &fake_research,
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == *" oos-v2 init "* ]]; then
+  while [[ $# -gt 0 ]]; do
+    if [[ "$1" == "--output-dir" ]]; then output_dir="$2"; break; fi
+    shift
+  done
+  mkdir -p "$output_dir"
+  printf '{}\n' > "$output_dir/path_risk_v2_future_oos_identity_v1.json"
+  printf '{"updated_at_ms":0,"events":[],"actionable":false}\n' > "$output_dir/path_risk_v2_future_oos_state_v1.json"
+  printf '{"prediction_rows":0,"complete_rows":0,"complete_windows":0,"release_ready":false,"blockers":[]}\n' > "$output_dir/path_risk_v2_future_oos_report_v1.json"
+fi
+"#,
+    );
+
+    let inherited_path = env::var_os("PATH").unwrap_or_default();
+    let mut executable_paths = vec![fake_bin_dir.clone()];
+    executable_paths.extend(env::split_paths(&inherited_path));
+    let joined_path = env::join_paths(executable_paths).unwrap();
+    let stdout = fs::File::create(&console_log).unwrap();
+    let stderr = stdout.try_clone().unwrap();
+    let mut child = Command::new("bash")
+        .arg(&script)
+        .args([
+            "--config",
+            path(&config),
+            "--liquidity-binary",
+            path(&fake_liquidity),
+            "--binary",
+            path(&fake_research),
+            "--candidate-dir",
+            path(&candidate),
+            "--feature-tape",
+            path(&feature_tape),
+            "--settlement-tape",
+            path(&settlement_tape),
+            "--output-dir",
+            path(&output_dir),
+            "--interval-sec",
+            "1",
+            "--startup-timeout-sec",
+            "3",
+        ])
+        .env("PATH", joined_path)
+        .env("FAKE_HEALTH_SEEN", &health_seen)
+        .env("FAKE_PRODUCER_STARTED", &producer_started)
+        .stdout(stdout)
+        .stderr(stderr)
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut recovered = false;
+    while Instant::now() < deadline {
+        let output = fs::read_to_string(&console_log).unwrap_or_default();
+        if producer_started.is_file() && output.contains("[恢复]") {
+            recovered = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let _ = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status();
+    let _ = child.wait();
+    fs::remove_dir_all(&temp).unwrap();
+
+    assert!(
+        recovered,
+        "launcher did not replace the reused Liquidity producer after health disappeared"
+    );
+}
+
+#[test]
+fn live_oos_launcher_stops_when_feature_tape_remains_stale() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = root.join("scripts/start_path_risk_v2_live_oos.sh");
+    let temp = temp_dir();
+    let fake_bin_dir = temp.join("bin");
+    let candidate = temp.join("candidate");
+    let output_dir = temp.join("runtime");
+    let feature_tape = temp.join("features.csv");
+    let settlement_tape = temp.join("settlements.csv");
+    let config = temp.join("config.yaml");
+    let fake_liquidity = temp.join("fake-liquidity.sh");
+    let fake_research = temp.join("fake-research.sh");
+    let console_log = temp.join("console.log");
+    fs::create_dir_all(&fake_bin_dir).unwrap();
+    fs::create_dir_all(&candidate).unwrap();
+    fs::write(candidate.join("candidate.marker"), b"fixture").unwrap();
+    fs::write(&feature_tape, b"features\n").unwrap();
+    fs::write(&settlement_tape, b"settlements\n").unwrap();
+    fs::write(
+        &config,
+        "liquidity:\n  path_risk_v2_feature_tape_enabled: true\n",
+    )
+    .unwrap();
+    write_executable(&fake_bin_dir.join("curl"), "#!/usr/bin/env bash\nexit 0\n");
+    write_executable(
+        &fake_liquidity,
+        "#!/usr/bin/env bash\ntrap 'exit 0' INT TERM\nwhile true; do sleep 1; done\n",
+    );
+    write_executable(
+        &fake_research,
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == *" oos-v2 init "* ]]; then
+  while [[ $# -gt 0 ]]; do
+    if [[ "$1" == "--output-dir" ]]; then output_dir="$2"; break; fi
+    shift
+  done
+  mkdir -p "$output_dir"
+  printf '{}\n' > "$output_dir/path_risk_v2_future_oos_identity_v1.json"
+  printf '{"updated_at_ms":0,"events":[],"actionable":false}\n' > "$output_dir/path_risk_v2_future_oos_state_v1.json"
+  printf '{"prediction_rows":0,"complete_rows":0,"complete_windows":0,"release_ready":false,"blockers":[]}\n' > "$output_dir/path_risk_v2_future_oos_report_v1.json"
+fi
+"#,
+    );
+
+    let inherited_path = env::var_os("PATH").unwrap_or_default();
+    let mut executable_paths = vec![fake_bin_dir.clone()];
+    executable_paths.extend(env::split_paths(&inherited_path));
+    let joined_path = env::join_paths(executable_paths).unwrap();
+    let stdout = fs::File::create(&console_log).unwrap();
+    let stderr = stdout.try_clone().unwrap();
+    let mut child = Command::new("bash")
+        .arg(&script)
+        .args([
+            "--config",
+            path(&config),
+            "--liquidity-binary",
+            path(&fake_liquidity),
+            "--binary",
+            path(&fake_research),
+            "--candidate-dir",
+            path(&candidate),
+            "--feature-tape",
+            path(&feature_tape),
+            "--settlement-tape",
+            path(&settlement_tape),
+            "--output-dir",
+            path(&output_dir),
+            "--interval-sec",
+            "1",
+        ])
+        .env("PATH", joined_path)
+        .env("PATH_RISK_V2_FEATURE_STALE_SEC", "1")
+        .env("PATH_RISK_V2_FEATURE_STARTUP_GRACE_SEC", "1")
+        .stdout(stdout)
+        .stderr(stderr)
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut exit_status = None;
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait().unwrap() {
+            exit_status = Some(status);
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    if exit_status.is_none() {
+        let _ = Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status();
+        let _ = child.wait();
+    }
+    let output = fs::read_to_string(&console_log).unwrap();
+    fs::remove_dir_all(&temp).unwrap();
+
+    assert!(
+        exit_status.is_some_and(|status| !status.success())
+            && output.contains("特征带长时间未更新"),
+        "launcher did not stop stale empty polling: {output}"
+    );
 }
 
 #[test]
@@ -130,6 +357,13 @@ fi
 
 fn path(path: &Path) -> &str {
     path.to_str().unwrap()
+}
+
+fn write_executable(path: &Path, contents: &str) {
+    fs::write(path, contents).unwrap();
+    let mut permissions = fs::metadata(path).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(path, permissions).unwrap();
 }
 
 fn temp_dir() -> PathBuf {
