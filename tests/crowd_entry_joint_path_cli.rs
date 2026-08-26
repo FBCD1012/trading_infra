@@ -293,7 +293,7 @@ fn validate_prints_rejected_candidate_blockers_and_returns_nonzero() {
 }
 
 fn joint_path_command() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_trading_system"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_trading_research"));
     command.current_dir(env!("CARGO_MANIFEST_DIR"));
     command
 }
