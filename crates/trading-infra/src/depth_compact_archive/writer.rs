@@ -105,6 +105,13 @@ impl DepthCompactArchiveWriter {
     }
 
     pub fn shutdown(&mut self) -> anyhow::Result<Option<DepthCompactPartitionManifestV1>> {
+        let now_ms = Utc::now().timestamp_millis();
+        if self.active.as_ref().is_some_and(|active| {
+            active.hour_start_ms.saturating_add(HOUR_MS) > now_ms
+        }) {
+            self.active.take();
+            return Ok(None);
+        }
         self.finalize_active()
     }
 
@@ -174,5 +181,96 @@ impl DepthCompactArchiveWriter {
                 Err(error)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_root(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "trading-system-compact-writer-{}-{}-{name}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ))
+    }
+
+    fn row(bucket_start_ms: i64) -> DepthCompactSecondV1 {
+        DepthCompactSecondV1 {
+            schema_version: DEPTH_COMPACT_SCHEMA_V1.to_string(),
+            symbol: "BTCUSDT".to_string(),
+            bucket_start_ms,
+            bucket_end_ms: bucket_start_ms + SECOND_MS,
+            last_exchange_event_time_ms: Some(bucket_start_ms + 900),
+            last_received_time_ms: bucket_start_ms + 950,
+            input_row_count: 1,
+            distinct_update_count: 1,
+            bid_add_qty: 1.0,
+            ask_add_qty: 0.0,
+            bid_cancel_qty: 0.0,
+            ask_cancel_qty: 0.0,
+            bid_execute_qty: 0.0,
+            ask_execute_qty: 0.0,
+            bid_pulling_count: 0,
+            ask_pulling_count: 0,
+            bid_refill_count: 1,
+            ask_refill_count: 0,
+            bid_add_then_cancel_qty: 0.0,
+            ask_add_then_cancel_qty: 0.0,
+            bid_cancel_then_refill_qty: 0.0,
+            ask_cancel_then_refill_qty: 0.0,
+            cancel_to_execute_ratio: None,
+            cancel_asymmetry: None,
+            max_churn_score: 0.0,
+            max_vacuum_score: 0.0,
+            rapid_execution_count: 0,
+            suspected_spoof_count: 0,
+            late_source_row_count: 0,
+            dropped_source_row_count: 0,
+            data_quality_flags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn shutdown_keeps_current_hour_as_staging() {
+        let root = test_root("open-hour-shutdown");
+        let current_hour_ms =
+            Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
+        let mut writer = DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).unwrap();
+
+        writer.append(row(current_hour_ms + SECOND_MS)).unwrap();
+        assert!(writer.shutdown().unwrap().is_none());
+
+        assert!(staging_partition_path(&root, current_hour_ms).exists());
+        let (gzip, manifest) = final_partition_paths(&root, current_hour_ms);
+        assert!(!gzip.exists());
+        assert!(!manifest.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn same_hour_restart_preserves_rows_until_next_hour() {
+        let root = test_root("same-hour-restart");
+        let current_hour_ms =
+            Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
+        let mut first = DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).unwrap();
+        first.append(row(current_hour_ms + SECOND_MS)).unwrap();
+        assert!(first.shutdown().unwrap().is_none());
+
+        let mut second = DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).unwrap();
+        second
+            .append(row(current_hour_ms + 2 * SECOND_MS))
+            .unwrap();
+        second
+            .append(row(current_hour_ms + HOUR_MS + SECOND_MS))
+            .unwrap();
+
+        let (gzip, manifest) = final_partition_paths(&root, current_hour_ms);
+        let (_, rows) = load_and_verify_partition(&gzip, &manifest).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].bucket_start_ms, current_hour_ms + SECOND_MS);
+        assert_eq!(rows[1].bucket_start_ms, current_hour_ms + 2 * SECOND_MS);
+        let _ = fs::remove_dir_all(root);
     }
 }

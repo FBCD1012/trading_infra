@@ -812,7 +812,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_archive_is_written_on_graceful_shutdown_without_changing_raw_tapes() {
+    fn compact_open_hour_stays_queryable_on_graceful_shutdown_without_changing_raw_tapes() {
         let depth_path = test_path("compact-depth.csv");
         let behavior_path = test_path("compact-behavior.csv");
         let compact_root = test_path("compact-root");
@@ -840,24 +840,25 @@ mod tests {
         assert_eq!(stats.written_rows, 1);
         assert_eq!(stats.compact_written_seconds, 1);
         assert_eq!(stats.compact_publish_failures, 0);
-        assert_eq!(
-            stats.compact_oldest_finalized_hour_ms,
-            Some(current_hour_ms)
-        );
-        assert_eq!(
-            stats.compact_newest_finalized_hour_ms,
-            Some(current_hour_ms)
-        );
+        assert_eq!(stats.compact_oldest_finalized_hour_ms, None);
+        assert_eq!(stats.compact_newest_finalized_hour_ms, None);
 
         let raw = std::fs::read_to_string(&depth_path).expect("raw depth tape");
         assert!(raw.contains("depth:BTCUSDT:42"));
         let (gzip, manifest) =
             crate::depth_compact_archive::final_partition_paths(&compact_root, current_hour_ms);
-        let (_, compact) =
-            crate::depth_compact_archive::load_and_verify_partition(&gzip, &manifest)
-                .expect("compact partition");
-        assert_eq!(compact.len(), 1);
-        assert_eq!(compact[0].bucket_start_ms, current_hour_ms + 42_000);
+        assert!(!gzip.exists());
+        assert!(!manifest.exists());
+        let compact = crate::depth_compact_archive::load_compact_depth_range(
+            &compact_root,
+            "BTCUSDT",
+            current_hour_ms + 42_000,
+            current_hour_ms + 43_000,
+        )
+        .expect("open compact staging");
+        assert_eq!(compact.rows.len(), 1);
+        assert_eq!(compact.rows[0].bucket_start_ms, current_hour_ms + 42_000);
+        assert_eq!(compact.coverage.staging_partitions, 1);
 
         let _ = std::fs::remove_file(depth_path);
         let _ = std::fs::remove_file(behavior_path);
