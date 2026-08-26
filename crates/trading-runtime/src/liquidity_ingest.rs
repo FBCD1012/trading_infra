@@ -288,6 +288,8 @@ pub fn apply_futures_message(
 pub fn agg_trade_sample_from_event(event: &AggTradeEvent) -> Option<AggTradeSample> {
     Some(AggTradeSample {
         aggregate_trade_id: event.aggregate_trade_id,
+        first_trade_id: event.first_trade_id,
+        last_trade_id: event.last_trade_id,
         ts: chrono::DateTime::<Utc>::from_timestamp_millis(event.trade_time)?,
         price: event.price.parse().ok()?,
         quantity: event.quantity.parse().ok()?,
@@ -318,13 +320,48 @@ pub fn liquidation_sample_from_event(event: &LiquidationOrderEvent) -> Option<Li
 #[cfg(test)]
 mod tests {
     use super::{
-        ReconnectBackoff, closed_candle_history_quality, liquidation_sample_from_event,
-        merge_closed_candle_seed, merge_closed_candle_seed_at, reconnect_delay_for_attempt,
+        ReconnectBackoff, agg_trade_sample_from_event, closed_candle_history_quality,
+        liquidation_sample_from_event, merge_closed_candle_seed, merge_closed_candle_seed_at,
+        reconnect_delay_for_attempt,
     };
     use chrono::Utc;
     use std::time::Duration;
     use trading_core::{market_data::Candle, rolling_buffer::RollingBuffer};
-    use trading_infra::binance_ws::{LiquidationOrderEvent, LiquidationOrderPayload};
+    use trading_infra::binance_ws::{
+        AggTradeEvent, LiquidationOrderEvent, LiquidationOrderPayload,
+    };
+
+    #[test]
+    fn aggregate_trade_normalization_preserves_execution_id_range_and_clocks() {
+        let received_at = Utc::now();
+        let event = AggTradeEvent {
+            aggregate_trade_id: Some(42),
+            first_trade_id: Some(1001),
+            last_trade_id: Some(1004),
+            event_time: 1_710_000_000_000,
+            symbol: "BTCUSDT".into(),
+            price: "100.5".into(),
+            quantity: "2.25".into(),
+            is_buyer_maker: false,
+            trade_time: 1_710_000_000_100,
+            local_received_at: received_at,
+        };
+
+        let sample = agg_trade_sample_from_event(&event).expect("valid trade should normalize");
+        assert_eq!(sample.aggregate_trade_id, Some(42));
+        assert_eq!(sample.first_trade_id, Some(1001));
+        assert_eq!(sample.last_trade_id, Some(1004));
+        assert_eq!(
+            sample.exchange_event_time.unwrap().timestamp_millis(),
+            event.event_time
+        );
+        assert_eq!(
+            sample.transaction_time.unwrap().timestamp_millis(),
+            event.trade_time
+        );
+        assert_eq!(sample.local_received_at, received_at);
+        assert!(sample.aggressive_buy);
+    }
 
     #[test]
     fn deferred_candle_seed_merges_without_reordering_live_candles() {

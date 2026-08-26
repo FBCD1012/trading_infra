@@ -86,6 +86,10 @@ pub struct ClosedKlineHealthV1 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AggTradeSnapshot {
     pub aggregate_trade_id: Option<u64>,
+    #[serde(default)]
+    pub first_trade_id: Option<u64>,
+    #[serde(default)]
+    pub last_trade_id: Option<u64>,
     pub ts: DateTime<Utc>,
     pub price: f64,
     pub quantity: f64,

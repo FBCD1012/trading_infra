@@ -538,6 +538,10 @@ pub fn parse_futures_agg_trade(
         price: String,
         #[serde(rename = "q")]
         quantity: String,
+        #[serde(rename = "f", default)]
+        first_trade_id: Option<u64>,
+        #[serde(rename = "l", default)]
+        last_trade_id: Option<u64>,
         #[serde(rename = "T")]
         trade_time: i64,
         #[serde(rename = "m")]
@@ -549,6 +553,8 @@ pub fn parse_futures_agg_trade(
     let response = rows.pop().context("futures agg trade response was empty")?;
     Ok(AggTradeEvent {
         aggregate_trade_id: response.aggregate_trade_id,
+        first_trade_id: response.first_trade_id,
+        last_trade_id: response.last_trade_id,
         event_time: response.trade_time,
         symbol: symbol.to_string(),
         price: response.price,
@@ -653,6 +659,20 @@ mod tests {
     fn retry_after_delay_falls_back_to_attempt_schedule() {
         assert_eq!(retry_after_delay_ms(2, None), 5_000);
         assert_eq!(retry_after_delay_ms(1, Some("not-a-number")), 2_000);
+    }
+
+    #[test]
+    fn futures_agg_trade_rest_fallback_preserves_first_and_last_trade_ids() {
+        let received_at = Utc::now();
+        let raw =
+            r#"[{"a":42,"p":"100.5","q":"2.25","f":1001,"l":1004,"T":1710000000100,"m":false}]"#;
+        let event = parse_futures_agg_trade(raw, "BTCUSDT", received_at).unwrap();
+
+        assert_eq!(event.aggregate_trade_id, Some(42));
+        assert_eq!(event.first_trade_id, Some(1001));
+        assert_eq!(event.last_trade_id, Some(1004));
+        assert_eq!(event.event_time, event.trade_time);
+        assert_eq!(event.local_received_at, received_at);
     }
 
     #[tokio::test]

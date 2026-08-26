@@ -34,6 +34,8 @@ const STANDARD_FLOW_WINDOWS: [(i64, f64); 6] = [
 #[derive(Debug, Clone, PartialEq)]
 pub struct AggTradeSample {
     pub aggregate_trade_id: Option<u64>,
+    pub first_trade_id: Option<u64>,
+    pub last_trade_id: Option<u64>,
     pub ts: DateTime<Utc>,
     pub price: f64,
     pub quantity: f64,
@@ -640,6 +642,8 @@ mod tests {
         let mut buffer = RollingBuffer::new(16);
         buffer.push(AggTradeSample {
             aggregate_trade_id: None,
+            first_trade_id: None,
+            last_trade_id: None,
             ts: now - Duration::seconds(8),
             price: 100.0,
             quantity: 2.0,
@@ -650,6 +654,8 @@ mod tests {
         });
         buffer.push(AggTradeSample {
             aggregate_trade_id: None,
+            first_trade_id: None,
+            last_trade_id: None,
             ts: now - Duration::seconds(5),
             price: 100.1,
             quantity: 1.0,
@@ -660,6 +666,8 @@ mod tests {
         });
         buffer.push(AggTradeSample {
             aggregate_trade_id: None,
+            first_trade_id: None,
+            last_trade_id: None,
             ts: now - Duration::seconds(1),
             price: 100.2,
             quantity: 3.0,
@@ -693,6 +701,8 @@ mod tests {
         ] {
             buffer.push(AggTradeSample {
                 aggregate_trade_id: None,
+                first_trade_id: None,
+                last_trade_id: None,
                 ts: now - Duration::seconds(offset),
                 price,
                 quantity: qty,
@@ -740,6 +750,8 @@ mod tests {
             let offset = step * 5;
             buffer.push(AggTradeSample {
                 aggregate_trade_id: Some(offset as u64),
+                first_trade_id: None,
+                last_trade_id: None,
                 ts: now - Duration::seconds(offset),
                 price: 100.0 + offset as f64 * 0.001,
                 quantity: 1.0,
@@ -776,6 +788,8 @@ mod tests {
         for offset in [1, 0] {
             buffer.push(AggTradeSample {
                 aggregate_trade_id: Some(offset as u64),
+                first_trade_id: None,
+                last_trade_id: None,
                 ts: now - Duration::seconds(offset),
                 price: 100.0,
                 quantity: 1.0,
@@ -806,6 +820,8 @@ mod tests {
         ] {
             trades.push(AggTradeSample {
                 aggregate_trade_id: None,
+                first_trade_id: None,
+                last_trade_id: None,
                 ts: now - Duration::seconds(offset),
                 price,
                 quantity: qty,
@@ -855,6 +871,8 @@ mod tests {
         ] {
             trades.push(AggTradeSample {
                 aggregate_trade_id: None,
+                first_trade_id: None,
+                last_trade_id: None,
                 ts: now - Duration::seconds(offset),
                 price,
                 quantity: qty,
@@ -888,6 +906,8 @@ mod tests {
         for offset in (0..600).rev() {
             trades.push(AggTradeSample {
                 aggregate_trade_id: None,
+                first_trade_id: None,
+                last_trade_id: None,
                 ts: now - Duration::seconds(offset),
                 price: 100.0,
                 quantity: 1.0,
@@ -918,6 +938,8 @@ mod tests {
         for offset in [3_600, 1_800, 0] {
             buckets.push(AggTradeSample {
                 aggregate_trade_id: None,
+                first_trade_id: None,
+                last_trade_id: None,
                 ts: now - Duration::seconds(offset),
                 price: 100.0,
                 quantity: 2.0,
@@ -957,6 +979,8 @@ mod tests {
         let mut buffer = RollingBuffer::new(16);
         buffer.push(AggTradeSample {
             aggregate_trade_id: None,
+            first_trade_id: None,
+            last_trade_id: None,
             ts: now - Duration::seconds(30),
             price: 100.0,
             quantity: 2.0,

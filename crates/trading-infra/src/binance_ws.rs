@@ -83,6 +83,10 @@ pub struct AggTradeEnvelope {
 pub struct AggTradeEvent {
     #[serde(rename = "a", default)]
     pub aggregate_trade_id: Option<u64>,
+    #[serde(rename = "f", default)]
+    pub first_trade_id: Option<u64>,
+    #[serde(rename = "l", default)]
+    pub last_trade_id: Option<u64>,
     #[serde(rename = "E")]
     pub event_time: i64,
     #[serde(rename = "s")]
@@ -97,6 +101,37 @@ pub struct AggTradeEvent {
     pub trade_time: i64,
     #[serde(skip, default = "Utc::now")]
     pub local_received_at: chrono::DateTime<Utc>,
+}
+
+/// Complete exchange evidence required to attribute a visible depth reduction
+/// to executions without inventing a cancellation/spoof score.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AggTradeEvidenceV1 {
+    pub aggregate_trade_id: Option<u64>,
+    pub first_trade_id: Option<u64>,
+    pub last_trade_id: Option<u64>,
+    pub symbol: String,
+    pub price: f64,
+    pub quantity: f64,
+    pub exchange_event_time_ms: i64,
+    pub trade_time_ms: i64,
+    pub is_buyer_maker: bool,
+    pub local_received_at: chrono::DateTime<Utc>,
+}
+
+pub fn agg_trade_evidence_from_event(event: &AggTradeEvent) -> Option<AggTradeEvidenceV1> {
+    Some(AggTradeEvidenceV1 {
+        aggregate_trade_id: event.aggregate_trade_id,
+        first_trade_id: event.first_trade_id,
+        last_trade_id: event.last_trade_id,
+        symbol: event.symbol.clone(),
+        price: event.price.parse().ok()?,
+        quantity: event.quantity.parse().ok()?,
+        exchange_event_time_ms: event.event_time,
+        trade_time_ms: event.trade_time,
+        is_buyer_maker: event.is_buyer_maker,
+        local_received_at: event.local_received_at,
+    })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -456,8 +491,8 @@ where
 mod tests {
     use super::{
         FUTURES_MARKET_STREAM_IDLE_TIMEOUT, SPOT_MARKET_STREAM_IDLE_TIMEOUT,
-        build_agg_trade_stream_name, build_continuous_stream_name, candle_from_kline,
-        combined_stream_url, next_message_with_timeout, parse_agg_trade_event,
+        agg_trade_evidence_from_event, build_agg_trade_stream_name, build_continuous_stream_name,
+        candle_from_kline, combined_stream_url, next_message_with_timeout, parse_agg_trade_event,
         parse_book_ticker_event, parse_continuous_event, parse_liquidation_order_event,
         single_stream_url,
     };
@@ -524,12 +559,24 @@ mod tests {
     fn parses_agg_trade_payload() {
         let raw = r#"{
           "stream":"btcusdt@aggTrade",
-          "data":{"e":"aggTrade","E":1710000000000,"s":"BTCUSDT","p":"100.5","q":"2.25","m":false,"T":1710000000100,"a":42}
+          "data":{"e":"aggTrade","E":1710000000000,"s":"BTCUSDT","p":"100.5","q":"2.25","m":false,"T":1710000000100,"a":42,"f":1001,"l":1004}
         }"#;
         let envelope = parse_agg_trade_event(raw).expect("agg trade parse should succeed");
         assert_eq!(envelope.data.symbol, "BTCUSDT");
         assert_eq!(envelope.data.price, "100.5");
         assert_eq!(envelope.data.aggregate_trade_id, Some(42));
+        assert_eq!(envelope.data.first_trade_id, Some(1001));
+        assert_eq!(envelope.data.last_trade_id, Some(1004));
+        let evidence = agg_trade_evidence_from_event(&envelope.data)
+            .expect("complete aggregate trade should normalize");
+        assert_eq!(evidence.aggregate_trade_id, Some(42));
+        assert_eq!(evidence.first_trade_id, Some(1001));
+        assert_eq!(evidence.last_trade_id, Some(1004));
+        assert_eq!(evidence.price, 100.5);
+        assert_eq!(evidence.quantity, 2.25);
+        assert!(!evidence.is_buyer_maker);
+        assert_eq!(evidence.exchange_event_time_ms, 1_710_000_000_000);
+        assert_eq!(evidence.trade_time_ms, 1_710_000_000_100);
         assert_eq!(build_agg_trade_stream_name("BTCUSDT"), "btcusdt@aggTrade");
     }
 

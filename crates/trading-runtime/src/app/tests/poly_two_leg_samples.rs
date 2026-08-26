@@ -309,6 +309,8 @@ fn agg_trade(ts_ms: i64, price: f64) -> crate::liquidity::service::contracts::Ag
     let ts = chrono::DateTime::from_timestamp_millis(ts_ms).expect("valid timestamp");
     crate::liquidity::service::contracts::AggTradeSnapshot {
         aggregate_trade_id: Some(ts_ms as u64),
+        first_trade_id: None,
+        last_trade_id: None,
         ts,
         price,
         quantity: 1.0,

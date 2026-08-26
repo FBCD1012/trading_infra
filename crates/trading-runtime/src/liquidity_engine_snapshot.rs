@@ -152,6 +152,8 @@ pub fn recent_agg_trade_snapshots(
         .take(MAX_RECENT_AGG_TRADES)
         .map(|trade| AggTradeSnapshot {
             aggregate_trade_id: trade.aggregate_trade_id,
+            first_trade_id: trade.first_trade_id,
+            last_trade_id: trade.last_trade_id,
             ts: trade.ts,
             price: trade.price,
             quantity: trade.quantity,
@@ -234,6 +236,8 @@ mod tests {
     fn trade(id: u64, ts: chrono::DateTime<Utc>) -> AggTradeSample {
         AggTradeSample {
             aggregate_trade_id: Some(id),
+            first_trade_id: Some(id * 10),
+            last_trade_id: Some(id * 10 + 1),
             ts,
             price: 100_000.0,
             quantity: 1.0,
@@ -252,12 +256,16 @@ mod tests {
         buffer.push(trade(2, now - Duration::milliseconds(2_000)));
         buffer.push(trade(3, now - Duration::milliseconds(250)));
 
-        let ids = recent_agg_trade_snapshots(&buffer, now)
+        let snapshots = recent_agg_trade_snapshots(&buffer, now);
+        let ids = snapshots
+            .iter()
             .into_iter()
             .map(|trade| trade.aggregate_trade_id.unwrap())
             .collect::<Vec<_>>();
 
         assert_eq!(ids, vec![2, 3]);
+        assert_eq!(snapshots[0].first_trade_id, Some(20));
+        assert_eq!(snapshots[0].last_trade_id, Some(21));
     }
 }
 

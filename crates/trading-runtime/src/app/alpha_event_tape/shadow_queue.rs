@@ -229,6 +229,8 @@ mod tests {
     fn trade(trade_id: u64, ts_ms: i64, quantity: f64, aggressive_buy: bool) -> AggTradeSnapshot {
         AggTradeSnapshot {
             aggregate_trade_id: Some(trade_id),
+            first_trade_id: None,
+            last_trade_id: None,
             ts: DateTime::<Utc>::from_timestamp_millis(ts_ms).expect("valid timestamp"),
             price: 100.0,
             quantity,

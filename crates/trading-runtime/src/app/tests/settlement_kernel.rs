@@ -12,6 +12,8 @@ fn agg_trade(id: u64, ts_ms: i64, price: f64) -> AggTradeSnapshot {
     let ts = Utc.timestamp_millis_opt(ts_ms).single().unwrap();
     AggTradeSnapshot {
         aggregate_trade_id: Some(id),
+        first_trade_id: None,
+        last_trade_id: None,
         ts,
         price,
         quantity: 1.0,

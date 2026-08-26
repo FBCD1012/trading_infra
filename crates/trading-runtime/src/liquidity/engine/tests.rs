@@ -503,6 +503,8 @@ fn depth_delta_tape_rows_use_recent_trades_to_split_execute_and_cancel() {
     let mut trades = crate::buffer::rolling::RollingBuffer::new(16);
     trades.push(crate::liquidity::monitor::AggTradeSample {
         aggregate_trade_id: None,
+        first_trade_id: None,
+        last_trade_id: None,
         ts: now - chrono::Duration::milliseconds(200),
         price: 100.0,
         quantity: 1.5,
@@ -598,6 +600,8 @@ fn rest_fallback_trigger_uses_feed_idle_timeout_not_execution_latency_gate() {
     let now = Utc::now();
     let recent_trade = crate::liquidity::monitor::AggTradeSample {
         aggregate_trade_id: None,
+        first_trade_id: None,
+        last_trade_id: None,
         ts: now - Duration::seconds(3),
         price: 100.0,
         quantity: 1.0,

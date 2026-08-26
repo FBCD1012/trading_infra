@@ -1117,6 +1117,8 @@ mod tests {
         let ts = Utc.timestamp_millis_opt(ts_ms).single().unwrap();
         AggTradeSnapshot {
             aggregate_trade_id: Some(id),
+            first_trade_id: None,
+            last_trade_id: None,
             ts,
             price: 100_000.0 + id as f64,
             quantity: 1.0 + id as f64 / 100.0,
