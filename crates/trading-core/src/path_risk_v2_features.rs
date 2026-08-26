@@ -169,6 +169,12 @@ pub fn build_path_risk_v2_observation_features(
         selected.len() >= 2,
         "Path Risk V2 180-second history has insufficient trades"
     );
+    ensure!(
+        selected.windows(2).all(|pair| {
+            pair[0].aggregate_trade_id.checked_add(1) == Some(pair[1].aggregate_trade_id)
+        }),
+        "Path Risk V2 aggregate trade gap detected"
+    );
 
     let mut price_change_bps = BTreeMap::new();
     let mut variation_by_horizon_secs = BTreeMap::new();

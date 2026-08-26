@@ -61,6 +61,24 @@ fn feature_tape_records_rejection_without_fabricating_features() {
 }
 
 #[test]
+fn feature_tape_names_aggregate_trade_gap_rejection() {
+    let root = temp_root("aggregate-trade-gap");
+    let mut recorder = PathRiskV2FeatureTapeRecorder::open(config(&root)).expect("open recorder");
+    let scheduled = 1_120_000;
+    let mut trades = complete_trades(scheduled);
+    trades[2].aggregate_trade_id += 1;
+    trades[3].aggregate_trade_id += 1;
+
+    let result = recorder
+        .record_phase(1_000_000, PathRiskV2PhaseV1::M2, 25.0, &trades)
+        .expect("record rejected M2");
+
+    assert_eq!(result.row.quality_status, "rejected");
+    assert_eq!(result.row.blockers, vec!["aggregate_trade_gap"]);
+    assert!(result.row.features.is_none());
+}
+
+#[test]
 fn due_phase_lifecycle_freezes_m0_and_recovers_it_after_restart() {
     let root = temp_root("lifecycle");
     let config = config(&root);

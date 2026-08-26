@@ -722,6 +722,8 @@ fn feature_blocker(error: &anyhow::Error) -> String {
         "stale_observation".to_string()
     } else if message.contains("duplicate aggregate") {
         "duplicate_trade_id".to_string()
+    } else if message.contains("aggregate trade gap") {
+        "aggregate_trade_gap".to_string()
     } else if message.contains("causally ordered") {
         "non_causal_trade_order".to_string()
     } else if message.contains("horizon base") {

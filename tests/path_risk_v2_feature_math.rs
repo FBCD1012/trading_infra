@@ -82,6 +82,20 @@ fn feature_builder_rejects_stale_incomplete_duplicate_and_noncausal_trades() {
 }
 
 #[test]
+fn feature_builder_rejects_missing_aggregate_trade_ids() {
+    let trades = vec![
+        trade(10, 20_000, 100.0, 1.0, true),
+        trade(11, 100_000, 101.0, 1.0, false),
+        trade(13, 200_000, 102.0, 1.0, true),
+    ];
+
+    let error = build_path_risk_v2_observation_features(&trades, 200_000, 2_000)
+        .expect_err("missing aggregate trade ID must reject the feature row");
+
+    assert!(error.to_string().contains("aggregate trade gap"));
+}
+
+#[test]
 fn shorter_horizon_variation_can_be_missing_without_fabricating_zero() {
     let trades = vec![
         trade(1, 20_000, 100.0, 1.0, true),
