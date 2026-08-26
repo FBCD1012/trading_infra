@@ -2,6 +2,7 @@ use super::{
     AlphaRuleStage, Config, MicrostructureFreezeConfig, MicrostructureSampleConfig,
     PolyTwoLegResearchConfig, PolymarketAssetConfig, PolymarketSignalDirection, SettlementLane,
     TenMinuteCandidateMiningConfig, TenMinuteM0ProbabilityConfig, TenMinutePricingResearchConfig,
+    WallV2Config,
 };
 
 const SAMPLE_CONFIG_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config.yaml");
@@ -29,6 +30,71 @@ fn default_config_passes_semantic_validation() {
     Config::default()
         .validate()
         .expect("default config is valid");
+}
+
+#[test]
+fn wall_v2_defaults_match_the_approved_deterministic_protocol() {
+    let wall = WallV2Config::default();
+    assert_eq!(
+        wall.cumulative_notional_shares,
+        vec![0.05, 0.15, 0.30, 0.50, 0.70, 0.85, 0.95, 1.0]
+    );
+    assert_eq!(wall.gap_median_multiplier, 3.0);
+    assert_eq!(wall.gap_quantile, 0.95);
+    assert_eq!(wall.cluster_gap_quantile, 0.75);
+    assert_eq!(wall.local_peer_levels, 50);
+    assert_eq!(wall.minimum_peer_levels, 20);
+    assert_eq!(wall.minimum_local_median_multiple, 4.0);
+    assert_eq!(wall.minimum_side_notional_share, 0.01);
+    assert_eq!(wall.minimum_notional_usdt, 100_000.0);
+    assert_eq!(wall.minimum_candidate_updates, 3);
+    assert_eq!(wall.maximum_candidate_distance_bps, 50.0);
+    assert_eq!(wall.attribution_wait_ms, 250);
+    assert_eq!(wall.source_freshness_ms, 1_000);
+    assert_eq!(wall.warmup_secs, 30);
+    assert_eq!(wall.topology_interval_ms, 1_000);
+    assert_eq!(wall.minimum_free_disk_gib, 15);
+}
+
+#[test]
+fn wall_v2_validation_rejects_non_monotonic_boundaries_and_unsafe_thresholds() {
+    let mut config = Config::default();
+    config.wall_v2.cumulative_notional_shares = vec![0.05, 0.5, 0.3, 1.0];
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("cumulative_notional_shares")
+    );
+
+    let mut config = Config::default();
+    config.wall_v2.spoof_withdrawal_ratio = 0.0;
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("spoof_withdrawal_ratio")
+    );
+
+    let mut config = Config::default();
+    config.wall_v2.attribution_wait_ms = 0;
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("attribution_wait_ms")
+    );
+}
+
+#[test]
+fn sample_config_enables_v2_research_collection_without_enabling_trading() {
+    let config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
+    assert!(config.wall_v2.enabled);
+    assert!(config.dry_run);
+    assert_eq!(config.wall_v2.minimum_free_disk_gib, 15);
 }
 
 #[test]

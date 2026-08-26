@@ -19,6 +19,7 @@ pub mod liquidity_domain;
 pub mod liquidity_engine;
 pub mod liquidity_microstructure;
 pub mod liquidity_service;
+pub mod liquidity_wall_v2;
 pub mod logistic_training;
 pub mod market_data;
 pub mod market_facts;

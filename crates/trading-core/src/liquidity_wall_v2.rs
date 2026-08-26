@@ -1,0 +1,167 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::liquidity_domain::LiquiditySide;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WallLifecycleStateV2 {
+    Forming,
+    Standing,
+    Approached,
+    Executing,
+    Refilling,
+    Withdrawn,
+    Consumed,
+    Unresolved,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WallInterpretationV2 {
+    Unclassified,
+    ConfirmedLiquidity,
+    AbsorbingLiquidity,
+    PossibleIceberg,
+    SuspectedSpoof,
+    Unresolved,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WallEvidenceReasonV2 {
+    RelativeSizeThresholdMet,
+    InsufficientPeerLevels,
+    ConsecutiveUpdatesMet,
+    PriceApproachedWall,
+    PriceCrossedWall,
+    MatchedExecutionAboveThreshold,
+    MatchedExecutionBelowSpoofLimit,
+    CancellationAboveSpoofThreshold,
+    AttributionPending,
+    AttributionComplete,
+    RefillAboveThreshold,
+    MultipleExecutionRefillCycles,
+    PersistentAboveConfirmationThreshold,
+    DepthSequenceGap,
+    SourceStale,
+    SourceUnavailable,
+    ReconnectedDuringLifecycle,
+    RemovalUnmatched,
+    InsufficientTrustworthyCoverage,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LiquiditySegmentBoundaryReasonV1 {
+    CumulativeNotionalShare,
+    LiquidityGap,
+    ActualCoverageEnd,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EmpiricalLiquiditySegmentV1 {
+    pub side: LiquiditySide,
+    pub inner_bps: f64,
+    pub outer_bps: f64,
+    pub inner_price: f64,
+    pub outer_price: f64,
+    pub level_count: usize,
+    pub quantity: f64,
+    pub notional_usdt: f64,
+    pub side_notional_share: f64,
+    pub cumulative_notional_share: f64,
+    pub boundary_reasons: Vec<LiquiditySegmentBoundaryReasonV1>,
+    pub boundary_target_share: Option<f64>,
+    pub boundary_gap_bps: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WallObservationV2 {
+    pub wall_id: String,
+    pub observed_at: DateTime<Utc>,
+    pub side: LiquiditySide,
+    pub inner_price: f64,
+    pub outer_price: f64,
+    pub current_quantity: f64,
+    pub min_quantity: f64,
+    pub max_quantity: f64,
+    pub peak_quantity: f64,
+    pub current_notional_usdt: f64,
+    pub min_notional_usdt: f64,
+    pub max_notional_usdt: f64,
+    pub peak_notional_usdt: f64,
+    pub side_notional_share: f64,
+    pub segment_notional_share: f64,
+    pub local_median_multiple: f64,
+    pub side_notional_rank: usize,
+    pub side_notional_percentile: f64,
+    pub notional_before_wall: f64,
+    pub notional_after_wall: f64,
+    pub opposite_cumulative_notional_ratio: Option<f64>,
+    pub initial_distance_bps: f64,
+    pub current_distance_bps: f64,
+    pub minimum_distance_bps: f64,
+    pub added_quantity: f64,
+    pub estimated_cancelled_quantity: f64,
+    pub matched_trade_quantity: f64,
+    pub refilled_quantity: f64,
+    pub appeared_count: u32,
+    pub disappeared_count: u32,
+    pub reappeared_count: u32,
+    pub moved_count: u32,
+    pub consecutive_updates: u32,
+    pub first_depth_update_id: u64,
+    pub last_depth_update_id: u64,
+    pub first_aggregate_trade_id: Option<u64>,
+    pub last_aggregate_trade_id: Option<u64>,
+    pub state: WallLifecycleStateV2,
+    pub interpretation: WallInterpretationV2,
+    pub evidence: Vec<WallEvidenceReasonV2>,
+    pub attribution_pending: bool,
+    pub sources_fresh: bool,
+    pub depth_sequence_continuous: bool,
+    pub config_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WallLifecycleEventV2 {
+    pub event_id: String,
+    pub observed_at: DateTime<Utc>,
+    pub wall_id: String,
+    pub previous_state: Option<WallLifecycleStateV2>,
+    pub current_state: WallLifecycleStateV2,
+    pub previous_interpretation: Option<WallInterpretationV2>,
+    pub current_interpretation: WallInterpretationV2,
+    pub evidence: Vec<WallEvidenceReasonV2>,
+    pub observation: WallObservationV2,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LiquidityApiSnapshotV2 {
+    pub schema_version: String,
+    pub generated_at: DateTime<Utc>,
+    pub symbol: String,
+    pub run_id: String,
+    pub config_hash: String,
+    pub warmed_up: bool,
+    pub trustworthy_bid_coverage_bps: f64,
+    pub trustworthy_ask_coverage_bps: f64,
+    pub topology_observed_at: Option<DateTime<Utc>>,
+    pub depth_sequence_continuous: bool,
+    pub pending_attributions: usize,
+    pub persistence_paused_low_disk: bool,
+    pub bid_segments: Vec<EmpiricalLiquiditySegmentV1>,
+    pub ask_segments: Vec<EmpiricalLiquiditySegmentV1>,
+    pub walls: Vec<WallObservationV2>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LiquidityApiEventV2 {
+    pub schema_version: String,
+    pub generated_at: DateTime<Utc>,
+    pub symbol: String,
+    pub event: WallLifecycleEventV2,
+}

@@ -1,0 +1,157 @@
+use chrono::{TimeZone, Utc};
+use trading_core::liquidity_domain::LiquiditySide;
+use trading_core::liquidity_wall_v2::{
+    EmpiricalLiquiditySegmentV1, LiquidityApiEventV2, LiquidityApiSnapshotV2,
+    LiquiditySegmentBoundaryReasonV1, WallEvidenceReasonV2, WallInterpretationV2,
+    WallLifecycleEventV2, WallLifecycleStateV2, WallObservationV2,
+};
+
+fn sample_wall() -> WallObservationV2 {
+    WallObservationV2 {
+        wall_id: "bid:65000.0:7".into(),
+        observed_at: Utc.timestamp_millis_opt(1_787_700_000_000).unwrap(),
+        side: LiquiditySide::Below,
+        inner_price: 64_999.9,
+        outer_price: 65_000.1,
+        current_quantity: 8.0,
+        min_quantity: 7.0,
+        max_quantity: 10.0,
+        peak_quantity: 10.0,
+        current_notional_usdt: 520_000.0,
+        min_notional_usdt: 455_000.0,
+        max_notional_usdt: 650_000.0,
+        peak_notional_usdt: 650_000.0,
+        side_notional_share: 0.08,
+        segment_notional_share: 0.42,
+        local_median_multiple: 5.3,
+        side_notional_rank: 1,
+        side_notional_percentile: 0.99,
+        notional_before_wall: 250_000.0,
+        notional_after_wall: 1_200_000.0,
+        opposite_cumulative_notional_ratio: Some(1.8),
+        initial_distance_bps: 9.0,
+        current_distance_bps: 3.8,
+        minimum_distance_bps: 3.8,
+        added_quantity: 2.0,
+        estimated_cancelled_quantity: 1.0,
+        matched_trade_quantity: 1.0,
+        refilled_quantity: 0.8,
+        appeared_count: 1,
+        disappeared_count: 0,
+        reappeared_count: 0,
+        moved_count: 0,
+        consecutive_updates: 7,
+        first_depth_update_id: 100,
+        last_depth_update_id: 106,
+        first_aggregate_trade_id: Some(500),
+        last_aggregate_trade_id: Some(503),
+        state: WallLifecycleStateV2::Executing,
+        interpretation: WallInterpretationV2::AbsorbingLiquidity,
+        evidence: vec![WallEvidenceReasonV2::MatchedExecutionAboveThreshold],
+        attribution_pending: false,
+        sources_fresh: true,
+        depth_sequence_continuous: true,
+        config_hash: "sha256:test".into(),
+    }
+}
+
+#[test]
+fn wall_v2_contract_round_trips_without_composite_scores() {
+    let wall = sample_wall();
+    let encoded = serde_json::to_value(&wall).unwrap();
+    assert!(encoded.get("spoof_score").is_none());
+    assert!(encoded.get("absorption_score").is_none());
+    assert_eq!(
+        serde_json::from_value::<WallObservationV2>(encoded).unwrap(),
+        wall
+    );
+}
+
+#[test]
+fn topology_and_lifecycle_api_contracts_round_trip() {
+    let at = Utc.timestamp_millis_opt(1_787_700_000_000).unwrap();
+    let segment = EmpiricalLiquiditySegmentV1 {
+        side: LiquiditySide::Below,
+        inner_bps: 0.2,
+        outer_bps: 3.7,
+        inner_price: 65_001.0,
+        outer_price: 64_978.0,
+        level_count: 21,
+        quantity: 24.0,
+        notional_usdt: 1_560_000.0,
+        side_notional_share: 0.15,
+        cumulative_notional_share: 0.15,
+        boundary_reasons: vec![
+            LiquiditySegmentBoundaryReasonV1::CumulativeNotionalShare,
+            LiquiditySegmentBoundaryReasonV1::LiquidityGap,
+        ],
+        boundary_target_share: Some(0.15),
+        boundary_gap_bps: Some(0.8),
+    };
+    let event = WallLifecycleEventV2 {
+        event_id: "wall-event-1".into(),
+        observed_at: at,
+        wall_id: "bid:65000.0:7".into(),
+        previous_state: Some(WallLifecycleStateV2::Standing),
+        current_state: WallLifecycleStateV2::Executing,
+        previous_interpretation: Some(WallInterpretationV2::Unclassified),
+        current_interpretation: WallInterpretationV2::AbsorbingLiquidity,
+        evidence: vec![WallEvidenceReasonV2::MatchedExecutionAboveThreshold],
+        observation: sample_wall(),
+    };
+    let snapshot = LiquidityApiSnapshotV2 {
+        schema_version: "liquidity_snapshot.v2".into(),
+        generated_at: at,
+        symbol: "BTCUSDT".into(),
+        run_id: "run-1".into(),
+        config_hash: "sha256:test".into(),
+        warmed_up: true,
+        trustworthy_bid_coverage_bps: 48.0,
+        trustworthy_ask_coverage_bps: 47.0,
+        topology_observed_at: Some(at),
+        depth_sequence_continuous: true,
+        pending_attributions: 0,
+        persistence_paused_low_disk: false,
+        bid_segments: vec![segment],
+        ask_segments: vec![],
+        walls: vec![sample_wall()],
+    };
+    let api_event = LiquidityApiEventV2 {
+        schema_version: "liquidity_event.v2".into(),
+        generated_at: at,
+        symbol: "BTCUSDT".into(),
+        event,
+    };
+
+    let snapshot_json = serde_json::to_string(&snapshot).unwrap();
+    let event_json = serde_json::to_string(&api_event).unwrap();
+    assert_eq!(
+        serde_json::from_str::<LiquidityApiSnapshotV2>(&snapshot_json).unwrap(),
+        snapshot
+    );
+    assert_eq!(
+        serde_json::from_str::<LiquidityApiEventV2>(&event_json).unwrap(),
+        api_event
+    );
+}
+
+#[test]
+fn unavailable_and_unresolved_are_explicit_protocol_states() {
+    let states = [
+        WallLifecycleStateV2::Unresolved,
+        WallLifecycleStateV2::Unavailable,
+    ];
+    let interpretations = [
+        WallInterpretationV2::Unresolved,
+        WallInterpretationV2::Unavailable,
+    ];
+
+    assert_eq!(
+        serde_json::to_string(&states).unwrap(),
+        r#"["unresolved","unavailable"]"#
+    );
+    assert_eq!(
+        serde_json::to_string(&interpretations).unwrap(),
+        r#"["unresolved","unavailable"]"#
+    );
+}

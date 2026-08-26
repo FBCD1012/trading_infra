@@ -9,6 +9,7 @@ mod polymarket;
 mod research;
 mod settlement;
 mod strategy;
+mod wall_v2;
 
 pub use alert::{AlertConfig, HealthConfig};
 pub use crowd_entry::{CrowdEntryForecastConfig, CrowdEntryJointPathMode};
@@ -31,6 +32,7 @@ pub use strategy::{
     EmaConfig, EventWindowConfig, FakeoutConfig, KlineStructureConfig, LiquidityConfig,
     LookbackConfig, OiConfig,
 };
+pub use wall_v2::WallV2Config;
 
 use alert::{
     default_alpha_context_markouts_csv_path, default_alpha_event_liquidity_summary_csv_path,
@@ -103,6 +105,8 @@ pub struct Config {
     pub settlement: SettlementConfig,
     #[serde(default)]
     pub crowd_entry_forecast: CrowdEntryForecastConfig,
+    #[serde(default)]
+    pub wall_v2: WallV2Config,
     pub liquidity: LiquidityConfig,
     pub health: HealthConfig,
     pub alert: AlertConfig,
@@ -265,6 +269,7 @@ impl Config {
                 "liquidity.binance_proxy_url must be an http:// URL for HTTP CONNECT"
             );
         }
+        self.wall_v2.validate()?;
         if let Some(proxy_url) = self.polymarket.proxy_url.as_deref() {
             ensure!(
                 proxy_url.starts_with("http://") && proxy_url.len() > "http://".len(),
@@ -383,6 +388,7 @@ impl Default for Config {
             microstructure_freeze: MicrostructureFreezeConfig::default(),
             settlement: SettlementConfig::default(),
             crowd_entry_forecast: CrowdEntryForecastConfig::default(),
+            wall_v2: WallV2Config::default(),
             liquidity: LiquidityConfig {
                 binance_proxy_url: None,
                 depth_speed: "100ms".into(),
