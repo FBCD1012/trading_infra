@@ -1,0 +1,366 @@
+use trading_core::liquidity_domain::LiquiditySide;
+
+use super::topology::{EmpiricalSideTopologyV1, EmpiricalTopologyLevelV1};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WallCandidatePolicyV2 {
+    pub local_peer_levels: usize,
+    pub minimum_peer_levels: usize,
+    pub minimum_local_median_multiple: f64,
+    pub minimum_side_notional_share: f64,
+    pub minimum_notional_usdt: f64,
+    pub maximum_candidate_distance_bps: f64,
+    pub cluster_gap_quantile: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WallCandidateV2 {
+    pub side: LiquiditySide,
+    pub inner_price: f64,
+    pub outer_price: f64,
+    pub inner_distance_bps: f64,
+    pub outer_distance_bps: f64,
+    pub level_count: usize,
+    pub quantity: f64,
+    pub notional_usdt: f64,
+    pub side_notional_share: f64,
+    pub segment_notional_share: f64,
+    pub local_median_multiple: f64,
+    pub side_notional_rank: usize,
+    pub side_notional_percentile: f64,
+    pub notional_before_wall: f64,
+    pub notional_after_wall: f64,
+    pub opposite_cumulative_notional_ratio: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+struct QualifiedLevel {
+    index: usize,
+    peer_median_notional: f64,
+}
+
+pub fn detect_wall_candidates(
+    topology: &EmpiricalSideTopologyV1,
+    opposite: Option<&EmpiricalSideTopologyV1>,
+    policy: &WallCandidatePolicyV2,
+) -> Vec<WallCandidateV2> {
+    if topology.levels.len() <= policy.minimum_peer_levels {
+        return Vec::new();
+    }
+    let maximum_distance = policy
+        .maximum_candidate_distance_bps
+        .min(topology.trustworthy_coverage_bps);
+    let qualified = topology
+        .levels
+        .iter()
+        .enumerate()
+        .filter_map(|(index, level)| {
+            if level.distance_bps > maximum_distance {
+                return None;
+            }
+            let peer_values =
+                nearest_peer_notionals(&topology.levels, index, policy.local_peer_levels);
+            if peer_values.len() < policy.minimum_peer_levels {
+                return None;
+            }
+            let peer_median_notional = quantile(&peer_values, 0.50);
+            let median_multiple = if peer_median_notional > 0.0 {
+                level.notional_usdt / peer_median_notional
+            } else {
+                0.0
+            };
+            let side_share = level.notional_usdt / topology.total_notional_usdt;
+            (level.notional_usdt >= policy.minimum_notional_usdt
+                && median_multiple >= policy.minimum_local_median_multiple
+                && side_share >= policy.minimum_side_notional_share)
+                .then_some(QualifiedLevel {
+                    index,
+                    peer_median_notional,
+                })
+        })
+        .collect::<Vec<_>>();
+    if qualified.is_empty() {
+        return Vec::new();
+    }
+
+    let all_gaps = topology
+        .levels
+        .windows(2)
+        .map(|pair| pair[1].distance_bps - pair[0].distance_bps)
+        .filter(|gap| gap.is_finite() && *gap >= 0.0)
+        .collect::<Vec<_>>();
+    let cluster_gap = quantile(&all_gaps, policy.cluster_gap_quantile);
+    let mut groups: Vec<Vec<QualifiedLevel>> = Vec::new();
+    for level in qualified {
+        let joins_previous = groups
+            .last()
+            .and_then(|group| group.last())
+            .is_some_and(|previous| {
+                let gap = topology.levels[level.index].distance_bps
+                    - topology.levels[previous.index].distance_bps;
+                gap <= cluster_gap + 1e-12
+            });
+        if joins_previous {
+            groups.last_mut().expect("group exists").push(level);
+        } else {
+            groups.push(vec![level]);
+        }
+    }
+
+    let mut candidates = groups
+        .into_iter()
+        .map(|group| build_candidate(topology, opposite, &group))
+        .collect::<Vec<_>>();
+    candidates.sort_by(|left, right| right.notional_usdt.total_cmp(&left.notional_usdt));
+    for (index, candidate) in candidates.iter_mut().enumerate() {
+        candidate.side_notional_rank = index + 1;
+    }
+    candidates.sort_by(|left, right| left.inner_distance_bps.total_cmp(&right.inner_distance_bps));
+    candidates
+}
+
+fn build_candidate(
+    topology: &EmpiricalSideTopologyV1,
+    opposite: Option<&EmpiricalSideTopologyV1>,
+    group: &[QualifiedLevel],
+) -> WallCandidateV2 {
+    let first_index = group.first().expect("non-empty candidate group").index;
+    let last_index = group.last().expect("non-empty candidate group").index;
+    let levels = group
+        .iter()
+        .map(|qualified| &topology.levels[qualified.index])
+        .collect::<Vec<_>>();
+    let quantity = levels.iter().map(|level| level.quantity).sum::<f64>();
+    let notional_usdt = levels.iter().map(|level| level.notional_usdt).sum::<f64>();
+    let peer_median = quantile(
+        &group
+            .iter()
+            .map(|qualified| qualified.peer_median_notional)
+            .collect::<Vec<_>>(),
+        0.50,
+    );
+    let first = &topology.levels[first_index];
+    let last = &topology.levels[last_index];
+    let overlapping_segment_notional = topology
+        .segments
+        .iter()
+        .filter(|segment| {
+            segment.outer_bps + 1e-12 >= first.distance_bps
+                && segment.inner_bps <= last.distance_bps + 1e-12
+        })
+        .map(|segment| segment.notional_usdt)
+        .sum::<f64>();
+    let cumulative_share = last.cumulative_notional_share;
+    let opposite_ratio = opposite.and_then(|book| {
+        let matching = book
+            .levels
+            .iter()
+            .find(|level| level.cumulative_notional_share + f64::EPSILON >= cumulative_share)
+            .or_else(|| book.levels.last())?;
+        (matching.notional_usdt > 0.0).then_some(notional_usdt / matching.notional_usdt)
+    });
+    let percentile = topology
+        .levels
+        .iter()
+        .filter(|level| level.notional_usdt <= notional_usdt)
+        .count() as f64
+        / topology.levels.len() as f64;
+
+    WallCandidateV2 {
+        side: topology.side,
+        inner_price: first.price,
+        outer_price: last.price,
+        inner_distance_bps: first.distance_bps,
+        outer_distance_bps: last.distance_bps,
+        level_count: group.len(),
+        quantity,
+        notional_usdt,
+        side_notional_share: notional_usdt / topology.total_notional_usdt,
+        segment_notional_share: if overlapping_segment_notional > 0.0 {
+            notional_usdt / overlapping_segment_notional
+        } else {
+            0.0
+        },
+        local_median_multiple: if peer_median > 0.0 {
+            notional_usdt / peer_median
+        } else {
+            0.0
+        },
+        side_notional_rank: 0,
+        side_notional_percentile: percentile,
+        notional_before_wall: if first_index == 0 {
+            0.0
+        } else {
+            topology.levels[first_index - 1].cumulative_notional_usdt
+        },
+        notional_after_wall: (topology.total_notional_usdt - last.cumulative_notional_usdt)
+            .max(0.0),
+        opposite_cumulative_notional_ratio: opposite_ratio,
+    }
+}
+
+fn nearest_peer_notionals(
+    levels: &[EmpiricalTopologyLevelV1],
+    candidate_index: usize,
+    limit: usize,
+) -> Vec<f64> {
+    let candidate_distance = levels[candidate_index].distance_bps;
+    let mut peers = levels
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != candidate_index)
+        .map(|(_, level)| {
+            (
+                (level.distance_bps - candidate_distance).abs(),
+                level.notional_usdt,
+            )
+        })
+        .collect::<Vec<_>>();
+    peers.sort_by(|left, right| left.0.total_cmp(&right.0));
+    peers
+        .into_iter()
+        .take(limit)
+        .map(|(_, notional)| notional)
+        .collect()
+}
+
+fn quantile(values: &[f64], requested: f64) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    if sorted.len() == 1 {
+        return sorted[0];
+    }
+    let position = requested.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
+    let lower = position.floor() as usize;
+    let upper = position.ceil() as usize;
+    let weight = position - lower as f64;
+    sorted[lower] * (1.0 - weight) + sorted[upper] * weight
+}
+
+#[cfg(test)]
+mod tests {
+    use trading_core::liquidity_domain::LiquiditySide;
+
+    use crate::liquidity_wall_v2::topology::{
+        EmpiricalTopologyPolicy, TopologyLevel, build_empirical_side_topology,
+    };
+
+    use super::{WallCandidatePolicyV2, detect_wall_candidates};
+
+    fn topology(
+        level_count: usize,
+        base_quantity: f64,
+        walls: &[(usize, f64)],
+    ) -> crate::liquidity_wall_v2::topology::EmpiricalSideTopologyV1 {
+        let mut levels = (1..=level_count)
+            .map(|index| TopologyLevel {
+                price: 100.0 - index as f64 * 0.01,
+                quantity: base_quantity,
+            })
+            .collect::<Vec<_>>();
+        for (index, quantity) in walls {
+            levels[*index].quantity = *quantity;
+        }
+        build_empirical_side_topology(
+            LiquiditySide::Below,
+            100.0,
+            &levels,
+            &EmpiricalTopologyPolicy {
+                cumulative_notional_shares: vec![0.05, 0.15, 0.30, 0.50, 0.70, 0.85, 0.95, 1.0],
+                gap_median_multiplier: 3.0,
+                gap_quantile: 0.95,
+            },
+        )
+        .unwrap()
+    }
+
+    fn policy() -> WallCandidatePolicyV2 {
+        WallCandidatePolicyV2 {
+            local_peer_levels: 50,
+            minimum_peer_levels: 20,
+            minimum_local_median_multiple: 4.0,
+            minimum_side_notional_share: 0.01,
+            minimum_notional_usdt: 100_000.0,
+            maximum_candidate_distance_bps: 50.0,
+            cluster_gap_quantile: 0.75,
+        }
+    }
+
+    #[test]
+    fn candidate_requires_twenty_valid_peers_and_all_relative_size_gates() {
+        assert!(
+            detect_wall_candidates(&topology(20, 1_000.0, &[(5, 8_000.0)]), None, &policy())
+                .is_empty()
+        );
+
+        let candidates =
+            detect_wall_candidates(&topology(30, 1_000.0, &[(5, 5_000.0)]), None, &policy());
+        assert_eq!(candidates.len(), 1);
+        assert!(candidates[0].local_median_multiple >= 4.0);
+        assert!(candidates[0].side_notional_share >= 0.01);
+        assert!(candidates[0].notional_usdt >= 100_000.0);
+    }
+
+    #[test]
+    fn equal_absolute_wall_is_contextual_to_visible_market_depth() {
+        let mut contextual = policy();
+        contextual.minimum_side_notional_share = 0.10;
+        let shallow =
+            detect_wall_candidates(&topology(30, 10_000.0, &[(5, 50_000.0)]), None, &contextual);
+        let deep = detect_wall_candidates(
+            &topology(100, 10_000.0, &[(5, 50_000.0)]),
+            None,
+            &contextual,
+        );
+
+        assert_eq!(shallow.len(), 1);
+        assert!(deep.is_empty());
+    }
+
+    #[test]
+    fn proportional_quantity_scaling_preserves_relative_wall_identity() {
+        let original =
+            detect_wall_candidates(&topology(30, 1_000.0, &[(8, 5_000.0)]), None, &policy());
+        let scaled =
+            detect_wall_candidates(&topology(30, 3_000.0, &[(8, 15_000.0)]), None, &policy());
+
+        assert_eq!(original.len(), 1);
+        assert_eq!(scaled.len(), 1);
+        assert_eq!(original[0].inner_price, scaled[0].inner_price);
+        assert!((original[0].local_median_multiple - scaled[0].local_median_multiple).abs() < 1e-9);
+        assert!((original[0].side_notional_share - scaled[0].side_notional_share).abs() < 1e-9);
+    }
+
+    #[test]
+    fn q75_gap_clusters_adjacent_candidate_levels_but_not_distant_walls() {
+        let adjacent = detect_wall_candidates(
+            &topology(40, 1_000.0, &[(8, 5_000.0), (9, 5_000.0)]),
+            None,
+            &policy(),
+        );
+        assert_eq!(adjacent.len(), 1);
+        assert_eq!(adjacent[0].level_count, 2);
+
+        let separated = detect_wall_candidates(
+            &topology(40, 1_000.0, &[(8, 5_000.0), (20, 5_000.0)]),
+            None,
+            &policy(),
+        );
+        assert_eq!(separated.len(), 2);
+        assert!(separated.iter().all(|candidate| candidate.level_count == 1));
+    }
+
+    #[test]
+    fn maximum_distance_is_clipped_by_actual_coverage_without_extrapolation() {
+        let mut permissive = policy();
+        permissive.maximum_candidate_distance_bps = 500.0;
+        let book = topology(25, 1_000.0, &[(24, 5_000.0)]);
+        let candidates = detect_wall_candidates(&book, None, &permissive);
+
+        assert_eq!(candidates.len(), 1);
+        assert!(candidates[0].outer_distance_bps <= book.trustworthy_coverage_bps);
+    }
+}
