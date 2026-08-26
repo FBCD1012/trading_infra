@@ -161,6 +161,8 @@ pub struct LiquidityApiSnapshotV2 {
     pub persistence_paused_low_disk: bool,
     #[serde(default)]
     pub persistence_available_bytes: Option<u64>,
+    #[serde(default)]
+    pub persistence_last_error: Option<String>,
     pub bid_segments: Vec<EmpiricalLiquiditySegmentV1>,
     pub ask_segments: Vec<EmpiricalLiquiditySegmentV1>,
     pub walls: Vec<WallObservationV2>,
@@ -181,6 +183,7 @@ pub struct LiquidityHealthV2 {
     pub pending_attributions: usize,
     pub persistence_paused_low_disk: bool,
     pub persistence_available_bytes: Option<u64>,
+    pub persistence_last_error: Option<String>,
 }
 
 impl From<&LiquidityApiSnapshotV2> for LiquidityHealthV2 {
@@ -199,6 +202,7 @@ impl From<&LiquidityApiSnapshotV2> for LiquidityHealthV2 {
             pending_attributions: snapshot.pending_attributions,
             persistence_paused_low_disk: snapshot.persistence_paused_low_disk,
             persistence_available_bytes: snapshot.persistence_available_bytes,
+            persistence_last_error: snapshot.persistence_last_error.clone(),
         }
     }
 }

@@ -73,6 +73,15 @@ fn watch_policy_from_config(config: &Config) -> crate::liquidity_driver::Liquidi
             })
             .transpose()
             .expect("validated wall_v2 configuration"),
+        wall_v2_recorder: config.wall_v2.enabled.then(|| {
+            crate::liquidity_driver::WallV2RecorderPolicy {
+                depth_context_path: PathBuf::from(&config.wall_v2.depth_context_path),
+                agg_trade_evidence_path: PathBuf::from(&config.wall_v2.agg_trade_evidence_path),
+                permanent_archive_root: PathBuf::from(&config.wall_v2.permanent_archive_root),
+                minimum_free_disk_gib: config.wall_v2.minimum_free_disk_gib,
+                channel_capacity: 8_192,
+            }
+        }),
     }
 }
 

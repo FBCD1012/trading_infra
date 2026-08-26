@@ -184,6 +184,7 @@ impl LiquidityWatchHandle {
             pending_attributions: 0,
             persistence_paused_low_disk: false,
             persistence_available_bytes: None,
+            persistence_last_error: None,
             bid_segments: Vec::new(),
             ask_segments: Vec::new(),
             walls: Vec::new(),

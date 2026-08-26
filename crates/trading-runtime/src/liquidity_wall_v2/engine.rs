@@ -165,6 +165,7 @@ impl WallEngineSnapshotV2 {
                 .count(),
             persistence_paused_low_disk,
             persistence_available_bytes: None,
+            persistence_last_error: None,
             bid_segments: self.bid_segments.clone(),
             ask_segments: self.ask_segments.clone(),
             walls: self.walls.clone(),

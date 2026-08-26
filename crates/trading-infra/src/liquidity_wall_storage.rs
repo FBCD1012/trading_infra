@@ -4,6 +4,8 @@ use std::{
     io::{Read, Write},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, mpsc},
+    thread,
 };
 
 use anyhow::{Context, ensure};
@@ -121,6 +123,321 @@ pub fn append_agg_trade_evidence_v1(
         &fields,
         CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
     )
+}
+
+#[derive(Debug, Clone)]
+pub struct LiquidityWallRecorderConfigV2 {
+    pub depth_context_path: PathBuf,
+    pub agg_trade_evidence_path: PathBuf,
+    pub permanent_archive_root: PathBuf,
+    pub symbol: String,
+    pub run_id: String,
+    pub config_hash: String,
+    pub minimum_free_disk_gib: u64,
+    pub channel_capacity: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LiquidityWallRecorderStatsV2 {
+    pub depth_rows_written: u64,
+    pub trade_rows_written: u64,
+    pub topology_rows_written: u64,
+    pub lifecycle_rows_written: u64,
+    pub rows_paused_low_disk: u64,
+    pub rows_dropped_full: u64,
+    pub persistence_paused_low_disk: bool,
+    pub available_bytes: Option<u64>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecorderEnqueueOutcomeV2 {
+    Queued,
+    DroppedFull,
+}
+
+enum RecorderCommandV2 {
+    Depth(DepthContextRowV1),
+    Trade(AggTradeEvidenceRowV1),
+    Topology {
+        observed_at_ms: i64,
+        payload: serde_json::Value,
+    },
+    Lifecycle {
+        observed_at_ms: i64,
+        payload: serde_json::Value,
+    },
+    Shutdown,
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(not(test), allow(dead_code))]
+enum AvailableSpaceProbeV2 {
+    Filesystem,
+    Fixed(u64),
+}
+
+pub struct LiquidityWallRecorderV2 {
+    sender: mpsc::SyncSender<RecorderCommandV2>,
+    stats: Arc<Mutex<LiquidityWallRecorderStatsV2>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl LiquidityWallRecorderV2 {
+    pub fn start(config: LiquidityWallRecorderConfigV2) -> anyhow::Result<Self> {
+        Self::start_with_probe(config, AvailableSpaceProbeV2::Filesystem)
+    }
+
+    #[cfg(test)]
+    fn start_with_available_bytes_for_test(
+        config: LiquidityWallRecorderConfigV2,
+        available_bytes: u64,
+    ) -> anyhow::Result<Self> {
+        Self::start_with_probe(config, AvailableSpaceProbeV2::Fixed(available_bytes))
+    }
+
+    fn start_with_probe(
+        config: LiquidityWallRecorderConfigV2,
+        probe: AvailableSpaceProbeV2,
+    ) -> anyhow::Result<Self> {
+        ensure!(
+            config.channel_capacity > 0,
+            "wall recorder channel is empty"
+        );
+        ensure!(
+            !config.symbol.trim().is_empty(),
+            "wall recorder symbol is empty"
+        );
+        ensure!(
+            !config.run_id.trim().is_empty(),
+            "wall recorder run ID is empty"
+        );
+        ensure!(
+            !config.config_hash.trim().is_empty(),
+            "wall recorder config hash is empty"
+        );
+        let (sender, receiver) = mpsc::sync_channel(config.channel_capacity);
+        let stats = Arc::new(Mutex::new(LiquidityWallRecorderStatsV2::default()));
+        let worker_stats = Arc::clone(&stats);
+        let worker = thread::Builder::new()
+            .name("liquidity-wall-v2-recorder".into())
+            .spawn(move || run_recorder(config, receiver, worker_stats, probe))?;
+        Ok(Self {
+            sender,
+            stats,
+            worker: Some(worker),
+        })
+    }
+
+    pub fn stats(&self) -> LiquidityWallRecorderStatsV2 {
+        self.stats.lock().expect("wall recorder stats").clone()
+    }
+
+    pub fn try_record_depth(
+        &self,
+        row: DepthContextRowV1,
+    ) -> anyhow::Result<RecorderEnqueueOutcomeV2> {
+        self.try_send(RecorderCommandV2::Depth(row))
+    }
+
+    pub fn try_record_trade(
+        &self,
+        row: AggTradeEvidenceRowV1,
+    ) -> anyhow::Result<RecorderEnqueueOutcomeV2> {
+        self.try_send(RecorderCommandV2::Trade(row))
+    }
+
+    pub fn try_record_topology(
+        &self,
+        observed_at_ms: i64,
+        payload: serde_json::Value,
+    ) -> anyhow::Result<RecorderEnqueueOutcomeV2> {
+        self.try_send(RecorderCommandV2::Topology {
+            observed_at_ms,
+            payload,
+        })
+    }
+
+    pub fn try_record_lifecycle(
+        &self,
+        observed_at_ms: i64,
+        payload: serde_json::Value,
+    ) -> anyhow::Result<RecorderEnqueueOutcomeV2> {
+        self.try_send(RecorderCommandV2::Lifecycle {
+            observed_at_ms,
+            payload,
+        })
+    }
+
+    fn try_send(&self, command: RecorderCommandV2) -> anyhow::Result<RecorderEnqueueOutcomeV2> {
+        match self.sender.try_send(command) {
+            Ok(()) => Ok(RecorderEnqueueOutcomeV2::Queued),
+            Err(mpsc::TrySendError::Full(_)) => {
+                self.stats
+                    .lock()
+                    .expect("wall recorder stats")
+                    .rows_dropped_full += 1;
+                Ok(RecorderEnqueueOutcomeV2::DroppedFull)
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                anyhow::bail!("liquidity wall V2 recorder is disconnected")
+            }
+        }
+    }
+
+    pub fn shutdown(mut self) -> anyhow::Result<LiquidityWallRecorderStatsV2> {
+        self.sender
+            .send(RecorderCommandV2::Shutdown)
+            .context("stop liquidity wall V2 recorder")?;
+        if let Some(worker) = self.worker.take() {
+            worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("liquidity wall V2 recorder panicked"))?;
+        }
+        Ok(self.stats())
+    }
+}
+
+fn run_recorder(
+    config: LiquidityWallRecorderConfigV2,
+    receiver: mpsc::Receiver<RecorderCommandV2>,
+    stats: Arc<Mutex<LiquidityWallRecorderStatsV2>>,
+    probe: AvailableSpaceProbeV2,
+) {
+    let mut topology_writer = ImmutableWallFactWriterV1::open(
+        &config.permanent_archive_root,
+        "wall_topology",
+        "wall_topology.v1",
+        &config.symbol,
+        &config.run_id,
+        &config.config_hash,
+        config.minimum_free_disk_gib,
+    )
+    .ok();
+    let mut lifecycle_writer = ImmutableWallFactWriterV1::open(
+        &config.permanent_archive_root,
+        "wall_lifecycle",
+        "wall_lifecycle.v2",
+        &config.symbol,
+        &config.run_id,
+        &config.config_hash,
+        config.minimum_free_disk_gib,
+    )
+    .ok();
+    let minimum_bytes = config.minimum_free_disk_gib.saturating_mul(GIB);
+
+    while let Ok(command) = receiver.recv() {
+        if matches!(command, RecorderCommandV2::Shutdown) {
+            break;
+        }
+        let available = match probe {
+            AvailableSpaceProbeV2::Filesystem => {
+                available_space_bytes(&config.permanent_archive_root)
+            }
+            AvailableSpaceProbeV2::Fixed(value) => Ok(value),
+        };
+        let available = match available {
+            Ok(value) => value,
+            Err(error) => {
+                stats.lock().expect("wall recorder stats").last_error = Some(error.to_string());
+                continue;
+            }
+        };
+        {
+            let mut current = stats.lock().expect("wall recorder stats");
+            current.available_bytes = Some(available);
+            current.persistence_paused_low_disk = available < minimum_bytes;
+            if available < minimum_bytes {
+                current.rows_paused_low_disk = current.rows_paused_low_disk.saturating_add(1);
+                continue;
+            }
+        }
+
+        let result = match command {
+            RecorderCommandV2::Depth(row) => {
+                append_depth_context_v1(&config.depth_context_path, std::slice::from_ref(&row)).map(
+                    |()| {
+                        stats
+                            .lock()
+                            .expect("wall recorder stats")
+                            .depth_rows_written += 1;
+                    },
+                )
+            }
+            RecorderCommandV2::Trade(row) => append_agg_trade_evidence_v1(
+                &config.agg_trade_evidence_path,
+                std::slice::from_ref(&row),
+            )
+            .map(|()| {
+                stats
+                    .lock()
+                    .expect("wall recorder stats")
+                    .trade_rows_written += 1;
+            }),
+            RecorderCommandV2::Topology {
+                observed_at_ms,
+                payload,
+            } => append_fact(
+                topology_writer.as_mut(),
+                &config,
+                "wall_topology.v1",
+                observed_at_ms,
+                payload,
+                available,
+            )
+            .map(|()| {
+                stats
+                    .lock()
+                    .expect("wall recorder stats")
+                    .topology_rows_written += 1;
+            }),
+            RecorderCommandV2::Lifecycle {
+                observed_at_ms,
+                payload,
+            } => append_fact(
+                lifecycle_writer.as_mut(),
+                &config,
+                "wall_lifecycle.v2",
+                observed_at_ms,
+                payload,
+                available,
+            )
+            .map(|()| {
+                stats
+                    .lock()
+                    .expect("wall recorder stats")
+                    .lifecycle_rows_written += 1;
+            }),
+            RecorderCommandV2::Shutdown => unreachable!(),
+        };
+        if let Err(error) = result {
+            stats.lock().expect("wall recorder stats").last_error = Some(error.to_string());
+        }
+    }
+}
+
+fn append_fact(
+    writer: Option<&mut ImmutableWallFactWriterV1>,
+    config: &LiquidityWallRecorderConfigV2,
+    schema_version: &str,
+    observed_at_ms: i64,
+    payload: serde_json::Value,
+    available_bytes: u64,
+) -> anyhow::Result<()> {
+    let writer = writer.context("liquidity wall fact writer failed to initialize")?;
+    writer
+        .append_with_available_bytes(
+            WallFactEnvelopeV1 {
+                schema_version: schema_version.into(),
+                observed_at_ms,
+                symbol: config.symbol.clone(),
+                run_id: config.run_id.clone(),
+                config_hash: config.config_hash.clone(),
+                payload_json: serde_json::to_string(&payload)?,
+            },
+            available_bytes,
+        )
+        .map(|_| ())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -631,8 +948,9 @@ mod tests {
 
     use super::{
         AggTradeEvidenceRowV1, DepthContextRowV1, ImmutableWallFactWriterV1,
-        PersistenceWriteOutcomeV2, WallFactEnvelopeV1, append_agg_trade_evidence_v1,
-        append_depth_context_v1, final_paths, load_and_verify_wall_partition,
+        LiquidityWallRecorderConfigV2, LiquidityWallRecorderV2, PersistenceWriteOutcomeV2,
+        WallFactEnvelopeV1, append_agg_trade_evidence_v1, append_depth_context_v1, final_paths,
+        load_and_verify_wall_partition,
     };
 
     const GIB: u64 = 1024 * 1024 * 1024;
@@ -903,5 +1221,125 @@ mod tests {
         bytes[0] ^= 0xff;
         fs::write(&gzip, bytes).unwrap();
         assert!(load_and_verify_wall_partition(&gzip, &manifest.manifest_path(&root)).is_err());
+    }
+
+    #[test]
+    fn asynchronous_recorder_drains_raw_evidence_and_wall_facts_before_shutdown() {
+        let root = root("async-recorder");
+        let depth_path = root.join("raw/depth_context_v1.csv");
+        let trade_path = root.join("raw/agg_trade_evidence_v1.csv");
+        let recorder = LiquidityWallRecorderV2::start(LiquidityWallRecorderConfigV2 {
+            depth_context_path: depth_path.clone(),
+            agg_trade_evidence_path: trade_path.clone(),
+            permanent_archive_root: root.join("permanent"),
+            symbol: "BTCUSDT".into(),
+            run_id: "run-1".into(),
+            config_hash: "sha256:test".into(),
+            minimum_free_disk_gib: 15,
+            channel_capacity: 32,
+        })
+        .unwrap();
+        recorder.try_record_depth(depth_row()).unwrap();
+        recorder.try_record_trade(trade_row()).unwrap();
+        recorder
+            .try_record_topology(1_000, serde_json::json!({"segments": []}))
+            .unwrap();
+        recorder
+            .try_record_lifecycle(1_001, serde_json::json!({"state": "forming"}))
+            .unwrap();
+        let stats = recorder.shutdown().unwrap();
+
+        assert_eq!(stats.depth_rows_written, 1);
+        assert_eq!(stats.trade_rows_written, 1);
+        assert_eq!(stats.topology_rows_written, 1);
+        assert_eq!(stats.lifecycle_rows_written, 1);
+        assert!(!stats.persistence_paused_low_disk);
+        assert_eq!(fs::read_to_string(depth_path).unwrap().lines().count(), 2);
+        assert_eq!(fs::read_to_string(trade_path).unwrap().lines().count(), 2);
+        let staging_files = walk_files(&root.join("permanent"))
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "staging"))
+            .count();
+        assert_eq!(staging_files, 2);
+    }
+
+    #[test]
+    fn asynchronous_recorder_low_disk_pause_drops_only_v2_writes_and_reports_health() {
+        let root = root("async-low-disk");
+        let recorder = LiquidityWallRecorderV2::start_with_available_bytes_for_test(
+            LiquidityWallRecorderConfigV2 {
+                depth_context_path: root.join("raw/depth.csv"),
+                agg_trade_evidence_path: root.join("raw/trade.csv"),
+                permanent_archive_root: root.join("permanent"),
+                symbol: "BTCUSDT".into(),
+                run_id: "run-1".into(),
+                config_hash: "sha256:test".into(),
+                minimum_free_disk_gib: 15,
+                channel_capacity: 8,
+            },
+            14 * GIB,
+        )
+        .unwrap();
+        recorder.try_record_depth(depth_row()).unwrap();
+        let stats = recorder.shutdown().unwrap();
+        assert!(stats.persistence_paused_low_disk);
+        assert_eq!(stats.available_bytes, Some(14 * GIB));
+        assert_eq!(stats.depth_rows_written, 0);
+        assert_eq!(stats.rows_paused_low_disk, 1);
+        assert!(!root.exists());
+    }
+
+    fn depth_row() -> DepthContextRowV1 {
+        DepthContextRowV1 {
+            schema_version: "depth_context.v1".into(),
+            observation_id: "obs-1".into(),
+            symbol: "BTCUSDT".into(),
+            exchange_event_time_ms: 1,
+            transaction_time_ms: Some(2),
+            local_received_at_ms: 3,
+            first_update_id: 10,
+            final_update_id: 11,
+            previous_final_update_id: Some(9),
+            best_bid: 99.9,
+            best_ask: 100.1,
+            mid_price: 100.0,
+            spread_bps: 20.0,
+            bid_coverage_bps: 40.0,
+            ask_coverage_bps: 41.0,
+            sequence_continuous: true,
+            config_hash: "sha256:test".into(),
+        }
+    }
+
+    fn trade_row() -> AggTradeEvidenceRowV1 {
+        AggTradeEvidenceRowV1 {
+            schema_version: "agg_trade_evidence.v1".into(),
+            aggregate_trade_id: Some(42),
+            first_trade_id: Some(1001),
+            last_trade_id: Some(1004),
+            symbol: "BTCUSDT".into(),
+            price: 100.0,
+            quantity: 2.5,
+            trade_time_ms: 2,
+            is_buyer_maker: false,
+            exchange_event_time_ms: 1,
+            local_received_at_ms: 3,
+        }
+    }
+
+    fn walk_files(root: &std::path::Path) -> Vec<PathBuf> {
+        if !root.exists() {
+            return Vec::new();
+        }
+        let mut files = Vec::new();
+        for entry in fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(walk_files(&path));
+            } else {
+                files.push(path);
+            }
+        }
+        files
     }
 }
