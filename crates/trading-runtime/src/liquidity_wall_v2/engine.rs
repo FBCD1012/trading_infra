@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use chrono::{TimeZone, Utc};
 use sha2::{Digest, Sha256};
 use trading_core::{
@@ -9,6 +11,10 @@ use trading_core::{
 };
 
 use super::{
+    attribution::{
+        AttributionDataQualityV2, AttributionResultV2, ExecutionEvidenceV1,
+        ProvisionalDepthRemovalV2, attribute_depth_removal,
+    },
     candidates::{WallCandidatePolicyV2, WallCandidateV2, detect_wall_candidates},
     lifecycle::{
         AttributionCompletionV2, WallLifecycleFactsV2, WallLifecyclePolicyV2,
@@ -29,6 +35,7 @@ pub struct LiquidityWallV2EnginePolicy {
     pub warmup_ms: i64,
     pub topology_interval_ms: i64,
     pub source_freshness_ms: i64,
+    pub attribution_wait_ms: u64,
     pub config_hash: String,
 }
 
@@ -66,6 +73,7 @@ impl LiquidityWallV2EnginePolicy {
             warmup_ms: i64::try_from(config.warmup_secs.saturating_mul(1_000)).unwrap_or(i64::MAX),
             topology_interval_ms: i64::try_from(config.topology_interval_ms).unwrap_or(i64::MAX),
             source_freshness_ms: i64::try_from(config.source_freshness_ms).unwrap_or(i64::MAX),
+            attribution_wait_ms: config.attribution_wait_ms,
             config_hash,
         })
     }
@@ -102,6 +110,7 @@ impl LiquidityWallV2EnginePolicy {
             warmup_ms: 30_000,
             topology_interval_ms: 1_000,
             source_freshness_ms: 1_000,
+            attribution_wait_ms: 250,
             config_hash: "sha256:test".into(),
         }
     }
@@ -124,12 +133,16 @@ pub struct WallDepthFrameV2 {
 pub struct WallEngineSnapshotV2 {
     pub warmed_up: bool,
     pub depth_sequence_continuous: bool,
+    pub depth_age_ms: Option<i64>,
+    pub book_ticker_age_ms: Option<i64>,
+    pub agg_trade_age_ms: Option<i64>,
     pub topology_observed_at_ms: Option<i64>,
     pub trustworthy_bid_coverage_bps: f64,
     pub trustworthy_ask_coverage_bps: f64,
     pub bid_segments: Vec<EmpiricalLiquiditySegmentV1>,
     pub ask_segments: Vec<EmpiricalLiquiditySegmentV1>,
     pub walls: Vec<WallObservationV2>,
+    pub pending_attributions: usize,
 }
 
 impl WallEngineSnapshotV2 {
@@ -158,11 +171,10 @@ impl WallEngineSnapshotV2 {
                 .topology_observed_at_ms
                 .and_then(|value| Utc.timestamp_millis_opt(value).single()),
             depth_sequence_continuous: self.depth_sequence_continuous,
-            pending_attributions: self
-                .walls
-                .iter()
-                .filter(|wall| wall.attribution_pending)
-                .count(),
+            depth_age_ms: self.depth_age_ms,
+            book_ticker_age_ms: self.book_ticker_age_ms,
+            agg_trade_age_ms: self.agg_trade_age_ms,
+            pending_attributions: self.pending_attributions,
             persistence_paused_low_disk,
             persistence_available_bytes: None,
             persistence_last_error: None,
@@ -196,10 +208,23 @@ struct TrackedWall {
     moved_count: u32,
     consecutive_updates: u32,
     currently_visible: bool,
+    current_quantity: f64,
+    current_notional: f64,
+    matched_trade_quantity: f64,
+    estimated_cancelled_quantity: f64,
+    refilled_quantity: f64,
+    execution_refill_cycles: u32,
+    refill_cycle_counted: bool,
+    first_aggregate_trade_id: Option<u64>,
+    last_aggregate_trade_id: Option<u64>,
+    attribution_unresolved: bool,
+    price_crossed_wall: bool,
 }
 
 impl TrackedWall {
     fn new(candidate: WallCandidateV2, update_id: u64, observed_at_ms: i64) -> Self {
+        let current_quantity = candidate.quantity;
+        let current_notional = candidate.notional_usdt;
         Self {
             wall_id: format!(
                 "wall-v2:{:?}:{update_id}:{:016x}:{:016x}",
@@ -227,11 +252,22 @@ impl TrackedWall {
             moved_count: 0,
             consecutive_updates: 1,
             currently_visible: true,
+            current_quantity,
+            current_notional,
+            matched_trade_quantity: 0.0,
+            estimated_cancelled_quantity: 0.0,
+            refilled_quantity: 0.0,
+            execution_refill_cycles: 0,
+            refill_cycle_counted: false,
+            first_aggregate_trade_id: None,
+            last_aggregate_trade_id: None,
+            attribution_unresolved: false,
+            price_crossed_wall: false,
         }
     }
 
     fn observe(&mut self, candidate: WallCandidateV2, update_id: u64, observed_at_ms: i64) {
-        let previous_quantity = self.candidate.quantity;
+        let previous_quantity = self.current_quantity;
         if !self.currently_visible {
             self.reappeared_count = self.reappeared_count.saturating_add(1);
             self.appeared_count = self.appeared_count.saturating_add(1);
@@ -241,7 +277,17 @@ impl TrackedWall {
         {
             self.moved_count = self.moved_count.saturating_add(1);
         }
-        self.added_quantity += (candidate.quantity - previous_quantity).max(0.0);
+        let added = (candidate.quantity - previous_quantity).max(0.0);
+        self.added_quantity += added;
+        if self.matched_trade_quantity > 0.0 && added > 0.0 {
+            self.refilled_quantity += added;
+            if !self.refill_cycle_counted
+                && self.refilled_quantity >= self.matched_trade_quantity * 0.60
+            {
+                self.execution_refill_cycles = self.execution_refill_cycles.saturating_add(1);
+                self.refill_cycle_counted = true;
+            }
+        }
         self.min_quantity = self.min_quantity.min(candidate.quantity);
         self.max_quantity = self.max_quantity.max(candidate.quantity);
         self.peak_quantity = self.peak_quantity.max(candidate.quantity);
@@ -250,11 +296,19 @@ impl TrackedWall {
         self.peak_notional = self.peak_notional.max(candidate.notional_usdt);
         self.min_distance_bps = self.min_distance_bps.min(candidate.inner_distance_bps);
         self.candidate = candidate;
+        self.current_quantity = self.candidate.quantity;
+        self.current_notional = self.candidate.notional_usdt;
         self.last_update_id = update_id;
         self.last_seen_ms = observed_at_ms;
         self.consecutive_updates = self.consecutive_updates.saturating_add(1);
         self.currently_visible = true;
     }
+}
+
+#[derive(Debug, Clone)]
+struct PendingWallRemovalV2 {
+    wall_id: String,
+    removal: ProvisionalDepthRemovalV2,
 }
 
 pub struct LiquidityWallV2Engine {
@@ -263,10 +317,15 @@ pub struct LiquidityWallV2Engine {
     last_observed_at_ms: Option<i64>,
     sequence_continuous: bool,
     sources_fresh: bool,
+    depth_age_ms: Option<i64>,
+    book_ticker_age_ms: Option<i64>,
+    agg_trade_age_ms: Option<i64>,
     topology_observed_at_ms: Option<i64>,
     bid_topology: Option<EmpiricalSideTopologyV1>,
     ask_topology: Option<EmpiricalSideTopologyV1>,
     tracked: Vec<TrackedWall>,
+    pending_removals: Vec<PendingWallRemovalV2>,
+    trades: VecDeque<ExecutionEvidenceV1>,
 }
 
 impl LiquidityWallV2Engine {
@@ -277,15 +336,23 @@ impl LiquidityWallV2Engine {
             last_observed_at_ms: None,
             sequence_continuous: false,
             sources_fresh: false,
+            depth_age_ms: None,
+            book_ticker_age_ms: None,
+            agg_trade_age_ms: None,
             topology_observed_at_ms: None,
             bid_topology: None,
             ask_topology: None,
             tracked: Vec::new(),
+            pending_removals: Vec::new(),
+            trades: VecDeque::new(),
         }
     }
 
     pub fn observe_depth(&mut self, frame: WallDepthFrameV2) {
         self.last_observed_at_ms = Some(frame.observed_at_ms);
+        self.depth_age_ms = Some(frame.depth_age_ms);
+        self.book_ticker_age_ms = Some(frame.book_ticker_age_ms);
+        self.agg_trade_age_ms = Some(frame.agg_trade_age_ms);
         self.sources_fresh = [
             frame.depth_age_ms,
             frame.book_ticker_age_ms,
@@ -304,6 +371,7 @@ impl LiquidityWallV2Engine {
         } else {
             self.healthy_since_ms = None;
         }
+        self.resolve_pending_attributions(frame.observed_at_ms);
 
         let bid_levels = frame
             .bids
@@ -350,12 +418,23 @@ impl LiquidityWallV2Engine {
         }
 
         let mut matched = vec![false; self.tracked.len()];
+        let mut removals = Vec::new();
         for candidate in candidates {
             let existing = self.tracked.iter().enumerate().find_map(|(index, wall)| {
                 (!matched[index] && wall_matches(&wall.candidate, &candidate)).then_some(index)
             });
             if let Some(index) = existing {
                 matched[index] = true;
+                let removed_quantity =
+                    (self.tracked[index].current_quantity - candidate.quantity).max(0.0);
+                if removed_quantity > f64::EPSILON {
+                    removals.push(removal_for(
+                        &self.tracked[index],
+                        removed_quantity,
+                        frame.observed_at_ms,
+                        frame.update_id,
+                    ));
+                }
                 self.tracked[index].observe(candidate, frame.update_id, frame.observed_at_ms);
             } else {
                 self.tracked.push(TrackedWall::new(
@@ -368,11 +447,27 @@ impl LiquidityWallV2Engine {
         }
         for (index, wall) in self.tracked.iter_mut().enumerate() {
             if !matched.get(index).copied().unwrap_or(false) && wall.currently_visible {
+                let residual_quantity = quantity_in_candidate_range(wall, &frame);
+                let removed_quantity = (wall.current_quantity - residual_quantity).max(0.0);
+                if removed_quantity > f64::EPSILON {
+                    removals.push(removal_for(
+                        wall,
+                        removed_quantity,
+                        frame.observed_at_ms,
+                        frame.update_id,
+                    ));
+                }
+                wall.current_quantity = residual_quantity;
+                wall.current_notional = residual_quantity * wall.candidate.inner_price;
                 wall.currently_visible = false;
                 wall.disappeared_count = wall.disappeared_count.saturating_add(1);
-                wall.consecutive_updates = 0;
             }
+            wall.price_crossed_wall |= match wall.candidate.side {
+                LiquiditySide::Above => frame.mid_price >= wall.candidate.inner_price,
+                LiquiditySide::Below => frame.mid_price <= wall.candidate.inner_price,
+            };
         }
+        self.pending_removals.extend(removals);
 
         if self.topology_observed_at_ms.is_none_or(|last| {
             frame.observed_at_ms.saturating_sub(last) >= self.policy.topology_interval_ms
@@ -393,7 +488,89 @@ impl LiquidityWallV2Engine {
             }
             wall.currently_visible = false;
             wall.consecutive_updates = 0;
+            wall.attribution_unresolved = true;
         }
+        self.pending_removals.clear();
+    }
+
+    pub fn reset_after_reconnect(&mut self, observed_at_ms: i64) {
+        self.last_observed_at_ms = Some(observed_at_ms);
+        self.healthy_since_ms = None;
+        self.sequence_continuous = false;
+        self.sources_fresh = false;
+        self.depth_age_ms = None;
+        self.book_ticker_age_ms = None;
+        self.agg_trade_age_ms = None;
+        self.topology_observed_at_ms = None;
+        self.bid_topology = None;
+        self.ask_topology = None;
+        self.tracked.clear();
+        self.pending_removals.clear();
+        self.trades.clear();
+    }
+
+    pub fn observe_trade(&mut self, trade: ExecutionEvidenceV1) {
+        let cutoff = trade.trade_time_ms.saturating_sub(2_000);
+        self.trades.push_back(trade);
+        while self
+            .trades
+            .front()
+            .is_some_and(|candidate| candidate.trade_time_ms < cutoff)
+        {
+            self.trades.pop_front();
+        }
+    }
+
+    fn resolve_pending_attributions(&mut self, now_ms: i64) {
+        let quality = AttributionDataQualityV2 {
+            depth_sequence_continuous: self.sequence_continuous,
+            depth_fresh: self.sources_fresh,
+            book_ticker_fresh: self.sources_fresh,
+            agg_trade_fresh: self.sources_fresh,
+            reconnected_during_window: false,
+        };
+        let trades = self.trades.iter().cloned().collect::<Vec<_>>();
+        let mut still_pending = Vec::new();
+        for pending in self.pending_removals.drain(..) {
+            match attribute_depth_removal(
+                &pending.removal,
+                &trades,
+                now_ms,
+                self.policy.attribution_wait_ms,
+                quality,
+            ) {
+                AttributionResultV2::Pending { .. } => still_pending.push(pending),
+                AttributionResultV2::Unresolved { .. } => {
+                    if let Some(wall) = self
+                        .tracked
+                        .iter_mut()
+                        .find(|wall| wall.wall_id == pending.wall_id)
+                    {
+                        wall.attribution_unresolved = true;
+                    }
+                }
+                AttributionResultV2::Final(result) => {
+                    if let Some(wall) = self
+                        .tracked
+                        .iter_mut()
+                        .find(|wall| wall.wall_id == pending.wall_id)
+                    {
+                        wall.matched_trade_quantity += result.matched_trade_quantity;
+                        wall.estimated_cancelled_quantity += result.estimated_cancelled_quantity;
+                        wall.first_aggregate_trade_id = wall
+                            .first_aggregate_trade_id
+                            .or(result.first_aggregate_trade_id);
+                        wall.last_aggregate_trade_id = result
+                            .last_aggregate_trade_id
+                            .or(wall.last_aggregate_trade_id);
+                        if result.matched_trade_quantity > 0.0 {
+                            wall.refill_cycle_counted = false;
+                        }
+                    }
+                }
+            }
+        }
+        self.pending_removals = still_pending;
     }
 
     pub fn snapshot(&self, now_ms: i64) -> WallEngineSnapshotV2 {
@@ -405,6 +582,9 @@ impl LiquidityWallV2Engine {
         WallEngineSnapshotV2 {
             warmed_up,
             depth_sequence_continuous: self.sequence_continuous,
+            depth_age_ms: self.depth_age_ms,
+            book_ticker_age_ms: self.book_ticker_age_ms,
+            agg_trade_age_ms: self.agg_trade_age_ms,
             topology_observed_at_ms: self.topology_observed_at_ms,
             trustworthy_bid_coverage_bps: self
                 .bid_topology
@@ -427,6 +607,7 @@ impl LiquidityWallV2Engine {
                 .iter()
                 .map(|wall| self.wall_observation(wall, now_ms))
                 .collect(),
+            pending_attributions: self.pending_removals.len(),
         }
     }
 
@@ -451,26 +632,28 @@ impl LiquidityWallV2Engine {
                     relative_size_qualified: true,
                     age_ms: now_ms.saturating_sub(wall.first_seen_ms).max(0) as u64,
                     peak_quantity: wall.peak_quantity,
-                    current_quantity: if wall.currently_visible {
-                        wall.candidate.quantity
-                    } else {
-                        0.0
-                    },
-                    matched_trade_quantity: 0.0,
-                    cumulative_matched_trade_quantity: 0.0,
-                    estimated_cancelled_quantity: 0.0,
-                    refilled_quantity: 0.0,
-                    execution_refill_cycles: 0,
+                    current_quantity: wall.current_quantity,
+                    matched_trade_quantity: wall.matched_trade_quantity,
+                    cumulative_matched_trade_quantity: wall.matched_trade_quantity,
+                    estimated_cancelled_quantity: wall.estimated_cancelled_quantity,
+                    refilled_quantity: wall.refilled_quantity,
+                    execution_refill_cycles: wall.execution_refill_cycles,
                     initial_distance_bps: wall.initial_distance_bps,
                     current_distance_bps: wall.candidate.inner_distance_bps,
                     minimum_distance_bps: wall.min_distance_bps,
-                    price_crossed_wall: false,
+                    price_crossed_wall: wall.price_crossed_wall,
                     consecutive_updates: wall.consecutive_updates,
                     currently_visible: wall.currently_visible,
-                    attribution: if wall.currently_visible {
-                        AttributionCompletionV2::Complete
-                    } else {
+                    attribution: if wall.attribution_unresolved {
+                        AttributionCompletionV2::Unresolved
+                    } else if self
+                        .pending_removals
+                        .iter()
+                        .any(|pending| pending.wall_id == wall.wall_id)
+                    {
                         AttributionCompletionV2::Pending
+                    } else {
+                        AttributionCompletionV2::Complete
                     },
                     depth_sequence_continuous: true,
                     depth_fresh: true,
@@ -491,19 +674,11 @@ impl LiquidityWallV2Engine {
             side: wall.candidate.side,
             inner_price: wall.candidate.inner_price,
             outer_price: wall.candidate.outer_price,
-            current_quantity: if wall.currently_visible {
-                wall.candidate.quantity
-            } else {
-                0.0
-            },
+            current_quantity: wall.current_quantity,
             min_quantity: wall.min_quantity,
             max_quantity: wall.max_quantity,
             peak_quantity: wall.peak_quantity,
-            current_notional_usdt: if wall.currently_visible {
-                wall.candidate.notional_usdt
-            } else {
-                0.0
-            },
+            current_notional_usdt: wall.current_notional,
             min_notional_usdt: wall.min_notional,
             max_notional_usdt: wall.max_notional,
             peak_notional_usdt: wall.peak_notional,
@@ -519,9 +694,9 @@ impl LiquidityWallV2Engine {
             current_distance_bps: wall.candidate.inner_distance_bps,
             minimum_distance_bps: wall.min_distance_bps,
             added_quantity: wall.added_quantity,
-            estimated_cancelled_quantity: 0.0,
-            matched_trade_quantity: 0.0,
-            refilled_quantity: 0.0,
+            estimated_cancelled_quantity: wall.estimated_cancelled_quantity,
+            matched_trade_quantity: wall.matched_trade_quantity,
+            refilled_quantity: wall.refilled_quantity,
             appeared_count: wall.appeared_count,
             disappeared_count: wall.disappeared_count,
             reappeared_count: wall.reappeared_count,
@@ -529,17 +704,54 @@ impl LiquidityWallV2Engine {
             consecutive_updates: wall.consecutive_updates,
             first_depth_update_id: wall.first_update_id,
             last_depth_update_id: wall.last_update_id,
-            first_aggregate_trade_id: None,
-            last_aggregate_trade_id: None,
+            first_aggregate_trade_id: wall.first_aggregate_trade_id,
+            last_aggregate_trade_id: wall.last_aggregate_trade_id,
             state: decision.state,
             interpretation: decision.interpretation,
             evidence: decision.evidence,
-            attribution_pending: !wall.currently_visible,
+            attribution_pending: self
+                .pending_removals
+                .iter()
+                .any(|pending| pending.wall_id == wall.wall_id),
             sources_fresh: self.sources_fresh,
             depth_sequence_continuous: self.sequence_continuous,
             config_hash: self.policy.config_hash.clone(),
         }
     }
+}
+
+fn removal_for(
+    wall: &TrackedWall,
+    removed_quantity: f64,
+    observed_at_ms: i64,
+    update_id: u64,
+) -> PendingWallRemovalV2 {
+    PendingWallRemovalV2 {
+        wall_id: wall.wall_id.clone(),
+        removal: ProvisionalDepthRemovalV2 {
+            removal_id: format!("{}:removal:{update_id}", wall.wall_id),
+            side: wall.candidate.side,
+            price: wall.candidate.inner_price,
+            removed_quantity,
+            observed_at_ms,
+            depth_first_update_id: update_id,
+            depth_final_update_id: update_id,
+        },
+    }
+}
+
+fn quantity_in_candidate_range(wall: &TrackedWall, frame: &WallDepthFrameV2) -> f64 {
+    let low = wall.candidate.inner_price.min(wall.candidate.outer_price);
+    let high = wall.candidate.inner_price.max(wall.candidate.outer_price);
+    let levels = match wall.candidate.side {
+        LiquiditySide::Above => &frame.asks,
+        LiquiditySide::Below => &frame.bids,
+    };
+    levels
+        .iter()
+        .filter(|(price, _)| *price >= low - 1e-9 && *price <= high + 1e-9)
+        .map(|(_, quantity)| quantity.max(0.0))
+        .sum()
 }
 
 fn wall_matches(previous: &WallCandidateV2, current: &WallCandidateV2) -> bool {
@@ -560,6 +772,8 @@ mod tests {
         liquidity_wall_v2::{WallInterpretationV2, WallLifecycleStateV2},
     };
 
+    use crate::liquidity_wall_v2::attribution::ExecutionEvidenceV1;
+
     use super::{LiquidityWallV2Engine, LiquidityWallV2EnginePolicy, WallDepthFrameV2};
 
     fn frame(at_ms: i64, update_id: u64) -> WallDepthFrameV2 {
@@ -577,6 +791,35 @@ mod tests {
             observed_at_ms: at_ms,
             update_id,
             mid_price: 100.0,
+            bids,
+            asks,
+            depth_sequence_continuous: true,
+            depth_age_ms: 0,
+            book_ticker_age_ms: 0,
+            agg_trade_age_ms: 0,
+        }
+    }
+
+    fn ask_wall_frame(
+        at_ms: i64,
+        update_id: u64,
+        mid_price: f64,
+        wall_quantity: f64,
+    ) -> WallDepthFrameV2 {
+        let bids = (0..30)
+            .map(|index| (99.99 - index as f64 * 0.01, 10.0))
+            .collect();
+        let asks = (0..30)
+            .map(|index| {
+                let price = 100.01 + index as f64 * 0.01;
+                let quantity = if index == 4 { wall_quantity } else { 10.0 };
+                (price, quantity)
+            })
+            .collect();
+        WallDepthFrameV2 {
+            observed_at_ms: at_ms,
+            update_id,
+            mid_price,
             bids,
             asks,
             depth_sequence_continuous: true,
@@ -660,5 +903,116 @@ mod tests {
         assert_eq!(engine.snapshot(1_500).topology_observed_at_ms, Some(1_000));
         engine.observe_depth(frame(2_000, 3));
         assert_eq!(engine.snapshot(2_000).topology_observed_at_ms, Some(2_000));
+    }
+
+    #[test]
+    fn qualifying_approached_wall_becomes_suspected_spoof_only_after_250ms_attribution() {
+        let mut engine = LiquidityWallV2Engine::new(LiquidityWallV2EnginePolicy::test_policy());
+        engine.observe_depth(ask_wall_frame(0, 1, 100.0, 2_000.0));
+        engine.observe_depth(ask_wall_frame(100, 2, 100.0, 2_000.0));
+        engine.observe_depth(ask_wall_frame(200, 3, 100.03, 2_000.0));
+        engine.observe_depth(ask_wall_frame(1_000, 4, 100.03, 0.0));
+
+        let pending = engine.snapshot(1_249);
+        assert_eq!(pending.pending_attributions, 1);
+        assert_ne!(
+            pending.walls[0].interpretation,
+            WallInterpretationV2::SuspectedSpoof
+        );
+
+        engine.observe_depth(ask_wall_frame(1_250, 5, 100.03, 0.0));
+        let final_snapshot = engine.snapshot(1_250);
+        assert_eq!(final_snapshot.pending_attributions, 0);
+        assert_eq!(
+            final_snapshot.walls[0].interpretation,
+            WallInterpretationV2::SuspectedSpoof
+        );
+        assert!(final_snapshot.walls[0].estimated_cancelled_quantity >= 1_600.0);
+        assert_eq!(final_snapshot.walls[0].matched_trade_quantity, 0.0);
+    }
+
+    #[test]
+    fn matching_execution_consumes_wall_without_spoof_interpretation() {
+        let mut engine = LiquidityWallV2Engine::new(LiquidityWallV2EnginePolicy::test_policy());
+        engine.observe_depth(ask_wall_frame(0, 1, 100.0, 2_000.0));
+        engine.observe_depth(ask_wall_frame(100, 2, 100.0, 2_000.0));
+        engine.observe_depth(ask_wall_frame(200, 3, 100.03, 2_000.0));
+        engine.observe_trade(ExecutionEvidenceV1 {
+            aggregate_trade_id: 42,
+            first_trade_id: Some(1001),
+            last_trade_id: Some(1200),
+            price: 100.05,
+            quantity: 2_000.0,
+            trade_time_ms: 990,
+            is_buyer_maker: false,
+        });
+        engine.observe_depth(ask_wall_frame(1_000, 4, 100.03, 0.0));
+        engine.observe_depth(ask_wall_frame(1_250, 5, 100.03, 0.0));
+
+        let snapshot = engine.snapshot(1_250);
+        assert_eq!(snapshot.pending_attributions, 0);
+        assert_eq!(snapshot.walls[0].matched_trade_quantity, 2_000.0);
+        assert_eq!(snapshot.walls[0].estimated_cancelled_quantity, 0.0);
+        assert_eq!(snapshot.walls[0].state, WallLifecycleStateV2::Consumed);
+        assert_ne!(
+            snapshot.walls[0].interpretation,
+            WallInterpretationV2::SuspectedSpoof
+        );
+        assert_eq!(snapshot.walls[0].first_aggregate_trade_id, Some(42));
+        assert_eq!(snapshot.walls[0].last_aggregate_trade_id, Some(42));
+    }
+
+    #[test]
+    fn reconnect_discards_old_identity_and_requires_a_fresh_warmup_without_reappearance() {
+        let mut policy = LiquidityWallV2EnginePolicy::test_policy();
+        policy.warmup_ms = 1_000;
+        let mut engine = LiquidityWallV2Engine::new(policy);
+        engine.observe_depth(frame(0, 1));
+        engine.observe_depth(frame(1_000, 2));
+        let old_wall_id = engine.snapshot(1_000).walls[0].wall_id.clone();
+
+        engine.reset_after_reconnect(1_100);
+        let reset = engine.snapshot(1_100);
+        assert!(!reset.warmed_up);
+        assert!(!reset.depth_sequence_continuous);
+        assert!(reset.walls.is_empty());
+        assert_eq!(reset.pending_attributions, 0);
+
+        engine.observe_depth(frame(1_200, 100));
+        engine.observe_depth(frame(2_200, 101));
+        let recovered = engine.snapshot(2_200);
+        assert!(recovered.warmed_up);
+        assert_ne!(recovered.walls[0].wall_id, old_wall_id);
+        assert_eq!(recovered.walls[0].appeared_count, 1);
+        assert_eq!(recovered.walls[0].reappeared_count, 0);
+    }
+
+    #[test]
+    fn matched_execution_followed_by_sixty_percent_refill_becomes_absorbing_liquidity() {
+        let mut engine = LiquidityWallV2Engine::new(LiquidityWallV2EnginePolicy::test_policy());
+        engine.observe_depth(ask_wall_frame(0, 1, 100.0, 2_000.0));
+        engine.observe_depth(ask_wall_frame(100, 2, 100.0, 2_000.0));
+        engine.observe_depth(ask_wall_frame(200, 3, 100.0, 2_000.0));
+        engine.observe_trade(ExecutionEvidenceV1 {
+            aggregate_trade_id: 43,
+            first_trade_id: Some(1201),
+            last_trade_id: Some(1250),
+            price: 100.05,
+            quantity: 500.0,
+            trade_time_ms: 990,
+            is_buyer_maker: false,
+        });
+        engine.observe_depth(ask_wall_frame(1_000, 4, 100.0, 1_500.0));
+        engine.observe_depth(ask_wall_frame(1_250, 5, 100.0, 1_500.0));
+        engine.observe_depth(ask_wall_frame(1_400, 6, 100.0, 1_800.0));
+
+        let wall = &engine.snapshot(1_400).walls[0];
+        assert_eq!(wall.matched_trade_quantity, 500.0);
+        assert_eq!(wall.refilled_quantity, 300.0);
+        assert_eq!(
+            wall.interpretation,
+            WallInterpretationV2::AbsorbingLiquidity
+        );
+        assert_eq!(wall.state, WallLifecycleStateV2::Refilling);
     }
 }

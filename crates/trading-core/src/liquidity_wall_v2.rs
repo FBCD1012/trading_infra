@@ -157,6 +157,12 @@ pub struct LiquidityApiSnapshotV2 {
     pub trustworthy_ask_coverage_bps: f64,
     pub topology_observed_at: Option<DateTime<Utc>>,
     pub depth_sequence_continuous: bool,
+    #[serde(default)]
+    pub depth_age_ms: Option<i64>,
+    #[serde(default)]
+    pub book_ticker_age_ms: Option<i64>,
+    #[serde(default)]
+    pub agg_trade_age_ms: Option<i64>,
     pub pending_attributions: usize,
     pub persistence_paused_low_disk: bool,
     #[serde(default)]
@@ -180,6 +186,9 @@ pub struct LiquidityHealthV2 {
     pub trustworthy_ask_coverage_bps: f64,
     pub latest_topology_observed_at: Option<DateTime<Utc>>,
     pub depth_sequence_continuous: bool,
+    pub depth_age_ms: Option<i64>,
+    pub book_ticker_age_ms: Option<i64>,
+    pub agg_trade_age_ms: Option<i64>,
     pub pending_attributions: usize,
     pub persistence_paused_low_disk: bool,
     pub persistence_available_bytes: Option<u64>,
@@ -199,6 +208,9 @@ impl From<&LiquidityApiSnapshotV2> for LiquidityHealthV2 {
             trustworthy_ask_coverage_bps: snapshot.trustworthy_ask_coverage_bps,
             latest_topology_observed_at: snapshot.topology_observed_at,
             depth_sequence_continuous: snapshot.depth_sequence_continuous,
+            depth_age_ms: snapshot.depth_age_ms,
+            book_ticker_age_ms: snapshot.book_ticker_age_ms,
+            agg_trade_age_ms: snapshot.agg_trade_age_ms,
             pending_attributions: snapshot.pending_attributions,
             persistence_paused_low_disk: snapshot.persistence_paused_low_disk,
             persistence_available_bytes: snapshot.persistence_available_bytes,

@@ -40,6 +40,7 @@ use crate::{
         run_futures_stream, run_liquidation_order_stream,
     },
     liquidity_wall_state::WallStateStore,
+    liquidity_wall_v2::attribution::ExecutionEvidenceV1,
     liquidity_wall_v2::engine::{
         LiquidityWallV2Engine, LiquidityWallV2EnginePolicy, WallDepthFrameV2,
     },
@@ -394,7 +395,7 @@ pub async fn watch(
                             if !book.apply_update(update) {
                                 state.needs_orderbook_resync = true;
                                 if let Some(wall_v2) = state.wall_v2.as_mut() {
-                                    wall_v2.invalidate_sequence(
+                                    wall_v2.reset_after_reconnect(
                                         update_received_at.timestamp_millis(),
                                     );
                                 }
@@ -592,6 +593,19 @@ pub async fn watch(
                             })
                         {
                             warn!("Liquidity Wall V2 aggregate-trade queue failed: {error:#}");
+                        }
+                        if let (Some(engine), Some(aggregate_trade_id)) =
+                            (state.wall_v2.as_mut(), sample.aggregate_trade_id)
+                        {
+                            engine.observe_trade(ExecutionEvidenceV1 {
+                                aggregate_trade_id,
+                                first_trade_id: sample.first_trade_id,
+                                last_trade_id: sample.last_trade_id,
+                                price: sample.price,
+                                quantity: sample.quantity,
+                                trade_time_ms: sample.ts.timestamp_millis(),
+                                is_buyer_maker: !sample.aggressive_buy,
+                            });
                         }
                         if let Some(recorder) = path_risk_v2_feature_tape.as_mut() {
                             if let Err(error) = recorder.observe_runtime_sample(&sample) {
@@ -909,6 +923,9 @@ fn wall_v2_api_snapshot(
             trustworthy_ask_coverage_bps: 0.0,
             topology_observed_at: None,
             depth_sequence_continuous: false,
+            depth_age_ms: None,
+            book_ticker_age_ms: None,
+            agg_trade_age_ms: None,
             pending_attributions: 0,
             persistence_paused_low_disk: false,
             persistence_available_bytes: None,
