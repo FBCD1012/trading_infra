@@ -1,85 +1,157 @@
 # BTC Event Contract Research System
 
-面向 BTCUSDT 永续合约与公开事件合约的实时盘口、Alpha、概率研究和统一结算系统。
+面向 BTCUSDT 永续合约与公开事件合约的实时市场数据、概率研究、路径风险和统一结算系统。
 
-系统把 Binance 盘口、逐笔成交、K 线、持仓量、清算流和 Polymarket 公开报价组织成可审计的研究样本，并以固定十分钟事件合约进行结算、报告和治理。默认配置是 `dry_run: true`；模型研究管道不会自动晋升到 Paper 或 Live。
+系统采集 Binance 盘口、逐笔成交、K 线、持仓量与清算流，并结合 Polymarket 公开报价，形成可追溯的实时特征、固定十分钟预测、Future OOS 样本和结算证据。默认配置为 `dry_run: true`；研究模型不会因为概率较高而自动晋升到 Paper 或 Live。
 
-> 这里的 `+0.8R / -1R` 是项目统一使用的研究收益口径，不代表交易所保证的真实成交收益。任何 Live 阶段名称都只是 Alpha 注册层级；是否允许真实执行仍受 `dry_run`、策略权限和人工批准共同约束。
+> 项目中的 `+0.8R / -1R` 是统一研究收益口径，不代表交易所保证的真实成交收益。Settlement Kernel 负责结算和证据投递，不负责下单。任何真实执行都必须同时通过策略权限、运行配置和人工批准。
 
-## 当前运行边界
+## 安全边界
 
 | 层级 | 含义 | 默认行为 |
 | --- | --- | --- |
-| Research | 采样、概率、路径、候选发现和样本外验证 | 只落研究数据，不改变实盘决策 |
-| Paper | 使用固定事件合约口径登记与结算 | 不发送真实订单 |
-| Live | Alpha Registry 中允许进入实时决策评估的策略层级 | 默认仍由 `dry_run: true` 阻止真实执行 |
+| Research | 采样、训练、校准、路径推演、回测和 Future OOS | 只写研究数据，不改变实时决策 |
+| Paper | 按固定事件合约登记、跟踪和结算 | 不发送真实订单 |
+| Live | Alpha Registry 允许进入实时决策评估的层级 | 默认仍被 `dry_run: true` 阻止真实执行 |
 
-以下管道明确保持 Research-only：Crowd Entry、十分钟定价、XPA-10M、Poly 2×5m、Binance Fair、Bayesian Fusion 和 Frozen Validation。对应配置中的 `allow_paper`、`allow_live`、`auto_register_paper`、`auto_register_live` 默认均为 `false`。
+以下能力明确保持 Research-only：M0/M2/M3/M4、Path Risk、Crowd Entry、XPA-10M、Poly 2×5m、Binance Fair、Cross-market Fusion、Frozen Validation 和 Microstructure 研究。模型只有在校准、Future OOS、覆盖率和发布门禁都通过后，概率数字才有资格被视为可验证概率；“模型已加载”不等于“模型已发布”。
 
-## 系统总览
+## 当前架构
+
+项目已经从单一大 crate 拆成有明确依赖方向的 Cargo Workspace：
 
 ```text
-Binance Futures / Spot             Polymarket Gamma / CLOB
-          │                                  │
-          ├── depth / aggTrade / bookTicker  ├── 市场发现 / WS / REST 回退
-          ├── K线 / OI / liquidation         │
-          ▼                                  ▼
-                Liquidity Service :8787
-                  │ snapshot / health
-                  ▼
-        特征工程与独立研究上下文
-          │ order book / flow / VP
-          │ Alpha / 10m / Crowd / Poly
-          ▼
-        策略与概率研究管道
-                  │
-                  ▼
-        Settlement Kernel / Crowd DB
-                  │
-                  ▼
-          CSV / JSONL / 报告 / Trace
+                       ┌────────────────────┐
+                       │    trading-core    │
+                       │ 纯事实 / 数学 / 协议 │
+                       └─────────▲──────────┘
+                                 │
+                       ┌─────────┴──────────┐
+                       │   trading-infra    │
+                       │ 接入 / 存储 / Kernel │
+                       └──────▲────────▲────┘
+                              │        │
+                 ┌────────────┘        └────────────┐
+        ┌────────┴────────┐               ┌─────────┴────────┐
+        │ trading-runtime │               │ trading-research │
+        │ 实时状态与生命周期 │               │ 训练、OOS 与报告  │
+        └────────▲────────┘               └─────────▲────────┘
+                 │                                  │
+        ┌────────┴────────┐               ┌─────────┴────────┐
+        │ trading_system  │               │ trading_research │
+        │   实时 CLI      │               │    研究 CLI      │
+        └─────────────────┘               └──────────────────┘
 ```
 
-完整架构图见 [docs/trading-system-architecture.mmd](docs/trading-system-architecture.mmd)。
+| 层 | 当前职责 | 禁止事项 |
+| --- | --- | --- |
+| `trading-core` | 方向、窗口、领域事实、概率原语、协议、冻结模型推理 | 网络、SQLite、终端、Runtime/Research 依赖 |
+| `trading-infra` | Binance/Polymarket 接入、CSV/JSON/JSONL/SQLite、归档、锁、Settlement Kernel | 依赖 Runtime 或 Research |
+| `trading-runtime` | App、Liquidity、Crowd Entry、实时显示、重连、心跳、进程生命周期 | 反向依赖 Research 实现 |
+| `trading-research` | 数据集、重建、训练、校准、bootstrap、OOS、回测、治理和报告 | 导入 Runtime 实现或改变实时决策 |
+| 根包 | 两个 CLI、实时命令路由和一个版本的研究命令兼容转发 | 重新成为业务逻辑所有者 |
+
+共享的纯数学、事实和冻结协议归入 Core；共享持久化、文件锁和外部接入归入 Infra。Runtime 与 Research 可以共同依赖 Core/Infra，但不能互相反向依赖。
+
+完整架构图见 [系统架构图](docs/trading-system-architecture.mmd)，重构基线与里程碑见 [分层重构进度](docs/refactor/2026-08-17-baseline-and-progress.md)。
+
+## 构建两个二进制
+
+在项目根目录分别构建：
+
+```bash
+# 实时 Runtime、Liquidity、Crowd Entry 与 Settlement 运维
+cargo build --release --bin trading_system
+
+# 训练、校准、M2/M3/M4、Path Risk、OOS 与研究报告
+cargo build --release --bin trading_research --features research-cli
+```
+
+生成路径：
+
+```text
+target/release/trading_system
+target/release/trading_research
+```
+
+`trading_system <旧研究命令>` 目前保留一个版本的兼容转发，但新脚本和人工命令应直接使用 `trading_research`。这样可以保证默认 Runtime 构建不携带 Research 依赖。
+
+每个 Git worktree 都有自己的 `target/`。切换 worktree 后必须在当前 checkout 构建，不能假设另一个目录的二进制存在。
 
 ## 快速启动
 
-### 1. 主研究会话
-
-在项目根目录运行：
+### 1. 完整研究会话
 
 ```bash
-bash scripts/start_all_research.sh --config config.yaml
+bash scripts/start_all_research.sh \
+  --config config.yaml \
+  --bind 127.0.0.1:8787
 ```
 
-这个入口会统一构建 release 二进制，然后启动：
+这个入口组合并监督 Liquidity、Alpha、Polymarket、十分钟研究、微观结构、候选验证和报告任务。它负责单实例、健康检查、异常恢复和退出排空。详细输出写入各自的 `logs/` 与 `artifacts/`，终端只显示当前生命周期摘要。
 
-- 受监督的 Liquidity Service 与 Alpha 主运行时；
-- 配置启用时的 Polymarket 公开概率采集器；
-- 微观结构、Alpha、十分钟候选和 Poly 两腿研究窗口；
-- Frozen Validation、Fusion 治理报告、daily/risk 报告；
-- 健康检查、异常重启和单实例保护。
-
-`start_all_research.sh` 不启动隔离的 Crowd Entry 研究进程。Crowd Entry 有自己的状态、CSV、JSONL 和 SQLite，需按下一节另开终端启动。
-
-首次启动需要编译 Rust release，耗时取决于本机缓存；编译完成后，Liquidity 健康检查默认最多等待 90 秒。之后的盘口就绪取决于实时 feed，而不是 Settlement 数据库全表扫描。
-
-### 2. Crowd Entry 十分钟概率管道
-
-先保持主研究会话或 Liquidity Service 正在运行，再在第二个终端执行：
+### 2. Runtime、Liquidity 与 Alpha
 
 ```bash
-cargo build --release
+bash scripts/start_services.sh \
+  --config config.yaml \
+  --bind 127.0.0.1:8787 \
+  --release
+```
 
+默认保持 dry-run。不要为了“看到实时数据”传入 `--live`；盘口、研究采集和结算在 dry-run 下都会运行。
+
+### 3. M2/M3 十分钟实时看板
+
+```bash
+bash scripts/start_ten_minute_pricing_display.sh \
+  --config config.yaml \
+  --bind 127.0.0.1:8787
+```
+
+看板优先连接已运行的研究后端，并显示窗口开始、M2/M3 出数、倒计时以及预测和结算对比。只有明确希望由当前终端接管并重启后端时才增加 `--restart-backend`。
+
+### 4. M4 Future OOS
+
+先构建 `trading_research` 并确保 M2/M3 Future OOS 状态正在更新：
+
+```bash
+bash scripts/start_ten_minute_m4_future_oos.sh \
+  --binary target/release/trading_research \
+  --source-dir logs/ten_minute_m2_future_oos_v3 \
+  --model artifacts/research_runs/<m4-run>/m4_dual_head_blended_model_v3.json \
+  --output-dir logs/ten_minute_m4_future_oos_v1
+```
+
+该脚本不接受 `--config`。M4 读取已经冻结的 M2/M3 事件和指定模型，只做 Future OOS 预测、结算与紧凑展示。
+
+### 5. Path Risk V2 Live OOS
+
+`config.yaml` 中必须启用 `liquidity.path_risk_v2_feature_tape_enabled: true`：
+
+```bash
+bash scripts/start_path_risk_v2_live_oos.sh \
+  --config config.yaml \
+  --liquidity-binary target/release/trading_system \
+  --binary target/release/trading_research \
+  --candidate-dir artifacts/research_runs/<eligible-path-risk-v2-candidate> \
+  --output-dir logs/ten_minute_path_risk_v2_future_oos_v1
+```
+
+这个入口只负责 Path Risk 所需的最小 Liquidity 特征生产器和 Future OOS。已有健康的 `:8787` 服务会被复用；上游长期失效或特征带过期时会停止 OOS，禁止无数据空轮询。
+
+### 6. Crowd Entry 十分钟概率
+
+先保持 Liquidity Service 正常，再运行：
+
+```bash
 ./target/release/trading_system crowd-entry-forecast \
   --config config.yaml \
   --liquidity-url http://127.0.0.1:8787/v1/liquidity/snapshot \
   --output-dir logs/crowd_entry_probability_v1
 ```
 
-必须在当前 checkout 中先完成 `cargo build --release`。如果切换到另一个 worktree，该 worktree 有独立的 `target` 路径，不能假设主目录中的二进制自动存在。
-
-Crowd Entry 的正式结论是终端中的 `★ 蒙特卡洛结算概率`：
+Crowd Entry 的最终方向是固定结算概率，不是激活分布：
 
 ```text
 主方向           UP（看涨）57.6%
@@ -88,220 +160,131 @@ Crowd Entry 的正式结论是终端中的 `★ 蒙特卡洛结算概率`：
 概率状态         研究概率 · 未校准 · 非实盘指令
 ```
 
-`散户激活分布` 表示模拟路径中 LONG/SHORT/未激活的分布，不是最终 UP/DOWN 结算概率。
+`散户激活分布` 只描述 Monte Carlo 路径中 LONG/SHORT/未激活的比例；路径机制也不能替代最终 UP/DOWN 结算概率。
 
-### 3. 仅启动盘口与 Alpha 核心服务
-
-```bash
-bash scripts/start_services.sh --config config.yaml --release
-```
-
-该命令默认以 dry-run 启动 Liquidity Service、Alpha runtime，并在配置允许时启动 Polymarket sidecar。不要为了“看见数据”使用 `--live`；盘口、研究和结算在 dry-run 下都会正常运行。
-
-### 4. 仅启动 Polymarket 公开概率采集器
+### 7. Polymarket 公开概率采集
 
 ```bash
-bash scripts/start_polymarket_probability.sh --config config.yaml --release
+bash scripts/start_polymarket_probability.sh \
+  --config config.yaml \
+  --release
 ```
 
-采集器使用公开 Market Channel，不需要 API key。未传 `--asset-id` 时，使用 `config.yaml` 中的静态资产或自动市场发现配置。
+采集器使用公开 Market Channel，不需要 API key。未显式传入 `--asset-id` 时使用配置中的静态资产或市场发现设置。
 
-### 5. 查看盘口健康与快照
+### 8. 查看 Liquidity 健康与快照
 
 ```bash
 curl -sS http://127.0.0.1:8787/v1/liquidity/health | python3 -m json.tool
 curl -sS http://127.0.0.1:8787/v1/liquidity/snapshot | python3 -m json.tool
 ```
 
-停止前台会话时按一次 `Ctrl-C`。启动脚本会同时向盘口、策略、Poly 和报告 watcher 发出停止请求，再并行等待它们排空；第二次 `Ctrl-C` 只用于进程未能在宽限时间内退出的情况。
+停止前台会话时按一次 `Ctrl-C` 并等待 recorder、Kernel 和报告任务排空。第二次 `Ctrl-C` 只用于确认后台长期没有退出进展时的强制清理。
 
-## 当前管道目录
+## 当前管道与所有权
 
-| 管道 | 主要输入 | 主要输出 | Readiness / 治理 | 是否影响真实交易 |
+| 管道 | 主要输入 | 生命周期与输出所有者 | Readiness / 发布门禁 | 真实交易影响 |
 | --- | --- | --- | --- | --- |
-| Liquidity / Order Book | Binance depth、aggTrade、bookTicker | `:8787` snapshot/health、盘口与流特征 | 盘口状态、置信度、execution grade、延迟和 age 同时通过 | 为 Alpha 提供基础门控；自身不下单 |
-| Open Interest | Liquidity Service 独占轮询 Binance OI | snapshot 中 value/time/age/fresh/error | 保留最后成功点；真正缺失或过期才降级 | 可作为研究特征，不阻塞基础盘口 |
-| Liquidation | Binance forceOrder stream | 清算流与 observed/fresh/age/reason | 未观察或超过 idle timeout 仅降级清算组件 | 不阻塞基础盘口 readiness |
-| Alpha Registry | K线结构、盘口、流、VP、OI | decisions、Alpha markouts、Paper settlement | Live/Paper/Research 分层，规则和状态机隔离 | 仅在多重执行许可下可能影响决策；默认 dry-run |
-| 10m Pricing | Binance 基础特征、盘口、跨市场上下文 | samples、markouts、pending、压缩报告 | 独立协议 hash、校准与未来样本验证 | Research-only |
-| Crowd Entry | Liquidity snapshot、逐笔流、共享 OI | 独立 CSV/JSONL/SQLite、Monte Carlo 概率 | 成交样本、完整盘口、固定 T0+600s、未校准标识 | Research-only |
-| Polymarket Collector | Gamma 自动发现、CLOB WS、REST fallback | probability tape、latest quotes、research context | quote age、spread、严格 as-of | 只提供公开概率研究上下文 |
-| XPA-10M | Poly 概率与独立 Binance fair | signals、pending | `live_enabled: false`，独立样本阈值和 edge/EV 门槛 | Research-only |
-| Poly 2×5m | 连续 C1/C2、M0/M3/M5/M8 as-of | samples、markouts、Markov model | 精确合约时钟、quote age、spread | Research-only |
-| Binance Fair / Fusion | Binance-only fair、Poly Markov、阶段证据 | fair/fusion model、governance state、压缩报告 | 校准事件、未来窗口、ECE、CI、正 edge 窗口比例 | 禁止自动注册 Paper/Live |
-| Microstructure | depth delta、aggTrade、queue、CVD、VP | state samples、markouts、time windows、forward reports | 独立事件聚类、2h 窗口、冻结后样本隔离 | Research/Paper 上下文；不自动晋升 |
-| Settlement | 各管道登记的固定边界任务 | SQLite WAL、official CSV、trace/health | 首个边界后 aggTrade、timely/late、幂等 ACK | 负责记录结算，不负责发送订单 |
-| Daily / Risk | Paper outcomes、SLO、pending 与 Settlement health | dated JSON/TXT；失败 `.error` | 报告失败与实时采集隔离，可下轮重试 | 不影响核心采集和决策 |
+| Liquidity / Order Book | Binance depth、aggTrade、bookTicker | Runtime + Infra；`:8787` health/snapshot、盘口和流特征 | feed、age、延迟、置信度、execution grade | 为 Alpha 提供门控；自身不下单 |
+| Open Interest | Binance OI | Liquidity Service 独占刷新并保留最后成功点 | observed、fresh、age、last error | 研究特征，不阻塞基础盘口 |
+| Liquidation | Binance forceOrder | Runtime 实时状态 | observed、fresh、idle timeout | 可选特征，不阻塞基础盘口 |
+| Alpha Registry | K线、盘口、流、VP、OI | Runtime 状态；Kernel 结算 | Research/Paper/Live 分层及多重执行许可 | 默认 dry-run |
+| M0/M2/M3 | 十分钟基础特征、距离、波动率、动量 | Research 数据集、冻结模型、Future OOS | 时间因果、Brier、Log Loss、AUC、ECE、覆盖率 | Research-only |
+| M4 | 已冻结的 M2/M3 双阶段事件 | Research 双头融合与独立 OOS | 完整双阶段事件、同时间戳公平对照 | Research-only |
+| Path Risk V2 | aggTrade、M0 剩余波动、盘口行为 | Runtime 生成因果特征带；Research 训练/OOS | pinball 改善、分位覆盖、波动状态覆盖、Future OOS | Research-only |
+| Crowd Entry | Liquidity snapshot、成交流、共享 OI | Runtime 独立状态、Monte Carlo、CSV/JSONL/SQLite | 完整盘口、固定边界、校准状态 | Research-only |
+| Polymarket Collector | Gamma/CLOB WS 与 REST | Runtime 公共概率带和最新报价 | quote age、spread、严格 as-of | 只提供研究上下文 |
+| XPA-10M / Poly 2×5m | Poly 概率、Binance fair、连续两腿 | Research 样本、Markov/Fusion 与治理 | 精确合约时钟、未来窗口、ECE、CI、edge | Research-only |
+| Microstructure | depth lifecycle、CVD、queue、VP | Runtime/Infra 采样；Research markout 与报告 | 独立聚类、冻结后验证、时段和波动分层 | 不自动晋升 |
+| Settlement Kernel | 各 Runtime 管道登记的固定边界任务 | Infra SQLite WAL、投递、ACK、trace | 首个边界后证据、幂等、late/retry/quarantine | 只结算，不下单 |
+| Daily / Risk / Ops | Paper outcomes、SLO、pending、Kernel health | Research 报告 | 报告失败隔离并可重试 | 不影响实时采集 |
 
-## 盘口 readiness 与数据健康
-
-### 基础盘口何时算完整
+## Liquidity readiness 与数据健康
 
 `high_confidence_ready=true` 需要同时满足：
 
 - order book 为 `Ready`；
 - data confidence 为 `High`；
-- snapshot 和 latency 都是 execution grade；
-- depth、aggTrade、bookTicker 没有必需 feed 缺失；
+- snapshot 和 latency 都达到 execution grade；
+- depth、aggTrade、bookTicker 没有必要 feed 缺失；
 - 总延迟不超过 `liquidity.max_signal_latency_ms`；
 - 盘口 age 不超过 `liquidity.max_orderbook_age_ms`。
 
-OI 和 liquidation 不参与这个基础门槛。因此 OI 暂时 stale 或清算流尚未出现，不应让真实 depth/aggTrade/bookTicker 盘口被误判为不完整。
+OI 和 liquidation 不参与基础盘口门槛。它们暂时 stale 或尚未出现时，只降级各自特征，不能把真实 depth/aggTrade/bookTicker 误判为不完整。
 
-健康接口重点字段：
-
-| 字段 | 含义 |
+| 健康字段 | 含义 |
 | --- | --- |
 | `high_confidence_ready` | 基础盘口是否满足高置信执行级要求 |
 | `missing_feeds` | 缺失的必要 feed |
-| `latest_execution_grade` | 最新快照是否可用于执行级判断 |
+| `latest_execution_grade` | 最新快照是否达到执行级 |
 | `max_total_latency_ms` / `max_orderbook_age_ms` | 当前最大链路延迟和盘口年龄 |
-| `trade_flow_ready` / `depth_pressure_ready` | 成交流和深度压力特征是否可用 |
-| `open_interest_observed/fresh/age_ms/last_error` | 共享 OI 的观测、时效与最近错误 |
-| `liquidation_feed_observed/fresh/age_ms/status_reason` | 清算 feed 的观测和时效状态 |
+| `trade_flow_ready` / `depth_pressure_ready` | 成交流和深度压力是否可用 |
+| `open_interest_observed/fresh/age_ms/last_error` | OI 观测、时效和最近错误 |
+| `liquidation_feed_observed/fresh/age_ms/status_reason` | 清算流观测、时效和状态 |
 
-### Volume Profile 独立窗口
+Volume Profile 的 10m、1h、4h 和 24h 各自要求完整覆盖，不会用短窗口冒充长窗口 ready。长窗口预热不阻止基础盘口，只阻止依赖该窗口的策略条件。
 
-aggTrade 先进入当前分钟聚合桶，内存最多保留约 24 小时分钟桶，然后分别计算：
+## 十分钟预测与结算语义
 
-| Profile | 自身覆盖要求 | 预热期间显示 |
-| --- | --- | --- |
-| VP 10m | 约 10 分钟成交覆盖 | `10m/覆盖Xm`，未满前不 ready |
-| VP 1h | 约 1 小时成交覆盖 | 不再借用 10 分钟数据冒充 ready |
-| VP 4h | 约 4 小时成交覆盖 | 独立等待 4 小时覆盖 |
-| VP 24h | 约 24 小时成交覆盖 | 独立等待 24 小时覆盖 |
+不同研究管道必须明确自己的时间合同：
 
-实现允许一个分钟桶的边界容差，但每个窗口必须覆盖自己的时间跨度。长窗口未 ready 不会阻止基础盘口显示，只会阻止依赖该独立确认的策略条件。
+- M2/M3/M4 使用固定十分钟窗口及各自冻结的阶段出数时间；
+- Path Risk 在同一目标窗口内预测未来路径分位数，并按固定目标边界验证；
+- Crowd Entry 在首次有效正式信号冻结 `T0` 和触发价，目标为 `T0 + 600_000ms`；
+- 结算证据使用目标边界后的第一笔合格 aggTrade；
+- `UP` 表示结算价高于基准价，`DOWN` 表示低于基准价，相等不得强行二分类；
+- 迟到证据保留为 late/invalid，不能伪装成输赢；
+- 新窗口不需要等待旧任务投递完成，旧结果通过精确事件身份回写，不能污染当前窗口。
 
-### Binance seed、OI 与 liquidation 恢复
+模型概率、路径机制、激活概率和最终方向必须分别持久化和展示，不能用其中一个字段替代另一个字段。
 
-- Binance seed 失败后按 1、5、15、30、60 秒退避，之后持续每 60 秒重试；成功后自动合并，不要求重启。
-- Liquidity Service 是实时 OI 的唯一拥有者。单次刷新失败不会清空最后成功点，也不会造成每轮“降级/恢复”抖动。
-- liquidation 健康使用配置的 idle timeout；状态是 `never_observed`、`fresh` 或 `idle_timeout_elapsed`。
-- 任一可选 feed 的错误都记录在其所属组件，不应阻塞 Binance 盘口、Poly 或 Settlement 主循环。
+## 数据与输出
 
-## 输出文件
+所有相对路径以项目根目录为基准，实际值以 `config.yaml`、脚本参数和冻结 artifact 为准。
 
-所有相对路径都以项目根目录为基准，实际值以 `config.yaml` 为准。
-
-### 实时盘口与 Alpha
+### Runtime 与市场数据
 
 | 路径 | 内容 |
 | --- | --- |
-| `logs/current_liquidity_health.json` | 监督器缓存的最新健康状态 |
-| `logs/current_liquidity_snapshot.json` | 监督器缓存的最新盘口快照 |
+| `logs/current_liquidity_health.json` | 监督器缓存的 Liquidity 健康状态 |
+| `logs/current_liquidity_snapshot.json` | 最新盘口快照 |
 | `logs/decisions.jsonl` | Alpha 决策日志 |
 | `logs/liquidity_readiness.jsonl` | 盘口门控变化 |
-| `logs/alpha_context_markouts_v4.csv` | Alpha 上下文 markout |
-| `logs/alpha_paper_settlements_microstructure_v4.csv` | Paper 固定合约结算 |
-| `logs/alpha_event_liquidity_tape_microstructure_v2.csv` | Alpha 事件盘口 tape |
-
-### 微观结构与十分钟研究
-
-| 路径 | 内容 |
-| --- | --- |
+| `logs/depth_delta_tape_v3.csv` | 深度 add/cancel/execute 行为带 |
 | `logs/microstructure_state_samples_v4.csv` | 微观结构状态样本 |
 | `logs/microstructure_markouts_v4.csv` | 多 horizon markout |
-| `logs/depth_delta_tape_v3.csv` | 深度 add/cancel/execute tape |
-| `logs/shadow_queue_orders_v3.csv` | Shadow queue 模拟成交 |
+| `logs/path_risk_v2_feature_tape_v1.csv` | Path Risk V2 实时因果特征 |
+| `logs/path_risk_v2_settlement_tape_v1.csv` | Path Risk V2 路径结算证据 |
+
+### 十分钟模型与 OOS
+
+| 路径 | 内容 |
+| --- | --- |
 | `logs/ten_minute_pricing_samples_v4.csv` | 十分钟定价采样 |
-| `logs/ten_minute_pricing_markouts_v4.csv` | 十分钟固定边界结果 |
-| `logs/ten_minute_candidate_validation_v6.json` | 候选治理状态 |
+| `logs/ten_minute_pricing_markouts_v4.csv` | 固定窗口结果 |
+| `logs/ten_minute_m2_future_oos_v3/` | M2/M3 Future OOS 状态、预测和报告 |
+| `logs/ten_minute_m4_future_oos_v1/` | M4 独立 Future OOS 生命周期 |
+| `logs/ten_minute_path_risk_v2_future_oos_v1/` | Path Risk V2 Future OOS 生命周期 |
+| `artifacts/research_runs/` | 不可变训练、校准、模型和审计产物 |
 
-### Polymarket 与跨市场融合
+部分历史兼容文件名仍包含 `shadow`，表示旧 schema/路径可继续读取，不代表 Runtime 仍有可执行的 Legacy/Shadow 结算模式。
+
+### Polymarket、Crowd Entry 与控制面
 
 | 路径 | 内容 |
 | --- | --- |
-| `logs/polymarket_probability_tape_v1.csv` | 原始公开概率 tape |
-| `logs/polymarket_latest_quotes_v2.json` | 最新 Poly 报价 |
+| `logs/polymarket_probability_tape_v1.csv` | Polymarket 原始公开概率带 |
+| `logs/polymarket_latest_quotes_v2.json` | 最新公开报价 |
 | `logs/polymarket_research_context_v2.csv` | 严格 as-of 研究上下文 |
-| `logs/cross_market_probability_signals_v4.csv` | XPA-10M 信号 |
-| `logs/poly_two_leg_samples_v4.csv` | C1/C2 两腿阶段样本 |
-| `logs/poly_two_leg_markouts_v4.csv` | 两腿结算样本 |
-| `logs/ten_minute_fair_model_v3.json` | Binance-only fair 模型 |
-| `logs/cross_market_fusion_model_v3.json` | 跨市场融合模型 |
-| `logs/cross_market_fusion_state_v3.json` | Fusion 治理状态和失败原因 |
+| `logs/poly_two_leg_samples_v4.csv` / `logs/poly_two_leg_markouts_v4.csv` | Poly 两腿样本与结果 |
+| `logs/crowd_entry_probability_v1/` | Crowd Entry 预测、路径、结算和状态 |
+| `logs/settlement_control_v1.sqlite3` | 主 Runtime Settlement Kernel 控制面 |
+| `artifacts/daily_reports/` / `artifacts/risk_reports/` | 日报与风险报告 |
+| `artifacts/slo/` | SLO 证据 |
 
-### Crowd Entry 独立目录
-
-使用 `--output-dir logs/crowd_entry_probability_v1` 时，主要文件包括：
-
-| 路径 | 内容 |
-| --- | --- |
-| `signal_forecasts_v1.csv` | 冻结信号与主区/不利区 |
-| `signal_monte_carlo_input_snapshots_v1.csv` | Monte Carlo 输入快照 |
-| `signal_monte_carlo_probabilities_v1.csv` | UP/DOWN 概率和置信区间 |
-| `signal_monte_carlo_settlements_v1.csv` | Monte Carlo 固定十分钟结算 |
-| `signal_crowd_path_probabilities_v1.csv` | 条件路径概率 |
-| `signal_crowd_path_settlements_v1.csv` | 路径分类结算 |
-| `formal_signals.jsonl` / `path_events.jsonl` / `settlements.jsonl` | 可追溯生命周期事件 |
-| `runtime_state.json` | 重启恢复状态 |
-| `signal_settlement_control_v1.sqlite3` | Crowd Entry 隔离结算数据库 |
-
-### 报告与控制面
-
-| 路径 | 内容 |
-| --- | --- |
-| `logs/settlement_control_v1.sqlite3` | 主运行时统一 Settlement 控制面 |
-| `artifacts/research_runs/` | 微观结构、Alpha、10m、Poly/Fusion 压缩报告 |
-| `artifacts/daily_reports/` | 自动 daily JSON |
-| `artifacts/risk_reports/` | 自动 risk 文本报告 |
-| `artifacts/research_runs/report_failures/*.error` | 报告命令、退出码和真实 stderr |
-| `artifacts/slo/` | SLO 记录 |
-
-## 模块边界
-
-```text
-exchange → liquidity → features → alpha/research → app → settlement → reports
-```
-
-| 目录 | 职责 |
-| --- | --- |
-| `src/exchange/` | Binance/外部市场适配与数据协议 |
-| `src/liquidity/` | 盘口引擎、分钟成交桶、health/snapshot HTTP 服务 |
-| `src/features/` | K线、盘口、VP、十分钟和跨市场特征 |
-| `src/alpha/` | Alpha 注册、阶段与规则评估 |
-| `src/crowd_entry/` | 隔离的 Crowd Entry 状态机、模拟、显示和落盘 |
-| `src/research/` | 定价、候选、Fusion、微观结构报告与治理 |
-| `src/app/` | 运行时编排，不拥有业务规则 |
-| `src/settlement/` | 固定边界任务、证据选择、持久化、ACK、健康和维护 |
-| `src/main/` | Clap CLI 定义和命令分发 |
-
-规则、状态机和模型应保持分离：规则回答“当前条件是否满足”，状态机回答“一个合约走到哪一步”，模型只输出概率或统计量；应用层只负责把它们连接起来。
-
-## 十分钟结算与并发语义
-
-### 固定合约
-
-- Crowd Entry 在第一个有效正式信号时间冻结 `T0` 和触发价格。
-- 目标时间固定为 `T0 + 600_000ms`，不是整点十分钟桶。
-- 结算证据是目标边界后第一笔 aggTrade。
-- `UP` 表示结算价高于触发价，`DOWN` 表示低于触发价；相等不强行归类。
-- `max_settlement_lag_ms` 只决定结果是 timely 还是 `INVALID_LATE`，不会删除任务或缩短合约生命周期。
-
-### 并发方式
-
-系统并发的是“逻辑合约状态”，不是多个线程无序争抢同一文件：
-
-- 当前观察窗口到达目标后立即把待结算工作交给 SQLite；
-- 多个旧合约可以同时等待边界成交、投递或重试；
-- 新研究窗口不需要等旧合约的迟到结果才重新武装；
-- 旧合约结果按精确 `contract_id/signal_ts_ms/target_ts_ms` 更新，不能结算当前新合约；
-- SQLite 使用事务推进任务，CSV/JSONL 仍由单一运行时所有者顺序追加。
-
-设计细节见 [Crowd Entry 并发结算](docs/plans/2026-08-07-crowd-entry-concurrent-settlement-design.md) 和 [统一结算运维](docs/operations/settlement-kernel.md)。
+模型、长期样本、SQLite、唯一归档和未跟踪研究数据都不是可随意删除的构建缓存。清理磁盘时应优先处理可重建的 `target/debug` 与 incremental 产物。
 
 ## Settlement 运维
-
-### 在线保留策略
-
-实时程序只做小批量、索引支持的清理和被动 WAL checkpoint：
-
-- 默认保留 7 天；
-- 默认每 300 秒检查一次；
-- 每批最多清理 1000 个已确认终态任务和旧 shadow 数据；
-- 锁冲突或索引缺失时跳过本轮，不阻塞盘口；
-- 启动阶段不执行 `quick_check`、`CREATE INDEX`、全表 count 或 `VACUUM`。
 
 ### Trace 与健康
 
@@ -310,14 +293,15 @@ exchange → liquidity → features → alpha/research → app → settlement �
   --config config.yaml \
   --id '<settlement-or-trace-id>'
 
-./target/release/trading_system daily-report --config config.yaml
+./target/release/trading_system settlement-check \
+  --config config.yaml
 ```
 
-重点观察 `pending`、`overdue`、`retry`、`quarantined` 和 `unacked`。迟到结果必须保留为显式 late/invalid 证据，不能被伪装成亏损。
+重点观察 `pending`、`overdue`、`retry`、`quarantined` 和 `unacked`。运行时仅进行小批量、索引支持的保留清理和被动 WAL checkpoint，不在启动路径执行全库扫描或 `VACUUM`。
 
-### 离线维护与物理缩容
+### 离线维护
 
-先停止所有实时服务，再执行：
+先停止全部实时和研究进程，再运行：
 
 ```bash
 ./target/release/trading_system settlement-maintain \
@@ -326,153 +310,122 @@ exchange → liquidity → features → alpha/research → app → settlement �
   --batch-size 1000
 ```
 
-上面的命令会准备索引、分批清理、执行 `quick_check` 和 WAL checkpoint，但不会运行 `VACUUM`。需要物理缩小 SQLite 文件时，再显式增加 `--compact`：
+需要物理缩小 SQLite 时才显式增加 `--compact`。压缩前必须验证备份和可用磁盘空间；不要手工删除 WAL/SHM，也不要删除未确认、待结算、重试、隔离或缺乏确认结果的记录。
 
-```bash
-./target/release/trading_system settlement-maintain \
-  --config config.yaml \
-  --retention-days 7 \
-  --batch-size 1000 \
-  --compact
-```
-
-`--compact` 需要停机，并应预留至少约等于当前数据库大小的额外磁盘空间。不要在实时盘口运行时执行，也不要手工删除 WAL/SHM 或直接修改 task/result 行。
-
-## 配置重点
-
-主配置为 `config.yaml`。`Config::load` 会在启动时进行语义校验，包括：
-
-- timeout、刷新周期、窗口和保留参数必须为有效正值；
-- 必需输出路径不能为空，拥有关系不能冲突；
-- Alpha stage 不能重复注册同一策略；
-- Settlement lane、Paper/Live 自动晋升和研究协议必须符合安全约束。
-
-常用配置段：
-
-| 配置段 | 作用 |
-| --- | --- |
-| `alpha` / `governance` | Alpha 分层、规则覆盖和治理阈值 |
-| `liquidity` / `health` / `oi` | 盘口、feed freshness、OI 重试与 age |
-| `polymarket` / `cross_market_probability` | Poly 采集与 XPA-10M |
-| `ten_minute_pricing` / `ten_minute_candidate_mining` | 十分钟定价、校准和候选验证 |
-| `poly_two_leg_research` | C1/C2 两腿、Fair/Fusion 与治理 |
-| `microstructure_samples` / `microstructure_freeze` | 微观结构采样和冻结验证 |
-| `settlement` | 数据库、lane、保留周期和批大小 |
-| `crowd_entry_forecast` | OI freshness、Monte Carlo、固定结算延迟 |
-| `research_outputs` / `daily_report` / `risk_reporting` | 报告目录和模板 |
-
-## 常见问题
-
-### 启动后长时间停在“构建 trading_system”
-
-首次 release 编译可能需要一段时间。确认当前 worktree 中是否已经生成：
-
-```bash
-ls -lh target/release/trading_system
-```
-
-Settlement 启动不再主动扫描整库；如果编译已经结束但盘口仍未出现，检查 8787 端口和监督器状态，而不是先删除数据库。
-
-### `Ctrl-C` 后看起来没有立即返回
-
-这是 recorder、Settlement 和报告任务在排空。正常只按一次并等待宽限期；终端会依次打印停止和完成状态。只有确认长期无进展时才按第二次触发强制清理。
-
-### Crowd Entry 一直显示“盘口不完整”
-
-先检查：
-
-```bash
-curl -sS http://127.0.0.1:8787/v1/liquidity/health | python3 -m json.tool
-```
-
-重点看 `missing_feeds`、depth/aggTrade/bookTicker age、总延迟和 execution grade。OI 或 liquidation 单独降级不是基础盘口不完整的原因。
-
-### OI 反复降级/恢复
-
-当前设计由 Liquidity Service 统一持有最后成功 OI，并按 age 判断 freshness。若仍频繁变化，先确认 Crowd Entry 与 Liquidity Service 使用的是同一 checkout 的新二进制，再查看 `open_interest_age_ms` 和 `open_interest_last_error`。
-
-### Polymarket TLS/EOF 或发现失败
-
-Poly 采集有 WebSocket 重连、REST 回退和定期重新发现。错误只降级 Poly 研究上下文，不应卡住 Binance 盘口。持续失败时检查系统时间、网络/TLS 和 Gamma/CLOB 可达性。
-
-### 报告没有落盘
-
-查看 `artifacts/research_runs/report_failures/*.error`。文件记录失败阶段、窗口、退出码、完整命令和真实 stderr；报告失败不会终止核心采集。
-
-### Settlement 数据库很大
-
-实时小批量保留策略只释放逻辑记录，不保证文件立即变小。需要物理缩容时，按“离线维护与物理缩容”停服务后运行显式 `--compact`。
+详见 [Settlement Kernel 运维](docs/operations/settlement-kernel.md)。
 
 ## 常用研究命令
 
+研究命令优先使用专用二进制：
+
 ```bash
-# 单次或持续盘口显示
-./target/release/trading_system liquidity --config config.yaml
-./target/release/trading_system liquidity --config config.yaml --watch
+# 查看研究 CLI
+./target/release/trading_research --help
 
-# 十分钟与 Poly 两腿报告
-./target/release/trading_system ten-minute-pricing-report --config config.yaml
-./target/release/trading_system poly-two-leg-report --config config.yaml
+# 十分钟模型与路径模型
+./target/release/trading_research ten-minute-m2 --help
+./target/release/trading_research ten-minute-m4 --help
+./target/release/trading_research ten-minute-path-risk --help
 
-# 从不可变数据集训练 Internal，并可选训练独立 Lead5m 研究挑战模型
-./target/release/trading_system ten-minute-m0-train \
-  --config config.yaml \
-  --dataset-dir artifacts/research_runs/<core-dataset-id> \
-  --lead5m-dataset-dir artifacts/ten_minute_m0/lead5m/<lead5m-dataset-id> \
-  --lead5m-model artifacts/research_runs/lead5m-model.json \
-  --lead5m-audit artifacts/research_runs/lead5m-audit.json
-
-# 跨市场概率汇总
-./target/release/trading_system cross-market-probability-report --config config.yaml
-
-# Paper 风险、日报和运行汇总
-./target/release/trading_system risk-report --config config.yaml --source paper
-./target/release/trading_system daily-report --config config.yaml
-./target/release/trading_system ops-report --config config.yaml
+# 报告与治理
+./target/release/trading_research ten-minute-pricing-report --config config.yaml
+./target/release/trading_research poly-two-leg-report --config config.yaml
+./target/release/trading_research cross-market-probability-report --config config.yaml
+./target/release/trading_research risk-report --config config.yaml --source paper
+./target/release/trading_research daily-report --config config.yaml
+./target/release/trading_research ops-report --config config.yaml
 ```
 
-完整命令和参数以以下输出为准：
+实时和运维命令使用：
 
 ```bash
 ./target/release/trading_system --help
-./target/release/trading_system <subcommand> --help
+./target/release/trading_system liquidity --config config.yaml --watch
+./target/release/trading_system crowd-entry-forecast --help
+./target/release/trading_system settlement-check --help
 ```
+
+## 常见问题
+
+### 启动后一直停在构建
+
+分别确认当前 worktree 的二进制：
+
+```bash
+ls -lh target/release/trading_system target/release/trading_research
+```
+
+Runtime 默认构建不会生成 Research 二进制；后者必须带 `--features research-cli`。编译完成但盘口仍无数据时，检查 `:8787` health 和 feed age，不要先删除数据库或锁文件。
+
+### M2/M3 看板一直等待后台
+
+看板默认尝试复用现有后端。如果 health 不可用、状态文件不再更新或确实需要当前终端接管，再使用 `--restart-backend`。不要同时启动多个写同一 OOS 目录的进程。
+
+### M3 显示 `stale_snapshot`
+
+表示 M3 阶段没有找到满足时间、freshness、execution grade 和因果约束的快照。它是失败关闭，不是自动判断 DOWN/UP；应先检查快照时间、源服务和门限配置。
+
+### Path Risk 只有倒计时但没有预测
+
+先确认特征带持续增长、配置已启用 Path Risk V2 tape、冻结 candidate 通过历史资格校验，并等待 M0 剩余波动率完成预热。脚本检测到上游长期失效时会停止，而不是持续制造空轮询。
+
+### 发现 `.lock` 已存在
+
+先确认是否已有同目录写入进程。锁用于防止两个生命周期同时写同一状态；只有确认记录进程已经死亡后，才允许由支持的恢复逻辑接管。不要在进程仍运行时手工删除锁。
+
+### Crowd Entry 一直显示盘口不完整
+
+查看 Liquidity health 的 `missing_feeds`、depth/aggTrade/bookTicker age、总延迟、置信度和 execution grade。OI 或 liquidation 单独降级不是基础盘口不完整的原因。
+
+### Polymarket 报价陈旧或连接重启
+
+检查 quote age、系统时间、网络/TLS、Gamma/CLOB 可达性以及市场是否仍活跃。Poly 失败只降级跨市场研究，不应阻塞 Binance Liquidity。
+
+### Settlement 数据库变大
+
+在线保留只释放逻辑记录，不保证文件立即缩小。需要物理缩容时必须停机、备份并显式运行 `settlement-maintain --compact`。
 
 ## 测试与开发
 
-修改 Rust、脚本或配置后，至少运行：
+默认 Runtime 构建与完整 Research 构建分开验证：
 
 ```bash
 cargo fmt --check
-cargo test --all --no-fail-fast
-cargo build --release
+cargo check --workspace --all-targets
 
-bash -n \
-  scripts/start_all_research.sh \
-  scripts/start_all_strategy_research.sh \
-  scripts/start_services.sh \
-  scripts/start_clean_research.sh \
-  scripts/start_polymarket_probability.sh
+# 默认 Runtime/Workspace；需要研究 CLI 的集成测试会按 feature 正确分层
+cargo test --workspace --all-targets
+
+# 构建并执行 Research CLI、训练与 OOS 命令测试
+cargo test --workspace --all-targets --all-features
 ```
 
-不要用测试通过替代实时 health 检查，也不要用终端“看起来正常”替代 Settlement trace 和落盘验证。
+启动脚本修改后至少执行：
 
-## 研究与设计文档
+```bash
+bash -n scripts/start_all_research.sh
+bash -n scripts/start_services.sh
+bash -n scripts/start_ten_minute_pricing_display.sh
+bash -n scripts/start_ten_minute_m4_future_oos.sh
+bash -n scripts/start_path_risk_v2_live_oos.sh
+bash -n scripts/start_polymarket_probability.sh
+```
+
+不要用测试通过替代实时 health、Future OOS 和 Settlement 落盘检查，也不要用终端“看起来正常”替代概率质量与发布门禁。
+
+## 当前设计与运维文档
 
 - [系统架构图](docs/trading-system-architecture.mmd)
+- [分层重构基线与进度](docs/refactor/2026-08-17-baseline-and-progress.md)
+- [基础设施统一报告](docs/refactor/2026-08-18-infrastructure-consolidation-report.md)
 - [Settlement Kernel 运维](docs/operations/settlement-kernel.md)
-- [Alpha 策略升级](docs/plans/2026-06-18-alpha-strategy-upgrade.md)
-- [全策略研究会话](docs/plans/2026-07-20-all-strategy-research-design.md)
-- [十分钟定价设计](docs/plans/2026-07-22-ten-minute-pricing-v1-design.md)
-- [Poly 两腿 Bayesian Fusion](docs/plans/2026-07-24-polymarket-two-leg-bayesian-fusion-design.md)
-- [统一结算基础设施](docs/plans/2026-07-29-unified-settlement-infrastructure-design.md)
-- [运行稳定性与非阻塞维护](docs/plans/2026-08-07-runtime-stability-hardening-design.md)
-- [共享 Open Interest](docs/plans/2026-08-07-shared-open-interest-design.md)
-- [Crowd Entry 信号相对结算](docs/plans/2026-08-03-crowd-entry-signal-relative-settlement-design.md)
-- [Crowd Entry 并发结算](docs/plans/2026-08-07-crowd-entry-concurrent-settlement-design.md)
-- [Crowd Entry 身份恢复](docs/plans/2026-08-07-crowd-entry-identity-recovery-design.md)
-- [Monte Carlo 概率标签](docs/plans/2026-08-07-monte-carlo-probability-label-design.md)
-- [研究：E3R Wave Alpha](docs/research/e3r-wave-alpha.md)
-- [研究：R2S-HQ Short Alpha](docs/research/r2s-hq-short-alpha.md)
+- [M2 Future OOS 设计](docs/plans/2026-08-13-ten-minute-m2-future-oos-v2-design.md)
+- [M4 固定窗口 Future OOS 设计](docs/plans/2026-08-17-m4-fixed-window-future-oos-design.md)
+- [Path Risk V2 Live OOS 设计](docs/plans/2026-08-25-path-risk-v2-live-oos-launcher-design.md)
+- [M2/M3 概率重建计划](docs/plans/2026-08-25-ten-minute-m2-m3-probability-rebuild.md)
+- [Crowd Entry 并发结算设计](docs/plans/2026-08-07-crowd-entry-concurrent-settlement-design.md)
+- [Crowd Entry 信号相对结算设计](docs/plans/2026-08-03-crowd-entry-signal-relative-settlement-design.md)
+- [统一 OOS 生命周期计划](docs/plans/2026-08-18-oos-lifecycle-consolidation-implementation-plan.md)
+- [README 当前系统重写设计](docs/plans/2026-08-26-readme-current-system-refresh-design.md)
 
-README 只保留当前运行与维护事实。历史实验、候选推导和实施过程继续保存在 `docs/research/` 与 `docs/plans/`，避免把旧设计误当成当前生产语义。
+历史实验、已经退休的模块和迁移过程保留在 `docs/research/`、`docs/plans/` 与 `docs/refactor/retired/`。README 只描述当前受支持的运行与维护事实，避免把旧实验误当成现行策略语义。
