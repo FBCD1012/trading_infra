@@ -2,6 +2,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use trading_core::path_risk_v2_features::{PathRiskV2ObservationFeaturesV1, PathRiskV2VariationV1};
@@ -14,6 +15,8 @@ use trading_research::ten_minute_path_risk_v2::{
 use trading_runtime::path_risk_v2_feature_tape::{
     PATH_RISK_V2_FEATURE_TAPE_HEADER, PATH_RISK_V2_SETTLEMENT_TAPE_HEADER,
 };
+
+static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
 #[test]
 fn future_oos_refuses_a_candidate_without_historical_eligibility() {
@@ -523,9 +526,10 @@ fn variation_core(rv: f64, signed: f64) -> PathRiskV2VariationV1 {
 
 fn temp_dir(label: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
-        "path-risk-v2-future-oos-{label}-{}-{}",
+        "path-risk-v2-future-oos-{label}-{}-{}-{}",
         std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        chrono::Utc::now().timestamp_nanos_opt().unwrap(),
+        NEXT_ROOT.fetch_add(1, Ordering::Relaxed),
     ));
     fs::create_dir_all(&path).unwrap();
     path
