@@ -23,6 +23,30 @@ name = "trading_research"
 path = "src/bin/trading_research.rs"
 required-features = ["research-cli"]
 
+[[test]]
+name = "crowd_entry_joint_path_cli"
+required-features = ["research-cli"]
+
+[[test]]
+name = "research_cli_split"
+required-features = ["research-cli"]
+
+[[test]]
+name = "ten_minute_m0_cli"
+required-features = ["research-cli"]
+
+[[test]]
+name = "ten_minute_m2_cli"
+required-features = ["research-cli"]
+
+[[test]]
+name = "ten_minute_m4_cli"
+required-features = ["research-cli"]
+
+[[test]]
+name = "ten_minute_path_risk_cli"
+required-features = ["research-cli"]
+
 [dependencies]
 anyhow = "1.0"
 axum = { version = "0.7", features = ["http1", "json"] }
