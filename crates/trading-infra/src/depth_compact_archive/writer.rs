@@ -105,7 +105,16 @@ impl DepthCompactArchiveWriter {
     }
 
     pub fn shutdown(&mut self) -> anyhow::Result<Option<DepthCompactPartitionManifestV1>> {
-        let now_ms = Utc::now().timestamp_millis();
+        self.shutdown_at(Utc::now().timestamp_millis())
+    }
+
+    /// Closes the writer using an explicit clock while preserving an hour that
+    /// has not reached its boundary. This keeps offline publication and tests
+    /// deterministic without reintroducing forced publication on shutdown.
+    pub fn shutdown_at(
+        &mut self,
+        now_ms: i64,
+    ) -> anyhow::Result<Option<DepthCompactPartitionManifestV1>> {
         if self
             .active
             .as_ref()

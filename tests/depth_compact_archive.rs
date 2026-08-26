@@ -273,7 +273,7 @@ fn publisher_finalizes_hour_with_verified_gzip_and_manifest() {
     assert_eq!(rows, vec![compact_row(hour_ms + 1_000, 1.0)]);
 
     let final_manifest = writer
-        .shutdown()
+        .shutdown_at(hour_ms + 2 * 3_600_000)
         .expect("shutdown")
         .expect("active hour finalized");
     assert_eq!(final_manifest.hour_start_ms, hour_ms + 3_600_000);
@@ -290,7 +290,7 @@ fn publisher_preserves_real_fractional_quantities_exactly_across_csv_round_trip(
     writer.append(row.clone()).expect("append real quantity");
 
     let manifest = writer
-        .shutdown()
+        .shutdown_at(hour_ms + 3_600_000)
         .expect("real fractional quantity must publish")
         .expect("manifest");
     let (gzip_path, manifest_path) = final_partition_paths(&root, hour_ms);
@@ -317,7 +317,7 @@ fn publisher_resumes_staging_and_rejects_immutable_conflict() {
         .append(compact_row(hour_ms + 2_000, 2.0))
         .expect("append after restart");
     let manifest = resumed
-        .shutdown()
+        .shutdown_at(hour_ms + 3_600_000)
         .expect("publish resumed")
         .expect("manifest");
     assert_eq!(manifest.row_count, 2);
@@ -330,7 +330,9 @@ fn publisher_resumes_staging_and_rejects_immutable_conflict() {
     identical
         .append(compact_row(hour_ms + 2_000, 2.0))
         .expect("same second");
-    identical.shutdown().expect("identical is idempotent");
+    identical
+        .shutdown_at(hour_ms + 3_600_000)
+        .expect("identical is idempotent");
 
     let mut conflict =
         DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).expect("conflict writer");
@@ -338,7 +340,7 @@ fn publisher_resumes_staging_and_rejects_immutable_conflict() {
         .append(compact_row(hour_ms + 1_000, 99.0))
         .expect("conflicting staging append");
     let error = conflict
-        .shutdown()
+        .shutdown_at(hour_ms + 3_600_000)
         .expect_err("different final content must be rejected");
     assert!(error.to_string().contains("immutable"));
     let _ = std::fs::remove_dir_all(root);
@@ -385,7 +387,9 @@ fn publisher_recovers_when_gzip_rename_preceded_manifest_rename() {
     original
         .append(compact_row(hour_ms + 1_000, 1.0))
         .expect("append original");
-    original.shutdown().expect("publish original");
+    original
+        .shutdown_at(hour_ms + 3_600_000)
+        .expect("publish original");
     let (gzip_path, manifest_path) = final_partition_paths(&root, hour_ms);
     std::fs::remove_file(&manifest_path).expect("simulate crash before manifest rename");
     assert!(gzip_path.exists());
@@ -396,7 +400,9 @@ fn publisher_recovers_when_gzip_rename_preceded_manifest_rename() {
     recovered
         .append(compact_row(hour_ms + 1_000, 1.0))
         .expect("append identical recovery");
-    recovered.shutdown().expect("complete partial publish");
+    recovered
+        .shutdown_at(hour_ms + 3_600_000)
+        .expect("complete partial publish");
     load_and_verify_partition(&gzip_path, &manifest_path).expect("recovered partition verifies");
     let _ = std::fs::remove_dir_all(root);
 }
@@ -411,7 +417,7 @@ fn publisher_retention_removes_only_old_verified_partitions() {
         writer
             .append(compact_row(hour + 1_000, days_ago as f64))
             .expect("append");
-        writer.shutdown().expect("finalize");
+        writer.shutdown_at(hour + 3_600_000).expect("finalize");
     }
 
     let unrelated = root.join("keep-me.txt");
@@ -488,7 +494,7 @@ fn loader_deduplicates_identical_staging_and_rejects_corrupt_final_hash() {
     let row = compact_row(hour + 1_000, 1.0);
     let mut finalized = DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).expect("final writer");
     finalized.append(row.clone()).expect("final append");
-    finalized.shutdown().expect("finalize");
+    finalized.shutdown_at(hour + 3_600_000).expect("finalize");
 
     let mut duplicate =
         DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).expect("duplicate writer");
