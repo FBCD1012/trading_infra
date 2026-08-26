@@ -21,6 +21,7 @@ pub mod liquidity_levels;
 pub mod liquidity_monitor;
 pub mod liquidity_signals;
 pub mod liquidity_wall_state;
+pub mod liquidity_wall_v2;
 pub mod liquidity_watch;
 pub mod market_stream;
 pub mod market_structure;

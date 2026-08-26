@@ -74,7 +74,7 @@ pub struct EmpiricalLiquiditySegmentV1 {
     pub side_notional_share: f64,
     pub cumulative_notional_share: f64,
     pub boundary_reasons: Vec<LiquiditySegmentBoundaryReasonV1>,
-    pub boundary_target_share: Option<f64>,
+    pub boundary_target_shares: Vec<f64>,
     pub boundary_gap_bps: Option<f64>,
 }
 

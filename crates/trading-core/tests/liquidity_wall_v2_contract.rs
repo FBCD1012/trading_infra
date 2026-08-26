@@ -85,7 +85,7 @@ fn topology_and_lifecycle_api_contracts_round_trip() {
             LiquiditySegmentBoundaryReasonV1::CumulativeNotionalShare,
             LiquiditySegmentBoundaryReasonV1::LiquidityGap,
         ],
-        boundary_target_share: Some(0.15),
+        boundary_target_shares: vec![0.05, 0.15],
         boundary_gap_bps: Some(0.8),
     };
     let event = WallLifecycleEventV2 {
