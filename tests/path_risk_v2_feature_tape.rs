@@ -356,6 +356,8 @@ fn runtime_trade(trade: PathRiskV2TradeV1) -> AggTradeSample {
         .unwrap();
     AggTradeSample {
         aggregate_trade_id: Some(trade.aggregate_trade_id),
+        first_trade_id: None,
+        last_trade_id: None,
         ts,
         price: trade.price,
         quantity: trade.quantity,

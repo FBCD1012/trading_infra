@@ -117,6 +117,8 @@ fn snapshot(
             let signed_step = i64::try_from(offset).unwrap() - 12;
             AggTradeSnapshot {
                 aggregate_trade_id: Some(trade_id * 100 + offset),
+                first_trade_id: None,
+                last_trade_id: None,
                 ts: generated_at - chrono::Duration::milliseconds(age_ms),
                 price: price + signed_step as f64 * 0.25,
                 quantity: 1.0 + (offset % 4) as f64 * 0.25,
