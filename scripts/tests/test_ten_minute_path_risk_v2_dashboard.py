@@ -111,6 +111,24 @@ class PathRiskV2DashboardTest(unittest.TestCase):
         self.assertEqual(same_minute, [])
         self.assertEqual(len(next_minute), 1)
 
+    def test_existing_phase_settlement_cursor_suppresses_historical_merged_replay(self):
+        window_start = 2_000_000_200_000 - (2_000_000_200_000 % 600_000)
+        m2_settlement_ms = window_start + 600_020
+        m3_settlement_ms = window_start + 600_031
+        records = [
+            (
+                f"settlement-comparison:{window_start}:"
+                f"{m2_settlement_ms}:{m3_settlement_ms}",
+                "[路径结算对比] historical",
+            )
+        ]
+        seen = {
+            f"settlement:path-v2:{window_start}:m2:{m2_settlement_ms}",
+            f"settlement:path-v2:{window_start}:m3:{m3_settlement_ms}",
+        }
+
+        self.assertEqual(dashboard.unseen_events(records, seen), [])
+
 
 def feature(window_start: int, phase: str, quality: str, blockers: list[str]) -> dict:
     elapsed = 120_000 if phase == "m2" else 180_000

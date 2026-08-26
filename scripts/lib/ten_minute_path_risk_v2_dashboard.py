@@ -246,7 +246,21 @@ def report_event(report: dict) -> tuple[str, str]:
 def unseen_events(
     records: list[tuple[str, str]], seen: set[str]
 ) -> list[tuple[str, str]]:
-    return [(key, line) for key, line in records if key not in seen]
+    fresh = []
+    for key, line in records:
+        if key in seen:
+            continue
+        parts = key.split(":")
+        if len(parts) == 4 and parts[0] == "settlement-comparison":
+            window_start, m2_settlement, m3_settlement = parts[1:]
+            legacy_keys = {
+                f"settlement:path-v2:{window_start}:m2:{m2_settlement}",
+                f"settlement:path-v2:{window_start}:m3:{m3_settlement}",
+            }
+            if legacy_keys.issubset(seen):
+                continue
+        fresh.append((key, line))
+    return fresh
 
 
 def write_cursor(path: Path, keys: set[str]) -> None:
