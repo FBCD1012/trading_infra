@@ -9,6 +9,7 @@ use tokio::sync::{broadcast, watch};
 use crate::config::Config;
 use crate::liquidity::engine;
 use trading_core::liquidity_engine::{LiquidityHealthPolicy, build_liquidity_service_health};
+use trading_core::liquidity_wall_v2::{LiquidityApiEventV2, LiquidityApiSnapshotV2};
 
 pub use api::LiquidityServiceHealthV1;
 pub use api::{
@@ -66,6 +67,14 @@ impl LiquidityEngineHandle {
         self.inner.event_receiver()
     }
 
+    pub fn latest_wall_v2_snapshot(&self) -> LiquidityApiSnapshotV2 {
+        self.inner.wall_v2_snapshot_receiver().borrow().clone()
+    }
+
+    pub fn subscribe_wall_v2_events(&self) -> broadcast::Receiver<LiquidityApiEventV2> {
+        self.inner.wall_v2_event_receiver()
+    }
+
     pub async fn shutdown(&self) -> anyhow::Result<()> {
         self.inner.shutdown().await
     }
@@ -104,6 +113,14 @@ impl crate::liquidity_http::LiquidityServiceHandle for LiquidityEngineHandle {
 
     fn subscribe_events(&self) -> broadcast::Receiver<LiquidityApiEventV1> {
         LiquidityEngineHandle::subscribe_events(self)
+    }
+
+    fn latest_wall_v2_snapshot(&self) -> LiquidityApiSnapshotV2 {
+        LiquidityEngineHandle::latest_wall_v2_snapshot(self)
+    }
+
+    fn subscribe_wall_v2_events(&self) -> broadcast::Receiver<LiquidityApiEventV2> {
+        LiquidityEngineHandle::subscribe_wall_v2_events(self)
     }
 
     fn shutdown(&self) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>> {

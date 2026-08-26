@@ -18,6 +18,7 @@ mod tests {
         },
     };
     use tokio::sync::{broadcast, watch};
+    use trading_core::liquidity_wall_v2::LiquidityApiSnapshotV2;
 
     use super::app;
 
@@ -119,6 +120,30 @@ mod tests {
             HighSignalDisplayMode::None
         );
         assert!(snapshot.snapshot.pinned_high_signal.is_none());
+    }
+
+    #[tokio::test]
+    async fn wall_v2_snapshot_route_returns_explicit_unavailable_contract_before_warmup() {
+        let app = app(test_handle());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v2/liquidity/snapshot")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let snapshot: LiquidityApiSnapshotV2 = serde_json::from_slice(&body).expect("json");
+        assert_eq!(snapshot.schema_version, "liquidity_api_snapshot.v2");
+        assert!(!snapshot.warmed_up);
+        assert!(!snapshot.depth_sequence_continuous);
+        assert!(snapshot.walls.is_empty());
     }
 
     #[tokio::test]

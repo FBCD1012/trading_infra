@@ -14,6 +14,7 @@ use trading_core::{
     liquidity_domain::OrderBookStatus,
     liquidity_engine::build_api_events,
     liquidity_microstructure::{DepthBehaviorSnapshotV1, DepthDeltaTapeMetadata},
+    liquidity_wall_v2::{LiquidityApiEventV2, LiquidityApiSnapshotV2, WallLifecycleEventV2},
 };
 use trading_infra::{
     binance_rest::BinanceRestClient,
@@ -35,6 +36,9 @@ use crate::{
         run_futures_stream, run_liquidation_order_stream,
     },
     liquidity_wall_state::WallStateStore,
+    liquidity_wall_v2::engine::{
+        LiquidityWallV2Engine, LiquidityWallV2EnginePolicy, WallDepthFrameV2,
+    },
     liquidity_watch::{LiquidityRuntime, LiquidityTaskSet, LiquidityWatchHandle},
     open_interest::{OiRefreshOutcome, spawn_open_interest_refresh},
     path_risk_v2_feature_tape::PathRiskV2FeatureTapeRecorder,
@@ -76,6 +80,7 @@ pub struct LiquidityWatchPolicy {
     pub oi_refresh_retry_delays: Vec<Duration>,
     pub path_risk_v2_feature_tape:
         Option<crate::path_risk_v2_feature_tape::PathRiskV2FeatureTapeConfig>,
+    pub wall_v2: Option<LiquidityWallV2EnginePolicy>,
 }
 
 pub async fn watch(
@@ -190,14 +195,32 @@ pub async fn watch(
 
     // Bind the service before remote warmup. The runtime state starts degraded
     // and becomes ready as deferred candles and depth snapshots arrive.
-    let mut state =
-        LiquidityEngineState::new(&policy.state, WallStateStore::load(&policy.wall_state_path));
+    let wall_v2 = policy.wall_v2.clone().map(LiquidityWallV2Engine::new);
+    let mut state = LiquidityEngineState::new(
+        &policy.state,
+        WallStateStore::load(&policy.wall_state_path),
+        wall_v2,
+    );
 
     let initial_snapshot =
         build_initial_snapshot_with_policy(&policy.snapshot, &mut state, refresh_ms);
 
     let (snapshot_tx, snapshot_rx) = watch::channel(initial_snapshot.clone());
     let (event_tx, _) = broadcast::channel(256);
+    let wall_v2_run_id = format!("wall-v2-{}", Utc::now().format("%Y%m%dT%H%M%S%.3fZ"));
+    let wall_v2_config_hash = policy
+        .wall_v2
+        .as_ref()
+        .map_or_else(|| "disabled".into(), |value| value.config_hash.clone());
+    let initial_wall_v2 = wall_v2_api_snapshot(
+        &state,
+        &policy.driver.futures_pair,
+        &wall_v2_run_id,
+        &wall_v2_config_hash,
+        Utc::now().timestamp_millis(),
+    );
+    let (wall_v2_snapshot_tx, wall_v2_snapshot_rx) = watch::channel(initial_wall_v2.clone());
+    let (wall_v2_event_tx, _) = broadcast::channel(256);
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
     for event in build_api_events(None, &initial_snapshot) {
@@ -205,6 +228,7 @@ pub async fn watch(
     }
 
     let event_tx_driver = event_tx.clone();
+    let wall_v2_event_tx_driver = wall_v2_event_tx.clone();
     let storage_maintenance_driver = storage_maintenance.clone();
     let depth_tape_recorder = DepthTapeRecorder::start(policy.tape_recorder.clone());
     let mut path_risk_v2_feature_tape =
@@ -223,6 +247,7 @@ pub async fn watch(
         let mut refresh_tick = time::interval(Duration::from_millis(refresh_ms));
         refresh_tick.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
         let mut previous_snapshot = initial_snapshot;
+        let mut previous_wall_v2 = initial_wall_v2;
         let mut agg_trade_rest_in_flight = false;
         let mut book_ticker_rest_in_flight = false;
         let mut agg_trade_rest_failures: u32 = 0;
@@ -310,11 +335,11 @@ pub async fn watch(
                     }
                 }
                 Some(update) = depth_rx.recv() => {
+                    let update_received_at = update.local_received_at;
                     match state.orderbook.as_mut() {
                         Some(book) => {
                             let old_bids = book.bids();
                             let old_asks = book.asks();
-                            let update_received_at = update.local_received_at;
                             let tape_metadata = DepthDeltaTapeMetadata {
                                 schema_version: "depth.v3".to_string(),
                                 observation_id: format!(
@@ -334,7 +359,55 @@ pub async fn watch(
                                 .unwrap_or(update_received_at - chrono::Duration::seconds(1));
                             if !book.apply_update(update) {
                                 state.needs_orderbook_resync = true;
+                                if let Some(wall_v2) = state.wall_v2.as_mut() {
+                                    wall_v2.invalidate_sequence(
+                                        update_received_at.timestamp_millis(),
+                                    );
+                                }
                             } else {
+                                if let Some(wall_v2) = state.wall_v2.as_mut() {
+                                    let book_ticker_age_ms = state
+                                        .latest_book_ticker
+                                        .as_ref()
+                                        .map_or(i64::MAX, |event| {
+                                            update_received_at
+                                                .signed_duration_since(event.local_received_at)
+                                                .num_milliseconds()
+                                                .max(0)
+                                        });
+                                    let agg_trade_age_ms = state
+                                        .trade_buffer
+                                        .last()
+                                        .map_or(i64::MAX, |trade| {
+                                            update_received_at
+                                                .signed_duration_since(trade.local_received_at)
+                                                .num_milliseconds()
+                                                .max(0)
+                                        });
+                                    let best_bid = book.best_bid().map(|level| level.price);
+                                    let best_ask = book.best_ask().map(|level| level.price);
+                                    if let (Some(best_bid), Some(best_ask)) = (best_bid, best_ask) {
+                                        wall_v2.observe_depth(WallDepthFrameV2 {
+                                            observed_at_ms: update_received_at.timestamp_millis(),
+                                            update_id: tape_metadata.final_update_id,
+                                            mid_price: (best_bid + best_ask) / 2.0,
+                                            bids: book
+                                                .bids()
+                                                .into_iter()
+                                                .map(|level| (level.price, level.quantity))
+                                                .collect(),
+                                            asks: book
+                                                .asks()
+                                                .into_iter()
+                                                .map(|level| (level.price, level.quantity))
+                                                .collect(),
+                                            depth_sequence_continuous: true,
+                                            depth_age_ms: 0,
+                                            book_ticker_age_ms,
+                                            agg_trade_age_ms,
+                                        });
+                                    }
+                                }
                                 let rows = build_depth_delta_tape_rows(
                                     update_received_at.timestamp_millis(),
                                     &tape_metadata,
@@ -402,6 +475,16 @@ pub async fn watch(
                         }
                         None => state.needs_orderbook_resync = true,
                     }
+                    emit_wall_v2_snapshot(
+                        &state,
+                        &policy.driver.futures_pair,
+                        &wall_v2_run_id,
+                        &wall_v2_config_hash,
+                        update_received_at.timestamp_millis(),
+                        &wall_v2_snapshot_tx,
+                        &wall_v2_event_tx_driver,
+                        &mut previous_wall_v2,
+                    );
                     if policy.event_driven_signals {
                         let next_snapshot = build_engine_snapshot_with_policy(
                             &policy.snapshot,
@@ -697,10 +780,92 @@ pub async fn watch(
     Ok(LiquidityWatchHandle::new(
         snapshot_rx,
         event_tx,
+        wall_v2_snapshot_rx,
+        wall_v2_event_tx,
         LiquidityRuntime::new(
             LiquidityTaskSet::new(shutdown_tx, tasks, vec![driver_task]),
             storage_maintenance,
             storage_maintenance_task,
         ),
     ))
+}
+
+fn wall_v2_api_snapshot(
+    state: &LiquidityEngineState,
+    symbol: &str,
+    run_id: &str,
+    config_hash: &str,
+    now_ms: i64,
+) -> LiquidityApiSnapshotV2 {
+    state.wall_v2.as_ref().map_or_else(
+        || LiquidityApiSnapshotV2 {
+            schema_version: "liquidity_api_snapshot.v2".into(),
+            generated_at: Utc::now(),
+            symbol: symbol.into(),
+            run_id: run_id.into(),
+            config_hash: config_hash.into(),
+            warmed_up: false,
+            trustworthy_bid_coverage_bps: 0.0,
+            trustworthy_ask_coverage_bps: 0.0,
+            topology_observed_at: None,
+            depth_sequence_continuous: false,
+            pending_attributions: 0,
+            persistence_paused_low_disk: false,
+            persistence_available_bytes: None,
+            bid_segments: Vec::new(),
+            ask_segments: Vec::new(),
+            walls: Vec::new(),
+        },
+        |engine| {
+            engine
+                .snapshot(now_ms)
+                .to_api_snapshot(symbol, run_id, config_hash, false, now_ms)
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_wall_v2_snapshot(
+    state: &LiquidityEngineState,
+    symbol: &str,
+    run_id: &str,
+    config_hash: &str,
+    now_ms: i64,
+    snapshot_tx: &watch::Sender<LiquidityApiSnapshotV2>,
+    event_tx: &broadcast::Sender<LiquidityApiEventV2>,
+    previous: &mut LiquidityApiSnapshotV2,
+) {
+    let next = wall_v2_api_snapshot(state, symbol, run_id, config_hash, now_ms);
+    for wall in &next.walls {
+        let old = previous
+            .walls
+            .iter()
+            .find(|candidate| candidate.wall_id == wall.wall_id);
+        if old.is_none_or(|value| {
+            value.state != wall.state || value.interpretation != wall.interpretation
+        }) {
+            let event = WallLifecycleEventV2 {
+                event_id: format!(
+                    "{}:{}:{:?}:{:?}",
+                    wall.wall_id, wall.last_depth_update_id, wall.state, wall.interpretation
+                ),
+                observed_at: wall.observed_at,
+                wall_id: wall.wall_id.clone(),
+                previous_state: old.map(|value| value.state),
+                current_state: wall.state,
+                previous_interpretation: old.map(|value| value.interpretation),
+                current_interpretation: wall.interpretation,
+                evidence: wall.evidence.clone(),
+                observation: wall.clone(),
+            };
+            let _ = event_tx.send(LiquidityApiEventV2 {
+                schema_version: "liquidity_api_event.v2".into(),
+                generated_at: next.generated_at,
+                symbol: symbol.into(),
+                event,
+            });
+        }
+    }
+    let _ = snapshot_tx.send(next.clone());
+    *previous = next;
 }

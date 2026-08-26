@@ -5,7 +5,9 @@ use tokio::{
     task::JoinHandle,
 };
 use trading_core::{
-    liquidity_engine::LiquidityEngineSnapshot, liquidity_service::LiquidityApiEventV1,
+    liquidity_engine::LiquidityEngineSnapshot,
+    liquidity_service::LiquidityApiEventV1,
+    liquidity_wall_v2::{LiquidityApiEventV2, LiquidityApiSnapshotV2},
 };
 use trading_infra::storage_maintenance::StorageMaintenance;
 
@@ -93,6 +95,8 @@ pub struct LiquidityWatchHandle {
     snapshot_rx: watch::Receiver<LiquidityEngineSnapshot>,
     event_rx: broadcast::Receiver<LiquidityApiEventV1>,
     event_tx: broadcast::Sender<LiquidityApiEventV1>,
+    wall_v2_snapshot_rx: watch::Receiver<LiquidityApiSnapshotV2>,
+    wall_v2_event_tx: broadcast::Sender<LiquidityApiEventV2>,
     runtime: Arc<Mutex<Option<LiquidityRuntime>>>,
 }
 
@@ -102,6 +106,8 @@ impl Clone for LiquidityWatchHandle {
             snapshot_rx: self.snapshot_rx.clone(),
             event_rx: self.event_tx.subscribe(),
             event_tx: self.event_tx.clone(),
+            wall_v2_snapshot_rx: self.wall_v2_snapshot_rx.clone(),
+            wall_v2_event_tx: self.wall_v2_event_tx.clone(),
             runtime: Arc::clone(&self.runtime),
         }
     }
@@ -111,12 +117,16 @@ impl LiquidityWatchHandle {
     pub fn new(
         snapshot_rx: watch::Receiver<LiquidityEngineSnapshot>,
         event_tx: broadcast::Sender<LiquidityApiEventV1>,
+        wall_v2_snapshot_rx: watch::Receiver<LiquidityApiSnapshotV2>,
+        wall_v2_event_tx: broadcast::Sender<LiquidityApiEventV2>,
         runtime: LiquidityRuntime,
     ) -> Self {
         Self {
             snapshot_rx,
             event_rx: event_tx.subscribe(),
             event_tx,
+            wall_v2_snapshot_rx,
+            wall_v2_event_tx,
             runtime: Arc::new(Mutex::new(Some(runtime))),
         }
     }
@@ -127,6 +137,14 @@ impl LiquidityWatchHandle {
 
     pub fn event_receiver(&self) -> broadcast::Receiver<LiquidityApiEventV1> {
         self.event_tx.subscribe()
+    }
+
+    pub fn wall_v2_snapshot_receiver(&self) -> watch::Receiver<LiquidityApiSnapshotV2> {
+        self.wall_v2_snapshot_rx.clone()
+    }
+
+    pub fn wall_v2_event_receiver(&self) -> broadcast::Receiver<LiquidityApiEventV2> {
+        self.wall_v2_event_tx.subscribe()
     }
 
     pub async fn shutdown(&self) -> anyhow::Result<()> {
@@ -151,10 +169,32 @@ impl LiquidityWatchHandle {
         snapshot_rx: watch::Receiver<LiquidityEngineSnapshot>,
         event_tx: broadcast::Sender<LiquidityApiEventV1>,
     ) -> Self {
+        let now = chrono::Utc::now();
+        let (_, wall_v2_snapshot_rx) = watch::channel(LiquidityApiSnapshotV2 {
+            schema_version: "liquidity_api_snapshot.v2".into(),
+            generated_at: now,
+            symbol: "BTCUSDT".into(),
+            run_id: "test-disabled".into(),
+            config_hash: "disabled".into(),
+            warmed_up: false,
+            trustworthy_bid_coverage_bps: 0.0,
+            trustworthy_ask_coverage_bps: 0.0,
+            topology_observed_at: None,
+            depth_sequence_continuous: false,
+            pending_attributions: 0,
+            persistence_paused_low_disk: false,
+            persistence_available_bytes: None,
+            bid_segments: Vec::new(),
+            ask_segments: Vec::new(),
+            walls: Vec::new(),
+        });
+        let (wall_v2_event_tx, _) = broadcast::channel(1);
         Self {
             snapshot_rx,
             event_rx: event_tx.subscribe(),
             event_tx,
+            wall_v2_snapshot_rx,
+            wall_v2_event_tx,
             runtime: Arc::new(Mutex::new(None)),
         }
     }

@@ -15,12 +15,15 @@ use tokio_stream::wrappers::BroadcastStream;
 use trading_core::{
     liquidity_engine::LiquidityServiceHealthV1,
     liquidity_service::{LiquidityApiEventV1, LiquidityApiSnapshotV1},
+    liquidity_wall_v2::{LiquidityApiEventV2, LiquidityApiSnapshotV2, LiquidityHealthV2},
 };
 
 pub trait LiquidityServiceHandle: Clone + Send + Sync + 'static {
     fn latest_snapshot(&self) -> LiquidityApiSnapshotV1;
     fn health(&self) -> LiquidityServiceHealthV1;
     fn subscribe_events(&self) -> broadcast::Receiver<LiquidityApiEventV1>;
+    fn latest_wall_v2_snapshot(&self) -> LiquidityApiSnapshotV2;
+    fn subscribe_wall_v2_events(&self) -> broadcast::Receiver<LiquidityApiEventV2>;
     fn shutdown(&self) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>>;
 }
 
@@ -99,6 +102,9 @@ where
         .route("/v1/liquidity/snapshot", get(snapshot::<H>))
         .route("/v1/liquidity/events", get(events::<H>))
         .route("/v1/liquidity/health", get(health::<H>))
+        .route("/v2/liquidity/snapshot", get(snapshot_v2::<H>))
+        .route("/v2/liquidity/events", get(events_v2::<H>))
+        .route("/v2/liquidity/health", get(health_v2::<H>))
         .with_state(state)
 }
 
@@ -114,6 +120,40 @@ where
     H: LiquidityServiceHandle,
 {
     Json(state.handle.health())
+}
+
+async fn snapshot_v2<H>(State(state): State<HttpState<H>>) -> Json<LiquidityApiSnapshotV2>
+where
+    H: LiquidityServiceHandle,
+{
+    Json(state.handle.latest_wall_v2_snapshot())
+}
+
+async fn health_v2<H>(State(state): State<HttpState<H>>) -> Json<LiquidityHealthV2>
+where
+    H: LiquidityServiceHandle,
+{
+    let snapshot = state.handle.latest_wall_v2_snapshot();
+    Json(LiquidityHealthV2::from(&snapshot))
+}
+
+async fn events_v2<H>(State(state): State<HttpState<H>>) -> impl IntoResponse
+where
+    H: LiquidityServiceHandle,
+{
+    let stream = BroadcastStream::new(state.handle.subscribe_wall_v2_events()).filter_map(
+        |result| async move {
+            result
+                .ok()
+                .map(|event| Ok::<Bytes, Infallible>(serialize_line(&event)))
+        },
+    );
+    let stream = stream.take_until(wait_for_http_shutdown(state.shutdown_rx.clone()));
+    (
+        StatusCode::OK,
+        [("content-type", "application/x-ndjson")],
+        Body::from_stream(stream),
+    )
 }
 
 async fn events<H>(State(state): State<HttpState<H>>) -> impl IntoResponse
@@ -147,6 +187,10 @@ async fn wait_for_http_shutdown(mut shutdown_rx: watch::Receiver<bool>) {
 }
 
 fn serialize_event_line(event: &LiquidityApiEventV1) -> Bytes {
+    serialize_line(event)
+}
+
+fn serialize_line<T: serde::Serialize>(event: &T) -> Bytes {
     let mut line = serde_json::to_vec(event).unwrap_or_else(|_| b"{}".to_vec());
     line.push(b'\n');
     Bytes::from(line)

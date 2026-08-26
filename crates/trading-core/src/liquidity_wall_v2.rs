@@ -159,9 +159,48 @@ pub struct LiquidityApiSnapshotV2 {
     pub depth_sequence_continuous: bool,
     pub pending_attributions: usize,
     pub persistence_paused_low_disk: bool,
+    #[serde(default)]
+    pub persistence_available_bytes: Option<u64>,
     pub bid_segments: Vec<EmpiricalLiquiditySegmentV1>,
     pub ask_segments: Vec<EmpiricalLiquiditySegmentV1>,
     pub walls: Vec<WallObservationV2>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LiquidityHealthV2 {
+    pub schema_version: String,
+    pub generated_at: DateTime<Utc>,
+    pub symbol: String,
+    pub run_id: String,
+    pub config_hash: String,
+    pub wall_engine_warmed_up: bool,
+    pub trustworthy_bid_coverage_bps: f64,
+    pub trustworthy_ask_coverage_bps: f64,
+    pub latest_topology_observed_at: Option<DateTime<Utc>>,
+    pub depth_sequence_continuous: bool,
+    pub pending_attributions: usize,
+    pub persistence_paused_low_disk: bool,
+    pub persistence_available_bytes: Option<u64>,
+}
+
+impl From<&LiquidityApiSnapshotV2> for LiquidityHealthV2 {
+    fn from(snapshot: &LiquidityApiSnapshotV2) -> Self {
+        Self {
+            schema_version: "liquidity_health.v2".into(),
+            generated_at: snapshot.generated_at,
+            symbol: snapshot.symbol.clone(),
+            run_id: snapshot.run_id.clone(),
+            config_hash: snapshot.config_hash.clone(),
+            wall_engine_warmed_up: snapshot.warmed_up,
+            trustworthy_bid_coverage_bps: snapshot.trustworthy_bid_coverage_bps,
+            trustworthy_ask_coverage_bps: snapshot.trustworthy_ask_coverage_bps,
+            latest_topology_observed_at: snapshot.topology_observed_at,
+            depth_sequence_continuous: snapshot.depth_sequence_continuous,
+            pending_attributions: snapshot.pending_attributions,
+            persistence_paused_low_disk: snapshot.persistence_paused_low_disk,
+            persistence_available_bytes: snapshot.persistence_available_bytes,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

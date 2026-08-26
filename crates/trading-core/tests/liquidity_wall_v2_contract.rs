@@ -112,6 +112,7 @@ fn topology_and_lifecycle_api_contracts_round_trip() {
         depth_sequence_continuous: true,
         pending_attributions: 0,
         persistence_paused_low_disk: false,
+        persistence_available_bytes: Some(20 * 1024 * 1024 * 1024),
         bid_segments: vec![segment],
         ask_segments: vec![],
         walls: vec![sample_wall()],

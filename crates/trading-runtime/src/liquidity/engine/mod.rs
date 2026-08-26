@@ -63,6 +63,16 @@ fn watch_policy_from_config(config: &Config) -> crate::liquidity_driver::Liquidi
                 settlement_grace_ms: config.liquidity.path_risk_v2_settlement_grace_ms,
             }
         }),
+        wall_v2: config
+            .wall_v2
+            .enabled
+            .then(|| {
+                crate::liquidity_wall_v2::engine::LiquidityWallV2EnginePolicy::from_config(
+                    &config.wall_v2,
+                )
+            })
+            .transpose()
+            .expect("validated wall_v2 configuration"),
     }
 }
 

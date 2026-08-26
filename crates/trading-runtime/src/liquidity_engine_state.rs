@@ -12,6 +12,7 @@ use trading_infra::{binance_ws::BookTickerEvent, orderbook::OrderBook};
 use crate::{
     liquidity_monitor::{AggTradeSample, DepthSample, LiquidationSample, MinuteVolumeBuckets},
     liquidity_wall_state::WallStateStore,
+    liquidity_wall_v2::engine::LiquidityWallV2Engine,
     open_interest::OpenInterestFeedState,
 };
 
@@ -26,6 +27,7 @@ pub struct LiquidityEngineState {
     pub last_book_ticker_rest_attempt: Instant,
     pub last_wall_state_save_attempt: Instant,
     pub wall_state: WallStateStore,
+    pub wall_v2: Option<LiquidityWallV2Engine>,
     pub trade_buffer: RollingBuffer<AggTradeSample>,
     pub realized_volatility: RealizedVolatilityTracker,
     pub minute_volume_buckets: MinuteVolumeBuckets,
@@ -50,7 +52,11 @@ pub struct LiquidityEngineStatePolicy {
 }
 
 impl LiquidityEngineState {
-    pub fn new(policy: &LiquidityEngineStatePolicy, wall_state: WallStateStore) -> Self {
+    pub fn new(
+        policy: &LiquidityEngineStatePolicy,
+        wall_state: WallStateStore,
+        wall_v2: Option<LiquidityWallV2Engine>,
+    ) -> Self {
         Self {
             futures_1m: RollingBuffer::new(policy.futures_1m_capacity),
             live_candle: None,
@@ -63,6 +69,7 @@ impl LiquidityEngineState {
             last_wall_state_save_attempt: Instant::now()
                 - Duration::from_secs(policy.wall_state_save_interval_secs),
             wall_state,
+            wall_v2,
             trade_buffer: RollingBuffer::new(20_000),
             realized_volatility: RealizedVolatilityTracker::default(),
             minute_volume_buckets: MinuteVolumeBuckets::new(24 * 60 + 1),
