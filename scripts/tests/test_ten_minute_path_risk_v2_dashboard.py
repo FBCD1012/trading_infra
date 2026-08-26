@@ -44,18 +44,8 @@ class PathRiskV2DashboardTest(unittest.TestCase):
         window_start = 2_000_000_200_000 - (2_000_000_200_000 % 600_000)
         state = {
             "events": [
-                {
-                    "record_id": f"path-v2:{window_start}:m2",
-                    "predicted_at_ms": window_start + 120_100,
-                    "prediction": prediction(window_start, "m2"),
-                    "settlement": {
-                        "settlement_time_ms": window_start + 600_020,
-                        "settlement_lag_ms": 20,
-                        "max_up_bps": 8.0,
-                        "max_down_bps": 11.0,
-                    },
-                    "actionable": False,
-                }
+                settled_event(window_start, "m2", lag_ms=20),
+                settled_event(window_start, "m3", lag_ms=31),
             ]
         }
 
@@ -65,8 +55,29 @@ class PathRiskV2DashboardTest(unittest.TestCase):
         self.assertIn("[路径预测 M2] 波动=LOW | 尺度=14.20bps", text)
         self.assertIn("上冲P50/P80/P95=4.20/8.40/13.00bps", text)
         self.assertIn("下探=3.80/7.90/12.50bps", text)
-        self.assertIn("[路径覆盖结算 M2] 实际上冲/下探=8.00/11.00bps", text)
-        self.assertIn("突破P80(下)", text)
+        self.assertEqual(text.count("[路径结算对比]"), 1)
+        self.assertIn("实际上冲/下探=8.00/11.00bps", text)
+        self.assertIn(
+            "M2预测 上P50/P80/P95=4.20/8.40/13.00bps | "
+            "下=3.80/7.90/12.50bps | 结果=突破P80(下)",
+            text,
+        )
+        self.assertIn(
+            "M3预测 上P50/P80/P95=4.20/8.40/13.00bps | "
+            "下=3.80/7.90/12.50bps | 结果=突破P80(下)",
+            text,
+        )
+        self.assertIn("结算延迟 M2=20ms · M3=31ms", text)
+
+    def test_settlement_comparison_waits_for_both_phases(self):
+        window_start = 2_000_000_200_000 - (2_000_000_200_000 % 600_000)
+        state = {"events": [settled_event(window_start, "m2", lag_ms=20)]}
+
+        records = dashboard.lifecycle_events(state, {}, [], now_ms=window_start + 610_000)
+        text = "\n".join(line for _, line in records)
+
+        self.assertNotIn("[路径结算对比]", text)
+        self.assertNotIn("[路径覆盖结算 M2]", text)
 
     def test_report_progress_only_changes_when_statistics_change(self):
         report = {
@@ -128,6 +139,22 @@ def prediction(window_start: int, phase: str) -> dict:
         "raw_lower_bps": [3.5, 7.5, 12.0],
         "calibrated_upper_bps": [4.2, 8.4, 13.0],
         "calibrated_lower_bps": [3.8, 7.9, 12.5],
+        "actionable": False,
+    }
+
+
+def settled_event(window_start: int, phase: str, lag_ms: int) -> dict:
+    elapsed = 120_000 if phase == "m2" else 180_000
+    return {
+        "record_id": f"path-v2:{window_start}:{phase}",
+        "predicted_at_ms": window_start + elapsed + 100,
+        "prediction": prediction(window_start, phase),
+        "settlement": {
+            "settlement_time_ms": window_start + 600_000 + lag_ms,
+            "settlement_lag_ms": lag_ms,
+            "max_up_bps": 8.0,
+            "max_down_bps": 11.0,
+        },
         "actionable": False,
     }
 

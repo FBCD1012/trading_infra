@@ -126,16 +126,36 @@ def _coverage_label(actual_up: float, actual_down: float, prediction: dict) -> s
     return "P80内"
 
 
-def _settlement_line(event: dict) -> str:
+def _settlement_phase_line(label: str, event: dict) -> str:
     prediction = event.get("prediction") or {}
     settlement = event.get("settlement") or {}
-    phase = str(prediction.get("phase") or "--").upper()
     actual_up = float(settlement.get("max_up_bps", 0.0))
     actual_down = float(settlement.get("max_down_bps", 0.0))
     return (
-        f"[路径覆盖结算 {phase}] 实际上冲/下探={actual_up:.2f}/{actual_down:.2f}bps | "
-        f"{_coverage_label(actual_up, actual_down, prediction)} | "
-        f"lag={settlement.get('settlement_lag_ms', '--')}ms"
+        f"  {label}预测 "
+        f"上P50/P80/P95={_quantiles(prediction.get('calibrated_upper_bps'))}bps | "
+        f"下={_quantiles(prediction.get('calibrated_lower_bps'))}bps | "
+        f"结果={_coverage_label(actual_up, actual_down, prediction)}"
+    )
+
+
+def _settlement_comparison_line(window_start: int, phases: dict[str, dict]) -> str:
+    m2 = phases["m2"]
+    m3 = phases["m3"]
+    m2_settlement = m2.get("settlement") or {}
+    m3_settlement = m3.get("settlement") or {}
+    actual_up = float(m2_settlement.get("max_up_bps", 0.0))
+    actual_down = float(m2_settlement.get("max_down_bps", 0.0))
+    return "\n".join(
+        (
+            f"[路径结算对比] {format_local_time(window_start)}→"
+            f"{format_local_time(window_start + WINDOW_MS)} | "
+            f"实际上冲/下探={actual_up:.2f}/{actual_down:.2f}bps",
+            _settlement_phase_line("M2", m2),
+            _settlement_phase_line("M3", m3),
+            f"  结算延迟 M2={m2_settlement.get('settlement_lag_ms', '--')}ms · "
+            f"M3={m3_settlement.get('settlement_lag_ms', '--')}ms",
+        )
     )
 
 
@@ -175,6 +195,7 @@ def lifecycle_events(
         )
 
     events = state.get("events") if isinstance(state, dict) else None
+    settled_by_window: dict[int, dict[str, dict]] = {}
     for event in events or []:
         prediction = event.get("prediction") or {}
         window_start = int(prediction.get("window_start_ms", 0) or 0)
@@ -186,15 +207,25 @@ def lifecycle_events(
             )
         )
         settlement = event.get("settlement") or {}
-        if settlement:
-            records.append(
-                (
-                    f"settlement:{record_id}:{settlement.get('settlement_time_ms', 0)}",
-                    _settlement_line(event),
-                )
-            )
+        phase = str(prediction.get("phase") or "").lower()
+        if settlement and window_start and phase in {"m2", "m3"}:
+            settled_by_window.setdefault(window_start, {})[phase] = event
         if window_start == current_start:
             continue
+
+    for window_start, phases in settled_by_window.items():
+        if "m2" not in phases or "m3" not in phases:
+            continue
+        m2_settlement = phases["m2"].get("settlement") or {}
+        m3_settlement = phases["m3"].get("settlement") or {}
+        records.append(
+            (
+                f"settlement-comparison:{window_start}:"
+                f"{m2_settlement.get('settlement_time_ms', 0)}:"
+                f"{m3_settlement.get('settlement_time_ms', 0)}",
+                _settlement_comparison_line(window_start, phases),
+            )
+        )
     return records
 
 
