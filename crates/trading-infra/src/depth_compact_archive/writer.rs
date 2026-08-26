@@ -106,9 +106,11 @@ impl DepthCompactArchiveWriter {
 
     pub fn shutdown(&mut self) -> anyhow::Result<Option<DepthCompactPartitionManifestV1>> {
         let now_ms = Utc::now().timestamp_millis();
-        if self.active.as_ref().is_some_and(|active| {
-            active.hour_start_ms.saturating_add(HOUR_MS) > now_ms
-        }) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.hour_start_ms.saturating_add(HOUR_MS) > now_ms)
+        {
             self.active.take();
             return Ok(None);
         }
@@ -176,6 +178,30 @@ impl DepthCompactArchiveWriter {
         }
         match publish_staging(&self.root, &self.symbol, &active) {
             Ok(manifest) => Ok(Some(manifest)),
+            Err(error) if is_immutable_partition_conflict(&error) => {
+                let parent = active
+                    .staging_path
+                    .parent()
+                    .context("compact staging has no parent")?;
+                let conflict_path = parent.join(format!(
+                    "{}.conflict-{}-{}",
+                    active
+                        .staging_path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("compact.csv.staging"),
+                    std::process::id(),
+                    Utc::now().timestamp_nanos_opt().unwrap_or_default()
+                ));
+                if let Err(quarantine_error) = fs::rename(&active.staging_path, &conflict_path) {
+                    self.active = Some(active);
+                    return Err(quarantine_error).with_context(|| {
+                        format!("failed to isolate compact partition after {error:#}")
+                    });
+                }
+                sync_directory(parent)?;
+                Err(error)
+            }
             Err(error) => {
                 self.active = Some(active);
                 Err(error)
@@ -232,11 +258,34 @@ mod tests {
         }
     }
 
+    fn files_with_fragment(root: &Path, fragment: &str) -> Vec<PathBuf> {
+        fn visit(path: &Path, fragment: &str, output: &mut Vec<PathBuf>) {
+            let Ok(entries) = fs::read_dir(path) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    visit(&path, fragment, output);
+                } else if path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.contains(fragment))
+                {
+                    output.push(path);
+                }
+            }
+        }
+        let mut output = Vec::new();
+        visit(root, fragment, &mut output);
+        output.sort();
+        output
+    }
+
     #[test]
     fn shutdown_keeps_current_hour_as_staging() {
         let root = test_root("open-hour-shutdown");
-        let current_hour_ms =
-            Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
+        let current_hour_ms = Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
         let mut writer = DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).unwrap();
 
         writer.append(row(current_hour_ms + SECOND_MS)).unwrap();
@@ -252,16 +301,13 @@ mod tests {
     #[test]
     fn same_hour_restart_preserves_rows_until_next_hour() {
         let root = test_root("same-hour-restart");
-        let current_hour_ms =
-            Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
+        let current_hour_ms = Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
         let mut first = DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).unwrap();
         first.append(row(current_hour_ms + SECOND_MS)).unwrap();
         assert!(first.shutdown().unwrap().is_none());
 
         let mut second = DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).unwrap();
-        second
-            .append(row(current_hour_ms + 2 * SECOND_MS))
-            .unwrap();
+        second.append(row(current_hour_ms + 2 * SECOND_MS)).unwrap();
         second
             .append(row(current_hour_ms + HOUR_MS + SECOND_MS))
             .unwrap();
@@ -271,6 +317,40 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].bucket_start_ms, current_hour_ms + SECOND_MS);
         assert_eq!(rows[1].bucket_start_ms, current_hour_ms + 2 * SECOND_MS);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn compact_conflict_leaks_no_temp_files_and_does_not_pin_writer() {
+        let root = test_root("conflict-isolation");
+        let current_hour_ms = Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
+        let conflicted_hour_ms = current_hour_ms - 2 * HOUR_MS;
+        let mut original = DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).unwrap();
+        original
+            .append(row(conflicted_hour_ms + SECOND_MS))
+            .unwrap();
+        assert!(original.shutdown().unwrap().is_some());
+
+        let mut restarted = DepthCompactArchiveWriter::open(&root, "BTCUSDT", 7).unwrap();
+        restarted
+            .append(row(conflicted_hour_ms + 2 * SECOND_MS))
+            .unwrap();
+        let error = restarted
+            .append(row(conflicted_hour_ms + HOUR_MS + SECOND_MS))
+            .unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("immutable compact partition conflict")
+        );
+        assert!(files_with_fragment(&root, ".tmp").is_empty());
+        assert!(restarted.active_staging_path().is_none());
+        assert_eq!(files_with_fragment(&root, ".conflict-").len(), 1);
+
+        restarted
+            .append(row(conflicted_hour_ms + HOUR_MS + 2 * SECOND_MS))
+            .expect("later compact rows continue after isolation");
         let _ = fs::remove_dir_all(root);
     }
 }

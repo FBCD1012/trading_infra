@@ -15,6 +15,47 @@ use trading_core::liquidity_microstructure::{
     DepthBehaviorSnapshotV1, DepthBehaviorWindowRow, DepthDeltaTapeRow, PriceBucketSide,
 };
 
+#[derive(Debug)]
+struct ImmutableCompactPartitionConflict {
+    hour_start_ms: i64,
+}
+
+impl std::fmt::Display for ImmutableCompactPartitionConflict {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "immutable compact partition conflict for hour {}",
+            self.hour_start_ms
+        )
+    }
+}
+
+impl std::error::Error for ImmutableCompactPartitionConflict {}
+
+fn is_immutable_partition_conflict(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<ImmutableCompactPartitionConflict>()
+        .is_some()
+}
+
+struct PublishTempFiles {
+    paths: Vec<PathBuf>,
+}
+
+impl PublishTempFiles {
+    fn new(paths: Vec<PathBuf>) -> Self {
+        Self { paths }
+    }
+}
+
+impl Drop for PublishTempFiles {
+    fn drop(&mut self) {
+        for path in &self.paths {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 mod accumulator;
 mod writer;
 
@@ -306,6 +347,7 @@ fn publish_staging(
     );
     let gzip_temp = parent.join(format!(".compact-{nonce}.csv.gz.tmp"));
     let manifest_temp = parent.join(format!(".compact-{nonce}.manifest.tmp"));
+    let _temp_files = PublishTempFiles::new(vec![gzip_temp.clone(), manifest_temp.clone()]);
 
     let gzip_file = OpenOptions::new()
         .write(true)
@@ -351,11 +393,12 @@ fn publish_staging(
         (true, true) => {
             let existing = load_and_verify_partition(&gzip_path, &manifest_path)
                 .context("existing compact partition is invalid")?;
-            ensure!(
-                existing.0.uncompressed_sha256 == manifest.uncompressed_sha256,
-                "immutable compact partition conflict for hour {}",
-                active.hour_start_ms
-            );
+            if existing.0.uncompressed_sha256 != manifest.uncompressed_sha256 {
+                return Err(ImmutableCompactPartitionConflict {
+                    hour_start_ms: active.hour_start_ms,
+                }
+                .into());
+            }
             let _ = fs::remove_file(&gzip_temp);
             fs::remove_file(&active.staging_path)?;
             return Ok(existing.0);
@@ -365,11 +408,12 @@ fn publish_staging(
             let mut decoder = GzDecoder::new(existing_gzip.as_slice());
             let mut existing_csv = Vec::new();
             decoder.read_to_end(&mut existing_csv)?;
-            ensure!(
-                existing_csv == csv_bytes,
-                "immutable compact partition conflict for hour {}",
-                active.hour_start_ms
-            );
+            if existing_csv != csv_bytes {
+                return Err(ImmutableCompactPartitionConflict {
+                    hour_start_ms: active.hour_start_ms,
+                }
+                .into());
+            }
             let recovered_manifest = DepthCompactPartitionManifestV1 {
                 gzip_sha256: sha256_hex(&existing_gzip),
                 ..manifest
