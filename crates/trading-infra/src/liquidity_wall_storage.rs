@@ -1,0 +1,907 @@
+use std::{
+    ffi::CString,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, ensure};
+use chrono::{Datelike, TimeZone, Timelike, Utc};
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::storage::{
+    csv::{escape_field, parse_line},
+    managed_csv::{CsvHeaderPolicy, append_csv_rows},
+};
+
+const HOUR_MS: i64 = 3_600_000;
+const GIB: u64 = 1024 * 1024 * 1024;
+const WALL_FACT_HEADER: &str =
+    "schema_version,observed_at_ms,symbol,run_id,config_hash,payload_json";
+const DEPTH_CONTEXT_HEADER: &str = "schema_version,observation_id,symbol,exchange_event_time_ms,transaction_time_ms,local_received_at_ms,first_update_id,final_update_id,previous_final_update_id,best_bid,best_ask,mid_price,spread_bps,bid_coverage_bps,ask_coverage_bps,sequence_continuous,config_hash";
+const AGG_TRADE_EVIDENCE_HEADER: &str = "schema_version,aggregate_trade_id,first_trade_id,last_trade_id,symbol,price,quantity,trade_time_ms,is_buyer_maker,exchange_event_time_ms,local_received_at_ms";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DepthContextRowV1 {
+    pub schema_version: String,
+    pub observation_id: String,
+    pub symbol: String,
+    pub exchange_event_time_ms: i64,
+    pub transaction_time_ms: Option<i64>,
+    pub local_received_at_ms: i64,
+    pub first_update_id: u64,
+    pub final_update_id: u64,
+    pub previous_final_update_id: Option<u64>,
+    pub best_bid: f64,
+    pub best_ask: f64,
+    pub mid_price: f64,
+    pub spread_bps: f64,
+    pub bid_coverage_bps: f64,
+    pub ask_coverage_bps: f64,
+    pub sequence_continuous: bool,
+    pub config_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AggTradeEvidenceRowV1 {
+    pub schema_version: String,
+    pub aggregate_trade_id: Option<u64>,
+    pub first_trade_id: Option<u64>,
+    pub last_trade_id: Option<u64>,
+    pub symbol: String,
+    pub price: f64,
+    pub quantity: f64,
+    pub trade_time_ms: i64,
+    pub is_buyer_maker: bool,
+    pub exchange_event_time_ms: i64,
+    pub local_received_at_ms: i64,
+}
+
+pub fn append_depth_context_v1(path: &Path, rows: &[DepthContextRowV1]) -> anyhow::Result<()> {
+    let fields = rows
+        .iter()
+        .map(|row| {
+            vec![
+                row.schema_version.clone(),
+                row.observation_id.clone(),
+                row.symbol.clone(),
+                row.exchange_event_time_ms.to_string(),
+                optional(row.transaction_time_ms),
+                row.local_received_at_ms.to_string(),
+                row.first_update_id.to_string(),
+                row.final_update_id.to_string(),
+                optional(row.previous_final_update_id),
+                precise(row.best_bid),
+                precise(row.best_ask),
+                precise(row.mid_price),
+                precise(row.spread_bps),
+                precise(row.bid_coverage_bps),
+                precise(row.ask_coverage_bps),
+                row.sequence_continuous.to_string(),
+                row.config_hash.clone(),
+            ]
+        })
+        .collect::<Vec<_>>();
+    append_csv_rows(
+        path,
+        DEPTH_CONTEXT_HEADER,
+        &fields,
+        CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+    )
+}
+
+pub fn append_agg_trade_evidence_v1(
+    path: &Path,
+    rows: &[AggTradeEvidenceRowV1],
+) -> anyhow::Result<()> {
+    let fields = rows
+        .iter()
+        .map(|row| {
+            vec![
+                row.schema_version.clone(),
+                optional(row.aggregate_trade_id),
+                optional(row.first_trade_id),
+                optional(row.last_trade_id),
+                row.symbol.clone(),
+                precise(row.price),
+                precise(row.quantity),
+                row.trade_time_ms.to_string(),
+                row.is_buyer_maker.to_string(),
+                row.exchange_event_time_ms.to_string(),
+                row.local_received_at_ms.to_string(),
+            ]
+        })
+        .collect::<Vec<_>>();
+    append_csv_rows(
+        path,
+        AGG_TRADE_EVIDENCE_HEADER,
+        &fields,
+        CsvHeaderPolicy::RotateTimestampedLegacyExtensionOnMismatch,
+    )
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WallFactEnvelopeV1 {
+    pub schema_version: String,
+    pub observed_at_ms: i64,
+    pub symbol: String,
+    pub run_id: String,
+    pub config_hash: String,
+    pub payload_json: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WallFactPartitionManifestV1 {
+    pub schema_version: String,
+    pub stream_name: String,
+    pub record_schema_version: String,
+    pub symbol: String,
+    pub run_id: String,
+    pub config_hash: String,
+    pub hour_start_ms: i64,
+    pub hour_end_ms: i64,
+    pub row_count: u64,
+    pub first_observed_at_ms: i64,
+    pub last_observed_at_ms: i64,
+    pub uncompressed_sha256: String,
+    pub gzip_sha256: String,
+    pub relative_gzip_path: String,
+    pub relative_manifest_path: String,
+    pub created_at_ms: i64,
+}
+
+impl WallFactPartitionManifestV1 {
+    pub fn gzip_path(&self, root: &Path) -> PathBuf {
+        root.join(&self.relative_gzip_path)
+    }
+
+    pub fn manifest_path(&self, root: &Path) -> PathBuf {
+        root.join(&self.relative_manifest_path)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PersistenceWriteOutcomeV2 {
+    Written {
+        published: Option<WallFactPartitionManifestV1>,
+    },
+    PausedLowDisk {
+        available_bytes: u64,
+        minimum_bytes: u64,
+    },
+}
+
+#[derive(Debug)]
+struct ActivePartition {
+    hour_start_ms: i64,
+    staging_path: PathBuf,
+    rows: Vec<WallFactEnvelopeV1>,
+}
+
+struct TemporaryPublication {
+    gzip_path: PathBuf,
+    manifest_path: PathBuf,
+}
+
+impl Drop for TemporaryPublication {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.gzip_path);
+        let _ = fs::remove_file(&self.manifest_path);
+    }
+}
+
+#[derive(Debug)]
+pub struct ImmutableWallFactWriterV1 {
+    root: PathBuf,
+    stream_name: String,
+    record_schema_version: String,
+    symbol: String,
+    run_id: String,
+    config_hash: String,
+    minimum_free_bytes: u64,
+    active: Option<ActivePartition>,
+}
+
+impl ImmutableWallFactWriterV1 {
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(
+        root: impl AsRef<Path>,
+        stream_name: impl Into<String>,
+        record_schema_version: impl Into<String>,
+        symbol: impl Into<String>,
+        run_id: impl Into<String>,
+        config_hash: impl Into<String>,
+        minimum_free_disk_gib: u64,
+    ) -> anyhow::Result<Self> {
+        let writer = Self {
+            root: root.as_ref().to_path_buf(),
+            stream_name: stream_name.into(),
+            record_schema_version: record_schema_version.into(),
+            symbol: symbol.into(),
+            run_id: run_id.into(),
+            config_hash: config_hash.into(),
+            minimum_free_bytes: minimum_free_disk_gib.saturating_mul(GIB),
+            active: None,
+        };
+        ensure!(
+            !writer.stream_name.trim().is_empty(),
+            "wall fact stream name is empty"
+        );
+        ensure!(
+            !writer.record_schema_version.trim().is_empty(),
+            "wall fact schema is empty"
+        );
+        ensure!(
+            !writer.symbol.trim().is_empty(),
+            "wall fact symbol is empty"
+        );
+        ensure!(
+            !writer.run_id.trim().is_empty(),
+            "wall fact run_id is empty"
+        );
+        ensure!(
+            !writer.config_hash.trim().is_empty(),
+            "wall fact config_hash is empty"
+        );
+        ensure!(
+            writer.minimum_free_bytes > 0,
+            "wall fact disk floor is zero"
+        );
+        Ok(writer)
+    }
+
+    pub fn append_with_available_bytes(
+        &mut self,
+        row: WallFactEnvelopeV1,
+        available_bytes: u64,
+    ) -> anyhow::Result<PersistenceWriteOutcomeV2> {
+        if available_bytes < self.minimum_free_bytes {
+            return Ok(PersistenceWriteOutcomeV2::PausedLowDisk {
+                available_bytes,
+                minimum_bytes: self.minimum_free_bytes,
+            });
+        }
+        self.validate_row(&row)?;
+        let hour_start_ms = row.observed_at_ms.div_euclid(HOUR_MS) * HOUR_MS;
+        let published = if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.hour_start_ms != hour_start_ms)
+        {
+            ensure!(
+                self.active
+                    .as_ref()
+                    .is_none_or(|active| hour_start_ms > active.hour_start_ms),
+                "wall fact time moved backwards"
+            );
+            self.finalize_active()?
+        } else {
+            None
+        };
+        if self.active.is_none() {
+            self.active = Some(self.open_active(hour_start_ms)?);
+        }
+        let active = self.active.as_mut().expect("active wall partition");
+        if active.rows.iter().any(|existing| existing == &row) {
+            return Ok(PersistenceWriteOutcomeV2::Written { published });
+        }
+        ensure!(
+            active
+                .rows
+                .last()
+                .is_none_or(|last| row.observed_at_ms >= last.observed_at_ms),
+            "wall fact rows are not chronological"
+        );
+        let mut file = OpenOptions::new().append(true).open(&active.staging_path)?;
+        writeln!(file, "{}", encode_fact_row(&row))?;
+        file.flush()?;
+        file.sync_all()?;
+        active.rows.push(row);
+        Ok(PersistenceWriteOutcomeV2::Written { published })
+    }
+
+    pub fn append(&mut self, row: WallFactEnvelopeV1) -> anyhow::Result<PersistenceWriteOutcomeV2> {
+        let probe = self.root.parent().unwrap_or(&self.root);
+        let available_bytes = available_space_bytes(probe)?;
+        self.append_with_available_bytes(row, available_bytes)
+    }
+
+    fn validate_row(&self, row: &WallFactEnvelopeV1) -> anyhow::Result<()> {
+        ensure!(
+            row.schema_version == self.record_schema_version,
+            "wall fact schema mismatch"
+        );
+        ensure!(row.symbol == self.symbol, "wall fact symbol mismatch");
+        ensure!(row.run_id == self.run_id, "wall fact run_id mismatch");
+        ensure!(
+            row.config_hash == self.config_hash,
+            "wall fact config hash mismatch"
+        );
+        serde_json::from_str::<serde_json::Value>(&row.payload_json)
+            .context("wall fact payload_json is invalid")?;
+        Ok(())
+    }
+
+    fn open_active(&self, hour_start_ms: i64) -> anyhow::Result<ActivePartition> {
+        let staging_path = staging_path(self, hour_start_ms)?;
+        if let Some(parent) = staging_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let rows = if staging_path.exists() {
+            load_staging(&staging_path)?
+        } else {
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&staging_path)?;
+            writeln!(file, "{WALL_FACT_HEADER}")?;
+            file.flush()?;
+            file.sync_all()?;
+            Vec::new()
+        };
+        for row in &rows {
+            self.validate_row(row)?;
+            ensure!(
+                row.observed_at_ms.div_euclid(HOUR_MS) * HOUR_MS == hour_start_ms,
+                "wall staging row is outside its hour"
+            );
+        }
+        Ok(ActivePartition {
+            hour_start_ms,
+            staging_path,
+            rows,
+        })
+    }
+
+    fn finalize_active(&mut self) -> anyhow::Result<Option<WallFactPartitionManifestV1>> {
+        let Some(active) = self.active.take() else {
+            return Ok(None);
+        };
+        if active.rows.is_empty() {
+            return Ok(None);
+        }
+        let csv_bytes = fs::read(&active.staging_path)?;
+        let (gzip_path, manifest_path) = final_paths(self, active.hour_start_ms)?;
+        let parent = gzip_path.parent().context("wall partition has no parent")?;
+        fs::create_dir_all(parent)?;
+        let nonce = Utc::now().timestamp_nanos_opt().unwrap_or_default();
+        let gzip_temp = parent.join(format!(".wall-{nonce}.csv.gz.tmp"));
+        let manifest_temp = parent.join(format!(".wall-{nonce}.manifest.tmp"));
+        let temporary = TemporaryPublication {
+            gzip_path: gzip_temp.clone(),
+            manifest_path: manifest_temp.clone(),
+        };
+        let gzip_file = File::create(&gzip_temp)?;
+        let mut encoder = GzEncoder::new(gzip_file, Compression::fast());
+        encoder.write_all(&csv_bytes)?;
+        let gzip_file = encoder.finish()?;
+        gzip_file.sync_all()?;
+        let gzip_bytes = fs::read(&gzip_temp)?;
+        let relative_gzip_path = relative_to(&self.root, &gzip_path)?;
+        let relative_manifest_path = relative_to(&self.root, &manifest_path)?;
+        let manifest = WallFactPartitionManifestV1 {
+            schema_version: "wall_fact_partition_manifest.v1".into(),
+            stream_name: self.stream_name.clone(),
+            record_schema_version: self.record_schema_version.clone(),
+            symbol: self.symbol.clone(),
+            run_id: self.run_id.clone(),
+            config_hash: self.config_hash.clone(),
+            hour_start_ms: active.hour_start_ms,
+            hour_end_ms: active.hour_start_ms + HOUR_MS,
+            row_count: active.rows.len() as u64,
+            first_observed_at_ms: active.rows.first().expect("rows").observed_at_ms,
+            last_observed_at_ms: active.rows.last().expect("rows").observed_at_ms,
+            uncompressed_sha256: sha256(&csv_bytes),
+            gzip_sha256: sha256(&gzip_bytes),
+            relative_gzip_path,
+            relative_manifest_path,
+            created_at_ms: Utc::now().timestamp_millis(),
+        };
+        fs::write(&manifest_temp, serde_json::to_vec_pretty(&manifest)?)?;
+        File::open(&manifest_temp)?.sync_all()?;
+
+        match (gzip_path.exists(), manifest_path.exists()) {
+            (false, false) => {
+                fs::rename(&gzip_temp, &gzip_path)?;
+                fs::rename(&manifest_temp, &manifest_path)?;
+            }
+            (true, false) => {
+                ensure!(
+                    sha256(&fs::read(&gzip_path)?) == manifest.gzip_sha256,
+                    "existing immutable wall gzip conflicts with recovered staging"
+                );
+                fs::rename(&manifest_temp, &manifest_path)?;
+            }
+            (true, true) => {
+                let (existing, _) = load_and_verify_wall_partition(&gzip_path, &manifest_path)?;
+                ensure!(
+                    existing.stream_name == manifest.stream_name
+                        && existing.record_schema_version == manifest.record_schema_version
+                        && existing.symbol == manifest.symbol
+                        && existing.run_id == manifest.run_id
+                        && existing.config_hash == manifest.config_hash
+                        && existing.hour_start_ms == manifest.hour_start_ms
+                        && existing.row_count == manifest.row_count
+                        && existing.uncompressed_sha256 == manifest.uncompressed_sha256,
+                    "existing immutable wall partition conflicts with recovered staging"
+                );
+            }
+            (false, true) => {
+                anyhow::bail!(
+                    "wall manifest exists without its immutable gzip partition: {}",
+                    manifest_path.display()
+                );
+            }
+        }
+        let (published, _) = load_and_verify_wall_partition(&gzip_path, &manifest_path)?;
+        fs::remove_file(&active.staging_path)?;
+        drop(temporary);
+        Ok(Some(published))
+    }
+}
+
+pub fn available_space_bytes(path: &Path) -> anyhow::Result<u64> {
+    let existing = path
+        .ancestors()
+        .find(|candidate| candidate.exists())
+        .unwrap_or(Path::new("/"));
+    let encoded = CString::new(existing.as_os_str().as_bytes())?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `encoded` is a live NUL-terminated path and `stats` points to valid writable memory.
+    let status = unsafe { libc::statvfs(encoded.as_ptr(), stats.as_mut_ptr()) };
+    ensure!(
+        status == 0,
+        "failed to inspect free space for {}",
+        existing.display()
+    );
+    // SAFETY: a zero return from statvfs initializes the complete output structure.
+    let stats = unsafe { stats.assume_init() };
+    Ok((stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64))
+}
+
+pub fn load_and_verify_wall_partition(
+    gzip_path: &Path,
+    manifest_path: &Path,
+) -> anyhow::Result<(WallFactPartitionManifestV1, Vec<WallFactEnvelopeV1>)> {
+    let manifest: WallFactPartitionManifestV1 = serde_json::from_slice(&fs::read(manifest_path)?)?;
+    ensure!(
+        manifest.schema_version == "wall_fact_partition_manifest.v1",
+        "unsupported wall manifest"
+    );
+    let gzip_bytes = fs::read(gzip_path)?;
+    ensure!(
+        sha256(&gzip_bytes) == manifest.gzip_sha256,
+        "wall gzip hash mismatch"
+    );
+    let mut decoder = GzDecoder::new(gzip_bytes.as_slice());
+    let mut csv_bytes = Vec::new();
+    decoder.read_to_end(&mut csv_bytes)?;
+    ensure!(
+        sha256(&csv_bytes) == manifest.uncompressed_sha256,
+        "wall CSV hash mismatch"
+    );
+    let text = String::from_utf8(csv_bytes)?;
+    let mut lines = text.lines();
+    ensure!(
+        lines.next() == Some(WALL_FACT_HEADER),
+        "wall CSV header mismatch"
+    );
+    let rows = lines
+        .map(parse_fact_row)
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    ensure!(
+        rows.len() as u64 == manifest.row_count,
+        "wall manifest row count mismatch"
+    );
+    ensure!(
+        rows.first()
+            .is_some_and(|row| row.observed_at_ms == manifest.first_observed_at_ms),
+        "wall manifest first timestamp mismatch"
+    );
+    ensure!(
+        rows.last()
+            .is_some_and(|row| row.observed_at_ms == manifest.last_observed_at_ms),
+        "wall manifest last timestamp mismatch"
+    );
+    Ok((manifest, rows))
+}
+
+fn encode_fact_row(row: &WallFactEnvelopeV1) -> String {
+    [
+        row.schema_version.clone(),
+        row.observed_at_ms.to_string(),
+        row.symbol.clone(),
+        row.run_id.clone(),
+        row.config_hash.clone(),
+        row.payload_json.clone(),
+    ]
+    .iter()
+    .map(|field| escape_field(field))
+    .collect::<Vec<_>>()
+    .join(",")
+}
+
+fn parse_fact_row(line: &str) -> anyhow::Result<WallFactEnvelopeV1> {
+    let fields = parse_line(line);
+    ensure!(fields.len() == 6, "wall fact CSV row width mismatch");
+    Ok(WallFactEnvelopeV1 {
+        schema_version: fields[0].clone(),
+        observed_at_ms: fields[1].parse()?,
+        symbol: fields[2].clone(),
+        run_id: fields[3].clone(),
+        config_hash: fields[4].clone(),
+        payload_json: fields[5].clone(),
+    })
+}
+
+fn load_staging(path: &Path) -> anyhow::Result<Vec<WallFactEnvelopeV1>> {
+    let text = fs::read_to_string(path)?;
+    let mut lines = text.lines();
+    ensure!(
+        lines.next() == Some(WALL_FACT_HEADER),
+        "wall staging header mismatch"
+    );
+    lines.map(parse_fact_row).collect()
+}
+
+fn staging_path(writer: &ImmutableWallFactWriterV1, hour_start_ms: i64) -> anyhow::Result<PathBuf> {
+    let directory = hour_directory(writer, hour_start_ms)?;
+    let hour = Utc
+        .timestamp_millis_opt(hour_start_ms)
+        .single()
+        .context("invalid wall hour")?
+        .hour();
+    Ok(directory.join(format!(".{hour:02}.csv.staging")))
+}
+
+fn final_paths(
+    writer: &ImmutableWallFactWriterV1,
+    hour_start_ms: i64,
+) -> anyhow::Result<(PathBuf, PathBuf)> {
+    let directory = hour_directory(writer, hour_start_ms)?;
+    let hour = Utc
+        .timestamp_millis_opt(hour_start_ms)
+        .single()
+        .context("invalid wall hour")?
+        .hour();
+    Ok((
+        directory.join(format!("{hour:02}.csv.gz")),
+        directory.join(format!("{hour:02}.manifest.json")),
+    ))
+}
+
+fn hour_directory(
+    writer: &ImmutableWallFactWriterV1,
+    hour_start_ms: i64,
+) -> anyhow::Result<PathBuf> {
+    let time = Utc
+        .timestamp_millis_opt(hour_start_ms)
+        .single()
+        .context("invalid wall hour")?;
+    Ok(writer
+        .root
+        .join(safe_component(&writer.stream_name))
+        .join(safe_component(&writer.symbol))
+        .join(safe_component(&writer.run_id))
+        .join(format!("{:04}", time.year()))
+        .join(format!("{:02}", time.month()))
+        .join(format!("{:02}", time.day())))
+}
+
+fn relative_to(root: &Path, path: &Path) -> anyhow::Result<String> {
+    Ok(path.strip_prefix(root)?.to_string_lossy().into_owned())
+}
+
+fn safe_component(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn precise(value: f64) -> String {
+    format!("{value:.12}")
+}
+fn optional<T: ToString>(value: Option<T>) -> String {
+    value.map(|value| value.to_string()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs::{self, File},
+        io::Write,
+        path::PathBuf,
+    };
+
+    use chrono::Utc;
+    use flate2::{Compression, write::GzEncoder};
+
+    use super::{
+        AggTradeEvidenceRowV1, DepthContextRowV1, ImmutableWallFactWriterV1,
+        PersistenceWriteOutcomeV2, WallFactEnvelopeV1, append_agg_trade_evidence_v1,
+        append_depth_context_v1, final_paths, load_and_verify_wall_partition,
+    };
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+    const HOUR_MS: i64 = 3_600_000;
+
+    fn root(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "trading-system-wall-v2-{}-{}-{name}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ))
+    }
+
+    fn fact(schema: &str, observed_at_ms: i64, payload: &str) -> WallFactEnvelopeV1 {
+        WallFactEnvelopeV1 {
+            schema_version: schema.into(),
+            observed_at_ms,
+            symbol: "BTCUSDT".into(),
+            run_id: "run-1".into(),
+            config_hash: "sha256:test".into(),
+            payload_json: payload.into(),
+        }
+    }
+
+    #[test]
+    fn raw_depth_context_and_agg_trade_evidence_have_stable_complete_headers() {
+        let root = root("raw");
+        let depth_path = root.join("depth_context_v1.csv");
+        let trade_path = root.join("agg_trade_evidence_v1.csv");
+        append_depth_context_v1(
+            &depth_path,
+            &[DepthContextRowV1 {
+                schema_version: "depth_context.v1".into(),
+                observation_id: "obs-1".into(),
+                symbol: "BTCUSDT".into(),
+                exchange_event_time_ms: 1,
+                transaction_time_ms: Some(2),
+                local_received_at_ms: 3,
+                first_update_id: 10,
+                final_update_id: 11,
+                previous_final_update_id: Some(9),
+                best_bid: 99.9,
+                best_ask: 100.1,
+                mid_price: 100.0,
+                spread_bps: 20.0,
+                bid_coverage_bps: 40.0,
+                ask_coverage_bps: 41.0,
+                sequence_continuous: true,
+                config_hash: "sha256:test".into(),
+            }],
+        )
+        .unwrap();
+        append_agg_trade_evidence_v1(
+            &trade_path,
+            &[AggTradeEvidenceRowV1 {
+                schema_version: "agg_trade_evidence.v1".into(),
+                aggregate_trade_id: Some(42),
+                first_trade_id: Some(1001),
+                last_trade_id: Some(1004),
+                symbol: "BTCUSDT".into(),
+                price: 100.0,
+                quantity: 2.5,
+                trade_time_ms: 2,
+                is_buyer_maker: false,
+                exchange_event_time_ms: 1,
+                local_received_at_ms: 3,
+            }],
+        )
+        .unwrap();
+
+        let depth = fs::read_to_string(depth_path).unwrap();
+        let trade = fs::read_to_string(trade_path).unwrap();
+        assert!(depth.lines().next().unwrap().contains("observation_id"));
+        assert!(depth.lines().next().unwrap().contains("bid_coverage_bps"));
+        assert_eq!(
+            trade.lines().next().unwrap(),
+            "schema_version,aggregate_trade_id,first_trade_id,last_trade_id,symbol,price,quantity,trade_time_ms,is_buyer_maker,exchange_event_time_ms,local_received_at_ms"
+        );
+    }
+
+    #[test]
+    fn completed_hour_is_published_as_verified_immutable_gzip_and_manifest() {
+        let root = root("publish");
+        let mut writer = ImmutableWallFactWriterV1::open(
+            &root,
+            "wall_topology",
+            "wall_topology.v1",
+            "BTCUSDT",
+            "run-1",
+            "sha256:test",
+            15,
+        )
+        .unwrap();
+        writer
+            .append_with_available_bytes(fact("wall_topology.v1", 1_000, "{\"a\":1}"), 20 * GIB)
+            .unwrap();
+        let published = writer
+            .append_with_available_bytes(
+                fact("wall_topology.v1", HOUR_MS + 1_000, "{\"a\":2}"),
+                20 * GIB,
+            )
+            .unwrap();
+        let PersistenceWriteOutcomeV2::Written {
+            published: Some(manifest),
+        } = published
+        else {
+            panic!("previous hour should publish");
+        };
+        assert_eq!(manifest.row_count, 1);
+        assert_eq!(manifest.first_observed_at_ms, 1_000);
+        assert_eq!(manifest.last_observed_at_ms, 1_000);
+        let (loaded, rows) = load_and_verify_wall_partition(
+            &manifest.gzip_path(&root),
+            &manifest.manifest_path(&root),
+        )
+        .unwrap();
+        assert_eq!(loaded, manifest);
+        assert_eq!(rows, vec![fact("wall_topology.v1", 1_000, "{\"a\":1}")]);
+    }
+
+    #[test]
+    fn restart_recovers_current_hour_staging_without_duplicate_rows() {
+        let root = root("recover");
+        let mut first = ImmutableWallFactWriterV1::open(
+            &root,
+            "wall_lifecycle",
+            "wall_lifecycle.v2",
+            "BTCUSDT",
+            "run-1",
+            "sha256:test",
+            15,
+        )
+        .unwrap();
+        let row = fact("wall_lifecycle.v2", 1_000, "{\"event\":1}");
+        first
+            .append_with_available_bytes(row.clone(), 20 * GIB)
+            .unwrap();
+        drop(first);
+
+        let mut recovered = ImmutableWallFactWriterV1::open(
+            &root,
+            "wall_lifecycle",
+            "wall_lifecycle.v2",
+            "BTCUSDT",
+            "run-1",
+            "sha256:test",
+            15,
+        )
+        .unwrap();
+        recovered
+            .append_with_available_bytes(row, 20 * GIB)
+            .unwrap();
+        let outcome = recovered
+            .append_with_available_bytes(
+                fact("wall_lifecycle.v2", HOUR_MS + 1, "{\"event\":2}"),
+                20 * GIB,
+            )
+            .unwrap();
+        let PersistenceWriteOutcomeV2::Written {
+            published: Some(manifest),
+        } = outcome
+        else {
+            panic!("recovered hour should publish");
+        };
+        assert_eq!(manifest.row_count, 1);
+    }
+
+    #[test]
+    fn restart_completes_publication_when_gzip_exists_without_manifest() {
+        let root = root("partial-publication");
+        let mut writer = ImmutableWallFactWriterV1::open(
+            &root,
+            "wall_lifecycle",
+            "wall_lifecycle.v2",
+            "BTCUSDT",
+            "run-1",
+            "sha256:test",
+            15,
+        )
+        .unwrap();
+        writer
+            .append_with_available_bytes(
+                fact("wall_lifecycle.v2", 1_000, "{\"event\":1}"),
+                20 * GIB,
+            )
+            .unwrap();
+
+        let active = writer.active.as_ref().unwrap();
+        let csv = fs::read(&active.staging_path).unwrap();
+        let (gzip_path, manifest_path) = final_paths(&writer, 0).unwrap();
+        fs::create_dir_all(gzip_path.parent().unwrap()).unwrap();
+        let file = File::create(&gzip_path).unwrap();
+        let mut encoder = GzEncoder::new(file, Compression::fast());
+        encoder.write_all(&csv).unwrap();
+        encoder.finish().unwrap().sync_all().unwrap();
+        assert!(!manifest_path.exists());
+
+        let outcome = writer
+            .append_with_available_bytes(
+                fact("wall_lifecycle.v2", HOUR_MS + 1, "{\"event\":2}"),
+                20 * GIB,
+            )
+            .unwrap();
+        let PersistenceWriteOutcomeV2::Written {
+            published: Some(manifest),
+        } = outcome
+        else {
+            panic!("partial publication should be completed");
+        };
+        assert_eq!(manifest.row_count, 1);
+        assert!(manifest_path.exists());
+        load_and_verify_wall_partition(&gzip_path, &manifest_path).unwrap();
+    }
+
+    #[test]
+    fn low_disk_pauses_only_v2_write_and_creates_no_partition() {
+        let root = root("low-disk");
+        let mut writer = ImmutableWallFactWriterV1::open(
+            &root,
+            "wall_topology",
+            "wall_topology.v1",
+            "BTCUSDT",
+            "run-1",
+            "sha256:test",
+            15,
+        )
+        .unwrap();
+        let outcome = writer
+            .append_with_available_bytes(fact("wall_topology.v1", 1_000, "{}"), 14 * GIB)
+            .unwrap();
+        assert_eq!(
+            outcome,
+            PersistenceWriteOutcomeV2::PausedLowDisk {
+                available_bytes: 14 * GIB,
+                minimum_bytes: 15 * GIB,
+            }
+        );
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn checksum_verification_rejects_tampered_gzip() {
+        let root = root("tamper");
+        let mut writer = ImmutableWallFactWriterV1::open(
+            &root,
+            "wall_topology",
+            "wall_topology.v1",
+            "BTCUSDT",
+            "run-1",
+            "sha256:test",
+            15,
+        )
+        .unwrap();
+        writer
+            .append_with_available_bytes(fact("wall_topology.v1", 1_000, "{}"), 20 * GIB)
+            .unwrap();
+        let outcome = writer
+            .append_with_available_bytes(fact("wall_topology.v1", HOUR_MS + 1, "{}"), 20 * GIB)
+            .unwrap();
+        let PersistenceWriteOutcomeV2::Written {
+            published: Some(manifest),
+        } = outcome
+        else {
+            panic!("partition should publish");
+        };
+        let gzip = manifest.gzip_path(&root);
+        let mut bytes = fs::read(&gzip).unwrap();
+        bytes[0] ^= 0xff;
+        fs::write(&gzip, bytes).unwrap();
+        assert!(load_and_verify_wall_partition(&gzip, &manifest.manifest_path(&root)).is_err());
+    }
+}
