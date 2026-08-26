@@ -46,6 +46,15 @@ const REST_FALLBACK_MIN_INTERVAL: Duration = Duration::from_secs(1);
 type AggTradeRestFallbackResult = Result<AggTradeEvent, String>;
 type BookTickerRestFallbackResult = Result<BookTickerEvent, String>;
 
+enum FuturesSeedEvent {
+    Started,
+    Succeeded {
+        seed: Vec<trading_core::market_data::Candle>,
+        completed_at: chrono::DateTime<Utc>,
+    },
+    Failed(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct LiquidityWatchPolicy {
     pub driver: LiquidityDriverPolicy,
@@ -89,7 +98,7 @@ pub async fn watch(
     let urls = build_liquidity_stream_urls(&policy.driver);
     let binance_proxy_url = policy.binance_proxy_url.clone();
 
-    let (futures_seed_tx, mut futures_seed_rx) = mpsc::channel(1);
+    let (futures_seed_tx, mut futures_seed_rx) = mpsc::channel(4);
     let seed_rest = rest.clone();
     let seed_pair = policy.driver.futures_pair.clone();
     let seed_contract_type = policy.driver.futures_contract_type.clone();
@@ -97,24 +106,46 @@ pub async fn watch(
     let bootstrap_task = tokio::spawn(async move {
         let mut attempt = 0u32;
         loop {
+            if futures_seed_tx
+                .send(FuturesSeedEvent::Started)
+                .await
+                .is_err()
+            {
+                break;
+            }
             match seed_rest
                 .fetch_continuous_klines(&seed_pair, &seed_contract_type, "1m", seed_limit)
                 .await
             {
                 Ok(seed) if !seed.is_empty() => {
-                    if futures_seed_tx.send(seed).await.is_err() {
+                    if futures_seed_tx
+                        .send(FuturesSeedEvent::Succeeded {
+                            seed,
+                            completed_at: Utc::now(),
+                        })
+                        .await
+                        .is_err()
+                    {
                         break;
                     }
-                    break;
+                    attempt = 0;
+                    time::sleep(futures_seed_refresh_interval()).await;
+                    continue;
                 }
-                Ok(_) => warn!(
-                    "deferred futures 1m seed returned no candles; retrying in {}s",
-                    futures_seed_retry_delay(attempt).as_secs()
-                ),
-                Err(err) => warn!(
-                    "deferred futures 1m seed unavailable; retrying in {}s: {err:#}",
-                    futures_seed_retry_delay(attempt).as_secs()
-                ),
+                Ok(_) => {
+                    let _ = futures_seed_tx
+                        .send(FuturesSeedEvent::Failed(
+                            "deferred futures 1m seed returned no candles".to_string(),
+                        ))
+                        .await;
+                }
+                Err(err) => {
+                    let _ = futures_seed_tx
+                        .send(FuturesSeedEvent::Failed(format!(
+                            "deferred futures 1m seed unavailable: {err:#}"
+                        )))
+                        .await;
+                }
             }
             time::sleep(futures_seed_retry_delay(attempt)).await;
             attempt = attempt.saturating_add(1);
@@ -245,8 +276,21 @@ pub async fn watch(
                         next_snapshot,
                     );
                 }
-                Some(seed) = futures_seed_rx.recv() => {
-                    merge_closed_candle_seed(&mut state.futures_1m, seed);
+                Some(seed_event) = futures_seed_rx.recv() => {
+                    match seed_event {
+                        FuturesSeedEvent::Started => state.kline_seed_in_flight = true,
+                        FuturesSeedEvent::Succeeded { seed, completed_at } => {
+                            merge_closed_candle_seed(&mut state.futures_1m, seed);
+                            state.kline_seed_in_flight = false;
+                            state.kline_seed_last_success_at = Some(completed_at);
+                            state.kline_seed_last_error = None;
+                        }
+                        FuturesSeedEvent::Failed(error) => {
+                            state.kline_seed_in_flight = false;
+                            state.kline_seed_last_error = Some(error.clone());
+                            warn!("{error}; retrying futures 1m seed");
+                        }
+                    }
                     let next_snapshot = build_engine_snapshot_with_policy(
                         &policy.snapshot,
                         refresh_ms,

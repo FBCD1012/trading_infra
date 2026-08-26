@@ -201,8 +201,19 @@ pub fn push_closed_candle(buffer: &mut RollingBuffer<Candle>, candle: Candle) {
 }
 
 pub fn merge_closed_candle_seed(buffer: &mut RollingBuffer<Candle>, seed: Vec<Candle>) {
+    merge_closed_candle_seed_at(buffer, seed, Utc::now().timestamp_millis());
+}
+
+pub fn merge_closed_candle_seed_at(
+    buffer: &mut RollingBuffer<Candle>,
+    seed: Vec<Candle>,
+    now_ms: i64,
+) {
     let mut candles = buffer.values();
-    candles.extend(seed.into_iter().filter(|candle| candle.is_closed));
+    candles.extend(
+        seed.into_iter()
+            .filter(|candle| candle.is_closed && candle.close_time <= now_ms),
+    );
     candles.sort_by_key(|candle| candle.close_time);
     candles.dedup_by_key(|candle| candle.close_time);
 
@@ -212,6 +223,50 @@ pub fn merge_closed_candle_seed(buffer: &mut RollingBuffer<Candle>, seed: Vec<Ca
         merged.push(candle);
     }
     *buffer = merged;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClosedCandleHistoryQuality {
+    pub last_closed_age_ms: Option<i64>,
+    pub gap_count_10m: usize,
+    pub needs_refresh: bool,
+}
+
+pub fn closed_candle_history_quality(
+    buffer: &RollingBuffer<Candle>,
+    now_ms: i64,
+) -> ClosedCandleHistoryQuality {
+    let cutoff_ms = now_ms.saturating_sub(600_000);
+    let mut close_times = buffer
+        .iter()
+        .filter(|candle| {
+            candle.is_closed && candle.close_time <= now_ms && candle.close_time >= cutoff_ms
+        })
+        .map(|candle| candle.close_time)
+        .collect::<Vec<_>>();
+    close_times.sort_unstable();
+    close_times.dedup();
+    let gap_count_10m = close_times
+        .windows(2)
+        .map(|pair| {
+            pair[1]
+                .saturating_sub(pair[0])
+                .div_euclid(60_000)
+                .saturating_sub(1)
+        })
+        .sum::<i64>()
+        .max(0) as usize;
+    let last_closed_age_ms = close_times
+        .last()
+        .map(|close_time| now_ms.saturating_sub(*close_time).max(0));
+    let needs_refresh = gap_count_10m > 0
+        || last_closed_age_ms.is_none_or(|age_ms| age_ms > 90_000)
+        || close_times.len() < 9;
+    ClosedCandleHistoryQuality {
+        last_closed_age_ms,
+        gap_count_10m,
+        needs_refresh,
+    }
 }
 
 pub fn apply_futures_message(
@@ -263,8 +318,8 @@ pub fn liquidation_sample_from_event(event: &LiquidationOrderEvent) -> Option<Li
 #[cfg(test)]
 mod tests {
     use super::{
-        ReconnectBackoff, liquidation_sample_from_event, merge_closed_candle_seed,
-        reconnect_delay_for_attempt,
+        ReconnectBackoff, closed_candle_history_quality, liquidation_sample_from_event,
+        merge_closed_candle_seed, merge_closed_candle_seed_at, reconnect_delay_for_attempt,
     };
     use chrono::Utc;
     use std::time::Duration;
@@ -318,6 +373,76 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![1, 2, 3]
         );
+    }
+
+    #[test]
+    fn closed_candle_quality_detects_internal_gap_and_stale_tail() {
+        let now_ms = 1_700_000_660_000_i64;
+        let mut buffer = RollingBuffer::new(16);
+        for minute in [0_i64, 1, 2, 4, 5, 6, 7, 8, 9] {
+            let close_time = 1_700_000_000_000 + minute * 60_000;
+            buffer.push(Candle {
+                open_time: close_time - 59_999,
+                close_time,
+                open: 100.0,
+                high: 100.0,
+                low: 100.0,
+                close: 100.0,
+                volume: 1.0,
+                is_closed: true,
+            });
+        }
+
+        let quality = closed_candle_history_quality(&buffer, now_ms);
+
+        assert_eq!(quality.gap_count_10m, 1);
+        assert_eq!(quality.last_closed_age_ms, Some(120_000));
+        assert!(quality.needs_refresh);
+    }
+
+    #[test]
+    fn causal_seed_merge_ignores_unclosed_and_future_candles() {
+        let now_ms = 1_700_000_120_000_i64;
+        let mut buffer = RollingBuffer::new(8);
+        merge_closed_candle_seed_at(
+            &mut buffer,
+            vec![
+                Candle {
+                    open_time: now_ms - 120_000,
+                    close_time: now_ms - 60_001,
+                    open: 100.0,
+                    high: 101.0,
+                    low: 99.0,
+                    close: 100.5,
+                    volume: 1.0,
+                    is_closed: true,
+                },
+                Candle {
+                    open_time: now_ms - 60_000,
+                    close_time: now_ms - 1,
+                    open: 100.5,
+                    high: 101.0,
+                    low: 100.0,
+                    close: 100.8,
+                    volume: 1.0,
+                    is_closed: false,
+                },
+                Candle {
+                    open_time: now_ms,
+                    close_time: now_ms + 59_999,
+                    open: 100.8,
+                    high: 101.0,
+                    low: 100.0,
+                    close: 100.9,
+                    volume: 1.0,
+                    is_closed: true,
+                },
+            ],
+            now_ms,
+        );
+
+        assert_eq!(buffer.len(), 1);
+        assert_eq!(buffer.last().unwrap().close_time, now_ms - 60_001);
     }
 
     #[test]

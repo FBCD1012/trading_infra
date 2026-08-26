@@ -7,11 +7,11 @@ use crate::{
     },
     liquidity_microstructure::DepthBehaviorSnapshotV1,
     liquidity_service::{
-        AggTradeSnapshot, BookTickerSnapshot, HighSignalDisplayMode, HighSignalSnapshot,
-        LiquidityApiEventPayloadV1, LiquidityApiEventV1, LiquidityApiSnapshotV1,
-        LiquidityEventKind, LiquidityLatencySnapshot, LiquiditySnapshotPayloadV1,
-        MarketClockSnapshot, OrderBookStatusChangeEvent, PinnedHighSignalSnapshot,
-        WallQualityChangeEvent,
+        AggTradeSnapshot, BookTickerSnapshot, ClosedKlineHealthV1, HighSignalDisplayMode,
+        HighSignalSnapshot, LiquidityApiEventPayloadV1, LiquidityApiEventV1,
+        LiquidityApiSnapshotV1, LiquidityEventKind, LiquidityLatencySnapshot,
+        LiquiditySnapshotPayloadV1, MarketClockSnapshot, OrderBookStatusChangeEvent,
+        PinnedHighSignalSnapshot, WallQualityChangeEvent,
     },
     open_interest::{OpenInterestAvailabilityV1, OpenInterestErrorKindV1, OpenInterestSnapshotV1},
     realized_volatility::RealizedVolatilitySnapshot,
@@ -31,6 +31,7 @@ pub struct LiquidityEngineSnapshot {
     pub pinned_high_signal: Option<PinnedHighSignal>,
     pub latency: LiquidityLatencySnapshot,
     pub market_clock: MarketClockSnapshot,
+    pub closed_kline_health: ClosedKlineHealthV1,
     pub signal_age_ms: Option<i64>,
     pub is_execution_grade: bool,
     pub book_ticker: Option<BookTickerSnapshot>,
@@ -70,6 +71,7 @@ impl LiquidityEngineSnapshot {
                     .unwrap_or(DataConfidence::Low),
                 latency: self.latency.clone(),
                 market_clock: self.market_clock.clone(),
+                closed_kline_health: self.closed_kline_health.clone(),
                 recent_agg_trades: self.recent_agg_trades.clone(),
                 depth_behavior: self.depth_behavior.clone(),
                 open_interest: self.open_interest.clone(),
@@ -96,6 +98,16 @@ pub struct LiquidityServiceHealthV1 {
     pub last_depth_age_ms: Option<i64>,
     pub last_agg_trade_age_ms: Option<i64>,
     pub last_book_ticker_age_ms: Option<i64>,
+    #[serde(default)]
+    pub last_closed_kline_age_ms: Option<i64>,
+    #[serde(default)]
+    pub closed_kline_gap_count_10m: usize,
+    #[serde(default)]
+    pub kline_seed_in_flight: bool,
+    #[serde(default)]
+    pub kline_seed_last_success_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub kline_seed_last_error: Option<String>,
     pub liquidation_feed_observed: bool,
     pub liquidation_feed_fresh: bool,
     pub last_liquidation_age_ms: Option<i64>,
@@ -227,6 +239,15 @@ pub fn build_liquidity_service_health(
         last_depth_age_ms: feed_age_ms(latency.depth.as_ref(), now),
         last_agg_trade_age_ms: feed_age_ms(latency.agg_trade.as_ref(), now),
         last_book_ticker_age_ms: feed_age_ms(latency.book_ticker.as_ref(), now),
+        last_closed_kline_age_ms: snapshot.snapshot.closed_kline_health.last_closed_age_ms,
+        closed_kline_gap_count_10m: snapshot.snapshot.closed_kline_health.gap_count_10m,
+        kline_seed_in_flight: snapshot.snapshot.closed_kline_health.seed_in_flight,
+        kline_seed_last_success_at: snapshot.snapshot.closed_kline_health.seed_last_success_at,
+        kline_seed_last_error: snapshot
+            .snapshot
+            .closed_kline_health
+            .seed_last_error
+            .clone(),
         liquidation_feed_observed: last_liquidation_age_ms.is_some(),
         liquidation_feed_fresh,
         last_liquidation_age_ms,

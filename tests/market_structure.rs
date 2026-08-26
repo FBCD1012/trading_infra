@@ -82,6 +82,7 @@ fn liquidity_snapshot(map: LiquidityMap, is_execution_grade: bool) -> LiquidityA
                 engine_processed_at: now,
                 emitted_at: now,
             },
+            closed_kline_health: Default::default(),
             recent_agg_trades: Vec::new(),
             depth_behavior: None,
             open_interest: trading_system::open_interest::OpenInterestSnapshotV1::default(),

@@ -25,6 +25,7 @@ const ORDERBOOK_RESYNC_FIRST_BACKOFF: Duration = Duration::from_secs(1);
 const ORDERBOOK_RESYNC_SECOND_BACKOFF: Duration = Duration::from_secs(2);
 const ORDERBOOK_RESYNC_MAX_BACKOFF: Duration = Duration::from_secs(5);
 const FUTURES_SEED_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
+const FUTURES_SEED_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiquidityDriverPolicy {
@@ -156,6 +157,10 @@ pub fn futures_seed_retry_delay(attempt: u32) -> Duration {
         _ => FUTURES_SEED_RETRY_MAX_DELAY.as_secs(),
     };
     Duration::from_secs(delay_secs).min(FUTURES_SEED_RETRY_MAX_DELAY)
+}
+
+pub fn futures_seed_refresh_interval() -> Duration {
+    FUTURES_SEED_REFRESH_INTERVAL
 }
 
 pub fn depth_resync_delay_for_failure(failures: u32) -> Duration {

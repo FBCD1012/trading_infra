@@ -1,9 +1,9 @@
 use chrono::Utc;
 
 use trading_core::{
-    liquidity_engine::LiquidityEngineSnapshot, market_data::Candle,
-    open_interest::OpenInterestSnapshotV1, realized_volatility::RealizedVolatilityTracker,
-    rolling_buffer::RollingBuffer,
+    liquidity_engine::LiquidityEngineSnapshot, liquidity_service::ClosedKlineHealthV1,
+    market_data::Candle, open_interest::OpenInterestSnapshotV1,
+    realized_volatility::RealizedVolatilityTracker, rolling_buffer::RollingBuffer,
 };
 use trading_infra::orderbook::OrderBook;
 
@@ -88,6 +88,7 @@ pub fn build_single_snapshot_from_seed(
         is_execution_grade: latency.is_execution_grade,
         latency,
         market_clock,
+        closed_kline_health: ClosedKlineHealthV1::default(),
         book_ticker: None,
         recent_agg_trades: recent_agg_trade_snapshots(&trade_buffer, now),
         depth_behavior: None,
@@ -155,6 +156,7 @@ pub fn build_initial_snapshot_with_policy(
         pinned_high_signal: state.pinned_signal.clone(),
         latency: latency.clone(),
         market_clock: build_market_clock(&latency, now, now),
+        closed_kline_health: ClosedKlineHealthV1::default(),
         signal_age_ms: state
             .pinned_signal
             .as_ref()

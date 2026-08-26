@@ -74,6 +74,15 @@ pub struct MarketClockSnapshot {
     pub emitted_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClosedKlineHealthV1 {
+    pub last_closed_age_ms: Option<i64>,
+    pub gap_count_10m: usize,
+    pub seed_in_flight: bool,
+    pub seed_last_success_at: Option<DateTime<Utc>>,
+    pub seed_last_error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AggTradeSnapshot {
     pub aggregate_trade_id: Option<u64>,
@@ -139,6 +148,8 @@ pub struct LiquiditySnapshotPayloadV1 {
     pub data_confidence: DataConfidence,
     pub latency: LiquidityLatencySnapshot,
     pub market_clock: MarketClockSnapshot,
+    #[serde(default)]
+    pub closed_kline_health: ClosedKlineHealthV1,
     #[serde(default)]
     pub recent_agg_trades: Vec<AggTradeSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

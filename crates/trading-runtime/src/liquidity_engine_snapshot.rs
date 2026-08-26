@@ -5,8 +5,8 @@ use trading_core::{
     liquidity_domain::{CurrentPriceSource, LiquidityMap, OrderBookSummary},
     liquidity_engine::LiquidityEngineSnapshot,
     liquidity_service::{
-        AggTradeSnapshot, BookTickerSnapshot, FeedLatencySnapshot, LiquidityFeedKind,
-        LiquidityLatencySnapshot, MarketClockSnapshot,
+        AggTradeSnapshot, BookTickerSnapshot, ClosedKlineHealthV1, FeedLatencySnapshot,
+        LiquidityFeedKind, LiquidityLatencySnapshot, MarketClockSnapshot,
     },
     market_data::Candle,
     rolling_buffer::RollingBuffer,
@@ -15,6 +15,7 @@ use trading_infra::{binance_ws::BookTickerEvent, orderbook::OrderBook};
 
 use crate::{
     liquidity_engine_state::LiquidityEngineState,
+    liquidity_ingest::closed_candle_history_quality,
     liquidity_levels::{LiquidityLevelPolicy, build_liquidity_map_with_policy},
     liquidity_monitor::{
         AggTradeSample, LiquidityMonitorPolicy, build_monitor_snapshot_with_policy, sample_depth,
@@ -98,6 +99,8 @@ pub fn build_engine_snapshot_with_policy(
             .signal_age_ms
             .or_else(|| Some((emitted_at - signal.api_snapshot.captured_at).num_milliseconds()))
     });
+    let candle_quality =
+        closed_candle_history_quality(&state.futures_1m, emitted_at.timestamp_millis());
 
     LiquidityEngineSnapshot {
         generated_at: emitted_at,
@@ -115,6 +118,13 @@ pub fn build_engine_snapshot_with_policy(
             .flatten(),
         pinned_high_signal: state.pinned_signal.clone(),
         market_clock: build_market_clock(&latency, now, emitted_at),
+        closed_kline_health: ClosedKlineHealthV1 {
+            last_closed_age_ms: candle_quality.last_closed_age_ms,
+            gap_count_10m: candle_quality.gap_count_10m,
+            seed_in_flight: state.kline_seed_in_flight,
+            seed_last_success_at: state.kline_seed_last_success_at,
+            seed_last_error: state.kline_seed_last_error.clone(),
+        },
         signal_age_ms,
         is_execution_grade: latency.is_execution_grade,
         book_ticker: state

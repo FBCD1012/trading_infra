@@ -73,6 +73,7 @@ mod tests {
                 engine_processed_at: now,
                 emitted_at: now,
             },
+            closed_kline_health: Default::default(),
             signal_age_ms: None,
             is_execution_grade: false,
             book_ticker: None,
@@ -137,6 +138,19 @@ mod tests {
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("body");
+        let health_json: serde_json::Value = serde_json::from_slice(&body).expect("health json");
+        for field in [
+            "last_closed_kline_age_ms",
+            "closed_kline_gap_count_10m",
+            "kline_seed_in_flight",
+            "kline_seed_last_success_at",
+            "kline_seed_last_error",
+        ] {
+            assert!(
+                health_json.get(field).is_some(),
+                "health response is missing {field}"
+            );
+        }
         let health: LiquidityServiceHealthV1 = serde_json::from_slice(&body).expect("json");
         assert_eq!(health.symbol, "BTCUSDT");
         assert!(!health.latest_execution_grade);

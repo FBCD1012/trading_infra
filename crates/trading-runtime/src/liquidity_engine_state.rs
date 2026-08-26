@@ -37,6 +37,9 @@ pub struct LiquidityEngineState {
     pub pinned_signal: Option<PinnedHighSignal>,
     pub latest_book_ticker: Option<BookTickerEvent>,
     pub open_interest: OpenInterestFeedState,
+    pub kline_seed_in_flight: bool,
+    pub kline_seed_last_success_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub kline_seed_last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +76,9 @@ impl LiquidityEngineState {
             pinned_signal: None,
             latest_book_ticker: None,
             open_interest: OpenInterestFeedState::default(),
+            kline_seed_in_flight: false,
+            kline_seed_last_success_at: None,
+            kline_seed_last_error: None,
         }
     }
 }

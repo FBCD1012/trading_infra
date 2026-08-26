@@ -214,6 +214,7 @@ fn snapshot(map: LiquidityMap, high_signal: Option<HighSignalSnapshot>) -> Liqui
             engine_processed_at: now,
             emitted_at: now,
         },
+        closed_kline_health: Default::default(),
         signal_age_ms: Some(0),
         is_execution_grade: true,
         book_ticker: None,
@@ -704,6 +705,14 @@ fn futures_seed_retry_delay_is_bounded_and_backing_off() {
     );
     assert_eq!(
         super::futures_seed_retry_delay(20),
+        StdDuration::from_secs(60)
+    );
+}
+
+#[test]
+fn futures_seed_refreshes_every_minute_after_success() {
+    assert_eq!(
+        super::futures_seed_refresh_interval(),
         StdDuration::from_secs(60)
     );
 }

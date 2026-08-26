@@ -397,6 +397,7 @@ fn snapshot(at_ms: i64, price: f64) -> LiquidityApiSnapshotV1 {
                 engine_processed_at: now,
                 emitted_at: now,
             },
+            closed_kline_health: Default::default(),
             recent_agg_trades: Vec::new(),
             depth_behavior: Some(DepthBehaviorSnapshotV1 {
                 observed_at_ms: at_ms,
