@@ -144,6 +144,54 @@ mod tests {
         assert!(!snapshot.warmed_up);
         assert!(!snapshot.depth_sequence_continuous);
         assert!(snapshot.walls.is_empty());
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("json value");
+        for field in [
+            "depth_age_ms",
+            "book_ticker_age_ms",
+            "agg_trade_age_ms",
+            "pending_attributions",
+            "persistence_paused_low_disk",
+            "persistence_available_bytes",
+            "persistence_last_error",
+        ] {
+            assert!(json.get(field).is_some(), "V2 snapshot is missing {field}");
+        }
+    }
+
+    #[tokio::test]
+    async fn wall_v2_health_route_exposes_warmup_continuity_and_persistence_state() {
+        let app = app(test_handle());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v2/liquidity/health")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let health: serde_json::Value = serde_json::from_slice(&body).expect("health json");
+        assert_eq!(health["schema_version"], "liquidity_health.v2");
+        for field in [
+            "wall_engine_warmed_up",
+            "depth_sequence_continuous",
+            "trustworthy_bid_coverage_bps",
+            "trustworthy_ask_coverage_bps",
+            "latest_topology_observed_at",
+            "depth_age_ms",
+            "book_ticker_age_ms",
+            "agg_trade_age_ms",
+            "pending_attributions",
+            "persistence_paused_low_disk",
+            "persistence_available_bytes",
+            "persistence_last_error",
+        ] {
+            assert!(health.get(field).is_some(), "V2 health is missing {field}");
+        }
     }
 
     #[tokio::test]
