@@ -132,6 +132,27 @@ pub struct WallObservationV2 {
     pub config_hash: String,
 }
 
+impl WallObservationV2 {
+    fn evidence_complete_for_downstream(&self) -> bool {
+        self.sources_fresh && self.depth_sequence_continuous && !self.attribution_pending
+    }
+
+    pub fn confirms_liquidity_for_downstream(&self) -> bool {
+        self.evidence_complete_for_downstream()
+            && matches!(
+                self.interpretation,
+                WallInterpretationV2::ConfirmedLiquidity
+                    | WallInterpretationV2::AbsorbingLiquidity
+                    | WallInterpretationV2::PossibleIceberg
+            )
+    }
+
+    pub fn vetoes_liquidity_for_downstream(&self) -> bool {
+        self.evidence_complete_for_downstream()
+            && self.interpretation == WallInterpretationV2::SuspectedSpoof
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WallLifecycleEventV2 {
     pub event_id: String,
@@ -172,6 +193,28 @@ pub struct LiquidityApiSnapshotV2 {
     pub bid_segments: Vec<EmpiricalLiquiditySegmentV1>,
     pub ask_segments: Vec<EmpiricalLiquiditySegmentV1>,
     pub walls: Vec<WallObservationV2>,
+}
+
+impl LiquidityApiSnapshotV2 {
+    pub fn ready_for_wall_consumers(&self) -> bool {
+        self.warmed_up && self.depth_sequence_continuous
+    }
+
+    pub fn has_confirmed_wall(&self, side: LiquiditySide) -> bool {
+        self.ready_for_wall_consumers()
+            && self
+                .walls
+                .iter()
+                .any(|wall| wall.side == side && wall.confirms_liquidity_for_downstream())
+    }
+
+    pub fn has_suspected_spoof(&self, side: LiquiditySide) -> bool {
+        self.ready_for_wall_consumers()
+            && self
+                .walls
+                .iter()
+                .any(|wall| wall.side == side && wall.vetoes_liquidity_for_downstream())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

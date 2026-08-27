@@ -160,3 +160,70 @@ fn unavailable_and_unresolved_are_explicit_protocol_states() {
         r#"["unresolved","unavailable"]"#
     );
 }
+
+#[test]
+fn downstream_semantics_only_confirm_or_veto_from_complete_v2_evidence() {
+    let mut wall = sample_wall();
+    assert!(wall.confirms_liquidity_for_downstream());
+    assert!(!wall.vetoes_liquidity_for_downstream());
+
+    wall.interpretation = WallInterpretationV2::SuspectedSpoof;
+    assert!(!wall.confirms_liquidity_for_downstream());
+    assert!(wall.vetoes_liquidity_for_downstream());
+
+    wall.attribution_pending = true;
+    assert!(!wall.confirms_liquidity_for_downstream());
+    assert!(!wall.vetoes_liquidity_for_downstream());
+
+    wall.attribution_pending = false;
+    wall.sources_fresh = false;
+    assert!(!wall.confirms_liquidity_for_downstream());
+    assert!(!wall.vetoes_liquidity_for_downstream());
+
+    wall.sources_fresh = true;
+    wall.depth_sequence_continuous = false;
+    assert!(!wall.confirms_liquidity_for_downstream());
+    assert!(!wall.vetoes_liquidity_for_downstream());
+}
+
+#[test]
+fn snapshot_side_queries_keep_unresolved_and_unavailable_neutral() {
+    let at = Utc.timestamp_millis_opt(1_787_700_000_000).unwrap();
+    let mut confirmed = sample_wall();
+    confirmed.side = LiquiditySide::Below;
+    let mut spoof = sample_wall();
+    spoof.wall_id = "ask:65100.0:8".into();
+    spoof.side = LiquiditySide::Above;
+    spoof.interpretation = WallInterpretationV2::SuspectedSpoof;
+    let snapshot = LiquidityApiSnapshotV2 {
+        schema_version: "liquidity_api_snapshot.v2".into(),
+        generated_at: at,
+        symbol: "BTCUSDT".into(),
+        run_id: "run-1".into(),
+        config_hash: "sha256:test".into(),
+        warmed_up: true,
+        trustworthy_bid_coverage_bps: 48.0,
+        trustworthy_ask_coverage_bps: 47.0,
+        topology_observed_at: Some(at),
+        depth_sequence_continuous: true,
+        depth_age_ms: Some(25),
+        book_ticker_age_ms: Some(30),
+        agg_trade_age_ms: Some(40),
+        pending_attributions: 0,
+        persistence_paused_low_disk: false,
+        persistence_available_bytes: None,
+        persistence_last_error: None,
+        bid_segments: vec![],
+        ask_segments: vec![],
+        walls: vec![confirmed, spoof],
+    };
+
+    assert!(snapshot.has_confirmed_wall(LiquiditySide::Below));
+    assert!(!snapshot.has_suspected_spoof(LiquiditySide::Below));
+    assert!(snapshot.has_suspected_spoof(LiquiditySide::Above));
+
+    let mut unavailable = snapshot;
+    unavailable.warmed_up = false;
+    assert!(!unavailable.has_confirmed_wall(LiquiditySide::Below));
+    assert!(!unavailable.has_suspected_spoof(LiquiditySide::Above));
+}
