@@ -204,24 +204,34 @@ fn nearest_peer_notionals(
     candidate_index: usize,
     limit: usize,
 ) -> Vec<f64> {
+    if levels.is_empty() || candidate_index >= levels.len() || limit == 0 {
+        return Vec::new();
+    }
     let candidate_distance = levels[candidate_index].distance_bps;
-    let mut peers = levels
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| *index != candidate_index)
-        .map(|(_, level)| {
-            (
-                (level.distance_bps - candidate_distance).abs(),
-                level.notional_usdt,
-            )
-        })
-        .collect::<Vec<_>>();
-    peers.sort_by(|left, right| left.0.total_cmp(&right.0));
+    let mut peers = Vec::with_capacity(limit.min(levels.len().saturating_sub(1)));
+    let mut left = candidate_index.checked_sub(1);
+    let mut right = candidate_index + 1;
+    while peers.len() < limit && (left.is_some() || right < levels.len()) {
+        let take_left = match (left, levels.get(right)) {
+            (Some(left_index), Some(right_level)) => {
+                let left_distance = candidate_distance - levels[left_index].distance_bps;
+                let right_distance = right_level.distance_bps - candidate_distance;
+                left_distance <= right_distance
+            }
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        if take_left {
+            let index = left.expect("left peer exists");
+            peers.push(levels[index].notional_usdt);
+            left = index.checked_sub(1);
+        } else {
+            peers.push(levels[right].notional_usdt);
+            right += 1;
+        }
+    }
     peers
-        .into_iter()
-        .take(limit)
-        .map(|(_, notional)| notional)
-        .collect()
 }
 
 fn quantile(values: &[f64], requested: f64) -> f64 {
@@ -248,7 +258,7 @@ mod tests {
         EmpiricalTopologyPolicy, TopologyLevel, build_empirical_side_topology,
     };
 
-    use super::{WallCandidatePolicyV2, detect_wall_candidates};
+    use super::{WallCandidatePolicyV2, detect_wall_candidates, nearest_peer_notionals};
 
     fn topology(
         level_count: usize,
@@ -286,6 +296,36 @@ mod tests {
             minimum_notional_usdt: 100_000.0,
             maximum_candidate_distance_bps: 50.0,
             cluster_gap_quantile: 0.75,
+        }
+    }
+
+    #[test]
+    fn nearest_peer_window_matches_full_distance_sort_at_every_position() {
+        let topology = topology(100, 10.0, &[(4, 50.0), (37, 70.0), (92, 90.0)]);
+        for candidate_index in 0..topology.levels.len() {
+            let candidate_distance = topology.levels[candidate_index].distance_bps;
+            let mut expected = topology
+                .levels
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != candidate_index)
+                .map(|(_, level)| {
+                    (
+                        (level.distance_bps - candidate_distance).abs(),
+                        level.notional_usdt,
+                    )
+                })
+                .collect::<Vec<_>>();
+            expected.sort_by(|left, right| left.0.total_cmp(&right.0));
+            let expected = expected
+                .into_iter()
+                .take(50)
+                .map(|(_, notional)| notional)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                nearest_peer_notionals(&topology.levels, candidate_index, 50),
+                expected
+            );
         }
     }
 

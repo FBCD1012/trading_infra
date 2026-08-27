@@ -14,7 +14,7 @@ use trading_core::{
     liquidity_domain::OrderBookStatus,
     liquidity_engine::build_api_events,
     liquidity_microstructure::{DepthBehaviorSnapshotV1, DepthDeltaTapeMetadata},
-    liquidity_wall_v2::{LiquidityApiEventV2, LiquidityApiSnapshotV2, WallLifecycleEventV2},
+    liquidity_wall_v2::{LiquidityApiEventV2, LiquidityApiSnapshotV2},
 };
 use trading_infra::{
     binance_rest::BinanceRestClient,
@@ -43,6 +43,7 @@ use crate::{
     liquidity_wall_v2::engine::{
         LiquidityWallV2Engine, LiquidityWallV2EnginePolicy, WallDepthFrameV2,
     },
+    liquidity_wall_v2::events::project_lifecycle_events,
     liquidity_watch::{LiquidityRuntime, LiquidityTaskSet, LiquidityWatchHandle},
     open_interest::{OiRefreshOutcome, spawn_open_interest_refresh},
     path_risk_v2_feature_tape::PathRiskV2FeatureTapeRecorder,
@@ -973,59 +974,15 @@ fn emit_wall_v2_snapshot(
     {
         warn!("Liquidity Wall V2 topology persistence queue failed: {error:#}");
     }
-    for wall in &next.walls {
-        let old = previous
-            .walls
-            .iter()
-            .find(|candidate| candidate.wall_id == wall.wall_id);
-        if old.is_none_or(|value| {
-            value.state != wall.state || value.interpretation != wall.interpretation
-        }) {
-            let event = WallLifecycleEventV2 {
-                event_id: format!(
-                    "{}:{}:{:?}:{:?}",
-                    wall.wall_id, wall.last_depth_update_id, wall.state, wall.interpretation
-                ),
-                observed_at: wall.observed_at,
-                wall_id: wall.wall_id.clone(),
-                previous_state: old.map(|value| value.state),
-                current_state: wall.state,
-                previous_interpretation: old.map(|value| value.interpretation),
-                current_interpretation: wall.interpretation,
-                evidence: wall.evidence.clone(),
-                observation: wall.clone(),
-            };
-            let _ = event_tx.send(LiquidityApiEventV2 {
-                schema_version: "liquidity_api_event.v2".into(),
-                generated_at: next.generated_at,
-                symbol: symbol.into(),
-                event,
-            });
-            if let Some(recorder) = recorder
-                && let Err(error) = recorder.try_record_lifecycle(
-                    wall.observed_at.timestamp_millis(),
-                    serde_json::to_value(WallLifecycleEventV2 {
-                        event_id: format!(
-                            "{}:{}:{:?}:{:?}",
-                            wall.wall_id,
-                            wall.last_depth_update_id,
-                            wall.state,
-                            wall.interpretation
-                        ),
-                        observed_at: wall.observed_at,
-                        wall_id: wall.wall_id.clone(),
-                        previous_state: old.map(|value| value.state),
-                        current_state: wall.state,
-                        previous_interpretation: old.map(|value| value.interpretation),
-                        current_interpretation: wall.interpretation,
-                        evidence: wall.evidence.clone(),
-                        observation: wall.clone(),
-                    })
-                    .unwrap_or(serde_json::Value::Null),
-                )
-            {
-                warn!("Liquidity Wall V2 lifecycle persistence queue failed: {error:#}");
-            }
+    for event in project_lifecycle_events(previous, &next, symbol) {
+        let _ = event_tx.send(event.clone());
+        if let Some(recorder) = recorder
+            && let Err(error) = recorder.try_record_lifecycle(
+                event.event.observed_at.timestamp_millis(),
+                serde_json::to_value(&event.event).unwrap_or(serde_json::Value::Null),
+            )
+        {
+            warn!("Liquidity Wall V2 lifecycle persistence queue failed: {error:#}");
         }
     }
     let _ = snapshot_tx.send(next.clone());
