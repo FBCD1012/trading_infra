@@ -5,6 +5,7 @@ mod coverage_training;
 mod dataset;
 mod future_oos;
 mod quantile;
+mod raw_prediction;
 mod regime;
 mod scale;
 mod split;
@@ -41,6 +42,7 @@ pub use future_oos::{
 pub use quantile::{
     LinearQuantileModelV2, fit_linear_quantile, pinball_loss_v2, project_non_crossing_quantiles,
 };
+pub use raw_prediction::{PATH_RISK_V2_RAW_PREDICTION_SCHEMA, PathRiskV2LivePredictionV2};
 pub use regime::{
     PhaseVolatilityRegimeBoundariesV1, VolatilityRegimeV1, classify_phase_regime,
     fit_phase_regime_boundaries,
@@ -55,5 +57,5 @@ pub use volatility_head::{
     FittedQuantileModelV2, PathRiskV2LiveInputV1, PathRiskV2LivePredictionV1, V2PathQuantileModels,
     V2PhaseVolatilityModel, V2VolatilityHeadOutput, V2VolatilityPhaseReport,
     V2VolatilityTrainingConfig, V2VolatilityTrainingReport, predict_path_risk_v2_live,
-    predict_path_risk_v2_row, train_v2_volatility_head,
+    predict_path_risk_v2_raw_live, predict_path_risk_v2_row, train_v2_volatility_head,
 };
