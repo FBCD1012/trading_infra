@@ -8,6 +8,7 @@ use crate::{
     liquidity::service::{LiquidityApiEventV1, LiquidityApiSnapshotV1, LiquidityServiceHealthV1},
     types::OiPoint,
 };
+use trading_core::liquidity_wall_v2::{LiquidityApiEventV2, LiquidityApiSnapshotV2};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -16,6 +17,9 @@ pub struct LiquidityEndpoints {
     pub snapshot: Url,
     pub health: Url,
     pub events: Url,
+    pub wall_v2_snapshot: Url,
+    pub wall_v2_health: Url,
+    pub wall_v2_events: Url,
 }
 
 impl LiquidityEndpoints {
@@ -30,10 +34,21 @@ impl LiquidityEndpoints {
         let prefix = &path[..path.len() - "snapshot".len()];
         let health = endpoint_with_path(&snapshot, &format!("{prefix}health"));
         let events = endpoint_with_path(&snapshot, &format!("{prefix}events"));
+        let v2_prefix = prefix.replacen("/v1/", "/v2/", 1);
+        ensure!(
+            v2_prefix != prefix,
+            "liquidity URL must use the supported /v1/liquidity/snapshot endpoint"
+        );
+        let wall_v2_snapshot = endpoint_with_path(&snapshot, &format!("{v2_prefix}snapshot"));
+        let wall_v2_health = endpoint_with_path(&snapshot, &format!("{v2_prefix}health"));
+        let wall_v2_events = endpoint_with_path(&snapshot, &format!("{v2_prefix}events"));
         Ok(Self {
             snapshot,
             health,
             events,
+            wall_v2_snapshot,
+            wall_v2_health,
+            wall_v2_events,
         })
     }
 }
@@ -125,6 +140,23 @@ impl CrowdEntryLiquidityClient {
             .context("invalid liquidity snapshot response")
     }
 
+    pub async fn fetch_wall_v2_snapshot(&self) -> anyhow::Result<LiquidityApiSnapshotV2> {
+        let response = tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            self.client
+                .get(self.endpoints.wall_v2_snapshot.clone())
+                .send(),
+        )
+        .await
+        .context("liquidity wall V2 snapshot request timed out")??
+        .error_for_status()
+        .context("liquidity wall V2 snapshot request failed")?;
+        response
+            .json::<LiquidityApiSnapshotV2>()
+            .await
+            .context("invalid liquidity wall V2 snapshot response")
+    }
+
     pub async fn consume_events<F>(&self, mut on_event: F) -> anyhow::Result<StreamExit>
     where
         F: FnMut(LiquidityApiEventV1) -> anyhow::Result<()>,
@@ -148,6 +180,47 @@ impl CrowdEntryLiquidityClient {
         );
 
         let mut decoder = NdjsonDecoder::<LiquidityApiEventV1>::default();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    for event in decoder.push(&chunk)? {
+                        on_event(event)?;
+                    }
+                }
+                Ok(None) => {
+                    for event in decoder.finish()? {
+                        on_event(event)?;
+                    }
+                    return Ok(StreamExit::Disconnected);
+                }
+                Err(_) => return Ok(StreamExit::Disconnected),
+            }
+        }
+    }
+
+    pub async fn consume_wall_v2_events<F>(&self, mut on_event: F) -> anyhow::Result<StreamExit>
+    where
+        F: FnMut(LiquidityApiEventV2) -> anyhow::Result<()>,
+    {
+        let mut response = self
+            .client
+            .get(self.endpoints.wall_v2_events.clone())
+            .send()
+            .await
+            .context("failed to connect liquidity wall V2 event stream")?
+            .error_for_status()
+            .context("liquidity wall V2 event stream request failed")?;
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        ensure!(
+            content_type.starts_with("application/x-ndjson"),
+            "liquidity wall V2 event stream returned unexpected content type {content_type:?}"
+        );
+
+        let mut decoder = NdjsonDecoder::<LiquidityApiEventV2>::default();
         loop {
             match response.chunk().await {
                 Ok(Some(chunk)) => {
@@ -370,6 +443,18 @@ mod tests {
         assert_eq!(
             endpoints.events.as_str(),
             "http://127.0.0.1:8787/v1/liquidity/events"
+        );
+        assert_eq!(
+            endpoints.wall_v2_snapshot.as_str(),
+            "http://127.0.0.1:8787/v2/liquidity/snapshot"
+        );
+        assert_eq!(
+            endpoints.wall_v2_health.as_str(),
+            "http://127.0.0.1:8787/v2/liquidity/health"
+        );
+        assert_eq!(
+            endpoints.wall_v2_events.as_str(),
+            "http://127.0.0.1:8787/v2/liquidity/events"
         );
     }
 

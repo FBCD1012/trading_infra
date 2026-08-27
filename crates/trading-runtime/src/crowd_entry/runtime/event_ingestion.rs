@@ -42,6 +42,40 @@ pub(super) fn spawn_event_forwarder(
     })
 }
 
+pub(super) fn spawn_wall_v2_event_forwarder(
+    client: CrowdEntryLiquidityClient,
+    sender: tokio::sync::mpsc::UnboundedSender<LiquidityApiEventV2>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut unavailable = false;
+        loop {
+            let stream_sender = sender.clone();
+            let mut received_event = false;
+            let _stream_exit = client
+                .consume_wall_v2_events(|event| {
+                    received_event = true;
+                    stream_sender
+                        .send(event)
+                        .map_err(|_| anyhow::anyhow!("Crowd Entry wall V2 receiver closed"))
+                })
+                .await;
+            if sender.is_closed() {
+                return;
+            }
+            match observe_stream_cycle(&mut unavailable, received_event) {
+                AvailabilityTransition::Degraded => {
+                    eprintln!("[墙V2] 生命周期事件流中断 · 正在重连");
+                }
+                AvailabilityTransition::Recovered => {
+                    println!("[墙V2] 生命周期事件流已恢复");
+                }
+                AvailabilityTransition::Unchanged => {}
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+}
+
 impl RuntimeState {
     pub(super) fn process_event(
         &mut self,

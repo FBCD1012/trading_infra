@@ -47,6 +47,7 @@ use crate::{
         joint_path_recorder::JointPathRecorder,
         journal::{
             EventJournal, JointPathRuntimeStateStore, RuntimeStateStore, VersionedJournalEventV1,
+            WallV2FactRecorder,
         },
         monte_carlo::{
             MONTE_CARLO_VERSION, MonteCarloEstimateV1, MonteCarloSimulationConfig,
@@ -92,6 +93,7 @@ use crate::{
     open_interest::OpenInterestSnapshotV1,
     settlement::{SettlementId, SettlementTrade},
 };
+use trading_core::liquidity_wall_v2::LiquidityApiEventV2;
 
 mod event_ingestion;
 mod joint_path_processing;
@@ -420,6 +422,7 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
         path_events_journal: EventJournal::open(&layout.path_events_jsonl)?,
         settlements_journal: EventJournal::open(&layout.settlements_jsonl)?,
     };
+    let mut wall_v2_fact_recorder = WallV2FactRecorder::open(&layout.wall_v2_facts_jsonl)?;
     let client = CrowdEntryLiquidityClient::new(&liquidity_url)?;
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
@@ -433,6 +436,19 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     };
     if let Some(warning) = open_interest_compatibility_warning(&health) {
         eprintln!("[OI兼容] {warning}");
+    }
+    match client.fetch_wall_v2_snapshot().await {
+        Ok(snapshot) => {
+            ensure!(
+                snapshot.symbol == config.futures_pair,
+                "liquidity wall V2 symbol {} does not match configured {}",
+                snapshot.symbol,
+                config.futures_pair
+            );
+        }
+        Err(error) => {
+            eprintln!("[墙V2] 当前不可用，仅暂停墙事实记录 · {error:#}");
+        }
     }
     let recorder = ContractForecastRecorder::open(&layout.forecasts_csv)?;
     let input_audit_recorder =
@@ -598,19 +614,23 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
     // can never recover after an expensive Monte Carlo cycle because snapshots
     // arrive faster than stale ones can be drained.
     let (sender, mut receiver) = watch::channel(None);
-    let event_task = spawn_event_forwarder(client, sender);
+    let event_task = spawn_event_forwarder(client.clone(), sender);
+    let (wall_v2_sender, mut wall_v2_receiver) = tokio::sync::mpsc::unbounded_channel();
+    let wall_v2_event_task = spawn_wall_v2_event_forwarder(client, wall_v2_sender);
 
     loop {
         tokio::select! {
             signal = &mut shutdown => {
                 signal.context("failed to listen for Ctrl-C")?;
                 event_task.abort();
+                wall_v2_event_task.abort();
                 println!("{}", format_exit_line());
                 return Ok(());
             }
             changed = receiver.changed() => {
                 if changed.is_err() {
                     event_task.abort();
+                    wall_v2_event_task.abort();
                     anyhow::bail!("crowd-entry event input stopped unexpectedly");
                 }
                 let message = receiver.borrow_and_update().clone();
@@ -618,6 +638,14 @@ pub async fn run(config: Config, liquidity_url: String, output_dir: PathBuf) -> 
                     continue;
                 };
                 state.process_event((*message).clone(), Utc::now().timestamp_millis())?;
+            }
+            wall_event = wall_v2_receiver.recv() => {
+                let Some(wall_event) = wall_event else {
+                    event_task.abort();
+                    wall_v2_event_task.abort();
+                    anyhow::bail!("crowd-entry wall V2 input stopped unexpectedly");
+                };
+                wall_v2_fact_recorder.append(&wall_event)?;
             }
         }
     }

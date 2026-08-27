@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use trading_core::liquidity_wall_v2::LiquidityApiEventV2;
 use trading_infra::storage::atomic_json;
 
 use crate::crowd_entry::{
@@ -84,6 +85,53 @@ impl EventJournal {
         trading_infra::storage::jsonl::append_durable(&self.path, event)
             .with_context(|| format!("append journal {}", self.path.display()))?;
         self.seen_event_ids.insert(event.event_id.clone());
+        Ok(true)
+    }
+}
+
+/// Dedicated audit copy of V2 wall lifecycle facts observed by Crowd Entry.
+/// These facts are intentionally isolated from every probability input path.
+#[derive(Debug)]
+pub struct WallV2FactRecorder {
+    path: PathBuf,
+    seen_event_ids: HashSet<String>,
+}
+
+impl WallV2FactRecorder {
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        validate_owned_file(path)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("create wall V2 fact directory {}", parent.display()))?;
+        }
+        let seen_event_ids = if path.exists() {
+            trading_infra::storage::jsonl::read_all::<LiquidityApiEventV2>(path)
+                .with_context(|| format!("parse wall V2 facts in {}", path.display()))?
+                .into_iter()
+                .map(|event| event.event.event_id)
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        Ok(Self {
+            path: path.to_path_buf(),
+            seen_event_ids,
+        })
+    }
+
+    pub fn append(&mut self, event: &LiquidityApiEventV2) -> anyhow::Result<bool> {
+        ensure!(
+            event.schema_version == "liquidity_api_event.v2",
+            "unexpected liquidity wall V2 event schema {}",
+            event.schema_version
+        );
+        if self.seen_event_ids.contains(&event.event.event_id) {
+            return Ok(false);
+        }
+        validate_owned_file(&self.path)?;
+        trading_infra::storage::jsonl::append_durable(&self.path, event)
+            .with_context(|| format!("append wall V2 fact {}", self.path.display()))?;
+        self.seen_event_ids.insert(event.event.event_id.clone());
         Ok(true)
     }
 }
@@ -229,6 +277,10 @@ mod tests {
         assert_eq!(
             layout.runtime_state_json.file_name().unwrap(),
             "runtime_state.json"
+        );
+        assert_eq!(
+            layout.wall_v2_facts_jsonl.file_name().unwrap(),
+            "wall_v2_facts.jsonl"
         );
     }
 

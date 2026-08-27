@@ -30,6 +30,7 @@ pub struct CrowdEntryOutputLayout {
     pub formal_signals_jsonl: PathBuf,
     pub path_events_jsonl: PathBuf,
     pub settlements_jsonl: PathBuf,
+    pub wall_v2_facts_jsonl: PathBuf,
     pub runtime_state_json: PathBuf,
 }
 
@@ -67,6 +68,7 @@ impl CrowdEntryOutputLayout {
             formal_signals_jsonl: output_dir.join("formal_signals.jsonl"),
             path_events_jsonl: output_dir.join("path_events.jsonl"),
             settlements_jsonl: output_dir.join("settlements.jsonl"),
+            wall_v2_facts_jsonl: output_dir.join("wall_v2_facts.jsonl"),
             runtime_state_json: output_dir.join("runtime_state.json"),
         };
         let owned_paths = [
@@ -94,6 +96,7 @@ impl CrowdEntryOutputLayout {
             &layout.formal_signals_jsonl,
             &layout.path_events_jsonl,
             &layout.settlements_jsonl,
+            &layout.wall_v2_facts_jsonl,
             &layout.runtime_state_json,
         ]
         .into_iter()
