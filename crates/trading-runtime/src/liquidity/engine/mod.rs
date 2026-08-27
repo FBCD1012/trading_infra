@@ -38,7 +38,6 @@ fn watch_policy_from_config(config: &Config) -> crate::liquidity_driver::Liquidi
         binance_proxy_url: config.liquidity.binance_proxy_url.clone(),
         enable_book_ticker: config.liquidity.enable_book_ticker,
         event_driven_signals: config.liquidity.event_driven_signals,
-        wall_state_path: config.liquidity.wall_state_path.clone(),
         kline_1m_lookback: config.lookback.kline_1m,
         tape_recorder: config_from_config(config),
         depth_delta_tape_path: PathBuf::from(&config.alert.depth_delta_tape_csv_path),
@@ -86,7 +85,20 @@ fn watch_policy_from_config(config: &Config) -> crate::liquidity_driver::Liquidi
 }
 
 pub async fn watch(config: Config, interval_ms: u64) -> anyhow::Result<LiquidityWatchHandle> {
+    archive_legacy_state_at_startup(&config.liquidity.wall_state_path);
     crate::liquidity_driver::watch(watch_policy_from_config(&config), interval_ms).await
+}
+
+fn archive_legacy_state_at_startup(path: &str) {
+    match crate::liquidity_wall_state::archive_legacy_wall_state(path) {
+        Ok(Some(archive)) => {
+            tracing::info!(path = %archive.display(), "V1 wall state archived; V2 starts with fresh identities")
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(path, error = %error, "V1 wall archive incomplete; inspect original/archive, V1 state ignored and V2 starts fresh")
+        }
+    }
 }
 
 #[cfg(test)]
@@ -99,3 +111,20 @@ use trading_core::liquidity_engine::build_api_events;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod retirement_tests {
+    #[test]
+    fn archive_failure_preserves_source_and_does_not_abort_startup() {
+        let root = std::env::temp_dir().join(format!(
+            "wall-v2-archive-error-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        // A directory cannot be read as a state file: simulate an archive I/O failure.
+        super::archive_legacy_state_at_startup(root.to_str().unwrap());
+        assert!(root.is_dir());
+        std::fs::remove_dir(root).unwrap();
+    }
+}

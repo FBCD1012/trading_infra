@@ -1,14 +1,13 @@
 use trading_core::{
     liquidity_domain::{
         CurrentPriceSource, LiquidityLevel, LiquidityMap, LiquiditySide, LiquiditySource,
-        LiquidityStatus, LiquidityWallSnapshot, NeighborhoodBandProfile, OrderBookDepthLevel,
-        OrderBookStatus, OrderBookSummary, StructureLiquidityProfile, SweepRisk,
-        WallPersistenceState,
+        LiquidityStatus, OrderBookDepthLevel, OrderBookStatus, OrderBookSummary,
+        StructureLiquidityProfile, SweepRisk, WallPersistenceState,
     },
     market_data::Candle,
     rolling_buffer::RollingBuffer,
 };
-use trading_infra::orderbook::{OrderBook, OrderBookLevel};
+use trading_infra::orderbook::OrderBook;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiquidityLevelPolicy {
@@ -16,12 +15,8 @@ pub struct LiquidityLevelPolicy {
     pub swing_left_right: usize,
     pub equal_level_tolerance_bps: f64,
     pub wall_search_bps: f64,
-    pub orderbook_bucket_usdt: f64,
-    pub min_wall_notional_usdt: f64,
-    pub wall_median_multiplier: f64,
     pub top_n_levels: usize,
     pub profile_top_n: usize,
-    pub profile_band_bps: Vec<f64>,
 }
 
 pub fn build_liquidity_map_with_policy(
@@ -141,29 +136,9 @@ pub fn build_liquidity_map_with_policy(
     mark_equal_levels(&mut above, LiquiditySource::EqualHigh);
     mark_equal_levels(&mut below, LiquiditySource::EqualLow);
 
-    if let Some(book) = orderbook.filter(|book| book.status() == OrderBookStatus::Ready) {
-        add_orderbook_walls(
-            policy,
-            book.asks(),
-            LiquiditySide::Above,
-            LiquiditySource::OrderBookAskWall,
-            current_price,
-            &mut above,
-        );
-        add_orderbook_walls(
-            policy,
-            book.bids(),
-            LiquiditySide::Below,
-            LiquiditySource::OrderBookBidWall,
-            current_price,
-            &mut below,
-        );
-    }
-
     sort_and_truncate(&mut above, policy.top_n_levels);
     sort_and_truncate(&mut below, policy.top_n_levels);
-    let structure_profiles =
-        build_structure_profiles(policy, &above, &below, orderbook, current_price);
+    let structure_profiles = build_structure_profiles(policy, &above, &below);
 
     LiquidityMap {
         status: if orderbook_status == OrderBookStatus::Ready {
@@ -210,91 +185,6 @@ fn swing_levels(candles: &[Candle], left_right: usize) -> SwingLevels {
         }
     }
     levels
-}
-
-fn add_orderbook_walls(
-    policy: &LiquidityLevelPolicy,
-    levels: Vec<OrderBookLevel>,
-    side: LiquiditySide,
-    source: LiquiditySource,
-    current_price: f64,
-    output: &mut Vec<LiquidityLevel>,
-) {
-    let mut buckets = bucket_notional(
-        levels
-            .into_iter()
-            .filter(|level| distance_bps(level.price, current_price) <= policy.wall_search_bps)
-            .collect(),
-        policy.orderbook_bucket_usdt,
-    );
-    if buckets.is_empty() {
-        return;
-    }
-    let median = median(buckets.iter().map(|bucket| bucket.notional_usdt).collect());
-    buckets.sort_by(|a, b| {
-        b.notional_usdt
-            .partial_cmp(&a.notional_usdt)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    for bucket in buckets {
-        let price = bucket.price;
-        let notional = bucket.notional_usdt;
-        if notional < policy.min_wall_notional_usdt {
-            continue;
-        }
-        if median > 0.0 && notional < median * policy.wall_median_multiplier {
-            continue;
-        }
-        let ratio = if median <= 0.0 {
-            1.0
-        } else {
-            notional / median
-        };
-        let strength = (40.0 + ratio.min(12.0) / 12.0 * 60.0).round() as u32;
-        push_level(
-            output,
-            price,
-            side,
-            source,
-            strength,
-            Some(bucket.quantity),
-            Some(notional),
-            current_price,
-            policy.equal_level_tolerance_bps,
-        );
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct BookBucket {
-    price: f64,
-    quantity: f64,
-    notional_usdt: f64,
-}
-
-fn bucket_notional(levels: Vec<OrderBookLevel>, bucket_size: f64) -> Vec<BookBucket> {
-    let mut buckets: Vec<BookBucket> = Vec::new();
-    for level in levels {
-        if level.quantity <= 0.0 || level.price <= 0.0 || bucket_size <= 0.0 {
-            continue;
-        }
-        let bucket_price = (level.price / bucket_size).round() * bucket_size;
-        let notional = level.price * level.quantity;
-        if let Some(bucket) = buckets
-            .iter_mut()
-            .find(|bucket| (bucket.price - bucket_price).abs() < f64::EPSILON)
-        {
-            bucket.notional_usdt += notional;
-            bucket.quantity += level.quantity;
-        } else {
-            buckets.push(BookBucket {
-                price: bucket_price,
-                quantity: level.quantity,
-                notional_usdt: notional,
-            });
-        }
-    }
-    buckets
 }
 
 fn push_level(
@@ -380,33 +270,17 @@ fn distance_bps(price: f64, current_price: f64) -> f64 {
     }
 }
 
-fn median(mut values: Vec<f64>) -> f64 {
-    if values.is_empty() {
-        return 0.0;
-    }
-    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    values[values.len() / 2]
-}
-
 fn build_structure_profiles(
     policy: &LiquidityLevelPolicy,
     above: &[LiquidityLevel],
     below: &[LiquidityLevel],
-    orderbook: Option<&OrderBook>,
-    current_price: f64,
 ) -> Vec<StructureLiquidityProfile> {
-    let Some(book) = orderbook else {
-        return structure_levels(above, below)
-            .into_iter()
-            .take(policy.profile_top_n)
-            .map(|level| empty_profile(level))
-            .collect();
-    };
-
+    // V1 bands/wall identities are historical only. Candle levels and raw
+    // order-book facts remain available; V2 owns all live wall inference.
     structure_levels(above, below)
         .into_iter()
         .take(policy.profile_top_n)
-        .map(|level| profile_for_level(policy, book, current_price, level))
+        .map(empty_profile)
         .collect()
 }
 
@@ -414,11 +288,7 @@ fn structure_levels<'a>(
     above: &'a [LiquidityLevel],
     below: &'a [LiquidityLevel],
 ) -> Vec<&'a LiquidityLevel> {
-    let mut levels = above
-        .iter()
-        .chain(below.iter())
-        .filter(|level| !is_wall_level(level))
-        .collect::<Vec<_>>();
+    let mut levels = above.iter().chain(below.iter()).collect::<Vec<_>>();
     levels.sort_by(|a, b| {
         b.strength.cmp(&a.strength).then_with(|| {
             a.distance_bps
@@ -449,127 +319,6 @@ fn empty_profile(level: &LiquidityLevel) -> StructureLiquidityProfile {
         wall_refill_ratio: 0.0,
         wall_recently_disappeared_after_short_life: false,
     }
-}
-
-fn profile_for_level(
-    policy: &LiquidityLevelPolicy,
-    book: &OrderBook,
-    current_price: f64,
-    level: &LiquidityLevel,
-) -> StructureLiquidityProfile {
-    let bids = book.bids();
-    let asks = book.asks();
-    let bands = policy
-        .profile_band_bps
-        .iter()
-        .copied()
-        .map(|band_bps| NeighborhoodBandProfile {
-            band_bps,
-            visible_bid_qty: band_visible_qty(&bids, level.price, band_bps),
-            visible_ask_qty: band_visible_qty(&asks, level.price, band_bps),
-            visible_bid_notional_usdt: band_visible_notional(&bids, level.price, band_bps),
-            visible_ask_notional_usdt: band_visible_notional(&asks, level.price, band_bps),
-            largest_bid_wall: band_largest_wall(
-                policy,
-                &bids,
-                level.price,
-                band_bps,
-                LiquiditySide::Below,
-                current_price,
-            ),
-            largest_ask_wall: band_largest_wall(
-                policy,
-                &asks,
-                level.price,
-                band_bps,
-                LiquiditySide::Above,
-                current_price,
-            ),
-        })
-        .collect::<Vec<_>>();
-
-    StructureLiquidityProfile {
-        level_price: level.price,
-        level_side: level.side,
-        level_sources: level.source.clone(),
-        level_strength: level.strength,
-        level_distance_bps: level.distance_bps,
-        bands,
-        wall_persistence_secs: 0,
-        wall_persistence_state: WallPersistenceState::Absent,
-        sweep_risk: SweepRisk::Medium,
-        sweep_risk_reasons: Vec::new(),
-        wall_disappear_count: 0,
-        wall_reappear_count: 0,
-        wall_current_notional_usdt: 0.0,
-        wall_min_notional_usdt: 0.0,
-        wall_max_notional_usdt: 0.0,
-        wall_refill_ratio: 0.0,
-        wall_recently_disappeared_after_short_life: false,
-    }
-}
-
-fn band_visible_qty(levels: &[OrderBookLevel], anchor_price: f64, band_bps: f64) -> f64 {
-    levels
-        .iter()
-        .filter(|level| distance_bps(level.price, anchor_price) <= band_bps)
-        .map(|level| level.quantity)
-        .sum()
-}
-
-fn band_visible_notional(levels: &[OrderBookLevel], anchor_price: f64, band_bps: f64) -> f64 {
-    levels
-        .iter()
-        .filter(|level| distance_bps(level.price, anchor_price) <= band_bps)
-        .map(|level| level.price * level.quantity)
-        .sum()
-}
-
-fn band_largest_wall(
-    policy: &LiquidityLevelPolicy,
-    levels: &[OrderBookLevel],
-    anchor_price: f64,
-    band_bps: f64,
-    side: LiquiditySide,
-    current_price: f64,
-) -> Option<LiquidityWallSnapshot> {
-    let mut buckets = bucket_notional(
-        levels
-            .iter()
-            .copied()
-            .filter(|level| distance_bps(level.price, anchor_price) <= band_bps)
-            .collect(),
-        policy.orderbook_bucket_usdt,
-    );
-    if buckets.is_empty() {
-        return None;
-    }
-    let median = median(buckets.iter().map(|bucket| bucket.notional_usdt).collect());
-    buckets.sort_by(|a, b| {
-        b.notional_usdt
-            .partial_cmp(&a.notional_usdt)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    buckets.into_iter().find_map(|bucket| {
-        if bucket.notional_usdt < policy.min_wall_notional_usdt {
-            return None;
-        }
-        if median > 0.0 && bucket.notional_usdt < median * policy.wall_median_multiplier {
-            return None;
-        }
-        Some(LiquidityWallSnapshot {
-            price: bucket.price,
-            qty: bucket.quantity,
-            notional_usdt: bucket.notional_usdt,
-            distance_bps: distance_bps(bucket.price, current_price),
-            side,
-        })
-    })
-}
-
-fn is_wall_level(level: &LiquidityLevel) -> bool {
-    level.source.contains(&LiquiditySource::OrderBookAskWall)
-        || level.source.contains(&LiquiditySource::OrderBookBidWall)
 }
 
 fn summarize_orderbook(

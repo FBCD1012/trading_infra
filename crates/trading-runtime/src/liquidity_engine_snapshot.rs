@@ -1,6 +1,4 @@
 use chrono::{DateTime, Utc};
-use tracing::warn;
-
 use trading_core::{
     liquidity_domain::{CurrentPriceSource, LiquidityMap, OrderBookSummary},
     liquidity_engine::LiquidityEngineSnapshot,
@@ -21,7 +19,6 @@ use crate::{
         AggTradeSample, LiquidityMonitorPolicy, build_monitor_snapshot_with_policy, sample_depth,
     },
     liquidity_signals::update_pinned_signal,
-    liquidity_wall_state::WallStatePolicy,
 };
 
 const RECENT_AGG_TRADES_WINDOW_MS: i64 = 2_000;
@@ -32,9 +29,6 @@ pub struct LiquiditySnapshotPolicy {
     pub symbol: String,
     pub levels: LiquidityLevelPolicy,
     pub monitor: LiquidityMonitorPolicy,
-    pub walls: WallStatePolicy,
-    pub wall_state_path: String,
-    pub wall_state_save_interval_secs: u64,
     pub max_signal_latency_ms: i64,
     pub max_orderbook_age_ms: i64,
     pub open_interest_stale_after_secs: i64,
@@ -65,12 +59,6 @@ pub fn build_engine_snapshot_with_policy(
     if let Some(depth_sample) = sample_depth(state.orderbook.as_ref(), map.current_price, now) {
         state.depth_history.push(depth_sample);
     }
-    state.wall_state.apply_watch(
-        policy.walls,
-        &policy.symbol,
-        &mut map.structure_profiles,
-        now,
-    );
     map.monitor = Some(build_monitor_snapshot_with_policy(
         policy.monitor,
         &map,
@@ -92,7 +80,6 @@ pub fn build_engine_snapshot_with_policy(
         emitted_at,
     );
     update_pinned_signal(&mut state.pinned_signal, &map, &latency, now);
-    maybe_save_wall_state(policy, state);
     let signal_age_ms = state.pinned_signal.as_ref().and_then(|signal| {
         signal
             .api_snapshot
@@ -165,18 +152,6 @@ pub fn recent_agg_trade_snapshots(
         .collect();
     trades.reverse();
     trades
-}
-
-fn maybe_save_wall_state(policy: &LiquiditySnapshotPolicy, state: &mut LiquidityEngineState) {
-    let interval = std::time::Duration::from_secs(policy.wall_state_save_interval_secs);
-    if interval.is_zero() || state.last_wall_state_save_attempt.elapsed() < interval {
-        return;
-    }
-
-    state.last_wall_state_save_attempt = std::time::Instant::now();
-    if let Err(err) = state.wall_state.save(&policy.wall_state_path) {
-        warn!("failed to save wall state: {err:#}");
-    }
 }
 
 pub fn latest_trade_price(trade_buffer: &RollingBuffer<AggTradeSample>) -> Option<f64> {

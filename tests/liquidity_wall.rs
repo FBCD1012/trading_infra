@@ -287,7 +287,7 @@ fn liquidity_map_emits_candle_levels_when_orderbook_is_unavailable() {
 }
 
 #[test]
-fn liquidity_map_detects_visible_orderbook_walls() {
+fn liquidity_map_preserves_depth_without_inventing_v1_walls() {
     let mut futures = RollingBuffer::new(50);
     for idx in 0..25 {
         futures.push(candle(
@@ -361,18 +361,24 @@ fn liquidity_map_detects_visible_orderbook_walls() {
             .len(),
         3
     );
-    assert!(map.above.iter().any(|level| {
-        level.side == LiquiditySide::Above
-            && level.source.contains(&LiquiditySource::OrderBookAskWall)
-            && level.notional_usdt >= Some(5_000_000.0)
-            && level.quantity.is_some()
+    // Even this conspicuous size is not a V2 wall without peer/lifecycle evidence.
+    assert!(map.above.iter().chain(&map.below).all(|level| {
+        !level.source.contains(&LiquiditySource::OrderBookAskWall)
+            && !level.source.contains(&LiquiditySource::OrderBookBidWall)
     }));
-    assert!(map.below.iter().any(|level| {
-        level.side == LiquiditySide::Below
-            && level.source.contains(&LiquiditySource::OrderBookBidWall)
-            && level.notional_usdt >= Some(5_000_000.0)
-            && level.quantity.is_some()
-    }));
+    assert!(
+        map.structure_profiles
+            .iter()
+            .all(|profile| profile.bands.is_empty())
+    );
+    assert_eq!(
+        map.orderbook_summary.as_ref().unwrap().visible_bid_quantity,
+        92.0
+    );
+    assert_eq!(
+        map.orderbook_summary.as_ref().unwrap().visible_ask_quantity,
+        92.0
+    );
 }
 
 #[test]
@@ -495,7 +501,7 @@ fn pinned_high_snapshot_dominates_low_confidence_screen() {
 }
 
 #[test]
-fn watch_frame_uses_human_readable_band_balance_summary() {
+fn watch_frame_does_not_invent_retired_fixed_wall_bands() {
     let mut futures = RollingBuffer::new(50);
     for idx in 0..25 {
         futures.push(candle(
@@ -535,9 +541,13 @@ fn watch_frame_uses_human_readable_band_balance_summary() {
 
     assert!(text.contains("上方关键位"));
     assert!(text.contains("下方关键位"));
-    assert!(text.contains("5bps:"));
-    assert!(text.contains("10bps:"));
-    assert!(text.contains("无明显可见流动性") || text.contains("无明显同侧挂单"));
+    assert!(!text.contains("5bps:"));
+    assert!(!text.contains("10bps:"));
+    assert!(
+        map.structure_profiles
+            .iter()
+            .all(|profile| profile.bands.is_empty())
+    );
 }
 
 #[test]

@@ -4,11 +4,10 @@ use chrono::{DateTime, Duration, Utc};
 
 use trading_core::{
     liquidity_domain::{
-        AbsorptionSignal, CvdTrend, DataConfidence, DepthBandTrend, DepthPressure,
-        FlowWindowSummary, LiquidationFlowSummary, LiquidationWindowFlow, LiquidityMap,
-        LiquiditySide, MonitorSnapshot, OrderBookStatus, PriceVolumeRelation, SpoofRisk,
-        TickVolumeProfileSnapshot, TradeFlowSummary, TradeWindowFlow, VolumeProfileNode,
-        VolumeProfilePosition, WallEventSummary, WallQuality,
+        CvdTrend, DataConfidence, DepthBandTrend, DepthPressure, FlowWindowSummary,
+        LiquidationFlowSummary, LiquidationWindowFlow, LiquidityMap, MonitorSnapshot,
+        OrderBookStatus, PriceVolumeRelation, TickVolumeProfileSnapshot, TradeFlowSummary,
+        TradeWindowFlow, VolumeProfileNode, VolumeProfilePosition,
     },
     liquidity_microstructure::classify_multi_window_flow,
     realized_volatility::RealizedVolatilityTracker,
@@ -71,13 +70,14 @@ pub struct LiquidationSample {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LiquidityMonitorPolicy {
     pub agg_trade_idle_timeout_ms: u64,
-    pub spoof_short_lived_secs: u64,
-    pub wall_quality_min_trade_qty_btc: f64,
-    pub wall_refill_ratio_threshold: f64,
-    pub min_wall_notional_usdt: f64,
-    pub confirmed_wall_secs: u64,
-    pub absorption_trade_window_secs: i64,
-    pub wall_near_touch_bps: f64,
+}
+
+fn distance_bps(target: f64, current: f64) -> f64 {
+    if current.abs() < f64::EPSILON {
+        0.0
+    } else {
+        ((target - current).abs() / current) * 10_000.0
+    }
 }
 
 pub fn build_monitor_snapshot_with_policy(
@@ -105,7 +105,6 @@ pub fn build_monitor_snapshot_with_policy(
     let tick_volume_profile = volume_profiles.first().cloned();
     let depth_bands = build_depth_band_trends(depth_history, now);
     let depth_pressure = classify_depth_pressure(&depth_bands);
-    let wall_events = build_wall_events(policy, map, trade_buffer, now);
     let data_confidence = classify_data_confidence(map.orderbook_status, orderbook_age_ms);
 
     MonitorSnapshot {
@@ -119,7 +118,9 @@ pub fn build_monitor_snapshot_with_policy(
         retail_crowding: None,
         depth_bands,
         depth_pressure,
-        wall_events,
+        // V1 wall scores are retired. Supported consumers read the explicit
+        // Liquidity Wall V2 snapshot/event contracts instead.
+        wall_events: Vec::new(),
     }
 }
 
@@ -401,193 +402,6 @@ fn classify_depth_pressure(bands: &[DepthBandTrend]) -> DepthPressure {
     }
 }
 
-fn build_wall_events(
-    policy: LiquidityMonitorPolicy,
-    map: &LiquidityMap,
-    trades: &RollingBuffer<AggTradeSample>,
-    now: DateTime<Utc>,
-) -> Vec<WallEventSummary> {
-    let mut events = Vec::new();
-    for profile in &map.structure_profiles {
-        if let Some(wall) = profile_primary_wall(profile) {
-            let trade_qty = wall_trade_confirmation_qty(policy, trades, wall, now);
-            let quality = classify_wall_quality(policy, profile, wall, trade_qty);
-            events.push(WallEventSummary {
-                price: wall.price,
-                side: wall.side,
-                notional_usdt: wall.notional_usdt,
-                persistence_secs: profile.wall_persistence_secs,
-                reliable: matches!(
-                    quality.quality,
-                    WallQuality::Confirmed | WallQuality::Absorbing | WallQuality::PossibleIceberg
-                ),
-                quality: quality.quality,
-                spoof_risk: quality.spoof_risk,
-                absorption_signal: quality.absorption_signal,
-                spoof_score: quality.spoof_score,
-                absorption_score: quality.absorption_score,
-                trade_confirmation_qty: trade_qty,
-                refill_ratio: profile.wall_refill_ratio,
-                reasons: quality.reasons,
-            });
-        }
-    }
-    events
-}
-
-#[derive(Debug, Clone)]
-struct WallQualityDecision {
-    quality: WallQuality,
-    spoof_risk: SpoofRisk,
-    absorption_signal: AbsorptionSignal,
-    spoof_score: u32,
-    absorption_score: u32,
-    reasons: Vec<String>,
-}
-
-fn classify_wall_quality(
-    policy: LiquidityMonitorPolicy,
-    profile: &trading_core::liquidity_domain::StructureLiquidityProfile,
-    wall: &trading_core::liquidity_domain::LiquidityWallSnapshot,
-    trade_qty: f64,
-) -> WallQualityDecision {
-    let short_lived = profile.wall_persistence_secs < policy.spoof_short_lived_secs;
-    let no_trade_confirmation = trade_qty < policy.wall_quality_min_trade_qty_btc;
-    let repeat_churn = profile.wall_disappear_count >= 2 || profile.wall_reappear_count >= 3;
-    let refill_confirmed = profile.wall_refill_ratio >= policy.wall_refill_ratio_threshold;
-
-    let mut spoof_score = 0_u32;
-    if short_lived && wall.notional_usdt >= policy.min_wall_notional_usdt {
-        spoof_score += 45;
-    }
-    if profile.wall_recently_disappeared_after_short_life {
-        spoof_score += 25;
-    }
-    spoof_score += (profile.wall_disappear_count.min(3) * 10) as u32;
-    if repeat_churn {
-        spoof_score += 15;
-    }
-    if no_trade_confirmation && wall.notional_usdt >= policy.min_wall_notional_usdt {
-        spoof_score += 15;
-    }
-    spoof_score = spoof_score.min(100);
-
-    let mut absorption_score = 0_u32;
-    if trade_qty >= policy.wall_quality_min_trade_qty_btc {
-        absorption_score += 45;
-    }
-    if refill_confirmed {
-        absorption_score += 30;
-    }
-    if profile.wall_persistence_secs >= policy.confirmed_wall_secs {
-        absorption_score += 20;
-    }
-    if wall.notional_usdt >= profile.wall_max_notional_usdt * 0.7
-        && profile.wall_max_notional_usdt > 0.0
-    {
-        absorption_score += 5;
-    }
-    absorption_score = absorption_score.min(100);
-
-    let spoof_risk = if spoof_score >= 60 {
-        SpoofRisk::High
-    } else if spoof_score >= 30 {
-        SpoofRisk::Medium
-    } else {
-        SpoofRisk::Low
-    };
-    let absorption_signal = if absorption_score >= 70 {
-        AbsorptionSignal::Strong
-    } else if absorption_score >= 40 {
-        AbsorptionSignal::Weak
-    } else {
-        AbsorptionSignal::None
-    };
-
-    let quality = if absorption_score >= 70 {
-        WallQuality::Absorbing
-    } else if absorption_score >= 55 && refill_confirmed {
-        WallQuality::PossibleIceberg
-    } else if spoof_score >= 60 {
-        WallQuality::SuspectSpoof
-    } else if profile.wall_persistence_secs >= policy.confirmed_wall_secs && spoof_score < 40 {
-        WallQuality::Confirmed
-    } else {
-        WallQuality::Weak
-    };
-
-    let mut reasons = Vec::new();
-    if short_lived {
-        reasons.push("短命大墙".to_string());
-    }
-    if repeat_churn {
-        reasons.push("反复挂撤".to_string());
-    }
-    if no_trade_confirmation {
-        reasons.push("缺少主动成交确认".to_string());
-    }
-    if trade_qty >= policy.wall_quality_min_trade_qty_btc {
-        reasons.push("主动成交打入墙附近".to_string());
-    }
-    if refill_confirmed {
-        reasons.push("墙体补回明显".to_string());
-    }
-    if profile.wall_persistence_secs >= policy.confirmed_wall_secs {
-        reasons.push("持续时间达标".to_string());
-    }
-    reasons.truncate(3);
-
-    WallQualityDecision {
-        quality,
-        spoof_risk,
-        absorption_signal,
-        spoof_score,
-        absorption_score,
-        reasons,
-    }
-}
-
-fn wall_trade_confirmation_qty(
-    policy: LiquidityMonitorPolicy,
-    trades: &RollingBuffer<AggTradeSample>,
-    wall: &trading_core::liquidity_domain::LiquidityWallSnapshot,
-    now: DateTime<Utc>,
-) -> f64 {
-    let cutoff = now - Duration::seconds(policy.absorption_trade_window_secs);
-    trades
-        .iter()
-        .rev()
-        .take_while(|trade| trade.ts >= cutoff)
-        .filter(|trade| distance_bps(trade.price, wall.price) <= policy.wall_near_touch_bps)
-        .filter(|trade| match wall.side {
-            LiquiditySide::Above => trade.aggressive_buy,
-            LiquiditySide::Below => !trade.aggressive_buy,
-        })
-        .map(|trade| trade.quantity)
-        .sum()
-}
-
-fn profile_primary_wall(
-    profile: &trading_core::liquidity_domain::StructureLiquidityProfile,
-) -> Option<&trading_core::liquidity_domain::LiquidityWallSnapshot> {
-    for band_bps in [5.0, 10.0, 3.0] {
-        if let Some(band) = profile
-            .bands
-            .iter()
-            .find(|band| (band.band_bps - band_bps).abs() < 0.001)
-        {
-            let wall = match profile.level_side {
-                LiquiditySide::Above => band.largest_ask_wall.as_ref(),
-                LiquiditySide::Below => band.largest_bid_wall.as_ref(),
-            };
-            if wall.is_some() {
-                return wall;
-            }
-        }
-    }
-    None
-}
-
 fn classify_data_confidence(status: OrderBookStatus, age_ms: Option<i64>) -> DataConfidence {
     match (status, age_ms.unwrap_or(i64::MAX)) {
         (OrderBookStatus::Ready, age) if age <= 1_000 => DataConfidence::High,
@@ -597,44 +411,18 @@ fn classify_data_confidence(status: OrderBookStatus, age_ms: Option<i64>) -> Dat
     }
 }
 
-fn distance_bps(target: f64, current: f64) -> f64 {
-    if current.abs() < f64::EPSILON {
-        0.0
-    } else {
-        ((target - current).abs() / current) * 10_000.0
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        AggTradeSample, DepthSample, LiquidationSample, LiquidityMonitorPolicy,
-        MinuteVolumeBuckets, build_liquidation_flow_summary, build_tick_volume_profile,
-        build_tick_volume_profiles, build_tick_volume_profiles_from_buckets,
-        build_trade_flow_summary, classify_wall_quality,
+        AggTradeSample, DepthSample, LiquidationSample, MinuteVolumeBuckets,
+        build_liquidation_flow_summary, build_tick_volume_profile, build_tick_volume_profiles,
+        build_tick_volume_profiles_from_buckets, build_trade_flow_summary,
     };
     use chrono::{Duration, Utc};
-    use trading_core::liquidity_domain::{
-        AbsorptionSignal, LiquiditySide, LiquiditySource, LiquidityWallSnapshot,
-        MultiWindowFlowState, NeighborhoodBandProfile, SpoofRisk, StructureLiquidityProfile,
-        SweepRisk, VolumeProfilePosition, WallPersistenceState, WallQuality,
-    };
+    use trading_core::liquidity_domain::{MultiWindowFlowState, VolumeProfilePosition};
     use trading_core::{
         realized_volatility::RealizedVolatilityTracker, rolling_buffer::RollingBuffer,
     };
-
-    fn test_policy() -> LiquidityMonitorPolicy {
-        LiquidityMonitorPolicy {
-            agg_trade_idle_timeout_ms: 30_000,
-            spoof_short_lived_secs: 10,
-            wall_quality_min_trade_qty_btc: 5.0,
-            wall_refill_ratio_threshold: 0.5,
-            min_wall_notional_usdt: 1_000_000.0,
-            confirmed_wall_secs: 30,
-            absorption_trade_window_secs: 30,
-            wall_near_touch_bps: 5.0,
-        }
-    }
 
     #[test]
     fn computes_trade_flow_from_aggressive_side() {
@@ -1010,49 +798,6 @@ mod tests {
     }
 
     #[test]
-    fn classifies_short_lived_large_wall_as_suspect_spoof() {
-        let policy = test_policy();
-        let wall = LiquidityWallSnapshot {
-            price: 100_000.0,
-            qty: 90.0,
-            notional_usdt: 9_000_000.0,
-            distance_bps: 2.0,
-            side: LiquiditySide::Above,
-        };
-        let mut profile = profile_with_wall(wall.clone());
-        profile.wall_persistence_secs = 5;
-
-        let decision = classify_wall_quality(policy, &profile, &wall, 0.0);
-
-        assert_eq!(decision.quality, WallQuality::SuspectSpoof);
-        assert_eq!(decision.spoof_risk, SpoofRisk::High);
-        assert_eq!(decision.absorption_signal, AbsorptionSignal::None);
-    }
-
-    #[test]
-    fn classifies_trade_confirmed_refill_as_absorbing_wall() {
-        let policy = test_policy();
-        let wall = LiquidityWallSnapshot {
-            price: 100_000.0,
-            qty: 90.0,
-            notional_usdt: 9_000_000.0,
-            distance_bps: 2.0,
-            side: LiquiditySide::Below,
-        };
-        let mut profile = profile_with_wall(wall.clone());
-        profile.level_side = LiquiditySide::Below;
-        profile.wall_persistence_secs = 35;
-        profile.wall_refill_ratio = 0.8;
-        profile.wall_max_notional_usdt = 10_000_000.0;
-
-        let decision = classify_wall_quality(policy, &profile, &wall, 8.0);
-
-        assert_eq!(decision.quality, WallQuality::Absorbing);
-        assert_eq!(decision.spoof_risk, SpoofRisk::Low);
-        assert_eq!(decision.absorption_signal, AbsorptionSignal::Strong);
-    }
-
-    #[test]
     fn computes_liquidation_flow_windows() {
         let now = Utc::now();
         let mut liquidations = RollingBuffer::new(16);
@@ -1108,43 +853,5 @@ mod tests {
         assert_eq!(flow.largest_liq_usdt_10m, 128_000.0);
         assert_eq!(flow.last_side.as_deref(), Some("SELL"));
         assert_eq!(flow.last_age_ms, Some(20_000));
-    }
-
-    fn profile_with_wall(wall: LiquidityWallSnapshot) -> StructureLiquidityProfile {
-        StructureLiquidityProfile {
-            level_price: wall.price,
-            level_side: wall.side,
-            level_sources: vec![LiquiditySource::RangeHigh],
-            level_strength: 80,
-            level_distance_bps: 2.0,
-            bands: vec![NeighborhoodBandProfile {
-                band_bps: 5.0,
-                visible_bid_qty: 0.0,
-                visible_ask_qty: wall.qty,
-                visible_bid_notional_usdt: 0.0,
-                visible_ask_notional_usdt: wall.notional_usdt,
-                largest_bid_wall: if wall.side == LiquiditySide::Below {
-                    Some(wall.clone())
-                } else {
-                    None
-                },
-                largest_ask_wall: if wall.side == LiquiditySide::Above {
-                    Some(wall.clone())
-                } else {
-                    None
-                },
-            }],
-            wall_persistence_secs: 0,
-            wall_persistence_state: WallPersistenceState::Active,
-            sweep_risk: SweepRisk::Medium,
-            sweep_risk_reasons: Vec::new(),
-            wall_disappear_count: 0,
-            wall_reappear_count: 1,
-            wall_current_notional_usdt: wall.notional_usdt,
-            wall_min_notional_usdt: wall.notional_usdt,
-            wall_max_notional_usdt: wall.notional_usdt,
-            wall_refill_ratio: 0.0,
-            wall_recently_disappeared_after_short_life: false,
-        }
     }
 }

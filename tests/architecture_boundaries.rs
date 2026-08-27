@@ -1105,6 +1105,10 @@ fn remaining_runtime_and_research_json_state_uses_shared_atomic_infrastructure()
         "crates/trading-research/src/microstructure_freeze.rs",
     ] {
         let source = fs::read_to_string(root.join(relative)).expect("JSON persistence caller");
+        let source = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source");
         assert!(source.contains("atomic_json"), "{relative}");
         assert!(!source.contains("fs::write(path"), "{relative}");
         assert!(!source.contains("std::fs::write("), "{relative}");
@@ -3056,14 +3060,23 @@ fn liquidity_high_signal_detection_is_owned_by_runtime_without_config_coupling()
 }
 
 #[test]
-fn liquidity_wall_state_is_owned_by_runtime_with_dynamic_policy_adapter() {
+fn liquidity_v1_wall_state_is_read_only_historical_compatibility() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-runtime/src/liquidity_wall_state.rs");
-    assert!(owner.is_file(), "runtime must own wall-state lifecycle");
+    assert!(
+        owner.is_file(),
+        "V1 historical state reader must remain available"
+    );
 
     let runtime = fs::read_to_string(owner).expect("runtime wall-state owner");
-    assert!(runtime.contains("pub struct WallStatePolicy"));
-    assert!(runtime.contains("pub struct WallStateStore"));
+    assert!(runtime.contains("pub struct WallStateFile"));
+    assert!(runtime.contains("pub fn load_historical_wall_state"));
+    assert!(!runtime.contains("fn apply_watch"));
+    assert!(!runtime.contains("fn apply_snapshot"));
+    assert!(!runtime.contains("fn build_key"));
+    let production = runtime.split("#[cfg(test)]").next().unwrap();
+    assert!(production.contains("atomic_json::read"));
+    assert!(!production.contains("atomic_json::write"));
     assert!(!runtime.contains("Config"));
     assert!(!runtime.contains("trading_system"));
 
@@ -3071,9 +3084,53 @@ fn liquidity_wall_state_is_owned_by_runtime_with_dynamic_policy_adapter() {
         fs::read_to_string(root.join("crates/trading-runtime/src/liquidity/wall_state.rs"))
             .expect("runtime wall-state policy adapter");
     assert!(adapter.contains("pub use crate::liquidity_wall_state::*;"));
-    assert!(adapter.contains("pub fn policy_from_config"));
-    assert!(adapter.contains("let liquidity = &config.liquidity;"));
+    assert!(!adapter.contains("policy_from_config"));
     assert!(!adapter.contains("struct WallStateEntry"));
+}
+
+#[test]
+fn liquidity_runtime_does_not_execute_retired_v1_wall_state_or_scores() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for relative in [
+        "crates/trading-runtime/src/liquidity_engine_state.rs",
+        "crates/trading-runtime/src/liquidity_bootstrap.rs",
+        "crates/trading-runtime/src/liquidity_engine_snapshot.rs",
+        "crates/trading-runtime/src/liquidity_driver.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).expect("runtime source");
+        assert!(
+            !source.contains("WallStateStore"),
+            "{relative} still executes the retired V1 wall state"
+        );
+    }
+
+    let monitor = fs::read_to_string(root.join("crates/trading-runtime/src/liquidity_monitor.rs"))
+        .expect("runtime liquidity monitor");
+    for retired in [
+        "build_wall_events",
+        "classify_wall_quality",
+        "spoof_score",
+        "absorption_score",
+    ] {
+        assert!(
+            !monitor.contains(retired),
+            "runtime monitor still executes retired wall logic: {retired}"
+        );
+    }
+    let levels = fs::read_to_string(root.join("crates/trading-runtime/src/liquidity_levels.rs"))
+        .expect("runtime liquidity levels");
+    for retired in [
+        "bucket_notional",
+        "add_orderbook_walls",
+        "band_largest_wall",
+        "profile_band_bps",
+        "wall_median_multiplier",
+    ] {
+        assert!(
+            !levels.contains(retired),
+            "runtime level detector still executes {retired}"
+        );
+    }
 }
 
 #[test]
@@ -3140,12 +3197,8 @@ fn liquidity_level_calculation_is_owned_by_runtime_with_complete_dynamic_policy(
         "swing_left_right",
         "equal_level_tolerance_bps",
         "wall_search_bps",
-        "orderbook_bucket_usdt",
-        "min_wall_notional_usdt",
-        "wall_median_multiplier",
         "top_n_levels",
         "profile_top_n",
-        "profile_band_bps",
     ] {
         assert!(
             adapter.contains(field),
@@ -3218,7 +3271,7 @@ fn liquidity_engine_mutable_state_is_owned_by_runtime() {
     assert!(facade.contains("pub use crate::liquidity_engine_state::*;"));
     assert!(facade.contains("pub fn policy_from_config"));
     assert!(facade.contains("kline_1m"));
-    assert!(facade.contains("wall_state_save_interval_secs"));
+    assert!(!facade.contains("wall_state_save_interval_secs"));
     assert!(facade.contains("depth_behavior_window_secs"));
 }
 
@@ -3246,8 +3299,6 @@ fn liquidity_engine_snapshot_is_owned_by_runtime_with_complete_dynamic_policy() 
         "futures_pair",
         "max_signal_latency_ms",
         "max_orderbook_age_ms",
-        "wall_state_path",
-        "wall_state_save_interval_secs",
         "stale_after_secs",
     ] {
         assert!(

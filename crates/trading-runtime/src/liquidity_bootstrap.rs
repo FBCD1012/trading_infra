@@ -16,7 +16,6 @@ use crate::{
     liquidity_engine_state::LiquidityEngineState,
     liquidity_monitor::{MinuteVolumeBuckets, build_monitor_snapshot_with_policy, sample_depth},
     liquidity_signals::{detect_high_signal, update_pinned_signal},
-    liquidity_wall_state::WallStateStore,
 };
 
 pub fn build_single_snapshot_from_seed(
@@ -25,7 +24,6 @@ pub fn build_single_snapshot_from_seed(
     seed_capacity: usize,
     futures_seed: Vec<Candle>,
     orderbook: Option<OrderBook>,
-    mut wall_state: WallStateStore,
 ) -> LiquidityEngineSnapshot {
     let mut futures_1m = RollingBuffer::new(seed_capacity);
     for candle in futures_seed {
@@ -35,12 +33,6 @@ pub fn build_single_snapshot_from_seed(
     let mut map =
         current_liquidity_map_with_policy(policy, &futures_1m, None, orderbook.as_ref(), None);
     let now = Utc::now();
-    wall_state.apply_snapshot(
-        policy.walls,
-        &policy.symbol,
-        &mut map.structure_profiles,
-        now,
-    );
     let trade_buffer = RollingBuffer::new(1);
     let realized_volatility = RealizedVolatilityTracker::default();
     let minute_volume_buckets = MinuteVolumeBuckets::new(24 * 60 + 1);
@@ -112,12 +104,6 @@ pub fn build_initial_snapshot_with_policy(
     if let Some(depth_sample) = sample_depth(state.orderbook.as_ref(), map.current_price, now) {
         state.depth_history.push(depth_sample);
     }
-    state.wall_state.apply_watch(
-        policy.walls,
-        &policy.symbol,
-        &mut map.structure_profiles,
-        now,
-    );
     map.monitor = Some(build_monitor_snapshot_with_policy(
         policy.monitor,
         &map,

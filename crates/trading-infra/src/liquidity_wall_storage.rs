@@ -20,6 +20,53 @@ use crate::storage::{
 };
 
 const HOUR_MS: i64 = 3_600_000;
+
+/// Retire an idle V1 state file without interpreting or rewriting its schema.
+/// A verified, durable sibling copy must exist before removing the original.
+pub fn archive_legacy_wall_state(path: impl AsRef<Path>) -> anyhow::Result<Option<PathBuf>> {
+    let path = path.as_ref();
+    let original = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).context("read retired V1 wall state"),
+    };
+    let mut name = path
+        .file_name()
+        .context("V1 wall state has no filename")?
+        .to_os_string();
+    name.push(format!(
+        ".retired-v2.{}.{}",
+        Utc::now().timestamp_nanos_opt().unwrap_or_default(),
+        std::process::id()
+    ));
+    let archive = path.with_file_name(name);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&archive)
+        .with_context(|| format!("create V1 wall archive {}", archive.display()))?;
+    file.write_all(&original)?;
+    file.sync_all()?;
+    ensure!(
+        fs::read(&archive)? == original,
+        "V1 wall archive byte verification failed"
+    );
+    ensure!(
+        fs::read(path)? == original,
+        "V1 wall state changed during archival; original retained"
+    );
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    // Persist the new directory entry before removing the recoverable original.
+    File::open(parent)?.sync_all()?;
+    fs::remove_file(path)
+        .with_context(|| format!("retire archived V1 wall state {}", path.display()))?;
+    File::open(parent)?.sync_all()?;
+    Ok(Some(archive))
+}
+
 const GIB: u64 = 1024 * 1024 * 1024;
 const WALL_FACT_HEADER: &str =
     "schema_version,observed_at_ms,symbol,run_id,config_hash,payload_json";
@@ -1228,16 +1275,20 @@ mod tests {
         let root = root("async-recorder");
         let depth_path = root.join("raw/depth_context_v1.csv");
         let trade_path = root.join("raw/agg_trade_evidence_v1.csv");
-        let recorder = LiquidityWallRecorderV2::start(LiquidityWallRecorderConfigV2 {
-            depth_context_path: depth_path.clone(),
-            agg_trade_evidence_path: trade_path.clone(),
-            permanent_archive_root: root.join("permanent"),
-            symbol: "BTCUSDT".into(),
-            run_id: "run-1".into(),
-            config_hash: "sha256:test".into(),
-            minimum_free_disk_gib: 15,
-            channel_capacity: 32,
-        })
+        // Test draining independently of the developer machine's remaining disk.
+        let recorder = LiquidityWallRecorderV2::start_with_available_bytes_for_test(
+            LiquidityWallRecorderConfigV2 {
+                depth_context_path: depth_path.clone(),
+                agg_trade_evidence_path: trade_path.clone(),
+                permanent_archive_root: root.join("permanent"),
+                symbol: "BTCUSDT".into(),
+                run_id: "run-1".into(),
+                config_hash: "sha256:test".into(),
+                minimum_free_disk_gib: 15,
+                channel_capacity: 32,
+            },
+            20 * GIB,
+        )
         .unwrap();
         recorder.try_record_depth(depth_row()).unwrap();
         recorder.try_record_trade(trade_row()).unwrap();

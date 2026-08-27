@@ -3,9 +3,7 @@ pub use crate::liquidity_bootstrap::*;
 use tracing::warn;
 
 use crate::{
-    config::Config,
-    exchange::binance_rest::BinanceRestClient,
-    liquidity::{orderbook::OrderBook, wall_state::WallStateStore},
+    config::Config, exchange::binance_rest::BinanceRestClient, liquidity::orderbook::OrderBook,
 };
 
 use super::LiquidityEngineSnapshot;
@@ -36,7 +34,6 @@ pub async fn snapshot_once_detailed(
             None
         }
     };
-    let wall_state = WallStateStore::load(&config.liquidity.wall_state_path);
     let policy = super::snapshot::policy_from_config(&config);
 
     Ok(build_single_snapshot_from_seed(
@@ -45,6 +42,5 @@ pub async fn snapshot_once_detailed(
         config.lookback.kline_1m,
         futures_seed,
         orderbook,
-        wall_state,
     ))
 }

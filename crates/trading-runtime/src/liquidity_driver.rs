@@ -39,7 +39,6 @@ use crate::{
         merge_closed_candle_seed, run_agg_trade_stream, run_book_ticker_stream, run_depth_stream,
         run_futures_stream, run_liquidation_order_stream,
     },
-    liquidity_wall_state::WallStateStore,
     liquidity_wall_v2::attribution::ExecutionEvidenceV1,
     liquidity_wall_v2::engine::{
         LiquidityWallV2Engine, LiquidityWallV2EnginePolicy, WallDepthFrameV2,
@@ -72,7 +71,6 @@ pub struct LiquidityWatchPolicy {
     pub binance_proxy_url: Option<String>,
     pub enable_book_ticker: bool,
     pub event_driven_signals: bool,
-    pub wall_state_path: String,
     pub kline_1m_lookback: usize,
     pub tape_recorder: DepthTapeRecorderConfig,
     pub depth_delta_tape_path: PathBuf,
@@ -211,11 +209,7 @@ pub async fn watch(
     // Bind the service before remote warmup. The runtime state starts degraded
     // and becomes ready as deferred candles and depth snapshots arrive.
     let wall_v2 = policy.wall_v2.clone().map(LiquidityWallV2Engine::new);
-    let mut state = LiquidityEngineState::new(
-        &policy.state,
-        WallStateStore::load(&policy.wall_state_path),
-        wall_v2,
-    );
+    let mut state = LiquidityEngineState::new(&policy.state, wall_v2);
 
     let initial_snapshot =
         build_initial_snapshot_with_policy(&policy.snapshot, &mut state, refresh_ms);
