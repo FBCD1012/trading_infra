@@ -72,23 +72,18 @@ impl DepthSecondAccumulator {
         );
         ensure_finite_non_negative(&row)?;
 
-        let bucket_start_ms = row.ts_ms.div_euclid(SECOND_MS) * SECOND_MS;
-        let bucket_end_ms = bucket_start_ms.saturating_add(SECOND_MS);
-        if row.received_time_ms > bucket_end_ms
-            || row
-                .exchange_event_time_ms
-                .is_some_and(|value| value > bucket_end_ms)
-            || row
-                .transaction_time_ms
-                .is_some_and(|value| value > bucket_end_ms)
-        {
-            self.stats.dropped_rows = self.stats.dropped_rows.saturating_add(1);
-            self.pending_dropped_rows = self.pending_dropped_rows.saturating_add(1);
-            anyhow::bail!(
-                "depth source timestamp exceeds bucket close {bucket_end_ms} for row {}",
-                row.observation_id
-            );
-        }
+        // Binance's exchange clocks may lead the local receive clock by a few
+        // milliseconds. Around a second boundary, bucketing only by `ts_ms`
+        // would place a valid E/T timestamp beyond that bucket's close and
+        // discard every price-level delta from the update. Use the latest
+        // factual timestamp instead; no clock is rewritten or clamped.
+        let bucket_timestamp_ms = effective_bucket_timestamp_ms(
+            row.ts_ms,
+            row.received_time_ms,
+            row.exchange_event_time_ms,
+            row.transaction_time_ms,
+        );
+        let bucket_start_ms = bucket_timestamp_ms.div_euclid(SECOND_MS) * SECOND_MS;
 
         if self
             .current
@@ -321,6 +316,18 @@ impl DepthSecondState {
     }
 }
 
+fn effective_bucket_timestamp_ms(
+    observation_time_ms: i64,
+    received_time_ms: i64,
+    exchange_event_time_ms: Option<i64>,
+    transaction_time_ms: Option<i64>,
+) -> i64 {
+    observation_time_ms
+        .max(received_time_ms)
+        .max(exchange_event_time_ms.unwrap_or(i64::MIN))
+        .max(transaction_time_ms.unwrap_or(i64::MIN))
+}
+
 fn ensure_finite_non_negative(row: &DepthDeltaTapeRow) -> anyhow::Result<()> {
     for (name, value) in [
         ("add_qty", row.add_qty),
@@ -388,4 +395,61 @@ fn merge_behavior(target: &mut DepthBehaviorWindowRow, source: &DepthBehaviorWin
     target.ask_cancel_then_refill_share = target
         .ask_cancel_then_refill_share
         .max(source.ask_cancel_then_refill_share);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exchange_clock_crossing_local_second_is_bucketed_without_dropping_the_row() {
+        assert_eq!(
+            effective_bucket_timestamp_ms(2_991, 2_991, Some(3_013), Some(3_011)),
+            3_013
+        );
+        let mut accumulator = DepthSecondAccumulator::new("BTCUSDT");
+        let mut row = row(2_991);
+        row.exchange_event_time_ms = Some(3_013);
+        row.transaction_time_ms = Some(3_011);
+        accumulator.push(row, None).unwrap();
+        let second = accumulator.flush().unwrap();
+        assert_eq!(second.bucket_start_ms, 3_000);
+        assert_eq!(second.last_exchange_event_time_ms, Some(3_013));
+        assert_eq!(second.dropped_source_row_count, 0);
+    }
+
+    #[test]
+    fn absent_exchange_clocks_preserve_the_local_observation_time() {
+        assert_eq!(
+            effective_bucket_timestamp_ms(2_991, 2_990, None, None),
+            2_991
+        );
+    }
+
+    fn row(ts_ms: i64) -> DepthDeltaTapeRow {
+        DepthDeltaTapeRow {
+            schema_version: "depth.v3".into(),
+            observation_id: "depth:BTCUSDT:1".into(),
+            symbol: "BTCUSDT".into(),
+            ts_ms,
+            exchange_event_time_ms: None,
+            transaction_time_ms: None,
+            received_time_ms: ts_ms,
+            first_update_id: 1,
+            final_update_id: 1,
+            previous_final_update_id: Some(0),
+            side: PriceBucketSide::Bid,
+            price: 100.0,
+            old_qty: 1.0,
+            new_qty: 2.0,
+            add_qty: 1.0,
+            cancel_qty_est: 0.0,
+            execute_qty_est: 0.0,
+            cancel_rate: 0.0,
+            add_rate: 1.0,
+            churn_score: 0.0,
+            vacuum_score: 0.0,
+            behavior: "Refill".into(),
+        }
+    }
 }
