@@ -12,6 +12,33 @@ SPEC.loader.exec_module(dashboard)
 
 
 class PathRiskV2DashboardTest(unittest.TestCase):
+    def test_raw_identity_supplies_cutoff_and_rejects_missing_or_wrong_schema(self):
+        identity = {"schema_version": "ten_minute_path_risk_v2_future_oos_identity.v2",
+                    "oos_start_ms": 1_800_000_600_000}
+        state = {"events": []}
+        projected = dashboard.with_raw_identity(state, identity)
+        self.assertNotIn("oos_start_ms", state)
+        self.assertEqual(projected["oos_start_ms"], identity["oos_start_ms"])
+        for bad in ({}, dict(identity, schema_version="v1"),
+                    dict(identity, oos_start_ms=None), dict(identity, oos_start_ms=123)):
+            with self.subTest(identity=bad), self.assertRaises(ValueError):
+                dashboard.with_raw_identity(state, bad)
+
+    def test_raw_cutoff_announces_first_complete_window_not_skipped_window(self):
+        current = 1_800_000_000_000
+        start = current + 600_000
+        state = {"events": [], "oos_start_ms": start}
+        line = dashboard.heartbeat_event(state, [], now_ms=current + 240_000)[1]
+        self.assertIn("[等待首窗]", line)
+        self.assertIn(dashboard.format_local_time(start), line)
+        self.assertIn("距窗口开始=06:00", line)
+        text = "\n".join(v for _, v in dashboard.lifecycle_events(state, {}, [], now_ms=current + 240_000))
+        self.assertIn("[窗口预告]", text)
+        self.assertNotIn("[窗口开始]", text)
+        started = dashboard.heartbeat_event(state, [], now_ms=start + 1000)[1]
+        self.assertIn("[窗口]", started)
+        self.assertNotIn("[等待首窗]", started)
+
     def test_raw_only_prediction_and_settlement_use_same_raw_quantiles(self):
         start = 2_000_000_000_000
         events = [settled_event(start, phase, lag_ms=20) for phase in ("m2", "m3")]

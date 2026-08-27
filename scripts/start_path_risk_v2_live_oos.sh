@@ -18,7 +18,7 @@ BINARY="${PATH_RISK_V2_OOS_BINARY:-$ROOT_DIR/target/release/trading_research}"
 CANDIDATE_DIR="${PATH_RISK_V2_OOS_CANDIDATE_DIR:-$RUNTIME_ROOT/artifacts/research_runs/ten_minute_path_risk_v2_coverage_pretrain_20260824_v2}"
 FEATURE_TAPE="${PATH_RISK_V2_OOS_FEATURE_TAPE:-$RUNTIME_ROOT/logs/path_risk_v2_feature_tape_v1.csv}"
 SETTLEMENT_TAPE="${PATH_RISK_V2_OOS_SETTLEMENT_TAPE:-$RUNTIME_ROOT/logs/path_risk_v2_settlement_tape_v1.csv}"
-OUTPUT_DIR="${PATH_RISK_V2_OOS_OUTPUT_DIR:-$RUNTIME_ROOT/logs/ten_minute_path_risk_v2_future_oos_v1}"
+OUTPUT_DIR="${PATH_RISK_V2_OOS_OUTPUT_DIR:-$RUNTIME_ROOT/logs/ten_minute_path_risk_v2_raw_future_oos_v2}"
 INTERVAL_SEC="${PATH_RISK_V2_OOS_INTERVAL_SEC:-15}"
 
 FEATURE_PRODUCER_PID=""
@@ -186,7 +186,7 @@ else
   start_feature_producer
 fi
 
-printf '[启动] Path Risk V2 Future OOS · RESEARCH ONLY · NO TRADE\n'
+printf '[启动] Path Risk V2 RAW · 原始路径（无后置校准） · RESEARCH ONLY · NO TRADE\n'
 bash "$ROOT_DIR/scripts/start_ten_minute_path_risk_v2_future_oos.sh" \
   --binary "$BINARY" \
   --candidate-dir "$CANDIDATE_DIR" \

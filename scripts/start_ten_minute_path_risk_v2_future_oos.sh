@@ -9,7 +9,7 @@ BINARY="${PATH_RISK_V2_OOS_BINARY:-$ROOT_DIR/target/release/trading_research}"
 CANDIDATE_DIR="${PATH_RISK_V2_OOS_CANDIDATE_DIR:-$RUNTIME_ROOT/artifacts/research_runs/ten_minute_path_risk_v2_coverage_pretrain_20260824_v2}"
 FEATURE_TAPE="${PATH_RISK_V2_OOS_FEATURE_TAPE:-$RUNTIME_ROOT/logs/path_risk_v2_feature_tape_v1.csv}"
 SETTLEMENT_TAPE="${PATH_RISK_V2_OOS_SETTLEMENT_TAPE:-$RUNTIME_ROOT/logs/path_risk_v2_settlement_tape_v1.csv}"
-OUTPUT_DIR="${PATH_RISK_V2_OOS_OUTPUT_DIR:-$RUNTIME_ROOT/logs/ten_minute_path_risk_v2_future_oos_v1}"
+OUTPUT_DIR="${PATH_RISK_V2_OOS_OUTPUT_DIR:-$RUNTIME_ROOT/logs/ten_minute_path_risk_v2_raw_future_oos_v2}"
 INTERVAL_SEC="${PATH_RISK_V2_OOS_INTERVAL_SEC:-15}"
 ONCE="0"
 
@@ -60,12 +60,12 @@ fi
 
 oos_supervisor_init
 
-IDENTITY_PATH="$OUTPUT_DIR/path_risk_v2_future_oos_identity_v1.json"
+IDENTITY_PATH="$OUTPUT_DIR/path_risk_v2_future_oos_identity_v2.json"
 RUNTIME_LOG="$OUTPUT_DIR/path_risk_v2_future_oos_runtime.log"
-STATE_PATH="$OUTPUT_DIR/path_risk_v2_future_oos_state_v1.json"
-REPORT_PATH="$OUTPUT_DIR/path_risk_v2_future_oos_report_v1.json"
-CURSOR_PATH="$OUTPUT_DIR/path_risk_v2_dashboard_cursor_v1.json"
-CONSOLE_LOG="$OUTPUT_DIR/path_risk_v2_console_v1.log"
+STATE_PATH="$OUTPUT_DIR/path_risk_v2_future_oos_state_v2.json"
+REPORT_PATH="$OUTPUT_DIR/path_risk_v2_future_oos_report_v2.json"
+CURSOR_PATH="$OUTPUT_DIR/path_risk_v2_dashboard_cursor_v2.json"
+CONSOLE_LOG="$OUTPUT_DIR/path_risk_v2_console_v2.log"
 DASHBOARD_RENDERER="$ROOT_DIR/scripts/lib/ten_minute_path_risk_v2_dashboard.py"
 
 run_and_emit() {
@@ -114,6 +114,7 @@ render_dashboard() {
   [[ -f "$STATE_PATH" && -f "$REPORT_PATH" ]] || return 0
   set +e
   rendered="$(python3 "$DASHBOARD_RENDERER" \
+    --identity "$IDENTITY_PATH" \
     --state "$STATE_PATH" \
     --report "$REPORT_PATH" \
     --feature-tape "$FEATURE_TAPE" \
@@ -131,7 +132,7 @@ render_dashboard() {
 }
 
 if [[ ! -f "$IDENTITY_PATH" ]]; then
-  run_and_emit "$BINARY" ten-minute-path-risk oos-v2 init \
+  run_and_emit "$BINARY" ten-minute-path-risk oos-raw-v2 init \
     --candidate-dir "$CANDIDATE_DIR" \
     --feature-tape "$FEATURE_TAPE" \
     --settlement-tape "$SETTLEMENT_TAPE" \
@@ -140,7 +141,7 @@ fi
 
 while [[ "$STOP_REQUESTED" == "0" ]]; do
   set +e
-  run_and_log "$BINARY" ten-minute-path-risk oos-v2 update --output-dir "$OUTPUT_DIR"
+  run_and_log "$BINARY" ten-minute-path-risk oos-raw-v2 update --output-dir "$OUTPUT_DIR"
   status=$?
   set -e
   if [[ "$status" -ne 0 ]]; then

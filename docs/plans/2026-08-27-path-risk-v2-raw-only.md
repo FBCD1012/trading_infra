@@ -10,7 +10,30 @@
 
 ---
 
-## Checkpoint — 2026-08-27
+## Latest checkpoint — 2026-08-27 (manual launch ready)
+
+- Tasks 1–4 complete: raw-only prediction/report, frozen V2 identity, isolated next-complete-window
+  initialization, durable prediction ledger/recovery, settlement, CLI and launchers are wired.
+- New command: `bash scripts/start_path_risk_v2_raw_oos.sh` in this worktree. Defaults to a separate
+  canonical `logs/ten_minute_path_risk_v2_raw_future_oos_v2` directory; never appends to V1 history.
+- Legacy `oos-v2 status` remains read-only; legacy init/update explicitly reject writes and point to
+  `oos-raw-v2`. Existing frozen candidate bytes/raw model coefficients are unchanged.
+- Dashboard reads the V2 identity cutoff: before collection starts it announces the first complete
+  window and counts down to its start, rather than claiming skipped M2/M3 observations are due.
+- Task 5 verification passed: workspace check and all-target tests with `research-cli`, release builds
+  for both binaries, formatting, shell syntax, CLI tests (9), launcher tests (5), dashboard tests (14),
+  and raw recorder tests (7). Initial sandbox-only TCP mock failures were rerun with approved local
+  socket access; the full approved workspace run exited successfully.
+- Read-only production golden replay: 334 recorded phase predictions bit-identical; 316 settled rows,
+  154 complete windows and all 48 raw metric cells bit-identical. No historical files were written.
+- Actual release init/update/status and one-shot launcher tested only in
+  `/tmp/path-risk-raw-launch-check.d2Y1uW`; initialized zero predictions, no old-window backfill,
+  and correct upcoming-window display. This is startup verification, not new live OOS evidence.
+- No production process was started/stopped/restarted. Long-running cutover remains the user's manual
+  action. No claim of two-hour live validation, statistical quality improvement or trading readiness.
+- Existing unused-import compiler warnings in the shared CLI remain outside this change.
+
+## Previous checkpoint — 2026-08-27
 
 - Task 1 complete (`bf937e2`): raw-only inference, explicit V2 prediction, no correction-table dependency.
 - Task 3 renderer support complete (`04a9a2b`): both prediction and settlement use V2 raw fields;

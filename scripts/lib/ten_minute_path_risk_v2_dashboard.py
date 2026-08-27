@@ -77,18 +77,40 @@ def aligned_window(now_ms: int) -> tuple[int, int]:
     return start, start + WINDOW_MS
 
 
+def display_window(state: dict, now_ms: int) -> tuple[int, int]:
+    start, _ = aligned_window(now_ms)
+    cutoff = state.get("oos_start_ms", 0)
+    if type(cutoff) is not int or cutoff < 0 or cutoff % WINDOW_MS:
+        raise ValueError("invalid raw OOS first complete window")
+    start = max(start, cutoff)
+    return start, start + WINDOW_MS
+
+
+def with_raw_identity(state: dict, identity: dict) -> dict:
+    if identity.get("schema_version") != "ten_minute_path_risk_v2_future_oos_identity.v2":
+        raise ValueError("missing or unsupported raw OOS identity")
+    cutoff = identity.get("oos_start_ms")
+    result = dict(state, oos_start_ms=cutoff)
+    display_window(result, 0)
+    return result
+
+
 def heartbeat_event(
     state: dict, features: list[dict], now_ms: int | None = None
 ) -> tuple[str, str]:
-    del state, features
+    del features
     now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
-    start, target = aligned_window(now_ms)
+    start, target = display_window(state, now_ms)
+    waiting = now_ms < start
+    label = "等待首窗" if waiting else "窗口"
+    countdown = (f"距窗口开始={format_countdown(start - now_ms)}" if waiting
+                 else f"结算倒计时={format_countdown(target - now_ms)}")
     return (
         f"heartbeat:{start}:{now_ms // 60_000}",
-        f"[窗口] {format_local_time(start)}→{format_local_time(target)} | "
+        f"[{label}] {format_local_time(start)}→{format_local_time(target)} | "
         f"M2出数={format_local_time(start + 120_000)} | "
         f"M3出数={format_local_time(start + 180_000)} | "
-        f"结算倒计时={format_countdown(target - now_ms)}",
+        + countdown,
     )
 
 
@@ -189,11 +211,14 @@ def lifecycle_events(
 ) -> list[tuple[str, str]]:
     del report
     now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
-    current_start, current_target = aligned_window(now_ms)
+    current_start, current_target = display_window(state, now_ms)
+    waiting = now_ms < current_start
+    key_prefix = "window-preview" if waiting else "window"
+    label = "窗口预告" if waiting else "窗口开始"
     records = [
         (
-            f"window:{current_start}",
-            f"[窗口开始] {format_local_time(current_start)}→"
+            f"{key_prefix}:{current_start}",
+            f"[{label}] {format_local_time(current_start)}→"
             f"{format_local_time(current_target)} | "
             f"M2出数={format_local_time(current_start + 120_000)} | "
             f"M3出数={format_local_time(current_start + 180_000)}",
@@ -302,6 +327,7 @@ def write_cursor(path: Path, keys: set[str]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Path Risk V2 compact lifecycle renderer")
     parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("--identity", type=Path)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--feature-tape", type=Path, required=True)
     parser.add_argument("--cursor", type=Path, required=True)
@@ -309,6 +335,8 @@ def main() -> int:
 
     now_ms = int(time.time() * 1000)
     state = read_json(args.state)
+    if args.identity is not None:
+        state = with_raw_identity(state, read_json(args.identity))
     report = read_json(args.report)
     features = read_feature_tape(args.feature_tape)
     cursor = read_json(args.cursor)
@@ -318,7 +346,7 @@ def main() -> int:
     records.append(heartbeat_event(state, features, now_ms=now_ms))
 
     if not cursor:
-        current_start, _ = aligned_window(now_ms)
+        current_start, _ = display_window(state, now_ms)
         records = [
             record
             for record in records
