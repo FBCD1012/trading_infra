@@ -507,6 +507,7 @@ pub(super) fn test_app_with_live_window(live_window: LiveWindowState) -> App {
         oi_points: RollingBuffer::new(4),
         funding_points: Vec::new(),
         liquidity_link: StrategyLiquidityLink::disabled(),
+        latest_wall_v2_snapshot: None,
         live_window,
         health: HealthStatus {
             futures_last_update: Utc::now(),

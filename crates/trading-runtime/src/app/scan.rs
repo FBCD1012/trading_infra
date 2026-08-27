@@ -76,6 +76,7 @@ impl App {
             return Ok(());
         };
         self.last_scan_key = Some(key);
+        self.refresh_wall_v2_snapshot().await;
 
         let warmup_status = self.current_warmup_status();
         self.health.warming_up = false;
@@ -333,6 +334,26 @@ impl App {
             Err(err) => debug!("failed to refresh realtime price from liquidity snapshot: {err:#}"),
         }
         self.alpha_event_tape.flush_completed(Utc::now());
+    }
+
+    async fn refresh_wall_v2_snapshot(&mut self) {
+        match self.liquidity_link.latest_wall_v2_snapshot().await {
+            Ok(Some(snapshot)) if snapshot.symbol == self.config.futures_pair => {
+                self.latest_wall_v2_snapshot = Some(snapshot);
+            }
+            Ok(Some(snapshot)) => {
+                debug!(
+                    "ignored liquidity wall V2 snapshot for symbol {} (expected {})",
+                    snapshot.symbol, self.config.futures_pair
+                );
+                self.latest_wall_v2_snapshot = None;
+            }
+            Ok(None) => self.latest_wall_v2_snapshot = None,
+            Err(error) => {
+                debug!("failed to refresh liquidity wall V2 snapshot: {error:#}");
+                self.latest_wall_v2_snapshot = None;
+            }
+        }
     }
 
     async fn attach_market_structure_context(

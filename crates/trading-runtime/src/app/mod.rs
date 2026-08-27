@@ -150,6 +150,7 @@ struct App {
     oi_points: RollingBuffer<OiPoint>,
     funding_points: Vec<FundingPoint>,
     liquidity_link: StrategyLiquidityLink,
+    latest_wall_v2_snapshot: Option<trading_core::liquidity_wall_v2::LiquidityApiSnapshotV2>,
     live_window: LiveWindowState,
     health: HealthStatus,
     hysteresis: HysteresisState,

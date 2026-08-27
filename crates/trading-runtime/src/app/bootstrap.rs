@@ -174,6 +174,7 @@ impl App {
             oi_points,
             funding_points,
             liquidity_link,
+            latest_wall_v2_snapshot: None,
             live_window,
             health: HealthStatus {
                 futures_last_update: current_time,
