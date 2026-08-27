@@ -79,6 +79,7 @@ mod tests {
             depth_age_ms: 0,
             book_ticker_age_ms: 0,
             agg_trade_age_ms: 0,
+            agg_trade_stream_healthy: true,
         }
     }
 

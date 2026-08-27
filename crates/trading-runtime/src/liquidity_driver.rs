@@ -415,6 +415,12 @@ pub async fn watch(
                                                 .num_milliseconds()
                                                 .max(0)
                                         });
+                                    let agg_trade_idle_limit_ms = i64::try_from(
+                                        agg_trade_websocket_idle_timeout(&policy.driver).as_millis(),
+                                    )
+                                    .unwrap_or(i64::MAX);
+                                    let agg_trade_stream_healthy = agg_trade_age_ms >= 0
+                                        && agg_trade_age_ms <= agg_trade_idle_limit_ms;
                                     let best_bid = book.best_bid().map(|level| level.price);
                                     let best_ask = book.best_ask().map(|level| level.price);
                                     if let (Some(best_bid), Some(best_ask)) = (best_bid, best_ask) {
@@ -436,6 +442,7 @@ pub async fn watch(
                                             depth_age_ms: 0,
                                             book_ticker_age_ms,
                                             agg_trade_age_ms,
+                                            agg_trade_stream_healthy,
                                         });
                                     }
                                 }

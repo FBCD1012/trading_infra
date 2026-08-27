@@ -127,6 +127,9 @@ pub struct WallDepthFrameV2 {
     pub depth_age_ms: i64,
     pub book_ticker_age_ms: i64,
     pub agg_trade_age_ms: i64,
+    /// True while the aggregate-trade stream is inside its websocket idle
+    /// timeout. A quiet market can have an old last trade without a broken feed.
+    pub agg_trade_stream_healthy: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -353,13 +356,10 @@ impl LiquidityWallV2Engine {
         self.depth_age_ms = Some(frame.depth_age_ms);
         self.book_ticker_age_ms = Some(frame.book_ticker_age_ms);
         self.agg_trade_age_ms = Some(frame.agg_trade_age_ms);
-        self.sources_fresh = [
-            frame.depth_age_ms,
-            frame.book_ticker_age_ms,
-            frame.agg_trade_age_ms,
-        ]
-        .into_iter()
-        .all(|age| age >= 0 && age <= self.policy.source_freshness_ms);
+        self.sources_fresh = [frame.depth_age_ms, frame.book_ticker_age_ms]
+            .into_iter()
+            .all(|age| age >= 0 && age <= self.policy.source_freshness_ms)
+            && frame.agg_trade_stream_healthy;
 
         if !frame.depth_sequence_continuous {
             self.invalidate_sequence(frame.observed_at_ms);
@@ -797,6 +797,7 @@ mod tests {
             depth_age_ms: 0,
             book_ticker_age_ms: 0,
             agg_trade_age_ms: 0,
+            agg_trade_stream_healthy: true,
         }
     }
 
@@ -826,6 +827,7 @@ mod tests {
             depth_age_ms: 0,
             book_ticker_age_ms: 0,
             agg_trade_age_ms: 0,
+            agg_trade_stream_healthy: true,
         }
     }
 
@@ -881,11 +883,39 @@ mod tests {
     }
 
     #[test]
-    fn stale_required_source_makes_wall_output_unavailable() {
+    fn stale_book_ticker_makes_wall_output_unavailable() {
         let mut engine = LiquidityWallV2Engine::new(LiquidityWallV2EnginePolicy::test_policy());
         let mut stale = frame(1_000, 1);
-        stale.agg_trade_age_ms = 1_001;
+        stale.book_ticker_age_ms = 1_001;
         engine.observe_depth(stale);
+        let snapshot = engine.snapshot(1_000);
+        assert!(!snapshot.warmed_up);
+        assert!(snapshot.walls.iter().all(|wall| {
+            wall.state == WallLifecycleStateV2::Unavailable
+                && wall.interpretation == WallInterpretationV2::Unavailable
+        }));
+    }
+
+    #[test]
+    fn quiet_but_healthy_aggregate_trade_stream_does_not_block_wall_warmup() {
+        let mut policy = LiquidityWallV2EnginePolicy::test_policy();
+        policy.warmup_ms = 1_000;
+        let mut engine = LiquidityWallV2Engine::new(policy);
+        let mut quiet = frame(1_000, 1);
+        quiet.agg_trade_age_ms = 3_817;
+        engine.observe_depth(quiet.clone());
+        quiet.observed_at_ms = 2_000;
+        quiet.update_id = 2;
+        engine.observe_depth(quiet);
+        assert!(engine.snapshot(2_000).warmed_up);
+    }
+
+    #[test]
+    fn unhealthy_aggregate_trade_stream_keeps_wall_output_unavailable() {
+        let mut engine = LiquidityWallV2Engine::new(LiquidityWallV2EnginePolicy::test_policy());
+        let mut disconnected = frame(1_000, 1);
+        disconnected.agg_trade_stream_healthy = false;
+        engine.observe_depth(disconnected);
         let snapshot = engine.snapshot(1_000);
         assert!(!snapshot.warmed_up);
         assert!(snapshot.walls.iter().all(|wall| {
