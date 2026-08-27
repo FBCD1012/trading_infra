@@ -10,6 +10,32 @@
 
 ---
 
+## Checkpoint — 2026-08-27
+
+- Task 1 complete (`bf937e2`): raw-only inference, explicit V2 prediction, no correction-table dependency.
+- Task 3 renderer support complete (`04a9a2b`): both prediction and settlement use V2 raw fields;
+  complete unversioned V1 shapes remain historical-only compatible. Unknown/malformed V2 fails closed.
+  This display preparation was done before the recorder migration so it can be tested independently.
+- Task 2 **partially complete**: separate strict V2 event/state/report contracts and pure raw-only
+  report calculation in `raw_oos.rs` / `raw_oos/report.rs`. Reuses the existing pinball function.
+  Reports preserve sample/regime/coverage/improvement thresholds and remain non-actionable even
+  when synthetic release thresholds pass. Frozen baseline constants are scored on identical future
+  observations; missing or duplicated baseline cells block improvement claims.
+- Task 2 **remaining**: V2 identity hash and frozen-asset checks, isolated initialization, next-complete-window
+  cutoff, ledger/state crash recovery, settlement updates, V1 read-only CLI compatibility and V2 routing.
+- Task 4 and Task 5 release/cutover remain pending. Existing launchers still run V1; no current process,
+  canonical model, historical ledger or data directory was modified. No V2 OOS collection is claimed yet.
+
+Verified at this checkpoint:
+
+- `cargo fmt --check` and `cargo check --workspace --all-targets`: passed.
+- Raw report tests 8, legacy OOS tests 6, volatility-head tests 8: passed (22 total).
+- Dashboard tests 12, architecture tests 156, existing launcher tests 4: passed.
+- Opt-in read-only golden audit: 330 captured phase predictions bit-identical; 314 settled rows,
+  153 complete windows, all 48 raw metric cells bit-identical to the saved V1 raw metrics.
+  The report audit projects records only in test memory; it neither rewrites data nor counts as new OOS.
+- Full workspace test execution, release build and temporary V2 initialization have **not** run yet.
+
 ### Task 1: Lock the raw-only prediction contract
 
 **Files:**

@@ -5,6 +5,7 @@ mod coverage_training;
 mod dataset;
 mod future_oos;
 mod quantile;
+mod raw_oos;
 mod raw_prediction;
 mod regime;
 mod scale;
@@ -41,6 +42,11 @@ pub use future_oos::{
 };
 pub use quantile::{
     LinearQuantileModelV2, fit_linear_quantile, pinball_loss_v2, project_non_crossing_quantiles,
+};
+pub use raw_oos::{
+    PATH_RISK_V2_RAW_REPORT_SCHEMA, PATH_RISK_V2_RAW_STATE_SCHEMA, PathRiskV2FutureMetricV2,
+    PathRiskV2FutureOosEventV2, PathRiskV2FutureOosReportV2, PathRiskV2FutureOosStateV2,
+    build_path_risk_v2_raw_oos_report,
 };
 pub use raw_prediction::{PATH_RISK_V2_RAW_PREDICTION_SCHEMA, PathRiskV2LivePredictionV2};
 pub use regime::{
