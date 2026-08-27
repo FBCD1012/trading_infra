@@ -227,7 +227,7 @@ enum AvailableSpaceProbeV2 {
 pub struct LiquidityWallRecorderV2 {
     sender: mpsc::SyncSender<RecorderCommandV2>,
     stats: Arc<Mutex<LiquidityWallRecorderStatsV2>>,
-    worker: Option<thread::JoinHandle<()>>,
+    worker: Option<thread::JoinHandle<anyhow::Result<()>>>,
 }
 
 impl LiquidityWallRecorderV2 {
@@ -263,6 +263,16 @@ impl LiquidityWallRecorderV2 {
             !config.config_hash.trim().is_empty(),
             "wall recorder config hash is empty"
         );
+        let available_bytes = match probe {
+            AvailableSpaceProbeV2::Filesystem => {
+                available_space_bytes(&config.permanent_archive_root)?
+            }
+            AvailableSpaceProbeV2::Fixed(value) => value,
+        };
+        if available_bytes >= config.minimum_free_disk_gib.saturating_mul(GIB) {
+            recover_prior_run_staging(&config, "wall_topology", "wall_topology.v1")?;
+            recover_prior_run_staging(&config, "wall_lifecycle", "wall_lifecycle.v2")?;
+        }
         let (sender, receiver) = mpsc::sync_channel(config.channel_capacity);
         let stats = Arc::new(Mutex::new(LiquidityWallRecorderStatsV2::default()));
         let worker_stats = Arc::clone(&stats);
@@ -339,7 +349,7 @@ impl LiquidityWallRecorderV2 {
         if let Some(worker) = self.worker.take() {
             worker
                 .join()
-                .map_err(|_| anyhow::anyhow!("liquidity wall V2 recorder panicked"))?;
+                .map_err(|_| anyhow::anyhow!("liquidity wall V2 recorder panicked"))??;
         }
         Ok(self.stats())
     }
@@ -350,7 +360,7 @@ fn run_recorder(
     receiver: mpsc::Receiver<RecorderCommandV2>,
     stats: Arc<Mutex<LiquidityWallRecorderStatsV2>>,
     probe: AvailableSpaceProbeV2,
-) {
+) -> anyhow::Result<()> {
     let mut topology_writer = ImmutableWallFactWriterV1::open(
         &config.permanent_archive_root,
         "wall_topology",
@@ -359,8 +369,7 @@ fn run_recorder(
         &config.run_id,
         &config.config_hash,
         config.minimum_free_disk_gib,
-    )
-    .ok();
+    )?;
     let mut lifecycle_writer = ImmutableWallFactWriterV1::open(
         &config.permanent_archive_root,
         "wall_lifecycle",
@@ -369,8 +378,7 @@ fn run_recorder(
         &config.run_id,
         &config.config_hash,
         config.minimum_free_disk_gib,
-    )
-    .ok();
+    )?;
     let minimum_bytes = config.minimum_free_disk_gib.saturating_mul(GIB);
 
     while let Ok(command) = receiver.recv() {
@@ -425,7 +433,7 @@ fn run_recorder(
                 observed_at_ms,
                 payload,
             } => append_fact(
-                topology_writer.as_mut(),
+                Some(&mut topology_writer),
                 &config,
                 "wall_topology.v1",
                 observed_at_ms,
@@ -442,7 +450,7 @@ fn run_recorder(
                 observed_at_ms,
                 payload,
             } => append_fact(
-                lifecycle_writer.as_mut(),
+                Some(&mut lifecycle_writer),
                 &config,
                 "wall_lifecycle.v2",
                 observed_at_ms,
@@ -461,6 +469,11 @@ fn run_recorder(
             stats.lock().expect("wall recorder stats").last_error = Some(error.to_string());
         }
     }
+    let topology_result = topology_writer.shutdown();
+    let lifecycle_result = lifecycle_writer.shutdown();
+    topology_result.context("publish final wall topology partition")?;
+    lifecycle_result.context("publish final wall lifecycle partition")?;
+    Ok(())
 }
 
 fn append_fact(
@@ -673,6 +686,13 @@ impl ImmutableWallFactWriterV1 {
         self.append_with_available_bytes(row, available_bytes)
     }
 
+    /// Publish the current partition after the recorder has drained its queue.
+    /// A successful return guarantees that no non-empty staging file owned by
+    /// this writer remains unpublished.
+    pub fn shutdown(&mut self) -> anyhow::Result<Option<WallFactPartitionManifestV1>> {
+        self.finalize_active()
+    }
+
     fn validate_row(&self, row: &WallFactEnvelopeV1) -> anyhow::Result<()> {
         ensure!(
             row.schema_version == self.record_schema_version,
@@ -725,6 +745,7 @@ impl ImmutableWallFactWriterV1 {
             return Ok(None);
         };
         if active.rows.is_empty() {
+            fs::remove_file(&active.staging_path)?;
             return Ok(None);
         }
         let csv_bytes = fs::read(&active.staging_path)?;
@@ -805,6 +826,97 @@ impl ImmutableWallFactWriterV1 {
         drop(temporary);
         Ok(Some(published))
     }
+}
+
+fn recover_prior_run_staging(
+    config: &LiquidityWallRecorderConfigV2,
+    stream_name: &str,
+    record_schema_version: &str,
+) -> anyhow::Result<Vec<WallFactPartitionManifestV1>> {
+    let stream_root = config
+        .permanent_archive_root
+        .join(safe_component(stream_name))
+        .join(safe_component(&config.symbol));
+    let mut staging_paths = Vec::new();
+    collect_staging_paths(&stream_root, &mut staging_paths)?;
+    staging_paths.sort();
+    let mut recovered = Vec::new();
+    for path in staging_paths {
+        let rows = load_staging(&path)
+            .with_context(|| format!("read orphan wall staging {}", path.display()))?;
+        if rows.is_empty() {
+            continue;
+        }
+        let first = rows.first().expect("non-empty staging");
+        if first.run_id == config.run_id {
+            continue;
+        }
+        ensure!(
+            first.schema_version == record_schema_version,
+            "orphan wall staging schema mismatch at {}",
+            path.display()
+        );
+        ensure!(
+            first.symbol == config.symbol,
+            "orphan wall staging symbol mismatch at {}",
+            path.display()
+        );
+        let hour_start_ms = first.observed_at_ms.div_euclid(HOUR_MS) * HOUR_MS;
+        let mut writer = ImmutableWallFactWriterV1::open(
+            &config.permanent_archive_root,
+            stream_name,
+            record_schema_version,
+            &config.symbol,
+            &first.run_id,
+            &first.config_hash,
+            config.minimum_free_disk_gib,
+        )?;
+        ensure!(
+            staging_path(&writer, hour_start_ms)? == path,
+            "orphan wall staging path does not match its row identity: {}",
+            path.display()
+        );
+        for row in &rows {
+            writer.validate_row(row)?;
+            ensure!(
+                row.observed_at_ms.div_euclid(HOUR_MS) * HOUR_MS == hour_start_ms,
+                "orphan wall staging spans multiple hours at {}",
+                path.display()
+            );
+        }
+        writer.active = Some(ActivePartition {
+            hour_start_ms,
+            staging_path: path,
+            rows,
+        });
+        if let Some(manifest) = writer.finalize_active()? {
+            recovered.push(manifest);
+        }
+    }
+    Ok(recovered)
+}
+
+fn collect_staging_paths(root: &Path, output: &mut Vec<PathBuf>) -> anyhow::Result<()> {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).with_context(|| format!("scan {}", root.display())),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let path = entry.path();
+        if file_type.is_dir() {
+            collect_staging_paths(&path, output)?;
+        } else if file_type.is_file()
+            && path
+                .extension()
+                .is_some_and(|extension| extension == "staging")
+        {
+            output.push(path);
+        }
+    }
+    Ok(())
 }
 
 pub fn available_space_bytes(path: &Path) -> anyhow::Result<u64> {
@@ -1271,7 +1383,7 @@ mod tests {
     }
 
     #[test]
-    fn asynchronous_recorder_drains_raw_evidence_and_wall_facts_before_shutdown() {
+    fn asynchronous_recorder_drains_and_publishes_wall_facts_before_shutdown() {
         let root = root("async-recorder");
         let depth_path = root.join("raw/depth_context_v1.csv");
         let trade_path = root.join("raw/agg_trade_evidence_v1.csv");
@@ -1311,7 +1423,74 @@ mod tests {
             .into_iter()
             .filter(|path| path.extension().is_some_and(|ext| ext == "staging"))
             .count();
-        assert_eq!(staging_files, 2);
+        assert_eq!(staging_files, 0);
+        let manifests = walk_files(&root.join("permanent"))
+            .into_iter()
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with(".manifest.json"))
+            })
+            .count();
+        assert_eq!(manifests, 2);
+    }
+
+    #[test]
+    fn new_recorder_recovers_prior_run_staging_before_accepting_rows() {
+        let root = root("async-prior-run-recovery");
+        let permanent = root.join("permanent");
+        let mut prior = ImmutableWallFactWriterV1::open(
+            &permanent,
+            "wall_topology",
+            "wall_topology.v1",
+            "BTCUSDT",
+            "prior-run",
+            "sha256:prior",
+            15,
+        )
+        .unwrap();
+        prior
+            .append_with_available_bytes(
+                WallFactEnvelopeV1 {
+                    schema_version: "wall_topology.v1".into(),
+                    observed_at_ms: 1_000,
+                    symbol: "BTCUSDT".into(),
+                    run_id: "prior-run".into(),
+                    config_hash: "sha256:prior".into(),
+                    payload_json: "{\"segments\":[]}".into(),
+                },
+                20 * GIB,
+            )
+            .unwrap();
+        drop(prior);
+
+        let recorder = LiquidityWallRecorderV2::start_with_available_bytes_for_test(
+            LiquidityWallRecorderConfigV2 {
+                depth_context_path: root.join("raw/depth.csv"),
+                agg_trade_evidence_path: root.join("raw/trade.csv"),
+                permanent_archive_root: permanent.clone(),
+                symbol: "BTCUSDT".into(),
+                run_id: "new-run".into(),
+                config_hash: "sha256:new".into(),
+                minimum_free_disk_gib: 15,
+                channel_capacity: 8,
+            },
+            20 * GIB,
+        )
+        .unwrap();
+        recorder.shutdown().unwrap();
+
+        let staging = walk_files(&permanent)
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "staging"))
+            .collect::<Vec<_>>();
+        assert!(staging.is_empty(), "orphan staging remains: {staging:?}");
+        let manifest =
+            permanent.join("wall_topology/BTCUSDT/prior-run/1970/01/01/00.manifest.json");
+        let gzip = permanent.join("wall_topology/BTCUSDT/prior-run/1970/01/01/00.csv.gz");
+        let (manifest, rows) = load_and_verify_wall_partition(&gzip, &manifest).unwrap();
+        assert_eq!(manifest.run_id, "prior-run");
+        assert_eq!(rows.len(), 1);
     }
 
     #[test]
