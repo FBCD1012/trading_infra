@@ -12,6 +12,56 @@ SPEC.loader.exec_module(dashboard)
 
 
 class PathRiskV2DashboardTest(unittest.TestCase):
+    def test_raw_only_prediction_and_settlement_use_same_raw_quantiles(self):
+        start = 2_000_000_000_000
+        events = [settled_event(start, phase, lag_ms=20) for phase in ("m2", "m3")]
+        for event in events:
+            value = event["prediction"]
+            for key in ("raw_upper_bps", "raw_lower_bps", "calibrated_upper_bps", "calibrated_lower_bps"):
+                del value[key]
+            value.update(
+                schema_version="ten_minute_path_risk_v2_live_prediction.v2",
+                upper_bps=[4.0, 8.0, 12.0],
+                lower_bps=[3.5, 12.0, 15.0],
+            )
+        text = "\n".join(line for _, line in dashboard.lifecycle_events(
+            {"events": events}, {}, [], now_ms=start + 610_000
+        ))
+        self.assertIn("上冲P50/P80/P95=4.00/8.00/12.00bps", text)
+        self.assertIn("下探=3.50/12.00/15.00bps", text)
+        self.assertIn("M2预测 上P50/P80/P95=4.00/8.00/12.00bps | 下=3.50/12.00/15.00bps | 结果=P80内", text)
+        self.assertIn("M3预测 上P50/P80/P95=4.00/8.00/12.00bps | 下=3.50/12.00/15.00bps | 结果=P80内", text)
+
+    def test_raw_only_missing_fields_never_fall_back_to_calibrated_values(self):
+        event = settled_event(2_000_000_000_000, "m2", lag_ms=20)
+        event["prediction"]["schema_version"] = "ten_minute_path_risk_v2_live_prediction.v2"
+        with self.assertRaises(ValueError):
+            dashboard._prediction_line(event)
+
+    def test_unknown_prediction_protocol_is_rejected(self):
+        event = settled_event(2_000_000_000_000, "m2", lag_ms=20)
+        event["prediction"]["schema_version"] = "unknown"
+        with self.assertRaises(ValueError):
+            dashboard._prediction_line(event)
+
+    def test_raw_only_rejects_invalid_quantiles(self):
+        for values in ([], [1, 2], [1, 3, 2], [-1, 2, 3], [1, 2, float("nan")],
+                       [1, 2, float("inf")], [True, 2, 3], ["1", 2, 3]):
+            with self.subTest(values=values):
+                event = settled_event(2_000_000_000_000, "m2", lag_ms=20)
+                event["prediction"].update(
+                    schema_version="ten_minute_path_risk_v2_live_prediction.v2",
+                    upper_bps=values, lower_bps=[1, 2, 3],
+                )
+                with self.assertRaises(ValueError):
+                    dashboard._prediction_line(event)
+
+    def test_unversioned_incomplete_shape_is_not_treated_as_legacy(self):
+        event = settled_event(2_000_000_000_000, "m2", lag_ms=20)
+        del event["prediction"]["raw_upper_bps"]
+        with self.assertRaises(ValueError):
+            dashboard._prediction_line(event)
+
     def test_empty_state_shows_aligned_window_and_phase_schedule(self):
         window_start = 2_000_000_200_000 - (2_000_000_200_000 % 600_000)
         now_ms = window_start + 350_000

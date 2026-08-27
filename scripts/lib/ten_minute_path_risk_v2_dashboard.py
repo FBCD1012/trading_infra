@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -98,23 +99,43 @@ def _quantiles(values) -> str:
     return "/".join(f"{float(value):.2f}" for value in values)
 
 
+def _path_quantiles(prediction: dict) -> tuple[list, list]:
+    schema = prediction.get("schema_version")
+    if schema == "ten_minute_path_risk_v2_live_prediction.v2":
+        keys = ("upper_bps", "lower_bps")
+    elif schema is None and all(key in prediction for key in (
+        "raw_upper_bps", "raw_lower_bps", "calibrated_upper_bps", "calibrated_lower_bps"
+    )):
+        # V1 had no embedded version: only its complete legacy shape is accepted.
+        # Historical displays retain their original meaning, not a V2 reinterpretation.
+        keys = ("calibrated_upper_bps", "calibrated_lower_bps")
+    else:
+        raise ValueError(f"unsupported Path Risk prediction protocol: {schema!r}")
+    values = tuple(prediction.get(key) for key in keys)
+    for key, quantiles in zip(keys, values):
+        if (not isinstance(quantiles, list) or len(quantiles) != 3
+            or any(type(value) not in (int, float) or not math.isfinite(value) or value < 0
+                   for value in quantiles)
+            or quantiles != sorted(quantiles)):
+            raise ValueError(f"invalid Path Risk {key}: expected ordered finite P50/P80/P95")
+    return values
+
+
 def _prediction_line(event: dict) -> str:
     prediction = event.get("prediction") or {}
+    upper, lower = _path_quantiles(prediction)
     phase = str(prediction.get("phase") or "--").upper()
     regime = str(prediction.get("regime") or "--").upper()
     return (
         f"[路径预测 {phase}] 波动={regime} | "
         f"尺度={float(prediction.get('predicted_scale_bps', 0.0)):.2f}bps | "
-        f"上冲P50/P80/P95={_quantiles(prediction.get('calibrated_upper_bps'))}bps | "
-        f"下探={_quantiles(prediction.get('calibrated_lower_bps'))}bps"
+        f"上冲P50/P80/P95={_quantiles(upper)}bps | "
+        f"下探={_quantiles(lower)}bps"
     )
 
 
 def _coverage_label(actual_up: float, actual_down: float, prediction: dict) -> str:
-    upper = list(prediction.get("calibrated_upper_bps") or [])
-    lower = list(prediction.get("calibrated_lower_bps") or [])
-    if len(upper) != 3 or len(lower) != 3:
-        return "覆盖未知"
+    upper, lower = _path_quantiles(prediction)
     upper_breached = actual_up > float(upper[1])
     lower_breached = actual_down > float(lower[1])
     if upper_breached and lower_breached:
@@ -128,13 +149,14 @@ def _coverage_label(actual_up: float, actual_down: float, prediction: dict) -> s
 
 def _settlement_phase_line(label: str, event: dict) -> str:
     prediction = event.get("prediction") or {}
+    upper, lower = _path_quantiles(prediction)
     settlement = event.get("settlement") or {}
     actual_up = float(settlement.get("max_up_bps", 0.0))
     actual_down = float(settlement.get("max_down_bps", 0.0))
     return (
         f"  {label}预测 "
-        f"上P50/P80/P95={_quantiles(prediction.get('calibrated_upper_bps'))}bps | "
-        f"下={_quantiles(prediction.get('calibrated_lower_bps'))}bps | "
+        f"上P50/P80/P95={_quantiles(upper)}bps | "
+        f"下={_quantiles(lower)}bps | "
         f"结果={_coverage_label(actual_up, actual_down, prediction)}"
     )
 
