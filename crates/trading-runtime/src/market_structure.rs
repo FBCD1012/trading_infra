@@ -3,14 +3,12 @@ use serde::{Deserialize, Serialize};
 use crate::{
     config::Config,
     liquidity::{
-        domain::types::{
-            DataConfidence, LiquidityMap, LiquiditySide, OrderBookStatus, WallEventSummary,
-            WallQuality,
-        },
+        domain::types::{DataConfidence, LiquidityMap, LiquiditySide, OrderBookStatus},
         service::contracts::LiquidityApiSnapshotV1,
     },
     types::{DataHealth, FeatureSnapshot, LiveWindowState, MarketDirection},
 };
+use trading_core::liquidity_wall_v2::{LiquidityApiSnapshotV2, WallObservationV2};
 pub use trading_core::market_facts::{PriceZone, SetupType};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -52,6 +50,27 @@ pub fn evaluate_market_structure(
     health: DataHealth,
     strategy_direction: MarketDirection,
 ) -> MarketStructureContext {
+    evaluate_market_structure_with_wall_v2(
+        config,
+        features,
+        liquidity,
+        None,
+        live_window,
+        health,
+        strategy_direction,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_market_structure_with_wall_v2(
+    config: &Config,
+    features: &FeatureSnapshot,
+    liquidity: &LiquidityApiSnapshotV1,
+    wall_v2: Option<&LiquidityApiSnapshotV2>,
+    live_window: &LiveWindowState,
+    health: DataHealth,
+    strategy_direction: MarketDirection,
+) -> MarketStructureContext {
     let map = &liquidity.snapshot.liquidity_map;
     let current_price = if map.current_price > 0.0 {
         map.current_price
@@ -67,7 +86,7 @@ pub fn evaluate_market_structure(
         return no_trade("距离结算过近，禁止新开");
     }
 
-    if let Some(reason) = suspect_spoof_reason(map, current_price) {
+    if let Some(reason) = suspect_spoof_reason(wall_v2, current_price) {
         return MarketStructureContext {
             setup_type: SetupType::None,
             phase: MarketStructurePhase::ConfirmationPending,
@@ -121,20 +140,20 @@ pub fn evaluate_market_structure(
 
     match strategy_direction {
         MarketDirection::Long => {
-            if let Some(context) = lower_sweep_context(config, map, current_price) {
+            if let Some(context) = lower_sweep_context(config, map, wall_v2, current_price) {
                 return context;
             }
         }
         MarketDirection::Short => {
-            if let Some(context) = upper_sweep_context(config, map, current_price) {
+            if let Some(context) = upper_sweep_context(config, map, wall_v2, current_price) {
                 return context;
             }
         }
         MarketDirection::Range => {
-            if let Some(context) = lower_sweep_context(config, map, current_price) {
+            if let Some(context) = lower_sweep_context(config, map, wall_v2, current_price) {
                 return context;
             }
-            if let Some(context) = upper_sweep_context(config, map, current_price) {
+            if let Some(context) = upper_sweep_context(config, map, wall_v2, current_price) {
                 return context;
             }
         }
@@ -146,10 +165,11 @@ pub fn evaluate_market_structure(
 fn lower_sweep_context(
     config: &Config,
     map: &LiquidityMap,
+    wall_v2: Option<&LiquidityApiSnapshotV2>,
     current_price: f64,
 ) -> Option<MarketStructureContext> {
     let trigger = map.range_low?;
-    let wall = confirmed_wall_near(map, LiquiditySide::Below, trigger)?;
+    let wall = confirmed_wall_near(wall_v2, LiquiditySide::Below, trigger)?;
     let target = map.range_high.or(map.window_high)?;
     let invalidation = trigger - (current_price * 0.0008).max(20.0);
     Some(build_directional_context(
@@ -172,10 +192,11 @@ fn lower_sweep_context(
 fn upper_sweep_context(
     config: &Config,
     map: &LiquidityMap,
+    wall_v2: Option<&LiquidityApiSnapshotV2>,
     current_price: f64,
 ) -> Option<MarketStructureContext> {
     let trigger = map.range_high?;
-    let wall = confirmed_wall_near(map, LiquiditySide::Above, trigger)?;
+    let wall = confirmed_wall_near(wall_v2, LiquiditySide::Above, trigger)?;
     let target = map.range_low.or(map.window_low)?;
     let invalidation = trigger + (current_price * 0.0008).max(20.0);
     Some(build_directional_context(
@@ -204,7 +225,7 @@ fn build_directional_context(
     invalidation: f64,
     first_target: f64,
     current_price: f64,
-    wall: &WallEventSummary,
+    wall: &WallObservationV2,
     base_reason: &str,
 ) -> MarketStructureContext {
     let trigger_distance = distance_bps(current_price, trigger);
@@ -248,9 +269,9 @@ fn build_directional_context(
         first_target: Some(first_target),
         safety_buffer_grade,
         liquidity_reason: format!(
-            "{base_reason}; wall_quality={:?}; persistence={}s; target_vs_invalidation={:.2}x",
-            wall.quality,
-            wall.persistence_secs,
+            "{base_reason}; wall_v2={:?}; evidence={:?}; target_vs_invalidation={:.2}x",
+            wall.interpretation,
+            wall.evidence,
             if invalidation_distance <= f64::EPSILON {
                 0.0
             } else {
@@ -442,33 +463,35 @@ fn is_middle_noise(features: &FeatureSnapshot, map: &LiquidityMap, current_price
 }
 
 fn confirmed_wall_near(
-    map: &LiquidityMap,
+    wall_v2: Option<&LiquidityApiSnapshotV2>,
     side: LiquiditySide,
     level: f64,
-) -> Option<&WallEventSummary> {
-    map.monitor
-        .as_ref()?
-        .wall_events
+) -> Option<&WallObservationV2> {
+    let snapshot = wall_v2.filter(|snapshot| snapshot.ready_for_wall_consumers())?;
+    snapshot
+        .walls
         .iter()
-        .filter(|event| event.side == side && distance_bps(event.price, level) <= 5.0)
-        .filter(|event| {
-            matches!(
-                event.quality,
-                WallQuality::Confirmed | WallQuality::Absorbing | WallQuality::PossibleIceberg
-            )
+        .filter(|wall| wall.side == side && distance_bps(wall.inner_price, level) <= 5.0)
+        .filter(|wall| wall.confirms_liquidity_for_downstream())
+        .max_by(|left, right| {
+            left.current_notional_usdt
+                .total_cmp(&right.current_notional_usdt)
         })
-        .max_by(|a, b| a.notional_usdt.total_cmp(&b.notional_usdt))
 }
 
-fn suspect_spoof_reason(map: &LiquidityMap, current_price: f64) -> Option<String> {
-    let event = map.monitor.as_ref()?.wall_events.iter().find(|event| {
-        event.quality == WallQuality::SuspectSpoof
-            && distance_bps(event.price, current_price) <= 30.0
+fn suspect_spoof_reason(
+    wall_v2: Option<&LiquidityApiSnapshotV2>,
+    current_price: f64,
+) -> Option<String> {
+    let snapshot = wall_v2.filter(|snapshot| snapshot.ready_for_wall_consumers())?;
+    let wall = snapshot.walls.iter().find(|wall| {
+        wall.vetoes_liquidity_for_downstream()
+            && distance_bps(wall.inner_price, current_price) <= 30.0
     })?;
     Some(format!(
-        "附近墙质量=SuspectSpoof，不能作为执行确认; wall={:.2}; notional={:.1}M",
-        event.price,
-        event.notional_usdt / 1_000_000.0
+        "附近墙V2严格证据=SuspectedSpoof，不能作为执行确认; wall={:.2}; notional={:.1}M",
+        wall.inner_price,
+        wall.current_notional_usdt / 1_000_000.0
     ))
 }
 
@@ -541,4 +564,114 @@ fn long_target(map: &LiquidityMap, current_price: f64, trigger: f64, entry_gap: 
 fn distance_bps(a: f64, b: f64) -> f64 {
     let base = b.abs().max(1.0);
     ((a - b).abs() / base) * 10_000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{TimeZone, Utc};
+    use trading_core::liquidity_wall_v2::{
+        LiquidityApiSnapshotV2, WallEvidenceReasonV2, WallInterpretationV2, WallLifecycleStateV2,
+        WallObservationV2,
+    };
+
+    use super::{confirmed_wall_near, suspect_spoof_reason};
+    use crate::types::LiquiditySide;
+
+    fn wall(interpretation: WallInterpretationV2) -> WallObservationV2 {
+        WallObservationV2 {
+            wall_id: "bid:100:1".into(),
+            observed_at: Utc.timestamp_millis_opt(1_000).unwrap(),
+            side: LiquiditySide::Below,
+            inner_price: 100.0,
+            outer_price: 100.0,
+            current_quantity: 10.0,
+            min_quantity: 8.0,
+            max_quantity: 10.0,
+            peak_quantity: 10.0,
+            current_notional_usdt: 1_000_000.0,
+            min_notional_usdt: 800_000.0,
+            max_notional_usdt: 1_000_000.0,
+            peak_notional_usdt: 1_000_000.0,
+            side_notional_share: 0.1,
+            segment_notional_share: 0.4,
+            local_median_multiple: 5.0,
+            side_notional_rank: 1,
+            side_notional_percentile: 0.99,
+            notional_before_wall: 100_000.0,
+            notional_after_wall: 500_000.0,
+            opposite_cumulative_notional_ratio: Some(2.0),
+            initial_distance_bps: 8.0,
+            current_distance_bps: 2.0,
+            minimum_distance_bps: 2.0,
+            added_quantity: 0.0,
+            estimated_cancelled_quantity: 0.0,
+            matched_trade_quantity: 2.0,
+            refilled_quantity: 1.2,
+            appeared_count: 1,
+            disappeared_count: 0,
+            reappeared_count: 0,
+            moved_count: 0,
+            consecutive_updates: 4,
+            first_depth_update_id: 1,
+            last_depth_update_id: 4,
+            first_aggregate_trade_id: Some(10),
+            last_aggregate_trade_id: Some(11),
+            state: WallLifecycleStateV2::Standing,
+            interpretation,
+            evidence: vec![WallEvidenceReasonV2::AttributionComplete],
+            attribution_pending: false,
+            sources_fresh: true,
+            depth_sequence_continuous: true,
+            config_hash: "test".into(),
+        }
+    }
+
+    fn snapshot(wall: WallObservationV2) -> LiquidityApiSnapshotV2 {
+        LiquidityApiSnapshotV2 {
+            schema_version: "liquidity_api_snapshot.v2".into(),
+            generated_at: Utc.timestamp_millis_opt(1_000).unwrap(),
+            symbol: "BTCUSDT".into(),
+            run_id: "test".into(),
+            config_hash: "test".into(),
+            warmed_up: true,
+            trustworthy_bid_coverage_bps: 50.0,
+            trustworthy_ask_coverage_bps: 50.0,
+            topology_observed_at: Some(Utc.timestamp_millis_opt(1_000).unwrap()),
+            depth_sequence_continuous: true,
+            depth_age_ms: Some(10),
+            book_ticker_age_ms: Some(10),
+            agg_trade_age_ms: Some(10),
+            pending_attributions: 0,
+            persistence_paused_low_disk: false,
+            persistence_available_bytes: None,
+            persistence_last_error: None,
+            bid_segments: vec![],
+            ask_segments: vec![],
+            walls: vec![wall],
+        }
+    }
+
+    #[test]
+    fn market_structure_only_accepts_confirmed_v2_wall_near_trigger() {
+        let confirmed = snapshot(wall(WallInterpretationV2::ConfirmedLiquidity));
+        assert!(confirmed_wall_near(Some(&confirmed), LiquiditySide::Below, 100.02).is_some());
+
+        let unresolved = snapshot(wall(WallInterpretationV2::Unresolved));
+        assert!(confirmed_wall_near(Some(&unresolved), LiquiditySide::Below, 100.02).is_none());
+        assert!(confirmed_wall_near(None, LiquiditySide::Below, 100.02).is_none());
+    }
+
+    #[test]
+    fn market_structure_only_vetoes_complete_v2_spoof_evidence() {
+        let spoof = snapshot(wall(WallInterpretationV2::SuspectedSpoof));
+        assert!(suspect_spoof_reason(Some(&spoof), 100.02).is_some());
+
+        let mut pending = spoof.clone();
+        pending.walls[0].attribution_pending = true;
+        assert!(suspect_spoof_reason(Some(&pending), 100.02).is_none());
+
+        let mut stale = spoof;
+        stale.walls[0].sources_fresh = false;
+        assert!(suspect_spoof_reason(Some(&stale), 100.02).is_none());
+    }
 }

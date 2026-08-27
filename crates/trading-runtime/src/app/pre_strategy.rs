@@ -1,9 +1,9 @@
 use serde::Serialize;
 
 use crate::liquidity::{
-    domain::types::{AbsorptionSignal, MultiWindowFlowState, SpoofRisk, WallQuality},
-    service::contracts::LiquidityApiSnapshotV1,
+    domain::types::MultiWindowFlowState, service::contracts::LiquidityApiSnapshotV1,
 };
+use trading_core::liquidity_wall_v2::{LiquidityApiSnapshotV2, WallInterpretationV2};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(super) enum PreStrategyMarketState {
@@ -24,6 +24,7 @@ pub(super) struct PreStrategyMarketContext {
 
 pub(super) fn classify_pre_strategy_market_state(
     snapshot: &LiquidityApiSnapshotV1,
+    wall_v2: Option<&LiquidityApiSnapshotV2>,
 ) -> PreStrategyMarketContext {
     let payload = &snapshot.snapshot;
     let map = &payload.liquidity_map;
@@ -68,11 +69,17 @@ pub(super) fn classify_pre_strategy_market_state(
             flow.multi_window_flow_state,
             MultiWindowFlowState::AbsorbedFlow | MultiWindowFlowState::AbsorptionConfirmed
         )
-    }) || monitor
-        .wall_events
-        .iter()
-        .any(|event| event.absorption_signal == AbsorptionSignal::Strong)
-    {
+    }) || wall_v2.is_some_and(|snapshot| {
+        snapshot.ready_for_wall_consumers()
+            && snapshot.walls.iter().any(|wall| {
+                wall.confirms_liquidity_for_downstream()
+                    && matches!(
+                        wall.interpretation,
+                        WallInterpretationV2::AbsorbingLiquidity
+                            | WallInterpretationV2::PossibleIceberg
+                    )
+            })
+    }) {
         return PreStrategyMarketContext {
             state: PreStrategyMarketState::Absorption,
             reason: "主动流未推动价格且出现承接/补回",
@@ -89,8 +96,12 @@ pub(super) fn classify_pre_strategy_market_state(
             reason: "主动流延续性衰竭或已经追尾",
         };
     }
-    if monitor.wall_events.iter().any(|event| {
-        event.quality == WallQuality::SuspectSpoof || event.spoof_risk == SpoofRisk::High
+    if wall_v2.is_some_and(|snapshot| {
+        snapshot.ready_for_wall_consumers()
+            && snapshot
+                .walls
+                .iter()
+                .any(|wall| wall.vetoes_liquidity_for_downstream())
     }) {
         return PreStrategyMarketContext {
             state: PreStrategyMarketState::SpoofChurn,

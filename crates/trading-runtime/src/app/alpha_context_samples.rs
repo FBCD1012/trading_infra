@@ -185,8 +185,8 @@ impl AlphaContextSampleCollector {
             return Vec::new();
         }
         let context = realtime_context(snapshot);
-        let pre_strategy_context =
-            pre_strategy_context.unwrap_or_else(|| classify_pre_strategy_market_state(snapshot));
+        let pre_strategy_context = pre_strategy_context
+            .unwrap_or_else(|| classify_pre_strategy_market_state(snapshot, None));
         let selected = decision.alpha_decision.as_ref();
         let mut sample_refs = Vec::new();
 

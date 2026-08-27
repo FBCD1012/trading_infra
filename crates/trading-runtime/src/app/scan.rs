@@ -91,9 +91,9 @@ impl App {
         if let Some(snapshot) = prescan_liquidity_snapshot.as_ref() {
             self.apply_realtime_price_from_liquidity(snapshot);
         }
-        let pre_strategy_context = prescan_liquidity_snapshot
-            .as_ref()
-            .map(classify_pre_strategy_market_state);
+        let pre_strategy_context = prescan_liquidity_snapshot.as_ref().map(|snapshot| {
+            classify_pre_strategy_market_state(snapshot, self.latest_wall_v2_snapshot.as_ref())
+        });
 
         let mut snapshot = build_feature_snapshot(
             &self.config,

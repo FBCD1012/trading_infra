@@ -286,9 +286,18 @@ fn apply_alpha_snapshot_to_decision(
         }
         push_unique(&mut decision.reasons, reason);
     }
+    let market_structure = crate::market_structure::evaluate_market_structure_with_wall_v2(
+        config,
+        &decision.features,
+        &liquidity_snapshot,
+        wall_v2,
+        live_window,
+        health,
+        alpha.signal.direction,
+    );
     decision.alpha_decision = Some(alpha);
     decision.liquidity_context = Some(liquidity_snapshot);
-    decision.market_structure_context = None;
+    decision.market_structure_context = Some(market_structure);
     decision.advice = MarketAdvice::NoTrade;
     if matches!(decision.severity, AlertSeverity::Info) {
         decision.severity = AlertSeverity::Warning;
