@@ -1,4 +1,5 @@
-use crate::types::{CvdTrend, DepthPressure, FeatureSnapshot, MarketDirection, WallQuality};
+use crate::types::{CvdTrend, DepthPressure, FeatureSnapshot, MarketDirection};
+use trading_core::liquidity_wall_v2::WallInterpretationV2;
 
 use super::{
     metadata::baseline_expectancy,
@@ -84,12 +85,17 @@ pub(crate) fn apply_liquidity_ranking(
     }
 
     if matches!(
-        confirmation.supportive_wall_quality,
-        Some(WallQuality::Confirmed | WallQuality::Absorbing | WallQuality::PossibleIceberg)
+        confirmation.supportive_wall_interpretation_v2,
+        Some(
+            WallInterpretationV2::ConfirmedLiquidity
+                | WallInterpretationV2::AbsorbingLiquidity
+                | WallInterpretationV2::PossibleIceberg
+        )
     ) {
         score += ranking_score_delta(0.012, 0.006);
     }
-    if confirmation.supportive_wall_quality == Some(WallQuality::SuspectSpoof) {
+    if confirmation.supportive_wall_interpretation_v2 == Some(WallInterpretationV2::SuspectedSpoof)
+    {
         score += ranking_score_delta(-0.05, -0.025);
     }
 
@@ -288,6 +294,7 @@ mod tests {
             execution_grade: true,
             cvd_trend: Some(CvdTrend::Down),
             depth_pressure: Some(DepthPressure::SellStrengthening),
+            supportive_wall_interpretation_v2: None,
             supportive_wall_quality: None,
             blockers: Vec::new(),
             notes: Vec::new(),

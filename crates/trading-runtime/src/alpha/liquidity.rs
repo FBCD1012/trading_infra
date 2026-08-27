@@ -6,11 +6,12 @@ use crate::{
     liquidity::service::contracts::LiquiditySnapshotPayloadV1,
     types::{
         CvdTrend, DataConfidence, DepthPressure, LiquidityApiSnapshotV1, LiquiditySide,
-        MarketDirection, WallQuality,
+        MarketDirection,
     },
 };
 
 use super::types::{AlphaLiquidityConfirmation, AlphaRuleId, AlphaSignal};
+use trading_core::liquidity_wall_v2::{LiquidityApiSnapshotV2, WallInterpretationV2};
 
 const ABSORPTION_MIN_DIRECTIONAL_IMBALANCE: f64 = 0.25;
 const ABSORPTION_WEAK_PRICE_IMPACT_BPS: f64 = 1.5;
@@ -18,6 +19,14 @@ const ABSORPTION_WEAK_PRICE_IMPACT_BPS: f64 = 1.5;
 pub fn confirm_alpha_liquidity(
     signal: &AlphaSignal,
     snapshot: &LiquidityApiSnapshotV1,
+) -> AlphaLiquidityConfirmation {
+    confirm_alpha_liquidity_with_wall_v2(signal, snapshot, None)
+}
+
+pub fn confirm_alpha_liquidity_with_wall_v2(
+    signal: &AlphaSignal,
+    snapshot: &LiquidityApiSnapshotV1,
+    wall_v2: Option<&LiquidityApiSnapshotV2>,
 ) -> AlphaLiquidityConfirmation {
     let payload = &snapshot.snapshot;
     let monitor = payload
@@ -32,14 +41,23 @@ pub fn confirm_alpha_liquidity(
         MarketDirection::Short => LiquiditySide::Above,
         MarketDirection::Range => LiquiditySide::Below,
     };
-    let supportive_wall = monitor.and_then(|monitor| {
-        monitor
-            .wall_events
-            .iter()
-            .filter(|event| event.side == supportive_side)
-            .max_by(|a, b| a.notional_usdt.total_cmp(&b.notional_usdt))
-    });
-    let supportive_wall_quality = supportive_wall.map(|wall| wall.quality);
+    let supportive_wall_interpretation_v2 = wall_v2
+        .filter(|snapshot| snapshot.ready_for_wall_consumers())
+        .and_then(|snapshot| {
+            snapshot
+                .walls
+                .iter()
+                .filter(|wall| wall.side == supportive_side)
+                .filter(|wall| {
+                    wall.confirms_liquidity_for_downstream()
+                        || wall.vetoes_liquidity_for_downstream()
+                })
+                .max_by(|left, right| {
+                    left.current_notional_usdt
+                        .total_cmp(&right.current_notional_usdt)
+                })
+                .map(|wall| wall.interpretation)
+        });
     let mut blockers = Vec::new();
     let mut notes = Vec::new();
     let mut score: i32 = 50;
@@ -170,7 +188,7 @@ pub fn confirm_alpha_liquidity(
             ));
         }
     }
-    if supportive_wall_quality == Some(WallQuality::SuspectSpoof) {
+    if supportive_wall_interpretation_v2 == Some(WallInterpretationV2::SuspectedSpoof) {
         score -= 20;
         if regional_support > 0 && !has_counter_cvd && !has_counter_depth {
             notes.push(
@@ -181,13 +199,19 @@ pub fn confirm_alpha_liquidity(
             blockers.push("supportive wall is suspect spoof".to_string());
         }
     } else if matches!(
-        supportive_wall_quality,
-        Some(WallQuality::Confirmed | WallQuality::Absorbing | WallQuality::PossibleIceberg)
+        supportive_wall_interpretation_v2,
+        Some(
+            WallInterpretationV2::ConfirmedLiquidity
+                | WallInterpretationV2::AbsorbingLiquidity
+                | WallInterpretationV2::PossibleIceberg
+        )
     ) {
         score += 8;
     }
-    if supportive_wall.is_none() {
-        notes.push("supportive wall missing; using regional liquidity".to_string());
+    if supportive_wall_interpretation_v2.is_none() {
+        notes.push(
+            "V2 supportive wall unavailable or neutral; using regional liquidity".to_string(),
+        );
     }
     let score = score.clamp(0, 100) as u32;
 
@@ -198,7 +222,8 @@ pub fn confirm_alpha_liquidity(
         execution_grade: payload.is_execution_grade && payload.latency.is_execution_grade,
         cvd_trend,
         depth_pressure,
-        supportive_wall_quality,
+        supportive_wall_interpretation_v2,
+        supportive_wall_quality: None,
         blockers,
         notes,
     }

@@ -339,6 +339,9 @@ mod tests {
             execution_grade: true,
             cvd_trend: Some(CvdTrend::Down),
             depth_pressure: Some(DepthPressure::SellStrengthening),
+            supportive_wall_interpretation_v2: Some(
+                trading_core::liquidity_wall_v2::WallInterpretationV2::AbsorbingLiquidity,
+            ),
             supportive_wall_quality: Some(WallQuality::Absorbing),
             blockers: liquidity_blockers,
             notes: liquidity_notes,

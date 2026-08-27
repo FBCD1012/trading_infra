@@ -81,6 +81,11 @@ pub struct AlphaLiquidityConfirmation {
     pub execution_grade: bool,
     pub cvd_trend: Option<CvdTrend>,
     pub depth_pressure: Option<DepthPressure>,
+    #[serde(default)]
+    pub supportive_wall_interpretation_v2:
+        Option<trading_core::liquidity_wall_v2::WallInterpretationV2>,
+    /// Historical compatibility only. New runtime decisions do not populate it.
+    #[serde(default)]
     pub supportive_wall_quality: Option<WallQuality>,
     pub blockers: Vec<String>,
     pub notes: Vec<String>,

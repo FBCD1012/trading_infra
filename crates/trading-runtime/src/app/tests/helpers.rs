@@ -637,6 +637,7 @@ pub(super) fn test_alpha_decision(
             execution_grade: true,
             cvd_trend: None,
             depth_pressure: None,
+            supportive_wall_interpretation_v2: None,
             supportive_wall_quality: None,
             blockers: liquidity_blockers.clone(),
             notes: Vec::new(),

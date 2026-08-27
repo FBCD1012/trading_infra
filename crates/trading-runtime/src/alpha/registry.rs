@@ -11,7 +11,7 @@ use crate::{
 };
 
 use super::{
-    liquidity::confirm_alpha_liquidity,
+    liquidity::{confirm_alpha_liquidity, confirm_alpha_liquidity_with_wall_v2},
     metadata::{AlphaRuleMetadata, default_rule_config},
     rule::{AlphaContext, AlphaRule, AlphaRuleConfig, apply_liquidity_ranking},
     rules::{
@@ -136,12 +136,34 @@ pub fn select_best_alpha_decision(
     strategy_ready: bool,
     strategy_blockers: &[String],
 ) -> Option<AlphaDecision> {
+    select_best_alpha_decision_with_wall_v2(
+        candidates,
+        snapshot,
+        None,
+        current_price,
+        strategy_ready,
+        strategy_blockers,
+    )
+}
+
+pub fn select_best_alpha_decision_with_wall_v2(
+    candidates: &[AlphaCandidate],
+    snapshot: &LiquidityApiSnapshotV1,
+    wall_v2: Option<&trading_core::liquidity_wall_v2::LiquidityApiSnapshotV2>,
+    current_price: f64,
+    strategy_ready: bool,
+    strategy_blockers: &[String],
+) -> Option<AlphaDecision> {
     candidates
         .iter()
         .filter(|candidate| candidate.matched)
         .filter_map(|candidate| {
             let probe_signal = candidate.clone().into_signal()?;
-            let confirmation = confirm_alpha_liquidity(&probe_signal, snapshot);
+            let confirmation = if wall_v2.is_some() {
+                confirm_alpha_liquidity_with_wall_v2(&probe_signal, snapshot, wall_v2)
+            } else {
+                confirm_alpha_liquidity(&probe_signal, snapshot)
+            };
             let candidate = apply_liquidity_ranking(candidate, &confirmation);
             let signal = candidate.clone().into_signal()?;
             let mut decision =
@@ -174,14 +196,38 @@ pub fn select_best_alpha_decision_for_stage(
     strategy_ready: bool,
     strategy_blockers: &[String],
 ) -> Option<AlphaDecision> {
+    select_best_alpha_decision_for_stage_with_wall_v2(
+        config,
+        stage,
+        candidates,
+        snapshot,
+        None,
+        current_price,
+        strategy_ready,
+        strategy_blockers,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn select_best_alpha_decision_for_stage_with_wall_v2(
+    config: &Config,
+    stage: AlphaRuleStage,
+    candidates: &[AlphaCandidate],
+    snapshot: &LiquidityApiSnapshotV1,
+    wall_v2: Option<&trading_core::liquidity_wall_v2::LiquidityApiSnapshotV2>,
+    current_price: f64,
+    strategy_ready: bool,
+    strategy_blockers: &[String],
+) -> Option<AlphaDecision> {
     let stage_candidates = candidates
         .iter()
         .filter(|candidate| config.alpha.stage_for_rule_id(candidate.rule_id) == Some(stage))
         .cloned()
         .collect::<Vec<_>>();
-    select_best_alpha_decision(
+    select_best_alpha_decision_with_wall_v2(
         &stage_candidates,
         snapshot,
+        wall_v2,
         current_price,
         strategy_ready,
         strategy_blockers,

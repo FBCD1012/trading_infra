@@ -396,6 +396,7 @@ impl App {
                 decision,
                 alpha_health,
                 &strategy_blockers,
+                self.latest_wall_v2_snapshot.as_ref(),
                 liquidity_snapshot,
             );
             return;
@@ -452,6 +453,7 @@ impl App {
                     decision,
                     alpha_health,
                     &strategy_blockers,
+                    self.latest_wall_v2_snapshot.as_ref(),
                     last_snapshot.clone(),
                 ) {
                     diagnostics =
@@ -482,6 +484,7 @@ impl App {
             decision,
             alpha_health,
             &strategy_blockers,
+            self.latest_wall_v2_snapshot.as_ref(),
             liquidity_snapshot,
         );
         diagnostics = liquidity_readiness_diagnostics_with_decision(diagnostics, decision);

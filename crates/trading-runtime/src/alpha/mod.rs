@@ -35,7 +35,7 @@ pub use cross_market_probability::{
     evaluate_cross_market_probability, evaluate_fused_research_guidance,
     normalize_binary_probability,
 };
-pub use liquidity::confirm_alpha_liquidity;
+pub use liquidity::{confirm_alpha_liquidity, confirm_alpha_liquidity_with_wall_v2};
 pub use metadata::{AlphaRuleMetadata, alpha_rule_metadata};
 pub use poly_markov::{
     DistanceState, FrozenPolyMarkovModelV1, FrozenTransitionTable, MarkovLeg,
@@ -47,7 +47,8 @@ pub use registry::{
     AlphaRegistry, evaluate_all_alpha_candidates_with_config, evaluate_alpha_candidates,
     evaluate_alpha_candidates_with_config, evaluate_alpha_signal,
     evaluate_alpha_signal_with_config, select_best_alpha_decision,
-    select_best_alpha_decision_for_stage,
+    select_best_alpha_decision_for_stage, select_best_alpha_decision_for_stage_with_wall_v2,
+    select_best_alpha_decision_with_wall_v2,
 };
 pub use retail_trap::{RetailTrapAssessment, RetailTrapSide, assess_retail_trap};
 pub use rule::{AlphaContext, AlphaRule, AlphaRuleConfig};

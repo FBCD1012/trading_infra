@@ -15,7 +15,7 @@ use crate::{
     alpha::{
         AlphaDecision, AlphaExpectancyGrade, AlphaTriggerKey, aligned_window_end_ms,
         aligned_window_start_ms, alpha_trigger_id, alpha_window_event_id,
-        select_best_alpha_decision,
+        select_best_alpha_decision_with_wall_v2,
     },
     config::AlphaRuleStage,
     event_contract::{
@@ -313,9 +313,10 @@ impl App {
             .cloned()
             .collect::<Vec<_>>();
         for candidate in triggered_paper_candidates {
-            let Some(paper_alpha) = select_best_alpha_decision(
+            let Some(paper_alpha) = select_best_alpha_decision_with_wall_v2(
                 std::slice::from_ref(&candidate),
                 snapshot,
+                self.latest_wall_v2_snapshot.as_ref(),
                 current_price,
                 alpha_health == DataHealth::Ready,
                 strategy_blockers,

@@ -9,7 +9,7 @@ use super::{
     logging::{append_alpha_shadow_log, should_write_alpha_shadow_log},
 };
 use crate::{
-    alpha::select_best_alpha_decision_for_stage,
+    alpha::select_best_alpha_decision_for_stage_with_wall_v2,
     config::{AlphaRuleStage, Config},
     liquidity::{
         domain::types::{CurrentPriceSource, DataConfidence, DepthPressure, VolumeProfilePosition},
@@ -157,7 +157,7 @@ pub(super) fn apply_realtime_fallback_snapshot_to_decision(
     let Some(snapshot) = snapshot else {
         return false;
     };
-    apply_alpha_snapshot_to_decision(config, live_window, decision, health, &[], snapshot)
+    apply_alpha_snapshot_to_decision(config, live_window, decision, health, &[], None, snapshot)
 }
 
 pub(super) fn apply_realtime_fallback_snapshot_to_decision_with_blockers(
@@ -166,6 +166,7 @@ pub(super) fn apply_realtime_fallback_snapshot_to_decision_with_blockers(
     decision: &mut MarketDecision,
     health: DataHealth,
     strategy_blockers: &[String],
+    wall_v2: Option<&trading_core::liquidity_wall_v2::LiquidityApiSnapshotV2>,
     snapshot: Option<LiquidityApiSnapshotV1>,
 ) -> bool {
     let Some(snapshot) = snapshot else {
@@ -177,6 +178,7 @@ pub(super) fn apply_realtime_fallback_snapshot_to_decision_with_blockers(
         decision,
         health,
         strategy_blockers,
+        wall_v2,
         snapshot,
     )
 }
@@ -195,6 +197,7 @@ pub(super) fn apply_liquidity_snapshot_to_decision(
         decision,
         health,
         &[],
+        None,
         liquidity_snapshot.clone(),
     ) {
         return;
@@ -209,6 +212,7 @@ pub(super) fn apply_liquidity_snapshot_to_decision_with_blockers(
     decision: &mut MarketDecision,
     health: DataHealth,
     strategy_blockers: &[String],
+    wall_v2: Option<&trading_core::liquidity_wall_v2::LiquidityApiSnapshotV2>,
     liquidity_snapshot: LiquidityApiSnapshotV1,
 ) {
     if apply_alpha_snapshot_to_decision(
@@ -217,6 +221,7 @@ pub(super) fn apply_liquidity_snapshot_to_decision_with_blockers(
         decision,
         health,
         strategy_blockers,
+        wall_v2,
         liquidity_snapshot.clone(),
     ) {
         return;
@@ -231,6 +236,7 @@ fn apply_alpha_snapshot_to_decision(
     decision: &mut MarketDecision,
     health: DataHealth,
     strategy_blockers: &[String],
+    wall_v2: Option<&trading_core::liquidity_wall_v2::LiquidityApiSnapshotV2>,
     liquidity_snapshot: LiquidityApiSnapshotV1,
 ) -> bool {
     if decision
@@ -247,11 +253,12 @@ fn apply_alpha_snapshot_to_decision(
         live_window.current_price
     };
     let strategy_ready = health == DataHealth::Ready;
-    let Some(alpha) = select_best_alpha_decision_for_stage(
+    let Some(alpha) = select_best_alpha_decision_for_stage_with_wall_v2(
         config,
         AlphaRuleStage::Live,
         &decision.alpha_candidates,
         &liquidity_snapshot,
+        wall_v2,
         current_price,
         strategy_ready,
         &strategy_blockers,
