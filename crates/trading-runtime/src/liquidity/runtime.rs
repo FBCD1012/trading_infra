@@ -7,17 +7,19 @@ use tokio::sync::{broadcast, watch};
 use crate::{
     config::Config,
     liquidity::{
-        display::{format_liquidity_map, format_liquidity_watch_frame},
+        display::{format_liquidity_market_context, format_wall_v2_event, format_wall_v2_frame},
         service::{
             self, FeedLatencySnapshot, LiquidityApiEventV1, LiquidityEngine, LiquidityEngineHandle,
             LiquidityEngineSnapshot, LiquidityEventKind,
         },
     },
 };
+use trading_core::liquidity_wall_v2::{LiquidityApiEventV2, LiquidityApiSnapshotV2};
 
 pub async fn print_liquidity_once(config: Config) -> anyhow::Result<()> {
     let snapshot = LiquidityEngine::snapshot_once_detailed(config, 0).await?;
-    println!("{}", format_liquidity_map(&snapshot.symbol, &snapshot.map));
+    println!("{}", format_liquidity_market_context(&snapshot));
+    println!("[流动性墙 V2] 单次快照不启动增量墙引擎，无法判断墙生命周期；请使用 --watch");
     Ok(())
 }
 
@@ -38,7 +40,7 @@ pub async fn print_liquidity_json_once(config: Config) -> anyhow::Result<()> {
 
 pub async fn watch_liquidity_json_stream(config: Config, interval_ms: u64) -> anyhow::Result<()> {
     let handle = LiquidityEngine::start(config, interval_ms).await?;
-    run_json_stream_watch(handle, false).await
+    run_wall_v2_json_stream_watch(handle).await
 }
 
 pub async fn watch_liquidity_latency_json_stream(
@@ -46,7 +48,7 @@ pub async fn watch_liquidity_latency_json_stream(
     interval_ms: u64,
 ) -> anyhow::Result<()> {
     let handle = LiquidityEngine::start(config, interval_ms).await?;
-    run_json_stream_watch(handle, true).await
+    run_latency_json_stream_watch(handle).await
 }
 
 pub async fn serve_liquidity(
@@ -60,28 +62,59 @@ pub async fn serve_liquidity(
 
 async fn run_text_watch(handle: LiquidityEngineHandle) -> anyhow::Result<()> {
     let mut snapshot_rx: watch::Receiver<LiquidityEngineSnapshot> = handle.subscribe_snapshots();
+    let mut wall_rx: watch::Receiver<LiquidityApiSnapshotV2> = handle.subscribe_wall_v2_snapshots();
+    let mut wall_event_rx = handle.subscribe_wall_v2_events();
     let _screen_guard = TerminalScreenGuard::enter()?;
+    let mut market = snapshot_rx.borrow().clone();
+    let mut walls = wall_rx.borrow().clone();
+    let mut latest_event: Option<LiquidityApiEventV2> = None;
 
-    render_snapshot(snapshot_rx.borrow().clone())?;
+    render_dashboard(&market, &walls, latest_event.as_ref())?;
     loop {
-        snapshot_rx
-            .changed()
-            .await
-            .context("liquidity watch snapshot channel closed")?;
-        render_snapshot(snapshot_rx.borrow().clone())?;
+        tokio::select! {
+            result = snapshot_rx.changed() => {
+                result.context("liquidity market snapshot channel closed")?;
+                market = snapshot_rx.borrow_and_update().clone();
+            }
+            result = wall_rx.changed() => {
+                result.context("liquidity Wall V2 snapshot channel closed")?;
+                walls = wall_rx.borrow_and_update().clone();
+            }
+            result = wall_event_rx.recv() => match result {
+                Ok(event) => latest_event = Some(event),
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => {
+                    anyhow::bail!("liquidity Wall V2 event channel closed");
+                }
+            }
+        }
+        render_dashboard(&market, &walls, latest_event.as_ref())?;
     }
 }
 
-async fn run_json_stream_watch(
-    handle: LiquidityEngineHandle,
-    latency_only: bool,
-) -> anyhow::Result<()> {
+async fn run_wall_v2_json_stream_watch(handle: LiquidityEngineHandle) -> anyhow::Result<()> {
+    let mut event_rx = handle.subscribe_wall_v2_events();
+    loop {
+        match event_rx.recv().await {
+            Ok(event) => println!(
+                "{}",
+                serde_json::to_string(&event).context("serialize Wall V2 event")?
+            ),
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Closed) => {
+                anyhow::bail!("liquidity Wall V2 event channel closed");
+            }
+        }
+    }
+}
+
+async fn run_latency_json_stream_watch(handle: LiquidityEngineHandle) -> anyhow::Result<()> {
     let mut event_rx = handle.subscribe_events();
 
     loop {
         match event_rx.recv().await {
             Ok(event) => {
-                if latency_only && !is_latency_event(&event) {
+                if !is_latency_event(&event) {
                     continue;
                 }
                 println!(
@@ -97,19 +130,21 @@ async fn run_json_stream_watch(
     }
 }
 
-fn render_snapshot(snapshot: LiquidityEngineSnapshot) -> anyhow::Result<()> {
-    let active_signal = snapshot
-        .pinned_high_signal
-        .as_ref()
-        .map(|signal| (signal.message.as_str(), &signal.snapshot_map));
-    let body = format_liquidity_watch_frame(
-        &snapshot.symbol,
-        &snapshot.map,
-        snapshot.refresh_ms,
-        snapshot.generated_at,
-        active_signal,
-    );
-    render_watch_frame(&format!("{}\n{}", format_latency_banner(&snapshot), body))
+fn render_dashboard(
+    market: &LiquidityEngineSnapshot,
+    walls: &LiquidityApiSnapshotV2,
+    latest_event: Option<&LiquidityApiEventV2>,
+) -> anyhow::Result<()> {
+    let transition = latest_event
+        .map(format_wall_v2_event)
+        .unwrap_or_else(|| "[墙状态变化] 尚无新事件".to_string());
+    render_watch_frame(&format!(
+        "{}\n{}{}\n{}",
+        format_latency_banner(market),
+        format_liquidity_market_context(market),
+        format_wall_v2_frame(walls),
+        transition,
+    ))
 }
 
 fn is_latency_event(event: &LiquidityApiEventV1) -> bool {

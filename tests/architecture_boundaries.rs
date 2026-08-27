@@ -3038,14 +3038,17 @@ fn liquidity_monitor_is_owned_by_runtime_with_dynamic_policy_adapter() {
 }
 
 #[test]
-fn liquidity_high_signal_detection_is_owned_by_runtime_without_config_coupling() {
+fn liquidity_wall_confirmation_is_v2_only_without_config_coupling() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let owner = root.join("crates/trading-runtime/src/liquidity_signals.rs");
-    assert!(owner.is_file(), "runtime must own high-signal detection");
+    assert!(owner.is_file(), "runtime must own V2 wall projection");
 
-    let runtime = fs::read_to_string(owner).expect("runtime high-signal owner");
-    assert!(runtime.contains("pub fn detect_high_signal"));
-    assert!(runtime.contains("pub fn update_pinned_signal"));
+    let runtime = fs::read_to_string(owner).expect("runtime V2 wall projection owner");
+    assert!(runtime.contains("pub fn confirmed_wall_observations"));
+    assert!(runtime.contains("LiquidityApiSnapshotV2"));
+    assert!(!runtime.contains("detect_high_signal"));
+    assert!(!runtime.contains("update_pinned_signal"));
+    assert!(!runtime.contains("PinnedHighSignal"));
     assert!(!runtime.contains("Config"));
     assert!(!runtime.contains("trading_system"));
     assert!(!root.join("src/liquidity/engine/signals.rs").exists());
@@ -3086,6 +3089,34 @@ fn liquidity_v1_wall_state_is_read_only_historical_compatibility() {
     assert!(adapter.contains("pub use crate::liquidity_wall_state::*;"));
     assert!(!adapter.contains("policy_from_config"));
     assert!(!adapter.contains("struct WallStateEntry"));
+}
+
+#[test]
+fn live_liquidity_cli_and_snapshots_do_not_execute_v1_wall_signals() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for path in [
+        "liquidity_bootstrap.rs",
+        "liquidity_engine_snapshot.rs",
+        "liquidity_engine_state.rs",
+    ] {
+        let source =
+            fs::read_to_string(root.join("crates/trading-runtime/src").join(path)).unwrap();
+        for retired in [
+            "detect_high_signal",
+            "update_pinned_signal",
+            "state.pinned_signal",
+            "pub pinned_signal:",
+        ] {
+            assert!(!source.contains(retired), "{path} still executes {retired}");
+        }
+    }
+    let cli =
+        fs::read_to_string(root.join("crates/trading-runtime/src/liquidity/runtime.rs")).unwrap();
+    assert!(cli.contains("subscribe_wall_v2_snapshots"));
+    assert!(cli.contains("subscribe_wall_v2_events"));
+    assert!(cli.contains("format_wall_v2_frame"));
+    assert!(!cli.contains("format_liquidity_watch_frame"));
+    assert!(!cli.contains("pinned_high_signal"));
 }
 
 #[test]

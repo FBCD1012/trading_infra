@@ -1,4 +1,4 @@
-use super::{LiquidityEngineSnapshot, PinnedHighSignal, build_api_events, update_pinned_signal};
+use super::{LiquidityEngineSnapshot, build_api_events};
 use crate::config::Config;
 use crate::liquidity::{
     domain::types::{
@@ -328,27 +328,6 @@ fn api_snapshot_marks_slow_data_as_not_execution_grade() {
         HighSignalDisplayMode::None
     );
     assert_eq!(api.snapshot.latency.max_total_latency_ms, Some(900));
-}
-
-#[test]
-fn non_execution_grade_latency_does_not_clear_pinned_high_display_snapshot() {
-    let api_snapshot = high_signal();
-    let mut pinned = Some(PinnedHighSignal {
-        signal_type: api_snapshot.signal_type,
-        message: api_snapshot.message.clone(),
-        snapshot_map: base_map(),
-        api_snapshot,
-    });
-    let mut slow_latency = snapshot(base_map(), None).latency;
-    slow_latency.is_execution_grade = false;
-    slow_latency.max_total_latency_ms = Some(900);
-
-    update_pinned_signal(&mut pinned, &base_map(), &slow_latency, Utc::now());
-
-    assert!(
-        pinned.is_some(),
-        "LOW/STALE latency must not erase the terminal HIGH detail snapshot"
-    );
 }
 
 #[test]

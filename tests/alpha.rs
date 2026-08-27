@@ -1670,7 +1670,7 @@ fn set_volume_profiles(
 }
 
 #[test]
-fn confirms_short_alpha_from_regional_liquidity_without_visible_wall() {
+fn confirms_short_alpha_from_regional_liquidity_when_v2_wall_is_unavailable() {
     let signal = evaluate_alpha_signal(&short_features()).expect("short alpha should match");
     let mut snapshot = liquidity_snapshot(
         DataConfidence::High,
@@ -1695,7 +1695,7 @@ fn confirms_short_alpha_from_regional_liquidity_without_visible_wall() {
         confirmation
             .notes
             .iter()
-            .any(|note| note.contains("supportive wall missing"))
+            .any(|note| note.contains("V2 supportive wall unavailable or neutral"))
     );
     assert!(
         !confirmation
@@ -2104,7 +2104,7 @@ fn confirms_long_alpha_when_liquidity_is_high_quality_and_not_counterflow() {
 }
 
 #[test]
-fn blocks_long_alpha_when_liquidity_counterflow_or_spoofed() {
+fn v1_spoof_label_is_neutral_while_counterflow_still_blocks_long_alpha() {
     let signal = research_alpha_registry()
         .evaluate_signal(&base_features())
         .expect("alpha should match");
@@ -2132,15 +2132,21 @@ fn blocks_long_alpha_when_liquidity_counterflow_or_spoofed() {
             .any(|blocker| blocker.contains("depth pressure"))
     );
     assert!(
-        confirmation
+        !confirmation
             .blockers
             .iter()
             .any(|blocker| blocker.contains("spoof"))
     );
+    assert!(
+        confirmation
+            .notes
+            .iter()
+            .any(|note| note.contains("V2 supportive wall unavailable or neutral"))
+    );
 }
 
 #[test]
-fn confirms_high_score_regional_liquidity_even_when_wall_is_suspect_spoof() {
+fn confirms_high_score_regional_liquidity_without_treating_v1_spoof_as_v2_evidence() {
     let signal = research_alpha_registry()
         .evaluate_signal(&base_features())
         .expect("alpha should match");
@@ -2172,7 +2178,7 @@ fn confirms_high_score_regional_liquidity_even_when_wall_is_suspect_spoof() {
         confirmation
             .notes
             .iter()
-            .any(|note| note.contains("suspect spoof"))
+            .any(|note| note.contains("V2 supportive wall unavailable or neutral"))
     );
     assert!(
         !confirmation

@@ -102,10 +102,7 @@ fn archive_legacy_state_at_startup(path: &str) {
 }
 
 #[cfg(test)]
-use crate::{
-    liquidity_depth_delta::build_depth_delta_tape_rows, liquidity_driver_policy::*,
-    liquidity_signals::update_pinned_signal,
-};
+use crate::{liquidity_depth_delta::build_depth_delta_tape_rows, liquidity_driver_policy::*};
 #[cfg(test)]
 use trading_core::liquidity_engine::build_api_events;
 

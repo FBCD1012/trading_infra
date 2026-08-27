@@ -18,7 +18,6 @@ use crate::{
     liquidity_monitor::{
         AggTradeSample, LiquidityMonitorPolicy, build_monitor_snapshot_with_policy, sample_depth,
     },
-    liquidity_signals::update_pinned_signal,
 };
 
 const RECENT_AGG_TRADES_WINDOW_MS: i64 = 2_000;
@@ -79,13 +78,6 @@ pub fn build_engine_snapshot_with_policy(
         now,
         emitted_at,
     );
-    update_pinned_signal(&mut state.pinned_signal, &map, &latency, now);
-    let signal_age_ms = state.pinned_signal.as_ref().and_then(|signal| {
-        signal
-            .api_snapshot
-            .signal_age_ms
-            .or_else(|| Some((emitted_at - signal.api_snapshot.captured_at).num_milliseconds()))
-    });
     let candle_quality =
         closed_candle_history_quality(&state.futures_1m, emitted_at.timestamp_millis());
 
@@ -94,16 +86,9 @@ pub fn build_engine_snapshot_with_policy(
         symbol: policy.symbol.clone(),
         refresh_ms,
         map,
-        high_signal: latency
-            .is_execution_grade
-            .then(|| {
-                state
-                    .pinned_signal
-                    .as_ref()
-                    .map(|signal| signal.api_snapshot.clone())
-            })
-            .flatten(),
-        pinned_high_signal: state.pinned_signal.clone(),
+        // Historical V1 signal fields stay readable, but are never generated.
+        high_signal: None,
+        pinned_high_signal: None,
         market_clock: build_market_clock(&latency, now, emitted_at),
         closed_kline_health: ClosedKlineHealthV1 {
             last_closed_age_ms: candle_quality.last_closed_age_ms,
@@ -112,7 +97,7 @@ pub fn build_engine_snapshot_with_policy(
             seed_last_success_at: state.kline_seed_last_success_at,
             seed_last_error: state.kline_seed_last_error.clone(),
         },
-        signal_age_ms,
+        signal_age_ms: None,
         is_execution_grade: latency.is_execution_grade,
         book_ticker: state
             .latest_book_ticker

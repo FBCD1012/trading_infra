@@ -1,4 +1,8 @@
 use chrono::Utc;
+use trading_core::liquidity_wall_v2::{
+    LiquidityApiSnapshotV2, WallEvidenceReasonV2, WallInterpretationV2, WallLifecycleStateV2,
+    WallObservationV2,
+};
 use trading_system::{
     config::Config,
     liquidity::{
@@ -14,6 +18,7 @@ use trading_system::{
     },
     market_structure::{
         MarketStructurePhase, SafetyBufferGrade, SetupType, evaluate_market_structure,
+        evaluate_market_structure_with_wall_v2,
     },
     types::{DataHealth, FeatureSnapshot, LiveWindowState, MarketDirection},
 };
@@ -145,6 +150,81 @@ fn wall_event(price: f64, side: LiquiditySide, quality: WallQuality) -> WallEven
     }
 }
 
+fn wall_v2_snapshot(
+    price: f64,
+    side: LiquiditySide,
+    interpretation: WallInterpretationV2,
+) -> LiquidityApiSnapshotV2 {
+    let now = Utc::now();
+    LiquidityApiSnapshotV2 {
+        schema_version: "liquidity_api_snapshot.v2".into(),
+        generated_at: now,
+        symbol: "BTCUSDT".into(),
+        run_id: "market-structure-test".into(),
+        config_hash: "test".into(),
+        warmed_up: true,
+        trustworthy_bid_coverage_bps: 50.0,
+        trustworthy_ask_coverage_bps: 50.0,
+        topology_observed_at: Some(now),
+        depth_sequence_continuous: true,
+        depth_age_ms: Some(10),
+        book_ticker_age_ms: Some(10),
+        agg_trade_age_ms: Some(10),
+        pending_attributions: 0,
+        persistence_paused_low_disk: false,
+        persistence_available_bytes: None,
+        persistence_last_error: None,
+        bid_segments: vec![],
+        ask_segments: vec![],
+        walls: vec![WallObservationV2 {
+            wall_id: format!("{side:?}:{price:.2}"),
+            observed_at: now,
+            side,
+            inner_price: price,
+            outer_price: price,
+            current_quantity: 120.0,
+            min_quantity: 96.0,
+            max_quantity: 120.0,
+            peak_quantity: 120.0,
+            current_notional_usdt: 12_000_000.0,
+            min_notional_usdt: 9_600_000.0,
+            max_notional_usdt: 12_000_000.0,
+            peak_notional_usdt: 12_000_000.0,
+            side_notional_share: 0.12,
+            segment_notional_share: 0.4,
+            local_median_multiple: 5.0,
+            side_notional_rank: 1,
+            side_notional_percentile: 0.99,
+            notional_before_wall: 1_000_000.0,
+            notional_after_wall: 8_000_000.0,
+            opposite_cumulative_notional_ratio: Some(2.0),
+            initial_distance_bps: 8.0,
+            current_distance_bps: 2.0,
+            minimum_distance_bps: 2.0,
+            added_quantity: 0.0,
+            estimated_cancelled_quantity: 0.0,
+            matched_trade_quantity: 24.0,
+            refilled_quantity: 18.0,
+            appeared_count: 1,
+            disappeared_count: 0,
+            reappeared_count: 0,
+            moved_count: 0,
+            consecutive_updates: 4,
+            first_depth_update_id: 1,
+            last_depth_update_id: 4,
+            first_aggregate_trade_id: Some(10),
+            last_aggregate_trade_id: Some(11),
+            state: WallLifecycleStateV2::Standing,
+            interpretation,
+            evidence: vec![WallEvidenceReasonV2::AttributionComplete],
+            attribution_pending: false,
+            sources_fresh: true,
+            depth_sequence_continuous: true,
+            config_hash: "test".into(),
+        }],
+    }
+}
+
 #[test]
 fn middle_range_is_no_trade_even_when_snapshot_is_fresh() {
     let config = Config::default();
@@ -213,10 +293,16 @@ fn suspect_spoof_wall_never_allows_execution() {
         WallQuality::SuspectSpoof,
     )];
 
-    let context = evaluate_market_structure(
+    let wall_v2 = wall_v2_snapshot(
+        101_000.0,
+        LiquiditySide::Above,
+        WallInterpretationV2::SuspectedSpoof,
+    );
+    let context = evaluate_market_structure_with_wall_v2(
         &config,
         &feature_snapshot(5),
         &liquidity_snapshot(map, true),
+        Some(&wall_v2),
         &live_window(5, 100_800.0),
         DataHealth::Ready,
         MarketDirection::Range,
@@ -224,7 +310,7 @@ fn suspect_spoof_wall_never_allows_execution() {
 
     assert!(!context.execution_allowed);
     assert_ne!(context.phase, MarketStructurePhase::EntryWindowOpen);
-    assert!(context.liquidity_reason.contains("SuspectSpoof"));
+    assert!(context.liquidity_reason.contains("SuspectedSpoof"));
 }
 
 #[test]
@@ -239,7 +325,12 @@ fn confirmed_lower_absorption_can_open_long_entry_window() {
         WallQuality::Absorbing,
     )];
 
-    let context = evaluate_market_structure(
+    let wall_v2 = wall_v2_snapshot(
+        99_000.0,
+        LiquiditySide::Below,
+        WallInterpretationV2::AbsorbingLiquidity,
+    );
+    let context = evaluate_market_structure_with_wall_v2(
         &config,
         &FeatureSnapshot {
             ema20: 99_200.0,
@@ -252,6 +343,7 @@ fn confirmed_lower_absorption_can_open_long_entry_window() {
             ..feature_snapshot(5)
         },
         &liquidity_snapshot(map, true),
+        Some(&wall_v2),
         &live_window(5, 99_030.0),
         DataHealth::Ready,
         MarketDirection::Long,
@@ -277,7 +369,12 @@ fn short_entry_upper_half_can_open_with_b_safety() {
         WallQuality::Absorbing,
     )];
 
-    let context = evaluate_market_structure(
+    let wall_v2 = wall_v2_snapshot(
+        63_857.50,
+        LiquiditySide::Above,
+        WallInterpretationV2::AbsorbingLiquidity,
+    );
+    let context = evaluate_market_structure_with_wall_v2(
         &config,
         &FeatureSnapshot {
             window_cross_count: 1,
@@ -286,6 +383,7 @@ fn short_entry_upper_half_can_open_with_b_safety() {
             ..feature_snapshot(5)
         },
         &liquidity_snapshot(map, true),
+        Some(&wall_v2),
         &live_window(5, 63_830.0),
         DataHealth::Ready,
         MarketDirection::Short,
@@ -311,7 +409,12 @@ fn short_entry_lower_edge_is_late_chase_and_does_not_execute() {
         WallQuality::Absorbing,
     )];
 
-    let context = evaluate_market_structure(
+    let wall_v2 = wall_v2_snapshot(
+        63_857.50,
+        LiquiditySide::Above,
+        WallInterpretationV2::AbsorbingLiquidity,
+    );
+    let context = evaluate_market_structure_with_wall_v2(
         &config,
         &FeatureSnapshot {
             window_cross_count: 1,
@@ -320,6 +423,7 @@ fn short_entry_lower_edge_is_late_chase_and_does_not_execute() {
             ..feature_snapshot(5)
         },
         &liquidity_snapshot(map, true),
+        Some(&wall_v2),
         &live_window(5, 63_775.0),
         DataHealth::Ready,
         MarketDirection::Short,
@@ -346,7 +450,12 @@ fn short_entry_near_first_target_is_missed_and_not_chased() {
         WallQuality::Absorbing,
     )];
 
-    let context = evaluate_market_structure(
+    let wall_v2 = wall_v2_snapshot(
+        63_857.50,
+        LiquiditySide::Above,
+        WallInterpretationV2::AbsorbingLiquidity,
+    );
+    let context = evaluate_market_structure_with_wall_v2(
         &config,
         &FeatureSnapshot {
             window_cross_count: 1,
@@ -355,6 +464,7 @@ fn short_entry_near_first_target_is_missed_and_not_chased() {
             ..feature_snapshot(5)
         },
         &liquidity_snapshot(map, true),
+        Some(&wall_v2),
         &live_window(5, 63_735.0),
         DataHealth::Ready,
         MarketDirection::Short,
@@ -379,10 +489,16 @@ fn confirmed_structure_expires_when_price_has_run_too_far() {
         WallQuality::Absorbing,
     )];
 
-    let context = evaluate_market_structure(
+    let wall_v2 = wall_v2_snapshot(
+        99_000.0,
+        LiquiditySide::Below,
+        WallInterpretationV2::AbsorbingLiquidity,
+    );
+    let context = evaluate_market_structure_with_wall_v2(
         &config,
         &feature_snapshot(5),
         &liquidity_snapshot(map, true),
+        Some(&wall_v2),
         &live_window(5, 99_690.0),
         DataHealth::Ready,
         MarketDirection::Long,

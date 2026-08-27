@@ -14,6 +14,8 @@ use trading_core::liquidity_domain::{
 mod flows;
 mod levels;
 mod structures;
+mod wall_v2;
+pub use wall_v2::{format_liquidity_market_context, format_wall_v2_event, format_wall_v2_frame};
 
 use flows::*;
 use levels::*;

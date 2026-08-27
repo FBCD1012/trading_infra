@@ -1,7 +1,6 @@
 use std::time::{Duration, Instant};
 
 use trading_core::{
-    liquidity_engine::PinnedHighSignal,
     liquidity_microstructure::{DepthBehaviorSnapshotV1, DepthBehaviorWindowAccumulator},
     market_data::Candle,
     realized_volatility::RealizedVolatilityTracker,
@@ -33,7 +32,6 @@ pub struct LiquidityEngineState {
     pub last_depth_delta_tape_at: Option<chrono::DateTime<chrono::Utc>>,
     pub depth_behavior_windows: DepthBehaviorWindowAccumulator,
     pub latest_depth_behavior: Option<DepthBehaviorSnapshotV1>,
-    pub pinned_signal: Option<PinnedHighSignal>,
     pub latest_book_ticker: Option<BookTickerEvent>,
     pub open_interest: OpenInterestFeedState,
     pub kline_seed_in_flight: bool,
@@ -72,7 +70,6 @@ impl LiquidityEngineState {
                 policy.depth_behavior_window_secs.clone(),
             ),
             latest_depth_behavior: None,
-            pinned_signal: None,
             latest_book_ticker: None,
             open_interest: OpenInterestFeedState::default(),
             kline_seed_in_flight: false,

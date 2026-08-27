@@ -15,7 +15,6 @@ use crate::{
     },
     liquidity_engine_state::LiquidityEngineState,
     liquidity_monitor::{MinuteVolumeBuckets, build_monitor_snapshot_with_policy, sample_depth},
-    liquidity_signals::{detect_high_signal, update_pinned_signal},
 };
 
 pub fn build_single_snapshot_from_seed(
@@ -58,24 +57,13 @@ pub fn build_single_snapshot_from_seed(
         now,
     );
     let market_clock = build_market_clock(&latency, now, now);
-    let high_signal = detect_high_signal(&map, &latency, now);
-    let pinned_high_signal =
-        high_signal
-            .as_ref()
-            .map(|signal| trading_core::liquidity_engine::PinnedHighSignal {
-                signal_type: signal.signal_type,
-                message: signal.message.clone(),
-                snapshot_map: map.clone(),
-                api_snapshot: signal.api_snapshot.clone(),
-            });
-
     LiquidityEngineSnapshot {
         generated_at: now,
         symbol: policy.symbol.clone(),
         refresh_ms,
         map,
-        high_signal: high_signal.map(|signal| signal.api_snapshot),
-        pinned_high_signal,
+        high_signal: None,
+        pinned_high_signal: None,
         signal_age_ms: None,
         is_execution_grade: latency.is_execution_grade,
         latency,
@@ -123,30 +111,18 @@ pub fn build_initial_snapshot_with_policy(
         now,
         now,
     );
-    update_pinned_signal(&mut state.pinned_signal, &map, &latency, now);
 
     LiquidityEngineSnapshot {
         generated_at: now,
         symbol: policy.symbol.clone(),
         refresh_ms,
         map,
-        high_signal: latency
-            .is_execution_grade
-            .then(|| {
-                state
-                    .pinned_signal
-                    .as_ref()
-                    .map(|signal| signal.api_snapshot.clone())
-            })
-            .flatten(),
-        pinned_high_signal: state.pinned_signal.clone(),
+        high_signal: None,
+        pinned_high_signal: None,
         latency: latency.clone(),
         market_clock: build_market_clock(&latency, now, now),
         closed_kline_health: ClosedKlineHealthV1::default(),
-        signal_age_ms: state
-            .pinned_signal
-            .as_ref()
-            .and_then(|signal| signal.api_snapshot.signal_age_ms),
+        signal_age_ms: None,
         is_execution_grade: latency.is_execution_grade,
         book_ticker: state
             .latest_book_ticker

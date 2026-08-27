@@ -71,6 +71,10 @@ impl LiquidityEngineHandle {
         self.inner.wall_v2_snapshot_receiver().borrow().clone()
     }
 
+    pub fn subscribe_wall_v2_snapshots(&self) -> watch::Receiver<LiquidityApiSnapshotV2> {
+        self.inner.wall_v2_snapshot_receiver()
+    }
+
     pub fn subscribe_wall_v2_events(&self) -> broadcast::Receiver<LiquidityApiEventV2> {
         self.inner.wall_v2_event_receiver()
     }
