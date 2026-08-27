@@ -1,5 +1,8 @@
 //! Raw-only OOS contracts. V1 ledgers are never implicitly converted to V2.
+mod identity;
+mod ledger;
 mod report;
+mod runtime;
 
 use serde::{Deserialize, Serialize};
 
@@ -8,7 +11,40 @@ use super::{
     VolatilityRegimeV1,
 };
 
+pub use identity::{
+    PathRiskV2FutureOosIdentityV2, initialize_path_risk_v2_raw_oos_at,
+    load_path_risk_v2_raw_identity,
+};
 pub use report::build_path_risk_v2_raw_oos_report;
+pub use runtime::{
+    load_path_risk_v2_raw_report, load_path_risk_v2_raw_state, update_path_risk_v2_raw_oos_at,
+};
+
+pub const PATH_RISK_V2_RAW_IDENTITY_FILE: &str = "path_risk_v2_future_oos_identity_v2.json";
+pub const PATH_RISK_V2_RAW_STATE_FILE: &str = "path_risk_v2_future_oos_state_v2.json";
+pub const PATH_RISK_V2_RAW_REPORT_FILE: &str = "path_risk_v2_future_oos_report_v2.json";
+pub const PATH_RISK_V2_RAW_EVENTS_FILE: &str = "path_risk_v2_future_oos_events_v2.csv";
+const LOCK_FILE: &str = "path_risk_v2_future_oos_state_v2.lock";
+const MODEL_FILE: &str = "frozen/path_risk_v2_volatility_head_v1.json";
+const COVERAGE_FILE: &str = "frozen/coverage_report_v1.json";
+const SOURCE_FILE: &str = "frozen/source_manifest_v2.json";
+const EVENTS_HEADER: &str = "record_id,predicted_at_ms,phase,window_start_ms,observation_time_ms,target_settlement_ms,regime,prediction_json,actionable";
+
+fn layout(output: &std::path::Path) -> crate::oos_lifecycle::OosRuntimeLayout {
+    crate::oos_lifecycle::OosRuntimeLayout::new(
+        output,
+        PATH_RISK_V2_RAW_STATE_FILE,
+        PATH_RISK_V2_RAW_REPORT_FILE,
+    )
+}
+
+#[derive(Debug)]
+pub struct PathRiskV2FutureOosUpdateV2 {
+    pub state: PathRiskV2FutureOosStateV2,
+    pub report: PathRiskV2FutureOosReportV2,
+    pub added_predictions: usize,
+    pub added_settlements: usize,
+}
 
 pub const PATH_RISK_V2_RAW_STATE_SCHEMA: &str = "ten_minute_path_risk_v2_future_oos_state.v2";
 pub const PATH_RISK_V2_RAW_REPORT_SCHEMA: &str = "ten_minute_path_risk_v2_future_oos_report.v2";

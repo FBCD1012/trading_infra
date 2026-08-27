@@ -4,32 +4,11 @@ pub(super) fn dispatch_path_risk_v2_oos(
     command: TenMinutePathRiskV2OosCommand,
 ) -> anyhow::Result<()> {
     match command {
-        TenMinutePathRiskV2OosCommand::Init {
-            candidate_dir,
-            feature_tape,
-            settlement_tape,
-            output_dir,
-        } => {
-            ten_minute_path_risk_v2::initialize_path_risk_v2_future_oos(
-                &candidate_dir,
-                &feature_tape,
-                &settlement_tape,
-                &output_dir,
-            )?;
-            let state = ten_minute_path_risk_v2::load_path_risk_v2_future_state(&output_dir)?;
-            let report = ten_minute_path_risk_v2::load_path_risk_v2_future_report(&output_dir)?;
-            print_path_risk_v2_future_oos("已初始化", &state, &report, 0, 0);
-            println!("运行目录 {}", output_dir.display());
-        }
-        TenMinutePathRiskV2OosCommand::Update { output_dir } => {
-            let update = ten_minute_path_risk_v2::update_path_risk_v2_future_oos(&output_dir)?;
-            print_path_risk_v2_future_oos(
-                "已更新",
-                &update.state,
-                &update.report,
-                update.added_predictions,
-                update.added_settlements,
-            );
+        TenMinutePathRiskV2OosCommand::Init { .. }
+        | TenMinutePathRiskV2OosCommand::Update { .. } => {
+            anyhow::bail!(
+                "Legacy Path Risk V2 OOS is read-only; use oos-raw-v2 with a new output directory"
+            )
         }
         TenMinutePathRiskV2OosCommand::Status { output_dir } => {
             let state = ten_minute_path_risk_v2::load_path_risk_v2_future_state(&output_dir)?;

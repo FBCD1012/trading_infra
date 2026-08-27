@@ -44,9 +44,13 @@ pub use quantile::{
     LinearQuantileModelV2, fit_linear_quantile, pinball_loss_v2, project_non_crossing_quantiles,
 };
 pub use raw_oos::{
-    PATH_RISK_V2_RAW_REPORT_SCHEMA, PATH_RISK_V2_RAW_STATE_SCHEMA, PathRiskV2FutureMetricV2,
-    PathRiskV2FutureOosEventV2, PathRiskV2FutureOosReportV2, PathRiskV2FutureOosStateV2,
-    build_path_risk_v2_raw_oos_report,
+    PATH_RISK_V2_RAW_EVENTS_FILE, PATH_RISK_V2_RAW_IDENTITY_FILE, PATH_RISK_V2_RAW_REPORT_FILE,
+    PATH_RISK_V2_RAW_REPORT_SCHEMA, PATH_RISK_V2_RAW_STATE_FILE, PATH_RISK_V2_RAW_STATE_SCHEMA,
+    PathRiskV2FutureMetricV2, PathRiskV2FutureOosEventV2, PathRiskV2FutureOosIdentityV2,
+    PathRiskV2FutureOosReportV2, PathRiskV2FutureOosStateV2, PathRiskV2FutureOosUpdateV2,
+    build_path_risk_v2_raw_oos_report, initialize_path_risk_v2_raw_oos_at,
+    load_path_risk_v2_raw_identity, load_path_risk_v2_raw_report, load_path_risk_v2_raw_state,
+    update_path_risk_v2_raw_oos_at,
 };
 pub use raw_prediction::{PATH_RISK_V2_RAW_PREDICTION_SCHEMA, PathRiskV2LivePredictionV2};
 pub use regime::{

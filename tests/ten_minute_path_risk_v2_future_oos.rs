@@ -18,6 +18,9 @@ use trading_runtime::path_risk_v2_feature_tape::{
 
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
+#[path = "ten_minute_path_risk_v2_future_oos/raw_only.rs"]
+mod raw_only;
+
 #[test]
 fn future_oos_refuses_a_candidate_without_historical_eligibility() {
     let fixture = Fixture::new(false);
@@ -316,7 +319,7 @@ impl Fixture {
     }
 
     fn append_feature(&self) {
-        self.append_feature_with_id("path-v2:1900000000000:m2");
+        self.append_feature_with_id(&format!("path-v2:{}:m2", self.start_ms));
     }
 
     fn append_feature_with_id(&self, record_id: &str) {
@@ -343,7 +346,7 @@ impl Fixture {
     fn append_settlement_with_target(&self, target_settlement_ms: i64) {
         let variation = variation_core(0.0002, 0.1);
         let fields = vec![
-            "path-v2:1900000000000:m2".to_string(),
+            format!("path-v2:{}:m2", self.start_ms),
             "path_risk_v2_settlement_tape.v1".to_string(),
             self.start_ms.to_string(),
             "m2".to_string(),
