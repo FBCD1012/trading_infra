@@ -6,7 +6,7 @@ pub use trading_core::ten_minute_context::{
 use crate::{
     event_contract::EventContractPayoff,
     liquidity::{
-        domain::types::{DataConfidence, FlowWindowSummary, MultiWindowFlowState},
+        domain::types::{DataConfidence, FlowWindowSummary},
         service::contracts::LiquidityApiSnapshotV1,
     },
 };
@@ -269,33 +269,15 @@ pub fn project_order_book_features(
                 .find(|window| window.window_secs == secs)
         })
     };
-    let walls = monitor
-        .map(|monitor| monitor.wall_events.as_slice())
-        .unwrap_or(&[]);
-    let absorption_score = walls
-        .iter()
-        .map(|wall| wall.absorption_score as f64 / 100.0)
-        .max_by(f64::total_cmp)
-        .or_else(|| {
-            trade_flow.and_then(|flow| {
-                matches!(
-                    flow.multi_window_flow_state,
-                    MultiWindowFlowState::AbsorbedFlow | MultiWindowFlowState::AbsorptionConfirmed
-                )
-                .then_some(1.0)
-            })
-        });
-    let refill_score = walls
-        .iter()
-        .map(|wall| wall.refill_ratio)
-        .filter(|value| value.is_finite())
-        .max_by(f64::total_cmp);
-
     TenMinuteOrderBookFeaturesV1 {
         schema_version: "ten_minute_orderbook.v1".to_string(),
         generated_at_ms: snapshot.generated_at.timestamp_millis(),
         ready: blockers.is_empty(),
         blockers,
+        withheld_features: vec![
+            "absorption_score:retired_with_liquidity_wall_v2".to_string(),
+            "refill_score:retired_with_liquidity_wall_v2".to_string(),
+        ],
         execution_grade,
         max_latency_ms: payload.latency.max_total_latency_ms,
         orderbook_age_ms: payload.latency.max_orderbook_age_ms,
@@ -322,8 +304,8 @@ pub fn project_order_book_features(
         flow_state: trade_flow.map(|flow| flow.multi_window_flow_state),
         cvd_trend: trade_flow.map(|flow| flow.cvd_trend),
         depth_pressure: monitor.map(|monitor| monitor.depth_pressure),
-        absorption_score,
-        refill_score,
+        absorption_score: None,
+        refill_score: None,
         liquidation_impulse_usdt: monitor
             .and_then(|monitor| monitor.liquidation_flow.as_ref())
             .map(|flow| flow.window_10m.net_long_minus_short_usdt),
@@ -559,8 +541,15 @@ mod tests {
         assert!(projected.depth_imbalance_l5.unwrap() > 0.0);
         assert_eq!(projected.flow_imbalance_10s, Some(0.6));
         assert_eq!(projected.flow_decay_score, Some(0.72));
-        assert_eq!(projected.absorption_score, Some(0.85));
-        assert_eq!(projected.refill_score, Some(0.8));
+        assert_eq!(projected.absorption_score, None);
+        assert_eq!(projected.refill_score, None);
+        assert_eq!(
+            projected.withheld_features,
+            vec![
+                "absorption_score:retired_with_liquidity_wall_v2".to_string(),
+                "refill_score:retired_with_liquidity_wall_v2".to_string(),
+            ]
+        );
         assert_eq!(projected.liquidation_impulse_usdt, Some(750_000.0));
     }
 

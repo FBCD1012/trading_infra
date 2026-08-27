@@ -123,6 +123,9 @@ pub struct TenMinuteOrderBookFeaturesV1 {
     pub generated_at_ms: i64,
     pub ready: bool,
     pub blockers: Vec<String>,
+    /// Features intentionally withheld from the model input because their
+    /// former runtime meaning is no longer supported by the active protocol.
+    pub withheld_features: Vec<String>,
     pub execution_grade: bool,
     pub max_latency_ms: Option<i64>,
     pub orderbook_age_ms: Option<i64>,
@@ -161,6 +164,7 @@ impl Default for TenMinuteOrderBookFeaturesV1 {
             generated_at_ms: 0,
             ready: false,
             blockers: vec!["not_built".to_string()],
+            withheld_features: Vec::new(),
             execution_grade: false,
             max_latency_ms: None,
             orderbook_age_ms: None,
