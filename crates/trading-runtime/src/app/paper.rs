@@ -334,6 +334,10 @@ impl App {
         let Some(alpha) = decision.alpha_decision.as_ref() else {
             return false;
         };
+        if alpha.signal.rule_id.is_retired() {
+            debug!("skip retired Alpha rule {}", alpha.signal.rule_id);
+            return false;
+        }
         let event_trigger = decision.alpha_window_event.as_ref().and_then(|event| {
             event.triggers.get(&AlphaTriggerKey::new(
                 alpha.signal.rule_id,

@@ -69,6 +69,9 @@ impl AlphaConfig {
     }
 
     pub fn stage_for_label(&self, label: &str) -> Option<AlphaRuleStage> {
+        if AlphaRuleId::from_str(label).is_ok_and(AlphaRuleId::is_retired) {
+            return None;
+        }
         if self.live.iter().any(|rule| rule == label) {
             Some(AlphaRuleStage::Live)
         } else if self.paper.iter().any(|rule| rule == label) {
@@ -249,6 +252,9 @@ pub struct LiquidityConfig {
 fn dedup_alpha_labels(labels: Vec<String>) -> Vec<String> {
     let mut deduped = Vec::new();
     for label in labels {
+        if AlphaRuleId::from_str(&label).is_ok_and(AlphaRuleId::is_retired) {
+            continue;
+        }
         if !deduped.iter().any(|existing| existing == &label) {
             deduped.push(label);
         }

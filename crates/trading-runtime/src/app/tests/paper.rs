@@ -98,6 +98,37 @@ fn long_confirming_snapshot(
     snapshot
 }
 
+fn short_confirming_snapshot(
+    generated_at: chrono::DateTime<Utc>,
+    price: f64,
+) -> LiquidityApiSnapshotV1 {
+    let mut snapshot = long_confirming_snapshot(generated_at, price);
+    for monitor in [
+        snapshot.snapshot.monitor.as_mut(),
+        snapshot.snapshot.liquidity_map.monitor.as_mut(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        monitor.depth_pressure = DepthPressure::SellStrengthening;
+        if let Some(flow) = monitor.trade_flow.as_mut() {
+            flow.cvd_trend = CvdTrend::Down;
+            flow.cvd_delta_10s = -10.0;
+            flow.cvd_delta_60s = -60.0;
+            flow.price_change_10s_bps = Some(-3.0);
+            flow.price_change_60s_bps = Some(-8.0);
+            for window in [&mut flow.window_10s, &mut flow.window_60s] {
+                std::mem::swap(
+                    &mut window.aggressive_buy_qty,
+                    &mut window.aggressive_sell_qty,
+                );
+                window.net_qty = -window.net_qty;
+            }
+        }
+    }
+    snapshot
+}
+
 #[test]
 fn configured_paper_registration_keeps_all_simultaneous_valid_triggers() {
     let now = Utc::now();
@@ -105,15 +136,15 @@ fn configured_paper_registration_keeps_all_simultaneous_valid_triggers() {
     app.live_window.liquidity_last_update = Some(now);
     app.config.alpha.live.clear();
     app.config.alpha.paper = vec![
-        AlphaRuleId::R2lHqPbDeep.label().to_string(),
-        AlphaRuleId::R2lPbDeep.label().to_string(),
+        AlphaRuleId::R2sHq.label().to_string(),
+        AlphaRuleId::S2cShortOiDepthCvd.label().to_string(),
     ];
     let mut decision = b_grade_decision();
     decision.ts = now.timestamp_millis();
-    decision.liquidity_context = Some(long_confirming_snapshot(now, 100.0));
+    decision.liquidity_context = Some(short_confirming_snapshot(now, 100.0));
     decision.alpha_candidates = vec![
-        matched_paper_candidate(AlphaRuleId::R2lHqPbDeep, MarketDirection::Long),
-        matched_paper_candidate(AlphaRuleId::R2lPbDeep, MarketDirection::Long),
+        matched_paper_candidate(AlphaRuleId::R2sHq, MarketDirection::Short),
+        matched_paper_candidate(AlphaRuleId::S2cShortOiDepthCvd, MarketDirection::Short),
     ];
     app.observe_alpha_window_event(&mut decision);
 
@@ -129,8 +160,8 @@ fn configured_paper_registration_keeps_all_simultaneous_valid_triggers() {
     assert_eq!(
         labels,
         std::collections::BTreeSet::from([
-            AlphaRuleId::R2lHqPbDeep.label(),
-            AlphaRuleId::R2lPbDeep.label(),
+            AlphaRuleId::R2sHq.label(),
+            AlphaRuleId::S2cShortOiDepthCvd.label(),
         ])
     );
 }
@@ -147,15 +178,19 @@ fn paper_registration_uses_trigger_identity_and_aligned_window_end() {
     app.live_window.price_last_update = Utc::now();
     app.live_window.liquidity_last_update = Some(Utc::now());
     app.config.alpha.live.clear();
-    app.config.alpha.paper = vec![AlphaRuleId::R2lHqPbDeep.label().to_string()];
+    app.config.alpha.paper = vec![AlphaRuleId::R2sHq.label().to_string()];
     let mut decision = b_grade_decision();
     decision.ts = signal_ts;
-    decision.liquidity_context = Some(long_confirming_snapshot(signal_time, 100.0));
+    decision.liquidity_context = Some(short_confirming_snapshot(signal_time, 100.0));
     decision.alpha_candidates = vec![matched_paper_candidate(
-        AlphaRuleId::R2lHqPbDeep,
-        MarketDirection::Long,
+        AlphaRuleId::R2sHq,
+        MarketDirection::Short,
     )];
-    decision.alpha_decision = Some(test_alpha_decision(MarketDirection::Long, true, Vec::new()));
+    decision.alpha_decision = Some(test_alpha_decision(
+        MarketDirection::Short,
+        true,
+        Vec::new(),
+    ));
     app.observe_alpha_window_event(&mut decision);
 
     assert!(app.register_alpha_paper_sample(&decision));
@@ -168,6 +203,67 @@ fn paper_registration_uses_trigger_identity_and_aligned_window_end() {
         sample.settle_due_ts,
         aligned_window_start_ms(signal_ts) + 600_000
     );
+}
+
+#[test]
+fn retired_signal_cannot_create_a_new_paper_task() {
+    let now = Utc::now();
+    let mut app = test_app_with_live_window(live_window_at(100.0));
+    app.live_window.liquidity_last_update = Some(now);
+    let mut decision = b_grade_decision();
+    decision.ts = now.timestamp_millis();
+    decision.liquidity_context = Some(long_confirming_snapshot(now, 100.0));
+    let mut alpha = test_alpha_decision(MarketDirection::Long, true, Vec::new());
+    alpha.signal.rule_id = AlphaRuleId::R2lHqPbDeep;
+    alpha.signal.rule_label = AlphaRuleId::R2lHqPbDeep.label().into();
+    decision.alpha_decision = Some(alpha);
+    assert!(!app.register_alpha_paper_sample(&decision));
+    assert!(app.alpha_paper_kernel_registrations.is_empty());
+}
+
+#[test]
+fn historical_retired_pending_payloads_still_deserialize_and_settle() {
+    let now = Utc::now();
+    let mut app = test_app_with_live_window(live_window_at(100.0));
+    app.live_window.liquidity_last_update = Some(now);
+    let mut decision = b_grade_decision();
+    decision.alpha_decision = Some(test_alpha_decision(
+        MarketDirection::Short,
+        true,
+        Vec::new(),
+    ));
+    assert!(app.register_alpha_paper_sample(&decision));
+    let template = app.alpha_paper_kernel_registrations[0].clone();
+    for id in AlphaRuleId::default_order()
+        .into_iter()
+        .filter(|id| id.is_retired())
+    {
+        let mut historical = template.clone();
+        historical.signal_id = format!("historical-{id}");
+        historical.alpha_label = id.label().into();
+        historical.direction = crate::alpha::alpha_rule_metadata(id).direction;
+        let recovered: crate::app::paper::PendingAlphaPaperSettlement =
+            serde_json::from_str(&serde_json::to_string(&historical).unwrap()).unwrap();
+        let settle_price = if recovered.direction == MarketDirection::Long {
+            101.0
+        } else {
+            99.0
+        };
+        let evidence = paper_evidence(
+            &recovered.signal_id,
+            recovered.signal_ts,
+            recovered.settle_due_ts,
+            settle_price,
+            recovered.settle_due_ts,
+            true,
+        );
+        let resolved = resolve_alpha_paper_payload(&recovered, &evidence, 5_000).unwrap();
+        assert_eq!(resolved.row.alpha, id.label());
+        assert_eq!(resolved.row.outcome, "WIN");
+        assert_eq!(resolved.row.win, Some(true));
+        assert_eq!(resolved.row.signal_id, recovered.signal_id);
+        assert_eq!(resolved.row.settlement_lag_ms, 0);
+    }
 }
 
 #[test]
@@ -266,7 +362,10 @@ fn paper_kernel_late_result_is_invalid_and_does_not_increment_totals() {
     app.live_window.price_last_update = now;
     app.live_window.liquidity_last_update = Some(now);
     let mut decision = b_grade_decision();
-    decision.alpha_decision = Some(test_alpha_decision(MarketDirection::Long, true, Vec::new()));
+    let mut alpha = test_alpha_decision(MarketDirection::Long, true, Vec::new());
+    alpha.signal.rule_id = AlphaRuleId::MsrRevLong;
+    alpha.signal.rule_label = AlphaRuleId::MsrRevLong.label().into();
+    decision.alpha_decision = Some(alpha);
     assert!(app.register_alpha_paper_sample(&decision));
     let sample = app.alpha_paper_kernel_registrations[0].clone();
     let evidence = paper_evidence(

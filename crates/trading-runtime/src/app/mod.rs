@@ -372,9 +372,15 @@ fn format_quiet_settlement_startup_summary(app: &App) -> anyhow::Result<String> 
 }
 
 fn format_quiet_startup_summary(app: &App) -> String {
-    let live_count = app.config.alpha.live.len();
-    let paper_count = app.config.alpha.paper.len();
-    let research_count = app.config.alpha.research.len();
+    let ids = crate::alpha::AlphaRegistry::all_from_config(&app.config).rule_ids();
+    let count = |stage| {
+        ids.iter()
+            .filter(|id| app.config.alpha.stage_for_rule_id(**id) == Some(stage))
+            .count()
+    };
+    let live_count = count(crate::config::AlphaRuleStage::Live);
+    let paper_count = count(crate::config::AlphaRuleStage::Paper);
+    let research_count = count(crate::config::AlphaRuleStage::Research);
     let xpa = if app.config.cross_market_probability.enabled {
         "XPA 10m"
     } else {

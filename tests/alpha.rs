@@ -1,4 +1,4 @@
-use chrono::{TimeZone, Utc};
+use chrono::Utc;
 use std::collections::BTreeMap;
 use trading_system::{
     alpha::{
@@ -23,8 +23,7 @@ use trading_system::{
     types::{
         DynamicStructureSnapshot, DynamicStructureState, FeatureSnapshot, KlineStructureBias,
         KlineStructureSetup, KlineStructureSnapshot, MarketDirection, PullbackSnapshot,
-        RealtimeMicrostructureSnapshot, StaircasePhase, StaircaseSnapshot, SupertrendSnapshot,
-        WavePattern, WaveStructureSnapshot,
+        RealtimeMicrostructureSnapshot, SupertrendSnapshot,
     },
 };
 
@@ -68,65 +67,66 @@ fn base_features() -> FeatureSnapshot {
 fn research_alpha_registry() -> AlphaRegistry {
     let mut config = Config::default();
     config.alpha.live = vec![
-        AlphaRuleId::E3rLong.label().to_string(),
-        AlphaRuleId::E3rLongPbConfirm.label().to_string(),
-        AlphaRuleId::E3rShort.label().to_string(),
-        AlphaRuleId::E3rShortPbConfirm.label().to_string(),
-        AlphaRuleId::R2lHqPbDeep.label().to_string(),
-        AlphaRuleId::R2lHqPbDeepConfirm.label().to_string(),
-        AlphaRuleId::R2lHqStUpper.label().to_string(),
-        AlphaRuleId::R2lPbDeep.label().to_string(),
-        AlphaRuleId::R2lStFar.label().to_string(),
-        AlphaRuleId::R2sHq.label().to_string(),
-        AlphaRuleId::R2sStFar.label().to_string(),
-        AlphaRuleId::S2cShortOiDepthCvd.label().to_string(),
+        AlphaRuleId::R2sHq.label().into(),
+        AlphaRuleId::R2sStFar.label().into(),
+        AlphaRuleId::S2cShortOiDepthCvd.label().into(),
+        AlphaRuleId::MsrRevLong.label().into(),
     ];
     AlphaRegistry::from_config(&config)
 }
 
+// Historical fixture for generic liquidity interpretation tests, not runtime inference.
+fn historical_long_signal() -> trading_system::alpha::AlphaSignal {
+    serde_json::from_value(serde_json::json!({
+        "rule_id": "R2lHqPbDeep", "rule_label": "R2L-HQ-PB-DEEP",
+        "direction": "Long", "score": 88, "expectancy_grade": "A",
+        "win_rate": 0.714, "expectancy_r": 0.2852,
+        "min_liquidity_score": 60, "matched": true, "reasons": ["historical fixture"]
+    }))
+    .expect("historical long signal remains readable")
+}
+
+#[test]
+fn retired_candidates_cannot_be_selected_even_with_confirming_liquidity() {
+    let snapshot = liquidity_snapshot(
+        DataConfidence::High,
+        true,
+        DepthPressure::BuyStrengthening,
+        CvdTrend::Up,
+        WallQuality::Absorbing,
+    );
+    for id in AlphaRuleId::default_order()
+        .into_iter()
+        .filter(|id| id.is_retired())
+    {
+        let mut json = serde_json::to_value(historical_long_signal()).unwrap();
+        json["rule_id"] = serde_json::to_value(id).unwrap();
+        json["rule_label"] = serde_json::json!(id.label());
+        json["blockers"] = serde_json::json!([]);
+        let candidate: AlphaCandidate = serde_json::from_value(json).unwrap();
+        assert!(select_best_alpha_decision(&[candidate], &snapshot, 100.0, true, &[]).is_none());
+    }
+}
+
 #[test]
 fn evaluates_all_alpha_rules_instead_of_short_circuiting_on_first_match() {
-    let candidates = research_alpha_registry().evaluate_candidates(&base_features());
-
-    assert_eq!(candidates.len(), 12);
+    let candidates = research_alpha_registry().evaluate_candidates(&short_features());
+    assert_eq!(candidates.len(), 4);
     assert_eq!(
-        candidates
-            .iter()
-            .map(|candidate| candidate.rule_id)
-            .collect::<Vec<_>>(),
+        candidates.iter().map(|c| c.rule_id).collect::<Vec<_>>(),
         vec![
-            AlphaRuleId::E3rLong,
-            AlphaRuleId::E3rLongPbConfirm,
-            AlphaRuleId::E3rShort,
-            AlphaRuleId::E3rShortPbConfirm,
-            AlphaRuleId::R2lHqPbDeep,
-            AlphaRuleId::R2lHqPbDeepConfirm,
-            AlphaRuleId::R2lHqStUpper,
-            AlphaRuleId::R2lPbDeep,
-            AlphaRuleId::R2lStFar,
             AlphaRuleId::R2sHq,
             AlphaRuleId::R2sStFar,
             AlphaRuleId::S2cShortOiDepthCvd,
+            AlphaRuleId::MsrRevLong
         ]
     );
-    assert!(
-        candidates
-            .iter()
-            .any(|candidate| candidate.rule_id == AlphaRuleId::R2lHqPbDeep && candidate.matched)
-    );
-    assert!(candidates.iter().any(|candidate| candidate.rule_id
-        == AlphaRuleId::R2lHqPbDeepConfirm
-        && !candidate.matched));
-    assert!(
-        candidates
-            .iter()
-            .any(|candidate| candidate.rule_id == AlphaRuleId::R2lPbDeep && candidate.matched)
-    );
-    assert!(
-        candidates
-            .iter()
-            .any(|candidate| candidate.rule_id == AlphaRuleId::R2sHq && !candidate.matched)
-    );
+    for id in [AlphaRuleId::R2sHq, AlphaRuleId::R2sStFar] {
+        assert!(candidates.iter().any(|c| c.rule_id == id && c.matched));
+    }
+    for id in [AlphaRuleId::S2cShortOiDepthCvd, AlphaRuleId::MsrRevLong] {
+        assert!(candidates.iter().any(|c| c.rule_id == id && !c.matched));
+    }
 }
 
 #[test]
@@ -425,18 +425,6 @@ fn second_confirmation_short_divergence_rule_blocks_released_lower_edge_chase() 
 }
 
 #[test]
-fn researched_long_deep_pullback_confirm_rule_accepts_first_confirmation_bar() {
-    let mut features = base_features();
-    features.pullback.confirmation_bars_after_touch = 1;
-
-    let candidates = research_alpha_registry().evaluate_candidates(&features);
-
-    assert!(candidates.iter().any(|candidate| candidate.rule_id
-        == AlphaRuleId::R2lHqPbDeepConfirm
-        && candidate.matched));
-}
-
-#[test]
 fn researched_short_supertrend_far_rule_matches_short_continuation_distance() {
     let mut features = base_features();
     features.kline_structure.bias = KlineStructureBias::Short;
@@ -470,124 +458,6 @@ fn researched_short_supertrend_far_rule_matches_short_continuation_distance() {
         candidates
             .iter()
             .any(|candidate| candidate.rule_id == AlphaRuleId::R2sStFar && candidate.matched)
-    );
-}
-
-#[test]
-fn researched_e3r_long_rule_matches_three_push_pullback_sentiment() {
-    let mut features = base_features();
-    features.wave_structure = WaveStructureSnapshot {
-        ready: true,
-        pattern: WavePattern::ThreePushPullbackLong,
-        direction: MarketDirection::Long,
-        impulse_bps: 90.0,
-        pullback_bps: 25.0,
-        pullback_retrace: Some(0.28),
-        sentiment_score: 70,
-    };
-
-    let candidates = research_alpha_registry().evaluate_candidates(&features);
-
-    assert!(
-        candidates
-            .iter()
-            .any(|candidate| candidate.rule_id == AlphaRuleId::E3rLong && candidate.matched)
-    );
-}
-
-#[test]
-fn researched_e3r_long_pullback_confirm_matches_strong_subfilter() {
-    let mut features = base_features();
-    features.ts = Utc
-        .with_ymd_and_hms(2026, 6, 22, 2, 0, 0)
-        .unwrap()
-        .timestamp_millis();
-    features.ema7 = 100.0;
-    features.atr = 0.10;
-    features.wave_structure = WaveStructureSnapshot {
-        ready: true,
-        pattern: WavePattern::ThreePushPullbackLong,
-        direction: MarketDirection::Long,
-        impulse_bps: 90.0,
-        pullback_bps: 25.0,
-        pullback_retrace: Some(0.28),
-        sentiment_score: 70,
-    };
-    features.pullback = PullbackSnapshot {
-        ready: true,
-        ema_stack_direction: MarketDirection::Long,
-        depth_bps: Some(24.0),
-        touched_ema25: true,
-        touched_supertrend: false,
-        reclaimed_ema7: true,
-        confirmation_bars_after_touch: 3,
-    };
-
-    let candidates = research_alpha_registry().evaluate_candidates(&features);
-
-    assert!(
-        candidates.iter().any(
-            |candidate| candidate.rule_id == AlphaRuleId::E3rLongPbConfirm && candidate.matched
-        )
-    );
-}
-
-#[test]
-fn researched_e3r_short_rule_matches_three_push_pullback_sentiment() {
-    let mut features = short_features();
-    features.wave_structure = WaveStructureSnapshot {
-        ready: true,
-        pattern: WavePattern::ThreePushPullbackShort,
-        direction: MarketDirection::Short,
-        impulse_bps: 90.0,
-        pullback_bps: 25.0,
-        pullback_retrace: Some(0.28),
-        sentiment_score: 70,
-    };
-
-    let candidates = research_alpha_registry().evaluate_candidates(&features);
-
-    assert!(
-        candidates
-            .iter()
-            .any(|candidate| candidate.rule_id == AlphaRuleId::E3rShort && candidate.matched)
-    );
-}
-
-#[test]
-fn researched_e3r_short_pullback_confirm_matches_strong_subfilter() {
-    let mut features = short_features();
-    features.ts = Utc
-        .with_ymd_and_hms(2026, 6, 22, 15, 0, 0)
-        .unwrap()
-        .timestamp_millis();
-    features.ema7 = 100.0;
-    features.atr = 0.10;
-    features.wave_structure = WaveStructureSnapshot {
-        ready: true,
-        pattern: WavePattern::ThreePushPullbackShort,
-        direction: MarketDirection::Short,
-        impulse_bps: 90.0,
-        pullback_bps: 25.0,
-        pullback_retrace: Some(0.28),
-        sentiment_score: 70,
-    };
-    features.pullback = PullbackSnapshot {
-        ready: true,
-        ema_stack_direction: MarketDirection::Short,
-        depth_bps: Some(24.0),
-        touched_ema25: true,
-        touched_supertrend: false,
-        reclaimed_ema7: true,
-        confirmation_bars_after_touch: 3,
-    };
-
-    let candidates = research_alpha_registry().evaluate_candidates(&features);
-
-    assert!(
-        candidates.iter().any(
-            |candidate| candidate.rule_id == AlphaRuleId::E3rShortPbConfirm && candidate.matched
-        )
     );
 }
 
@@ -629,200 +499,32 @@ fn all_stage_realtime_registry_evaluates_every_configured_rule_once() {
         .copied()
         .collect::<std::collections::HashSet<_>>();
 
-    assert_eq!(ids.len(), AlphaRuleId::default_order().len());
+    assert_eq!(ids.len(), 4);
     assert_eq!(unique.len(), ids.len());
     assert!(ids.contains(&AlphaRuleId::R2sHq));
     assert!(ids.contains(&AlphaRuleId::MsrRevLong));
-    assert!(ids.contains(&AlphaRuleId::SseShortBreak));
+    assert!(!ids.iter().any(|id| id.is_retired()));
 }
 
 #[test]
-fn staircase_rule_ids_parse_and_remain_research_only() {
-    assert_eq!(
-        "SSE-LONG-CONT".parse::<AlphaRuleId>().unwrap(),
-        AlphaRuleId::SseLongCont
-    );
-    assert_eq!(
-        "SSE-SHORT-BREAK".parse::<AlphaRuleId>().unwrap(),
-        AlphaRuleId::SseShortBreak
-    );
-    let config = Config::load("config.yaml").expect("config.yaml should load");
-
-    assert_eq!(
-        config.alpha.stage_for_rule_id(AlphaRuleId::SseLongCont),
-        Some(AlphaRuleStage::Research)
-    );
-    assert_eq!(
-        config.alpha.stage_for_rule_id(AlphaRuleId::SseShortBreak),
-        Some(AlphaRuleStage::Research)
-    );
+fn staircase_rule_ids_parse_but_cannot_be_registered() {
+    let config = Config::load("config.yaml").unwrap();
+    for (label, id) in [
+        ("SSE-LONG-CONT", AlphaRuleId::SseLongCont),
+        ("SSE-SHORT-BREAK", AlphaRuleId::SseShortBreak),
+    ] {
+        assert_eq!(label.parse::<AlphaRuleId>().unwrap(), id);
+        assert_eq!(config.alpha.stage_for_rule_id(id), None);
+        assert!(
+            !AlphaRegistry::all_from_config(&config)
+                .rule_ids()
+                .contains(&id)
+        );
+    }
     assert!(
-        !AlphaRegistry::from_config(&config)
+        AlphaRegistry::research_from_config(&config)
             .rule_ids()
-            .contains(&AlphaRuleId::SseLongCont)
-    );
-    assert_eq!(
-        AlphaRegistry::research_from_config(&config).rule_ids(),
-        vec![
-            AlphaRuleId::E3rLong,
-            AlphaRuleId::E3rShort,
-            AlphaRuleId::E3rLongPbConfirm,
-            AlphaRuleId::E3rShortPbConfirm,
-            AlphaRuleId::R2lHqPbDeep,
-            AlphaRuleId::R2lHqPbDeepConfirm,
-            AlphaRuleId::R2lStFar,
-            AlphaRuleId::R2lPbDeep,
-            AlphaRuleId::R2lHqStUpper,
-            AlphaRuleId::SseLongCont,
-            AlphaRuleId::SseShortBreak,
-        ]
-    );
-}
-
-#[test]
-fn staircase_long_rule_matches_continuation_only() {
-    let mut config = Config::default();
-    config.alpha.research = vec![AlphaRuleId::SseLongCont.label().to_string()];
-    let registry = AlphaRegistry::research_from_config(&config);
-    let mut features = base_features();
-    features.staircase = StaircaseSnapshot {
-        ready: true,
-        phase: StaircasePhase::Continuation,
-        push_count: 3,
-        rising_low_count: 2,
-        pullback_retrace: Some(0.12),
-        base_bars: 3,
-        quality_score: 80,
-        ..StaircaseSnapshot::default()
-    };
-
-    let candidate = registry.evaluate_candidates(&features).remove(0);
-
-    assert!(candidate.matched);
-    assert_eq!(candidate.rule_id, AlphaRuleId::SseLongCont);
-    assert_eq!(candidate.direction, MarketDirection::Long);
-}
-
-#[test]
-fn staircase_short_rule_requires_confirmed_breakdown() {
-    let mut config = Config::default();
-    config.alpha.research = vec![AlphaRuleId::SseShortBreak.label().to_string()];
-    let registry = AlphaRegistry::research_from_config(&config);
-    let mut features = base_features();
-    features.ts = Utc
-        .with_ymd_and_hms(2026, 6, 29, 15, 0, 0)
-        .unwrap()
-        .timestamp_millis();
-    features.staircase = StaircaseSnapshot {
-        ready: true,
-        phase: StaircasePhase::Breakdown,
-        phase_started: true,
-        push_count: 4,
-        rising_low_count: 3,
-        peak_supertrend_distance_bps: Some(55.0),
-        impulse_bps: 80.0,
-        base_bars: 8,
-        trigger_volume_ratio_20: 1.2,
-        trigger_bar_return_bps: -8.0,
-        breakdown_age_bars: Some(0),
-        breakdown_confirmed: true,
-        quality_score: 85,
-        ..StaircaseSnapshot::default()
-    };
-
-    let matched = registry.evaluate_candidates(&features).remove(0);
-    assert!(matched.matched);
-    assert_eq!(matched.direction, MarketDirection::Short);
-
-    features.staircase.breakdown_confirmed = false;
-    let blocked = registry.evaluate_candidates(&features).remove(0);
-    assert!(!blocked.matched);
-    assert!(
-        blocked
-            .blockers
-            .iter()
-            .any(|blocker| blocker.contains("confirmed last-base breakdown"))
-    );
-}
-
-#[test]
-fn staircase_short_rule_rejects_breakdown_after_two_confirmation_bars() {
-    let mut config = Config::default();
-    config.alpha.research = vec![AlphaRuleId::SseShortBreak.label().to_string()];
-    let registry = AlphaRegistry::research_from_config(&config);
-    let mut features = base_features();
-    features.ts = Utc
-        .with_ymd_and_hms(2026, 6, 29, 15, 0, 0)
-        .unwrap()
-        .timestamp_millis();
-    features.staircase = StaircaseSnapshot {
-        ready: true,
-        phase: StaircasePhase::Breakdown,
-        phase_started: true,
-        push_count: 3,
-        rising_low_count: 2,
-        peak_supertrend_distance_bps: Some(50.0),
-        impulse_bps: 60.0,
-        base_bars: 8,
-        trigger_volume_ratio_20: 1.2,
-        trigger_bar_return_bps: -5.0,
-        breakdown_age_bars: Some(3),
-        breakdown_confirmed: true,
-        quality_score: 80,
-        ..StaircaseSnapshot::default()
-    };
-
-    let candidate = registry.evaluate_candidates(&features).remove(0);
-
-    assert!(!candidate.matched);
-    assert!(
-        candidate
-            .blockers
-            .iter()
-            .any(|blocker| blocker.contains("breakdown age <=2 bars"))
-    );
-}
-
-#[test]
-fn staircase_short_rule_blocks_outside_us_session_or_without_volume() {
-    let mut config = Config::default();
-    config.alpha.research = vec![AlphaRuleId::SseShortBreak.label().to_string()];
-    let registry = AlphaRegistry::research_from_config(&config);
-    let mut features = base_features();
-    features.ts = Utc
-        .with_ymd_and_hms(2026, 6, 29, 4, 0, 0)
-        .unwrap()
-        .timestamp_millis();
-    features.staircase = StaircaseSnapshot {
-        ready: true,
-        phase: StaircasePhase::Breakdown,
-        phase_started: true,
-        push_count: 3,
-        rising_low_count: 2,
-        peak_supertrend_distance_bps: Some(50.0),
-        impulse_bps: 60.0,
-        base_bars: 8,
-        trigger_volume_ratio_20: 0.8,
-        trigger_bar_return_bps: -5.0,
-        breakdown_confirmed: true,
-        quality_score: 80,
-        ..StaircaseSnapshot::default()
-    };
-
-    let candidate = registry.evaluate_candidates(&features).remove(0);
-
-    assert!(!candidate.matched);
-    assert!(
-        candidate
-            .blockers
-            .iter()
-            .any(|blocker| blocker.contains("US session"))
-    );
-    assert!(
-        candidate
-            .blockers
-            .iter()
-            .any(|blocker| blocker.contains("20-bar volume ratio >=1"))
+            .is_empty()
     );
 }
 
@@ -875,14 +577,14 @@ fn config_can_enable_single_alpha_rule_and_override_parameters() {
 fn unknown_configured_alpha_rule_is_skipped_without_panicking() {
     let mut config = Config::default();
     config.alpha = AlphaConfig {
-        enabled: vec!["NO-SUCH-RULE".to_string(), "R2L-PB-DEEP".to_string()],
+        enabled: vec!["NO-SUCH-RULE".to_string(), "R2S-HQ".to_string()],
         ..AlphaConfig::default()
     };
 
     let candidates = evaluate_alpha_candidates_with_config(&config, &base_features());
 
     assert_eq!(candidates.len(), 1);
-    assert_eq!(candidates[0].rule_id, AlphaRuleId::R2lPbDeep);
+    assert_eq!(candidates[0].rule_id, AlphaRuleId::R2sHq);
 }
 
 #[test]
@@ -924,11 +626,19 @@ fn live_and_paper_candidates_are_selected_independently() {
 
 #[test]
 fn selected_alpha_signal_uses_highest_ranked_matched_candidate() {
-    let signal = research_alpha_registry()
-        .evaluate_signal(&base_features())
-        .expect("alpha should match");
-
-    assert_eq!(signal.rule_id, AlphaRuleId::R2lHqPbDeep);
+    let registry = research_alpha_registry();
+    let features = short_features();
+    let expected = registry
+        .evaluate_candidates(&features)
+        .into_iter()
+        .filter(|c| c.matched)
+        .max_by_key(|c| c.score)
+        .unwrap();
+    let signal = registry
+        .evaluate_signal(&features)
+        .expect("short alpha matches match");
+    assert_eq!(signal.rule_id, expected.rule_id);
+    assert_eq!(signal.score, expected.score);
 }
 
 #[test]
@@ -961,28 +671,28 @@ fn unmatched_alpha_candidates_do_not_report_positive_realtime_expectancy() {
 fn final_alpha_selection_prefers_liquidity_confirmed_candidate_over_higher_raw_score() {
     let candidates = vec![
         AlphaCandidate {
-            rule_id: AlphaRuleId::R2lHqPbDeep,
-            rule_label: AlphaRuleId::R2lHqPbDeep.label().to_string(),
-            direction: MarketDirection::Long,
+            rule_id: AlphaRuleId::R2sHq,
+            rule_label: AlphaRuleId::R2sHq.label().to_string(),
+            direction: MarketDirection::Short,
             matched: true,
             score: 92,
             expectancy_grade: AlphaExpectancyGrade::S,
             win_rate: 0.714,
             expectancy_r: 0.297,
             min_liquidity_score: 60,
-            reasons: vec!["long candidate".to_string()],
+            reasons: vec!["lower score, supported liquidity".to_string()],
             blockers: Vec::new(),
         },
         AlphaCandidate {
-            rule_id: AlphaRuleId::R2sHq,
-            rule_label: AlphaRuleId::R2sHq.label().to_string(),
+            rule_id: AlphaRuleId::S2cShortOiDepthCvd,
+            rule_label: AlphaRuleId::S2cShortOiDepthCvd.label().to_string(),
             direction: MarketDirection::Short,
             matched: true,
             score: 95,
             expectancy_grade: AlphaExpectancyGrade::S,
             win_rate: 0.760,
             expectancy_r: 0.408,
-            min_liquidity_score: 60,
+            min_liquidity_score: 101,
             reasons: vec!["short candidate".to_string()],
             blockers: Vec::new(),
         },
@@ -1059,57 +769,21 @@ fn final_alpha_selection_surfaces_strategy_health_blockers() {
 }
 
 #[test]
-fn matches_primary_long_alpha_from_feature_snapshot() {
-    let signal = research_alpha_registry()
-        .evaluate_signal(&base_features())
-        .expect("primary long alpha should match");
-
-    assert_eq!(signal.rule_id, AlphaRuleId::R2lHqPbDeep);
-    assert_eq!(signal.direction, MarketDirection::Long);
-    assert!(signal.matched);
-}
-
-#[test]
 fn matches_alpha_without_fixed_scan_minute_gate() {
-    let mut features = base_features();
+    let mut features = short_features();
     features.minute_in_window = 2;
 
-    let signal = research_alpha_registry()
+    let signal = AlphaRegistry::default()
         .evaluate_signal(&features)
         .expect("realtime alpha should match");
 
-    assert_eq!(signal.rule_id, AlphaRuleId::R2lHqPbDeep);
+    assert_eq!(signal.rule_id, AlphaRuleId::R2sHq);
     assert!(
         signal
             .reasons
             .iter()
             .any(|reason| reason.contains("realtime"))
     );
-}
-
-#[test]
-fn falls_back_to_secondary_pullback_alpha_without_high_quality_filter() {
-    let mut features = base_features();
-    features.fakeout_rate = 0.3;
-
-    let signal = research_alpha_registry()
-        .evaluate_signal(&features)
-        .expect("secondary pullback alpha should match");
-
-    assert_eq!(signal.rule_id, AlphaRuleId::R2lPbDeep);
-}
-
-#[test]
-fn matches_supertrend_far_alpha_when_pullback_is_absent() {
-    let mut features = base_features();
-    features.pullback = PullbackSnapshot::default();
-
-    let signal = research_alpha_registry()
-        .evaluate_signal(&features)
-        .expect("supertrend alpha should match");
-
-    assert_eq!(signal.rule_id, AlphaRuleId::R2lStFar);
-    assert_eq!(signal.direction, MarketDirection::Long);
 }
 
 #[test]
@@ -1175,21 +849,6 @@ fn blocks_short_supertrend_far_after_price_is_too_deep_in_35k_range() {
             .iter()
             .any(|blocker| blocker.contains("not deep 35K lower-edge chase"))
     );
-}
-
-#[test]
-fn matches_researched_long_supertrend_upper_alpha() {
-    let mut features = base_features();
-    features.kline_structure.position_in_range = Some(0.82);
-
-    let candidates = research_alpha_registry().evaluate_candidates(&features);
-    let candidate = candidates
-        .iter()
-        .find(|candidate| candidate.rule_id == AlphaRuleId::R2lHqStUpper)
-        .expect("new long research candidate should be present");
-
-    assert!(candidate.matched);
-    assert_eq!(candidate.direction, MarketDirection::Long);
 }
 
 #[test]
@@ -1970,9 +1629,7 @@ fn volume_profiles_block_short_alpha_when_price_is_below_value_with_buy_delta() 
 
 #[test]
 fn volume_profiles_boost_long_alpha_when_value_area_and_lvn_space_support() {
-    let signal = research_alpha_registry()
-        .evaluate_signal(&base_features())
-        .expect("long alpha should match");
+    let signal = historical_long_signal();
     let mut snapshot = liquidity_snapshot(
         DataConfidence::High,
         true,
@@ -2086,9 +1743,7 @@ fn keeps_execution_grade_as_hard_liquidity_requirement() {
 
 #[test]
 fn confirms_long_alpha_when_liquidity_is_high_quality_and_not_counterflow() {
-    let signal = research_alpha_registry()
-        .evaluate_signal(&base_features())
-        .expect("alpha should match");
+    let signal = historical_long_signal();
     let snapshot = liquidity_snapshot(
         DataConfidence::High,
         true,
@@ -2105,9 +1760,7 @@ fn confirms_long_alpha_when_liquidity_is_high_quality_and_not_counterflow() {
 
 #[test]
 fn blocks_long_alpha_when_liquidity_counterflow_or_spoofed() {
-    let signal = research_alpha_registry()
-        .evaluate_signal(&base_features())
-        .expect("alpha should match");
+    let signal = historical_long_signal();
     let snapshot = liquidity_snapshot(
         DataConfidence::High,
         true,
@@ -2141,9 +1794,7 @@ fn blocks_long_alpha_when_liquidity_counterflow_or_spoofed() {
 
 #[test]
 fn confirms_high_score_regional_liquidity_even_when_wall_is_suspect_spoof() {
-    let signal = research_alpha_registry()
-        .evaluate_signal(&base_features())
-        .expect("alpha should match");
+    let signal = historical_long_signal();
     let mut snapshot = liquidity_snapshot(
         DataConfidence::High,
         true,
@@ -2184,9 +1835,7 @@ fn confirms_high_score_regional_liquidity_even_when_wall_is_suspect_spoof() {
 
 #[test]
 fn blocks_alpha_when_required_liquidity_metrics_are_missing() {
-    let signal = research_alpha_registry()
-        .evaluate_signal(&base_features())
-        .expect("alpha should match");
+    let signal = historical_long_signal();
     let mut snapshot = liquidity_snapshot(
         DataConfidence::High,
         true,

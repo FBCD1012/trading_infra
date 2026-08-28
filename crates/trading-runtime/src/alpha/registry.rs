@@ -14,11 +14,7 @@ use super::{
     liquidity::confirm_alpha_liquidity,
     metadata::{AlphaRuleMetadata, default_rule_config},
     rule::{AlphaContext, AlphaRule, AlphaRuleConfig, apply_liquidity_ranking},
-    rules::{
-        E3rLongPbConfirmRule, E3rLongRule, E3rShortPbConfirmRule, E3rShortRule, MsrRevLongRule,
-        R2lHqPbDeepConfirmRule, R2lHqPbDeepRule, R2lHqStUpperRule, R2lPbDeepRule, R2lStFarRule,
-        R2sHqRule, R2sStFarRule, S2cShortOiDepthCvdRule, SseLongContRule, SseShortBreakRule,
-    },
+    rules::{MsrRevLongRule, R2sHqRule, R2sStFarRule, S2cShortOiDepthCvdRule},
     types::{AlphaCandidate, AlphaDecision, AlphaRuleId, AlphaSignal},
 };
 
@@ -28,7 +24,12 @@ pub struct AlphaRegistry {
 
 impl AlphaRegistry {
     pub fn new(rules: Vec<Box<dyn AlphaRule>>) -> Self {
-        Self { rules }
+        Self {
+            rules: rules
+                .into_iter()
+                .filter(|rule| !rule.id().is_retired())
+                .collect(),
+        }
     }
 
     pub fn default_rules() -> Self {
@@ -138,7 +139,7 @@ pub fn select_best_alpha_decision(
 ) -> Option<AlphaDecision> {
     candidates
         .iter()
-        .filter(|candidate| candidate.matched)
+        .filter(|candidate| candidate.matched && !candidate.rule_id.is_retired())
         .filter_map(|candidate| {
             let probe_signal = candidate.clone().into_signal()?;
             let confirmation = confirm_alpha_liquidity(&probe_signal, snapshot);
@@ -199,28 +200,28 @@ fn alpha_decision_rank(base_score: u32, decision: &AlphaDecision) -> u32 {
 fn select_alpha_signal(candidates: Vec<AlphaCandidate>) -> Option<AlphaSignal> {
     candidates
         .into_iter()
-        .filter(|candidate| candidate.matched)
+        .filter(|candidate| candidate.matched && !candidate.rule_id.is_retired())
         .max_by_key(|candidate| candidate.score)
         .and_then(AlphaCandidate::into_signal)
 }
 
 fn build_rule(rule_id: AlphaRuleId, config: AlphaRuleConfig) -> Option<Box<dyn AlphaRule>> {
     let rule: Box<dyn AlphaRule> = match rule_id {
-        AlphaRuleId::E3rLong => Box::new(E3rLongRule::new(config)),
-        AlphaRuleId::E3rLongPbConfirm => Box::new(E3rLongPbConfirmRule::new(config)),
-        AlphaRuleId::E3rShort => Box::new(E3rShortRule::new(config)),
-        AlphaRuleId::E3rShortPbConfirm => Box::new(E3rShortPbConfirmRule::new(config)),
-        AlphaRuleId::R2lHqPbDeep => Box::new(R2lHqPbDeepRule::new(config)),
-        AlphaRuleId::R2lHqPbDeepConfirm => Box::new(R2lHqPbDeepConfirmRule::new(config)),
-        AlphaRuleId::R2lHqStUpper => Box::new(R2lHqStUpperRule::new(config)),
-        AlphaRuleId::R2lPbDeep => Box::new(R2lPbDeepRule::new(config)),
-        AlphaRuleId::R2lStFar => Box::new(R2lStFarRule::new(config)),
+        AlphaRuleId::E3rLong
+        | AlphaRuleId::E3rLongPbConfirm
+        | AlphaRuleId::E3rShort
+        | AlphaRuleId::E3rShortPbConfirm
+        | AlphaRuleId::R2lHqPbDeep
+        | AlphaRuleId::R2lHqPbDeepConfirm
+        | AlphaRuleId::R2lHqStUpper
+        | AlphaRuleId::R2lPbDeep
+        | AlphaRuleId::R2lStFar
+        | AlphaRuleId::SseLongCont
+        | AlphaRuleId::SseShortBreak => return None,
         AlphaRuleId::MsrRevLong => Box::new(MsrRevLongRule::new(config)),
         AlphaRuleId::R2sHq => Box::new(R2sHqRule::new(config)),
         AlphaRuleId::R2sStFar => Box::new(R2sStFarRule::new(config)),
         AlphaRuleId::S2cShortOiDepthCvd => Box::new(S2cShortOiDepthCvdRule::new(config)),
-        AlphaRuleId::SseLongCont => Box::new(SseLongContRule::new(config)),
-        AlphaRuleId::SseShortBreak => Box::new(SseShortBreakRule::new(config)),
     };
     Some(rule)
 }
@@ -228,6 +229,7 @@ fn build_rule(rule_id: AlphaRuleId, config: AlphaRuleConfig) -> Option<Box<dyn A
 pub fn default_alpha_rule_labels() -> Vec<&'static str> {
     AlphaRuleId::default_order()
         .into_iter()
+        .filter(|id| !id.is_retired())
         .map(AlphaRuleId::label)
         .collect()
 }
@@ -247,6 +249,10 @@ mod tests {
     #[test]
     fn every_rule_uses_its_canonical_metadata_direction() {
         for rule_id in AlphaRuleId::default_order() {
+            if rule_id.is_retired() {
+                assert!(build_rule(rule_id, default_rule_config(rule_id)).is_none());
+                continue;
+            }
             let rule = build_rule(rule_id, default_rule_config(rule_id)).expect("registered rule");
             assert_eq!(rule.direction(), alpha_rule_metadata(rule_id).direction);
         }

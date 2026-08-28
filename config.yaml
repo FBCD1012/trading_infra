@@ -56,21 +56,8 @@ alpha:
     - R2S-ST-FAR
     - S2C-SHORT-OI-DEPTH-CVD
     - MSR-REV-LONG
-  research:
-    - E3R-LONG
-    - E3R-SHORT
-    - E3R-LONG-PB-CONFIRM
-    - E3R-SHORT-PB-CONFIRM
-    - R2L-HQ-PB-DEEP
-    - R2L-HQ-PB-DEEP-CONFIRM
-    - R2L-ST-FAR
-    - R2L-PB-DEEP
-    - R2L-HQ-ST-UPPER
-    - SSE-LONG-CONT
-    - SSE-SHORT-BREAK
+  research: []
   rules:
-    R2L-HQ-PB-DEEP:
-      min_liquidity_score: 60
     R2S-HQ:
       min_liquidity_score: 60
     R2S-ST-FAR:
