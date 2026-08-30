@@ -23,8 +23,20 @@ pub const JOINT_SHADOW_LOCK_FILE: &str = "joint_shadow_state_v1.lock";
 pub struct JointShadowUpdateV1 {
     pub state: JointShadowStateV1,
     pub report: JointShadowReportV1,
+    pub progress: JointShadowProgressV1,
     pub changed_windows: usize,
     pub added_settlements: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JointShadowProgressV1 {
+    Updated,
+    NoChange,
+    UpstreamStale {
+        m2_age_ms: i64,
+        path_age_ms: i64,
+        stale_after_ms: i64,
+    },
 }
 
 pub fn render_joint_event_lines(event: &JointShadowEventV1) -> Vec<String> {
@@ -145,14 +157,61 @@ pub fn update_joint_shadow_from_dirs(
     let m2 = load_m2_live_state(m2_dir).context("failed to load canonical M2/M3 state")?;
     let path = load_path_risk_v2_raw_state(path_dir)
         .context("failed to load canonical raw-only Path Risk V2 state")?;
+    let m2_age_ms = now_ms.saturating_sub(m2.updated_at_ms);
+    let path_age_ms = now_ms.saturating_sub(path.updated_at_ms);
+    if m2_age_ms > policy.source_state_stale_after_ms
+        || path_age_ms > policy.source_state_stale_after_ms
+    {
+        let state_path = output_dir.join(super::JOINT_SHADOW_STATE_FILE);
+        let state = if state_path.exists() {
+            load_joint_shadow_state(output_dir)?
+        } else {
+            initialize_joint_shadow_state(
+                &m2.identity_sha256,
+                &path.identity_sha256,
+                policy,
+                now_ms,
+            )?
+        };
+        let report = build_joint_shadow_report(&state)?;
+        return Ok(JointShadowUpdateV1 {
+            state,
+            report,
+            progress: JointShadowProgressV1::UpstreamStale {
+                m2_age_ms,
+                path_age_ms,
+                stale_after_ms: policy.source_state_stale_after_ms,
+            },
+            changed_windows: 0,
+            added_settlements: 0,
+        });
+    }
     fs::create_dir_all(output_dir)?;
     let _lock = RecoverablePidLock::acquire(
         &output_dir.join(JOINT_SHADOW_LOCK_FILE),
         "ten-minute joint shadow update already running",
     )?;
     let state_path = output_dir.join(super::JOINT_SHADOW_STATE_FILE);
-    let mut state = if state_path.exists() {
-        let state = load_joint_shadow_state(output_dir)?;
+    let existing = state_path
+        .exists()
+        .then(|| load_joint_shadow_state(output_dir))
+        .transpose()?;
+    let update = update_joint_shadow_from_states(&m2, &path, existing, now_ms, policy)?;
+    if update.progress == JointShadowProgressV1::Updated {
+        persist_joint_shadow_artifacts(output_dir, &update.state, &update.report)?;
+    }
+    Ok(update)
+}
+
+pub fn update_joint_shadow_from_states(
+    m2: &M2LiveState,
+    path: &PathRiskV2FutureOosStateV2,
+    existing: Option<JointShadowStateV1>,
+    now_ms: i64,
+    policy: &JointShadowPolicyV1,
+) -> anyhow::Result<JointShadowUpdateV1> {
+    policy.validate()?;
+    let mut state = if let Some(state) = existing {
         ensure!(
             state.identity.m2_identity_sha256 == m2.identity_sha256
                 && state.identity.path_identity_sha256 == path.identity_sha256
@@ -167,6 +226,25 @@ pub fn update_joint_shadow_from_dirs(
         now_ms >= state.updated_at_ms,
         "joint shadow clock moved backwards"
     );
+
+    let m2_age_ms = now_ms.saturating_sub(m2.updated_at_ms);
+    let path_age_ms = now_ms.saturating_sub(path.updated_at_ms);
+    if m2_age_ms > policy.source_state_stale_after_ms
+        || path_age_ms > policy.source_state_stale_after_ms
+    {
+        let report = build_joint_shadow_report(&state)?;
+        return Ok(JointShadowUpdateV1 {
+            state,
+            report,
+            progress: JointShadowProgressV1::UpstreamStale {
+                m2_age_ms,
+                path_age_ms,
+                stale_after_ms: policy.source_state_stale_after_ms,
+            },
+            changed_windows: 0,
+            added_settlements: 0,
+        });
+    }
 
     let current_window = now_ms.div_euclid(600_000) * 600_000;
     let mut windows = state
@@ -211,10 +289,15 @@ pub fn update_joint_shadow_from_dirs(
         }
     }
     let report = build_joint_shadow_report(&state)?;
-    persist_joint_shadow_artifacts(output_dir, &state, &report)?;
+    let progress = if changed_windows > 0 || added_settlements > 0 {
+        JointShadowProgressV1::Updated
+    } else {
+        JointShadowProgressV1::NoChange
+    };
     Ok(JointShadowUpdateV1 {
         state,
         report,
+        progress,
         changed_windows,
         added_settlements,
     })

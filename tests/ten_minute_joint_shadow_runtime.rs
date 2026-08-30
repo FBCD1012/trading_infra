@@ -1,0 +1,90 @@
+use trading_research::{
+    ten_minute_joint_shadow::{
+        JointShadowPolicyV1, JointShadowProgressV1, update_joint_shadow_from_states,
+    },
+    ten_minute_m2::{M2LiveState, M2_LIVE_SCHEMA_VERSION},
+    ten_minute_path_risk_v2::{
+        PATH_RISK_V2_RAW_STATE_SCHEMA, PathRiskV2FutureOosStateV2,
+    },
+};
+
+const WINDOW: i64 = 1_900_000_200_000;
+
+#[test]
+fn stale_upstream_states_do_not_admit_a_joint_window() {
+    let policy = JointShadowPolicyV1::default();
+    let now = WINDOW + 100_000;
+    let update = update_joint_shadow_from_states(
+        &m2_state(now - 31_000),
+        &path_state(now - 45_000),
+        None,
+        now,
+        &policy,
+    )
+    .unwrap();
+
+    assert_eq!(
+        update.progress,
+        JointShadowProgressV1::UpstreamStale {
+            m2_age_ms: 31_000,
+            path_age_ms: 45_000,
+            stale_after_ms: 30_000,
+        }
+    );
+    assert!(update.state.events.is_empty());
+    assert_eq!(update.changed_windows, 0);
+    assert_eq!(update.added_settlements, 0);
+}
+
+#[test]
+fn repeated_stale_polls_do_not_mutate_existing_joint_state() {
+    let policy = JointShadowPolicyV1::default();
+    let fresh_now = WINDOW + 100_000;
+    let admitted = update_joint_shadow_from_states(
+        &m2_state(fresh_now),
+        &path_state(fresh_now),
+        None,
+        fresh_now,
+        &policy,
+    )
+    .unwrap();
+    assert_eq!(admitted.state.events.len(), 1);
+    let before = admitted.state.clone();
+
+    for now in [fresh_now + 31_000, fresh_now + 61_000] {
+        let update = update_joint_shadow_from_states(
+            &m2_state(fresh_now),
+            &path_state(fresh_now),
+            Some(before.clone()),
+            now,
+            &policy,
+        )
+        .unwrap();
+        assert!(matches!(
+            update.progress,
+            JointShadowProgressV1::UpstreamStale { .. }
+        ));
+        assert_eq!(update.state, before);
+        assert_eq!(update.changed_windows, 0);
+    }
+}
+
+fn m2_state(updated_at_ms: i64) -> M2LiveState {
+    M2LiveState {
+        schema_version: M2_LIVE_SCHEMA_VERSION.into(),
+        identity_sha256: "m2-runtime-fixture".into(),
+        updated_at_ms,
+        events: Vec::new(),
+        actionable: false,
+    }
+}
+
+fn path_state(updated_at_ms: i64) -> PathRiskV2FutureOosStateV2 {
+    PathRiskV2FutureOosStateV2 {
+        schema_version: PATH_RISK_V2_RAW_STATE_SCHEMA.into(),
+        identity_sha256: "path-runtime-fixture".into(),
+        updated_at_ms,
+        events: Vec::new(),
+        actionable: false,
+    }
+}

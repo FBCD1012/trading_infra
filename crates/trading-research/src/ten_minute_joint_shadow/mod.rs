@@ -30,6 +30,6 @@ pub use persistence::{
 };
 pub use report::{JointPathCoverageMetricV1, JointShadowReportV1, build_joint_shadow_report};
 pub use runtime::{
-    JOINT_SHADOW_LOCK_FILE, JointShadowUpdateV1, render_joint_event_lines,
-    update_joint_shadow_from_dirs,
+    JOINT_SHADOW_LOCK_FILE, JointShadowProgressV1, JointShadowUpdateV1, render_joint_event_lines,
+    update_joint_shadow_from_dirs, update_joint_shadow_from_states,
 };
