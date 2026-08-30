@@ -3,10 +3,8 @@ use trading_research::{
         JointShadowPolicyV1, JointShadowProgressV1, render_joint_progress_line,
         update_joint_shadow_from_states,
     },
-    ten_minute_m2::{M2LiveState, M2_LIVE_SCHEMA_VERSION},
-    ten_minute_path_risk_v2::{
-        PATH_RISK_V2_RAW_STATE_SCHEMA, PathRiskV2FutureOosStateV2,
-    },
+    ten_minute_m2::{M2_LIVE_SCHEMA_VERSION, M2LiveState},
+    ten_minute_path_risk_v2::{PATH_RISK_V2_RAW_STATE_SCHEMA, PathRiskV2FutureOosStateV2},
 };
 
 const WINDOW: i64 = 1_900_000_200_000;

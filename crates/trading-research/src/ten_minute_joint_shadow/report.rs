@@ -27,7 +27,12 @@ pub fn build_joint_shadow_audit_summary(
     let stale_invalid_windows = state
         .events
         .iter()
-        .filter(|event| event.evaluation.reasons.contains(&InputReasonV1::StaleInput))
+        .filter(|event| {
+            event
+                .evaluation
+                .reasons
+                .contains(&InputReasonV1::StaleInput)
+        })
         .count();
     Ok(JointShadowAuditSummaryV1 {
         audit_windows: state.events.len(),
