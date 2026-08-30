@@ -21,6 +21,7 @@ pub struct JointShadowPolicyV1 {
     pub wide_path_p80_bps: f64,
     pub m2_max_observation_lag_ms: i64,
     pub m3_max_observation_lag_ms: i64,
+    pub source_state_stale_after_ms: i64,
     pub actionable: bool,
 }
 
@@ -34,6 +35,7 @@ impl Default for JointShadowPolicyV1 {
             wide_path_p80_bps: 30.0,
             m2_max_observation_lag_ms: 5_000,
             m3_max_observation_lag_ms: 5_000,
+            source_state_stale_after_ms: 30_000,
             actionable: false,
         }
     }
@@ -53,6 +55,7 @@ impl JointShadowPolicyV1 {
                 && self.wide_path_p80_bps > 0.0
                 && self.m2_max_observation_lag_ms >= 0
                 && self.m3_max_observation_lag_ms >= 0
+                && self.source_state_stale_after_ms > 0
                 && !self.actionable,
             "invalid ten-minute joint shadow policy"
         );

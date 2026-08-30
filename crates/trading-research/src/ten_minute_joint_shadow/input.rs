@@ -88,7 +88,7 @@ pub fn join_upstream_states(
 ) -> JointEvaluationV1 {
     let target_settlement_ms = window_start_ms + 600_000;
     let mut reasons = Vec::new();
-    validate_state_headers(m2_state, path_state, &mut reasons);
+    validate_state_headers(m2_state, path_state, now_ms, policy, &mut reasons);
 
     let m2_event = unique_m2_event(
         m2_state,
@@ -176,6 +176,8 @@ pub fn join_upstream_states(
 fn validate_state_headers(
     m2: &M2LiveState,
     path: &PathRiskV2FutureOosStateV2,
+    now_ms: i64,
+    policy: &JointShadowPolicyV1,
     reasons: &mut Vec<InputReasonV1>,
 ) {
     if m2.schema_version != M2_LIVE_SCHEMA_VERSION
@@ -188,6 +190,11 @@ fn validate_state_headers(
     }
     if m2.actionable || path.actionable {
         reasons.push(InputReasonV1::ActionableUpstream);
+    }
+    if now_ms.saturating_sub(m2.updated_at_ms) > policy.source_state_stale_after_ms
+        || now_ms.saturating_sub(path.updated_at_ms) > policy.source_state_stale_after_ms
+    {
+        reasons.push(InputReasonV1::StaleInput);
     }
 }
 

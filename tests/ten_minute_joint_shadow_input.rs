@@ -192,7 +192,7 @@ fn m2_state(has_m2: bool, has_m3: bool) -> M2LiveState {
     M2LiveState {
         schema_version: M2_LIVE_SCHEMA_VERSION.into(),
         identity_sha256: "m2-identity".into(),
-        updated_at_ms: START + 181_000,
+        updated_at_ms: TARGET - 1,
         events: if candidates.is_empty() {
             vec![]
         } else {
@@ -249,7 +249,7 @@ fn path_state(has_m2: bool, has_m3: bool) -> PathRiskV2FutureOosStateV2 {
     PathRiskV2FutureOosStateV2 {
         schema_version: PATH_RISK_V2_RAW_STATE_SCHEMA.into(),
         identity_sha256: "path-identity".into(),
-        updated_at_ms: START + 181_000,
+        updated_at_ms: TARGET - 1,
         events,
         actionable: false,
     }
