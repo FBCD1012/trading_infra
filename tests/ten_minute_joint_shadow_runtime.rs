@@ -1,6 +1,7 @@
 use trading_research::{
     ten_minute_joint_shadow::{
-        JointShadowPolicyV1, JointShadowProgressV1, update_joint_shadow_from_states,
+        JointShadowPolicyV1, JointShadowProgressV1, render_joint_progress_line,
+        update_joint_shadow_from_states,
     },
     ten_minute_m2::{M2LiveState, M2_LIVE_SCHEMA_VERSION},
     ten_minute_path_risk_v2::{
@@ -34,6 +35,23 @@ fn stale_upstream_states_do_not_admit_a_joint_window() {
     assert!(update.state.events.is_empty());
     assert_eq!(update.changed_windows, 0);
     assert_eq!(update.added_settlements, 0);
+}
+
+#[test]
+fn renders_stale_source_ages_as_no_progress() {
+    let line = render_joint_progress_line(&JointShadowProgressV1::UpstreamStale {
+        m2_age_ms: 31_000,
+        path_age_ms: 45_250,
+        stale_after_ms: 30_000,
+    })
+    .unwrap();
+
+    assert!(line.contains("[等待上游]"));
+    assert!(line.contains("M2/M3 age=31.0s"));
+    assert!(line.contains("PathRisk age=45.2s"));
+    assert!(line.contains("limit=30.0s"));
+    assert!(line.contains("未新增窗口"));
+    assert!(render_joint_progress_line(&JointShadowProgressV1::NoChange).is_none());
 }
 
 #[test]

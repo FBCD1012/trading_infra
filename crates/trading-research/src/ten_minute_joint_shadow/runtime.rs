@@ -39,6 +39,22 @@ pub enum JointShadowProgressV1 {
     },
 }
 
+pub fn render_joint_progress_line(progress: &JointShadowProgressV1) -> Option<String> {
+    match progress {
+        JointShadowProgressV1::UpstreamStale {
+            m2_age_ms,
+            path_age_ms,
+            stale_after_ms,
+        } => Some(format!(
+            "[等待上游] M2/M3 age={:.1}s · PathRisk age={:.1}s · limit={:.1}s · 未新增窗口",
+            *m2_age_ms as f64 / 1_000.0,
+            *path_age_ms as f64 / 1_000.0,
+            *stale_after_ms as f64 / 1_000.0,
+        )),
+        JointShadowProgressV1::Updated | JointShadowProgressV1::NoChange => None,
+    }
+}
+
 pub fn render_joint_event_lines(event: &JointShadowEventV1) -> Vec<String> {
     let evaluation = &event.evaluation;
     let mut lines = Vec::new();
