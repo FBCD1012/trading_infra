@@ -1,8 +1,12 @@
 use std::{fs, path::PathBuf};
 use trading_research::ten_minute_joint_shadow::{
-    InputStatusV1, JointEvaluationV1, JointShadowPolicyV1, initialize_joint_shadow_state,
-    load_joint_shadow_state, persist_joint_shadow_state, upsert_joint_evaluation,
+    InputStatusV1, JOINT_SHADOW_EVENTS_FILE, JOINT_SHADOW_IDENTITY_FILE,
+    JOINT_SHADOW_OPERATIONS_FILE, JointEvaluationV1, JointSettlementV1, JointShadowPolicyV1,
+    attach_joint_settlement, build_joint_shadow_report, initialize_joint_shadow_state,
+    load_joint_shadow_state, persist_joint_shadow_artifacts, persist_joint_shadow_state,
+    upsert_joint_evaluation,
 };
+use trading_research::ten_minute_m2::M2LiveOutcome;
 
 #[test]
 fn lifecycle_is_idempotent_monotonic_and_restart_safe() {
@@ -41,6 +45,47 @@ fn lifecycle_rejects_regression_identity_drift_and_changed_complete_record() {
 
     let other = initialize_joint_shadow_state("other-m2", "path-id", &policy, 100).unwrap();
     assert_ne!(state.identity_sha256, other.identity_sha256);
+}
+
+#[test]
+fn durable_artifacts_include_identity_terminal_event_and_idempotent_operations() {
+    let policy = JointShadowPolicyV1::default();
+    let mut state = initialize_joint_shadow_state("m2-id", "path-id", &policy, 100).unwrap();
+    upsert_joint_evaluation(&mut state, evaluation(InputStatusV1::Complete, 1_000), 101).unwrap();
+    attach_joint_settlement(
+        &mut state,
+        1_000,
+        JointSettlementV1 {
+            target_settlement_ms: 601_000,
+            settlement_time_ms: 601_001,
+            outcome: M2LiveOutcome::Up,
+            m2_max_up_bps: 8.0,
+            m2_max_down_bps: 3.0,
+            m3_max_up_bps: 6.0,
+            m3_max_down_bps: 2.0,
+            actionable: false,
+        },
+        102,
+    )
+    .unwrap();
+    let report = build_joint_shadow_report(&state).unwrap();
+    let dir = temporary_directory();
+    persist_joint_shadow_artifacts(&dir, &state, &report).unwrap();
+    let first_events = fs::read_to_string(dir.join(JOINT_SHADOW_EVENTS_FILE)).unwrap();
+    let first_operations = fs::read_to_string(dir.join(JOINT_SHADOW_OPERATIONS_FILE)).unwrap();
+    persist_joint_shadow_artifacts(&dir, &state, &report).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join(JOINT_SHADOW_EVENTS_FILE)).unwrap(),
+        first_events
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join(JOINT_SHADOW_OPERATIONS_FILE)).unwrap(),
+        first_operations
+    );
+    assert!(dir.join(JOINT_SHADOW_IDENTITY_FILE).is_file());
+    assert_eq!(first_events.lines().count(), 2);
+    assert_eq!(first_operations.lines().count(), 2);
+    fs::remove_dir_all(dir).unwrap();
 }
 
 fn evaluation(status: InputStatusV1, window: i64) -> JointEvaluationV1 {

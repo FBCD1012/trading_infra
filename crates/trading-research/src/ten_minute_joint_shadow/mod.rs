@@ -24,10 +24,12 @@ pub use lifecycle::{
     upsert_joint_evaluation, validate_joint_shadow_state,
 };
 pub use persistence::{
-    JOINT_SHADOW_STATE_FILE, load_joint_shadow_state, persist_joint_shadow_state,
+    JOINT_SHADOW_EVENTS_FILE, JOINT_SHADOW_IDENTITY_FILE, JOINT_SHADOW_OPERATIONS_FILE,
+    JOINT_SHADOW_REPORT_FILE, JOINT_SHADOW_STATE_FILE, load_joint_shadow_state,
+    persist_joint_shadow_artifacts, persist_joint_shadow_state,
 };
 pub use report::{JointPathCoverageMetricV1, JointShadowReportV1, build_joint_shadow_report};
 pub use runtime::{
-    JOINT_SHADOW_LOCK_FILE, JOINT_SHADOW_REPORT_FILE, JointShadowUpdateV1,
-    render_joint_event_lines, update_joint_shadow_from_dirs,
+    JOINT_SHADOW_LOCK_FILE, JointShadowUpdateV1, render_joint_event_lines,
+    update_joint_shadow_from_dirs,
 };

@@ -1,7 +1,7 @@
 use std::{fs, path::Path};
 
 use anyhow::{Context, ensure};
-use trading_infra::{process_lock::RecoverablePidLock, storage::atomic_json};
+use trading_infra::process_lock::RecoverablePidLock;
 
 use crate::{
     ten_minute_m2::{M2LiveState, load_m2_live_state},
@@ -14,10 +14,9 @@ use super::{
     InputStatusV1, JointSettlementV1, JointShadowEventV1, JointShadowPolicyV1, JointShadowReportV1,
     JointShadowStateV1, attach_joint_settlement, build_joint_shadow_report,
     initialize_joint_shadow_state, join_upstream_states, load_joint_shadow_state,
-    persist_joint_shadow_state, upsert_joint_evaluation,
+    persist_joint_shadow_artifacts, upsert_joint_evaluation,
 };
 
-pub const JOINT_SHADOW_REPORT_FILE: &str = "joint_shadow_report_v1.json";
 pub const JOINT_SHADOW_LOCK_FILE: &str = "joint_shadow_state_v1.lock";
 
 #[derive(Debug)]
@@ -211,9 +210,8 @@ pub fn update_joint_shadow_from_dirs(
             added_settlements += 1;
         }
     }
-    persist_joint_shadow_state(output_dir, &state)?;
     let report = build_joint_shadow_report(&state)?;
-    atomic_json::write_pretty_durable(&output_dir.join(JOINT_SHADOW_REPORT_FILE), &report)?;
+    persist_joint_shadow_artifacts(output_dir, &state, &report)?;
     Ok(JointShadowUpdateV1 {
         state,
         report,
