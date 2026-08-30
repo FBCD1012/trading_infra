@@ -14,9 +14,11 @@
 - [x] Task 4: Liquidity exposes model-neutral ten-minute facts as an additive optional payload.
 - [x] Task 5: independent pricing and microstructure source with the existing V4/V3 ledgers and isolated Settlement Kernel database.
 - [x] Task 6: bounded minimal supervisor for Liquidity, pricing source, M2/M3, raw Path Risk V2, and the consumer-only joint shadow.
-- [ ] Task 7: release-build and bounded causal dry-run verification.
+- [x] Task 7: release-build and bounded causal dry-run verification.
 
 Milestone commit for Tasks 4–6: `1950991` (`feat: supervise minimal joint shadow pipeline`).
+Verification: workspace tests passed, release binaries built, and a copied stale-state dry-run
+returned `等待上游` without creating output or mutating either upstream state.
 
 ---
 
