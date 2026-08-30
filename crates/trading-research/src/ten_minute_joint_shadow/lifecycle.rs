@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use crate::oos_kernel::serialized_sha256_prefixed;
 use crate::ten_minute_m2::M2LiveOutcome;
 
-use super::{InputStatusV1, JOINT_SHADOW_SCHEMA, JointEvaluationV1, JointShadowPolicyV1};
+use super::{
+    InputReasonV1, InputStatusV1, JOINT_SHADOW_SCHEMA, JointEvaluationV1, JointShadowPolicyV1,
+};
 
 pub const JOINT_SHADOW_STATE_SCHEMA: &str = "ten_minute_pricing_path_joint_shadow_state.v1";
 
@@ -147,16 +149,26 @@ pub fn upsert_joint_evaluation(
         if existing.evaluation == evaluation {
             return Ok(false);
         }
+        let replaces_historical_stale_invalid = existing.evaluation.status
+            == InputStatusV1::Invalid
+            && existing.settlement.is_none()
+            && existing
+                .evaluation
+                .reasons
+                .contains(&InputReasonV1::StaleInput)
+            && !evaluation.reasons.contains(&InputReasonV1::StaleInput);
         let previous_rank = lifecycle_rank(existing.evaluation.status);
         let next_rank = lifecycle_rank(evaluation.status);
-        ensure!(
-            next_rank >= previous_rank,
-            "joint shadow lifecycle regression"
-        );
-        ensure!(
-            existing.evaluation.status != InputStatusV1::Complete,
-            "completed joint shadow prediction changed"
-        );
+        if !replaces_historical_stale_invalid {
+            ensure!(
+                next_rank >= previous_rank,
+                "joint shadow lifecycle regression"
+            );
+            ensure!(
+                existing.evaluation.status != InputStatusV1::Complete,
+                "completed joint shadow prediction changed"
+            );
+        }
         existing.evaluation = evaluation;
         existing.last_updated_at_ms = now_ms;
     } else {

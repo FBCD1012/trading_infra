@@ -1,6 +1,6 @@
 use std::{fs, path::PathBuf};
 use trading_research::ten_minute_joint_shadow::{
-    InputStatusV1, JOINT_SHADOW_EVENTS_FILE, JOINT_SHADOW_IDENTITY_FILE,
+    InputReasonV1, InputStatusV1, JOINT_SHADOW_EVENTS_FILE, JOINT_SHADOW_IDENTITY_FILE,
     JOINT_SHADOW_OPERATIONS_FILE, JointEvaluationV1, JointSettlementV1, JointShadowPolicyV1,
     attach_joint_settlement, build_joint_shadow_report, initialize_joint_shadow_state,
     load_joint_shadow_state, persist_joint_shadow_artifacts, persist_joint_shadow_state,
@@ -27,6 +27,21 @@ fn lifecycle_is_idempotent_monotonic_and_restart_safe() {
     assert_eq!(loaded, state);
     assert!(!loaded.actionable);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn stale_invalid_history_can_be_replaced_by_fresh_causal_evaluation() {
+    let policy = JointShadowPolicyV1::default();
+    let mut state = initialize_joint_shadow_state("m2-id", "path-id", &policy, 100).unwrap();
+    let mut stale = evaluation(InputStatusV1::Invalid, 1_000);
+    stale.reasons = vec![InputReasonV1::StaleInput];
+    upsert_joint_evaluation(&mut state, stale, 101).unwrap();
+
+    let mut fresh = evaluation(InputStatusV1::Partial, 1_000);
+    fresh.reasons = vec![InputReasonV1::MissingPathM2, InputReasonV1::MissingPathM3];
+    assert!(upsert_joint_evaluation(&mut state, fresh.clone(), 102).unwrap());
+    assert_eq!(state.events[0].evaluation.status, InputStatusV1::Partial);
+    assert_eq!(state.events[0].evaluation.reasons, fresh.reasons);
 }
 
 #[test]
