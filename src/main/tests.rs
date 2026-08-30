@@ -2,6 +2,8 @@ use clap::Parser;
 use std::path::PathBuf;
 use trading_infra::path_identity::paths_refer_same_location as research_paths_refer_same_location;
 
+use crate::ownership::{CommandOwner, command_owner};
+
 use super::{
     ArchiveGenerationCommand, Cli, Command, CrowdEntryJointPathCommand, EntryModeArg,
     FusionDatasetArg, GovernanceCommand, LiquidityOutputMode, ReplayCommand, RulesetCommand,
@@ -170,6 +172,35 @@ fn run_accepts_quiet_startup_flag() {
         .expect("run should accept --quiet-startup");
 
     assert!(matches!(cli.command, Command::Run { .. }));
+}
+
+#[test]
+fn ten_minute_pricing_source_is_research_only_and_has_an_isolated_database() {
+    let cli = Cli::try_parse_from([
+        "trading_system",
+        "ten-minute-pricing-source",
+        "--config",
+        "config.yaml",
+        "--liquidity-url",
+        "http://127.0.0.1:8787/v1/liquidity/snapshot",
+        "--database",
+        "logs/pricing-source.sqlite3",
+        "--once",
+    ])
+    .expect("pricing source arguments should parse");
+
+    assert!(matches!(
+        cli.command,
+        Command::TenMinutePricingSource {
+            database,
+            once: true,
+            ..
+        } if database == PathBuf::from("logs/pricing-source.sqlite3")
+    ));
+    assert_eq!(
+        command_owner(std::ffi::OsStr::new("ten-minute-pricing-source")),
+        CommandOwner::Runtime
+    );
 }
 
 #[test]

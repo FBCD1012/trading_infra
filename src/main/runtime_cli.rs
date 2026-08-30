@@ -53,6 +53,23 @@ pub(super) enum Command {
         #[arg(long, default_value_t = 500)]
         interval_ms: u64,
     },
+    TenMinutePricingSource {
+        #[arg(long, default_value = "config.yaml")]
+        config: String,
+        #[arg(long, default_value = "http://127.0.0.1:8787/v1/liquidity/snapshot")]
+        liquidity_url: String,
+        #[arg(
+            long,
+            default_value = "logs/ten_minute_pricing_source_settlement.sqlite3"
+        )]
+        database: PathBuf,
+        #[arg(long, default_value_t = 500)]
+        interval_ms: u64,
+        #[arg(long, default_value_t = 3_000)]
+        stale_after_ms: i64,
+        #[arg(long)]
+        once: bool,
+    },
     PolymarketProbability {
         #[arg(long, default_value = "config.yaml")]
         config: String,
