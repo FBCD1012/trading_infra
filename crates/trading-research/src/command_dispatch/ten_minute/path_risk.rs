@@ -441,6 +441,9 @@ pub fn dispatch_path_risk(command: TenMinutePathRiskCommand) -> anyhow::Result<(
         TenMinutePathRiskCommand::OosV2 { command } => {
             super::path_risk_v2::dispatch_path_risk_v2_oos(command)?
         }
+        TenMinutePathRiskCommand::OosRawV2 { command } => {
+            super::path_risk_raw_v2::dispatch(command)?
+        }
     }
     Ok(())
 }

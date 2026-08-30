@@ -16,18 +16,20 @@ const FEATURE_HEADER: &str = "record_id,schema_version,window_start_ms,phase,sch
 const SETTLEMENT_HEADER: &str = "record_id,schema_version,window_start_ms,phase,observation_time_ms,target_settlement_ms,settlement_time_ms,settlement_lag_ms,settlement_price,settlement_timely,quality_status,blockers_json,max_up_bps,max_down_bps,max_up_offset_ms,max_down_offset_ms,future_path_variation_json,actionable";
 
 #[derive(Debug)]
-pub(super) struct FeatureRecord {
+pub(in crate::ten_minute_path_risk_v2) struct FeatureRecord {
     pub record_id: String,
     pub scheduled_observation_ms: i64,
     phase: PathRiskV2Phase,
-    window_start_ms: i64,
+    pub window_start_ms: i64,
     target_settlement_ms: i64,
     remaining_volatility_bps: f64,
     features: PathRiskV2ObservationFeaturesV1,
 }
 
 impl FeatureRecord {
-    pub(super) fn live_input(&self) -> anyhow::Result<PathRiskV2LiveInputV1> {
+    pub(in crate::ten_minute_path_risk_v2) fn live_input(
+        &self,
+    ) -> anyhow::Result<PathRiskV2LiveInputV1> {
         ensure!(
             !self.features.actionable,
             "actionable Path Risk V2 feature row"
@@ -73,7 +75,7 @@ impl FeatureRecord {
 }
 
 #[derive(Debug)]
-pub(super) struct SettlementRecord {
+pub(in crate::ten_minute_path_risk_v2) struct SettlementRecord {
     pub record_id: String,
     pub window_start_ms: i64,
     pub phase: PathRiskV2Phase,
@@ -82,7 +84,9 @@ pub(super) struct SettlementRecord {
     pub value: PathRiskV2FutureSettlementV1,
 }
 
-pub(super) fn load_features(path: &Path) -> anyhow::Result<Vec<FeatureRecord>> {
+pub(in crate::ten_minute_path_risk_v2) fn load_features(
+    path: &Path,
+) -> anyhow::Result<Vec<FeatureRecord>> {
     let rows = read_rows(path, FEATURE_HEADER)?;
     let mut records = Vec::new();
     let mut record_ids = BTreeSet::new();
@@ -142,7 +146,9 @@ pub(super) fn load_features(path: &Path) -> anyhow::Result<Vec<FeatureRecord>> {
     Ok(records)
 }
 
-pub(super) fn load_settlements(path: &Path) -> anyhow::Result<Vec<SettlementRecord>> {
+pub(in crate::ten_minute_path_risk_v2) fn load_settlements(
+    path: &Path,
+) -> anyhow::Result<Vec<SettlementRecord>> {
     let rows = read_rows(path, SETTLEMENT_HEADER)?;
     let mut records = Vec::new();
     let mut record_ids = BTreeSet::new();

@@ -125,20 +125,24 @@ bash scripts/start_ten_minute_m4_future_oos.sh \
 
 该脚本不接受 `--config`。M4 读取已经冻结的 M2/M3 事件和指定模型，只做 Future OOS 预测、结算与紧凑展示。
 
-### 5. Path Risk V2 Live OOS
+### 5. Path Risk V2 原始路径 Live OOS（无后置校准）
 
 `config.yaml` 中必须启用 `liquidity.path_risk_v2_feature_tape_enabled: true`：
 
 ```bash
-bash scripts/start_path_risk_v2_live_oos.sh \
+bash scripts/start_path_risk_v2_raw_oos.sh \
   --config config.yaml \
   --liquidity-binary target/release/trading_system \
   --binary target/release/trading_research \
   --candidate-dir artifacts/research_runs/<eligible-path-risk-v2-candidate> \
-  --output-dir logs/ten_minute_path_risk_v2_future_oos_v1
+  --output-dir /Users/dongqing/trading_system/logs/ten_minute_path_risk_v2_raw_future_oos_v2
 ```
 
 这个入口只负责 Path Risk 所需的最小 Liquidity 特征生产器和 Future OOS。已有健康的 `:8787` 服务会被复用；上游长期失效或特征带过期时会停止 OOS，禁止无数据空轮询。
+
+当前入口使用 `ten-minute-path-risk oos-raw-v2`，预测、结算对比及发布指标均来自原始 P50/P80/P95，不再应用后置覆盖校准。复用冻结模型的原始参数和波动状态边界，不重新训练。首次启动从下一个完整十分钟窗口开始；不补录历史预测，不覆盖旧目录。新样本计数从零开始。
+
+旧协议可通过 `ten-minute-path-risk oos-v2 status --output-dir <旧目录>` 只读审计，旧 CLI 的 init/update 已停用。升级时由操作者在旧终端按 Ctrl-C 结束旧实例，再运行新入口；不要对同一输出目录重复启动。
 
 ### 6. Crowd Entry 十分钟概率
 
@@ -191,7 +195,7 @@ curl -sS http://127.0.0.1:8787/v1/liquidity/snapshot | python3 -m json.tool
 | Alpha Registry | K线、盘口、流、VP、OI | Runtime 状态；Kernel 结算 | Research/Paper/Live 分层及多重执行许可 | 默认 dry-run |
 | M0/M2/M3 | 十分钟基础特征、距离、波动率、动量 | Research 数据集、冻结模型、Future OOS | 时间因果、Brier、Log Loss、AUC、ECE、覆盖率 | Research-only |
 | M4 | 已冻结的 M2/M3 双阶段事件 | Research 双头融合与独立 OOS | 完整双阶段事件、同时间戳公平对照 | Research-only |
-| Path Risk V2 | aggTrade、M0 剩余波动、盘口行为 | Runtime 生成因果特征带；Research 训练/OOS | pinball 改善、分位覆盖、波动状态覆盖、Future OOS | Research-only |
+| Path Risk V2 | 价格变化、成交与主动买卖流、M0 剩余波动；当前模型不使用流动性墙 | Runtime 生成因果特征带；Research 训练/OOS | 原始路径 pinball 改善、分位覆盖、波动状态覆盖、Future OOS | Research-only |
 | Crowd Entry | Liquidity snapshot、成交流、共享 OI | Runtime 独立状态、Monte Carlo、CSV/JSONL/SQLite | 完整盘口、固定边界、校准状态 | Research-only |
 | Polymarket Collector | Gamma/CLOB WS 与 REST | Runtime 公共概率带和最新报价 | quote age、spread、严格 as-of | 只提供研究上下文 |
 | XPA-10M / Poly 2×5m | Poly 概率、Binance fair、连续两腿 | Research 样本、Markov/Fusion 与治理 | 精确合约时钟、未来窗口、ECE、CI、edge | Research-only |
@@ -264,7 +268,8 @@ Volume Profile 的 10m、1h、4h 和 24h 各自要求完整覆盖，不会用短
 | `logs/ten_minute_pricing_markouts_v4.csv` | 固定窗口结果 |
 | `logs/ten_minute_m2_future_oos_v3/` | M2/M3 Future OOS 状态、预测和报告 |
 | `logs/ten_minute_m4_future_oos_v1/` | M4 独立 Future OOS 生命周期 |
-| `logs/ten_minute_path_risk_v2_future_oos_v1/` | Path Risk V2 Future OOS 生命周期 |
+| `logs/ten_minute_path_risk_v2_raw_future_oos_v2/` | 原始路径 Future OOS；独立 V2 身份、预测和结算 |
+| `logs/ten_minute_path_risk_v2_future_oos_v1/` | 历史双值 OOS；保留只读审计，不混入新版 |
 | `artifacts/research_runs/` | 不可变训练、校准、模型和审计产物 |
 
 部分历史兼容文件名仍包含 `shadow`，表示旧 schema/路径可继续读取，不代表 Runtime 仍有可执行的 Legacy/Shadow 结算模式。

@@ -20,6 +20,43 @@ use trading_research::ten_minute_path_risk::{
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
 #[test]
+fn raw_only_oos_cli_has_explicit_command_and_isolated_default() {
+    let result = command()
+        .args(["ten-minute-path-risk", "oos-raw-v2", "init", "--help"])
+        .output()
+        .unwrap();
+    let text = combined(&result);
+    assert!(result.status.success(), "{text}");
+    assert!(
+        text.contains("ten_minute_path_risk_v2_raw_future_oos_v2"),
+        "{text}"
+    );
+    assert!(!text.contains("ten_minute_path_risk_v2_future_oos_v1"));
+}
+
+#[test]
+fn legacy_v2_cli_cannot_resume_calibrated_collection() {
+    let root = temp_root();
+    let result = command()
+        .args([
+            "ten-minute-path-risk",
+            "oos-v2",
+            "update",
+            "--output-dir",
+            path(&root),
+        ])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(
+        combined(&result).contains("read-only"),
+        "{}",
+        combined(&result)
+    );
+    assert!(!root.exists());
+}
+
+#[test]
 fn v2_future_oos_cli_exposes_explicit_research_only_lifecycle() {
     let output = command()
         .args(["ten-minute-path-risk", "oos-v2", "--help"])
