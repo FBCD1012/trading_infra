@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ten_minute_m2::{M2ProbabilityMetrics, m2_probability_metrics},
+    ten_minute_m2::{M2LiveOutcome, M2ProbabilityMetrics, m2_probability_metrics},
     ten_minute_path_risk_v2::{PathRiskV2Phase, PathSideV1},
 };
 
@@ -54,19 +54,20 @@ pub fn build_joint_shadow_report(
             .entry(format!("{:?}", event.evaluation.interpretation).to_lowercase())
             .or_default() += 1;
         if let Some(settlement) = &event.settlement {
+            let actual_up = match settlement.outcome {
+                M2LiveOutcome::Up => Some(true),
+                M2LiveOutcome::Down => Some(false),
+                M2LiveOutcome::Flat => None,
+            };
             if let Some(value) = &event.evaluation.input.m2 {
-                m2.push((
-                    value.observation_time_ms,
-                    value.up_probability,
-                    settlement.actual_up,
-                ));
+                if let Some(actual_up) = actual_up {
+                    m2.push((value.observation_time_ms, value.up_probability, actual_up));
+                }
             }
             if let Some(value) = &event.evaluation.input.m3 {
-                m3.push((
-                    value.observation_time_ms,
-                    value.up_probability,
-                    settlement.actual_up,
-                ));
+                if let Some(actual_up) = actual_up {
+                    m3.push((value.observation_time_ms, value.up_probability, actual_up));
+                }
             }
         }
     }

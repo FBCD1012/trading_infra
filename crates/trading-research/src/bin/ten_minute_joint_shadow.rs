@@ -1,0 +1,57 @@
+use std::{path::PathBuf, thread, time::Duration};
+
+use clap::Parser;
+use trading_research::ten_minute_joint_shadow::{
+    JointShadowPolicyV1, render_joint_event_lines, update_joint_shadow_from_dirs,
+};
+
+#[derive(Debug, Parser)]
+#[command(about = "Standalone M2/M3 + raw Path Risk V2 research shadow")]
+struct Args {
+    #[arg(long)]
+    m2_dir: PathBuf,
+    #[arg(long)]
+    path_risk_dir: PathBuf,
+    #[arg(long)]
+    output_dir: PathBuf,
+    #[arg(long, default_value_t = 5)]
+    interval_sec: u64,
+    #[arg(long)]
+    once: bool,
+}
+
+fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    anyhow::ensure!(args.interval_sec > 0, "interval-sec must be positive");
+    let policy = JointShadowPolicyV1::default();
+    println!("[启动] M2/M3 + Path Risk 联合影子 · RESEARCH ONLY · NO TRADE");
+    let mut last_render = String::new();
+    loop {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let update = update_joint_shadow_from_dirs(
+            &args.m2_dir,
+            &args.path_risk_dir,
+            &args.output_dir,
+            now_ms,
+            &policy,
+        )?;
+        if let Some(event) = update.state.events.last() {
+            let rendered = render_joint_event_lines(event).join("\n");
+            if rendered != last_render {
+                println!("{rendered}");
+                println!(
+                    "[累计] 窗口={} · 完整={} · 已结算={} · 联合概率=无",
+                    update.report.total_windows,
+                    update.report.complete_windows,
+                    update.report.settled_windows,
+                );
+                last_render = rendered;
+            }
+        }
+        if args.once {
+            break;
+        }
+        thread::sleep(Duration::from_secs(args.interval_sec));
+    }
+    Ok(())
+}

@@ -2,6 +2,7 @@ use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
 use crate::oos_kernel::serialized_sha256_prefixed;
+use crate::ten_minute_m2::M2LiveOutcome;
 
 use super::{InputStatusV1, JOINT_SHADOW_SCHEMA, JointEvaluationV1, JointShadowPolicyV1};
 
@@ -34,7 +35,7 @@ pub struct JointShadowEventV1 {
 pub struct JointSettlementV1 {
     pub target_settlement_ms: i64,
     pub settlement_time_ms: i64,
-    pub actual_up: bool,
+    pub outcome: M2LiveOutcome,
     pub m2_max_up_bps: f64,
     pub m2_max_down_bps: f64,
     pub m3_max_up_bps: f64,

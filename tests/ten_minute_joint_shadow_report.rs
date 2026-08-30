@@ -2,6 +2,7 @@ use trading_research::ten_minute_joint_shadow::{
     JointSettlementV1, JointShadowPolicyV1, attach_joint_settlement, build_joint_shadow_report,
     initialize_joint_shadow_state, upsert_joint_evaluation,
 };
+use trading_research::ten_minute_m2::M2LiveOutcome;
 
 #[path = "ten_minute_joint_shadow_lifecycle_support.rs"]
 mod support;
@@ -24,7 +25,11 @@ fn report_scores_only_raw_m2_m3_probabilities_and_joint_state_counts() {
             JointSettlementV1 {
                 target_settlement_ms: window + 600_000,
                 settlement_time_ms: window + 600_000,
-                actual_up,
+                outcome: if actual_up {
+                    M2LiveOutcome::Up
+                } else {
+                    M2LiveOutcome::Down
+                },
                 m2_max_up_bps: 8.0,
                 m2_max_down_bps: 5.0,
                 m3_max_up_bps: 6.0,

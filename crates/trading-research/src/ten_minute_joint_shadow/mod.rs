@@ -4,6 +4,7 @@ mod input;
 mod lifecycle;
 mod persistence;
 mod report;
+mod runtime;
 
 pub use classification::{
     PathGeometryV1, PricingDirectionV1, PricingRelationV1, StrikeSurvivalV1,
@@ -26,3 +27,7 @@ pub use persistence::{
     JOINT_SHADOW_STATE_FILE, load_joint_shadow_state, persist_joint_shadow_state,
 };
 pub use report::{JointPathCoverageMetricV1, JointShadowReportV1, build_joint_shadow_report};
+pub use runtime::{
+    JOINT_SHADOW_LOCK_FILE, JOINT_SHADOW_REPORT_FILE, JointShadowUpdateV1,
+    render_joint_event_lines, update_joint_shadow_from_dirs,
+};
