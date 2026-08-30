@@ -28,7 +28,10 @@ pub use persistence::{
     JOINT_SHADOW_REPORT_FILE, JOINT_SHADOW_STATE_FILE, load_joint_shadow_state,
     persist_joint_shadow_artifacts, persist_joint_shadow_state,
 };
-pub use report::{JointPathCoverageMetricV1, JointShadowReportV1, build_joint_shadow_report};
+pub use report::{
+    JointPathCoverageMetricV1, JointShadowAuditSummaryV1, JointShadowReportV1,
+    build_joint_shadow_audit_summary, build_joint_shadow_report,
+};
 pub use runtime::{
     JOINT_SHADOW_LOCK_FILE, JointShadowProgressV1, JointShadowUpdateV1, render_joint_event_lines,
     render_joint_progress_line, update_joint_shadow_from_dirs, update_joint_shadow_from_states,

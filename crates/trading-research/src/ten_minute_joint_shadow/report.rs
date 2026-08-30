@@ -7,7 +7,39 @@ use crate::{
     ten_minute_path_risk_v2::{PathRiskV2Phase, PathSideV1},
 };
 
-use super::{InputStatusV1, JOINT_SHADOW_SCHEMA, JointShadowStateV1, validate_joint_shadow_state};
+use super::{
+    InputReasonV1, InputStatusV1, JOINT_SHADOW_SCHEMA, JointShadowStateV1,
+    validate_joint_shadow_state,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JointShadowAuditSummaryV1 {
+    pub audit_windows: usize,
+    pub stale_invalid_windows: usize,
+    pub admitted_windows: usize,
+    pub complete_windows: usize,
+}
+
+pub fn build_joint_shadow_audit_summary(
+    state: &JointShadowStateV1,
+) -> anyhow::Result<JointShadowAuditSummaryV1> {
+    validate_joint_shadow_state(state)?;
+    let stale_invalid_windows = state
+        .events
+        .iter()
+        .filter(|event| event.evaluation.reasons.contains(&InputReasonV1::StaleInput))
+        .count();
+    Ok(JointShadowAuditSummaryV1 {
+        audit_windows: state.events.len(),
+        stale_invalid_windows,
+        admitted_windows: state.events.len().saturating_sub(stale_invalid_windows),
+        complete_windows: state
+            .events
+            .iter()
+            .filter(|event| event.evaluation.status == InputStatusV1::Complete)
+            .count(),
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

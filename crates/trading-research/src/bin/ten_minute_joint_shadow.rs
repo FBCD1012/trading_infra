@@ -2,8 +2,8 @@ use std::{path::PathBuf, thread, time::Duration};
 
 use clap::Parser;
 use trading_research::ten_minute_joint_shadow::{
-    JointShadowPolicyV1, JointShadowProgressV1, render_joint_event_lines,
-    render_joint_progress_line, update_joint_shadow_from_dirs,
+    JointShadowPolicyV1, JointShadowProgressV1, build_joint_shadow_audit_summary,
+    render_joint_event_lines, render_joint_progress_line, update_joint_shadow_from_dirs,
 };
 
 #[derive(Debug, Parser)]
@@ -46,12 +46,15 @@ fn main() -> anyhow::Result<()> {
         {
             let rendered = render_joint_event_lines(event).join("\n");
             if rendered != last_render {
+                let audit = build_joint_shadow_audit_summary(&update.state)?;
                 println!("{rendered}");
                 println!(
-                    "[累计] 审计窗口={} · 有效完整={} · 已结算={} · 联合概率=未训练",
-                    update.report.total_windows,
-                    update.report.complete_windows,
+                    "[累计] 审计窗口={} · 准入窗口={} · 有效完整={} · 已结算={} · 历史陈旧无效={} · 联合概率=未训练",
+                    audit.audit_windows,
+                    audit.admitted_windows,
+                    audit.complete_windows,
                     update.report.settled_windows,
+                    audit.stale_invalid_windows,
                 );
                 last_render = rendered;
             }
