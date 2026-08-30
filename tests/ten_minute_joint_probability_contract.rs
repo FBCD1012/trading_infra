@@ -1,0 +1,79 @@
+use trading_research::ten_minute_joint_probability::{
+    JOINT_PROBABILITY_SCHEMA_V1, JointProbabilityArtifactV1, JointProbabilityRowV1,
+    JointProbabilitySourceTierV1,
+};
+
+fn valid_row() -> JointProbabilityRowV1 {
+    JointProbabilityRowV1 {
+        schema_version: JOINT_PROBABILITY_SCHEMA_V1.into(),
+        event_id: "joint:1200000".into(),
+        window_start_ms: 1_200_000,
+        target_settlement_ms: 1_800_000,
+        m2_observation_ms: 1_320_000,
+        m3_observation_ms: 1_380_000,
+        m2_up_probability: 0.61,
+        m3_up_probability: 0.64,
+        m2_upper_p80_bps: 12.0,
+        m2_lower_p80_bps: 9.0,
+        m2_predicted_scale_bps: 4.0,
+        m3_upper_p80_bps: 10.0,
+        m3_lower_p80_bps: 11.0,
+        m3_predicted_scale_bps: 3.5,
+        volatility_regime: "medium".into(),
+        actual_up: true,
+        source_tier: JointProbabilitySourceTierV1::HistoricalReconstructed,
+        actionable: false,
+    }
+}
+
+fn valid_artifact() -> JointProbabilityArtifactV1 {
+    JointProbabilityArtifactV1 {
+        schema_version: JOINT_PROBABILITY_SCHEMA_V1.into(),
+        model_version: "joint-probability-v1-test".into(),
+        protocol_hash: "sha256:test".into(),
+        trained_through_ms: 1_200_000,
+        feature_names: JointProbabilityArtifactV1::FEATURE_NAMES
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect(),
+        feature_means: vec![0.0; JointProbabilityArtifactV1::FEATURE_NAMES.len() - 1],
+        feature_scales: vec![1.0; JointProbabilityArtifactV1::FEATURE_NAMES.len() - 1],
+        coefficients: vec![0.0; JointProbabilityArtifactV1::FEATURE_NAMES.len()],
+        source_tier: JointProbabilitySourceTierV1::HistoricalReconstructed,
+        blockers: vec!["historical_reconstructed_not_future_oos".into()],
+        actionable: false,
+    }
+}
+
+#[test]
+fn contracts_accept_causal_reconstructed_rows_and_research_artifacts() {
+    valid_row().validate().unwrap();
+    valid_artifact().validate().unwrap();
+}
+
+#[test]
+fn contracts_reject_noncausal_invalid_or_actionable_inputs() {
+    let mut row = valid_row();
+    row.m3_observation_ms = row.target_settlement_ms;
+    assert!(row.validate().is_err());
+
+    let mut row = valid_row();
+    row.m2_upper_p80_bps = 0.0;
+    assert!(row.validate().is_err());
+
+    let mut row = valid_row();
+    row.actionable = true;
+    assert!(row.validate().is_err());
+
+    let mut artifact = valid_artifact();
+    artifact.trained_through_ms = 0;
+    assert!(artifact.validate().is_err());
+
+    let mut artifact = valid_artifact();
+    artifact.blockers.clear();
+    assert!(artifact.validate().is_err());
+
+    let mut artifact = valid_artifact();
+    artifact.actionable = true;
+    assert!(artifact.validate().is_err());
+}
