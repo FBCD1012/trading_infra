@@ -12,9 +12,9 @@ use crate::{
 
 use super::{
     InputStatusV1, JointSettlementV1, JointShadowEventV1, JointShadowPolicyV1, JointShadowReportV1,
-    JointShadowStateV1, attach_joint_settlement, build_joint_shadow_report,
-    initialize_joint_shadow_state, join_upstream_states, load_joint_shadow_state,
-    persist_joint_shadow_artifacts, upsert_joint_evaluation,
+    JointShadowStateV1, attach_joint_settlement, build_joint_shadow_audit_summary,
+    build_joint_shadow_report, initialize_joint_shadow_state, join_upstream_states,
+    load_joint_shadow_state, persist_joint_shadow_artifacts, upsert_joint_evaluation,
 };
 
 pub const JOINT_SHADOW_LOCK_FILE: &str = "joint_shadow_state_v1.lock";
@@ -119,6 +119,27 @@ pub fn render_joint_event_lines(event: &JointShadowEventV1) -> Vec<String> {
         ));
     }
     lines
+}
+
+pub fn render_joint_snapshot(
+    state: &JointShadowStateV1,
+    report: &JointShadowReportV1,
+) -> anyhow::Result<String> {
+    let audit = build_joint_shadow_audit_summary(state)?;
+    let mut lines = state
+        .events
+        .last()
+        .map(render_joint_event_lines)
+        .unwrap_or_else(|| vec!["[联合状态] 等待首个十分钟窗口".into()]);
+    lines.push(format!(
+        "[累计] 审计窗口={} · 准入窗口={} · 有效完整={} · 已结算={} · 历史陈旧无效={} · 联合概率=未训练",
+        audit.audit_windows,
+        audit.admitted_windows,
+        audit.complete_windows,
+        report.settled_windows,
+        audit.stale_invalid_windows,
+    ));
+    Ok(lines.join("\n"))
 }
 
 fn window_label(start: i64, target: i64) -> String {

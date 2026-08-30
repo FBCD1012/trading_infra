@@ -34,5 +34,6 @@ pub use report::{
 };
 pub use runtime::{
     JOINT_SHADOW_LOCK_FILE, JointShadowProgressV1, JointShadowUpdateV1, render_joint_event_lines,
-    render_joint_progress_line, update_joint_shadow_from_dirs, update_joint_shadow_from_states,
+    render_joint_progress_line, render_joint_snapshot, update_joint_shadow_from_dirs,
+    update_joint_shadow_from_states,
 };
