@@ -25,6 +25,20 @@ pub struct JointShadowEventV1 {
     pub first_observed_at_ms: i64,
     pub last_updated_at_ms: i64,
     pub evaluation: JointEvaluationV1,
+    pub settlement: Option<JointSettlementV1>,
+    pub actionable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JointSettlementV1 {
+    pub target_settlement_ms: i64,
+    pub settlement_time_ms: i64,
+    pub actual_up: bool,
+    pub m2_max_up_bps: f64,
+    pub m2_max_down_bps: f64,
+    pub m3_max_up_bps: f64,
+    pub m3_max_down_bps: f64,
     pub actionable: bool,
 }
 
@@ -92,6 +106,23 @@ pub fn validate_joint_shadow_state(state: &JointShadowStateV1) -> anyhow::Result
             "invalid joint shadow event"
         );
         event.evaluation.input.validate(&state.identity.policy)?;
+        if let Some(settlement) = &event.settlement {
+            ensure!(
+                !settlement.actionable
+                    && settlement.target_settlement_ms
+                        == event.evaluation.input.target_settlement_ms
+                    && settlement.settlement_time_ms >= settlement.target_settlement_ms
+                    && [
+                        settlement.m2_max_up_bps,
+                        settlement.m2_max_down_bps,
+                        settlement.m3_max_up_bps,
+                        settlement.m3_max_down_bps,
+                    ]
+                    .into_iter()
+                    .all(|value| value.is_finite() && value >= 0.0),
+                "invalid joint shadow settlement"
+            );
+        }
         previous = Some(event.evaluation.input.window_start_ms);
     }
     Ok(())
@@ -133,12 +164,46 @@ pub fn upsert_joint_evaluation(
             first_observed_at_ms: now_ms,
             last_updated_at_ms: now_ms,
             evaluation,
+            settlement: None,
             actionable: false,
         });
         state
             .events
             .sort_by_key(|event| event.evaluation.input.window_start_ms);
     }
+    state.updated_at_ms = now_ms;
+    validate_joint_shadow_state(state)?;
+    Ok(true)
+}
+
+pub fn attach_joint_settlement(
+    state: &mut JointShadowStateV1,
+    window_start_ms: i64,
+    settlement: JointSettlementV1,
+    now_ms: i64,
+) -> anyhow::Result<bool> {
+    validate_joint_shadow_state(state)?;
+    ensure!(
+        now_ms >= state.updated_at_ms,
+        "joint shadow clock moved backwards"
+    );
+    let event = state
+        .events
+        .iter_mut()
+        .find(|event| event.evaluation.input.window_start_ms == window_start_ms)
+        .ok_or_else(|| anyhow::anyhow!("joint shadow settlement has no prediction"))?;
+    ensure!(
+        event.evaluation.status == InputStatusV1::Complete
+            && settlement.target_settlement_ms == event.evaluation.input.target_settlement_ms
+            && !settlement.actionable,
+        "joint shadow settlement mismatch"
+    );
+    if let Some(existing) = &event.settlement {
+        ensure!(existing == &settlement, "joint shadow settlement changed");
+        return Ok(false);
+    }
+    event.settlement = Some(settlement);
+    event.last_updated_at_ms = now_ms;
     state.updated_at_ms = now_ms;
     validate_joint_shadow_state(state)?;
     Ok(true)

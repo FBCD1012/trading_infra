@@ -3,6 +3,7 @@ mod contracts;
 mod input;
 mod lifecycle;
 mod persistence;
+mod report;
 
 pub use classification::{
     PathGeometryV1, PricingDirectionV1, PricingRelationV1, StrikeSurvivalV1,
@@ -17,9 +18,11 @@ pub use input::{
     InputReasonV1, InputStatusV1, JointEvaluationV1, JointInterpretationV1, join_upstream_states,
 };
 pub use lifecycle::{
-    JOINT_SHADOW_STATE_SCHEMA, JointShadowEventV1, JointShadowIdentityV1, JointShadowStateV1,
-    initialize_joint_shadow_state, upsert_joint_evaluation, validate_joint_shadow_state,
+    JOINT_SHADOW_STATE_SCHEMA, JointSettlementV1, JointShadowEventV1, JointShadowIdentityV1,
+    JointShadowStateV1, attach_joint_settlement, initialize_joint_shadow_state,
+    upsert_joint_evaluation, validate_joint_shadow_state,
 };
 pub use persistence::{
     JOINT_SHADOW_STATE_FILE, load_joint_shadow_state, persist_joint_shadow_state,
 };
+pub use report::{JointPathCoverageMetricV1, JointShadowReportV1, build_joint_shadow_report};
