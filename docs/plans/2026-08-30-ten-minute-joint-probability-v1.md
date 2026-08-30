@@ -61,7 +61,7 @@ Run: `cargo test --test ten_minute_joint_probability_dataset`
 
 **Step 3: Write minimal implementation**
 
-Load `path_v2_dataset_v1.json(.gz)`, build M2/M3 dataset rows, evaluate frozen or fold-local base M2/M3 models, evaluate fold-local Path V2 predictors, derive only predicted P80 asymmetry/scale/regime inputs, and emit immutable `joint_probability_dataset.v1` plus manifest.
+Load `path_v2_dataset_v1.json(.gz)`, build M2/M3 dataset rows, train only fold-local base M2/M3 and Path V2 predictors on strictly earlier windows, then derive only their predicted P80 asymmetry/scale/regime inputs. Emit immutable `joint_probability_dataset.v1` plus manifest containing every fold cutoff and source identity.
 
 **Step 4: Run test to verify it passes**
 
@@ -91,7 +91,7 @@ Run: `cargo test --test ten_minute_joint_probability_training`
 
 **Step 3: Write minimal implementation**
 
-Use `trading_core::logistic_training::fit_weighted_logistic`; standardize with training-only means/scales; fit L2 grid on the selection segment; evaluate the sealed holdout against M2, M3 and simple average baselines on identical rows. Produce Brier, Log Loss, AUC, ECE, calibration, reliability bins and high-confidence errors.
+Use `trading_core::logistic_training::fit_weighted_logistic`; standardize with training-only means/scales; fit L2 grid on the selection segment; evaluate the sealed holdout against walk-forward M2, M3 and simple average baselines on identical rows. The base M2/M3/Path models for each holdout row must be fitted before that row's window. Produce Brier, Log Loss, AUC, ECE, calibration, reliability bins and high-confidence errors.
 
 **Step 4: Run test to verify it passes**
 
