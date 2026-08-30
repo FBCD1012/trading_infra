@@ -2,7 +2,7 @@
 
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
-**Goal:** Stop stale upstream files from creating fake joint windows and provide one minimal supervised launcher for live M2/M3, raw Path Risk V2, and the joint shadow.
+**Goal:** Stop stale upstream files from creating fake joint windows and provide one minimal supervised launcher for a Liquidity-backed pricing source, live M2/M3, raw Path Risk V2, and the joint shadow.
 
 **Architecture:** Keep the existing consumer-only launcher isolated. Add a runtime admission result that distinguishes genuine window lifecycle progress from globally stale upstream state, and add a separate shell coordinator that owns or reuses only the minimum producers. Preserve persisted schemas and historical invalid events; change live/sample presentation rather than rewriting evidence.
 
@@ -179,7 +179,42 @@ git add crates/trading-research/src/ten_minute_joint_shadow/report.rs \
 git commit -m "fix: isolate stale joint audit windows"
 ```
 
-### Task 4: Add the minimal supervised joint-live launcher
+### Task 4: Expose model-neutral ten-minute facts from Liquidity
+
+**Files:**
+- Modify: `crates/trading-core/src/liquidity_service.rs`
+- Modify: `crates/trading-core/src/liquidity_engine.rs`
+- Modify: `crates/trading-runtime/src/liquidity_engine_snapshot.rs`
+- Modify: affected Liquidity snapshot fixtures
+- Test: `tests/ten_minute_pricing_source.rs`
+
+**Steps:**
+
+1. Add a failing test requiring an additive optional ten-minute fact payload and stable old-snapshot deserialization.
+2. Extract/reuse the existing base-feature calculation so Liquidity derives facts from its own futures candle history and live window without model probability.
+3. Populate the optional payload only when causal window state is available; preserve explicit blockers when it is not ready.
+4. Verify fixed-snapshot parity for strike, distance, returns, remaining volatility, and timestamps.
+5. Commit as `feat: expose liquidity ten-minute facts`.
+
+### Task 5: Extract an independent research pricing source
+
+**Files:**
+- Refactor: `crates/trading-runtime/src/app/ten_minute_pricing.rs`
+- Refactor: `crates/trading-runtime/src/app/microstructure_samples.rs`
+- Create: `crates/trading-runtime/src/ten_minute_pricing_source.rs`
+- Modify: runtime command routing
+- Create: focused integration tests
+
+**Steps:**
+
+1. Add failing tests proving a fixed Liquidity snapshot writes the existing pricing and microstructure headers and registers a markout without App construction.
+2. Move the collectors behind reusable runtime APIs while retaining existing App adapters.
+3. Implement a research-only polling/event loop that consumes Liquidity snapshots, feeds recent aggregate trades to Settlement Kernel, dispatches due results, and writes the existing V4 files.
+4. Add a runtime command that exposes only configuration, endpoint, interval, and output overrides; it must contain no strategy activation path.
+5. Verify full-App and independent-source parity for M2-Z/M3-distance inputs and settlement output.
+6. Commit as `feat: add independent pricing sample source`.
+
+### Task 6: Add the minimal supervised joint-live launcher
 
 **Files:**
 - Create: `scripts/start_ten_minute_joint_live.sh`
@@ -192,7 +227,7 @@ Create fixture binaries and scripts that record invocations and expose controlle
 
 - The existing consumer-only launcher still never starts upstream producers.
 - The new launcher validates all paths before spawning.
-- It starts or reuses only Liquidity, M2/M3 shadow, raw Path Risk V2, and joint shadow.
+- It starts or reuses only Liquidity, the independent pricing source, M2/M3 shadow, raw Path Risk V2, and joint shadow.
 - Its command text contains no App `run`, Polymarket, Crowd Entry, settlement, or formal-trade entry point.
 - It forwards canonical runtime directories exactly once.
 - Ctrl-C stops only owned fixture children.
@@ -214,11 +249,12 @@ Use `scripts/lib/process_tree.sh` and the existing ownership conventions. Accept
 The coordinator must:
 
 1. Reuse a healthy Liquidity listener or start `trading_system liquidity-serve` as an owned child.
-2. Start the existing M2/M3 live-shadow launcher against the canonical M2 output directory.
-3. Start the existing raw Path Risk V2 launcher, allowing it to reuse the same Liquidity listener.
-4. Wait for both state files to become fresh before starting the consumer-only joint launcher.
-5. Monitor child liveness and file freshness; recover within the configured bound or stop clearly.
-6. Drain and stop only owned children on signals.
+2. Start the independent pricing source against the same Liquidity listener and canonical V4 research files.
+3. Start the existing M2/M3 live-shadow launcher against the canonical M2 output directory.
+4. Start the existing raw Path Risk V2 launcher, allowing it to reuse the same Liquidity listener.
+5. Wait for both state files to become fresh before starting the consumer-only joint launcher.
+6. Monitor child liveness and file freshness; recover within the configured bound or stop clearly.
+7. Drain and stop only owned children on signals.
 
 No build commands belong in the long-running launcher.
 
@@ -241,7 +277,7 @@ git add scripts/start_ten_minute_joint_live.sh \
 git commit -m "feat: supervise minimal joint shadow pipeline"
 ```
 
-### Task 5: Full regression, release build, and causal dry-run validation
+### Task 7: Full regression, release build, and causal dry-run validation
 
 **Files:**
 - Modify only if verification exposes a scoped defect.

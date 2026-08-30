@@ -21,13 +21,42 @@ When producers recover, collection begins with the first causally eligible curre
 Add a minimal joint-live coordinator that starts or reuses only the dependencies required by this research shadow:
 
 1. Liquidity feature producer.
-2. M2/M3 live shadow producer.
-3. Raw Path Risk V2 Future OOS producer.
-4. Joint shadow consumer.
+2. A dedicated ten-minute pricing source that records the existing pricing, microstructure, and markout protocols from Liquidity facts.
+3. M2/M3 live shadow producer.
+4. Raw Path Risk V2 Future OOS producer.
+5. Joint shadow consumer.
 
 The coordinator validates prebuilt binaries, configuration, canonical runtime paths, process ownership, listener health, state freshness, and producer liveness. It stops only children it owns. A reused producer is never killed. Repeated health failure triggers bounded recovery; inability to recover stops the dependent joint process instead of empty-polling.
 
 The coordinator does not start App strategies, Crowd Entry, Polymarket collectors, settlement execution, or formal trading.
+
+### Independent pricing source
+
+The current M2/M3 producer is not actually standalone: it reads
+`ten_minute_pricing_samples_v4.csv`, `microstructure_state_samples_v4.csv`, and
+`ten_minute_pricing_markouts_v4.csv`, all of which are currently emitted only by
+the full App lifecycle. The recovery path therefore extracts a research-only
+pricing source instead of silently restarting the full strategy runtime.
+
+Liquidity remains the only Binance market-data owner. Its snapshot protocol gains
+one additive optional, model-neutral ten-minute fact payload derived from the same
+closed futures candles and live window used by the runtime. The payload contains
+the verified strike, current price, distance, returns, realized/remaining
+volatility, path extrema/crossing facts, optional OI context, freshness, and
+blockers. It does not contain a model probability or trading decision.
+
+The dedicated pricing source consumes Liquidity snapshots and reuses the existing
+pricing and microstructure collectors plus Settlement Kernel adapters. It writes
+the existing V4 sample and markout schemas without renaming fields or rotating
+paths. Recent aggregate trades from the same snapshot drive settlement, exactly
+as in the App. Optional spot/cross-market facts remain unavailable rather than
+being synthesized; the M2-Z and M3-distance inputs must be parity-tested against
+the full App for identical snapshots.
+
+The source has its own runtime command and thin launcher. It never opens Binance
+WebSockets, evaluates Alpha rules, starts strategy modules, or enables trading.
+If Liquidity facts are stale or unavailable it records a clear waiting state and
+does not fabricate samples.
 
 ### Existing Invalid History
 
@@ -51,7 +80,10 @@ V1 remains an interpretation shadow and does not emit a numeric adjusted probabi
 - Fresh pre-phase input admits an awaiting lifecycle window.
 - Recovery begins at the first causally eligible window without backfill.
 - Historical stale-invalid events remain loadable but are excluded from sample-quality counts.
-- The supervised launcher starts/reuses only the four approved components.
+- The supervised launcher starts/reuses only the five approved components.
+- The dedicated pricing source creates no Binance connection and no strategy process.
+- Fixed Liquidity snapshots produce parity for M2-Z, M3-distance, microstructure,
+  and settlement fields while preserving the existing CSV headers.
 - Owned children stop on Ctrl-C; reused producers survive.
 - Producer death and stale-state failure are surfaced and bounded.
 - No command enables formal trading or settlement execution.
