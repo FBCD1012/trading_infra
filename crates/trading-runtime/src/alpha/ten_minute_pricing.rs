@@ -542,6 +542,7 @@ mod tests {
                 recent_agg_trades: Vec::new(),
                 depth_behavior: None,
                 open_interest: crate::open_interest::OpenInterestSnapshotV1::default(),
+                ten_minute_pricing: None,
                 signal_age_ms: Some(20),
                 is_execution_grade: execution_grade,
             },

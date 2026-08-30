@@ -221,6 +221,7 @@ fn snapshot(map: LiquidityMap, high_signal: Option<HighSignalSnapshot>) -> Liqui
         recent_agg_trades: Vec::new(),
         depth_behavior: None,
         open_interest: crate::open_interest::OpenInterestSnapshotV1::default(),
+        ten_minute_pricing: None,
     }
 }
 
