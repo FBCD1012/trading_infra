@@ -3,7 +3,7 @@ use std::{fs, path::PathBuf};
 use trading_research::{
     ten_minute_joint_probability::{
         JOINT_PROBABILITY_SCHEMA_V1, JointProbabilityArtifactV1, JointProbabilitySourceTierV1,
-        update_joint_probability_oos,
+        render_joint_probability_oos, update_joint_probability_oos,
     },
     ten_minute_joint_shadow::{
         InputStatusV1, JointEvaluationV1, JointInterpretationV1, JointSettlementV1,
@@ -188,5 +188,53 @@ fn stale_or_identity_changed_sources_never_mix_into_oos() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("identity changed"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn probability_only_renderer_hides_upstream_component_details() {
+    let root = temp_dir("renderer");
+    let joint_dir = root.join("joint");
+    let output_dir = root.join("oos");
+    let mut state = initialize_joint_shadow_state(
+        "sha256:m2-test",
+        "sha256:path-test",
+        &JointShadowPolicyV1::default(),
+        600_000,
+    )
+    .unwrap();
+    upsert_joint_evaluation(&mut state, complete_evaluation(600_000), 800_000).unwrap();
+    persist_joint_shadow_state(&joint_dir, &state).unwrap();
+    update_joint_probability_oos(&artifact(), &joint_dir, &output_dir, 800_001).unwrap();
+
+    attach_joint_settlement(
+        &mut state,
+        600_000,
+        JointSettlementV1 {
+            target_settlement_ms: 1_200_000,
+            settlement_time_ms: 1_200_010,
+            outcome: M2LiveOutcome::Up,
+            m2_max_up_bps: 10.0,
+            m2_max_down_bps: 5.0,
+            m3_max_up_bps: 8.0,
+            m3_max_down_bps: 4.0,
+            actionable: false,
+        },
+        1_200_010,
+    )
+    .unwrap();
+    persist_joint_shadow_state(&joint_dir, &state).unwrap();
+    let update =
+        update_joint_probability_oos(&artifact(), &joint_dir, &output_dir, 1_200_011).unwrap();
+    let rendered = render_joint_probability_oos(&update);
+
+    assert!(rendered.contains("[窗口]"));
+    assert!(rendered.contains("[联合预测]"));
+    assert!(rendered.contains("[结果结算]"));
+    assert!(rendered.contains("[累计质量]"));
+    assert!(!rendered.contains("M2 UP"));
+    assert!(!rendered.contains("M3 UP"));
+    assert!(!rendered.contains("PathRisk"));
+    assert!(!rendered.contains("P80"));
     fs::remove_dir_all(root).unwrap();
 }

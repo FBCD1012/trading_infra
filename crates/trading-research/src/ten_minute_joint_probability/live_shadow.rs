@@ -451,13 +451,15 @@ pub fn render_joint_probability_oos(update: &JointProbabilityOosUpdateV1) -> Str
             "DOWN"
         };
         lines.push(format!(
-            "[实时联合] {} {:.1}% · M2 UP {:.1}% · M3 UP {:.1}% · 窗口={}→{}",
-            direction,
-            value.up_probability.max(1.0 - value.up_probability) * 100.0,
-            value.m2_up_probability * 100.0,
-            value.m3_up_probability * 100.0,
+            "[窗口] {}→{} · 结算倒计时={}",
             format_time(value.window_start_ms),
             format_time(value.target_settlement_ms),
+            countdown(value.target_settlement_ms, update.state.updated_at_ms),
+        ));
+        lines.push(format!(
+            "[联合预测] {} {:.1}% · RESEARCH ONLY",
+            direction,
+            value.up_probability.max(1.0 - value.up_probability) * 100.0,
         ));
         if value.settlement_time_ms.is_some() {
             let actual = if value.flat {
@@ -507,6 +509,15 @@ fn format_time(ms: i64) -> String {
                 .to_string()
         })
         .unwrap_or_else(|| ms.to_string())
+}
+
+fn countdown(target_ms: i64, now_ms: i64) -> String {
+    let remaining_seconds = target_ms.saturating_sub(now_ms) / 1_000;
+    format!(
+        "{:02}:{:02}",
+        remaining_seconds / 60,
+        remaining_seconds % 60
+    )
 }
 
 fn metric(value: Option<f64>) -> String {
