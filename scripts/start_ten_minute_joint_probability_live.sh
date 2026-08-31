@@ -75,6 +75,19 @@ state_is_fresh() {
   ((age <= FRESHNESS_SEC))
 }
 
+state_age_label() {
+  local age
+  if [[ ! -f "$STATE_FILE" ]]; then
+    printf '%s' '尚未写入'
+    return
+  fi
+  age="$(file_age_sec "$STATE_FILE" 2>/dev/null)" || {
+    printf '%s' '无法读取'
+    return
+  }
+  printf '%ss' "$age"
+}
+
 joint_owner_is_live() {
   local owner_pid=""
   [[ -r "$RUNTIME_LOCK" ]] || return 1
@@ -108,12 +121,18 @@ if ! state_is_fresh || ! joint_owner_is_live; then
   UPSTREAM_PID=$!
   UPSTREAM_OWNED="1"
   waited=0
+  next_progress_report=0
   sleep 1
   waited=1
   while ! state_is_fresh || ! joint_owner_is_live; do
     if ! process_is_running "$UPSTREAM_PID"; then
       printf '[失败] 联合上游启动失败，查看 %s\n' "$UPSTREAM_LOG" >&2
       exit 1
+    fi
+    if ((waited >= next_progress_report)); then
+      printf '[预热] 联合状态尚未新鲜 · 状态年龄=%s · 已等待=%ss/%ss · 上游日志=%s\n' \
+        "$(state_age_label)" "$waited" "$STARTUP_TIMEOUT_SEC" "$UPSTREAM_LOG"
+      next_progress_report=$((waited + 5))
     fi
     if ((waited >= STARTUP_TIMEOUT_SEC)); then
       printf '[失败] joint-shadow 在 %ss 内未恢复新鲜，查看 %s\n' "$STARTUP_TIMEOUT_SEC" "$UPSTREAM_LOG" >&2

@@ -137,6 +137,10 @@ class JointProbabilityOnlyLiveLauncherTest(unittest.TestCase):
         self.assertIn("joint_shadow_runtime_v1.lock", source)
         self.assertNotIn('STATE_LOCK="$JOINT_DIR/joint_shadow_state_v1.lock"', source)
 
+    def test_reports_joint_state_warmup_while_upstream_is_initializing(self):
+        source = LAUNCHER.read_text()
+        self.assertIn("[预热] 联合状态尚未新鲜", source)
+
 
 if __name__ == "__main__":
     unittest.main()
