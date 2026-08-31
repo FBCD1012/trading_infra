@@ -177,12 +177,26 @@ pub fn train_joint_probability_walk_forward(
     artifact.model_version = format!("joint-probability-v1-{}", artifact.trained_through_ms);
     let holdout_metrics = metrics(&artifact, &holdout)?;
     let mut blockers = vec!["historical_reconstructed_not_future_oos".to_string()];
-    let best_base = holdout
+    let m2_base = holdout
         .iter()
         .map(|r| r.m2_up_probability)
         .collect::<Vec<_>>();
-    if holdout_metrics.brier >= probability_metrics(&holdout, &best_base).brier {
-        blockers.push("joint_holdout_brier_not_better_than_m2".into());
+    let m3_base = holdout
+        .iter()
+        .map(|r| r.m3_up_probability)
+        .collect::<Vec<_>>();
+    let best_base = [
+        probability_metrics(&holdout, &m2_base),
+        probability_metrics(&holdout, &m3_base),
+    ]
+    .into_iter()
+    .min_by(|left, right| left.log_loss.total_cmp(&right.log_loss))
+    .expect("two base metrics");
+    if holdout_metrics.brier >= best_base.brier {
+        blockers.push("joint_holdout_brier_not_better_than_best_base".into());
+    }
+    if holdout_metrics.log_loss >= best_base.log_loss {
+        blockers.push("joint_holdout_log_loss_not_better_than_best_base".into());
     }
     artifact.blockers = blockers.clone();
     artifact.validate()?;
