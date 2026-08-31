@@ -6,6 +6,7 @@ pub use contracts::{
     JointProbabilitySourceTierV1,
 };
 pub use training::{
-    JointProbabilityTrainingConfig, JointProbabilityTrainingOutput, JointProbabilityTrainingReport,
-    joint_probability_features, train_joint_probability_walk_forward,
+    JointProbabilityTrainingConfig, JointProbabilityTrainingOutput,
+    JointProbabilityTrainingProgress, JointProbabilityTrainingReport, joint_probability_features,
+    train_joint_probability_walk_forward, train_joint_probability_walk_forward_with_progress,
 };

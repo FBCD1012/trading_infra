@@ -1,6 +1,6 @@
 use trading_research::ten_minute_joint_probability::{
     JOINT_PROBABILITY_SCHEMA_V1, JointProbabilityArtifactV1, JointProbabilityRowV1,
-    JointProbabilitySourceTierV1, joint_probability_features,
+    JointProbabilitySourceTierV1, JointProbabilityTrainingProgress, joint_probability_features,
 };
 
 fn valid_row() -> JointProbabilityRowV1 {
@@ -88,4 +88,15 @@ fn joint_features_do_not_read_the_realized_direction() {
         joint_probability_features(&up).unwrap(),
         joint_probability_features(&down).unwrap()
     );
+}
+
+#[test]
+fn progress_reports_fold_stage_and_monotonic_completion() {
+    let first = JointProbabilityTrainingProgress::new(1, 3, "路径模型");
+    let last = JointProbabilityTrainingProgress::new(3, 3, "写入结果");
+    assert_eq!(first.completed_steps, 1);
+    assert_eq!(last.completed_steps, 3);
+    assert!(last.fraction() > first.fraction());
+    assert!(last.render().contains("3/3"));
+    assert!(last.render().contains("写入结果"));
 }

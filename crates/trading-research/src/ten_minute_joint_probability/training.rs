@@ -80,6 +80,34 @@ pub struct JointProbabilityTrainingOutput {
     pub historical_rows: Vec<JointProbabilityRowV1>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JointProbabilityTrainingProgress {
+    pub completed_steps: usize,
+    pub total_steps: usize,
+    pub stage: &'static str,
+}
+
+impl JointProbabilityTrainingProgress {
+    pub fn new(completed_steps: usize, total_steps: usize, stage: &'static str) -> Self {
+        Self {
+            completed_steps,
+            total_steps,
+            stage,
+        }
+    }
+
+    pub fn fraction(&self) -> f64 {
+        self.completed_steps as f64 / self.total_steps.max(1) as f64
+    }
+
+    pub fn render(&self) -> String {
+        format!(
+            "{}/{} · {}",
+            self.completed_steps, self.total_steps, self.stage
+        )
+    }
+}
+
 /// Returns nine pre-settlement inputs. The realized direction is intentionally absent.
 pub fn joint_probability_features(row: &JointProbabilityRowV1) -> anyhow::Result<Vec<f64>> {
     row.validate()?;
@@ -112,6 +140,17 @@ pub fn train_joint_probability_walk_forward(
     dataset: &PathRiskV2Dataset,
     config: &JointProbabilityTrainingConfig,
 ) -> anyhow::Result<JointProbabilityTrainingOutput> {
+    train_joint_probability_walk_forward_with_progress(dataset, config, |_| {})
+}
+
+pub fn train_joint_probability_walk_forward_with_progress<F>(
+    dataset: &PathRiskV2Dataset,
+    config: &JointProbabilityTrainingConfig,
+    mut progress: F,
+) -> anyhow::Result<JointProbabilityTrainingOutput>
+where
+    F: FnMut(JointProbabilityTrainingProgress),
+{
     ensure!(
         !dataset.actionable,
         "joint historical dataset must be research-only"
@@ -130,18 +169,33 @@ pub fn train_joint_probability_walk_forward(
         "insufficient historical windows for nested joint split"
     );
 
+    progress(JointProbabilityTrainingProgress::new(
+        1,
+        6,
+        "第1折：M2/M3 与路径模型",
+    ));
     let meta = fold_rows(
         dataset,
         &events[..seed],
         &events[seed + config.embargo_windows..meta_end],
         config,
     )?;
+    progress(JointProbabilityTrainingProgress::new(
+        2,
+        6,
+        "第2折：M2/M3 与路径模型",
+    ));
     let selection = fold_rows(
         dataset,
         &events[..meta_end],
         &events[meta_end + config.embargo_windows..selection_end],
         config,
     )?;
+    progress(JointProbabilityTrainingProgress::new(
+        3,
+        6,
+        "第3折：M2/M3 与路径模型",
+    ));
     let holdout = fold_rows(
         dataset,
         &events[..selection_end],
@@ -153,6 +207,11 @@ pub fn train_joint_probability_walk_forward(
         "empty nested joint fold"
     );
 
+    progress(JointProbabilityTrainingProgress::new(
+        4,
+        6,
+        "选择联合正则化参数",
+    ));
     let (l2, selection_metrics) = config
         .joint_l2_grid
         .iter()
@@ -165,6 +224,11 @@ pub fn train_joint_probability_walk_forward(
         .into_iter()
         .min_by(|a, b| a.1.log_loss.total_cmp(&b.1.log_loss))
         .context("empty joint L2 grid")?;
+    progress(JointProbabilityTrainingProgress::new(
+        5,
+        6,
+        "拟合最终联合概率",
+    ));
     let mut fitted_rows = meta.clone();
     fitted_rows.extend(selection.iter().cloned());
     let mut artifact = fit_joint(&fitted_rows, l2)?;
@@ -175,6 +239,11 @@ pub fn train_joint_probability_walk_forward(
         .context("empty joint fit")?;
     artifact.protocol_hash = format!("nested-walk-forward:{}", dataset.source_sha256);
     artifact.model_version = format!("joint-probability-v1-{}", artifact.trained_through_ms);
+    progress(JointProbabilityTrainingProgress::new(
+        6,
+        6,
+        "评估历史留出段",
+    ));
     let holdout_metrics = metrics(&artifact, &holdout)?;
     let mut blockers = vec!["historical_reconstructed_not_future_oos".to_string()];
     let m2_base = holdout
