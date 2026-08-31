@@ -163,6 +163,34 @@ fn pre_cutoff_and_incomplete_events_never_receive_a_probability() {
 }
 
 #[test]
+fn preexisting_active_or_legacy_timestamp_events_are_not_admitted_to_future_oos() {
+    let root = temp_dir("strict-start");
+    let joint_dir = root.join("joint");
+    let output_dir = root.join("oos");
+    let mut state = initialize_joint_shadow_state(
+        "sha256:m2-test",
+        "sha256:path-test",
+        &JointShadowPolicyV1::default(),
+        600_000,
+    )
+    .unwrap();
+    persist_joint_shadow_state(&joint_dir, &state).unwrap();
+    update_joint_probability_oos(&artifact(), &joint_dir, &output_dir, 800_000).unwrap();
+
+    let mut legacy = complete_evaluation(600_000);
+    legacy.input.m2.as_mut().unwrap().observation_time_ms = 719_999;
+    upsert_joint_evaluation(&mut state, legacy, 799_999).unwrap();
+    state.updated_at_ms = 800_001;
+    persist_joint_shadow_state(&joint_dir, &state).unwrap();
+
+    let update = update_joint_probability_oos(&artifact(), &joint_dir, &output_dir, 800_002)
+        .expect("legacy event must be skipped, not crash OOS");
+    assert_eq!(update.new_predictions, 0);
+    assert!(update.state.predictions.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn stale_or_identity_changed_sources_never_mix_into_oos() {
     let root = temp_dir("identity");
     let joint_a = root.join("joint-a");

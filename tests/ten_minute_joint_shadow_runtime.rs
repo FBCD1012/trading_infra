@@ -89,6 +89,34 @@ fn repeated_stale_polls_do_not_mutate_existing_joint_state() {
 }
 
 #[test]
+fn fresh_unchanged_poll_advances_joint_state_heartbeat() {
+    let policy = JointShadowPolicyV1::default();
+    let first_now = WINDOW + 100_000;
+    let first = update_joint_shadow_from_states(
+        &m2_state(first_now),
+        &path_state(first_now),
+        None,
+        first_now,
+        &policy,
+    )
+    .unwrap();
+
+    let second_now = first_now + 5_000;
+    let second = update_joint_shadow_from_states(
+        &m2_state(second_now),
+        &path_state(second_now),
+        Some(first.state),
+        second_now,
+        &policy,
+    )
+    .unwrap();
+
+    assert_eq!(second.progress, JointShadowProgressV1::NoChange);
+    assert_eq!(second.changed_windows, 0);
+    assert_eq!(second.state.updated_at_ms, second_now);
+}
+
+#[test]
 fn completed_prediction_is_not_recomputed_when_rolling_upstream_state_no_longer_has_it() {
     let policy = JointShadowPolicyV1::default();
     let now = WINDOW + 200_000;

@@ -301,7 +301,11 @@ fn adapt_pricing(
     Some(PricingPhaseInputV1 {
         phase: wanted.phase(),
         model_version: prediction.model_version.clone(),
-        observation_time_ms: prediction.snapshot_time_ms,
+        // The snapshot can be captured milliseconds before the phase
+        // boundary.  The causal prediction decision belongs to its scheduled
+        // M2/M3 boundary; keep the source snapshot timestamp in the M2 audit
+        // record rather than corrupting the joint Future OOS decision time.
+        observation_time_ms: prediction.scheduled_observation_ms,
         target_settlement_ms: event.target_settlement_ms,
         up_probability: prediction.up_probability,
         signed_distance_to_strike_bps,

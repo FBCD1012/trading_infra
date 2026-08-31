@@ -175,6 +175,32 @@ fn complete_inputs_preserve_raw_values_and_produce_no_probability() {
     );
 }
 
+#[test]
+fn joint_uses_scheduled_phase_boundary_not_pre_boundary_snapshot_time() {
+    let mut m2 = m2_state(true, true);
+    for candidate in m2.events[0].candidates.values_mut() {
+        candidate.prediction.as_mut().unwrap().snapshot_time_ms =
+            candidate.scheduled_observation_ms - 750;
+    }
+
+    let joined = join_upstream_states(
+        &m2,
+        &path_state(true, true),
+        START,
+        TARGET - 1,
+        &JointShadowPolicyV1::default(),
+    );
+
+    assert_eq!(
+        joined.input.m2.as_ref().unwrap().observation_time_ms,
+        START + 120_000
+    );
+    assert_eq!(
+        joined.input.m3.as_ref().unwrap().observation_time_ms,
+        START + 180_000
+    );
+}
+
 fn m2_state(has_m2: bool, has_m3: bool) -> M2LiveState {
     let mut candidates = BTreeMap::new();
     if has_m2 {

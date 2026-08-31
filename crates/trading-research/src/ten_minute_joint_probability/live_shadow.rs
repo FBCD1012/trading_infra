@@ -174,7 +174,13 @@ pub fn update_joint_probability_oos(
         if !source_is_fresh || (!observed_after_oos_start && !active_at_oos_start) {
             continue;
         }
-        let row = row_from_event(event)?;
+        // Never let a malformed upstream record terminate the recorder.  A
+        // valid current joint observer emits scheduled M2/M3 decision times;
+        // old records with snapshot-time semantics are excluded from Future
+        // OOS rather than relaxed into the data set.
+        let Ok(row) = row_from_event(event) else {
+            continue;
+        };
         let probability = predict_joint_probability(artifact, &row)?;
         let mut prediction = JointProbabilityOosPredictionV1 {
             event_id: format!("joint-oos:{}:{}", artifact.model_version, event.record_id),

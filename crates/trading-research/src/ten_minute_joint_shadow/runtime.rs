@@ -235,7 +235,10 @@ pub fn update_joint_shadow_from_dirs(
         .then(|| load_joint_shadow_state(output_dir))
         .transpose()?;
     let update = update_joint_shadow_from_states(&m2, &path, existing, now_ms, policy)?;
-    if update.progress == JointShadowProgressV1::Updated {
+    // A successful no-change poll is still a liveness heartbeat.  Persist it
+    // so downstream consumers can distinguish a healthy quiet upstream from
+    // a stopped joint observer.  Stale upstream never advances this file.
+    if !matches!(update.progress, JointShadowProgressV1::UpstreamStale { .. }) {
         persist_joint_shadow_artifacts(output_dir, &update.state, &update.report)?;
     }
     Ok(update)
@@ -334,6 +337,9 @@ pub fn update_joint_shadow_from_states(
             added_settlements += 1;
         }
     }
+    // The observations may be unchanged while the observer is healthy.  Keep
+    // the durable state heartbeat current without manufacturing an event.
+    state.updated_at_ms = now_ms;
     let report = build_joint_shadow_report(&state)?;
     let progress = if changed_windows > 0 || added_settlements > 0 {
         JointShadowProgressV1::Updated
