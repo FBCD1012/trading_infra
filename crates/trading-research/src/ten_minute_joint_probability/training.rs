@@ -154,6 +154,27 @@ pub fn joint_probability_features(row: &JointProbabilityRowV1) -> anyhow::Result
     Ok(values)
 }
 
+pub fn predict_joint_probability(
+    artifact: &JointProbabilityArtifactV1,
+    row: &JointProbabilityRowV1,
+) -> anyhow::Result<f64> {
+    artifact.validate()?;
+    let x = joint_probability_features(row)?;
+    let z = artifact.coefficients[0]
+        + x.iter()
+            .zip(&artifact.feature_means)
+            .zip(&artifact.feature_scales)
+            .zip(artifact.coefficients.iter().skip(1))
+            .map(|(((value, mean), scale), coefficient)| coefficient * (value - mean) / scale)
+            .sum::<f64>();
+    let probability = sigmoid(z);
+    ensure!(
+        probability.is_finite() && (0.0..=1.0).contains(&probability),
+        "invalid joint probability prediction"
+    );
+    Ok(probability)
+}
+
 /// Trains only on rows earlier than each fold. Base M2/M3 and Path Risk models are refit
 /// before producing their fold's inputs, so no final-window labels can leak into the joint fit.
 pub fn train_joint_probability_walk_forward(
@@ -599,17 +620,7 @@ fn metrics(
 ) -> anyhow::Result<JointProbabilityMetrics> {
     let values = rows
         .iter()
-        .map(|r| {
-            let x = joint_probability_features(r)?;
-            let z = artifact.coefficients[0]
-                + x.iter()
-                    .zip(&artifact.feature_means)
-                    .zip(&artifact.feature_scales)
-                    .zip(artifact.coefficients.iter().skip(1))
-                    .map(|(((v, m), s), c)| c * (v - m) / s)
-                    .sum::<f64>();
-            Ok::<_, anyhow::Error>((r.actual_up, sigmoid(z)))
-        })
+        .map(|r| Ok::<_, anyhow::Error>((r.actual_up, predict_joint_probability(artifact, r)?)))
         .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(probability_metrics_labels(
         &rows.iter().map(|r| r.actual_up).collect::<Vec<_>>(),
