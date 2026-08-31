@@ -454,15 +454,17 @@ pub fn joint_probability_oos_records(
         } else {
             "DOWN"
         };
-        records.push((
-            format!("window:{}", value.event_id),
-            format!(
-                "[窗口] {}→{} | 结算倒计时={}",
-                format_time(value.window_start_ms),
-                format_time(value.target_settlement_ms),
-                countdown(value.target_settlement_ms, now_ms),
-            ),
-        ));
+        if value.settlement_time_ms.is_none() {
+            records.push((
+                format!("window:{}", value.event_id),
+                format!(
+                    "[窗口] {}→{} | 结算倒计时={}",
+                    format_time(value.window_start_ms),
+                    format_time(value.target_settlement_ms),
+                    countdown(value.target_settlement_ms, now_ms),
+                ),
+            ));
+        }
         records.push((
             format!("prediction:{}", value.event_id),
             format!(
@@ -492,15 +494,17 @@ pub fn joint_probability_oos_records(
                 format!("[结果结算] 实际={actual} | 联合={direction} | {result}"),
             ));
         }
-        records.push((
-            format!("heartbeat:{}:{}", value.event_id, now_ms / 60_000),
-            format!(
-                "[窗口] {}→{} | 结算倒计时={}",
-                format_time(value.window_start_ms),
-                format_time(value.target_settlement_ms),
-                countdown(value.target_settlement_ms, now_ms),
-            ),
-        ));
+        if value.settlement_time_ms.is_none() {
+            records.push((
+                format!("heartbeat:{}:{}", value.event_id, now_ms / 60_000),
+                format!(
+                    "[窗口] {}→{} | 结算倒计时={}",
+                    format_time(value.window_start_ms),
+                    format_time(value.target_settlement_ms),
+                    countdown(value.target_settlement_ms, now_ms),
+                ),
+            ));
+        }
     } else {
         if update.source_age_ms > update.source_stale_after_ms {
             records.push((
@@ -561,7 +565,7 @@ fn format_time(ms: i64) -> String {
 }
 
 fn countdown(target_ms: i64, now_ms: i64) -> String {
-    let remaining_seconds = target_ms.saturating_sub(now_ms) / 1_000;
+    let remaining_seconds = target_ms.saturating_sub(now_ms).max(0) / 1_000;
     format!(
         "{:02}:{:02}",
         remaining_seconds / 60,

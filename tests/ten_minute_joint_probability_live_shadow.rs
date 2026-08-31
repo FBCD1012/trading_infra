@@ -256,7 +256,6 @@ fn probability_only_renderer_hides_upstream_component_details() {
         update_joint_probability_oos(&artifact(), &joint_dir, &output_dir, 1_200_011).unwrap();
     let rendered = render_joint_probability_oos(&update);
 
-    assert!(rendered.contains("[窗口]"));
     assert!(rendered.contains("[联合预测]"));
     assert!(rendered.contains("[结果结算]"));
     assert!(rendered.contains("[累计质量]"));
@@ -264,6 +263,52 @@ fn probability_only_renderer_hides_upstream_component_details() {
     assert!(!rendered.contains("M3 UP"));
     assert!(!rendered.contains("PathRisk"));
     assert!(!rendered.contains("P80"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn settled_prediction_does_not_render_an_expired_window_countdown() {
+    let root = temp_dir("settled-renderer");
+    let joint_dir = root.join("joint");
+    let output_dir = root.join("oos");
+    let mut state = initialize_joint_shadow_state(
+        "sha256:m2-test",
+        "sha256:path-test",
+        &JointShadowPolicyV1::default(),
+        600_000,
+    )
+    .unwrap();
+    upsert_joint_evaluation(&mut state, complete_evaluation(600_000), 800_000).unwrap();
+    persist_joint_shadow_state(&joint_dir, &state).unwrap();
+    update_joint_probability_oos(&artifact(), &joint_dir, &output_dir, 800_001).unwrap();
+
+    attach_joint_settlement(
+        &mut state,
+        600_000,
+        JointSettlementV1 {
+            target_settlement_ms: 1_200_000,
+            settlement_time_ms: 1_200_010,
+            outcome: M2LiveOutcome::Up,
+            m2_max_up_bps: 10.0,
+            m2_max_down_bps: 5.0,
+            m3_max_up_bps: 8.0,
+            m3_max_down_bps: 4.0,
+            actionable: false,
+        },
+        1_200_010,
+    )
+    .unwrap();
+    persist_joint_shadow_state(&joint_dir, &state).unwrap();
+    let update =
+        update_joint_probability_oos(&artifact(), &joint_dir, &output_dir, 1_200_011).unwrap();
+
+    let rendered = joint_probability_oos_records(&update, 1_265_000)
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("[结果结算]"));
+    assert!(!rendered.contains("结算倒计时"));
     fs::remove_dir_all(root).unwrap();
 }
 
