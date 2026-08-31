@@ -35,15 +35,27 @@ pub struct JointProbabilityRowV1 {
 
 impl JointProbabilityRowV1 {
     pub fn validate(&self) -> anyhow::Result<()> {
+        let historical_lag_ms = match self.source_tier {
+            JointProbabilitySourceTierV1::HistoricalReconstructed => 2_000,
+            JointProbabilitySourceTierV1::FutureOos => 0,
+        };
+        ensure!(
+            self.m2_observation_ms >= self.window_start_ms + 120_000 - historical_lag_ms
+                && self.m2_observation_ms < self.target_settlement_ms,
+            "invalid joint M2 observation time for {:?}",
+            self.source_tier
+        );
+        ensure!(
+            self.m3_observation_ms >= self.window_start_ms + 180_000 - historical_lag_ms
+                && self.m3_observation_ms < self.target_settlement_ms,
+            "invalid joint M3 observation time for {:?}",
+            self.source_tier
+        );
         ensure!(
             self.schema_version == JOINT_PROBABILITY_SCHEMA_V1
                 && !self.event_id.trim().is_empty()
                 && self.window_start_ms >= 0
                 && self.target_settlement_ms == self.window_start_ms + 600_000
-                && self.m2_observation_ms >= self.window_start_ms + 120_000
-                && self.m2_observation_ms < self.target_settlement_ms
-                && self.m3_observation_ms >= self.window_start_ms + 180_000
-                && self.m3_observation_ms < self.target_settlement_ms
                 && valid_probability(self.m2_up_probability)
                 && valid_probability(self.m3_up_probability)
                 && valid_positive(self.m2_upper_p80_bps)
@@ -54,7 +66,7 @@ impl JointProbabilityRowV1 {
                 && valid_positive(self.m3_predicted_scale_bps)
                 && matches!(self.volatility_regime.as_str(), "low" | "medium" | "high")
                 && !self.actionable,
-            "invalid joint probability row"
+            "invalid joint probability values"
         );
         Ok(())
     }

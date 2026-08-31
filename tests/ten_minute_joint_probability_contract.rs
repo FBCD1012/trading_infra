@@ -80,6 +80,22 @@ fn contracts_reject_noncausal_invalid_or_actionable_inputs() {
 }
 
 #[test]
+fn reconstructed_rows_allow_two_second_asof_lag_but_future_oos_does_not() {
+    let mut reconstructed = valid_row();
+    reconstructed.m2_observation_ms = reconstructed.window_start_ms + 118_001;
+    reconstructed.m3_observation_ms = reconstructed.window_start_ms + 178_001;
+    reconstructed.validate().unwrap();
+
+    let mut too_early = reconstructed.clone();
+    too_early.m2_observation_ms = too_early.window_start_ms + 117_999;
+    assert!(too_early.validate().is_err());
+
+    let mut future = reconstructed;
+    future.source_tier = JointProbabilitySourceTierV1::FutureOos;
+    assert!(future.validate().is_err());
+}
+
+#[test]
 fn joint_features_do_not_read_the_realized_direction() {
     let mut up = valid_row();
     up.actual_up = true;
