@@ -260,6 +260,127 @@ fi
 }
 
 #[test]
+fn live_oos_launcher_restarts_owned_producer_when_feature_tape_stalls() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = root.join("scripts/start_path_risk_v2_live_oos.sh");
+    let temp = temp_dir();
+    let fake_bin_dir = temp.join("bin");
+    let candidate = temp.join("candidate");
+    let output_dir = temp.join("runtime");
+    let feature_tape = temp.join("features.csv");
+    let settlement_tape = temp.join("settlements.csv");
+    let config = temp.join("config.yaml");
+    let producer_ready = temp.join("producer-ready");
+    let producer_starts = temp.join("producer-start-count");
+    let fake_liquidity = temp.join("fake-liquidity.sh");
+    let fake_research = temp.join("fake-research.sh");
+    let console_log = temp.join("console.log");
+    fs::create_dir_all(&fake_bin_dir).unwrap();
+    fs::create_dir_all(&candidate).unwrap();
+    fs::write(candidate.join("candidate.marker"), b"fixture").unwrap();
+    fs::write(&feature_tape, b"features\n").unwrap();
+    fs::write(&settlement_tape, b"settlements\n").unwrap();
+    fs::write(
+        &config,
+        "liquidity:\n  path_risk_v2_feature_tape_enabled: true\n",
+    )
+    .unwrap();
+
+    write_executable(
+        &fake_bin_dir.join("curl"),
+        "#!/usr/bin/env bash\n[[ -f \"$FAKE_PRODUCER_READY\" ]]\n",
+    );
+    write_executable(
+        &fake_liquidity,
+        r#"#!/usr/bin/env bash
+printf 'start\n' >> "$FAKE_PRODUCER_STARTS"
+touch "$FAKE_PRODUCER_READY"
+trap 'exit 0' INT TERM
+while true; do sleep 1; done
+"#,
+    );
+    write_executable(
+        &fake_research,
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == *" oos-v2 init "* ]]; then
+  while [[ $# -gt 0 ]]; do
+    if [[ "$1" == "--output-dir" ]]; then output_dir="$2"; break; fi
+    shift
+  done
+  mkdir -p "$output_dir"
+  printf '{}\n' > "$output_dir/path_risk_v2_future_oos_identity_v1.json"
+  printf '{"updated_at_ms":0,"events":[],"actionable":false}\n' > "$output_dir/path_risk_v2_future_oos_state_v1.json"
+  printf '{"prediction_rows":0,"complete_rows":0,"complete_windows":0,"release_ready":false,"blockers":[]}\n' > "$output_dir/path_risk_v2_future_oos_report_v1.json"
+fi
+"#,
+    );
+
+    let inherited_path = env::var_os("PATH").unwrap_or_default();
+    let mut executable_paths = vec![fake_bin_dir.clone()];
+    executable_paths.extend(env::split_paths(&inherited_path));
+    let joined_path = env::join_paths(executable_paths).unwrap();
+    let stdout = fs::File::create(&console_log).unwrap();
+    let stderr = stdout.try_clone().unwrap();
+    let mut child = Command::new("bash")
+        .arg(&script)
+        .args([
+            "--config",
+            path(&config),
+            "--liquidity-binary",
+            path(&fake_liquidity),
+            "--binary",
+            path(&fake_research),
+            "--candidate-dir",
+            path(&candidate),
+            "--feature-tape",
+            path(&feature_tape),
+            "--settlement-tape",
+            path(&settlement_tape),
+            "--output-dir",
+            path(&output_dir),
+            "--interval-sec",
+            "1",
+        ])
+        .env("PATH", joined_path)
+        .env("FAKE_PRODUCER_READY", &producer_ready)
+        .env("FAKE_PRODUCER_STARTS", &producer_starts)
+        .env("PATH_RISK_V2_FEATURE_STALE_SEC", "1")
+        .env("PATH_RISK_V2_FEATURE_STARTUP_GRACE_SEC", "1")
+        .stdout(stdout)
+        .stderr(stderr)
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut recovered = false;
+    while Instant::now() < deadline {
+        let starts = fs::read_to_string(&producer_starts).unwrap_or_default();
+        let output = fs::read_to_string(&console_log).unwrap_or_default();
+        if starts.lines().count() >= 2 && output.contains("特征带陈旧，已重启最小特征生产器")
+        {
+            recovered = true;
+            break;
+        }
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let _ = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status();
+    let _ = child.wait();
+    let output = fs::read_to_string(&console_log).unwrap_or_default();
+    fs::remove_dir_all(&temp).unwrap();
+
+    assert!(
+        recovered,
+        "owned stale producer was not recovered: {output}"
+    );
+}
+
+#[test]
 fn launcher_initializes_then_updates_once_with_shared_supervision() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let script = root.join("scripts/start_ten_minute_path_risk_v2_future_oos.sh");

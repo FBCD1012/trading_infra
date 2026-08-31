@@ -197,15 +197,35 @@ bash "$ROOT_DIR/scripts/start_ten_minute_path_risk_v2_future_oos.sh" \
 OOS_PID=$!
 
 health_failures=0
+feature_stale_recoveries=0
+freshness_enforcement_after="$FEATURE_STARTUP_GRACE_SEC"
 status=0
 while child_job_is_running "$OOS_PID"; do
   interruptible_sleep "$HEALTH_CHECK_SEC"
   child_job_is_running "$OOS_PID" || break
   if health_ready; then
     health_failures=0
-    if ((SECONDS >= FEATURE_STARTUP_GRACE_SEC)); then
+    if ((SECONDS >= freshness_enforcement_after)); then
       feature_age="$(feature_tape_age_sec || true)"
       if [[ -z "$feature_age" || "$feature_age" -gt "$FEATURE_STALE_SEC" ]]; then
+        if [[ "$FEATURE_PRODUCER_OWNED" == "1" \
+          && -n "$FEATURE_PRODUCER_PID" \
+          && "$feature_stale_recoveries" -lt 1 ]]; then
+          printf '[监督] Path Risk V2 特征带陈旧 · age=%ss；重启自有最小特征生产器\n' \
+            "${feature_age:-unknown}" >&2
+          stop_process_tree "$FEATURE_PRODUCER_PID" 5
+          FEATURE_PRODUCER_PID=""
+          FEATURE_PRODUCER_OWNED="0"
+          if ! start_feature_producer; then
+            printf '[失败] Path Risk V2 陈旧特征生产器恢复失败；停止 OOS，禁止空轮询\n' >&2
+            status=1
+            break
+          fi
+          feature_stale_recoveries=$((feature_stale_recoveries + 1))
+          freshness_enforcement_after=$((SECONDS + FEATURE_STARTUP_GRACE_SEC))
+          printf '[恢复] Path Risk V2 特征带陈旧，已重启最小特征生产器\n'
+          continue
+        fi
         printf '[失败] Path Risk V2 特征带长时间未更新 · age=%ss · limit=%ss；停止 OOS，禁止空轮询\n' \
           "${feature_age:-unknown}" "$FEATURE_STALE_SEC" >&2
         status=1

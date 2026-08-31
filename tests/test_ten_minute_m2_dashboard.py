@@ -77,6 +77,14 @@ class TenMinuteM2DashboardTests(unittest.TestCase):
         tied = dashboard.format_prediction_summary(candidates)
         self.assertEqual(tied.majority, "分歧 1:1")
 
+    def test_compact_status_does_not_keep_expired_window_at_zero_countdown(self):
+        dashboard = load_module()
+
+        rendered = dashboard.render_compact_status(live_state(settled=False), 1_600_000)
+
+        self.assertIn("[窗口] 上一窗口已到结算边界，等待后台切换下一窗口", rendered)
+        self.assertNotIn("结算倒计时=00:00", rendered)
+
     def test_lifecycle_events_emit_stable_start_complete_and_settlement_records(self):
         dashboard = load_module()
         partial_state = live_state(settled=False)

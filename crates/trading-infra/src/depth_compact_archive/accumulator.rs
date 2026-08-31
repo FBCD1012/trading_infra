@@ -1,4 +1,6 @@
 use super::*;
+
+const MAX_SOURCE_CLOCK_SKEW_MS: i64 = 1_000;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DepthSecondAccumulatorStats {
     pub emitted_seconds: u64,
@@ -72,7 +74,24 @@ impl DepthSecondAccumulator {
         );
         ensure_finite_non_negative(&row)?;
 
-        let bucket_start_ms = row.ts_ms.div_euclid(SECOND_MS) * SECOND_MS;
+        let mut source_times = vec![row.ts_ms, row.received_time_ms];
+        source_times.extend(row.exchange_event_time_ms);
+        source_times.extend(row.transaction_time_ms);
+        let earliest_source_ms = source_times.iter().copied().min().unwrap_or(row.ts_ms);
+        let latest_source_ms = source_times.iter().copied().max().unwrap_or(row.ts_ms);
+        if latest_source_ms.saturating_sub(earliest_source_ms) > MAX_SOURCE_CLOCK_SKEW_MS {
+            self.stats.dropped_rows = self.stats.dropped_rows.saturating_add(1);
+            self.pending_dropped_rows = self.pending_dropped_rows.saturating_add(1);
+            anyhow::bail!(
+                "depth source clocks diverge by more than {MAX_SOURCE_CLOCK_SKEW_MS}ms for row {}",
+                row.observation_id
+            );
+        }
+
+        // Binance event/transaction time can cross a UTC-second boundary a few
+        // milliseconds before the local receive clock. Bucket by the latest
+        // observed source clock so valid rows never contain post-close data.
+        let bucket_start_ms = latest_source_ms.div_euclid(SECOND_MS) * SECOND_MS;
         let bucket_end_ms = bucket_start_ms.saturating_add(SECOND_MS);
         if row.received_time_ms > bucket_end_ms
             || row

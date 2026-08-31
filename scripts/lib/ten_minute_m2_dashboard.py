@@ -118,14 +118,21 @@ def format_prediction_summary(candidates: dict) -> PredictionSummary:
 def render_compact_status(state: dict, now_ms: int | None = None) -> str:
     now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
     events = state.get("events") if isinstance(state, dict) else None
-    if events:
-        event = max(events, key=lambda value: int(value.get("window_start_ms", 0)))
+    active_events = [
+        event
+        for event in (events or [])
+        if int(event.get("target_settlement_ms", 0) or 0) > now_ms
+    ]
+    if active_events:
+        event = max(active_events, key=lambda value: int(value.get("window_start_ms", 0)))
         remaining_ms = int(event.get("target_settlement_ms", now_ms)) - now_ms
         window_line = (
             f"[窗口] {format_local_time(event.get('window_start_ms'))}→"
             f"{format_local_time(event.get('target_settlement_ms'))} | "
             f"结算倒计时={format_countdown(remaining_ms)}"
         )
+    elif events:
+        window_line = "[窗口] 上一窗口已到结算边界，等待后台切换下一窗口"
     else:
         window_line = "[窗口] 等待后台首次出数"
     updated_at_ms = int((state or {}).get("updated_at_ms", 0) or 0)
