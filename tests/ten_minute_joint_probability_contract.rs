@@ -1,6 +1,7 @@
 use trading_research::ten_minute_joint_probability::{
     JOINT_PROBABILITY_SCHEMA_V1, JointProbabilityArtifactV1, JointProbabilityRowV1,
-    JointProbabilitySourceTierV1, JointProbabilityTrainingProgress, joint_probability_features,
+    JointProbabilitySourceTierV1, JointProbabilityTrainingProgress, format_joint_training_progress,
+    joint_probability_features,
 };
 
 fn valid_row() -> JointProbabilityRowV1 {
@@ -99,4 +100,12 @@ fn progress_reports_fold_stage_and_monotonic_completion() {
     assert!(last.fraction() > first.fraction());
     assert!(last.render().contains("3/3"));
     assert!(last.render().contains("写入结果"));
+}
+
+#[test]
+fn progress_line_includes_live_elapsed_seconds_and_operation() {
+    let progress = JointProbabilityTrainingProgress::new(1, 6, "第1折：训练 PathRisk P80");
+    let rendered = format_joint_training_progress(&progress, 17);
+    assert!(rendered.contains("17s"));
+    assert!(rendered.contains("训练 PathRisk P80"));
 }

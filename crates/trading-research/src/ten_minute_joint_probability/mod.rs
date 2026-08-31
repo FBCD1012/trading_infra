@@ -7,6 +7,7 @@ pub use contracts::{
 };
 pub use training::{
     JointProbabilityTrainingConfig, JointProbabilityTrainingOutput,
-    JointProbabilityTrainingProgress, JointProbabilityTrainingReport, joint_probability_features,
+    JointProbabilityTrainingProgress, JointProbabilityTrainingReport,
+    format_joint_training_progress, joint_probability_features,
     train_joint_probability_walk_forward, train_joint_probability_walk_forward_with_progress,
 };

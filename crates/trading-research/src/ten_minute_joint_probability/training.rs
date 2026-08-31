@@ -84,15 +84,15 @@ pub struct JointProbabilityTrainingOutput {
 pub struct JointProbabilityTrainingProgress {
     pub completed_steps: usize,
     pub total_steps: usize,
-    pub stage: &'static str,
+    pub stage: String,
 }
 
 impl JointProbabilityTrainingProgress {
-    pub fn new(completed_steps: usize, total_steps: usize, stage: &'static str) -> Self {
+    pub fn new(completed_steps: usize, total_steps: usize, stage: impl Into<String>) -> Self {
         Self {
             completed_steps,
             total_steps,
-            stage,
+            stage: stage.into(),
         }
     }
 
@@ -106,6 +106,19 @@ impl JointProbabilityTrainingProgress {
             self.completed_steps, self.total_steps, self.stage
         )
     }
+}
+
+pub fn format_joint_training_progress(
+    progress: &JointProbabilityTrainingProgress,
+    elapsed_secs: u64,
+) -> String {
+    let filled = (progress.fraction() * 24.0).round() as usize;
+    let bar = format!("{}{}", "#".repeat(filled), "-".repeat(24 - filled));
+    format!(
+        "[训练] [{bar}] {:>3.0}% · {} · 已耗时={elapsed_secs}s",
+        progress.fraction() * 100.0,
+        progress.render(),
+    )
 }
 
 /// Returns nine pre-settlement inputs. The realized direction is intentionally absent.
@@ -179,6 +192,9 @@ where
         &events[..seed],
         &events[seed + config.embargo_windows..meta_end],
         config,
+        1,
+        "第1折",
+        &mut progress,
     )?;
     progress(JointProbabilityTrainingProgress::new(
         2,
@@ -190,6 +206,9 @@ where
         &events[..meta_end],
         &events[meta_end + config.embargo_windows..selection_end],
         config,
+        2,
+        "第2折",
+        &mut progress,
     )?;
     progress(JointProbabilityTrainingProgress::new(
         3,
@@ -201,6 +220,9 @@ where
         &events[..selection_end],
         &events[selection_end + config.embargo_windows..],
         config,
+        3,
+        "第3折",
+        &mut progress,
     )?;
     ensure!(
         !meta.is_empty() && !selection.is_empty() && !holdout.is_empty(),
@@ -323,23 +345,39 @@ fn paired_events(dataset: &PathRiskV2Dataset) -> anyhow::Result<Vec<Event<'_>>> 
         .collect()
 }
 
-fn fold_rows(
+fn fold_rows<F>(
     dataset: &PathRiskV2Dataset,
     prior: &[Event<'_>],
     predict: &[Event<'_>],
     config: &JointProbabilityTrainingConfig,
-) -> anyhow::Result<Vec<JointProbabilityRowV1>> {
+    completed_step: usize,
+    fold_name: &str,
+    progress: &mut F,
+) -> anyhow::Result<Vec<JointProbabilityRowV1>>
+where
+    F: FnMut(JointProbabilityTrainingProgress),
+{
     let cutoff = prior
         .last()
         .context("empty prior fold")?
         .m2
         .target_settlement_ms;
+    progress(JointProbabilityTrainingProgress::new(
+        completed_step,
+        6,
+        format!("{fold_name}：拟合 M2 概率"),
+    ));
     let m2 = fit_base(
         prior.iter().map(|e| e.m2),
         M2Candidate::M2ZOnly,
         cutoff,
         config,
     )?;
+    progress(JointProbabilityTrainingProgress::new(
+        completed_step,
+        6,
+        format!("{fold_name}：拟合 M3 概率"),
+    ));
     let m3 = fit_base(
         prior.iter().map(|e| e.m3),
         M2Candidate::M3DistanceShadow,
@@ -359,7 +397,17 @@ fn fold_rows(
         rows,
         actionable: false,
     };
+    progress(JointProbabilityTrainingProgress::new(
+        completed_step,
+        6,
+        format!("{fold_name}：训练 PathRisk 原始 P80"),
+    ));
     let path = train_v2_volatility_head(&path_data, None, &config.path_config)?;
+    progress(JointProbabilityTrainingProgress::new(
+        completed_step,
+        6,
+        format!("{fold_name}：生成联合特征"),
+    ));
     predict
         .iter()
         .map(|event| {

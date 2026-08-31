@@ -2,13 +2,19 @@ use std::{
     env, fs,
     io::{self, Write},
     path::PathBuf,
-    time::Instant,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, ensure};
 use trading_research::{
     ten_minute_joint_probability::{
-        JointProbabilityTrainingConfig, train_joint_probability_walk_forward_with_progress,
+        JointProbabilityTrainingConfig, JointProbabilityTrainingProgress,
+        format_joint_training_progress, train_joint_probability_walk_forward_with_progress,
     },
     ten_minute_path_risk_v2::load_path_risk_v2_historical_dataset,
 };
@@ -49,22 +55,36 @@ fn main() -> anyhow::Result<()> {
         dataset.independent_windows
     );
     let started = Instant::now();
-    let output = train_joint_probability_walk_forward_with_progress(
+    let current = Arc::new(Mutex::new(JointProbabilityTrainingProgress::new(
+        0,
+        6,
+        "准备训练",
+    )));
+    let running = Arc::new(AtomicBool::new(true));
+    let heartbeat_current = Arc::clone(&current);
+    let heartbeat_running = Arc::clone(&running);
+    let heartbeat = thread::spawn(move || {
+        while heartbeat_running.load(Ordering::Relaxed) {
+            let progress = heartbeat_current.lock().expect("progress lock").clone();
+            print!(
+                "\r{}",
+                format_joint_training_progress(&progress, started.elapsed().as_secs())
+            );
+            let _ = io::stdout().flush();
+            thread::sleep(Duration::from_secs(1));
+        }
+    });
+    let result = train_joint_probability_walk_forward_with_progress(
         &dataset,
         &JointProbabilityTrainingConfig::default(),
         |progress| {
-            let filled = (progress.fraction() * 24.0).round() as usize;
-            let bar = format!("{}{}", "#".repeat(filled), "-".repeat(24 - filled));
-            print!(
-                "\r[训练] [{bar}] {:>3.0}% · {} · 已耗时={}s",
-                progress.fraction() * 100.0,
-                progress.render(),
-                started.elapsed().as_secs(),
-            );
-            let _ = io::stdout().flush();
+            *current.lock().expect("progress lock") = progress;
         },
-    )?;
+    );
+    running.store(false, Ordering::Relaxed);
+    heartbeat.join().expect("progress heartbeat thread");
     println!();
+    let output = result?;
     fs::create_dir_all(&output_dir)?;
     fs::write(
         output_dir.join("joint_probability_artifact_v1.json"),
