@@ -297,11 +297,19 @@ pub fn update_joint_shadow_from_states(
 
     let mut changed_windows = 0;
     for window in windows {
-        let evaluation = join_upstream_states(&m2, &path, window, now_ms, policy);
-        let already_exists = state
+        let existing = state
             .events
             .iter()
-            .any(|event| event.evaluation.input.window_start_ms == window);
+            .find(|event| event.evaluation.input.window_start_ms == window);
+        // A complete joint prediction is a frozen causal observation.  The
+        // rolling upstream runtime may later evict that window before its
+        // settlement is attached; do not reinterpret the frozen prediction
+        // as partial/unavailable merely because it is no longer in memory.
+        if existing.is_some_and(|event| event.evaluation.status == InputStatusV1::Complete) {
+            continue;
+        }
+        let evaluation = join_upstream_states(&m2, &path, window, now_ms, policy);
+        let already_exists = existing.is_some();
         if !already_exists && window != current_window {
             continue;
         }
