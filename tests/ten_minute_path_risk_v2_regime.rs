@@ -101,6 +101,8 @@ fn rows() -> Vec<PathRiskV2Row> {
                 window_start_ms,
                 observation_time_ms: window_start_ms + 120_000,
                 target_settlement_ms: window_start_ms + 600_000,
+                actual_up: index % 2 == 0,
+                strike_price: 100.0,
                 current_price: 100.0,
                 remaining_volatility_bps: 10.0,
                 price_change_bps: BTreeMap::from([(10, 0.0), (30, 0.0), (60, 0.0), (180, 0.0)]),

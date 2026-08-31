@@ -41,6 +41,8 @@ pub struct PathRiskV2Row {
     pub window_start_ms: i64,
     pub observation_time_ms: i64,
     pub target_settlement_ms: i64,
+    pub actual_up: bool,
+    pub strike_price: f64,
     pub current_price: f64,
     pub remaining_volatility_bps: f64,
     pub price_change_bps: BTreeMap<u32, f64>,
@@ -92,6 +94,8 @@ struct SourceEvent {
     source_quality: String,
     actionable: bool,
     m0_remaining_volatility_bps: f64,
+    actual_up: bool,
+    strike_price: f64,
     phases: SourcePhases,
 }
 
@@ -210,6 +214,8 @@ pub fn load_path_risk_v2_historical_dataset(
             window_start_ms,
             target_settlement_ms,
             m0_remaining_volatility_bps,
+            actual_up,
+            strike_price,
             phases,
             ..
         } = event;
@@ -222,6 +228,8 @@ pub fn load_path_risk_v2_historical_dataset(
             window_start_ms,
             target_settlement_ms,
             m0_remaining_volatility_bps,
+            actual_up,
+            strike_price,
             PathRiskV2Phase::M2,
             phases.m2,
         )?);
@@ -230,6 +238,8 @@ pub fn load_path_risk_v2_historical_dataset(
             window_start_ms,
             target_settlement_ms,
             m0_remaining_volatility_bps,
+            actual_up,
+            strike_price,
             PathRiskV2Phase::M3,
             phases.m3,
         )?);
@@ -249,6 +259,8 @@ fn convert_phase(
     window_start_ms: i64,
     target_settlement_ms: i64,
     remaining_volatility_bps: f64,
+    actual_up: bool,
+    strike_price: f64,
     expected_phase: PathRiskV2Phase,
     source: SourcePhase,
 ) -> anyhow::Result<PathRiskV2Row> {
@@ -304,6 +316,10 @@ fn convert_phase(
     );
     validate_historical_features(&source.historical_features_v2)?;
     validate_variation(&source.future_path_variation_v2)?;
+    ensure!(
+        strike_price.is_finite() && strike_price > 0.0,
+        "Path Risk V2 strike price must be finite and positive"
+    );
 
     Ok(PathRiskV2Row {
         event_cluster_id: event_cluster_id.to_string(),
@@ -311,6 +327,8 @@ fn convert_phase(
         window_start_ms,
         observation_time_ms: source.observation_time_ms,
         target_settlement_ms,
+        actual_up,
+        strike_price,
         current_price: source.current_price,
         remaining_volatility_bps,
         price_change_bps: source.price_change_bps,

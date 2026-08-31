@@ -346,6 +346,8 @@ fn path_dataset(windows: usize) -> PathRiskV2Dataset {
                         180_000
                     },
                 target_settlement_ms: window_start_ms + 600_000,
+                actual_up: index % 2 == 0,
+                strike_price: 100.0,
                 current_price: 100.0,
                 remaining_volatility_bps: scale,
                 price_change_bps: BTreeMap::from([
