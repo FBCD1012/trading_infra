@@ -128,7 +128,14 @@ pub fn joint_probability_features(row: &JointProbabilityRowV1) -> anyhow::Result
         let p = p.clamp(1e-6, 1.0 - 1e-6);
         (p / (1.0 - p)).ln()
     };
-    let asymmetry = |upper: f64, lower: f64| (upper - lower) / (upper + lower);
+    let asymmetry = |upper: f64, lower: f64| {
+        let total = upper + lower;
+        if total > 0.0 {
+            (upper - lower) / total
+        } else {
+            0.0
+        }
+    };
     let values = vec![
         logit(row.m2_up_probability),
         logit(row.m3_up_probability),

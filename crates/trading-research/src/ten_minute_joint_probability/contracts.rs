@@ -52,19 +52,54 @@ impl JointProbabilityRowV1 {
             self.source_tier
         );
         ensure!(
-            self.schema_version == JOINT_PROBABILITY_SCHEMA_V1
-                && !self.event_id.trim().is_empty()
-                && self.window_start_ms >= 0
-                && self.target_settlement_ms == self.window_start_ms + 600_000
-                && valid_probability(self.m2_up_probability)
-                && valid_probability(self.m3_up_probability)
-                && valid_path_pair(self.m2_upper_p80_bps, self.m2_lower_p80_bps)
-                && valid_positive(self.m2_predicted_scale_bps)
-                && valid_path_pair(self.m3_upper_p80_bps, self.m3_lower_p80_bps)
-                && valid_positive(self.m3_predicted_scale_bps)
-                && matches!(self.volatility_regime.as_str(), "low" | "medium" | "high")
-                && !self.actionable,
-            "invalid joint probability values"
+            self.schema_version == JOINT_PROBABILITY_SCHEMA_V1 && !self.event_id.trim().is_empty(),
+            "invalid joint row identity"
+        );
+        ensure!(
+            self.window_start_ms >= 0
+                && self.target_settlement_ms == self.window_start_ms + 600_000,
+            "invalid joint ten-minute window"
+        );
+        ensure!(
+            valid_probability(self.m2_up_probability),
+            "invalid joint M2 probability {}",
+            self.m2_up_probability
+        );
+        ensure!(
+            valid_probability(self.m3_up_probability),
+            "invalid joint M3 probability {}",
+            self.m3_up_probability
+        );
+        ensure!(
+            valid_path_pair(self.m2_upper_p80_bps, self.m2_lower_p80_bps),
+            "invalid joint M2 P80 pair upper={} lower={}",
+            self.m2_upper_p80_bps,
+            self.m2_lower_p80_bps
+        );
+        ensure!(
+            valid_positive(self.m2_predicted_scale_bps),
+            "invalid joint M2 path scale {}",
+            self.m2_predicted_scale_bps
+        );
+        ensure!(
+            valid_path_pair(self.m3_upper_p80_bps, self.m3_lower_p80_bps),
+            "invalid joint M3 P80 pair upper={} lower={}",
+            self.m3_upper_p80_bps,
+            self.m3_lower_p80_bps
+        );
+        ensure!(
+            valid_positive(self.m3_predicted_scale_bps),
+            "invalid joint M3 path scale {}",
+            self.m3_predicted_scale_bps
+        );
+        ensure!(
+            matches!(self.volatility_regime.as_str(), "low" | "medium" | "high"),
+            "invalid joint volatility regime {}",
+            self.volatility_regime
+        );
+        ensure!(
+            !self.actionable,
+            "historical joint row cannot be actionable"
         );
         Ok(())
     }
@@ -140,5 +175,5 @@ fn valid_positive(value: f64) -> bool {
 }
 
 fn valid_path_pair(upper: f64, lower: f64) -> bool {
-    upper.is_finite() && lower.is_finite() && upper >= 0.0 && lower >= 0.0 && upper + lower > 0.0
+    upper.is_finite() && lower.is_finite() && upper >= 0.0 && lower >= 0.0
 }
