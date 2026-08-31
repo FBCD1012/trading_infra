@@ -58,11 +58,9 @@ impl JointProbabilityRowV1 {
                 && self.target_settlement_ms == self.window_start_ms + 600_000
                 && valid_probability(self.m2_up_probability)
                 && valid_probability(self.m3_up_probability)
-                && valid_positive(self.m2_upper_p80_bps)
-                && valid_positive(self.m2_lower_p80_bps)
+                && valid_path_pair(self.m2_upper_p80_bps, self.m2_lower_p80_bps)
                 && valid_positive(self.m2_predicted_scale_bps)
-                && valid_positive(self.m3_upper_p80_bps)
-                && valid_positive(self.m3_lower_p80_bps)
+                && valid_path_pair(self.m3_upper_p80_bps, self.m3_lower_p80_bps)
                 && valid_positive(self.m3_predicted_scale_bps)
                 && matches!(self.volatility_regime.as_str(), "low" | "medium" | "high")
                 && !self.actionable,
@@ -139,4 +137,8 @@ fn valid_probability(value: f64) -> bool {
 
 fn valid_positive(value: f64) -> bool {
     value.is_finite() && value > 0.0
+}
+
+fn valid_path_pair(upper: f64, lower: f64) -> bool {
+    upper.is_finite() && lower.is_finite() && upper >= 0.0 && lower >= 0.0 && upper + lower > 0.0
 }

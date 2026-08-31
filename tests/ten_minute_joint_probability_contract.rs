@@ -59,7 +59,7 @@ fn contracts_reject_noncausal_invalid_or_actionable_inputs() {
     assert!(row.validate().is_err());
 
     let mut row = valid_row();
-    row.m2_upper_p80_bps = 0.0;
+    row.m2_predicted_scale_bps = 0.0;
     assert!(row.validate().is_err());
 
     let mut row = valid_row();
@@ -93,6 +93,22 @@ fn reconstructed_rows_allow_two_second_asof_lag_but_future_oos_does_not() {
     let mut future = reconstructed;
     future.source_tier = JointProbabilitySourceTierV1::FutureOos;
     assert!(future.validate().is_err());
+}
+
+#[test]
+fn joint_rows_allow_one_sided_zero_path_p80_but_reject_invalid_paths() {
+    let mut one_sided_zero = valid_row();
+    one_sided_zero.m3_lower_p80_bps = 0.0;
+    one_sided_zero.validate().unwrap();
+
+    let mut both_zero = valid_row();
+    both_zero.m3_upper_p80_bps = 0.0;
+    both_zero.m3_lower_p80_bps = 0.0;
+    assert!(both_zero.validate().is_err());
+
+    let mut negative = valid_row();
+    negative.m2_upper_p80_bps = -0.1;
+    assert!(negative.validate().is_err());
 }
 
 #[test]
