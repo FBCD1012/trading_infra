@@ -2,11 +2,22 @@
 
 该记录器评估冻结的 M2/M3 + PathRisk 联合概率候选，只用于研究，不产生交易指令。
 
-## 前置条件
+## 推荐：一键联合概率看板
 
-先保持 M2/M3、PathRisk V2 和 `ten_minute_joint_shadow` 正常运行。联合 OOS 启动器只读取已有的 `joint_shadow_state_v1.json`，不会启动或重启任何上游服务。
+下面一条命令会启动或复用完整上游，但终端只显示联合概率、结算和累计质量。M2/M3、PathRisk、Liquidity 和 joint-shadow 的生命周期写入后台日志。
 
-## 启动
+```bash
+cd /Users/dongqing/trading_system/.worktrees/ten-minute-joint-shadow-v1
+bash scripts/start_ten_minute_joint_probability_live.sh
+```
+
+后台日志：`/Users/dongqing/trading_system/logs/ten_minute_joint_probability_upstream.log`。
+
+Ctrl-C 会停止本看板及其本次启动的上游进程；启动前已经存在并被复用的服务不会被关闭。
+
+## 仅启动 OOS 读取器
+
+如果上游已经由其他终端管理，可以只运行 OOS 读取器。它只读取已有的 `joint_shadow_state_v1.json`，不会启动或重启任何上游服务。
 
 ```bash
 cd /Users/dongqing/trading_system/.worktrees/ten-minute-joint-shadow-v1

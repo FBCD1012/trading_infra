@@ -1,9 +1,9 @@
-use std::{path::PathBuf, thread, time::Duration};
+use std::{collections::BTreeSet, path::PathBuf, thread, time::Duration};
 
 use clap::Parser;
 use trading_infra::process_lock::RecoverablePidLock;
 use trading_research::ten_minute_joint_probability::{
-    load_joint_probability_artifact, render_joint_probability_oos, update_joint_probability_oos,
+    joint_probability_oos_records, load_joint_probability_artifact, update_joint_probability_oos,
 };
 
 #[derive(Debug, Parser)]
@@ -36,7 +36,7 @@ fn main() -> anyhow::Result<()> {
         "[启动] 联合概率 Future OOS · model={} · RESEARCH ONLY · NO TRADE",
         artifact.model_version
     );
-    let mut previous = String::new();
+    let mut seen = BTreeSet::new();
     loop {
         let update = update_joint_probability_oos(
             &artifact,
@@ -44,10 +44,12 @@ fn main() -> anyhow::Result<()> {
             &args.output_dir,
             chrono::Utc::now().timestamp_millis(),
         )?;
-        let rendered = render_joint_probability_oos(&update);
-        if rendered != previous {
-            println!("{rendered}");
-            previous = rendered;
+        for (key, line) in
+            joint_probability_oos_records(&update, chrono::Utc::now().timestamp_millis())
+        {
+            if seen.insert(key) {
+                println!("{line}");
+            }
         }
         if args.once {
             break;

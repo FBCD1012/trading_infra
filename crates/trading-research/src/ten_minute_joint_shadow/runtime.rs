@@ -18,6 +18,7 @@ use super::{
 };
 
 pub const JOINT_SHADOW_LOCK_FILE: &str = "joint_shadow_state_v1.lock";
+pub const JOINT_SHADOW_RUNTIME_LOCK_FILE: &str = "joint_shadow_runtime_v1.lock";
 
 #[derive(Debug)]
 pub struct JointShadowUpdateV1 {

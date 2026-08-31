@@ -1,9 +1,10 @@
 use std::{path::PathBuf, thread, time::Duration};
 
 use clap::Parser;
+use trading_infra::process_lock::RecoverablePidLock;
 use trading_research::ten_minute_joint_shadow::{
-    JointShadowPolicyV1, JointShadowProgressV1, render_joint_progress_line, render_joint_snapshot,
-    update_joint_shadow_from_dirs,
+    JOINT_SHADOW_RUNTIME_LOCK_FILE, JointShadowPolicyV1, JointShadowProgressV1,
+    render_joint_progress_line, render_joint_snapshot, update_joint_shadow_from_dirs,
 };
 
 #[derive(Debug, Parser)]
@@ -24,6 +25,11 @@ struct Args {
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     anyhow::ensure!(args.interval_sec > 0, "interval-sec must be positive");
+    std::fs::create_dir_all(&args.output_dir)?;
+    let _runtime_lock = RecoverablePidLock::acquire(
+        &args.output_dir.join(JOINT_SHADOW_RUNTIME_LOCK_FILE),
+        "M2/M3 + Path Risk joint shadow is already running",
+    )?;
     let policy = JointShadowPolicyV1::default();
     println!("[启动] M2/M3 + Path Risk 联合影子 · RESEARCH ONLY · NO TRADE");
     let mut last_render = String::new();

@@ -436,30 +436,34 @@ fn persist(
     Ok(())
 }
 
-pub fn render_joint_probability_oos(update: &JointProbabilityOosUpdateV1) -> String {
+pub fn joint_probability_oos_records(
+    update: &JointProbabilityOosUpdateV1,
+    now_ms: i64,
+) -> Vec<(String, String)> {
     let latest = update.state.predictions.last();
-    let mut lines = vec!["[联合概率 OOS] RESEARCH ONLY · NO TRADE".to_string()];
-    lines.push(format!(
-        "[身份] 模型={} · 上游联合={}",
-        update.state.identity.model_version,
-        short_hash(&update.state.identity.joint_shadow_identity_sha256),
-    ));
+    let mut records = Vec::new();
     if let Some(value) = latest {
         let direction = if value.up_probability >= 0.5 {
             "UP"
         } else {
             "DOWN"
         };
-        lines.push(format!(
-            "[窗口] {}→{} · 结算倒计时={}",
-            format_time(value.window_start_ms),
-            format_time(value.target_settlement_ms),
-            countdown(value.target_settlement_ms, update.state.updated_at_ms),
+        records.push((
+            format!("window:{}", value.event_id),
+            format!(
+                "[窗口] {}→{} | 结算倒计时={}",
+                format_time(value.window_start_ms),
+                format_time(value.target_settlement_ms),
+                countdown(value.target_settlement_ms, now_ms),
+            ),
         ));
-        lines.push(format!(
-            "[联合预测] {} {:.1}% · RESEARCH ONLY",
-            direction,
-            value.up_probability.max(1.0 - value.up_probability) * 100.0,
+        records.push((
+            format!("prediction:{}", value.event_id),
+            format!(
+                "[联合预测] {} {:.1}% | RESEARCH ONLY · NO TRADE",
+                direction,
+                value.up_probability.max(1.0 - value.up_probability) * 100.0,
+            ),
         ));
         if value.settlement_time_ms.is_some() {
             let actual = if value.flat {
@@ -473,31 +477,70 @@ pub fn render_joint_probability_oos(update: &JointProbabilityOosUpdateV1) -> Str
                 .hit
                 .map(|hit| if hit { "HIT" } else { "MISS" })
                 .unwrap_or("N/A");
-            lines.push(format!(
-                "[结果结算] 实际={actual} · 联合={direction} · {result}"
+            records.push((
+                format!(
+                    "settlement:{}:{}",
+                    value.event_id,
+                    value.settlement_time_ms.unwrap_or_default()
+                ),
+                format!("[结果结算] 实际={actual} | 联合={direction} | {result}"),
             ));
         }
+        records.push((
+            format!("heartbeat:{}:{}", value.event_id, now_ms / 60_000),
+            format!(
+                "[窗口] {}→{} | 结算倒计时={}",
+                format_time(value.window_start_ms),
+                format_time(value.target_settlement_ms),
+                countdown(value.target_settlement_ms, now_ms),
+            ),
+        ));
     } else {
         if update.source_age_ms > update.source_stale_after_ms {
-            lines.push(format!(
-                "[等待上游] joint-shadow 已陈旧 {:.1}s · 限制 {:.1}s · 不生成概率",
-                update.source_age_ms as f64 / 1_000.0,
-                update.source_stale_after_ms as f64 / 1_000.0,
+            records.push((
+                format!("stale:{}", update.source_age_ms / 60_000),
+                format!(
+                    "[等待上游] 联合源已陈旧 {:.1}s | 限制 {:.1}s | 不生成概率",
+                    update.source_age_ms as f64 / 1_000.0,
+                    update.source_stale_after_ms as f64 / 1_000.0,
+                ),
             ));
         } else {
-            lines.push("[等待] 尚无 OOS 启动后完成的新联合事件".into());
+            records.push((
+                "waiting:new-complete-joint-event".into(),
+                "[等待] 尚无 OOS 启动后完成的新联合事件".into(),
+            ));
         }
     }
-    lines.push(format!(
-        "[累计质量] 预测={} · 已结算={} · 待结算={} · Brier={} · LogLoss={} · 胜率={}",
-        update.report.predictions,
-        update.report.settled,
-        update.report.pending,
-        metric(update.report.brier),
-        metric(update.report.log_loss),
-        percent(update.report.accuracy),
+    records.push((
+        format!(
+            "quality:{}:{}:{}:{:?}:{:?}:{:?}",
+            update.report.predictions,
+            update.report.settled,
+            update.report.pending,
+            update.report.brier,
+            update.report.log_loss,
+            update.report.accuracy,
+        ),
+        format!(
+            "[累计质量] 预测={} | 已结算={} | 待结算={} | Brier={} | LogLoss={} | 胜率={}",
+            update.report.predictions,
+            update.report.settled,
+            update.report.pending,
+            metric(update.report.brier),
+            metric(update.report.log_loss),
+            percent(update.report.accuracy),
+        ),
     ));
-    lines.join("\n")
+    records
+}
+
+pub fn render_joint_probability_oos(update: &JointProbabilityOosUpdateV1) -> String {
+    joint_probability_oos_records(update, update.state.updated_at_ms)
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn format_time(ms: i64) -> String {
@@ -529,8 +572,4 @@ fn percent(value: Option<f64>) -> String {
     value
         .map(|v| format!("{:.1}%", v * 100.0))
         .unwrap_or_else(|| "N/A".into())
-}
-
-fn short_hash(value: &str) -> &str {
-    value.get(..value.len().min(19)).unwrap_or(value)
 }

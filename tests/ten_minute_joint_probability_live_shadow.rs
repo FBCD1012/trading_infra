@@ -3,7 +3,7 @@ use std::{fs, path::PathBuf};
 use trading_research::{
     ten_minute_joint_probability::{
         JOINT_PROBABILITY_SCHEMA_V1, JointProbabilityArtifactV1, JointProbabilitySourceTierV1,
-        render_joint_probability_oos, update_joint_probability_oos,
+        joint_probability_oos_records, render_joint_probability_oos, update_joint_probability_oos,
     },
     ten_minute_joint_shadow::{
         InputStatusV1, JointEvaluationV1, JointInterpretationV1, JointSettlementV1,
@@ -236,5 +236,59 @@ fn probability_only_renderer_hides_upstream_component_details() {
     assert!(!rendered.contains("M3 UP"));
     assert!(!rendered.contains("PathRisk"));
     assert!(!rendered.contains("P80"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn probability_only_lifecycle_emits_prediction_and_minute_heartbeat_without_upstream_details() {
+    let root = temp_dir("records");
+    let joint_dir = root.join("joint");
+    let output_dir = root.join("oos");
+    let mut state = initialize_joint_shadow_state(
+        "sha256:m2-test",
+        "sha256:path-test",
+        &JointShadowPolicyV1::default(),
+        600_000,
+    )
+    .unwrap();
+    upsert_joint_evaluation(&mut state, complete_evaluation(600_000), 800_000).unwrap();
+    persist_joint_shadow_state(&joint_dir, &state).unwrap();
+    let update =
+        update_joint_probability_oos(&artifact(), &joint_dir, &output_dir, 800_001).unwrap();
+
+    let records = joint_probability_oos_records(&update, 800_001);
+    let text = records
+        .iter()
+        .map(|(_, line)| line.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("[窗口]"));
+    assert!(text.contains("[联合预测]"));
+    assert!(text.contains("[累计质量]"));
+    assert!(!text.contains("M2"));
+    assert!(!text.contains("M3"));
+    assert!(!text.contains("P80"));
+    let first_heartbeat = records
+        .iter()
+        .find(|(key, _)| key.starts_with("heartbeat:"))
+        .unwrap()
+        .0
+        .clone();
+    let later = joint_probability_oos_records(&update, 820_000);
+    let same_heartbeat = later
+        .iter()
+        .find(|(key, _)| key.starts_with("heartbeat:"))
+        .unwrap()
+        .0
+        .clone();
+    let next = joint_probability_oos_records(&update, 860_001);
+    let next_heartbeat = next
+        .iter()
+        .find(|(key, _)| key.starts_with("heartbeat:"))
+        .unwrap()
+        .0
+        .clone();
+    assert_eq!(first_heartbeat, same_heartbeat);
+    assert_ne!(first_heartbeat, next_heartbeat);
     fs::remove_dir_all(root).unwrap();
 }
