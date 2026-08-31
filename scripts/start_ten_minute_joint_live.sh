@@ -90,6 +90,10 @@ done
 [[ -x "$RUNTIME_BINARY" ]] || { printf 'runtime binary is missing: %s\n' "$RUNTIME_BINARY" >&2; exit 78; }
 [[ -x "$RESEARCH_BINARY" ]] || { printf 'research binary is missing: %s\n' "$RESEARCH_BINARY" >&2; exit 78; }
 [[ -x "$JOINT_BINARY" ]] || { printf 'joint binary is missing: %s\n' "$JOINT_BINARY" >&2; exit 78; }
+"$RESEARCH_BINARY" ten-minute-path-risk oos-raw-v2 --help >/dev/null 2>&1 || {
+  printf 'research binary does not support Path Risk RAW OOS: %s\n' "$RESEARCH_BINARY" >&2
+  exit 78
+}
 [[ -f "$M2_DIR/m2_future_oos_state_v2.json" ]] || { printf 'M2 identity is missing: %s\n' "$M2_DIR" >&2; exit 78; }
 [[ -f "$M2_DIR/models/m2_z_only.v2.json" && -f "$M2_DIR/models/m3_distance_shadow.v2.json" ]] || { printf 'M2/M3 frozen models are missing\n' >&2; exit 78; }
 [[ -d "$PATH_CANDIDATE_DIR" ]] || { printf 'Path Risk candidate is missing: %s\n' "$PATH_CANDIDATE_DIR" >&2; exit 78; }

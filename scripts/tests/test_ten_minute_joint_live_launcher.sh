@@ -32,6 +32,16 @@ printf '{}\n' >"$fixture/m2/m2_future_oos_state_v2.json"
 printf '{}\n' >"$fixture/m2/models/m2_z_only.v2.json"
 printf '{}\n' >"$fixture/m2/models/m3_distance_shadow.v2.json"
 
+cat >"$fixture/old-research" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == "ten-minute-path-risk oos-raw-v2 --help" ]]; then
+  printf '%s\n' 'unrecognized subcommand oos-raw-v2' >&2
+  exit 64
+fi
+exit 0
+EOF
+chmod +x "$fixture/old-research"
+
 validated="$(bash "$SCRIPT" \
   --config "$fixture/config.yaml" \
   --runtime-binary "$fixture/runtime" \
@@ -41,5 +51,22 @@ validated="$(bash "$SCRIPT" \
   --path-candidate-dir "$fixture/path-candidate" \
   --validate-only)"
 grep -q 'RESEARCH ONLY · NO TRADE' <<<"$validated"
+
+set +e
+unsupported_output="$(bash "$SCRIPT" \
+  --config "$fixture/config.yaml" \
+  --runtime-binary "$fixture/runtime" \
+  --research-binary "$fixture/old-research" \
+  --joint-binary "$fixture/joint" \
+  --m2-dir "$fixture/m2" \
+  --path-candidate-dir "$fixture/path-candidate" \
+  --validate-only 2>&1)"
+unsupported_status=$?
+set -e
+if [[ "$unsupported_status" == "0" ]]; then
+  printf 'joint live launcher accepted a research binary without RAW Path Risk support\n' >&2
+  exit 1
+fi
+grep -q 'research binary does not support Path Risk RAW OOS' <<<"$unsupported_output"
 
 printf 'ten-minute joint live launcher isolation: PASS\n'
