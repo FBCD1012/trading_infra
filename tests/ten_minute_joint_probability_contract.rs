@@ -1,6 +1,6 @@
 use trading_research::ten_minute_joint_probability::{
     JOINT_PROBABILITY_SCHEMA_V1, JointProbabilityArtifactV1, JointProbabilityRowV1,
-    JointProbabilitySourceTierV1,
+    JointProbabilitySourceTierV1, joint_probability_features,
 };
 
 fn valid_row() -> JointProbabilityRowV1 {
@@ -76,4 +76,16 @@ fn contracts_reject_noncausal_invalid_or_actionable_inputs() {
     let mut artifact = valid_artifact();
     artifact.actionable = true;
     assert!(artifact.validate().is_err());
+}
+
+#[test]
+fn joint_features_do_not_read_the_realized_direction() {
+    let mut up = valid_row();
+    up.actual_up = true;
+    let mut down = up.clone();
+    down.actual_up = false;
+    assert_eq!(
+        joint_probability_features(&up).unwrap(),
+        joint_probability_features(&down).unwrap()
+    );
 }
