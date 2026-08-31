@@ -8,6 +8,22 @@ use std::{
 };
 
 #[test]
+fn raw_entrypoint_and_default_directory_are_unambiguous() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let wrapper = fs::read_to_string(root.join("scripts/start_path_risk_v2_raw_oos.sh")).unwrap();
+    assert!(wrapper.contains("start_path_risk_v2_live_oos.sh"));
+    assert!(wrapper.contains("exec bash"));
+    for name in [
+        "start_path_risk_v2_live_oos.sh",
+        "start_ten_minute_path_risk_v2_future_oos.sh",
+    ] {
+        let script = fs::read_to_string(root.join("scripts").join(name)).unwrap();
+        assert!(script.contains("ten_minute_path_risk_v2_raw_future_oos_v2"));
+        assert!(!script.contains("ten_minute_path_risk_v2_future_oos_v1"));
+    }
+}
+
+#[test]
 fn live_oos_launcher_starts_only_path_risk_feature_producer_and_oos() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let script = root.join("scripts/start_path_risk_v2_live_oos.sh");
@@ -83,15 +99,15 @@ while true; do sleep 1; done
         &fake_research,
         r#"#!/usr/bin/env bash
 set -euo pipefail
-if [[ "$*" == *" oos-v2 init "* ]]; then
+if [[ "$*" == *" oos-raw-v2 init "* ]]; then
   while [[ $# -gt 0 ]]; do
     if [[ "$1" == "--output-dir" ]]; then output_dir="$2"; break; fi
     shift
   done
   mkdir -p "$output_dir"
-  printf '{}\n' > "$output_dir/path_risk_v2_future_oos_identity_v1.json"
-  printf '{"updated_at_ms":0,"events":[],"actionable":false}\n' > "$output_dir/path_risk_v2_future_oos_state_v1.json"
-  printf '{"prediction_rows":0,"complete_rows":0,"complete_windows":0,"release_ready":false,"blockers":[]}\n' > "$output_dir/path_risk_v2_future_oos_report_v1.json"
+  printf '{"schema_version":"ten_minute_path_risk_v2_future_oos_identity.v2","oos_start_ms":0}\n' > "$output_dir/path_risk_v2_future_oos_identity_v2.json"
+  printf '{"updated_at_ms":0,"events":[],"actionable":false}\n' > "$output_dir/path_risk_v2_future_oos_state_v2.json"
+  printf '{"prediction_rows":0,"complete_rows":0,"complete_windows":0,"release_ready":false,"blockers":[]}\n' > "$output_dir/path_risk_v2_future_oos_report_v2.json"
 fi
 "#,
     );
@@ -187,15 +203,15 @@ fn live_oos_launcher_stops_when_feature_tape_remains_stale() {
         &fake_research,
         r#"#!/usr/bin/env bash
 set -euo pipefail
-if [[ "$*" == *" oos-v2 init "* ]]; then
+if [[ "$*" == *" oos-raw-v2 init "* ]]; then
   while [[ $# -gt 0 ]]; do
     if [[ "$1" == "--output-dir" ]]; then output_dir="$2"; break; fi
     shift
   done
   mkdir -p "$output_dir"
-  printf '{}\n' > "$output_dir/path_risk_v2_future_oos_identity_v1.json"
-  printf '{"updated_at_ms":0,"events":[],"actionable":false}\n' > "$output_dir/path_risk_v2_future_oos_state_v1.json"
-  printf '{"prediction_rows":0,"complete_rows":0,"complete_windows":0,"release_ready":false,"blockers":[]}\n' > "$output_dir/path_risk_v2_future_oos_report_v1.json"
+  printf '{"schema_version":"ten_minute_path_risk_v2_future_oos_identity.v2","oos_start_ms":0}\n' > "$output_dir/path_risk_v2_future_oos_identity_v2.json"
+  printf '{"updated_at_ms":0,"events":[],"actionable":false}\n' > "$output_dir/path_risk_v2_future_oos_state_v2.json"
+  printf '{"prediction_rows":0,"complete_rows":0,"complete_windows":0,"release_ready":false,"blockers":[]}\n' > "$output_dir/path_risk_v2_future_oos_report_v2.json"
 fi
 "#,
     );
@@ -392,8 +408,8 @@ fn launcher_initializes_then_updates_once_with_shared_supervision() {
         source.contains("RUNTIME_ROOT=\"${TRADING_RUNTIME_ROOT:-/Users/dongqing/trading_system}\"")
     );
     assert!(source.contains("$RUNTIME_ROOT/logs/path_risk_v2_feature_tape_v1.csv"));
-    assert!(source.contains("path_risk_v2_dashboard_cursor_v1.json"));
-    assert!(source.contains("path_risk_v2_future_oos_report_v1.json"));
+    assert!(source.contains("path_risk_v2_dashboard_cursor_v2.json"));
+    assert!(source.contains("path_risk_v2_future_oos_report_v2.json"));
     assert!(source.contains("python3 \"$DASHBOARD_RENDERER\""));
     assert!(!source.contains("request_stop() {"));
 
@@ -413,15 +429,15 @@ fn launcher_initializes_then_updates_once_with_shared_supervision() {
         r#"#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$FAKE_CALL_LOG"
-if [[ "$*" == *" oos-v2 init "* ]]; then
+if [[ "$*" == *" oos-raw-v2 init "* ]]; then
   while [[ $# -gt 0 ]]; do
     if [[ "$1" == "--output-dir" ]]; then output_dir="$2"; break; fi
     shift
   done
   mkdir -p "$output_dir"
-  printf '{}\n' > "$output_dir/path_risk_v2_future_oos_identity_v1.json"
-  printf '{"updated_at_ms":0,"events":[],"actionable":false}\n' > "$output_dir/path_risk_v2_future_oos_state_v1.json"
-  printf '{"prediction_rows":0,"complete_rows":0,"complete_windows":0,"release_ready":false,"blockers":["complete_windows_below_1000"]}\n' > "$output_dir/path_risk_v2_future_oos_report_v1.json"
+  printf '{"schema_version":"ten_minute_path_risk_v2_future_oos_identity.v2","oos_start_ms":0}\n' > "$output_dir/path_risk_v2_future_oos_identity_v2.json"
+  printf '{"updated_at_ms":0,"events":[],"actionable":false}\n' > "$output_dir/path_risk_v2_future_oos_state_v2.json"
+  printf '{"prediction_rows":0,"complete_rows":0,"complete_windows":0,"release_ready":false,"blockers":["complete_windows_below_1000"]}\n' > "$output_dir/path_risk_v2_future_oos_report_v2.json"
   printf '[PathRisk V2 OOS] 已初始化 · RESEARCH ONLY · NO TRADE\n'
 else
   printf '[PathRisk V2 OOS] 已更新 · RESEARCH ONLY · NO TRADE\n'
@@ -465,11 +481,11 @@ fi
     assert!(text.contains("RESEARCH ONLY · NO TRADE"), "{text}");
     let calls = fs::read_to_string(calls).unwrap();
     assert!(
-        calls.contains("ten-minute-path-risk oos-v2 init"),
+        calls.contains("ten-minute-path-risk oos-raw-v2 init"),
         "{calls}"
     );
     assert!(
-        calls.contains("ten-minute-path-risk oos-v2 update"),
+        calls.contains("ten-minute-path-risk oos-raw-v2 update"),
         "{calls}"
     );
 

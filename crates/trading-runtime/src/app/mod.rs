@@ -47,6 +47,7 @@ mod settlement_support;
 pub mod ten_minute_m0_probability;
 mod ten_minute_pricing;
 mod ten_minute_pricing_settlement;
+mod ten_minute_pricing_source;
 mod warmup;
 
 use alpha_context_samples::AlphaContextSampleCollector;
@@ -61,6 +62,7 @@ pub use polymarket_probability::run_polymarket_probability_collector;
 use recorder::RuntimeRecorder;
 use ten_minute_m0_probability::M0ProbabilityRuntime;
 use ten_minute_pricing::TenMinutePricingCollector;
+pub use ten_minute_pricing_source::run_ten_minute_pricing_source;
 use warmup::WarmupStatus;
 #[cfg(test)]
 use warmup::{futures_1m_warmup_required, spot_1m_warmup_required};

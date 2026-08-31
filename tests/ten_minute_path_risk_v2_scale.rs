@@ -138,6 +138,8 @@ fn synthetic_dataset(windows: usize) -> PathRiskV2Dataset {
                         180_000
                     },
                 target_settlement_ms: window_start_ms + 600_000,
+                actual_up: index % 2 == 0,
+                strike_price: 100.0,
                 current_price: 100.0,
                 remaining_volatility_bps: 20.0,
                 price_change_bps: BTreeMap::from([(10, 1.0), (30, 2.0), (60, 3.0), (180, 4.0)]),

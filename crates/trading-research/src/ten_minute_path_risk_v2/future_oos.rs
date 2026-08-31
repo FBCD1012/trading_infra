@@ -1,4 +1,4 @@
-mod persistence;
+pub(super) mod persistence;
 mod report;
 
 use std::{
@@ -367,7 +367,7 @@ pub fn load_path_risk_v2_future_report(
     )
 }
 
-fn validate_candidate(
+pub(super) fn validate_candidate(
     artifact: &V2VolatilityHeadOutput,
     coverage: &super::V2CoverageTrainingReportV1,
 ) -> anyhow::Result<()> {

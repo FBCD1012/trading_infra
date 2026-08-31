@@ -52,6 +52,8 @@ fn v2_loader_accepts_identical_json_and_gzip_datasets() {
             && row.microstructure_features.is_none()
             && row.future_path_variation.realized_variance > 0.0
     }));
+    assert!(plain.rows.iter().all(|row| row.actual_up));
+    assert!(plain.rows.iter().all(|row| row.strike_price == 100.0));
 
     fs::remove_dir_all(directory).expect("remove fixture");
 }
@@ -135,6 +137,8 @@ fn valid_dataset() -> Value {
             "source_quality": "reconstructed",
             "actionable": false,
             "m0_remaining_volatility_bps": 12.0,
+            "actual_up": true,
+            "strike_price": 100.0,
             "phases": {
                 "m2": phase("m2", 1_319_900),
                 "m3": phase("m3", 1_379_900)

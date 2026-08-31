@@ -340,6 +340,33 @@ pub enum TenMinutePathRiskCommand {
         #[command(subcommand)]
         command: TenMinutePathRiskV2OosCommand,
     },
+    /// Raw-only P50/P80/P95; isolated Future OOS with no post-calibration.
+    OosRawV2 {
+        #[command(subcommand)]
+        command: TenMinutePathRiskRawV2OosCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TenMinutePathRiskRawV2OosCommand {
+    Init {
+        #[arg(long)]
+        candidate_dir: PathBuf,
+        #[arg(long, default_value = "logs/path_risk_v2_feature_tape_v1.csv")]
+        feature_tape: PathBuf,
+        #[arg(long, default_value = "logs/path_risk_v2_settlement_tape_v1.csv")]
+        settlement_tape: PathBuf,
+        #[arg(long, default_value = "logs/ten_minute_path_risk_v2_raw_future_oos_v2")]
+        output_dir: PathBuf,
+    },
+    Update {
+        #[arg(long, default_value = "logs/ten_minute_path_risk_v2_raw_future_oos_v2")]
+        output_dir: PathBuf,
+    },
+    Status {
+        #[arg(long, default_value = "logs/ten_minute_path_risk_v2_raw_future_oos_v2")]
+        output_dir: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]

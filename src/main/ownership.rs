@@ -16,6 +16,7 @@ pub(super) fn command_owner(command: &OsStr) -> CommandOwner {
         "run"
         | "liquidity"
         | "liquidity-serve"
+        | "ten-minute-pricing-source"
         | "polymarket-probability"
         | "crowd-entry-forecast"
         | "ten-minute-m0-probability" => CommandOwner::Runtime,

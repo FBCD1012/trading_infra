@@ -29,6 +29,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
         | Command::Run { .. }
         | Command::Liquidity { .. }
         | Command::LiquidityServe { .. }
+        | Command::TenMinutePricingSource { .. }
         | Command::PolymarketProbability { .. }
         | Command::TenMinuteM0Probability { .. }) => runtime_dispatch::dispatch(command).await?,
         Command::ArchiveGeneration { command } => operations::dispatch_archive(command)?,

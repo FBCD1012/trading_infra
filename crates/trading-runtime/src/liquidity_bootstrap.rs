@@ -93,6 +93,7 @@ pub fn build_single_snapshot_from_seed(
         recent_agg_trades: recent_agg_trade_snapshots(&trade_buffer, now),
         depth_behavior: None,
         open_interest: OpenInterestSnapshotV1::default(),
+        ten_minute_pricing: None,
     }
 }
 
@@ -171,5 +172,6 @@ pub fn build_initial_snapshot_with_policy(
         open_interest: state
             .open_interest
             .snapshot(now, policy.open_interest_stale_after_secs),
+        ten_minute_pricing: None,
     }
 }

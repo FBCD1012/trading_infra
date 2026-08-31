@@ -38,6 +38,7 @@ pub struct LiquidityEngineSnapshot {
     pub recent_agg_trades: Vec<AggTradeSnapshot>,
     pub depth_behavior: Option<DepthBehaviorSnapshotV1>,
     pub open_interest: OpenInterestSnapshotV1,
+    pub ten_minute_pricing: Option<crate::ten_minute_context::TenMinuteBaseFeaturesV1>,
 }
 
 impl LiquidityEngineSnapshot {
@@ -75,6 +76,7 @@ impl LiquidityEngineSnapshot {
                 recent_agg_trades: self.recent_agg_trades.clone(),
                 depth_behavior: self.depth_behavior.clone(),
                 open_interest: self.open_interest.clone(),
+                ten_minute_pricing: self.ten_minute_pricing.clone(),
                 signal_age_ms: self.signal_age_ms,
                 is_execution_grade: self.is_execution_grade,
             },
