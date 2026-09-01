@@ -2,6 +2,8 @@
 
 面向 BTCUSDT 永续合约与公开事件合约的实时市场数据、概率研究、路径风险和统一结算系统。
 
+**当前版本：`v0.3.0-research` · GitHub Pre-release · RESEARCH ONLY · 默认 NO TRADE**
+
 系统采集 Binance 盘口、逐笔成交、K 线、持仓量与清算流，并结合 Polymarket 公开报价，形成可追溯的实时特征、固定十分钟预测、Future OOS 样本和结算证据。默认配置为 `dry_run: true`；研究模型不会因为概率较高而自动晋升到 Paper 或 Live。
 
 > 项目中的 `+0.8R / -1R` 是统一研究收益口径，不代表交易所保证的真实成交收益。Settlement Kernel 负责结算和证据投递，不负责下单。任何真实执行都必须同时通过策略权限、运行配置和人工批准。
@@ -15,6 +17,14 @@
 | Live | Alpha Registry 允许进入实时决策评估的层级 | 默认仍被 `dry_run: true` 阻止真实执行 |
 
 以下能力明确保持 Research-only：M0/M2/M3/M4、Path Risk、Crowd Entry、XPA-10M、Poly 2×5m、Binance Fair、Cross-market Fusion、Frozen Validation 和 Microstructure 研究。模型只有在校准、Future OOS、覆盖率和发布门禁都通过后，概率数字才有资格被视为可验证概率；“模型已加载”不等于“模型已发布”。
+
+## v0.3.0-research 重点
+
+- `trading-core / trading-infra / trading-runtime / trading-research` 分层已落地，Runtime 不再反向依赖 Research。
+- M2/M3 定价与原始 Path Risk 可由冻结联合概率候选统一输出 Future OOS 概率、结算对比和累计质量。
+- Liquidity Wall V2.1 使用真实连续 BPS、非等距累计金额拓扑、多尺度密度显著性和连续三次拓扑快照确认。
+- 墙、流动性真空、成交、撤单与补回只作为结构事实采集；本版本未把墙事实加入联合概率，也不产生交易信号。
+- Settlement Kernel 继续负责幂等结算、证据投递、重试和审计，不负责下单。
 
 ## 当前架构
 
@@ -80,7 +90,18 @@ target/release/trading_research
 
 ## 快速启动
 
-### 1. 完整研究会话
+### 1. 联合概率 Future OOS（当前主要研究看板）
+
+```bash
+cd /Users/dongqing/trading_system
+bash scripts/start_ten_minute_joint_probability_live.sh
+```
+
+该入口一键监督 Liquidity、M2/M3、原始 Path Risk、联合观察和联合概率 Future OOS，终端只显示联合概率、当前窗口、结算结果与累计质量。默认 artifact、状态目录和输出目录可以通过脚本参数或对应环境变量覆盖。
+
+当前联合概率只使用冻结的 M2/M3 与 Path Risk 输入。墙 V2.1 会在同一运行上下文中采集结构事实，但只记录摘要，不改变现有联合概率；任何输入缺失、陈旧、时间错配或身份变化都失败关闭。
+
+### 2. 完整研究会话
 
 ```bash
 bash scripts/start_all_research.sh \
@@ -90,7 +111,7 @@ bash scripts/start_all_research.sh \
 
 这个入口组合并监督 Liquidity、Alpha、Polymarket、十分钟研究、微观结构、候选验证和报告任务。它负责单实例、健康检查、异常恢复和退出排空。详细输出写入各自的 `logs/` 与 `artifacts/`，终端只显示当前生命周期摘要。
 
-### 2. Runtime、Liquidity 与 Alpha
+### 3. Runtime、Liquidity 与 Alpha
 
 ```bash
 bash scripts/start_services.sh \
@@ -101,7 +122,7 @@ bash scripts/start_services.sh \
 
 默认保持 dry-run。不要为了“看到实时数据”传入 `--live`；盘口、研究采集和结算在 dry-run 下都会运行。
 
-### 3. M2/M3 十分钟实时看板
+### 4. M2/M3 十分钟实时看板
 
 ```bash
 bash scripts/start_ten_minute_pricing_display.sh \
@@ -111,7 +132,7 @@ bash scripts/start_ten_minute_pricing_display.sh \
 
 看板优先连接已运行的研究后端，并显示窗口开始、M2/M3 出数、倒计时以及预测和结算对比。只有明确希望由当前终端接管并重启后端时才增加 `--restart-backend`。
 
-### 4. M4 Future OOS
+### 5. M4 Future OOS
 
 先构建 `trading_research` 并确保 M2/M3 Future OOS 状态正在更新：
 
@@ -125,7 +146,7 @@ bash scripts/start_ten_minute_m4_future_oos.sh \
 
 该脚本不接受 `--config`。M4 读取已经冻结的 M2/M3 事件和指定模型，只做 Future OOS 预测、结算与紧凑展示。
 
-### 5. Path Risk V2 原始路径 Live OOS（无后置校准）
+### 6. Path Risk V2 原始路径 Live OOS（无后置校准）
 
 `config.yaml` 中必须启用 `liquidity.path_risk_v2_feature_tape_enabled: true`：
 
@@ -144,7 +165,7 @@ bash scripts/start_path_risk_v2_raw_oos.sh \
 
 旧协议可通过 `ten-minute-path-risk oos-v2 status --output-dir <旧目录>` 只读审计，旧 CLI 的 init/update 已停用。升级时由操作者在旧终端按 Ctrl-C 结束旧实例，再运行新入口；不要对同一输出目录重复启动。
 
-### 6. M2/M3 + Path Risk 联合影子
+### 7. M2/M3 + Path Risk 联合观察
 
 先分别启动并确认 M2/M3 与原始 Path Risk V2 Future OOS 正在更新，再构建独立读取器：
 
@@ -157,9 +178,9 @@ bash scripts/start_ten_minute_joint_shadow.sh \
   --output-dir /Users/dongqing/trading_system/logs/ten_minute_joint_shadow_v1
 ```
 
-该命令只读上游状态，不启动、停止或重启 M2/M3、Path Risk、Liquidity、Polymarket 和交易 Runtime。它严格按同一十分钟窗口拼接四路输入，保留原始概率和 P50/P80/P95，输出定价关系、路径几何与结算线暴露，并在结算后显示预测/实际对比。V1 不生成“调整后概率”，永久保持 `RESEARCH ONLY · NO TRADE`；输入过期、缺失或身份变化会明确失败关闭。
+该命令只读上游状态，不启动、停止或重启 M2/M3、Path Risk、Liquidity、Polymarket 和交易 Runtime。它严格按同一十分钟窗口拼接四路输入，保留原始概率和 P50/P80/P95，输出定价关系、路径几何与结算线暴露，并在结算后显示预测/实际对比。联合观察本身不生成概率；冻结联合概率候选由第1节的一键入口独立进行 Future OOS。输入过期、缺失或身份变化会明确失败关闭。
 
-### 7. Crowd Entry 十分钟概率
+### 8. Crowd Entry 十分钟概率
 
 先保持 Liquidity Service 正常，再运行：
 
@@ -181,7 +202,7 @@ Crowd Entry 的最终方向是固定结算概率，不是激活分布：
 
 `散户激活分布` 只描述 Monte Carlo 路径中 LONG/SHORT/未激活的比例；路径机制也不能替代最终 UP/DOWN 结算概率。
 
-### 7. Polymarket 公开概率采集
+### 9. Polymarket 公开概率采集
 
 ```bash
 bash scripts/start_polymarket_probability.sh \
@@ -191,12 +212,16 @@ bash scripts/start_polymarket_probability.sh \
 
 采集器使用公开 Market Channel，不需要 API key。未显式传入 `--asset-id` 时使用配置中的静态资产或市场发现设置。
 
-### 8. 查看 Liquidity 健康与快照
+### 10. 查看 Liquidity 与墙 V2 状态
 
 ```bash
 curl -sS http://127.0.0.1:8787/v1/liquidity/health | python3 -m json.tool
 curl -sS http://127.0.0.1:8787/v1/liquidity/snapshot | python3 -m json.tool
+curl -sS http://127.0.0.1:8787/v2/liquidity/snapshot | python3 -m json.tool
+curl -sS http://127.0.0.1:8787/v2/liquidity/events | python3 -m json.tool
 ```
+
+V1 health/snapshot 是通用 Liquidity 运行接口；V2 snapshot/events 是墙体、真空区域和证据生命周期接口。二者职责不同，不能把 V2 墙协议缺失理解为基础行情断流。
 
 停止前台会话时按一次 `Ctrl-C` 并等待 recorder、Kernel 和报告任务排空。第二次 `Ctrl-C` 只用于确认后台长期没有退出进展时的强制清理。
 
@@ -211,6 +236,8 @@ curl -sS http://127.0.0.1:8787/v1/liquidity/snapshot | python3 -m json.tool
 | M0/M2/M3 | 十分钟基础特征、距离、波动率、动量 | Research 数据集、冻结模型、Future OOS | 时间因果、Brier、Log Loss、AUC、ECE、覆盖率 | Research-only |
 | M4 | 已冻结的 M2/M3 双阶段事件 | Research 双头融合与独立 OOS | 完整双阶段事件、同时间戳公平对照 | Research-only |
 | Path Risk V2 | 价格变化、成交与主动买卖流、M0 剩余波动；当前模型不使用流动性墙 | Runtime 生成因果特征带；Research 训练/OOS | 原始路径 pinball 改善、分位覆盖、波动状态覆盖、Future OOS | Research-only |
+| Joint Probability | 同窗口 M2/M3 概率与原始 Path Risk 路径几何 | Research 冻结候选、Future OOS、结算和累计质量 | 四路输入完整、新鲜、时间一致、身份固定 | Research-only |
+| Liquidity Wall V2.1 | depth@100ms、bookTicker、aggTrade 与真实连续 BPS | Runtime 确定性拓扑、墙生命周期、V2 API；Infra 永久分区存储 | 序列连续、源新鲜、多尺度低密度、连续三次拓扑确认 | 结构事实，不直接产生信号 |
 | Crowd Entry | Liquidity snapshot、成交流、共享 OI | Runtime 独立状态、Monte Carlo、CSV/JSONL/SQLite | 完整盘口、固定边界、校准状态 | Research-only |
 | Polymarket Collector | Gamma/CLOB WS 与 REST | Runtime 公共概率带和最新报价 | quote age、spread、严格 as-of | 只提供研究上下文 |
 | XPA-10M / Poly 2×5m | Poly 概率、Binance fair、连续两腿 | Research 样本、Markov/Fusion 与治理 | 精确合约时钟、未来窗口、ECE、CI、edge | Research-only |
@@ -285,6 +312,7 @@ Volume Profile 的 10m、1h、4h 和 24h 各自要求完整覆盖，不会用短
 | `logs/ten_minute_m4_future_oos_v1/` | M4 独立 Future OOS 生命周期 |
 | `logs/ten_minute_path_risk_v2_raw_future_oos_v2/` | 原始路径 Future OOS；独立 V2 身份、预测和结算 |
 | `logs/ten_minute_joint_shadow_v1/` | M2/M3 + 原始 Path Risk 联合影子状态与质量报告；无联合概率 |
+| `logs/ten_minute_joint_probability_future_oos_v1/` | 冻结联合概率 Future OOS 预测、结算、状态与累计质量 |
 | `logs/ten_minute_path_risk_v2_future_oos_v1/` | 历史双值 OOS；保留只读审计，不混入新版 |
 | `artifacts/research_runs/` | 不可变训练、校准、模型和审计产物 |
 
@@ -300,6 +328,7 @@ Volume Profile 的 10m、1h、4h 和 24h 各自要求完整覆盖，不会用短
 | `logs/poly_two_leg_samples_v4.csv` / `logs/poly_two_leg_markouts_v4.csv` | Poly 两腿样本与结果 |
 | `logs/crowd_entry_probability_v1/` | Crowd Entry 预测、路径、结算和状态 |
 | `logs/settlement_control_v1.sqlite3` | 主 Runtime Settlement Kernel 控制面 |
+| `logs/liquidity_wall_v2/` | 墙 V2.1 拓扑与生命周期不可变分区、manifest 和校验和 |
 | `artifacts/daily_reports/` / `artifacts/risk_reports/` | 日报与风险报告 |
 | `artifacts/slo/` | SLO 证据 |
 
@@ -445,6 +474,8 @@ bash -n scripts/start_polymarket_probability.sh
 - [Path Risk V2 Live OOS 设计](docs/plans/2026-08-25-path-risk-v2-live-oos-launcher-design.md)
 - [M2/M3 概率重建计划](docs/plans/2026-08-25-ten-minute-m2-m3-probability-rebuild.md)
 - [M2/M3 + Path Risk 联合影子设计](docs/plans/2026-08-30-ten-minute-pricing-path-joint-shadow-design.md)
+- [流动性真空区域 V2 设计](docs/plans/2026-09-01-liquidity-vacuum-regions-design.md)
+- [流动性真空 V2.1 确认计划](docs/plans/2026-09-02-liquidity-vacuum-confirmation-v21.md)
 - [Crowd Entry 并发结算设计](docs/plans/2026-08-07-crowd-entry-concurrent-settlement-design.md)
 - [Crowd Entry 信号相对结算设计](docs/plans/2026-08-03-crowd-entry-signal-relative-settlement-design.md)
 - [统一 OOS 生命周期计划](docs/plans/2026-08-18-oos-lifecycle-consolidation-implementation-plan.md)
