@@ -1,7 +1,7 @@
 use std::{
     ffi::CString,
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{BufReader, Read, Write},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
@@ -47,13 +47,13 @@ impl CompactTopologyStagingV2 {
                 .open(path)?
                 .sync_all()?;
         }
-        let bytes = fs::read(path)?;
-        let scan = scan_compact_topology_frames(&bytes)?;
-        if scan.complete_len < bytes.len() {
+        let complete_len = visit_compact_topology_file(path, |_| Ok(()))?;
+        let file_len = fs::metadata(path)?.len();
+        if complete_len < file_len {
             OpenOptions::new()
                 .write(true)
                 .open(path)?
-                .set_len(scan.complete_len as u64)?;
+                .set_len(complete_len)?;
         }
         Ok(Self { path: path.into() })
     }
@@ -82,16 +82,80 @@ impl CompactTopologyStagingV2 {
         Ok(())
     }
 
+    #[cfg(test)]
     fn records(&self) -> anyhow::Result<Vec<Vec<u8>>> {
         Ok(scan_compact_topology_frames(&fs::read(&self.path)?)?.records)
     }
+
+    fn for_each_record(
+        &self,
+        mut consume: impl FnMut(&[u8]) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        visit_compact_topology_file(&self.path, |logical| consume(logical)).map(|_| ())
+    }
 }
 
+fn visit_compact_topology_file(
+    path: &Path,
+    mut consume: impl FnMut(&[u8]) -> anyhow::Result<()>,
+) -> anyhow::Result<u64> {
+    let mut reader = BufReader::new(File::open(path)?);
+    let mut complete_len = 0u64;
+    loop {
+        let mut header = [0u8; COMPACT_TOPOLOGY_FRAME_HEADER_LEN];
+        if !read_complete_or_tail(&mut reader, &mut header)? {
+            return Ok(complete_len);
+        }
+        ensure!(
+            &header[..8] == COMPACT_TOPOLOGY_FRAME_MAGIC,
+            "compact wall topology frame magic mismatch"
+        );
+        let logical_len = u32::from_le_bytes(header[8..12].try_into()?) as usize;
+        let compressed_len = u32::from_le_bytes(header[12..16].try_into()?) as usize;
+        ensure!(
+            logical_len <= MAX_COMPACT_TOPOLOGY_RECORD_BYTES
+                && compressed_len <= MAX_COMPACT_TOPOLOGY_RECORD_BYTES,
+            "compact wall topology frame length exceeds limit"
+        );
+        let mut compressed = vec![0u8; compressed_len];
+        if !read_complete_or_tail(&mut reader, &mut compressed)? {
+            return Ok(complete_len);
+        }
+        let mut logical = Vec::with_capacity(logical_len);
+        GzDecoder::new(compressed.as_slice()).read_to_end(&mut logical)?;
+        ensure!(
+            logical.len() == logical_len,
+            "compact wall topology logical length mismatch"
+        );
+        ensure!(
+            Sha256::digest(&logical).as_slice() == &header[16..],
+            "compact wall topology checksum mismatch"
+        );
+        consume(&logical)?;
+        complete_len = complete_len
+            .saturating_add((COMPACT_TOPOLOGY_FRAME_HEADER_LEN + compressed_len) as u64);
+    }
+}
+
+fn read_complete_or_tail(reader: &mut impl Read, buffer: &mut [u8]) -> anyhow::Result<bool> {
+    let mut offset = 0usize;
+    while offset < buffer.len() {
+        match reader.read(&mut buffer[offset..]) {
+            Ok(0) => return Ok(false),
+            Ok(read) => offset += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
 struct CompactTopologyFrameScan {
     records: Vec<Vec<u8>>,
-    complete_len: usize,
 }
 
+#[cfg(test)]
 fn scan_compact_topology_frames(bytes: &[u8]) -> anyhow::Result<CompactTopologyFrameScan> {
     let mut records = Vec::new();
     let mut cursor = 0usize;
@@ -130,10 +194,7 @@ fn scan_compact_topology_frames(bytes: &[u8]) -> anyhow::Result<CompactTopologyF
         records.push(logical);
         cursor += frame_len;
     }
-    Ok(CompactTopologyFrameScan {
-        records,
-        complete_len: cursor,
-    })
+    Ok(CompactTopologyFrameScan { records })
 }
 
 /// Retire an idle V1 state file without interpreting or rewriting its schema.
@@ -737,7 +798,10 @@ impl CompactPersistenceWriteOutcomeV2 {
 struct ActiveCompactTopologyPartitionV2 {
     hour_start_ms: i64,
     staging: CompactTopologyStagingV2,
-    rows: Vec<CompactWallTopologyV2>,
+    row_count: u64,
+    first_observed_at_ms: Option<i64>,
+    last_row: Option<CompactWallTopologyV2>,
+    same_timestamp_rows: Vec<CompactWallTopologyV2>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -831,17 +895,33 @@ impl CompactTopologyPartitionWriterV2 {
             .expect("active compact topology partition");
         ensure!(
             active
-                .rows
-                .last()
+                .last_row
+                .as_ref()
                 .is_none_or(|last| row.observed_at_ms >= last.observed_at_ms),
             "compact wall topology rows are not chronological"
         );
-        if active.rows.iter().any(|existing| existing == &row) {
+        if active
+            .same_timestamp_rows
+            .iter()
+            .any(|existing| existing == &row)
+        {
             return Ok(CompactPersistenceWriteOutcomeV2::Written { published });
         }
         let logical = serde_json::to_vec(&row)?;
         active.staging.append(&logical)?;
-        active.rows.push(row);
+        active
+            .first_observed_at_ms
+            .get_or_insert(row.observed_at_ms);
+        active.row_count = active.row_count.saturating_add(1);
+        if active
+            .last_row
+            .as_ref()
+            .is_some_and(|last| last.observed_at_ms != row.observed_at_ms)
+        {
+            active.same_timestamp_rows.clear();
+        }
+        active.same_timestamp_rows.push(row.clone());
+        active.last_row = Some(row);
         Ok(CompactPersistenceWriteOutcomeV2::Written { published })
     }
 
@@ -888,18 +968,43 @@ impl CompactTopologyPartitionWriterV2 {
         } else {
             atomic_write_json(&metadata_path, &expected_metadata)?;
         }
-        let rows = decode_compact_topology_records(staging.records()?)?;
-        for row in &rows {
-            validate_compact_topology_row(row)?;
+        let mut row_count = 0u64;
+        let mut first_observed_at_ms = None;
+        let mut last_row: Option<CompactWallTopologyV2> = None;
+        let mut same_timestamp_rows = Vec::new();
+        staging.for_each_record(|record| {
+            let row: CompactWallTopologyV2 =
+                serde_json::from_slice(record).context("decode compact topology staging record")?;
+            validate_compact_topology_row(&row)?;
             ensure!(
                 row.observed_at_ms.div_euclid(HOUR_MS) * HOUR_MS == hour_start_ms,
                 "compact wall topology staging row is outside its hour"
             );
-        }
+            ensure!(
+                last_row
+                    .as_ref()
+                    .is_none_or(|last| row.observed_at_ms >= last.observed_at_ms),
+                "compact wall topology staging rows are not chronological"
+            );
+            first_observed_at_ms.get_or_insert(row.observed_at_ms);
+            row_count = row_count.saturating_add(1);
+            if last_row
+                .as_ref()
+                .is_some_and(|last| last.observed_at_ms != row.observed_at_ms)
+            {
+                same_timestamp_rows.clear();
+            }
+            same_timestamp_rows.push(row.clone());
+            last_row = Some(row);
+            Ok(())
+        })?;
         Ok(ActiveCompactTopologyPartitionV2 {
             hour_start_ms,
             staging,
-            rows,
+            row_count,
+            first_observed_at_ms,
+            last_row,
+            same_timestamp_rows,
         })
     }
 
@@ -907,20 +1012,11 @@ impl CompactTopologyPartitionWriterV2 {
         let Some(active) = self.active.take() else {
             return Ok(None);
         };
-        if active.rows.is_empty() {
+        if active.row_count == 0 {
             fs::remove_file(&active.staging.path)?;
             remove_if_exists(&compact_staging_metadata_path(&active.staging.path)?)?;
             return Ok(None);
         }
-        let binary_records = active
-            .rows
-            .iter()
-            .map(CompactWallTopologyV2::encode_binary)
-            .collect::<anyhow::Result<Vec<_>>>()?;
-        let logical_partition = encode_binary_topology_partition(&binary_records)?;
-        let mut encoder = XzEncoder::new(Vec::new(), 9);
-        encoder.write_all(&logical_partition)?;
-        let compressed_partition = encoder.finish()?;
         let (data_path, manifest_path) = {
             let (_, data, manifest) = self.partition_paths(active.hour_start_ms)?;
             (data, manifest)
@@ -933,6 +1029,37 @@ impl CompactTopologyPartitionWriterV2 {
             !data_path.exists() && !manifest_path.exists(),
             "immutable compact wall topology partition conflicts with staging"
         );
+        let logical_temp = parent.join(format!(
+            ".wall-topology-logical-{}.tmp",
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let mut logical_file = File::create(&logical_temp)?;
+        logical_file.write_all(b"WTV2HOUR")?;
+        let row_count = u32::try_from(active.row_count).context("too many topology rows")?;
+        logical_file.write_all(&row_count.to_le_bytes())?;
+        active.staging.for_each_record(|record| {
+            let row: CompactWallTopologyV2 = serde_json::from_slice(record)?;
+            let binary = row.encode_binary()?;
+            let len = u32::try_from(binary.len()).context("topology binary record too large")?;
+            logical_file.write_all(&len.to_le_bytes())?;
+            logical_file.write_all(&binary)?;
+            Ok(())
+        })?;
+        logical_file.flush()?;
+        logical_file.sync_all()?;
+        let logical_bytes = fs::metadata(&logical_temp)?.len();
+        let logical_sha256 = sha256_file(&logical_temp)?;
+        let data_temp = parent.join(format!(
+            ".wall-topology-data-{}.tmp",
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let mut logical_reader = BufReader::new(File::open(&logical_temp)?);
+        let mut encoder = XzEncoder::new(File::create(&data_temp)?, 9);
+        std::io::copy(&mut logical_reader, &mut encoder)?;
+        let compressed_file = encoder.finish()?;
+        compressed_file.sync_all()?;
+        let compressed_bytes = fs::metadata(&data_temp)?.len();
+        let compressed_sha256 = sha256_file(&data_temp)?;
         let manifest = WallTopologyPartitionManifestV2 {
             schema_version: "wall_topology_partition_manifest.v2".into(),
             storage_schema_version: "wall_topology.v2".into(),
@@ -944,13 +1071,17 @@ impl CompactTopologyPartitionWriterV2 {
             config_hash: self.config_hash.clone(),
             hour_start_ms: active.hour_start_ms,
             hour_end_ms: active.hour_start_ms + HOUR_MS,
-            row_count: active.rows.len() as u64,
-            logical_bytes: logical_partition.len() as u64,
-            compressed_bytes: compressed_partition.len() as u64,
-            first_observed_at_ms: active.rows.first().expect("rows").observed_at_ms,
-            last_observed_at_ms: active.rows.last().expect("rows").observed_at_ms,
-            logical_sha256: sha256(&logical_partition),
-            compressed_sha256: sha256(&compressed_partition),
+            row_count: active.row_count,
+            logical_bytes,
+            compressed_bytes,
+            first_observed_at_ms: active.first_observed_at_ms.expect("non-empty partition"),
+            last_observed_at_ms: active
+                .last_row
+                .as_ref()
+                .expect("non-empty partition")
+                .observed_at_ms,
+            logical_sha256,
+            compressed_sha256,
             relative_data_path: relative_to(&self.root, &data_path)?,
             relative_manifest_path: relative_to(&self.root, &manifest_path)?,
             created_at_ms: Utc::now().timestamp_millis(),
@@ -961,17 +1092,12 @@ impl CompactTopologyPartitionWriterV2 {
         ));
         fs::write(&manifest_temp, serde_json::to_vec_pretty(&manifest)?)?;
         File::open(&manifest_temp)?.sync_all()?;
-        let data_temp = parent.join(format!(
-            ".wall-topology-data-{}.tmp",
-            Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ));
-        fs::write(&data_temp, &compressed_partition)?;
-        File::open(&data_temp)?.sync_all()?;
         fs::rename(&data_temp, &data_path)?;
         File::open(parent)?.sync_all()?;
         fs::rename(&manifest_temp, &manifest_path)?;
         File::open(parent)?.sync_all()?;
         fs::remove_file(&active.staging.path)?;
+        fs::remove_file(&logical_temp)?;
         remove_if_exists(&compact_staging_metadata_path(&active.staging.path)?)?;
         let (published, _) =
             load_and_verify_compact_topology_partition(&data_path, &manifest_path)?;
@@ -1042,34 +1168,6 @@ fn validate_compact_topology_row(row: &CompactWallTopologyV2) -> anyhow::Result<
     );
     row.decode().context("invalid compact topology row")?;
     Ok(())
-}
-
-fn decode_compact_topology_records(
-    records: Vec<Vec<u8>>,
-) -> anyhow::Result<Vec<CompactWallTopologyV2>> {
-    records
-        .into_iter()
-        .map(|record| serde_json::from_slice(&record).context("decode compact topology record"))
-        .collect()
-}
-
-fn encode_binary_topology_partition(records: &[Vec<u8>]) -> anyhow::Result<Vec<u8>> {
-    ensure!(
-        records.len() <= u32::MAX as usize,
-        "too many topology records in partition"
-    );
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"WTV2HOUR");
-    bytes.extend_from_slice(&(records.len() as u32).to_le_bytes());
-    for record in records {
-        ensure!(
-            record.len() <= u32::MAX as usize,
-            "topology binary record too large"
-        );
-        bytes.extend_from_slice(&(record.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(record);
-    }
-    Ok(bytes)
 }
 
 fn decode_binary_topology_partition(bytes: &[u8]) -> anyhow::Result<Vec<&[u8]>> {
@@ -1894,6 +1992,20 @@ fn safe_component(value: &str) -> String {
 fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
+
+fn sha256_file(path: &Path) -> anyhow::Result<String> {
+    let mut reader = BufReader::new(File::open(path)?);
+    let mut digest = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        digest.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
 fn precise(value: f64) -> String {
     format!("{value:.12}")
 }
@@ -2001,6 +2113,33 @@ mod tests {
         .unwrap();
         assert_eq!(verified, published);
         assert_eq!(rows, vec![compact_topology(1_000)]);
+    }
+
+    #[test]
+    fn compact_full_hour_streams_and_round_trips_3600_rows() {
+        let root = root("compact-full-hour");
+        let mut writer =
+            CompactTopologyPartitionWriterV2::open(&root, "BTCUSDT", "run-1", "sha256:test", 15)
+                .unwrap();
+        for second in 0..3_600 {
+            writer
+                .append_with_available_bytes(compact_topology(second * 1_000), 20 * GIB)
+                .unwrap();
+        }
+
+        let published = writer.shutdown().unwrap().unwrap();
+        assert_eq!(published.row_count, 3_600);
+        assert_eq!(published.first_observed_at_ms, 0);
+        assert_eq!(published.last_observed_at_ms, 3_599_000);
+        let (verified, rows) = load_and_verify_compact_topology_partition(
+            &published.data_path(&root),
+            &published.manifest_path(&root),
+        )
+        .unwrap();
+        assert_eq!(verified, published);
+        assert_eq!(rows.len(), 3_600);
+        assert_eq!(rows.first().unwrap().observed_at_ms, 0);
+        assert_eq!(rows.last().unwrap().observed_at_ms, 3_599_000);
     }
 
     #[test]
