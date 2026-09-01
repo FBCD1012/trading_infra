@@ -11,6 +11,7 @@ pub mod depth_tape_persistence;
 pub mod depth_tape_recorder;
 pub mod feed_slo;
 pub mod liquidity_wall_storage;
+pub mod liquidity_wall_v2_client;
 pub mod orderbook;
 pub mod path_identity;
 pub mod polymarket_ws;

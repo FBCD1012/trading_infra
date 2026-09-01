@@ -1,11 +1,13 @@
 use std::{path::PathBuf, thread, time::Duration};
 
 use clap::Parser;
+use trading_infra::liquidity_wall_v2_client::LiquidityWallV2Client;
 use trading_infra::process_lock::RecoverablePidLock;
 use trading_research::ten_minute_joint_shadow::{
     JOINT_SHADOW_RUNTIME_LOCK_FILE, JointShadowPolicyV1, JointShadowProgressV1,
     render_joint_progress_line, render_joint_snapshot, update_joint_shadow_from_dirs,
 };
+use trading_research::ten_minute_joint_wall::JointWallAlignedCollectorV1;
 
 #[derive(Debug, Parser)]
 #[command(about = "Standalone M2/M3 + raw Path Risk V2 research shadow")]
@@ -18,6 +20,10 @@ struct Args {
     output_dir: PathBuf,
     #[arg(long, default_value_t = 5)]
     interval_sec: u64,
+    #[arg(long, default_value = "http://127.0.0.1:8787/v2/liquidity/snapshot")]
+    wall_v2_endpoint: String,
+    #[arg(long, default_value_t = 250)]
+    wall_v2_timeout_ms: u64,
     #[arg(long)]
     once: bool,
 }
@@ -31,10 +37,27 @@ fn main() -> anyhow::Result<()> {
         "M2/M3 + Path Risk joint shadow is already running",
     )?;
     let policy = JointShadowPolicyV1::default();
+    let wall_client = LiquidityWallV2Client::new(
+        args.wall_v2_endpoint,
+        Duration::from_millis(args.wall_v2_timeout_ms),
+    )?;
+    let mut wall_collector = JointWallAlignedCollectorV1::open(&args.output_dir)?;
     println!("[启动] M2/M3 + Path Risk 联合影子 · RESEARCH ONLY · NO TRADE");
     let mut last_render = String::new();
+    let mut last_joint_update_ms: Option<i64> = None;
     loop {
+        if let Ok(snapshot) = wall_client.fetch_snapshot() {
+            wall_collector.record_snapshot(snapshot)?;
+        }
         let now_ms = chrono::Utc::now().timestamp_millis();
+        let joint_update_due = args.once
+            || last_joint_update_ms.is_none_or(|last| {
+                now_ms.saturating_sub(last) >= (args.interval_sec as i64).saturating_mul(1_000)
+            });
+        if !joint_update_due {
+            thread::sleep(Duration::from_secs(1));
+            continue;
+        }
         let update = update_joint_shadow_from_dirs(
             &args.m2_dir,
             &args.path_risk_dir,
@@ -42,6 +65,12 @@ fn main() -> anyhow::Result<()> {
             now_ms,
             &policy,
         )?;
+        last_joint_update_ms = Some(now_ms);
+        for event in &update.state.events {
+            if wall_collector.can_align_evaluation(&event.evaluation) {
+                wall_collector.upsert_evaluation(&event.evaluation, event.settlement.as_ref())?;
+            }
+        }
         if let Some(progress_line) = render_joint_progress_line(&update.progress) {
             if progress_line != last_render {
                 println!("{progress_line}");
@@ -60,7 +89,7 @@ fn main() -> anyhow::Result<()> {
         if args.once {
             break;
         }
-        thread::sleep(Duration::from_secs(args.interval_sec));
+        thread::sleep(Duration::from_secs(1));
     }
     Ok(())
 }
