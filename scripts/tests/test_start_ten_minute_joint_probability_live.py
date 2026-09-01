@@ -11,6 +11,68 @@ LAUNCHER = ROOT / "scripts" / "start_ten_minute_joint_probability_live.sh"
 
 
 class JointProbabilityOnlyLiveLauncherTest(unittest.TestCase):
+    def test_restarts_reused_upstream_when_owner_exits_during_handoff(self):
+        with tempfile.TemporaryDirectory() as raw:
+            temp = Path(raw)
+            joint_dir = temp / "joint"
+            output_dir = temp / "oos"
+            joint_dir.mkdir()
+            output_dir.mkdir()
+            (joint_dir / "joint_shadow_state_v1.json").write_text("{}")
+            artifact = temp / "artifact.json"
+            artifact.write_text("{}")
+
+            old_owner = subprocess.Popen(["bash", "-c", "sleep 0.3"])
+            self.addCleanup(lambda: old_owner.poll() is None and old_owner.terminate())
+            (joint_dir / "joint_shadow_runtime_v1.lock").write_text(
+                f"{old_owner.pid}\n"
+            )
+
+            replacement_started = temp / "replacement-started"
+            replacement = temp / "replacement-upstream.sh"
+            replacement.write_text(
+                "#!/usr/bin/env bash\n"
+                "trap 'exit 0' TERM INT\n"
+                f"touch {replacement_started}\n"
+                f"printf '{{}}\\n' > {joint_dir / 'joint_shadow_state_v1.json'}\n"
+                f"printf '%s\\n' \"$$\" > {joint_dir / 'joint_shadow_runtime_v1.lock'}\n"
+                "while true; do sleep 1; done\n"
+            )
+            replacement.chmod(0o755)
+
+            oos = temp / "oos.sh"
+            oos.write_text(
+                "#!/usr/bin/env bash\n"
+                "sleep 2\n"
+                "printf '[联合预测] UP 55.0%%\\n'\n"
+            )
+            oos.chmod(0o755)
+
+            result = subprocess.run(
+                [
+                    "bash", str(LAUNCHER),
+                    "--joint-live-launcher", str(replacement),
+                    "--oos-launcher", str(oos),
+                    "--artifact", str(artifact),
+                    "--joint-shadow-dir", str(joint_dir),
+                    "--output-dir", str(output_dir),
+                    "--upstream-log", str(temp / "upstream.log"),
+                    "--startup-timeout-sec", "5",
+                    "--freshness-sec", "5",
+                ],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+                env={**os.environ, "TRADING_RUNTIME_ROOT": str(temp)},
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(
+                replacement_started.exists(),
+                "launcher did not replace the upstream lost during handoff",
+            )
+            self.assertIn("[联合预测] UP 55.0%", result.stdout)
+
     def test_stops_verified_previous_oos_owner_before_starting_replacement(self):
         with tempfile.TemporaryDirectory() as raw:
             temp = Path(raw)

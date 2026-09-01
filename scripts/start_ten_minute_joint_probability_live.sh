@@ -98,11 +98,13 @@ upstream_status_label() {
 }
 
 joint_owner_is_live() {
-  local owner_pid=""
+  local owner_pid="" owner_state=""
   [[ -r "$RUNTIME_LOCK" ]] || return 1
   owner_pid="$(tr -d '[:space:]' < "$RUNTIME_LOCK")"
   [[ "$owner_pid" =~ ^[0-9]+$ ]] || return 1
-  kill -0 "$owner_pid" 2>/dev/null
+  kill -0 "$owner_pid" 2>/dev/null || return 1
+  owner_state="$(ps -p "$owner_pid" -o stat= 2>/dev/null | tr -d '[:space:]')"
+  [[ -n "$owner_state" && "$owner_state" != Z* ]]
 }
 
 take_over_previous_oos() {
@@ -197,9 +199,17 @@ TRADING_RUNTIME_ROOT="$RUNTIME_ROOT" bash "$OOS_LAUNCHER" \
 OOS_PID=$!
 
 while process_is_running "$OOS_PID"; do
-  if [[ "$UPSTREAM_OWNED" == "1" ]] && ! process_is_running "$UPSTREAM_PID"; then
-    printf '[失败] 联合上游已退出，查看 %s\n' "$UPSTREAM_LOG" >&2
-    exit 1
+  if [[ "$UPSTREAM_OWNED" == "1" ]]; then
+    if ! process_is_running "$UPSTREAM_PID"; then
+      printf '[失败] 联合上游已退出，查看 %s\n' "$UPSTREAM_LOG" >&2
+      exit 1
+    fi
+  elif ! joint_owner_is_live; then
+    printf '[恢复] 复用的联合上游在交接期间退出，正在重新启动\n'
+    TRADING_RUNTIME_ROOT="$RUNTIME_ROOT" bash "$JOINT_LIVE_LAUNCHER" \
+      --joint-dir "$JOINT_DIR" >"$UPSTREAM_LOG" 2>&1 &
+    UPSTREAM_PID=$!
+    UPSTREAM_OWNED="1"
   fi
   sleep 1
 done
