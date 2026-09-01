@@ -199,6 +199,49 @@ fn aggregation_keeps_zero_execution_ratio_missing() {
 }
 
 #[test]
+fn aggregation_uses_latest_source_clock_for_small_cross_second_skew() {
+    let mut accumulator = DepthSecondAccumulator::new("BTCUSDT");
+    let mut row = depth_row(42_998, 42, PriceBucketSide::Bid, 1.0, 0.0, 0.0, "Refill");
+    row.exchange_event_time_ms = Some(43_025);
+    row.transaction_time_ms = Some(43_024);
+
+    accumulator
+        .push(row, None)
+        .expect("normal exchange/local clock skew must not be dropped");
+    let emitted = accumulator.flush().expect("cross-second row");
+
+    assert_eq!(emitted.bucket_start_ms, 43_000);
+    assert_eq!(emitted.last_exchange_event_time_ms, Some(43_025));
+    assert_eq!(emitted.last_received_time_ms, 42_998);
+    assert_eq!(accumulator.stats().dropped_rows, 0);
+}
+
+#[test]
+fn aggregation_accepts_normal_exchange_to_receive_transport_latency() {
+    let mut accumulator = DepthSecondAccumulator::new("BTCUSDT");
+    let mut row = depth_row(
+        43_800,
+        43,
+        PriceBucketSide::Ask,
+        0.0,
+        1.0,
+        0.0,
+        "AskPulling",
+    );
+    row.exchange_event_time_ms = Some(43_000);
+    row.transaction_time_ms = Some(43_001);
+
+    accumulator
+        .push(row, None)
+        .expect("sub-second exchange-to-receive latency must remain valid");
+    let emitted = accumulator.flush().expect("transport-latency row");
+
+    assert_eq!(emitted.bucket_start_ms, 43_000);
+    assert_eq!(emitted.last_received_time_ms, 43_800);
+    assert_eq!(accumulator.stats().dropped_rows, 0);
+}
+
+#[test]
 fn aggregation_rejects_future_timestamp_and_late_row() {
     let mut accumulator = DepthSecondAccumulator::new("BTCUSDT");
     accumulator
@@ -226,11 +269,11 @@ fn aggregation_rejects_future_timestamp_and_late_row() {
     assert_eq!(accumulator.stats().late_rows, 1);
 
     let mut invalid = depth_row(31_200, 33, PriceBucketSide::Ask, 1.0, 0.0, 0.0, "Refill");
-    invalid.exchange_event_time_ms = Some(32_001);
+    invalid.exchange_event_time_ms = Some(32_201);
     let error = accumulator
         .push(invalid, None)
         .expect_err("future event timestamp must fail closed");
-    assert!(error.to_string().contains("bucket close"));
+    assert!(error.to_string().contains("source clocks diverge"));
     assert_eq!(accumulator.stats().dropped_rows, 1);
 
     let tail = accumulator.flush().expect("current second");

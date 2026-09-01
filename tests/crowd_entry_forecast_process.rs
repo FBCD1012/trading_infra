@@ -222,6 +222,7 @@ fn snapshot(
             recent_agg_trades,
             depth_behavior: None,
             open_interest: trading_system::open_interest::OpenInterestSnapshotV1::default(),
+            ten_minute_pricing: None,
             signal_age_ms: Some(20),
             is_execution_grade: true,
         },

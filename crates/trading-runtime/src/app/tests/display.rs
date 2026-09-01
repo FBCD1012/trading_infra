@@ -333,7 +333,10 @@ fn quiet_startup_summary_uses_alpha_layers_without_legacy_seed_or_scan_language(
     assert!(text.starts_with("[STRATEGY]"));
     assert!(text.contains("LIVE 1"));
     assert!(text.contains("PAPER 1"));
-    assert!(text.contains("RESEARCH 1"));
+    assert!(
+        text.contains("RESEARCH 0"),
+        "retired IDs must not inflate the runtime count"
+    );
     assert!(text.contains("XPA 10m"));
     assert!(text.contains("TMP aligned"));
     assert!(text.contains("POLY 2x5m"));
@@ -404,8 +407,8 @@ fn quiet_startup_brief_is_four_compact_semantically_colored_lines() {
 fn realtime_display_emits_live_alpha_candidates_and_throttles_same_minute() {
     let mut config = Config::default();
     config.alpha.live = vec![
-        crate::alpha::AlphaRuleId::R2lHqPbDeep.label().to_string(),
-        crate::alpha::AlphaRuleId::R2lPbDeep.label().to_string(),
+        crate::alpha::AlphaRuleId::R2sHq.label().to_string(),
+        crate::alpha::AlphaRuleId::R2sStFar.label().to_string(),
     ];
     let mut last_idle_minute = None;
     let mut first_idle = b_grade_decision();
@@ -423,15 +426,18 @@ fn realtime_display_emits_live_alpha_candidates_and_throttles_same_minute() {
         change_event: Some("CUSUM向上".to_string()),
         reasons: vec!["CUSUM向上".to_string(), "盘口顺向".to_string()],
     };
-    alpha_hit_same_minute.alpha_decision =
-        Some(test_alpha_decision(MarketDirection::Long, true, Vec::new()));
+    alpha_hit_same_minute.alpha_decision = Some(test_alpha_decision(
+        MarketDirection::Short,
+        true,
+        Vec::new(),
+    ));
     let mut b_tier_alpha = b_grade_decision();
     b_tier_alpha.ts = 240_000;
     b_tier_alpha.alpha_decision = Some(crate::alpha::AlphaDecision::from_signal(
         crate::alpha::AlphaSignal {
-            rule_id: crate::alpha::AlphaRuleId::R2lPbDeep,
-            rule_label: crate::alpha::AlphaRuleId::R2lPbDeep.label().to_string(),
-            direction: MarketDirection::Long,
+            rule_id: crate::alpha::AlphaRuleId::R2sStFar,
+            rule_label: crate::alpha::AlphaRuleId::R2sStFar.label().to_string(),
+            direction: MarketDirection::Short,
             score: 64,
             expectancy_grade: crate::alpha::AlphaExpectancyGrade::B,
             win_rate: 0.66,
@@ -474,7 +480,7 @@ fn realtime_display_emits_live_alpha_candidates_and_throttles_same_minute() {
     ));
 
     let alpha_text = format_scan_decision_cn(&alpha_hit_same_minute);
-    assert!(alpha_text.contains("机会\n  周期=10m | 方向=偏多"));
+    assert!(alpha_text.contains("机会\n  周期=10m | 方向=偏空"));
     assert!(alpha_text.contains("市场状态=向上突破 | 置信度=84"));
     assert!(alpha_text.contains("CUSUM向上"));
     assert!(alpha_text.contains("时间\n  捕获="));

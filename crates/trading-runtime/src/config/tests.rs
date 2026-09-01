@@ -1051,19 +1051,7 @@ fn sample_config_controls_alpha_strategy_layers() {
         "S2C-SHORT-OI-DEPTH-CVD".to_string(),
         "MSR-REV-LONG".to_string(),
     ];
-    let research = vec![
-        "E3R-LONG".to_string(),
-        "E3R-SHORT".to_string(),
-        "E3R-LONG-PB-CONFIRM".to_string(),
-        "E3R-SHORT-PB-CONFIRM".to_string(),
-        "R2L-HQ-PB-DEEP".to_string(),
-        "R2L-HQ-PB-DEEP-CONFIRM".to_string(),
-        "R2L-ST-FAR".to_string(),
-        "R2L-PB-DEEP".to_string(),
-        "R2L-HQ-ST-UPPER".to_string(),
-        "SSE-LONG-CONT".to_string(),
-        "SSE-SHORT-BREAK".to_string(),
-    ];
+    let research: Vec<String> = Vec::new();
     let sample_config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert_eq!(sample_config.alpha.evaluation_interval_ms, 500);
     assert_eq!(sample_config.alpha.registration_warmup_secs, 60);
@@ -1091,19 +1079,7 @@ fn sample_config_controls_alpha_strategy_layers() {
     );
     assert_eq!(
         sample_config.alpha.research_rule_labels(),
-        vec![
-            "E3R-LONG".to_string(),
-            "E3R-SHORT".to_string(),
-            "E3R-LONG-PB-CONFIRM".to_string(),
-            "E3R-SHORT-PB-CONFIRM".to_string(),
-            "R2L-HQ-PB-DEEP".to_string(),
-            "R2L-HQ-PB-DEEP-CONFIRM".to_string(),
-            "R2L-ST-FAR".to_string(),
-            "R2L-PB-DEEP".to_string(),
-            "R2L-HQ-ST-UPPER".to_string(),
-            "SSE-LONG-CONT".to_string(),
-            "SSE-SHORT-BREAK".to_string(),
-        ]
+        Vec::<String>::new()
     );
     assert_eq!(
         sample_config.alpha.stage_for_label("R2S-HQ"),
@@ -1119,10 +1095,7 @@ fn sample_config_controls_alpha_strategy_layers() {
             .stage_for_label("S2C-SHORT-OI-DEPTH-CVD"),
         Some(AlphaRuleStage::Paper)
     );
-    assert_eq!(
-        sample_config.alpha.stage_for_label("R2L-HQ-PB-DEEP"),
-        Some(AlphaRuleStage::Research)
-    );
+    assert_eq!(sample_config.alpha.stage_for_label("R2L-HQ-PB-DEEP"), None);
     assert_eq!(sample_config.alpha.stage_for_label("NO-SUCH-RULE"), None);
     let short = sample_config
         .alpha

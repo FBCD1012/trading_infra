@@ -347,6 +347,26 @@ pub fn predict_path_risk_v2_live(
     artifact: &V2VolatilityHeadOutput,
     input: &PathRiskV2LiveInputV1,
 ) -> anyhow::Result<PathRiskV2LivePredictionV1> {
+    // Historical V1 compatibility: calibration is confined to this adapter.
+    let raw = predict_path_risk_v2_raw_live(artifact, input)?;
+    finish_prediction(
+        artifact,
+        raw.event_cluster_id,
+        raw.phase,
+        raw.window_start_ms,
+        raw.observation_time_ms,
+        raw.target_settlement_ms,
+        raw.predicted_scale_bps,
+        raw.upper_bps,
+        raw.lower_bps,
+    )
+}
+
+/// Predict without consulting correction tables or fitting any new parameters.
+pub fn predict_path_risk_v2_raw_live(
+    artifact: &V2VolatilityHeadOutput,
+    input: &PathRiskV2LiveInputV1,
+) -> anyhow::Result<super::PathRiskV2LivePredictionV2> {
     ensure!(
         !input.actionable,
         "Path Risk V2 live input must be research-only"
@@ -380,17 +400,26 @@ pub fn predict_path_risk_v2_live(
     )?;
     let (raw_upper_bps, raw_lower_bps) =
         predict_phase_quantiles_from_values(model, &features, predicted_scale_bps)?;
-    finish_prediction(
-        artifact,
-        input.event_cluster_id.clone(),
-        input.phase,
-        input.window_start_ms,
-        input.observation_time_ms,
-        input.target_settlement_ms,
+    let boundaries = artifact
+        .coverage_calibration
+        .regime_boundaries
+        .iter()
+        .find(|boundaries| boundaries.phase == input.phase)
+        .context("Path Risk V2 regime boundaries are missing")?;
+    let regime = super::classify_phase_regime(boundaries, input.phase, predicted_scale_bps)?;
+    Ok(super::PathRiskV2LivePredictionV2 {
+        schema_version: super::PATH_RISK_V2_RAW_PREDICTION_SCHEMA.to_string(),
+        event_cluster_id: input.event_cluster_id.clone(),
+        phase: input.phase,
+        window_start_ms: input.window_start_ms,
+        observation_time_ms: input.observation_time_ms,
+        target_settlement_ms: input.target_settlement_ms,
         predicted_scale_bps,
-        raw_upper_bps,
-        raw_lower_bps,
-    )
+        regime,
+        upper_bps: raw_upper_bps,
+        lower_bps: raw_lower_bps,
+        actionable: false,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -96,6 +96,7 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
         | Command::Run { .. }
         | Command::Liquidity { .. }
         | Command::LiquidityServe { .. }
+        | Command::TenMinutePricingSource { .. }
         | Command::PolymarketProbability { .. }
         | Command::TenMinuteM0Probability { .. }
         | Command::SettlementTrace { .. }

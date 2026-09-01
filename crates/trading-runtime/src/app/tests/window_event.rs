@@ -231,7 +231,7 @@ fn alpha_context_retains_all_distinct_rules_triggered_at_the_same_time() {
     enable_kernel_alpha_context(&mut app);
     app.config.alpha.paper = vec![
         AlphaRuleId::S2cShortOiDepthCvd.label().to_string(),
-        AlphaRuleId::R2lHqPbDeep.label().to_string(),
+        AlphaRuleId::MsrRevLong.label().to_string(),
     ];
 
     let mut decision = b_grade_decision();
@@ -243,7 +243,7 @@ fn alpha_context_retains_all_distinct_rules_triggered_at_the_same_time() {
             MarketDirection::Short,
             true,
         ),
-        candidate(AlphaRuleId::R2lHqPbDeep, MarketDirection::Long, true),
+        candidate(AlphaRuleId::MsrRevLong, MarketDirection::Long, true),
     ];
     app.observe_alpha_window_event(&mut decision);
     let refs = app.alpha_context_samples.observe_decision_with_kernel(

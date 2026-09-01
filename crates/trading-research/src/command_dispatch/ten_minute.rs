@@ -4,6 +4,8 @@ mod m2;
 mod m4;
 #[path = "ten_minute/path_risk.rs"]
 mod path_risk;
+#[path = "ten_minute/path_risk_raw_v2.rs"]
+mod path_risk_raw_v2;
 #[path = "ten_minute/path_risk_v2.rs"]
 mod path_risk_v2;
 

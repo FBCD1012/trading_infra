@@ -12,6 +12,7 @@ use trading_core::{
 use trading_infra::{binance_ws::BookTickerEvent, orderbook::OrderBook};
 
 use crate::{
+    features::ten_minute_pricing::build_ten_minute_base_features,
     liquidity_engine_state::LiquidityEngineState,
     liquidity_ingest::closed_candle_history_quality,
     liquidity_levels::{LiquidityLevelPolicy, build_liquidity_map_with_policy},
@@ -80,6 +81,12 @@ pub fn build_engine_snapshot_with_policy(
     );
     let candle_quality =
         closed_candle_history_quality(&state.futures_1m, emitted_at.timestamp_millis());
+    let ten_minute_pricing = build_liquidity_ten_minute_facts(
+        &state.futures_1m,
+        state.live_candle.as_ref(),
+        &map,
+        emitted_at,
+    );
 
     LiquidityEngineSnapshot {
         generated_at: emitted_at,
@@ -109,7 +116,96 @@ pub fn build_engine_snapshot_with_policy(
         open_interest: state
             .open_interest
             .snapshot(emitted_at, policy.open_interest_stale_after_secs),
+        ten_minute_pricing: Some(ten_minute_pricing),
     }
+}
+
+fn build_liquidity_ten_minute_facts(
+    futures_1m: &RollingBuffer<Candle>,
+    live_candle: Option<&Candle>,
+    map: &LiquidityMap,
+    generated_at: DateTime<Utc>,
+) -> trading_core::ten_minute_context::TenMinuteBaseFeaturesV1 {
+    let generated_at_ms = generated_at.timestamp_millis();
+    let window_ms = trading_core::event_contract::SETTLEMENT_HORIZON_SECS as i64 * 1_000;
+    let window_start_ms = generated_at_ms.div_euclid(window_ms) * window_ms;
+    let anchor = live_candle
+        .filter(|candle| candle.open_time == window_start_ms)
+        .or_else(|| {
+            futures_1m
+                .iter()
+                .rev()
+                .find(|candle| candle.open_time == window_start_ms)
+        });
+    let current_price = map.current_price;
+    let window_open = anchor.map(|candle| candle.open).unwrap_or(0.0);
+    let anchor_update = if anchor.is_some() {
+        generated_at
+    } else {
+        DateTime::<Utc>::from_timestamp_millis(window_start_ms.saturating_sub(1))
+            .unwrap_or(generated_at)
+    };
+    let live_window = trading_core::feature_facts::LiveWindowState {
+        window_open,
+        current_price,
+        window_ret: if window_open > 0.0 && current_price > 0.0 {
+            current_price / window_open - 1.0
+        } else {
+            0.0
+        },
+        window_cross_count: reconstructed_window_cross_count(
+            futures_1m,
+            live_candle,
+            window_start_ms,
+            window_open,
+            current_price,
+        ),
+        minute_in_window: ((generated_at_ms - window_start_ms) / 60_000) as u32,
+        last_update: anchor_update,
+        price_last_update: generated_at,
+        price_source: map.current_price_source,
+        liquidity_last_update: Some(generated_at),
+    };
+    build_ten_minute_base_features(
+        &futures_1m.values(),
+        &[],
+        &[],
+        &live_window,
+        generated_at_ms,
+    )
+}
+
+fn reconstructed_window_cross_count(
+    futures_1m: &RollingBuffer<Candle>,
+    live_candle: Option<&Candle>,
+    window_start_ms: i64,
+    window_open: f64,
+    current_price: f64,
+) -> usize {
+    if window_open <= 0.0 {
+        return 0;
+    }
+    let mut prices = futures_1m
+        .iter()
+        .filter(|candle| candle.open_time >= window_start_ms)
+        .map(|candle| candle.close)
+        .collect::<Vec<_>>();
+    if let Some(candle) = live_candle.filter(|candle| candle.open_time >= window_start_ms) {
+        prices.push(candle.close);
+    }
+    if current_price > 0.0 && prices.last().is_none_or(|price| *price != current_price) {
+        prices.push(current_price);
+    }
+    prices
+        .windows(2)
+        .filter(|pair| {
+            let left = pair[0] - window_open;
+            let right = pair[1] - window_open;
+            left.abs() > f64::EPSILON
+                && right.abs() > f64::EPSILON
+                && left.signum() != right.signum()
+        })
+        .count()
 }
 
 pub fn recent_agg_trade_snapshots(
@@ -187,11 +283,15 @@ pub fn current_liquidity_map_with_policy(
 mod tests {
     use chrono::{Duration, TimeZone, Utc};
 
-    use trading_core::rolling_buffer::RollingBuffer;
+    use trading_core::{
+        liquidity_domain::{CurrentPriceSource, LiquidityMap, LiquidityStatus, OrderBookStatus},
+        market_data::Candle,
+        rolling_buffer::RollingBuffer,
+    };
 
     use crate::liquidity_monitor::AggTradeSample;
 
-    use super::recent_agg_trade_snapshots;
+    use super::{build_liquidity_ten_minute_facts, recent_agg_trade_snapshots};
 
     fn trade(id: u64, ts: chrono::DateTime<Utc>) -> AggTradeSample {
         AggTradeSample {
@@ -226,6 +326,99 @@ mod tests {
         assert_eq!(ids, vec![2, 3]);
         assert_eq!(snapshots[0].first_trade_id, Some(20));
         assert_eq!(snapshots[0].last_trade_id, Some(21));
+    }
+
+    #[test]
+    fn liquidity_exposes_causal_ten_minute_facts_without_model_probability() {
+        let generated_at = Utc.timestamp_millis_opt(780_000).single().unwrap();
+        let mut futures = RollingBuffer::new(16);
+        for minute in 0..=11 {
+            let open_time = minute * 60_000;
+            let open = 100.0 + minute as f64 * 0.1;
+            let close = open + if minute % 2 == 0 { 0.15 } else { -0.08 };
+            futures.push(Candle {
+                open_time,
+                close_time: open_time + 59_999,
+                open,
+                high: open.max(close) + 0.05,
+                low: open.min(close) - 0.05,
+                close,
+                volume: 10.0,
+                is_closed: true,
+            });
+        }
+        let map = LiquidityMap {
+            status: LiquidityStatus::Ready,
+            orderbook_status: OrderBookStatus::Ready,
+            current_price: 101.35,
+            current_price_source: CurrentPriceSource::AggTradeLast,
+            range_high: None,
+            range_low: None,
+            window_open: 101.0,
+            window_high: Some(101.4),
+            window_low: Some(100.95),
+            orderbook_summary: None,
+            above: Vec::new(),
+            below: Vec::new(),
+            structure_profiles: Vec::new(),
+            monitor: None,
+        };
+
+        let facts = build_liquidity_ten_minute_facts(&futures, None, &map, generated_at);
+
+        assert!(facts.ready, "{:?}", facts.blockers);
+        assert_eq!(facts.window_start_ms, 600_000);
+        assert_eq!(facts.target_settlement_ms, 1_200_000);
+        assert_eq!(facts.strike_price, Some(101.0));
+        assert_eq!(facts.current_price, Some(101.35));
+        assert!(facts.distance_to_strike_bps.is_some());
+        assert!(facts.remaining_volatility_bps.is_some());
+        assert!(facts.z_to_strike.is_some());
+        assert_eq!(facts.spot_perp_lead_bps, None);
+        assert_eq!(facts.basis_change_bps, None);
+    }
+
+    #[test]
+    fn liquidity_does_not_fabricate_a_missing_window_anchor() {
+        let generated_at = Utc.timestamp_millis_opt(780_000).single().unwrap();
+        let mut futures = RollingBuffer::new(4);
+        futures.push(Candle {
+            open_time: 660_000,
+            close_time: 719_999,
+            open: 101.0,
+            high: 101.2,
+            low: 100.9,
+            close: 101.1,
+            volume: 10.0,
+            is_closed: true,
+        });
+        let map = LiquidityMap {
+            status: LiquidityStatus::CandleOnly,
+            orderbook_status: OrderBookStatus::Unavailable,
+            current_price: 101.1,
+            current_price_source: CurrentPriceSource::ContinuousKlineClosedClose,
+            range_high: None,
+            range_low: None,
+            window_open: 101.0,
+            window_high: None,
+            window_low: None,
+            orderbook_summary: None,
+            above: Vec::new(),
+            below: Vec::new(),
+            structure_profiles: Vec::new(),
+            monitor: None,
+        };
+
+        let facts = build_liquidity_ten_minute_facts(&futures, None, &map, generated_at);
+
+        assert!(!facts.ready);
+        assert!(
+            facts
+                .blockers
+                .iter()
+                .any(|reason| reason == "window_anchor_unverified")
+        );
+        assert_eq!(facts.strike_price, None);
     }
 }
 

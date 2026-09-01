@@ -7,14 +7,10 @@ use super::{
 
 pub(crate) use super::expectancy::{alpha_candidate, apply_liquidity_ranking};
 pub(crate) use super::matchers::{
-    confirmed_pullback, deep_pullback_reclaim, dynamic_short_continuation, features_session_bucket,
-    five_minute_flow_not_long, high_quality, long_bias, matches_confirmed_deep_pullback_long,
-    matches_deep_pullback_long, matches_e3r_long_pullback_confirm,
-    matches_e3r_short_pullback_confirm, matches_high_quality_short,
-    matches_high_quality_supertrend_upper_long, matches_primary_long, matches_supertrend_far_long,
-    matches_supertrend_far_short, min_supertrend_distance_bps, not_deep_35k_lower_edge_chase,
-    not_extended_35k_lower_edge_chase, not_late_window_chase, short_bias,
-    short_pullback_confirmation_first, unmatched_blockers,
+    dynamic_short_continuation, five_minute_flow_not_long, high_quality,
+    matches_high_quality_short, matches_supertrend_far_short, min_supertrend_distance_bps,
+    not_deep_35k_lower_edge_chase, not_extended_35k_lower_edge_chase, not_late_window_chase,
+    short_bias, short_pullback_confirmation_first, unmatched_blockers,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]

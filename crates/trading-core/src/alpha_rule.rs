@@ -22,6 +22,24 @@ pub enum AlphaRuleId {
 }
 
 impl AlphaRuleId {
+    /// Retired runtime rules remain valid historical identities.
+    pub const fn is_retired(self) -> bool {
+        match self {
+            Self::E3rLong
+            | Self::E3rLongPbConfirm
+            | Self::E3rShort
+            | Self::E3rShortPbConfirm
+            | Self::R2lHqPbDeep
+            | Self::R2lHqPbDeepConfirm
+            | Self::R2lHqStUpper
+            | Self::R2lPbDeep
+            | Self::R2lStFar
+            | Self::SseLongCont
+            | Self::SseShortBreak => true,
+            Self::MsrRevLong | Self::R2sHq | Self::R2sStFar | Self::S2cShortOiDepthCvd => false,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::E3rLong => "E3R-LONG",

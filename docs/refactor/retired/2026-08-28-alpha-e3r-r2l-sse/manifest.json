@@ -1,0 +1,221 @@
+{
+  "schema_version": "alpha_rule_retirement_archive.v1",
+  "retired_at": "2026-08-28",
+  "source_commit": "41f219b0db06580d02ea10b4bc31b4ffefca5d8f",
+  "retired_rules": [
+    "E3R-LONG",
+    "E3R-LONG-PB-CONFIRM",
+    "E3R-SHORT",
+    "E3R-SHORT-PB-CONFIRM",
+    "R2L-HQ-PB-DEEP",
+    "R2L-HQ-PB-DEEP-CONFIRM",
+    "R2L-HQ-ST-UPPER",
+    "R2L-PB-DEEP",
+    "R2L-ST-FAR",
+    "SSE-LONG-CONT",
+    "SSE-SHORT-BREAK"
+  ],
+  "files": [
+    {
+      "original_path": "crates/trading-runtime/src/alpha/rules/e3r_long.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/rules/e3r_long.rs",
+      "sha256": "ae868b1cdbe7e23cd93b5ed52de89e2bb95d7dbf7ab7a8219c98a03359057009",
+      "disposition": "retired_runtime_implementation"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/alpha/rules/e3r_long_pb_confirm.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/rules/e3r_long_pb_confirm.rs",
+      "sha256": "4eefb8ef8ed756f1ef52820fccb38f64af86ad89b41cb6f086555f47c36cfd8b",
+      "disposition": "retired_runtime_implementation"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/alpha/rules/e3r_short.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/rules/e3r_short.rs",
+      "sha256": "94a991c6e11d517d0df480b013219620961040b4fa24662e0475e803d2c95be3",
+      "disposition": "retired_runtime_implementation"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/alpha/rules/e3r_short_pb_confirm.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/rules/e3r_short_pb_confirm.rs",
+      "sha256": "1e475b75f2d33fa38d458b683adf8119a890eb33ceb6a9e157a6909b125f9e48",
+      "disposition": "retired_runtime_implementation"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/alpha/rules/r2l_hq_pb_deep.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/rules/r2l_hq_pb_deep.rs",
+      "sha256": "57f8f5b11128515e4ac044d498aaf731980eec822df958bdb9539c9019823e68",
+      "disposition": "retired_runtime_implementation"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/alpha/rules/r2l_hq_pb_deep_confirm.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/rules/r2l_hq_pb_deep_confirm.rs",
+      "sha256": "92ecdfa5182def07b3e1babb161a562a2831df058fb86be7206e4f261753ff53",
+      "disposition": "retired_runtime_implementation"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/alpha/rules/r2l_hq_st_upper.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/rules/r2l_hq_st_upper.rs",
+      "sha256": "9aa48e20f86474a366fd4246d4d1db45ebdd7b40e0cdd8b63eb6ebc3fb081394",
+      "disposition": "retired_runtime_implementation"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/alpha/rules/r2l_pb_deep.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/rules/r2l_pb_deep.rs",
+      "sha256": "313733fe883a9b31a1bcdc57558a1b5516257a26385b0ec16ea96bb5cd698ac8",
+      "disposition": "retired_runtime_implementation"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/alpha/rules/r2l_st_far.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/rules/r2l_st_far.rs",
+      "sha256": "eb5fb9cedecaca2f0dfc7572f5d736c81a4692f518cd9cfd559443c522ceb6b6",
+      "disposition": "retired_runtime_implementation"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/alpha/rules/sse_long_cont.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/rules/sse_long_cont.rs",
+      "sha256": "f9f880119ee386d33f8c49f3ae8309f5b861d91c78ec978c5949425d47462c45",
+      "disposition": "retired_runtime_implementation"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/alpha/rules/sse_short_break.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/rules/sse_short_break.rs",
+      "sha256": "fb5aee961a81775dcacccfc658a17d19342538772a31967e0843ef94d72e1e4b",
+      "disposition": "retired_runtime_implementation"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/alpha/rules/mod.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/rules/mod.rs",
+      "sha256": "ee92e2e49df02eb6aeaebf92a8dc37f97deefe8b7c1887c947fa17ee9c289c98",
+      "disposition": "historical_context_snapshot"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/alpha/registry.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/registry.rs",
+      "sha256": "9a4aba94024915b6841f756a33675cabe29d7b9f7b5fcc0af08ee03e49147648",
+      "disposition": "historical_context_snapshot"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/alpha/rule.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/rule.rs",
+      "sha256": "87e704a062a21982ca732674415f3c6a142c3e9128351895d5c658280b19fc9a",
+      "disposition": "historical_context_snapshot"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/alpha/matchers.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/matchers.rs",
+      "sha256": "de384f10bbb32d2ff8b086e5a9c4267b5c58e1e728169fd82fc6b61d6211477c",
+      "disposition": "historical_context_snapshot"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/alpha/metadata.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/metadata.rs",
+      "sha256": "fb26d611cc73e34cf54bd96eaa79fd3b33ebf098dd3bfc864a9822b8ad0dacfc",
+      "disposition": "historical_context_snapshot"
+    },
+    {
+      "original_path": "crates/trading-core/src/alpha_rule.rs",
+      "archived_path": "source/crates/trading-core/src/alpha_rule.rs",
+      "sha256": "a06343968bfb06196c9121182e9118a3f56b62c8fb6e584e019d5ab80cb51275",
+      "disposition": "historical_context_snapshot"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/config/strategy.rs",
+      "archived_path": "source/crates/trading-runtime/src/config/strategy.rs",
+      "sha256": "7329c074d53b5d6b15160556d197dcebfb8d2895e41527239b9da80b686c9e6a",
+      "disposition": "historical_context_snapshot"
+    },
+    {
+      "original_path": "tests/alpha.rs",
+      "archived_path": "source/tests/alpha.rs",
+      "sha256": "9235cae5856f1ce385c55fbb9aa231ccf5230dec35483f077d03c8c48c996304",
+      "disposition": "historical_context_snapshot"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/config/tests.rs",
+      "archived_path": "source/crates/trading-runtime/src/config/tests.rs",
+      "sha256": "257b346be3fe9317943f8b19c0b8149026015d2763c1a6e1df633589af2550ff",
+      "disposition": "historical_context_snapshot"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/app/tests/paper.rs",
+      "archived_path": "source/crates/trading-runtime/src/app/tests/paper.rs",
+      "sha256": "0dfb8981650a422f6ef21db905f56f0e233b309ae1eec3146f702cf01b3a9072",
+      "disposition": "historical_context_snapshot"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/app/tests/display.rs",
+      "archived_path": "source/crates/trading-runtime/src/app/tests/display.rs",
+      "sha256": "50bfbc3bd5d0a379a450c8811ea1771dc184396c9b84de8fab6052f10039b145",
+      "disposition": "historical_context_snapshot"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/app/mod.rs",
+      "archived_path": "source/crates/trading-runtime/src/app/mod.rs",
+      "sha256": "f375686187e3813089ec00a1c4e61c3128d30ccefd2308f69abc7a861024152b",
+      "disposition": "historical_context_snapshot"
+    },
+    {
+      "original_path": "docs/research/e3r-wave-alpha.md",
+      "archived_path": "source/docs/research/e3r-wave-alpha.md",
+      "sha256": "5f22b96fd893b30222a415323f52f93da8a9010a349a210ae1aaf76da99e1a92",
+      "disposition": "historical_context_snapshot"
+    },
+    {
+      "original_path": "docs/research/long-alpha-exploration.md",
+      "archived_path": "source/docs/research/long-alpha-exploration.md",
+      "sha256": "794c916fcf4028b40310447ee5d9975a0a69e257e03e292e1515d54d05bf9a17",
+      "disposition": "historical_context_snapshot"
+    },
+    {
+      "original_path": "docs/research/alpha-ruleset-implementation-plan.md",
+      "archived_path": "source/docs/research/alpha-ruleset-implementation-plan.md",
+      "sha256": "fe0d40dd21b60bcf281cd48e46cf60f8b7430f9ebe80b3abf4d3fcbd5800ba7b",
+      "disposition": "historical_context_snapshot"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/app/paper.rs",
+      "archived_path": "source/crates/trading-runtime/src/app/paper.rs",
+      "sha256": "d0afc16197d0a99b735b0f48b246bef6b9d5e52effc3766a6d2997c441bf4136",
+      "disposition": "historical_context_snapshot"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/app/tests/helpers.rs",
+      "archived_path": "source/crates/trading-runtime/src/app/tests/helpers.rs",
+      "sha256": "8b0140edd38e92cb125e7ba9e6874fbced8ae668eec4272d31ce59757cb11858",
+      "disposition": "historical_context_snapshot"
+    },
+    {
+      "original_path": "config.yaml",
+      "archived_path": "alpha-config.before.yaml",
+      "sha256": "ac5f0f780602bf2b56b7892100e7406f821a180755e1ccff29bce5cd5de498ba",
+      "disposition": "original_alpha_section_only"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/app/tests/window_event.rs",
+      "archived_path": "source/crates/trading-runtime/src/app/tests/window_event.rs",
+      "sha256": "f47164b239cf4968c0b9f9a43f2186c8fe4313baca4874f20326b2bacaf22c91",
+      "disposition": "historical_context_snapshot"
+    }
+  ],
+  "retired_execution_tests": [
+    "researched_long_deep_pullback_confirm_rule_accepts_first_confirmation_bar",
+    "researched_e3r_long_rule_matches_three_push_pullback_sentiment",
+    "researched_e3r_long_pullback_confirm_matches_strong_subfilter",
+    "researched_e3r_short_rule_matches_three_push_pullback_sentiment",
+    "researched_e3r_short_pullback_confirm_matches_strong_subfilter",
+    "staircase_long_rule_matches_continuation_only",
+    "staircase_short_rule_requires_confirmed_breakdown",
+    "staircase_short_rule_rejects_breakdown_after_two_confirmation_bars",
+    "staircase_short_rule_blocks_outside_us_session_or_without_volume",
+    "matches_primary_long_alpha_from_feature_snapshot",
+    "falls_back_to_secondary_pullback_alpha_without_high_quality_filter",
+    "matches_supertrend_far_alpha_when_pullback_is_absent",
+    "matches_researched_long_supertrend_upper_alpha"
+  ],
+  "preserved_runtime_rules": [
+    "R2S-HQ",
+    "R2S-ST-FAR",
+    "S2C-SHORT-OI-DEPTH-CVD",
+    "MSR-REV-LONG"
+  ]
+}

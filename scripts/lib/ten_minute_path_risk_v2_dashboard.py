@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -76,18 +77,40 @@ def aligned_window(now_ms: int) -> tuple[int, int]:
     return start, start + WINDOW_MS
 
 
+def display_window(state: dict, now_ms: int) -> tuple[int, int]:
+    start, _ = aligned_window(now_ms)
+    cutoff = state.get("oos_start_ms", 0)
+    if type(cutoff) is not int or cutoff < 0 or cutoff % WINDOW_MS:
+        raise ValueError("invalid raw OOS first complete window")
+    start = max(start, cutoff)
+    return start, start + WINDOW_MS
+
+
+def with_raw_identity(state: dict, identity: dict) -> dict:
+    if identity.get("schema_version") != "ten_minute_path_risk_v2_future_oos_identity.v2":
+        raise ValueError("missing or unsupported raw OOS identity")
+    cutoff = identity.get("oos_start_ms")
+    result = dict(state, oos_start_ms=cutoff)
+    display_window(result, 0)
+    return result
+
+
 def heartbeat_event(
     state: dict, features: list[dict], now_ms: int | None = None
 ) -> tuple[str, str]:
-    del state, features
+    del features
     now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
-    start, target = aligned_window(now_ms)
+    start, target = display_window(state, now_ms)
+    waiting = now_ms < start
+    label = "等待首窗" if waiting else "窗口"
+    countdown = (f"距窗口开始={format_countdown(start - now_ms)}" if waiting
+                 else f"结算倒计时={format_countdown(target - now_ms)}")
     return (
         f"heartbeat:{start}:{now_ms // 60_000}",
-        f"[窗口] {format_local_time(start)}→{format_local_time(target)} | "
+        f"[{label}] {format_local_time(start)}→{format_local_time(target)} | "
         f"M2出数={format_local_time(start + 120_000)} | "
         f"M3出数={format_local_time(start + 180_000)} | "
-        f"结算倒计时={format_countdown(target - now_ms)}",
+        + countdown,
     )
 
 
@@ -98,23 +121,43 @@ def _quantiles(values) -> str:
     return "/".join(f"{float(value):.2f}" for value in values)
 
 
+def _path_quantiles(prediction: dict) -> tuple[list, list]:
+    schema = prediction.get("schema_version")
+    if schema == "ten_minute_path_risk_v2_live_prediction.v2":
+        keys = ("upper_bps", "lower_bps")
+    elif schema is None and all(key in prediction for key in (
+        "raw_upper_bps", "raw_lower_bps", "calibrated_upper_bps", "calibrated_lower_bps"
+    )):
+        # V1 had no embedded version: only its complete legacy shape is accepted.
+        # Historical displays retain their original meaning, not a V2 reinterpretation.
+        keys = ("calibrated_upper_bps", "calibrated_lower_bps")
+    else:
+        raise ValueError(f"unsupported Path Risk prediction protocol: {schema!r}")
+    values = tuple(prediction.get(key) for key in keys)
+    for key, quantiles in zip(keys, values):
+        if (not isinstance(quantiles, list) or len(quantiles) != 3
+            or any(type(value) not in (int, float) or not math.isfinite(value) or value < 0
+                   for value in quantiles)
+            or quantiles != sorted(quantiles)):
+            raise ValueError(f"invalid Path Risk {key}: expected ordered finite P50/P80/P95")
+    return values
+
+
 def _prediction_line(event: dict) -> str:
     prediction = event.get("prediction") or {}
+    upper, lower = _path_quantiles(prediction)
     phase = str(prediction.get("phase") or "--").upper()
     regime = str(prediction.get("regime") or "--").upper()
     return (
         f"[路径预测 {phase}] 波动={regime} | "
         f"尺度={float(prediction.get('predicted_scale_bps', 0.0)):.2f}bps | "
-        f"上冲P50/P80/P95={_quantiles(prediction.get('calibrated_upper_bps'))}bps | "
-        f"下探={_quantiles(prediction.get('calibrated_lower_bps'))}bps"
+        f"上冲P50/P80/P95={_quantiles(upper)}bps | "
+        f"下探={_quantiles(lower)}bps"
     )
 
 
 def _coverage_label(actual_up: float, actual_down: float, prediction: dict) -> str:
-    upper = list(prediction.get("calibrated_upper_bps") or [])
-    lower = list(prediction.get("calibrated_lower_bps") or [])
-    if len(upper) != 3 or len(lower) != 3:
-        return "覆盖未知"
+    upper, lower = _path_quantiles(prediction)
     upper_breached = actual_up > float(upper[1])
     lower_breached = actual_down > float(lower[1])
     if upper_breached and lower_breached:
@@ -128,13 +171,14 @@ def _coverage_label(actual_up: float, actual_down: float, prediction: dict) -> s
 
 def _settlement_phase_line(label: str, event: dict) -> str:
     prediction = event.get("prediction") or {}
+    upper, lower = _path_quantiles(prediction)
     settlement = event.get("settlement") or {}
     actual_up = float(settlement.get("max_up_bps", 0.0))
     actual_down = float(settlement.get("max_down_bps", 0.0))
     return (
         f"  {label}预测 "
-        f"上P50/P80/P95={_quantiles(prediction.get('calibrated_upper_bps'))}bps | "
-        f"下={_quantiles(prediction.get('calibrated_lower_bps'))}bps | "
+        f"上P50/P80/P95={_quantiles(upper)}bps | "
+        f"下={_quantiles(lower)}bps | "
         f"结果={_coverage_label(actual_up, actual_down, prediction)}"
     )
 
@@ -167,11 +211,14 @@ def lifecycle_events(
 ) -> list[tuple[str, str]]:
     del report
     now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
-    current_start, current_target = aligned_window(now_ms)
+    current_start, current_target = display_window(state, now_ms)
+    waiting = now_ms < current_start
+    key_prefix = "window-preview" if waiting else "window"
+    label = "窗口预告" if waiting else "窗口开始"
     records = [
         (
-            f"window:{current_start}",
-            f"[窗口开始] {format_local_time(current_start)}→"
+            f"{key_prefix}:{current_start}",
+            f"[{label}] {format_local_time(current_start)}→"
             f"{format_local_time(current_target)} | "
             f"M2出数={format_local_time(current_start + 120_000)} | "
             f"M3出数={format_local_time(current_start + 180_000)}",
@@ -280,6 +327,7 @@ def write_cursor(path: Path, keys: set[str]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Path Risk V2 compact lifecycle renderer")
     parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("--identity", type=Path)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--feature-tape", type=Path, required=True)
     parser.add_argument("--cursor", type=Path, required=True)
@@ -287,6 +335,8 @@ def main() -> int:
 
     now_ms = int(time.time() * 1000)
     state = read_json(args.state)
+    if args.identity is not None:
+        state = with_raw_identity(state, read_json(args.identity))
     report = read_json(args.report)
     features = read_feature_tape(args.feature_tape)
     cursor = read_json(args.cursor)
@@ -296,7 +346,7 @@ def main() -> int:
     records.append(heartbeat_event(state, features, now_ms=now_ms))
 
     if not cursor:
-        current_start, _ = aligned_window(now_ms)
+        current_start, _ = display_window(state, now_ms)
         records = [
             record
             for record in records

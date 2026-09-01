@@ -76,6 +76,26 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
             runtime::serve_liquidity(config, bind, interval_ms).await?;
         }
 
+        Command::TenMinutePricingSource {
+            config,
+            liquidity_url,
+            database,
+            interval_ms,
+            stale_after_ms,
+            once,
+        } => {
+            let config = load_required_config(&config)?;
+            app::run_ten_minute_pricing_source(
+                config,
+                liquidity_url,
+                database,
+                interval_ms,
+                stale_after_ms,
+                once,
+            )
+            .await?;
+        }
+
         Command::PolymarketProbability {
             config,
             asset_ids,

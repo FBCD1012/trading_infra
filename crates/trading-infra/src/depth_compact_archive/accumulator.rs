@@ -1,4 +1,6 @@
 use super::*;
+
+const MAX_SOURCE_CLOCK_SKEW_MS: i64 = 1_000;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DepthSecondAccumulatorStats {
     pub emitted_seconds: u64,
@@ -72,18 +74,45 @@ impl DepthSecondAccumulator {
         );
         ensure_finite_non_negative(&row)?;
 
-        // Binance's exchange clocks may lead the local receive clock by a few
-        // milliseconds. Around a second boundary, bucketing only by `ts_ms`
-        // would place a valid E/T timestamp beyond that bucket's close and
-        // discard every price-level delta from the update. Use the latest
-        // factual timestamp instead; no clock is rewritten or clamped.
-        let bucket_timestamp_ms = effective_bucket_timestamp_ms(
+        let mut source_times = vec![row.ts_ms, row.received_time_ms];
+        source_times.extend(row.exchange_event_time_ms);
+        source_times.extend(row.transaction_time_ms);
+        let earliest_source_ms = source_times.iter().copied().min().unwrap_or(row.ts_ms);
+        let latest_source_ms = effective_bucket_timestamp_ms(
             row.ts_ms,
             row.received_time_ms,
             row.exchange_event_time_ms,
             row.transaction_time_ms,
         );
-        let bucket_start_ms = bucket_timestamp_ms.div_euclid(SECOND_MS) * SECOND_MS;
+        if latest_source_ms.saturating_sub(earliest_source_ms) > MAX_SOURCE_CLOCK_SKEW_MS {
+            self.stats.dropped_rows = self.stats.dropped_rows.saturating_add(1);
+            self.pending_dropped_rows = self.pending_dropped_rows.saturating_add(1);
+            anyhow::bail!(
+                "depth source clocks diverge by more than {MAX_SOURCE_CLOCK_SKEW_MS}ms for row {}",
+                row.observation_id
+            );
+        }
+
+        // Binance event/transaction time can cross a UTC-second boundary a few
+        // milliseconds before the local receive clock. Bucket by the latest
+        // factual source clock, while retaining the explicit skew guard above.
+        let bucket_start_ms = latest_source_ms.div_euclid(SECOND_MS) * SECOND_MS;
+        let bucket_end_ms = bucket_start_ms.saturating_add(SECOND_MS);
+        if row.received_time_ms > bucket_end_ms
+            || row
+                .exchange_event_time_ms
+                .is_some_and(|value| value > bucket_end_ms)
+            || row
+                .transaction_time_ms
+                .is_some_and(|value| value > bucket_end_ms)
+        {
+            self.stats.dropped_rows = self.stats.dropped_rows.saturating_add(1);
+            self.pending_dropped_rows = self.pending_dropped_rows.saturating_add(1);
+            anyhow::bail!(
+                "depth source timestamp exceeds bucket close {bucket_end_ms} for row {}",
+                row.observation_id
+            );
+        }
 
         if self
             .current

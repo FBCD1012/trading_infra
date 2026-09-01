@@ -23,6 +23,8 @@ pub mod risk_report;
 pub mod ruleset;
 pub mod ten_minute_candidates;
 pub mod ten_minute_fair_value;
+pub mod ten_minute_joint_probability;
+pub mod ten_minute_joint_shadow;
 pub mod ten_minute_m0_cli;
 pub mod ten_minute_m0_dataset;
 pub mod ten_minute_m0_lead5m;

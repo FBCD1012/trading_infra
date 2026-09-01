@@ -91,6 +91,7 @@ fn liquidity_snapshot(map: LiquidityMap, is_execution_grade: bool) -> LiquidityA
             recent_agg_trades: Vec::new(),
             depth_behavior: None,
             open_interest: trading_system::open_interest::OpenInterestSnapshotV1::default(),
+            ten_minute_pricing: None,
             signal_age_ms: Some(0),
             is_execution_grade,
         },
