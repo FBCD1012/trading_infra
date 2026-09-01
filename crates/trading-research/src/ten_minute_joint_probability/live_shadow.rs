@@ -151,7 +151,7 @@ pub struct JointProbabilityOosReportV1 {
     pub actionable: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct JointProbabilityOosUpdateV1 {
     pub state: JointProbabilityOosStateV1,
     pub report: JointProbabilityOosReportV1,
@@ -192,7 +192,8 @@ pub fn update_joint_probability_oos(
     let joint = load_joint_shadow_state(joint_shadow_dir)?;
     let expected_identity = build_identity(artifact, &joint, now_ms)?;
     let state_path = output_dir.join(JOINT_PROBABILITY_OOS_STATE_FILE);
-    let mut state = if state_path.exists() {
+    let state_was_new = !state_path.exists();
+    let mut state = if !state_was_new {
         let state = load_joint_probability_oos_state(output_dir)?;
         ensure!(
             state.identity.artifact_sha256 == expected_identity.artifact_sha256
@@ -271,10 +272,15 @@ pub fn update_joint_probability_oos(
         new_predictions += 1;
     }
     state.predictions.sort_by_key(|value| value.window_start_ms);
-    state.updated_at_ms = now_ms;
+    let changed = state_was_new || new_predictions > 0 || new_settlements > 0;
+    if changed {
+        state.updated_at_ms = now_ms;
+    }
     validate_state(&state)?;
     let report = build_report(&state);
-    persist(output_dir, &state, &report)?;
+    if changed {
+        persist(output_dir, &state, &report)?;
+    }
     Ok(JointProbabilityOosUpdateV1 {
         state,
         report,

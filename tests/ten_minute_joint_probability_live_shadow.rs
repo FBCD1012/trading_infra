@@ -190,6 +190,36 @@ fn future_oos_predicts_only_complete_post_cutoff_events_and_later_scores_them() 
 }
 
 #[test]
+fn unchanged_poll_does_not_rewrite_oos_state() {
+    let root = temp_dir("unchanged-poll");
+    let joint_dir = root.join("joint");
+    let output_dir = root.join("oos");
+    let mut state = initialize_joint_shadow_state(
+        "sha256:m2-test",
+        "sha256:path-test",
+        &JointShadowPolicyV1::default(),
+        600_000,
+    )
+    .unwrap();
+    upsert_joint_evaluation(&mut state, complete_evaluation(600_000), 800_000).unwrap();
+    persist_joint_shadow_state(&joint_dir, &state).unwrap();
+    let first =
+        update_joint_probability_oos(&artifact(), &joint_dir, &output_dir, 800_001).unwrap();
+    let state_path = output_dir.join("joint_probability_oos_state_v1.json");
+    let before = fs::read(&state_path).unwrap();
+
+    let repeated =
+        update_joint_probability_oos(&artifact(), &joint_dir, &output_dir, 800_002).unwrap();
+    let after = fs::read(&state_path).unwrap();
+
+    assert_eq!(repeated.new_predictions, 0);
+    assert_eq!(repeated.new_settlements, 0);
+    assert_eq!(repeated.state.updated_at_ms, first.state.updated_at_ms);
+    assert_eq!(after, before);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn pre_cutoff_and_incomplete_events_never_receive_a_probability() {
     let root = temp_dir("admission");
     let joint_dir = root.join("joint");
