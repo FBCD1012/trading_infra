@@ -2,9 +2,8 @@ use chrono::{TimeZone, Utc};
 use trading_core::liquidity_domain::LiquiditySide;
 use trading_core::liquidity_wall_v2::{
     EmpiricalLiquiditySegmentV1, LiquidityApiEventV2, LiquidityApiSnapshotV2,
-    LiquidityVacuumRegionV1,
-    LiquiditySegmentBoundaryReasonV1, WallEvidenceReasonV2, WallInterpretationV2,
-    WallLifecycleEventV2, WallLifecycleStateV2, WallObservationV2,
+    LiquiditySegmentBoundaryReasonV1, LiquidityVacuumRegionV1, WallEvidenceReasonV2,
+    WallInterpretationV2, WallLifecycleEventV2, WallLifecycleStateV2, WallObservationV2,
 };
 
 fn sample_vacuum(at: chrono::DateTime<Utc>) -> LiquidityVacuumRegionV1 {

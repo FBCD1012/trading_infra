@@ -49,6 +49,8 @@ impl LiquidityWallV2EnginePolicy {
                 cumulative_notional_shares: config.cumulative_notional_shares.clone(),
                 gap_median_multiplier: config.gap_median_multiplier,
                 gap_quantile: config.gap_quantile,
+                local_peer_levels: config.local_peer_levels,
+                minimum_peer_levels: config.minimum_peer_levels,
             },
             candidates: WallCandidatePolicyV2 {
                 local_peer_levels: config.local_peer_levels,
@@ -86,6 +88,8 @@ impl LiquidityWallV2EnginePolicy {
                 cumulative_notional_shares: vec![0.05, 0.15, 0.30, 0.50, 0.70, 0.85, 0.95, 1.0],
                 gap_median_multiplier: 3.0,
                 gap_quantile: 0.95,
+                local_peer_levels: 50,
+                minimum_peer_levels: 20,
             },
             candidates: WallCandidatePolicyV2 {
                 local_peer_levels: 50,

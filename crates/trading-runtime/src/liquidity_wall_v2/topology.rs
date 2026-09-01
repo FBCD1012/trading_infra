@@ -30,6 +30,25 @@ pub struct EmpiricalSideTopologyV1 {
     pub total_notional_usdt: f64,
     pub levels: Vec<EmpiricalTopologyLevelV1>,
     pub segments: Vec<EmpiricalLiquiditySegmentV1>,
+    pub vacuum_regions: Vec<EmpiricalVacuumRegionV1>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmpiricalVacuumRegionV1 {
+    pub side: LiquiditySide,
+    pub inner_level_index: usize,
+    pub outer_level_index: usize,
+    pub inner_price: f64,
+    pub outer_price: f64,
+    pub inner_bps: f64,
+    pub outer_bps: f64,
+    pub abnormal_gap_count: usize,
+    pub maximum_gap_bps: f64,
+    pub cumulative_gap_bps: f64,
+    pub density_before_levels_per_bps: f64,
+    pub density_after_levels_per_bps: f64,
+    pub local_median_gap_bps: f64,
+    pub local_gap_threshold_bps: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +56,8 @@ pub struct EmpiricalTopologyPolicy {
     pub cumulative_notional_shares: Vec<f64>,
     pub gap_median_multiplier: f64,
     pub gap_quantile: f64,
+    pub local_peer_levels: usize,
+    pub minimum_peer_levels: usize,
 }
 
 #[derive(Debug, Default)]
@@ -127,16 +148,7 @@ pub fn build_empirical_side_topology(
         .map(|pair| pair[1].distance_bps - pair[0].distance_bps)
         .filter(|gap| gap.is_finite() && *gap >= 0.0)
         .collect::<Vec<_>>();
-    if !gaps.is_empty() {
-        let gap_quantiles = linear_quantiles(&gaps, &[0.50, policy.gap_quantile]);
-        let median_gap = gap_quantiles[0];
-        let quantile_gap = gap_quantiles[1];
-        for (index, gap) in gaps.iter().copied().enumerate() {
-            if gap > median_gap * policy.gap_median_multiplier && gap > quantile_gap {
-                boundaries.entry(index).or_default().gap_bps = Some(gap);
-            }
-        }
-    }
+    let vacuum_regions = detect_vacuum_regions(side, &levels, &gaps, policy);
 
     boundaries.entry(levels.len() - 1).or_default().coverage_end = true;
 
@@ -187,7 +199,147 @@ pub fn build_empirical_side_topology(
         total_notional_usdt,
         levels,
         segments,
+        vacuum_regions,
     })
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AbnormalGap {
+    index: usize,
+    gap_bps: f64,
+    local_median_bps: f64,
+    local_threshold_bps: f64,
+    local_q75_bps: f64,
+}
+
+fn detect_vacuum_regions(
+    side: LiquiditySide,
+    levels: &[EmpiricalTopologyLevelV1],
+    gaps: &[f64],
+    policy: &EmpiricalTopologyPolicy,
+) -> Vec<EmpiricalVacuumRegionV1> {
+    if gaps.len() < policy.minimum_peer_levels.saturating_add(1) {
+        return Vec::new();
+    }
+    let radius = policy.local_peer_levels.max(policy.minimum_peer_levels) / 2;
+    let mut abnormal = Vec::new();
+    for (index, gap_bps) in gaps.iter().copied().enumerate() {
+        let start = index.saturating_sub(radius);
+        let end = (index + radius + 1).min(gaps.len());
+        let peers = gaps[start..end]
+            .iter()
+            .enumerate()
+            .filter_map(|(offset, gap)| (start + offset != index).then_some(*gap))
+            .filter(|gap| gap.is_finite() && *gap >= 0.0)
+            .collect::<Vec<_>>();
+        if peers.len() < policy.minimum_peer_levels {
+            continue;
+        }
+        let local_median_bps = linear_quantiles(&peers, &[0.50])[0];
+        let median_threshold_bps = local_median_bps * policy.gap_median_multiplier;
+        // Nearby candidate vacuums must not inflate one another's local Q95.
+        // Build the tail threshold from ordinary peers only; the independent
+        // median-multiple test still has to pass below.
+        let ordinary_peers = peers
+            .iter()
+            .copied()
+            .filter(|peer| *peer <= median_threshold_bps)
+            .collect::<Vec<_>>();
+        if ordinary_peers.len() < policy.minimum_peer_levels {
+            continue;
+        }
+        let quantiles = linear_quantiles(&ordinary_peers, &[0.75, policy.gap_quantile]);
+        let local_threshold_bps = median_threshold_bps.max(quantiles[1]);
+        if gap_bps > local_threshold_bps {
+            abnormal.push(AbnormalGap {
+                index,
+                gap_bps,
+                local_median_bps,
+                local_threshold_bps,
+                local_q75_bps: quantiles[0],
+            });
+        }
+    }
+    if abnormal.is_empty() {
+        return Vec::new();
+    }
+
+    let mut groups = Vec::<Vec<AbnormalGap>>::new();
+    for gap in abnormal {
+        let merge = groups
+            .last()
+            .and_then(|group| group.last())
+            .is_some_and(|previous| {
+                let bridge = &gaps[previous.index + 1..gap.index];
+                let bridge_limit = previous.local_q75_bps.max(gap.local_q75_bps);
+                let tolerance = bridge_limit.abs().max(1.0) * 1e-12;
+                let maximum_bridge_gaps =
+                    policy.local_peer_levels.max(policy.minimum_peer_levels) / 2;
+                bridge.len() <= maximum_bridge_gaps
+                    && bridge
+                        .iter()
+                        .all(|value| *value <= bridge_limit + tolerance)
+            });
+        if merge {
+            groups.last_mut().expect("vacuum group exists").push(gap);
+        } else {
+            groups.push(vec![gap]);
+        }
+    }
+
+    groups
+        .into_iter()
+        .filter_map(|group| build_vacuum_region(side, levels, policy.local_peer_levels, &group))
+        .collect()
+}
+
+fn build_vacuum_region(
+    side: LiquiditySide,
+    levels: &[EmpiricalTopologyLevelV1],
+    local_peer_levels: usize,
+    group: &[AbnormalGap],
+) -> Option<EmpiricalVacuumRegionV1> {
+    let first = group.first()?;
+    let last = group.last()?;
+    let inner_level_index = first.index;
+    let outer_level_index = last.index + 1;
+    let before_start = inner_level_index.saturating_sub(local_peer_levels);
+    let after_end = (outer_level_index + local_peer_levels + 1).min(levels.len());
+    Some(EmpiricalVacuumRegionV1 {
+        side,
+        inner_level_index,
+        outer_level_index,
+        inner_price: levels.get(inner_level_index)?.price,
+        outer_price: levels.get(outer_level_index)?.price,
+        inner_bps: levels.get(inner_level_index)?.distance_bps,
+        outer_bps: levels.get(outer_level_index)?.distance_bps,
+        abnormal_gap_count: group.len(),
+        maximum_gap_bps: group.iter().map(|gap| gap.gap_bps).fold(0.0, f64::max),
+        cumulative_gap_bps: group.iter().map(|gap| gap.gap_bps).sum(),
+        density_before_levels_per_bps: level_density(&levels[before_start..=inner_level_index]),
+        density_after_levels_per_bps: level_density(&levels[outer_level_index..after_end]),
+        local_median_gap_bps: group.iter().map(|gap| gap.local_median_bps).sum::<f64>()
+            / group.len() as f64,
+        local_gap_threshold_bps: group
+            .iter()
+            .map(|gap| gap.local_threshold_bps)
+            .fold(0.0, f64::max),
+    })
+}
+
+fn level_density(levels: &[EmpiricalTopologyLevelV1]) -> f64 {
+    let Some(first) = levels.first() else {
+        return 0.0;
+    };
+    let Some(last) = levels.last() else {
+        return 0.0;
+    };
+    let span = last.distance_bps - first.distance_bps;
+    if span > 0.0 {
+        (levels.len().saturating_sub(1)) as f64 / span
+    } else {
+        0.0
+    }
 }
 
 fn linear_quantiles(values: &[f64], quantiles: &[f64]) -> Vec<f64> {
@@ -229,6 +381,8 @@ mod tests {
             cumulative_notional_shares: vec![0.05, 0.15, 0.30, 0.50, 0.70, 0.85, 0.95, 1.0],
             gap_median_multiplier: 3.0,
             gap_quantile: 0.95,
+            local_peer_levels: 50,
+            minimum_peer_levels: 20,
         }
     }
 
@@ -331,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn natural_gap_adds_a_merged_boundary_only_when_both_tests_pass() {
+    fn natural_gap_becomes_a_vacuum_without_splitting_primary_topology() {
         let mut levels = (1..=30)
             .map(|index| level(100.0 + index as f64 * 0.01, 1.0))
             .collect::<Vec<_>>();
@@ -341,18 +495,14 @@ mod tests {
         let topology =
             build_empirical_side_topology(LiquiditySide::Above, 100.0, &levels, &policy()).unwrap();
 
-        let gap_segments = topology
-            .segments
-            .iter()
-            .filter(|segment| {
-                segment
-                    .boundary_reasons
-                    .contains(&LiquiditySegmentBoundaryReasonV1::LiquidityGap)
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(gap_segments.len(), 1);
-        assert!((gap_segments[0].outer_price - 100.20).abs() < 1e-9);
-        assert!(gap_segments[0].boundary_gap_bps.unwrap() > 5.0);
+        assert!(topology.segments.iter().all(|segment| {
+            !segment
+                .boundary_reasons
+                .contains(&LiquiditySegmentBoundaryReasonV1::LiquidityGap)
+        }));
+        assert_eq!(topology.vacuum_regions.len(), 1);
+        assert!((topology.vacuum_regions[0].inner_price - 100.20).abs() < 1e-9);
+        assert!(topology.vacuum_regions[0].maximum_gap_bps > 5.0);
     }
 
     #[test]
@@ -375,15 +525,65 @@ mod tests {
             .collect::<Vec<_>>();
 
         let topology =
-            build_empirical_side_topology(LiquiditySide::Above, 100.0, &levels, &policy())
-                .unwrap();
+            build_empirical_side_topology(LiquiditySide::Above, 100.0, &levels, &policy()).unwrap();
 
         assert!(topology.segments.len() <= policy().cumulative_notional_shares.len());
-        assert!(topology.segments.iter().all(|segment| !segment
-            .boundary_reasons
-            .contains(&LiquiditySegmentBoundaryReasonV1::LiquidityGap)));
+        assert!(topology.segments.iter().all(|segment| {
+            !segment
+                .boundary_reasons
+                .contains(&LiquiditySegmentBoundaryReasonV1::LiquidityGap)
+        }));
         assert_eq!(topology.vacuum_regions.len(), 1);
         assert_eq!(topology.vacuum_regions[0].abnormal_gap_count, 4);
+    }
+
+    #[test]
+    fn isolated_extreme_gap_remains_one_vacuum_region() {
+        let mut levels = (1..=80)
+            .map(|index| level(100.0 + index as f64 * 0.01, 1.0))
+            .collect::<Vec<_>>();
+        for item in levels.iter_mut().skip(40) {
+            item.price += 0.40;
+        }
+
+        let topology =
+            build_empirical_side_topology(LiquiditySide::Above, 100.0, &levels, &policy()).unwrap();
+
+        assert_eq!(topology.vacuum_regions.len(), 1);
+        assert_eq!(topology.vacuum_regions[0].abnormal_gap_count, 1);
+    }
+
+    #[test]
+    fn dense_recovery_keeps_two_vacuum_regions_separate() {
+        let mut prices = (1..=80)
+            .map(|index| 100.0 + index as f64 * 0.01)
+            .collect::<Vec<_>>();
+        for item in prices.iter_mut().skip(25) {
+            *item += 0.40;
+        }
+        for item in prices.iter_mut().skip(55) {
+            *item += 0.40;
+        }
+        // The 30 ordinary one-basis-point gaps between the two shocks are a
+        // restored dense section, not a bridge inside one vacuum.
+        let levels = prices
+            .into_iter()
+            .map(|price| level(price, 1.0))
+            .collect::<Vec<_>>();
+
+        let topology =
+            build_empirical_side_topology(LiquiditySide::Above, 100.0, &levels, &policy()).unwrap();
+
+        assert_eq!(topology.vacuum_regions.len(), 2);
+    }
+
+    #[test]
+    fn insufficient_local_peers_do_not_claim_a_vacuum() {
+        let levels = [level(100.01, 1.0), level(100.50, 1.0)];
+        let topology =
+            build_empirical_side_topology(LiquiditySide::Above, 100.0, &levels, &policy()).unwrap();
+
+        assert!(topology.vacuum_regions.is_empty());
     }
 
     #[test]
