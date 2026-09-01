@@ -19,6 +19,12 @@ pub struct WallV2Config {
     pub minimum_peer_levels: usize,
     #[serde(default = "default_vacuum_density_recovery_ratio")]
     pub vacuum_density_recovery_ratio: f64,
+    #[serde(default = "default_vacuum_max_density_ratio")]
+    pub vacuum_max_density_ratio: f64,
+    #[serde(default = "default_vacuum_min_span_local_medians")]
+    pub vacuum_min_span_local_medians: f64,
+    #[serde(default = "default_vacuum_min_persistent_snapshots")]
+    pub vacuum_min_persistent_snapshots: u32,
     #[serde(default = "default_minimum_local_median_multiple")]
     pub minimum_local_median_multiple: f64,
     #[serde(default = "default_minimum_side_notional_share")]
@@ -68,6 +74,10 @@ pub struct WallV2Config {
 impl WallV2Config {
     pub fn validate(&self) -> anyhow::Result<()> {
         ensure!(
+            self.vacuum_min_persistent_snapshots > 0,
+            "wall_v2.vacuum_min_persistent_snapshots must be positive"
+        );
+        ensure!(
             self.cumulative_notional_shares.len() >= 2
                 && self
                     .cumulative_notional_shares
@@ -91,6 +101,7 @@ impl WallV2Config {
                 "vacuum_density_recovery_ratio",
                 self.vacuum_density_recovery_ratio,
             ),
+            ("vacuum_max_density_ratio", self.vacuum_max_density_ratio),
             (
                 "minimum_side_notional_share",
                 self.minimum_side_notional_share,
@@ -106,6 +117,11 @@ impl WallV2Config {
                 "wall_v2.{name} must be finite and in (0, 1]"
             );
         }
+        ensure!(
+            self.vacuum_min_span_local_medians.is_finite()
+                && self.vacuum_min_span_local_medians > 1.0,
+            "wall_v2.vacuum_min_span_local_medians must be finite and greater than 1"
+        );
         ensure!(
             self.local_peer_levels >= self.minimum_peer_levels && self.minimum_peer_levels > 0,
             "wall_v2 local_peer_levels must be at least minimum_peer_levels > 0"
@@ -160,6 +176,9 @@ impl Default for WallV2Config {
             local_peer_levels: default_local_peer_levels(),
             minimum_peer_levels: default_minimum_peer_levels(),
             vacuum_density_recovery_ratio: default_vacuum_density_recovery_ratio(),
+            vacuum_max_density_ratio: default_vacuum_max_density_ratio(),
+            vacuum_min_span_local_medians: default_vacuum_min_span_local_medians(),
+            vacuum_min_persistent_snapshots: default_vacuum_min_persistent_snapshots(),
             minimum_local_median_multiple: default_minimum_local_median_multiple(),
             minimum_side_notional_share: default_minimum_side_notional_share(),
             minimum_notional_usdt: default_minimum_notional_usdt(),
@@ -206,6 +225,15 @@ fn default_minimum_peer_levels() -> usize {
 }
 fn default_vacuum_density_recovery_ratio() -> f64 {
     0.60
+}
+fn default_vacuum_max_density_ratio() -> f64 {
+    0.50
+}
+fn default_vacuum_min_span_local_medians() -> f64 {
+    6.0
+}
+fn default_vacuum_min_persistent_snapshots() -> u32 {
+    3
 }
 fn default_minimum_local_median_multiple() -> f64 {
     4.0

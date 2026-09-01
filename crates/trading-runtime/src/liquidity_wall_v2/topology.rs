@@ -59,6 +59,8 @@ pub struct EmpiricalTopologyPolicy {
     pub local_peer_levels: usize,
     pub minimum_peer_levels: usize,
     pub density_recovery_ratio: f64,
+    pub vacuum_max_density_ratio: f64,
+    pub vacuum_min_span_local_medians: f64,
 }
 
 #[derive(Debug, Default)]
@@ -300,7 +302,48 @@ fn detect_vacuum_regions(
     groups
         .into_iter()
         .filter_map(|group| build_vacuum_region(side, levels, policy.local_peer_levels, &group))
+        .filter(|region| material_vacuum_region(region, levels, policy))
         .collect()
+}
+
+fn material_vacuum_region(
+    region: &EmpiricalVacuumRegionV1,
+    levels: &[EmpiricalTopologyLevelV1],
+    policy: &EmpiricalTopologyPolicy,
+) -> bool {
+    let span_bps = region.outer_bps - region.inner_bps;
+    if !span_bps.is_finite()
+        || span_bps <= 0.0
+        || region.local_median_gap_bps <= 0.0
+        || span_bps < region.local_median_gap_bps * policy.vacuum_min_span_local_medians
+    {
+        return false;
+    }
+
+    let region_density = (region.outer_level_index - region.inner_level_index) as f64 / span_bps;
+    let density_ratios = [
+        (policy.local_peer_levels / 4).max(policy.minimum_peer_levels),
+        (policy.local_peer_levels / 2).max(policy.minimum_peer_levels),
+        policy.local_peer_levels.max(policy.minimum_peer_levels),
+    ]
+    .into_iter()
+    .map(|radius| {
+        let before_start = region.inner_level_index.saturating_sub(radius);
+        let after_end = (region.outer_level_index + radius + 1).min(levels.len());
+        let before = level_density(&levels[before_start..=region.inner_level_index]);
+        let after = level_density(&levels[region.outer_level_index..after_end]);
+        // A vacuum may open into a sparse coverage tail, where only the inner
+        // side has recovered density. Use the stronger adjacent reference;
+        // an interior hole naturally has dense references on both sides.
+        let reference = before.max(after);
+        (reference > 0.0).then_some(region_density / reference)
+    })
+    .collect::<Vec<_>>();
+    density_ratios
+        .iter()
+        .filter(|ratio| ratio.is_some_and(|ratio| ratio <= policy.vacuum_max_density_ratio))
+        .count()
+        >= 2
 }
 
 fn build_vacuum_region(
@@ -402,6 +445,8 @@ mod tests {
             local_peer_levels: 50,
             minimum_peer_levels: 20,
             density_recovery_ratio: 0.60,
+            vacuum_max_density_ratio: 0.50,
+            vacuum_min_span_local_medians: 6.0,
         }
     }
 
@@ -570,6 +615,24 @@ mod tests {
 
         assert_eq!(topology.vacuum_regions.len(), 1);
         assert_eq!(topology.vacuum_regions[0].abnormal_gap_count, 1);
+    }
+
+    #[test]
+    fn isolated_four_tick_gap_is_not_a_material_vacuum() {
+        let mut levels = (1..=1_000)
+            .map(|index| level(100.0 + index as f64 * 0.01, 1.0))
+            .collect::<Vec<_>>();
+        for item in levels.iter_mut().skip(500) {
+            item.price += 0.03;
+        }
+
+        let topology =
+            build_empirical_side_topology(LiquiditySide::Above, 100.0, &levels, &policy()).unwrap();
+
+        assert!(
+            topology.vacuum_regions.is_empty(),
+            "one locally unusual four-tick gap is not a continuous low-density region"
+        );
     }
 
     #[test]

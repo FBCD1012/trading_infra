@@ -365,6 +365,8 @@ mod tests {
                 local_peer_levels: 50,
                 minimum_peer_levels: 20,
                 density_recovery_ratio: 0.60,
+                vacuum_max_density_ratio: 0.50,
+                vacuum_min_span_local_medians: 6.0,
             },
         )
         .unwrap()

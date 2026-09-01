@@ -45,6 +45,9 @@ fn wall_v2_defaults_match_the_approved_deterministic_protocol() {
     assert_eq!(wall.local_peer_levels, 50);
     assert_eq!(wall.minimum_peer_levels, 20);
     assert_eq!(wall.vacuum_density_recovery_ratio, 0.60);
+    assert_eq!(wall.vacuum_max_density_ratio, 0.50);
+    assert_eq!(wall.vacuum_min_span_local_medians, 6.0);
+    assert_eq!(wall.vacuum_min_persistent_snapshots, 3);
     assert_eq!(wall.minimum_local_median_multiple, 4.0);
     assert_eq!(wall.minimum_side_notional_share, 0.01);
     assert_eq!(wall.minimum_notional_usdt, 100_000.0);
@@ -77,6 +80,16 @@ fn wall_v2_validation_rejects_non_monotonic_boundaries_and_unsafe_thresholds() {
             .unwrap_err()
             .to_string()
             .contains("vacuum_density_recovery_ratio")
+    );
+
+    let mut config = Config::default();
+    config.wall_v2.vacuum_min_persistent_snapshots = 0;
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("vacuum_min_persistent_snapshots")
     );
 
     let mut config = Config::default();

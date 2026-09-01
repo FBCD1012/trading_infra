@@ -37,6 +37,7 @@ pub struct LiquidityWallV2EnginePolicy {
     pub topology_interval_ms: i64,
     pub source_freshness_ms: i64,
     pub attribution_wait_ms: u64,
+    pub vacuum_min_persistent_snapshots: u32,
     pub config_hash: String,
 }
 
@@ -52,6 +53,8 @@ impl LiquidityWallV2EnginePolicy {
                 local_peer_levels: config.local_peer_levels,
                 minimum_peer_levels: config.minimum_peer_levels,
                 density_recovery_ratio: config.vacuum_density_recovery_ratio,
+                vacuum_max_density_ratio: config.vacuum_max_density_ratio,
+                vacuum_min_span_local_medians: config.vacuum_min_span_local_medians,
             },
             candidates: WallCandidatePolicyV2 {
                 local_peer_levels: config.local_peer_levels,
@@ -78,6 +81,7 @@ impl LiquidityWallV2EnginePolicy {
             topology_interval_ms: i64::try_from(config.topology_interval_ms).unwrap_or(i64::MAX),
             source_freshness_ms: i64::try_from(config.source_freshness_ms).unwrap_or(i64::MAX),
             attribution_wait_ms: config.attribution_wait_ms,
+            vacuum_min_persistent_snapshots: config.vacuum_min_persistent_snapshots,
             config_hash,
         })
     }
@@ -92,6 +96,8 @@ impl LiquidityWallV2EnginePolicy {
                 local_peer_levels: 50,
                 minimum_peer_levels: 20,
                 density_recovery_ratio: 0.60,
+                vacuum_max_density_ratio: 0.50,
+                vacuum_min_span_local_medians: 6.0,
             },
             candidates: WallCandidatePolicyV2 {
                 local_peer_levels: 50,
@@ -118,6 +124,7 @@ impl LiquidityWallV2EnginePolicy {
             topology_interval_ms: 1_000,
             source_freshness_ms: 1_000,
             attribution_wait_ms: 250,
+            vacuum_min_persistent_snapshots: 3,
             config_hash: "sha256:test".into(),
         }
     }
