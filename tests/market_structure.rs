@@ -173,6 +173,8 @@ fn wall_v2_snapshot(
         agg_trade_age_ms: Some(10),
         pending_attributions: 0,
         persistence_paused_low_disk: false,
+        persistence_worker_running: true,
+        persistence_topology_rows_rejected: 0,
         persistence_available_bytes: None,
         persistence_last_error: None,
         persistence_topology_logical_bytes: 0,

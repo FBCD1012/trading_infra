@@ -250,6 +250,8 @@ fn snapshot(generated_at_ms: i64, warmed_up: bool, continuous: bool) -> Liquidit
         agg_trade_age_ms: Some(10),
         pending_attributions: 0,
         persistence_paused_low_disk: false,
+        persistence_worker_running: true,
+        persistence_topology_rows_rejected: 0,
         persistence_available_bytes: Some(100),
         persistence_last_error: None,
         persistence_topology_logical_bytes: 0,

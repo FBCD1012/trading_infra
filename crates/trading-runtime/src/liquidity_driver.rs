@@ -933,6 +933,8 @@ fn wall_v2_api_snapshot(
             persistence_paused_low_disk: false,
             persistence_available_bytes: None,
             persistence_last_error: None,
+            persistence_worker_running: false,
+            persistence_topology_rows_rejected: 0,
             persistence_topology_logical_bytes: 0,
             persistence_topology_compressed_bytes: 0,
             persistence_topology_compression_ratio: None,
@@ -951,6 +953,8 @@ fn wall_v2_api_snapshot(
         let stats = recorder.stats();
         snapshot.persistence_paused_low_disk = stats.persistence_paused_low_disk;
         snapshot.persistence_available_bytes = stats.available_bytes;
+        snapshot.persistence_worker_running = stats.worker_running;
+        snapshot.persistence_topology_rows_rejected = stats.topology_rows_rejected;
         snapshot.persistence_topology_logical_bytes = stats.topology_logical_bytes_published;
         snapshot.persistence_topology_compressed_bytes = stats.topology_compressed_bytes_published;
         snapshot.persistence_topology_compression_ratio = stats.topology_compression_ratio();

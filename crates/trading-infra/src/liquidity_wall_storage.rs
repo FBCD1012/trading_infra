@@ -301,9 +301,11 @@ pub struct LiquidityWallRecorderConfigV2 {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiquidityWallRecorderStatsV2 {
+    pub worker_running: bool,
     pub depth_rows_written: u64,
     pub trade_rows_written: u64,
     pub topology_rows_written: u64,
+    pub topology_rows_rejected: u64,
     pub topology_logical_bytes_published: u64,
     pub topology_compressed_bytes_published: u64,
     pub lifecycle_rows_written: u64,
@@ -415,7 +417,14 @@ impl LiquidityWallRecorderV2 {
         let worker_stats = Arc::clone(&stats);
         let worker = thread::Builder::new()
             .name("liquidity-wall-v2-recorder".into())
-            .spawn(move || run_recorder(config, receiver, worker_stats, probe))?;
+            .spawn(move || {
+                worker_stats
+                    .lock()
+                    .expect("wall recorder stats")
+                    .worker_running = true;
+                let _liveness = RecorderWorkerLivenessV2(Arc::clone(&worker_stats));
+                run_recorder(config, receiver, Arc::clone(&worker_stats), probe)
+            })?;
         Ok(Self {
             sender,
             stats,
@@ -489,6 +498,16 @@ impl LiquidityWallRecorderV2 {
                 .map_err(|_| anyhow::anyhow!("liquidity wall V2 recorder panicked"))??;
         }
         Ok(self.stats())
+    }
+}
+
+struct RecorderWorkerLivenessV2(Arc<Mutex<LiquidityWallRecorderStatsV2>>);
+
+impl Drop for RecorderWorkerLivenessV2 {
+    fn drop(&mut self) {
+        if let Ok(mut stats) = self.0.lock() {
+            stats.worker_running = false;
+        }
     }
 }
 
@@ -567,24 +586,30 @@ fn run_recorder(
             RecorderCommandV2::Topology {
                 observation,
                 derivation,
-            } => topology_writer
-                .append_with_available_bytes(
-                    CompactWallTopologyV2::encode(&observation, derivation)?,
-                    available,
-                )
-                .map(|outcome| {
-                    let published = outcome.published();
-                    let mut current = stats.lock().expect("wall recorder stats");
-                    current.topology_rows_written += 1;
-                    if let Some(manifest) = published {
-                        current.topology_logical_bytes_published = current
-                            .topology_logical_bytes_published
-                            .saturating_add(manifest.logical_bytes);
-                        current.topology_compressed_bytes_published = current
-                            .topology_compressed_bytes_published
-                            .saturating_add(manifest.compressed_bytes);
-                    }
-                }),
+            } => match CompactWallTopologyV2::encode(&observation, derivation) {
+                Ok(row) => topology_writer
+                    .append_with_available_bytes(row, available)
+                    .map(|outcome| {
+                        let published = outcome.published();
+                        let mut current = stats.lock().expect("wall recorder stats");
+                        current.topology_rows_written += 1;
+                        if let Some(manifest) = published {
+                            current.topology_logical_bytes_published = current
+                                .topology_logical_bytes_published
+                                .saturating_add(manifest.logical_bytes);
+                            current.topology_compressed_bytes_published = current
+                                .topology_compressed_bytes_published
+                                .saturating_add(manifest.compressed_bytes);
+                        }
+                    }),
+                Err(error) => {
+                    stats
+                        .lock()
+                        .expect("wall recorder stats")
+                        .topology_rows_rejected += 1;
+                    Err(error.context("reject malformed compact wall topology"))
+                }
+            },
             RecorderCommandV2::Lifecycle {
                 observed_at_ms,
                 payload,
@@ -605,7 +630,7 @@ fn run_recorder(
             RecorderCommandV2::Shutdown => unreachable!(),
         };
         if let Err(error) = result {
-            stats.lock().expect("wall recorder stats").last_error = Some(error.to_string());
+            stats.lock().expect("wall recorder stats").last_error = Some(format!("{error:#}"));
         }
     }
     let topology_result = topology_writer.shutdown();
@@ -2581,6 +2606,58 @@ mod tests {
             "projected topology storage is {:.1} MiB/day",
             projected as f64 / 1024.0 / 1024.0
         );
+    }
+
+    #[test]
+    fn malformed_topology_does_not_stop_recorder() {
+        let root = root("async-malformed-topology");
+        let depth_path = root.join("raw/depth.csv");
+        let recorder = LiquidityWallRecorderV2::start_with_available_bytes_for_test(
+            LiquidityWallRecorderConfigV2 {
+                depth_context_path: depth_path.clone(),
+                agg_trade_evidence_path: root.join("raw/trade.csv"),
+                permanent_archive_root: root.join("permanent"),
+                symbol: "BTCUSDT".into(),
+                run_id: "run-1".into(),
+                config_hash: "sha256:test".into(),
+                minimum_free_disk_gib: 15,
+                channel_capacity: 32,
+            },
+            20 * GIB,
+        )
+        .unwrap();
+
+        let mut invalid_derivation = topology_derivation();
+        invalid_derivation.mid_price = f64::NAN;
+        recorder
+            .try_record_topology(compact_topology(500).decode().unwrap(), invalid_derivation)
+            .unwrap();
+        recorder.try_record_depth(depth_row()).unwrap();
+        recorder
+            .try_record_topology(
+                compact_topology(1_000).decode().unwrap(),
+                topology_derivation(),
+            )
+            .unwrap();
+        recorder
+            .try_record_lifecycle(1_001, serde_json::json!({"state": "standing"}))
+            .unwrap();
+
+        let stats = recorder.shutdown().unwrap();
+        assert_eq!(stats.topology_rows_rejected, 1);
+        assert_eq!(stats.topology_rows_written, 1);
+        assert_eq!(stats.depth_rows_written, 1);
+        assert_eq!(stats.lifecycle_rows_written, 1);
+        assert!(!stats.worker_running);
+        assert!(
+            stats
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains("mid price")),
+            "unexpected error: {:?}",
+            stats.last_error
+        );
+        assert_eq!(fs::read_to_string(depth_path).unwrap().lines().count(), 2);
     }
 
     #[test]

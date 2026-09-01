@@ -180,6 +180,8 @@ impl WallEngineSnapshotV2 {
             agg_trade_age_ms: self.agg_trade_age_ms,
             pending_attributions: self.pending_attributions,
             persistence_paused_low_disk,
+            persistence_worker_running: false,
+            persistence_topology_rows_rejected: 0,
             persistence_available_bytes: None,
             persistence_last_error: None,
             persistence_topology_logical_bytes: 0,

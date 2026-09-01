@@ -191,6 +191,10 @@ pub struct LiquidityApiSnapshotV2 {
     #[serde(default)]
     pub persistence_last_error: Option<String>,
     #[serde(default)]
+    pub persistence_worker_running: bool,
+    #[serde(default)]
+    pub persistence_topology_rows_rejected: u64,
+    #[serde(default)]
     pub persistence_topology_logical_bytes: u64,
     #[serde(default)]
     pub persistence_topology_compressed_bytes: u64,
@@ -245,6 +249,10 @@ pub struct LiquidityHealthV2 {
     pub persistence_available_bytes: Option<u64>,
     pub persistence_last_error: Option<String>,
     #[serde(default)]
+    pub persistence_worker_running: bool,
+    #[serde(default)]
+    pub persistence_topology_rows_rejected: u64,
+    #[serde(default)]
     pub persistence_topology_logical_bytes: u64,
     #[serde(default)]
     pub persistence_topology_compressed_bytes: u64,
@@ -274,6 +282,8 @@ impl From<&LiquidityApiSnapshotV2> for LiquidityHealthV2 {
             persistence_paused_low_disk: snapshot.persistence_paused_low_disk,
             persistence_available_bytes: snapshot.persistence_available_bytes,
             persistence_last_error: snapshot.persistence_last_error.clone(),
+            persistence_worker_running: snapshot.persistence_worker_running,
+            persistence_topology_rows_rejected: snapshot.persistence_topology_rows_rejected,
             persistence_topology_logical_bytes: snapshot.persistence_topology_logical_bytes,
             persistence_topology_compressed_bytes: snapshot.persistence_topology_compressed_bytes,
             persistence_topology_compression_ratio: snapshot.persistence_topology_compression_ratio,
