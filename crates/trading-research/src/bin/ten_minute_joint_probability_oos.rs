@@ -1,9 +1,15 @@
-use std::{collections::BTreeSet, path::PathBuf, thread, time::Duration};
+use std::{
+    io::{self, IsTerminal, Write},
+    path::PathBuf,
+    thread,
+    time::Duration,
+};
 
 use clap::Parser;
 use trading_infra::process_lock::RecoverablePidLock;
 use trading_research::ten_minute_joint_probability::{
-    joint_probability_oos_records, load_joint_probability_artifact, update_joint_probability_oos,
+    JointProbabilityTerminalRenderer, joint_probability_oos_records,
+    load_joint_probability_artifact, update_joint_probability_oos,
 };
 
 #[derive(Debug, Parser)]
@@ -15,7 +21,7 @@ struct Args {
     joint_shadow_dir: PathBuf,
     #[arg(long)]
     output_dir: PathBuf,
-    #[arg(long, default_value_t = 5)]
+    #[arg(long, default_value_t = 1)]
     interval_sec: u64,
     #[arg(long)]
     once: bool,
@@ -36,7 +42,9 @@ fn main() -> anyhow::Result<()> {
         "[启动] 联合概率 Future OOS · model={} · RESEARCH ONLY · NO TRADE",
         artifact.model_version
     );
-    let mut seen = BTreeSet::new();
+    let is_tty = io::stdout().is_terminal();
+    let mut renderer = JointProbabilityTerminalRenderer::default();
+    let mut stdout = io::stdout().lock();
     loop {
         let update = update_joint_probability_oos(
             &artifact,
@@ -44,17 +52,18 @@ fn main() -> anyhow::Result<()> {
             &args.output_dir,
             chrono::Utc::now().timestamp_millis(),
         )?;
-        for (key, line) in
-            joint_probability_oos_records(&update, chrono::Utc::now().timestamp_millis())
-        {
-            if seen.insert(key) {
-                println!("{line}");
-            }
-        }
+        let output = renderer.render(
+            joint_probability_oos_records(&update, chrono::Utc::now().timestamp_millis()),
+            is_tty,
+        );
+        stdout.write_all(output.as_bytes())?;
+        stdout.flush()?;
         if args.once {
             break;
         }
         thread::sleep(Duration::from_secs(args.interval_sec));
     }
+    stdout.write_all(renderer.finish(is_tty).as_bytes())?;
+    stdout.flush()?;
     Ok(())
 }

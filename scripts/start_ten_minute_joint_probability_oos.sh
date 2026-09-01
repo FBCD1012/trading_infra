@@ -7,7 +7,7 @@ BINARY="${JOINT_PROBABILITY_OOS_BINARY:-$ROOT_DIR/target/release/ten_minute_join
 ARTIFACT="${JOINT_PROBABILITY_ARTIFACT:-$RUNTIME_ROOT/artifacts/research_runs/ten_minute_joint_probability_v1_20260831_r1/joint_probability_artifact_v1.json}"
 JOINT_DIR="${JOINT_PROBABILITY_SOURCE_DIR:-$RUNTIME_ROOT/logs/ten_minute_joint_shadow_v1}"
 OUTPUT_DIR="${JOINT_PROBABILITY_OOS_DIR:-$RUNTIME_ROOT/logs/ten_minute_joint_probability_future_oos_v1}"
-INTERVAL_SEC="${JOINT_PROBABILITY_OOS_INTERVAL_SEC:-5}"
+INTERVAL_SEC="${JOINT_PROBABILITY_OOS_INTERVAL_SEC:-1}"
 ONCE="0"
 
 usage() {
@@ -18,7 +18,7 @@ usage() {
     "  --artifact PATH           Frozen joint probability artifact" \
     "  --joint-shadow-dir PATH   Existing joint-shadow output" \
     "  --output-dir PATH         Dedicated Future OOS output" \
-    "  --interval-sec N          Poll interval (default: 5)" \
+    "  --interval-sec N          Poll/display interval (default: 1)" \
     "  --once                    Update and display once" \
     "  -h, --help                Show this help" \
     "" \

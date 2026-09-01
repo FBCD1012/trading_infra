@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,69 @@ pub const JOINT_PROBABILITY_OOS_IDENTITY_FILE: &str = "joint_probability_oos_ide
 pub const JOINT_PROBABILITY_OOS_REPORT_FILE: &str = "joint_probability_oos_report_v1.json";
 pub const JOINT_PROBABILITY_OOS_PREDICTIONS_FILE: &str = "joint_probability_oos_predictions_v1.csv";
 pub const JOINT_PROBABILITY_OOS_SETTLEMENTS_FILE: &str = "joint_probability_oos_settlements_v1.csv";
+
+#[derive(Debug, Default)]
+pub struct JointProbabilityTerminalRenderer {
+    seen: BTreeSet<String>,
+    transient_active: bool,
+}
+
+impl JointProbabilityTerminalRenderer {
+    pub fn render(&mut self, records: Vec<(String, String)>, is_tty: bool) -> String {
+        if !is_tty {
+            return records
+                .into_iter()
+                .filter_map(|(key, line)| self.seen.insert(key).then_some(format!("{line}\n")))
+                .collect();
+        }
+
+        let mut permanent = Vec::new();
+        let mut transient = None;
+        for (key, line) in records {
+            if is_transient_record(&key) {
+                transient = Some(line);
+            } else if self.seen.insert(key) {
+                permanent.push(line);
+            }
+        }
+
+        let mut output = String::new();
+        if !permanent.is_empty() {
+            if self.transient_active {
+                output.push_str("\r\x1b[2K");
+                self.transient_active = false;
+            }
+            for line in permanent {
+                output.push_str(&line);
+                output.push('\n');
+            }
+        }
+        if let Some(line) = transient {
+            output.push_str("\r\x1b[2K");
+            output.push_str(&line);
+            self.transient_active = true;
+        } else if self.transient_active {
+            output.push_str("\r\x1b[2K");
+            self.transient_active = false;
+        }
+        output
+    }
+
+    pub fn finish(&mut self, is_tty: bool) -> &'static str {
+        if is_tty && self.transient_active {
+            self.transient_active = false;
+            "\n"
+        } else {
+            ""
+        }
+    }
+}
+
+fn is_transient_record(key: &str) -> bool {
+    key.starts_with("window:")
+        || key.starts_with("heartbeat:")
+        || key.starts_with("waiting-window:")
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

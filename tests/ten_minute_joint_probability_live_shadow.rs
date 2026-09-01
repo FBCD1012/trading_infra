@@ -3,7 +3,8 @@ use std::{fs, path::PathBuf};
 use trading_research::{
     ten_minute_joint_probability::{
         JOINT_PROBABILITY_SCHEMA_V1, JointProbabilityArtifactV1, JointProbabilitySourceTierV1,
-        joint_probability_oos_records, render_joint_probability_oos, update_joint_probability_oos,
+        JointProbabilityTerminalRenderer, joint_probability_oos_records,
+        render_joint_probability_oos, update_joint_probability_oos,
     },
     ten_minute_joint_shadow::{
         InputStatusV1, JointEvaluationV1, JointInterpretationV1, JointSettlementV1,
@@ -23,6 +24,56 @@ fn temp_dir(label: &str) -> PathBuf {
     ));
     fs::create_dir_all(&path).unwrap();
     path
+}
+
+#[test]
+fn tty_renderer_overwrites_transient_countdown_but_keeps_events_as_lines() {
+    let mut renderer = JointProbabilityTerminalRenderer::default();
+    let first = renderer.render(
+        vec![
+            ("prediction:event-1".into(), "[联合预测] UP 60.0%".into()),
+            (
+                "waiting-window:event-1:1".into(),
+                "[窗口等待] 倒计时=06:52".into(),
+            ),
+            ("quality:1".into(), "[累计质量] 预测=1".into()),
+        ],
+        true,
+    );
+    assert!(first.contains("[联合预测] UP 60.0%\n"));
+    assert!(first.contains("[累计质量] 预测=1\n"));
+    assert!(first.ends_with("\r\x1b[2K[窗口等待] 倒计时=06:52"));
+
+    let second = renderer.render(
+        vec![(
+            "waiting-window:event-1:1".into(),
+            "[窗口等待] 倒计时=06:51".into(),
+        )],
+        true,
+    );
+    assert_eq!(second, "\r\x1b[2K[窗口等待] 倒计时=06:51");
+
+    let settled = renderer.render(
+        vec![("settlement:event-1".into(), "[结果结算] HIT".into())],
+        true,
+    );
+    assert_eq!(settled, "\r\x1b[2K[结果结算] HIT\n");
+}
+
+#[test]
+fn redirected_renderer_keeps_plain_deduplicated_lines_without_ansi() {
+    let mut renderer = JointProbabilityTerminalRenderer::default();
+    let records = vec![(
+        "waiting-window:event-1:1".into(),
+        "[窗口等待] 倒计时=06:52".into(),
+    )];
+    let first = renderer.render(records.clone(), false);
+    let repeated = renderer.render(records, false);
+
+    assert_eq!(first, "[窗口等待] 倒计时=06:52\n");
+    assert!(repeated.is_empty());
+    assert!(!first.contains('\r'));
+    assert!(!first.contains("\x1b"));
 }
 
 fn artifact() -> JointProbabilityArtifactV1 {
