@@ -3,6 +3,7 @@ use trading_core::{
     liquidity_domain::LiquiditySide,
     liquidity_wall_v2::{
         EmpiricalLiquiditySegmentV1, LiquidityApiSnapshotV2, LiquiditySegmentBoundaryReasonV1,
+        LiquidityVacuumRegionV1,
     },
 };
 use trading_research::{
@@ -86,6 +87,7 @@ fn compact_snapshot_tape_does_not_embed_topology_segments() {
     let mut collector = JointWallAlignedCollectorV1::open(&root).unwrap();
     let mut value = snapshot(120_500, true, true);
     value.bid_segments = (0..1_000).map(segment).collect();
+    value.vacuum_regions = (0..1_000).map(vacuum_region).collect();
 
     collector.record_snapshot(value).unwrap();
 
@@ -93,6 +95,7 @@ fn compact_snapshot_tape_does_not_embed_topology_segments() {
     let row = tape.lines().nth(1).unwrap();
     assert!(row.len() < 2_000, "compact row was {} bytes", row.len());
     assert!(!row.contains("inner_price"));
+    assert!(row.contains("vacuum_region_count"));
     std::fs::remove_dir_all(root).ok();
 }
 
@@ -280,5 +283,26 @@ fn segment(index: usize) -> EmpiricalLiquiditySegmentV1 {
         boundary_reasons: vec![LiquiditySegmentBoundaryReasonV1::CumulativeNotionalShare],
         boundary_target_shares: vec![(index + 1) as f64 / 1_000.0],
         boundary_gap_bps: None,
+    }
+}
+
+fn vacuum_region(index: usize) -> LiquidityVacuumRegionV1 {
+    LiquidityVacuumRegionV1 {
+        side: LiquiditySide::Above,
+        observed_at: Utc.timestamp_millis_opt(120_500).single().unwrap(),
+        inner_level_index: index,
+        outer_level_index: index + 1,
+        inner_price: 100_000.0 + index as f64,
+        outer_price: 100_001.0 + index as f64,
+        inner_bps: index as f64,
+        outer_bps: index as f64 + 1.0,
+        abnormal_gap_count: 1,
+        maximum_gap_bps: 1.0,
+        cumulative_gap_bps: 1.0,
+        density_before_levels_per_bps: 1.0,
+        density_after_levels_per_bps: 0.2,
+        local_median_gap_bps: 0.1,
+        local_gap_threshold_bps: 0.3,
+        config_hash: "wall-config".into(),
     }
 }

@@ -5,8 +5,8 @@ use sha2::{Digest, Sha256};
 use trading_core::{
     liquidity_domain::LiquiditySide,
     liquidity_wall_v2::{
-        EmpiricalLiquiditySegmentV1, LiquidityApiSnapshotV2, WallEvidenceReasonV2,
-        WallInterpretationV2, WallLifecycleStateV2, WallObservationV2,
+        EmpiricalLiquiditySegmentV1, LiquidityApiSnapshotV2, LiquidityVacuumRegionV1,
+        WallEvidenceReasonV2, WallInterpretationV2, WallLifecycleStateV2, WallObservationV2,
     },
 };
 use trading_infra::liquidity_wall_topology_v2::TopologyDerivationContextV2;
@@ -22,7 +22,7 @@ use super::{
         evaluate_wall_lifecycle,
     },
     topology::{
-        EmpiricalSideTopologyV1, EmpiricalTopologyPolicy, TopologyLevel,
+        EmpiricalSideTopologyV1, EmpiricalTopologyPolicy, EmpiricalVacuumRegionV1, TopologyLevel,
         build_empirical_side_topology,
     },
 };
@@ -151,6 +151,7 @@ pub struct WallEngineSnapshotV2 {
     pub trustworthy_ask_coverage_bps: f64,
     pub bid_segments: Vec<EmpiricalLiquiditySegmentV1>,
     pub ask_segments: Vec<EmpiricalLiquiditySegmentV1>,
+    pub vacuum_regions: Vec<LiquidityVacuumRegionV1>,
     pub walls: Vec<WallObservationV2>,
     pub pending_attributions: usize,
 }
@@ -196,7 +197,7 @@ impl WallEngineSnapshotV2 {
             persistence_topology_projected_bytes_per_day: None,
             bid_segments: self.bid_segments.clone(),
             ask_segments: self.ask_segments.clone(),
-            vacuum_regions: Vec::new(),
+            vacuum_regions: self.vacuum_regions.clone(),
             walls: self.walls.clone(),
         }
     }
@@ -632,6 +633,13 @@ impl LiquidityWallV2Engine {
                 .ask_topology
                 .as_ref()
                 .map_or_else(Vec::new, |book| book.segments.clone()),
+            vacuum_regions: self
+                .bid_topology
+                .iter()
+                .chain(self.ask_topology.iter())
+                .flat_map(|book| book.vacuum_regions.iter())
+                .filter_map(|region| self.public_vacuum_region(region))
+                .collect(),
             walls: self
                 .tracked
                 .iter()
@@ -639,6 +647,33 @@ impl LiquidityWallV2Engine {
                 .collect(),
             pending_attributions: self.pending_removals.len(),
         }
+    }
+
+    fn public_vacuum_region(
+        &self,
+        region: &EmpiricalVacuumRegionV1,
+    ) -> Option<LiquidityVacuumRegionV1> {
+        let observed_at = Utc
+            .timestamp_millis_opt(self.topology_observed_at_ms?)
+            .single()?;
+        Some(LiquidityVacuumRegionV1 {
+            side: region.side,
+            observed_at,
+            inner_level_index: region.inner_level_index,
+            outer_level_index: region.outer_level_index,
+            inner_price: region.inner_price,
+            outer_price: region.outer_price,
+            inner_bps: region.inner_bps,
+            outer_bps: region.outer_bps,
+            abnormal_gap_count: region.abnormal_gap_count,
+            maximum_gap_bps: region.maximum_gap_bps,
+            cumulative_gap_bps: region.cumulative_gap_bps,
+            density_before_levels_per_bps: region.density_before_levels_per_bps,
+            density_after_levels_per_bps: region.density_after_levels_per_bps,
+            local_median_gap_bps: region.local_median_gap_bps,
+            local_gap_threshold_bps: region.local_gap_threshold_bps,
+            config_hash: self.policy.config_hash.clone(),
+        })
     }
 
     fn wall_observation(&self, wall: &TrackedWall, now_ms: i64) -> WallObservationV2 {

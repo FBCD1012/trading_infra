@@ -72,6 +72,60 @@ fn snapshot() -> LiquidityApiSnapshotV2 {
     snapshot
 }
 
+fn vacuum_region(index: usize) -> LiquidityVacuumRegionV1 {
+    LiquidityVacuumRegionV1 {
+        side: LiquiditySide::Above,
+        observed_at: Utc.timestamp_millis_opt(1_787_700_000_000).unwrap(),
+        inner_level_index: index,
+        outer_level_index: index + 1,
+        inner_price: 65_000.0 + index as f64,
+        outer_price: 65_001.0 + index as f64,
+        inner_bps: index as f64,
+        outer_bps: index as f64 + 1.0,
+        abnormal_gap_count: 1,
+        maximum_gap_bps: 1.0,
+        cumulative_gap_bps: 1.0,
+        density_before_levels_per_bps: 1.0,
+        density_after_levels_per_bps: 0.2,
+        local_median_gap_bps: 0.1,
+        local_gap_threshold_bps: 0.3,
+        config_hash: "sha256:test".into(),
+    }
+}
+
+#[test]
+fn engine_snapshot_exposes_vacuum_regions_through_v2_api() {
+    let at = Utc.timestamp_millis_opt(1_787_700_000_000).unwrap();
+    let region = vacuum_region(7);
+    let engine = WallEngineSnapshotV2 {
+        topology_observed_at_ms: Some(at.timestamp_millis()),
+        vacuum_regions: vec![region.clone()],
+        ..WallEngineSnapshotV2::default()
+    };
+
+    let api = engine.to_api_snapshot(
+        "BTCUSDT",
+        "test-run",
+        "sha256:test",
+        false,
+        at.timestamp_millis(),
+    );
+
+    assert_eq!(api.vacuum_regions, vec![region]);
+}
+
+#[test]
+fn display_size_does_not_scale_with_full_vacuum_topology() {
+    let mut value = snapshot();
+    let baseline = format_wall_v2_frame(&value).len();
+    value.vacuum_regions = (0..1_000).map(vacuum_region).collect();
+
+    let rendered = format_wall_v2_frame(&value);
+
+    assert!(rendered.len() <= baseline + 100);
+    assert!(!rendered.contains("65001.00"));
+}
+
 #[test]
 fn renders_evidence_quantities_and_real_topology_without_scores() {
     let mut snapshot = snapshot();
