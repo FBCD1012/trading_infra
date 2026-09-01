@@ -20,6 +20,117 @@ use crate::storage::{
 };
 
 const HOUR_MS: i64 = 3_600_000;
+const COMPACT_TOPOLOGY_FRAME_MAGIC: &[u8; 8] = b"WTV2FRM1";
+const COMPACT_TOPOLOGY_FRAME_HEADER_LEN: usize = 8 + 4 + 4 + 32;
+const MAX_COMPACT_TOPOLOGY_RECORD_BYTES: usize = 64 * 1024 * 1024;
+
+/// Appendable per-record compression used only by wall-topology V2 staging.
+/// Each frame is independently verifiable so an interrupted final write can
+/// be discarded without losing earlier observations in the hour.
+struct CompactTopologyStagingV2 {
+    path: PathBuf,
+}
+
+impl CompactTopologyStagingV2 {
+    fn open(path: &Path) -> anyhow::Result<Self> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if !path.exists() {
+            OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(path)?
+                .sync_all()?;
+        }
+        let bytes = fs::read(path)?;
+        let scan = scan_compact_topology_frames(&bytes)?;
+        if scan.complete_len < bytes.len() {
+            OpenOptions::new()
+                .write(true)
+                .open(path)?
+                .set_len(scan.complete_len as u64)?;
+        }
+        Ok(Self { path: path.into() })
+    }
+
+    fn append(&mut self, logical_record: &[u8]) -> anyhow::Result<()> {
+        ensure!(
+            logical_record.len() <= MAX_COMPACT_TOPOLOGY_RECORD_BYTES,
+            "compact wall topology record is too large"
+        );
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(logical_record)?;
+        let compressed = encoder.finish()?;
+        ensure!(
+            compressed.len() <= MAX_COMPACT_TOPOLOGY_RECORD_BYTES,
+            "compressed wall topology record is too large"
+        );
+
+        let mut file = OpenOptions::new().append(true).open(&self.path)?;
+        file.write_all(COMPACT_TOPOLOGY_FRAME_MAGIC)?;
+        file.write_all(&(logical_record.len() as u32).to_le_bytes())?;
+        file.write_all(&(compressed.len() as u32).to_le_bytes())?;
+        file.write_all(&Sha256::digest(logical_record))?;
+        file.write_all(&compressed)?;
+        file.flush()?;
+        file.sync_all()?;
+        Ok(())
+    }
+
+    fn records(&self) -> anyhow::Result<Vec<Vec<u8>>> {
+        Ok(scan_compact_topology_frames(&fs::read(&self.path)?)?.records)
+    }
+}
+
+struct CompactTopologyFrameScan {
+    records: Vec<Vec<u8>>,
+    complete_len: usize,
+}
+
+fn scan_compact_topology_frames(bytes: &[u8]) -> anyhow::Result<CompactTopologyFrameScan> {
+    let mut records = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < bytes.len() {
+        if bytes.len() - cursor < COMPACT_TOPOLOGY_FRAME_HEADER_LEN {
+            break;
+        }
+        ensure!(
+            &bytes[cursor..cursor + 8] == COMPACT_TOPOLOGY_FRAME_MAGIC,
+            "compact wall topology frame magic mismatch at byte {cursor}"
+        );
+        let logical_len = u32::from_le_bytes(bytes[cursor + 8..cursor + 12].try_into()?) as usize;
+        let compressed_len =
+            u32::from_le_bytes(bytes[cursor + 12..cursor + 16].try_into()?) as usize;
+        ensure!(
+            logical_len <= MAX_COMPACT_TOPOLOGY_RECORD_BYTES
+                && compressed_len <= MAX_COMPACT_TOPOLOGY_RECORD_BYTES,
+            "compact wall topology frame length exceeds limit"
+        );
+        let frame_len = COMPACT_TOPOLOGY_FRAME_HEADER_LEN + compressed_len;
+        if bytes.len() - cursor < frame_len {
+            break;
+        }
+        let expected_checksum = &bytes[cursor + 16..cursor + COMPACT_TOPOLOGY_FRAME_HEADER_LEN];
+        let compressed = &bytes[cursor + COMPACT_TOPOLOGY_FRAME_HEADER_LEN..cursor + frame_len];
+        let mut logical = Vec::with_capacity(logical_len);
+        GzDecoder::new(compressed).read_to_end(&mut logical)?;
+        ensure!(
+            logical.len() == logical_len,
+            "compact wall topology logical length mismatch"
+        );
+        ensure!(
+            Sha256::digest(&logical).as_slice() == expected_checksum,
+            "compact wall topology frame checksum mismatch"
+        );
+        records.push(logical);
+        cursor += frame_len;
+    }
+    Ok(CompactTopologyFrameScan {
+        records,
+        complete_len: cursor,
+    })
+}
 
 /// Retire an idle V1 state file without interpreting or rewriting its schema.
 /// A verified, durable sibling copy must exist before removing the original.
@@ -1097,7 +1208,7 @@ fn optional<T: ToString>(value: Option<T>) -> String {
 #[cfg(test)]
 mod tests {
     use std::{
-        fs::{self, File},
+        fs::{self, File, OpenOptions},
         io::Write,
         path::PathBuf,
     };
@@ -1106,10 +1217,10 @@ mod tests {
     use flate2::{Compression, write::GzEncoder};
 
     use super::{
-        AggTradeEvidenceRowV1, DepthContextRowV1, ImmutableWallFactWriterV1,
-        LiquidityWallRecorderConfigV2, LiquidityWallRecorderV2, PersistenceWriteOutcomeV2,
-        WallFactEnvelopeV1, append_agg_trade_evidence_v1, append_depth_context_v1, final_paths,
-        load_and_verify_wall_partition,
+        AggTradeEvidenceRowV1, CompactTopologyStagingV2, DepthContextRowV1,
+        ImmutableWallFactWriterV1, LiquidityWallRecorderConfigV2, LiquidityWallRecorderV2,
+        PersistenceWriteOutcomeV2, WallFactEnvelopeV1, append_agg_trade_evidence_v1,
+        append_depth_context_v1, final_paths, load_and_verify_wall_partition,
     };
 
     const GIB: u64 = 1024 * 1024 * 1024;
@@ -1132,6 +1243,99 @@ mod tests {
             config_hash: "sha256:test".into(),
             payload_json: payload.into(),
         }
+    }
+
+    #[test]
+    fn compact_staging_appends_and_reads_multiple_records() {
+        let path = root("compact-multiple").join("00.wall-topology-v2.staging");
+        let mut staging = CompactTopologyStagingV2::open(&path).unwrap();
+        staging
+            .append(br#"{"sequence":1,"segments":[1,2,3]}"#)
+            .unwrap();
+        staging
+            .append(br#"{"sequence":2,"segments":[4,5,6]}"#)
+            .unwrap();
+
+        assert_eq!(
+            staging.records().unwrap(),
+            vec![
+                br#"{"sequence":1,"segments":[1,2,3]}"#.to_vec(),
+                br#"{"sequence":2,"segments":[4,5,6]}"#.to_vec(),
+            ]
+        );
+    }
+
+    #[test]
+    fn compact_staging_restart_appends_to_same_stream() {
+        let path = root("compact-restart").join("00.wall-topology-v2.staging");
+        CompactTopologyStagingV2::open(&path)
+            .unwrap()
+            .append(b"first")
+            .unwrap();
+        let mut restarted = CompactTopologyStagingV2::open(&path).unwrap();
+        restarted.append(b"second").unwrap();
+
+        assert_eq!(
+            restarted.records().unwrap(),
+            vec![b"first".to_vec(), b"second".to_vec()]
+        );
+    }
+
+    #[test]
+    fn compact_staging_recovers_truncated_tail_before_append() {
+        let path = root("compact-truncated").join("00.wall-topology-v2.staging");
+        let mut staging = CompactTopologyStagingV2::open(&path).unwrap();
+        staging.append(b"complete").unwrap();
+        staging.append(b"will-be-truncated").unwrap();
+        let original_len = fs::metadata(&path).unwrap().len();
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(original_len - 5)
+            .unwrap();
+
+        let mut recovered = CompactTopologyStagingV2::open(&path).unwrap();
+        assert_eq!(recovered.records().unwrap(), vec![b"complete".to_vec()]);
+        recovered.append(b"after-recovery").unwrap();
+        assert_eq!(
+            recovered.records().unwrap(),
+            vec![b"complete".to_vec(), b"after-recovery".to_vec()]
+        );
+    }
+
+    #[test]
+    fn compact_staging_iterator_never_returns_partial_record() {
+        let path = root("compact-complete-only").join("00.wall-topology-v2.staging");
+        let mut staging = CompactTopologyStagingV2::open(&path).unwrap();
+        staging.append(b"complete").unwrap();
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"WTV2FRM1\x08\x00").unwrap();
+        file.sync_all().unwrap();
+
+        assert_eq!(staging.records().unwrap(), vec![b"complete".to_vec()]);
+    }
+
+    #[test]
+    fn compact_staging_rejects_corruption_inside_complete_frame() {
+        let path = root("compact-corrupt").join("00.wall-topology-v2.staging");
+        CompactTopologyStagingV2::open(&path)
+            .unwrap()
+            .append(b"complete-but-corrupted")
+            .unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        let final_byte = bytes.last_mut().unwrap();
+        *final_byte ^= 0x01;
+        fs::write(&path, bytes).unwrap();
+
+        let error = CompactTopologyStagingV2::open(&path)
+            .err()
+            .expect("corrupt complete frame must fail")
+            .to_string();
+        assert!(
+            error.contains("corrupt") || error.contains("checksum") || error.contains("failed"),
+            "{error}"
+        );
     }
 
     #[test]
