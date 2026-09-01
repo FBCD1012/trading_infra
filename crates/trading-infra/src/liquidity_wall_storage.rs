@@ -306,6 +306,7 @@ pub struct LiquidityWallRecorderStatsV2 {
     pub trade_rows_written: u64,
     pub topology_rows_written: u64,
     pub topology_rows_rejected: u64,
+    pub topology_rows_published: u64,
     pub topology_logical_bytes_published: u64,
     pub topology_compressed_bytes_published: u64,
     pub lifecycle_rows_written: u64,
@@ -325,10 +326,10 @@ impl LiquidityWallRecorderStatsV2 {
     }
 
     pub fn projected_topology_bytes_per_day(&self) -> Option<u64> {
-        (self.topology_rows_written > 0 && self.topology_compressed_bytes_published > 0).then(
+        (self.topology_rows_published > 0 && self.topology_compressed_bytes_published > 0).then(
             || {
                 ((self.topology_compressed_bytes_published as u128 * 86_400)
-                    / self.topology_rows_written as u128)
+                    / self.topology_rows_published as u128)
                     .min(u64::MAX as u128) as u64
             },
         )
@@ -594,6 +595,9 @@ fn run_recorder(
                         let mut current = stats.lock().expect("wall recorder stats");
                         current.topology_rows_written += 1;
                         if let Some(manifest) = published {
+                            current.topology_rows_published = current
+                                .topology_rows_published
+                                .saturating_add(manifest.row_count);
                             current.topology_logical_bytes_published = current
                                 .topology_logical_bytes_published
                                 .saturating_add(manifest.logical_bytes);
@@ -637,6 +641,9 @@ fn run_recorder(
     let lifecycle_result = lifecycle_writer.shutdown();
     if let Some(manifest) = topology_result.context("publish final wall topology partition")? {
         let mut current = stats.lock().expect("wall recorder stats");
+        current.topology_rows_published = current
+            .topology_rows_published
+            .saturating_add(manifest.row_count);
         current.topology_logical_bytes_published = current
             .topology_logical_bytes_published
             .saturating_add(manifest.logical_bytes);
@@ -1908,10 +1915,11 @@ mod tests {
     use super::{
         AggTradeEvidenceRowV1, CompactTopologyPartitionWriterV2, CompactTopologyStagingV2,
         DepthContextRowV1, ImmutableWallFactWriterV1, LiquidityWallRecorderConfigV2,
-        LiquidityWallRecorderV2, PersistenceWriteOutcomeV2, WallFactEnvelopeV1,
-        WallTopologyPartitionManifestV2, append_agg_trade_evidence_v1, append_depth_context_v1,
-        final_paths, load_and_verify_compact_topology_partition, load_and_verify_wall_partition,
-        load_wall_topology_partition, recover_prior_compact_topology_staging,
+        LiquidityWallRecorderStatsV2, LiquidityWallRecorderV2, PersistenceWriteOutcomeV2,
+        WallFactEnvelopeV1, WallTopologyPartitionManifestV2, append_agg_trade_evidence_v1,
+        append_depth_context_v1, final_paths, load_and_verify_compact_topology_partition,
+        load_and_verify_wall_partition, load_wall_topology_partition,
+        recover_prior_compact_topology_staging,
     };
     use crate::liquidity_wall_topology_v2::CompactWallTopologyV2;
     use crate::liquidity_wall_topology_v2::TopologyDerivationContextV2;
@@ -2658,6 +2666,18 @@ mod tests {
             stats.last_error
         );
         assert_eq!(fs::read_to_string(depth_path).unwrap().lines().count(), 2);
+    }
+
+    #[test]
+    fn topology_projection_uses_only_published_rows() {
+        let stats = LiquidityWallRecorderStatsV2 {
+            topology_rows_written: 1_000,
+            topology_rows_published: 10,
+            topology_compressed_bytes_published: 100,
+            ..LiquidityWallRecorderStatsV2::default()
+        };
+
+        assert_eq!(stats.projected_topology_bytes_per_day(), Some(864_000));
     }
 
     #[test]
