@@ -58,6 +58,7 @@ pub struct EmpiricalTopologyPolicy {
     pub gap_quantile: f64,
     pub local_peer_levels: usize,
     pub minimum_peer_levels: usize,
+    pub density_recovery_ratio: f64,
 }
 
 #[derive(Debug, Default)]
@@ -266,20 +267,29 @@ fn detect_vacuum_regions(
 
     let mut groups = Vec::<Vec<AbnormalGap>>::new();
     for gap in abnormal {
-        let merge = groups
-            .last()
-            .and_then(|group| group.last())
-            .is_some_and(|previous| {
+        let merge = groups.last().is_some_and(|group| {
+            group.last().is_some_and(|previous| {
                 let bridge = &gaps[previous.index + 1..gap.index];
                 let bridge_limit = previous.local_q75_bps.max(gap.local_q75_bps);
                 let tolerance = bridge_limit.abs().max(1.0) * 1e-12;
-                let maximum_bridge_gaps =
-                    policy.local_peer_levels.max(policy.minimum_peer_levels) / 2;
-                bridge.len() <= maximum_bridge_gaps
-                    && bridge
-                        .iter()
-                        .all(|value| *value <= bridge_limit + tolerance)
-            });
+                let ordinary_bridge = bridge
+                    .iter()
+                    .all(|value| *value <= bridge_limit + tolerance);
+                if !ordinary_bridge {
+                    return false;
+                }
+                if bridge.is_empty() {
+                    return true;
+                }
+
+                let first = group.first().expect("vacuum group is non-empty");
+                let before_start = first.index.saturating_sub(policy.local_peer_levels);
+                let reference_density = level_density(&levels[before_start..=first.index]);
+                let bridge_density = gap_density(bridge);
+                reference_density > 0.0
+                    && bridge_density < reference_density * policy.density_recovery_ratio
+            })
+        });
         if merge {
             groups.last_mut().expect("vacuum group exists").push(gap);
         } else {
@@ -342,6 +352,14 @@ fn level_density(levels: &[EmpiricalTopologyLevelV1]) -> f64 {
     }
 }
 
+fn gap_density(gaps: &[f64]) -> f64 {
+    let span = gaps.iter().copied().sum::<f64>();
+    if gaps.is_empty() || !span.is_finite() || span <= 0.0 {
+        return 0.0;
+    }
+    gaps.len() as f64 / span
+}
+
 fn linear_quantiles(values: &[f64], quantiles: &[f64]) -> Vec<f64> {
     if values.is_empty() {
         return vec![0.0; quantiles.len()];
@@ -383,6 +401,7 @@ mod tests {
             gap_quantile: 0.95,
             local_peer_levels: 50,
             minimum_peer_levels: 20,
+            density_recovery_ratio: 0.60,
         }
     }
 
@@ -575,6 +594,28 @@ mod tests {
             build_empirical_side_topology(LiquiditySide::Above, 100.0, &levels, &policy()).unwrap();
 
         assert_eq!(topology.vacuum_regions.len(), 2);
+    }
+
+    #[test]
+    fn region_merging_depends_on_density_recovery_not_fixed_gap_count() {
+        let mut prices = (1..=60)
+            .map(|index| 100.0 + index as f64 * 0.01)
+            .collect::<Vec<_>>();
+        let mut price = *prices.last().unwrap();
+        for index in 0..36 {
+            price += if matches!(index, 2 | 32) { 0.40 } else { 0.10 };
+            prices.push(price);
+        }
+        let levels = prices
+            .into_iter()
+            .map(|price| level(price, 1.0))
+            .collect::<Vec<_>>();
+
+        let topology =
+            build_empirical_side_topology(LiquiditySide::Above, 100.0, &levels, &policy()).unwrap();
+
+        assert_eq!(topology.vacuum_regions.len(), 1);
+        assert_eq!(topology.vacuum_regions[0].abnormal_gap_count, 2);
     }
 
     #[test]

@@ -17,6 +17,8 @@ pub struct WallV2Config {
     pub local_peer_levels: usize,
     #[serde(default = "default_minimum_peer_levels")]
     pub minimum_peer_levels: usize,
+    #[serde(default = "default_vacuum_density_recovery_ratio")]
+    pub vacuum_density_recovery_ratio: f64,
     #[serde(default = "default_minimum_local_median_multiple")]
     pub minimum_local_median_multiple: f64,
     #[serde(default = "default_minimum_side_notional_share")]
@@ -86,6 +88,10 @@ impl WallV2Config {
             ("gap_quantile", self.gap_quantile),
             ("cluster_gap_quantile", self.cluster_gap_quantile),
             (
+                "vacuum_density_recovery_ratio",
+                self.vacuum_density_recovery_ratio,
+            ),
+            (
                 "minimum_side_notional_share",
                 self.minimum_side_notional_share,
             ),
@@ -153,6 +159,7 @@ impl Default for WallV2Config {
             cluster_gap_quantile: default_cluster_gap_quantile(),
             local_peer_levels: default_local_peer_levels(),
             minimum_peer_levels: default_minimum_peer_levels(),
+            vacuum_density_recovery_ratio: default_vacuum_density_recovery_ratio(),
             minimum_local_median_multiple: default_minimum_local_median_multiple(),
             minimum_side_notional_share: default_minimum_side_notional_share(),
             minimum_notional_usdt: default_minimum_notional_usdt(),
@@ -196,6 +203,9 @@ fn default_local_peer_levels() -> usize {
 }
 fn default_minimum_peer_levels() -> usize {
     20
+}
+fn default_vacuum_density_recovery_ratio() -> f64 {
+    0.60
 }
 fn default_minimum_local_median_multiple() -> f64 {
     4.0

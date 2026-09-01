@@ -377,6 +377,9 @@ wall_v2:
   cluster_gap_quantile: 0.75
   local_peer_levels: 50
   minimum_peer_levels: 20
+  # Split vacuum regions once bridge density recovers to this share of the
+  # pre-vacuum local density.
+  vacuum_density_recovery_ratio: 0.60
   minimum_local_median_multiple: 4.0
   minimum_side_notional_share: 0.01
   minimum_notional_usdt: 100000

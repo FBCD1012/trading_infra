@@ -364,6 +364,7 @@ mod tests {
                 gap_quantile: 0.95,
                 local_peer_levels: 50,
                 minimum_peer_levels: 20,
+                density_recovery_ratio: 0.60,
             },
         )
         .unwrap()

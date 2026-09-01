@@ -51,6 +51,7 @@ impl LiquidityWallV2EnginePolicy {
                 gap_quantile: config.gap_quantile,
                 local_peer_levels: config.local_peer_levels,
                 minimum_peer_levels: config.minimum_peer_levels,
+                density_recovery_ratio: config.vacuum_density_recovery_ratio,
             },
             candidates: WallCandidatePolicyV2 {
                 local_peer_levels: config.local_peer_levels,
@@ -90,6 +91,7 @@ impl LiquidityWallV2EnginePolicy {
                 gap_quantile: 0.95,
                 local_peer_levels: 50,
                 minimum_peer_levels: 20,
+                density_recovery_ratio: 0.60,
             },
             candidates: WallCandidatePolicyV2 {
                 local_peer_levels: 50,
