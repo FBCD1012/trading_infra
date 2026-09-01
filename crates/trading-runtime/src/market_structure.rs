@@ -653,6 +653,7 @@ mod tests {
             persistence_topology_projected_bytes_per_day: None,
             bid_segments: vec![],
             ask_segments: vec![],
+            vacuum_regions: vec![],
             walls: vec![wall],
         }
     }

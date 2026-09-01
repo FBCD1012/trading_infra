@@ -260,6 +260,7 @@ fn snapshot(generated_at_ms: i64, warmed_up: bool, continuous: bool) -> Liquidit
         persistence_topology_projected_bytes_per_day: None,
         bid_segments: Vec::new(),
         ask_segments: Vec::new(),
+        vacuum_regions: Vec::new(),
         walls: Vec::new(),
     }
 }

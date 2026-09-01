@@ -183,6 +183,7 @@ fn wall_v2_snapshot(
         persistence_topology_projected_bytes_per_day: None,
         bid_segments: vec![],
         ask_segments: vec![],
+        vacuum_regions: vec![],
         walls: vec![WallObservationV2 {
             wall_id: format!("{side:?}:{price:.2}"),
             observed_at: now,

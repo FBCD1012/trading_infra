@@ -356,6 +356,37 @@ mod tests {
     }
 
     #[test]
+    fn sparse_tail_forms_vacuum_regions_without_fragmenting_primary_segments() {
+        let mut prices = (1..=60)
+            .map(|index| 100.0 + index as f64 * 0.01)
+            .collect::<Vec<_>>();
+        let mut price = *prices.last().unwrap();
+        for index in 0..40 {
+            price += if matches!(index, 5 | 15 | 25 | 35) {
+                0.40
+            } else {
+                0.10
+            };
+            prices.push(price);
+        }
+        let levels = prices
+            .into_iter()
+            .map(|price| level(price, 1.0))
+            .collect::<Vec<_>>();
+
+        let topology =
+            build_empirical_side_topology(LiquiditySide::Above, 100.0, &levels, &policy())
+                .unwrap();
+
+        assert!(topology.segments.len() <= policy().cumulative_notional_shares.len());
+        assert!(topology.segments.iter().all(|segment| !segment
+            .boundary_reasons
+            .contains(&LiquiditySegmentBoundaryReasonV1::LiquidityGap)));
+        assert_eq!(topology.vacuum_regions.len(), 1);
+        assert_eq!(topology.vacuum_regions[0].abnormal_gap_count, 4);
+    }
+
+    #[test]
     fn coverage_end_is_actual_and_never_extrapolated() {
         let topology = build_empirical_side_topology(
             LiquiditySide::Below,

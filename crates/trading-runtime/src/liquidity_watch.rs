@@ -196,6 +196,7 @@ impl LiquidityWatchHandle {
             persistence_topology_projected_bytes_per_day: None,
             bid_segments: Vec::new(),
             ask_segments: Vec::new(),
+            vacuum_regions: Vec::new(),
             walls: Vec::new(),
         });
         let (wall_v2_event_tx, _) = broadcast::channel(1);

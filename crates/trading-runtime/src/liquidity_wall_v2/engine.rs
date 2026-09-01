@@ -190,6 +190,7 @@ impl WallEngineSnapshotV2 {
             persistence_topology_projected_bytes_per_day: None,
             bid_segments: self.bid_segments.clone(),
             ask_segments: self.ask_segments.clone(),
+            vacuum_regions: Vec::new(),
             walls: self.walls.clone(),
         }
     }
