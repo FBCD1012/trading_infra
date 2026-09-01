@@ -159,6 +159,9 @@ fn pre_cutoff_and_incomplete_events_never_receive_a_probability() {
     let update =
         update_joint_probability_oos(&artifact(), &joint_dir, &output_dir, 200_001).unwrap();
     assert!(update.state.predictions.is_empty());
+    let rendered = render_joint_probability_oos(&update);
+    assert!(rendered.contains("[窗口等待]"));
+    assert!(rendered.contains("缺少=M3,路径M3"));
     fs::remove_dir_all(root).unwrap();
 }
 

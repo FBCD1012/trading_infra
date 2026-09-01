@@ -10,7 +10,8 @@ use trading_infra::storage::{
 
 use crate::{
     ten_minute_joint_shadow::{
-        InputStatusV1, JointShadowEventV1, JointShadowStateV1, load_joint_shadow_state,
+        InputStatusV1, JointEvaluationV1, JointShadowEventV1, JointShadowStateV1,
+        load_joint_shadow_state,
     },
     ten_minute_m2::M2LiveOutcome,
 };
@@ -95,6 +96,7 @@ pub struct JointProbabilityOosUpdateV1 {
     pub new_settlements: usize,
     pub source_age_ms: i64,
     pub source_stale_after_ms: i64,
+    pub latest_source_evaluation: Option<JointEvaluationV1>,
 }
 
 pub fn load_joint_probability_artifact(path: &Path) -> anyhow::Result<JointProbabilityArtifactV1> {
@@ -217,6 +219,7 @@ pub fn update_joint_probability_oos(
         new_settlements,
         source_age_ms,
         source_stale_after_ms,
+        latest_source_evaluation: joint.events.last().map(|event| event.evaluation.clone()),
     })
 }
 
@@ -522,6 +525,27 @@ pub fn joint_probability_oos_records(
             ));
         }
     }
+    if let Some(evaluation) = &update.latest_source_evaluation {
+        if evaluation.status != InputStatusV1::Complete {
+            let missing = missing_inputs(evaluation);
+            records.push((
+                format!(
+                    "waiting-window:{}:{:?}:{}",
+                    evaluation.input.window_start_ms,
+                    evaluation.status,
+                    now_ms / 60_000
+                ),
+                format!(
+                    "[窗口等待] {}→{} | 状态={:?} | 缺少={} | 结算倒计时={}",
+                    format_time(evaluation.input.window_start_ms),
+                    format_time(evaluation.input.target_settlement_ms),
+                    evaluation.status,
+                    missing,
+                    countdown(evaluation.input.target_settlement_ms, now_ms),
+                ),
+            ));
+        }
+    }
     records.push((
         format!(
             "quality:{}:{}:{}:{:?}:{:?}:{:?}",
@@ -543,6 +567,27 @@ pub fn joint_probability_oos_records(
         ),
     ));
     records
+}
+
+fn missing_inputs(evaluation: &JointEvaluationV1) -> String {
+    let mut missing = Vec::new();
+    if evaluation.input.m2.is_none() {
+        missing.push("M2");
+    }
+    if evaluation.input.m3.is_none() {
+        missing.push("M3");
+    }
+    if evaluation.input.path_m2.is_none() {
+        missing.push("路径M2");
+    }
+    if evaluation.input.path_m3.is_none() {
+        missing.push("路径M3");
+    }
+    if missing.is_empty() {
+        "输入校验".into()
+    } else {
+        missing.join(",")
+    }
 }
 
 pub fn render_joint_probability_oos(update: &JointProbabilityOosUpdateV1) -> String {

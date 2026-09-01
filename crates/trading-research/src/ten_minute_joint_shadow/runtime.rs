@@ -300,6 +300,14 @@ pub fn update_joint_shadow_from_states(
 
     let mut changed_windows = 0;
     for window in windows {
+        // Rolling upstream states are allowed to evict older phase inputs.
+        // Rejoining a historical incomplete window after that eviction would
+        // reinterpret its last causal Partial/Awaiting state as Unavailable
+        // and falsely trigger the lifecycle-regression guard. Historical
+        // observations are immutable; only the current window may advance.
+        if window != current_window {
+            continue;
+        }
         let existing = state
             .events
             .iter()

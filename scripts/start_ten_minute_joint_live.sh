@@ -90,6 +90,10 @@ done
 [[ -x "$RUNTIME_BINARY" ]] || { printf 'runtime binary is missing: %s\n' "$RUNTIME_BINARY" >&2; exit 78; }
 [[ -x "$RESEARCH_BINARY" ]] || { printf 'research binary is missing: %s\n' "$RESEARCH_BINARY" >&2; exit 78; }
 [[ -x "$JOINT_BINARY" ]] || { printf 'joint binary is missing: %s\n' "$JOINT_BINARY" >&2; exit 78; }
+"$RUNTIME_BINARY" ten-minute-pricing-source --help >/dev/null 2>&1 || {
+  printf 'runtime binary does not support ten-minute pricing source: %s\n' "$RUNTIME_BINARY" >&2
+  exit 78
+}
 "$RESEARCH_BINARY" ten-minute-path-risk oos-raw-v2 --help >/dev/null 2>&1 || {
   printf 'research binary does not support Path Risk RAW OOS: %s\n' "$RESEARCH_BINARY" >&2
   exit 78
@@ -131,9 +135,21 @@ wait_for_file() {
   done
 }
 wait_for_fresh_file() {
-  local path="$1" waited=0
+  local path="$1" watched_pid="${2:-}" label="${3:-上游文件}" detail_log="${4:-}" waited=0
+  local detail=""
   while ! file_is_fresh "$path"; do
+    if [[ -n "$watched_pid" ]] && ! process_is_running "$watched_pid"; then
+      return 2
+    fi
     ((waited < STARTUP_TIMEOUT_SEC)) || return 1
+    if ((waited % 10 == 0)); then
+      if [[ -n "$detail_log" && -s "$detail_log" ]]; then
+        detail="$(tail -n 1 "$detail_log" 2>/dev/null || true)"
+      fi
+      printf '[预热] %s · 已等待=%ss/%ss%s\n' \
+        "$label" "$waited" "$STARTUP_TIMEOUT_SEC" \
+        "${detail:+ · 当前=${detail}}"
+    fi
     sleep 1
     waited=$((waited + 1))
   done
@@ -158,13 +174,27 @@ start_liquidity() {
 }
 
 start_pricing() {
+  local takeover_stale="0"
   if single_instance_lock_is_live "$PRICING_LOCK" "scripts/start_ten_minute_pricing_source.sh"; then
-    printf '[复用] 十分钟定价样本生产器\n'; return
+    if file_is_fresh "$SAMPLES"; then
+      printf '[复用] 十分钟定价样本生产器\n'
+      return
+    fi
+    printf '[恢复] 定价样本流陈旧 age=%ss · 接管已验证旧记录器\n' \
+      "$(file_age_sec "$SAMPLES" 2>/dev/null || printf '%s' 'N/A')" >&2
+    takeover_stale="1"
   fi
-  TRADING_RUNTIME_ROOT="$RUNTIME_ROOT" bash "$ROOT_DIR/scripts/start_ten_minute_pricing_source.sh" \
-    --binary "$RUNTIME_BINARY" --config "$CONFIG" --liquidity-url "$SNAPSHOT_URL" \
-    --database "$PRICING_DATABASE" \
-    >"$RUNTIME_ROOT/logs/ten_minute_joint_live_pricing.log" 2>&1 &
+  if [[ "$takeover_stale" == "1" ]]; then
+    TRADING_RUNTIME_ROOT="$RUNTIME_ROOT" bash "$ROOT_DIR/scripts/start_ten_minute_pricing_source.sh" \
+      --binary "$RUNTIME_BINARY" --config "$CONFIG" --liquidity-url "$SNAPSHOT_URL" \
+      --database "$PRICING_DATABASE" --takeover-stale \
+      >"$RUNTIME_ROOT/logs/ten_minute_joint_live_pricing.log" 2>&1 &
+  else
+    TRADING_RUNTIME_ROOT="$RUNTIME_ROOT" bash "$ROOT_DIR/scripts/start_ten_minute_pricing_source.sh" \
+      --binary "$RUNTIME_BINARY" --config "$CONFIG" --liquidity-url "$SNAPSHOT_URL" \
+      --database "$PRICING_DATABASE" \
+      >"$RUNTIME_ROOT/logs/ten_minute_joint_live_pricing.log" 2>&1 &
+  fi
   PRICING_PID=$!; PRICING_OWNED="1"
   printf '[启动] 十分钟定价样本生产器 · pid=%s\n' "$PRICING_PID"
 }
@@ -227,7 +257,19 @@ trap 'cleanup 143' TERM
 
 start_liquidity
 start_pricing
-wait_for_file "$SAMPLES" || { printf '[失败] 定价样本流未出现\n' >&2; exit 1; }
+pricing_wait_status=0
+wait_for_fresh_file \
+  "$SAMPLES" "$PRICING_PID" "定价样本预热" \
+  "$RUNTIME_ROOT/logs/ten_minute_joint_live_pricing.log" || pricing_wait_status=$?
+if [[ "$pricing_wait_status" != "0" ]]; then
+  if [[ "$pricing_wait_status" == "2" ]]; then
+    printf '[失败] 定价样本生产器已退出，查看 %s\n' \
+      "$RUNTIME_ROOT/logs/ten_minute_joint_live_pricing.log" >&2
+  else
+    printf '[失败] 定价样本流未恢复新鲜\n' >&2
+  fi
+  exit 1
+fi
 start_m2
 wait_for_file "$PATH_FEATURE_TAPE" || { printf '[失败] Path Risk 特征带未出现\n' >&2; exit 1; }
 wait_for_file "$PATH_SETTLEMENT_TAPE" || { printf '[失败] Path Risk 结算带未出现\n' >&2; exit 1; }

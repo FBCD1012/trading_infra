@@ -1,7 +1,8 @@
 use trading_research::{
     ten_minute_joint_shadow::{
-        JointShadowPolicyV1, JointShadowProgressV1, initialize_joint_shadow_state,
-        render_joint_progress_line, update_joint_shadow_from_states, upsert_joint_evaluation,
+        InputReasonV1, InputStatusV1, JointInterpretationV1, JointShadowPolicyV1,
+        JointShadowProgressV1, initialize_joint_shadow_state, render_joint_progress_line,
+        update_joint_shadow_from_states, upsert_joint_evaluation,
     },
     ten_minute_m2::{M2_LIVE_SCHEMA_VERSION, M2LiveState},
     ten_minute_path_risk_v2::{PATH_RISK_V2_RAW_STATE_SCHEMA, PathRiskV2FutureOosStateV2},
@@ -138,6 +139,41 @@ fn completed_prediction_is_not_recomputed_when_rolling_upstream_state_no_longer_
     );
 
     assert!(update.is_ok(), "completed prediction must stay frozen");
+}
+
+#[test]
+fn historical_partial_window_is_not_regressed_after_upstream_rolls_to_next_window() {
+    let policy = JointShadowPolicyV1::default();
+    let mut existing = initialize_joint_shadow_state(
+        "m2-runtime-fixture",
+        "path-runtime-fixture",
+        &policy,
+        WINDOW + 200_000,
+    )
+    .unwrap();
+    let mut partial = support::evaluation_for(WINDOW);
+    partial.status = InputStatusV1::Partial;
+    partial.reasons = vec![InputReasonV1::MissingPathM2, InputReasonV1::MissingPathM3];
+    partial.interpretation = JointInterpretationV1::InsufficientEvidence;
+    upsert_joint_evaluation(&mut existing, partial.clone(), WINDOW + 200_001).unwrap();
+
+    let next_window_now = WINDOW + 610_000;
+    let update = update_joint_shadow_from_states(
+        &m2_state(next_window_now),
+        &path_state(next_window_now),
+        Some(existing),
+        next_window_now,
+        &policy,
+    )
+    .expect("rolling upstream must not reinterpret a frozen historical partial window");
+
+    let historical = update
+        .state
+        .events
+        .iter()
+        .find(|event| event.evaluation.input.window_start_ms == WINDOW)
+        .unwrap();
+    assert_eq!(historical.evaluation, partial);
 }
 
 fn m2_state(updated_at_ms: i64) -> M2LiveState {

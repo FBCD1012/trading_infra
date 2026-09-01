@@ -11,6 +11,62 @@ LAUNCHER = ROOT / "scripts" / "start_ten_minute_joint_probability_live.sh"
 
 
 class JointProbabilityOnlyLiveLauncherTest(unittest.TestCase):
+    def test_stops_verified_previous_oos_owner_before_starting_replacement(self):
+        with tempfile.TemporaryDirectory() as raw:
+            temp = Path(raw)
+            joint_dir = temp / "joint"
+            output_dir = temp / "oos"
+            joint_dir.mkdir()
+            output_dir.mkdir()
+            (joint_dir / "joint_shadow_state_v1.json").write_text("{}")
+            artifact = temp / "artifact.json"
+            artifact.write_text("{}")
+
+            upstream = temp / "upstream.sh"
+            upstream.write_text(
+                "#!/usr/bin/env bash\n"
+                "trap 'exit 0' TERM INT\n"
+                f"printf '%s\\n' \"$$\" > {joint_dir / 'joint_shadow_runtime_v1.lock'}\n"
+                "while true; do sleep 1; done\n"
+            )
+            upstream.chmod(0o755)
+
+            old_oos = temp / "ten_minute_joint_probability_oos_old.sh"
+            old_oos.write_text("#!/usr/bin/env bash\ntrap 'exit 0' TERM INT\nwhile true; do sleep 1; done\n")
+            old_oos.chmod(0o755)
+            old_owner = subprocess.Popen(["bash", str(old_oos)])
+            self.addCleanup(lambda: old_owner.poll() is None and old_owner.terminate())
+            (output_dir / "joint_probability_oos_runtime_v1.lock").write_text(
+                f"{old_owner.pid}\n"
+            )
+
+            replacement = temp / "replacement_oos.sh"
+            replacement.write_text("#!/usr/bin/env bash\nprintf '[联合预测] DOWN 60.0%%\\n'\n")
+            replacement.chmod(0o755)
+
+            result = subprocess.run(
+                [
+                    "bash", str(LAUNCHER),
+                    "--joint-live-launcher", str(upstream),
+                    "--oos-launcher", str(replacement),
+                    "--artifact", str(artifact),
+                    "--joint-shadow-dir", str(joint_dir),
+                    "--output-dir", str(output_dir),
+                    "--upstream-log", str(temp / "upstream.log"),
+                    "--startup-timeout-sec", "5",
+                    "--freshness-sec", "5",
+                ],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+                env={**os.environ, "TRADING_RUNTIME_ROOT": str(temp)},
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            old_owner.wait(timeout=2)
+            self.assertIn("[接管] 已停止旧联合概率 OOS", result.stdout)
+            self.assertIn("[联合预测] DOWN 60.0%", result.stdout)
+
     def test_fresh_orphan_state_does_not_fake_a_running_upstream(self):
         with tempfile.TemporaryDirectory() as raw:
             temp = Path(raw)
@@ -139,7 +195,8 @@ class JointProbabilityOnlyLiveLauncherTest(unittest.TestCase):
 
     def test_reports_joint_state_warmup_while_upstream_is_initializing(self):
         source = LAUNCHER.read_text()
-        self.assertIn("[预热] 联合状态尚未新鲜", source)
+        self.assertIn("[预热] 联合上游构建中", source)
+        self.assertIn("upstream_status_label", source)
 
 
 if __name__ == "__main__":

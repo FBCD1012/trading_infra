@@ -59,6 +59,7 @@ done
 
 STATE_FILE="$JOINT_DIR/joint_shadow_state_v1.json"
 RUNTIME_LOCK="$JOINT_DIR/joint_shadow_runtime_v1.lock"
+OOS_RUNTIME_LOCK="$OUTPUT_DIR/joint_probability_oos_runtime_v1.lock"
 mkdir -p "$JOINT_DIR" "$OUTPUT_DIR" "$(dirname "$UPSTREAM_LOG")"
 
 file_age_sec() {
@@ -88,12 +89,56 @@ state_age_label() {
   printf '%ss' "$age"
 }
 
+upstream_status_label() {
+  local status=""
+  if [[ -s "$UPSTREAM_LOG" ]]; then
+    status="$(tail -n 1 "$UPSTREAM_LOG" 2>/dev/null || true)"
+  fi
+  printf '%s' "${status:-等待上游初始化}"
+}
+
 joint_owner_is_live() {
   local owner_pid=""
   [[ -r "$RUNTIME_LOCK" ]] || return 1
   owner_pid="$(tr -d '[:space:]' < "$RUNTIME_LOCK")"
   [[ "$owner_pid" =~ ^[0-9]+$ ]] || return 1
   kill -0 "$owner_pid" 2>/dev/null
+}
+
+take_over_previous_oos() {
+  local owner_pid="" owner_command="" current_owner=""
+  [[ -r "$OOS_RUNTIME_LOCK" ]] || return 0
+  owner_pid="$(tr -d '[:space:]' < "$OOS_RUNTIME_LOCK")"
+
+  if [[ ! "$owner_pid" =~ ^[0-9]+$ ]]; then
+    printf '[清理] 移除无效联合概率 OOS 锁 · %s\n' "$OOS_RUNTIME_LOCK"
+    rm -f "$OOS_RUNTIME_LOCK"
+    return 0
+  fi
+
+  if kill -0 "$owner_pid" 2>/dev/null; then
+    owner_command="$(ps -p "$owner_pid" -o command= 2>/dev/null || true)"
+    if [[ "$owner_command" != *"ten_minute_joint_probability_oos"* ]]; then
+      printf '[失败] 联合概率 OOS 锁中的 PID=%s 属于其他程序，拒绝误杀 · command=%s\n' \
+        "$owner_pid" "${owner_command:-不可读取}" >&2
+      return 1
+    fi
+    stop_process_tree "$owner_pid" 5
+    if process_is_running "$owner_pid"; then
+      printf '[失败] 旧联合概率 OOS 未能停止 · pid=%s\n' "$owner_pid" >&2
+      return 1
+    fi
+    printf '[接管] 已停止旧联合概率 OOS · pid=%s\n' "$owner_pid"
+  fi
+
+  current_owner="$(tr -d '[:space:]' < "$OOS_RUNTIME_LOCK" 2>/dev/null || true)"
+  if [[ "$current_owner" == "$owner_pid" ]]; then
+    rm -f "$OOS_RUNTIME_LOCK"
+  elif [[ -n "$current_owner" ]]; then
+    printf '[失败] 联合概率 OOS 锁在接管期间已换所有者，拒绝删除 · pid=%s\n' \
+      "$current_owner" >&2
+    return 1
+  fi
 }
 
 cleanup() {
@@ -130,9 +175,9 @@ if ! state_is_fresh || ! joint_owner_is_live; then
       exit 1
     fi
     if ((waited >= next_progress_report)); then
-      printf '[预热] 联合状态尚未新鲜 · 状态年龄=%s · 已等待=%ss/%ss · 上游日志=%s\n' \
-        "$(state_age_label)" "$waited" "$STARTUP_TIMEOUT_SEC" "$UPSTREAM_LOG"
-      next_progress_report=$((waited + 5))
+      printf '[预热] 联合上游构建中 · 当前=%s · 已等待=%ss/%ss\n' \
+        "$(upstream_status_label)" "$waited" "$STARTUP_TIMEOUT_SEC"
+      next_progress_report=$((waited + 10))
     fi
     if ((waited >= STARTUP_TIMEOUT_SEC)); then
       printf '[失败] joint-shadow 在 %ss 内未恢复新鲜，查看 %s\n' "$STARTUP_TIMEOUT_SEC" "$UPSTREAM_LOG" >&2
@@ -142,6 +187,8 @@ if ! state_is_fresh || ! joint_owner_is_live; then
     waited=$((waited + 1))
   done
 fi
+
+take_over_previous_oos
 
 TRADING_RUNTIME_ROOT="$RUNTIME_ROOT" bash "$OOS_LAUNCHER" \
   --artifact "$ARTIFACT" \
