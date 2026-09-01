@@ -348,9 +348,16 @@ pub struct LiquidityWallV2Engine {
     topology_observed_at_ms: Option<i64>,
     bid_topology: Option<EmpiricalSideTopologyV1>,
     ask_topology: Option<EmpiricalSideTopologyV1>,
+    tracked_vacuums: Vec<TrackedVacuum>,
     tracked: Vec<TrackedWall>,
     pending_removals: Vec<PendingWallRemovalV2>,
     trades: VecDeque<ExecutionEvidenceV1>,
+}
+
+#[derive(Debug, Clone)]
+struct TrackedVacuum {
+    region: EmpiricalVacuumRegionV1,
+    consecutive_snapshots: u32,
 }
 
 impl LiquidityWallV2Engine {
@@ -383,6 +390,7 @@ impl LiquidityWallV2Engine {
             topology_observed_at_ms: None,
             bid_topology: None,
             ask_topology: None,
+            tracked_vacuums: Vec::new(),
             tracked: Vec::new(),
             pending_removals: Vec::new(),
             trades: VecDeque::new(),
@@ -408,6 +416,7 @@ impl LiquidityWallV2Engine {
             self.healthy_since_ms.get_or_insert(frame.observed_at_ms);
         } else {
             self.healthy_since_ms = None;
+            self.tracked_vacuums.clear();
         }
         self.resolve_pending_attributions(frame.observed_at_ms);
 
@@ -510,6 +519,14 @@ impl LiquidityWallV2Engine {
         if self.topology_observed_at_ms.is_none_or(|last| {
             frame.observed_at_ms.saturating_sub(last) >= self.policy.topology_interval_ms
         }) {
+            if self.sources_fresh {
+                let regions = bids
+                    .iter()
+                    .chain(asks.iter())
+                    .flat_map(|topology| topology.vacuum_regions.iter().cloned())
+                    .collect::<Vec<_>>();
+                self.observe_vacuum_candidates(regions);
+            }
             self.bid_topology = bids;
             self.ask_topology = asks;
             self.topology_observed_at_ms = Some(frame.observed_at_ms);
@@ -529,6 +546,7 @@ impl LiquidityWallV2Engine {
             wall.attribution_unresolved = true;
         }
         self.pending_removals.clear();
+        self.tracked_vacuums.clear();
     }
 
     pub fn reset_after_reconnect(&mut self, observed_at_ms: i64) {
@@ -542,6 +560,7 @@ impl LiquidityWallV2Engine {
         self.topology_observed_at_ms = None;
         self.bid_topology = None;
         self.ask_topology = None;
+        self.tracked_vacuums.clear();
         self.tracked.clear();
         self.pending_removals.clear();
         self.trades.clear();
@@ -641,11 +660,12 @@ impl LiquidityWallV2Engine {
                 .as_ref()
                 .map_or_else(Vec::new, |book| book.segments.clone()),
             vacuum_regions: self
-                .bid_topology
+                .tracked_vacuums
                 .iter()
-                .chain(self.ask_topology.iter())
-                .flat_map(|book| book.vacuum_regions.iter())
-                .filter_map(|region| self.public_vacuum_region(region))
+                .filter(|tracked| {
+                    tracked.consecutive_snapshots >= self.policy.vacuum_min_persistent_snapshots
+                })
+                .filter_map(|tracked| self.public_vacuum_region(&tracked.region))
                 .collect(),
             walls: self
                 .tracked
@@ -654,6 +674,32 @@ impl LiquidityWallV2Engine {
                 .collect(),
             pending_attributions: self.pending_removals.len(),
         }
+    }
+
+    fn observe_vacuum_candidates(&mut self, regions: Vec<EmpiricalVacuumRegionV1>) {
+        let mut previous = std::mem::take(&mut self.tracked_vacuums);
+        let mut matched = vec![false; previous.len()];
+        let mut next = Vec::with_capacity(regions.len());
+        for region in regions {
+            let existing = previous.iter().enumerate().find_map(|(index, tracked)| {
+                (!matched[index] && vacuum_regions_overlap(&tracked.region, &region))
+                    .then_some(index)
+            });
+            if let Some(index) = existing {
+                matched[index] = true;
+                next.push(TrackedVacuum {
+                    region,
+                    consecutive_snapshots: previous[index].consecutive_snapshots.saturating_add(1),
+                });
+            } else {
+                next.push(TrackedVacuum {
+                    region,
+                    consecutive_snapshots: 1,
+                });
+            }
+        }
+        previous.clear();
+        self.tracked_vacuums = next;
     }
 
     fn public_vacuum_region(
@@ -837,6 +883,15 @@ fn wall_matches(previous: &WallCandidateV2, current: &WallCandidateV2) -> bool {
     previous_low <= current_high && current_low <= previous_high
 }
 
+fn vacuum_regions_overlap(
+    previous: &EmpiricalVacuumRegionV1,
+    current: &EmpiricalVacuumRegionV1,
+) -> bool {
+    previous.side == current.side
+        && previous.inner_bps <= current.outer_bps
+        && current.inner_bps <= previous.outer_bps
+}
+
 #[cfg(test)]
 mod tests {
     use trading_core::{
@@ -901,6 +956,80 @@ mod tests {
             agg_trade_age_ms: 0,
             agg_trade_stream_healthy: true,
         }
+    }
+
+    fn vacuum_frame(at_ms: i64, update_id: u64) -> WallDepthFrameV2 {
+        let bids = (1..=80)
+            .map(|index| (100.0 - index as f64 * 0.01, 10.0))
+            .collect();
+        let asks = (1..=80)
+            .map(|index| {
+                let shift = if index > 40 { 0.40 } else { 0.0 };
+                (100.0 + index as f64 * 0.01 + shift, 10.0)
+            })
+            .collect();
+        WallDepthFrameV2 {
+            observed_at_ms: at_ms,
+            update_id,
+            mid_price: 100.0,
+            bids,
+            asks,
+            depth_sequence_continuous: true,
+            depth_age_ms: 0,
+            book_ticker_age_ms: 0,
+            agg_trade_age_ms: 0,
+            agg_trade_stream_healthy: true,
+        }
+    }
+
+    #[test]
+    fn one_material_topology_snapshot_does_not_publish_a_vacuum() {
+        let mut engine = LiquidityWallV2Engine::new(LiquidityWallV2EnginePolicy::test_policy());
+        engine.observe_depth(vacuum_frame(1_000, 1));
+
+        assert!(engine.snapshot(1_000).vacuum_regions.is_empty());
+    }
+
+    #[test]
+    fn three_overlapping_topology_snapshots_publish_one_vacuum() {
+        let mut engine = LiquidityWallV2Engine::new(LiquidityWallV2EnginePolicy::test_policy());
+        engine.observe_depth(vacuum_frame(1_000, 1));
+        engine.observe_depth(vacuum_frame(2_000, 2));
+        assert!(engine.snapshot(2_000).vacuum_regions.is_empty());
+        engine.observe_depth(vacuum_frame(3_000, 3));
+
+        assert_eq!(engine.snapshot(3_000).vacuum_regions.len(), 1);
+    }
+
+    #[test]
+    fn transient_disappearance_removes_confirmation_and_restarts_persistence() {
+        let mut engine = LiquidityWallV2Engine::new(LiquidityWallV2EnginePolicy::test_policy());
+        for update in 1..=3 {
+            engine.observe_depth(vacuum_frame(update * 1_000, update as u64));
+        }
+        assert_eq!(engine.snapshot(3_000).vacuum_regions.len(), 1);
+
+        engine.observe_depth(frame(4_000, 4));
+        assert!(engine.snapshot(4_000).vacuum_regions.is_empty());
+        engine.observe_depth(vacuum_frame(5_000, 5));
+        assert!(engine.snapshot(5_000).vacuum_regions.is_empty());
+    }
+
+    #[test]
+    fn sequence_break_discards_confirmed_vacuum_identity() {
+        let mut engine = LiquidityWallV2Engine::new(LiquidityWallV2EnginePolicy::test_policy());
+        for update in 1..=3 {
+            engine.observe_depth(vacuum_frame(update * 1_000, update as u64));
+        }
+        assert_eq!(engine.snapshot(3_000).vacuum_regions.len(), 1);
+
+        let mut broken = vacuum_frame(4_000, 5);
+        broken.depth_sequence_continuous = false;
+        engine.observe_depth(broken);
+        assert!(engine.snapshot(4_000).vacuum_regions.is_empty());
+
+        engine.observe_depth(vacuum_frame(5_000, 6));
+        assert!(engine.snapshot(5_000).vacuum_regions.is_empty());
     }
 
     #[test]
