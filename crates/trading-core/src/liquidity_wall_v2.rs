@@ -85,6 +85,26 @@ pub struct EmpiricalLiquiditySegmentV1 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LiquidityVacuumRegionV1 {
+    pub side: LiquiditySide,
+    pub observed_at: DateTime<Utc>,
+    pub inner_level_index: usize,
+    pub outer_level_index: usize,
+    pub inner_price: f64,
+    pub outer_price: f64,
+    pub inner_bps: f64,
+    pub outer_bps: f64,
+    pub abnormal_gap_count: usize,
+    pub maximum_gap_bps: f64,
+    pub cumulative_gap_bps: f64,
+    pub density_before_levels_per_bps: f64,
+    pub density_after_levels_per_bps: f64,
+    pub local_median_gap_bps: f64,
+    pub local_gap_threshold_bps: f64,
+    pub config_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WallObservationV2 {
     pub wall_id: String,
     pub observed_at: DateTime<Utc>,
@@ -204,6 +224,8 @@ pub struct LiquidityApiSnapshotV2 {
     pub persistence_topology_projected_bytes_per_day: Option<u64>,
     pub bid_segments: Vec<EmpiricalLiquiditySegmentV1>,
     pub ask_segments: Vec<EmpiricalLiquiditySegmentV1>,
+    #[serde(default)]
+    pub vacuum_regions: Vec<LiquidityVacuumRegionV1>,
     pub walls: Vec<WallObservationV2>,
 }
 

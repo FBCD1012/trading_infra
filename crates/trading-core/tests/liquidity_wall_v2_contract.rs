@@ -2,9 +2,31 @@ use chrono::{TimeZone, Utc};
 use trading_core::liquidity_domain::LiquiditySide;
 use trading_core::liquidity_wall_v2::{
     EmpiricalLiquiditySegmentV1, LiquidityApiEventV2, LiquidityApiSnapshotV2,
+    LiquidityVacuumRegionV1,
     LiquiditySegmentBoundaryReasonV1, WallEvidenceReasonV2, WallInterpretationV2,
     WallLifecycleEventV2, WallLifecycleStateV2, WallObservationV2,
 };
+
+fn sample_vacuum(at: chrono::DateTime<Utc>) -> LiquidityVacuumRegionV1 {
+    LiquidityVacuumRegionV1 {
+        side: LiquiditySide::Above,
+        observed_at: at,
+        inner_level_index: 20,
+        outer_level_index: 28,
+        inner_price: 65_100.0,
+        outer_price: 65_180.0,
+        inner_bps: 15.0,
+        outer_bps: 27.0,
+        abnormal_gap_count: 3,
+        maximum_gap_bps: 5.0,
+        cumulative_gap_bps: 12.0,
+        density_before_levels_per_bps: 4.0,
+        density_after_levels_per_bps: 0.5,
+        local_median_gap_bps: 0.2,
+        local_gap_threshold_bps: 0.8,
+        config_hash: "sha256:test".into(),
+    }
+}
 
 fn sample_wall() -> WallObservationV2 {
     WallObservationV2 {
@@ -125,6 +147,7 @@ fn topology_and_lifecycle_api_contracts_round_trip() {
         persistence_topology_projected_bytes_per_day: None,
         bid_segments: vec![segment],
         ask_segments: vec![],
+        vacuum_regions: vec![sample_vacuum(at)],
         walls: vec![sample_wall()],
     };
     let api_event = LiquidityApiEventV2 {
@@ -144,6 +167,38 @@ fn topology_and_lifecycle_api_contracts_round_trip() {
         serde_json::from_str::<LiquidityApiEventV2>(&event_json).unwrap(),
         api_event
     );
+}
+
+#[test]
+fn vacuum_region_round_trips_and_legacy_snapshot_defaults_to_empty() {
+    let at = Utc.timestamp_millis_opt(1_787_700_000_000).unwrap();
+    let region = sample_vacuum(at);
+    let encoded = serde_json::to_value(&region).unwrap();
+    assert_eq!(
+        serde_json::from_value::<LiquidityVacuumRegionV1>(encoded).unwrap(),
+        region
+    );
+
+    let mut snapshot = serde_json::json!({
+        "schema_version": "liquidity_api_snapshot.v2",
+        "generated_at": at,
+        "symbol": "BTCUSDT",
+        "run_id": "legacy-run",
+        "config_hash": "sha256:legacy",
+        "warmed_up": true,
+        "trustworthy_bid_coverage_bps": 50.0,
+        "trustworthy_ask_coverage_bps": 50.0,
+        "topology_observed_at": at,
+        "depth_sequence_continuous": true,
+        "pending_attributions": 0,
+        "persistence_paused_low_disk": false,
+        "bid_segments": [],
+        "ask_segments": [],
+        "walls": []
+    });
+    snapshot.as_object_mut().unwrap().remove("vacuum_regions");
+    let decoded: LiquidityApiSnapshotV2 = serde_json::from_value(snapshot).unwrap();
+    assert!(decoded.vacuum_regions.is_empty());
 }
 
 #[test]
@@ -227,6 +282,7 @@ fn snapshot_side_queries_keep_unresolved_and_unavailable_neutral() {
         persistence_topology_projected_bytes_per_day: None,
         bid_segments: vec![],
         ask_segments: vec![],
+        vacuum_regions: vec![],
         walls: vec![confirmed, spoof],
     };
 
