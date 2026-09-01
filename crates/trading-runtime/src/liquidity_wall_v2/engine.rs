@@ -9,6 +9,7 @@ use trading_core::{
         WallInterpretationV2, WallLifecycleStateV2, WallObservationV2,
     },
 };
+use trading_infra::liquidity_wall_topology_v2::TopologyDerivationContextV2;
 
 use super::{
     attribution::{
@@ -181,6 +182,10 @@ impl WallEngineSnapshotV2 {
             persistence_paused_low_disk,
             persistence_available_bytes: None,
             persistence_last_error: None,
+            persistence_topology_logical_bytes: 0,
+            persistence_topology_compressed_bytes: 0,
+            persistence_topology_compression_ratio: None,
+            persistence_topology_projected_bytes_per_day: None,
             bid_segments: self.bid_segments.clone(),
             ask_segments: self.ask_segments.clone(),
             walls: self.walls.clone(),
@@ -332,6 +337,22 @@ pub struct LiquidityWallV2Engine {
 }
 
 impl LiquidityWallV2Engine {
+    pub fn topology_derivation_context(&self) -> Option<TopologyDerivationContextV2> {
+        let bids = self.bid_topology.as_ref()?;
+        let asks = self.ask_topology.as_ref()?;
+        if bids.mid_price.to_bits() != asks.mid_price.to_bits()
+            || bids.total_notional_usdt <= 0.0
+            || asks.total_notional_usdt <= 0.0
+        {
+            return None;
+        }
+        Some(TopologyDerivationContextV2 {
+            mid_price: bids.mid_price,
+            bid_total_notional_usdt: bids.total_notional_usdt,
+            ask_total_notional_usdt: asks.total_notional_usdt,
+        })
+    }
+
     pub fn new(policy: LiquidityWallV2EnginePolicy) -> Self {
         Self {
             policy,

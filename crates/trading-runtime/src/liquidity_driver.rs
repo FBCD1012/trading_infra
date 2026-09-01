@@ -933,6 +933,10 @@ fn wall_v2_api_snapshot(
             persistence_paused_low_disk: false,
             persistence_available_bytes: None,
             persistence_last_error: None,
+            persistence_topology_logical_bytes: 0,
+            persistence_topology_compressed_bytes: 0,
+            persistence_topology_compression_ratio: None,
+            persistence_topology_projected_bytes_per_day: None,
             bid_segments: Vec::new(),
             ask_segments: Vec::new(),
             walls: Vec::new(),
@@ -947,6 +951,11 @@ fn wall_v2_api_snapshot(
         let stats = recorder.stats();
         snapshot.persistence_paused_low_disk = stats.persistence_paused_low_disk;
         snapshot.persistence_available_bytes = stats.available_bytes;
+        snapshot.persistence_topology_logical_bytes = stats.topology_logical_bytes_published;
+        snapshot.persistence_topology_compressed_bytes = stats.topology_compressed_bytes_published;
+        snapshot.persistence_topology_compression_ratio = stats.topology_compression_ratio();
+        snapshot.persistence_topology_projected_bytes_per_day =
+            stats.projected_topology_bytes_per_day();
         snapshot.persistence_last_error = stats.last_error;
     }
     snapshot
@@ -964,17 +973,25 @@ fn emit_wall_v2_snapshot(
     previous: &mut LiquidityApiSnapshotV2,
     recorder: Option<&LiquidityWallRecorderV2>,
 ) {
+    let topology_derivation = state
+        .wall_v2
+        .as_ref()
+        .and_then(LiquidityWallV2Engine::topology_derivation_context);
     let next = wall_v2_api_snapshot(state, symbol, run_id, config_hash, now_ms, recorder);
     if previous.topology_observed_at != next.topology_observed_at
         && let (Some(recorder), Some(observed_at)) = (recorder, next.topology_observed_at)
-        && let Err(error) = recorder.try_record_topology(WallTopologyObservation {
-            observed_at,
-            trustworthy_bid_coverage_bps: next.trustworthy_bid_coverage_bps,
-            trustworthy_ask_coverage_bps: next.trustworthy_ask_coverage_bps,
-            depth_sequence_continuous: next.depth_sequence_continuous,
-            bid_segments: next.bid_segments.clone(),
-            ask_segments: next.ask_segments.clone(),
-        })
+        && let Some(derivation) = topology_derivation
+        && let Err(error) = recorder.try_record_topology(
+            WallTopologyObservation {
+                observed_at,
+                trustworthy_bid_coverage_bps: next.trustworthy_bid_coverage_bps,
+                trustworthy_ask_coverage_bps: next.trustworthy_ask_coverage_bps,
+                depth_sequence_continuous: next.depth_sequence_continuous,
+                bid_segments: next.bid_segments.clone(),
+                ask_segments: next.ask_segments.clone(),
+            },
+            derivation,
+        )
     {
         warn!("Liquidity Wall V2 topology persistence queue failed: {error:#}");
     }

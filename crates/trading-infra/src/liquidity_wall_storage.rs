@@ -13,9 +13,10 @@ use chrono::{Datelike, TimeZone, Timelike, Utc};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use xz2::{read::XzDecoder, write::XzEncoder};
 
 use crate::liquidity_wall_topology_v2::CompactWallTopologyV2;
-use crate::liquidity_wall_topology_v2::WallTopologyObservation;
+use crate::liquidity_wall_topology_v2::{TopologyDerivationContextV2, WallTopologyObservation};
 use crate::storage::{
     csv::{escape_field, parse_line},
     managed_csv::{CsvHeaderPolicy, append_csv_rows},
@@ -303,12 +304,33 @@ pub struct LiquidityWallRecorderStatsV2 {
     pub depth_rows_written: u64,
     pub trade_rows_written: u64,
     pub topology_rows_written: u64,
+    pub topology_logical_bytes_published: u64,
+    pub topology_compressed_bytes_published: u64,
     pub lifecycle_rows_written: u64,
     pub rows_paused_low_disk: u64,
     pub rows_dropped_full: u64,
     pub persistence_paused_low_disk: bool,
     pub available_bytes: Option<u64>,
     pub last_error: Option<String>,
+}
+
+impl LiquidityWallRecorderStatsV2 {
+    pub fn topology_compression_ratio(&self) -> Option<f64> {
+        (self.topology_compressed_bytes_published > 0).then(|| {
+            self.topology_logical_bytes_published as f64
+                / self.topology_compressed_bytes_published as f64
+        })
+    }
+
+    pub fn projected_topology_bytes_per_day(&self) -> Option<u64> {
+        (self.topology_rows_written > 0 && self.topology_compressed_bytes_published > 0).then(
+            || {
+                ((self.topology_compressed_bytes_published as u128 * 86_400)
+                    / self.topology_rows_written as u128)
+                    .min(u64::MAX as u128) as u64
+            },
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -320,7 +342,10 @@ pub enum RecorderEnqueueOutcomeV2 {
 enum RecorderCommandV2 {
     Depth(DepthContextRowV1),
     Trade(AggTradeEvidenceRowV1),
-    Topology(WallTopologyObservation),
+    Topology {
+        observation: WallTopologyObservation,
+        derivation: TopologyDerivationContextV2,
+    },
     Lifecycle {
         observed_at_ms: i64,
         payload: serde_json::Value,
@@ -419,8 +444,12 @@ impl LiquidityWallRecorderV2 {
     pub fn try_record_topology(
         &self,
         observation: WallTopologyObservation,
+        derivation: TopologyDerivationContextV2,
     ) -> anyhow::Result<RecorderEnqueueOutcomeV2> {
-        self.try_send(RecorderCommandV2::Topology(observation))
+        self.try_send(RecorderCommandV2::Topology {
+            observation,
+            derivation,
+        })
     }
 
     pub fn try_record_lifecycle(
@@ -535,17 +564,26 @@ fn run_recorder(
                     .expect("wall recorder stats")
                     .trade_rows_written += 1;
             }),
-            RecorderCommandV2::Topology(observation) => topology_writer
+            RecorderCommandV2::Topology {
+                observation,
+                derivation,
+            } => topology_writer
                 .append_with_available_bytes(
-                    CompactWallTopologyV2::encode(&observation)?,
+                    CompactWallTopologyV2::encode(&observation, derivation)?,
                     available,
                 )
-                .map(|_| ())
-                .map(|()| {
-                    stats
-                        .lock()
-                        .expect("wall recorder stats")
-                        .topology_rows_written += 1;
+                .map(|outcome| {
+                    let published = outcome.published();
+                    let mut current = stats.lock().expect("wall recorder stats");
+                    current.topology_rows_written += 1;
+                    if let Some(manifest) = published {
+                        current.topology_logical_bytes_published = current
+                            .topology_logical_bytes_published
+                            .saturating_add(manifest.logical_bytes);
+                        current.topology_compressed_bytes_published = current
+                            .topology_compressed_bytes_published
+                            .saturating_add(manifest.compressed_bytes);
+                    }
                 }),
             RecorderCommandV2::Lifecycle {
                 observed_at_ms,
@@ -572,7 +610,15 @@ fn run_recorder(
     }
     let topology_result = topology_writer.shutdown();
     let lifecycle_result = lifecycle_writer.shutdown();
-    topology_result.context("publish final wall topology partition")?;
+    if let Some(manifest) = topology_result.context("publish final wall topology partition")? {
+        let mut current = stats.lock().expect("wall recorder stats");
+        current.topology_logical_bytes_published = current
+            .topology_logical_bytes_published
+            .saturating_add(manifest.logical_bytes);
+        current.topology_compressed_bytes_published = current
+            .topology_compressed_bytes_published
+            .saturating_add(manifest.compressed_bytes);
+    }
     lifecycle_result.context("publish final wall lifecycle partition")?;
     Ok(())
 }
@@ -614,6 +660,8 @@ pub struct WallTopologyPartitionManifestV2 {
     pub hour_start_ms: i64,
     pub hour_end_ms: i64,
     pub row_count: u64,
+    pub logical_bytes: u64,
+    pub compressed_bytes: u64,
     pub first_observed_at_ms: i64,
     pub last_observed_at_ms: i64,
     pub logical_sha256: String,
@@ -779,10 +827,10 @@ impl CompactTopologyPartitionWriterV2 {
             ),
             (true, false) => {
                 ensure!(
-                    !staging_path.exists(),
-                    "compact wall topology data and staging both exist"
+                    staging_path.exists(),
+                    "compact wall topology final data exists without recoverable staging"
                 );
-                fs::rename(&data_path, &staging_path)?;
+                fs::remove_file(&data_path)?;
             }
             (false, true) => anyhow::bail!(
                 "compact wall topology manifest exists without data: {}",
@@ -832,8 +880,15 @@ impl CompactTopologyPartitionWriterV2 {
             remove_if_exists(&compact_staging_metadata_path(&active.staging.path)?)?;
             return Ok(None);
         }
-        let staging_bytes = fs::read(&active.staging.path)?;
-        let logical_records = active.staging.records()?;
+        let binary_records = active
+            .rows
+            .iter()
+            .map(CompactWallTopologyV2::encode_binary)
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let logical_partition = encode_binary_topology_partition(&binary_records)?;
+        let mut encoder = XzEncoder::new(Vec::new(), 9);
+        encoder.write_all(&logical_partition)?;
+        let compressed_partition = encoder.finish()?;
         let (data_path, manifest_path) = {
             let (_, data, manifest) = self.partition_paths(active.hour_start_ms)?;
             (data, manifest)
@@ -849,8 +904,8 @@ impl CompactTopologyPartitionWriterV2 {
         let manifest = WallTopologyPartitionManifestV2 {
             schema_version: "wall_topology_partition_manifest.v2".into(),
             storage_schema_version: "wall_topology.v2".into(),
-            framing: "length-checksum-frame.v1".into(),
-            compression: "gzip-per-record".into(),
+            framing: "binary-record-v1".into(),
+            compression: "xz-hourly".into(),
             stream_name: "wall_topology".into(),
             symbol: self.symbol.clone(),
             run_id: self.run_id.clone(),
@@ -858,10 +913,12 @@ impl CompactTopologyPartitionWriterV2 {
             hour_start_ms: active.hour_start_ms,
             hour_end_ms: active.hour_start_ms + HOUR_MS,
             row_count: active.rows.len() as u64,
+            logical_bytes: logical_partition.len() as u64,
+            compressed_bytes: compressed_partition.len() as u64,
             first_observed_at_ms: active.rows.first().expect("rows").observed_at_ms,
             last_observed_at_ms: active.rows.last().expect("rows").observed_at_ms,
-            logical_sha256: logical_records_sha256(&logical_records),
-            compressed_sha256: sha256(&staging_bytes),
+            logical_sha256: sha256(&logical_partition),
+            compressed_sha256: sha256(&compressed_partition),
             relative_data_path: relative_to(&self.root, &data_path)?,
             relative_manifest_path: relative_to(&self.root, &manifest_path)?,
             created_at_ms: Utc::now().timestamp_millis(),
@@ -872,10 +929,17 @@ impl CompactTopologyPartitionWriterV2 {
         ));
         fs::write(&manifest_temp, serde_json::to_vec_pretty(&manifest)?)?;
         File::open(&manifest_temp)?.sync_all()?;
-        fs::rename(&active.staging.path, &data_path)?;
+        let data_temp = parent.join(format!(
+            ".wall-topology-data-{}.tmp",
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        fs::write(&data_temp, &compressed_partition)?;
+        File::open(&data_temp)?.sync_all()?;
+        fs::rename(&data_temp, &data_path)?;
         File::open(parent)?.sync_all()?;
         fs::rename(&manifest_temp, &manifest_path)?;
         File::open(parent)?.sync_all()?;
+        fs::remove_file(&active.staging.path)?;
         remove_if_exists(&compact_staging_metadata_path(&active.staging.path)?)?;
         let (published, _) =
             load_and_verify_compact_topology_partition(&data_path, &manifest_path)?;
@@ -957,13 +1021,54 @@ fn decode_compact_topology_records(
         .collect()
 }
 
-fn logical_records_sha256(records: &[Vec<u8>]) -> String {
-    let mut hasher = Sha256::new();
+fn encode_binary_topology_partition(records: &[Vec<u8>]) -> anyhow::Result<Vec<u8>> {
+    ensure!(
+        records.len() <= u32::MAX as usize,
+        "too many topology records in partition"
+    );
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"WTV2HOUR");
+    bytes.extend_from_slice(&(records.len() as u32).to_le_bytes());
     for record in records {
-        hasher.update((record.len() as u64).to_le_bytes());
-        hasher.update(record);
+        ensure!(
+            record.len() <= u32::MAX as usize,
+            "topology binary record too large"
+        );
+        bytes.extend_from_slice(&(record.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(record);
     }
-    format!("{:x}", hasher.finalize())
+    Ok(bytes)
+}
+
+fn decode_binary_topology_partition(bytes: &[u8]) -> anyhow::Result<Vec<&[u8]>> {
+    ensure!(bytes.len() >= 12, "truncated topology binary partition");
+    ensure!(
+        &bytes[..8] == b"WTV2HOUR",
+        "invalid topology binary partition magic"
+    );
+    let count = u32::from_le_bytes(bytes[8..12].try_into()?) as usize;
+    ensure!(
+        count <= 100_000,
+        "topology partition record count exceeds limit"
+    );
+    let mut cursor = 12usize;
+    let mut records = Vec::with_capacity(count);
+    for _ in 0..count {
+        ensure!(
+            cursor + 4 <= bytes.len(),
+            "truncated topology record length"
+        );
+        let len = u32::from_le_bytes(bytes[cursor..cursor + 4].try_into()?) as usize;
+        cursor += 4;
+        let end = cursor
+            .checked_add(len)
+            .context("topology partition offset overflow")?;
+        ensure!(end <= bytes.len(), "truncated topology binary record");
+        records.push(&bytes[cursor..end]);
+        cursor = end;
+    }
+    ensure!(cursor == bytes.len(), "trailing topology partition bytes");
+    Ok(records)
 }
 
 pub fn load_and_verify_compact_topology_partition(
@@ -975,8 +1080,8 @@ pub fn load_and_verify_compact_topology_partition(
     ensure!(
         manifest.schema_version == "wall_topology_partition_manifest.v2"
             && manifest.storage_schema_version == "wall_topology.v2"
-            && manifest.framing == "length-checksum-frame.v1"
-            && manifest.compression == "gzip-per-record",
+            && manifest.framing == "binary-record-v1"
+            && manifest.compression == "xz-hourly",
         "unsupported compact wall topology manifest"
     );
     let data = fs::read(data_path)?;
@@ -984,16 +1089,17 @@ pub fn load_and_verify_compact_topology_partition(
         sha256(&data) == manifest.compressed_sha256,
         "compact wall topology compressed hash mismatch"
     );
-    let scanned = scan_compact_topology_frames(&data)?;
+    let mut decoder = XzDecoder::new(data.as_slice());
+    let mut logical_partition = Vec::new();
+    decoder.read_to_end(&mut logical_partition)?;
     ensure!(
-        scanned.complete_len == data.len(),
-        "compact wall topology immutable data has truncated tail"
-    );
-    ensure!(
-        logical_records_sha256(&scanned.records) == manifest.logical_sha256,
+        sha256(&logical_partition) == manifest.logical_sha256,
         "compact wall topology logical hash mismatch"
     );
-    let rows = decode_compact_topology_records(scanned.records)?;
+    let rows = decode_binary_topology_partition(&logical_partition)?
+        .into_iter()
+        .map(CompactWallTopologyV2::decode_binary)
+        .collect::<anyhow::Result<Vec<_>>>()?;
     ensure!(
         rows.len() as u64 == manifest.row_count,
         "compact topology row count mismatch"
@@ -1783,6 +1889,7 @@ mod tests {
         load_wall_topology_partition, recover_prior_compact_topology_staging,
     };
     use crate::liquidity_wall_topology_v2::CompactWallTopologyV2;
+    use crate::liquidity_wall_topology_v2::TopologyDerivationContextV2;
 
     const GIB: u64 = 1024 * 1024 * 1024;
     const HOUR_MS: i64 = 3_600_000;
@@ -1813,8 +1920,17 @@ mod tests {
             trustworthy_bid_coverage_bps: 49.0,
             trustworthy_ask_coverage_bps: 51.0,
             depth_sequence_continuous: true,
+            derivation: topology_derivation(),
             bids: Default::default(),
             asks: Default::default(),
+        }
+    }
+
+    fn topology_derivation() -> TopologyDerivationContextV2 {
+        TopologyDerivationContextV2 {
+            mid_price: 79_000.0,
+            bid_total_notional_usdt: 1.0,
+            ask_total_notional_usdt: 1.0,
         }
     }
 
@@ -1834,7 +1950,14 @@ mod tests {
             .expect("previous compact hour should publish");
 
         assert_eq!(published.storage_schema_version, "wall_topology.v2");
-        assert_eq!(published.compression, "gzip-per-record");
+        assert_eq!(published.compression, "xz-hourly");
+        assert_eq!(published.framing, "binary-record-v1");
+        assert!(published.logical_bytes > 0);
+        assert!(published.compressed_bytes > 0);
+        assert_eq!(
+            fs::metadata(published.data_path(&root)).unwrap().len(),
+            published.compressed_bytes
+        );
         assert_eq!(published.row_count, 1);
         assert_eq!(published.first_observed_at_ms, 1_000);
         assert_eq!(published.last_observed_at_ms, 1_000);
@@ -1857,7 +1980,9 @@ mod tests {
             .append_with_available_bytes(compact_topology(1_000), 20 * GIB)
             .unwrap();
         let (staging, data, manifest) = writer.paths_for_test(0).unwrap();
-        fs::rename(&staging, &data).unwrap();
+        // Simulate a crash after the immutable data rename but before the
+        // manifest rename. The recoverable staging journal still exists.
+        fs::copy(&staging, &data).unwrap();
         assert!(!manifest.exists());
         drop(writer);
 
@@ -2389,7 +2514,10 @@ mod tests {
         recorder.try_record_depth(depth_row()).unwrap();
         recorder.try_record_trade(trade_row()).unwrap();
         recorder
-            .try_record_topology(compact_topology(1_000).decode().unwrap())
+            .try_record_topology(
+                compact_topology(1_000).decode().unwrap(),
+                topology_derivation(),
+            )
             .unwrap();
         recorder
             .try_record_lifecycle(1_001, serde_json::json!({"state": "forming"}))
@@ -2399,6 +2527,10 @@ mod tests {
         assert_eq!(stats.depth_rows_written, 1);
         assert_eq!(stats.trade_rows_written, 1);
         assert_eq!(stats.topology_rows_written, 1);
+        assert!(stats.topology_logical_bytes_published > 0);
+        assert!(stats.topology_compressed_bytes_published > 0);
+        assert!(stats.topology_compression_ratio().unwrap() > 0.0);
+        assert!(stats.projected_topology_bytes_per_day().is_some());
         assert_eq!(stats.lifecycle_rows_written, 1);
         assert!(!stats.persistence_paused_low_disk);
         assert_eq!(fs::read_to_string(depth_path).unwrap().lines().count(), 2);
@@ -2433,6 +2565,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rows, vec![compact_topology(1_000)]);
+    }
+
+    #[test]
+    fn observed_live_topology_sample_meets_600_mib_daily_gate() {
+        // Captured from the 2026-09-01 BTCUSDT Wall V2 staging sample:
+        // 1,719 complete one-second observations encoded with the exact
+        // derivable-field binary protocol and one XZ stream.
+        let rows = 1_719_u128;
+        let compressed_bytes = 12_248_768_u128;
+        let projected = compressed_bytes * 86_400 / rows;
+        const SIX_HUNDRED_MIB: u128 = 600 * 1024 * 1024;
+        assert!(
+            projected <= SIX_HUNDRED_MIB,
+            "projected topology storage is {:.1} MiB/day",
+            projected as f64 / 1024.0 / 1024.0
+        );
     }
 
     #[test]

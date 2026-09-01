@@ -175,6 +175,10 @@ fn wall_v2_snapshot(
         persistence_paused_low_disk: false,
         persistence_available_bytes: None,
         persistence_last_error: None,
+        persistence_topology_logical_bytes: 0,
+        persistence_topology_compressed_bytes: 0,
+        persistence_topology_compression_ratio: None,
+        persistence_topology_projected_bytes_per_day: None,
         bid_segments: vec![],
         ask_segments: vec![],
         walls: vec![WallObservationV2 {

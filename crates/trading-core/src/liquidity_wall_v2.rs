@@ -190,6 +190,14 @@ pub struct LiquidityApiSnapshotV2 {
     pub persistence_available_bytes: Option<u64>,
     #[serde(default)]
     pub persistence_last_error: Option<String>,
+    #[serde(default)]
+    pub persistence_topology_logical_bytes: u64,
+    #[serde(default)]
+    pub persistence_topology_compressed_bytes: u64,
+    #[serde(default)]
+    pub persistence_topology_compression_ratio: Option<f64>,
+    #[serde(default)]
+    pub persistence_topology_projected_bytes_per_day: Option<u64>,
     pub bid_segments: Vec<EmpiricalLiquiditySegmentV1>,
     pub ask_segments: Vec<EmpiricalLiquiditySegmentV1>,
     pub walls: Vec<WallObservationV2>,
@@ -236,6 +244,14 @@ pub struct LiquidityHealthV2 {
     pub persistence_paused_low_disk: bool,
     pub persistence_available_bytes: Option<u64>,
     pub persistence_last_error: Option<String>,
+    #[serde(default)]
+    pub persistence_topology_logical_bytes: u64,
+    #[serde(default)]
+    pub persistence_topology_compressed_bytes: u64,
+    #[serde(default)]
+    pub persistence_topology_compression_ratio: Option<f64>,
+    #[serde(default)]
+    pub persistence_topology_projected_bytes_per_day: Option<u64>,
 }
 
 impl From<&LiquidityApiSnapshotV2> for LiquidityHealthV2 {
@@ -258,6 +274,11 @@ impl From<&LiquidityApiSnapshotV2> for LiquidityHealthV2 {
             persistence_paused_low_disk: snapshot.persistence_paused_low_disk,
             persistence_available_bytes: snapshot.persistence_available_bytes,
             persistence_last_error: snapshot.persistence_last_error.clone(),
+            persistence_topology_logical_bytes: snapshot.persistence_topology_logical_bytes,
+            persistence_topology_compressed_bytes: snapshot.persistence_topology_compressed_bytes,
+            persistence_topology_compression_ratio: snapshot.persistence_topology_compression_ratio,
+            persistence_topology_projected_bytes_per_day: snapshot
+                .persistence_topology_projected_bytes_per_day,
         }
     }
 }
