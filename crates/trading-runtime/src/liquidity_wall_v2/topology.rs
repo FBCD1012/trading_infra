@@ -128,8 +128,9 @@ pub fn build_empirical_side_topology(
         .filter(|gap| gap.is_finite() && *gap >= 0.0)
         .collect::<Vec<_>>();
     if !gaps.is_empty() {
-        let median_gap = linear_quantile(&gaps, 0.50);
-        let quantile_gap = linear_quantile(&gaps, policy.gap_quantile);
+        let gap_quantiles = linear_quantiles(&gaps, &[0.50, policy.gap_quantile]);
+        let median_gap = gap_quantiles[0];
+        let quantile_gap = gap_quantiles[1];
         for (index, gap) in gaps.iter().copied().enumerate() {
             if gap > median_gap * policy.gap_median_multiplier && gap > quantile_gap {
                 boundaries.entry(index).or_default().gap_bps = Some(gap);
@@ -189,21 +190,28 @@ pub fn build_empirical_side_topology(
     })
 }
 
-fn linear_quantile(values: &[f64], quantile: f64) -> f64 {
+fn linear_quantiles(values: &[f64], quantiles: &[f64]) -> Vec<f64> {
+    if values.is_empty() {
+        return vec![0.0; quantiles.len()];
+    }
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
-    if sorted.len() == 1 {
-        return sorted[0];
-    }
-    let position = quantile.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
-    let lower = position.floor() as usize;
-    let upper = position.ceil() as usize;
-    if lower == upper {
-        sorted[lower]
-    } else {
-        let weight = position - lower as f64;
-        sorted[lower] * (1.0 - weight) + sorted[upper] * weight
-    }
+    quantiles
+        .iter()
+        .map(|quantile| {
+            if sorted.len() == 1 {
+                return sorted[0];
+            }
+            let position = quantile.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
+            let lower = position.floor() as usize;
+            let upper = position.ceil() as usize;
+            if lower == upper {
+                return sorted[lower];
+            }
+            let weight = position - lower as f64;
+            sorted[lower] * (1.0 - weight) + sorted[upper] * weight
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -212,7 +220,9 @@ mod tests {
         liquidity_domain::LiquiditySide, liquidity_wall_v2::LiquiditySegmentBoundaryReasonV1,
     };
 
-    use super::{EmpiricalTopologyPolicy, TopologyLevel, build_empirical_side_topology};
+    use super::{
+        EmpiricalTopologyPolicy, TopologyLevel, build_empirical_side_topology, linear_quantiles,
+    };
 
     fn policy() -> EmpiricalTopologyPolicy {
         EmpiricalTopologyPolicy {
@@ -224,6 +234,14 @@ mod tests {
 
     fn level(price: f64, quantity: f64) -> TopologyLevel {
         TopologyLevel { price, quantity }
+    }
+
+    #[test]
+    fn multiple_quantiles_share_one_sorted_view_without_changing_interpolation() {
+        let values = [9.0, 1.0, 7.0, 3.0, 5.0, 2.0, 8.0, 4.0, 6.0, 0.0];
+        let actual = linear_quantiles(&values, &[0.50, 0.95]);
+        assert!((actual[0] - 4.5).abs() < 1e-12);
+        assert!((actual[1] - 8.55).abs() < 1e-12);
     }
 
     #[test]

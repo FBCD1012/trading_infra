@@ -39,10 +39,65 @@ struct QualifiedLevel {
     peer_median_notional: f64,
 }
 
+#[derive(Debug, Clone)]
+pub struct CandidateFrameStatisticsV2 {
+    peer_median_notionals: Vec<Option<f64>>,
+    cluster_gap_bps: f64,
+}
+
 pub fn detect_wall_candidates(
     topology: &EmpiricalSideTopologyV1,
     opposite: Option<&EmpiricalSideTopologyV1>,
     policy: &WallCandidatePolicyV2,
+) -> Vec<WallCandidateV2> {
+    if topology.levels.len() <= policy.minimum_peer_levels {
+        return Vec::new();
+    }
+    let statistics = prepare_candidate_statistics(topology, policy);
+    detect_wall_candidates_with_statistics(topology, opposite, policy, &statistics)
+}
+
+pub fn prepare_candidate_statistics(
+    topology: &EmpiricalSideTopologyV1,
+    policy: &WallCandidatePolicyV2,
+) -> CandidateFrameStatisticsV2 {
+    let mut scratch = Vec::with_capacity(policy.local_peer_levels);
+    let maximum_distance = policy
+        .maximum_candidate_distance_bps
+        .min(topology.trustworthy_coverage_bps);
+    let peer_median_notionals = (0..topology.levels.len())
+        .map(|index| {
+            if topology.levels[index].distance_bps > maximum_distance {
+                return None;
+            }
+            nearest_peer_notionals_into(
+                &topology.levels,
+                index,
+                policy.local_peer_levels,
+                &mut scratch,
+            );
+            (scratch.len() >= policy.minimum_peer_levels)
+                .then(|| quantile_in_place(&mut scratch, 0.50))
+        })
+        .collect();
+    let mut gaps = topology
+        .levels
+        .windows(2)
+        .map(|pair| pair[1].distance_bps - pair[0].distance_bps)
+        .filter(|gap| gap.is_finite() && *gap >= 0.0)
+        .collect::<Vec<_>>();
+    let cluster_gap_bps = quantile_in_place(&mut gaps, policy.cluster_gap_quantile);
+    CandidateFrameStatisticsV2 {
+        peer_median_notionals,
+        cluster_gap_bps,
+    }
+}
+
+pub fn detect_wall_candidates_with_statistics(
+    topology: &EmpiricalSideTopologyV1,
+    opposite: Option<&EmpiricalSideTopologyV1>,
+    policy: &WallCandidatePolicyV2,
+    statistics: &CandidateFrameStatisticsV2,
 ) -> Vec<WallCandidateV2> {
     if topology.levels.len() <= policy.minimum_peer_levels {
         return Vec::new();
@@ -58,12 +113,11 @@ pub fn detect_wall_candidates(
             if level.distance_bps > maximum_distance {
                 return None;
             }
-            let peer_values =
-                nearest_peer_notionals(&topology.levels, index, policy.local_peer_levels);
-            if peer_values.len() < policy.minimum_peer_levels {
-                return None;
-            }
-            let peer_median_notional = quantile(&peer_values, 0.50);
+            let peer_median_notional = statistics
+                .peer_median_notionals
+                .get(index)
+                .copied()
+                .flatten()?;
             let median_multiple = if peer_median_notional > 0.0 {
                 level.notional_usdt / peer_median_notional
             } else {
@@ -83,13 +137,7 @@ pub fn detect_wall_candidates(
         return Vec::new();
     }
 
-    let all_gaps = topology
-        .levels
-        .windows(2)
-        .map(|pair| pair[1].distance_bps - pair[0].distance_bps)
-        .filter(|gap| gap.is_finite() && *gap >= 0.0)
-        .collect::<Vec<_>>();
-    let cluster_gap = quantile(&all_gaps, policy.cluster_gap_quantile);
+    let cluster_gap = statistics.cluster_gap_bps;
     let mut groups: Vec<Vec<QualifiedLevel>> = Vec::new();
     for level in qualified {
         let joins_previous = groups
@@ -199,16 +247,29 @@ fn build_candidate(
     }
 }
 
+#[cfg(test)]
 fn nearest_peer_notionals(
     levels: &[EmpiricalTopologyLevelV1],
     candidate_index: usize,
     limit: usize,
 ) -> Vec<f64> {
+    let mut peers = Vec::with_capacity(limit.min(levels.len().saturating_sub(1)));
+    nearest_peer_notionals_into(levels, candidate_index, limit, &mut peers);
+    peers
+}
+
+fn nearest_peer_notionals_into(
+    levels: &[EmpiricalTopologyLevelV1],
+    candidate_index: usize,
+    limit: usize,
+    peers: &mut Vec<f64>,
+) {
+    peers.clear();
     if levels.is_empty() || candidate_index >= levels.len() || limit == 0 {
-        return Vec::new();
+        return;
     }
     let candidate_distance = levels[candidate_index].distance_bps;
-    let mut peers = Vec::with_capacity(limit.min(levels.len().saturating_sub(1)));
+    peers.reserve(limit.min(levels.len().saturating_sub(1)));
     let mut left = candidate_index.checked_sub(1);
     let mut right = candidate_index + 1;
     while peers.len() < limit && (left.is_some() || right < levels.len()) {
@@ -231,23 +292,39 @@ fn nearest_peer_notionals(
             right += 1;
         }
     }
-    peers
 }
 
 fn quantile(values: &[f64], requested: f64) -> f64 {
+    let mut sorted = values.to_vec();
+    quantile_in_place(&mut sorted, requested)
+}
+
+fn quantile_in_place(values: &mut [f64], requested: f64) -> f64 {
+    linear_quantile_select(values, requested)
+}
+
+fn linear_quantile_select(values: &mut [f64], requested: f64) -> f64 {
     if values.is_empty() {
         return 0.0;
     }
-    let mut sorted = values.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    if sorted.len() == 1 {
-        return sorted[0];
+    if values.len() == 1 {
+        return values[0];
     }
-    let position = requested.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
+    let position = requested.clamp(0.0, 1.0) * (values.len() - 1) as f64;
     let lower = position.floor() as usize;
     let upper = position.ceil() as usize;
     let weight = position - lower as f64;
-    sorted[lower] * (1.0 - weight) + sorted[upper] * weight
+    let (_, lower_value, higher_values) = values.select_nth_unstable_by(lower, f64::total_cmp);
+    let lower_value = *lower_value;
+    if lower == upper {
+        return lower_value;
+    }
+    let upper_value = higher_values
+        .iter()
+        .min_by(|left, right| left.total_cmp(right))
+        .copied()
+        .unwrap_or(lower_value);
+    lower_value * (1.0 - weight) + upper_value * weight
 }
 
 #[cfg(test)]
@@ -258,7 +335,10 @@ mod tests {
         EmpiricalTopologyPolicy, TopologyLevel, build_empirical_side_topology,
     };
 
-    use super::{WallCandidatePolicyV2, detect_wall_candidates, nearest_peer_notionals};
+    use super::{
+        WallCandidatePolicyV2, detect_wall_candidates, detect_wall_candidates_with_statistics,
+        linear_quantile_select, nearest_peer_notionals, prepare_candidate_statistics,
+    };
 
     fn topology(
         level_count: usize,
@@ -296,6 +376,61 @@ mod tests {
             minimum_notional_usdt: 100_000.0,
             maximum_candidate_distance_bps: 50.0,
             cluster_gap_quantile: 0.75,
+        }
+    }
+
+    #[test]
+    fn prepared_frame_statistics_preserve_candidate_results() {
+        let bid = topology(
+            1_000,
+            1_000.0,
+            &[(40, 8_000.0), (41, 7_000.0), (400, 9_000.0)],
+        );
+        let ask = topology(1_000, 1_200.0, &[(30, 9_000.0), (700, 12_000.0)]);
+        let policy = policy();
+
+        let expected = detect_wall_candidates(&bid, Some(&ask), &policy);
+        let statistics = prepare_candidate_statistics(&bid, &policy);
+        let actual = detect_wall_candidates_with_statistics(&bid, Some(&ask), &policy, &statistics);
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn linear_selection_matches_sorted_quantile_interpolation() {
+        let source = vec![9.0, 1.0, 7.0, 3.0, 5.0, 2.0, 8.0, 4.0, 6.0, 0.0];
+        for requested in [0.0, 0.25, 0.50, 0.75, 0.95, 1.0] {
+            let mut selected = source.clone();
+            let mut sorted = source.clone();
+            sorted.sort_by(f64::total_cmp);
+            let position = requested * (sorted.len() - 1) as f64;
+            let lower = position.floor() as usize;
+            let upper = position.ceil() as usize;
+            let weight = position - lower as f64;
+            let expected = sorted[lower] * (1.0 - weight) + sorted[upper] * weight;
+
+            assert_eq!(linear_quantile_select(&mut selected, requested), expected);
+        }
+    }
+
+    #[test]
+    fn frame_statistics_skip_levels_beyond_trustworthy_candidate_distance() {
+        let book = topology(1_000, 1_000.0, &[]);
+        let policy = policy();
+        let statistics = prepare_candidate_statistics(&book, &policy);
+        let maximum_distance = policy
+            .maximum_candidate_distance_bps
+            .min(book.trustworthy_coverage_bps);
+
+        for (level, peer_median) in book
+            .levels
+            .iter()
+            .zip(statistics.peer_median_notionals.iter())
+        {
+            assert_eq!(
+                peer_median.is_some(),
+                level.distance_bps <= maximum_distance
+            );
         }
     }
 
