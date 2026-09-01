@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::liquidity_wall_topology_v2::CompactWallTopologyV2;
+use crate::liquidity_wall_topology_v2::WallTopologyObservation;
 use crate::storage::{
     csv::{escape_field, parse_line},
     managed_csv::{CsvHeaderPolicy, append_csv_rows},
@@ -319,10 +320,7 @@ pub enum RecorderEnqueueOutcomeV2 {
 enum RecorderCommandV2 {
     Depth(DepthContextRowV1),
     Trade(AggTradeEvidenceRowV1),
-    Topology {
-        observed_at_ms: i64,
-        payload: serde_json::Value,
-    },
+    Topology(WallTopologyObservation),
     Lifecycle {
         observed_at_ms: i64,
         payload: serde_json::Value,
@@ -419,13 +417,9 @@ impl LiquidityWallRecorderV2 {
 
     pub fn try_record_topology(
         &self,
-        observed_at_ms: i64,
-        payload: serde_json::Value,
+        observation: WallTopologyObservation,
     ) -> anyhow::Result<RecorderEnqueueOutcomeV2> {
-        self.try_send(RecorderCommandV2::Topology {
-            observed_at_ms,
-            payload,
-        })
+        self.try_send(RecorderCommandV2::Topology(observation))
     }
 
     pub fn try_record_lifecycle(
@@ -474,10 +468,8 @@ fn run_recorder(
     stats: Arc<Mutex<LiquidityWallRecorderStatsV2>>,
     probe: AvailableSpaceProbeV2,
 ) -> anyhow::Result<()> {
-    let mut topology_writer = ImmutableWallFactWriterV1::open(
+    let mut topology_writer = CompactTopologyPartitionWriterV2::open(
         &config.permanent_archive_root,
-        "wall_topology",
-        "wall_topology.v1",
         &config.symbol,
         &config.run_id,
         &config.config_hash,
@@ -542,23 +534,18 @@ fn run_recorder(
                     .expect("wall recorder stats")
                     .trade_rows_written += 1;
             }),
-            RecorderCommandV2::Topology {
-                observed_at_ms,
-                payload,
-            } => append_fact(
-                Some(&mut topology_writer),
-                &config,
-                "wall_topology.v1",
-                observed_at_ms,
-                payload,
-                available,
-            )
-            .map(|()| {
-                stats
-                    .lock()
-                    .expect("wall recorder stats")
-                    .topology_rows_written += 1;
-            }),
+            RecorderCommandV2::Topology(observation) => topology_writer
+                .append_with_available_bytes(
+                    CompactWallTopologyV2::encode(&observation)?,
+                    available,
+                )
+                .map(|_| ())
+                .map(|()| {
+                    stats
+                        .lock()
+                        .expect("wall recorder stats")
+                        .topology_rows_written += 1;
+                }),
             RecorderCommandV2::Lifecycle {
                 observed_at_ms,
                 payload,
@@ -1377,8 +1364,9 @@ fn collect_staging_paths(root: &Path, output: &mut Vec<PathBuf>) -> anyhow::Resu
             collect_staging_paths(&path, output)?;
         } else if file_type.is_file()
             && path
-                .extension()
-                .is_some_and(|extension| extension == "staging")
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".csv.staging"))
         {
             output.push(path);
         }
@@ -1576,8 +1564,8 @@ mod tests {
         AggTradeEvidenceRowV1, CompactTopologyPartitionWriterV2, CompactTopologyStagingV2,
         DepthContextRowV1, ImmutableWallFactWriterV1, LiquidityWallRecorderConfigV2,
         LiquidityWallRecorderV2, PersistenceWriteOutcomeV2, WallFactEnvelopeV1,
-        append_agg_trade_evidence_v1, append_depth_context_v1, final_paths,
-        load_and_verify_compact_topology_partition, load_and_verify_wall_partition,
+        WallTopologyPartitionManifestV2, append_agg_trade_evidence_v1, append_depth_context_v1,
+        final_paths, load_and_verify_compact_topology_partition, load_and_verify_wall_partition,
     };
     use crate::liquidity_wall_topology_v2::CompactWallTopologyV2;
 
@@ -2058,7 +2046,7 @@ mod tests {
         recorder.try_record_depth(depth_row()).unwrap();
         recorder.try_record_trade(trade_row()).unwrap();
         recorder
-            .try_record_topology(1_000, serde_json::json!({"segments": []}))
+            .try_record_topology(compact_topology(1_000).decode().unwrap())
             .unwrap();
         recorder
             .try_record_lifecycle(1_001, serde_json::json!({"state": "forming"}))
@@ -2086,6 +2074,22 @@ mod tests {
             })
             .count();
         assert_eq!(manifests, 2);
+        let topology_manifest = walk_files(&root.join("permanent/wall_topology"))
+            .into_iter()
+            .find(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with(".manifest.json"))
+            })
+            .unwrap();
+        let manifest: WallTopologyPartitionManifestV2 =
+            serde_json::from_slice(&fs::read(&topology_manifest).unwrap()).unwrap();
+        let (_, rows) = load_and_verify_compact_topology_partition(
+            &manifest.data_path(&root.join("permanent")),
+            &topology_manifest,
+        )
+        .unwrap();
+        assert_eq!(rows, vec![compact_topology(1_000)]);
     }
 
     #[test]

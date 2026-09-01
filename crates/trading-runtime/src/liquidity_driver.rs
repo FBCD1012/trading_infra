@@ -24,6 +24,7 @@ use trading_infra::{
         AggTradeEvidenceRowV1, DepthContextRowV1, LiquidityWallRecorderConfigV2,
         LiquidityWallRecorderV2,
     },
+    liquidity_wall_topology_v2::WallTopologyObservation,
     orderbook::OrderBook,
     storage_maintenance::{StorageMaintenance, StorageRetention},
 };
@@ -966,18 +967,14 @@ fn emit_wall_v2_snapshot(
     let next = wall_v2_api_snapshot(state, symbol, run_id, config_hash, now_ms, recorder);
     if previous.topology_observed_at != next.topology_observed_at
         && let (Some(recorder), Some(observed_at)) = (recorder, next.topology_observed_at)
-        && let Err(error) = recorder.try_record_topology(
-            observed_at.timestamp_millis(),
-            serde_json::json!({
-                "schema_version": "wall_topology.v1",
-                "observed_at": observed_at,
-                "trustworthy_bid_coverage_bps": next.trustworthy_bid_coverage_bps,
-                "trustworthy_ask_coverage_bps": next.trustworthy_ask_coverage_bps,
-                "depth_sequence_continuous": next.depth_sequence_continuous,
-                "bid_segments": next.bid_segments,
-                "ask_segments": next.ask_segments,
-            }),
-        )
+        && let Err(error) = recorder.try_record_topology(WallTopologyObservation {
+            observed_at,
+            trustworthy_bid_coverage_bps: next.trustworthy_bid_coverage_bps,
+            trustworthy_ask_coverage_bps: next.trustworthy_ask_coverage_bps,
+            depth_sequence_continuous: next.depth_sequence_continuous,
+            bid_segments: next.bid_segments.clone(),
+            ask_segments: next.ask_segments.clone(),
+        })
     {
         warn!("Liquidity Wall V2 topology persistence queue failed: {error:#}");
     }
