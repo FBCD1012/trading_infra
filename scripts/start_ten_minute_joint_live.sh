@@ -257,18 +257,13 @@ trap 'cleanup 143' TERM
 
 start_liquidity
 start_pricing
-pricing_wait_status=0
-wait_for_fresh_file \
-  "$SAMPLES" "$PRICING_PID" "定价样本预热" \
-  "$RUNTIME_ROOT/logs/ten_minute_joint_live_pricing.log" || pricing_wait_status=$?
-if [[ "$pricing_wait_status" != "0" ]]; then
-  if [[ "$pricing_wait_status" == "2" ]]; then
-    printf '[失败] 定价样本生产器已退出，查看 %s\n' \
-      "$RUNTIME_ROOT/logs/ten_minute_joint_live_pricing.log" >&2
-  else
-    printf '[失败] 定价样本流未恢复新鲜\n' >&2
-  fi
+wait_for_file "$SAMPLES" || {
+  printf '[失败] 定价样本文件未出现，查看 %s\n' \
+    "$RUNTIME_ROOT/logs/ten_minute_joint_live_pricing.log" >&2
   exit 1
+}
+if ! file_is_fresh "$SAMPLES"; then
+  printf '[预热] 定价样本预热中 · 盘口质量门禁不会阻断其他联合组件\n'
 fi
 start_m2
 wait_for_file "$PATH_FEATURE_TAPE" || { printf '[失败] Path Risk 特征带未出现\n' >&2; exit 1; }

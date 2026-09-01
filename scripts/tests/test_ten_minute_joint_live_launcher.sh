@@ -17,6 +17,20 @@ grep -q 'start_ten_minute_joint_shadow.sh' "$SCRIPT"
 grep -q 'file_is_fresh "$SAMPLES"' "$SCRIPT"
 grep -q -- '--takeover-stale' "$SCRIPT"
 grep -q '定价样本预热' "$SCRIPT"
+if grep -q 'wait_for_fresh_file.*"$SAMPLES"' "$SCRIPT"; then
+  printf 'joint live launcher must not block all downstream models on pricing freshness\n' >&2
+  exit 1
+fi
+python3 - "$SCRIPT" <<'PY'
+import pathlib, sys
+text = pathlib.Path(sys.argv[1]).read_text()
+assert 'wait_for_fresh_file \\\n  "$SAMPLES"' not in text
+pricing = text.index('start_pricing\n')
+m2 = text.index('start_m2\n', pricing)
+path = text.index('start_path\n', m2)
+joint = text.index('start_joint\n', path)
+assert pricing < m2 < path < joint
+PY
 if grep -Fq '"${takeover_args[@]}"' "$SCRIPT"; then
   printf 'joint live launcher must not expand an empty array under macOS Bash 3.2 set -u\n' >&2
   exit 1
