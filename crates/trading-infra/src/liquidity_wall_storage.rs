@@ -2068,6 +2068,7 @@ mod tests {
             derivation: topology_derivation(),
             bids: Default::default(),
             asks: Default::default(),
+            vacuum_regions: Vec::new(),
         }
     }
 

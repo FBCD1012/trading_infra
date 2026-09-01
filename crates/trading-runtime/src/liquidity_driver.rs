@@ -994,6 +994,7 @@ fn emit_wall_v2_snapshot(
                 depth_sequence_continuous: next.depth_sequence_continuous,
                 bid_segments: next.bid_segments.clone(),
                 ask_segments: next.ask_segments.clone(),
+                vacuum_regions: next.vacuum_regions.clone(),
             },
             derivation,
         )

@@ -3,7 +3,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use trading_core::{
     liquidity_domain::LiquiditySide,
-    liquidity_wall_v2::{EmpiricalLiquiditySegmentV1, LiquiditySegmentBoundaryReasonV1},
+    liquidity_wall_v2::{
+        EmpiricalLiquiditySegmentV1, LiquiditySegmentBoundaryReasonV1, LiquidityVacuumRegionV1,
+    },
 };
 
 const CUMULATIVE_SHARE_REASON: u8 = 1;
@@ -11,6 +13,7 @@ const LIQUIDITY_GAP_REASON: u8 = 1 << 1;
 const COVERAGE_END_REASON: u8 = 1 << 2;
 const KNOWN_REASON_MASK: u8 = CUMULATIVE_SHARE_REASON | LIQUIDITY_GAP_REASON | COVERAGE_END_REASON;
 const BINARY_MAGIC: &[u8; 8] = b"WTV2BIN1";
+const VACUUM_BLOCK_MAGIC: &[u8; 8] = b"WTVAC001";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WallTopologyObservation {
@@ -20,6 +23,8 @@ pub struct WallTopologyObservation {
     pub depth_sequence_continuous: bool,
     pub bid_segments: Vec<EmpiricalLiquiditySegmentV1>,
     pub ask_segments: Vec<EmpiricalLiquiditySegmentV1>,
+    #[serde(default)]
+    pub vacuum_regions: Vec<LiquidityVacuumRegionV1>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -39,6 +44,8 @@ pub struct CompactWallTopologyV2 {
     pub derivation: TopologyDerivationContextV2,
     pub bids: CompactSegmentColumnsV2,
     pub asks: CompactSegmentColumnsV2,
+    #[serde(default)]
+    pub vacuum_regions: Vec<LiquidityVacuumRegionV1>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -87,6 +94,7 @@ impl CompactWallTopologyV2 {
                 derivation.ask_total_notional_usdt,
                 &observation.ask_segments,
             )?,
+            vacuum_regions: observation.vacuum_regions.clone(),
         })
     }
 
@@ -121,6 +129,14 @@ impl CompactWallTopologyV2 {
                 self.derivation.mid_price,
                 self.derivation.ask_total_notional_usdt,
             )?,
+            vacuum_regions: self
+                .vacuum_regions
+                .iter()
+                .map(|region| {
+                    validate_vacuum_region(region, observed_at)?;
+                    Ok(region.clone())
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?,
         })
     }
 
@@ -141,6 +157,16 @@ impl CompactWallTopologyV2 {
         bytes.push(u8::from(self.depth_sequence_continuous));
         encode_binary_side(&mut bytes, &self.bids)?;
         encode_binary_side(&mut bytes, &self.asks)?;
+        if !self.vacuum_regions.is_empty() {
+            let payload = serde_json::to_vec(&self.vacuum_regions)?;
+            ensure!(
+                payload.len() <= u32::MAX as usize,
+                "compact topology vacuum block exceeds limit"
+            );
+            bytes.extend_from_slice(VACUUM_BLOCK_MAGIC);
+            put_u32(&mut bytes, payload.len() as u32);
+            bytes.extend_from_slice(&payload);
+        }
         Ok(bytes)
     }
 
@@ -150,7 +176,7 @@ impl CompactWallTopologyV2 {
             cursor.take(8)? == BINARY_MAGIC,
             "invalid compact topology binary magic"
         );
-        let value = Self {
+        let mut value = Self {
             schema_version: "wall_topology.v2".into(),
             observed_at_ms: cursor.i64()?,
             trustworthy_bid_coverage_bps: cursor.f64()?,
@@ -167,7 +193,21 @@ impl CompactWallTopologyV2 {
             },
             bids: decode_binary_side(&mut cursor)?,
             asks: decode_binary_side(&mut cursor)?,
+            vacuum_regions: Vec::new(),
         };
+        if cursor.remaining() > 0 {
+            ensure!(
+                cursor.take(8)? == VACUUM_BLOCK_MAGIC,
+                "invalid compact topology vacuum block magic"
+            );
+            let payload_len = cursor.u32()? as usize;
+            ensure!(
+                payload_len <= 64 * 1024 * 1024,
+                "compact topology vacuum block exceeds limit"
+            );
+            value.vacuum_regions = serde_json::from_slice(cursor.take(payload_len)?)
+                .context("invalid compact topology vacuum block")?;
+        }
         ensure!(
             cursor.remaining() == 0,
             "trailing compact topology binary bytes"
@@ -444,6 +484,43 @@ fn validate_segment(segment: &EmpiricalLiquiditySegmentV1) -> anyhow::Result<()>
     Ok(())
 }
 
+fn validate_vacuum_region(
+    region: &LiquidityVacuumRegionV1,
+    observed_at: DateTime<Utc>,
+) -> anyhow::Result<()> {
+    for (label, value) in [
+        ("vacuum inner price", region.inner_price),
+        ("vacuum outer price", region.outer_price),
+        ("vacuum inner BPS", region.inner_bps),
+        ("vacuum outer BPS", region.outer_bps),
+        ("vacuum maximum gap BPS", region.maximum_gap_bps),
+        ("vacuum cumulative gap BPS", region.cumulative_gap_bps),
+        (
+            "vacuum density before",
+            region.density_before_levels_per_bps,
+        ),
+        ("vacuum density after", region.density_after_levels_per_bps),
+        ("vacuum local median gap BPS", region.local_median_gap_bps),
+        ("vacuum local threshold BPS", region.local_gap_threshold_bps),
+    ] {
+        validate_finite(value, label)?;
+    }
+    ensure!(
+        region.observed_at == observed_at,
+        "vacuum observation time does not match topology"
+    );
+    ensure!(
+        region.inner_level_index < region.outer_level_index
+            && region.inner_bps < region.outer_bps
+            && region.abnormal_gap_count > 0
+            && region.maximum_gap_bps > 0.0
+            && region.cumulative_gap_bps >= region.maximum_gap_bps
+            && !region.config_hash.trim().is_empty(),
+        "invalid compact topology vacuum region"
+    );
+    Ok(())
+}
+
 fn validate_derivation_context(context: TopologyDerivationContextV2) -> anyhow::Result<()> {
     for (label, value) in [
         ("mid price", context.mid_price),
@@ -502,7 +579,9 @@ mod tests {
     use chrono::{TimeZone, Utc};
     use trading_core::{
         liquidity_domain::LiquiditySide,
-        liquidity_wall_v2::{EmpiricalLiquiditySegmentV1, LiquiditySegmentBoundaryReasonV1},
+        liquidity_wall_v2::{
+            EmpiricalLiquiditySegmentV1, LiquiditySegmentBoundaryReasonV1, LiquidityVacuumRegionV1,
+        },
     };
 
     use super::{
@@ -564,6 +643,28 @@ mod tests {
                 segment(LiquiditySide::Below, 1),
             ],
             ask_segments: vec![segment(LiquiditySide::Above, 2)],
+            vacuum_regions: vec![vacuum_region()],
+        }
+    }
+
+    fn vacuum_region() -> LiquidityVacuumRegionV1 {
+        LiquidityVacuumRegionV1 {
+            side: LiquiditySide::Above,
+            observed_at: Utc.timestamp_millis_opt(1_788_242_400_123).unwrap(),
+            inner_level_index: 20,
+            outer_level_index: 24,
+            inner_price: MID + 10.0,
+            outer_price: MID + 15.0,
+            inner_bps: distance_bps(MID + 10.0, MID),
+            outer_bps: distance_bps(MID + 15.0, MID),
+            abnormal_gap_count: 2,
+            maximum_gap_bps: 0.4,
+            cumulative_gap_bps: 0.7,
+            density_before_levels_per_bps: 4.0,
+            density_after_levels_per_bps: 0.5,
+            local_median_gap_bps: 0.1,
+            local_gap_threshold_bps: 0.3,
+            config_hash: "sha256:test".into(),
         }
     }
 
@@ -617,6 +718,57 @@ mod tests {
         let actual = CompactWallTopologyV2::decode_binary(&bytes).unwrap();
         assert_eq!(actual, expected);
         assert_eq!(actual.decode().unwrap(), observation());
+    }
+
+    #[test]
+    fn legacy_json_without_vacuum_regions_defaults_to_empty() {
+        let mut value =
+            serde_json::to_value(CompactWallTopologyV2::encode(&observation(), context()).unwrap())
+                .unwrap();
+        value.as_object_mut().unwrap().remove("vacuum_regions");
+
+        let compact: CompactWallTopologyV2 = serde_json::from_value(value).unwrap();
+
+        assert!(compact.vacuum_regions.is_empty());
+        assert!(compact.decode().unwrap().vacuum_regions.is_empty());
+    }
+
+    #[test]
+    fn legacy_binary_without_vacuum_block_still_loads_as_empty() {
+        let mut legacy = observation();
+        legacy.vacuum_regions.clear();
+        let compact = CompactWallTopologyV2::encode(&legacy, context()).unwrap();
+        let bytes = compact.encode_binary().unwrap();
+
+        let decoded = CompactWallTopologyV2::decode_binary(&bytes).unwrap();
+
+        assert!(decoded.vacuum_regions.is_empty());
+        assert_eq!(decoded.decode().unwrap(), legacy);
+    }
+
+    #[test]
+    fn truncated_vacuum_binary_block_fails_closed() {
+        let compact = CompactWallTopologyV2::encode(&observation(), context()).unwrap();
+        let mut bytes = compact.encode_binary().unwrap();
+        bytes.truncate(bytes.len() - 3);
+
+        let error = CompactWallTopologyV2::decode_binary(&bytes)
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            error.contains("truncated compact topology binary record"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn vacuum_binary_encoding_is_deterministic() {
+        let compact = CompactWallTopologyV2::encode(&observation(), context()).unwrap();
+        assert_eq!(
+            compact.encode_binary().unwrap(),
+            compact.encode_binary().unwrap()
+        );
     }
 
     #[test]
