@@ -383,6 +383,7 @@ impl LiquidityWallRecorderV2 {
         if available_bytes >= config.minimum_free_disk_gib.saturating_mul(GIB) {
             recover_prior_run_staging(&config, "wall_topology", "wall_topology.v1")?;
             recover_prior_run_staging(&config, "wall_lifecycle", "wall_lifecycle.v2")?;
+            recover_prior_compact_topology_staging(&config)?;
         }
         let (sender, receiver) = mpsc::sync_channel(config.channel_capacity);
         let stats = Arc::new(Mutex::new(LiquidityWallRecorderStatsV2::default()));
@@ -659,6 +660,15 @@ struct ActiveCompactTopologyPartitionV2 {
     rows: Vec<CompactWallTopologyV2>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct CompactTopologyStagingMetadataV2 {
+    schema_version: String,
+    symbol: String,
+    run_id: String,
+    config_hash: String,
+    hour_start_ms: i64,
+}
+
 #[derive(Debug)]
 pub struct CompactTopologyPartitionWriterV2 {
     root: PathBuf,
@@ -761,6 +771,7 @@ impl CompactTopologyPartitionWriterV2 {
 
     fn open_active(&self, hour_start_ms: i64) -> anyhow::Result<ActiveCompactTopologyPartitionV2> {
         let (staging_path, data_path, manifest_path) = self.partition_paths(hour_start_ms)?;
+        let metadata_path = compact_staging_metadata_path(&staging_path)?;
         match (data_path.exists(), manifest_path.exists()) {
             (true, true) => anyhow::bail!(
                 "immutable compact wall topology partition already exists: {}",
@@ -780,6 +791,23 @@ impl CompactTopologyPartitionWriterV2 {
             (false, false) => {}
         }
         let staging = CompactTopologyStagingV2::open(&staging_path)?;
+        let expected_metadata = CompactTopologyStagingMetadataV2 {
+            schema_version: "wall_topology_staging_metadata.v2".into(),
+            symbol: self.symbol.clone(),
+            run_id: self.run_id.clone(),
+            config_hash: self.config_hash.clone(),
+            hour_start_ms,
+        };
+        if metadata_path.exists() {
+            let actual: CompactTopologyStagingMetadataV2 =
+                serde_json::from_slice(&fs::read(&metadata_path)?)?;
+            ensure!(
+                actual == expected_metadata,
+                "compact wall topology staging metadata mismatch"
+            );
+        } else {
+            atomic_write_json(&metadata_path, &expected_metadata)?;
+        }
         let rows = decode_compact_topology_records(staging.records()?)?;
         for row in &rows {
             validate_compact_topology_row(row)?;
@@ -801,6 +829,7 @@ impl CompactTopologyPartitionWriterV2 {
         };
         if active.rows.is_empty() {
             fs::remove_file(&active.staging.path)?;
+            remove_if_exists(&compact_staging_metadata_path(&active.staging.path)?)?;
             return Ok(None);
         }
         let staging_bytes = fs::read(&active.staging.path)?;
@@ -847,6 +876,7 @@ impl CompactTopologyPartitionWriterV2 {
         File::open(parent)?.sync_all()?;
         fs::rename(&manifest_temp, &manifest_path)?;
         File::open(parent)?.sync_all()?;
+        remove_if_exists(&compact_staging_metadata_path(&active.staging.path)?)?;
         let (published, _) =
             load_and_verify_compact_topology_partition(&data_path, &manifest_path)?;
         Ok(Some(published))
@@ -876,6 +906,36 @@ impl CompactTopologyPartitionWriterV2 {
     #[cfg(test)]
     fn paths_for_test(&self, hour_start_ms: i64) -> anyhow::Result<(PathBuf, PathBuf, PathBuf)> {
         self.partition_paths(hour_start_ms)
+    }
+}
+
+fn compact_staging_metadata_path(staging_path: &Path) -> anyhow::Result<PathBuf> {
+    let file_name = staging_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("compact topology staging path has no UTF-8 filename")?;
+    Ok(staging_path.with_file_name(format!("{file_name}.meta.json")))
+}
+
+fn atomic_write_json(path: &Path, value: &impl Serialize) -> anyhow::Result<()> {
+    let parent = path.parent().context("atomic JSON path has no parent")?;
+    fs::create_dir_all(parent)?;
+    let temporary = parent.join(format!(
+        ".wall-topology-metadata-{}.tmp",
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    fs::write(&temporary, serde_json::to_vec_pretty(value)?)?;
+    File::open(&temporary)?.sync_all()?;
+    fs::rename(&temporary, path)?;
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+fn remove_if_exists(path: &Path) -> anyhow::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -952,6 +1012,73 @@ pub fn load_and_verify_compact_topology_partition(
         );
     }
     Ok((manifest, rows))
+}
+
+pub fn load_wall_topology_partition(
+    data_path: &Path,
+    manifest_path: &Path,
+) -> anyhow::Result<Vec<WallTopologyObservation>> {
+    let manifest_bytes = fs::read(manifest_path)
+        .with_context(|| format!("read wall topology manifest {}", manifest_path.display()))?;
+    let manifest_value: serde_json::Value = serde_json::from_slice(&manifest_bytes)
+        .with_context(|| format!("decode wall topology manifest {}", manifest_path.display()))?;
+    let schema = manifest_value
+        .get("schema_version")
+        .and_then(serde_json::Value::as_str)
+        .with_context(|| format!("missing protocol in {}", manifest_path.display()))?;
+    match schema {
+        "wall_fact_partition_manifest.v1" => {
+            let (manifest, rows) = load_and_verify_wall_partition(data_path, manifest_path)
+                .with_context(|| {
+                    format!(
+                        "load V1 wall topology partition {} with {}",
+                        data_path.display(),
+                        manifest_path.display()
+                    )
+                })?;
+            ensure!(
+                manifest.stream_name == "wall_topology"
+                    && manifest.record_schema_version == "wall_topology.v1",
+                "manifest is not a V1 wall topology partition: {}",
+                manifest_path.display()
+            );
+            rows.into_iter()
+                .map(|row| {
+                    let observation: WallTopologyObservation =
+                        serde_json::from_str(&row.payload_json).with_context(|| {
+                            format!("decode V1 topology payload in {}", data_path.display())
+                        })?;
+                    ensure!(
+                        observation.observed_at.timestamp_millis() == row.observed_at_ms,
+                        "V1 topology envelope time mismatch in {}",
+                        data_path.display()
+                    );
+                    Ok(observation)
+                })
+                .collect()
+        }
+        "wall_topology_partition_manifest.v2" => {
+            let (_, rows) = load_and_verify_compact_topology_partition(data_path, manifest_path)
+                .with_context(|| {
+                    format!(
+                        "load V2 wall topology partition {} with {}",
+                        data_path.display(),
+                        manifest_path.display()
+                    )
+                })?;
+            rows.into_iter()
+                .map(|row| {
+                    row.decode().with_context(|| {
+                        format!("decode V2 topology payload in {}", data_path.display())
+                    })
+                })
+                .collect()
+        }
+        other => anyhow::bail!(
+            "unsupported wall topology manifest protocol {other} at {}",
+            manifest_path.display()
+        ),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1350,6 +1477,65 @@ fn recover_prior_run_staging(
     Ok(recovered)
 }
 
+fn recover_prior_compact_topology_staging(
+    config: &LiquidityWallRecorderConfigV2,
+) -> anyhow::Result<Vec<WallTopologyPartitionManifestV2>> {
+    let root = config
+        .permanent_archive_root
+        .join("wall_topology")
+        .join(safe_component(&config.symbol));
+    let mut metadata_paths = Vec::new();
+    collect_files_with_suffix(&root, ".staging.meta.json", &mut metadata_paths)?;
+    metadata_paths.sort();
+    let mut recovered = Vec::new();
+    for metadata_path in metadata_paths {
+        let metadata: CompactTopologyStagingMetadataV2 = serde_json::from_slice(
+            &fs::read(&metadata_path)
+                .with_context(|| format!("read {}", metadata_path.display()))?,
+        )
+        .with_context(|| format!("decode {}", metadata_path.display()))?;
+        ensure!(
+            metadata.schema_version == "wall_topology_staging_metadata.v2",
+            "unsupported compact topology staging metadata at {}",
+            metadata_path.display()
+        );
+        ensure!(
+            metadata.symbol == config.symbol,
+            "compact topology staging symbol mismatch at {}",
+            metadata_path.display()
+        );
+        if metadata.run_id == config.run_id {
+            continue;
+        }
+        let mut writer = CompactTopologyPartitionWriterV2::open(
+            &config.permanent_archive_root,
+            &metadata.symbol,
+            &metadata.run_id,
+            &metadata.config_hash,
+            config.minimum_free_disk_gib,
+        )?;
+        let (expected_staging, data_path, manifest_path) =
+            writer.partition_paths(metadata.hour_start_ms)?;
+        ensure!(
+            compact_staging_metadata_path(&expected_staging)? == metadata_path,
+            "compact topology staging metadata path mismatch: {}",
+            metadata_path.display()
+        );
+        if data_path.exists() && manifest_path.exists() {
+            let (manifest, _) =
+                load_and_verify_compact_topology_partition(&data_path, &manifest_path)?;
+            remove_if_exists(&metadata_path)?;
+            recovered.push(manifest);
+            continue;
+        }
+        writer.active = Some(writer.open_active(metadata.hour_start_ms)?);
+        if let Some(manifest) = writer.shutdown()? {
+            recovered.push(manifest);
+        }
+    }
+    Ok(recovered)
+}
+
 fn collect_staging_paths(root: &Path, output: &mut Vec<PathBuf>) -> anyhow::Result<()> {
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
@@ -1367,6 +1553,34 @@ fn collect_staging_paths(root: &Path, output: &mut Vec<PathBuf>) -> anyhow::Resu
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.ends_with(".csv.staging"))
+        {
+            output.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn collect_files_with_suffix(
+    root: &Path,
+    suffix: &str,
+    output: &mut Vec<PathBuf>,
+) -> anyhow::Result<()> {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).with_context(|| format!("scan {}", root.display())),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let path = entry.path();
+        if file_type.is_dir() {
+            collect_files_with_suffix(&path, suffix, output)?;
+        } else if file_type.is_file()
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(suffix))
         {
             output.push(path);
         }
@@ -1566,6 +1780,7 @@ mod tests {
         LiquidityWallRecorderV2, PersistenceWriteOutcomeV2, WallFactEnvelopeV1,
         WallTopologyPartitionManifestV2, append_agg_trade_evidence_v1, append_depth_context_v1,
         final_paths, load_and_verify_compact_topology_partition, load_and_verify_wall_partition,
+        load_wall_topology_partition, recover_prior_compact_topology_staging,
     };
     use crate::liquidity_wall_topology_v2::CompactWallTopologyV2;
 
@@ -1680,6 +1895,134 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("immutable"), "{error}");
+    }
+
+    #[test]
+    fn v1_and_v2_topology_partitions_share_one_audit_reader() {
+        let root = root("topology-reader");
+        let observation = compact_topology(1_000).decode().unwrap();
+        let mut v1 = ImmutableWallFactWriterV1::open(
+            &root,
+            "wall_topology",
+            "wall_topology.v1",
+            "BTCUSDT",
+            "v1-run",
+            "sha256:v1",
+            15,
+        )
+        .unwrap();
+        let mut v1_row = fact(
+            "wall_topology.v1",
+            1_000,
+            &serde_json::to_string(&observation).unwrap(),
+        );
+        v1_row.run_id = "v1-run".into();
+        v1_row.config_hash = "sha256:v1".into();
+        v1.append_with_available_bytes(v1_row, 20 * GIB).unwrap();
+        let v1_manifest = v1.shutdown().unwrap().unwrap();
+
+        let mut v2 =
+            CompactTopologyPartitionWriterV2::open(&root, "BTCUSDT", "v2-run", "sha256:v2", 15)
+                .unwrap();
+        v2.append_with_available_bytes(compact_topology(1_000), 20 * GIB)
+            .unwrap();
+        let v2_manifest = v2.shutdown().unwrap().unwrap();
+
+        assert_eq!(
+            load_wall_topology_partition(
+                &v1_manifest.gzip_path(&root),
+                &v1_manifest.manifest_path(&root),
+            )
+            .unwrap(),
+            vec![observation.clone()]
+        );
+        assert_eq!(
+            load_wall_topology_partition(
+                &v2_manifest.data_path(&root),
+                &v2_manifest.manifest_path(&root),
+            )
+            .unwrap(),
+            vec![observation]
+        );
+    }
+
+    #[test]
+    fn topology_audit_reader_rejects_unknown_protocol_with_artifact_path() {
+        let root = root("topology-reader-unknown");
+        let data = root.join("unknown.data");
+        let manifest = root.join("unknown.manifest.json");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&data, b"not-a-partition").unwrap();
+        fs::write(&manifest, br#"{"schema_version":"wall_topology.v99"}"#).unwrap();
+
+        let error = load_wall_topology_partition(&data, &manifest)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unsupported"), "{error}");
+        assert!(error.contains(manifest.to_str().unwrap()), "{error}");
+    }
+
+    #[test]
+    fn topology_audit_reader_rejects_mixed_manifest_and_data() {
+        let root = root("topology-reader-mixed");
+        let mut writer =
+            CompactTopologyPartitionWriterV2::open(&root, "BTCUSDT", "run-1", "sha256:test", 15)
+                .unwrap();
+        writer
+            .append_with_available_bytes(compact_topology(1_000), 20 * GIB)
+            .unwrap();
+        let manifest = writer.shutdown().unwrap().unwrap();
+        let data_path = manifest.data_path(&root);
+        fs::write(&data_path, b"V1 CSV supplied under a V2 manifest").unwrap();
+
+        let error = load_wall_topology_partition(&data_path, &manifest.manifest_path(&root))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("load V2"), "{error}");
+        assert!(error.contains(data_path.to_str().unwrap()), "{error}");
+    }
+
+    #[test]
+    fn compact_staging_from_prior_run_is_published_before_new_recorder_starts() {
+        let root = root("compact-prior-run");
+        let permanent = root.join("permanent");
+        let mut prior = CompactTopologyPartitionWriterV2::open(
+            &permanent,
+            "BTCUSDT",
+            "prior-run",
+            "sha256:prior",
+            15,
+        )
+        .unwrap();
+        prior
+            .append_with_available_bytes(compact_topology(1_000), 20 * GIB)
+            .unwrap();
+        drop(prior);
+
+        let manifests = recover_prior_compact_topology_staging(&LiquidityWallRecorderConfigV2 {
+            depth_context_path: root.join("raw/depth.csv"),
+            agg_trade_evidence_path: root.join("raw/trade.csv"),
+            permanent_archive_root: permanent.clone(),
+            symbol: "BTCUSDT".into(),
+            run_id: "current-run".into(),
+            config_hash: "sha256:current".into(),
+            minimum_free_disk_gib: 15,
+            channel_capacity: 8,
+        })
+        .unwrap();
+
+        assert_eq!(manifests.len(), 1);
+        let (_, rows) = load_and_verify_compact_topology_partition(
+            &manifests[0].data_path(&permanent),
+            &manifests[0].manifest_path(&permanent),
+        )
+        .unwrap();
+        assert_eq!(rows, vec![compact_topology(1_000)]);
+        assert!(
+            walk_files(&permanent)
+                .iter()
+                .all(|path| !path.to_string_lossy().contains("staging"))
+        );
     }
 
     #[test]
