@@ -14,6 +14,7 @@ use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::liquidity_wall_topology_v2::CompactWallTopologyV2;
 use crate::storage::{
     csv::{escape_field, parse_line},
     managed_csv::{CsvHeaderPolicy, append_csv_rows},
@@ -27,6 +28,7 @@ const MAX_COMPACT_TOPOLOGY_RECORD_BYTES: usize = 64 * 1024 * 1024;
 /// Appendable per-record compression used only by wall-topology V2 staging.
 /// Each frame is independently verifiable so an interrupted final write can
 /// be discarded without losing earlier observations in the hour.
+#[derive(Debug)]
 struct CompactTopologyStagingV2 {
     path: PathBuf,
 }
@@ -609,6 +611,360 @@ fn append_fact(
             available_bytes,
         )
         .map(|_| ())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WallTopologyPartitionManifestV2 {
+    pub schema_version: String,
+    pub storage_schema_version: String,
+    pub framing: String,
+    pub compression: String,
+    pub stream_name: String,
+    pub symbol: String,
+    pub run_id: String,
+    pub config_hash: String,
+    pub hour_start_ms: i64,
+    pub hour_end_ms: i64,
+    pub row_count: u64,
+    pub first_observed_at_ms: i64,
+    pub last_observed_at_ms: i64,
+    pub logical_sha256: String,
+    pub compressed_sha256: String,
+    pub relative_data_path: String,
+    pub relative_manifest_path: String,
+    pub created_at_ms: i64,
+}
+
+impl WallTopologyPartitionManifestV2 {
+    pub fn data_path(&self, root: &Path) -> PathBuf {
+        root.join(&self.relative_data_path)
+    }
+
+    pub fn manifest_path(&self, root: &Path) -> PathBuf {
+        root.join(&self.relative_manifest_path)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompactPersistenceWriteOutcomeV2 {
+    Written {
+        published: Option<WallTopologyPartitionManifestV2>,
+    },
+    PausedLowDisk {
+        available_bytes: u64,
+        minimum_bytes: u64,
+    },
+}
+
+impl CompactPersistenceWriteOutcomeV2 {
+    pub fn published(self) -> Option<WallTopologyPartitionManifestV2> {
+        match self {
+            Self::Written { published } => published,
+            Self::PausedLowDisk { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ActiveCompactTopologyPartitionV2 {
+    hour_start_ms: i64,
+    staging: CompactTopologyStagingV2,
+    rows: Vec<CompactWallTopologyV2>,
+}
+
+#[derive(Debug)]
+pub struct CompactTopologyPartitionWriterV2 {
+    root: PathBuf,
+    symbol: String,
+    run_id: String,
+    config_hash: String,
+    minimum_free_bytes: u64,
+    active: Option<ActiveCompactTopologyPartitionV2>,
+}
+
+impl CompactTopologyPartitionWriterV2 {
+    pub fn open(
+        root: impl AsRef<Path>,
+        symbol: impl Into<String>,
+        run_id: impl Into<String>,
+        config_hash: impl Into<String>,
+        minimum_free_disk_gib: u64,
+    ) -> anyhow::Result<Self> {
+        let writer = Self {
+            root: root.as_ref().to_path_buf(),
+            symbol: symbol.into(),
+            run_id: run_id.into(),
+            config_hash: config_hash.into(),
+            minimum_free_bytes: minimum_free_disk_gib.saturating_mul(GIB),
+            active: None,
+        };
+        ensure!(
+            !writer.symbol.trim().is_empty(),
+            "compact topology symbol is empty"
+        );
+        ensure!(
+            !writer.run_id.trim().is_empty(),
+            "compact topology run ID is empty"
+        );
+        ensure!(
+            !writer.config_hash.trim().is_empty(),
+            "compact topology config hash is empty"
+        );
+        ensure!(
+            writer.minimum_free_bytes > 0,
+            "compact topology disk floor is zero"
+        );
+        Ok(writer)
+    }
+
+    pub fn append_with_available_bytes(
+        &mut self,
+        row: CompactWallTopologyV2,
+        available_bytes: u64,
+    ) -> anyhow::Result<CompactPersistenceWriteOutcomeV2> {
+        if available_bytes < self.minimum_free_bytes {
+            return Ok(CompactPersistenceWriteOutcomeV2::PausedLowDisk {
+                available_bytes,
+                minimum_bytes: self.minimum_free_bytes,
+            });
+        }
+        validate_compact_topology_row(&row)?;
+        let hour_start_ms = row.observed_at_ms.div_euclid(HOUR_MS) * HOUR_MS;
+        let published = if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.hour_start_ms != hour_start_ms)
+        {
+            ensure!(
+                self.active
+                    .as_ref()
+                    .is_none_or(|active| hour_start_ms > active.hour_start_ms),
+                "compact wall topology time moved backwards"
+            );
+            self.finalize_active()?
+        } else {
+            None
+        };
+        if self.active.is_none() {
+            self.active = Some(self.open_active(hour_start_ms)?);
+        }
+        let active = self
+            .active
+            .as_mut()
+            .expect("active compact topology partition");
+        ensure!(
+            active
+                .rows
+                .last()
+                .is_none_or(|last| row.observed_at_ms >= last.observed_at_ms),
+            "compact wall topology rows are not chronological"
+        );
+        if active.rows.iter().any(|existing| existing == &row) {
+            return Ok(CompactPersistenceWriteOutcomeV2::Written { published });
+        }
+        let logical = serde_json::to_vec(&row)?;
+        active.staging.append(&logical)?;
+        active.rows.push(row);
+        Ok(CompactPersistenceWriteOutcomeV2::Written { published })
+    }
+
+    pub fn shutdown(&mut self) -> anyhow::Result<Option<WallTopologyPartitionManifestV2>> {
+        self.finalize_active()
+    }
+
+    fn open_active(&self, hour_start_ms: i64) -> anyhow::Result<ActiveCompactTopologyPartitionV2> {
+        let (staging_path, data_path, manifest_path) = self.partition_paths(hour_start_ms)?;
+        match (data_path.exists(), manifest_path.exists()) {
+            (true, true) => anyhow::bail!(
+                "immutable compact wall topology partition already exists: {}",
+                data_path.display()
+            ),
+            (true, false) => {
+                ensure!(
+                    !staging_path.exists(),
+                    "compact wall topology data and staging both exist"
+                );
+                fs::rename(&data_path, &staging_path)?;
+            }
+            (false, true) => anyhow::bail!(
+                "compact wall topology manifest exists without data: {}",
+                manifest_path.display()
+            ),
+            (false, false) => {}
+        }
+        let staging = CompactTopologyStagingV2::open(&staging_path)?;
+        let rows = decode_compact_topology_records(staging.records()?)?;
+        for row in &rows {
+            validate_compact_topology_row(row)?;
+            ensure!(
+                row.observed_at_ms.div_euclid(HOUR_MS) * HOUR_MS == hour_start_ms,
+                "compact wall topology staging row is outside its hour"
+            );
+        }
+        Ok(ActiveCompactTopologyPartitionV2 {
+            hour_start_ms,
+            staging,
+            rows,
+        })
+    }
+
+    fn finalize_active(&mut self) -> anyhow::Result<Option<WallTopologyPartitionManifestV2>> {
+        let Some(active) = self.active.take() else {
+            return Ok(None);
+        };
+        if active.rows.is_empty() {
+            fs::remove_file(&active.staging.path)?;
+            return Ok(None);
+        }
+        let staging_bytes = fs::read(&active.staging.path)?;
+        let logical_records = active.staging.records()?;
+        let (data_path, manifest_path) = {
+            let (_, data, manifest) = self.partition_paths(active.hour_start_ms)?;
+            (data, manifest)
+        };
+        let parent = data_path
+            .parent()
+            .context("compact topology partition has no parent")?;
+        fs::create_dir_all(parent)?;
+        ensure!(
+            !data_path.exists() && !manifest_path.exists(),
+            "immutable compact wall topology partition conflicts with staging"
+        );
+        let manifest = WallTopologyPartitionManifestV2 {
+            schema_version: "wall_topology_partition_manifest.v2".into(),
+            storage_schema_version: "wall_topology.v2".into(),
+            framing: "length-checksum-frame.v1".into(),
+            compression: "gzip-per-record".into(),
+            stream_name: "wall_topology".into(),
+            symbol: self.symbol.clone(),
+            run_id: self.run_id.clone(),
+            config_hash: self.config_hash.clone(),
+            hour_start_ms: active.hour_start_ms,
+            hour_end_ms: active.hour_start_ms + HOUR_MS,
+            row_count: active.rows.len() as u64,
+            first_observed_at_ms: active.rows.first().expect("rows").observed_at_ms,
+            last_observed_at_ms: active.rows.last().expect("rows").observed_at_ms,
+            logical_sha256: logical_records_sha256(&logical_records),
+            compressed_sha256: sha256(&staging_bytes),
+            relative_data_path: relative_to(&self.root, &data_path)?,
+            relative_manifest_path: relative_to(&self.root, &manifest_path)?,
+            created_at_ms: Utc::now().timestamp_millis(),
+        };
+        let manifest_temp = parent.join(format!(
+            ".wall-topology-{}.manifest.tmp",
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        fs::write(&manifest_temp, serde_json::to_vec_pretty(&manifest)?)?;
+        File::open(&manifest_temp)?.sync_all()?;
+        fs::rename(&active.staging.path, &data_path)?;
+        File::open(parent)?.sync_all()?;
+        fs::rename(&manifest_temp, &manifest_path)?;
+        File::open(parent)?.sync_all()?;
+        let (published, _) =
+            load_and_verify_compact_topology_partition(&data_path, &manifest_path)?;
+        Ok(Some(published))
+    }
+
+    fn partition_paths(&self, hour_start_ms: i64) -> anyhow::Result<(PathBuf, PathBuf, PathBuf)> {
+        let hour = Utc
+            .timestamp_millis_opt(hour_start_ms)
+            .single()
+            .context("compact topology hour is outside UTC range")?;
+        let directory = self
+            .root
+            .join("wall_topology")
+            .join(safe_component(&self.symbol))
+            .join(safe_component(&self.run_id))
+            .join(format!("{:04}", hour.year()))
+            .join(format!("{:02}", hour.month()))
+            .join(format!("{:02}", hour.day()));
+        let stem = format!("{:02}.wall-topology-v2.frames", hour.hour());
+        Ok((
+            directory.join(format!(".{stem}.staging")),
+            directory.join(&stem),
+            directory.join(format!("{:02}.manifest.json", hour.hour())),
+        ))
+    }
+
+    #[cfg(test)]
+    fn paths_for_test(&self, hour_start_ms: i64) -> anyhow::Result<(PathBuf, PathBuf, PathBuf)> {
+        self.partition_paths(hour_start_ms)
+    }
+}
+
+fn validate_compact_topology_row(row: &CompactWallTopologyV2) -> anyhow::Result<()> {
+    ensure!(
+        row.schema_version == "wall_topology.v2",
+        "compact topology schema mismatch"
+    );
+    row.decode().context("invalid compact topology row")?;
+    Ok(())
+}
+
+fn decode_compact_topology_records(
+    records: Vec<Vec<u8>>,
+) -> anyhow::Result<Vec<CompactWallTopologyV2>> {
+    records
+        .into_iter()
+        .map(|record| serde_json::from_slice(&record).context("decode compact topology record"))
+        .collect()
+}
+
+fn logical_records_sha256(records: &[Vec<u8>]) -> String {
+    let mut hasher = Sha256::new();
+    for record in records {
+        hasher.update((record.len() as u64).to_le_bytes());
+        hasher.update(record);
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+pub fn load_and_verify_compact_topology_partition(
+    data_path: &Path,
+    manifest_path: &Path,
+) -> anyhow::Result<(WallTopologyPartitionManifestV2, Vec<CompactWallTopologyV2>)> {
+    let manifest: WallTopologyPartitionManifestV2 =
+        serde_json::from_slice(&fs::read(manifest_path)?)?;
+    ensure!(
+        manifest.schema_version == "wall_topology_partition_manifest.v2"
+            && manifest.storage_schema_version == "wall_topology.v2"
+            && manifest.framing == "length-checksum-frame.v1"
+            && manifest.compression == "gzip-per-record",
+        "unsupported compact wall topology manifest"
+    );
+    let data = fs::read(data_path)?;
+    ensure!(
+        sha256(&data) == manifest.compressed_sha256,
+        "compact wall topology compressed hash mismatch"
+    );
+    let scanned = scan_compact_topology_frames(&data)?;
+    ensure!(
+        scanned.complete_len == data.len(),
+        "compact wall topology immutable data has truncated tail"
+    );
+    ensure!(
+        logical_records_sha256(&scanned.records) == manifest.logical_sha256,
+        "compact wall topology logical hash mismatch"
+    );
+    let rows = decode_compact_topology_records(scanned.records)?;
+    ensure!(
+        rows.len() as u64 == manifest.row_count,
+        "compact topology row count mismatch"
+    );
+    ensure!(
+        rows.first().map(|row| row.observed_at_ms) == Some(manifest.first_observed_at_ms)
+            && rows.last().map(|row| row.observed_at_ms) == Some(manifest.last_observed_at_ms),
+        "compact topology time bounds mismatch"
+    );
+    for row in &rows {
+        validate_compact_topology_row(row)?;
+        ensure!(
+            row.observed_at_ms >= manifest.hour_start_ms
+                && row.observed_at_ms < manifest.hour_end_ms,
+            "compact topology row outside manifest hour"
+        );
+    }
+    Ok((manifest, rows))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1217,11 +1573,13 @@ mod tests {
     use flate2::{Compression, write::GzEncoder};
 
     use super::{
-        AggTradeEvidenceRowV1, CompactTopologyStagingV2, DepthContextRowV1,
-        ImmutableWallFactWriterV1, LiquidityWallRecorderConfigV2, LiquidityWallRecorderV2,
-        PersistenceWriteOutcomeV2, WallFactEnvelopeV1, append_agg_trade_evidence_v1,
-        append_depth_context_v1, final_paths, load_and_verify_wall_partition,
+        AggTradeEvidenceRowV1, CompactTopologyPartitionWriterV2, CompactTopologyStagingV2,
+        DepthContextRowV1, ImmutableWallFactWriterV1, LiquidityWallRecorderConfigV2,
+        LiquidityWallRecorderV2, PersistenceWriteOutcomeV2, WallFactEnvelopeV1,
+        append_agg_trade_evidence_v1, append_depth_context_v1, final_paths,
+        load_and_verify_compact_topology_partition, load_and_verify_wall_partition,
     };
+    use crate::liquidity_wall_topology_v2::CompactWallTopologyV2;
 
     const GIB: u64 = 1024 * 1024 * 1024;
     const HOUR_MS: i64 = 3_600_000;
@@ -1243,6 +1601,97 @@ mod tests {
             config_hash: "sha256:test".into(),
             payload_json: payload.into(),
         }
+    }
+
+    fn compact_topology(observed_at_ms: i64) -> CompactWallTopologyV2 {
+        CompactWallTopologyV2 {
+            schema_version: "wall_topology.v2".into(),
+            observed_at_ms,
+            trustworthy_bid_coverage_bps: 49.0,
+            trustworthy_ask_coverage_bps: 51.0,
+            depth_sequence_continuous: true,
+            bids: Default::default(),
+            asks: Default::default(),
+        }
+    }
+
+    #[test]
+    fn compact_hour_partition_is_atomic_and_fully_audited() {
+        let root = root("compact-publish");
+        let mut writer =
+            CompactTopologyPartitionWriterV2::open(&root, "BTCUSDT", "run-1", "sha256:test", 15)
+                .unwrap();
+        writer
+            .append_with_available_bytes(compact_topology(1_000), 20 * GIB)
+            .unwrap();
+        let published = writer
+            .append_with_available_bytes(compact_topology(HOUR_MS + 1_000), 20 * GIB)
+            .unwrap()
+            .published()
+            .expect("previous compact hour should publish");
+
+        assert_eq!(published.storage_schema_version, "wall_topology.v2");
+        assert_eq!(published.compression, "gzip-per-record");
+        assert_eq!(published.row_count, 1);
+        assert_eq!(published.first_observed_at_ms, 1_000);
+        assert_eq!(published.last_observed_at_ms, 1_000);
+        let (verified, rows) = load_and_verify_compact_topology_partition(
+            &published.data_path(&root),
+            &published.manifest_path(&root),
+        )
+        .unwrap();
+        assert_eq!(verified, published);
+        assert_eq!(rows, vec![compact_topology(1_000)]);
+    }
+
+    #[test]
+    fn compact_publication_recovers_after_data_rename_before_manifest() {
+        let root = root("compact-rename-recovery");
+        let mut writer =
+            CompactTopologyPartitionWriterV2::open(&root, "BTCUSDT", "run-1", "sha256:test", 15)
+                .unwrap();
+        writer
+            .append_with_available_bytes(compact_topology(1_000), 20 * GIB)
+            .unwrap();
+        let (staging, data, manifest) = writer.paths_for_test(0).unwrap();
+        fs::rename(&staging, &data).unwrap();
+        assert!(!manifest.exists());
+        drop(writer);
+
+        let mut recovered =
+            CompactTopologyPartitionWriterV2::open(&root, "BTCUSDT", "run-1", "sha256:test", 15)
+                .unwrap();
+        recovered
+            .append_with_available_bytes(compact_topology(2_000), 20 * GIB)
+            .unwrap();
+        let published = recovered.shutdown().unwrap().unwrap();
+        let (_, rows) = load_and_verify_compact_topology_partition(
+            &published.data_path(&root),
+            &published.manifest_path(&root),
+        )
+        .unwrap();
+        assert_eq!(rows, vec![compact_topology(1_000), compact_topology(2_000)]);
+    }
+
+    #[test]
+    fn compact_immutable_partition_conflict_is_rejected() {
+        let root = root("compact-conflict");
+        let mut first =
+            CompactTopologyPartitionWriterV2::open(&root, "BTCUSDT", "run-1", "sha256:test", 15)
+                .unwrap();
+        first
+            .append_with_available_bytes(compact_topology(1_000), 20 * GIB)
+            .unwrap();
+        first.shutdown().unwrap();
+
+        let mut conflicting =
+            CompactTopologyPartitionWriterV2::open(&root, "BTCUSDT", "run-1", "sha256:test", 15)
+                .unwrap();
+        let error = conflicting
+            .append_with_available_bytes(compact_topology(2_000), 20 * GIB)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("immutable"), "{error}");
     }
 
     #[test]
