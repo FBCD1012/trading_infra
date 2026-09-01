@@ -1,5 +1,10 @@
 use chrono::{TimeZone, Utc};
-use trading_core::liquidity_wall_v2::LiquidityApiSnapshotV2;
+use trading_core::{
+    liquidity_domain::LiquiditySide,
+    liquidity_wall_v2::{
+        EmpiricalLiquiditySegmentV1, LiquidityApiSnapshotV2, LiquiditySegmentBoundaryReasonV1,
+    },
+};
 use trading_research::{
     ten_minute_joint_shadow::{
         InputReasonV1, InputStatusV1, JointEvaluationV1, JointInterpretationV1, JointWindowInputV1,
@@ -56,8 +61,69 @@ fn collector_persists_tape_and_recovers_without_replacing_phase_capture() {
     recovered.upsert_evaluation(&evaluation, None).unwrap();
 
     assert_eq!(recovered.state().events[0], original);
-    assert!(root.join("joint_wall_snapshot_tape_v1.csv").is_file());
+    assert!(root.join("joint_wall_snapshot_tape_v2.csv").is_file());
     assert!(root.join("joint_wall_aligned_state_v1.json").is_file());
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn snapshot_only_ingestion_does_not_rewrite_durable_aligned_state() {
+    let root = temp_root("snapshot-hot-path");
+    let mut collector = JointWallAlignedCollectorV1::open(&root).unwrap();
+
+    collector
+        .record_snapshot(snapshot(120_500, true, true))
+        .unwrap();
+
+    assert!(root.join("joint_wall_snapshot_tape_v2.csv").is_file());
+    assert!(!root.join("joint_wall_aligned_state_v1.json").exists());
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn compact_snapshot_tape_does_not_embed_topology_segments() {
+    let root = temp_root("compact-tape");
+    let mut collector = JointWallAlignedCollectorV1::open(&root).unwrap();
+    let mut value = snapshot(120_500, true, true);
+    value.bid_segments = (0..1_000).map(segment).collect();
+
+    collector.record_snapshot(value).unwrap();
+
+    let tape = std::fs::read_to_string(root.join("joint_wall_snapshot_tape_v2.csv")).unwrap();
+    let row = tape.lines().nth(1).unwrap();
+    assert!(row.len() < 2_000, "compact row was {} bytes", row.len());
+    assert!(!row.contains("inner_price"));
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn collector_recovers_legacy_recent_snapshots_without_reserializing_them() {
+    let root = temp_root("legacy-state");
+    std::fs::create_dir_all(&root).unwrap();
+    let legacy = serde_json::json!({
+        "schema_version": "ten_minute_joint_wall_aligned.v1",
+        "updated_at_ms": 180_500,
+        "recent_snapshots": [
+            snapshot(120_500, true, true),
+            snapshot(180_500, true, true)
+        ],
+        "events": [],
+        "actionable": false
+    });
+    std::fs::write(
+        root.join("joint_wall_aligned_state_v1.json"),
+        serde_json::to_vec_pretty(&legacy).unwrap(),
+    )
+    .unwrap();
+
+    let mut collector = JointWallAlignedCollectorV1::open(&root).unwrap();
+    let evaluation = complete_evaluation(120_900, 180_800);
+    assert!(collector.can_align_evaluation(&evaluation));
+    collector.upsert_evaluation(&evaluation, None).unwrap();
+
+    let migrated = std::fs::read_to_string(root.join("joint_wall_aligned_state_v1.json")).unwrap();
+    assert!(!migrated.contains("recent_snapshots"));
+    assert_eq!(collector.state().events.len(), 1);
     std::fs::remove_dir_all(root).ok();
 }
 
@@ -189,5 +255,23 @@ fn snapshot(generated_at_ms: i64, warmed_up: bool, continuous: bool) -> Liquidit
         bid_segments: Vec::new(),
         ask_segments: Vec::new(),
         walls: Vec::new(),
+    }
+}
+
+fn segment(index: usize) -> EmpiricalLiquiditySegmentV1 {
+    EmpiricalLiquiditySegmentV1 {
+        side: LiquiditySide::Below,
+        inner_bps: index as f64,
+        outer_bps: index as f64 + 1.0,
+        inner_price: 100_000.0 - index as f64,
+        outer_price: 99_999.0 - index as f64,
+        level_count: 1,
+        quantity: 1.0,
+        notional_usdt: 100_000.0,
+        side_notional_share: 0.001,
+        cumulative_notional_share: (index + 1) as f64 / 1_000.0,
+        boundary_reasons: vec![LiquiditySegmentBoundaryReasonV1::CumulativeNotionalShare],
+        boundary_target_shares: vec![(index + 1) as f64 / 1_000.0],
+        boundary_gap_bps: None,
     }
 }
