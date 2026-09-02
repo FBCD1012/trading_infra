@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, path::PathBuf, thread, time::Duration};
 use anyhow::{Context, ensure};
 use chrono::Utc;
 use clap::Parser;
+use serde::{Deserialize, Serialize};
 use trading_core::{
     path_risk_v2_features::PathRiskV2TradeV1,
     path_structure::{
@@ -23,6 +24,18 @@ use trading_research::{
 };
 
 const HISTORY_MS: i64 = 181_000;
+const IDENTITY_FILE: &str = "path_structure_identity_v1.json";
+const REPORT_FILE: &str = "path_structure_report_v1.json";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PathStructureIdentityV1 {
+    schema_version: String,
+    liquidity_url: String,
+    path_state: PathBuf,
+    config_hash: String,
+    actionable: bool,
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -55,6 +68,23 @@ fn main() -> anyhow::Result<()> {
         &args.output_dir.join("path_structure_runtime_v1.lock"),
         "ten-minute path structure Future OOS",
     )?;
+    let identity = PathStructureIdentityV1 {
+        schema_version: "ten_minute_path_structure_identity.v1".into(),
+        liquidity_url: args.liquidity_url.clone(),
+        path_state: args.path_state.clone(),
+        config_hash: "path-structure-live-v1-default".into(),
+        actionable: false,
+    };
+    let identity_path = args.output_dir.join(IDENTITY_FILE);
+    if identity_path.exists() {
+        let existing: PathStructureIdentityV1 = atomic_json::read(&identity_path)?;
+        ensure!(
+            existing == identity,
+            "Path Structure output identity changed; use a new output directory"
+        );
+    } else {
+        atomic_json::write_pretty_durable_new(&identity_path, &identity)?;
+    }
     let now_ms = Utc::now().timestamp_millis();
     let mut recorder = PathStructureRecorderV1::open(PathStructureRecorderConfigV1 {
         output_dir: args.output_dir.clone(),
@@ -129,6 +159,7 @@ fn main() -> anyhow::Result<()> {
         }
         let settled = recorder.settle_due(now_ms)?;
         let report = build_path_structure_coverage_report(recorder.state(), now_ms)?;
+        atomic_json::write_pretty_durable(&args.output_dir.join(REPORT_FILE), &report)?;
         if settled > 0 {
             println!(
                 "[路径结算] 新增={} · 可训练={} · 总结算={}",
