@@ -165,6 +165,20 @@ bash scripts/start_path_risk_v2_raw_oos.sh \
 
 旧协议可通过 `ten-minute-path-risk oos-v2 status --output-dir <旧目录>` 只读审计，旧 CLI 的 init/update 已停用。升级时由操作者在旧终端按 Ctrl-C 结束旧实例，再运行新入口；不要对同一输出目录重复启动。
 
+### 6.1 Path Structure V1 实时路径结构采集
+
+先确保 Liquidity `:8787` 与 Path Risk V2 RAW OOS 已经独立运行，再启动单用途采集器：
+
+```bash
+cargo build --release -p trading-research --bin ten_minute_path_structure_oos
+
+bash scripts/start_ten_minute_path_structure_oos.sh
+```
+
+该脚本只启动 Path Structure 采集器，不会启动、停止或重启 Liquidity、Path Risk、定价、联合概率或交易进程。首次启动需要累计约 181 秒连续成交历史；随后在 M2（T0+120秒）和 M3（T0+180秒）冻结因果特征，并逐秒记录到 T0+600秒结算。输出位于 `logs/ten_minute_path_structure_future_oos_v1/`。
+
+当前版本不训练模型、不读取流动性墙，也不改变 Path Risk 或联合概率。300 个完整窗口仅允许探索，达到 1,000 个可训练结算且低/中/高波动状态各不少于 100 个后，才允许开始严格时间折训练。
+
 ### 7. M2/M3 + Path Risk 联合观察
 
 先分别启动并确认 M2/M3 与原始 Path Risk V2 Future OOS 正在更新，再构建独立读取器：
