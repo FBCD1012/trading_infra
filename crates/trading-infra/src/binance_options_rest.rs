@@ -3,6 +3,7 @@ use std::time::Duration;
 use anyhow::{Context, ensure};
 use reqwest::{Client, Proxy};
 use serde::Deserialize;
+use tokio::time::sleep;
 
 pub const DEFAULT_BINANCE_OPTIONS_REST: &str = "https://eapi.binance.com";
 
@@ -300,32 +301,47 @@ impl BinanceOptionsRestClient {
             "option expiration must be YYMMDD"
         );
         let text = self
-            .client
-            .get(format!("{}/eapi/v1/openInterest", self.base_url))
-            .query(&[
-                ("underlyingAsset", "BTC"),
-                ("expiration", expiration_yymmdd),
-            ])
-            .send()
-            .await
-            .context("failed to request Binance BTC option open interest")?
-            .error_for_status()
-            .context("Binance BTC option open-interest request failed")?
-            .text()
+            .get_with_query(
+                "/eapi/v1/openInterest",
+                &[
+                    ("underlyingAsset", "BTC"),
+                    ("expiration", expiration_yymmdd),
+                ],
+            )
             .await?;
         parse_open_interest_rows(&text)
     }
 
     async fn get(&self, path: &str) -> anyhow::Result<String> {
-        self.client
-            .get(format!("{}{path}", self.base_url))
-            .send()
-            .await
-            .with_context(|| format!("failed to request Binance options {path}"))?
-            .error_for_status()
-            .with_context(|| format!("Binance options request failed for {path}"))?
-            .text()
-            .await
-            .with_context(|| format!("failed to read Binance options {path}"))
+        self.get_with_query(path, &[]).await
+    }
+
+    async fn get_with_query(&self, path: &str, query: &[(&str, &str)]) -> anyhow::Result<String> {
+        const DELAYS_MS: [u64; 3] = [250, 1_000, 2_000];
+        let mut last_error = None;
+        for (attempt, delay_ms) in DELAYS_MS.into_iter().enumerate() {
+            let result = async {
+                self.client
+                    .get(format!("{}{path}", self.base_url))
+                    .query(query)
+                    .send()
+                    .await
+                    .with_context(|| format!("failed to request Binance options {path}"))?
+                    .error_for_status()
+                    .with_context(|| format!("Binance options request failed for {path}"))?
+                    .text()
+                    .await
+                    .with_context(|| format!("failed to read Binance options {path}"))
+            }
+            .await;
+            match result {
+                Ok(text) => return Ok(text),
+                Err(error) => last_error = Some(error),
+            }
+            if attempt + 1 < DELAYS_MS.len() {
+                sleep(Duration::from_millis(delay_ms)).await;
+            }
+        }
+        Err(last_error.expect("at least one options REST attempt"))
     }
 }
