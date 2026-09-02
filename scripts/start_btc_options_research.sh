@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+RUNTIME_ROOT="${TRADING_RUNTIME_ROOT:-/Users/dongqing/trading_system}"
+BINARY="${BTC_OPTIONS_BINARY:-$ROOT_DIR/target/release/btc_options_research}"
+OUTPUT_DIR="${BTC_OPTIONS_OUTPUT_DIR:-$RUNTIME_ROOT/logs/btc_options_research_v1}"
+INTERVAL_SEC="${BTC_OPTIONS_INTERVAL_SEC:-5}"
+MINIMUM_FREE_GIB="${BTC_OPTIONS_MINIMUM_FREE_GIB:-15}"
+PROXY_URL="${BTC_OPTIONS_PROXY:-${HTTPS_PROXY:-}}"
+BUILD=0
+ONCE=0
+
+usage() {
+  printf '%s\n' \
+    "Usage: scripts/start_btc_options_research.sh [options]" "" \
+    "Starts only the public BTC options research collector." \
+    "It does not start Alpha, M2/M3, Path, Wall, Joint, or trading." "" \
+    "  --binary PATH" \
+    "  --output-dir PATH" \
+    "  --interval-sec N" \
+    "  --minimum-free-gib N" \
+    "  --proxy URL" \
+    "  --build              Force a release rebuild" \
+    "  --once               Collect one snapshot and exit" \
+    "  -h, --help"
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --binary) BINARY="${2:?missing value}"; shift 2 ;;
+    --output-dir) OUTPUT_DIR="${2:?missing value}"; shift 2 ;;
+    --interval-sec) INTERVAL_SEC="${2:?missing value}"; shift 2 ;;
+    --minimum-free-gib) MINIMUM_FREE_GIB="${2:?missing value}"; shift 2 ;;
+    --proxy) PROXY_URL="${2:?missing value}"; shift 2 ;;
+    --build) BUILD=1; shift ;;
+    --once) ONCE=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) printf 'unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+if ((BUILD == 1)) || [[ ! -x "$BINARY" ]]; then
+  printf '[构建] BTC Options 独立研究程序\n'
+  cargo build --manifest-path "$ROOT_DIR/Cargo.toml" --release \
+    -p trading-research --bin btc_options_research
+  BINARY="$ROOT_DIR/target/release/btc_options_research"
+fi
+
+[[ -x "$BINARY" ]] || { printf '[失败] 程序不可执行: %s\n' "$BINARY" >&2; exit 78; }
+mkdir -p "$OUTPUT_DIR"
+
+args=(
+  --output-dir "$OUTPUT_DIR"
+  --interval-sec "$INTERVAL_SEC"
+  --minimum-free-gib "$MINIMUM_FREE_GIB"
+)
+[[ -z "$PROXY_URL" ]] || args+=(--proxy "$PROXY_URL")
+((ONCE == 0)) || args+=(--once)
+
+printf '[一键启动] 仅 BTC Options 行情 · 输出=%s\n' "$OUTPUT_DIR"
+exec "$BINARY" "${args[@]}"
