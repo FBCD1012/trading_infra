@@ -328,6 +328,192 @@ impl PathStructureSettlementV1 {
     }
 }
 
+pub fn derive_path_structure_labels(
+    observation: &PathStructureObservationV1,
+    points: &[PathStructureTrajectoryPointV1],
+    policy: &PathStructureLabelPolicyV1,
+) -> anyhow::Result<PathStructureSettlementV1> {
+    observation.validate()?;
+    policy.validate()?;
+    ensure!(!points.is_empty(), "path structure trajectory is empty");
+    for point in points {
+        point.validate()?;
+        ensure!(
+            point.event_id == observation.event_id
+                && point.phase == observation.phase
+                && point.window_start_ms == observation.window_start_ms
+                && point.target_settlement_ms == observation.target_settlement_ms,
+            "path structure trajectory identity mismatch"
+        );
+    }
+    ensure!(
+        points
+            .windows(2)
+            .all(|pair| pair[0].second_ms < pair[1].second_ms),
+        "path structure trajectory is not strictly ordered"
+    );
+
+    let expected_points = ((observation.target_settlement_ms - observation.observation_time_ms)
+        / 1_000)
+        .max(1) as usize;
+    let valid_points = points
+        .iter()
+        .filter(|point| point.valid && point.sequence_continuous)
+        .collect::<Vec<_>>();
+    let coverage = (valid_points.len() as f64 / expected_points as f64).min(1.0);
+    let maximum_gap_ms = points
+        .windows(2)
+        .map(|pair| pair[1].second_ms - pair[0].second_ms)
+        .max()
+        .unwrap_or(0);
+    if valid_points.len() != points.len() {
+        return unavailable(
+            observation,
+            policy,
+            coverage,
+            maximum_gap_ms,
+            "trajectory_contains_invalid_source_point",
+        );
+    }
+    if coverage < policy.minimum_coverage_ratio {
+        return unavailable(
+            observation,
+            policy,
+            coverage,
+            maximum_gap_ms,
+            "trajectory_coverage_below_minimum",
+        );
+    }
+    if maximum_gap_ms > policy.maximum_gap_ms {
+        return unavailable(
+            observation,
+            policy,
+            coverage,
+            maximum_gap_ms,
+            "trajectory_gap_above_maximum",
+        );
+    }
+
+    let start_distance = observation.signed_distance_to_strike_bps;
+    let mut upper_touch = None;
+    let mut lower_touch = None;
+    let mut maximum_distance = start_distance;
+    let mut minimum_distance = start_distance;
+    let mut previous_sign = sign_outside_flat(start_distance, policy.flat_threshold_bps);
+    let initial_sign = previous_sign;
+    let mut strike_cross_count = 0;
+    let mut time_to_strike_cross_ms = None;
+    for point in &valid_points {
+        let distance = point.signed_distance_to_strike_bps;
+        maximum_distance = maximum_distance.max(distance);
+        minimum_distance = minimum_distance.min(distance);
+        let excursion = distance - start_distance;
+        if upper_touch.is_none() && excursion >= policy.touch_threshold_bps {
+            upper_touch = Some(point.second_ms - observation.observation_time_ms);
+        }
+        if lower_touch.is_none() && excursion <= -policy.touch_threshold_bps {
+            lower_touch = Some(point.second_ms - observation.observation_time_ms);
+        }
+        let sign = sign_outside_flat(distance, policy.flat_threshold_bps);
+        if sign != 0 && previous_sign != 0 && sign != previous_sign {
+            strike_cross_count += 1;
+            time_to_strike_cross_ms
+                .get_or_insert(point.second_ms - observation.observation_time_ms);
+        }
+        if sign != 0 {
+            previous_sign = sign;
+        }
+    }
+    let last = valid_points.last().expect("non-empty valid trajectory");
+    let final_sign = sign_outside_flat(
+        last.signed_distance_to_strike_bps,
+        policy.flat_threshold_bps,
+    );
+    let flat = final_sign == 0;
+    let settled_up = (!flat).then_some(final_sign > 0);
+    let cross_then_reclaim = strike_cross_count >= 2 && initial_sign != 0 && final_sign == initial_sign;
+    let first_touch_side = match (upper_touch, lower_touch) {
+        (Some(upper), Some(lower)) if upper == lower => PathStructureFirstTouchV1::Tie,
+        (Some(upper), Some(lower)) if upper < lower => PathStructureFirstTouchV1::Upper,
+        (Some(_), Some(_)) => PathStructureFirstTouchV1::Lower,
+        (Some(_), None) => PathStructureFirstTouchV1::Upper,
+        (None, Some(_)) => PathStructureFirstTouchV1::Lower,
+        (None, None) => PathStructureFirstTouchV1::None,
+    };
+    let touched_both = upper_touch.is_some() && lower_touch.is_some();
+    let path_class = if strike_cross_count >= 2 && touched_both {
+        PathStructureClassV1::RepeatedCross
+    } else if cross_then_reclaim {
+        PathStructureClassV1::SpikeReclaim
+    } else if touched_both {
+        PathStructureClassV1::TwoSided
+    } else if upper_touch.is_some() {
+        PathStructureClassV1::OneSidedUp
+    } else if lower_touch.is_some() {
+        PathStructureClassV1::OneSidedDown
+    } else {
+        PathStructureClassV1::NoCross
+    };
+    let result = PathStructureSettlementV1 {
+        schema_version: PATH_STRUCTURE_SCHEMA_V1.into(),
+        event_id: observation.event_id.clone(),
+        phase: observation.phase,
+        window_start_ms: observation.window_start_ms,
+        target_settlement_ms: observation.target_settlement_ms,
+        label_policy: policy.clone(),
+        first_touch_side,
+        strike_crossed: strike_cross_count > 0,
+        strike_cross_count,
+        cross_then_reclaim,
+        max_upper_excursion_bps: Some((maximum_distance - start_distance).max(0.0)),
+        max_lower_excursion_bps: Some((start_distance - minimum_distance).max(0.0)),
+        time_to_upper_touch_ms: upper_touch,
+        time_to_lower_touch_ms: lower_touch,
+        time_to_strike_cross_ms,
+        settled_up,
+        flat,
+        path_class,
+        trajectory_coverage_ratio: coverage,
+        maximum_gap_ms,
+        trainable: true,
+        unavailable_reason: None,
+        actionable: false,
+    };
+    result.validate()?;
+    Ok(result)
+}
+
+fn unavailable(
+    observation: &PathStructureObservationV1,
+    policy: &PathStructureLabelPolicyV1,
+    coverage: f64,
+    maximum_gap_ms: i64,
+    reason: &str,
+) -> anyhow::Result<PathStructureSettlementV1> {
+    let mut result = PathStructureSettlementV1::unavailable(
+        observation.event_id.clone(),
+        observation.phase,
+        observation.window_start_ms,
+        observation.target_settlement_ms,
+        policy.clone(),
+        reason.into(),
+    );
+    result.trajectory_coverage_ratio = coverage;
+    result.maximum_gap_ms = maximum_gap_ms;
+    result.validate()?;
+    Ok(result)
+}
+
+fn sign_outside_flat(value: f64, flat_threshold_bps: f64) -> i8 {
+    if value > flat_threshold_bps {
+        1
+    } else if value < -flat_threshold_bps {
+        -1
+    } else {
+        0
+    }
+}
+
 fn finite(value: f64) -> bool {
     value.is_finite()
 }
