@@ -3,6 +3,7 @@ pub mod archive;
 pub mod backtest_cache;
 pub mod backtest_data;
 pub mod binance_depth;
+pub mod binance_options_rest;
 pub mod binance_rest;
 pub mod binance_ws;
 pub mod depth_compact_archive;

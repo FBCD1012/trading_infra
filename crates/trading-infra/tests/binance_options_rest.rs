@@ -1,0 +1,59 @@
+use trading_infra::binance_options_rest::{
+    parse_exchange_info, parse_mark_rows, parse_ticker_rows,
+};
+
+#[test]
+fn parses_only_trading_btc_option_contracts() {
+    let json = r#"{
+      "serverTime": 1788212228814,
+      "optionSymbols": [
+        {"symbol":"BTC-260925-145000-C","expiryDate":1790323200000,
+         "strikePrice":"145000.000","side":"CALL","underlying":"BTCUSDT",
+         "quoteAsset":"USDT","status":"TRADING","contractType":"CRYPTO_OPTIONS",
+         "underlyingType":"CRYPTO"},
+        {"symbol":"ETH-260925-10000-P","expiryDate":1790323200000,
+         "strikePrice":"10000","side":"PUT","underlying":"ETHUSDT",
+         "quoteAsset":"USDT","status":"TRADING"},
+        {"symbol":"BTC-OLD-1-P","expiryDate":1790323200000,
+         "strikePrice":"1","side":"PUT","underlying":"BTCUSDT",
+         "quoteAsset":"USDT","status":"EXPIRED"}
+      ]
+    }"#;
+
+    let snapshot = parse_exchange_info(json).unwrap();
+    assert_eq!(snapshot.exchange_time_ms, 1788212228814);
+    assert_eq!(snapshot.contracts.len(), 1);
+    assert_eq!(snapshot.contracts[0].symbol, "BTC-260925-145000-C");
+    assert_eq!(snapshot.contracts[0].option_side, "CALL");
+}
+
+#[test]
+fn invalid_mark_sentinels_are_missing_not_numeric_facts() {
+    let rows = parse_mark_rows(
+        r#"[{"symbol":"BTC-260925-145000-C","markPrice":"3.349",
+        "bidIV":"-1.0","askIV":"0.97416341","markIV":"0.767",
+        "delta":"0.0008599","theta":"-1.25381332","gamma":"0.00000015",
+        "vega":"0.57124138","riskFreeInterest":"0.0466"}]"#,
+        1788212229000,
+    )
+    .unwrap();
+
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].bid_iv, None);
+    assert_eq!(rows[0].mark_price, Some(3.349));
+    assert_eq!(rows[0].mark_iv, Some(0.767));
+}
+
+#[test]
+fn zero_sided_ticker_quote_is_missing() {
+    let rows = parse_ticker_rows(
+        r#"[{"symbol":"BTC-260925-145000-C","bidPrice":"0","askPrice":"45",
+        "lastPrice":"5","lastQty":"30","volume":"30","amount":"150",
+        "tradeCount":1,"closeTime":1788212228814,"exercisePrice":"77549.74"}]"#,
+    )
+    .unwrap();
+
+    assert_eq!(rows[0].bid_price, None);
+    assert_eq!(rows[0].ask_price, Some(45.0));
+    assert_eq!(rows[0].underlying_price, Some(77549.74));
+}

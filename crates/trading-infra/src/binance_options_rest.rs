@@ -1,0 +1,266 @@
+use std::time::Duration;
+
+use anyhow::{Context, ensure};
+use reqwest::{Client, Proxy};
+use serde::Deserialize;
+
+pub const DEFAULT_BINANCE_OPTIONS_REST: &str = "https://eapi.binance.com";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OptionsExchangeInfo {
+    pub exchange_time_ms: i64,
+    pub contracts: Vec<OptionContractWire>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OptionContractWire {
+    pub symbol: String,
+    pub expiry_time_ms: i64,
+    pub strike_price: f64,
+    pub option_side: String,
+    pub underlying: String,
+    pub quote_asset: String,
+    pub contract_type: Option<String>,
+    pub underlying_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OptionMarkWire {
+    pub observed_at_ms: i64,
+    pub symbol: String,
+    pub mark_price: Option<f64>,
+    pub bid_iv: Option<f64>,
+    pub ask_iv: Option<f64>,
+    pub mark_iv: Option<f64>,
+    pub delta: Option<f64>,
+    pub gamma: Option<f64>,
+    pub theta: Option<f64>,
+    pub vega: Option<f64>,
+    pub risk_free_interest: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OptionTickerWire {
+    pub observed_at_ms: i64,
+    pub symbol: String,
+    pub bid_price: Option<f64>,
+    pub ask_price: Option<f64>,
+    pub last_price: Option<f64>,
+    pub last_quantity: Option<f64>,
+    pub volume: Option<f64>,
+    pub quote_amount: Option<f64>,
+    pub trade_count: Option<u64>,
+    pub underlying_price: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExchangeInfoResponse {
+    #[serde(rename = "serverTime")]
+    server_time: i64,
+    #[serde(rename = "optionSymbols")]
+    option_symbols: Vec<OptionContractResponse>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OptionContractResponse {
+    symbol: String,
+    #[serde(rename = "expiryDate")]
+    expiry_date: i64,
+    #[serde(rename = "strikePrice")]
+    strike_price: String,
+    side: String,
+    underlying: String,
+    #[serde(rename = "quoteAsset")]
+    quote_asset: String,
+    status: String,
+    #[serde(rename = "contractType", default)]
+    contract_type: Option<String>,
+    #[serde(rename = "underlyingType", default)]
+    underlying_type: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MarkResponse {
+    symbol: String,
+    #[serde(rename = "markPrice", default)]
+    mark_price: Option<String>,
+    #[serde(rename = "bidIV", default)]
+    bid_iv: Option<String>,
+    #[serde(rename = "askIV", default)]
+    ask_iv: Option<String>,
+    #[serde(rename = "markIV", default)]
+    mark_iv: Option<String>,
+    #[serde(default)]
+    delta: Option<String>,
+    #[serde(default)]
+    gamma: Option<String>,
+    #[serde(default)]
+    theta: Option<String>,
+    #[serde(default)]
+    vega: Option<String>,
+    #[serde(rename = "riskFreeInterest", default)]
+    risk_free_interest: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TickerResponse {
+    symbol: String,
+    #[serde(rename = "bidPrice", default)]
+    bid_price: Option<String>,
+    #[serde(rename = "askPrice", default)]
+    ask_price: Option<String>,
+    #[serde(rename = "lastPrice", default)]
+    last_price: Option<String>,
+    #[serde(rename = "lastQty", default)]
+    last_quantity: Option<String>,
+    #[serde(default)]
+    volume: Option<String>,
+    #[serde(rename = "amount", default)]
+    quote_amount: Option<String>,
+    #[serde(rename = "tradeCount", default)]
+    trade_count: Option<u64>,
+    #[serde(rename = "exercisePrice", default)]
+    underlying_price: Option<String>,
+    #[serde(rename = "closeTime")]
+    close_time: i64,
+}
+
+pub fn parse_exchange_info(text: &str) -> anyhow::Result<OptionsExchangeInfo> {
+    let response: ExchangeInfoResponse = serde_json::from_str(text)?;
+    let contracts = response
+        .option_symbols
+        .into_iter()
+        .filter(|row| row.status == "TRADING" && row.underlying.starts_with("BTC"))
+        .map(|row| {
+            let strike_price = row.strike_price.parse().context("invalid option strike")?;
+            ensure!(strike_price > 0.0, "option strike must be positive");
+            Ok(OptionContractWire {
+                symbol: row.symbol,
+                expiry_time_ms: row.expiry_date,
+                strike_price,
+                option_side: row.side,
+                underlying: row.underlying,
+                quote_asset: row.quote_asset,
+                contract_type: row.contract_type,
+                underlying_type: row.underlying_type,
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(OptionsExchangeInfo {
+        exchange_time_ms: response.server_time,
+        contracts,
+    })
+}
+
+pub fn parse_mark_rows(text: &str, observed_at_ms: i64) -> anyhow::Result<Vec<OptionMarkWire>> {
+    let rows: Vec<MarkResponse> = serde_json::from_str(text)?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| row.symbol.starts_with("BTC-"))
+        .map(|row| OptionMarkWire {
+            observed_at_ms,
+            symbol: row.symbol,
+            mark_price: positive(row.mark_price),
+            bid_iv: positive(row.bid_iv),
+            ask_iv: positive(row.ask_iv),
+            mark_iv: positive(row.mark_iv),
+            delta: finite(row.delta),
+            gamma: finite(row.gamma),
+            theta: finite(row.theta),
+            vega: finite(row.vega),
+            risk_free_interest: finite(row.risk_free_interest),
+        })
+        .collect())
+}
+
+pub fn parse_ticker_rows(text: &str) -> anyhow::Result<Vec<OptionTickerWire>> {
+    let rows: Vec<TickerResponse> = serde_json::from_str(text)?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| row.symbol.starts_with("BTC-"))
+        .map(|row| OptionTickerWire {
+            observed_at_ms: row.close_time,
+            symbol: row.symbol,
+            bid_price: positive(row.bid_price),
+            ask_price: positive(row.ask_price),
+            last_price: positive(row.last_price),
+            last_quantity: positive(row.last_quantity),
+            volume: non_negative(row.volume),
+            quote_amount: non_negative(row.quote_amount),
+            trade_count: row.trade_count,
+            underlying_price: positive(row.underlying_price),
+        })
+        .collect())
+}
+
+fn finite(value: Option<String>) -> Option<f64> {
+    value
+        .and_then(|raw| raw.parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+}
+
+fn positive(value: Option<String>) -> Option<f64> {
+    finite(value).filter(|value| *value > 0.0)
+}
+
+fn non_negative(value: Option<String>) -> Option<f64> {
+    finite(value).filter(|value| *value >= 0.0)
+}
+
+#[derive(Debug, Clone)]
+pub struct BinanceOptionsRestClient {
+    client: Client,
+    base_url: String,
+}
+
+impl BinanceOptionsRestClient {
+    pub fn new(proxy_url: Option<&str>) -> anyhow::Result<Self> {
+        let base_url = std::env::var("BINANCE_OPTIONS_REST")
+            .unwrap_or_else(|_| DEFAULT_BINANCE_OPTIONS_REST.to_string());
+        Self::with_base_url(proxy_url, base_url)
+    }
+
+    pub fn with_base_url(
+        proxy_url: Option<&str>,
+        base_url: impl Into<String>,
+    ) -> anyhow::Result<Self> {
+        let mut builder = Client::builder().timeout(Duration::from_secs(10));
+        if let Some(proxy_url) = proxy_url.filter(|value| !value.trim().is_empty()) {
+            builder =
+                builder.proxy(Proxy::all(proxy_url).context("invalid Binance options proxy")?);
+        }
+        Ok(Self {
+            client: builder.build()?,
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+        })
+    }
+
+    pub async fn fetch_exchange_info(&self) -> anyhow::Result<OptionsExchangeInfo> {
+        let text = self.get("/eapi/v1/exchangeInfo").await?;
+        parse_exchange_info(&text)
+    }
+
+    pub async fn fetch_marks(&self) -> anyhow::Result<Vec<OptionMarkWire>> {
+        let observed_at_ms = chrono::Utc::now().timestamp_millis();
+        let text = self.get("/eapi/v1/mark").await?;
+        parse_mark_rows(&text, observed_at_ms)
+    }
+
+    pub async fn fetch_tickers(&self) -> anyhow::Result<Vec<OptionTickerWire>> {
+        let text = self.get("/eapi/v1/ticker").await?;
+        parse_ticker_rows(&text)
+    }
+
+    async fn get(&self, path: &str) -> anyhow::Result<String> {
+        self.client
+            .get(format!("{}{path}", self.base_url))
+            .send()
+            .await
+            .with_context(|| format!("failed to request Binance options {path}"))?
+            .error_for_status()
+            .with_context(|| format!("Binance options request failed for {path}"))?
+            .text()
+            .await
+            .with_context(|| format!("failed to read Binance options {path}"))
+    }
+}
