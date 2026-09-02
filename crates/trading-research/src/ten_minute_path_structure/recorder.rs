@@ -45,6 +45,21 @@ pub struct PathStructureRecorderStateV1 {
     active: BTreeMap<String, ActivePathStructureV1>,
 }
 
+impl PathStructureRecorderStateV1 {
+    pub fn empty_for_report(created_at_ms: i64, config_hash: impl Into<String>) -> Self {
+        Self {
+            schema_version: PATH_STRUCTURE_SCHEMA_V1.into(),
+            created_at_ms,
+            updated_at_ms: created_at_ms,
+            config_hash: config_hash.into(),
+            actionable: false,
+            observations: Vec::new(),
+            settlements: Vec::new(),
+            active: BTreeMap::new(),
+        }
+    }
+}
+
 pub struct PathStructureRecorderV1 {
     config: PathStructureRecorderConfigV1,
     state: PathStructureRecorderStateV1,
@@ -77,16 +92,10 @@ impl PathStructureRecorderV1 {
             );
             state
         } else {
-            PathStructureRecorderStateV1 {
-                schema_version: PATH_STRUCTURE_SCHEMA_V1.into(),
-                created_at_ms: config.created_at_ms,
-                updated_at_ms: config.created_at_ms,
-                config_hash: config.config_hash.clone(),
-                actionable: false,
-                observations: Vec::new(),
-                settlements: Vec::new(),
-                active: BTreeMap::new(),
-            }
+            PathStructureRecorderStateV1::empty_for_report(
+                config.created_at_ms,
+                config.config_hash.clone(),
+            )
         };
         let policy = CsvHeaderPolicy::WriteIfMissing;
         let observations = IdempotentCsvLedger::open(
