@@ -48,7 +48,10 @@ fn rejects_out_of_order_points_and_marks_insufficient_coverage_unavailable() {
     let result = derive_path_structure_labels(&observation, &points(&[3.0]), &strict).unwrap();
     assert!(!result.trainable);
     assert_eq!(result.path_class, PathStructureClassV1::Unavailable);
-    assert_eq!(result.unavailable_reason.as_deref(), Some("trajectory_coverage_below_minimum"));
+    assert_eq!(
+        result.unavailable_reason.as_deref(),
+        Some("trajectory_coverage_below_minimum")
+    );
 }
 
 fn policy() -> PathStructureLabelPolicyV1 {

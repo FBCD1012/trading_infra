@@ -8,7 +8,10 @@ fn validates_causal_m2_observation_and_round_trips() {
     let value = observation(PathStructurePhaseV1::M2, 1_000_000, 1_120_000);
     value.validate().unwrap();
     let encoded = serde_json::to_vec(&value).unwrap();
-    assert_eq!(serde_json::from_slice::<PathStructureObservationV1>(&encoded).unwrap(), value);
+    assert_eq!(
+        serde_json::from_slice::<PathStructureObservationV1>(&encoded).unwrap(),
+        value
+    );
 }
 
 #[test]

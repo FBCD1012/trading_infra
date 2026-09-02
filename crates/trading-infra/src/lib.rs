@@ -15,6 +15,7 @@ pub mod liquidity_wall_topology_v2;
 pub mod liquidity_wall_v2_client;
 pub mod orderbook;
 pub mod path_identity;
+pub mod path_structure_sources;
 pub mod polymarket_ws;
 pub mod process_lock;
 pub mod settlement;

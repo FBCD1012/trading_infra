@@ -1,0 +1,80 @@
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    thread,
+    time::Duration,
+};
+
+use trading_infra::path_structure_sources::PathStructureLiquidityClient;
+
+#[test]
+fn reads_supported_liquidity_facts_and_enforces_freshness() {
+    let body = r#"{
+      "schema_version":"liquidity_api_snapshot.v1",
+      "generated_at":"1970-01-01T00:00:01Z",
+      "symbol":"BTCUSDT",
+      "refresh_ms":500,
+      "snapshot":{
+        "recent_agg_trades":[{
+          "aggregate_trade_id":7,"first_trade_id":7,"last_trade_id":7,
+          "ts":"1970-01-01T00:00:00.900Z","price":100.5,"quantity":2.0,
+          "aggressive_buy":true,"exchange_event_time":"1970-01-01T00:00:00.900Z",
+          "transaction_time":"1970-01-01T00:00:00.900Z",
+          "local_received_at":"1970-01-01T00:00:00.950Z"
+        }],
+        "is_execution_grade":true
+      }
+    }"#;
+    let (endpoint, server) = serve_once(body);
+    let client = PathStructureLiquidityClient::new(endpoint, Duration::from_secs(1)).unwrap();
+    let facts = client.fetch_fresh(1_500, 1_000).unwrap();
+    assert_eq!(facts.symbol, "BTCUSDT");
+    assert_eq!(facts.generated_at_ms, 1_000);
+    assert_eq!(facts.recent_agg_trades.len(), 1);
+    assert_eq!(facts.recent_agg_trades[0].aggregate_trade_id, Some(7));
+    server.join().unwrap();
+}
+
+#[test]
+fn rejects_stale_or_non_execution_grade_source() {
+    let stale = r#"{
+      "schema_version":"liquidity_api_snapshot.v1",
+      "generated_at":"1970-01-01T00:00:01Z","symbol":"BTCUSDT","refresh_ms":500,
+      "snapshot":{"recent_agg_trades":[],"is_execution_grade":true}
+    }"#;
+    let (endpoint, server) = serve_once(stale);
+    let client = PathStructureLiquidityClient::new(endpoint, Duration::from_secs(1)).unwrap();
+    assert!(client.fetch_fresh(3_000, 1_000).is_err());
+    server.join().unwrap();
+
+    let degraded = r#"{
+      "schema_version":"liquidity_api_snapshot.v1",
+      "generated_at":"1970-01-01T00:00:03Z","symbol":"BTCUSDT","refresh_ms":500,
+      "snapshot":{"recent_agg_trades":[],"is_execution_grade":false}
+    }"#;
+    let (endpoint, server) = serve_once(degraded);
+    let client = PathStructureLiquidityClient::new(endpoint, Duration::from_secs(1)).unwrap();
+    assert!(client.fetch_fresh(3_100, 1_000).is_err());
+    server.join().unwrap();
+}
+
+fn serve_once(body: &'static str) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0_u8; 1024];
+        let read = stream.read(&mut request).unwrap();
+        assert!(
+            String::from_utf8_lossy(&request[..read]).starts_with("GET /v1/liquidity/snapshot ")
+        );
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .unwrap();
+    });
+    (format!("http://{address}/v1/liquidity/snapshot"), server)
+}

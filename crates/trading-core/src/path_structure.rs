@@ -320,7 +320,10 @@ impl PathStructureSettlementV1 {
         } else {
             ensure!(
                 self.path_class == PathStructureClassV1::Unavailable
-                    && self.unavailable_reason.as_ref().is_some_and(|v| !v.is_empty()),
+                    && self
+                        .unavailable_reason
+                        .as_ref()
+                        .is_some_and(|v| !v.is_empty()),
                 "unavailable path structure settlement lacks reason"
             );
         }
@@ -431,7 +434,8 @@ pub fn derive_path_structure_labels(
     );
     let flat = final_sign == 0;
     let settled_up = (!flat).then_some(final_sign > 0);
-    let cross_then_reclaim = strike_cross_count >= 2 && initial_sign != 0 && final_sign == initial_sign;
+    let cross_then_reclaim =
+        strike_cross_count >= 2 && initial_sign != 0 && final_sign == initial_sign;
     let first_touch_side = match (upper_touch, lower_touch) {
         (Some(upper), Some(lower)) if upper == lower => PathStructureFirstTouchV1::Tie,
         (Some(upper), Some(lower)) if upper < lower => PathStructureFirstTouchV1::Upper,
