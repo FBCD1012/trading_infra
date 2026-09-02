@@ -1,4 +1,5 @@
 pub mod alpha_context;
+pub mod btc_options;
 pub mod command_cli;
 pub mod command_dispatch;
 pub mod cross_market_fusion;
