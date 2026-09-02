@@ -11,6 +11,7 @@ PORTRAIT_INTERVAL_SEC="${BTC_OPTIONS_PORTRAIT_INTERVAL_SEC:-60}"
 PROXY_URL="${BTC_OPTIONS_PROXY:-${HTTPS_PROXY:-}}"
 BUILD=0
 ONCE=0
+BINARY_EXPLICIT=0
 
 usage() {
   printf '%s\n' \
@@ -30,7 +31,7 @@ usage() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --binary) BINARY="${2:?missing value}"; shift 2 ;;
+    --binary) BINARY="${2:?missing value}"; BINARY_EXPLICIT=1; shift 2 ;;
     --output-dir) OUTPUT_DIR="${2:?missing value}"; shift 2 ;;
     --interval-sec) INTERVAL_SEC="${2:?missing value}"; shift 2 ;;
     --minimum-free-gib) MINIMUM_FREE_GIB="${2:?missing value}"; shift 2 ;;
@@ -43,7 +44,21 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if ((BUILD == 1)) || [[ ! -x "$BINARY" ]]; then
+binary_is_compatible() {
+  [[ -x "$BINARY" ]] && "$BINARY" --help 2>&1 | grep -q -- '--portrait-interval-sec'
+}
+
+if ((BUILD == 0)) && ! binary_is_compatible; then
+  if ((BINARY_EXPLICIT == 1)); then
+    printf '[失败] 指定的程序版本过旧，不支持当前启动脚本: %s\n' "$BINARY" >&2
+    printf '请提供新版程序，或移除 --binary 让脚本自动构建。\n' >&2
+    exit 78
+  fi
+  printf '[更新] Release程序缺失或版本过旧，将自动重新构建\n'
+  BUILD=1
+fi
+
+if ((BUILD == 1)); then
   printf '[构建] BTC Options 独立研究程序\n'
   cargo build --manifest-path "$ROOT_DIR/Cargo.toml" --release \
     -p trading-research --bin btc_options_research
