@@ -28,6 +28,8 @@ struct Args {
     catalogue_refresh_min: u64,
     #[arg(long, default_value_t = 60)]
     open_interest_refresh_sec: u64,
+    #[arg(long, default_value_t = 60)]
+    portrait_interval_sec: u64,
     #[arg(long, default_value_t = 15)]
     minimum_free_gib: u64,
     #[arg(long)]
@@ -40,6 +42,10 @@ struct Args {
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     ensure!(args.interval_sec > 0, "interval-sec must be positive");
+    ensure!(
+        args.portrait_interval_sec > 0,
+        "portrait-interval-sec must be positive"
+    );
     std::fs::create_dir_all(&args.output_dir)?;
     let _lock = RecoverablePidLock::acquire(
         &args.output_dir.join("btc_options_research_runtime.v1.lock"),
@@ -63,6 +69,7 @@ async fn main() -> anyhow::Result<()> {
     println!("[范围] BTC公开期权 · 合约/IV/Greeks/OI/成交量 · 不启动其他管道");
     let mut last_catalogue_ms = i64::MIN;
     let mut last_oi_ms = i64::MIN;
+    let mut last_portrait_ms = i64::MIN;
     loop {
         let now_ms = Utc::now().timestamp_millis();
         if now_ms.saturating_sub(last_catalogue_ms) >= args.catalogue_refresh_min as i64 * 60_000 {
@@ -102,7 +109,17 @@ async fn main() -> anyhow::Result<()> {
         let quotes = collector.quotes();
         let raw_written = recorder.append_quotes(&quotes)?;
         let portrait = collector.portrait(Utc::now().timestamp_millis())?;
-        let portrait_written = recorder.append_portrait(&portrait)?;
+        let portrait_due =
+            now_ms.saturating_sub(last_portrait_ms) >= args.portrait_interval_sec as i64 * 1_000;
+        let portrait_written = if portrait_due {
+            let written = recorder.append_portrait(&portrait)?;
+            if written {
+                last_portrait_ms = now_ms;
+            }
+            written
+        } else {
+            true
+        };
         print!(
             "\r\x1b[2K{} · 写入={}{}",
             render_options_portrait(&portrait).replace('\n', " | "),

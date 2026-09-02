@@ -57,10 +57,10 @@ No stale value is silently carried forward as current.
 
 V1 writes to a dedicated directory under `logs/btc_options_research_v1`:
 
-- `contract_catalogue_v1.json`: atomic current catalogue snapshot;
-- `option_quotes_v1/YYYY-MM-DD/HH.csv.gz`: raw normalized quote partitions;
-- `btc_option_portraits_v1.csv`: append-only minute portraits;
-- `btc_options_research_state_v1.json`: atomic liveness/quality state;
+- `catalogue.v1.json`: atomic current catalogue snapshot;
+- `raw/btc_options_quotes_YYYYMMDDTHH.v1.jsonl.gz`: compressed hourly normalized quote partitions;
+- `portraits.v1.jsonl`: append-only market portraits;
+- `recorder_state.v1.json`: atomic liveness/quality state;
 - a process lock owned by the launcher/collector lifecycle.
 
 Rows carry schema version, run ID, source event time, local receipt time, and configuration hash. Storage protection pauses new research persistence rather than deleting historical data or stopping unrelated trading-system processes.
