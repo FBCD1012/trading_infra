@@ -1,0 +1,115 @@
+use std::{fs, path::PathBuf, time::SystemTime};
+
+use trading_core::path_structure_raw_v2::{
+    PATH_STRUCTURE_RAW_SCHEMA_V2, PathStructureRawLabelPolicyV2, PathStructureRawObservationV2,
+    PathStructureRawTrajectoryPointV2,
+};
+use trading_research::ten_minute_path_structure_raw_v2::{
+    PathStructureRawRecorderConfigV2, PathStructureRawRecorderV2,
+};
+
+#[test]
+fn freezes_only_at_t0_records_points_and_settles_once() {
+    let root = TestDir::new();
+    let mut recorder = PathStructureRawRecorderV2::open(config(root.path())).unwrap();
+    assert!(
+        recorder
+            .record_observation(observation(), 1_200_500)
+            .unwrap()
+    );
+    assert!(
+        !recorder
+            .record_observation(observation(), 1_200_600)
+            .unwrap()
+    );
+    assert!(recorder.record_trajectory(point(1_201_000, 2.0)).unwrap());
+    assert!(!recorder.record_trajectory(point(1_201_000, 3.0)).unwrap());
+    assert_eq!(recorder.settle_due(1_799_999).unwrap(), 0);
+    assert_eq!(recorder.settle_due(1_800_000).unwrap(), 1);
+    assert_eq!(recorder.state().settlements.len(), 1);
+
+    drop(recorder);
+    let mut recovered = PathStructureRawRecorderV2::open(config(root.path())).unwrap();
+    assert_eq!(recovered.state().observations.len(), 1);
+    assert_eq!(recovered.state().settlements.len(), 1);
+    assert_eq!(recovered.settle_due(1_801_000).unwrap(), 0);
+    assert_eq!(
+        fs::read_to_string(root.path().join("path_structure_raw_settlements_v2.csv"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+}
+
+fn config(path: &std::path::Path) -> PathStructureRawRecorderConfigV2 {
+    PathStructureRawRecorderConfigV2 {
+        output_dir: path.to_path_buf(),
+        created_at_ms: 1_100_000,
+        config_hash: "sha256:test".into(),
+        label_policy: PathStructureRawLabelPolicyV2 {
+            minimum_coverage_ratio: 0.0,
+            maximum_gap_ms: 600_000,
+            ..PathStructureRawLabelPolicyV2::default()
+        },
+    }
+}
+
+fn observation() -> PathStructureRawObservationV2 {
+    PathStructureRawObservationV2 {
+        schema_version: PATH_STRUCTURE_RAW_SCHEMA_V2.into(),
+        event_id: "path-raw-v2:BTCUSDT:1200000".into(),
+        symbol: "BTCUSDT".into(),
+        window_start_ms: 1_200_000,
+        target_settlement_ms: 1_800_000,
+        observation_time_ms: 1_200_000,
+        strike_price: 100.0,
+        source_as_of_ms: 1_200_000,
+        source_age_ms: 0,
+        source_sequence_continuous: true,
+        config_hash: "sha256:test".into(),
+        actionable: false,
+    }
+}
+
+fn point(second_ms: i64, distance: f64) -> PathStructureRawTrajectoryPointV2 {
+    PathStructureRawTrajectoryPointV2 {
+        schema_version: PATH_STRUCTURE_RAW_SCHEMA_V2.into(),
+        event_id: "path-raw-v2:BTCUSDT:1200000".into(),
+        window_start_ms: 1_200_000,
+        target_settlement_ms: 1_800_000,
+        second_ms,
+        as_of_ms: second_ms,
+        reference_price: 100.0,
+        signed_distance_to_strike_bps: distance,
+        aggressive_buy_notional: 1.0,
+        aggressive_sell_notional: 1.0,
+        trade_count: 1,
+        max_trade_notional: 1.0,
+        source_age_ms: 0,
+        sequence_continuous: true,
+        valid: true,
+        actionable: false,
+    }
+}
+
+struct TestDir(PathBuf);
+impl TestDir {
+    fn new() -> Self {
+        let id = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("path-structure-raw-v2-{id}"));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
