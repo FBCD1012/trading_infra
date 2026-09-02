@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUNTIME_ROOT="${TRADING_RUNTIME_ROOT:-/Users/dongqing/trading_system}"
-BINARY="${PATH_STRUCTURE_BINARY:-$ROOT_DIR/target/release/ten_minute_path_structure_oos}"
+BINARY="${PATH_STRUCTURE_BINARY:-$RUNTIME_ROOT/target/release/ten_minute_path_structure_oos}"
 LIQUIDITY_URL="${PATH_STRUCTURE_LIQUIDITY_URL:-http://127.0.0.1:8787/v1/liquidity/snapshot}"
 PATH_STATE="${PATH_STRUCTURE_PATH_STATE:-$RUNTIME_ROOT/logs/ten_minute_path_risk_v2_raw_future_oos_v2/path_risk_v2_future_oos_state_v2.json}"
 OUTPUT_DIR="${PATH_STRUCTURE_OUTPUT_DIR:-$RUNTIME_ROOT/logs/ten_minute_path_structure_future_oos_v1}"
