@@ -10,7 +10,7 @@ use trading_infra::path_structure_sources::PathStructureLiquidityClient;
 #[test]
 fn reads_supported_liquidity_facts_and_enforces_freshness() {
     let body = r#"{
-      "schema_version":"liquidity_api_snapshot.v1",
+      "schema_version":"v1",
       "generated_at":"1970-01-01T00:00:01Z",
       "symbol":"BTCUSDT",
       "refresh_ms":500,
@@ -38,7 +38,7 @@ fn reads_supported_liquidity_facts_and_enforces_freshness() {
 #[test]
 fn rejects_stale_or_non_execution_grade_source() {
     let stale = r#"{
-      "schema_version":"liquidity_api_snapshot.v1",
+      "schema_version":"v1",
       "generated_at":"1970-01-01T00:00:01Z","symbol":"BTCUSDT","refresh_ms":500,
       "snapshot":{"recent_agg_trades":[],"is_execution_grade":true}
     }"#;
@@ -48,13 +48,36 @@ fn rejects_stale_or_non_execution_grade_source() {
     server.join().unwrap();
 
     let degraded = r#"{
-      "schema_version":"liquidity_api_snapshot.v1",
+      "schema_version":"v1",
       "generated_at":"1970-01-01T00:00:03Z","symbol":"BTCUSDT","refresh_ms":500,
       "snapshot":{"recent_agg_trades":[],"is_execution_grade":false}
     }"#;
     let (endpoint, server) = serve_once(degraded);
     let client = PathStructureLiquidityClient::new(endpoint, Duration::from_secs(1)).unwrap();
     assert!(client.fetch_fresh(3_100, 1_000).is_err());
+    server.join().unwrap();
+}
+
+#[test]
+fn accepts_request_time_skew_but_rejects_far_future_snapshot() {
+    let slight_future = r#"{
+      "schema_version":"v1",
+      "generated_at":"1970-01-01T00:00:01.050Z","symbol":"BTCUSDT","refresh_ms":500,
+      "snapshot":{"recent_agg_trades":[],"is_execution_grade":true}
+    }"#;
+    let (endpoint, server) = serve_once(slight_future);
+    let client = PathStructureLiquidityClient::new(endpoint, Duration::from_secs(1)).unwrap();
+    client.fetch_fresh(1_000, 1_000).unwrap();
+    server.join().unwrap();
+
+    let far_future = r#"{
+      "schema_version":"v1",
+      "generated_at":"1970-01-01T00:00:03Z","symbol":"BTCUSDT","refresh_ms":500,
+      "snapshot":{"recent_agg_trades":[],"is_execution_grade":true}
+    }"#;
+    let (endpoint, server) = serve_once(far_future);
+    let client = PathStructureLiquidityClient::new(endpoint, Duration::from_secs(1)).unwrap();
+    assert!(client.fetch_fresh(1_000, 1_000).is_err());
     server.join().unwrap();
 }
 

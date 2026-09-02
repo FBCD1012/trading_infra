@@ -50,7 +50,7 @@ struct Args {
     output_dir: PathBuf,
     #[arg(long, default_value_t = 250)]
     interval_ms: u64,
-    #[arg(long, default_value_t = 1_000)]
+    #[arg(long, default_value_t = 3_000)]
     maximum_source_age_ms: i64,
     #[arg(long)]
     once: bool,

@@ -6,6 +6,8 @@ use reqwest::blocking::Client;
 use serde::Deserialize;
 use trading_core::liquidity_service::AggTradeSnapshot;
 
+const MAXIMUM_FUTURE_SKEW_MS: i64 = 1_000;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathStructureLiquidityFacts {
     pub generated_at_ms: i64,
@@ -62,14 +64,14 @@ impl PathStructureLiquidityClient {
             .json()
             .context("failed to decode path structure liquidity source")?;
         ensure!(
-            response.schema_version == "liquidity_api_snapshot.v1"
-                && !response.symbol.trim().is_empty(),
+            response.schema_version == "v1" && !response.symbol.trim().is_empty(),
             "unsupported path structure liquidity protocol"
         );
         let generated_at_ms = response.generated_at.timestamp_millis();
+        let source_age_ms = now_ms - generated_at_ms;
         ensure!(
-            generated_at_ms <= now_ms && now_ms - generated_at_ms <= maximum_age_ms,
-            "path structure liquidity source is stale"
+            source_age_ms >= -MAXIMUM_FUTURE_SKEW_MS && source_age_ms <= maximum_age_ms,
+            "path structure liquidity source is stale: age={source_age_ms}ms limit={maximum_age_ms}ms"
         );
         ensure!(
             response.snapshot.is_execution_grade,
