@@ -1,8 +1,22 @@
+use std::time::Duration;
+
 use anyhow::{Context, bail, ensure};
+use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::{sync::mpsc, time::timeout};
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::websocket_transport::connect_binance_websocket;
 
 pub const DEFAULT_BINANCE_OPTIONS_WS: &str = "wss://nbstream.binance.com/eoptions";
+pub const OPTIONS_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionStreamTermination {
+    Closed,
+    ReceiverClosed,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum OptionStreamEvent {
@@ -114,6 +128,41 @@ pub fn parse_options_stream_message(text: &str) -> anyhow::Result<OptionStreamEv
         "trade" => parse_trade(payload.clone()),
         "24hrTicker" | "ticker" => parse_ticker(payload.clone()),
         other => bail!("unsupported Binance options stream event: {other}"),
+    }
+}
+
+/// Runs one connection generation. A close frame or idle timeout returns to the
+/// caller so the collector can apply its bounded reconnect policy explicitly.
+pub async fn subscribe_options_stream_once(
+    url: &str,
+    proxy_url: Option<&str>,
+    idle_timeout: Duration,
+    sender: mpsc::Sender<OptionStreamEvent>,
+) -> anyhow::Result<OptionStreamTermination> {
+    let (mut socket, _) = connect_binance_websocket(url, proxy_url)
+        .await
+        .context("failed to connect Binance options stream")?;
+    loop {
+        let message = timeout(idle_timeout, socket.next())
+            .await
+            .context("Binance options stream idle timeout")?;
+        let Some(message) = message else {
+            return Ok(OptionStreamTermination::Closed);
+        };
+        match message.context("Binance options websocket receive failed")? {
+            Message::Text(text) => {
+                let event = parse_options_stream_message(&text)?;
+                if sender.send(event).await.is_err() {
+                    return Ok(OptionStreamTermination::ReceiverClosed);
+                }
+            }
+            Message::Ping(payload) => socket
+                .send(Message::Pong(payload))
+                .await
+                .context("failed to answer Binance options ping")?,
+            Message::Close(_) => return Ok(OptionStreamTermination::Closed),
+            _ => {}
+        }
     }
 }
 

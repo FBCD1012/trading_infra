@@ -53,6 +53,14 @@ pub struct OptionTickerWire {
     pub underlying_price: Option<f64>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct OptionOpenInterestWire {
+    pub observed_at_ms: i64,
+    pub symbol: String,
+    pub open_interest: f64,
+    pub open_interest_usd: Option<f64>,
+}
+
 #[derive(Debug, Deserialize)]
 struct ExchangeInfoResponse {
     #[serde(rename = "serverTime")]
@@ -125,6 +133,16 @@ struct TickerResponse {
     close_time: i64,
 }
 
+#[derive(Debug, Deserialize)]
+struct OpenInterestResponse {
+    symbol: String,
+    #[serde(rename = "sumOpenInterest")]
+    open_interest: String,
+    #[serde(rename = "sumOpenInterestUsd", default)]
+    open_interest_usd: Option<String>,
+    timestamp: String,
+}
+
 pub fn parse_exchange_info(text: &str) -> anyhow::Result<OptionsExchangeInfo> {
     let response: ExchangeInfoResponse = serde_json::from_str(text)?;
     let contracts = response
@@ -193,6 +211,27 @@ pub fn parse_ticker_rows(text: &str) -> anyhow::Result<Vec<OptionTickerWire>> {
         .collect())
 }
 
+pub fn parse_open_interest_rows(text: &str) -> anyhow::Result<Vec<OptionOpenInterestWire>> {
+    let rows: Vec<OpenInterestResponse> = serde_json::from_str(text)?;
+    rows.into_iter()
+        .filter(|row| row.symbol.starts_with("BTC-"))
+        .map(|row| {
+            let open_interest = row.open_interest.parse::<f64>()?;
+            let observed_at_ms = row.timestamp.parse::<i64>()?;
+            ensure!(
+                open_interest.is_finite() && open_interest >= 0.0,
+                "invalid option open interest"
+            );
+            Ok(OptionOpenInterestWire {
+                observed_at_ms,
+                symbol: row.symbol,
+                open_interest,
+                open_interest_usd: non_negative(row.open_interest_usd),
+            })
+        })
+        .collect()
+}
+
 fn finite(value: Option<String>) -> Option<f64> {
     value
         .and_then(|raw| raw.parse::<f64>().ok())
@@ -249,6 +288,32 @@ impl BinanceOptionsRestClient {
     pub async fn fetch_tickers(&self) -> anyhow::Result<Vec<OptionTickerWire>> {
         let text = self.get("/eapi/v1/ticker").await?;
         parse_ticker_rows(&text)
+    }
+
+    pub async fn fetch_open_interest(
+        &self,
+        expiration_yymmdd: &str,
+    ) -> anyhow::Result<Vec<OptionOpenInterestWire>> {
+        ensure!(
+            expiration_yymmdd.len() == 6
+                && expiration_yymmdd.bytes().all(|byte| byte.is_ascii_digit()),
+            "option expiration must be YYMMDD"
+        );
+        let text = self
+            .client
+            .get(format!("{}/eapi/v1/openInterest", self.base_url))
+            .query(&[
+                ("underlyingAsset", "BTC"),
+                ("expiration", expiration_yymmdd),
+            ])
+            .send()
+            .await
+            .context("failed to request Binance BTC option open interest")?
+            .error_for_status()
+            .context("Binance BTC option open-interest request failed")?
+            .text()
+            .await?;
+        parse_open_interest_rows(&text)
     }
 
     async fn get(&self, path: &str) -> anyhow::Result<String> {

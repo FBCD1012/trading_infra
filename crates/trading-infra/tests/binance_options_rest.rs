@@ -1,5 +1,5 @@
 use trading_infra::binance_options_rest::{
-    parse_exchange_info, parse_mark_rows, parse_ticker_rows,
+    parse_exchange_info, parse_mark_rows, parse_open_interest_rows, parse_ticker_rows,
 };
 
 #[test]
@@ -25,6 +25,18 @@ fn parses_only_trading_btc_option_contracts() {
     assert_eq!(snapshot.contracts.len(), 1);
     assert_eq!(snapshot.contracts[0].symbol, "BTC-260925-145000-C");
     assert_eq!(snapshot.contracts[0].option_side, "CALL");
+}
+
+#[test]
+fn parses_open_interest_and_preserves_zero() {
+    let rows = parse_open_interest_rows(
+        r#"[{"symbol":"BTC-260925-73000-C","sumOpenInterest":"0.0",
+        "sumOpenInterestUsd":"0.000000000","timestamp":"1788331620000"}]"#,
+    )
+    .unwrap();
+    assert_eq!(rows[0].open_interest, 0.0);
+    assert_eq!(rows[0].open_interest_usd, Some(0.0));
+    assert_eq!(rows[0].observed_at_ms, 1788331620000);
 }
 
 #[test]
