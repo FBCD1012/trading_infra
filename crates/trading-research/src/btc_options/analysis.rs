@@ -1,0 +1,252 @@
+use std::collections::{BTreeMap, HashMap};
+
+use anyhow::ensure;
+use serde::{Deserialize, Serialize};
+
+use super::{BtcOptionContractV1, BtcOptionQuoteV1, OptionTypeV1};
+
+pub const BTC_OPTIONS_PORTRAIT_SCHEMA_V1: &str = "btc_options_portrait.v1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct OptionsPortraitPolicyV1 {
+    pub max_quote_age_ms: i64,
+    pub target_delta: f64,
+    pub max_delta_error: f64,
+}
+
+impl Default for OptionsPortraitPolicyV1 {
+    fn default() -> Self {
+        Self {
+            max_quote_age_ms: 5_000,
+            target_delta: 0.25,
+            max_delta_error: 0.15,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TermIvPointV1 {
+    pub expiry_ms: i64,
+    pub atm_strike: f64,
+    pub atm_iv: f64,
+    pub contributing_contracts: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BtcOptionsPortraitV1 {
+    pub schema_version: String,
+    pub observed_at_ms: i64,
+    pub underlying_price: Option<f64>,
+    pub nearest_expiry_ms: Option<i64>,
+    pub atm_strike: Option<f64>,
+    pub atm_iv: Option<f64>,
+    pub term_structure: Vec<TermIvPointV1>,
+    pub call_25d_iv: Option<f64>,
+    pub put_25d_iv: Option<f64>,
+    pub call_25d_error: Option<f64>,
+    pub put_25d_error: Option<f64>,
+    pub skew_25d_vol_points: Option<f64>,
+    pub put_call_open_interest_ratio: Option<f64>,
+    pub put_open_interest: f64,
+    pub call_open_interest: f64,
+    pub put_call_volume_ratio: Option<f64>,
+    pub put_volume: f64,
+    pub call_volume: f64,
+    pub gamma_concentration_strike: Option<f64>,
+    pub gamma_concentration_exposure: Option<f64>,
+    pub usable_contracts: usize,
+    pub rejected_stale: usize,
+    pub rejected_invalid: usize,
+    pub rejected_missing_iv: usize,
+}
+
+struct Usable<'a> {
+    contract: &'a BtcOptionContractV1,
+    quote: &'a BtcOptionQuoteV1,
+}
+
+pub fn build_options_portrait(
+    contracts: &[BtcOptionContractV1],
+    quotes: &[BtcOptionQuoteV1],
+    observed_at_ms: i64,
+    policy: OptionsPortraitPolicyV1,
+) -> anyhow::Result<BtcOptionsPortraitV1> {
+    ensure!(observed_at_ms >= 0, "invalid portrait clock");
+    ensure!(policy.max_quote_age_ms > 0, "invalid quote age policy");
+    let by_symbol: HashMap<&str, &BtcOptionContractV1> = contracts
+        .iter()
+        .map(|row| (row.symbol.as_str(), row))
+        .collect();
+    let mut usable = Vec::new();
+    let (mut rejected_stale, mut rejected_invalid, mut rejected_missing_iv) = (0, 0, 0);
+    for quote in quotes {
+        let Some(contract) = by_symbol.get(quote.symbol.as_str()).copied() else {
+            continue;
+        };
+        if observed_at_ms.saturating_sub(quote.event_time_ms) > policy.max_quote_age_ms {
+            rejected_stale += 1;
+        } else if contract.validate().is_err() || quote.validate().is_err() {
+            rejected_invalid += 1;
+        } else if quote.mark_iv.is_none() {
+            rejected_missing_iv += 1;
+        } else if contract.expiry_ms > observed_at_ms {
+            usable.push(Usable { contract, quote });
+        }
+    }
+    usable.sort_by(|a, b| a.contract.symbol.cmp(&b.contract.symbol));
+
+    let underlying_price = median(
+        usable
+            .iter()
+            .filter_map(|row| row.quote.underlying_price)
+            .collect(),
+    );
+    let nearest_expiry_ms = usable.iter().map(|row| row.contract.expiry_ms).min();
+    let term_structure = underlying_price
+        .map(|spot| build_term_structure(&usable, spot))
+        .unwrap_or_default();
+    let nearest_term =
+        nearest_expiry_ms.and_then(|expiry| term_structure.iter().find(|p| p.expiry_ms == expiry));
+    let (call_25d_iv, call_25d_error) =
+        delta_point(&usable, nearest_expiry_ms, OptionTypeV1::Call, policy);
+    let (put_25d_iv, put_25d_error) =
+        delta_point(&usable, nearest_expiry_ms, OptionTypeV1::Put, policy);
+    let skew_25d_vol_points = put_25d_iv
+        .zip(call_25d_iv)
+        .map(|(put, call)| round((put - call) * 100.0));
+
+    let call_open_interest = sum_for_side(&usable, OptionTypeV1::Call, |q| q.open_interest);
+    let put_open_interest = sum_for_side(&usable, OptionTypeV1::Put, |q| q.open_interest);
+    let call_volume = sum_for_side(&usable, OptionTypeV1::Call, |q| q.volume);
+    let put_volume = sum_for_side(&usable, OptionTypeV1::Put, |q| q.volume);
+    let (gamma_concentration_strike, gamma_concentration_exposure) = gamma_concentration(&usable);
+
+    Ok(BtcOptionsPortraitV1 {
+        schema_version: BTC_OPTIONS_PORTRAIT_SCHEMA_V1.into(),
+        observed_at_ms,
+        underlying_price,
+        nearest_expiry_ms,
+        atm_strike: nearest_term.map(|p| p.atm_strike),
+        atm_iv: nearest_term.map(|p| p.atm_iv),
+        term_structure,
+        call_25d_iv,
+        put_25d_iv,
+        call_25d_error,
+        put_25d_error,
+        skew_25d_vol_points,
+        put_call_open_interest_ratio: ratio(put_open_interest, call_open_interest),
+        put_open_interest,
+        call_open_interest,
+        put_call_volume_ratio: ratio(put_volume, call_volume),
+        put_volume,
+        call_volume,
+        gamma_concentration_strike,
+        gamma_concentration_exposure,
+        usable_contracts: usable.len(),
+        rejected_stale,
+        rejected_invalid,
+        rejected_missing_iv,
+    })
+}
+
+fn build_term_structure(rows: &[Usable<'_>], spot: f64) -> Vec<TermIvPointV1> {
+    let mut expiries: BTreeMap<i64, Vec<&Usable<'_>>> = BTreeMap::new();
+    for row in rows {
+        expiries
+            .entry(row.contract.expiry_ms)
+            .or_default()
+            .push(row);
+    }
+    expiries
+        .into_iter()
+        .filter_map(|(expiry_ms, rows)| {
+            let atm_strike = rows
+                .iter()
+                .map(|r| r.contract.strike)
+                .min_by(|a, b| (a - spot).abs().total_cmp(&(b - spot).abs()))?;
+            let ivs: Vec<f64> = rows
+                .iter()
+                .filter(|r| r.contract.strike == atm_strike)
+                .filter_map(|r| r.quote.mark_iv)
+                .collect();
+            Some(TermIvPointV1 {
+                expiry_ms,
+                atm_strike,
+                atm_iv: mean(&ivs)?,
+                contributing_contracts: ivs.len(),
+            })
+        })
+        .collect()
+}
+
+fn delta_point(
+    rows: &[Usable<'_>],
+    expiry: Option<i64>,
+    side: OptionTypeV1,
+    policy: OptionsPortraitPolicyV1,
+) -> (Option<f64>, Option<f64>) {
+    let Some(expiry) = expiry else {
+        return (None, None);
+    };
+    let best = rows
+        .iter()
+        .filter(|r| r.contract.expiry_ms == expiry && r.contract.option_type == side)
+        .filter_map(|r| r.quote.delta.zip(r.quote.mark_iv))
+        .map(|(delta, iv)| ((delta.abs() - policy.target_delta).abs(), iv))
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    match best {
+        Some((error, iv)) if error <= policy.max_delta_error => (Some(iv), Some(error)),
+        _ => (None, None),
+    }
+}
+
+fn sum_for_side(
+    rows: &[Usable<'_>],
+    side: OptionTypeV1,
+    value: impl Fn(&BtcOptionQuoteV1) -> Option<f64>,
+) -> f64 {
+    rows.iter()
+        .filter(|r| r.contract.option_type == side)
+        .filter_map(|r| value(r.quote))
+        .sum()
+}
+
+fn gamma_concentration(rows: &[Usable<'_>]) -> (Option<f64>, Option<f64>) {
+    let mut by_strike: BTreeMap<u64, (f64, f64)> = BTreeMap::new();
+    for row in rows {
+        if let Some((gamma, oi)) = row.quote.gamma.zip(row.quote.open_interest) {
+            let entry = by_strike
+                .entry(row.contract.strike.to_bits())
+                .or_insert((row.contract.strike, 0.0));
+            entry.1 += gamma.abs() * oi;
+        }
+    }
+    by_strike
+        .into_values()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or((None, None), |(strike, exposure)| {
+            (Some(strike), Some(exposure))
+        })
+}
+
+fn ratio(numerator: f64, denominator: f64) -> Option<f64> {
+    (denominator > 0.0).then_some(numerator / denominator)
+}
+fn mean(values: &[f64]) -> Option<f64> {
+    (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
+}
+fn median(mut values: Vec<f64>) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f64::total_cmp);
+    let middle = values.len() / 2;
+    Some(if values.len() % 2 == 0 {
+        (values[middle - 1] + values[middle]) / 2.0
+    } else {
+        values[middle]
+    })
+}
+fn round(value: f64) -> f64 {
+    (value * 1e9).round() / 1e9
+}
