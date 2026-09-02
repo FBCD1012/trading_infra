@@ -60,6 +60,37 @@ pub struct BtcOptionsPortraitV1 {
     pub rejected_missing_iv: usize,
 }
 
+impl BtcOptionsPortraitV1 {
+    pub fn empty(observed_at_ms: i64) -> Self {
+        Self {
+            schema_version: BTC_OPTIONS_PORTRAIT_SCHEMA_V1.into(),
+            observed_at_ms,
+            underlying_price: None,
+            nearest_expiry_ms: None,
+            atm_strike: None,
+            atm_iv: None,
+            term_structure: Vec::new(),
+            call_25d_iv: None,
+            put_25d_iv: None,
+            call_25d_error: None,
+            put_25d_error: None,
+            skew_25d_vol_points: None,
+            put_call_open_interest_ratio: None,
+            put_open_interest: 0.0,
+            call_open_interest: 0.0,
+            put_call_volume_ratio: None,
+            put_volume: 0.0,
+            call_volume: 0.0,
+            gamma_concentration_strike: None,
+            gamma_concentration_exposure: None,
+            usable_contracts: 0,
+            rejected_stale: 0,
+            rejected_invalid: 0,
+            rejected_missing_iv: 0,
+        }
+    }
+}
+
 struct Usable<'a> {
     contract: &'a BtcOptionContractV1,
     quote: &'a BtcOptionQuoteV1,
