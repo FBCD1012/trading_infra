@@ -10,18 +10,18 @@ SCRIPT="$ROOT_DIR/scripts/start_ten_minute_path_structure_live.sh"
 }
 
 help="$($SCRIPT --help)"
-grep -q 'Liquidity + Path Risk V2 RAW + Path Structure V1' <<<"$help"
+grep -q 'Liquidity + Wall V2 + Path Structure RAW V2' <<<"$help"
 grep -q 'Ctrl-C stops every owned process' <<<"$help"
 
-grep -q 'start_path_risk_v2_raw_oos.sh' "$SCRIPT"
-grep -q 'start_ten_minute_path_structure_oos.sh' "$SCRIPT"
+grep -q 'liquidity-serve' "$SCRIPT"
+grep -q 'start_ten_minute_path_structure_raw_oos.sh' "$SCRIPT"
 grep -q 'process_tree.sh' "$SCRIPT"
 grep -q '"latest_execution_grade":true' "$SCRIPT"
 grep -q '"high_confidence_ready":true' "$SCRIPT"
 grep -q '"latest_orderbook_status":"Ready"' "$SCRIPT"
 
-if grep -Eq 'start_ten_minute_pricing|joint_probability|alpha|strategy' "$SCRIPT"; then
-  printf 'one-click Path Structure launcher must not start pricing, joint probability, Alpha, or strategies\n' >&2
+if grep -Eq 'start_path_risk|path-state|M2|M3|start_ten_minute_pricing|joint_probability|alpha|strategy' "$SCRIPT"; then
+  printf 'one-click raw Path Structure launcher must not start Path Risk, M2/M3, pricing, joint probability, Alpha, or strategies\n' >&2
   exit 1
 fi
 
