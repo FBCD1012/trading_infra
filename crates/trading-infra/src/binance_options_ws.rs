@@ -1,0 +1,177 @@
+use anyhow::{Context, bail, ensure};
+use serde::Deserialize;
+use serde_json::Value;
+
+pub const DEFAULT_BINANCE_OPTIONS_WS: &str = "wss://nbstream.binance.com/eoptions";
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum OptionStreamEvent {
+    Trade(OptionTradeWire),
+    Ticker(OptionTickerWire),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OptionTradeWire {
+    pub event_time_ms: i64,
+    pub trade_time_ms: i64,
+    pub symbol: String,
+    pub trade_id: u64,
+    pub price: f64,
+    pub quantity: f64,
+    pub buy_order_id: Option<u64>,
+    pub sell_order_id: Option<u64>,
+    pub direction: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OptionTickerWire {
+    pub event_time_ms: i64,
+    pub symbol: String,
+    pub last_price: Option<f64>,
+    pub last_quantity: Option<f64>,
+    pub bid_price: Option<f64>,
+    pub ask_price: Option<f64>,
+    pub volume: Option<f64>,
+    pub quote_amount: Option<f64>,
+    pub trade_count: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TradePayload {
+    #[serde(rename = "E")]
+    event_time: i64,
+    #[serde(rename = "T")]
+    trade_time: i64,
+    #[serde(rename = "s")]
+    symbol: String,
+    #[serde(rename = "t")]
+    trade_id: u64,
+    #[serde(rename = "p")]
+    price: String,
+    #[serde(rename = "q")]
+    quantity: String,
+    #[serde(rename = "b", default)]
+    buy_order_id: Option<u64>,
+    #[serde(rename = "a", default)]
+    sell_order_id: Option<u64>,
+    #[serde(rename = "S", default)]
+    direction: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TickerPayload {
+    #[serde(rename = "E")]
+    event_time: i64,
+    #[serde(rename = "s")]
+    symbol: String,
+    #[serde(rename = "c", default)]
+    last_price: Option<String>,
+    #[serde(rename = "Q", default)]
+    last_quantity: Option<String>,
+    #[serde(rename = "b", default)]
+    bid_price: Option<String>,
+    #[serde(rename = "a", default)]
+    ask_price: Option<String>,
+    #[serde(rename = "v", default)]
+    volume: Option<String>,
+    #[serde(rename = "A", default)]
+    quote_amount: Option<String>,
+    #[serde(rename = "n", default)]
+    trade_count: Option<u64>,
+}
+
+pub fn build_options_combined_url(base: &str, streams: &[&str]) -> anyhow::Result<String> {
+    ensure!(
+        !streams.is_empty(),
+        "at least one options stream is required"
+    );
+    let normalized = streams
+        .iter()
+        .map(|stream| {
+            ensure!(
+                stream.to_ascii_uppercase().starts_with("BTC@")
+                    || stream.to_ascii_uppercase().starts_with("BTC-"),
+                "only BTC options streams are supported"
+            );
+            Ok(stream.to_ascii_lowercase())
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(format!(
+        "{}/stream?streams={}",
+        base.trim_end_matches('/'),
+        normalized.join("/")
+    ))
+}
+
+pub fn parse_options_stream_message(text: &str) -> anyhow::Result<OptionStreamEvent> {
+    let root: Value = serde_json::from_str(text).context("invalid Binance options stream JSON")?;
+    let payload = root.get("data").unwrap_or(&root);
+    let event_type = payload
+        .get("e")
+        .and_then(Value::as_str)
+        .context("options stream payload has no event type")?;
+    match event_type {
+        "trade" => parse_trade(payload.clone()),
+        "24hrTicker" | "ticker" => parse_ticker(payload.clone()),
+        other => bail!("unsupported Binance options stream event: {other}"),
+    }
+}
+
+fn parse_trade(value: Value) -> anyhow::Result<OptionStreamEvent> {
+    let row: TradePayload = serde_json::from_value(value)?;
+    ensure!(row.symbol.starts_with("BTC-"), "non-BTC option payload");
+    let price = row
+        .price
+        .parse::<f64>()
+        .context("invalid option trade price")?;
+    let quantity = row
+        .quantity
+        .parse::<f64>()
+        .context("invalid option trade quantity")?;
+    ensure!(
+        price.is_finite() && price > 0.0,
+        "invalid option trade price"
+    );
+    ensure!(quantity.is_finite(), "invalid option trade quantity");
+    Ok(OptionStreamEvent::Trade(OptionTradeWire {
+        event_time_ms: row.event_time,
+        trade_time_ms: row.trade_time,
+        symbol: row.symbol,
+        trade_id: row.trade_id,
+        price,
+        quantity,
+        buy_order_id: row.buy_order_id,
+        sell_order_id: row.sell_order_id,
+        direction: row.direction,
+    }))
+}
+
+fn parse_ticker(value: Value) -> anyhow::Result<OptionStreamEvent> {
+    let row: TickerPayload = serde_json::from_value(value)?;
+    ensure!(row.symbol.starts_with("BTC-"), "non-BTC option payload");
+    Ok(OptionStreamEvent::Ticker(OptionTickerWire {
+        event_time_ms: row.event_time,
+        symbol: row.symbol,
+        last_price: positive(row.last_price),
+        last_quantity: positive(row.last_quantity),
+        bid_price: positive(row.bid_price),
+        ask_price: positive(row.ask_price),
+        volume: non_negative(row.volume),
+        quote_amount: non_negative(row.quote_amount),
+        trade_count: row.trade_count,
+    }))
+}
+
+fn finite(value: Option<String>) -> Option<f64> {
+    value
+        .and_then(|raw| raw.parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+}
+
+fn positive(value: Option<String>) -> Option<f64> {
+    finite(value).filter(|value| *value > 0.0)
+}
+
+fn non_negative(value: Option<String>) -> Option<f64> {
+    finite(value).filter(|value| *value >= 0.0)
+}
