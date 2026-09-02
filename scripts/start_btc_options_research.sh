@@ -48,7 +48,16 @@ binary_is_compatible() {
   [[ -x "$BINARY" ]] && "$BINARY" --help 2>&1 | grep -q -- '--portrait-interval-sec'
 }
 
-if ((BUILD == 0)) && ! binary_is_compatible; then
+binary_is_current() {
+  binary_is_compatible || return 1
+  [[ ! "$ROOT_DIR/Cargo.toml" -nt "$BINARY" ]] || return 1
+  [[ ! "$ROOT_DIR/Cargo.lock" -nt "$BINARY" ]] || return 1
+  local newer
+  newer="$(find "$ROOT_DIR/crates/trading-core/src" "$ROOT_DIR/crates/trading-infra/src" "$ROOT_DIR/crates/trading-research/src" -type f -newer "$BINARY" -print -quit)"
+  [[ -z "$newer" ]]
+}
+
+if ((BUILD == 0)) && ! binary_is_current; then
   if ((BINARY_EXPLICIT == 1)); then
     printf '[失败] 指定的程序版本过旧，不支持当前启动脚本: %s\n' "$BINARY" >&2
     printf '请提供新版程序，或移除 --binary 让脚本自动构建。\n' >&2

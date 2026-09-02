@@ -197,7 +197,7 @@ cd /Users/dongqing/trading_system
 bash scripts/start_btc_options_research.sh
 ```
 
-程序首次运行会自动构建缺失的 Release 二进制。终端实时显示 BTC 标的价格、可用合约数、ATM IV、25Δ Put-Call 偏斜、Put/Call OI 与成交量比、Gamma 集中行权价。所有输出均为 `RESEARCH ONLY · NO TRADE`，不生成方向或交易建议。
+程序首次运行会自动构建缺失或落后于源码的 Release 二进制。终端只统计剩余期限不超过 24 小时的 BTC 期权，实时显示 BTC 标的价格、可用合约数、ATM IV、25Δ Put-Call 偏斜、Put/Call OI 与成交量比、Gamma 集中行权价，并将年化 ATM IV 缩放为十分钟 P50/P80/P95 隐含波动区间。OI/Gamma 聚集位于现价上方或下方只作为结构事实；在完成 Future OOS 校准前不伪装成涨跌概率。所有输出均为 `RESEARCH ONLY · NO TRADE`。
 
 默认数据写入 `logs/btc_options_research_v1/`。无效 IV 哨兵、零边报价和缺失 Greeks 保持缺失，不伪造成有效数值；短暂网络/TLS 错误采用有限退避重试，超过重试次数会明确退出。需要代理时使用 `--proxy http://127.0.0.1:端口` 或 `HTTPS_PROXY`。单次连通性检查可运行：
 

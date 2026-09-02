@@ -10,6 +10,7 @@ pub const BTC_OPTIONS_PORTRAIT_SCHEMA_V1: &str = "btc_options_portrait.v1";
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct OptionsPortraitPolicyV1 {
     pub max_quote_age_ms: i64,
+    pub max_time_to_expiry_ms: i64,
     pub target_delta: f64,
     pub max_delta_error: f64,
 }
@@ -18,6 +19,7 @@ impl Default for OptionsPortraitPolicyV1 {
     fn default() -> Self {
         Self {
             max_quote_age_ms: 5_000,
+            max_time_to_expiry_ms: 24 * 60 * 60 * 1_000,
             target_delta: 0.25,
             max_delta_error: 0.15,
         }
@@ -30,6 +32,16 @@ pub struct TermIvPointV1 {
     pub atm_strike: f64,
     pub atm_iv: f64,
     pub contributing_contracts: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StrikeLiquidityNodeV1 {
+    pub strike: f64,
+    pub call_open_interest: f64,
+    pub put_open_interest: f64,
+    pub call_volume: f64,
+    pub put_volume: f64,
+    pub gamma_open_interest: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,6 +66,7 @@ pub struct BtcOptionsPortraitV1 {
     pub call_volume: f64,
     pub gamma_concentration_strike: Option<f64>,
     pub gamma_concentration_exposure: Option<f64>,
+    pub strike_liquidity: Vec<StrikeLiquidityNodeV1>,
     pub usable_contracts: usize,
     pub rejected_stale: usize,
     pub rejected_invalid: usize,
@@ -83,6 +96,7 @@ impl BtcOptionsPortraitV1 {
             call_volume: 0.0,
             gamma_concentration_strike: None,
             gamma_concentration_exposure: None,
+            strike_liquidity: Vec::new(),
             usable_contracts: 0,
             rejected_stale: 0,
             rejected_invalid: 0,
@@ -104,6 +118,10 @@ pub fn build_options_portrait(
 ) -> anyhow::Result<BtcOptionsPortraitV1> {
     ensure!(observed_at_ms >= 0, "invalid portrait clock");
     ensure!(policy.max_quote_age_ms > 0, "invalid quote age policy");
+    ensure!(
+        policy.max_time_to_expiry_ms > 0,
+        "invalid expiry horizon policy"
+    );
     let by_symbol: HashMap<&str, &BtcOptionContractV1> = contracts
         .iter()
         .map(|row| (row.symbol.as_str(), row))
@@ -120,7 +138,9 @@ pub fn build_options_portrait(
             rejected_invalid += 1;
         } else if quote.mark_iv.is_none() {
             rejected_missing_iv += 1;
-        } else if contract.expiry_ms > observed_at_ms {
+        } else if contract.expiry_ms > observed_at_ms
+            && contract.expiry_ms - observed_at_ms <= policy.max_time_to_expiry_ms
+        {
             usable.push(Usable { contract, quote });
         }
     }
@@ -151,6 +171,7 @@ pub fn build_options_portrait(
     let call_volume = sum_for_side(&usable, OptionTypeV1::Call, |q| q.volume);
     let put_volume = sum_for_side(&usable, OptionTypeV1::Put, |q| q.volume);
     let (gamma_concentration_strike, gamma_concentration_exposure) = gamma_concentration(&usable);
+    let strike_liquidity = build_strike_liquidity(&usable);
 
     Ok(BtcOptionsPortraitV1 {
         schema_version: BTC_OPTIONS_PORTRAIT_SCHEMA_V1.into(),
@@ -173,11 +194,44 @@ pub fn build_options_portrait(
         call_volume,
         gamma_concentration_strike,
         gamma_concentration_exposure,
+        strike_liquidity,
         usable_contracts: usable.len(),
         rejected_stale,
         rejected_invalid,
         rejected_missing_iv,
     })
+}
+
+fn build_strike_liquidity(rows: &[Usable<'_>]) -> Vec<StrikeLiquidityNodeV1> {
+    let mut nodes = BTreeMap::<u64, StrikeLiquidityNodeV1>::new();
+    for row in rows {
+        let node = nodes
+            .entry(row.contract.strike.to_bits())
+            .or_insert(StrikeLiquidityNodeV1 {
+                strike: row.contract.strike,
+                call_open_interest: 0.0,
+                put_open_interest: 0.0,
+                call_volume: 0.0,
+                put_volume: 0.0,
+                gamma_open_interest: 0.0,
+            });
+        let open_interest = row.quote.open_interest.unwrap_or(0.0);
+        let volume = row.quote.volume.unwrap_or(0.0);
+        match row.contract.option_type {
+            OptionTypeV1::Call => {
+                node.call_open_interest += open_interest;
+                node.call_volume += volume;
+            }
+            OptionTypeV1::Put => {
+                node.put_open_interest += open_interest;
+                node.put_volume += volume;
+            }
+        }
+        node.gamma_open_interest += row.quote.gamma.unwrap_or(0.0).abs() * open_interest;
+    }
+    let mut nodes = nodes.into_values().collect::<Vec<_>>();
+    nodes.sort_by(|a, b| a.strike.total_cmp(&b.strike));
+    nodes
 }
 
 fn build_term_structure(rows: &[Usable<'_>], spot: f64) -> Vec<TermIvPointV1> {

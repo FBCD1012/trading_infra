@@ -1,7 +1,10 @@
-use super::analysis::BtcOptionsPortraitV1;
+use super::{
+    analysis::BtcOptionsPortraitV1,
+    ten_minute::{OptionsStructureBiasV1, derive_ten_minute_options_structure},
+};
 
 pub fn render_options_portrait(portrait: &BtcOptionsPortraitV1) -> String {
-    format!(
+    let mut output = format!(
         "[BTC期权] RESEARCH ONLY · NO TRADE\n[行情] 标的={} · 可用合约={} · ATM={} · ATM IV={}\n[结构] 25Δ偏斜={} vol · Put/Call OI={} · Put/Call量={} · Gamma集中={}",
         number(portrait.underlying_price, 2),
         portrait.usable_contracts,
@@ -11,7 +14,24 @@ pub fn render_options_portrait(portrait: &BtcOptionsPortraitV1) -> String {
         number(portrait.put_call_open_interest_ratio, 3),
         number(portrait.put_call_volume_ratio, 3),
         number(portrait.gamma_concentration_strike, 0),
-    )
+    );
+    if let Ok(structure) = derive_ten_minute_options_structure(portrait) {
+        output.push_str(&format!(
+            "\n[10分钟] 隐含P50=±{} · P80=±{} · P95=±{} · OI聚集={} · Gamma聚集={} · 结构={} · 概率=等待Future OOS校准",
+            number(Some(structure.p50_half_width), 1), number(Some(structure.p80_half_width), 1),
+            number(Some(structure.p95_half_width), 1), number(structure.oi_center_strike, 0),
+            number(structure.gamma_center_strike, 0), bias_text(structure.structure_bias),
+        ));
+    }
+    output
+}
+
+fn bias_text(value: OptionsStructureBiasV1) -> &'static str {
+    match value {
+        OptionsStructureBiasV1::AboveSpot => "聚集区在现价上方",
+        OptionsStructureBiasV1::BelowSpot => "聚集区在现价下方",
+        OptionsStructureBiasV1::Balanced => "现价附近均衡",
+    }
 }
 
 fn number(value: Option<f64>, decimals: usize) -> String {
