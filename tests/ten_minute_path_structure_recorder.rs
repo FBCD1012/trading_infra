@@ -58,6 +58,22 @@ fn records_one_point_per_second_settles_and_recovers_without_duplicates() {
     );
 }
 
+#[test]
+fn empty_trajectory_settles_as_unavailable_instead_of_stopping_the_collector() {
+    let root = TestDir::new();
+    let mut recorder = PathStructureRecorderV1::open(config(root.path())).unwrap();
+    recorder
+        .record_observation(observation(), 1_120_000)
+        .unwrap();
+    assert_eq!(recorder.settle_due(1_600_000).unwrap(), 1);
+    let settlement = &recorder.state().settlements[0];
+    assert!(!settlement.trainable);
+    assert_eq!(
+        settlement.unavailable_reason.as_deref(),
+        Some("trajectory_is_empty")
+    );
+}
+
 fn config(output_dir: &std::path::Path) -> PathStructureRecorderConfigV1 {
     PathStructureRecorderConfigV1 {
         output_dir: output_dir.to_path_buf(),

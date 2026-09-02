@@ -131,6 +131,10 @@ impl PathStructureRecorderV1 {
         &self.state
     }
 
+    pub fn active_observations(&self) -> impl Iterator<Item = &PathStructureObservationV1> {
+        self.state.active.values().map(|active| &active.observation)
+    }
+
     pub fn record_observation(
         &mut self,
         observation: PathStructureObservationV1,
@@ -229,11 +233,22 @@ impl PathStructureRecorderV1 {
                 continue;
             }
             let active = self.state.active.get(&event_id).expect("due active event");
-            let settlement = derive_path_structure_labels(
-                &active.observation,
-                &active.points,
-                &self.config.label_policy,
-            )?;
+            let settlement = if active.points.is_empty() {
+                PathStructureSettlementV1::unavailable(
+                    active.observation.event_id.clone(),
+                    active.observation.phase,
+                    active.observation.window_start_ms,
+                    active.observation.target_settlement_ms,
+                    self.config.label_policy.clone(),
+                    "trajectory_is_empty".into(),
+                )
+            } else {
+                derive_path_structure_labels(
+                    &active.observation,
+                    &active.points,
+                    &self.config.label_policy,
+                )?
+            };
             let json = serde_json::to_string(&settlement)?;
             if self
                 .settlements
