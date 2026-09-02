@@ -129,7 +129,7 @@ struct TickerResponse {
     trade_count: Option<u64>,
     #[serde(rename = "exercisePrice", default)]
     underlying_price: Option<String>,
-    #[serde(rename = "closeTime")]
+    #[serde(rename = "closeTime", default)]
     close_time: i64,
 }
 

@@ -1,0 +1,162 @@
+use std::collections::BTreeMap;
+
+use anyhow::{Context, ensure};
+use trading_infra::binance_options_rest::{
+    OptionMarkWire, OptionOpenInterestWire, OptionTickerWire, OptionsExchangeInfo,
+};
+
+use super::{
+    BTC_OPTIONS_CONTRACT_SCHEMA_V1, BTC_OPTIONS_QUOTE_SCHEMA_V1, BtcOptionContractV1,
+    BtcOptionQuoteV1, OptionTypeV1,
+    analysis::{BtcOptionsPortraitV1, OptionsPortraitPolicyV1, build_options_portrait},
+};
+
+pub struct BtcOptionsCollectorV1 {
+    contracts: BTreeMap<String, BtcOptionContractV1>,
+    quotes: BTreeMap<String, BtcOptionQuoteV1>,
+    catalogue_time_ms: Option<i64>,
+    policy: OptionsPortraitPolicyV1,
+}
+
+impl BtcOptionsCollectorV1 {
+    pub fn new(max_quote_age_ms: i64) -> Self {
+        Self {
+            contracts: BTreeMap::new(),
+            quotes: BTreeMap::new(),
+            catalogue_time_ms: None,
+            policy: OptionsPortraitPolicyV1 {
+                max_quote_age_ms,
+                ..Default::default()
+            },
+        }
+    }
+
+    pub fn contracts(&self) -> Vec<BtcOptionContractV1> {
+        self.contracts.values().cloned().collect()
+    }
+    pub fn quotes(&self) -> Vec<BtcOptionQuoteV1> {
+        self.quotes.values().cloned().collect()
+    }
+    pub fn catalogue_time_ms(&self) -> Option<i64> {
+        self.catalogue_time_ms
+    }
+
+    pub fn replace_catalogue(&mut self, info: OptionsExchangeInfo) -> anyhow::Result<()> {
+        let mut next = BTreeMap::new();
+        for wire in info.contracts {
+            let option_type = match wire.option_side.as_str() {
+                "CALL" => OptionTypeV1::Call,
+                "PUT" => OptionTypeV1::Put,
+                other => anyhow::bail!("unsupported option side {other}"),
+            };
+            let contract = BtcOptionContractV1 {
+                schema_version: BTC_OPTIONS_CONTRACT_SCHEMA_V1.into(),
+                symbol: wire.symbol.clone(),
+                underlying: wire.underlying,
+                expiry_ms: wire.expiry_time_ms,
+                strike: wire.strike_price,
+                option_type,
+                status: "TRADING".into(),
+            };
+            contract.validate()?;
+            next.insert(wire.symbol, contract);
+        }
+        ensure!(!next.is_empty(), "BTC options catalogue is empty");
+        self.quotes.retain(|symbol, _| next.contains_key(symbol));
+        self.contracts = next;
+        self.catalogue_time_ms = Some(info.exchange_time_ms);
+        Ok(())
+    }
+
+    pub fn merge_marks(&mut self, rows: Vec<OptionMarkWire>) -> anyhow::Result<()> {
+        for row in rows {
+            if !self.contracts.contains_key(&row.symbol) {
+                continue;
+            }
+            let quote = self.quote_mut(&row.symbol, row.observed_at_ms);
+            quote.event_time_ms = quote.event_time_ms.max(row.observed_at_ms);
+            quote.received_time_ms = quote.received_time_ms.max(row.observed_at_ms);
+            quote.mark_price = row.mark_price;
+            quote.bid_iv = row.bid_iv;
+            quote.ask_iv = row.ask_iv;
+            quote.mark_iv = row.mark_iv;
+            quote.delta = row.delta;
+            quote.gamma = row.gamma;
+            quote.theta = row.theta;
+            quote.vega = row.vega;
+            quote.validate()?;
+        }
+        Ok(())
+    }
+
+    pub fn merge_tickers(&mut self, rows: Vec<OptionTickerWire>) -> anyhow::Result<()> {
+        for row in rows {
+            if !self.contracts.contains_key(&row.symbol) {
+                continue;
+            }
+            let quote = self.quote_mut(&row.symbol, row.observed_at_ms);
+            quote.event_time_ms = quote.event_time_ms.max(row.observed_at_ms);
+            quote.received_time_ms = quote.received_time_ms.max(row.observed_at_ms);
+            quote.underlying_price = row.underlying_price;
+            quote.bid_price = row.bid_price;
+            quote.ask_price = row.ask_price;
+            quote.volume = row.volume;
+            quote.validate()?;
+        }
+        Ok(())
+    }
+
+    pub fn merge_open_interest(&mut self, rows: Vec<OptionOpenInterestWire>) -> anyhow::Result<()> {
+        for row in rows {
+            if !self.contracts.contains_key(&row.symbol) {
+                continue;
+            }
+            let quote = self.quote_mut(&row.symbol, row.observed_at_ms);
+            quote.event_time_ms = quote.event_time_ms.max(row.observed_at_ms);
+            quote.received_time_ms = quote.received_time_ms.max(row.observed_at_ms);
+            quote.open_interest = Some(row.open_interest);
+            quote.validate()?;
+        }
+        Ok(())
+    }
+
+    pub fn portrait(&self, observed_at_ms: i64) -> anyhow::Result<BtcOptionsPortraitV1> {
+        ensure!(
+            self.catalogue_time_ms.is_some(),
+            "BTC options catalogue not loaded"
+        );
+        build_options_portrait(
+            &self.contracts.values().cloned().collect::<Vec<_>>(),
+            &self.quotes.values().cloned().collect::<Vec<_>>(),
+            observed_at_ms,
+            self.policy,
+        )
+        .context("failed to derive BTC options portrait")
+    }
+
+    fn quote_mut(&mut self, symbol: &str, observed_at_ms: i64) -> &mut BtcOptionQuoteV1 {
+        self.quotes
+            .entry(symbol.to_string())
+            .or_insert_with(|| BtcOptionQuoteV1 {
+                schema_version: BTC_OPTIONS_QUOTE_SCHEMA_V1.into(),
+                symbol: symbol.into(),
+                event_time_ms: observed_at_ms,
+                received_time_ms: observed_at_ms,
+                underlying_price: None,
+                mark_price: None,
+                bid_price: None,
+                bid_quantity: None,
+                ask_price: None,
+                ask_quantity: None,
+                mark_iv: None,
+                bid_iv: None,
+                ask_iv: None,
+                delta: None,
+                gamma: None,
+                theta: None,
+                vega: None,
+                open_interest: None,
+                volume: None,
+            })
+    }
+}

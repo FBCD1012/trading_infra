@@ -69,3 +69,13 @@ fn zero_sided_ticker_quote_is_missing() {
     assert_eq!(rows[0].ask_price, Some(45.0));
     assert_eq!(rows[0].underlying_price, Some(77549.74));
 }
+
+#[test]
+fn ticker_without_any_trade_has_unknown_exchange_time() {
+    let rows =
+        parse_ticker_rows(r#"[{"symbol":"BTC-260925-145000-P","bidPrice":"0","askPrice":"0"}]"#)
+            .unwrap();
+    assert_eq!(rows[0].observed_at_ms, 0);
+    assert_eq!(rows[0].bid_price, None);
+    assert_eq!(rows[0].ask_price, None);
+}
