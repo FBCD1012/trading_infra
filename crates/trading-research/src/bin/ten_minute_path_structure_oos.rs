@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, path::PathBuf, thread, time::Duration};
+use std::{
+    collections::BTreeMap,
+    io::{self, Write},
+    path::PathBuf,
+    thread,
+    time::Duration,
+};
 
 use anyhow::{Context, ensure};
 use chrono::Utc;
@@ -98,6 +104,7 @@ fn main() -> anyhow::Result<()> {
     )?;
     let mut trades = BTreeMap::<u64, PathRiskV2TradeV1>::new();
     let mut last_wait_status = String::new();
+    let mut last_live_status_second = i64::MIN;
     println!("[启动] Path Structure V1 · 仅采集路径结构 · RESEARCH ONLY · NO TRADE");
     loop {
         let now_ms = Utc::now().timestamp_millis();
@@ -162,7 +169,7 @@ fn main() -> anyhow::Result<()> {
         atomic_json::write_pretty_durable(&args.output_dir.join(REPORT_FILE), &report)?;
         if settled > 0 {
             println!(
-                "[路径结算] 新增={} · 可训练={} · 总结算={}",
+                "\r\x1b[2K[路径结算] 新增={} · 可训练={} · 总结算={}",
                 settled, report.trainable_settlements, report.settled_observations
             );
         }
@@ -176,6 +183,35 @@ fn main() -> anyhow::Result<()> {
                 report.training_gate.minimum_total
             );
             break;
+        }
+        let live_status_second = now_ms / 1_000;
+        if live_status_second != last_live_status_second {
+            let window_start_ms = (now_ms / 600_000) * 600_000;
+            let m2_frozen = recorder.state().observations.iter().any(|observation| {
+                observation.window_start_ms == window_start_ms
+                    && observation.phase == PathStructurePhaseV1::M2
+            });
+            let m3_frozen = recorder.state().observations.iter().any(|observation| {
+                observation.window_start_ms == window_start_ms
+                    && observation.phase == PathStructurePhaseV1::M3
+            });
+            let history_coverage_ms = ordered
+                .first()
+                .map_or(0, |trade| now_ms.saturating_sub(trade.timestamp_ms))
+                .clamp(0, HISTORY_MS);
+            print!(
+                "\r\x1b[2K{}",
+                format_live_status(
+                    now_ms,
+                    history_coverage_ms,
+                    m2_frozen,
+                    m3_frozen,
+                    report.recorded_observations,
+                    report.settled_observations,
+                )
+            );
+            io::stdout().flush()?;
+            last_live_status_second = live_status_second;
         }
         thread::sleep(Duration::from_millis(args.interval_ms));
     }
@@ -244,7 +280,7 @@ fn freeze_due(
         })?;
         if recorder.record_observation(observation, now_ms)? {
             println!(
-                "[路径冻结 {}] {}→{} · 后续逐秒记录至结算",
+                "\r\x1b[2K[路径冻结 {}] {}→{} · 后续逐秒记录至结算",
                 phase_name(phase).to_uppercase(),
                 clock(window_start_ms),
                 clock(window_start_ms + 600_000)
@@ -347,7 +383,57 @@ fn clock(timestamp_ms: i64) -> String {
 
 fn show_wait_once(last: &mut String, status: String) {
     if *last != status {
-        println!("[等待] {status}");
+        println!("\r\x1b[2K[等待] {status}");
         *last = status;
+    }
+}
+
+fn format_live_status(
+    now_ms: i64,
+    history_coverage_ms: i64,
+    m2_frozen: bool,
+    m3_frozen: bool,
+    recorded_observations: usize,
+    settled_observations: usize,
+) -> String {
+    let window_start_ms = (now_ms / 600_000) * 600_000;
+    let settlement_ms = window_start_ms + 600_000;
+    format!(
+        "[实时] {}→{} · 历史={}/03:01 · M2={} · M3={} · 结算倒计时={} · 冻结={} · 结算={}",
+        clock(window_start_ms),
+        clock(settlement_ms),
+        duration_clock(history_coverage_ms),
+        if m2_frozen { "已冻结" } else { "等待" },
+        if m3_frozen { "已冻结" } else { "等待" },
+        duration_clock(settlement_ms.saturating_sub(now_ms)),
+        recorded_observations,
+        settled_observations,
+    )
+}
+
+fn duration_clock(duration_ms: i64) -> String {
+    let seconds = duration_ms.max(0) / 1_000;
+    format!("{:02}:{:02}", seconds / 60, seconds % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_live_status;
+
+    #[test]
+    fn live_status_shows_history_phase_and_settlement_progress() {
+        let status = format_live_status(1_500_000, 181_000, true, false, 1, 0);
+        assert!(status.contains("历史=03:01/03:01"));
+        assert!(status.contains("M2=已冻结"));
+        assert!(status.contains("M3=等待"));
+        assert!(status.contains("结算倒计时=05:00"));
+        assert!(status.contains("冻结=1 · 结算=0"));
+    }
+
+    #[test]
+    fn live_status_clamps_incomplete_history_and_expired_countdown() {
+        let status = format_live_status(1_201_500, 42_000, false, false, 0, 0);
+        assert!(status.contains("历史=00:42/03:01"));
+        assert!(status.contains("结算倒计时=09:58"));
     }
 }
