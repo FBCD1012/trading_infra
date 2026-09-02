@@ -165,26 +165,26 @@ bash scripts/start_path_risk_v2_raw_oos.sh \
 
 旧协议可通过 `ten-minute-path-risk oos-v2 status --output-dir <旧目录>` 只读审计，旧 CLI 的 init/update 已停用。升级时由操作者在旧终端按 Ctrl-C 结束旧实例，再运行新入口；不要对同一输出目录重复启动。
 
-### 6.1 Path Structure V1 实时路径结构采集
+### 6.1 Path Structure RAW V2 实时路径事实采集
 
-推荐使用一键入口。它只组合 Liquidity、Path Risk V2 RAW OOS 和 Path Structure；不会启动定价、联合概率、Alpha 或交易任务：
+推荐使用一键入口。它只组合 Liquidity（同时持续生成 Wall V2 事实）与 Path Structure RAW V2；不会启动 Path Risk、M2/M3、定价、联合概率、Alpha 或交易任务：
 
 ```bash
 TRADING_RUNTIME_ROOT=/Users/dongqing/trading_system \
 bash scripts/start_ten_minute_path_structure_live.sh
 ```
 
-等待上游健康后，终端只展示 Path Structure 生命周期。按一次 Ctrl-C 会安全关闭该入口拥有的全部后台进程。
+等待上游达到 execution-grade 后，终端只展示真实路径生命周期。采集器从下一个完整 T0 开始，冻结 T0 结算线，逐秒记录实际成交价格、路径距离和主动成交结构，并在 T0+600 秒生成路径标签；不补录启动前的残缺窗口。按一次 Ctrl-C 会安全关闭该入口拥有的全部后台进程。
 
 若 Liquidity 与 Path Risk 已由其他终端管理，也可以单独启动采集器：
 
 ```bash
-cargo build --release -p trading-research --bin ten_minute_path_structure_oos
+cargo build --release -p trading-research --bin ten_minute_path_structure_raw_oos
 
-bash scripts/start_ten_minute_path_structure_oos.sh
+bash scripts/start_ten_minute_path_structure_raw_oos.sh
 ```
 
-单用途脚本不会启动、停止或重启任何上游。首次启动需要累计约 181 秒连续成交历史；随后在 M2（T0+120秒）和 M3（T0+180秒）冻结因果特征，并逐秒记录到 T0+600秒结算。输出位于 `logs/ten_minute_path_structure_future_oos_v1/`。
+单用途脚本不会启动、停止或重启任何上游，需要预先存在健康的 Liquidity。独立 V2 输出位于 `logs/ten_minute_path_structure_raw_future_oos_v2/`；旧 V1 文件保留为历史审计数据，但不得混入 RAW V2 训练集。
 
 当前版本不训练模型、不读取流动性墙，也不改变 Path Risk 或联合概率。300 个完整窗口仅允许探索，达到 1,000 个可训练结算且低/中/高波动状态各不少于 100 个后，才允许开始严格时间折训练。
 
