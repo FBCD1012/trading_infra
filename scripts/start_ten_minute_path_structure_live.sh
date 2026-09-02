@@ -94,6 +94,16 @@ TRADING_RUNTIME_ROOT="$RUNTIME_ROOT" \
 UPSTREAM_PID=$!
 
 HEALTH_URL="http://${BIND_ADDR}/v1/liquidity/health"
+
+liquidity_execution_ready() {
+  local health
+  health="$(curl --silent --show-error --fail --max-time 3 "$HEALTH_URL" 2>/dev/null)" \
+    || return 1
+  [[ "$health" == *'"high_confidence_ready":true'* \
+    && "$health" == *'"latest_orderbook_status":"Ready"'* \
+    && "$health" == *'"latest_execution_grade":true'* ]]
+}
+
 waited=0
 while :; do
   if ! process_is_running "$UPSTREAM_PID"; then
@@ -101,8 +111,7 @@ while :; do
     tail -n 30 "$UPSTREAM_LOG" >&2 || true
     exit 1
   fi
-  if curl --silent --show-error --fail --max-time 3 "$HEALTH_URL" >/dev/null 2>&1 \
-    && [[ -f "$PATH_STATE" ]]; then
+  if liquidity_execution_ready && [[ -f "$PATH_STATE" ]]; then
     break
   fi
   if ((waited >= STARTUP_TIMEOUT_SEC)); then

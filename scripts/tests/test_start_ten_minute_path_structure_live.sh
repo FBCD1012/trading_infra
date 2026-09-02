@@ -16,6 +16,9 @@ grep -q 'Ctrl-C stops every owned process' <<<"$help"
 grep -q 'start_path_risk_v2_raw_oos.sh' "$SCRIPT"
 grep -q 'start_ten_minute_path_structure_oos.sh' "$SCRIPT"
 grep -q 'process_tree.sh' "$SCRIPT"
+grep -q '"latest_execution_grade":true' "$SCRIPT"
+grep -q '"high_confidence_ready":true' "$SCRIPT"
+grep -q '"latest_orderbook_status":"Ready"' "$SCRIPT"
 
 if grep -Eq 'start_ten_minute_pricing|joint_probability|alpha|strategy' "$SCRIPT"; then
   printf 'one-click Path Structure launcher must not start pricing, joint probability, Alpha, or strategies\n' >&2
