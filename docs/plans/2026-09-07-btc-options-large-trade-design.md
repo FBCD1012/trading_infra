@@ -21,7 +21,7 @@ Counts describe exchange prints, not unique traders. Order-book size is not incl
 - `trading-research::btc_options` owns versioned trade facts, deterministic classification, rolling ten-minute aggregation, rendering, and persistence.
 - `btc_options_research` composes the existing quote/OI loop with one BTC options trade stream and periodic block-trade polling. It owns bounded reconnect and shutdown; it starts no unrelated service.
 
-The raw persisted row preserves exchange IDs, exchange/event/receive clocks, symbol, price, signed quantity, premium notional, exchange direction, source, and classification evidence. Dedupe keys are `(source, symbol, trade_id)`.
+The raw persisted row preserves exchange IDs, exchange/event/receive clocks, symbol, price, signed quantity, premium notional, exchange direction, source, and classification evidence. REST recovery and the live stream can expose the same official block, so dedupe keys are the exchange-wide `(symbol, trade_id)` and do not include transport source.
 
 ## Classification and direction
 
@@ -46,7 +46,7 @@ Low disk pauses these new research writes under the existing guard but does not 
 
 ## Failure handling
 
-- WebSocket closure or idle timeout reconnects with bounded backoff.
+- WebSocket closure or idle timeout reconnects with bounded exponential backoff.
 - REST block polling retries through the existing client policy.
 - Duplicate REST pages and WebSocket reconnect replay do not increase counts.
 - Unknown contracts, future exchange timestamps, malformed IDs, or non-finite values are rejected or explicitly unresolved.

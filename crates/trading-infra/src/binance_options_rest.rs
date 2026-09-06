@@ -62,6 +62,19 @@ pub struct OptionOpenInterestWire {
     pub open_interest_usd: Option<f64>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct OptionBlockTradeWire {
+    pub id: u64,
+    pub trade_id: u64,
+    pub symbol: String,
+    pub price: f64,
+    pub quantity: f64,
+    pub quote_quantity: f64,
+    pub side: i8,
+    pub trade_time_ms: i64,
+    pub received_time_ms: i64,
+}
+
 #[derive(Debug, Deserialize)]
 struct ExchangeInfoResponse {
     #[serde(rename = "serverTime")]
@@ -142,6 +155,20 @@ struct OpenInterestResponse {
     #[serde(rename = "sumOpenInterestUsd", default)]
     open_interest_usd: Option<String>,
     timestamp: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BlockTradeResponse {
+    id: u64,
+    #[serde(rename = "tradeId")]
+    trade_id: u64,
+    symbol: String,
+    price: String,
+    qty: String,
+    #[serde(rename = "quoteQty")]
+    quote_quantity: String,
+    side: i8,
+    time: i64,
 }
 
 pub fn parse_exchange_info(text: &str) -> anyhow::Result<OptionsExchangeInfo> {
@@ -233,6 +260,50 @@ pub fn parse_open_interest_rows(text: &str) -> anyhow::Result<Vec<OptionOpenInte
         .collect()
 }
 
+pub fn parse_block_trade_rows(
+    text: &str,
+    received_time_ms: i64,
+) -> anyhow::Result<Vec<OptionBlockTradeWire>> {
+    ensure!(received_time_ms >= 0, "invalid block-trade receive time");
+    let rows: Vec<BlockTradeResponse> = serde_json::from_str(text)?;
+    rows.into_iter()
+        .filter(|row| row.symbol.starts_with("BTC-"))
+        .map(|row| {
+            let price = row.price.parse::<f64>()?;
+            let quantity = row.qty.parse::<f64>()?;
+            let quote_quantity = row.quote_quantity.parse::<f64>()?;
+            ensure!(
+                price.is_finite() && price > 0.0,
+                "invalid block-trade price"
+            );
+            ensure!(
+                quantity.is_finite() && quantity != 0.0,
+                "invalid block-trade quantity"
+            );
+            ensure!(
+                quote_quantity.is_finite(),
+                "invalid block-trade quote quantity"
+            );
+            ensure!(matches!(row.side, -1 | 1), "invalid block-trade side");
+            ensure!(
+                row.time >= 0 && row.time <= received_time_ms,
+                "invalid block-trade clocks"
+            );
+            Ok(OptionBlockTradeWire {
+                id: row.id,
+                trade_id: row.trade_id,
+                symbol: row.symbol,
+                price,
+                quantity,
+                quote_quantity,
+                side: row.side,
+                trade_time_ms: row.time,
+                received_time_ms,
+            })
+        })
+        .collect()
+}
+
 fn finite(value: Option<String>) -> Option<f64> {
     value
         .and_then(|raw| raw.parse::<f64>().ok())
@@ -310,6 +381,22 @@ impl BinanceOptionsRestClient {
             )
             .await?;
         parse_open_interest_rows(&text)
+    }
+
+    pub async fn fetch_block_trades(
+        &self,
+        limit: u16,
+    ) -> anyhow::Result<Vec<OptionBlockTradeWire>> {
+        ensure!(
+            (1..=500).contains(&limit),
+            "block-trade limit must be 1..=500"
+        );
+        let received_time_ms = chrono::Utc::now().timestamp_millis();
+        let limit = limit.to_string();
+        let text = self
+            .get_with_query("/eapi/v1/blockTrades", &[("limit", limit.as_str())])
+            .await?;
+        parse_block_trade_rows(&text, received_time_ms)
     }
 
     async fn get(&self, path: &str) -> anyhow::Result<String> {

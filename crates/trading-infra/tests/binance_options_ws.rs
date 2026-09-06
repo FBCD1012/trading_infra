@@ -1,36 +1,49 @@
 use trading_infra::binance_options_ws::{
-    OptionStreamEvent, build_options_combined_url, parse_options_stream_message,
+    OptionStreamEvent, build_options_combined_url, build_options_raw_url,
+    parse_options_stream_message,
 };
+
+#[test]
+fn builds_raw_btc_options_trade_stream_url() {
+    let url = build_options_raw_url("wss://fstream.binance.com", "btcusdt@optionTrade").unwrap();
+    assert_eq!(
+        url,
+        "wss://fstream.binance.com/public/ws/btcusdt@optionTrade"
+    );
+}
 
 #[test]
 fn builds_one_combined_connection_for_btc_market_streams() {
     let url = build_options_combined_url(
-        "wss://nbstream.binance.com/eoptions",
-        &["BTC@trade", "BTC@ticker"],
+        "wss://fstream.binance.com",
+        &["btcusdt@optionTrade", "BTCUSDT@ticker"],
     )
     .unwrap();
     assert_eq!(
         url,
-        "wss://nbstream.binance.com/eoptions/stream?streams=btc@trade/btc@ticker"
+        "wss://fstream.binance.com/public/stream?streams=btcusdt@optionTrade/btcusdt@ticker"
     );
 }
 
 #[test]
 fn decodes_btc_option_trade_without_losing_exchange_ids() {
     let event = parse_options_stream_message(
-        r#"{"stream":"btc@trade","data":{"e":"trade","E":1591677941092,
-        "s":"BTC-200630-9000-P","t":17,"p":"1000","q":"-0.1",
-        "b":4611875134427365377,"a":4611875134427365376,"T":1591677941091,"S":"-1"}}"#,
+        r#"{"e":"trade","E":1762856064204,"T":1762856064203,
+        "s":"BTC-251123-126000-C","t":4,"p":"1300.000","q":"0.1000",
+        "X":"MARKET","S":"BUY","m":false}"#,
     )
     .unwrap();
 
     let OptionStreamEvent::Trade(trade) = event else {
         panic!("expected trade")
     };
-    assert_eq!(trade.trade_id, 17);
-    assert_eq!(trade.symbol, "BTC-200630-9000-P");
-    assert_eq!(trade.quantity, -0.1);
-    assert_eq!(trade.trade_time_ms, 1591677941091);
+    assert_eq!(trade.trade_id, 4);
+    assert_eq!(trade.symbol, "BTC-251123-126000-C");
+    assert_eq!(trade.quantity, 0.1);
+    assert_eq!(trade.trade_time_ms, 1762856064203);
+    assert_eq!(trade.trade_type.as_deref(), Some("MARKET"));
+    assert_eq!(trade.direction.as_deref(), Some("BUY"));
+    assert_eq!(trade.buyer_is_maker, Some(false));
 }
 
 #[test]

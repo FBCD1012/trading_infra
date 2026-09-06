@@ -1,14 +1,25 @@
-use std::{collections::BTreeSet, io::Write, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeSet,
+    io::Write,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, ensure};
 use chrono::Utc;
 use clap::Parser;
 use trading_infra::{
-    binance_options_rest::BinanceOptionsRestClient, process_lock::RecoverablePidLock,
+    binance_options_rest::BinanceOptionsRestClient,
+    binance_options_ws::{
+        DEFAULT_BINANCE_OPTIONS_WS, OPTIONS_STREAM_IDLE_TIMEOUT, OptionStreamEvent,
+        OptionStreamTermination, build_options_raw_url, subscribe_options_stream_once,
+    },
+    process_lock::RecoverablePidLock,
 };
 use trading_research::btc_options::{
     collector::BtcOptionsCollectorV1,
-    display::render_options_portrait,
+    display::{render_large_trade_window, render_options_portrait},
+    large_trades::{LargeTradeClassifierV1, LargeTradePolicyV1, LargeTradeWindowAccumulatorV1},
     persistence::{BtcOptionsRecorder, BtcOptionsRecorderConfig},
 };
 
@@ -19,7 +30,7 @@ const GIB: u64 = 1024 * 1024 * 1024;
 struct Args {
     #[arg(
         long,
-        default_value = "/Users/dongqing/trading_system/logs/btc_options_research_v1"
+        default_value = "/Users/dongqing/trading_system/logs/btc_options_research_v2"
     )]
     output_dir: PathBuf,
     #[arg(long, default_value_t = 5)]
@@ -30,6 +41,20 @@ struct Args {
     open_interest_refresh_sec: u64,
     #[arg(long, default_value_t = 60)]
     portrait_interval_sec: u64,
+    #[arg(long, default_value_t = 30)]
+    block_trade_interval_sec: u64,
+    #[arg(long, default_value_t = 100)]
+    block_trade_limit: u16,
+    #[arg(long, default_value_t = 50_000.0)]
+    large_trade_min_notional_usdt: f64,
+    #[arg(long, default_value_t = 0.99)]
+    large_trade_quantile: f64,
+    #[arg(long, default_value_t = 100)]
+    large_trade_min_reference_samples: usize,
+    #[arg(long, default_value_t = 24)]
+    large_trade_lookback_hours: u64,
+    #[arg(long, default_value_t = 500.0)]
+    large_trade_moneyness_band_bps: f64,
     #[arg(long, default_value_t = 15)]
     minimum_free_gib: u64,
     #[arg(long)]
@@ -43,6 +68,14 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     ensure!(args.interval_sec > 0, "interval-sec must be positive");
     ensure!(
+        args.block_trade_interval_sec > 0,
+        "block-trade-interval-sec must be positive"
+    );
+    ensure!(
+        (1..=500).contains(&args.block_trade_limit),
+        "block-trade-limit must be 1..=500"
+    );
+    ensure!(
         args.portrait_interval_sec > 0,
         "portrait-interval-sec must be positive"
     );
@@ -54,22 +87,85 @@ async fn main() -> anyhow::Result<()> {
     let proxy = args.proxy.or_else(|| std::env::var("HTTPS_PROXY").ok());
     let client = BinanceOptionsRestClient::new(proxy.as_deref())?;
     let mut collector = BtcOptionsCollectorV1::new((args.interval_sec.max(5) * 3 * 1_000) as i64);
+    let large_trade_policy = LargeTradePolicyV1 {
+        absolute_floor_usdt: args.large_trade_min_notional_usdt,
+        quantile: args.large_trade_quantile,
+        minimum_reference_samples: args.large_trade_min_reference_samples,
+        reference_lookback_ms: i64::try_from(args.large_trade_lookback_hours)?
+            .saturating_mul(3_600_000),
+        maximum_reference_samples_per_bucket: 10_000,
+        moneyness_band_bps: args.large_trade_moneyness_band_bps,
+        settlement_lateness_ms: 5_000,
+    }
+    .validate()?;
+    let mut large_trade_classifier = LargeTradeClassifierV1::new(large_trade_policy)?;
+    let mut large_trade_windows =
+        LargeTradeWindowAccumulatorV1::new(large_trade_policy.settlement_lateness_ms)?;
     let mut recorder = BtcOptionsRecorder::open(BtcOptionsRecorderConfig {
         root: args.output_dir.clone(),
-        run_id: "btc-options-public-v1".into(),
+        run_id: "btc-options-public-large-trades-v1".into(),
         config_hash: format!(
-            "rest-v1-i{}-oi{}",
-            args.interval_sec, args.open_interest_refresh_sec
+            "rest-ws-trades-v1-i{}-oi{}-block{}-floor{:.0}-q{:.6}-n{}-lookback{}-band{:.0}",
+            args.interval_sec,
+            args.open_interest_refresh_sec,
+            args.block_trade_interval_sec,
+            large_trade_policy.absolute_floor_usdt,
+            large_trade_policy.quantile,
+            large_trade_policy.minimum_reference_samples,
+            large_trade_policy.reference_lookback_ms,
+            large_trade_policy.moneyness_band_bps,
         ),
         minimum_free_bytes: args.minimum_free_gib.saturating_mul(GIB),
         available_bytes_override: None,
     })?;
 
     println!("[启动] BTC Options 行情研究 V1 · RESEARCH ONLY · NO TRADE");
-    println!("[范围] BTC公开期权 · 合约/IV/Greeks/OI/成交量 · 不启动其他管道");
+    println!("[范围] BTC公开期权 · 合约/IV/Greeks/OI/逐笔成交/官方Block · 不启动其他管道");
+    println!(
+        "[大单规则] 官方Block直接计数 · 普通成交需权利金≥{:.0}USDT且达到同类滚动Q{:.1} · 历史至少{}笔",
+        large_trade_policy.absolute_floor_usdt,
+        large_trade_policy.quantile * 100.0,
+        large_trade_policy.minimum_reference_samples,
+    );
+    let (trade_sender, mut trade_receiver) = tokio::sync::mpsc::channel(16_384);
+    if !args.once {
+        let stream_url = build_options_raw_url(
+            &std::env::var("BINANCE_OPTIONS_WS")
+                .unwrap_or_else(|_| DEFAULT_BINANCE_OPTIONS_WS.into()),
+            "btcusdt@optionTrade",
+        )?;
+        let stream_proxy = proxy.clone();
+        tokio::spawn(async move {
+            let reconnect_delays = [1_u64, 2, 5, 10, 30];
+            let mut reconnect_attempt = 0_usize;
+            loop {
+                let connected_at = Instant::now();
+                match subscribe_options_stream_once(
+                    &stream_url,
+                    stream_proxy.as_deref(),
+                    OPTIONS_STREAM_IDLE_TIMEOUT,
+                    trade_sender.clone(),
+                )
+                .await
+                {
+                    Ok(OptionStreamTermination::ReceiverClosed) => break,
+                    Ok(OptionStreamTermination::Closed) => {}
+                    Err(error) => eprintln!("\n[重连] BTC期权逐笔流异常 · {error:#}"),
+                }
+                if connected_at.elapsed() >= Duration::from_secs(60) {
+                    reconnect_attempt = 0;
+                }
+                let delay = reconnect_delays[reconnect_attempt.min(reconnect_delays.len() - 1)];
+                eprintln!("\n[重连] BTC期权逐笔流将在{delay}秒后重连");
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+                reconnect_attempt = reconnect_attempt.saturating_add(1);
+            }
+        });
+    }
     let mut last_catalogue_ms = i64::MIN;
     let mut last_oi_ms = i64::MIN;
     let mut last_portrait_ms = i64::MIN;
+    let mut last_block_trade_ms = i64::MIN;
     loop {
         let now_ms = Utc::now().timestamp_millis();
         if now_ms.saturating_sub(last_catalogue_ms) >= args.catalogue_refresh_min as i64 * 60_000 {
@@ -106,6 +202,62 @@ async fn main() -> anyhow::Result<()> {
             last_oi_ms = now_ms;
         }
 
+        let mut classified_trades = Vec::new();
+        if now_ms.saturating_sub(last_block_trade_ms)
+            >= args.block_trade_interval_sec as i64 * 1_000
+        {
+            match client.fetch_block_trades(args.block_trade_limit).await {
+                Ok(mut rows) => {
+                    rows.sort_by_key(|row| (row.trade_time_ms, row.trade_id));
+                    for row in rows {
+                        match collector
+                            .normalize_block_trade(row)
+                            .and_then(|input| large_trade_classifier.classify(input))
+                        {
+                            Ok(Some(trade)) => {
+                                if recorder.is_trade_new(&trade) {
+                                    large_trade_windows.observe(&trade)?;
+                                    classified_trades.push(trade);
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(error) => eprintln!("\n[忽略] BTC期权Block无法归一化 · {error:#}"),
+                        }
+                    }
+                }
+                Err(error) => eprintln!("\n[降级] BTC期权Block暂不可用 · {error:#}"),
+            }
+            last_block_trade_ms = now_ms;
+        }
+        while let Ok(event) = trade_receiver.try_recv() {
+            let OptionStreamEvent::Trade(row) = event else {
+                continue;
+            };
+            let received_time_ms = Utc::now().timestamp_millis();
+            match collector
+                .normalize_public_trade(row, received_time_ms)
+                .and_then(|input| large_trade_classifier.classify(input))
+            {
+                Ok(Some(trade)) => {
+                    if recorder.is_trade_new(&trade) {
+                        large_trade_windows.observe(&trade)?;
+                        classified_trades.push(trade);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("\n[忽略] BTC期权逐笔无法归一化 · {error:#}"),
+            }
+        }
+        let trades_written = recorder.append_trades(&classified_trades)?;
+        let mut windows_written = true;
+        let finalized_windows = large_trade_windows.finalize_ready(now_ms)?;
+        for window in &finalized_windows {
+            windows_written &= recorder.append_large_trade_window(&window)?;
+        }
+        if let Some(window) = finalized_windows.last() {
+            println!("\n[大单窗口结算] {}", render_large_trade_window(window));
+        }
+
         let quotes = collector.quotes();
         let raw_written = recorder.append_quotes(&quotes)?;
         let portrait = collector.portrait(Utc::now().timestamp_millis())?;
@@ -120,10 +272,12 @@ async fn main() -> anyhow::Result<()> {
         } else {
             true
         };
+        let large_trade_snapshot = large_trade_windows.snapshot_for_time(now_ms)?;
         print!(
-            "\r\x1b[2K{} · 写入={}{}",
+            "\r\x1b[2K{} | {} · 写入={}{}",
             render_options_portrait(&portrait).replace('\n', " | "),
-            if raw_written && portrait_written {
+            render_large_trade_window(&large_trade_snapshot),
+            if raw_written && portrait_written && trades_written && windows_written {
                 "正常"
             } else {
                 "暂停(低磁盘)"

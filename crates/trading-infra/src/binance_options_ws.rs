@@ -9,7 +9,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::websocket_transport::connect_binance_websocket;
 
-pub const DEFAULT_BINANCE_OPTIONS_WS: &str = "wss://nbstream.binance.com/eoptions";
+pub const DEFAULT_BINANCE_OPTIONS_WS: &str = "wss://fstream.binance.com";
 pub const OPTIONS_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +34,9 @@ pub struct OptionTradeWire {
     pub quantity: f64,
     pub buy_order_id: Option<u64>,
     pub sell_order_id: Option<u64>,
+    pub trade_type: Option<String>,
     pub direction: Option<String>,
+    pub buyer_is_maker: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -70,6 +72,10 @@ struct TradePayload {
     sell_order_id: Option<u64>,
     #[serde(rename = "S", default)]
     direction: Option<String>,
+    #[serde(rename = "X", default)]
+    trade_type: Option<String>,
+    #[serde(rename = "m", default)]
+    buyer_is_maker: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -103,17 +109,30 @@ pub fn build_options_combined_url(base: &str, streams: &[&str]) -> anyhow::Resul
         .iter()
         .map(|stream| {
             ensure!(
-                stream.to_ascii_uppercase().starts_with("BTC@")
+                stream.to_ascii_uppercase().starts_with("BTCUSDT@")
                     || stream.to_ascii_uppercase().starts_with("BTC-"),
                 "only BTC options streams are supported"
             );
-            Ok(stream.to_ascii_lowercase())
+            Ok(normalize_stream_name(stream))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(format!(
-        "{}/stream?streams={}",
+        "{}/public/stream?streams={}",
         base.trim_end_matches('/'),
         normalized.join("/")
+    ))
+}
+
+pub fn build_options_raw_url(base: &str, stream: &str) -> anyhow::Result<String> {
+    ensure!(
+        stream.to_ascii_uppercase().starts_with("BTCUSDT@")
+            || stream.to_ascii_uppercase().starts_with("BTC-"),
+        "only BTC options streams are supported"
+    );
+    Ok(format!(
+        "{}/public/ws/{}",
+        base.trim_end_matches('/'),
+        normalize_stream_name(stream)
     ))
 }
 
@@ -191,8 +210,17 @@ fn parse_trade(value: Value) -> anyhow::Result<OptionStreamEvent> {
         quantity,
         buy_order_id: row.buy_order_id,
         sell_order_id: row.sell_order_id,
+        trade_type: row.trade_type,
         direction: row.direction,
+        buyer_is_maker: row.buyer_is_maker,
     }))
+}
+
+fn normalize_stream_name(stream: &str) -> String {
+    let Some((symbol, channel)) = stream.split_once('@') else {
+        return stream.to_string();
+    };
+    format!("{}@{}", symbol.to_ascii_lowercase(), channel)
 }
 
 fn parse_ticker(value: Value) -> anyhow::Result<OptionStreamEvent> {

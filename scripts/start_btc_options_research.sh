@@ -4,10 +4,14 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUNTIME_ROOT="${TRADING_RUNTIME_ROOT:-/Users/dongqing/trading_system}"
 BINARY="${BTC_OPTIONS_BINARY:-$ROOT_DIR/target/release/btc_options_research}"
-OUTPUT_DIR="${BTC_OPTIONS_OUTPUT_DIR:-$RUNTIME_ROOT/logs/btc_options_research_v1}"
+OUTPUT_DIR="${BTC_OPTIONS_OUTPUT_DIR:-$RUNTIME_ROOT/logs/btc_options_research_v2}"
 INTERVAL_SEC="${BTC_OPTIONS_INTERVAL_SEC:-5}"
 MINIMUM_FREE_GIB="${BTC_OPTIONS_MINIMUM_FREE_GIB:-15}"
 PORTRAIT_INTERVAL_SEC="${BTC_OPTIONS_PORTRAIT_INTERVAL_SEC:-60}"
+BLOCK_TRADE_INTERVAL_SEC="${BTC_OPTIONS_BLOCK_TRADE_INTERVAL_SEC:-30}"
+LARGE_TRADE_MIN_NOTIONAL_USDT="${BTC_OPTIONS_LARGE_TRADE_MIN_NOTIONAL_USDT:-50000}"
+LARGE_TRADE_QUANTILE="${BTC_OPTIONS_LARGE_TRADE_QUANTILE:-0.99}"
+LARGE_TRADE_MIN_REFERENCE_SAMPLES="${BTC_OPTIONS_LARGE_TRADE_MIN_REFERENCE_SAMPLES:-100}"
 PROXY_URL="${BTC_OPTIONS_PROXY:-${HTTPS_PROXY:-}}"
 BUILD=0
 ONCE=0
@@ -23,6 +27,10 @@ usage() {
     "  --interval-sec N" \
     "  --minimum-free-gib N" \
     "  --portrait-interval-sec N" \
+    "  --block-trade-interval-sec N" \
+    "  --large-trade-min-notional-usdt N" \
+    "  --large-trade-quantile Q" \
+    "  --large-trade-min-reference-samples N" \
     "  --proxy URL" \
     "  --build              Force a release rebuild" \
     "  --once               Collect one snapshot and exit" \
@@ -36,6 +44,10 @@ while [[ $# -gt 0 ]]; do
     --interval-sec) INTERVAL_SEC="${2:?missing value}"; shift 2 ;;
     --minimum-free-gib) MINIMUM_FREE_GIB="${2:?missing value}"; shift 2 ;;
     --portrait-interval-sec) PORTRAIT_INTERVAL_SEC="${2:?missing value}"; shift 2 ;;
+    --block-trade-interval-sec) BLOCK_TRADE_INTERVAL_SEC="${2:?missing value}"; shift 2 ;;
+    --large-trade-min-notional-usdt) LARGE_TRADE_MIN_NOTIONAL_USDT="${2:?missing value}"; shift 2 ;;
+    --large-trade-quantile) LARGE_TRADE_QUANTILE="${2:?missing value}"; shift 2 ;;
+    --large-trade-min-reference-samples) LARGE_TRADE_MIN_REFERENCE_SAMPLES="${2:?missing value}"; shift 2 ;;
     --proxy) PROXY_URL="${2:?missing value}"; shift 2 ;;
     --build) BUILD=1; shift ;;
     --once) ONCE=1; shift ;;
@@ -45,7 +57,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 binary_is_compatible() {
-  [[ -x "$BINARY" ]] && "$BINARY" --help 2>&1 | grep -q -- '--portrait-interval-sec'
+  [[ -x "$BINARY" ]] && "$BINARY" --help 2>&1 | grep -q -- '--large-trade-min-notional-usdt'
 }
 
 binary_is_current() {
@@ -82,6 +94,10 @@ args=(
   --interval-sec "$INTERVAL_SEC"
   --minimum-free-gib "$MINIMUM_FREE_GIB"
   --portrait-interval-sec "$PORTRAIT_INTERVAL_SEC"
+  --block-trade-interval-sec "$BLOCK_TRADE_INTERVAL_SEC"
+  --large-trade-min-notional-usdt "$LARGE_TRADE_MIN_NOTIONAL_USDT"
+  --large-trade-quantile "$LARGE_TRADE_QUANTILE"
+  --large-trade-min-reference-samples "$LARGE_TRADE_MIN_REFERENCE_SAMPLES"
 )
 [[ -z "$PROXY_URL" ]] || args+=(--proxy "$PROXY_URL")
 ((ONCE == 0)) || args+=(--once)

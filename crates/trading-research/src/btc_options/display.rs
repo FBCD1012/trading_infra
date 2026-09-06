@@ -1,7 +1,23 @@
 use super::{
     analysis::BtcOptionsPortraitV1,
+    large_trades::BtcOptionLargeTradeWindowV1,
     ten_minute::{OptionsStructureBiasV1, derive_ten_minute_options_structure},
 };
+
+pub fn render_large_trade_window(window: &BtcOptionLargeTradeWindowV1) -> String {
+    format!(
+        "[期权大单10m] 官方Block={} · 普通大单={} · 大单权利金={:.0}USDT · CALL买/卖={}/{} · PUT买/卖={}/{} · Delta名义={} · Delta缺失={}",
+        window.official_block_count,
+        window.empirical_large_count,
+        window.large_premium_notional_usdt,
+        window.call_buy_count,
+        window.call_sell_count,
+        window.put_buy_count,
+        window.put_sell_count,
+        signed_number(window.signed_delta_notional_usdt),
+        window.missing_delta_count,
+    )
+}
 
 pub fn render_options_portrait(portrait: &BtcOptionsPortraitV1) -> String {
     let mut output = format!(
@@ -40,4 +56,8 @@ fn number(value: Option<f64>, decimals: usize) -> String {
 
 fn percent(value: Option<f64>) -> String {
     value.map_or_else(|| "N/A".into(), |value| format!("{:.1}%", value * 100.0))
+}
+
+fn signed_number(value: Option<f64>) -> String {
+    value.map_or_else(|| "N/A".into(), |value| format!("{value:+.0}"))
 }

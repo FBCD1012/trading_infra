@@ -1,6 +1,35 @@
 use trading_infra::binance_options_rest::{
-    parse_exchange_info, parse_mark_rows, parse_open_interest_rows, parse_ticker_rows,
+    parse_block_trade_rows, parse_exchange_info, parse_mark_rows, parse_open_interest_rows,
+    parse_ticker_rows,
 };
+
+#[test]
+fn parses_only_btc_block_trades_without_losing_exchange_fields() {
+    let rows = parse_block_trade_rows(
+        r#"[
+          {"id":112589990684267900,"tradeId":389,"symbol":"BTC-260925-80000-C",
+           "price":"1025.5","qty":"-2.25","quoteQty":"-2307.375","side":-1,
+           "time":1788331620123},
+          {"id":112589990684267901,"tradeId":390,"symbol":"ETH-260925-8000-C",
+           "price":"12","qty":"1","quoteQty":"12","side":1,
+           "time":1788331620124}
+        ]"#,
+        1788331620200,
+    )
+    .unwrap();
+
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.id, 112589990684267900);
+    assert_eq!(row.trade_id, 389);
+    assert_eq!(row.symbol, "BTC-260925-80000-C");
+    assert_eq!(row.price, 1025.5);
+    assert_eq!(row.quantity, -2.25);
+    assert_eq!(row.quote_quantity, -2307.375);
+    assert_eq!(row.side, -1);
+    assert_eq!(row.trade_time_ms, 1788331620123);
+    assert_eq!(row.received_time_ms, 1788331620200);
+}
 
 #[test]
 fn parses_only_trading_btc_option_contracts() {

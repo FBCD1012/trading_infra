@@ -2,12 +2,14 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, ensure};
 use trading_infra::binance_options_rest::{
-    OptionMarkWire, OptionOpenInterestWire, OptionTickerWire, OptionsExchangeInfo,
+    OptionBlockTradeWire, OptionMarkWire, OptionOpenInterestWire, OptionTickerWire,
+    OptionsExchangeInfo,
 };
+use trading_infra::binance_options_ws::OptionTradeWire;
 
 use super::{
     BTC_OPTIONS_CONTRACT_SCHEMA_V1, BTC_OPTIONS_QUOTE_SCHEMA_V1, BtcOptionContractV1,
-    BtcOptionQuoteV1, OptionTypeV1,
+    BtcOptionQuoteV1, BtcOptionTradeInputV1, LargeTradeSourceV1, OptionTypeV1,
     analysis::{BtcOptionsPortraitV1, OptionsPortraitPolicyV1, build_options_portrait},
 };
 
@@ -134,6 +136,87 @@ impl BtcOptionsCollectorV1 {
         .context("failed to derive BTC options portrait")
     }
 
+    pub fn normalize_public_trade(
+        &self,
+        row: OptionTradeWire,
+        received_time_ms: i64,
+    ) -> anyhow::Result<BtcOptionTradeInputV1> {
+        let (option_type, expiry_ms, strike, underlying_price, delta) =
+            self.trade_context(&row.symbol, row.trade_time_ms)?;
+        let side = parse_trade_side(row.direction.as_deref(), row.quantity);
+        let source = match row.trade_type.as_deref() {
+            Some("BLOCK") => LargeTradeSourceV1::OfficialBlock,
+            Some("MARKET") | None => LargeTradeSourceV1::PublicTrade,
+            Some(other) => anyhow::bail!("unsupported BTC option trade type {other}"),
+        };
+        Ok(BtcOptionTradeInputV1 {
+            source,
+            exchange_id: row.trade_id,
+            trade_id: row.trade_id,
+            symbol: row.symbol,
+            trade_time_ms: row.trade_time_ms,
+            event_time_ms: Some(row.event_time_ms),
+            received_time_ms,
+            price: row.price,
+            signed_quantity: row.quantity,
+            premium_notional: row.price * row.quantity.abs(),
+            side,
+            option_type,
+            expiry_ms,
+            strike,
+            underlying_price,
+            delta,
+        })
+    }
+
+    pub fn normalize_block_trade(
+        &self,
+        row: OptionBlockTradeWire,
+    ) -> anyhow::Result<BtcOptionTradeInputV1> {
+        let (option_type, expiry_ms, strike, underlying_price, delta) =
+            self.trade_context(&row.symbol, row.trade_time_ms)?;
+        Ok(BtcOptionTradeInputV1 {
+            source: LargeTradeSourceV1::OfficialBlock,
+            exchange_id: row.id,
+            trade_id: row.trade_id,
+            symbol: row.symbol,
+            trade_time_ms: row.trade_time_ms,
+            event_time_ms: None,
+            received_time_ms: row.received_time_ms,
+            price: row.price,
+            signed_quantity: row.quantity,
+            premium_notional: row.quote_quantity.abs(),
+            side: Some(row.side),
+            option_type,
+            expiry_ms,
+            strike,
+            underlying_price,
+            delta,
+        })
+    }
+
+    fn trade_context(
+        &self,
+        symbol: &str,
+        trade_time_ms: i64,
+    ) -> anyhow::Result<(OptionTypeV1, i64, f64, Option<f64>, Option<f64>)> {
+        let contract = self
+            .contracts
+            .get(symbol)
+            .with_context(|| format!("unknown BTC option contract {symbol}"))?;
+        let causal_quote = self
+            .quotes
+            .get(symbol)
+            .filter(|quote| quote.event_time_ms <= trade_time_ms);
+        Ok((
+            contract.option_type,
+            contract.expiry_ms,
+            contract.strike,
+            causal_quote.and_then(|quote| quote.underlying_price),
+            causal_quote.and_then(|quote| quote.delta),
+        ))
+    }
+
     fn quote_mut(&mut self, symbol: &str, observed_at_ms: i64) -> &mut BtcOptionQuoteV1 {
         self.quotes
             .entry(symbol.to_string())
@@ -158,5 +241,19 @@ impl BtcOptionsCollectorV1 {
                 open_interest: None,
                 volume: None,
             })
+    }
+}
+
+fn parse_trade_side(direction: Option<&str>, signed_quantity: f64) -> Option<i8> {
+    match direction
+        .map(str::trim)
+        .map(str::to_ascii_uppercase)
+        .as_deref()
+    {
+        Some("1" | "+1" | "BUY") => Some(1),
+        Some("-1" | "SELL") => Some(-1),
+        _ if signed_quantity > 0.0 => Some(1),
+        _ if signed_quantity < 0.0 => Some(-1),
+        _ => None,
     }
 }

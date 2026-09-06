@@ -1,6 +1,9 @@
+use flate2::read::MultiGzDecoder;
 use std::fs;
+use std::io::Read;
 use trading_research::btc_options::{
-    BtcOptionContractV1, BtcOptionQuoteV1, OptionTypeV1,
+    BtcOptionContractV1, BtcOptionLargeTradeWindowV1, BtcOptionQuoteV1, BtcOptionTradeV1,
+    LargeTradeClassV1, LargeTradeReasonV1, LargeTradeSourceV1, OptionTypeV1,
     analysis::BtcOptionsPortraitV1,
     persistence::{BtcOptionsRecorder, BtcOptionsRecorderConfig},
 };
@@ -14,6 +17,90 @@ fn root() -> std::path::PathBuf {
             .unwrap()
             .as_nanos()
     ))
+}
+
+#[test]
+fn persists_raw_large_trade_facts_and_window_summaries() {
+    let root = root();
+    let config = BtcOptionsRecorderConfig {
+        root: root.clone(),
+        run_id: "run-trades".into(),
+        config_hash: "trade-policy".into(),
+        minimum_free_bytes: 1,
+        available_bytes_override: Some(u64::MAX),
+    };
+    let mut recorder = BtcOptionsRecorder::open(config.clone()).unwrap();
+    let trade = BtcOptionTradeV1 {
+        schema_version: "btc_option_trade.v1".into(),
+        source: LargeTradeSourceV1::OfficialBlock,
+        exchange_id: 101,
+        trade_id: 7,
+        symbol: "BTC-260925-80000-C".into(),
+        trade_time_ms: 1_788_331_620_123,
+        event_time_ms: None,
+        received_time_ms: 1_788_331_620_200,
+        price: 1_000.0,
+        signed_quantity: 2.0,
+        premium_notional_usdt: 2_000.0,
+        side: Some(1),
+        option_type: OptionTypeV1::Call,
+        expiry_ms: 1_800_000_000_000,
+        strike: 80_000.0,
+        underlying_price: Some(80_000.0),
+        delta: Some(0.5),
+        classification: LargeTradeClassV1::OfficialBlock,
+        reason: LargeTradeReasonV1::OfficialBlockSource,
+        reference_sample_count: 0,
+        reference_quantile_usdt: None,
+    };
+    assert!(recorder.is_trade_new(&trade));
+    assert!(recorder.append_trades(&[trade.clone()]).unwrap());
+    assert!(!recorder.is_trade_new(&trade));
+    let summary = BtcOptionLargeTradeWindowV1 {
+        schema_version: "btc_option_large_trade_window.v1".into(),
+        window_start_ms: 1_788_331_200_000,
+        window_end_ms: 1_788_331_800_000,
+        raw_trade_count: 1,
+        unresolved_trade_count: 0,
+        official_block_count: 1,
+        empirical_large_count: 0,
+        call_buy_count: 1,
+        call_sell_count: 0,
+        put_buy_count: 0,
+        put_sell_count: 0,
+        unresolved_side_count: 0,
+        large_premium_notional_usdt: 2_000.0,
+        signed_delta_notional_usdt: Some(80_000.0),
+        missing_delta_count: 0,
+    };
+    assert!(recorder.append_large_trade_window(&summary).unwrap());
+    assert_eq!(recorder.state().raw_trade_rows, 1);
+    assert_eq!(recorder.state().official_block_rows, 1);
+    assert_eq!(recorder.state().large_trade_window_rows, 1);
+
+    let raw_path = fs::read_dir(root.join("raw/trades"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut decoded = String::new();
+    MultiGzDecoder::new(fs::File::open(raw_path).unwrap())
+        .read_to_string(&mut decoded)
+        .unwrap();
+    assert!(decoded.contains("btc_option_trade.v1"));
+    assert_eq!(
+        fs::read_to_string(root.join("large_trade_windows.v1.jsonl"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    drop(recorder);
+    let recovered = BtcOptionsRecorder::open(config).unwrap();
+    assert_eq!(recovered.state().raw_trade_rows, 1);
+    assert!(!recovered.is_trade_new(&trade));
+    fs::remove_dir_all(root).ok();
 }
 
 #[test]
