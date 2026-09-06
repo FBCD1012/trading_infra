@@ -2,10 +2,11 @@ use trading_infra::binance_options_rest::{
     OptionBlockTradeWire, OptionContractWire, OptionMarkWire, OptionTickerWire, OptionsExchangeInfo,
 };
 use trading_infra::binance_options_ws::OptionTradeWire;
+use trading_research::btc_options::analysis::BtcOptionsPortraitV1;
 use trading_research::btc_options::{
     BtcOptionLargeTradeWindowV1, LargeTradeSourceV1,
     collector::BtcOptionsCollectorV1,
-    display::{render_large_trade_window, render_options_portrait},
+    display::{render_large_trade_window, render_options_live_line, render_options_portrait},
 };
 
 #[test]
@@ -212,9 +213,38 @@ fn renders_large_trade_counts_without_emitting_a_trade_instruction() {
 }
 
 #[test]
+fn live_line_is_single_line_and_short_enough_not_to_wrap_a_normal_terminal() {
+    let portrait = BtcOptionsPortraitV1::empty(10_000);
+    let summary = BtcOptionLargeTradeWindowV1 {
+        schema_version: "btc_option_large_trade_window.v1".into(),
+        window_start_ms: 0,
+        window_end_ms: 600_000,
+        raw_trade_count: 0,
+        unresolved_trade_count: 0,
+        official_block_count: 2,
+        empirical_large_count: 3,
+        call_buy_count: 0,
+        call_sell_count: 0,
+        put_buy_count: 0,
+        put_sell_count: 0,
+        unresolved_side_count: 0,
+        large_premium_notional_usdt: 125_000.0,
+        signed_delta_notional_usdt: None,
+        missing_delta_count: 0,
+    };
+    let line = render_options_live_line(&portrait, &summary, "正常");
+    assert!(!line.contains('\n'));
+    assert!(line.chars().count() <= 120, "line too wide: {line}");
+    assert!(line.contains("官方Block=2"));
+    assert!(line.contains("普通大单=3"));
+}
+
+#[test]
 fn launcher_exposes_large_trade_controls_and_stays_single_purpose() {
     let script = include_str!("../../../scripts/start_btc_options_research.sh");
+    assert!(script.contains("btc_options_research_v3"));
     for required in [
+        "--market-refresh-sec",
         "--large-trade-min-notional-usdt",
         "--large-trade-quantile",
         "--block-trade-interval-sec",

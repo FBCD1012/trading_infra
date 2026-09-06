@@ -1,7 +1,12 @@
 use trading_infra::binance_options_ws::{
-    OptionStreamEvent, build_options_combined_url, build_options_raw_url,
-    parse_options_stream_message,
+    OPTIONS_STREAM_IDLE_TIMEOUT, OptionStreamEvent, build_options_combined_url,
+    build_options_raw_url, parse_options_stream_message,
 };
+
+#[test]
+fn idle_timeout_allows_a_quiet_options_market_until_the_documented_ping() {
+    assert!(OPTIONS_STREAM_IDLE_TIMEOUT >= std::time::Duration::from_secs(240));
+}
 
 #[test]
 fn builds_raw_btc_options_trade_stream_url() {

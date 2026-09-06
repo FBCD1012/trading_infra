@@ -10,7 +10,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::websocket_transport::connect_binance_websocket;
 
 pub const DEFAULT_BINANCE_OPTIONS_WS: &str = "wss://fstream.binance.com";
-pub const OPTIONS_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+pub const OPTIONS_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptionStreamTermination {

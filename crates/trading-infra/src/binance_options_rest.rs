@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{error::Error, fmt, time::Duration};
 
 use anyhow::{Context, ensure};
 use reqwest::{Client, Proxy};
@@ -6,6 +6,49 @@ use serde::Deserialize;
 use tokio::time::sleep;
 
 pub const DEFAULT_BINANCE_OPTIONS_REST: &str = "https://eapi.binance.com";
+
+#[derive(Debug)]
+pub struct BinanceOptionsRateLimitError {
+    pub status: u16,
+    pub cooldown: Duration,
+}
+
+impl fmt::Display for BinanceOptionsRateLimitError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "Binance options rate limited: HTTP {} · cooldown={}s",
+            self.status,
+            self.cooldown.as_secs()
+        )
+    }
+}
+
+impl Error for BinanceOptionsRateLimitError {}
+
+pub fn options_rate_limit_cooldown(status: u16, retry_after: Option<&str>) -> Option<Duration> {
+    match status {
+        418 => Some(
+            retry_after
+                .and_then(|value| value.parse::<u64>().ok())
+                .map(Duration::from_secs)
+                .unwrap_or(Duration::from_secs(300)),
+        ),
+        429 => Some(
+            retry_after
+                .and_then(|value| value.parse::<u64>().ok())
+                .map(Duration::from_secs)
+                .unwrap_or(Duration::from_secs(60)),
+        ),
+        _ => None,
+    }
+}
+
+pub fn options_rate_limit_from_error(error: &anyhow::Error) -> Option<Duration> {
+    error
+        .downcast_ref::<BinanceOptionsRateLimitError>()
+        .map(|error| error.cooldown)
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct OptionsExchangeInfo {
@@ -408,12 +451,27 @@ impl BinanceOptionsRestClient {
         let mut last_error = None;
         for (attempt, delay_ms) in DELAYS_MS.into_iter().enumerate() {
             let result = async {
-                self.client
+                let response = self
+                    .client
                     .get(format!("{}{path}", self.base_url))
                     .query(query)
                     .send()
                     .await
-                    .with_context(|| format!("failed to request Binance options {path}"))?
+                    .with_context(|| format!("failed to request Binance options {path}"))?;
+                let status = response.status().as_u16();
+                if let Some(cooldown) = options_rate_limit_cooldown(
+                    status,
+                    response
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|value| value.to_str().ok()),
+                ) {
+                    return Err(anyhow::Error::new(BinanceOptionsRateLimitError {
+                        status,
+                        cooldown,
+                    }));
+                }
+                response
                     .error_for_status()
                     .with_context(|| format!("Binance options request failed for {path}"))?
                     .text()
@@ -423,6 +481,9 @@ impl BinanceOptionsRestClient {
             .await;
             match result {
                 Ok(text) => return Ok(text),
+                Err(error) if options_rate_limit_from_error(&error).is_some() => {
+                    return Err(error);
+                }
                 Err(error) => last_error = Some(error),
             }
             if attempt + 1 < DELAYS_MS.len() {

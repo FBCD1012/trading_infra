@@ -21,7 +21,7 @@ Counts describe exchange prints, not unique traders. Order-book size is not incl
 - `trading-research::btc_options` owns versioned trade facts, deterministic classification, rolling ten-minute aggregation, rendering, and persistence.
 - `btc_options_research` composes the existing quote/OI loop with one BTC options trade stream and periodic block-trade polling. It owns bounded reconnect and shutdown; it starts no unrelated service.
 
-The raw persisted row preserves exchange IDs, exchange/event/receive clocks, symbol, price, signed quantity, premium notional, exchange direction, source, and classification evidence. REST recovery and the live stream can expose the same official block, so dedupe keys are the exchange-wide `(symbol, trade_id)` and do not include transport source.
+The raw persisted row preserves exchange IDs, exchange/event/receive clocks, symbol, price, signed quantity, premium notional, exchange direction, source, and classification evidence. REST recovery and the live stream can expose the same official block, so dedupe keys are the exchange-wide `(symbol, trade_id)` and do not include transport source. The low-frequency 24-hour ticker and Greeks portrait refreshes every 30 seconds by default while the trade WebSocket remains continuous.
 
 ## Classification and direction
 
@@ -47,6 +47,8 @@ Low disk pauses these new research writes under the existing guard but does not 
 ## Failure handling
 
 - WebSocket closure or idle timeout reconnects with bounded exponential backoff.
+- A quiet trade stream is not considered dead before Binance's documented ping cadence; the idle timeout is five minutes.
+- HTTP 429/418 responses are never retried in a burst. They pause all options REST polling for the exchange-provided interval, or for a conservative default, while WebSocket trades continue to be recorded.
 - REST block polling retries through the existing client policy.
 - Duplicate REST pages and WebSocket reconnect replay do not increase counts.
 - Unknown contracts, future exchange timestamps, malformed IDs, or non-finite values are rejected or explicitly unresolved.

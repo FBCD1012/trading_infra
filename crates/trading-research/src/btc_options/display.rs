@@ -19,6 +19,21 @@ pub fn render_large_trade_window(window: &BtcOptionLargeTradeWindowV1) -> String
     )
 }
 
+pub fn render_options_live_line(
+    portrait: &BtcOptionsPortraitV1,
+    window: &BtcOptionLargeTradeWindowV1,
+    persistence: &str,
+) -> String {
+    format!(
+        "[实时] BTC={} · 合约={} · 官方Block={} · 普通大单={} · 权利金={:.0}USDT · 写入={persistence}",
+        number(portrait.underlying_price, 2),
+        portrait.usable_contracts,
+        window.official_block_count,
+        window.empirical_large_count,
+        window.large_premium_notional_usdt,
+    )
+}
+
 pub fn render_options_portrait(portrait: &BtcOptionsPortraitV1) -> String {
     let mut output = format!(
         "[BTC期权] RESEARCH ONLY · NO TRADE\n[行情] 标的={} · 可用合约={} · ATM={} · ATM IV={}\n[结构] 25Δ偏斜={} vol · Put/Call OI={} · Put/Call量={} · Gamma集中={}",

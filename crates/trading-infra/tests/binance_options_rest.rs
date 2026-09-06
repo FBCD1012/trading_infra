@@ -1,7 +1,20 @@
 use trading_infra::binance_options_rest::{
-    parse_block_trade_rows, parse_exchange_info, parse_mark_rows, parse_open_interest_rows,
-    parse_ticker_rows,
+    options_rate_limit_cooldown, parse_block_trade_rows, parse_exchange_info, parse_mark_rows,
+    parse_open_interest_rows, parse_ticker_rows,
 };
+
+#[test]
+fn rate_limit_cooldown_honors_retry_after_and_protects_418_bans() {
+    assert_eq!(
+        options_rate_limit_cooldown(429, Some("3")),
+        Some(std::time::Duration::from_secs(3))
+    );
+    assert_eq!(
+        options_rate_limit_cooldown(418, None),
+        Some(std::time::Duration::from_secs(300))
+    );
+    assert_eq!(options_rate_limit_cooldown(500, None), None);
+}
 
 #[test]
 fn parses_only_btc_block_trades_without_losing_exchange_fields() {

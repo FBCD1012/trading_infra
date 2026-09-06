@@ -9,7 +9,7 @@ use anyhow::{Context, ensure};
 use chrono::Utc;
 use clap::Parser;
 use trading_infra::{
-    binance_options_rest::BinanceOptionsRestClient,
+    binance_options_rest::{BinanceOptionsRestClient, options_rate_limit_from_error},
     binance_options_ws::{
         DEFAULT_BINANCE_OPTIONS_WS, OPTIONS_STREAM_IDLE_TIMEOUT, OptionStreamEvent,
         OptionStreamTermination, build_options_raw_url, subscribe_options_stream_once,
@@ -18,7 +18,7 @@ use trading_infra::{
 };
 use trading_research::btc_options::{
     collector::BtcOptionsCollectorV1,
-    display::{render_large_trade_window, render_options_portrait},
+    display::{render_large_trade_window, render_options_live_line, render_options_portrait},
     large_trades::{LargeTradeClassifierV1, LargeTradePolicyV1, LargeTradeWindowAccumulatorV1},
     persistence::{BtcOptionsRecorder, BtcOptionsRecorderConfig},
 };
@@ -30,11 +30,13 @@ const GIB: u64 = 1024 * 1024 * 1024;
 struct Args {
     #[arg(
         long,
-        default_value = "/Users/dongqing/trading_system/logs/btc_options_research_v2"
+        default_value = "/Users/dongqing/trading_system/logs/btc_options_research_v3"
     )]
     output_dir: PathBuf,
     #[arg(long, default_value_t = 5)]
     interval_sec: u64,
+    #[arg(long, default_value_t = 30)]
+    market_refresh_sec: u64,
     #[arg(long, default_value_t = 15)]
     catalogue_refresh_min: u64,
     #[arg(long, default_value_t = 60)]
@@ -68,6 +70,10 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     ensure!(args.interval_sec > 0, "interval-sec must be positive");
     ensure!(
+        args.market_refresh_sec > 0,
+        "market-refresh-sec must be positive"
+    );
+    ensure!(
         args.block_trade_interval_sec > 0,
         "block-trade-interval-sec must be positive"
     );
@@ -86,7 +92,8 @@ async fn main() -> anyhow::Result<()> {
     )?;
     let proxy = args.proxy.or_else(|| std::env::var("HTTPS_PROXY").ok());
     let client = BinanceOptionsRestClient::new(proxy.as_deref())?;
-    let mut collector = BtcOptionsCollectorV1::new((args.interval_sec.max(5) * 3 * 1_000) as i64);
+    let mut collector =
+        BtcOptionsCollectorV1::new((args.market_refresh_sec.max(30) * 3 * 1_000) as i64);
     let large_trade_policy = LargeTradePolicyV1 {
         absolute_floor_usdt: args.large_trade_min_notional_usdt,
         quantile: args.large_trade_quantile,
@@ -105,8 +112,9 @@ async fn main() -> anyhow::Result<()> {
         root: args.output_dir.clone(),
         run_id: "btc-options-public-large-trades-v1".into(),
         config_hash: format!(
-            "rest-ws-trades-v1-i{}-oi{}-block{}-floor{:.0}-q{:.6}-n{}-lookback{}-band{:.0}",
+            "rest-ws-trades-v1-i{}-market{}-oi{}-block{}-floor{:.0}-q{:.6}-n{}-lookback{}-band{:.0}",
             args.interval_sec,
+            args.market_refresh_sec,
             args.open_interest_refresh_sec,
             args.block_trade_interval_sec,
             large_trade_policy.absolute_floor_usdt,
@@ -150,61 +158,121 @@ async fn main() -> anyhow::Result<()> {
                 {
                     Ok(OptionStreamTermination::ReceiverClosed) => break,
                     Ok(OptionStreamTermination::Closed) => {}
-                    Err(error) => eprintln!("\n[重连] BTC期权逐笔流异常 · {error:#}"),
+                    Err(error) => eprintln!("\r\x1b[2K[重连] BTC期权逐笔流异常 · {error:#}"),
                 }
                 if connected_at.elapsed() >= Duration::from_secs(60) {
                     reconnect_attempt = 0;
                 }
                 let delay = reconnect_delays[reconnect_attempt.min(reconnect_delays.len() - 1)];
-                eprintln!("\n[重连] BTC期权逐笔流将在{delay}秒后重连");
+                eprintln!("\r\x1b[2K[重连] BTC期权逐笔流将在{delay}秒后重连");
                 tokio::time::sleep(Duration::from_secs(delay)).await;
                 reconnect_attempt = reconnect_attempt.saturating_add(1);
             }
         });
     }
     let mut last_catalogue_ms = i64::MIN;
+    let mut last_market_refresh_ms = i64::MIN;
     let mut last_oi_ms = i64::MIN;
     let mut last_portrait_ms = i64::MIN;
     let mut last_block_trade_ms = i64::MIN;
+    let mut rest_cooldown_until_ms = i64::MIN;
     loop {
         let now_ms = Utc::now().timestamp_millis();
-        if now_ms.saturating_sub(last_catalogue_ms) >= args.catalogue_refresh_min as i64 * 60_000 {
-            let catalogue = client
-                .fetch_exchange_info()
-                .await
-                .context("BTC option catalogue unavailable")?;
-            collector.replace_catalogue(catalogue)?;
-            recorder.replace_catalogue(
-                collector.catalogue_time_ms().unwrap_or(now_ms),
-                &collector.contracts(),
-            )?;
-            last_catalogue_ms = now_ms;
+        if now_ms >= rest_cooldown_until_ms
+            && now_ms.saturating_sub(last_catalogue_ms)
+                >= args.catalogue_refresh_min as i64 * 60_000
+        {
+            match client.fetch_exchange_info().await {
+                Ok(catalogue) => {
+                    collector.replace_catalogue(catalogue)?;
+                    recorder.replace_catalogue(
+                        collector.catalogue_time_ms().unwrap_or(now_ms),
+                        &collector.contracts(),
+                    )?;
+                    last_catalogue_ms = now_ms;
+                }
+                Err(error) => {
+                    register_rest_failure("合约目录", &error, now_ms, &mut rest_cooldown_until_ms);
+                    if collector.catalogue_time_ms().is_none() && args.once {
+                        return Err(error).context("BTC option catalogue unavailable");
+                    }
+                }
+            }
+        }
+        if collector.catalogue_time_ms().is_none() {
+            let wait_seconds = rest_cooldown_until_ms
+                .saturating_sub(now_ms)
+                .saturating_add(999)
+                / 1_000;
+            print!(
+                "\r\x1b[2K[等待] BTC期权REST冷却/目录恢复 · 剩余={}s",
+                wait_seconds.max(args.interval_sec as i64)
+            );
+            std::io::stdout().flush()?;
+            tokio::time::sleep(Duration::from_secs(args.interval_sec)).await;
+            continue;
         }
 
-        let marks = client
-            .fetch_marks()
-            .await
-            .context("BTC option marks unavailable")?;
-        let tickers = client
-            .fetch_tickers()
-            .await
-            .context("BTC option tickers unavailable")?;
-        collector.merge_marks(marks)?;
-        collector.merge_tickers(tickers)?;
+        let mut quotes_updated = false;
+        if now_ms >= rest_cooldown_until_ms
+            && now_ms.saturating_sub(last_market_refresh_ms)
+                >= args.market_refresh_sec as i64 * 1_000
+        {
+            last_market_refresh_ms = now_ms;
+            match client.fetch_marks().await {
+                Ok(marks) => {
+                    collector.merge_marks(marks)?;
+                    quotes_updated = true;
+                }
+                Err(error) => register_rest_failure(
+                    "Mark/Greeks",
+                    &error,
+                    now_ms,
+                    &mut rest_cooldown_until_ms,
+                ),
+            }
+            if now_ms >= rest_cooldown_until_ms {
+                match client.fetch_tickers().await {
+                    Ok(tickers) => {
+                        collector.merge_tickers(tickers)?;
+                        quotes_updated = true;
+                    }
+                    Err(error) => register_rest_failure(
+                        "24h Ticker",
+                        &error,
+                        now_ms,
+                        &mut rest_cooldown_until_ms,
+                    ),
+                }
+            }
+        }
 
-        if now_ms.saturating_sub(last_oi_ms) >= args.open_interest_refresh_sec as i64 * 1_000 {
+        if now_ms >= rest_cooldown_until_ms
+            && now_ms.saturating_sub(last_oi_ms) >= args.open_interest_refresh_sec as i64 * 1_000
+        {
             for expiry in expiry_codes(&collector.contracts()) {
                 match client.fetch_open_interest(&expiry).await {
                     Ok(rows) => collector.merge_open_interest(rows)?,
-                    Err(error) => eprintln!("\n[降级] 到期日 {expiry} OI 暂不可用 · {error:#}"),
+                    Err(error) => {
+                        register_rest_failure(
+                            &format!("到期日{expiry} OI"),
+                            &error,
+                            now_ms,
+                            &mut rest_cooldown_until_ms,
+                        );
+                        if now_ms < rest_cooldown_until_ms {
+                            break;
+                        }
+                    }
                 }
             }
             last_oi_ms = now_ms;
         }
 
         let mut classified_trades = Vec::new();
-        if now_ms.saturating_sub(last_block_trade_ms)
-            >= args.block_trade_interval_sec as i64 * 1_000
+        if now_ms >= rest_cooldown_until_ms
+            && now_ms.saturating_sub(last_block_trade_ms)
+                >= args.block_trade_interval_sec as i64 * 1_000
         {
             match client.fetch_block_trades(args.block_trade_limit).await {
                 Ok(mut rows) => {
@@ -225,7 +293,9 @@ async fn main() -> anyhow::Result<()> {
                         }
                     }
                 }
-                Err(error) => eprintln!("\n[降级] BTC期权Block暂不可用 · {error:#}"),
+                Err(error) => {
+                    register_rest_failure("官方Block", &error, now_ms, &mut rest_cooldown_until_ms)
+                }
             }
             last_block_trade_ms = now_ms;
         }
@@ -258,30 +328,39 @@ async fn main() -> anyhow::Result<()> {
             println!("\n[大单窗口结算] {}", render_large_trade_window(window));
         }
 
-        let quotes = collector.quotes();
-        let raw_written = recorder.append_quotes(&quotes)?;
+        let raw_written = if quotes_updated {
+            recorder.append_quotes(&collector.quotes())?
+        } else {
+            true
+        };
         let portrait = collector.portrait(Utc::now().timestamp_millis())?;
         let portrait_due =
             now_ms.saturating_sub(last_portrait_ms) >= args.portrait_interval_sec as i64 * 1_000;
         let portrait_written = if portrait_due {
             let written = recorder.append_portrait(&portrait)?;
-            if written {
-                last_portrait_ms = now_ms;
-            }
+            // Display cadence must not depend on persistence. When the disk guard pauses
+            // writes, retaining the old timestamp would print the full portrait every loop.
+            last_portrait_ms = now_ms;
             written
         } else {
             true
         };
         let large_trade_snapshot = large_trade_windows.snapshot_for_time(now_ms)?;
+        let persistence = if raw_written && portrait_written && trades_written && windows_written {
+            "正常"
+        } else {
+            "暂停(低磁盘)"
+        };
+        if portrait_due {
+            print!(
+                "\r\x1b[2K{}\n{}\n",
+                render_options_portrait(&portrait),
+                render_large_trade_window(&large_trade_snapshot),
+            );
+        }
         print!(
-            "\r\x1b[2K{} | {} · 写入={}{}",
-            render_options_portrait(&portrait).replace('\n', " | "),
-            render_large_trade_window(&large_trade_snapshot),
-            if raw_written && portrait_written && trades_written && windows_written {
-                "正常"
-            } else {
-                "暂停(低磁盘)"
-            },
+            "\r\x1b[2K{}{}",
+            render_options_live_line(&portrait, &large_trade_snapshot, persistence),
             if args.once { "\n" } else { "" },
         );
         std::io::stdout().flush()?;
@@ -291,6 +370,24 @@ async fn main() -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_secs(args.interval_sec)).await;
     }
     Ok(())
+}
+
+fn register_rest_failure(
+    source: &str,
+    error: &anyhow::Error,
+    now_ms: i64,
+    cooldown_until_ms: &mut i64,
+) {
+    if let Some(cooldown) = options_rate_limit_from_error(error) {
+        let cooldown_ms = i64::try_from(cooldown.as_millis()).unwrap_or(i64::MAX);
+        *cooldown_until_ms = (*cooldown_until_ms).max(now_ms.saturating_add(cooldown_ms));
+        eprintln!(
+            "\r\x1b[2K[限流保护] {source} · REST暂停{}秒，逐笔WebSocket继续采集 · {error:#}",
+            cooldown.as_secs()
+        );
+    } else {
+        eprintln!("\r\x1b[2K[降级] {source}暂不可用，保留上一份行情 · {error:#}");
+    }
 }
 
 fn expiry_codes(
