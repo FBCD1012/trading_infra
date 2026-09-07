@@ -6,6 +6,7 @@ use super::{
     large_trades::BtcOptionLargeTradeWindowV1,
     ten_minute::{OptionsStructureBiasV1, derive_ten_minute_options_structure},
 };
+use chrono::{DateTime, FixedOffset};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OptionsDashboardHealthV1<'a> {
@@ -23,7 +24,10 @@ pub fn render_current_structure_dashboard(
     let oi = structure.oi_concentration.as_ref();
     let gamma = structure.gamma_concentration.as_ref();
     [
-        "[BTC期权结构] RESEARCH ONLY · NO TRADE".to_string(),
+        format!(
+            "[BTC期权结构] 时间={} 北京时间 · RESEARCH ONLY · NO TRADE",
+            beijing_time(portrait.observed_at_ms)
+        ),
         format!(
             "[现价] BTC={} · 可用合约={}",
             number(structure.spot, 2),
@@ -57,6 +61,16 @@ pub fn render_current_structure_dashboard(
         ),
     ]
     .join("\n")
+}
+
+fn beijing_time(timestamp_ms: i64) -> String {
+    let Some(utc) = DateTime::from_timestamp_millis(timestamp_ms) else {
+        return "N/A".into();
+    };
+    let offset = FixedOffset::east_opt(8 * 60 * 60).expect("UTC+8 is a valid fixed offset");
+    utc.with_timezone(&offset)
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string()
 }
 
 pub fn render_dashboard_frame(dashboard: &str, interactive: bool, redraw: bool) -> String {

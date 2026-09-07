@@ -283,6 +283,7 @@ fn current_structure_dashboard_is_fixed_height_bounded_and_has_no_ten_minute_out
     let lines = dashboard.lines().collect::<Vec<_>>();
     assert_eq!(lines.len(), 6, "unexpected dashboard: {dashboard}");
     assert!(lines.iter().all(|line| line.chars().count() <= 100));
+    assert!(dashboard.contains("[BTC期权结构] 时间=1970-01-01 08:00:10 北京时间"));
     assert!(dashboard.contains("OI聚集"));
     assert!(dashboard.contains("总量=320"));
     assert!(dashboard.contains("Call=140"));
