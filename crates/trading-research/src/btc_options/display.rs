@@ -20,14 +20,42 @@ pub fn render_current_structure_dashboard(
     portrait: &BtcOptionsPortraitV1,
     health: OptionsDashboardHealthV1<'_>,
 ) -> String {
+    render_current_structure_dashboard_inner(portrait, health, None)
+}
+
+pub fn render_current_structure_dashboard_with_source(
+    portrait: &BtcOptionsPortraitV1,
+    health: OptionsDashboardHealthV1<'_>,
+    source: &str,
+) -> String {
+    render_current_structure_dashboard_inner(portrait, health, Some(source))
+}
+
+fn render_current_structure_dashboard_inner(
+    portrait: &BtcOptionsPortraitV1,
+    health: OptionsDashboardHealthV1<'_>,
+    source: Option<&str>,
+) -> String {
     let structure = derive_current_options_structure(portrait);
     let oi = structure.oi_concentration.as_ref();
     let gamma = structure.gamma_concentration.as_ref();
+    let title = source.map_or_else(
+        || {
+            format!(
+                "[BTC期权结构] 时间={} 北京时间 · RESEARCH ONLY · NO TRADE",
+                beijing_time(portrait.observed_at_ms)
+            )
+        },
+        |source| {
+            format!(
+                "[BTC期权结构] 来源={} · 时间={} 北京时间 · RESEARCH ONLY · NO TRADE",
+                source,
+                beijing_time(portrait.observed_at_ms)
+            )
+        },
+    );
     [
-        format!(
-            "[BTC期权结构] 时间={} 北京时间 · RESEARCH ONLY · NO TRADE",
-            beijing_time(portrait.observed_at_ms)
-        ),
+        title,
         format!(
             "[现价] BTC={} · 可用合约={}",
             number(structure.spot, 2),

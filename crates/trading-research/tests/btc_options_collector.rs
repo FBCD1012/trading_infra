@@ -296,6 +296,24 @@ fn current_structure_dashboard_is_fixed_height_bounded_and_has_no_ten_minute_out
 }
 
 #[test]
+fn source_aware_dashboard_identifies_deribit_without_a_trade_instruction() {
+    let dashboard =
+        trading_research::btc_options::display::render_current_structure_dashboard_with_source(
+            &BtcOptionsPortraitV1::empty(10_000),
+            OptionsDashboardHealthV1 {
+                rest: "正常",
+                websocket: "监听中",
+                persistence: "正常",
+                ignored_historical_blocks: 0,
+            },
+            "Deribit",
+        );
+    assert!(dashboard.contains("来源=Deribit"));
+    assert!(!dashboard.contains("做多"));
+    assert!(!dashboard.contains("做空"));
+}
+
+#[test]
 fn dashboard_frame_uses_cursor_redraw_only_for_an_interactive_terminal() {
     let dashboard = "a\nb\nc\nd\ne\nf";
     let first = render_dashboard_frame(dashboard, true, false);

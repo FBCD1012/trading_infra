@@ -3,8 +3,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUNTIME_ROOT="${TRADING_RUNTIME_ROOT:-/Users/dongqing/trading_system}"
-BINARY="${BTC_OPTIONS_BINARY:-$ROOT_DIR/target/release/btc_options_research}"
-OUTPUT_DIR="${BTC_OPTIONS_OUTPUT_DIR:-$RUNTIME_ROOT/logs/btc_options_research_v3}"
+SOURCE="${BTC_OPTIONS_SOURCE:-deribit}"
+BINARY="${BTC_OPTIONS_BINARY:-}"
+OUTPUT_DIR="${BTC_OPTIONS_OUTPUT_DIR:-}"
 INTERVAL_SEC="${BTC_OPTIONS_INTERVAL_SEC:-5}"
 MARKET_REFRESH_SEC="${BTC_OPTIONS_MARKET_REFRESH_SEC:-30}"
 MINIMUM_FREE_GIB="${BTC_OPTIONS_MINIMUM_FREE_GIB:-15}"
@@ -18,11 +19,26 @@ BUILD=0
 ONCE=0
 BINARY_EXPLICIT=0
 
+select_source_defaults() {
+  case "$SOURCE" in
+    deribit)
+      [[ -n "$BINARY" ]] || BINARY="$ROOT_DIR/target/release/btc_options_deribit_research"
+      [[ -n "$OUTPUT_DIR" ]] || OUTPUT_DIR="$RUNTIME_ROOT/logs/btc_options_deribit_v1"
+      ;;
+    binance)
+      [[ -n "$BINARY" ]] || BINARY="$ROOT_DIR/target/release/btc_options_research"
+      [[ -n "$OUTPUT_DIR" ]] || OUTPUT_DIR="$RUNTIME_ROOT/logs/btc_options_research_v3"
+      ;;
+    *) printf '[失败] --source 只支持 deribit 或 binance: %s\n' "$SOURCE" >&2; exit 2 ;;
+  esac
+}
+
 usage() {
   printf '%s\n' \
     "Usage: scripts/start_btc_options_research.sh [options]" "" \
     "Starts only the public BTC options research collector." \
     "It does not start Alpha, M2/M3, Path, Wall, Joint, or trading." "" \
+    "  --source deribit|binance  Default: deribit" \
     "  --binary PATH" \
     "  --output-dir PATH" \
     "  --interval-sec N" \
@@ -41,6 +57,7 @@ usage() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --source) SOURCE="${2:?missing value}"; shift 2 ;;
     --binary) BINARY="${2:?missing value}"; BINARY_EXPLICIT=1; shift 2 ;;
     --output-dir) OUTPUT_DIR="${2:?missing value}"; shift 2 ;;
     --interval-sec) INTERVAL_SEC="${2:?missing value}"; shift 2 ;;
@@ -59,8 +76,15 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+select_source_defaults
+
 binary_is_compatible() {
-  [[ -x "$BINARY" ]] && "$BINARY" --help 2>&1 | grep -q -- '--large-trade-min-notional-usdt'
+  [[ -x "$BINARY" ]] || return 1
+  if [[ "$SOURCE" == "deribit" ]]; then
+    "$BINARY" --help 2>&1 | grep -q -- '--maximum-book-contracts'
+  else
+    "$BINARY" --help 2>&1 | grep -q -- '--large-trade-min-notional-usdt'
+  fi
 }
 
 binary_is_current() {
@@ -83,10 +107,12 @@ if ((BUILD == 0)) && ! binary_is_current; then
 fi
 
 if ((BUILD == 1)); then
-  printf '[构建] BTC Options 独立研究程序\n'
+  printf '[构建] BTC Options 独立研究程序 · source=%s\n' "$SOURCE"
+  BIN_NAME="btc_options_research"
+  [[ "$SOURCE" != "deribit" ]] || BIN_NAME="btc_options_deribit_research"
   cargo build --manifest-path "$ROOT_DIR/Cargo.toml" --release \
-    -p trading-research --bin btc_options_research
-  BINARY="$ROOT_DIR/target/release/btc_options_research"
+    -p trading-research --bin "$BIN_NAME"
+  BINARY="$ROOT_DIR/target/release/$BIN_NAME"
 fi
 
 [[ -x "$BINARY" ]] || { printf '[失败] 程序不可执行: %s\n' "$BINARY" >&2; exit 78; }
@@ -97,14 +123,18 @@ args=(
   --interval-sec "$INTERVAL_SEC"
   --market-refresh-sec "$MARKET_REFRESH_SEC"
   --minimum-free-gib "$MINIMUM_FREE_GIB"
-  --portrait-interval-sec "$PORTRAIT_INTERVAL_SEC"
-  --block-trade-interval-sec "$BLOCK_TRADE_INTERVAL_SEC"
-  --large-trade-min-notional-usdt "$LARGE_TRADE_MIN_NOTIONAL_USDT"
-  --large-trade-quantile "$LARGE_TRADE_QUANTILE"
-  --large-trade-min-reference-samples "$LARGE_TRADE_MIN_REFERENCE_SAMPLES"
 )
+if [[ "$SOURCE" == "binance" ]]; then
+  args+=(
+    --portrait-interval-sec "$PORTRAIT_INTERVAL_SEC"
+    --block-trade-interval-sec "$BLOCK_TRADE_INTERVAL_SEC"
+    --large-trade-min-notional-usdt "$LARGE_TRADE_MIN_NOTIONAL_USDT"
+    --large-trade-quantile "$LARGE_TRADE_QUANTILE"
+    --large-trade-min-reference-samples "$LARGE_TRADE_MIN_REFERENCE_SAMPLES"
+  )
+fi
 [[ -z "$PROXY_URL" ]] || args+=(--proxy "$PROXY_URL")
 ((ONCE == 0)) || args+=(--once)
 
-printf '[一键启动] 仅 BTC Options 行情 · 输出=%s\n' "$OUTPUT_DIR"
+printf '[一键启动] 仅 BTC Options 行情 · source=%s · 输出=%s\n' "$SOURCE" "$OUTPUT_DIR"
 exec "$BINARY" "${args[@]}"
