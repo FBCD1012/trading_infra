@@ -128,8 +128,13 @@ fn summary_preserves_missing_structure_values() {
     let portrait = BtcOptionsPortraitV1::empty(start + 600_001);
     let rendered = render_ten_minute_summary(&portrait, &window(start));
 
-    assert!(rendered.contains("BTC=N/A"));
-    assert!(rendered.contains("结构=数据不足"));
+    assert!(rendered.contains("趋势：数据不足"));
+    assert!(rendered.contains("信号：P/C OI=N/A · P/C量=N/A"));
+    assert!(rendered.contains("关键位：N/A"));
+    assert!(rendered.contains("大单：3笔 · 订单流偏多 · 权利金=88000 USDT"));
     assert!(rendered.contains("P/C OI=N/A"));
-    assert!(rendered.len() < 4_000);
+    assert!(!rendered.contains("窗口："));
+    assert!(!rendered.contains("来源："));
+    assert!(!rendered.contains("可用合约"));
+    assert!(rendered.lines().count() <= 5);
 }

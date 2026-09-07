@@ -116,32 +116,45 @@ pub fn render_ten_minute_summary(
     let structure = derive_current_options_structure(portrait);
     let oi = structure.oi_concentration.as_ref();
     let gamma = structure.gamma_concentration.as_ref();
+    let key_levels = [
+        oi.map(|node| format!("OI {:.0}（{:+.0}bps）", node.strike, node.distance_bps)),
+        gamma.map(|node| format!("Gamma {:.0}（{:+.0}bps）", node.strike, node.distance_bps)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
     limit(format!(
-        "[BTC期权结构 10分钟]\n窗口：{} → {} 北京时间\nBTC={} · 可用合约={}\nOI聚集：{} · Gamma聚集：{}\nP/C OI={} · P/C量={} · 25Δ偏斜={} vol\n结构={}\n大单：官方Block={} · 普通大单={} · 权利金={:.0} USDT\nCALL买/卖={}/{} · PUT买/卖={}/{}\n来源：Deribit · RESEARCH ONLY · NO TRADE",
-        beijing_time(window.window_start_ms),
-        beijing_time(window.window_end_ms),
-        optional_number(structure.spot, 2),
-        portrait.usable_contracts,
-        oi.map_or_else(
-            || "N/A".into(),
-            |node| format!("{:.0} ({:+.1}bps)", node.strike, node.distance_bps)
-        ),
-        gamma.map_or_else(
-            || "N/A".into(),
-            |node| format!("{:.0} ({:+.1}bps)", node.strike, node.distance_bps)
-        ),
+        "[BTC期权趋势]\n趋势：{}\n信号：P/C OI={} · P/C量={}\n关键位：{}\n大单：{}",
+        conclusion(structure.conclusion),
         optional_number(structure.put_call_open_interest_ratio, 2),
         optional_number(structure.put_call_volume_ratio, 2),
-        optional_number(structure.skew_25d_vol_points, 2),
-        conclusion(structure.conclusion),
-        window.official_block_count,
-        window.empirical_large_count,
-        window.large_premium_notional_usdt,
-        window.call_buy_count,
-        window.call_sell_count,
-        window.put_buy_count,
-        window.put_sell_count,
+        if key_levels.is_empty() {
+            "N/A".into()
+        } else {
+            key_levels.join(" · ")
+        },
+        render_large_trade_flow(window),
     ))
+}
+
+fn render_large_trade_flow(window: &BtcOptionLargeTradeWindowV1) -> String {
+    let total = window
+        .official_block_count
+        .saturating_add(window.empirical_large_count);
+    if total == 0 {
+        return "无".into();
+    }
+    let bullish = window.call_buy_count.saturating_add(window.put_sell_count);
+    let bearish = window.call_sell_count.saturating_add(window.put_buy_count);
+    let bias = match bullish.cmp(&bearish) {
+        std::cmp::Ordering::Greater => "订单流偏多",
+        std::cmp::Ordering::Less => "订单流偏空",
+        std::cmp::Ordering::Equal => "订单流均衡",
+    };
+    format!(
+        "{total}笔 · {bias} · 权利金={:.0} USDT",
+        window.large_premium_notional_usdt
+    )
 }
 
 fn conclusion(value: OptionsStructureConclusionV1) -> &'static str {
