@@ -5,7 +5,7 @@ use trading_research::btc_options::{
     analysis::{BtcOptionsPortraitV1, StrikeLiquidityNodeV1},
     telegram::{
         NotificationOriginV1, TelegramIntentKindV1, TenMinuteTelegramSchedulerV1,
-        build_large_trade_intent, render_ten_minute_summary,
+        build_large_trade_intent, build_startup_intent, render_ten_minute_summary,
     },
 };
 
@@ -39,6 +39,18 @@ fn large_trade(classification: LargeTradeClassV1) -> BtcOptionTradeV1 {
         reference_sample_count: 120,
         reference_quantile_usdt: Some(2_000.0),
     }
+}
+
+#[test]
+fn startup_intent_confirms_the_collector_and_notification_scope() {
+    let intent = build_startup_intent(1_788_854_400_000);
+
+    assert_eq!(intent.id, "deribit:options-startup:1788854400000");
+    assert_eq!(intent.kind, TelegramIntentKindV1::Startup);
+    assert!(intent.text.contains("BTC期权采集已启动"));
+    assert!(intent.text.contains("Deribit"));
+    assert!(intent.text.contains("大单即时"));
+    assert!(intent.text.contains("趋势每10分钟"));
 }
 
 fn window(start: i64) -> BtcOptionLargeTradeWindowV1 {

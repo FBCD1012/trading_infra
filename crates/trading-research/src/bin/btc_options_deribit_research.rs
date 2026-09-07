@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, ensure};
+use anyhow::ensure;
 use chrono::Utc;
 use clap::Parser;
 use tokio::sync::{RwLock, mpsc};
@@ -26,7 +26,10 @@ use trading_research::btc_options::{
     },
     large_trades::{LargeTradeClassifierV1, LargeTradePolicyV1, LargeTradeWindowAccumulatorV1},
     persistence::{BtcOptionsRecorder, BtcOptionsRecorderConfig},
-    telegram::{NotificationOriginV1, TenMinuteTelegramSchedulerV1, build_large_trade_intent},
+    telegram::{
+        NotificationOriginV1, TenMinuteTelegramSchedulerV1, build_large_trade_intent,
+        build_startup_intent,
+    },
     telegram_dispatch::TelegramDispatcherV1,
 };
 
@@ -125,10 +128,11 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let now_ms = Utc::now().timestamp_millis();
-    let instruments = client
-        .fetch_instruments(now_ms, DAY_MS)
-        .await
-        .context("Deribit BTC option catalogue unavailable")?;
+    if let Some(dispatcher) = telegram.as_ref() {
+        let _ = dispatcher.submit(build_startup_intent(now_ms));
+    }
+
+    let (now_ms, instruments) = fetch_initial_catalogue(&client).await;
     collector.replace_deribit_catalogue(now_ms, instruments)?;
     let summary_receive_ms = Utc::now().timestamp_millis();
     let summaries = client.fetch_book_summaries(summary_receive_ms).await?;
@@ -340,6 +344,28 @@ async fn main() -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_secs(args.interval_sec)).await;
     }
     Ok(())
+}
+
+async fn fetch_initial_catalogue(
+    client: &DeribitOptionsRestClient,
+) -> (
+    i64,
+    Vec<trading_infra::deribit_options_rest::DeribitOptionInstrumentWire>,
+) {
+    let mut attempts = 0_u64;
+    loop {
+        let now_ms = Utc::now().timestamp_millis();
+        match client.fetch_instruments(now_ms, DAY_MS).await {
+            Ok(instruments) => return (now_ms, instruments),
+            Err(error) => {
+                attempts = attempts.saturating_add(1);
+                eprintln!(
+                    "[等待] Deribit合约目录请求超时或不可用 · 第{attempts}次失败 · 5秒后重试 · {error:#}"
+                );
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        }
+    }
 }
 
 fn spawn_websocket_loop(

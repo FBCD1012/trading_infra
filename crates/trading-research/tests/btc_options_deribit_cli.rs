@@ -22,4 +22,13 @@ fn deribit_binary_is_research_only_and_exposes_source_health() {
     assert!(source.contains("REST年龄"));
     assert!(source.contains("WS年龄"));
     assert!(source.contains("fetch_trade_history"));
+    assert!(source.contains("Deribit合约目录请求超时或不可用"));
+    assert!(source.contains("build_startup_intent"));
+}
+
+#[test]
+fn launcher_reuses_a_compatible_release_unless_rebuild_is_requested() {
+    let script = include_str!("../../../scripts/start_btc_options_research.sh");
+    assert!(!script.contains("find \"$ROOT_DIR/crates/trading-core/src\""));
+    assert!(script.contains("--build              Force a release rebuild"));
 }

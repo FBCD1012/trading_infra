@@ -15,6 +15,7 @@ const TELEGRAM_TEXT_LIMIT: usize = 4_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TelegramIntentKindV1 {
+    Startup,
     LargeTrade,
     TenMinuteSummary,
 }
@@ -31,6 +32,15 @@ pub struct TelegramIntentV1 {
     pub kind: TelegramIntentKindV1,
     pub observed_at_ms: i64,
     pub text: String,
+}
+
+pub fn build_startup_intent(observed_at_ms: i64) -> TelegramIntentV1 {
+    TelegramIntentV1 {
+        id: format!("deribit:options-startup:{observed_at_ms}"),
+        kind: TelegramIntentKindV1::Startup,
+        observed_at_ms,
+        text: "[BTC期权]\nBTC期权采集已启动\n数据源：Deribit\n推送：大单即时 · 趋势每10分钟\n状态：正在连接市场".into(),
+    }
 }
 
 pub fn build_large_trade_intent(
