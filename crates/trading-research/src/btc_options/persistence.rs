@@ -24,6 +24,7 @@ const RECORDER_STATE_SCHEMA_V1: &str = "btc_options_recorder_state.v1";
 #[derive(Debug, Clone)]
 pub struct BtcOptionsRecorderConfig {
     pub root: PathBuf,
+    pub venue: String,
     pub run_id: String,
     pub config_hash: String,
     pub minimum_free_bytes: u64,
@@ -35,6 +36,8 @@ pub struct BtcOptionsRecorderStateV1 {
     pub schema_version: String,
     pub run_id: String,
     pub config_hash: String,
+    #[serde(default)]
+    pub venue: String,
     pub catalogue_time_ms: Option<i64>,
     pub portrait_rows: u64,
     pub raw_quote_rows: u64,
@@ -56,6 +59,7 @@ struct CatalogueEnvelope<'a> {
     schema_version: &'static str,
     run_id: &'a str,
     config_hash: &'a str,
+    venue: &'a str,
     exchange_time_ms: i64,
     contracts: &'a [BtcOptionContractV1],
 }
@@ -67,6 +71,7 @@ pub struct BtcOptionsRecorder {
 
 impl BtcOptionsRecorder {
     pub fn open(config: BtcOptionsRecorderConfig) -> anyhow::Result<Self> {
+        ensure!(!config.venue.trim().is_empty(), "empty options venue");
         ensure!(!config.run_id.trim().is_empty(), "empty options run ID");
         ensure!(
             !config.config_hash.trim().is_empty(),
@@ -74,7 +79,7 @@ impl BtcOptionsRecorder {
         );
         let state_path = config.root.join("recorder_state.v1.json");
         let state = if state_path.exists() {
-            let state: BtcOptionsRecorderStateV1 = atomic_json::read(&state_path)?;
+            let mut state: BtcOptionsRecorderStateV1 = atomic_json::read(&state_path)?;
             ensure!(
                 state.schema_version == RECORDER_STATE_SCHEMA_V1,
                 "unsupported options recorder state"
@@ -83,12 +88,20 @@ impl BtcOptionsRecorder {
                 state.run_id == config.run_id && state.config_hash == config.config_hash,
                 "options recorder identity changed"
             );
+            if state.venue.is_empty() {
+                state.venue = config.venue.clone();
+            }
+            ensure!(
+                state.venue == config.venue,
+                "options recorder venue changed"
+            );
             state
         } else {
             BtcOptionsRecorderStateV1 {
                 schema_version: RECORDER_STATE_SCHEMA_V1.into(),
                 run_id: config.run_id.clone(),
                 config_hash: config.config_hash.clone(),
+                venue: config.venue.clone(),
                 ..Default::default()
             }
         };
@@ -122,6 +135,7 @@ impl BtcOptionsRecorder {
                 schema_version: "btc_options_catalogue.v1",
                 run_id: &self.config.run_id,
                 config_hash: &self.config.config_hash,
+                venue: &self.config.venue,
                 exchange_time_ms,
                 contracts,
             },

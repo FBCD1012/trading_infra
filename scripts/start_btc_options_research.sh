@@ -8,6 +8,7 @@ BINARY="${BTC_OPTIONS_BINARY:-}"
 OUTPUT_DIR="${BTC_OPTIONS_OUTPUT_DIR:-}"
 INTERVAL_SEC="${BTC_OPTIONS_INTERVAL_SEC:-5}"
 MARKET_REFRESH_SEC="${BTC_OPTIONS_MARKET_REFRESH_SEC:-30}"
+SNAPSHOT_INTERVAL_SEC="${BTC_OPTIONS_SNAPSHOT_INTERVAL_SEC:-30}"
 MINIMUM_FREE_GIB="${BTC_OPTIONS_MINIMUM_FREE_GIB:-15}"
 PORTRAIT_INTERVAL_SEC="${BTC_OPTIONS_PORTRAIT_INTERVAL_SEC:-60}"
 BLOCK_TRADE_INTERVAL_SEC="${BTC_OPTIONS_BLOCK_TRADE_INTERVAL_SEC:-30}"
@@ -43,6 +44,7 @@ usage() {
     "  --output-dir PATH" \
     "  --interval-sec N" \
     "  --market-refresh-sec N" \
+    "  --snapshot-interval-sec N  Deribit research snapshot cadence" \
     "  --minimum-free-gib N" \
     "  --portrait-interval-sec N" \
     "  --block-trade-interval-sec N" \
@@ -62,6 +64,7 @@ while [[ $# -gt 0 ]]; do
     --output-dir) OUTPUT_DIR="${2:?missing value}"; shift 2 ;;
     --interval-sec) INTERVAL_SEC="${2:?missing value}"; shift 2 ;;
     --market-refresh-sec) MARKET_REFRESH_SEC="${2:?missing value}"; shift 2 ;;
+    --snapshot-interval-sec) SNAPSHOT_INTERVAL_SEC="${2:?missing value}"; shift 2 ;;
     --minimum-free-gib) MINIMUM_FREE_GIB="${2:?missing value}"; shift 2 ;;
     --portrait-interval-sec) PORTRAIT_INTERVAL_SEC="${2:?missing value}"; shift 2 ;;
     --block-trade-interval-sec) BLOCK_TRADE_INTERVAL_SEC="${2:?missing value}"; shift 2 ;;
@@ -132,6 +135,8 @@ if [[ "$SOURCE" == "binance" ]]; then
     --large-trade-quantile "$LARGE_TRADE_QUANTILE"
     --large-trade-min-reference-samples "$LARGE_TRADE_MIN_REFERENCE_SAMPLES"
   )
+else
+  args+=(--snapshot-interval-sec "$SNAPSHOT_INTERVAL_SEC")
 fi
 [[ -z "$PROXY_URL" ]] || args+=(--proxy "$PROXY_URL")
 ((ONCE == 0)) || args+=(--once)

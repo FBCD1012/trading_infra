@@ -112,6 +112,7 @@ async fn main() -> anyhow::Result<()> {
         LargeTradeWindowAccumulatorV1::new(large_trade_policy.settlement_lateness_ms)?;
     let mut recorder = BtcOptionsRecorder::open(BtcOptionsRecorderConfig {
         root: args.output_dir.clone(),
+        venue: "binance".into(),
         run_id: "btc-options-public-large-trades-v1".into(),
         config_hash: format!(
             "rest-ws-trades-v1-i{}-market{}-oi{}-block{}-floor{:.0}-q{:.6}-n{}-lookback{}-band{:.0}",

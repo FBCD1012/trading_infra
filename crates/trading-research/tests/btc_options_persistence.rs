@@ -24,6 +24,7 @@ fn persists_raw_large_trade_facts_and_window_summaries() {
     let root = root();
     let config = BtcOptionsRecorderConfig {
         root: root.clone(),
+        venue: "deribit".into(),
         run_id: "run-trades".into(),
         config_hash: "trade-policy".into(),
         minimum_free_bytes: 1,
@@ -77,6 +78,7 @@ fn persists_raw_large_trade_facts_and_window_summaries() {
     assert_eq!(recorder.state().raw_trade_rows, 1);
     assert_eq!(recorder.state().official_block_rows, 1);
     assert_eq!(recorder.state().large_trade_window_rows, 1);
+    assert_eq!(recorder.state().venue, "deribit");
 
     let raw_path = fs::read_dir(root.join("raw/trades"))
         .unwrap()
@@ -108,6 +110,7 @@ fn atomically_persists_catalogue_and_recovers_state() {
     let root = root();
     let config = BtcOptionsRecorderConfig {
         root: root.clone(),
+        venue: "deribit".into(),
         run_id: "run-1".into(),
         config_hash: "abc".into(),
         minimum_free_bytes: 1,
@@ -128,6 +131,11 @@ fn atomically_persists_catalogue_and_recovers_state() {
         .append_portrait(&BtcOptionsPortraitV1::empty(10_000))
         .unwrap();
     assert!(root.join("catalogue.v1.json").exists());
+    assert!(
+        fs::read_to_string(root.join("catalogue.v1.json"))
+            .unwrap()
+            .contains("\"venue\": \"deribit\"")
+    );
     assert_eq!(
         fs::read_to_string(root.join("portraits.v1.jsonl"))
             .unwrap()
@@ -146,6 +154,7 @@ fn low_disk_pauses_only_new_research_rows() {
     let root = root();
     let config = BtcOptionsRecorderConfig {
         root: root.clone(),
+        venue: "deribit".into(),
         run_id: "run-low".into(),
         config_hash: "def".into(),
         minimum_free_bytes: 100,

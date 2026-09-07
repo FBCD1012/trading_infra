@@ -43,6 +43,8 @@ struct Args {
     interval_sec: u64,
     #[arg(long, default_value_t = 30)]
     market_refresh_sec: u64,
+    #[arg(long, default_value_t = 30)]
+    snapshot_interval_sec: u64,
     #[arg(long, default_value_t = 15)]
     catalogue_refresh_min: u64,
     #[arg(long, default_value_t = 12)]
@@ -62,6 +64,10 @@ async fn main() -> anyhow::Result<()> {
     ensure!(
         args.market_refresh_sec > 0,
         "market-refresh-sec must be positive"
+    );
+    ensure!(
+        args.snapshot_interval_sec > 0,
+        "snapshot-interval-sec must be positive"
     );
     ensure!(
         args.catalogue_refresh_min > 0,
@@ -91,10 +97,14 @@ async fn main() -> anyhow::Result<()> {
     let mut windows = LargeTradeWindowAccumulatorV1::new(policy.settlement_lateness_ms)?;
     let mut recorder = BtcOptionsRecorder::open(BtcOptionsRecorderConfig {
         root: args.output_dir.clone(),
+        venue: "deribit".into(),
         run_id: "deribit-btc-options-public-v1".into(),
         config_hash: format!(
-            "deribit-24h-v1-i{}-rest{}-books{}",
-            args.interval_sec, args.market_refresh_sec, args.maximum_book_contracts
+            "deribit-24h-v1-i{}-rest{}-snapshot{}-books{}",
+            args.interval_sec,
+            args.market_refresh_sec,
+            args.snapshot_interval_sec,
+            args.maximum_book_contracts
         ),
         minimum_free_bytes: args.minimum_free_gib.saturating_mul(GIB),
         available_bytes_override: None,
@@ -141,6 +151,7 @@ async fn main() -> anyhow::Result<()> {
     let mut last_stream_exchange_ms = None;
     let mut last_stream_receive_ms = None;
     let mut last_history_poll_ms = i64::MIN;
+    let mut last_snapshot_ms = i64::MIN;
     let mut cursor = DeribitTradeCursorV1::default();
     let mut ignored_unknown = 0usize;
 
@@ -239,13 +250,25 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         let trades_written = recorder.append_trades(&classified)?;
-        let quotes_written = recorder.append_quotes(&collector.quotes())?;
+        let snapshot_due = now_ms.saturating_sub(last_snapshot_ms)
+            >= i64::try_from(args.snapshot_interval_sec)?.saturating_mul(1_000);
+        let quotes_written = if snapshot_due {
+            recorder.append_quotes(&collector.quotes())?
+        } else {
+            true
+        };
         let mut windows_written = true;
         for window in windows.finalize_ready(now_ms)? {
             windows_written &= recorder.append_large_trade_window(&window)?;
         }
         let portrait = collector.portrait(now_ms)?;
-        let portrait_written = recorder.append_portrait(&portrait)?;
+        let portrait_written = if snapshot_due {
+            let written = recorder.append_portrait(&portrait)?;
+            last_snapshot_ms = now_ms;
+            written
+        } else {
+            true
+        };
         let persistence = if trades_written && quotes_written && windows_written && portrait_written
         {
             "正常"
