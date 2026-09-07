@@ -11,6 +11,8 @@ pub mod depth_compact_archive;
 pub mod depth_compact_contract;
 pub mod depth_tape_persistence;
 pub mod depth_tape_recorder;
+pub mod deribit_options_rest;
+pub mod deribit_options_ws;
 pub mod feed_slo;
 pub mod liquidity_wall_storage;
 pub mod liquidity_wall_topology_v2;
