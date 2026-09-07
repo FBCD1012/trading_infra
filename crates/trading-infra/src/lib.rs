@@ -27,4 +27,5 @@ pub mod settlement_csv;
 pub mod storage;
 pub mod storage_maintenance;
 pub mod ten_minute_m0_artifact;
+pub mod telegram_bot;
 pub mod websocket_transport;
