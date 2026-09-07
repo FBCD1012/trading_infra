@@ -1,8 +1,77 @@
 use super::{
-    analysis::BtcOptionsPortraitV1,
+    analysis::{
+        BtcOptionsPortraitV1, OptionsStructureConclusionV1, OptionsStructureEvidenceV1,
+        derive_current_options_structure,
+    },
     large_trades::BtcOptionLargeTradeWindowV1,
     ten_minute::{OptionsStructureBiasV1, derive_ten_minute_options_structure},
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OptionsDashboardHealthV1<'a> {
+    pub rest: &'a str,
+    pub websocket: &'a str,
+    pub persistence: &'a str,
+    pub ignored_historical_blocks: usize,
+}
+
+pub fn render_current_structure_dashboard(
+    portrait: &BtcOptionsPortraitV1,
+    health: OptionsDashboardHealthV1<'_>,
+) -> String {
+    let structure = derive_current_options_structure(portrait);
+    let oi = structure.oi_concentration.as_ref();
+    let gamma = structure.gamma_concentration.as_ref();
+    [
+        "[BTC期权结构] RESEARCH ONLY · NO TRADE".to_string(),
+        format!(
+            "[现价] BTC={} · 可用合约={}",
+            number(structure.spot, 2),
+            portrait.usable_contracts
+        ),
+        format!(
+            "[OI聚集] 行权价={} · 总量={} · Call={} · Put={} · 距现价={}",
+            number(oi.map(|node| node.strike), 0),
+            number(oi.map(|node| node.total_open_interest), 0),
+            number(oi.map(|node| node.call_open_interest), 0),
+            number(oi.map(|node| node.put_open_interest), 0),
+            signed_bps(oi.map(|node| node.distance_bps)),
+        ),
+        format!(
+            "[Gamma聚集] 行权价={} · Γ×OI={} · 距现价={}",
+            number(gamma.map(|node| node.strike), 0),
+            number(gamma.map(|node| node.gamma_open_interest), 4),
+            signed_bps(gamma.map(|node| node.distance_bps)),
+        ),
+        format!(
+            "[结构结论] {} · 证据={} · P/C OI={} · P/C量={} · 25Δ偏斜={}vol",
+            conclusion_text(structure.conclusion),
+            evidence_text(&structure.evidence),
+            number(structure.put_call_open_interest_ratio, 2),
+            number(structure.put_call_volume_ratio, 2),
+            number(structure.skew_25d_vol_points, 2),
+        ),
+        format!(
+            "[数据] REST={} · WS={} · 写入={} · 过期Block忽略={}",
+            health.rest, health.websocket, health.persistence, health.ignored_historical_blocks,
+        ),
+    ]
+    .join("\n")
+}
+
+pub fn render_dashboard_frame(dashboard: &str, interactive: bool, redraw: bool) -> String {
+    if !interactive || !redraw {
+        return format!("{dashboard}\n");
+    }
+    let rows = dashboard.lines().count();
+    let mut frame = format!("\x1b[{rows}A");
+    for line in dashboard.lines() {
+        frame.push_str("\r\x1b[2K");
+        frame.push_str(line);
+        frame.push('\n');
+    }
+    frame
+}
 
 pub fn render_large_trade_window(window: &BtcOptionLargeTradeWindowV1) -> String {
     format!(
@@ -75,4 +144,36 @@ fn percent(value: Option<f64>) -> String {
 
 fn signed_number(value: Option<f64>) -> String {
     value.map_or_else(|| "N/A".into(), |value| format!("{value:+.0}"))
+}
+
+fn signed_bps(value: Option<f64>) -> String {
+    value.map_or_else(|| "N/A".into(), |value| format!("{value:+.1}bps"))
+}
+
+fn conclusion_text(value: OptionsStructureConclusionV1) -> &'static str {
+    match value {
+        OptionsStructureConclusionV1::Bullish => "偏看涨",
+        OptionsStructureConclusionV1::Neutral => "中性",
+        OptionsStructureConclusionV1::Bearish => "偏看跌",
+        OptionsStructureConclusionV1::Conflicting => "证据冲突",
+        OptionsStructureConclusionV1::InsufficientData => "数据不足",
+    }
+}
+
+fn evidence_text(evidence: &[OptionsStructureEvidenceV1]) -> String {
+    if evidence.is_empty() {
+        return "无方向证据".into();
+    }
+    evidence
+        .iter()
+        .map(|reason| match reason {
+            OptionsStructureEvidenceV1::PutCallOpenInterestBullish => "OI偏多",
+            OptionsStructureEvidenceV1::PutCallOpenInterestBearish => "OI偏空",
+            OptionsStructureEvidenceV1::PutCallVolumeBullish => "成交量偏多",
+            OptionsStructureEvidenceV1::PutCallVolumeBearish => "成交量偏空",
+            OptionsStructureEvidenceV1::PutCallSkewBullish => "25Δ偏斜偏多",
+            OptionsStructureEvidenceV1::PutCallSkewBearish => "25Δ偏斜偏空",
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }

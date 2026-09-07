@@ -2,11 +2,14 @@ use trading_infra::binance_options_rest::{
     OptionBlockTradeWire, OptionContractWire, OptionMarkWire, OptionTickerWire, OptionsExchangeInfo,
 };
 use trading_infra::binance_options_ws::OptionTradeWire;
-use trading_research::btc_options::analysis::BtcOptionsPortraitV1;
+use trading_research::btc_options::analysis::{BtcOptionsPortraitV1, StrikeLiquidityNodeV1};
 use trading_research::btc_options::{
     BtcOptionLargeTradeWindowV1, LargeTradeSourceV1,
     collector::BtcOptionsCollectorV1,
-    display::{render_large_trade_window, render_options_live_line, render_options_portrait},
+    display::{
+        OptionsDashboardHealthV1, render_current_structure_dashboard, render_dashboard_frame,
+        render_large_trade_window, render_options_portrait,
+    },
 };
 
 #[test]
@@ -213,30 +216,55 @@ fn renders_large_trade_counts_without_emitting_a_trade_instruction() {
 }
 
 #[test]
-fn live_line_is_single_line_and_short_enough_not_to_wrap_a_normal_terminal() {
-    let portrait = BtcOptionsPortraitV1::empty(10_000);
-    let summary = BtcOptionLargeTradeWindowV1 {
-        schema_version: "btc_option_large_trade_window.v1".into(),
-        window_start_ms: 0,
-        window_end_ms: 600_000,
-        raw_trade_count: 0,
-        unresolved_trade_count: 0,
-        official_block_count: 2,
-        empirical_large_count: 3,
-        call_buy_count: 0,
-        call_sell_count: 0,
-        put_buy_count: 0,
-        put_sell_count: 0,
-        unresolved_side_count: 0,
-        large_premium_notional_usdt: 125_000.0,
-        signed_delta_notional_usdt: None,
-        missing_delta_count: 0,
-    };
-    let line = render_options_live_line(&portrait, &summary, "正常");
-    assert!(!line.contains('\n'));
-    assert!(line.chars().count() <= 120, "line too wide: {line}");
-    assert!(line.contains("官方Block=2"));
-    assert!(line.contains("普通大单=3"));
+fn current_structure_dashboard_is_fixed_height_bounded_and_has_no_ten_minute_output() {
+    let mut portrait = BtcOptionsPortraitV1::empty(10_000);
+    portrait.underlying_price = Some(80_200.0);
+    portrait.usable_contracts = 48;
+    portrait.put_call_open_interest_ratio = Some(1.4);
+    portrait.put_call_volume_ratio = Some(1.5);
+    portrait.skew_25d_vol_points = Some(3.0);
+    portrait.strike_liquidity = vec![StrikeLiquidityNodeV1 {
+        strike: 80_000.0,
+        call_open_interest: 140.0,
+        put_open_interest: 180.0,
+        call_volume: 10.0,
+        put_volume: 15.0,
+        gamma_open_interest: 0.66,
+    }];
+    let dashboard = render_current_structure_dashboard(
+        &portrait,
+        OptionsDashboardHealthV1 {
+            rest: "正常",
+            websocket: "正常",
+            persistence: "正常",
+            ignored_historical_blocks: 8,
+        },
+    );
+    let lines = dashboard.lines().collect::<Vec<_>>();
+    assert_eq!(lines.len(), 6, "unexpected dashboard: {dashboard}");
+    assert!(lines.iter().all(|line| line.chars().count() <= 100));
+    assert!(dashboard.contains("OI聚集"));
+    assert!(dashboard.contains("总量=320"));
+    assert!(dashboard.contains("Call=140"));
+    assert!(dashboard.contains("Put=180"));
+    assert!(dashboard.contains("Gamma聚集"));
+    assert!(dashboard.contains("结构结论] 偏看跌"));
+    assert!(dashboard.contains("过期Block忽略=8"));
+    assert!(!dashboard.contains("10分钟"));
+    assert!(!dashboard.contains("官方Block="));
+}
+
+#[test]
+fn dashboard_frame_uses_cursor_redraw_only_for_an_interactive_terminal() {
+    let dashboard = "a\nb\nc\nd\ne\nf";
+    let first = render_dashboard_frame(dashboard, true, false);
+    assert!(!first.contains("\x1b[6A"));
+    let update = render_dashboard_frame(dashboard, true, true);
+    assert!(update.starts_with("\x1b[6A"));
+    assert_eq!(update.matches("\x1b[2K").count(), 6);
+    let redirected = render_dashboard_frame(dashboard, false, true);
+    assert!(!redirected.contains('\x1b'));
+    assert_eq!(redirected, "a\nb\nc\nd\ne\nf\n");
 }
 
 #[test]
