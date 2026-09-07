@@ -2,7 +2,7 @@ use trading_research::btc_options::{
     BTC_OPTION_LARGE_TRADE_WINDOW_SCHEMA_V1, BTC_OPTION_TRADE_SCHEMA_V1,
     BtcOptionLargeTradeWindowV1, BtcOptionTradeV1, LargeTradeClassV1, LargeTradeReasonV1,
     LargeTradeSourceV1, OptionTypeV1,
-    analysis::BtcOptionsPortraitV1,
+    analysis::{BtcOptionsPortraitV1, StrikeLiquidityNodeV1},
     telegram::{
         NotificationOriginV1, TelegramIntentKindV1, TenMinuteTelegramSchedulerV1,
         build_large_trade_intent, render_ten_minute_summary,
@@ -129,12 +129,55 @@ fn summary_preserves_missing_structure_values() {
     let rendered = render_ten_minute_summary(&portrait, &window(start));
 
     assert!(rendered.contains("趋势：数据不足"));
-    assert!(rendered.contains("信号：P/C OI=N/A · P/C量=N/A"));
-    assert!(rendered.contains("关键位：N/A"));
+    assert!(rendered.contains("倾向：持仓未知 · 近期成交未知"));
+    assert!(rendered.contains("上方：N/A"));
+    assert!(rendered.contains("下方：N/A"));
     assert!(rendered.contains("大单：3笔 · 订单流偏多 · 权利金=88000 USDT"));
-    assert!(rendered.contains("P/C OI=N/A"));
     assert!(!rendered.contains("窗口："));
     assert!(!rendered.contains("来源："));
     assert!(!rendered.contains("可用合约"));
-    assert!(rendered.lines().count() <= 5);
+    assert!(rendered.lines().count() <= 6);
+}
+
+#[test]
+fn summary_translates_ratios_and_lists_heaviest_levels_above_and_below_spot() {
+    let start = 1_788_854_400_000;
+    let mut portrait = BtcOptionsPortraitV1::empty(start + 600_001);
+    portrait.underlying_price = Some(79_448.0);
+    portrait.put_call_open_interest_ratio = Some(0.72);
+    portrait.put_call_volume_ratio = Some(1.35);
+    portrait.strike_liquidity = vec![
+        StrikeLiquidityNodeV1 {
+            strike: 82_000.0,
+            call_open_interest: 0.0,
+            put_open_interest: 271.0,
+            call_volume: 0.0,
+            put_volume: 0.0,
+            gamma_open_interest: 0.0,
+        },
+        StrikeLiquidityNodeV1 {
+            strike: 81_000.0,
+            call_open_interest: 50.0,
+            put_open_interest: 20.0,
+            call_volume: 0.0,
+            put_volume: 0.0,
+            gamma_open_interest: 0.0,
+        },
+        StrikeLiquidityNodeV1 {
+            strike: 78_500.0,
+            call_open_interest: 80.0,
+            put_open_interest: 30.0,
+            call_volume: 0.0,
+            put_volume: 0.0,
+            gamma_open_interest: 0.0,
+        },
+    ];
+
+    let rendered = render_ten_minute_summary(&portrait, &window(start));
+
+    assert!(rendered.contains("现价：79448"));
+    assert!(rendered.contains("倾向：持仓偏多 · 近期成交偏空"));
+    assert!(rendered.contains("上方：2档：82000（C0/P271） · 81000（C50/P20）"));
+    assert!(rendered.contains("下方：1档：78500（C80/P30）"));
+    assert!(!rendered.contains("P/C OI="));
 }

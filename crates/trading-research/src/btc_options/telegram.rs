@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use super::{
     OptionTypeV1,
     analysis::{
-        BtcOptionsPortraitV1, OptionsStructureConclusionV1, derive_current_options_structure,
+        BtcOptionsPortraitV1, OptionsStructureConclusionV1, StrikeLiquidityNodeV1,
+        derive_current_options_structure,
     },
     large_trades::{BtcOptionLargeTradeWindowV1, BtcOptionTradeV1, LargeTradeClassV1},
 };
@@ -114,27 +115,72 @@ pub fn render_ten_minute_summary(
     window: &BtcOptionLargeTradeWindowV1,
 ) -> String {
     let structure = derive_current_options_structure(portrait);
-    let oi = structure.oi_concentration.as_ref();
-    let gamma = structure.gamma_concentration.as_ref();
-    let key_levels = [
-        oi.map(|node| format!("OI {:.0}（{:+.0}bps）", node.strike, node.distance_bps)),
-        gamma.map(|node| format!("Gamma {:.0}（{:+.0}bps）", node.strike, node.distance_bps)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
     limit(format!(
-        "[BTC期权趋势]\n趋势：{}\n信号：P/C OI={} · P/C量={}\n关键位：{}\n大单：{}",
+        "[BTC期权趋势]\n现价：{} · 趋势：{}\n倾向：持仓{} · 近期成交{}\n上方：{}\n下方：{}\n大单：{}",
+        optional_number(structure.spot, 0),
         conclusion(structure.conclusion),
-        optional_number(structure.put_call_open_interest_ratio, 2),
-        optional_number(structure.put_call_volume_ratio, 2),
-        if key_levels.is_empty() {
-            "N/A".into()
-        } else {
-            key_levels.join(" · ")
-        },
+        put_call_bias(structure.put_call_open_interest_ratio),
+        put_call_bias(structure.put_call_volume_ratio),
+        render_side_levels(portrait, true),
+        render_side_levels(portrait, false),
         render_large_trade_flow(window),
     ))
+}
+
+fn put_call_bias(ratio: Option<f64>) -> &'static str {
+    let Some(ratio) = ratio.filter(|value| value.is_finite() && *value >= 0.0) else {
+        return "未知";
+    };
+    if ratio < 1.0 / 1.2 {
+        "偏多"
+    } else if ratio > 1.2 {
+        "偏空"
+    } else {
+        "均衡"
+    }
+}
+
+fn render_side_levels(portrait: &BtcOptionsPortraitV1, above: bool) -> String {
+    let Some(spot) = portrait.underlying_price.filter(|price| *price > 0.0) else {
+        return "N/A".into();
+    };
+    let mut levels = portrait
+        .strike_liquidity
+        .iter()
+        .filter(|node| {
+            let total = node.call_open_interest + node.put_open_interest;
+            total.is_finite()
+                && total > 0.0
+                && if above {
+                    node.strike > spot
+                } else {
+                    node.strike < spot
+                }
+        })
+        .collect::<Vec<_>>();
+    let count = levels.len();
+    if count == 0 {
+        return "无".into();
+    }
+    levels.sort_by(|left, right| {
+        (right.call_open_interest + right.put_open_interest)
+            .total_cmp(&(left.call_open_interest + left.put_open_interest))
+            .then_with(|| left.strike.total_cmp(&right.strike))
+    });
+    let top = levels
+        .into_iter()
+        .take(2)
+        .map(render_level)
+        .collect::<Vec<_>>()
+        .join(" · ");
+    format!("{count}档：{top}")
+}
+
+fn render_level(node: &StrikeLiquidityNodeV1) -> String {
+    format!(
+        "{:.0}（C{:.0}/P{:.0}）",
+        node.strike, node.call_open_interest, node.put_open_interest
+    )
 }
 
 fn render_large_trade_flow(window: &BtcOptionLargeTradeWindowV1) -> String {
