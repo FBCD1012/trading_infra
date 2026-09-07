@@ -6,6 +6,12 @@ use trading_infra::binance_options_rest::{
     OptionsExchangeInfo,
 };
 use trading_infra::binance_options_ws::OptionTradeWire;
+use trading_infra::{
+    deribit_options_rest::{
+        DeribitOptionInstrumentWire, DeribitOptionSummaryWire, DeribitOptionTradeWire,
+    },
+    deribit_options_ws::DeribitOptionTickerWire,
+};
 
 use super::{
     BTC_OPTIONS_CONTRACT_SCHEMA_V1, BTC_OPTIONS_QUOTE_SCHEMA_V1, BtcOptionContractV1,
@@ -76,6 +82,38 @@ impl BtcOptionsCollectorV1 {
         Ok(())
     }
 
+    pub fn replace_deribit_catalogue(
+        &mut self,
+        observed_at_ms: i64,
+        rows: Vec<DeribitOptionInstrumentWire>,
+    ) -> anyhow::Result<()> {
+        ensure!(observed_at_ms >= 0, "invalid Deribit catalogue time");
+        let contracts = rows
+            .into_iter()
+            .map(|row| {
+                let option_side = match row.option_type.as_str() {
+                    "call" => "CALL",
+                    "put" => "PUT",
+                    other => anyhow::bail!("unsupported Deribit option side {other}"),
+                };
+                Ok(trading_infra::binance_options_rest::OptionContractWire {
+                    symbol: row.instrument_name,
+                    expiry_time_ms: row.expiration_timestamp,
+                    strike_price: row.strike,
+                    option_side: option_side.into(),
+                    underlying: "BTC-USD".into(),
+                    quote_asset: "BTC".into(),
+                    contract_type: Some("DERIBIT_OPTION".into()),
+                    underlying_type: Some("INDEX".into()),
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        self.replace_catalogue(OptionsExchangeInfo {
+            exchange_time_ms: observed_at_ms,
+            contracts,
+        })
+    }
+
     pub fn merge_marks(&mut self, rows: Vec<OptionMarkWire>) -> anyhow::Result<()> {
         for row in rows {
             if !self.contracts.contains_key(&row.symbol) {
@@ -126,6 +164,56 @@ impl BtcOptionsCollectorV1 {
             quote.validate()?;
         }
         Ok(())
+    }
+
+    pub fn merge_deribit_summaries(
+        &mut self,
+        rows: Vec<DeribitOptionSummaryWire>,
+    ) -> anyhow::Result<()> {
+        for row in rows {
+            if !self.contracts.contains_key(&row.instrument_name) {
+                continue;
+            }
+            let quote = self.quote_mut(&row.instrument_name, row.exchange_time_ms);
+            quote.event_time_ms = quote.event_time_ms.max(row.exchange_time_ms);
+            quote.received_time_ms = quote.received_time_ms.max(row.received_time_ms);
+            quote.underlying_price = row.underlying_price;
+            quote.mark_price = row.mark_price;
+            quote.bid_price = row.bid_price;
+            quote.ask_price = row.ask_price;
+            quote.mark_iv = row.mark_iv;
+            quote.delta = row.delta;
+            quote.gamma = row.gamma;
+            quote.theta = row.theta;
+            quote.vega = row.vega;
+            quote.open_interest = row.open_interest;
+            quote.volume = row.volume;
+            quote.validate()?;
+        }
+        Ok(())
+    }
+
+    pub fn merge_deribit_ticker(&mut self, row: DeribitOptionTickerWire) -> anyhow::Result<()> {
+        if !self.contracts.contains_key(&row.instrument_name) {
+            return Ok(());
+        }
+        let quote = self.quote_mut(&row.instrument_name, row.exchange_time_ms);
+        quote.event_time_ms = quote.event_time_ms.max(row.exchange_time_ms);
+        quote.received_time_ms = quote.received_time_ms.max(row.received_time_ms);
+        quote.underlying_price = row.underlying_price;
+        quote.mark_price = row.mark_price;
+        quote.bid_price = row.bid_price;
+        quote.bid_quantity = row.bid_quantity;
+        quote.ask_price = row.ask_price;
+        quote.ask_quantity = row.ask_quantity;
+        quote.mark_iv = row.mark_iv;
+        quote.delta = row.delta;
+        quote.gamma = row.gamma;
+        quote.theta = row.theta;
+        quote.vega = row.vega;
+        quote.open_interest = row.open_interest;
+        quote.volume = row.volume;
+        quote.validate()
     }
 
     pub fn portrait(&self, observed_at_ms: i64) -> anyhow::Result<BtcOptionsPortraitV1> {
@@ -197,6 +285,49 @@ impl BtcOptionsCollectorV1 {
             expiry_ms,
             strike,
             underlying_price,
+            delta,
+        })
+    }
+
+    pub fn normalize_deribit_trade(
+        &self,
+        row: DeribitOptionTradeWire,
+    ) -> anyhow::Result<BtcOptionTradeInputV1> {
+        let (option_type, expiry_ms, strike, quote_underlying, delta) =
+            self.trade_context(&row.instrument_name, row.timestamp_ms)?;
+        let underlying_price = row.index_price.or(quote_underlying).context(
+            "Deribit option trade has no causal index price for USD premium normalization",
+        )?;
+        ensure!(
+            underlying_price.is_finite() && underlying_price > 0.0,
+            "invalid Deribit trade index price"
+        );
+        let side = match row.direction.as_str() {
+            "buy" => 1,
+            "sell" => -1,
+            other => anyhow::bail!("unsupported Deribit trade direction {other}"),
+        };
+        let signed_quantity = row.amount * f64::from(side);
+        Ok(BtcOptionTradeInputV1 {
+            source: if row.block_trade_id.is_some() {
+                LargeTradeSourceV1::OfficialBlock
+            } else {
+                LargeTradeSourceV1::PublicTrade
+            },
+            exchange_id: row.trade_seq,
+            trade_id: row.trade_seq,
+            symbol: row.instrument_name,
+            trade_time_ms: row.timestamp_ms,
+            event_time_ms: Some(row.timestamp_ms),
+            received_time_ms: row.received_time_ms,
+            price: row.price,
+            signed_quantity,
+            premium_notional: row.price * row.amount * underlying_price,
+            side: Some(side),
+            option_type,
+            expiry_ms,
+            strike,
+            underlying_price: Some(underlying_price),
             delta,
         })
     }
