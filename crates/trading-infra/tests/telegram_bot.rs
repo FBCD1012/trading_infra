@@ -1,4 +1,8 @@
-use std::{io::{Read, Write}, net::TcpListener, thread};
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    thread,
+};
 
 use trading_infra::telegram_bot::{TelegramBotClient, TelegramSendOutcome};
 
@@ -27,9 +31,13 @@ fn one_response(status: &str, headers: &str, body: &str) -> (String, thread::Joi
 #[tokio::test]
 async fn sends_plain_text_to_chat_without_exposing_token() {
     let (base, server) = one_response("200 OK", "", r#"{"ok":true,"result":{"message_id":1}}"#);
-    let client = TelegramBotClient::new_for_base_url("very-secret-token", "-100123", &base).unwrap();
+    let client =
+        TelegramBotClient::new_for_base_url("very-secret-token", "-100123", &base).unwrap();
 
-    assert_eq!(client.send_text("line one\nline two").await.unwrap(), TelegramSendOutcome::Delivered);
+    assert_eq!(
+        client.send_text("line one\nline two").await.unwrap(),
+        TelegramSendOutcome::Delivered
+    );
     let request = server.join().unwrap();
     assert!(request.starts_with("POST /botvery-secret-token/sendMessage HTTP/1.1"));
     assert!(request.contains("\"chat_id\":\"-100123\""));
@@ -44,16 +52,23 @@ async fn extracts_retry_after_from_telegram_rate_limit() {
         "Retry-After: 17\r\n",
         r#"{"ok":false,"error_code":429,"parameters":{"retry_after":12}}"#,
     );
-    let client = TelegramBotClient::new_for_base_url("very-secret-token", "-100123", &base).unwrap();
+    let client =
+        TelegramBotClient::new_for_base_url("very-secret-token", "-100123", &base).unwrap();
 
-    assert_eq!(client.send_text("hello").await.unwrap(), TelegramSendOutcome::RetryAfter(std::time::Duration::from_secs(12)));
+    assert_eq!(
+        client.send_text("hello").await.unwrap(),
+        TelegramSendOutcome::RetryAfter(std::time::Duration::from_secs(12))
+    );
     let _ = server.join().unwrap();
 }
 
 #[test]
 fn redacts_bot_tokens_in_errors() {
     assert_eq!(
-        TelegramBotClient::redact("POST https://api.telegram.org/bot123456:abcdef/sendMessage failed", "123456:abcdef"),
+        TelegramBotClient::redact(
+            "POST https://api.telegram.org/bot123456:abcdef/sendMessage failed",
+            "123456:abcdef"
+        ),
         "POST https://api.telegram.org/bot[REDACTED]/sendMessage failed"
     );
 }

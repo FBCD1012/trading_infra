@@ -205,6 +205,16 @@ Deribit 数据默认写入 `logs/btc_options_deribit_v1/`，账本和合约目�
 bash scripts/start_btc_options_research.sh --once
 ```
 
+如需推送到 Telegram 群，先用 BotFather 创建机器人、将机器人加入你的群，然后在同一终端设置 Bot Token 和群 Chat ID。两项均已设置时自动启用：Deribit 官方 Block Trade 和经验识别普通大单即时推送；期权结构摘要严格按北京时间每十分钟推送一次。历史回补成交不会重复推送。Token 不会写入研究数据、命令行或日志；未设置时采集器照常运行但不会推送：
+
+```bash
+export TELEGRAM_BOT_TOKEN='从 BotFather 获取的 Token'
+export TELEGRAM_CHAT_ID='你的群 Chat ID'
+bash scripts/start_btc_options_research.sh
+```
+
+Telegram 暂时不可用、限速或超时时，消息会在后台重试；永久请求错误会记录到 `logs/btc_options_deribit_v1/telegram_outbox.v1.jsonl`。Deribit 行情采集不等待 Telegram 网络。该功能仅发送研究行情，始终是 `RESEARCH ONLY · NO TRADE`。
+
 如需运行保留的 Binance 兼容采集器，必须明确指定：
 
 ```bash

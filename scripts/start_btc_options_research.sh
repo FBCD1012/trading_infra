@@ -81,6 +81,14 @@ done
 
 select_source_defaults
 
+if [[ "$SOURCE" == "deribit" ]]; then
+  if [[ -n "${TELEGRAM_BOT_TOKEN:-}" && -z "${TELEGRAM_CHAT_ID:-}" ]] || \
+     [[ -z "${TELEGRAM_BOT_TOKEN:-}" && -n "${TELEGRAM_CHAT_ID:-}" ]]; then
+    printf '[失败] Telegram 推送需要同时设置 TELEGRAM_BOT_TOKEN 和 TELEGRAM_CHAT_ID；不会显示密钥。\n' >&2
+    exit 2
+  fi
+fi
+
 binary_is_compatible() {
   [[ -x "$BINARY" ]] || return 1
   if [[ "$SOURCE" == "deribit" ]]; then
@@ -142,4 +150,11 @@ fi
 ((ONCE == 0)) || args+=(--once)
 
 printf '[一键启动] 仅 BTC Options 行情 · source=%s · 输出=%s\n' "$SOURCE" "$OUTPUT_DIR"
+if [[ "$SOURCE" == "deribit" ]]; then
+  if [[ -n "${TELEGRAM_BOT_TOKEN:-}" ]]; then
+    printf '[推送] Telegram 群消息已启用 · 大单即时 · 结构每10分钟\n'
+  else
+    printf '[推送] Telegram 未配置 · 仅本地研究采集\n'
+  fi
+fi
 exec "$BINARY" "${args[@]}"

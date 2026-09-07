@@ -26,6 +26,8 @@ use trading_research::btc_options::{
     },
     large_trades::{LargeTradeClassifierV1, LargeTradePolicyV1, LargeTradeWindowAccumulatorV1},
     persistence::{BtcOptionsRecorder, BtcOptionsRecorderConfig},
+    telegram::{NotificationOriginV1, TenMinuteTelegramSchedulerV1, build_large_trade_intent},
+    telegram_dispatch::TelegramDispatcherV1,
 };
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -109,9 +111,18 @@ async fn main() -> anyhow::Result<()> {
         minimum_free_bytes: args.minimum_free_gib.saturating_mul(GIB),
         available_bytes_override: None,
     })?;
+    let telegram = TelegramDispatcherV1::from_environment(args.output_dir.clone())?;
 
     println!("[启动] BTC期权结构 · 来源=Deribit · RESEARCH ONLY · NO TRADE");
     println!("[范围] 仅未来24小时BTC期权 · 实时成交/Ticker/指数/精选盘口 · 不启动其他管道");
+    println!(
+        "[推送] Telegram={} · 大单即时 · 结构每10分钟",
+        if telegram.is_some() {
+            "已启用"
+        } else {
+            "未配置"
+        }
+    );
 
     let now_ms = Utc::now().timestamp_millis();
     let instruments = client
@@ -154,6 +165,7 @@ async fn main() -> anyhow::Result<()> {
     let mut last_snapshot_ms = i64::MIN;
     let mut cursor = DeribitTradeCursorV1::default();
     let mut ignored_unknown = 0usize;
+    let mut telegram_summaries = TenMinuteTelegramSchedulerV1::default();
 
     loop {
         let now_ms = Utc::now().timestamp_millis();
@@ -198,7 +210,12 @@ async fn main() -> anyhow::Result<()> {
                         last_stream_exchange_ms = Some(row.timestamp_ms);
                         last_stream_receive_ms = Some(row.received_time_ms);
                     }
-                    trade_rows.extend(cursor.accept_batch(rows));
+                    trade_rows.extend(
+                        cursor
+                            .accept_batch(rows)
+                            .into_iter()
+                            .map(|row| (row, NotificationOriginV1::LiveStream)),
+                    );
                 }
                 DeribitOptionStreamEvent::Ticker(row) => {
                     last_stream_exchange_ms = Some(row.exchange_time_ms);
@@ -226,7 +243,12 @@ async fn main() -> anyhow::Result<()> {
                     .fetch_trade_history(start_ms, end_ms, 1_000, now_ms)
                     .await
                 {
-                    Ok(page) => trade_rows.extend(cursor.accept_batch(page.trades)),
+                    Ok(page) => trade_rows.extend(
+                        cursor
+                            .accept_batch(page.trades)
+                            .into_iter()
+                            .map(|row| (row, NotificationOriginV1::Recovery)),
+                    ),
                     Err(error) => {
                         eprintln!("\r\x1b[2K[降级] Deribit成交缺口回补暂不可用 · {error:#}")
                     }
@@ -236,13 +258,18 @@ async fn main() -> anyhow::Result<()> {
         }
 
         let mut classified = Vec::new();
-        for row in trade_rows {
+        for (row, origin) in trade_rows {
             match collector
                 .normalize_deribit_trade(row)
                 .and_then(|input| classifier.classify(input))
             {
                 Ok(Some(trade)) if recorder.is_trade_new(&trade) => {
                     windows.observe(&trade)?;
+                    if let Some(intent) = build_large_trade_intent("deribit", &trade, origin)
+                        && let Some(dispatcher) = telegram.as_ref()
+                    {
+                        let _ = dispatcher.submit(intent);
+                    }
                     classified.push(trade);
                 }
                 Ok(_) => {}
@@ -257,11 +284,17 @@ async fn main() -> anyhow::Result<()> {
         } else {
             true
         };
+        let portrait = collector.portrait(now_ms)?;
+        if let Some(dispatcher) = telegram.as_ref() {
+            let completed = windows.snapshot_for_time(now_ms.saturating_sub(600_000))?;
+            if let Some(intent) = telegram_summaries.build_summary(&portrait, &completed) {
+                let _ = dispatcher.submit(intent);
+            }
+        }
         let mut windows_written = true;
         for window in windows.finalize_ready(now_ms)? {
             windows_written &= recorder.append_large_trade_window(&window)?;
         }
-        let portrait = collector.portrait(now_ms)?;
         let portrait_written = if snapshot_due {
             let written = recorder.append_portrait(&portrait)?;
             last_snapshot_ms = now_ms;

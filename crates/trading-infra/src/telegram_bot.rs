@@ -47,7 +47,10 @@ impl TelegramBotClient {
     pub fn new_for_base_url(token: &str, chat_id: &str, base_url: &str) -> anyhow::Result<Self> {
         ensure!(!token.trim().is_empty(), "Telegram bot token is empty");
         ensure!(!chat_id.trim().is_empty(), "Telegram chat ID is empty");
-        ensure!(base_url.starts_with("http://") || base_url.starts_with("https://"), "invalid Telegram API base URL");
+        ensure!(
+            base_url.starts_with("http://") || base_url.starts_with("https://"),
+            "invalid Telegram API base URL"
+        );
         Ok(Self {
             client: Client::builder()
                 .timeout(Duration::from_secs(10))
@@ -75,9 +78,14 @@ impl TelegramBotClient {
             .await;
         let response = match response {
             Ok(response) => response,
-            Err(error) if error.is_timeout() || error.is_connect() => return Ok(TelegramSendOutcome::Retryable),
+            Err(error) if error.is_timeout() || error.is_connect() => {
+                return Ok(TelegramSendOutcome::Retryable);
+            }
             Err(error) => {
-                return Err(anyhow::anyhow!(Self::redact(&error.to_string(), &self.token)))
+                return Err(anyhow::anyhow!(Self::redact(
+                    &error.to_string(),
+                    &self.token
+                )));
             }
         };
         if response.status().is_success() {
