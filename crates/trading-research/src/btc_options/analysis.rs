@@ -180,24 +180,29 @@ pub fn derive_current_options_structure(
                 .total_cmp(&right.gamma_open_interest)
                 .then_with(|| left.strike.total_cmp(&right.strike).reverse())
         });
-    let oi_concentration = spot.zip(oi_node).map(|(spot, node)| {
-        OpenInterestConcentrationV1 {
+    let oi_concentration = spot
+        .zip(oi_node)
+        .map(|(spot, node)| OpenInterestConcentrationV1 {
             strike: node.strike,
             distance_bps: (node.strike - spot) / spot * 10_000.0,
             total_open_interest: node.call_open_interest + node.put_open_interest,
             call_open_interest: node.call_open_interest,
             put_open_interest: node.put_open_interest,
-        }
-    });
-    let gamma_concentration = spot.zip(gamma_node).map(|(spot, node)| GammaConcentrationV1 {
-        strike: node.strike,
-        distance_bps: (node.strike - spot) / spot * 10_000.0,
-        gamma_open_interest: node.gamma_open_interest,
-    });
+        });
+    let gamma_concentration = spot
+        .zip(gamma_node)
+        .map(|(spot, node)| GammaConcentrationV1 {
+            strike: node.strike,
+            distance_bps: (node.strike - spot) / spot * 10_000.0,
+            gamma_open_interest: node.gamma_open_interest,
+        });
 
     let mut available = 0usize;
     let mut evidence = Vec::new();
-    if let Some(ratio) = portrait.put_call_open_interest_ratio.filter(|v| v.is_finite()) {
+    if let Some(ratio) = portrait
+        .put_call_open_interest_ratio
+        .filter(|v| v.is_finite())
+    {
         available += 1;
         if ratio > RATIO_THRESHOLD {
             evidence.push(OptionsStructureEvidenceV1::PutCallOpenInterestBearish);

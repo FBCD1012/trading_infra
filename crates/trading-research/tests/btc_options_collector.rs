@@ -186,6 +186,46 @@ fn normalizes_public_and_block_trades_with_latest_causal_contract_context() {
 }
 
 #[test]
+fn block_batch_keeps_known_contracts_and_summarizes_unknown_expired_contracts() {
+    let mut collector = BtcOptionsCollectorV1::new(5_000);
+    collector
+        .replace_catalogue(OptionsExchangeInfo {
+            exchange_time_ms: 9_000,
+            contracts: vec![OptionContractWire {
+                symbol: "BTC-260925-80000-C".into(),
+                expiry_time_ms: 1_800_000_000_000,
+                strike_price: 80_000.0,
+                option_side: "CALL".into(),
+                underlying: "BTCUSDT".into(),
+                quote_asset: "USDT".into(),
+                contract_type: None,
+                underlying_type: None,
+            }],
+        })
+        .unwrap();
+    let row = |symbol: &str, id: u64| OptionBlockTradeWire {
+        id,
+        trade_id: id,
+        symbol: symbol.into(),
+        price: 1.0,
+        quantity: 1.0,
+        quote_quantity: 1.0,
+        side: 1,
+        trade_time_ms: 9_500,
+        received_time_ms: 10_000,
+    };
+
+    let batch = collector.normalize_block_trade_batch(vec![
+        row("BTC-260903-77750-P", 1),
+        row("BTC-260904-79500-C", 2),
+        row("BTC-260925-80000-C", 3),
+    ]);
+    assert_eq!(batch.trades.len(), 1);
+    assert_eq!(batch.trades[0].symbol, "BTC-260925-80000-C");
+    assert_eq!(batch.ignored_unknown_contracts, 2);
+}
+
+#[test]
 fn renders_large_trade_counts_without_emitting_a_trade_instruction() {
     let summary = BtcOptionLargeTradeWindowV1 {
         schema_version: "btc_option_large_trade_window.v1".into(),
@@ -292,4 +332,15 @@ fn launcher_exposes_large_trade_controls_and_stays_single_purpose() {
             "launcher starts unrelated service"
         );
     }
+}
+
+#[test]
+fn live_binary_uses_current_dashboard_and_aggregates_historical_block_noise() {
+    let source = include_str!("../src/bin/btc_options_research.rs");
+    assert!(source.contains("render_current_structure_dashboard"));
+    assert!(source.contains("render_dashboard_frame"));
+    assert!(source.contains("ignored_historical_blocks"));
+    assert!(!source.contains("[忽略] BTC期权Block无法归一化"));
+    assert!(!source.contains("[大单窗口结算]"));
+    assert!(!source.contains("render_options_live_line"));
 }

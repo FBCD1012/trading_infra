@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeSet,
-    io::Write,
+    io::{IsTerminal, Write},
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -18,7 +18,9 @@ use trading_infra::{
 };
 use trading_research::btc_options::{
     collector::BtcOptionsCollectorV1,
-    display::{render_large_trade_window, render_options_live_line, render_options_portrait},
+    display::{
+        OptionsDashboardHealthV1, render_current_structure_dashboard, render_dashboard_frame,
+    },
     large_trades::{LargeTradeClassifierV1, LargeTradePolicyV1, LargeTradeWindowAccumulatorV1},
     persistence::{BtcOptionsRecorder, BtcOptionsRecorderConfig},
 };
@@ -176,6 +178,9 @@ async fn main() -> anyhow::Result<()> {
     let mut last_portrait_ms = i64::MIN;
     let mut last_block_trade_ms = i64::MIN;
     let mut rest_cooldown_until_ms = i64::MIN;
+    let interactive_terminal = std::io::stdout().is_terminal() && !args.once;
+    let mut dashboard_drawn = false;
+    let mut ignored_historical_blocks = 0usize;
     loop {
         let now_ms = Utc::now().timestamp_millis();
         if now_ms >= rest_cooldown_until_ms
@@ -277,11 +282,10 @@ async fn main() -> anyhow::Result<()> {
             match client.fetch_block_trades(args.block_trade_limit).await {
                 Ok(mut rows) => {
                     rows.sort_by_key(|row| (row.trade_time_ms, row.trade_id));
-                    for row in rows {
-                        match collector
-                            .normalize_block_trade(row)
-                            .and_then(|input| large_trade_classifier.classify(input))
-                        {
+                    let batch = collector.normalize_block_trade_batch(rows);
+                    ignored_historical_blocks = batch.ignored_unknown_contracts;
+                    for input in batch.trades {
+                        match large_trade_classifier.classify(input) {
                             Ok(Some(trade)) => {
                                 if recorder.is_trade_new(&trade) {
                                     large_trade_windows.observe(&trade)?;
@@ -289,7 +293,7 @@ async fn main() -> anyhow::Result<()> {
                                 }
                             }
                             Ok(None) => {}
-                            Err(error) => eprintln!("\n[忽略] BTC期权Block无法归一化 · {error:#}"),
+                            Err(_) => ignored_historical_blocks += 1,
                         }
                     }
                 }
@@ -324,9 +328,6 @@ async fn main() -> anyhow::Result<()> {
         for window in &finalized_windows {
             windows_written &= recorder.append_large_trade_window(&window)?;
         }
-        if let Some(window) = finalized_windows.last() {
-            println!("\n[大单窗口结算] {}", render_large_trade_window(window));
-        }
 
         let raw_written = if quotes_updated {
             recorder.append_quotes(&collector.quotes())?
@@ -345,25 +346,32 @@ async fn main() -> anyhow::Result<()> {
         } else {
             true
         };
-        let large_trade_snapshot = large_trade_windows.snapshot_for_time(now_ms)?;
         let persistence = if raw_written && portrait_written && trades_written && windows_written {
             "正常"
         } else {
             "暂停(低磁盘)"
         };
-        if portrait_due {
-            print!(
-                "\r\x1b[2K{}\n{}\n",
-                render_options_portrait(&portrait),
-                render_large_trade_window(&large_trade_snapshot),
+        if interactive_terminal || portrait_due || args.once {
+            let dashboard = render_current_structure_dashboard(
+                &portrait,
+                OptionsDashboardHealthV1 {
+                    rest: if now_ms < rest_cooldown_until_ms {
+                        "冷却"
+                    } else {
+                        "正常"
+                    },
+                    websocket: if args.once { "关闭" } else { "监听中" },
+                    persistence,
+                    ignored_historical_blocks,
+                },
             );
+            print!(
+                "{}",
+                render_dashboard_frame(&dashboard, interactive_terminal, dashboard_drawn)
+            );
+            std::io::stdout().flush()?;
+            dashboard_drawn = interactive_terminal;
         }
-        print!(
-            "\r\x1b[2K{}{}",
-            render_options_live_line(&portrait, &large_trade_snapshot, persistence),
-            if args.once { "\n" } else { "" },
-        );
-        std::io::stdout().flush()?;
         if args.once {
             break;
         }

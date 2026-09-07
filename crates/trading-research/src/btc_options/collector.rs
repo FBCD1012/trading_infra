@@ -13,6 +13,12 @@ use super::{
     analysis::{BtcOptionsPortraitV1, OptionsPortraitPolicyV1, build_options_portrait},
 };
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlockTradeNormalizationBatchV1 {
+    pub trades: Vec<BtcOptionTradeInputV1>,
+    pub ignored_unknown_contracts: usize,
+}
+
 pub struct BtcOptionsCollectorV1 {
     contracts: BTreeMap<String, BtcOptionContractV1>,
     quotes: BTreeMap<String, BtcOptionQuoteV1>,
@@ -193,6 +199,24 @@ impl BtcOptionsCollectorV1 {
             underlying_price,
             delta,
         })
+    }
+
+    pub fn normalize_block_trade_batch(
+        &self,
+        rows: Vec<OptionBlockTradeWire>,
+    ) -> BlockTradeNormalizationBatchV1 {
+        let mut trades = Vec::with_capacity(rows.len());
+        let mut ignored_unknown_contracts = 0usize;
+        for row in rows {
+            match self.normalize_block_trade(row) {
+                Ok(trade) => trades.push(trade),
+                Err(_) => ignored_unknown_contracts += 1,
+            }
+        }
+        BlockTradeNormalizationBatchV1 {
+            trades,
+            ignored_unknown_contracts,
+        }
     }
 
     fn trade_context(
