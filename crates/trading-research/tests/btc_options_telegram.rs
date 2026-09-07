@@ -1,7 +1,7 @@
 use trading_research::btc_options::{
-    BtcOptionLargeTradeWindowV1, BtcOptionTradeV1,
     BTC_OPTION_LARGE_TRADE_WINDOW_SCHEMA_V1, BTC_OPTION_TRADE_SCHEMA_V1,
-    LargeTradeClassV1, LargeTradeReasonV1, LargeTradeSourceV1, OptionTypeV1,
+    BtcOptionLargeTradeWindowV1, BtcOptionTradeV1, LargeTradeClassV1, LargeTradeReasonV1,
+    LargeTradeSourceV1, OptionTypeV1,
     analysis::BtcOptionsPortraitV1,
     telegram::{
         NotificationOriginV1, TelegramIntentKindV1, TenMinuteTelegramSchedulerV1,
@@ -114,7 +114,10 @@ fn ten_minute_scheduler_emits_each_closed_boundary_once() {
     let first = scheduler
         .build_summary(&portrait, &window)
         .expect("first closed boundary");
-    assert_eq!(first.id, format!("deribit:options-summary:{}", start + 600_000));
+    assert_eq!(
+        first.id,
+        format!("deribit:options-summary:{}", start + 600_000)
+    );
     assert_eq!(first.kind, TelegramIntentKindV1::TenMinuteSummary);
     assert!(scheduler.build_summary(&portrait, &window).is_none());
 }

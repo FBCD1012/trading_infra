@@ -2,9 +2,11 @@ use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    analysis::{BtcOptionsPortraitV1, OptionsStructureConclusionV1, derive_current_options_structure},
-    large_trades::{BtcOptionLargeTradeWindowV1, BtcOptionTradeV1, LargeTradeClassV1},
     OptionTypeV1,
+    analysis::{
+        BtcOptionsPortraitV1, OptionsStructureConclusionV1, derive_current_options_structure,
+    },
+    large_trades::{BtcOptionLargeTradeWindowV1, BtcOptionTradeV1, LargeTradeClassV1},
 };
 
 const TELEGRAM_TEXT_LIMIT: usize = 4_000;
@@ -55,7 +57,10 @@ pub fn build_large_trade_intent(
     };
     let delta_notional = match (trade.side, trade.delta, trade.underlying_price) {
         (Some(side), Some(delta), Some(spot)) => {
-            format!("{:+.0} USDT", side as f64 * trade.signed_quantity.abs() * delta * spot)
+            format!(
+                "{:+.0} USDT",
+                side as f64 * trade.signed_quantity.abs() * delta * spot
+            )
         }
         _ => "N/A".into(),
     };
@@ -117,8 +122,14 @@ pub fn render_ten_minute_summary(
         beijing_time(window.window_end_ms),
         optional_number(structure.spot, 2),
         portrait.usable_contracts,
-        oi.map_or_else(|| "N/A".into(), |node| format!("{:.0} ({:+.1}bps)", node.strike, node.distance_bps)),
-        gamma.map_or_else(|| "N/A".into(), |node| format!("{:.0} ({:+.1}bps)", node.strike, node.distance_bps)),
+        oi.map_or_else(
+            || "N/A".into(),
+            |node| format!("{:.0} ({:+.1}bps)", node.strike, node.distance_bps)
+        ),
+        gamma.map_or_else(
+            || "N/A".into(),
+            |node| format!("{:.0} ({:+.1}bps)", node.strike, node.distance_bps)
+        ),
         optional_number(structure.put_call_open_interest_ratio, 2),
         optional_number(structure.put_call_volume_ratio, 2),
         optional_number(structure.skew_25d_vol_points, 2),
