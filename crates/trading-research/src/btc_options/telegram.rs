@@ -1,0 +1,165 @@
+use chrono::{DateTime, FixedOffset};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    analysis::{BtcOptionsPortraitV1, OptionsStructureConclusionV1, derive_current_options_structure},
+    large_trades::{BtcOptionLargeTradeWindowV1, BtcOptionTradeV1, LargeTradeClassV1},
+    OptionTypeV1,
+};
+
+const TELEGRAM_TEXT_LIMIT: usize = 4_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TelegramIntentKindV1 {
+    LargeTrade,
+    TenMinuteSummary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationOriginV1 {
+    LiveStream,
+    Recovery,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelegramIntentV1 {
+    pub id: String,
+    pub kind: TelegramIntentKindV1,
+    pub observed_at_ms: i64,
+    pub text: String,
+}
+
+pub fn build_large_trade_intent(
+    venue: &str,
+    trade: &BtcOptionTradeV1,
+    origin: NotificationOriginV1,
+) -> Option<TelegramIntentV1> {
+    if origin != NotificationOriginV1::LiveStream || !trade.is_large() {
+        return None;
+    }
+    let label = match trade.classification {
+        LargeTradeClassV1::OfficialBlock => "官方 Block",
+        LargeTradeClassV1::EmpiricalLarge => "普通大单",
+        LargeTradeClassV1::Ordinary | LargeTradeClassV1::Unresolved => return None,
+    };
+    let option_type = match trade.option_type {
+        OptionTypeV1::Call => "CALL",
+        OptionTypeV1::Put => "PUT",
+    };
+    let aggressor = match trade.side {
+        Some(1) => "主动买入",
+        Some(-1) => "主动卖出",
+        None => "方向未知",
+        Some(_) => "方向无效",
+    };
+    let delta_notional = match (trade.side, trade.delta, trade.underlying_price) {
+        (Some(side), Some(delta), Some(spot)) => {
+            format!("{:+.0} USDT", side as f64 * trade.signed_quantity.abs() * delta * spot)
+        }
+        _ => "N/A".into(),
+    };
+    Some(TelegramIntentV1 {
+        id: format!("{venue}:trade:{}", trade.trade_id),
+        kind: TelegramIntentKindV1::LargeTrade,
+        observed_at_ms: trade.received_time_ms,
+        text: limit(format!(
+            "[BTC期权大单] {label}\n时间：{} 北京时间\n合约：{}\n类型：{option_type} · {aggressor}\n到期：{} 北京时间 · 行权价：{:.0}\n数量：{:.4} · 权利金：{:.0} USDT\n标的：{} · Delta名义：{}\n来源：{} · RESEARCH ONLY · NO TRADE",
+            beijing_time(trade.trade_time_ms),
+            trade.symbol,
+            beijing_time(trade.expiry_ms),
+            trade.strike,
+            trade.signed_quantity.abs(),
+            trade.premium_notional_usdt,
+            optional_number(trade.underlying_price, 2),
+            delta_notional,
+            venue,
+        )),
+    })
+}
+
+#[derive(Debug, Default)]
+pub struct TenMinuteTelegramSchedulerV1 {
+    delivered_window_end_ms: Option<i64>,
+}
+
+impl TenMinuteTelegramSchedulerV1 {
+    pub fn build_summary(
+        &mut self,
+        portrait: &BtcOptionsPortraitV1,
+        window: &BtcOptionLargeTradeWindowV1,
+    ) -> Option<TelegramIntentV1> {
+        if portrait.observed_at_ms < window.window_end_ms
+            || self.delivered_window_end_ms == Some(window.window_end_ms)
+        {
+            return None;
+        }
+        self.delivered_window_end_ms = Some(window.window_end_ms);
+        Some(TelegramIntentV1 {
+            id: format!("deribit:options-summary:{}", window.window_end_ms),
+            kind: TelegramIntentKindV1::TenMinuteSummary,
+            observed_at_ms: portrait.observed_at_ms,
+            text: render_ten_minute_summary(portrait, window),
+        })
+    }
+}
+
+pub fn render_ten_minute_summary(
+    portrait: &BtcOptionsPortraitV1,
+    window: &BtcOptionLargeTradeWindowV1,
+) -> String {
+    let structure = derive_current_options_structure(portrait);
+    let oi = structure.oi_concentration.as_ref();
+    let gamma = structure.gamma_concentration.as_ref();
+    limit(format!(
+        "[BTC期权结构 10分钟]\n窗口：{} → {} 北京时间\nBTC={} · 可用合约={}\nOI聚集：{} · Gamma聚集：{}\nP/C OI={} · P/C量={} · 25Δ偏斜={} vol\n结构={}\n大单：官方Block={} · 普通大单={} · 权利金={:.0} USDT\nCALL买/卖={}/{} · PUT买/卖={}/{}\n来源：Deribit · RESEARCH ONLY · NO TRADE",
+        beijing_time(window.window_start_ms),
+        beijing_time(window.window_end_ms),
+        optional_number(structure.spot, 2),
+        portrait.usable_contracts,
+        oi.map_or_else(|| "N/A".into(), |node| format!("{:.0} ({:+.1}bps)", node.strike, node.distance_bps)),
+        gamma.map_or_else(|| "N/A".into(), |node| format!("{:.0} ({:+.1}bps)", node.strike, node.distance_bps)),
+        optional_number(structure.put_call_open_interest_ratio, 2),
+        optional_number(structure.put_call_volume_ratio, 2),
+        optional_number(structure.skew_25d_vol_points, 2),
+        conclusion(structure.conclusion),
+        window.official_block_count,
+        window.empirical_large_count,
+        window.large_premium_notional_usdt,
+        window.call_buy_count,
+        window.call_sell_count,
+        window.put_buy_count,
+        window.put_sell_count,
+    ))
+}
+
+fn conclusion(value: OptionsStructureConclusionV1) -> &'static str {
+    match value {
+        OptionsStructureConclusionV1::Bullish => "偏看涨",
+        OptionsStructureConclusionV1::Neutral => "中性",
+        OptionsStructureConclusionV1::Bearish => "偏看跌",
+        OptionsStructureConclusionV1::Conflicting => "证据冲突",
+        OptionsStructureConclusionV1::InsufficientData => "数据不足",
+    }
+}
+
+fn optional_number(value: Option<f64>, decimals: usize) -> String {
+    value.map_or_else(|| "N/A".into(), |number| format!("{number:.decimals$}"))
+}
+
+fn beijing_time(timestamp_ms: i64) -> String {
+    let Some(utc) = DateTime::from_timestamp_millis(timestamp_ms) else {
+        return "N/A".into();
+    };
+    utc.with_timezone(&FixedOffset::east_opt(8 * 60 * 60).expect("valid UTC+8"))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string()
+}
+
+fn limit(mut text: String) -> String {
+    if text.len() > TELEGRAM_TEXT_LIMIT {
+        text.truncate(TELEGRAM_TEXT_LIMIT - 1);
+        text.push('…');
+    }
+    text
+}
