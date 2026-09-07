@@ -197,9 +197,9 @@ cd /Users/dongqing/trading_system
 bash scripts/start_btc_options_research.sh
 ```
 
-程序首次运行会自动构建缺失或落后于源码的 Release 二进制。终端只统计剩余期限不超过 24 小时的 BTC 期权，实时显示 BTC 标的价格、可用合约数、ATM IV、25Δ Put-Call 偏斜、Put/Call OI 与成交量比、Gamma 集中行权价，并将年化 ATM IV 缩放为十分钟 P50/P80/P95 隐含波动区间。OI/Gamma 聚集位于现价上方或下方只作为结构事实；在完成 Future OOS 校准前不伪装成涨跌概率。所有输出均为 `RESEARCH ONLY · NO TRADE`。
+程序首次运行会自动构建缺失或落后于源码的 Release 二进制。终端只统计剩余期限不超过 24 小时的 BTC 期权，通过固定六行面板实时显示 BTC 标的价格、最大 OI 聚集行权价及 Call/Put/总量、最大 Gamma-OI 聚集行权价、距现价 BPS、25Δ Put-Call 偏斜和 Put/Call OI/成交量比。结构结论使用可审计规则输出 `偏看涨/中性/偏看跌/证据冲突/数据不足`；聚集位置本身不作为方向证据，也不伪装成预测概率。所有输出均为 `RESEARCH ONLY · NO TRADE`。
 
-默认数据写入 `logs/btc_options_research_v1/`。无效 IV 哨兵、零边报价和缺失 Greeks 保持缺失，不伪造成有效数值；短暂网络/TLS 错误采用有限退避重试，超过重试次数会明确退出。需要代理时使用 `--proxy http://127.0.0.1:端口` 或 `HTTPS_PROXY`。单次连通性检查可运行：
+默认数据写入 `logs/btc_options_research_v3/`。无效 IV 哨兵、零边报价和缺失 Greeks 保持缺失，不伪造成有效数值；历史过期 Block 只汇总忽略数量，不逐笔刷屏。短暂网络/TLS 错误采用有限退避；HTTP 418/429 会暂停 REST 并保留期权逐笔 WebSocket 采集。需要代理时使用 `--proxy http://127.0.0.1:端口` 或 `HTTPS_PROXY`。单次连通性检查可运行：
 
 ```bash
 bash scripts/start_btc_options_research.sh --once
@@ -353,7 +353,7 @@ Volume Profile 的 10m、1h、4h 和 24h 各自要求完整覆盖，不会用短
 | `logs/ten_minute_path_risk_v2_raw_future_oos_v2/` | 原始路径 Future OOS；独立 V2 身份、预测和结算 |
 | `logs/ten_minute_joint_shadow_v1/` | M2/M3 + 原始 Path Risk 联合影子状态与质量报告；无联合概率 |
 | `logs/ten_minute_joint_probability_future_oos_v1/` | 冻结联合概率 Future OOS 预测、结算、状态与累计质量 |
-| `logs/btc_options_research_v1/` | BTC 期权合约目录、压缩报价、确定性波动率/持仓/Gamma 画像和恢复状态 |
+| `logs/btc_options_research_v3/` | BTC 期权合约目录、压缩报价、确定性持仓/Gamma 聚集画像、大单事实和恢复状态 |
 | `logs/ten_minute_path_risk_v2_future_oos_v1/` | 历史双值 OOS；保留只读审计，不混入新版 |
 | `artifacts/research_runs/` | 不可变训练、校准、模型和审计产物 |
 
