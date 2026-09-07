@@ -199,7 +199,7 @@ pub fn parse_book_summaries(
                 mark_price: row.mark_price,
                 bid_price: row.bid_price,
                 ask_price: row.ask_price,
-                mark_iv: row.mark_iv,
+                mark_iv: normalize_iv_percent(row.mark_iv),
                 delta,
                 gamma,
                 theta,
@@ -269,7 +269,7 @@ fn normalize_trade(row: TradeRow, received_time_ms: i64) -> anyhow::Result<Derib
         amount: row.amount,
         index_price: row.index_price,
         mark_price: row.mark_price,
-        iv: row.iv,
+        iv: normalize_iv_percent(row.iv),
         block_trade_id: row.block_trade_id,
     })
 }
@@ -287,6 +287,10 @@ fn validate_finite(name: &str, value: Option<f64>) -> anyhow::Result<()> {
         ensure!(value.is_finite(), "non-finite Deribit {name}");
     }
     Ok(())
+}
+
+pub(crate) fn normalize_iv_percent(value: Option<f64>) -> Option<f64> {
+    value.map(|value| value / 100.0)
 }
 
 #[derive(Clone)]

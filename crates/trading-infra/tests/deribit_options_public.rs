@@ -38,6 +38,7 @@ fn book_summary_preserves_exchange_and_receive_clocks_and_missingness() {
     assert_eq!(rows[0].received_time_ms, 1300);
     assert_eq!(rows[0].open_interest, Some(17.0));
     assert_eq!(rows[0].gamma, Some(0.00012));
+    assert_eq!(rows[0].mark_iv, Some(0.425));
     assert_eq!(rows[1].bid_price, None);
     assert_eq!(rows[1].gamma, None);
 }
@@ -54,6 +55,7 @@ fn historical_trade_parser_keeps_aggressor_and_block_identity() {
     assert!(!page.has_more);
     assert_eq!(page.trades[0].trade_seq, 77);
     assert_eq!(page.trades[0].direction, "buy");
+    assert_eq!(page.trades[0].iv, Some(0.4));
     assert_eq!(page.trades[0].block_trade_id.as_deref(), Some("block-9"));
 }
 
@@ -79,6 +81,7 @@ fn websocket_subscription_and_notifications_are_strict_and_source_specific() {
     };
     assert_eq!(row.received_time_ms, 1300);
     assert_eq!(row.bid_quantity, Some(2.0));
+    assert_eq!(row.mark_iv, Some(0.4));
 
     let index = r#"{"jsonrpc":"2.0","method":"subscription","params":{"channel":"deribit_price_index.btc_usd","data":{"timestamp":1235,"price":80001.0,"index_name":"btc_usd"}}}"#;
     assert!(matches!(

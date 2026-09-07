@@ -190,19 +190,25 @@ bash scripts/start_ten_minute_path_structure_raw_oos.sh
 
 ### 6.2 BTC 期权公开行情研究
 
-BTC Options V1 是完全独立的确定性行情观察器，只读取 Binance 公开期权市场，不启动 Alpha、M2/M3、Path、Liquidity Wall、联合概率或交易任务：
+BTC Options V1 是完全独立的确定性行情观察器。默认以 Deribit 公共 BTC 期权为主源；Binance 期权采集器只作为显式兼容入口和历史参照。它不会启动 Alpha、M2/M3、Path、Liquidity Wall、联合概率或交易任务：
 
 ```bash
 cd /Users/dongqing/trading_system
 bash scripts/start_btc_options_research.sh
 ```
 
-程序首次运行会自动构建缺失或落后于源码的 Release 二进制。终端只统计剩余期限不超过 24 小时的 BTC 期权，通过固定六行面板实时显示 BTC 标的价格、最大 OI 聚集行权价及 Call/Put/总量、最大 Gamma-OI 聚集行权价、距现价 BPS、25Δ Put-Call 偏斜和 Put/Call OI/成交量比。结构结论使用可审计规则输出 `偏看涨/中性/偏看跌/证据冲突/数据不足`；聚集位置本身不作为方向证据，也不伪装成预测概率。所有输出均为 `RESEARCH ONLY · NO TRADE`。
+程序首次运行会自动构建缺失或落后于源码的 Release 二进制。Deribit 主源只订阅剩余期限不超过 24 小时的 BTC 期权：全合约 100ms Ticker、全市场逐笔成交、BTC 指数价格，以及按 Gamma-OI 和距现价选择的有限盘口集合。终端通过固定六行面板显示数据来源、北京时间、BTC 标的价格、最大 OI 聚集行权价及 Call/Put/总量、最大 Gamma-OI 聚集行权价、距现价 BPS、25Δ Put-Call 偏斜和 Put/Call OI/成交量比。结构结论使用可审计规则输出 `偏看涨/中性/偏看跌/证据冲突/数据不足`；聚集位置本身不作为方向证据，也不伪装成预测概率。所有输出均为 `RESEARCH ONLY · NO TRADE`。
 
-默认数据写入 `logs/btc_options_research_v3/`。无效 IV 哨兵、零边报价和缺失 Greeks 保持缺失，不伪造成有效数值；历史过期 Block 只汇总忽略数量，不逐笔刷屏。短暂网络/TLS 错误采用有限退避；HTTP 418/429 会暂停 REST 并保留期权逐笔 WebSocket 采集。需要代理时使用 `--proxy http://127.0.0.1:端口` 或 `HTTPS_PROXY`。单次连通性检查可运行：
+Deribit 数据默认写入 `logs/btc_options_deribit_v1/`，账本和合约目录显式记录 `venue=deribit`，不会追加到 Binance 文件。屏幕默认每 5 秒刷新，研究快照默认每 30 秒压缩保存；成交逐笔保存。无效值和缺失 Greeks/OI 保持缺失，不伪造成 0。WebSocket 断开后有限退避重连，并用公共历史成交接口重叠回补、按合约成交序列去重。需要代理时使用 `--proxy http://127.0.0.1:端口` 或 `HTTPS_PROXY`。单次 REST 连通性检查可运行：
 
 ```bash
 bash scripts/start_btc_options_research.sh --once
+```
+
+如需运行保留的 Binance 兼容采集器，必须明确指定：
+
+```bash
+bash scripts/start_btc_options_research.sh --source binance
 ```
 
 ### 7. M2/M3 + Path Risk 联合观察
@@ -353,7 +359,8 @@ Volume Profile 的 10m、1h、4h 和 24h 各自要求完整覆盖，不会用短
 | `logs/ten_minute_path_risk_v2_raw_future_oos_v2/` | 原始路径 Future OOS；独立 V2 身份、预测和结算 |
 | `logs/ten_minute_joint_shadow_v1/` | M2/M3 + 原始 Path Risk 联合影子状态与质量报告；无联合概率 |
 | `logs/ten_minute_joint_probability_future_oos_v1/` | 冻结联合概率 Future OOS 预测、结算、状态与累计质量 |
-| `logs/btc_options_research_v3/` | BTC 期权合约目录、压缩报价、确定性持仓/Gamma 聚集画像、大单事实和恢复状态 |
+| `logs/btc_options_deribit_v1/` | Deribit 主源的 BTC 24h 期权目录、压缩结构快照、成交事实和恢复状态 |
+| `logs/btc_options_research_v3/` | Binance 期权兼容账本；独立历史参照，不与 Deribit OI 合并 |
 | `logs/ten_minute_path_risk_v2_future_oos_v1/` | 历史双值 OOS；保留只读审计，不混入新版 |
 | `artifacts/research_runs/` | 不可变训练、校准、模型和审计产物 |
 

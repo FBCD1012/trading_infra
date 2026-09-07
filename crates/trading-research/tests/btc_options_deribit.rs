@@ -36,7 +36,7 @@ fn deribit_catalogue_and_summary_feed_existing_structure_engine() {
             mark_price: Some(0.01),
             bid_price: Some(0.009),
             ask_price: Some(0.011),
-            mark_iv: Some(42.0),
+            mark_iv: Some(0.42),
             delta: Some(0.51),
             gamma: Some(0.0001),
             theta: Some(-1.0),
@@ -48,7 +48,7 @@ fn deribit_catalogue_and_summary_feed_existing_structure_engine() {
     let portrait = collector.portrait(1_200).unwrap();
     assert_eq!(collector.contracts()[0].option_type, OptionTypeV1::Call);
     assert_eq!(portrait.usable_contracts, 1);
-    assert_eq!(portrait.atm_iv, Some(42.0));
+    assert_eq!(portrait.atm_iv, Some(0.42));
     assert_eq!(portrait.strike_liquidity[0].call_open_interest, 17.0);
 }
 

@@ -7,7 +7,10 @@ use serde_json::{Value, json};
 use tokio::{sync::mpsc, time::timeout};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::{deribit_options_rest::DeribitOptionTradeWire, websocket_transport::connect_websocket};
+use crate::{
+    deribit_options_rest::{DeribitOptionTradeWire, normalize_iv_percent},
+    websocket_transport::connect_websocket,
+};
 
 pub const DEFAULT_DERIBIT_WS: &str = "wss://www.deribit.com/ws/api/v2";
 pub const DERIBIT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -168,7 +171,7 @@ pub fn parse_subscription_message(
             ask_quantity: row.best_ask_amount,
             underlying_price: row.underlying_price,
             mark_price: row.mark_price,
-            mark_iv: row.mark_iv,
+            mark_iv: normalize_iv_percent(row.mark_iv),
             open_interest: row.open_interest,
             volume: row.stats.and_then(|x| x.volume),
             delta,
