@@ -1,6 +1,9 @@
 use trading_research::btc_options::{
     BtcOptionContractV1, BtcOptionQuoteV1, OptionTypeV1,
-    analysis::{OptionsPortraitPolicyV1, build_options_portrait},
+    analysis::{
+        OptionsPortraitPolicyV1, OptionsStructureConclusionV1, build_options_portrait,
+        derive_current_options_structure,
+    },
 };
 
 fn contract(
@@ -114,4 +117,66 @@ fn excludes_stale_crossed_and_missing_iv_rows() {
     assert_eq!(portrait.rejected_stale, 1);
     assert_eq!(portrait.rejected_invalid, 1);
     assert_eq!(portrait.rejected_missing_iv, 1);
+}
+
+#[test]
+fn current_structure_preserves_concentration_quantities_and_signed_bps_distance() {
+    let (contracts, quotes) = chain();
+    let portrait = build_options_portrait(
+        &contracts,
+        &quotes,
+        10_000,
+        OptionsPortraitPolicyV1::default(),
+    )
+    .unwrap();
+
+    let structure = derive_current_options_structure(&portrait);
+    let oi = structure.oi_concentration.unwrap();
+    assert_eq!(oi.strike, 80_000.0);
+    assert_eq!(oi.total_open_interest, 320.0);
+    assert_eq!(oi.call_open_interest, 140.0);
+    assert_eq!(oi.put_open_interest, 180.0);
+    assert!((oi.distance_bps + 24.93765586).abs() < 1e-6);
+    let gamma = structure.gamma_concentration.unwrap();
+    assert_eq!(gamma.strike, 80_000.0);
+    assert!((gamma.gamma_open_interest - 0.66).abs() < 1e-9);
+    assert_eq!(structure.conclusion, OptionsStructureConclusionV1::Bearish);
+}
+
+#[test]
+fn current_structure_conclusion_requires_quorum_and_exposes_conflict() {
+    let mut portrait = trading_research::btc_options::analysis::BtcOptionsPortraitV1::empty(10_000);
+    portrait.underlying_price = Some(80_000.0);
+
+    portrait.put_call_open_interest_ratio = Some(1.30);
+    assert_eq!(
+        derive_current_options_structure(&portrait).conclusion,
+        OptionsStructureConclusionV1::InsufficientData
+    );
+
+    portrait.put_call_volume_ratio = Some(1.25);
+    assert_eq!(
+        derive_current_options_structure(&portrait).conclusion,
+        OptionsStructureConclusionV1::Bearish
+    );
+
+    portrait.put_call_volume_ratio = Some(0.70);
+    assert_eq!(
+        derive_current_options_structure(&portrait).conclusion,
+        OptionsStructureConclusionV1::Conflicting
+    );
+
+    portrait.put_call_open_interest_ratio = Some(0.75);
+    assert_eq!(
+        derive_current_options_structure(&portrait).conclusion,
+        OptionsStructureConclusionV1::Bullish
+    );
+
+    portrait.put_call_open_interest_ratio = Some(1.0);
+    portrait.put_call_volume_ratio = Some(1.0);
+    portrait.skew_25d_vol_points = Some(0.5);
+    assert_eq!(
+        derive_current_options_structure(&portrait).conclusion,
+        OptionsStructureConclusionV1::Neutral
+    );
 }

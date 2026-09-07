@@ -44,6 +44,56 @@ pub struct StrikeLiquidityNodeV1 {
     pub gamma_open_interest: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptionsStructureConclusionV1 {
+    Bullish,
+    Neutral,
+    Bearish,
+    Conflicting,
+    InsufficientData,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptionsStructureEvidenceV1 {
+    PutCallOpenInterestBullish,
+    PutCallOpenInterestBearish,
+    PutCallVolumeBullish,
+    PutCallVolumeBearish,
+    PutCallSkewBullish,
+    PutCallSkewBearish,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpenInterestConcentrationV1 {
+    pub strike: f64,
+    pub distance_bps: f64,
+    pub total_open_interest: f64,
+    pub call_open_interest: f64,
+    pub put_open_interest: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GammaConcentrationV1 {
+    pub strike: f64,
+    pub distance_bps: f64,
+    pub gamma_open_interest: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BtcOptionsCurrentStructureV1 {
+    pub observed_at_ms: i64,
+    pub spot: Option<f64>,
+    pub oi_concentration: Option<OpenInterestConcentrationV1>,
+    pub gamma_concentration: Option<GammaConcentrationV1>,
+    pub put_call_open_interest_ratio: Option<f64>,
+    pub put_call_volume_ratio: Option<f64>,
+    pub skew_25d_vol_points: Option<f64>,
+    pub conclusion: OptionsStructureConclusionV1,
+    pub evidence: Vec<OptionsStructureEvidenceV1>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BtcOptionsPortraitV1 {
     pub schema_version: String,
@@ -102,6 +152,109 @@ impl BtcOptionsPortraitV1 {
             rejected_invalid: 0,
             rejected_missing_iv: 0,
         }
+    }
+}
+
+pub fn derive_current_options_structure(
+    portrait: &BtcOptionsPortraitV1,
+) -> BtcOptionsCurrentStructureV1 {
+    const RATIO_THRESHOLD: f64 = 1.20;
+    const SKEW_THRESHOLD_VOL_POINTS: f64 = 2.0;
+
+    let spot = portrait.underlying_price.filter(|value| *value > 0.0);
+    let oi_node = portrait
+        .strike_liquidity
+        .iter()
+        .filter(|node| node.call_open_interest + node.put_open_interest > 0.0)
+        .max_by(|left, right| {
+            (left.call_open_interest + left.put_open_interest)
+                .total_cmp(&(right.call_open_interest + right.put_open_interest))
+                .then_with(|| left.strike.total_cmp(&right.strike).reverse())
+        });
+    let gamma_node = portrait
+        .strike_liquidity
+        .iter()
+        .filter(|node| node.gamma_open_interest > 0.0)
+        .max_by(|left, right| {
+            left.gamma_open_interest
+                .total_cmp(&right.gamma_open_interest)
+                .then_with(|| left.strike.total_cmp(&right.strike).reverse())
+        });
+    let oi_concentration = spot.zip(oi_node).map(|(spot, node)| {
+        OpenInterestConcentrationV1 {
+            strike: node.strike,
+            distance_bps: (node.strike - spot) / spot * 10_000.0,
+            total_open_interest: node.call_open_interest + node.put_open_interest,
+            call_open_interest: node.call_open_interest,
+            put_open_interest: node.put_open_interest,
+        }
+    });
+    let gamma_concentration = spot.zip(gamma_node).map(|(spot, node)| GammaConcentrationV1 {
+        strike: node.strike,
+        distance_bps: (node.strike - spot) / spot * 10_000.0,
+        gamma_open_interest: node.gamma_open_interest,
+    });
+
+    let mut available = 0usize;
+    let mut evidence = Vec::new();
+    if let Some(ratio) = portrait.put_call_open_interest_ratio.filter(|v| v.is_finite()) {
+        available += 1;
+        if ratio > RATIO_THRESHOLD {
+            evidence.push(OptionsStructureEvidenceV1::PutCallOpenInterestBearish);
+        } else if ratio < RATIO_THRESHOLD.recip() {
+            evidence.push(OptionsStructureEvidenceV1::PutCallOpenInterestBullish);
+        }
+    }
+    if let Some(ratio) = portrait.put_call_volume_ratio.filter(|v| v.is_finite()) {
+        available += 1;
+        if ratio > RATIO_THRESHOLD {
+            evidence.push(OptionsStructureEvidenceV1::PutCallVolumeBearish);
+        } else if ratio < RATIO_THRESHOLD.recip() {
+            evidence.push(OptionsStructureEvidenceV1::PutCallVolumeBullish);
+        }
+    }
+    if let Some(skew) = portrait.skew_25d_vol_points.filter(|v| v.is_finite()) {
+        available += 1;
+        if skew > SKEW_THRESHOLD_VOL_POINTS {
+            evidence.push(OptionsStructureEvidenceV1::PutCallSkewBearish);
+        } else if skew < -SKEW_THRESHOLD_VOL_POINTS {
+            evidence.push(OptionsStructureEvidenceV1::PutCallSkewBullish);
+        }
+    }
+    let bullish = evidence
+        .iter()
+        .filter(|reason| {
+            matches!(
+                reason,
+                OptionsStructureEvidenceV1::PutCallOpenInterestBullish
+                    | OptionsStructureEvidenceV1::PutCallVolumeBullish
+                    | OptionsStructureEvidenceV1::PutCallSkewBullish
+            )
+        })
+        .count();
+    let bearish = evidence.len() - bullish;
+    let conclusion = if available < 2 {
+        OptionsStructureConclusionV1::InsufficientData
+    } else if bullish > 0 && bearish > 0 {
+        OptionsStructureConclusionV1::Conflicting
+    } else if bullish >= 2 {
+        OptionsStructureConclusionV1::Bullish
+    } else if bearish >= 2 {
+        OptionsStructureConclusionV1::Bearish
+    } else {
+        OptionsStructureConclusionV1::Neutral
+    };
+
+    BtcOptionsCurrentStructureV1 {
+        observed_at_ms: portrait.observed_at_ms,
+        spot,
+        oi_concentration,
+        gamma_concentration,
+        put_call_open_interest_ratio: portrait.put_call_open_interest_ratio,
+        put_call_volume_ratio: portrait.put_call_volume_ratio,
+        skew_25d_vol_points: portrait.skew_25d_vol_points,
+        conclusion,
+        evidence,
     }
 }
 
