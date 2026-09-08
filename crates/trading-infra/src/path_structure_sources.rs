@@ -74,10 +74,6 @@ impl PathStructureLiquidityClient {
             "path structure liquidity source is stale: age={source_age_ms}ms limit={maximum_age_ms}ms"
         );
         ensure!(
-            response.snapshot.is_execution_grade,
-            "path structure liquidity source is not execution grade"
-        );
-        ensure!(
             response.snapshot.recent_agg_trades.iter().all(|trade| {
                 trade.ts.timestamp_millis() <= generated_at_ms
                     && trade.price.is_finite()

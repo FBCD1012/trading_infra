@@ -215,15 +215,28 @@ pub fn derive_raw_path_structure_labels(
         .filter(|point| point.valid && point.sequence_continuous)
         .collect::<Vec<_>>();
     let coverage = valid.len() as f64 / 600.0;
-    let maximum_gap_ms = points
+    let maximum_gap_ms = valid
         .windows(2)
         .map(|pair| pair[1].second_ms - pair[0].second_ms)
         .max()
         .unwrap_or(0);
-    if valid.len() != points.len()
-        || coverage < policy.minimum_coverage_ratio
-        || maximum_gap_ms > policy.maximum_gap_ms
-    {
+    let boundaries_present = valid
+        .first()
+        .is_some_and(|point| point.second_ms == observation.window_start_ms)
+        && valid
+            .last()
+            .is_some_and(|point| point.second_ms == observation.target_settlement_ms);
+    if !boundaries_present {
+        let mut unavailable = PathStructureRawSettlementV2::unavailable(
+            observation,
+            policy.clone(),
+            "raw_trajectory_boundary_missing",
+        );
+        unavailable.trajectory_coverage_ratio = coverage.min(1.0);
+        unavailable.maximum_gap_ms = maximum_gap_ms;
+        return Ok(unavailable);
+    }
+    if coverage < policy.minimum_coverage_ratio || maximum_gap_ms > policy.maximum_gap_ms {
         let mut unavailable = PathStructureRawSettlementV2::unavailable(
             observation,
             policy.clone(),

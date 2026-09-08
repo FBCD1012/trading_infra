@@ -129,6 +129,14 @@ impl PathStructureRawRecorderV2 {
         self.state.active.values().map(|active| &active.observation)
     }
 
+    pub fn latest_trajectory_second(&self, event_id: &str) -> Option<i64> {
+        self.state
+            .active
+            .get(event_id)
+            .and_then(|active| active.points.last())
+            .map(|point| point.second_ms)
+    }
+
     pub fn record_observation(
         &mut self,
         observation: PathStructureRawObservationV2,
