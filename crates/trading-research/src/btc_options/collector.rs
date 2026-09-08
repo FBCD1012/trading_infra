@@ -16,7 +16,10 @@ use trading_infra::{
 use super::{
     BTC_OPTIONS_CONTRACT_SCHEMA_V1, BTC_OPTIONS_QUOTE_SCHEMA_V1, BtcOptionContractV1,
     BtcOptionQuoteV1, BtcOptionTradeInputV1, LargeTradeSourceV1, OptionTypeV1,
-    analysis::{BtcOptionsPortraitV1, OptionsPortraitPolicyV1, build_options_portrait},
+    analysis::{
+        BtcOptionsPortraitV1, NearSpotExpiryChainV1, OptionsPortraitPolicyV1,
+        build_options_portrait, derive_near_spot_chains,
+    },
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -228,6 +231,27 @@ impl BtcOptionsCollectorV1 {
             self.policy,
         )
         .context("failed to derive BTC options portrait")
+    }
+
+    pub fn near_spot_chains(
+        &self,
+        observed_at_ms: i64,
+        expiries: usize,
+        strikes_per_side: usize,
+    ) -> anyhow::Result<Vec<NearSpotExpiryChainV1>> {
+        ensure!(
+            self.catalogue_time_ms.is_some(),
+            "BTC options catalogue not loaded"
+        );
+        derive_near_spot_chains(
+            &self.contracts.values().cloned().collect::<Vec<_>>(),
+            &self.quotes.values().cloned().collect::<Vec<_>>(),
+            observed_at_ms,
+            self.policy,
+            expiries,
+            strikes_per_side,
+        )
+        .context("failed to derive BTC near-spot option chains")
     }
 
     pub fn normalize_public_trade(

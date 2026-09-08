@@ -21,8 +21,7 @@ use trading_research::btc_options::{
     collector::BtcOptionsCollectorV1,
     deribit_runtime::{DeribitTradeCursorV1, build_subscription_plan},
     display::{
-        OptionsDashboardHealthV1, render_current_structure_dashboard_with_source,
-        render_dashboard_frame,
+        OptionsDashboardHealthV1, render_dashboard_frame, render_deribit_near_spot_dashboard,
     },
     large_trades::{LargeTradeClassifierV1, LargeTradePolicyV1, LargeTradeWindowAccumulatorV1},
     persistence::{BtcOptionsRecorder, BtcOptionsRecorderConfig},
@@ -289,9 +288,12 @@ async fn main() -> anyhow::Result<()> {
             true
         };
         let portrait = collector.portrait(now_ms)?;
+        let near_spot_chains = collector.near_spot_chains(now_ms, 2, 5)?;
         if let Some(dispatcher) = telegram.as_ref() {
             let completed = windows.snapshot_for_time(now_ms.saturating_sub(600_000))?;
-            if let Some(intent) = telegram_summaries.build_summary(&portrait, &completed) {
+            if let Some(intent) =
+                telegram_summaries.build_summary(&portrait, &near_spot_chains, &completed)
+            {
                 let _ = dispatcher.submit(intent);
             }
         }
@@ -322,15 +324,15 @@ async fn main() -> anyhow::Result<()> {
                 now_ms,
             )
         };
-        let dashboard = render_current_structure_dashboard_with_source(
+        let dashboard = render_deribit_near_spot_dashboard(
             &portrait,
+            &near_spot_chains,
             OptionsDashboardHealthV1 {
                 rest: &rest_health,
                 websocket: &ws_health,
                 persistence,
                 ignored_historical_blocks: ignored_unknown,
             },
-            "Deribit",
         );
         print!(
             "{}",

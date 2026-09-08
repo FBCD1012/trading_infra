@@ -44,6 +44,36 @@ pub struct StrikeLiquidityNodeV1 {
     pub gamma_open_interest: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NearSpotOptionQuoteV1 {
+    pub symbol: String,
+    pub bid_price: Option<f64>,
+    pub ask_price: Option<f64>,
+    pub bid_iv: Option<f64>,
+    pub ask_iv: Option<f64>,
+    pub mark_price: Option<f64>,
+    pub mark_iv: Option<f64>,
+    pub open_interest: Option<f64>,
+    pub volume: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NearSpotStrikeRowV1 {
+    pub strike: f64,
+    pub is_atm: bool,
+    pub call: Option<NearSpotOptionQuoteV1>,
+    pub put: Option<NearSpotOptionQuoteV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NearSpotExpiryChainV1 {
+    pub observed_at_ms: i64,
+    pub expiry_ms: i64,
+    pub spot: f64,
+    pub atm_strike: f64,
+    pub rows: Vec<NearSpotStrikeRowV1>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OptionsStructureConclusionV1 {
@@ -266,6 +296,121 @@ pub fn derive_current_options_structure(
 struct Usable<'a> {
     contract: &'a BtcOptionContractV1,
     quote: &'a BtcOptionQuoteV1,
+}
+
+pub fn derive_near_spot_chains(
+    contracts: &[BtcOptionContractV1],
+    quotes: &[BtcOptionQuoteV1],
+    observed_at_ms: i64,
+    policy: OptionsPortraitPolicyV1,
+    expiries: usize,
+    strikes_per_side: usize,
+) -> anyhow::Result<Vec<NearSpotExpiryChainV1>> {
+    ensure!(observed_at_ms >= 0, "invalid near-spot chain clock");
+    ensure!(
+        policy.max_quote_age_ms > 0,
+        "invalid near-spot quote age policy"
+    );
+    ensure!(
+        policy.max_time_to_expiry_ms > 0,
+        "invalid near-spot expiry horizon"
+    );
+    ensure!(expiries > 0, "near-spot expiry count must be positive");
+    let by_symbol: HashMap<&str, &BtcOptionContractV1> = contracts
+        .iter()
+        .map(|contract| (contract.symbol.as_str(), contract))
+        .collect();
+    let usable = quotes
+        .iter()
+        .filter_map(|quote| {
+            let contract = by_symbol.get(quote.symbol.as_str()).copied()?;
+            (observed_at_ms.saturating_sub(quote.event_time_ms) <= policy.max_quote_age_ms
+                && contract.validate().is_ok()
+                && quote.validate().is_ok()
+                && quote.mark_iv.is_some()
+                && contract.expiry_ms > observed_at_ms
+                && contract.expiry_ms - observed_at_ms <= policy.max_time_to_expiry_ms)
+                .then_some(Usable { contract, quote })
+        })
+        .collect::<Vec<_>>();
+    let Some(spot) = median(
+        usable
+            .iter()
+            .filter_map(|row| row.quote.underlying_price)
+            .collect(),
+    )
+    .filter(|spot| *spot > 0.0) else {
+        return Ok(Vec::new());
+    };
+
+    let mut by_expiry = BTreeMap::<i64, Vec<Usable<'_>>>::new();
+    for row in usable {
+        by_expiry
+            .entry(row.contract.expiry_ms)
+            .or_default()
+            .push(row);
+    }
+    Ok(by_expiry
+        .into_iter()
+        .take(expiries)
+        .filter_map(|(expiry_ms, rows)| {
+            let mut by_strike = BTreeMap::<u64, NearSpotStrikeRowV1>::new();
+            for row in rows {
+                let entry = by_strike
+                    .entry(row.contract.strike.to_bits())
+                    .or_insert_with(|| NearSpotStrikeRowV1 {
+                        strike: row.contract.strike,
+                        is_atm: false,
+                        call: None,
+                        put: None,
+                    });
+                let quote = NearSpotOptionQuoteV1 {
+                    symbol: row.contract.symbol.clone(),
+                    bid_price: row.quote.bid_price,
+                    ask_price: row.quote.ask_price,
+                    bid_iv: row.quote.bid_iv,
+                    ask_iv: row.quote.ask_iv,
+                    mark_price: row.quote.mark_price,
+                    mark_iv: row.quote.mark_iv,
+                    open_interest: row.quote.open_interest,
+                    volume: row.quote.volume,
+                };
+                match row.contract.option_type {
+                    OptionTypeV1::Call => entry.call = Some(quote),
+                    OptionTypeV1::Put => entry.put = Some(quote),
+                }
+            }
+            let mut all_rows = by_strike.into_values().collect::<Vec<_>>();
+            all_rows.sort_by(|left, right| left.strike.total_cmp(&right.strike));
+            let atm_index = all_rows
+                .iter()
+                .enumerate()
+                .min_by(|(_, left), (_, right)| {
+                    (left.strike - spot)
+                        .abs()
+                        .total_cmp(&(right.strike - spot).abs())
+                        .then_with(|| left.strike.total_cmp(&right.strike))
+                })?
+                .0;
+            let atm_strike = all_rows[atm_index].strike;
+            let start = atm_index.saturating_sub(strikes_per_side);
+            let end = (atm_index + strikes_per_side + 1).min(all_rows.len());
+            let rows = all_rows[start..end]
+                .iter_mut()
+                .map(|row| {
+                    row.is_atm = row.strike == atm_strike;
+                    row.clone()
+                })
+                .collect();
+            Some(NearSpotExpiryChainV1 {
+                observed_at_ms,
+                expiry_ms,
+                spot,
+                atm_strike,
+                rows,
+            })
+        })
+        .collect())
 }
 
 pub fn build_options_portrait(

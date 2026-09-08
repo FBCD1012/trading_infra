@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use super::{
     OptionTypeV1,
     analysis::{
-        BtcOptionsPortraitV1, OptionsStructureConclusionV1, StrikeLiquidityNodeV1,
-        derive_current_options_structure,
+        BtcOptionsPortraitV1, NearSpotExpiryChainV1, NearSpotStrikeRowV1,
+        OptionsStructureConclusionV1, StrikeLiquidityNodeV1, derive_current_options_structure,
     },
     large_trades::{BtcOptionLargeTradeWindowV1, BtcOptionTradeV1, LargeTradeClassV1},
 };
@@ -103,6 +103,7 @@ impl TenMinuteTelegramSchedulerV1 {
     pub fn build_summary(
         &mut self,
         portrait: &BtcOptionsPortraitV1,
+        near_spot_chains: &[NearSpotExpiryChainV1],
         window: &BtcOptionLargeTradeWindowV1,
     ) -> Option<TelegramIntentV1> {
         if portrait.observed_at_ms < window.window_end_ms
@@ -115,26 +116,99 @@ impl TenMinuteTelegramSchedulerV1 {
             id: format!("deribit:options-summary:{}", window.window_end_ms),
             kind: TelegramIntentKindV1::TenMinuteSummary,
             observed_at_ms: portrait.observed_at_ms,
-            text: render_ten_minute_summary(portrait, window),
+            text: render_ten_minute_summary(portrait, near_spot_chains, window),
         })
     }
 }
 
 pub fn render_ten_minute_summary(
     portrait: &BtcOptionsPortraitV1,
+    near_spot_chains: &[NearSpotExpiryChainV1],
     window: &BtcOptionLargeTradeWindowV1,
 ) -> String {
     let structure = derive_current_options_structure(portrait);
+    let near_spot = near_spot_chains.first().map(render_nearest_expiry);
     limit(format!(
-        "[BTC期权趋势]\n现价：{} · 趋势：{}\n倾向：持仓{} · 近期成交{}\n上方：{}\n下方：{}\n大单：{}",
+        "[BTC期权趋势]\n现价：{} · 趋势：{}\n倾向：持仓{} · 近期成交{}\n{}\n大单：{}",
         optional_number(structure.spot, 0),
         conclusion(structure.conclusion),
         put_call_bias(structure.put_call_open_interest_ratio),
         put_call_bias(structure.put_call_volume_ratio),
-        render_side_levels(portrait, true),
-        render_side_levels(portrait, false),
+        near_spot.unwrap_or_else(|| format!(
+            "上方：{}\n下方：{}",
+            render_side_levels(portrait, true),
+            render_side_levels(portrait, false),
+        )),
         render_large_trade_flow(window),
     ))
+}
+
+fn render_nearest_expiry(chain: &NearSpotExpiryChainV1) -> String {
+    let above = strongest_nearby_level(chain, true);
+    let below = strongest_nearby_level(chain, false);
+    format!(
+        "最近到期ATM：{:.0}\n上方：{}\n下方：{}",
+        chain.atm_strike,
+        render_nearby_level(above),
+        render_nearby_level(below),
+    )
+}
+
+fn strongest_nearby_level(
+    chain: &NearSpotExpiryChainV1,
+    above: bool,
+) -> Option<&NearSpotStrikeRowV1> {
+    chain
+        .rows
+        .iter()
+        .filter(|row| {
+            if above {
+                row.strike > chain.spot
+            } else {
+                row.strike < chain.spot
+            }
+        })
+        .max_by(|left, right| {
+            row_open_interest(left)
+                .total_cmp(&row_open_interest(right))
+                .then_with(|| {
+                    (right.strike - chain.spot)
+                        .abs()
+                        .total_cmp(&(left.strike - chain.spot).abs())
+                })
+        })
+}
+
+fn render_nearby_level(row: Option<&NearSpotStrikeRowV1>) -> String {
+    row.map_or_else(
+        || "无".into(),
+        |row| {
+            format!(
+                "{:.0}（C{:.0}/P{:.0}）",
+                row.strike,
+                row.call
+                    .as_ref()
+                    .and_then(|quote| quote.open_interest)
+                    .unwrap_or(0.0),
+                row.put
+                    .as_ref()
+                    .and_then(|quote| quote.open_interest)
+                    .unwrap_or(0.0),
+            )
+        },
+    )
+}
+
+fn row_open_interest(row: &NearSpotStrikeRowV1) -> f64 {
+    row.call
+        .as_ref()
+        .and_then(|quote| quote.open_interest)
+        .unwrap_or(0.0)
+        + row
+            .put
+            .as_ref()
+            .and_then(|quote| quote.open_interest)
+            .unwrap_or(0.0)
 }
 
 fn put_call_bias(ratio: Option<f64>) -> &'static str {

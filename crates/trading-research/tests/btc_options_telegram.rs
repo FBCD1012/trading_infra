@@ -41,6 +41,47 @@ fn large_trade(classification: LargeTradeClassV1) -> BtcOptionTradeV1 {
     }
 }
 
+fn near_chain() -> trading_research::btc_options::analysis::NearSpotExpiryChainV1 {
+    use trading_research::btc_options::analysis::{NearSpotOptionQuoteV1, NearSpotStrikeRowV1};
+    let quote = |symbol: &str, oi: f64| NearSpotOptionQuoteV1 {
+        symbol: symbol.into(),
+        bid_price: Some(10.0),
+        ask_price: Some(12.0),
+        bid_iv: Some(0.25),
+        ask_iv: Some(0.27),
+        mark_price: Some(11.0),
+        mark_iv: Some(0.26),
+        open_interest: Some(oi),
+        volume: Some(1.0),
+    };
+    trading_research::btc_options::analysis::NearSpotExpiryChainV1 {
+        observed_at_ms: 1_788_855_000_001,
+        expiry_ms: 1_788_940_800_000,
+        spot: 79_448.0,
+        atm_strike: 79_500.0,
+        rows: vec![
+            NearSpotStrikeRowV1 {
+                strike: 79_000.0,
+                is_atm: false,
+                call: Some(quote("BTC-A-79000-C", 10.0)),
+                put: Some(quote("BTC-A-79000-P", 80.0)),
+            },
+            NearSpotStrikeRowV1 {
+                strike: 79_500.0,
+                is_atm: true,
+                call: Some(quote("BTC-A-79500-C", 100.0)),
+                put: Some(quote("BTC-A-79500-P", 20.0)),
+            },
+            NearSpotStrikeRowV1 {
+                strike: 80_000.0,
+                is_atm: false,
+                call: Some(quote("BTC-A-80000-C", 150.0)),
+                put: Some(quote("BTC-A-80000-P", 10.0)),
+            },
+        ],
+    }
+}
+
 #[test]
 fn startup_intent_confirms_the_collector_and_notification_scope() {
     let intent = build_startup_intent(1_788_854_400_000);
@@ -124,21 +165,25 @@ fn ten_minute_scheduler_emits_each_closed_boundary_once() {
     let window = window(start);
 
     let first = scheduler
-        .build_summary(&portrait, &window)
+        .build_summary(&portrait, &[near_chain()], &window)
         .expect("first closed boundary");
     assert_eq!(
         first.id,
         format!("deribit:options-summary:{}", start + 600_000)
     );
     assert_eq!(first.kind, TelegramIntentKindV1::TenMinuteSummary);
-    assert!(scheduler.build_summary(&portrait, &window).is_none());
+    assert!(
+        scheduler
+            .build_summary(&portrait, &[near_chain()], &window)
+            .is_none()
+    );
 }
 
 #[test]
 fn summary_preserves_missing_structure_values() {
     let start = 1_788_854_400_000;
     let portrait = BtcOptionsPortraitV1::empty(start + 600_001);
-    let rendered = render_ten_minute_summary(&portrait, &window(start));
+    let rendered = render_ten_minute_summary(&portrait, &[], &window(start));
 
     assert!(rendered.contains("趋势：数据不足"));
     assert!(rendered.contains("倾向：持仓未知 · 近期成交未知"));
@@ -185,11 +230,27 @@ fn summary_translates_ratios_and_lists_heaviest_levels_above_and_below_spot() {
         },
     ];
 
-    let rendered = render_ten_minute_summary(&portrait, &window(start));
+    let rendered = render_ten_minute_summary(&portrait, &[], &window(start));
 
     assert!(rendered.contains("现价：79448"));
     assert!(rendered.contains("倾向：持仓偏多 · 近期成交偏空"));
     assert!(rendered.contains("上方：2档：82000（C0/P271） · 81000（C50/P20）"));
     assert!(rendered.contains("下方：1档：78500（C80/P30）"));
     assert!(!rendered.contains("P/C OI="));
+}
+
+#[test]
+fn summary_uses_the_nearest_expiry_atm_and_nearby_levels_when_available() {
+    let start = 1_788_854_400_000;
+    let mut portrait = BtcOptionsPortraitV1::empty(start + 600_001);
+    portrait.underlying_price = Some(79_448.0);
+    portrait.put_call_open_interest_ratio = Some(0.72);
+    portrait.put_call_volume_ratio = Some(1.35);
+
+    let rendered = render_ten_minute_summary(&portrait, &[near_chain()], &window(start));
+
+    assert!(rendered.contains("最近到期ATM：79500"));
+    assert!(rendered.contains("上方：80000"));
+    assert!(rendered.contains("下方：79000"));
+    assert!(!rendered.contains("行权价 |"));
 }

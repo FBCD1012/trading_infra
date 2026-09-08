@@ -2,7 +2,7 @@ use trading_research::btc_options::{
     BtcOptionContractV1, BtcOptionQuoteV1, OptionTypeV1,
     analysis::{
         OptionsPortraitPolicyV1, OptionsStructureConclusionV1, build_options_portrait,
-        derive_current_options_structure,
+        derive_current_options_structure, derive_near_spot_chains,
     },
 };
 
@@ -21,6 +21,58 @@ fn contract(
         option_type,
         status: "TRADING".into(),
     }
+}
+
+#[test]
+fn near_spot_chains_keep_the_two_nearest_expiries_and_real_strike_ladder() {
+    let mut contracts = Vec::new();
+    let mut quotes = Vec::new();
+    for (expiry, tag) in [(20_000, "A"), (30_000, "B")] {
+        for strike in [78_000.0, 79_000.0, 80_000.0, 81_000.0, 82_000.0] {
+            for option_type in [OptionTypeV1::Call, OptionTypeV1::Put] {
+                let side = match option_type {
+                    OptionTypeV1::Call => "C",
+                    OptionTypeV1::Put => "P",
+                };
+                let symbol = format!("BTC-{tag}-{strike:.0}-{side}");
+                contracts.push(contract(&symbol, expiry, strike, option_type));
+                let mut row = quote(&symbol, 0.5, 0.5, 0.001, strike / 1_000.0, 1.0);
+                row.underlying_price = Some(79_400.0);
+                if option_type == OptionTypeV1::Put {
+                    row.bid_price = Some(strike / 10_000.0);
+                    row.ask_price = Some(strike / 9_000.0);
+                }
+                quotes.push(row);
+            }
+        }
+    }
+
+    let chains = derive_near_spot_chains(
+        &contracts,
+        &quotes,
+        10_000,
+        OptionsPortraitPolicyV1::default(),
+        2,
+        2,
+    )
+    .unwrap();
+
+    assert_eq!(chains.len(), 2);
+    assert_eq!(chains[0].expiry_ms, 20_000);
+    assert_eq!(chains[1].expiry_ms, 30_000);
+    assert_eq!(chains[0].spot, 79_400.0);
+    assert_eq!(chains[0].atm_strike, 79_000.0);
+    assert_eq!(
+        chains[0]
+            .rows
+            .iter()
+            .map(|row| row.strike)
+            .collect::<Vec<_>>(),
+        vec![78_000.0, 79_000.0, 80_000.0, 81_000.0]
+    );
+    let atm = chains[0].rows.iter().find(|row| row.is_atm).unwrap();
+    assert_eq!(atm.call.as_ref().unwrap().bid_price, Some(99.0));
+    assert_eq!(atm.put.as_ref().unwrap().bid_price, Some(7.9));
 }
 
 fn quote(symbol: &str, delta: f64, iv: f64, gamma: f64, oi: f64, volume: f64) -> BtcOptionQuoteV1 {

@@ -1,7 +1,7 @@
 use super::{
     analysis::{
-        BtcOptionsPortraitV1, OptionsStructureConclusionV1, OptionsStructureEvidenceV1,
-        derive_current_options_structure,
+        BtcOptionsPortraitV1, NearSpotExpiryChainV1, NearSpotOptionQuoteV1, NearSpotStrikeRowV1,
+        OptionsStructureConclusionV1, OptionsStructureEvidenceV1, derive_current_options_structure,
     },
     large_trades::BtcOptionLargeTradeWindowV1,
     ten_minute::{OptionsStructureBiasV1, derive_ten_minute_options_structure},
@@ -29,6 +29,91 @@ pub fn render_current_structure_dashboard_with_source(
     source: &str,
 ) -> String {
     render_current_structure_dashboard_inner(portrait, health, Some(source))
+}
+
+pub fn render_deribit_near_spot_dashboard(
+    portrait: &BtcOptionsPortraitV1,
+    chains: &[NearSpotExpiryChainV1],
+    health: OptionsDashboardHealthV1<'_>,
+) -> String {
+    let structure = derive_current_options_structure(portrait);
+    let mut lines = vec![
+        format!(
+            "[BTC期权近价链] 来源=Deribit · 时间={} 北京时间 · RESEARCH ONLY · NO TRADE",
+            beijing_time(portrait.observed_at_ms)
+        ),
+        format!(
+            "[24小时总览] 现价={} · 结构={} · 持仓{} · 成交{}",
+            number(structure.spot, 2),
+            conclusion_text(structure.conclusion),
+            ratio_bias(structure.put_call_open_interest_ratio),
+            ratio_bias(structure.put_call_volume_ratio),
+        ),
+    ];
+    for (index, chain) in chains.iter().take(2).enumerate() {
+        let label = if index == 0 {
+            "最近到期"
+        } else {
+            "次近到期"
+        };
+        lines.push(format!(
+            "[{label}近价链] 到期={} 北京时间 · 现价={} · ATM={:.0}",
+            beijing_time(chain.expiry_ms),
+            number(Some(chain.spot), 2),
+            chain.atm_strike,
+        ));
+        lines.push("行权价 | CALL 买/卖 IV 标记 OI | PUT 买/卖 IV 标记 OI".into());
+        if chain.rows.is_empty() {
+            lines.push("N/A · 该到期日当前无可用近价合约".into());
+        } else {
+            lines.extend(chain.rows.iter().map(render_near_spot_row));
+        }
+    }
+    if chains.is_empty() {
+        lines.push("[近价链] N/A · 当前没有可用的未来到期 BTC 期权".into());
+    }
+    lines.push(format!(
+        "[数据] REST={} · WS={} · 写入={} · 过期Block忽略={}",
+        health.rest, health.websocket, health.persistence, health.ignored_historical_blocks,
+    ));
+    lines.join("\n")
+}
+
+fn render_near_spot_row(row: &NearSpotStrikeRowV1) -> String {
+    let prefix = if row.is_atm { "ATM " } else { "    " };
+    format!(
+        "{prefix}{:.0} | {} | {}",
+        row.strike,
+        render_option_side(row.call.as_ref()),
+        render_option_side(row.put.as_ref()),
+    )
+}
+
+fn render_option_side(quote: Option<&NearSpotOptionQuoteV1>) -> String {
+    let Some(quote) = quote else {
+        return "—".into();
+    };
+    format!(
+        "{}/{} {} {} {}",
+        number(quote.bid_price, 0),
+        number(quote.ask_price, 0),
+        percent(quote.mark_iv),
+        number(quote.mark_price, 0),
+        number(quote.open_interest, 0),
+    )
+}
+
+fn ratio_bias(ratio: Option<f64>) -> &'static str {
+    let Some(ratio) = ratio.filter(|value| value.is_finite() && *value >= 0.0) else {
+        return "未知";
+    };
+    if ratio < 1.0 / 1.2 {
+        "偏多"
+    } else if ratio > 1.2 {
+        "偏空"
+    } else {
+        "均衡"
+    }
 }
 
 fn render_current_structure_dashboard_inner(
