@@ -193,7 +193,7 @@ fn summary_preserves_missing_structure_values() {
     assert!(!rendered.contains("窗口："));
     assert!(!rendered.contains("来源："));
     assert!(!rendered.contains("可用合约"));
-    assert!(rendered.lines().count() <= 6);
+    assert!(rendered.lines().count() <= 7);
 }
 
 #[test]
@@ -244,12 +244,17 @@ fn summary_uses_the_nearest_expiry_atm_and_nearby_levels_when_available() {
     let start = 1_788_854_400_000;
     let mut portrait = BtcOptionsPortraitV1::empty(start + 600_001);
     portrait.underlying_price = Some(79_448.0);
+    portrait.atm_iv = Some(0.26);
+    portrait.nearest_expiry_ms = Some(1_788_940_800_000);
     portrait.put_call_open_interest_ratio = Some(0.72);
     portrait.put_call_volume_ratio = Some(1.35);
 
     let rendered = render_ten_minute_summary(&portrait, &[near_chain()], &window(start));
 
     assert!(rendered.contains("最近到期ATM：79500"));
+    assert!(rendered.contains("最近到期："));
+    assert!(rendered.contains("10分钟P80="));
+    assert!(rendered.contains("P95="));
     assert!(rendered.contains("上方：80000"));
     assert!(rendered.contains("下方：79000"));
     assert!(!rendered.contains("行权价 |"));

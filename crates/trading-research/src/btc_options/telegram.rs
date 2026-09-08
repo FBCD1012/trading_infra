@@ -8,6 +8,7 @@ use super::{
         OptionsStructureConclusionV1, StrikeLiquidityNodeV1, derive_current_options_structure,
     },
     large_trades::{BtcOptionLargeTradeWindowV1, BtcOptionTradeV1, LargeTradeClassV1},
+    ten_minute::derive_ten_minute_options_structure,
 };
 
 const TELEGRAM_TEXT_LIMIT: usize = 4_000;
@@ -129,11 +130,12 @@ pub fn render_ten_minute_summary(
     let structure = derive_current_options_structure(portrait);
     let near_spot = near_spot_chains.first().map(render_nearest_expiry);
     limit(format!(
-        "[BTC期权趋势]\n现价：{} · 趋势：{}\n倾向：持仓{} · 近期成交{}\n{}\n大单：{}",
+        "[BTC期权趋势]\n现价：{} · 趋势：{}\n倾向：持仓{} · 近期成交{}\n{}\n{}\n大单：{}",
         optional_number(structure.spot, 0),
         conclusion(structure.conclusion),
         put_call_bias(structure.put_call_open_interest_ratio),
         put_call_bias(structure.put_call_volume_ratio),
+        render_expiry_and_ten_minute_range(portrait),
         near_spot.unwrap_or_else(|| format!(
             "上方：{}\n下方：{}",
             render_side_levels(portrait, true),
@@ -141,6 +143,36 @@ pub fn render_ten_minute_summary(
         )),
         render_large_trade_flow(window),
     ))
+}
+
+fn render_expiry_and_ten_minute_range(portrait: &BtcOptionsPortraitV1) -> String {
+    let expiry = portrait
+        .nearest_expiry_ms
+        .filter(|expiry_ms| *expiry_ms > portrait.observed_at_ms)
+        .map(|expiry_ms| {
+            let total_minutes = (expiry_ms - portrait.observed_at_ms) / 60_000;
+            let time = beijing_time(expiry_ms);
+            let time = time.get(5..16).unwrap_or(&time);
+            format!(
+                "最近到期：{time} · 剩余={}小时{}分",
+                total_minutes / 60,
+                total_minutes % 60,
+            )
+        })
+        .unwrap_or_else(|| "最近到期：N/A".into());
+    let range = derive_ten_minute_options_structure(portrait).map_or_else(
+        |_| "10分钟P80/P95=N/A（缺少现价或ATM IV）".into(),
+        |structure| {
+            format!(
+                "10分钟P80={:.0}～{:.0} · P95={:.0}～{:.0}（ATM IV隐含）",
+                structure.spot - structure.p80_half_width,
+                structure.spot + structure.p80_half_width,
+                structure.spot - structure.p95_half_width,
+                structure.spot + structure.p95_half_width,
+            )
+        },
+    );
+    format!("{expiry} · {range}")
 }
 
 fn render_nearest_expiry(chain: &NearSpotExpiryChainV1) -> String {

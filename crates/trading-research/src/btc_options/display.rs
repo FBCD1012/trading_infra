@@ -50,6 +50,7 @@ pub fn render_deribit_near_spot_dashboard(
             ratio_bias(structure.put_call_volume_ratio),
         ),
     ];
+    lines.extend(render_ten_minute_probability_lines(portrait));
     for (index, chain) in chains.iter().take(2).enumerate() {
         let label = if index == 0 {
             "最近到期"
@@ -77,6 +78,40 @@ pub fn render_deribit_near_spot_dashboard(
         health.rest, health.websocket, health.persistence, health.ignored_historical_blocks,
     ));
     lines.join("\n")
+}
+
+fn render_ten_minute_probability_lines(portrait: &BtcOptionsPortraitV1) -> Vec<String> {
+    let expiry = portrait
+        .nearest_expiry_ms
+        .filter(|expiry_ms| *expiry_ms > portrait.observed_at_ms);
+    let expiry_line = expiry.map_or_else(
+        || "[最近到期] N/A · 当前没有可用的未来到期日".into(),
+        |expiry_ms| {
+            format!(
+                "[最近到期] {} 北京时间 · 剩余={}",
+                beijing_time(expiry_ms),
+                remaining_duration(expiry_ms - portrait.observed_at_ms),
+            )
+        },
+    );
+    let range_line = derive_ten_minute_options_structure(portrait).map_or_else(
+        |_| "[未来10分钟概率区间] N/A · 缺少现价或ATM IV".into(),
+        |structure| {
+            format!(
+                "[未来10分钟概率区间] P80={}～{} · P95={}～{} · ATM IV隐含（非方向预测）",
+                structure.spot - structure.p80_half_width,
+                structure.spot + structure.p80_half_width,
+                structure.spot - structure.p95_half_width,
+                structure.spot + structure.p95_half_width,
+            )
+        },
+    );
+    vec![expiry_line, range_line]
+}
+
+fn remaining_duration(duration_ms: i64) -> String {
+    let total_minutes = duration_ms.max(0) / 60_000;
+    format!("{}小时{}分", total_minutes / 60, total_minutes % 60)
 }
 
 fn render_near_spot_row(row: &NearSpotStrikeRowV1) -> String {

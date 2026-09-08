@@ -23,6 +23,8 @@ fn option(symbol: &str, bid: f64, ask: f64, iv: f64, oi: f64) -> NearSpotOptionQ
 fn deribit_dashboard_separates_24h_aggregate_and_two_near_spot_expiries() {
     let mut portrait = BtcOptionsPortraitV1::empty(10_000);
     portrait.underlying_price = Some(79_400.0);
+    portrait.atm_iv = Some(0.25);
+    portrait.nearest_expiry_ms = Some(20_000);
     portrait.put_call_open_interest_ratio = Some(0.8);
     portrait.put_call_volume_ratio = Some(1.3);
     let chains = vec![
@@ -67,6 +69,10 @@ fn deribit_dashboard_separates_24h_aggregate_and_two_near_spot_expiries() {
     );
 
     assert!(rendered.contains("[24小时总览]"));
+    assert!(rendered.contains("[最近到期]"));
+    assert!(rendered.contains("[未来10分钟概率区间]"));
+    assert!(rendered.contains("P80="));
+    assert!(rendered.contains("P95="));
     assert!(rendered.contains("[最近到期近价链]"));
     assert!(rendered.contains("[次近到期近价链]"));
     assert!(rendered.contains("行权价 | CALL 买/卖 IV 标记 OI | PUT 买/卖 IV 标记 OI"));
