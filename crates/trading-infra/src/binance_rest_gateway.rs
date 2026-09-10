@@ -7,9 +7,11 @@ use std::{
 use anyhow::Context;
 use chrono::Utc;
 use reqwest::{Client, StatusCode, header::RETRY_AFTER};
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RestRequestClass {
     AggTradeRecovery,
     DepthResync,
@@ -177,7 +179,34 @@ pub struct SharedBinanceRestGateway {
     key_locks: Mutex<BTreeMap<RestRequestKey, Weak<Mutex<()>>>>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct SharedGatewayStatus {
+    pub cooldown_until_ms: Option<i64>,
+    pub cooldown_reason: Option<String>,
+    pub cached_responses: usize,
+    pub active_request_keys: usize,
+}
+
 impl SharedBinanceRestGateway {
+    pub async fn status(&self) -> SharedGatewayStatus {
+        let rate_limit = self.rate_limit.lock().await;
+        let cooldown_reason = rate_limit.cooldown_reason().map(|reason| match reason {
+            CooldownReason::Http429 => "http_429".to_string(),
+            CooldownReason::Http418 => "http_418".to_string(),
+        });
+        SharedGatewayStatus {
+            cooldown_until_ms: rate_limit.cooldown_until_ms(),
+            cooldown_reason,
+            cached_responses: self.cache.lock().await.len(),
+            active_request_keys: self
+                .key_locks
+                .lock()
+                .await
+                .values()
+                .filter(|lock| lock.strong_count() > 0)
+                .count(),
+        }
+    }
     pub async fn get(
         &self,
         client: &Client,

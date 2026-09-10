@@ -1,0 +1,130 @@
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::State,
+    http::{HeaderValue, StatusCode, header::CONTENT_TYPE},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::binance_rest_gateway::{RestRequestClass, SharedBinanceRestGateway};
+
+const ALLOWED_PATHS: &[&str] = &[
+    "/fapi/v1/aggTrades",
+    "/fapi/v1/continuousKlines",
+    "/fapi/v1/depth",
+    "/fapi/v1/fundingRate",
+    "/fapi/v1/openInterest",
+    "/fapi/v1/ticker/bookTicker",
+    "/futures/data/openInterestHist",
+];
+
+#[derive(Clone)]
+pub struct BinanceRestGatewayService {
+    gateway: Arc<SharedBinanceRestGateway>,
+    client: reqwest::Client,
+    futures_base: String,
+}
+
+impl BinanceRestGatewayService {
+    pub fn new(
+        gateway: Arc<SharedBinanceRestGateway>,
+        client: reqwest::Client,
+        futures_base: impl Into<String>,
+    ) -> Self {
+        Self {
+            gateway,
+            client,
+            futures_base: futures_base.into().trim_end_matches('/').to_string(),
+        }
+    }
+
+    pub fn router(self) -> Router {
+        Router::new()
+            .route("/v1/health", get(health))
+            .route("/v1/status", get(status))
+            .route("/v1/request", post(proxy_request))
+            .with_state(self)
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct HealthResponse {
+    status: &'static str,
+    protocol: &'static str,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct LocalGatewayRequest {
+    pub path: String,
+    #[serde(default)]
+    pub query: BTreeMap<String, String>,
+    pub class: RestRequestClass,
+    #[serde(default)]
+    pub cache_ttl_ms: u64,
+    pub timeout_ms: Option<u64>,
+}
+
+async fn health() -> Json<HealthResponse> {
+    Json(HealthResponse {
+        status: "ok",
+        protocol: "binance-rest-gateway-v1",
+    })
+}
+
+async fn status(State(state): State<BinanceRestGatewayService>) -> impl IntoResponse {
+    Json(state.gateway.status().await)
+}
+
+async fn proxy_request(
+    State(state): State<BinanceRestGatewayService>,
+    Json(request): Json<LocalGatewayRequest>,
+) -> Response {
+    if !ALLOWED_PATHS.contains(&request.path.as_str()) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "unsupported Binance Futures REST path",
+        );
+    }
+    if request.timeout_ms == Some(0) || request.cache_ttl_ms > 300_000 {
+        return error_response(StatusCode::BAD_REQUEST, "invalid gateway timing policy");
+    }
+    let query: Vec<_> = request.query.into_iter().collect();
+    let result = state
+        .gateway
+        .get(
+            &state.client,
+            &format!("{}{}", state.futures_base, request.path),
+            &query,
+            request.class,
+            Duration::from_millis(request.cache_ttl_ms),
+            request.timeout_ms.map(Duration::from_millis),
+            "local Binance REST gateway",
+        )
+        .await;
+    match result {
+        Ok(body) => {
+            let mut response = Response::new(Body::from(body));
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            response
+        }
+        Err(error) => {
+            let message = format!("{error:#}");
+            let status = if message.contains("cooldown") {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            error_response(status, &message)
+        }
+    }
+}
+
+fn error_response(status: StatusCode, message: &str) -> Response {
+    (status, Json(serde_json::json!({ "error": message }))).into_response()
+}

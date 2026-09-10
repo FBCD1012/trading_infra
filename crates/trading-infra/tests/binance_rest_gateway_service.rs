@@ -1,0 +1,148 @@
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
+use trading_infra::{
+    binance_rest_gateway::SharedBinanceRestGateway,
+    binance_rest_gateway_service::{BinanceRestGatewayService, LocalGatewayRequest},
+};
+
+async fn start_gateway(upstream: String) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service = BinanceRestGatewayService::new(
+        Arc::new(SharedBinanceRestGateway::default()),
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+        upstream,
+    );
+    let task = tokio::spawn(async move {
+        axum::serve(listener, service.router()).await.unwrap();
+    });
+    (format!("http://{address}"), task)
+}
+
+#[tokio::test]
+async fn health_and_path_validation_are_explicit() {
+    let (base, task) = start_gateway("http://127.0.0.1:9".to_string()).await;
+    let client = reqwest::Client::new();
+    let health: serde_json::Value = client
+        .get(format!("{base}/v1/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["protocol"], "binance-rest-gateway-v1");
+
+    let response = client
+        .post(format!("{base}/v1/request"))
+        .json(&LocalGatewayRequest {
+            path: "/not-allowed".to_string(),
+            query: Default::default(),
+            class: trading_infra::binance_rest_gateway::RestRequestClass::HistoricalResearch,
+            cache_ttl_ms: 0,
+            timeout_ms: None,
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    task.abort();
+}
+
+#[tokio::test]
+async fn cache_and_418_cooldown_are_shared_across_local_clients() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_address = upstream.local_addr().unwrap();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let request_count = Arc::clone(&requests);
+    let upstream_task = tokio::spawn(async move {
+        while let Ok(Ok((mut stream, _))) =
+            tokio::time::timeout(Duration::from_millis(600), upstream.accept()).await
+        {
+            let current = request_count.fetch_add(1, Ordering::SeqCst);
+            let mut request = [0_u8; 2_048];
+            let _ = stream.read(&mut request).await;
+            let response: &[u8] = if current == 0 {
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+            } else {
+                b"HTTP/1.1 418 I'm a teapot\r\nRetry-After: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            };
+            stream.write_all(response).await.unwrap();
+        }
+    });
+    let (base, gateway_task) = start_gateway(format!("http://{upstream_address}")).await;
+    let request = LocalGatewayRequest {
+        path: "/fapi/v1/openInterest".to_string(),
+        query: [("symbol".to_string(), "BTCUSDT".to_string())].into(),
+        class: trading_infra::binance_rest_gateway::RestRequestClass::OpenInterest,
+        cache_ttl_ms: 100,
+        timeout_ms: Some(1_000),
+    };
+
+    let first_client = reqwest::Client::new();
+    assert!(
+        first_client
+            .post(format!("{base}/v1/request"))
+            .json(&request)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    assert!(
+        reqwest::Client::new()
+            .post(format!("{base}/v1/request"))
+            .json(&request)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        1,
+        "second client must use shared cache"
+    );
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        first_client
+            .post(format!("{base}/v1/request"))
+            .json(&request)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::BAD_GATEWAY
+    );
+    assert_eq!(
+        reqwest::Client::new()
+            .post(format!("{base}/v1/request"))
+            .json(&request)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        2,
+        "cooldown must block the fourth request locally"
+    );
+
+    gateway_task.abort();
+    upstream_task.await.unwrap();
+}
