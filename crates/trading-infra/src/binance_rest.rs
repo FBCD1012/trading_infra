@@ -1,10 +1,13 @@
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use chrono::{DateTime, Utc};
 use reqwest::{Client, Proxy, StatusCode, header::RETRY_AFTER};
 use serde::{Deserialize, de::DeserializeOwned};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::time::sleep;
 
+use crate::binance_rest_gateway::{
+    RestRequestClass, SharedBinanceRestGateway, process_shared_gateway,
+};
 use crate::binance_ws::{AggTradeEvent, BookTickerEvent};
 use crate::orderbook::{DepthSnapshot, OrderBookLevel};
 use trading_core::{
@@ -36,6 +39,7 @@ pub struct BinanceRestClient {
     client: Client,
     futures_base: String,
     spot_base: String,
+    gateway: Arc<SharedBinanceRestGateway>,
 }
 
 impl BinanceRestClient {
@@ -50,6 +54,7 @@ impl BinanceRestClient {
                 .unwrap_or_else(|_| "https://fapi.binance.com".into()),
             spot_base: std::env::var("BINANCE_SPOT_REST")
                 .unwrap_or_else(|_| "https://api.binance.com".into()),
+            gateway: process_shared_gateway(),
         }
     }
 
@@ -118,9 +123,12 @@ impl BinanceRestClient {
             query.push(("endTime".to_string(), end_time.to_string()));
         }
         let rows: Vec<Vec<serde_json::Value>> = self
-            .get_json_with_retry(
+            .get_futures_json(
                 &format!("{}/fapi/v1/continuousKlines", self.futures_base),
                 &query,
+                RestRequestClass::Kline,
+                Duration::from_secs(1),
+                None,
                 "continuous klines",
             )
             .await?;
@@ -136,9 +144,12 @@ impl BinanceRestClient {
         }
 
         let response: OpenInterestResponse = self
-            .get_json_with_retry(
+            .get_futures_json(
                 &format!("{}/fapi/v1/openInterest", self.futures_base),
                 &[("symbol".to_string(), symbol.to_string())],
+                RestRequestClass::OpenInterest,
+                Duration::from_secs(5),
+                None,
                 "open interest",
             )
             .await?;
@@ -163,19 +174,21 @@ impl BinanceRestClient {
             time: i64,
         }
 
-        let response = self
-            .client
-            .get(format!("{}/fapi/v1/openInterest", self.futures_base))
-            .query(&[("symbol", symbol)])
-            .timeout(request_timeout)
-            .send()
-            .await
-            .context("failed to request open interest")?
-            .error_for_status()
-            .context("open interest request failed")?
-            .json::<OpenInterestResponse>()
-            .await
-            .context("failed to parse open interest")?;
+        let query = vec![("symbol".to_string(), symbol.to_string())];
+        let body = self
+            .gateway
+            .get(
+                &self.client,
+                &format!("{}/fapi/v1/openInterest", self.futures_base),
+                &query,
+                RestRequestClass::OpenInterest,
+                Duration::from_secs(5),
+                Some(request_timeout),
+                "open interest",
+            )
+            .await?;
+        let response: OpenInterestResponse =
+            serde_json::from_slice(&body).context("failed to parse open interest")?;
         Ok(OiPoint {
             ts: response.time,
             open_interest: response
@@ -199,17 +212,18 @@ impl BinanceRestClient {
         }
 
         let response: DepthResponse = self
-            .client
-            .get(format!("{}/fapi/v1/depth", self.futures_base))
-            .query(&[("symbol", symbol), ("limit", &limit.to_string())])
-            .send()
-            .await
-            .context("failed to request futures depth snapshot")?
-            .error_for_status()
-            .context("futures depth snapshot request failed")?
-            .json()
-            .await
-            .context("failed to parse futures depth snapshot")?;
+            .get_futures_json(
+                &format!("{}/fapi/v1/depth", self.futures_base),
+                &[
+                    ("symbol".to_string(), symbol.to_string()),
+                    ("limit".to_string(), limit.to_string()),
+                ],
+                RestRequestClass::DepthResync,
+                Duration::ZERO,
+                None,
+                "futures depth snapshot",
+            )
+            .await?;
         Ok(DepthSnapshot {
             last_update_id: response.last_update_id,
             bids: parse_depth_levels(response.bids)?,
@@ -218,35 +232,74 @@ impl BinanceRestClient {
     }
 
     pub async fn fetch_book_ticker(&self, symbol: &str) -> anyhow::Result<BookTickerEvent> {
-        let text = self
-            .client
-            .get(format!("{}/fapi/v1/ticker/bookTicker", self.futures_base))
-            .query(&[("symbol", symbol)])
-            .send()
-            .await
-            .context("failed to request futures book ticker")?
-            .error_for_status()
-            .context("futures book ticker request failed")?
-            .text()
-            .await
-            .context("failed to read futures book ticker")?;
+        let query = vec![("symbol".to_string(), symbol.to_string())];
+        let body = self
+            .gateway
+            .get(
+                &self.client,
+                &format!("{}/fapi/v1/ticker/bookTicker", self.futures_base),
+                &query,
+                RestRequestClass::CurrentPrice,
+                Duration::from_millis(250),
+                None,
+                "futures book ticker",
+            )
+            .await?;
+        let text = std::str::from_utf8(&body).context("futures book ticker was not UTF-8")?;
         parse_futures_book_ticker(&text, Utc::now())
     }
 
     pub async fn fetch_latest_agg_trade(&self, symbol: &str) -> anyhow::Result<AggTradeEvent> {
-        let text = self
-            .client
-            .get(format!("{}/fapi/v1/aggTrades", self.futures_base))
-            .query(&[("symbol", symbol), ("limit", "1")])
-            .send()
-            .await
-            .context("failed to request futures agg trade")?
-            .error_for_status()
-            .context("futures agg trade request failed")?
-            .text()
-            .await
-            .context("failed to read futures agg trade")?;
-        parse_futures_agg_trade(&text, symbol, Utc::now())
+        self.fetch_recent_agg_trades(symbol, 1)
+            .await?
+            .pop()
+            .context("futures agg trade response was empty")
+    }
+
+    pub async fn fetch_recent_agg_trades(
+        &self,
+        symbol: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<AggTradeEvent>> {
+        self.fetch_agg_trades(symbol, None, limit).await
+    }
+
+    pub async fn fetch_agg_trades_from_id(
+        &self,
+        symbol: &str,
+        from_id: u64,
+        limit: usize,
+    ) -> anyhow::Result<Vec<AggTradeEvent>> {
+        self.fetch_agg_trades(symbol, Some(from_id), limit).await
+    }
+
+    async fn fetch_agg_trades(
+        &self,
+        symbol: &str,
+        from_id: Option<u64>,
+        limit: usize,
+    ) -> anyhow::Result<Vec<AggTradeEvent>> {
+        let mut query = vec![
+            ("symbol".to_string(), symbol.to_string()),
+            ("limit".to_string(), limit.clamp(1, 1_000).to_string()),
+        ];
+        if let Some(from_id) = from_id {
+            query.push(("fromId".to_string(), from_id.to_string()));
+        }
+        let body = self
+            .gateway
+            .get(
+                &self.client,
+                &format!("{}/fapi/v1/aggTrades", self.futures_base),
+                &query,
+                RestRequestClass::AggTradeRecovery,
+                Duration::ZERO,
+                None,
+                "futures agg trades",
+            )
+            .await?;
+        let text = std::str::from_utf8(&body).context("futures agg trades were not UTF-8")?;
+        parse_futures_agg_trades(text, symbol, Utc::now())
     }
 
     pub async fn fetch_spot_klines(
@@ -333,13 +386,16 @@ impl BinanceRestClient {
         }
 
         let rows: Vec<OiHistResponse> = self
-            .get_json_with_retry(
+            .get_futures_json(
                 &format!("{}/futures/data/openInterestHist", self.futures_base),
                 &[
                     ("symbol".to_string(), symbol.to_string()),
                     ("period".to_string(), period.to_string()),
                     ("limit".to_string(), limit.to_string()),
                 ],
+                RestRequestClass::HistoricalResearch,
+                Duration::from_secs(30),
+                None,
                 "open interest history",
             )
             .await?;
@@ -370,17 +426,18 @@ impl BinanceRestClient {
         }
 
         let rows: Vec<FundingResponse> = self
-            .client
-            .get(format!("{}/fapi/v1/fundingRate", self.futures_base))
-            .query(&[("symbol", symbol), ("limit", &limit.to_string())])
-            .send()
-            .await
-            .context("failed to request funding rate")?
-            .error_for_status()
-            .context("funding rate request failed")?
-            .json()
-            .await
-            .context("failed to parse funding rate")?;
+            .get_futures_json(
+                &format!("{}/fapi/v1/fundingRate", self.futures_base),
+                &[
+                    ("symbol".to_string(), symbol.to_string()),
+                    ("limit".to_string(), limit.to_string()),
+                ],
+                RestRequestClass::HistoricalResearch,
+                Duration::from_secs(30),
+                None,
+                "funding rate",
+            )
+            .await?;
         rows.into_iter()
             .map(|row| {
                 Ok(FundingPoint {
@@ -389,6 +446,33 @@ impl BinanceRestClient {
                 })
             })
             .collect()
+    }
+
+    async fn get_futures_json<T>(
+        &self,
+        url: &str,
+        query: &[(String, String)],
+        class: RestRequestClass,
+        cache_ttl: Duration,
+        request_timeout: Option<Duration>,
+        label: &str,
+    ) -> anyhow::Result<T>
+    where
+        T: DeserializeOwned,
+    {
+        let body = self
+            .gateway
+            .get(
+                &self.client,
+                url,
+                query,
+                class,
+                cache_ttl,
+                request_timeout,
+                label,
+            )
+            .await?;
+        serde_json::from_slice(&body).with_context(|| format!("failed to parse {label}"))
     }
 
     async fn get_json_with_retry<T>(
@@ -530,6 +614,16 @@ pub fn parse_futures_agg_trade(
     symbol: &str,
     local_received_at: DateTime<Utc>,
 ) -> anyhow::Result<AggTradeEvent> {
+    parse_futures_agg_trades(text, symbol, local_received_at)?
+        .pop()
+        .context("futures agg trade response was empty")
+}
+
+pub fn parse_futures_agg_trades(
+    text: &str,
+    symbol: &str,
+    local_received_at: DateTime<Utc>,
+) -> anyhow::Result<Vec<AggTradeEvent>> {
     #[derive(Deserialize)]
     struct FuturesAggTradeResponse {
         #[serde(rename = "a")]
@@ -548,21 +642,24 @@ pub fn parse_futures_agg_trade(
         is_buyer_maker: bool,
     }
 
-    let mut rows: Vec<FuturesAggTradeResponse> =
+    let rows: Vec<FuturesAggTradeResponse> =
         serde_json::from_str(text).context("failed to parse futures agg trade")?;
-    let response = rows.pop().context("futures agg trade response was empty")?;
-    Ok(AggTradeEvent {
-        aggregate_trade_id: response.aggregate_trade_id,
-        first_trade_id: response.first_trade_id,
-        last_trade_id: response.last_trade_id,
-        event_time: response.trade_time,
-        symbol: symbol.to_string(),
-        price: response.price,
-        quantity: response.quantity,
-        is_buyer_maker: response.is_buyer_maker,
-        trade_time: response.trade_time,
-        local_received_at,
-    })
+    ensure!(!rows.is_empty(), "futures agg trade response was empty");
+    Ok(rows
+        .into_iter()
+        .map(|response| AggTradeEvent {
+            aggregate_trade_id: response.aggregate_trade_id,
+            first_trade_id: response.first_trade_id,
+            last_trade_id: response.last_trade_id,
+            event_time: response.trade_time,
+            symbol: symbol.to_string(),
+            price: response.price,
+            quantity: response.quantity,
+            is_buyer_maker: response.is_buyer_maker,
+            trade_time: response.trade_time,
+            local_received_at,
+        })
+        .collect())
 }
 
 fn parse_depth_levels(raw: Vec<[String; 2]>) -> anyhow::Result<Vec<OrderBookLevel>> {
@@ -675,6 +772,54 @@ mod tests {
         assert_eq!(event.local_received_at, received_at);
     }
 
+    #[test]
+    fn futures_agg_trade_recovery_preserves_every_trade_in_order() {
+        let received_at = Utc::now();
+        let raw = r#"[{"a":42,"p":"100.5","q":"2.25","f":1001,"l":1004,"T":1710000000100,"m":false},{"a":43,"p":"100.6","q":"1.00","f":1005,"l":1005,"T":1710000000200,"m":true}]"#;
+        let events = parse_futures_agg_trades(raw, "BTCUSDT", received_at).unwrap();
+
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].aggregate_trade_id, Some(42));
+        assert_eq!(events[1].aggregate_trade_id, Some(43));
+        assert_eq!(events[1].first_trade_id, Some(1005));
+    }
+
+    #[tokio::test]
+    async fn agg_trade_recovery_requests_from_the_first_missing_id() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 2_048];
+            let read = stream.read(&mut request).await.unwrap();
+            let request = String::from_utf8_lossy(&request[..read]);
+            assert!(request.contains("symbol=BTCUSDT"));
+            assert!(request.contains("fromId=43"));
+            assert!(request.contains("limit=1000"));
+            let body =
+                r#"[{"a":43,"p":"100.6","q":"1.00","f":1005,"l":1005,"T":1710000000200,"m":true}]"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+        let client = BinanceRestClient {
+            client: Client::builder().no_proxy().build().unwrap(),
+            futures_base: format!("http://{address}"),
+            spot_base: format!("http://{address}"),
+            gateway: Arc::new(SharedBinanceRestGateway::default()),
+        };
+
+        let events = client
+            .fetch_agg_trades_from_id("BTCUSDT", 43, 1_000)
+            .await
+            .unwrap();
+        assert_eq!(events[0].aggregate_trade_id, Some(43));
+        server.await.unwrap();
+    }
+
     #[tokio::test]
     async fn open_interest_once_does_not_enter_shared_retry_loop() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -700,6 +845,7 @@ mod tests {
             client: Client::builder().no_proxy().build().unwrap(),
             futures_base: format!("http://{address}"),
             spot_base: format!("http://{address}"),
+            gateway: Arc::new(SharedBinanceRestGateway::default()),
         };
 
         assert!(
@@ -735,6 +881,7 @@ mod tests {
                 .unwrap(),
             futures_base: format!("http://{address}"),
             spot_base: format!("http://{address}"),
+            gateway: Arc::new(SharedBinanceRestGateway::default()),
         };
 
         let error = client
@@ -744,5 +891,89 @@ mod tests {
 
         assert!(format!("{error:#}").contains("timed out"));
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn shared_gateway_coalesces_concurrent_open_interest_requests() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let server_requests = Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            while let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(Duration::from_millis(300), listener.accept()).await
+            {
+                server_requests.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0_u8; 1_024];
+                let _ = stream.read(&mut request).await;
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 60\r\nConnection: close\r\n\r\n{\"openInterest\":\"12345.0\",\"symbol\":\"BTCUSDT\",\"time\":1800000}",
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        let client = BinanceRestClient {
+            client: Client::builder().no_proxy().build().unwrap(),
+            futures_base: format!("http://{address}"),
+            spot_base: format!("http://{address}"),
+            gateway: Arc::new(SharedBinanceRestGateway::default()),
+        };
+
+        let (left, right) = tokio::join!(
+            client.fetch_open_interest_once("BTCUSDT", Duration::from_secs(1)),
+            client.fetch_open_interest_once("BTCUSDT", Duration::from_secs(1)),
+        );
+
+        assert_eq!(left.unwrap().open_interest, 12_345.0);
+        assert_eq!(right.unwrap().open_interest, 12_345.0);
+        server.await.unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn shared_gateway_blocks_followup_after_http_418() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let server_requests = Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            while let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(Duration::from_millis(300), listener.accept()).await
+            {
+                server_requests.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0_u8; 1_024];
+                let _ = stream.read(&mut request).await;
+                stream
+                    .write_all(
+                        b"HTTP/1.1 418 I'm a teapot\r\nContent-Length: 0\r\nRetry-After: 60\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        let client = BinanceRestClient {
+            client: Client::builder().no_proxy().build().unwrap(),
+            futures_base: format!("http://{address}"),
+            spot_base: format!("http://{address}"),
+            gateway: Arc::new(SharedBinanceRestGateway::default()),
+        };
+
+        assert!(
+            client
+                .fetch_open_interest_once("BTCUSDT", Duration::from_secs(1))
+                .await
+                .is_err()
+        );
+        let second = client
+            .fetch_open_interest_once("BTCUSDT", Duration::from_secs(1))
+            .await
+            .expect_err("global cooldown must reject the second request locally");
+
+        assert!(format!("{second:#}").contains("cooldown"));
+        server.await.unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
     }
 }

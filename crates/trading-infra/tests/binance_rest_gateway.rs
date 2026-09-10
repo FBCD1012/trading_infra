@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
 use trading_infra::binance_rest_gateway::{
-    CooldownReason, EnqueueResult, GatewayQueue, RateLimitState, RestRequestClass,
-    RestRequestKey,
+    CooldownReason, EnqueueResult, GatewayQueue, RateLimitState, RestRequestClass, RestRequestKey,
 };
 
 #[test]
@@ -29,7 +28,9 @@ fn canonical_key_sorts_query_and_ignores_input_order() {
 
 #[test]
 fn request_classes_have_explicit_weight_and_priority() {
-    assert!(RestRequestClass::AggTradeRecovery.priority() < RestRequestClass::OpenInterest.priority());
+    assert!(
+        RestRequestClass::AggTradeRecovery.priority() < RestRequestClass::OpenInterest.priority()
+    );
     assert!(RestRequestClass::DepthResync.priority() < RestRequestClass::Kline.priority());
     assert_eq!(RestRequestClass::OpenInterest.weight(), 1);
     assert_eq!(RestRequestClass::AggTradeRecovery.weight(), 20);
