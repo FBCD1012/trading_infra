@@ -25,7 +25,10 @@ fn freezes_only_at_t0_records_points_and_settles_once() {
     assert!(recorder.record_trajectory(point(1_201_000, 2.0)).unwrap());
     assert!(!recorder.record_trajectory(point(1_201_000, 3.0)).unwrap());
     assert_eq!(recorder.settle_due(1_799_999).unwrap(), 0);
-    assert_eq!(recorder.settle_due(1_800_000).unwrap(), 1);
+    assert_eq!(recorder.settle_due(1_800_000).unwrap(), 0);
+    assert!(recorder.recovery_state(&observation().event_id).is_some());
+    assert!(recorder.record_trajectory(point(1_800_000, 4.0)).unwrap());
+    assert_eq!(recorder.settle_due(1_801_000).unwrap(), 1);
     assert_eq!(recorder.state().settlements.len(), 1);
 
     drop(recorder);
@@ -39,6 +42,34 @@ fn freezes_only_at_t0_records_points_and_settles_once() {
             .lines()
             .count(),
         2
+    );
+}
+
+#[test]
+fn recovery_deadline_persists_error_and_then_fails_closed() {
+    let root = TestDir::new();
+    let mut recorder = PathStructureRawRecorderV2::open(config(root.path())).unwrap();
+    recorder
+        .record_observation(observation(), 1_200_000)
+        .unwrap();
+    recorder.record_trajectory(point(1_799_000, 2.0)).unwrap();
+    recorder
+        .mark_active_recovery(1_800_000, "binance_rate_limit_cooldown")
+        .unwrap();
+
+    assert_eq!(recorder.settle_due(1_829_999).unwrap(), 0);
+    let recovery = recorder.recovery_state(&observation().event_id).unwrap();
+    assert_eq!(recovery.last_missing_second_ms, 1_800_000);
+    assert_eq!(recovery.recovery_deadline_ms, 1_830_000);
+    drop(recorder);
+
+    let mut recorder = PathStructureRawRecorderV2::open(config(root.path())).unwrap();
+    assert_eq!(recorder.settle_due(1_830_000).unwrap(), 1);
+    let settlement = recorder.state().settlements.last().unwrap();
+    assert!(!settlement.trainable);
+    assert_eq!(
+        settlement.unavailable_reason.as_deref(),
+        Some("raw_trajectory_recovery_deadline_expired:binance_rate_limit_cooldown")
     );
 }
 

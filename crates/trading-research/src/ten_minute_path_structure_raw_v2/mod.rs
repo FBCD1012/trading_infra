@@ -17,6 +17,16 @@ const OBSERVATIONS_FILE: &str = "path_structure_raw_observations_v2.csv";
 const TRAJECTORIES_FILE: &str = "path_structure_raw_trajectories_v2.csv";
 const SETTLEMENTS_FILE: &str = "path_structure_raw_settlements_v2.csv";
 const FREEZE_GRACE_MS: i64 = 1_000;
+const RECOVERY_DEADLINE_GRACE_MS: i64 = 30_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathStructureRawRecoveryStateV2 {
+    pub last_missing_second_ms: i64,
+    pub next_recovery_attempt_ms: i64,
+    pub recovery_deadline_ms: i64,
+    pub source_error_class: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct PathStructureRawRecorderConfigV2 {
@@ -31,6 +41,8 @@ pub struct PathStructureRawRecorderConfigV2 {
 struct ActivePathStructureRawV2 {
     observation: PathStructureRawObservationV2,
     points: Vec<PathStructureRawTrajectoryPointV2>,
+    #[serde(default)]
+    recovery: Option<PathStructureRawRecoveryStateV2>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -169,6 +181,7 @@ impl PathStructureRawRecorderV2 {
             ActivePathStructureRawV2 {
                 observation,
                 points: Vec::new(),
+                recovery: None,
             },
         );
         self.persist_state()?;
@@ -216,8 +229,51 @@ impl PathStructureRawRecorderV2 {
         self.state.updated_at_ms = self.state.updated_at_ms.max(point.second_ms);
         active.points.push(point);
         active.points.sort_by_key(|point| point.second_ms);
+        if active
+            .points
+            .last()
+            .is_some_and(|point| point.second_ms == active.observation.target_settlement_ms)
+        {
+            active.recovery = None;
+        }
         self.persist_state()?;
         Ok(true)
+    }
+
+    pub fn mark_active_recovery(
+        &mut self,
+        now_ms: i64,
+        source_error_class: impl Into<String>,
+    ) -> anyhow::Result<()> {
+        let source_error_class = source_error_class.into();
+        for active in self.state.active.values_mut() {
+            if active.observation.target_settlement_ms > now_ms {
+                continue;
+            }
+            let last_second = active
+                .points
+                .last()
+                .map_or(active.observation.window_start_ms - 1_000, |point| {
+                    point.second_ms
+                });
+            if last_second < active.observation.target_settlement_ms {
+                active.recovery = Some(PathStructureRawRecoveryStateV2 {
+                    last_missing_second_ms: last_second.saturating_add(1_000),
+                    next_recovery_attempt_ms: now_ms.saturating_add(1_000),
+                    recovery_deadline_ms: active
+                        .observation
+                        .target_settlement_ms
+                        .saturating_add(RECOVERY_DEADLINE_GRACE_MS),
+                    source_error_class: source_error_class.clone(),
+                });
+            }
+        }
+        self.state.updated_at_ms = self.state.updated_at_ms.max(now_ms);
+        self.persist_state()
+    }
+
+    pub fn recovery_state(&self, event_id: &str) -> Option<&PathStructureRawRecoveryStateV2> {
+        self.state.active.get(event_id)?.recovery.as_ref()
     }
 
     pub fn settle_due(&mut self, now_ms: i64) -> anyhow::Result<usize> {
@@ -239,7 +295,50 @@ impl PathStructureRawRecorderV2 {
                 .active
                 .get(&event_id)
                 .expect("due raw path event");
-            let settlement = if active.points.is_empty() {
+            let boundary_present = active.points.last().is_some_and(|point| {
+                point.second_ms == active.observation.target_settlement_ms
+                    && point.valid
+                    && point.sequence_continuous
+            });
+            let recovery_deadline_ms = active
+                .observation
+                .target_settlement_ms
+                .saturating_add(RECOVERY_DEADLINE_GRACE_MS);
+            if !boundary_present && now_ms < recovery_deadline_ms {
+                let last_second = active
+                    .points
+                    .last()
+                    .map_or(active.observation.window_start_ms - 1_000, |point| {
+                        point.second_ms
+                    });
+                let active = self
+                    .state
+                    .active
+                    .get_mut(&event_id)
+                    .expect("due raw path event");
+                active
+                    .recovery
+                    .get_or_insert(PathStructureRawRecoveryStateV2 {
+                        last_missing_second_ms: last_second.saturating_add(1_000),
+                        next_recovery_attempt_ms: now_ms.saturating_add(1_000),
+                        recovery_deadline_ms,
+                        source_error_class: "trajectory_incomplete".to_string(),
+                    });
+                continue;
+            }
+            let settlement = if !boundary_present {
+                let reason = active
+                    .recovery
+                    .as_ref()
+                    .map_or("trajectory_incomplete", |recovery| {
+                        recovery.source_error_class.as_str()
+                    });
+                PathStructureRawSettlementV2::unavailable(
+                    &active.observation,
+                    self.config.label_policy.clone(),
+                    format!("raw_trajectory_recovery_deadline_expired:{reason}"),
+                )
+            } else if active.points.is_empty() {
                 PathStructureRawSettlementV2::unavailable(
                     &active.observation,
                     self.config.label_policy.clone(),

@@ -87,6 +87,11 @@ fn main() -> anyhow::Result<()> {
             }
             Err(error) => {
                 let message = format!("Liquidity不可用 · {error:#}");
+                recorder.mark_active_recovery(now_ms, recovery_error_class(&message))?;
+                let settled = recorder.settle_due(now_ms - LATE_ARRIVAL_GRACE_MS)?;
+                if settled > 0 {
+                    println!("\r\x1b[2K[路径结算] 恢复期限已到，缺失窗口已明确标记为不可训练");
+                }
                 if message != last_error {
                     println!("\r\x1b[2K[等待] {message}");
                     last_error = message;
@@ -146,6 +151,19 @@ fn main() -> anyhow::Result<()> {
         thread::sleep(Duration::from_millis(args.interval_ms));
     }
     Ok(())
+}
+
+fn recovery_error_class(message: &str) -> &'static str {
+    let message = message.to_ascii_lowercase();
+    if message.contains("418") || message.contains("ip banned") {
+        "binance_http_418"
+    } else if message.contains("429") || message.contains("cooldown") {
+        "binance_rate_limit_cooldown"
+    } else if message.contains("timeout") || message.contains("timed out") {
+        "source_timeout"
+    } else {
+        "liquidity_source_unavailable"
+    }
 }
 
 fn display_path_class(value: PathStructureClassV1) -> &'static str {

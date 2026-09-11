@@ -30,6 +30,7 @@ fn raw_observation_is_frozen_at_t0_without_model_or_phase_fields() {
 fn derives_raw_path_labels_from_t0_without_prediction_inputs() {
     let observation = observation();
     let points = [
+        point(1_200_000, 0.0),
         point(1_201_000, 6.0),
         point(1_202_000, -7.0),
         point(1_800_000, 2.0),
