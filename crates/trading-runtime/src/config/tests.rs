@@ -725,10 +725,18 @@ fn agg_trade_websocket_idle_timeout_is_separate_from_execution_latency_gate() {
         default_config.liquidity.agg_trade_ws_idle_timeout_ms,
         30_000
     );
+    assert_eq!(
+        default_config.liquidity.agg_trade_rest_fallback_stale_ms,
+        2_000
+    );
 
     let sample_config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert_eq!(sample_config.liquidity.max_signal_latency_ms, 2_000);
     assert_eq!(sample_config.liquidity.agg_trade_ws_idle_timeout_ms, 30_000);
+    assert_eq!(
+        sample_config.liquidity.agg_trade_rest_fallback_stale_ms,
+        2_000
+    );
 }
 
 #[test]

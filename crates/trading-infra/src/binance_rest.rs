@@ -8,6 +8,7 @@ use tokio::time::sleep;
 use crate::binance_rest_gateway::{
     RestRequestClass, SharedBinanceRestGateway, process_shared_gateway,
 };
+use crate::binance_rest_gateway_service::LocalGatewayRequest;
 use crate::binance_ws::{AggTradeEvent, BookTickerEvent};
 use crate::orderbook::{DepthSnapshot, OrderBookLevel};
 use trading_core::{
@@ -40,6 +41,7 @@ pub struct BinanceRestClient {
     futures_base: String,
     spot_base: String,
     gateway: Arc<SharedBinanceRestGateway>,
+    local_gateway_base: Option<String>,
 }
 
 impl BinanceRestClient {
@@ -55,6 +57,10 @@ impl BinanceRestClient {
             spot_base: std::env::var("BINANCE_SPOT_REST")
                 .unwrap_or_else(|_| "https://api.binance.com".into()),
             gateway: process_shared_gateway(),
+            local_gateway_base: std::env::var("BINANCE_REST_GATEWAY_URL")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| value.trim_end_matches('/').to_string()),
         }
     }
 
@@ -176,10 +182,8 @@ impl BinanceRestClient {
 
         let query = vec![("symbol".to_string(), symbol.to_string())];
         let body = self
-            .gateway
-            .get(
-                &self.client,
-                &format!("{}/fapi/v1/openInterest", self.futures_base),
+            .gateway_get(
+                "/fapi/v1/openInterest",
                 &query,
                 RestRequestClass::OpenInterest,
                 Duration::from_secs(5),
@@ -234,10 +238,8 @@ impl BinanceRestClient {
     pub async fn fetch_book_ticker(&self, symbol: &str) -> anyhow::Result<BookTickerEvent> {
         let query = vec![("symbol".to_string(), symbol.to_string())];
         let body = self
-            .gateway
-            .get(
-                &self.client,
-                &format!("{}/fapi/v1/ticker/bookTicker", self.futures_base),
+            .gateway_get(
+                "/fapi/v1/ticker/bookTicker",
                 &query,
                 RestRequestClass::CurrentPrice,
                 Duration::from_millis(250),
@@ -287,10 +289,8 @@ impl BinanceRestClient {
             query.push(("fromId".to_string(), from_id.to_string()));
         }
         let body = self
-            .gateway
-            .get(
-                &self.client,
-                &format!("{}/fapi/v1/aggTrades", self.futures_base),
+            .gateway_get(
+                "/fapi/v1/aggTrades",
                 &query,
                 RestRequestClass::AggTradeRecovery,
                 Duration::ZERO,
@@ -460,19 +460,58 @@ impl BinanceRestClient {
     where
         T: DeserializeOwned,
     {
+        let path = url
+            .strip_prefix(&self.futures_base)
+            .context("Futures REST URL does not match configured Binance base")?;
         let body = self
-            .gateway
+            .gateway_get(path, query, class, cache_ttl, request_timeout, label)
+            .await?;
+        serde_json::from_slice(&body).with_context(|| format!("failed to parse {label}"))
+    }
+
+    async fn gateway_get(
+        &self,
+        path: &str,
+        query: &[(String, String)],
+        class: RestRequestClass,
+        cache_ttl: Duration,
+        request_timeout: Option<Duration>,
+        label: &str,
+    ) -> anyhow::Result<Vec<u8>> {
+        if let Some(base) = &self.local_gateway_base {
+            let request = LocalGatewayRequest {
+                path: path.to_string(),
+                query: query.iter().cloned().collect(),
+                class,
+                cache_ttl_ms: u64::try_from(cache_ttl.as_millis()).unwrap_or(u64::MAX),
+                timeout_ms: request_timeout
+                    .map(|timeout| u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)),
+            };
+            return self
+                .client
+                .post(format!("{base}/v1/request"))
+                .json(&request)
+                .send()
+                .await
+                .with_context(|| format!("failed to reach local gateway for {label}"))?
+                .error_for_status()
+                .with_context(|| format!("local gateway rejected {label}"))?
+                .bytes()
+                .await
+                .with_context(|| format!("failed to read local gateway response for {label}"))
+                .map(|body| body.to_vec());
+        }
+        self.gateway
             .get(
                 &self.client,
-                url,
+                &format!("{}{}", self.futures_base, path),
                 query,
                 class,
                 cache_ttl,
                 request_timeout,
                 label,
             )
-            .await?;
-        serde_json::from_slice(&body).with_context(|| format!("failed to parse {label}"))
+            .await
     }
 
     async fn get_json_with_retry<T>(
@@ -810,6 +849,7 @@ mod tests {
             futures_base: format!("http://{address}"),
             spot_base: format!("http://{address}"),
             gateway: Arc::new(SharedBinanceRestGateway::default()),
+            local_gateway_base: None,
         };
 
         let events = client
@@ -846,6 +886,7 @@ mod tests {
             futures_base: format!("http://{address}"),
             spot_base: format!("http://{address}"),
             gateway: Arc::new(SharedBinanceRestGateway::default()),
+            local_gateway_base: None,
         };
 
         assert!(
@@ -882,6 +923,7 @@ mod tests {
             futures_base: format!("http://{address}"),
             spot_base: format!("http://{address}"),
             gateway: Arc::new(SharedBinanceRestGateway::default()),
+            local_gateway_base: None,
         };
 
         let error = client
@@ -920,6 +962,7 @@ mod tests {
             futures_base: format!("http://{address}"),
             spot_base: format!("http://{address}"),
             gateway: Arc::new(SharedBinanceRestGateway::default()),
+            local_gateway_base: None,
         };
 
         let (left, right) = tokio::join!(
@@ -959,6 +1002,7 @@ mod tests {
             futures_base: format!("http://{address}"),
             spot_base: format!("http://{address}"),
             gateway: Arc::new(SharedBinanceRestGateway::default()),
+            local_gateway_base: None,
         };
 
         assert!(
@@ -975,5 +1019,44 @@ mod tests {
         assert!(format!("{second:#}").contains("cooldown"));
         server.await.unwrap();
         assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn configured_local_gateway_routes_futures_requests() {
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_address = upstream.local_addr().unwrap();
+        let upstream_task = tokio::spawn(async move {
+            let (mut stream, _) = upstream.accept().await.unwrap();
+            let mut request = [0_u8; 2_048];
+            let read = stream.read(&mut request).await.unwrap();
+            assert!(String::from_utf8_lossy(&request[..read]).contains("symbol=BTCUSDT"));
+            stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 60\r\nConnection: close\r\n\r\n{\"openInterest\":\"12345.0\",\"symbol\":\"BTCUSDT\",\"time\":1800000}",
+            ).await.unwrap();
+        });
+        let gateway_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_address = gateway_listener.local_addr().unwrap();
+        let service = crate::binance_rest_gateway_service::BinanceRestGatewayService::new(
+            Arc::new(SharedBinanceRestGateway::default()),
+            Client::builder().no_proxy().build().unwrap(),
+            format!("http://{upstream_address}"),
+        );
+        let gateway_task = tokio::spawn(async move {
+            axum::serve(gateway_listener, service.router())
+                .await
+                .unwrap();
+        });
+        let client = BinanceRestClient {
+            client: Client::builder().no_proxy().build().unwrap(),
+            futures_base: "http://127.0.0.1:9".to_string(),
+            spot_base: "http://127.0.0.1:9".to_string(),
+            gateway: Arc::new(SharedBinanceRestGateway::default()),
+            local_gateway_base: Some(format!("http://{gateway_address}")),
+        };
+
+        let point = client.fetch_open_interest("BTCUSDT").await.unwrap();
+        assert_eq!(point.open_interest, 12_345.0);
+        upstream_task.await.unwrap();
+        gateway_task.abort();
     }
 }

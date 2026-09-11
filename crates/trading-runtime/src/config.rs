@@ -43,15 +43,15 @@ use alert::{
     default_microstructure_time_windows_csv_path, default_shadow_queue_orders_csv_path,
 };
 use strategy::{
-    default_agg_trade_rest_fallback_timeout_ms, default_agg_trade_ws_idle_timeout_ms,
-    default_book_ticker_rest_fallback_timeout_ms, default_book_ticker_ws_idle_timeout_ms,
-    default_depth_ws_idle_timeout_ms, default_liquidation_ws_idle_timeout_ms,
-    default_observation_latch_secs, default_observation_poll_interval_ms,
-    default_oi_refresh_interval_secs, default_oi_refresh_retry_delays_ms,
-    default_oi_refresh_timeout_ms, default_path_risk_v2_feature_tape_csv_path,
-    default_path_risk_v2_feature_tape_state_path, default_path_risk_v2_max_observation_age_ms,
-    default_path_risk_v2_settlement_grace_ms, default_path_risk_v2_settlement_tape_csv_path,
-    default_wall_state_save_interval_secs,
+    default_agg_trade_rest_fallback_stale_ms, default_agg_trade_rest_fallback_timeout_ms,
+    default_agg_trade_ws_idle_timeout_ms, default_book_ticker_rest_fallback_timeout_ms,
+    default_book_ticker_ws_idle_timeout_ms, default_depth_ws_idle_timeout_ms,
+    default_liquidation_ws_idle_timeout_ms, default_observation_latch_secs,
+    default_observation_poll_interval_ms, default_oi_refresh_interval_secs,
+    default_oi_refresh_retry_delays_ms, default_oi_refresh_timeout_ms,
+    default_path_risk_v2_feature_tape_csv_path, default_path_risk_v2_feature_tape_state_path,
+    default_path_risk_v2_max_observation_age_ms, default_path_risk_v2_settlement_grace_ms,
+    default_path_risk_v2_settlement_tape_csv_path, default_wall_state_save_interval_secs,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -232,6 +232,9 @@ impl Config {
                 && self.liquidity.depth_ws_idle_timeout_ms > 0
                 && self.liquidity.book_ticker_ws_idle_timeout_ms > 0
                 && self.liquidity.agg_trade_ws_idle_timeout_ms > 0
+                && self.liquidity.agg_trade_rest_fallback_stale_ms > 0
+                && self.liquidity.agg_trade_rest_fallback_stale_ms
+                    < self.liquidity.agg_trade_ws_idle_timeout_ms
                 && self.liquidity.liquidation_ws_idle_timeout_ms > 0,
             "liquidity latency and idle timeouts must be positive"
         );
@@ -398,6 +401,7 @@ impl Default for Config {
                 depth_ws_idle_timeout_ms: default_depth_ws_idle_timeout_ms(),
                 book_ticker_ws_idle_timeout_ms: default_book_ticker_ws_idle_timeout_ms(),
                 agg_trade_ws_idle_timeout_ms: default_agg_trade_ws_idle_timeout_ms(),
+                agg_trade_rest_fallback_stale_ms: default_agg_trade_rest_fallback_stale_ms(),
                 liquidation_ws_idle_timeout_ms: default_liquidation_ws_idle_timeout_ms(),
                 agg_trade_rest_fallback_timeout_ms: default_agg_trade_rest_fallback_timeout_ms(),
                 book_ticker_rest_fallback_timeout_ms: default_book_ticker_rest_fallback_timeout_ms(

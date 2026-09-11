@@ -11,6 +11,7 @@ pub fn policy_from_config(config: &Config) -> LiquidityDriverPolicy {
         depth_ws_idle_timeout_ms: liquidity.depth_ws_idle_timeout_ms,
         book_ticker_ws_idle_timeout_ms: liquidity.book_ticker_ws_idle_timeout_ms,
         agg_trade_ws_idle_timeout_ms: liquidity.agg_trade_ws_idle_timeout_ms,
+        agg_trade_rest_fallback_stale_ms: liquidity.agg_trade_rest_fallback_stale_ms,
         liquidation_ws_idle_timeout_ms: liquidity.liquidation_ws_idle_timeout_ms,
         book_ticker_rest_fallback_timeout_ms: liquidity.book_ticker_rest_fallback_timeout_ms,
         agg_trade_rest_fallback_timeout_ms: liquidity.agg_trade_rest_fallback_timeout_ms,

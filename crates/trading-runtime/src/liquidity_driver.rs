@@ -53,7 +53,7 @@ use crate::{
 const DEPTH_LIMIT: usize = 1000;
 const REST_FALLBACK_MIN_INTERVAL: Duration = Duration::from_secs(1);
 
-type AggTradeRestFallbackResult = Result<AggTradeEvent, String>;
+type AggTradeRestFallbackResult = Result<Vec<AggTradeEvent>, String>;
 type BookTickerRestFallbackResult = Result<BookTickerEvent, String>;
 
 enum FuturesSeedEvent {
@@ -284,6 +284,13 @@ pub async fn watch(
         let mut book_ticker_rest_failures: u32 = 0;
         let mut agg_trade_rest_retry_delay = REST_FALLBACK_MIN_INTERVAL;
         let mut book_ticker_rest_retry_delay = REST_FALLBACK_MIN_INTERVAL;
+        let mut agg_trade_recovery_cursor = AggTradeRecoveryCursor::default();
+        agg_trade_recovery_cursor.observe_recovered_ids(
+            state
+                .trade_buffer
+                .iter()
+                .filter_map(|sample| sample.aggregate_trade_id),
+        );
         let mut oi_refresh_tick =
             time::interval(Duration::from_secs(policy.oi_refresh_interval_secs.max(1)));
         oi_refresh_tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
@@ -578,6 +585,9 @@ pub async fn watch(
                 }
                 Some(trade) = trade_rx.recv() => {
                     if let Some(sample) = agg_trade_sample_from_event(&trade) {
+                        if let Some(aggregate_trade_id) = sample.aggregate_trade_id {
+                            agg_trade_recovery_cursor.observe_live_id(aggregate_trade_id);
+                        }
                         if let Some(recorder) = wall_v2_recorder.as_ref()
                             && let Err(error) = recorder.try_record_trade(AggTradeEvidenceRowV1 {
                                 schema_version: "agg_trade_evidence.v1".into(),
@@ -656,21 +666,39 @@ pub async fn watch(
                 Some(result) = agg_trade_rest_rx.recv() => {
                     agg_trade_rest_in_flight = false;
                     match result {
-                        Ok(trade) => {
+                        Ok(trades) => {
                             agg_trade_rest_failures = 0;
                             agg_trade_rest_retry_delay = REST_FALLBACK_MIN_INTERVAL;
-                            if let Some(sample) = agg_trade_sample_from_event(&trade) {
+                            let recovered = trades
+                                .iter()
+                                .filter_map(agg_trade_sample_from_event)
+                                .collect::<Vec<_>>();
+                            let gap_was_open = agg_trade_recovery_cursor.has_gap();
+                            agg_trade_recovery_cursor.observe_recovered_ids(
+                                recovered.iter().filter_map(|sample| sample.aggregate_trade_id),
+                            );
+                            if gap_was_open && !agg_trade_recovery_cursor.has_gap() {
+                                debug!(
+                                    next_expected_id = ?agg_trade_recovery_cursor.next_expected_id(),
+                                    "aggregate-trade ID gap recovered"
+                                );
+                            }
+                            if let Some(sample) = recovered.last() {
                                 if let Some(recorder) = path_risk_v2_feature_tape.as_mut() {
-                                    if let Err(error) = recorder.observe_runtime_sample(&sample) {
+                                    if let Err(error) = recorder.observe_runtime_sample(sample) {
                                         warn!("Path Risk V2 fallback path accumulation failed; liquidity remains active: {error:#}");
                                     }
                                 }
                                 state.realized_volatility.observe(sample.ts, sample.price);
                                 state.minute_volume_buckets.push(sample.clone());
-                                state.trade_buffer.push(sample);
+                            } else if trades.is_empty() {
+                                debug!("aggregate-trade REST recovery found no newer trades");
                             } else {
-                                warn!("agg trade REST fallback returned an unparsable trade sample");
+                                warn!("agg trade REST fallback returned only unparsable trade samples");
                             }
+                            state.trade_buffer.merge_by_key(recovered, |sample| {
+                                (sample.aggregate_trade_id, sample.ts)
+                            });
                         }
                         Err(err) => {
                             agg_trade_rest_failures = agg_trade_rest_failures.saturating_add(1);
@@ -804,7 +832,12 @@ pub async fn watch(
                         }
                     }
 
-                    if agg_trade_needs_rest_fallback(&policy.driver, state.trade_buffer.last(), Utc::now())
+                    if agg_trade_recovery_needed(
+                        &policy.driver,
+                        state.trade_buffer.last(),
+                        Utc::now(),
+                        &agg_trade_recovery_cursor,
+                    )
                         && state.last_agg_trade_rest_attempt.elapsed() >= agg_trade_rest_retry_delay
                         && !agg_trade_rest_in_flight
                     {
@@ -812,15 +845,25 @@ pub async fn watch(
                         agg_trade_rest_in_flight = true;
                         let rest_client = rest.clone();
                         let symbol = policy.driver.futures_pair.clone();
+                        let first_missing_id = agg_trade_recovery_cursor.next_expected_id().or_else(|| {
+                            state
+                                .trade_buffer
+                                .last()
+                                .and_then(|trade| trade.aggregate_trade_id)
+                                .map(|trade_id| trade_id.saturating_add(1))
+                        });
                         let timeout = agg_trade_rest_fallback_timeout(&policy.driver);
                         let result_tx = agg_trade_rest_tx.clone();
                         tokio::spawn(async move {
-                            let result = match time::timeout(
-                                timeout,
-                                rest_client.fetch_latest_agg_trade(&symbol),
-                            )
-                            .await
-                            {
+                            let recovery = async {
+                                match first_missing_id {
+                                    Some(from_id) => rest_client
+                                        .fetch_agg_trades_from_id(&symbol, from_id, 1_000)
+                                        .await,
+                                    None => rest_client.fetch_recent_agg_trades(&symbol, 1_000).await,
+                                }
+                            };
+                            let result = match time::timeout(timeout, recovery).await {
                                 Ok(Ok(trade)) => Ok(trade),
                                 Ok(Err(err)) => {
                                     Err(format!("agg trade REST fallback failed: {err:#}"))

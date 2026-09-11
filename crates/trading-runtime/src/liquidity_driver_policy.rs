@@ -35,6 +35,7 @@ pub struct LiquidityDriverPolicy {
     pub depth_ws_idle_timeout_ms: u64,
     pub book_ticker_ws_idle_timeout_ms: u64,
     pub agg_trade_ws_idle_timeout_ms: u64,
+    pub agg_trade_rest_fallback_stale_ms: u64,
     pub liquidation_ws_idle_timeout_ms: u64,
     pub book_ticker_rest_fallback_timeout_ms: u64,
     pub agg_trade_rest_fallback_timeout_ms: u64,
@@ -47,6 +48,56 @@ pub struct LiquidityStreamUrls {
     pub trade: String,
     pub liquidation: String,
     pub book_ticker: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AggTradeRecoveryCursor {
+    last_contiguous_id: Option<u64>,
+    observed_high_watermark: Option<u64>,
+}
+
+impl AggTradeRecoveryCursor {
+    pub fn observe_live_id(&mut self, id: u64) {
+        let Some(last_contiguous_id) = self.last_contiguous_id else {
+            self.last_contiguous_id = Some(id);
+            self.observed_high_watermark = Some(id);
+            return;
+        };
+        let gap_was_open = self
+            .observed_high_watermark
+            .is_some_and(|high| high > last_contiguous_id);
+        self.observed_high_watermark =
+            Some(self.observed_high_watermark.map_or(id, |high| high.max(id)));
+        if !gap_was_open && id == last_contiguous_id.saturating_add(1) {
+            self.last_contiguous_id = Some(id);
+        }
+    }
+
+    pub fn observe_recovered_ids(&mut self, ids: impl IntoIterator<Item = u64>) {
+        for id in ids {
+            let Some(last_contiguous_id) = self.last_contiguous_id else {
+                self.last_contiguous_id = Some(id);
+                self.observed_high_watermark = Some(id);
+                continue;
+            };
+            self.observed_high_watermark =
+                Some(self.observed_high_watermark.map_or(id, |high| high.max(id)));
+            if id == last_contiguous_id.saturating_add(1) {
+                self.last_contiguous_id = Some(id);
+            }
+        }
+    }
+
+    pub fn next_expected_id(&self) -> Option<u64> {
+        self.last_contiguous_id.map(|id| id.saturating_add(1))
+    }
+
+    pub fn has_gap(&self) -> bool {
+        matches!(
+            (self.last_contiguous_id, self.observed_high_watermark),
+            (Some(contiguous), Some(high)) if high > contiguous
+        )
+    }
 }
 
 pub fn build_liquidity_stream_urls(policy: &LiquidityDriverPolicy) -> LiquidityStreamUrls {
@@ -99,9 +150,18 @@ pub fn agg_trade_needs_rest_fallback(
     latest
         .map(|value| {
             (now - value.local_received_at).num_milliseconds()
-                > policy.agg_trade_ws_idle_timeout_ms as i64
+                > policy.agg_trade_rest_fallback_stale_ms as i64
         })
         .unwrap_or(true)
+}
+
+pub fn agg_trade_recovery_needed(
+    policy: &LiquidityDriverPolicy,
+    latest: Option<&AggTradeSample>,
+    now: DateTime<Utc>,
+    cursor: &AggTradeRecoveryCursor,
+) -> bool {
+    cursor.has_gap() || agg_trade_needs_rest_fallback(policy, latest, now)
 }
 
 pub fn book_ticker_rest_fallback_timeout(policy: &LiquidityDriverPolicy) -> Duration {
@@ -187,4 +247,33 @@ pub fn emit_engine_snapshot(
         let _ = event_tx.send(event);
     }
     *previous_snapshot = next_snapshot;
+}
+
+#[cfg(test)]
+mod recovery_cursor_tests {
+    use super::AggTradeRecoveryCursor;
+
+    #[test]
+    fn newer_websocket_trade_cannot_advance_past_an_open_gap() {
+        let mut cursor = AggTradeRecoveryCursor::default();
+        cursor.observe_live_id(100);
+        cursor.observe_live_id(105);
+        cursor.observe_live_id(106);
+
+        assert!(cursor.has_gap());
+        assert_eq!(cursor.next_expected_id(), Some(101));
+    }
+
+    #[test]
+    fn contiguous_rest_pages_close_the_original_gap() {
+        let mut cursor = AggTradeRecoveryCursor::default();
+        cursor.observe_live_id(100);
+        cursor.observe_live_id(106);
+        cursor.observe_recovered_ids([101, 102]);
+        assert!(cursor.has_gap());
+
+        cursor.observe_recovered_ids([103, 104, 105, 106]);
+        assert!(!cursor.has_gap());
+        assert_eq!(cursor.next_expected_id(), Some(107));
+    }
 }

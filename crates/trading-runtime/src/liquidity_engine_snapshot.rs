@@ -21,7 +21,7 @@ use crate::{
     },
 };
 
-const RECENT_AGG_TRADES_WINDOW_MS: i64 = 2_000;
+const RECENT_AGG_TRADES_WINDOW_MS: i64 = 15_000;
 const MAX_RECENT_AGG_TRADES: usize = 4_096;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -216,7 +216,11 @@ pub fn recent_agg_trade_snapshots(
     let mut trades: Vec<_> = trade_buffer
         .iter()
         .rev()
-        .filter(|trade| trade.ts >= cutoff && trade.ts <= now)
+        .filter(|trade| {
+            trade.ts <= now
+                && (trade.ts >= cutoff
+                    || (trade.local_received_at >= cutoff && trade.local_received_at <= now))
+        })
         .take(MAX_RECENT_AGG_TRADES)
         .map(|trade| AggTradeSnapshot {
             aggregate_trade_id: trade.aggregate_trade_id,
@@ -309,11 +313,11 @@ mod tests {
     }
 
     #[test]
-    fn recent_agg_trade_snapshot_preserves_two_second_service_window() {
+    fn recent_agg_trade_snapshot_preserves_recovery_window() {
         let now = Utc.timestamp_millis_opt(1_800_000).single().unwrap();
         let mut buffer = RollingBuffer::new(8);
-        buffer.push(trade(1, now - Duration::milliseconds(2_001)));
-        buffer.push(trade(2, now - Duration::milliseconds(2_000)));
+        buffer.push(trade(1, now - Duration::milliseconds(15_001)));
+        buffer.push(trade(2, now - Duration::milliseconds(15_000)));
         buffer.push(trade(3, now - Duration::milliseconds(250)));
 
         let snapshots = recent_agg_trade_snapshots(&buffer, now);
@@ -326,6 +330,22 @@ mod tests {
         assert_eq!(ids, vec![2, 3]);
         assert_eq!(snapshots[0].first_trade_id, Some(20));
         assert_eq!(snapshots[0].last_trade_id, Some(21));
+    }
+
+    #[test]
+    fn recently_received_recovery_trade_remains_visible_after_its_event_time_is_old() {
+        let now = Utc.timestamp_millis_opt(1_800_000).single().unwrap();
+        let mut buffer = RollingBuffer::new(8);
+        let mut recovered = trade(1, now - Duration::seconds(90));
+        recovered.local_received_at = now - Duration::milliseconds(100);
+        buffer.push(recovered);
+        buffer.push(trade(2, now - Duration::milliseconds(250)));
+
+        let ids = recent_agg_trade_snapshots(&buffer, now)
+            .into_iter()
+            .map(|trade| trade.aggregate_trade_id.unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec![1, 2]);
     }
 
     #[test]

@@ -93,11 +93,13 @@ pub fn spawn_open_interest_refresh(
     rest: BinanceRestClient,
     symbol: String,
     request_timeout: Duration,
-    retry_delays: Vec<Duration>,
+    _retry_delays: Vec<Duration>,
     sender: mpsc::Sender<OiRefreshOutcome>,
 ) {
     tokio::spawn(async move {
-        let outcome = fetch_open_interest_with_retries(request_timeout, &retry_delays, || {
+        // The shared gateway owns rate-limit cooldown and request scheduling. A runtime-local
+        // retry loop would bypass its timing policy and amplify 429/418 incidents.
+        let outcome = fetch_open_interest_with_retries(request_timeout, &[], || {
             let rest = rest.clone();
             let symbol = symbol.clone();
             async move {

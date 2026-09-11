@@ -574,7 +574,7 @@ fn liquidity_websocket_idle_timeouts_are_not_the_execution_latency_gate() {
 }
 
 #[test]
-fn rest_fallback_trigger_uses_feed_idle_timeout_not_execution_latency_gate() {
+fn rest_fallback_trigger_uses_recovery_stale_threshold_not_execution_latency_gate() {
     let config = crate::config::Config::default();
     let policy = super::driver_policy::policy_from_config(&config);
     let now = Utc::now();
@@ -582,16 +582,16 @@ fn rest_fallback_trigger_uses_feed_idle_timeout_not_execution_latency_gate() {
         aggregate_trade_id: None,
         first_trade_id: None,
         last_trade_id: None,
-        ts: now - Duration::seconds(3),
+        ts: now - Duration::seconds(1),
         price: 100.0,
         quantity: 1.0,
         aggressive_buy: true,
-        exchange_event_time: Some(now - Duration::seconds(3)),
-        transaction_time: Some(now - Duration::seconds(3)),
-        local_received_at: now - Duration::seconds(3),
+        exchange_event_time: Some(now - Duration::seconds(1)),
+        transaction_time: Some(now - Duration::seconds(1)),
+        local_received_at: now - Duration::seconds(1),
     };
     let stale_trade = crate::liquidity::monitor::AggTradeSample {
-        local_received_at: now - Duration::seconds(31),
+        local_received_at: now - Duration::seconds(3),
         ..recent_trade.clone()
     };
     let recent_book_ticker = crate::exchange::binance_ws::BookTickerEvent {

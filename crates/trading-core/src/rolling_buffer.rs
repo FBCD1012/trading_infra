@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Debug, Clone)]
 pub struct RollingBuffer<T> {
@@ -37,6 +37,23 @@ impl<T> RollingBuffer<T> {
                 true
             }
         }
+    }
+
+    pub fn merge_by_key<K, F, I>(&mut self, items: I, key: F)
+    where
+        K: Ord,
+        F: Fn(&T) -> K,
+        I: IntoIterator<Item = T>,
+    {
+        let mut merged = BTreeMap::new();
+        for item in self.data.drain(..) {
+            merged.insert(key(&item), item);
+        }
+        for item in items {
+            merged.insert(key(&item), item);
+        }
+        let skip = merged.len().saturating_sub(self.cap);
+        self.data = merged.into_values().skip(skip).collect();
     }
 
     pub fn len(&self) -> usize {
@@ -95,6 +112,21 @@ mod tests {
         assert_eq!(
             buffer.values(),
             vec![(1, "old"), (2, "replace"), (3, "next")]
+        );
+    }
+
+    #[test]
+    fn merges_late_items_in_key_order_and_preserves_capacity() {
+        let mut buffer = RollingBuffer::new(4);
+        buffer.push((3, "three"));
+        buffer.push((5, "old-five"));
+        buffer.merge_by_key(
+            vec![(2, "two"), (4, "four"), (5, "new-five"), (6, "six")],
+            |item| item.0,
+        );
+        assert_eq!(
+            buffer.values(),
+            vec![(3, "three"), (4, "four"), (5, "new-five"), (6, "six")]
         );
     }
 }
