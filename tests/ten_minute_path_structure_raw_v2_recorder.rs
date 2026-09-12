@@ -1,4 +1,11 @@
-use std::{fs, path::PathBuf, time::SystemTime};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+    time::SystemTime,
+};
+
+static TEST_DIR_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 use trading_core::path_structure_raw_v2::{
     PATH_STRUCTURE_RAW_SCHEMA_V2, PathStructureRawLabelPolicyV2, PathStructureRawObservationV2,
@@ -131,7 +138,11 @@ impl TestDir {
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("path-structure-raw-v2-{id}"));
+        let sequence = TEST_DIR_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "path-structure-raw-v2-{}-{id}-{sequence}",
+            std::process::id()
+        ));
         fs::create_dir_all(&path).unwrap();
         Self(path)
     }

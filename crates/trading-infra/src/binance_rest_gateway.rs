@@ -8,7 +8,7 @@ use anyhow::Context;
 use chrono::Utc;
 use reqwest::{Client, StatusCode, header::RETRY_AFTER};
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -123,6 +123,10 @@ impl GatewayQueue {
         self.pending.len()
     }
 
+    fn remove(&mut self, key: &RestRequestKey) {
+        self.pending.remove(key);
+    }
+
     pub fn is_empty(&self) -> bool {
         self.pending.is_empty()
     }
@@ -138,6 +142,8 @@ pub enum CooldownReason {
 pub struct RateLimitState {
     cooldown_until_ms: Option<i64>,
     cooldown_reason: Option<CooldownReason>,
+    budget_window_started_ms: Option<i64>,
+    consumed_weight: u32,
 }
 
 impl RateLimitState {
@@ -164,6 +170,29 @@ impl RateLimitState {
     pub fn cooldown_reason(&self) -> Option<CooldownReason> {
         self.cooldown_reason
     }
+
+    pub fn try_consume_weight(&mut self, now_ms: i64, weight: u32, limit_per_minute: u32) -> bool {
+        let window_expired = self
+            .budget_window_started_ms
+            .is_none_or(|started| now_ms.saturating_sub(started) >= 60_000);
+        if window_expired {
+            self.budget_window_started_ms = Some(now_ms);
+            self.consumed_weight = 0;
+        }
+        if self.consumed_weight.saturating_add(weight) > limit_per_minute {
+            return false;
+        }
+        self.consumed_weight = self.consumed_weight.saturating_add(weight);
+        true
+    }
+
+    pub fn consumed_weight(&self) -> u32 {
+        self.consumed_weight
+    }
+
+    pub fn budget_window_started_ms(&self) -> Option<i64> {
+        self.budget_window_started_ms
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -173,10 +202,139 @@ struct CachedResponse {
 }
 
 #[derive(Debug, Default)]
+struct SchedulerState {
+    queue: GatewayQueue,
+    active: bool,
+    granted: Option<RestRequestKey>,
+    waiters: BTreeMap<RestRequestKey, Arc<Notify>>,
+}
+
+#[derive(Debug)]
+struct RequestScheduler {
+    state: Mutex<SchedulerState>,
+}
+
+impl Default for RequestScheduler {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(SchedulerState::default()),
+        }
+    }
+}
+
+impl RequestScheduler {
+    async fn acquire(
+        self: &Arc<Self>,
+        key: RestRequestKey,
+        class: RestRequestClass,
+    ) -> SchedulerPermit {
+        let notify = Arc::new(Notify::new());
+        let mut registration = PendingRegistration {
+            scheduler: Arc::clone(self),
+            key: key.clone(),
+            armed: true,
+        };
+        {
+            let mut state = self.state.lock().await;
+            state.queue.enqueue(key.clone(), class);
+            state.waiters.insert(key.clone(), Arc::clone(&notify));
+            Self::dispatch_next(&mut state);
+        }
+        loop {
+            let notified = notify.notified();
+            {
+                let mut state = self.state.lock().await;
+                if state.granted.as_ref() == Some(&key) {
+                    state.granted = None;
+                    state.waiters.remove(&key);
+                    registration.armed = false;
+                    return SchedulerPermit {
+                        scheduler: Arc::clone(self),
+                    };
+                }
+            }
+            notified.await;
+        }
+    }
+
+    fn dispatch_next(state: &mut SchedulerState) {
+        if state.active {
+            return;
+        }
+        if let Some(next) = state.queue.pop_next() {
+            state.active = true;
+            state.granted = Some(next.key.clone());
+            if let Some(waiter) = state.waiters.get(&next.key) {
+                waiter.notify_one();
+            }
+        }
+    }
+
+    async fn release(&self) {
+        let mut state = self.state.lock().await;
+        state.active = false;
+        Self::dispatch_next(&mut state);
+    }
+
+    async fn cancel(&self, key: &RestRequestKey) {
+        let mut state = self.state.lock().await;
+        state.waiters.remove(key);
+        state.queue.remove(key);
+        if state.granted.as_ref() == Some(key) {
+            state.granted = None;
+            state.active = false;
+            Self::dispatch_next(&mut state);
+        }
+    }
+
+    async fn queued(&self) -> usize {
+        self.state.lock().await.queue.len()
+    }
+}
+
+#[derive(Debug)]
+struct PendingRegistration {
+    scheduler: Arc<RequestScheduler>,
+    key: RestRequestKey,
+    armed: bool,
+}
+
+impl Drop for PendingRegistration {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let scheduler = Arc::clone(&self.scheduler);
+        let key = self.key.clone();
+        tokio::spawn(async move { scheduler.cancel(&key).await });
+    }
+}
+
+#[derive(Debug)]
+struct SchedulerPermit {
+    scheduler: Arc<RequestScheduler>,
+}
+
+impl Drop for SchedulerPermit {
+    fn drop(&mut self) {
+        let scheduler = Arc::clone(&self.scheduler);
+        tokio::spawn(async move { scheduler.release().await });
+    }
+}
+
+#[derive(Debug)]
 pub struct SharedBinanceRestGateway {
     rate_limit: Mutex<RateLimitState>,
     cache: Mutex<BTreeMap<RestRequestKey, CachedResponse>>,
     key_locks: Mutex<BTreeMap<RestRequestKey, Weak<Mutex<()>>>>,
+    scheduler: Arc<RequestScheduler>,
+    weight_limit_per_minute: u32,
+}
+
+impl Default for SharedBinanceRestGateway {
+    fn default() -> Self {
+        Self::with_weight_limit_per_minute(1_200)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -185,9 +343,23 @@ pub struct SharedGatewayStatus {
     pub cooldown_reason: Option<String>,
     pub cached_responses: usize,
     pub active_request_keys: usize,
+    pub queued_requests: usize,
+    pub consumed_weight: u32,
+    pub weight_limit_per_minute: u32,
+    pub budget_window_started_ms: Option<i64>,
 }
 
 impl SharedBinanceRestGateway {
+    pub fn with_weight_limit_per_minute(weight_limit_per_minute: u32) -> Self {
+        Self {
+            rate_limit: Mutex::new(RateLimitState::default()),
+            cache: Mutex::new(BTreeMap::new()),
+            key_locks: Mutex::new(BTreeMap::new()),
+            scheduler: Arc::new(RequestScheduler::default()),
+            weight_limit_per_minute: weight_limit_per_minute.max(1),
+        }
+    }
+
     pub async fn status(&self) -> SharedGatewayStatus {
         let rate_limit = self.rate_limit.lock().await;
         let cooldown_reason = rate_limit.cooldown_reason().map(|reason| match reason {
@@ -205,6 +377,10 @@ impl SharedBinanceRestGateway {
                 .values()
                 .filter(|lock| lock.strong_count() > 0)
                 .count(),
+            queued_requests: self.scheduler.queued().await,
+            consumed_weight: rate_limit.consumed_weight(),
+            weight_limit_per_minute: self.weight_limit_per_minute,
+            budget_window_started_ms: rate_limit.budget_window_started_ms(),
         }
     }
     pub async fn get(
@@ -234,13 +410,27 @@ impl SharedBinanceRestGateway {
         if let Some(body) = self.cached(&key, now_ms).await {
             return Ok(body);
         }
+        let _scheduler_permit = self.scheduler.acquire(key.clone(), class).await;
+        let now_ms = Utc::now().timestamp_millis();
+        if let Some(body) = self.cached(&key, now_ms).await {
+            return Ok(body);
+        }
         {
-            let rate_limit = self.rate_limit.lock().await;
+            let mut rate_limit = self.rate_limit.lock().await;
             if rate_limit.is_blocked(now_ms) {
                 anyhow::bail!(
                     "Binance REST global cooldown active until {} after {:?}",
                     rate_limit.cooldown_until_ms().unwrap_or(now_ms),
                     rate_limit.cooldown_reason()
+                );
+            }
+            if !rate_limit.try_consume_weight(now_ms, class.weight(), self.weight_limit_per_minute)
+            {
+                anyhow::bail!(
+                    "Binance REST shared weight budget exhausted: used={}, requested={}, limit={}",
+                    rate_limit.consumed_weight(),
+                    class.weight(),
+                    self.weight_limit_per_minute
                 );
             }
         }

@@ -16,8 +16,17 @@ async fn main() -> anyhow::Result<()> {
     );
     let futures_base = std::env::var("BINANCE_FUTURES_REST")
         .unwrap_or_else(|_| "https://fapi.binance.com".to_string());
+    let weight_limit_per_minute = std::env::var("BINANCE_REST_WEIGHT_LIMIT_PER_MINUTE")
+        .unwrap_or_else(|_| "1200".to_string())
+        .parse::<u32>()?;
+    anyhow::ensure!(
+        weight_limit_per_minute > 0,
+        "REST weight limit must be positive"
+    );
     let service = BinanceRestGatewayService::new(
-        Arc::new(SharedBinanceRestGateway::default()),
+        Arc::new(SharedBinanceRestGateway::with_weight_limit_per_minute(
+            weight_limit_per_minute,
+        )),
         reqwest::Client::builder().build()?,
         futures_base,
     );

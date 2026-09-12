@@ -115,7 +115,7 @@ async fn proxy_request(
         }
         Err(error) => {
             let message = format!("{error:#}");
-            let status = if message.contains("cooldown") {
+            let status = if message.contains("cooldown") || message.contains("weight budget") {
                 StatusCode::SERVICE_UNAVAILABLE
             } else {
                 StatusCode::BAD_GATEWAY

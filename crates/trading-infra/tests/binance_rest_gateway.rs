@@ -72,3 +72,18 @@ fn cooldown_never_shortens_and_blocks_until_deadline() {
     assert!(state.is_blocked(69_999));
     assert!(!state.is_blocked(70_000));
 }
+
+#[test]
+fn weighted_budget_is_shared_and_resets_on_the_next_minute_window() {
+    let mut state = RateLimitState::default();
+
+    assert!(state.try_consume_weight(10_000, 20, 25));
+    assert!(state.try_consume_weight(10_001, 5, 25));
+    assert!(!state.try_consume_weight(10_002, 1, 25));
+    assert_eq!(state.consumed_weight(), 25);
+    assert_eq!(state.budget_window_started_ms(), Some(10_000));
+
+    assert!(state.try_consume_weight(70_000, 20, 25));
+    assert_eq!(state.consumed_weight(), 20);
+    assert_eq!(state.budget_window_started_ms(), Some(70_000));
+}

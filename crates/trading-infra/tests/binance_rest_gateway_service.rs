@@ -146,3 +146,63 @@ async fn cache_and_418_cooldown_are_shared_across_local_clients() {
     gateway_task.abort();
     upstream_task.await.unwrap();
 }
+
+#[tokio::test]
+async fn shared_weight_budget_blocks_a_distinct_request_before_upstream() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_address = upstream.local_addr().unwrap();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let request_count = Arc::clone(&requests);
+    let upstream_task = tokio::spawn(async move {
+        while let Ok(Ok((mut stream, _))) =
+            tokio::time::timeout(Duration::from_millis(600), upstream.accept()).await
+        {
+            request_count.fetch_add(1, Ordering::SeqCst);
+            let mut request = [0_u8; 2_048];
+            let _ = stream.read(&mut request).await;
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                )
+                .await
+                .unwrap();
+        }
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service = BinanceRestGatewayService::new(
+        Arc::new(SharedBinanceRestGateway::with_weight_limit_per_minute(20)),
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+        format!("http://{upstream_address}"),
+    );
+    let gateway_task = tokio::spawn(async move {
+        axum::serve(listener, service.router()).await.unwrap();
+    });
+    let base = format!("http://{address}");
+    let client = reqwest::Client::new();
+
+    for (from_id, expected) in [("1", true), ("2", false)] {
+        let response = client
+            .post(format!("{base}/v1/request"))
+            .json(&LocalGatewayRequest {
+                path: "/fapi/v1/aggTrades".to_string(),
+                query: [
+                    ("symbol".to_string(), "BTCUSDT".to_string()),
+                    ("fromId".to_string(), from_id.to_string()),
+                ]
+                .into(),
+                class: trading_infra::binance_rest_gateway::RestRequestClass::AggTradeRecovery,
+                cache_ttl_ms: 0,
+                timeout_ms: Some(1_000),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().is_success(), expected);
+    }
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+    gateway_task.abort();
+    upstream_task.await.unwrap();
+}
