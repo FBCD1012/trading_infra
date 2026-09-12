@@ -978,6 +978,17 @@ fn start_services_script_links_liquidity_service_to_strategy() {
 }
 
 #[test]
+fn path_structure_live_starts_shared_binance_rest_gateway_first() {
+    let script = std::fs::read_to_string("scripts/start_ten_minute_path_structure_live.sh")
+        .expect("path structure live launcher");
+    let gateway = script.find("gateway_ready").expect("gateway readiness");
+    let liquidity = script.find("liquidity-serve").expect("liquidity startup");
+    assert!(gateway < liquidity);
+    assert!(script.contains("BINANCE_REST_GATEWAY_URL=\"$GATEWAY_URL\""));
+    assert!(script.contains("GATEWAY_OWNED"));
+}
+
+#[test]
 fn start_services_script_supervises_poly_sidecar_without_parent_duplication() {
     let script = fs::read_to_string("scripts/start_services.sh")
         .expect("scripts/start_services.sh should exist");
