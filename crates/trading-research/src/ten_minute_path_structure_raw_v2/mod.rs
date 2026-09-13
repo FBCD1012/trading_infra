@@ -326,7 +326,7 @@ impl PathStructureRawRecorderV2 {
                     });
                 continue;
             }
-            let settlement = if !boundary_present {
+            let settlement = if active.points.is_empty() {
                 let reason = active
                     .recovery
                     .as_ref()
@@ -338,18 +338,24 @@ impl PathStructureRawRecorderV2 {
                     self.config.label_policy.clone(),
                     format!("raw_trajectory_recovery_deadline_expired:{reason}"),
                 )
-            } else if active.points.is_empty() {
-                PathStructureRawSettlementV2::unavailable(
-                    &active.observation,
-                    self.config.label_policy.clone(),
-                    "trajectory_is_empty",
-                )
             } else {
-                derive_raw_path_structure_labels(
+                let mut settlement = derive_raw_path_structure_labels(
                     &active.observation,
                     &active.points,
                     &self.config.label_policy,
-                )?
+                )?;
+                if !boundary_present {
+                    let reason = active
+                        .recovery
+                        .as_ref()
+                        .map_or("trajectory_incomplete", |recovery| {
+                            recovery.source_error_class.as_str()
+                        });
+                    settlement.trainable = false;
+                    settlement.unavailable_reason =
+                        Some(format!("raw_trajectory_recovery_deadline_expired:{reason}"));
+                }
+                settlement
             };
             let json = serde_json::to_string(&settlement)?;
             if self

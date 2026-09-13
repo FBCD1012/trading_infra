@@ -80,6 +80,31 @@ fn recovery_deadline_persists_error_and_then_fails_closed() {
     );
 }
 
+#[test]
+fn recovery_deadline_preserves_observed_trajectory_quality() {
+    let root = TestDir::new();
+    let mut recorder = PathStructureRawRecorderV2::open(config(root.path())).unwrap();
+    recorder
+        .record_observation(observation(), 1_200_000)
+        .unwrap();
+    for second_ms in (1_200_000..1_799_000).step_by(1_000) {
+        recorder.record_trajectory(point(second_ms, 2.0)).unwrap();
+    }
+    recorder
+        .mark_active_recovery(1_800_000, "trajectory_incomplete")
+        .unwrap();
+
+    assert_eq!(recorder.settle_due(1_830_000).unwrap(), 1);
+    let settlement = recorder.state().settlements.last().unwrap();
+    assert!(!settlement.trainable);
+    assert_eq!(settlement.trajectory_coverage_ratio, 599.0 / 600.0);
+    assert_eq!(settlement.maximum_gap_ms, 1_000);
+    assert_eq!(
+        settlement.unavailable_reason.as_deref(),
+        Some("raw_trajectory_recovery_deadline_expired:trajectory_incomplete")
+    );
+}
+
 fn config(path: &std::path::Path) -> PathStructureRawRecorderConfigV2 {
     PathStructureRawRecorderConfigV2 {
         output_dir: path.to_path_buf(),
