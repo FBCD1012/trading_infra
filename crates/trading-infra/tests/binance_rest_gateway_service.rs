@@ -206,3 +206,30 @@ async fn shared_weight_budget_blocks_a_distinct_request_before_upstream() {
     gateway_task.abort();
     upstream_task.await.unwrap();
 }
+
+#[tokio::test]
+async fn gateway_applies_a_hard_timeout_when_the_caller_omits_one() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_address = upstream.local_addr().unwrap();
+    let upstream_task = tokio::spawn(async move {
+        let (_stream, _) = upstream.accept().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    });
+    let gateway = SharedBinanceRestGateway::with_policy(1_200, Duration::from_millis(50));
+
+    let result = gateway
+        .get(
+            &reqwest::Client::builder().no_proxy().build().unwrap(),
+            &format!("http://{upstream_address}/fapi/v1/continuousKlines"),
+            &[],
+            trading_infra::binance_rest_gateway::RestRequestClass::Kline,
+            Duration::ZERO,
+            None,
+            "timeout test",
+        )
+        .await;
+
+    assert!(result.is_err());
+    assert!(format!("{:#}", result.unwrap_err()).contains("timed out"));
+    upstream_task.abort();
+}

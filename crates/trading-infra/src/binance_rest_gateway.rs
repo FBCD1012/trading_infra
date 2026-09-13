@@ -329,6 +329,7 @@ pub struct SharedBinanceRestGateway {
     key_locks: Mutex<BTreeMap<RestRequestKey, Weak<Mutex<()>>>>,
     scheduler: Arc<RequestScheduler>,
     weight_limit_per_minute: u32,
+    maximum_upstream_timeout: Duration,
 }
 
 impl Default for SharedBinanceRestGateway {
@@ -351,12 +352,17 @@ pub struct SharedGatewayStatus {
 
 impl SharedBinanceRestGateway {
     pub fn with_weight_limit_per_minute(weight_limit_per_minute: u32) -> Self {
+        Self::with_policy(weight_limit_per_minute, Duration::from_secs(5))
+    }
+
+    pub fn with_policy(weight_limit_per_minute: u32, maximum_upstream_timeout: Duration) -> Self {
         Self {
             rate_limit: Mutex::new(RateLimitState::default()),
             cache: Mutex::new(BTreeMap::new()),
             key_locks: Mutex::new(BTreeMap::new()),
             scheduler: Arc::new(RequestScheduler::default()),
             weight_limit_per_minute: weight_limit_per_minute.max(1),
+            maximum_upstream_timeout: maximum_upstream_timeout.max(Duration::from_millis(1)),
         }
     }
 
@@ -435,10 +441,10 @@ impl SharedBinanceRestGateway {
             }
         }
 
-        let mut request = client.get(url).query(query);
-        if let Some(timeout) = request_timeout {
-            request = request.timeout(timeout);
-        }
+        let timeout = request_timeout
+            .unwrap_or(self.maximum_upstream_timeout)
+            .min(self.maximum_upstream_timeout);
+        let request = client.get(url).query(query).timeout(timeout);
         let response = request
             .send()
             .await

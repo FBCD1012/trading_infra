@@ -23,11 +23,18 @@ async fn main() -> anyhow::Result<()> {
         weight_limit_per_minute > 0,
         "REST weight limit must be positive"
     );
+    let proxy_url = std::env::var("BINANCE_REST_PROXY_URL")
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let mut client_builder = reqwest::Client::builder();
+    if let Some(proxy_url) = proxy_url.as_deref() {
+        client_builder = client_builder.proxy(reqwest::Proxy::all(proxy_url)?);
+    }
     let service = BinanceRestGatewayService::new(
         Arc::new(SharedBinanceRestGateway::with_weight_limit_per_minute(
             weight_limit_per_minute,
         )),
-        reqwest::Client::builder().build()?,
+        client_builder.build()?,
         futures_base,
     );
     let listener = tokio::net::TcpListener::bind(bind).await?;

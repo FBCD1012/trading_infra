@@ -45,6 +45,12 @@ done
 [[ -x "$LIQUIDITY_BINARY" ]] || { printf 'Liquidity binary is missing: %s\n' "$LIQUIDITY_BINARY" >&2; exit 78; }
 [[ -x "$COLLECTOR_BINARY" ]] || { printf 'raw path binary is missing: %s\n' "$COLLECTOR_BINARY" >&2; exit 78; }
 [[ -x "$GATEWAY_BINARY" ]] || { printf 'REST gateway binary is missing: %s\n' "$GATEWAY_BINARY" >&2; exit 78; }
+GATEWAY_PROXY_URL="${BINANCE_REST_PROXY_URL:-}"
+if [[ -z "$GATEWAY_PROXY_URL" ]]; then
+  GATEWAY_PROXY_URL="$(awk '$1 == "binance_proxy_url:" { print $2; exit }' "$CONFIG_PATH")"
+  GATEWAY_PROXY_URL="${GATEWAY_PROXY_URL%\"}"; GATEWAY_PROXY_URL="${GATEWAY_PROXY_URL#\"}"
+  GATEWAY_PROXY_URL="${GATEWAY_PROXY_URL%\'}"; GATEWAY_PROXY_URL="${GATEWAY_PROXY_URL#\'}"
+fi
 
 cleanup() {
   local status=$?
@@ -69,6 +75,7 @@ else
   TRADING_RUNTIME_ROOT="$RUNTIME_ROOT" \
     BINANCE_REST_GATEWAY_BINARY="$GATEWAY_BINARY" \
     BINANCE_REST_GATEWAY_BIND="$GATEWAY_BIND" \
+    BINANCE_REST_PROXY_URL="$GATEWAY_PROXY_URL" \
     bash "$ROOT_DIR/scripts/start_binance_rest_gateway.sh" >"$GATEWAY_LOG" 2>&1 &
   GATEWAY_PID=$!; GATEWAY_OWNED=1
   waited=0
