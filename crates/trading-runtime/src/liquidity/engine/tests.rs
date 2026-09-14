@@ -694,9 +694,53 @@ fn futures_seed_retry_delay_is_bounded_and_backing_off() {
 }
 
 #[test]
-fn futures_seed_refreshes_every_minute_after_success() {
+fn futures_seed_stops_polling_after_the_first_success() {
+    assert!(!super::futures_seed_repeats_after_success());
+}
+
+#[test]
+fn aggregate_trade_rest_recovery_requires_an_observed_sequence_gap() {
+    let config = crate::config::Config::default();
+    let policy = super::driver_policy::policy_from_config(&config);
+    let now = Utc::now();
+    let stale = crate::liquidity::monitor::AggTradeSample {
+        aggregate_trade_id: Some(100),
+        first_trade_id: Some(100),
+        last_trade_id: Some(100),
+        ts: now - Duration::seconds(60),
+        price: 100.0,
+        quantity: 1.0,
+        aggressive_buy: true,
+        exchange_event_time: Some(now - Duration::seconds(60)),
+        transaction_time: Some(now - Duration::seconds(60)),
+        local_received_at: now - Duration::seconds(60),
+    };
+    let mut cursor = super::AggTradeRecoveryCursor::default();
+    cursor.observe_live_id(100);
+
+    assert!(!super::agg_trade_recovery_needed(
+        &policy,
+        Some(&stale),
+        now,
+        &cursor,
+    ));
+
+    cursor.observe_live_id(102);
+    assert!(super::agg_trade_recovery_needed(
+        &policy,
+        Some(&stale),
+        now,
+        &cursor,
+    ));
+}
+
+#[test]
+fn book_ticker_rest_waits_one_websocket_idle_window_on_cold_start() {
+    let config = crate::config::Config::default();
+    let policy = super::driver_policy::policy_from_config(&config);
+
     assert_eq!(
-        super::futures_seed_refresh_interval(),
-        StdDuration::from_secs(60)
+        super::book_ticker_initial_rest_retry_delay(&policy),
+        super::book_ticker_websocket_idle_timeout(&policy),
     );
 }

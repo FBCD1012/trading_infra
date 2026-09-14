@@ -25,7 +25,6 @@ const ORDERBOOK_RESYNC_FIRST_BACKOFF: Duration = Duration::from_secs(1);
 const ORDERBOOK_RESYNC_SECOND_BACKOFF: Duration = Duration::from_secs(2);
 const ORDERBOOK_RESYNC_MAX_BACKOFF: Duration = Duration::from_secs(5);
 const FUTURES_SEED_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
-const FUTURES_SEED_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiquidityDriverPolicy {
@@ -156,12 +155,12 @@ pub fn agg_trade_needs_rest_fallback(
 }
 
 pub fn agg_trade_recovery_needed(
-    policy: &LiquidityDriverPolicy,
-    latest: Option<&AggTradeSample>,
-    now: DateTime<Utc>,
+    _policy: &LiquidityDriverPolicy,
+    _latest: Option<&AggTradeSample>,
+    _now: DateTime<Utc>,
     cursor: &AggTradeRecoveryCursor,
 ) -> bool {
-    cursor.has_gap() || agg_trade_needs_rest_fallback(policy, latest, now)
+    cursor.has_gap()
 }
 
 pub fn book_ticker_rest_fallback_timeout(policy: &LiquidityDriverPolicy) -> Duration {
@@ -219,8 +218,12 @@ pub fn futures_seed_retry_delay(attempt: u32) -> Duration {
     Duration::from_secs(delay_secs).min(FUTURES_SEED_RETRY_MAX_DELAY)
 }
 
-pub fn futures_seed_refresh_interval() -> Duration {
-    FUTURES_SEED_REFRESH_INTERVAL
+pub fn futures_seed_repeats_after_success() -> bool {
+    false
+}
+
+pub fn book_ticker_initial_rest_retry_delay(policy: &LiquidityDriverPolicy) -> Duration {
+    book_ticker_websocket_idle_timeout(policy)
 }
 
 pub fn depth_resync_delay_for_failure(failures: u32) -> Duration {

@@ -148,9 +148,7 @@ pub async fn watch(
                     {
                         break;
                     }
-                    attempt = 0;
-                    time::sleep(futures_seed_refresh_interval()).await;
-                    continue;
+                    break;
                 }
                 Ok(_) => {
                     let _ = futures_seed_tx
@@ -283,7 +281,7 @@ pub async fn watch(
         let mut agg_trade_rest_failures: u32 = 0;
         let mut book_ticker_rest_failures: u32 = 0;
         let mut agg_trade_rest_retry_delay = REST_FALLBACK_MIN_INTERVAL;
-        let mut book_ticker_rest_retry_delay = REST_FALLBACK_MIN_INTERVAL;
+        let mut book_ticker_rest_retry_delay = book_ticker_initial_rest_retry_delay(&policy.driver);
         let mut agg_trade_recovery_cursor = AggTradeRecoveryCursor::default();
         agg_trade_recovery_cursor.observe_recovered_ids(
             state
