@@ -87,3 +87,16 @@ fn weighted_budget_is_shared_and_resets_on_the_next_minute_window() {
     assert_eq!(state.consumed_weight(), 20);
     assert_eq!(state.budget_window_started_ms(), Some(70_000));
 }
+
+#[test]
+fn fresh_reported_weight_survives_an_unrelated_local_window_reset() {
+    let mut state = RateLimitState::default();
+    assert!(state.try_consume_weight(0, 1, 1_000));
+    state.observe_reported_weight(59_000, 995);
+
+    assert!(!state.try_consume_weight(60_001, 20, 1_000));
+    assert_eq!(state.reported_weight_1m(60_001), 995);
+
+    assert!(state.try_consume_weight(119_000, 20, 1_000));
+    assert_eq!(state.reported_weight_1m(119_000), 0);
+}

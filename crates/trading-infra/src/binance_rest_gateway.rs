@@ -148,6 +148,7 @@ pub struct RateLimitState {
     budget_window_started_ms: Option<i64>,
     consumed_weight: u32,
     reported_weight_1m: u32,
+    reported_weight_observed_ms: Option<i64>,
 }
 
 impl RateLimitState {
@@ -185,7 +186,7 @@ impl RateLimitState {
 
     pub fn try_consume_weight(&mut self, now_ms: i64, weight: u32, limit_per_minute: u32) -> bool {
         self.refresh_budget_window(now_ms);
-        if self.effective_weight_1m().saturating_add(weight) > limit_per_minute {
+        if self.effective_weight_1m(now_ms).saturating_add(weight) > limit_per_minute {
             return false;
         }
         self.consumed_weight = self.consumed_weight.saturating_add(weight);
@@ -194,7 +195,13 @@ impl RateLimitState {
 
     pub fn observe_reported_weight(&mut self, now_ms: i64, reported_weight_1m: u32) {
         self.refresh_budget_window(now_ms);
-        self.reported_weight_1m = self.reported_weight_1m.max(reported_weight_1m);
+        let prior_is_fresh = self
+            .reported_weight_observed_ms
+            .is_some_and(|observed| now_ms.saturating_sub(observed) < 60_000);
+        if !prior_is_fresh || reported_weight_1m >= self.reported_weight_1m {
+            self.reported_weight_1m = reported_weight_1m;
+            self.reported_weight_observed_ms = Some(now_ms);
+        }
     }
 
     fn refresh_budget_window(&mut self, now_ms: i64) {
@@ -204,7 +211,6 @@ impl RateLimitState {
         if window_expired {
             self.budget_window_started_ms = Some(now_ms);
             self.consumed_weight = 0;
-            self.reported_weight_1m = 0;
         }
     }
 
@@ -216,12 +222,23 @@ impl RateLimitState {
         self.budget_window_started_ms
     }
 
-    pub fn reported_weight_1m(&self) -> u32 {
-        self.reported_weight_1m
+    pub fn reported_weight_1m(&self, now_ms: i64) -> u32 {
+        if self
+            .reported_weight_observed_ms
+            .is_some_and(|observed| now_ms.saturating_sub(observed) < 60_000)
+        {
+            self.reported_weight_1m
+        } else {
+            0
+        }
     }
 
-    pub fn effective_weight_1m(&self) -> u32 {
-        self.consumed_weight.max(self.reported_weight_1m)
+    pub fn reported_weight_observed_ms(&self) -> Option<i64> {
+        self.reported_weight_observed_ms
+    }
+
+    pub fn effective_weight_1m(&self, now_ms: i64) -> u32 {
+        self.consumed_weight.max(self.reported_weight_1m(now_ms))
     }
 }
 
@@ -433,6 +450,7 @@ pub struct SharedGatewayStatus {
     pub queued_requests: usize,
     pub consumed_weight: u32,
     pub reported_weight_1m: u32,
+    pub reported_weight_observed_ms: Option<i64>,
     pub effective_weight_1m: u32,
     pub weight_limit_per_minute: u32,
     pub budget_window_started_ms: Option<i64>,
@@ -507,6 +525,7 @@ impl SharedBinanceRestGateway {
     }
 
     pub async fn status(&self) -> SharedGatewayStatus {
+        let now_ms = Utc::now().timestamp_millis();
         let rate_limit = self.rate_limit.lock().await;
         let cooldown_reason = rate_limit.cooldown_reason().map(|reason| match reason {
             CooldownReason::Http429 => "http_429".to_string(),
@@ -527,8 +546,9 @@ impl SharedBinanceRestGateway {
                 .count(),
             queued_requests: self.scheduler.queued().await,
             consumed_weight: rate_limit.consumed_weight(),
-            reported_weight_1m: rate_limit.reported_weight_1m(),
-            effective_weight_1m: rate_limit.effective_weight_1m(),
+            reported_weight_1m: rate_limit.reported_weight_1m(now_ms),
+            reported_weight_observed_ms: rate_limit.reported_weight_observed_ms(),
+            effective_weight_1m: rate_limit.effective_weight_1m(now_ms),
             weight_limit_per_minute: self.weight_limit_per_minute,
             budget_window_started_ms: rate_limit.budget_window_started_ms(),
             callers: self.caller_stats.lock().await.clone(),

@@ -201,10 +201,7 @@ fn request_class_for(market: BinanceRestMarket, path: &str) -> RestRequestClass 
         (BinanceRestMarket::Futures, "/fapi/v1/ticker/bookTicker") => {
             RestRequestClass::CurrentPrice
         }
-        (BinanceRestMarket::Futures, "/fapi/v1/openInterest")
-        | (BinanceRestMarket::Futures, "/futures/data/openInterestHist") => {
-            RestRequestClass::OpenInterest
-        }
+        (BinanceRestMarket::Futures, "/fapi/v1/openInterest") => RestRequestClass::OpenInterest,
         (BinanceRestMarket::Futures, "/fapi/v1/continuousKlines")
         | (BinanceRestMarket::Spot, "/api/v3/klines") => RestRequestClass::Kline,
         _ => RestRequestClass::HistoricalResearch,

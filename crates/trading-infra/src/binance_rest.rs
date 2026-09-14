@@ -61,8 +61,7 @@ impl BinanceRestClient {
             gateway: process_shared_gateway(),
             local_gateway_base: std::env::var("BINANCE_REST_GATEWAY_URL")
                 .ok()
-                .filter(|value| !value.trim().is_empty())
-                .map(|value| value.trim_end_matches('/').to_string()),
+                .and_then(|value| validated_local_gateway_base(&value)),
             allow_direct_for_test: false,
             caller_id: std::env::var("BINANCE_REST_CALLER_ID")
                 .ok()
@@ -620,6 +619,23 @@ impl BinanceRestClient {
     }
 }
 
+fn validated_local_gateway_base(value: &str) -> Option<String> {
+    let value = value.trim().trim_end_matches('/');
+    let parsed = reqwest::Url::parse(value).ok()?;
+    if parsed.scheme() != "http"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"))
+        || parsed.port().is_none()
+        || parsed.path() != "/"
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    Some(value.to_string())
+}
+
 fn build_rest_client(configured_proxy_url: Option<&str>) -> anyhow::Result<Client> {
     let connect_timeout = Duration::from_millis(env_u64("BINANCE_REST_CONNECT_TIMEOUT_MS", 2_000));
     let request_timeout = Duration::from_millis(env_u64("BINANCE_REST_TIMEOUT_MS", 6_000));
@@ -818,6 +834,26 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn local_gateway_url_accepts_only_explicit_loopback_http() {
+        assert_eq!(
+            super::validated_local_gateway_base("http://127.0.0.1:18787/"),
+            Some("http://127.0.0.1:18787".to_string())
+        );
+        assert_eq!(
+            super::validated_local_gateway_base("http://localhost:18787"),
+            Some("http://localhost:18787".to_string())
+        );
+        for unsafe_url in [
+            "https://127.0.0.1:18787",
+            "http://localhost:18787@remote.example",
+            "http://remote.example:18787",
+            "http://127.0.0.1:18787/untrusted",
+        ] {
+            assert_eq!(super::validated_local_gateway_base(unsafe_url), None);
+        }
+    }
 
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},

@@ -5,6 +5,7 @@
 
 BINANCE_REST_GATEWAY_PID="${BINANCE_REST_GATEWAY_PID:-}"
 BINANCE_REST_GATEWAY_OWNED="${BINANCE_REST_GATEWAY_OWNED:-0}"
+BINANCE_REST_GATEWAY_START_LOCK_OWNED=0
 
 binance_rest_gateway_defaults() {
   local runtime_root="${TRADING_RUNTIME_ROOT:-/Users/dongqing/trading_system}"
@@ -12,7 +13,33 @@ binance_rest_gateway_defaults() {
   BINANCE_REST_GATEWAY_URL="${BINANCE_REST_GATEWAY_URL:-http://${BINANCE_REST_GATEWAY_BIND}}"
   BINANCE_REST_GATEWAY_BINARY="${BINANCE_REST_GATEWAY_BINARY:-$runtime_root/target/release/binance_rest_gateway}"
   BINANCE_REST_GATEWAY_LOG="${BINANCE_REST_GATEWAY_LOG:-$runtime_root/logs/binance_rest_gateway.log}"
+  BINANCE_REST_GATEWAY_START_LOCK="${BINANCE_REST_GATEWAY_START_LOCK:-$runtime_root/logs/binance_rest_gateway_start.lock}"
   export BINANCE_REST_GATEWAY_URL
+}
+
+binance_rest_gateway_acquire_start_lock() {
+  local timeout_sec="$1" waited=0 owner=""
+  mkdir -p "$(dirname "$BINANCE_REST_GATEWAY_START_LOCK")"
+  while ! mkdir "$BINANCE_REST_GATEWAY_START_LOCK" 2>/dev/null; do
+    owner="$(cat "$BINANCE_REST_GATEWAY_START_LOCK/owner_pid" 2>/dev/null || true)"
+    if [[ -n "$owner" ]] && ! kill -0 "$owner" 2>/dev/null; then
+      rm -f "$BINANCE_REST_GATEWAY_START_LOCK/owner_pid"
+      rmdir "$BINANCE_REST_GATEWAY_START_LOCK" 2>/dev/null || true
+      continue
+    fi
+    ((waited < timeout_sec)) || return 1
+    sleep 1
+    waited=$((waited + 1))
+  done
+  printf '%s\n' "$$" >"$BINANCE_REST_GATEWAY_START_LOCK/owner_pid"
+  BINANCE_REST_GATEWAY_START_LOCK_OWNED=1
+}
+
+binance_rest_gateway_release_start_lock() {
+  [[ "$BINANCE_REST_GATEWAY_START_LOCK_OWNED" == "1" ]] || return 0
+  rm -f "$BINANCE_REST_GATEWAY_START_LOCK/owner_pid"
+  rmdir "$BINANCE_REST_GATEWAY_START_LOCK" 2>/dev/null || true
+  BINANCE_REST_GATEWAY_START_LOCK_OWNED=0
 }
 
 binance_rest_gateway_health() {
@@ -109,6 +136,21 @@ binance_rest_gateway_ensure() {
 
   binance_rest_gateway_proxy_from_config "$config_path"
   mkdir -p "$(dirname "$BINANCE_REST_GATEWAY_LOG")"
+  binance_rest_gateway_acquire_start_lock "$startup_timeout" || {
+    printf '[失败] Binance REST gateway启动锁等待超时\n' >&2
+    return 1
+  }
+  health_status=0
+  binance_rest_gateway_health || health_status=$?
+  if [[ "$health_status" == "0" ]]; then
+    binance_rest_gateway_release_start_lock
+    binance_rest_gateway_require_ready_state
+    return $?
+  fi
+  if [[ "$health_status" == "78" ]]; then
+    binance_rest_gateway_release_start_lock
+    return 78
+  fi
   nohup env \
     TRADING_RUNTIME_ROOT="$runtime_root" \
     BINANCE_REST_GATEWAY_BINARY="$BINANCE_REST_GATEWAY_BINARY" \
@@ -124,11 +166,17 @@ binance_rest_gateway_ensure() {
     [[ "$health_status" == "0" ]] && break
     [[ "$health_status" != "78" ]] || return 78
     kill -0 "$BINANCE_REST_GATEWAY_PID" 2>/dev/null || {
+      # Another lock holder may have won the bind immediately before this process.
+      if binance_rest_gateway_health; then
+        break
+      fi
       tail -n 30 "$BINANCE_REST_GATEWAY_LOG" >&2 || true
+      binance_rest_gateway_release_start_lock
       return 1
     }
     ((waited < startup_timeout)) || {
       printf '[失败] Binance REST gateway启动超时\n' >&2
+      binance_rest_gateway_release_start_lock
       return 1
     }
     sleep 1
@@ -136,6 +184,7 @@ binance_rest_gateway_ensure() {
   done
   health_status=0
   binance_rest_gateway_require_ready_state || health_status=$?
+  binance_rest_gateway_release_start_lock
   # The gateway is a machine-wide daemon. No individual research workflow owns it.
   BINANCE_REST_GATEWAY_PID=""
   BINANCE_REST_GATEWAY_OWNED=0

@@ -33,6 +33,8 @@ grep -q 'binance_rest_gateway_stop_owned' "$HELPER"
 grep -q 'protocol mismatch' "$HELPER"
 grep -q 'cooling_down' "$HELPER"
 grep -q 'cooldown_until_ms' "$HELPER"
+grep -q 'BINANCE_REST_GATEWAY_START_LOCK' "$HELPER"
+grep -q 'binance_rest_gateway_acquire_start_lock' "$HELPER"
 grep -q 'BINANCE_REST_CALLER_ID' "$ROOT_DIR/scripts/start_clean_research.sh"
 grep -q 'BINANCE_REST_CALLER_ID' "$ROOT_DIR/scripts/start_ten_minute_path_structure_live.sh"
 
