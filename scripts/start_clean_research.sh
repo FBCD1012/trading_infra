@@ -6,6 +6,7 @@ cd "$ROOT_DIR"
 source scripts/lib/terminal_ui.sh
 source scripts/lib/process_tree.sh
 source scripts/lib/project_process_cleanup.sh
+source scripts/lib/binance_rest_gateway.sh
 export BTC_ALPHA_ROOT="$ROOT_DIR"
 
 CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
@@ -189,6 +190,7 @@ cleanup() {
   wait_for_processes_stop "$EXIT_GRACE_SEC" "$SERVICE_PID" "$POLYMARKET_PID" || true
   force_and_reap_process "$SERVICE_PID" "服务运行组"
   force_and_reap_process "$POLYMARKET_PID" "Polymarket研究服务"
+  binance_rest_gateway_stop_owned
   exit "$status"
 }
 
@@ -211,12 +213,15 @@ else
   if [[ "$RELEASE" == "1" ]]; then
     cargo build --release --quiet --bin trading_system
     cargo build --release --quiet --bin trading_research --features research-cli
+    cargo build --release --quiet --bin binance_rest_gateway
   else
     cargo build --quiet --bin trading_system
     cargo build --quiet --bin trading_research --features research-cli
   fi
   ui_status ready "Runtime/Research 构建完成 | binary=${SHARED_BIN_PATH}"
 fi
+export BINANCE_REST_CALLER_ID="${BINANCE_REST_CALLER_ID:-clean-research}"
+binance_rest_gateway_ensure "$CONFIG_PATH"
 xpa_signals_path="$(config_section_value cross_market_probability signals_csv_path logs/cross_market_probability_signals_v4.csv)"
 xpa_pending_path="$(config_section_value cross_market_probability pending_path logs/cross_market_probability_pending_v1.json)"
 xpa_history_seed="$(config_section_value cross_market_probability seed_fair_from_alpha_history false)"

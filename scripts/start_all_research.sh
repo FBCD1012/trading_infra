@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
+source scripts/lib/binance_rest_gateway.sh
 
 CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
 BIND_ADDR="${BIND_ADDR:-127.0.0.1:8787}"

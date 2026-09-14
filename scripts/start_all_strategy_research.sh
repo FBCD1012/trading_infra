@@ -7,6 +7,7 @@ source scripts/lib/terminal_ui.sh
 source scripts/lib/process_tree.sh
 source scripts/lib/research_supervision.sh
 source scripts/lib/single_instance.sh
+source scripts/lib/binance_rest_gateway.sh
 
 CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
 BIND_ADDR="${BIND_ADDR:-127.0.0.1:8787}"
@@ -102,6 +103,7 @@ cleanup() {
   force_and_reap_process "$MICRO_WATCH_PID" "盘口研究观察器"
   force_and_reap_process "$M2_FUTURE_PID" "M2/M3未来OOS"
   force_and_reap_process "$M2_SHADOW_PID" "M2/M3实时影子"
+  binance_rest_gateway_stop_owned
   release_single_instance_lock "$ALL_STRATEGY_LOCK_DIR"
   exit "$status"
 }
@@ -132,8 +134,11 @@ else
   ui_status wait "在健康监督启动前构建 trading_system --release"
   cargo build --release --quiet --bin trading_system
   cargo build --release --quiet --bin trading_research --features research-cli
+  cargo build --release --quiet --bin binance_rest_gateway
   ui_status ready "Runtime/Research 构建完成 | binary=${SHARED_BIN_PATH}"
 fi
+export BINANCE_REST_CALLER_ID="${BINANCE_REST_CALLER_ID:-all-strategy-research}"
+binance_rest_gateway_ensure "$CONFIG_PATH"
 
 listener_pid() {
   lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -n 1 || true

@@ -9,7 +9,7 @@ GATEWAY_BIND="${BINANCE_REST_GATEWAY_BIND:-127.0.0.1:18787}"
 usage() {
   printf '%s\n' \
     "Usage: scripts/start_binance_rest_gateway.sh [options]" "" \
-    "Starts the localhost-only shared Binance Futures REST gateway." "" \
+    "Starts the localhost-only shared Binance Futures/Spot REST gateway." "" \
     "  --binary PATH" "  --bind 127.0.0.1:PORT" "  -h, --help"
 }
 

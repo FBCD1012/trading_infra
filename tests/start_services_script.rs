@@ -14,6 +14,41 @@ fn retired_m4_launcher_is_absent() {
 }
 
 #[test]
+fn production_research_launchers_share_one_binance_rest_gateway() {
+    for path in [
+        "scripts/start_ten_minute_path_structure_live.sh",
+        "scripts/start_clean_research.sh",
+        "scripts/start_research_supervised.sh",
+        "scripts/start_all_strategy_research.sh",
+        "scripts/start_all_research.sh",
+    ] {
+        let script = fs::read_to_string(path).unwrap();
+        assert!(
+            script.contains("scripts/lib/binance_rest_gateway.sh"),
+            "{path} must source the shared gateway lifecycle helper"
+        );
+        assert!(
+            !script.contains("ALLOW_DIRECT_BINANCE_REST"),
+            "{path} must not expose a direct Binance REST escape hatch"
+        );
+    }
+
+    let helper = fs::read_to_string("scripts/lib/binance_rest_gateway.sh").unwrap();
+    for contract in [
+        "binance_rest_gateway_ensure",
+        "binance_rest_gateway_stop_owned",
+        "binance-rest-gateway-v1",
+        "cooldown_until_ms",
+        "BINANCE_REST_GATEWAY_URL",
+    ] {
+        assert!(
+            helper.contains(contract),
+            "missing gateway contract: {contract}"
+        );
+    }
+}
+
+#[test]
 fn m4_future_oos_launcher_is_prebuilt_isolated_and_fail_closed() {
     let path = "scripts/start_ten_minute_m4_future_oos.sh";
     let script = fs::read_to_string(path).expect("M4 future OOS launcher should exist");
@@ -981,7 +1016,9 @@ fn start_services_script_links_liquidity_service_to_strategy() {
 fn path_structure_live_starts_shared_binance_rest_gateway_first() {
     let script = std::fs::read_to_string("scripts/start_ten_minute_path_structure_live.sh")
         .expect("path structure live launcher");
-    let gateway = script.find("gateway_ready").expect("gateway readiness");
+    let gateway = script
+        .find("binance_rest_gateway_ensure")
+        .expect("gateway readiness");
     let liquidity = script.find("liquidity-serve").expect("liquidity startup");
     assert!(gateway < liquidity);
     assert!(script.contains("BINANCE_REST_GATEWAY_URL=\"$GATEWAY_URL\""));

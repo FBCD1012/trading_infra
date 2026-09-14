@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 source scripts/lib/terminal_ui.sh
 source scripts/lib/process_tree.sh
+source scripts/lib/binance_rest_gateway.sh
 
 CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
 BIND_ADDR="${BIND_ADDR:-127.0.0.1:8787}"
@@ -162,6 +163,7 @@ cleanup() {
   request_process_stop "$CHILD_PID"
   wait_for_processes_stop "$EXIT_GRACE_SEC" "$CHILD_PID" || true
   force_and_reap_process "$CHILD_PID" "研究运行组"
+  binance_rest_gateway_stop_owned
   CHILD_PID=""
   STATUS_STATE="stopped"
   write_status "$STATUS_STATE" "$status" || true
@@ -172,6 +174,8 @@ trap 'cleanup $?' EXIT
 trap 'cleanup 130' INT
 trap 'cleanup 143' TERM
 ui_logo startup
+export BINANCE_REST_CALLER_ID="${BINANCE_REST_CALLER_ID:-research-supervisor}"
+binance_rest_gateway_ensure "$CONFIG_PATH"
 ui_status info "研究监督器已启动 | 盘口=$BIND_ADDR | health=$HEALTH_URL"
 write_status "$STATUS_STATE" 0
 

@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/scripts/lib/process_tree.sh"
+source "$ROOT_DIR/scripts/lib/binance_rest_gateway.sh"
 RUNTIME_ROOT="${TRADING_RUNTIME_ROOT:-/Users/dongqing/trading_system}"
 CONFIG_PATH="${CONFIG_PATH:-$ROOT_DIR/config.yaml}"
 BIND_ADDR="${BIND_ADDR:-127.0.0.1:8787}"
@@ -10,7 +11,6 @@ LIQUIDITY_BINARY="${PATH_STRUCTURE_LIQUIDITY_BINARY:-$RUNTIME_ROOT/target/releas
 COLLECTOR_BINARY="${PATH_STRUCTURE_BINARY:-$RUNTIME_ROOT/target/release/ten_minute_path_structure_raw_oos}"
 GATEWAY_BINARY="${BINANCE_REST_GATEWAY_BINARY:-$RUNTIME_ROOT/target/release/binance_rest_gateway}"
 GATEWAY_BIND="${BINANCE_REST_GATEWAY_BIND:-127.0.0.1:18787}"
-GATEWAY_LOG="${BINANCE_REST_GATEWAY_LOG:-$RUNTIME_ROOT/logs/binance_rest_gateway.log}"
 OUTPUT_DIR="${PATH_STRUCTURE_OUTPUT_DIR:-$RUNTIME_ROOT/logs/ten_minute_path_structure_raw_future_oos_v2}"
 UPSTREAM_LOG="${PATH_STRUCTURE_UPSTREAM_LOG:-$RUNTIME_ROOT/logs/ten_minute_path_structure_raw_upstream.log}"
 STARTUP_TIMEOUT_SEC="${PATH_STRUCTURE_STARTUP_TIMEOUT_SEC:-180}"
@@ -44,13 +44,6 @@ done
 [[ -f "$CONFIG_PATH" ]] || { printf 'config is missing: %s\n' "$CONFIG_PATH" >&2; exit 78; }
 [[ -x "$LIQUIDITY_BINARY" ]] || { printf 'Liquidity binary is missing: %s\n' "$LIQUIDITY_BINARY" >&2; exit 78; }
 [[ -x "$COLLECTOR_BINARY" ]] || { printf 'raw path binary is missing: %s\n' "$COLLECTOR_BINARY" >&2; exit 78; }
-[[ -x "$GATEWAY_BINARY" ]] || { printf 'REST gateway binary is missing: %s\n' "$GATEWAY_BINARY" >&2; exit 78; }
-GATEWAY_PROXY_URL="${BINANCE_REST_PROXY_URL:-}"
-if [[ -z "$GATEWAY_PROXY_URL" ]]; then
-  GATEWAY_PROXY_URL="$(awk '$1 == "binance_proxy_url:" { print $2; exit }' "$CONFIG_PATH")"
-  GATEWAY_PROXY_URL="${GATEWAY_PROXY_URL%\"}"; GATEWAY_PROXY_URL="${GATEWAY_PROXY_URL#\"}"
-  GATEWAY_PROXY_URL="${GATEWAY_PROXY_URL%\'}"; GATEWAY_PROXY_URL="${GATEWAY_PROXY_URL#\'}"
-fi
 
 cleanup() {
   local status=$?
@@ -58,34 +51,17 @@ cleanup() {
   arm_force_cleanup_on_second_signal "$COLLECTOR_PID" "${LIQUIDITY_PID:-}" "${GATEWAY_PID:-}"
   [[ -z "$COLLECTOR_PID" ]] || stop_process_tree "$COLLECTOR_PID" 5
   if ((LIQUIDITY_OWNED == 1)) && [[ -n "$LIQUIDITY_PID" ]]; then stop_process_tree "$LIQUIDITY_PID" 45; fi
-  if ((GATEWAY_OWNED == 1)) && [[ -n "$GATEWAY_PID" ]]; then stop_process_tree "$GATEWAY_PID" 5; fi
+  binance_rest_gateway_stop_owned
   exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
-GATEWAY_URL="http://${GATEWAY_BIND}"
-gateway_ready() {
-  curl --silent --show-error --fail --max-time 3 "$GATEWAY_URL/v1/health" 2>/dev/null \
-    | grep -q '"protocol":"binance-rest-gateway-v1"'
-}
-if gateway_ready; then
-  printf '[复用] Binance REST共享网关已就绪\n'
-else
-  mkdir -p "$(dirname "$GATEWAY_LOG")"
-  TRADING_RUNTIME_ROOT="$RUNTIME_ROOT" \
-    BINANCE_REST_GATEWAY_BINARY="$GATEWAY_BINARY" \
-    BINANCE_REST_GATEWAY_BIND="$GATEWAY_BIND" \
-    BINANCE_REST_PROXY_URL="$GATEWAY_PROXY_URL" \
-    bash "$ROOT_DIR/scripts/start_binance_rest_gateway.sh" >"$GATEWAY_LOG" 2>&1 &
-  GATEWAY_PID=$!; GATEWAY_OWNED=1
-  waited=0
-  until gateway_ready; do
-    process_is_running "$GATEWAY_PID" || { tail -n 30 "$GATEWAY_LOG" >&2 || true; exit 1; }
-    ((waited < STARTUP_TIMEOUT_SEC)) || { printf '[失败] Binance REST共享网关启动超时\n' >&2; exit 1; }
-    sleep 1; waited=$((waited + 1))
-  done
-  printf '[就绪] Binance REST共享网关 · %s\n' "$GATEWAY_URL"
-fi
+BINANCE_REST_GATEWAY_BINARY="$GATEWAY_BINARY"
+BINANCE_REST_GATEWAY_BIND="$GATEWAY_BIND"
+binance_rest_gateway_ensure "$CONFIG_PATH" "$STARTUP_TIMEOUT_SEC"
+GATEWAY_URL="$BINANCE_REST_GATEWAY_URL"
+GATEWAY_PID="$BINANCE_REST_GATEWAY_PID"; GATEWAY_OWNED="$BINANCE_REST_GATEWAY_OWNED"
+printf '[就绪] Binance REST共享网关 · %s\n' "$GATEWAY_URL"
 HEALTH_URL="http://${BIND_ADDR}/v1/liquidity/health"
 health_ready() {
   local health
@@ -97,6 +73,7 @@ if health_ready; then
 else
   mkdir -p "$(dirname "$UPSTREAM_LOG")"
   TRADING_RUNTIME_ROOT="$RUNTIME_ROOT" BINANCE_REST_GATEWAY_URL="$GATEWAY_URL" \
+    BINANCE_REST_CALLER_ID="path-structure-liquidity" \
     "$LIQUIDITY_BINARY" liquidity-serve \
     --config "$CONFIG_PATH" --bind "$BIND_ADDR" --interval-ms 500 >"$UPSTREAM_LOG" 2>&1 &
   LIQUIDITY_PID=$!; LIQUIDITY_OWNED=1
