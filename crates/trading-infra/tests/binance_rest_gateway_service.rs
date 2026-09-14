@@ -46,6 +46,7 @@ async fn health_and_path_validation_are_explicit() {
     let response = client
         .post(format!("{base}/v1/request"))
         .json(&LocalGatewayRequest {
+            market: Default::default(),
             path: "/not-allowed".to_string(),
             query: Default::default(),
             class: trading_infra::binance_rest_gateway::RestRequestClass::HistoricalResearch,
@@ -82,6 +83,7 @@ async fn cache_and_418_cooldown_are_shared_across_local_clients() {
     });
     let (base, gateway_task) = start_gateway(format!("http://{upstream_address}")).await;
     let request = LocalGatewayRequest {
+        market: Default::default(),
         path: "/fapi/v1/openInterest".to_string(),
         query: [("symbol".to_string(), "BTCUSDT".to_string())].into(),
         class: trading_infra::binance_rest_gateway::RestRequestClass::OpenInterest,
@@ -186,6 +188,7 @@ async fn shared_weight_budget_blocks_a_distinct_request_before_upstream() {
         let response = client
             .post(format!("{base}/v1/request"))
             .json(&LocalGatewayRequest {
+                market: Default::default(),
                 path: "/fapi/v1/aggTrades".to_string(),
                 query: [
                     ("symbol".to_string(), "BTCUSDT".to_string()),

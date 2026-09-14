@@ -8,7 +8,7 @@ use tokio::time::sleep;
 use crate::binance_rest_gateway::{
     RestRequestClass, SharedBinanceRestGateway, process_shared_gateway,
 };
-use crate::binance_rest_gateway_service::LocalGatewayRequest;
+use crate::binance_rest_gateway_service::{BinanceRestMarket, LocalGatewayRequest};
 use crate::binance_ws::{AggTradeEvent, BookTickerEvent};
 use crate::orderbook::{DepthSnapshot, OrderBookLevel};
 use trading_core::{
@@ -42,6 +42,7 @@ pub struct BinanceRestClient {
     spot_base: String,
     gateway: Arc<SharedBinanceRestGateway>,
     local_gateway_base: Option<String>,
+    allow_direct_for_test: bool,
 }
 
 impl BinanceRestClient {
@@ -61,6 +62,7 @@ impl BinanceRestClient {
                 .ok()
                 .filter(|value| !value.trim().is_empty())
                 .map(|value| value.trim_end_matches('/').to_string()),
+            allow_direct_for_test: false,
         }
     }
 
@@ -480,6 +482,7 @@ impl BinanceRestClient {
     ) -> anyhow::Result<Vec<u8>> {
         if let Some(base) = &self.local_gateway_base {
             let request = LocalGatewayRequest {
+                market: BinanceRestMarket::Futures,
                 path: path.to_string(),
                 query: query.iter().cloned().collect(),
                 class,
@@ -501,6 +504,10 @@ impl BinanceRestClient {
                 .with_context(|| format!("failed to read local gateway response for {label}"))
                 .map(|body| body.to_vec());
         }
+        anyhow::ensure!(
+            self.allow_direct_for_test,
+            "BINANCE_REST_GATEWAY_URL is required; direct Binance Futures REST is disabled"
+        );
         self.gateway
             .get(
                 &self.client,
@@ -523,6 +530,37 @@ impl BinanceRestClient {
     where
         T: DeserializeOwned,
     {
+        anyhow::ensure!(
+            self.local_gateway_base.is_some() || self.allow_direct_for_test,
+            "BINANCE_REST_GATEWAY_URL is required; direct Binance Spot REST is disabled"
+        );
+        if let Some(base) = &self.local_gateway_base {
+            let path = url
+                .strip_prefix(&self.spot_base)
+                .context("Spot REST URL does not match configured Binance base")?;
+            let request = LocalGatewayRequest {
+                market: BinanceRestMarket::Spot,
+                path: path.to_string(),
+                query: query.iter().cloned().collect(),
+                class: RestRequestClass::Kline,
+                cache_ttl_ms: 1_000,
+                timeout_ms: None,
+            };
+            let body = self
+                .client
+                .post(format!("{base}/v1/request"))
+                .json(&request)
+                .send()
+                .await
+                .with_context(|| format!("failed to reach local gateway for {label}"))?
+                .error_for_status()
+                .with_context(|| format!("local gateway rejected {label}"))?
+                .bytes()
+                .await
+                .with_context(|| format!("failed to read local gateway response for {label}"))?;
+            return serde_json::from_slice(&body)
+                .with_context(|| format!("failed to parse {label}"));
+        }
         for attempt in 0..=KLINE_PAGE_RETRY_DELAYS_MS.len() {
             let response = self.client.get(url).query(query).send().await;
             match response {
@@ -850,6 +888,7 @@ mod tests {
             spot_base: format!("http://{address}"),
             gateway: Arc::new(SharedBinanceRestGateway::default()),
             local_gateway_base: None,
+            allow_direct_for_test: true,
         };
 
         let events = client
@@ -887,6 +926,7 @@ mod tests {
             spot_base: format!("http://{address}"),
             gateway: Arc::new(SharedBinanceRestGateway::default()),
             local_gateway_base: None,
+            allow_direct_for_test: true,
         };
 
         assert!(
@@ -924,6 +964,7 @@ mod tests {
             spot_base: format!("http://{address}"),
             gateway: Arc::new(SharedBinanceRestGateway::default()),
             local_gateway_base: None,
+            allow_direct_for_test: true,
         };
 
         let error = client
@@ -963,6 +1004,7 @@ mod tests {
             spot_base: format!("http://{address}"),
             gateway: Arc::new(SharedBinanceRestGateway::default()),
             local_gateway_base: None,
+            allow_direct_for_test: true,
         };
 
         let (left, right) = tokio::join!(
@@ -1003,6 +1045,7 @@ mod tests {
             spot_base: format!("http://{address}"),
             gateway: Arc::new(SharedBinanceRestGateway::default()),
             local_gateway_base: None,
+            allow_direct_for_test: true,
         };
 
         assert!(
@@ -1052,11 +1095,164 @@ mod tests {
             spot_base: "http://127.0.0.1:9".to_string(),
             gateway: Arc::new(SharedBinanceRestGateway::default()),
             local_gateway_base: Some(format!("http://{gateway_address}")),
+            allow_direct_for_test: false,
         };
 
         let point = client.fetch_open_interest("BTCUSDT").await.unwrap();
         assert_eq!(point.open_interest, 12_345.0);
         upstream_task.await.unwrap();
         gateway_task.abort();
+    }
+
+    #[tokio::test]
+    async fn production_client_without_local_gateway_never_contacts_upstream() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let server_requests = Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            if let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(Duration::from_millis(200), listener.accept()).await
+            {
+                server_requests.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0_u8; 1_024];
+                let _ = stream.read(&mut request).await;
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 60\r\nConnection: close\r\n\r\n{\"openInterest\":\"12345.0\",\"symbol\":\"BTCUSDT\",\"time\":1800000}",
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        let client = BinanceRestClient {
+            client: Client::builder().no_proxy().build().unwrap(),
+            futures_base: format!("http://{address}"),
+            spot_base: format!("http://{address}"),
+            gateway: Arc::new(SharedBinanceRestGateway::default()),
+            local_gateway_base: None,
+            allow_direct_for_test: false,
+        };
+
+        let error = client
+            .fetch_open_interest_once("BTCUSDT", Duration::from_millis(100))
+            .await
+            .expect_err("production REST must fail closed without the machine gateway");
+
+        assert!(format!("{error:#}").contains("BINANCE_REST_GATEWAY_URL"));
+        server.await.unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn production_client_without_local_gateway_never_contacts_spot_upstream() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let server_requests = Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            if let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(Duration::from_millis(200), listener.accept()).await
+            {
+                server_requests.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0_u8; 1_024];
+                let _ = stream.read(&mut request).await;
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]",
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        let client = BinanceRestClient {
+            client: Client::builder().no_proxy().build().unwrap(),
+            futures_base: format!("http://{address}"),
+            spot_base: format!("http://{address}"),
+            gateway: Arc::new(SharedBinanceRestGateway::default()),
+            local_gateway_base: None,
+            allow_direct_for_test: false,
+        };
+
+        let error = client
+            .fetch_spot_klines("BTCUSDT", "1m", 1)
+            .await
+            .expect_err("production spot REST must fail closed without the machine gateway");
+
+        assert!(format!("{error:#}").contains("BINANCE_REST_GATEWAY_URL"));
+        server.await.unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn configured_local_gateway_routes_spot_requests() {
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_address = upstream.local_addr().unwrap();
+        let gateway_requests = Arc::new(AtomicUsize::new(0));
+        let gateway_request_count = Arc::clone(&gateway_requests);
+        let upstream_task = tokio::spawn(async move {
+            if let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(Duration::from_millis(300), upstream.accept()).await
+            {
+                gateway_request_count.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0_u8; 2_048];
+                let read = stream.read(&mut request).await.unwrap();
+                let request = String::from_utf8_lossy(&request[..read]);
+                assert!(request.contains("GET /api/v3/klines?"));
+                assert!(request.contains("symbol=BTCUSDT"));
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]",
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        let direct = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let direct_address = direct.local_addr().unwrap();
+        let direct_requests = Arc::new(AtomicUsize::new(0));
+        let direct_request_count = Arc::clone(&direct_requests);
+        let direct_task = tokio::spawn(async move {
+            if let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(Duration::from_millis(300), direct.accept()).await
+            {
+                direct_request_count.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0_u8; 2_048];
+                let _ = stream.read(&mut request).await;
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]",
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        let gateway_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_address = gateway_listener.local_addr().unwrap();
+        let service = crate::binance_rest_gateway_service::BinanceRestGatewayService::new(
+            Arc::new(SharedBinanceRestGateway::default()),
+            Client::builder().no_proxy().build().unwrap(),
+            format!("http://{upstream_address}"),
+        );
+        let gateway_task = tokio::spawn(async move {
+            axum::serve(gateway_listener, service.router())
+                .await
+                .unwrap();
+        });
+        let client = BinanceRestClient {
+            client: Client::builder().no_proxy().build().unwrap(),
+            futures_base: "http://127.0.0.1:9".to_string(),
+            spot_base: format!("http://{direct_address}"),
+            gateway: Arc::new(SharedBinanceRestGateway::default()),
+            local_gateway_base: Some(format!("http://{gateway_address}")),
+            allow_direct_for_test: false,
+        };
+
+        assert!(client.fetch_spot_klines("BTCUSDT", "1m", 1).await.is_ok());
+        upstream_task.await.unwrap();
+        direct_task.await.unwrap();
+        gateway_task.abort();
+        assert_eq!(gateway_requests.load(Ordering::SeqCst), 1);
+        assert_eq!(direct_requests.load(Ordering::SeqCst), 0);
     }
 }

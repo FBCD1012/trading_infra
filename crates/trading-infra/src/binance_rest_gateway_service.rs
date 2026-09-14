@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::binance_rest_gateway::{RestRequestClass, SharedBinanceRestGateway};
 
-const ALLOWED_PATHS: &[&str] = &[
+const ALLOWED_FUTURES_PATHS: &[&str] = &[
     "/fapi/v1/aggTrades",
     "/fapi/v1/continuousKlines",
     "/fapi/v1/depth",
@@ -21,12 +21,22 @@ const ALLOWED_PATHS: &[&str] = &[
     "/fapi/v1/ticker/bookTicker",
     "/futures/data/openInterestHist",
 ];
+const ALLOWED_SPOT_PATHS: &[&str] = &["/api/v3/klines"];
+
+#[derive(Debug, Default, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BinanceRestMarket {
+    #[default]
+    Futures,
+    Spot,
+}
 
 #[derive(Clone)]
 pub struct BinanceRestGatewayService {
     gateway: Arc<SharedBinanceRestGateway>,
     client: reqwest::Client,
     futures_base: String,
+    spot_base: String,
 }
 
 impl BinanceRestGatewayService {
@@ -35,10 +45,21 @@ impl BinanceRestGatewayService {
         client: reqwest::Client,
         futures_base: impl Into<String>,
     ) -> Self {
+        let futures_base = futures_base.into();
+        Self::with_bases(gateway, client, &futures_base, &futures_base)
+    }
+
+    pub fn with_bases(
+        gateway: Arc<SharedBinanceRestGateway>,
+        client: reqwest::Client,
+        futures_base: impl Into<String>,
+        spot_base: impl Into<String>,
+    ) -> Self {
         Self {
             gateway,
             client,
             futures_base: futures_base.into().trim_end_matches('/').to_string(),
+            spot_base: spot_base.into().trim_end_matches('/').to_string(),
         }
     }
 
@@ -59,6 +80,8 @@ struct HealthResponse {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct LocalGatewayRequest {
+    #[serde(default)]
+    pub market: BinanceRestMarket,
     pub path: String,
     #[serde(default)]
     pub query: BTreeMap<String, String>,
@@ -83,7 +106,11 @@ async fn proxy_request(
     State(state): State<BinanceRestGatewayService>,
     Json(request): Json<LocalGatewayRequest>,
 ) -> Response {
-    if !ALLOWED_PATHS.contains(&request.path.as_str()) {
+    let (base, allowed_paths) = match request.market {
+        BinanceRestMarket::Futures => (&state.futures_base, ALLOWED_FUTURES_PATHS),
+        BinanceRestMarket::Spot => (&state.spot_base, ALLOWED_SPOT_PATHS),
+    };
+    if !allowed_paths.contains(&request.path.as_str()) {
         return error_response(
             StatusCode::BAD_REQUEST,
             "unsupported Binance Futures REST path",
@@ -97,7 +124,7 @@ async fn proxy_request(
         .gateway
         .get(
             &state.client,
-            &format!("{}{}", state.futures_base, request.path),
+            &format!("{}{}", base, request.path),
             &query,
             request.class,
             Duration::from_millis(request.cache_ttl_ms),
