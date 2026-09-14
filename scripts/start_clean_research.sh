@@ -217,10 +217,18 @@ else
   else
     cargo build --quiet --bin trading_system
     cargo build --quiet --bin trading_research --features research-cli
+    cargo build --quiet -p trading-infra --bin binance_rest_gateway
   fi
   ui_status ready "Runtime/Research 构建完成 | binary=${SHARED_BIN_PATH}"
 fi
 export BINANCE_REST_CALLER_ID="${BINANCE_REST_CALLER_ID:-clean-research}"
+if [[ -z "${BINANCE_REST_GATEWAY_BINARY:-}" ]]; then
+  if [[ "$RELEASE" == "1" ]]; then
+    BINANCE_REST_GATEWAY_BINARY="$ROOT_DIR/target/release/binance_rest_gateway"
+  else
+    BINANCE_REST_GATEWAY_BINARY="$ROOT_DIR/target/debug/binance_rest_gateway"
+  fi
+fi
 binance_rest_gateway_ensure "$CONFIG_PATH"
 xpa_signals_path="$(config_section_value cross_market_probability signals_csv_path logs/cross_market_probability_signals_v4.csv)"
 xpa_pending_path="$(config_section_value cross_market_probability pending_path logs/cross_market_probability_pending_v1.json)"

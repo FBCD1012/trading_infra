@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use trading_core::{
     liquidity_microstructure::{DepthBehaviorSnapshotV1, DepthBehaviorWindowAccumulator},
@@ -57,8 +57,8 @@ impl LiquidityEngineState {
             needs_orderbook_resync: true,
             last_resync_attempt: Instant::now(),
             orderbook_resync_failures: 0,
-            last_agg_trade_rest_attempt: Instant::now() - Duration::from_secs(1),
-            last_book_ticker_rest_attempt: Instant::now() - Duration::from_secs(1),
+            last_agg_trade_rest_attempt: Instant::now(),
+            last_book_ticker_rest_attempt: Instant::now(),
             wall_v2,
             trade_buffer: RollingBuffer::new(20_000),
             realized_volatility: RealizedVolatilityTracker::default(),

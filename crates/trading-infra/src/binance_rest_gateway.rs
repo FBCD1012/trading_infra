@@ -152,7 +152,14 @@ pub struct RateLimitState {
 
 impl RateLimitState {
     pub fn observe_cooldown(&mut self, now_ms: i64, duration_ms: i64, reason: CooldownReason) {
-        self.cooldown_first_observed_ms.get_or_insert(now_ms);
+        if self
+            .cooldown_until_ms
+            .is_none_or(|deadline| now_ms >= deadline)
+        {
+            self.cooldown_first_observed_ms = Some(now_ms);
+        } else {
+            self.cooldown_first_observed_ms.get_or_insert(now_ms);
+        }
         let proposed = now_ms.saturating_add(duration_ms.max(0));
         if self
             .cooldown_until_ms
@@ -615,6 +622,7 @@ impl SharedBinanceRestGateway {
             .send()
             .await
             .with_context(|| format!("failed to request {label}"))?;
+        let response_now_ms = Utc::now().timestamp_millis();
         let status = response.status();
         let reported_weight_1m = response
             .headers()
@@ -625,7 +633,7 @@ impl SharedBinanceRestGateway {
             self.rate_limit
                 .lock()
                 .await
-                .observe_reported_weight(now_ms, reported_weight_1m);
+                .observe_reported_weight(response_now_ms, reported_weight_1m);
         }
         self.record_upstream_request(caller_id, class, status).await;
         if status == StatusCode::TOO_MANY_REQUESTS || status.as_u16() == 418 {
@@ -642,7 +650,7 @@ impl SharedBinanceRestGateway {
             };
             let mut rate_limit = self.rate_limit.lock().await;
             rate_limit.observe_cooldown(
-                now_ms,
+                response_now_ms,
                 retry_after.unwrap_or(fallback_ms).max(fallback_ms),
                 reason,
             );

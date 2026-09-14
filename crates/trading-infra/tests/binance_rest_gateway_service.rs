@@ -43,7 +43,7 @@ async fn health_and_path_validation_are_explicit() {
         .json()
         .await
         .unwrap();
-    assert_eq!(health["protocol"], "binance-rest-gateway-v1");
+    assert_eq!(health["protocol"], "binance-rest-gateway-v2");
 
     let response = client
         .post(format!("{base}/v1/request"))
@@ -61,6 +61,91 @@ async fn health_and_path_validation_are_explicit() {
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
     task.abort();
+}
+
+#[tokio::test]
+async fn gateway_rejects_a_caller_supplied_class_that_undercharges_the_path() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_address = upstream.local_addr().unwrap();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let request_count = Arc::clone(&requests);
+    let upstream_task = tokio::spawn(async move {
+        if let Ok(Ok((_stream, _))) =
+            tokio::time::timeout(Duration::from_millis(300), upstream.accept()).await
+        {
+            request_count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let (base, gateway_task) = start_gateway(format!("http://{upstream_address}")).await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/v1/request"))
+        .json(&LocalGatewayRequest {
+            market: Default::default(),
+            caller_id: "class-spoof-test".to_string(),
+            path: "/fapi/v1/depth".to_string(),
+            query: [("symbol".to_string(), "BTCUSDT".to_string())].into(),
+            class: trading_infra::binance_rest_gateway::RestRequestClass::OpenInterest,
+            cache_ttl_ms: 0,
+            timeout_ms: Some(1_000),
+        })
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    upstream_task.await.unwrap();
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    gateway_task.abort();
+}
+
+#[tokio::test]
+async fn gateway_routes_options_requests_through_the_shared_upstream() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_address = upstream.local_addr().unwrap();
+    let upstream_task = tokio::spawn(async move {
+        let (mut stream, _) = upstream.accept().await.unwrap();
+        let mut request = [0_u8; 2_048];
+        let size = stream.read(&mut request).await.unwrap();
+        assert!(String::from_utf8_lossy(&request[..size]).starts_with("GET /eapi/v1/mark "));
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]",
+            )
+            .await
+            .unwrap();
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service = BinanceRestGatewayService::with_all_bases(
+        Arc::new(SharedBinanceRestGateway::default()),
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+        "http://127.0.0.1:9",
+        "http://127.0.0.1:9",
+        format!("http://{upstream_address}"),
+    );
+    let gateway_task = tokio::spawn(async move {
+        axum::serve(listener, service.router()).await.unwrap();
+    });
+
+    let response = reqwest::Client::new()
+        .post(format!("http://{address}/v1/request"))
+        .json(&LocalGatewayRequest {
+            market: trading_infra::binance_rest_gateway_service::BinanceRestMarket::Options,
+            caller_id: "options-service-test".to_string(),
+            path: "/eapi/v1/mark".to_string(),
+            query: Default::default(),
+            class: trading_infra::binance_rest_gateway::RestRequestClass::HistoricalResearch,
+            cache_ttl_ms: 0,
+            timeout_ms: Some(1_000),
+        })
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+
+    upstream_task.await.unwrap();
+    gateway_task.abort();
 }
 
 #[tokio::test]

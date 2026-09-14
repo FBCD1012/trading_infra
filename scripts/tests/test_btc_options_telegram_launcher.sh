@@ -4,6 +4,10 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 script="$root/scripts/start_btc_options_research.sh"
 
+grep -q 'scripts/lib/binance_rest_gateway.sh' "$script"
+grep -q 'binance_rest_gateway_ensure' "$script"
+grep -q 'BINANCE_REST_CALLER_ID' "$script"
+
 set +e
 output="$(TELEGRAM_BOT_TOKEN=test-only-token TELEGRAM_CHAT_ID= bash "$script" --source deribit --binary /definitely/missing 2>&1)"
 status=$?

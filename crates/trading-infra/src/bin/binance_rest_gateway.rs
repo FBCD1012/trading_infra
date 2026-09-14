@@ -18,6 +18,8 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "https://fapi.binance.com".to_string());
     let spot_base = std::env::var("BINANCE_SPOT_REST")
         .unwrap_or_else(|_| "https://api.binance.com".to_string());
+    let options_base = std::env::var("BINANCE_OPTIONS_REST")
+        .unwrap_or_else(|_| "https://eapi.binance.com".to_string());
     let weight_limit_per_minute = std::env::var("BINANCE_REST_WEIGHT_LIMIT_PER_MINUTE")
         .unwrap_or_else(|_| "1200".to_string())
         .parse::<u32>()?;
@@ -39,7 +41,7 @@ async fn main() -> anyhow::Result<()> {
     if let Some(proxy_url) = proxy_url.as_deref() {
         client_builder = client_builder.proxy(reqwest::Proxy::all(proxy_url)?);
     }
-    let service = BinanceRestGatewayService::with_bases(
+    let service = BinanceRestGatewayService::with_all_bases(
         Arc::new(SharedBinanceRestGateway::with_persistent_state(
             weight_limit_per_minute,
             Duration::from_secs(5),
@@ -48,6 +50,7 @@ async fn main() -> anyhow::Result<()> {
         client_builder.build()?,
         futures_base,
         spot_base,
+        options_base,
     );
     let listener = tokio::net::TcpListener::bind(bind).await?;
     axum::serve(listener, service.router()).await?;

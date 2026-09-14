@@ -37,7 +37,7 @@ fn production_research_launchers_share_one_binance_rest_gateway() {
     for contract in [
         "binance_rest_gateway_ensure",
         "binance_rest_gateway_stop_owned",
-        "binance-rest-gateway-v1",
+        "binance-rest-gateway-v2",
         "cooldown_until_ms",
         "BINANCE_REST_GATEWAY_URL",
     ] {

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT_DIR/scripts/lib/binance_rest_gateway.sh"
 ENV_FILE="$ROOT_DIR/.env"
 if [[ -f "$ENV_FILE" ]]; then
   set -a
@@ -128,11 +129,22 @@ if ((BUILD == 1)); then
   [[ "$SOURCE" != "deribit" ]] || BIN_NAME="btc_options_deribit_research"
   cargo build --manifest-path "$ROOT_DIR/Cargo.toml" --release \
     -p trading-research --bin "$BIN_NAME"
+  if [[ "$SOURCE" == "binance" ]]; then
+    cargo build --manifest-path "$ROOT_DIR/Cargo.toml" --release \
+      -p trading-infra --bin binance_rest_gateway
+  fi
   BINARY="$ROOT_DIR/target/release/$BIN_NAME"
 fi
 
 [[ -x "$BINARY" ]] || { printf '[失败] 程序不可执行: %s\n' "$BINARY" >&2; exit 78; }
 mkdir -p "$OUTPUT_DIR"
+
+if [[ "$SOURCE" == "binance" ]]; then
+  [[ -z "$PROXY_URL" ]] || BINANCE_REST_PROXY_URL="$PROXY_URL"
+  BINANCE_REST_GATEWAY_BINARY="${BINANCE_REST_GATEWAY_BINARY:-$ROOT_DIR/target/release/binance_rest_gateway}"
+  export BINANCE_REST_CALLER_ID="${BINANCE_REST_CALLER_ID:-btc-options-research}"
+  binance_rest_gateway_ensure "$ROOT_DIR/config.yaml"
+fi
 
 if ((BUILD == 0)); then
   printf '[复用] 已使用现有兼容 Release；期权代码更新后可加 --build 手动重建\n'
@@ -155,7 +167,9 @@ if [[ "$SOURCE" == "binance" ]]; then
 else
   args+=(--snapshot-interval-sec "$SNAPSHOT_INTERVAL_SEC")
 fi
-[[ -z "$PROXY_URL" ]] || args+=(--proxy "$PROXY_URL")
+if [[ "$SOURCE" != "binance" && -n "$PROXY_URL" ]]; then
+  args+=(--proxy "$PROXY_URL")
+fi
 ((ONCE == 0)) || args+=(--once)
 
 printf '[一键启动] 仅 BTC Options 行情 · source=%s · 输出=%s\n' "$SOURCE" "$OUTPUT_DIR"

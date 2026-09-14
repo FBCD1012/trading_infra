@@ -58,3 +58,19 @@ cooldown_output="$({ ROOT_DIR="$ROOT_DIR" bash -c '
 '; } 2>&1)"
 grep -q 'cooling_down' <<<"$cooldown_output"
 grep -q 'cooldown_until_ms=9999999999999' <<<"$cooldown_output"
+
+set +e
+ROOT_DIR="$ROOT_DIR" BINANCE_REST_GATEWAY_URL='http://localhost:18787@remote.example' \
+  bash -c 'source "$ROOT_DIR/scripts/lib/binance_rest_gateway.sh"; binance_rest_gateway_ensure' \
+  >/dev/null 2>&1
+unsafe_status=$?
+set -e
+[[ "$unsafe_status" == "78" ]]
+
+sleep 10 &
+shared_pid=$!
+ROOT_DIR="$ROOT_DIR" BINANCE_REST_GATEWAY_PID="$shared_pid" BINANCE_REST_GATEWAY_OWNED=1 \
+  bash -c 'source "$ROOT_DIR/scripts/lib/binance_rest_gateway.sh"; binance_rest_gateway_stop_owned'
+kill -0 "$shared_pid" 2>/dev/null
+kill "$shared_pid"
+wait "$shared_pid" 2>/dev/null || true

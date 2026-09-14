@@ -18,10 +18,39 @@ binance_rest_gateway_defaults() {
 binance_rest_gateway_health() {
   local health
   health="$(curl --silent --show-error --fail --max-time 3 "${BINANCE_REST_GATEWAY_URL}/v1/health" 2>/dev/null)" || return 1
-  if [[ "$health" != *'"protocol":"binance-rest-gateway-v1"'* ]]; then
+  if [[ "$health" != *'"protocol":"binance-rest-gateway-v2"'* ]]; then
     printf '[失败] Binance REST gateway protocol mismatch at %s\n' "$BINANCE_REST_GATEWAY_URL" >&2
     return 78
   fi
+}
+
+binance_rest_gateway_validate_local_url() {
+  python3 - "$BINANCE_REST_GATEWAY_URL" "$BINANCE_REST_GATEWAY_BIND" <<'PY'
+import sys
+from urllib.parse import urlsplit
+
+url, bind = sys.argv[1:]
+parsed = urlsplit(url)
+try:
+    port = parsed.port
+except ValueError:
+    raise SystemExit(1)
+bind_host, separator, bind_port = bind.rpartition(":")
+valid = (
+    parsed.scheme == "http"
+    and parsed.hostname in {"127.0.0.1", "localhost"}
+    and parsed.username is None
+    and parsed.password is None
+    and port is not None
+    and separator == ":"
+    and bind_host in {"127.0.0.1", "localhost"}
+    and str(port) == bind_port
+    and parsed.path in {"", "/"}
+    and not parsed.query
+    and not parsed.fragment
+)
+raise SystemExit(0 if valid else 1)
+PY
 }
 
 binance_rest_gateway_require_ready_state() {
@@ -62,10 +91,10 @@ binance_rest_gateway_ensure() {
   local config_path="${1:-${CONFIG_PATH:-}}" startup_timeout="${2:-${BINANCE_REST_GATEWAY_STARTUP_TIMEOUT_SEC:-30}}"
   local health_status=0 waited=0 runtime_root="${TRADING_RUNTIME_ROOT:-/Users/dongqing/trading_system}"
   binance_rest_gateway_defaults
-  case "$BINANCE_REST_GATEWAY_URL" in
-    http://127.0.0.1:*|http://localhost:*) ;;
-    *) printf '[失败] Binance REST gateway必须是本机地址：%s\n' "$BINANCE_REST_GATEWAY_URL" >&2; return 78 ;;
-  esac
+  binance_rest_gateway_validate_local_url || {
+    printf '[失败] Binance REST gateway必须是与bind一致的本机HTTP地址：%s\n' "$BINANCE_REST_GATEWAY_URL" >&2
+    return 78
+  }
 
   binance_rest_gateway_health || health_status=$?
   if [[ "$health_status" == "0" ]]; then
@@ -80,7 +109,8 @@ binance_rest_gateway_ensure() {
 
   binance_rest_gateway_proxy_from_config "$config_path"
   mkdir -p "$(dirname "$BINANCE_REST_GATEWAY_LOG")"
-  TRADING_RUNTIME_ROOT="$runtime_root" \
+  nohup env \
+    TRADING_RUNTIME_ROOT="$runtime_root" \
     BINANCE_REST_GATEWAY_BINARY="$BINANCE_REST_GATEWAY_BINARY" \
     BINANCE_REST_GATEWAY_BIND="$BINANCE_REST_GATEWAY_BIND" \
     BINANCE_REST_PROXY_URL="${BINANCE_REST_PROXY_URL:-}" \
@@ -104,17 +134,16 @@ binance_rest_gateway_ensure() {
     sleep 1
     waited=$((waited + 1))
   done
-  binance_rest_gateway_require_ready_state
+  health_status=0
+  binance_rest_gateway_require_ready_state || health_status=$?
+  # The gateway is a machine-wide daemon. No individual research workflow owns it.
+  BINANCE_REST_GATEWAY_PID=""
+  BINANCE_REST_GATEWAY_OWNED=0
+  return "$health_status"
 }
 
 binance_rest_gateway_stop_owned() {
-  [[ "$BINANCE_REST_GATEWAY_OWNED" == "1" && -n "$BINANCE_REST_GATEWAY_PID" ]] || return 0
-  if declare -F stop_process_tree >/dev/null 2>&1; then
-    stop_process_tree "$BINANCE_REST_GATEWAY_PID" 5
-  else
-    kill "$BINANCE_REST_GATEWAY_PID" 2>/dev/null || true
-    wait "$BINANCE_REST_GATEWAY_PID" 2>/dev/null || true
-  fi
+  # Compatibility hook for launchers: a shared machine-wide gateway is deliberately persistent.
   BINANCE_REST_GATEWAY_PID=""
   BINANCE_REST_GATEWAY_OWNED=0
 }

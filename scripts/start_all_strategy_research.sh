@@ -138,6 +138,7 @@ else
   ui_status ready "Runtime/Research 构建完成 | binary=${SHARED_BIN_PATH}"
 fi
 export BINANCE_REST_CALLER_ID="${BINANCE_REST_CALLER_ID:-all-strategy-research}"
+BINANCE_REST_GATEWAY_BINARY="${BINANCE_REST_GATEWAY_BINARY:-$ROOT_DIR/target/release/binance_rest_gateway}"
 binance_rest_gateway_ensure "$CONFIG_PATH"
 
 listener_pid() {

@@ -1,7 +1,42 @@
 use trading_infra::binance_options_rest::{
-    options_rate_limit_cooldown, parse_block_trade_rows, parse_exchange_info, parse_mark_rows,
-    parse_open_interest_rows, parse_ticker_rows,
+    BinanceOptionsRestClient, options_rate_limit_cooldown, parse_block_trade_rows,
+    parse_exchange_info, parse_mark_rows, parse_open_interest_rows, parse_ticker_rows,
 };
+
+#[tokio::test]
+async fn options_client_posts_through_the_local_gateway() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = vec![0_u8; 8_192];
+        let size = stream.read(&mut request).await.unwrap();
+        let request = String::from_utf8_lossy(&request[..size]);
+        assert!(request.starts_with("POST /v1/request "));
+        assert!(request.contains("\"market\":\"options\""));
+        assert!(request.contains("\"path\":\"/eapi/v1/exchangeInfo\""));
+        assert!(request.contains("\"caller_id\":\"options-test\""));
+        let body = r#"{"serverTime":1788212228814,"optionSymbols":[]}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+    });
+
+    let client =
+        BinanceOptionsRestClient::with_gateway_url(format!("http://{address}"), "options-test")
+            .unwrap();
+    let snapshot = client.fetch_exchange_info().await.unwrap();
+    assert_eq!(snapshot.exchange_time_ms, 1788212228814);
+    server.await.unwrap();
+}
 
 #[test]
 fn rate_limit_cooldown_honors_retry_after_and_protects_418_bans() {

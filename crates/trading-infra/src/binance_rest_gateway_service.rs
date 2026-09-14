@@ -22,6 +22,13 @@ const ALLOWED_FUTURES_PATHS: &[&str] = &[
     "/futures/data/openInterestHist",
 ];
 const ALLOWED_SPOT_PATHS: &[&str] = &["/api/v3/klines"];
+const ALLOWED_OPTIONS_PATHS: &[&str] = &[
+    "/eapi/v1/exchangeInfo",
+    "/eapi/v1/mark",
+    "/eapi/v1/ticker",
+    "/eapi/v1/openInterest",
+    "/eapi/v1/blockTrades",
+];
 
 #[derive(Debug, Default, Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -29,6 +36,7 @@ pub enum BinanceRestMarket {
     #[default]
     Futures,
     Spot,
+    Options,
 }
 
 #[derive(Clone)]
@@ -37,6 +45,7 @@ pub struct BinanceRestGatewayService {
     client: reqwest::Client,
     futures_base: String,
     spot_base: String,
+    options_base: String,
 }
 
 impl BinanceRestGatewayService {
@@ -46,7 +55,7 @@ impl BinanceRestGatewayService {
         futures_base: impl Into<String>,
     ) -> Self {
         let futures_base = futures_base.into();
-        Self::with_bases(gateway, client, &futures_base, &futures_base)
+        Self::with_all_bases(gateway, client, &futures_base, &futures_base, &futures_base)
     }
 
     pub fn with_bases(
@@ -55,11 +64,24 @@ impl BinanceRestGatewayService {
         futures_base: impl Into<String>,
         spot_base: impl Into<String>,
     ) -> Self {
+        let futures_base = futures_base.into();
+        let spot_base = spot_base.into();
+        Self::with_all_bases(gateway, client, &futures_base, &spot_base, &futures_base)
+    }
+
+    pub fn with_all_bases(
+        gateway: Arc<SharedBinanceRestGateway>,
+        client: reqwest::Client,
+        futures_base: impl Into<String>,
+        spot_base: impl Into<String>,
+        options_base: impl Into<String>,
+    ) -> Self {
         Self {
             gateway,
             client,
             futures_base: futures_base.into().trim_end_matches('/').to_string(),
             spot_base: spot_base.into().trim_end_matches('/').to_string(),
+            options_base: options_base.into().trim_end_matches('/').to_string(),
         }
     }
 
@@ -108,7 +130,7 @@ fn valid_caller_id(value: &str) -> bool {
 async fn health() -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "ok",
-        protocol: "binance-rest-gateway-v1",
+        protocol: "binance-rest-gateway-v2",
     })
 }
 
@@ -126,15 +148,17 @@ async fn proxy_request(
     let (base, allowed_paths) = match request.market {
         BinanceRestMarket::Futures => (&state.futures_base, ALLOWED_FUTURES_PATHS),
         BinanceRestMarket::Spot => (&state.spot_base, ALLOWED_SPOT_PATHS),
+        BinanceRestMarket::Options => (&state.options_base, ALLOWED_OPTIONS_PATHS),
     };
     if !allowed_paths.contains(&request.path.as_str()) {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "unsupported Binance Futures REST path",
-        );
+        return error_response(StatusCode::BAD_REQUEST, "unsupported Binance REST path");
     }
     if request.timeout_ms == Some(0) || request.cache_ttl_ms > 300_000 {
         return error_response(StatusCode::BAD_REQUEST, "invalid gateway timing policy");
+    }
+    let expected_class = request_class_for(request.market, &request.path);
+    if request.class != expected_class {
+        return error_response(StatusCode::BAD_REQUEST, "request class does not match path");
     }
     let query: Vec<_> = request.query.into_iter().collect();
     let result = state
@@ -167,6 +191,23 @@ async fn proxy_request(
             };
             error_response(status, &message)
         }
+    }
+}
+
+fn request_class_for(market: BinanceRestMarket, path: &str) -> RestRequestClass {
+    match (market, path) {
+        (BinanceRestMarket::Futures, "/fapi/v1/aggTrades") => RestRequestClass::AggTradeRecovery,
+        (BinanceRestMarket::Futures, "/fapi/v1/depth") => RestRequestClass::DepthResync,
+        (BinanceRestMarket::Futures, "/fapi/v1/ticker/bookTicker") => {
+            RestRequestClass::CurrentPrice
+        }
+        (BinanceRestMarket::Futures, "/fapi/v1/openInterest")
+        | (BinanceRestMarket::Futures, "/futures/data/openInterestHist") => {
+            RestRequestClass::OpenInterest
+        }
+        (BinanceRestMarket::Futures, "/fapi/v1/continuousKlines")
+        | (BinanceRestMarket::Spot, "/api/v3/klines") => RestRequestClass::Kline,
+        _ => RestRequestClass::HistoricalResearch,
     }
 }
 

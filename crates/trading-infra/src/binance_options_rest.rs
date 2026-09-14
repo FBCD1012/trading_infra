@@ -1,9 +1,13 @@
-use std::{error::Error, fmt, time::Duration};
+use std::{collections::BTreeMap, error::Error, fmt, time::Duration};
 
 use anyhow::{Context, ensure};
-use reqwest::{Client, Proxy};
+use reqwest::Client;
 use serde::Deserialize;
-use tokio::time::sleep;
+
+use crate::{
+    binance_rest_gateway::RestRequestClass,
+    binance_rest_gateway_service::{BinanceRestMarket, LocalGatewayRequest},
+};
 
 pub const DEFAULT_BINANCE_OPTIONS_REST: &str = "https://eapi.binance.com";
 
@@ -364,28 +368,41 @@ fn non_negative(value: Option<String>) -> Option<f64> {
 #[derive(Debug, Clone)]
 pub struct BinanceOptionsRestClient {
     client: Client,
-    base_url: String,
+    gateway_url: String,
+    caller_id: String,
 }
 
 impl BinanceOptionsRestClient {
     pub fn new(proxy_url: Option<&str>) -> anyhow::Result<Self> {
-        let base_url = std::env::var("BINANCE_OPTIONS_REST")
-            .unwrap_or_else(|_| DEFAULT_BINANCE_OPTIONS_REST.to_string());
-        Self::with_base_url(proxy_url, base_url)
+        let _ = proxy_url;
+        let gateway_url = std::env::var("BINANCE_REST_GATEWAY_URL")
+            .context("BINANCE_REST_GATEWAY_URL is required for Binance options REST")?;
+        let caller_id = std::env::var("BINANCE_REST_CALLER_ID")
+            .unwrap_or_else(|_| "btc-options-research".to_string());
+        Self::with_gateway_url(gateway_url, caller_id)
     }
 
-    pub fn with_base_url(
-        proxy_url: Option<&str>,
-        base_url: impl Into<String>,
+    pub fn with_gateway_url(
+        gateway_url: impl Into<String>,
+        caller_id: impl Into<String>,
     ) -> anyhow::Result<Self> {
-        let mut builder = Client::builder().timeout(Duration::from_secs(10));
-        if let Some(proxy_url) = proxy_url.filter(|value| !value.trim().is_empty()) {
-            builder =
-                builder.proxy(Proxy::all(proxy_url).context("invalid Binance options proxy")?);
-        }
+        let gateway_url = gateway_url.into().trim_end_matches('/').to_string();
+        let parsed =
+            reqwest::Url::parse(&gateway_url).context("invalid Binance REST gateway URL")?;
+        ensure!(
+            parsed.scheme() == "http"
+                && parsed.username().is_empty()
+                && parsed.password().is_none()
+                && matches!(parsed.host_str(), Some("127.0.0.1" | "localhost")),
+            "Binance REST gateway must be a localhost HTTP endpoint"
+        );
         Ok(Self {
-            client: builder.build()?,
-            base_url: base_url.into().trim_end_matches('/').to_string(),
+            client: Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(10))
+                .build()?,
+            gateway_url,
+            caller_id: caller_id.into(),
         })
     }
 
@@ -447,49 +464,28 @@ impl BinanceOptionsRestClient {
     }
 
     async fn get_with_query(&self, path: &str, query: &[(&str, &str)]) -> anyhow::Result<String> {
-        const DELAYS_MS: [u64; 3] = [250, 1_000, 2_000];
-        let mut last_error = None;
-        for (attempt, delay_ms) in DELAYS_MS.into_iter().enumerate() {
-            let result = async {
-                let response = self
-                    .client
-                    .get(format!("{}{path}", self.base_url))
-                    .query(query)
-                    .send()
-                    .await
-                    .with_context(|| format!("failed to request Binance options {path}"))?;
-                let status = response.status().as_u16();
-                if let Some(cooldown) = options_rate_limit_cooldown(
-                    status,
-                    response
-                        .headers()
-                        .get(reqwest::header::RETRY_AFTER)
-                        .and_then(|value| value.to_str().ok()),
-                ) {
-                    return Err(anyhow::Error::new(BinanceOptionsRateLimitError {
-                        status,
-                        cooldown,
-                    }));
-                }
-                response
-                    .error_for_status()
-                    .with_context(|| format!("Binance options request failed for {path}"))?
-                    .text()
-                    .await
-                    .with_context(|| format!("failed to read Binance options {path}"))
-            }
-            .await;
-            match result {
-                Ok(text) => return Ok(text),
-                Err(error) if options_rate_limit_from_error(&error).is_some() => {
-                    return Err(error);
-                }
-                Err(error) => last_error = Some(error),
-            }
-            if attempt + 1 < DELAYS_MS.len() {
-                sleep(Duration::from_millis(delay_ms)).await;
-            }
-        }
-        Err(last_error.expect("at least one options REST attempt"))
+        let request = LocalGatewayRequest {
+            market: BinanceRestMarket::Options,
+            caller_id: self.caller_id.clone(),
+            path: path.to_string(),
+            query: query
+                .iter()
+                .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                .collect::<BTreeMap<_, _>>(),
+            class: RestRequestClass::HistoricalResearch,
+            cache_ttl_ms: 1_000,
+            timeout_ms: Some(10_000),
+        };
+        self.client
+            .post(format!("{}/v1/request", self.gateway_url))
+            .json(&request)
+            .send()
+            .await
+            .with_context(|| format!("failed to request Binance options {path} via local gateway"))?
+            .error_for_status()
+            .with_context(|| format!("Binance options gateway request failed for {path}"))?
+            .text()
+            .await
+            .with_context(|| format!("failed to read Binance options {path} from local gateway"))
     }
 }

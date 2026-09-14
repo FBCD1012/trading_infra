@@ -218,10 +218,6 @@ pub fn futures_seed_retry_delay(attempt: u32) -> Duration {
     Duration::from_secs(delay_secs).min(FUTURES_SEED_RETRY_MAX_DELAY)
 }
 
-pub fn futures_seed_repeats_after_success() -> bool {
-    false
-}
-
 pub fn book_ticker_initial_rest_retry_delay(policy: &LiquidityDriverPolicy) -> Duration {
     book_ticker_websocket_idle_timeout(policy)
 }

@@ -694,11 +694,6 @@ fn futures_seed_retry_delay_is_bounded_and_backing_off() {
 }
 
 #[test]
-fn futures_seed_stops_polling_after_the_first_success() {
-    assert!(!super::futures_seed_repeats_after_success());
-}
-
-#[test]
 fn aggregate_trade_rest_recovery_requires_an_observed_sequence_gap() {
     let config = crate::config::Config::default();
     let policy = super::driver_policy::policy_from_config(&config);
