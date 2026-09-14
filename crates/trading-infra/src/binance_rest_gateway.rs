@@ -147,12 +147,12 @@ pub struct RateLimitState {
     cooldown_first_observed_ms: Option<i64>,
     budget_window_started_ms: Option<i64>,
     consumed_weight: u32,
+    reported_weight_1m: u32,
 }
 
 impl RateLimitState {
     pub fn observe_cooldown(&mut self, now_ms: i64, duration_ms: i64, reason: CooldownReason) {
-        self.cooldown_first_observed_ms
-            .get_or_insert(now_ms);
+        self.cooldown_first_observed_ms.get_or_insert(now_ms);
         let proposed = now_ms.saturating_add(duration_ms.max(0));
         if self
             .cooldown_until_ms
@@ -177,18 +177,28 @@ impl RateLimitState {
     }
 
     pub fn try_consume_weight(&mut self, now_ms: i64, weight: u32, limit_per_minute: u32) -> bool {
+        self.refresh_budget_window(now_ms);
+        if self.effective_weight_1m().saturating_add(weight) > limit_per_minute {
+            return false;
+        }
+        self.consumed_weight = self.consumed_weight.saturating_add(weight);
+        true
+    }
+
+    pub fn observe_reported_weight(&mut self, now_ms: i64, reported_weight_1m: u32) {
+        self.refresh_budget_window(now_ms);
+        self.reported_weight_1m = self.reported_weight_1m.max(reported_weight_1m);
+    }
+
+    fn refresh_budget_window(&mut self, now_ms: i64) {
         let window_expired = self
             .budget_window_started_ms
             .is_none_or(|started| now_ms.saturating_sub(started) >= 60_000);
         if window_expired {
             self.budget_window_started_ms = Some(now_ms);
             self.consumed_weight = 0;
+            self.reported_weight_1m = 0;
         }
-        if self.consumed_weight.saturating_add(weight) > limit_per_minute {
-            return false;
-        }
-        self.consumed_weight = self.consumed_weight.saturating_add(weight);
-        true
     }
 
     pub fn consumed_weight(&self) -> u32 {
@@ -197,6 +207,14 @@ impl RateLimitState {
 
     pub fn budget_window_started_ms(&self) -> Option<i64> {
         self.budget_window_started_ms
+    }
+
+    pub fn reported_weight_1m(&self) -> u32 {
+        self.reported_weight_1m
+    }
+
+    pub fn effective_weight_1m(&self) -> u32 {
+        self.consumed_weight.max(self.reported_weight_1m)
     }
 }
 
@@ -407,6 +425,8 @@ pub struct SharedGatewayStatus {
     pub active_request_keys: usize,
     pub queued_requests: usize,
     pub consumed_weight: u32,
+    pub reported_weight_1m: u32,
+    pub effective_weight_1m: u32,
     pub weight_limit_per_minute: u32,
     pub budget_window_started_ms: Option<i64>,
     pub callers: BTreeMap<String, CallerGatewayStats>,
@@ -500,6 +520,8 @@ impl SharedBinanceRestGateway {
                 .count(),
             queued_requests: self.scheduler.queued().await,
             consumed_weight: rate_limit.consumed_weight(),
+            reported_weight_1m: rate_limit.reported_weight_1m(),
+            effective_weight_1m: rate_limit.effective_weight_1m(),
             weight_limit_per_minute: self.weight_limit_per_minute,
             budget_window_started_ms: rate_limit.budget_window_started_ms(),
             callers: self.caller_stats.lock().await.clone(),
@@ -594,6 +616,17 @@ impl SharedBinanceRestGateway {
             .await
             .with_context(|| format!("failed to request {label}"))?;
         let status = response.status();
+        let reported_weight_1m = response
+            .headers()
+            .get("x-mbx-used-weight-1m")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u32>().ok());
+        if let Some(reported_weight_1m) = reported_weight_1m {
+            self.rate_limit
+                .lock()
+                .await
+                .observe_reported_weight(now_ms, reported_weight_1m);
+        }
         self.record_upstream_request(caller_id, class, status).await;
         if status == StatusCode::TOO_MANY_REQUESTS || status.as_u16() == 418 {
             let retry_after = response

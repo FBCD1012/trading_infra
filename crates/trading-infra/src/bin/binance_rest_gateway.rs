@@ -29,7 +29,9 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "/Users/dongqing/trading_system".to_string());
     let state_path = std::env::var("BINANCE_REST_GATEWAY_STATE_PATH")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(runtime_root).join("logs/binance_rest_gateway_state.json"));
+        .unwrap_or_else(|_| {
+            PathBuf::from(runtime_root).join("logs/binance_rest_gateway_state.json")
+        });
     let proxy_url = std::env::var("BINANCE_REST_PROXY_URL")
         .ok()
         .filter(|value| !value.trim().is_empty());

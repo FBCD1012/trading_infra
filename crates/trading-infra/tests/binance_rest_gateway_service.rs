@@ -216,6 +216,95 @@ async fn shared_weight_budget_blocks_a_distinct_request_before_upstream() {
 }
 
 #[tokio::test]
+async fn binance_reported_weight_blocks_the_next_request_before_upstream() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_address = upstream.local_addr().unwrap();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let request_count = Arc::clone(&requests);
+    let upstream_task = tokio::spawn(async move {
+        while let Ok(Ok((mut stream, _))) =
+            tokio::time::timeout(Duration::from_millis(600), upstream.accept()).await
+        {
+            request_count.fetch_add(1, Ordering::SeqCst);
+            let mut request = [0_u8; 2_048];
+            let _ = stream.read(&mut request).await;
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-MBX-USED-WEIGHT-1M: 995\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                )
+                .await
+                .unwrap();
+        }
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service = BinanceRestGatewayService::new(
+        Arc::new(SharedBinanceRestGateway::with_weight_limit_per_minute(
+            1_000,
+        )),
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+        format!("http://{upstream_address}"),
+    );
+    let gateway_task = tokio::spawn(async move {
+        axum::serve(listener, service.router()).await.unwrap();
+    });
+    let base = format!("http://{address}");
+    let client = reqwest::Client::new();
+
+    let first = client
+        .post(format!("{base}/v1/request"))
+        .json(&LocalGatewayRequest {
+            market: Default::default(),
+            caller_id: "reported-weight-test".to_string(),
+            path: "/fapi/v1/openInterest".to_string(),
+            query: [("symbol".to_string(), "BTCUSDT".to_string())].into(),
+            class: trading_infra::binance_rest_gateway::RestRequestClass::OpenInterest,
+            cache_ttl_ms: 0,
+            timeout_ms: Some(1_000),
+        })
+        .send()
+        .await
+        .unwrap();
+    assert!(first.status().is_success());
+
+    let second = client
+        .post(format!("{base}/v1/request"))
+        .json(&LocalGatewayRequest {
+            market: Default::default(),
+            caller_id: "reported-weight-test".to_string(),
+            path: "/fapi/v1/depth".to_string(),
+            query: [
+                ("symbol".to_string(), "BTCUSDT".to_string()),
+                ("limit".to_string(), "1000".to_string()),
+            ]
+            .into(),
+            class: trading_infra::binance_rest_gateway::RestRequestClass::DepthResync,
+            cache_ttl_ms: 0,
+            timeout_ms: Some(1_000),
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+    let status: serde_json::Value = client
+        .get(format!("{base}/v1/status"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["reported_weight_1m"], 995);
+    assert_eq!(status["effective_weight_1m"], 995);
+
+    gateway_task.abort();
+    upstream_task.await.unwrap();
+}
+
+#[tokio::test]
 async fn gateway_applies_a_hard_timeout_when_the_caller_omits_one() {
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_address = upstream.local_addr().unwrap();
@@ -273,11 +362,8 @@ async fn http_418_cooldown_survives_gateway_restart_without_touching_upstream() 
     });
     let state_path = unique_state_path("gateway-cooldown-restart");
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let first = SharedBinanceRestGateway::with_persistent_state(
-        1_200,
-        Duration::from_secs(1),
-        &state_path,
-    );
+    let first =
+        SharedBinanceRestGateway::with_persistent_state(1_200, Duration::from_secs(1), &state_path);
     assert!(
         first
             .get(
@@ -294,11 +380,8 @@ async fn http_418_cooldown_survives_gateway_restart_without_touching_upstream() 
     );
     drop(first);
 
-    let restarted = SharedBinanceRestGateway::with_persistent_state(
-        1_200,
-        Duration::from_secs(1),
-        &state_path,
-    );
+    let restarted =
+        SharedBinanceRestGateway::with_persistent_state(1_200, Duration::from_secs(1), &state_path);
     let error = restarted
         .get(
             &client,
@@ -323,11 +406,8 @@ async fn corrupt_cooldown_state_fails_conservatively_and_is_visible() {
     let state_path = unique_state_path("gateway-corrupt-cooldown");
     fs::write(&state_path, b"not-json").unwrap();
 
-    let gateway = SharedBinanceRestGateway::with_persistent_state(
-        1_200,
-        Duration::from_secs(1),
-        &state_path,
-    );
+    let gateway =
+        SharedBinanceRestGateway::with_persistent_state(1_200, Duration::from_secs(1), &state_path);
     let status = gateway.status().await;
 
     assert_eq!(status.cooldown_reason.as_deref(), Some("http_429"));
