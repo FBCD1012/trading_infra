@@ -82,6 +82,8 @@ struct HealthResponse {
 pub struct LocalGatewayRequest {
     #[serde(default)]
     pub market: BinanceRestMarket,
+    #[serde(default = "default_caller_id")]
+    pub caller_id: String,
     pub path: String,
     #[serde(default)]
     pub query: BTreeMap<String, String>,
@@ -89,6 +91,18 @@ pub struct LocalGatewayRequest {
     #[serde(default)]
     pub cache_ttl_ms: u64,
     pub timeout_ms: Option<u64>,
+}
+
+fn default_caller_id() -> String {
+    "legacy".to_string()
+}
+
+fn valid_caller_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
 async fn health() -> Json<HealthResponse> {
@@ -106,6 +120,9 @@ async fn proxy_request(
     State(state): State<BinanceRestGatewayService>,
     Json(request): Json<LocalGatewayRequest>,
 ) -> Response {
+    if !valid_caller_id(&request.caller_id) {
+        return error_response(StatusCode::BAD_REQUEST, "invalid caller_id");
+    }
     let (base, allowed_paths) = match request.market {
         BinanceRestMarket::Futures => (&state.futures_base, ALLOWED_FUTURES_PATHS),
         BinanceRestMarket::Spot => (&state.spot_base, ALLOWED_SPOT_PATHS),
@@ -122,7 +139,7 @@ async fn proxy_request(
     let query: Vec<_> = request.query.into_iter().collect();
     let result = state
         .gateway
-        .get(
+        .get_for_caller(
             &state.client,
             &format!("{}{}", base, request.path),
             &query,
@@ -130,6 +147,7 @@ async fn proxy_request(
             Duration::from_millis(request.cache_ttl_ms),
             request.timeout_ms.map(Duration::from_millis),
             "local Binance REST gateway",
+            &request.caller_id,
         )
         .await;
     match result {

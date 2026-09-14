@@ -49,6 +49,7 @@ async fn health_and_path_validation_are_explicit() {
         .post(format!("{base}/v1/request"))
         .json(&LocalGatewayRequest {
             market: Default::default(),
+            caller_id: "test-client".to_string(),
             path: "/not-allowed".to_string(),
             query: Default::default(),
             class: trading_infra::binance_rest_gateway::RestRequestClass::HistoricalResearch,
@@ -86,6 +87,7 @@ async fn cache_and_418_cooldown_are_shared_across_local_clients() {
     let (base, gateway_task) = start_gateway(format!("http://{upstream_address}")).await;
     let request = LocalGatewayRequest {
         market: Default::default(),
+        caller_id: "cache-test".to_string(),
         path: "/fapi/v1/openInterest".to_string(),
         query: [("symbol".to_string(), "BTCUSDT".to_string())].into(),
         class: trading_infra::binance_rest_gateway::RestRequestClass::OpenInterest,
@@ -191,6 +193,7 @@ async fn shared_weight_budget_blocks_a_distinct_request_before_upstream() {
             .post(format!("{base}/v1/request"))
             .json(&LocalGatewayRequest {
                 market: Default::default(),
+                caller_id: "budget-test".to_string(),
                 path: "/fapi/v1/aggTrades".to_string(),
                 query: [
                     ("symbol".to_string(), "BTCUSDT".to_string()),
@@ -331,4 +334,58 @@ async fn corrupt_cooldown_state_fails_conservatively_and_is_visible() {
     assert!(status.cooldown_until_ms.is_some());
     assert!(status.cooldown_persistence_error.is_some());
     let _ = fs::remove_file(state_path);
+}
+
+#[tokio::test]
+async fn status_attributes_upstream_requests_and_cache_hits_to_caller() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_address = upstream.local_addr().unwrap();
+    let upstream_task = tokio::spawn(async move {
+        let (mut stream, _) = upstream.accept().await.unwrap();
+        let mut request = [0_u8; 2_048];
+        let _ = stream.read(&mut request).await;
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+            )
+            .await
+            .unwrap();
+    });
+    let (base, gateway_task) = start_gateway(format!("http://{upstream_address}")).await;
+    let client = reqwest::Client::new();
+    let request = LocalGatewayRequest {
+        market: Default::default(),
+        caller_id: "liquidity-live".to_string(),
+        path: "/fapi/v1/openInterest".to_string(),
+        query: [("symbol".to_string(), "BTCUSDT".to_string())].into(),
+        class: trading_infra::binance_rest_gateway::RestRequestClass::OpenInterest,
+        cache_ttl_ms: 5_000,
+        timeout_ms: Some(1_000),
+    };
+    for _ in 0..2 {
+        assert!(
+            client
+                .post(format!("{base}/v1/request"))
+                .json(&request)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+    }
+    let status: serde_json::Value = client
+        .get(format!("{base}/v1/status"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    assert_eq!(status["callers"]["liquidity-live"]["upstream_requests"], 1);
+    assert_eq!(status["callers"]["liquidity-live"]["cache_hits"], 1);
+    assert_eq!(status["callers"]["liquidity-live"]["estimated_weight"], 1);
+    upstream_task.await.unwrap();
+    gateway_task.abort();
 }

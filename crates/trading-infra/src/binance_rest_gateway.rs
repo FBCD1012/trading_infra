@@ -337,6 +337,16 @@ pub struct SharedBinanceRestGateway {
     maximum_upstream_timeout: Duration,
     persistent_state_path: Option<PathBuf>,
     persistence_error: Mutex<Option<String>>,
+    caller_stats: Mutex<BTreeMap<String, CallerGatewayStats>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CallerGatewayStats {
+    pub upstream_requests: u64,
+    pub cache_hits: u64,
+    pub estimated_weight: u64,
+    pub http_429_count: u64,
+    pub http_418_count: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -399,6 +409,7 @@ pub struct SharedGatewayStatus {
     pub consumed_weight: u32,
     pub weight_limit_per_minute: u32,
     pub budget_window_started_ms: Option<i64>,
+    pub callers: BTreeMap<String, CallerGatewayStats>,
 }
 
 impl SharedBinanceRestGateway {
@@ -416,6 +427,7 @@ impl SharedBinanceRestGateway {
             maximum_upstream_timeout: maximum_upstream_timeout.max(Duration::from_millis(1)),
             persistent_state_path: None,
             persistence_error: Mutex::new(None),
+            caller_stats: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -452,6 +464,7 @@ impl SharedBinanceRestGateway {
             maximum_upstream_timeout: maximum_upstream_timeout.max(Duration::from_millis(1)),
             persistent_state_path: Some(state_path),
             persistence_error: Mutex::new(persistence_error),
+            caller_stats: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -489,8 +502,10 @@ impl SharedBinanceRestGateway {
             consumed_weight: rate_limit.consumed_weight(),
             weight_limit_per_minute: self.weight_limit_per_minute,
             budget_window_started_ms: rate_limit.budget_window_started_ms(),
+            callers: self.caller_stats.lock().await.clone(),
         }
     }
+
     pub async fn get(
         &self,
         client: &Client,
@@ -500,6 +515,31 @@ impl SharedBinanceRestGateway {
         cache_ttl: Duration,
         request_timeout: Option<Duration>,
         label: &str,
+    ) -> anyhow::Result<Vec<u8>> {
+        self.get_for_caller(
+            client,
+            url,
+            query,
+            class,
+            cache_ttl,
+            request_timeout,
+            label,
+            "legacy",
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn get_for_caller(
+        &self,
+        client: &Client,
+        url: &str,
+        query: &[(String, String)],
+        class: RestRequestClass,
+        cache_ttl: Duration,
+        request_timeout: Option<Duration>,
+        label: &str,
+        caller_id: &str,
     ) -> anyhow::Result<Vec<u8>> {
         let key = RestRequestKey::new(url, query.iter().cloned());
         let key_lock = {
@@ -516,11 +556,13 @@ impl SharedBinanceRestGateway {
         let now_ms = Utc::now().timestamp_millis();
 
         if let Some(body) = self.cached(&key, now_ms).await {
+            self.record_cache_hit(caller_id).await;
             return Ok(body);
         }
         let _scheduler_permit = self.scheduler.acquire(key.clone(), class).await;
         let now_ms = Utc::now().timestamp_millis();
         if let Some(body) = self.cached(&key, now_ms).await {
+            self.record_cache_hit(caller_id).await;
             return Ok(body);
         }
         {
@@ -552,6 +594,7 @@ impl SharedBinanceRestGateway {
             .await
             .with_context(|| format!("failed to request {label}"))?;
         let status = response.status();
+        self.record_upstream_request(caller_id, class, status).await;
         if status == StatusCode::TOO_MANY_REQUESTS || status.as_u16() == 418 {
             let retry_after = response
                 .headers()
@@ -596,6 +639,31 @@ impl SharedBinanceRestGateway {
             "Binance REST request completed through shared gateway"
         );
         Ok(body)
+    }
+
+    async fn record_cache_hit(&self, caller_id: &str) {
+        let mut callers = self.caller_stats.lock().await;
+        let stats = callers.entry(caller_id.to_string()).or_default();
+        stats.cache_hits = stats.cache_hits.saturating_add(1);
+    }
+
+    async fn record_upstream_request(
+        &self,
+        caller_id: &str,
+        class: RestRequestClass,
+        status: StatusCode,
+    ) {
+        let mut callers = self.caller_stats.lock().await;
+        let stats = callers.entry(caller_id.to_string()).or_default();
+        stats.upstream_requests = stats.upstream_requests.saturating_add(1);
+        stats.estimated_weight = stats
+            .estimated_weight
+            .saturating_add(u64::from(class.weight()));
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            stats.http_429_count = stats.http_429_count.saturating_add(1);
+        } else if status.as_u16() == 418 {
+            stats.http_418_count = stats.http_418_count.saturating_add(1);
+        }
     }
 
     async fn cached(&self, key: &RestRequestKey, now_ms: i64) -> Option<Vec<u8>> {

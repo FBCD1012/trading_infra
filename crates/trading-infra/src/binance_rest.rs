@@ -43,6 +43,7 @@ pub struct BinanceRestClient {
     gateway: Arc<SharedBinanceRestGateway>,
     local_gateway_base: Option<String>,
     allow_direct_for_test: bool,
+    caller_id: String,
 }
 
 impl BinanceRestClient {
@@ -63,6 +64,10 @@ impl BinanceRestClient {
                 .filter(|value| !value.trim().is_empty())
                 .map(|value| value.trim_end_matches('/').to_string()),
             allow_direct_for_test: false,
+            caller_id: std::env::var("BINANCE_REST_CALLER_ID")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| "unidentified".to_string()),
         }
     }
 
@@ -483,6 +488,7 @@ impl BinanceRestClient {
         if let Some(base) = &self.local_gateway_base {
             let request = LocalGatewayRequest {
                 market: BinanceRestMarket::Futures,
+                caller_id: self.caller_id.clone(),
                 path: path.to_string(),
                 query: query.iter().cloned().collect(),
                 class,
@@ -540,6 +546,7 @@ impl BinanceRestClient {
                 .context("Spot REST URL does not match configured Binance base")?;
             let request = LocalGatewayRequest {
                 market: BinanceRestMarket::Spot,
+                caller_id: self.caller_id.clone(),
                 path: path.to_string(),
                 query: query.iter().cloned().collect(),
                 class: RestRequestClass::Kline,
@@ -889,6 +896,7 @@ mod tests {
             gateway: Arc::new(SharedBinanceRestGateway::default()),
             local_gateway_base: None,
             allow_direct_for_test: true,
+            caller_id: "test-client".to_string(),
         };
 
         let events = client
@@ -927,6 +935,7 @@ mod tests {
             gateway: Arc::new(SharedBinanceRestGateway::default()),
             local_gateway_base: None,
             allow_direct_for_test: true,
+            caller_id: "test-client".to_string(),
         };
 
         assert!(
@@ -965,6 +974,7 @@ mod tests {
             gateway: Arc::new(SharedBinanceRestGateway::default()),
             local_gateway_base: None,
             allow_direct_for_test: true,
+            caller_id: "test-client".to_string(),
         };
 
         let error = client
@@ -1005,6 +1015,7 @@ mod tests {
             gateway: Arc::new(SharedBinanceRestGateway::default()),
             local_gateway_base: None,
             allow_direct_for_test: true,
+            caller_id: "test-client".to_string(),
         };
 
         let (left, right) = tokio::join!(
@@ -1046,6 +1057,7 @@ mod tests {
             gateway: Arc::new(SharedBinanceRestGateway::default()),
             local_gateway_base: None,
             allow_direct_for_test: true,
+            caller_id: "test-client".to_string(),
         };
 
         assert!(
@@ -1096,6 +1108,7 @@ mod tests {
             gateway: Arc::new(SharedBinanceRestGateway::default()),
             local_gateway_base: Some(format!("http://{gateway_address}")),
             allow_direct_for_test: false,
+            caller_id: "test-client".to_string(),
         };
 
         let point = client.fetch_open_interest("BTCUSDT").await.unwrap();
@@ -1132,6 +1145,7 @@ mod tests {
             gateway: Arc::new(SharedBinanceRestGateway::default()),
             local_gateway_base: None,
             allow_direct_for_test: false,
+            caller_id: "test-client".to_string(),
         };
 
         let error = client
@@ -1172,6 +1186,7 @@ mod tests {
             gateway: Arc::new(SharedBinanceRestGateway::default()),
             local_gateway_base: None,
             allow_direct_for_test: false,
+            caller_id: "test-client".to_string(),
         };
 
         let error = client
@@ -1246,6 +1261,7 @@ mod tests {
             gateway: Arc::new(SharedBinanceRestGateway::default()),
             local_gateway_base: Some(format!("http://{gateway_address}")),
             allow_direct_for_test: false,
+            caller_id: "test-client".to_string(),
         };
 
         assert!(client.fetch_spot_klines("BTCUSDT", "1m", 1).await.is_ok());
