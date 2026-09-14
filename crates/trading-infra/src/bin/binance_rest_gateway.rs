@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use trading_infra::{
     binance_rest_gateway::SharedBinanceRestGateway,
@@ -25,6 +25,11 @@ async fn main() -> anyhow::Result<()> {
         weight_limit_per_minute > 0,
         "REST weight limit must be positive"
     );
+    let runtime_root = std::env::var("TRADING_RUNTIME_ROOT")
+        .unwrap_or_else(|_| "/Users/dongqing/trading_system".to_string());
+    let state_path = std::env::var("BINANCE_REST_GATEWAY_STATE_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(runtime_root).join("logs/binance_rest_gateway_state.json"));
     let proxy_url = std::env::var("BINANCE_REST_PROXY_URL")
         .ok()
         .filter(|value| !value.trim().is_empty());
@@ -33,8 +38,10 @@ async fn main() -> anyhow::Result<()> {
         client_builder = client_builder.proxy(reqwest::Proxy::all(proxy_url)?);
     }
     let service = BinanceRestGatewayService::with_bases(
-        Arc::new(SharedBinanceRestGateway::with_weight_limit_per_minute(
+        Arc::new(SharedBinanceRestGateway::with_persistent_state(
             weight_limit_per_minute,
+            Duration::from_secs(5),
+            state_path,
         )),
         client_builder.build()?,
         futures_base,

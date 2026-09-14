@@ -1,4 +1,6 @@
 use std::{
+    fs,
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -235,4 +237,98 @@ async fn gateway_applies_a_hard_timeout_when_the_caller_omits_one() {
     assert!(result.is_err());
     assert!(format!("{:#}", result.unwrap_err()).contains("timed out"));
     upstream_task.abort();
+}
+
+fn unique_state_path(label: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "trading-system-{label}-{}-{}.json",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ))
+}
+
+#[tokio::test]
+async fn http_418_cooldown_survives_gateway_restart_without_touching_upstream() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_address = upstream.local_addr().unwrap();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let request_count = Arc::clone(&requests);
+    let upstream_task = tokio::spawn(async move {
+        while let Ok(Ok((mut stream, _))) =
+            tokio::time::timeout(Duration::from_millis(500), upstream.accept()).await
+        {
+            request_count.fetch_add(1, Ordering::SeqCst);
+            let mut request = [0_u8; 2_048];
+            let _ = stream.read(&mut request).await;
+            stream
+                .write_all(
+                    b"HTTP/1.1 418 I'm a teapot\r\nRetry-After: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        }
+    });
+    let state_path = unique_state_path("gateway-cooldown-restart");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let first = SharedBinanceRestGateway::with_persistent_state(
+        1_200,
+        Duration::from_secs(1),
+        &state_path,
+    );
+    assert!(
+        first
+            .get(
+                &client,
+                &format!("http://{upstream_address}/fapi/v1/openInterest"),
+                &[("symbol".to_string(), "BTCUSDT".to_string())],
+                trading_infra::binance_rest_gateway::RestRequestClass::OpenInterest,
+                Duration::ZERO,
+                None,
+                "first gateway",
+            )
+            .await
+            .is_err()
+    );
+    drop(first);
+
+    let restarted = SharedBinanceRestGateway::with_persistent_state(
+        1_200,
+        Duration::from_secs(1),
+        &state_path,
+    );
+    let error = restarted
+        .get(
+            &client,
+            &format!("http://{upstream_address}/fapi/v1/depth"),
+            &[("symbol".to_string(), "BTCUSDT".to_string())],
+            trading_infra::binance_rest_gateway::RestRequestClass::DepthResync,
+            Duration::ZERO,
+            None,
+            "restarted gateway",
+        )
+        .await
+        .expect_err("persisted cooldown must fail before an upstream request");
+
+    assert!(format!("{error:#}").contains("cooldown"));
+    upstream_task.await.unwrap();
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    let _ = fs::remove_file(state_path);
+}
+
+#[tokio::test]
+async fn corrupt_cooldown_state_fails_conservatively_and_is_visible() {
+    let state_path = unique_state_path("gateway-corrupt-cooldown");
+    fs::write(&state_path, b"not-json").unwrap();
+
+    let gateway = SharedBinanceRestGateway::with_persistent_state(
+        1_200,
+        Duration::from_secs(1),
+        &state_path,
+    );
+    let status = gateway.status().await;
+
+    assert_eq!(status.cooldown_reason.as_deref(), Some("http_429"));
+    assert!(status.cooldown_until_ms.is_some());
+    assert!(status.cooldown_persistence_error.is_some());
+    let _ = fs::remove_file(state_path);
 }

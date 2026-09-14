@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeMap,
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock, Weak},
     time::Duration,
 };
@@ -132,7 +133,8 @@ impl GatewayQueue {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CooldownReason {
     Http429,
     Http418,
@@ -142,12 +144,15 @@ pub enum CooldownReason {
 pub struct RateLimitState {
     cooldown_until_ms: Option<i64>,
     cooldown_reason: Option<CooldownReason>,
+    cooldown_first_observed_ms: Option<i64>,
     budget_window_started_ms: Option<i64>,
     consumed_weight: u32,
 }
 
 impl RateLimitState {
     pub fn observe_cooldown(&mut self, now_ms: i64, duration_ms: i64, reason: CooldownReason) {
+        self.cooldown_first_observed_ms
+            .get_or_insert(now_ms);
         let proposed = now_ms.saturating_add(duration_ms.max(0));
         if self
             .cooldown_until_ms
@@ -330,6 +335,50 @@ pub struct SharedBinanceRestGateway {
     scheduler: Arc<RequestScheduler>,
     weight_limit_per_minute: u32,
     maximum_upstream_timeout: Duration,
+    persistent_state_path: Option<PathBuf>,
+    persistence_error: Mutex<Option<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedCooldownState {
+    schema_version: String,
+    cooldown_until_ms: Option<i64>,
+    cooldown_reason: Option<CooldownReason>,
+    cooldown_first_observed_ms: Option<i64>,
+}
+
+impl PersistedCooldownState {
+    const SCHEMA_VERSION: &'static str = "binance-rest-cooldown.v1";
+
+    fn from_rate_limit(state: &RateLimitState) -> Self {
+        Self {
+            schema_version: Self::SCHEMA_VERSION.to_string(),
+            cooldown_until_ms: state.cooldown_until_ms,
+            cooldown_reason: state.cooldown_reason,
+            cooldown_first_observed_ms: state.cooldown_first_observed_ms,
+        }
+    }
+
+    fn load(path: &Path) -> anyhow::Result<Option<Self>> {
+        match crate::storage::atomic_json::read::<Self>(path) {
+            Ok(state) => {
+                anyhow::ensure!(
+                    state.schema_version == Self::SCHEMA_VERSION,
+                    "unsupported Binance REST cooldown state schema {}",
+                    state.schema_version
+                );
+                Ok(Some(state))
+            }
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|source| source.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
 }
 
 impl Default for SharedBinanceRestGateway {
@@ -342,6 +391,8 @@ impl Default for SharedBinanceRestGateway {
 pub struct SharedGatewayStatus {
     pub cooldown_until_ms: Option<i64>,
     pub cooldown_reason: Option<String>,
+    pub cooldown_first_observed_ms: Option<i64>,
+    pub cooldown_persistence_error: Option<String>,
     pub cached_responses: usize,
     pub active_request_keys: usize,
     pub queued_requests: usize,
@@ -363,7 +414,56 @@ impl SharedBinanceRestGateway {
             scheduler: Arc::new(RequestScheduler::default()),
             weight_limit_per_minute: weight_limit_per_minute.max(1),
             maximum_upstream_timeout: maximum_upstream_timeout.max(Duration::from_millis(1)),
+            persistent_state_path: None,
+            persistence_error: Mutex::new(None),
         }
+    }
+
+    pub fn with_persistent_state(
+        weight_limit_per_minute: u32,
+        maximum_upstream_timeout: Duration,
+        state_path: impl AsRef<Path>,
+    ) -> Self {
+        let state_path = state_path.as_ref().to_path_buf();
+        let now_ms = Utc::now().timestamp_millis();
+        let (rate_limit, persistence_error) = match PersistedCooldownState::load(&state_path) {
+            Ok(Some(persisted)) => (
+                RateLimitState {
+                    cooldown_until_ms: persisted.cooldown_until_ms,
+                    cooldown_reason: persisted.cooldown_reason,
+                    cooldown_first_observed_ms: persisted.cooldown_first_observed_ms,
+                    ..RateLimitState::default()
+                },
+                None,
+            ),
+            Ok(None) => (RateLimitState::default(), None),
+            Err(error) => {
+                let mut conservative = RateLimitState::default();
+                conservative.observe_cooldown(now_ms, 120_000, CooldownReason::Http429);
+                (conservative, Some(format!("{error:#}")))
+            }
+        };
+        Self {
+            rate_limit: Mutex::new(rate_limit),
+            cache: Mutex::new(BTreeMap::new()),
+            key_locks: Mutex::new(BTreeMap::new()),
+            scheduler: Arc::new(RequestScheduler::default()),
+            weight_limit_per_minute: weight_limit_per_minute.max(1),
+            maximum_upstream_timeout: maximum_upstream_timeout.max(Duration::from_millis(1)),
+            persistent_state_path: Some(state_path),
+            persistence_error: Mutex::new(persistence_error),
+        }
+    }
+
+    async fn persist_cooldown(&self, state: &RateLimitState) {
+        let Some(path) = self.persistent_state_path.as_deref() else {
+            return;
+        };
+        let persisted = PersistedCooldownState::from_rate_limit(state);
+        let error = crate::storage::atomic_json::write_pretty_durable(path, &persisted)
+            .err()
+            .map(|error| format!("{error:#}"));
+        *self.persistence_error.lock().await = error;
     }
 
     pub async fn status(&self) -> SharedGatewayStatus {
@@ -375,6 +475,8 @@ impl SharedBinanceRestGateway {
         SharedGatewayStatus {
             cooldown_until_ms: rate_limit.cooldown_until_ms(),
             cooldown_reason,
+            cooldown_first_observed_ms: rate_limit.cooldown_first_observed_ms,
+            cooldown_persistence_error: self.persistence_error.lock().await.clone(),
             cached_responses: self.cache.lock().await.len(),
             active_request_keys: self
                 .key_locks
@@ -462,11 +564,13 @@ impl SharedBinanceRestGateway {
             } else {
                 (CooldownReason::Http429, 5_000)
             };
-            self.rate_limit.lock().await.observe_cooldown(
+            let mut rate_limit = self.rate_limit.lock().await;
+            rate_limit.observe_cooldown(
                 now_ms,
                 retry_after.unwrap_or(fallback_ms).max(fallback_ms),
                 reason,
             );
+            self.persist_cooldown(&rate_limit).await;
         }
         let body = response
             .error_for_status()
