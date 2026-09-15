@@ -62,6 +62,17 @@ fn workspace_packages_share_one_release_version() {
 }
 
 #[test]
+fn release_workflow_bounds_test_link_artifact_size() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workflow = fs::read_to_string(root.join(".github/workflows/release-gates.yml"))
+        .expect("read release workflow");
+    assert!(
+        workflow.contains("CARGO_PROFILE_TEST_DEBUG: 0"),
+        "full workspace test linking must disable debug symbols on the bounded GitHub runner"
+    );
+}
+
+#[test]
 fn every_executable_initializes_unified_observability() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut binaries = vec![

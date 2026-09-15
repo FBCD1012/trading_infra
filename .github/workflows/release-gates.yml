@@ -18,6 +18,9 @@ jobs:
   rust-workspace:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - name: Check out repository
         uses: actions/checkout@v7.0.1
