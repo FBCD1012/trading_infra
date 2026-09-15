@@ -65,5 +65,8 @@ sensitive URL query parameters are redacted before either output channel.
 - Tests cover unhealthy, recovery, rejection, and correlation identities.
 - New direct `println!`/`eprintln!` calls are not added outside explicit display code.
 
-Legacy text logs remain during one migration cycle. The Path RAW launcher also starts `trace follow`
-under the same `TRADING_SESSION_ID`, and one Ctrl-C terminates every owned process.
+Legacy text logs remain during one migration cycle. The Path RAW launcher propagates one
+`TRADING_SESSION_ID` and keeps observability persistence enabled, but does not start `trace follow`
+or print observability events in the business terminal. Operators can run the trace CLI explicitly
+from another terminal when diagnosis is required. One Ctrl-C terminates every process owned by the
+Path RAW launcher; the shared machine-level Binance REST gateway remains resident.
