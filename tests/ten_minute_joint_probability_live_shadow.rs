@@ -141,6 +141,102 @@ fn complete_evaluation(window_start_ms: i64) -> JointEvaluationV1 {
 }
 
 #[test]
+fn future_timestamps_cannot_admit_joint_predictions() {
+    for case in ["source", "first_seen", "last_updated", "features", "equal"] {
+        let root = temp_dir("future-time");
+        let joint_dir = root.join("joint");
+        let now = if case == "features" { 779_999 } else { 780_000 };
+        let mut state = initialize_joint_shadow_state(
+            "sha256:m2-test",
+            "sha256:path-test",
+            &JointShadowPolicyV1::default(),
+            600_000,
+        )
+        .unwrap();
+        upsert_joint_evaluation(&mut state, complete_evaluation(600_000), now).unwrap();
+        match case {
+            "source" => state.updated_at_ms = now + 1,
+            "first_seen" => state.events[0].first_observed_at_ms = now + 1,
+            "last_updated" => state.events[0].last_updated_at_ms = now + 1,
+            _ => {}
+        }
+        persist_joint_shadow_state(&joint_dir, &state).unwrap();
+        let result =
+            update_joint_probability_oos(&artifact(), &joint_dir, &root.join("oos"), now).unwrap();
+        assert_eq!(
+            result.new_predictions,
+            usize::from(case == "equal"),
+            "case={case}"
+        );
+        let recovered =
+            update_joint_probability_oos(&artifact(), &joint_dir, &root.join("oos"), now + 2)
+                .unwrap();
+        assert_eq!(
+            recovered.state.predictions.len(),
+            1,
+            "recovered case={case}"
+        );
+        assert_eq!(recovered.new_predictions, usize::from(case != "equal"));
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn new_predictions_must_be_before_deadline_and_without_known_settlement() {
+    for (now, settled, expected_predictions) in [
+        (1_199_999, false, 1),
+        (1_200_000, false, 0),
+        (1_200_010, false, 0),
+        (1_200_011, true, 0),
+        (800_020, true, 0),
+    ] {
+        let root = temp_dir("late-admission");
+        let joint_dir = root.join("joint");
+        let output_dir = root.join("oos");
+        let mut state = initialize_joint_shadow_state(
+            "sha256:m2-test",
+            "sha256:path-test",
+            &JointShadowPolicyV1::default(),
+            600_000,
+        )
+        .unwrap();
+        persist_joint_shadow_state(&joint_dir, &state).unwrap();
+        update_joint_probability_oos(&artifact(), &joint_dir, &output_dir, 790_000).unwrap();
+        // Event is first seen after OOS started. This must not override the deadline.
+        upsert_joint_evaluation(&mut state, complete_evaluation(600_000), 800_000).unwrap();
+        if settled {
+            attach_joint_settlement(
+                &mut state,
+                600_000,
+                JointSettlementV1 {
+                    target_settlement_ms: 1_200_000,
+                    settlement_time_ms: 1_200_010,
+                    outcome: M2LiveOutcome::Up,
+                    m2_max_up_bps: 10.0,
+                    m2_max_down_bps: 5.0,
+                    m3_max_up_bps: 8.0,
+                    m3_max_down_bps: 4.0,
+                    actionable: false,
+                },
+                1_200_010,
+            )
+            .unwrap();
+        }
+        state.updated_at_ms = now;
+        persist_joint_shadow_state(&joint_dir, &state).unwrap();
+        let result =
+            update_joint_probability_oos(&artifact(), &joint_dir, &output_dir, now).unwrap();
+        assert_eq!(
+            result.new_predictions, expected_predictions,
+            "now={now}, settled={settled}"
+        );
+        assert_eq!(result.new_settlements, 0);
+        assert_eq!(result.state.predictions.len(), expected_predictions);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn future_oos_predicts_only_complete_post_cutoff_events_and_later_scores_them() {
     let root = temp_dir("lifecycle");
     let joint_dir = root.join("joint");

@@ -6,6 +6,7 @@
 BINANCE_REST_GATEWAY_PID="${BINANCE_REST_GATEWAY_PID:-}"
 BINANCE_REST_GATEWAY_OWNED="${BINANCE_REST_GATEWAY_OWNED:-0}"
 BINANCE_REST_GATEWAY_START_LOCK_OWNED=0
+BINANCE_REST_GATEWAY_EXPECTED_PROTOCOL="binance-rest-gateway-v2"
 
 binance_rest_gateway_defaults() {
   local runtime_root="${TRADING_RUNTIME_ROOT:-/Users/dongqing/trading_system}"
@@ -45,10 +46,55 @@ binance_rest_gateway_release_start_lock() {
 binance_rest_gateway_health() {
   local health
   health="$(curl --silent --show-error --fail --max-time 3 "${BINANCE_REST_GATEWAY_URL}/v1/health" 2>/dev/null)" || return 1
-  if [[ "$health" != *'"protocol":"binance-rest-gateway-v2"'* ]]; then
-    printf '[失败] Binance REST gateway protocol mismatch at %s\n' "$BINANCE_REST_GATEWAY_URL" >&2
+  if [[ "$health" != *"\"protocol\":\"${BINANCE_REST_GATEWAY_EXPECTED_PROTOCOL}\""* ]]; then
+    printf '[检测] Binance REST gateway protocol mismatch at %s\n' "$BINANCE_REST_GATEWAY_URL" >&2
     return 78
   fi
+}
+
+binance_rest_gateway_replace_incompatible_local() {
+  local candidate_protocol port listener_pids listener_pid listener_command attempt
+  [[ -x "$BINANCE_REST_GATEWAY_BINARY" ]] || {
+    printf '[失败] Binance REST gateway binary缺失：%s\n' "$BINANCE_REST_GATEWAY_BINARY" >&2
+    return 78
+  }
+  candidate_protocol="$("$BINANCE_REST_GATEWAY_BINARY" --protocol 2>/dev/null || true)"
+  if [[ "$candidate_protocol" != "$BINANCE_REST_GATEWAY_EXPECTED_PROTOCOL" ]]; then
+    printf '[失败] 磁盘上的Binance REST gateway仍是旧版；请先重新编译：%s\n' \
+      "$BINANCE_REST_GATEWAY_BINARY" >&2
+    return 78
+  fi
+  command -v lsof >/dev/null 2>&1 && command -v ps >/dev/null 2>&1 || {
+    printf '[失败] 无法安全识别占用Binance REST gateway端口的进程\n' >&2
+    return 78
+  }
+  port="${BINANCE_REST_GATEWAY_BIND##*:}"
+  listener_pids="$(lsof -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true)"
+  [[ -n "$listener_pids" && "$listener_pids" != *$'\n'* ]] || {
+    printf '[失败] 无法唯一识别不兼容的本机Binance REST gateway进程\n' >&2
+    return 78
+  }
+  listener_pid="$listener_pids"
+  listener_command="$(ps -p "$listener_pid" -o command= 2>/dev/null || true)"
+  case "$listener_command" in
+    "$BINANCE_REST_GATEWAY_BINARY"|"$BINANCE_REST_GATEWAY_BINARY "*) ;;
+    *)
+      printf '[失败] 端口%s由非托管进程占用，拒绝自动停止：%s\n' \
+        "$port" "${listener_command:-unknown}" >&2
+      return 78
+      ;;
+  esac
+  printf '[切换] 停止占用端口的旧网关，改用当前release · pid=%s\n' "$listener_pid"
+  kill -TERM "$listener_pid" 2>/dev/null || return 1
+  for attempt in {1..50}; do
+    kill -0 "$listener_pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$listener_pid" 2>/dev/null; then
+    printf '[失败] 不兼容的Binance REST gateway未能正常退出 · pid=%s\n' "$listener_pid" >&2
+    return 1
+  fi
+  printf '[启动] 已切换到当前release网关 · %s\n' "$BINANCE_REST_GATEWAY_EXPECTED_PROTOCOL"
 }
 
 binance_rest_gateway_validate_local_url() {
@@ -128,7 +174,10 @@ binance_rest_gateway_ensure() {
     binance_rest_gateway_require_ready_state
     return $?
   fi
-  [[ "$health_status" != "78" ]] || return 78
+  if [[ "$health_status" == "78" ]]; then
+    binance_rest_gateway_replace_incompatible_local || return $?
+    health_status=1
+  fi
   [[ -x "$BINANCE_REST_GATEWAY_BINARY" ]] || {
     printf '[失败] Binance REST gateway binary缺失：%s\n' "$BINANCE_REST_GATEWAY_BINARY" >&2
     return 78

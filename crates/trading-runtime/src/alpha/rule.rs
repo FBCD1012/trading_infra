@@ -7,10 +7,9 @@ use super::{
 
 pub(crate) use super::expectancy::{alpha_candidate, apply_liquidity_ranking};
 pub(crate) use super::matchers::{
-    dynamic_short_continuation, five_minute_flow_not_long, high_quality,
-    matches_high_quality_short, matches_supertrend_far_short, min_supertrend_distance_bps,
-    not_deep_35k_lower_edge_chase, not_extended_35k_lower_edge_chase, not_late_window_chase,
-    short_bias, short_pullback_confirmation_first, unmatched_blockers,
+    five_minute_flow_not_long, high_quality, matches_high_quality_short,
+    not_extended_35k_lower_edge_chase, short_bias, short_pullback_confirmation_first,
+    unmatched_blockers,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]

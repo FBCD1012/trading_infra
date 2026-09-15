@@ -324,7 +324,11 @@ fn quiet_startup_summary_uses_alpha_layers_without_legacy_seed_or_scan_language(
     };
     let mut app = test_app_with_live_window(live_window);
     app.config.alpha.live = vec![crate::alpha::AlphaRuleId::R2sHq.label().to_string()];
-    app.config.alpha.paper = vec![crate::alpha::AlphaRuleId::R2sStFar.label().to_string()];
+    app.config.alpha.paper = vec![
+        crate::alpha::AlphaRuleId::S2cShortOiDepthCvd
+            .label()
+            .to_string(),
+    ];
     app.config.alpha.research = vec![crate::alpha::AlphaRuleId::E3rShort.label().to_string()];
     app.config.cross_market_probability.enabled = true;
 
@@ -408,7 +412,9 @@ fn realtime_display_emits_live_alpha_candidates_and_throttles_same_minute() {
     let mut config = Config::default();
     config.alpha.live = vec![
         crate::alpha::AlphaRuleId::R2sHq.label().to_string(),
-        crate::alpha::AlphaRuleId::R2sStFar.label().to_string(),
+        crate::alpha::AlphaRuleId::S2cShortOiDepthCvd
+            .label()
+            .to_string(),
     ];
     let mut last_idle_minute = None;
     let mut first_idle = b_grade_decision();
@@ -435,8 +441,10 @@ fn realtime_display_emits_live_alpha_candidates_and_throttles_same_minute() {
     b_tier_alpha.ts = 240_000;
     b_tier_alpha.alpha_decision = Some(crate::alpha::AlphaDecision::from_signal(
         crate::alpha::AlphaSignal {
-            rule_id: crate::alpha::AlphaRuleId::R2sStFar,
-            rule_label: crate::alpha::AlphaRuleId::R2sStFar.label().to_string(),
+            rule_id: crate::alpha::AlphaRuleId::S2cShortOiDepthCvd,
+            rule_label: crate::alpha::AlphaRuleId::S2cShortOiDepthCvd
+                .label()
+                .to_string(),
             direction: MarketDirection::Short,
             score: 64,
             expectancy_grade: crate::alpha::AlphaExpectancyGrade::B,
@@ -519,13 +527,19 @@ fn event_contract_alpha_display_uses_fixed_expiry_without_tp_sl() {
 fn realtime_display_hides_paper_but_emits_unconfirmed_live_candidate() {
     let mut config = Config::default();
     config.alpha.live = vec![crate::alpha::AlphaRuleId::R2sHq.label().to_string()];
-    config.alpha.paper = vec![crate::alpha::AlphaRuleId::R2sStFar.label().to_string()];
+    config.alpha.paper = vec![
+        crate::alpha::AlphaRuleId::S2cShortOiDepthCvd
+            .label()
+            .to_string(),
+    ];
     let mut last_display_minute = None;
 
     let mut paper = b_grade_decision();
     let mut paper_alpha = test_alpha_decision(MarketDirection::Short, true, Vec::new());
-    paper_alpha.signal.rule_id = crate::alpha::AlphaRuleId::R2sStFar;
-    paper_alpha.signal.rule_label = crate::alpha::AlphaRuleId::R2sStFar.label().to_string();
+    paper_alpha.signal.rule_id = crate::alpha::AlphaRuleId::S2cShortOiDepthCvd;
+    paper_alpha.signal.rule_label = crate::alpha::AlphaRuleId::S2cShortOiDepthCvd
+        .label()
+        .to_string();
     paper.alpha_decision = Some(paper_alpha);
 
     let mut unconfirmed_live = b_grade_decision();

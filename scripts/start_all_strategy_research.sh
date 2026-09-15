@@ -27,6 +27,7 @@ SUPERVISOR_STATUS_FILE="${SESSION_DIR}/supervisor_status.json"
 PORT="${BIND_ADDR##*:}"
 ALL_STRATEGY_LOCK_DIR="${ALL_STRATEGY_LOCK_DIR:-artifacts/research_runtime/all_strategy.lock}"
 SHARED_BIN_PATH="${TRADING_SYSTEM_BIN_PATH:-target/release/trading_system}"
+RESEARCH_BIN_PATH="${TRADING_RESEARCH_BIN_PATH:-target/release/trading_research}"
 
 SUPERVISOR_PID=""
 MICRO_WATCH_PID=""
@@ -65,7 +66,7 @@ start_micro_watcher() {
 }
 
 start_m2_future_oos() {
-  M2_OOS_BINARY="$SHARED_BIN_PATH" \
+  M2_OOS_BINARY="$RESEARCH_BIN_PATH" \
   M2_OOS_MARKOUTS="$M2_MARKOUTS_PATH" \
   M2_OOS_MICROSTRUCTURE="$M2_MICROSTRUCTURE_PATH" \
   M2_OOS_OUTPUT_DIR="$M2_OUTPUT_DIR" \
@@ -74,7 +75,7 @@ start_m2_future_oos() {
 }
 
 start_m2_shadow() {
-  TRADING_SYSTEM_BIN_PATH="$SHARED_BIN_PATH" \
+  TRADING_RESEARCH_BIN_PATH="$RESEARCH_BIN_PATH" \
   M2_SAMPLES_PATH="$M2_SAMPLES_PATH" \
   M2_OUTPUT_DIR="$M2_OUTPUT_DIR" \
     bash scripts/start_ten_minute_m2_shadow.sh &
@@ -133,10 +134,22 @@ if [[ -n "${TRADING_SYSTEM_BIN_PATH:-}" ]]; then
 else
   ui_status wait "在健康监督启动前构建 trading_system --release"
   cargo build --release --quiet --bin trading_system
-  cargo build --release --quiet --bin trading_research --features research-cli
-  cargo build --release --quiet --bin binance_rest_gateway
-  ui_status ready "Runtime/Research 构建完成 | binary=${SHARED_BIN_PATH}"
+  ui_status ready "Runtime 构建完成 | binary=${SHARED_BIN_PATH}"
 fi
+
+# Research readiness is independent of whether the runtime binary was supplied.
+if [[ -n "${TRADING_RESEARCH_BIN_PATH:-}" ]]; then
+  if [[ ! -x "$RESEARCH_BIN_PATH" ]]; then
+    echo "[错误] 指定的 trading_research 二进制不可执行：${RESEARCH_BIN_PATH}" >&2
+    exit 1
+  fi
+else
+  cargo build --release --quiet --bin trading_research --features research-cli
+fi
+if [[ -z "${BINANCE_REST_GATEWAY_BINARY:-}" ]]; then
+  cargo build --release --quiet -p trading-infra --bin binance_rest_gateway
+fi
+ui_status ready "Runtime/Research/Gateway 构建完成 | runtime=${SHARED_BIN_PATH} | research=${RESEARCH_BIN_PATH}"
 export BINANCE_REST_CALLER_ID="${BINANCE_REST_CALLER_ID:-all-strategy-research}"
 BINANCE_REST_GATEWAY_BINARY="${BINANCE_REST_GATEWAY_BINARY:-$ROOT_DIR/target/release/binance_rest_gateway}"
 binance_rest_gateway_ensure "$CONFIG_PATH"

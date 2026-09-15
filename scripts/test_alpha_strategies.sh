@@ -108,7 +108,7 @@ run_report() {
 
     printf '[研究] Alpha 策略 10 分钟测试 | recent=%sh | min_samples=%s | selected_only=%s | cluster_gap=%ss\n' \
         "$RECENT_HOURS" "$MIN_SAMPLES" "$SELECTED_ONLY" "$CLUSTER_GAP_SEC"
-    cargo run --release -- alpha-context-edge --config "$CONFIG_PATH" "${args[@]}"
+    cargo run --release --features research-cli --bin trading_research -- alpha-context-edge --config "$CONFIG_PATH" "${args[@]}"
     if [[ ! -f "$output_json" ]]; then
         printf '[错误] Alpha Context 报告未生成：%s\n' "$output_json" >&2
         return 1

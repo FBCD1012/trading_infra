@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BINARY="${PATH_SHAPE_BINARY_PATH:-$ROOT_DIR/target/path-shape-release/release/trading_system}"
+BINARY="${PATH_SHAPE_BINARY_PATH:-$ROOT_DIR/target/release/trading_research}"
 CANDIDATE="${PATH_SHAPE_CANDIDATE_PATH:-$ROOT_DIR/artifacts/research_runs/ten_minute_path_risk_structural_sweep_v2/path_shape/path_risk_structural_v1.json}"
 SAMPLES="${PATH_SHAPE_SAMPLES_PATH:-$ROOT_DIR/logs/ten_minute_pricing_samples_v4.csv}"
 MARKOUTS="${PATH_SHAPE_MARKOUTS_PATH:-$ROOT_DIR/logs/ten_minute_pricing_markouts_v4.csv}"

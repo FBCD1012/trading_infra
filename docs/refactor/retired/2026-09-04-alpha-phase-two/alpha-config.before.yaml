@@ -1,0 +1,20 @@
+alpha:
+  evaluation_interval_ms: 500
+  registration_warmup_secs: 60
+  restore_pending_on_startup: false
+  live:
+    - R2S-HQ
+  paper:
+    - R2S-ST-FAR
+    - S2C-SHORT-OI-DEPTH-CVD
+    - MSR-REV-LONG
+  research: []
+  rules:
+    R2S-HQ:
+      min_liquidity_score: 60
+    R2S-ST-FAR:
+      min_liquidity_score: 60
+    S2C-SHORT-OI-DEPTH-CVD:
+      min_liquidity_score: 60
+    MSR-REV-LONG:
+      min_liquidity_score: 60

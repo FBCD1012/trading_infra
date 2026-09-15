@@ -19,6 +19,53 @@ const RETIRED: [&str; 11] = [
 ];
 
 #[test]
+fn phase_two_retired_rule_and_default_disable() {
+    assert!(AlphaRuleId::R2sStFar.is_retired());
+    let config = Config::load("config.yaml").unwrap();
+    assert_eq!(
+        AlphaRegistry::all_from_config(&config).rule_ids(),
+        vec![AlphaRuleId::MsrRevLong]
+    );
+    assert!(AlphaRegistry::default().rule_ids().is_empty());
+}
+
+#[test]
+fn phase_two_explicit_offline_baselines_remain_available() {
+    let mut config = Config::default();
+    config.alpha = Default::default();
+    config.alpha.research = vec!["R2S-HQ".into(), "S2C-SHORT-OI-DEPTH-CVD".into()];
+    assert_eq!(
+        AlphaRegistry::research_from_config(&config).rule_ids(),
+        vec![AlphaRuleId::R2sHq, AlphaRuleId::S2cShortOiDepthCvd]
+    );
+}
+
+#[test]
+fn phase_two_archive_is_exact_and_runtime_module_is_removed() {
+    use sha2::{Digest, Sha256};
+    use std::{fs, path::Path};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let archive = root.join("docs/refactor/retired/2026-09-04-alpha-phase-two");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(archive.join("manifest.json")).unwrap()).unwrap();
+    for entry in manifest["files"].as_array().unwrap() {
+        let bytes = fs::read(archive.join(entry["archived_path"].as_str().unwrap())).unwrap();
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&bytes)),
+            entry["sha256"].as_str().unwrap()
+        );
+    }
+    assert!(
+        !root
+            .join("crates/trading-runtime/src/alpha/rules/r2s_st_far.rs")
+            .exists()
+    );
+    let modules =
+        fs::read_to_string(root.join("crates/trading-runtime/src/alpha/rules/mod.rs")).unwrap();
+    assert!(!modules.contains("r2s_st_far"));
+}
+
+#[test]
 fn archive_keeps_exact_sources_and_no_retired_module_is_compiled() {
     use sha2::{Digest, Sha256};
     use std::{fs, path::Path};
@@ -73,7 +120,7 @@ fn direct_registry_construction_cannot_reintroduce_retired_rules() {
             panic!("retired evaluator must never run");
         }
     }
-    for label in RETIRED {
+    for label in RETIRED.into_iter().chain(["R2S-ST-FAR"]) {
         let registry = AlphaRegistry::new(vec![Box::new(HistoricalRule(label.parse().unwrap()))]);
         assert!(registry.rule_ids().is_empty());
         assert!(
@@ -86,7 +133,7 @@ fn direct_registry_construction_cannot_reintroduce_retired_rules() {
 
 #[test]
 fn retired_rules_cannot_be_reactivated_by_any_old_config_layer() {
-    for label in RETIRED {
+    for label in RETIRED.into_iter().chain(["R2S-ST-FAR"]) {
         for spelling in [label.to_string(), label.to_lowercase().replace('-', "_")] {
             for layer in 0..4 {
                 let mut config = Config::default();
@@ -140,10 +187,10 @@ fn supported_rules_keep_registration_order_and_parameter_overrides() {
     let mut config = Config::load("config.yaml").unwrap();
     let expected = vec![
         AlphaRuleId::R2sHq,
-        AlphaRuleId::R2sStFar,
         AlphaRuleId::S2cShortOiDepthCvd,
         AlphaRuleId::MsrRevLong,
     ];
+    config.alpha.live = vec!["R2S-HQ".into(), "S2C-SHORT-OI-DEPTH-CVD".into()];
     assert_eq!(AlphaRegistry::all_from_config(&config).rule_ids(), expected);
     config
         .alpha

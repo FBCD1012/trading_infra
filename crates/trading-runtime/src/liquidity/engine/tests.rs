@@ -543,6 +543,7 @@ fn agg_trade_websocket_idle_timeout_is_not_the_execution_latency_gate() {
         StdDuration::from_secs(30)
     );
     assert_eq!(config.liquidity.max_signal_latency_ms, 2_000);
+    assert_eq!(policy.agg_trade_rest_fallback_stale_ms, 2_000);
 }
 
 #[test]
@@ -590,6 +591,10 @@ fn rest_fallback_trigger_uses_recovery_stale_threshold_not_execution_latency_gat
         transaction_time: Some(now - Duration::seconds(1)),
         local_received_at: now - Duration::seconds(1),
     };
+    let fresh_trade = crate::liquidity::monitor::AggTradeSample {
+        local_received_at: now - Duration::seconds(1),
+        ..recent_trade.clone()
+    };
     let stale_trade = crate::liquidity::monitor::AggTradeSample {
         local_received_at: now - Duration::seconds(3),
         ..recent_trade.clone()
@@ -612,7 +617,7 @@ fn rest_fallback_trigger_uses_recovery_stale_threshold_not_execution_latency_gat
 
     assert!(!super::agg_trade_needs_rest_fallback(
         &policy,
-        Some(&recent_trade),
+        Some(&fresh_trade),
         now
     ));
     assert!(super::agg_trade_needs_rest_fallback(
@@ -629,6 +634,35 @@ fn rest_fallback_trigger_uses_recovery_stale_threshold_not_execution_latency_gat
         &policy,
         Some(&stale_book_ticker),
         now
+    ));
+}
+
+#[test]
+fn agg_trade_rest_recovery_continues_while_id_gap_is_open_even_when_feed_is_fresh() {
+    let config = crate::config::Config::default();
+    let policy = super::driver_policy::policy_from_config(&config);
+    let now = Utc::now();
+    let fresh_trade = crate::liquidity::monitor::AggTradeSample {
+        aggregate_trade_id: Some(105),
+        first_trade_id: Some(105),
+        last_trade_id: Some(105),
+        ts: now,
+        price: 100.0,
+        quantity: 1.0,
+        aggressive_buy: true,
+        exchange_event_time: Some(now),
+        transaction_time: Some(now),
+        local_received_at: now,
+    };
+    let mut cursor = super::AggTradeRecoveryCursor::default();
+    cursor.observe_live_id(100);
+    cursor.observe_live_id(105);
+
+    assert!(super::agg_trade_recovery_needed(
+        &policy,
+        Some(&fresh_trade),
+        now,
+        &cursor,
     ));
 }
 

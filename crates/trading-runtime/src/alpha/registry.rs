@@ -14,7 +14,7 @@ use super::{
     liquidity::{confirm_alpha_liquidity, confirm_alpha_liquidity_with_wall_v2},
     metadata::{AlphaRuleMetadata, default_rule_config},
     rule::{AlphaContext, AlphaRule, AlphaRuleConfig, apply_liquidity_ranking},
-    rules::{MsrRevLongRule, R2sHqRule, R2sStFarRule, S2cShortOiDepthCvdRule},
+    rules::{MsrRevLongRule, R2sHqRule, S2cShortOiDepthCvdRule},
     types::{AlphaCandidate, AlphaDecision, AlphaRuleId, AlphaSignal},
 };
 
@@ -33,7 +33,8 @@ impl AlphaRegistry {
     }
 
     pub fn default_rules() -> Self {
-        Self::new(vec![Box::<R2sHqRule>::default()])
+        // Research baselines require explicit registration, never implicit activation.
+        Self::new(Vec::new())
     }
 
     pub fn from_config(config: &Config) -> Self {
@@ -263,10 +264,10 @@ fn build_rule(rule_id: AlphaRuleId, config: AlphaRuleConfig) -> Option<Box<dyn A
         | AlphaRuleId::R2lPbDeep
         | AlphaRuleId::R2lStFar
         | AlphaRuleId::SseLongCont
-        | AlphaRuleId::SseShortBreak => return None,
+        | AlphaRuleId::SseShortBreak
+        | AlphaRuleId::R2sStFar => return None,
         AlphaRuleId::MsrRevLong => Box::new(MsrRevLongRule::new(config)),
         AlphaRuleId::R2sHq => Box::new(R2sHqRule::new(config)),
-        AlphaRuleId::R2sStFar => Box::new(R2sStFarRule::new(config)),
         AlphaRuleId::S2cShortOiDepthCvd => Box::new(S2cShortOiDepthCvdRule::new(config)),
     };
     Some(rule)

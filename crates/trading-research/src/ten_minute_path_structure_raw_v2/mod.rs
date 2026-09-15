@@ -204,7 +204,9 @@ impl PathStructureRawRecorderV2 {
             .context("raw path trajectory has no active observation")?;
         ensure!(
             point.window_start_ms == active.observation.window_start_ms
-                && point.target_settlement_ms == active.observation.target_settlement_ms,
+                && point.target_settlement_ms == active.observation.target_settlement_ms
+                && point.collector_protocol == active.observation.collector_protocol
+                && point.collector_build_sha == active.observation.collector_build_sha,
             "raw path trajectory identity mismatch"
         );
         if active

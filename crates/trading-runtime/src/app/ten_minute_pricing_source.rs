@@ -34,6 +34,11 @@ struct TenMinutePricingSourceRuntime {
     microstructure: MicrostructureSampleCollector,
     kernel: SettlementKernel,
     dispatcher: SettlementDispatcher,
+    maintenance_store: SqliteSettlementStore,
+    settlement_retention_ms: i64,
+    settlement_maintenance_interval_ms: i64,
+    settlement_cleanup_batch_size: u64,
+    last_settlement_maintenance_ms: Option<i64>,
     last_snapshot_ms: Option<i64>,
 }
 
@@ -54,6 +59,19 @@ impl TenMinutePricingSourceRuntime {
             config.settlement.delivery_retry_base_ms,
             config.settlement.delivery_retry_max_ms,
         );
+        let settlement_retention_ms =
+            i64::try_from(config.ten_minute_pricing.source_settlement_retention_hours)
+                .context("pricing source settlement retention is too large")?
+                .checked_mul(3_600_000)
+                .context("pricing source settlement retention overflow")?;
+        let settlement_maintenance_interval_ms = i64::try_from(
+            config
+                .ten_minute_pricing
+                .source_settlement_maintenance_interval_secs,
+        )
+        .context("pricing source settlement maintenance interval is too large")?
+        .checked_mul(1_000)
+        .context("pricing source settlement maintenance interval overflow")?;
         Ok(Self {
             pricing: TenMinutePricingCollector::new(config),
             microstructure: MicrostructureSampleCollector::new_with_storage_maintenance(
@@ -61,8 +79,36 @@ impl TenMinutePricingSourceRuntime {
             ),
             kernel,
             dispatcher,
+            maintenance_store: SqliteSettlementStore::open(
+                database_path,
+                config.settlement.busy_timeout_ms,
+            )?,
+            settlement_retention_ms,
+            settlement_maintenance_interval_ms,
+            settlement_cleanup_batch_size: config
+                .ten_minute_pricing
+                .source_settlement_cleanup_batch_size,
+            last_settlement_maintenance_ms: None,
             last_snapshot_ms: None,
         })
+    }
+
+    fn maintain_settlement_storage(&mut self, now_ms: i64) -> anyhow::Result<()> {
+        if self.last_settlement_maintenance_ms.is_some_and(|last| {
+            now_ms.saturating_sub(last) < self.settlement_maintenance_interval_ms
+        }) {
+            return Ok(());
+        }
+        self.last_settlement_maintenance_ms = Some(now_ms);
+        let cutoff_ms = now_ms.saturating_sub(self.settlement_retention_ms).max(0);
+        let cleanup = self
+            .maintenance_store
+            .cleanup_acknowledged_before(cutoff_ms, self.settlement_cleanup_batch_size)?;
+        ensure!(
+            !cleanup.skipped_missing_indexes,
+            "pricing source settlement retention indexes are missing"
+        );
+        Ok(())
     }
 
     fn observe_snapshot(
@@ -100,6 +146,7 @@ impl TenMinutePricingSourceRuntime {
             .collect::<Vec<_>>();
         self.kernel.observe_trades(trades)?;
         self.dispatcher.dispatch_due(generated_at_ms)?;
+        self.maintain_settlement_storage(generated_at_ms)?;
         self.microstructure
             .observe_snapshot_with_kernel(snapshot, &mut self.kernel);
 
@@ -248,6 +295,10 @@ mod tests {
         let mut config = Config::default();
         config.ten_minute_pricing.sample_minutes = vec![2];
         config.ten_minute_pricing.sample_capture_max_delay_ms = 10_000;
+        config.ten_minute_pricing.source_settlement_retention_hours = 1;
+        config
+            .ten_minute_pricing
+            .source_settlement_maintenance_interval_secs = 1;
         config.ten_minute_pricing.samples_path = samples.display().to_string();
         config.ten_minute_pricing.markouts_path = markouts.display().to_string();
         config.ten_minute_candidate_mining.fair_model_path =
@@ -302,6 +353,32 @@ mod tests {
         let markout_text = std::fs::read_to_string(&markouts).unwrap();
         assert!(markout_text.starts_with("schema_version,feature_version,protocol_hash"));
         assert!(markout_text.contains("ten_minute_pricing_markout.v4"));
+        let database = root.join("source.sqlite3");
+        let acknowledged_before_cleanup: i64 = rusqlite::Connection::open(&database)
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM settlement_results WHERE acknowledged_at_ms IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(acknowledged_before_cleanup > 0);
+
+        let mut maintenance_tick = settlement;
+        maintenance_tick.generated_at = Utc.timestamp_millis_opt(5_000_000).single().unwrap();
+        maintenance_tick.snapshot.ten_minute_pricing = None;
+        maintenance_tick.snapshot.recent_agg_trades.clear();
+        runtime.observe_snapshot(&maintenance_tick).unwrap();
+
+        let acknowledged_after_cleanup: i64 = rusqlite::Connection::open(&database)
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM settlement_results WHERE acknowledged_at_ms IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(acknowledged_after_cleanup, 0);
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -4,7 +4,27 @@ use serde::{Deserialize, Serialize};
 use crate::path_structure::{PathStructureClassV1, PathStructureFirstTouchV1};
 
 pub const PATH_STRUCTURE_RAW_SCHEMA_V2: &str = "ten_minute_path_structure_raw.v2";
+pub const PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3: &str =
+    "ten_minute_path_structure_raw_collector.v3";
+pub const LEGACY_PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL: &str = "legacy-unversioned";
+pub const LEGACY_PATH_STRUCTURE_RAW_COLLECTOR_BUILD_SHA: &str = "legacy-unversioned";
 const TEN_MINUTES_MS: i64 = 600_000;
+
+fn legacy_collector_protocol() -> String {
+    LEGACY_PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL.into()
+}
+
+fn legacy_collector_build_sha() -> String {
+    LEGACY_PATH_STRUCTURE_RAW_COLLECTOR_BUILD_SHA.into()
+}
+
+fn collector_identity_is_valid(protocol: &str, build_sha: &str) -> bool {
+    (protocol == LEGACY_PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL
+        && build_sha == LEGACY_PATH_STRUCTURE_RAW_COLLECTOR_BUILD_SHA)
+        || (protocol == PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3
+            && build_sha.len() == 64
+            && build_sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,6 +40,10 @@ pub struct PathStructureRawObservationV2 {
     pub source_age_ms: i64,
     pub source_sequence_continuous: bool,
     pub config_hash: String,
+    #[serde(default = "legacy_collector_protocol")]
+    pub collector_protocol: String,
+    #[serde(default = "legacy_collector_build_sha")]
+    pub collector_build_sha: String,
     pub actionable: bool,
 }
 
@@ -37,6 +61,7 @@ impl PathStructureRawObservationV2 {
                 && self.strike_price.is_finite()
                 && self.strike_price > 0.0
                 && !self.config_hash.trim().is_empty()
+                && collector_identity_is_valid(&self.collector_protocol, &self.collector_build_sha,)
                 && !self.actionable,
             "invalid raw path structure observation"
         );
@@ -62,6 +87,10 @@ pub struct PathStructureRawTrajectoryPointV2 {
     pub source_age_ms: i64,
     pub sequence_continuous: bool,
     pub valid: bool,
+    #[serde(default = "legacy_collector_protocol")]
+    pub collector_protocol: String,
+    #[serde(default = "legacy_collector_build_sha")]
+    pub collector_build_sha: String,
     pub actionable: bool,
 }
 
@@ -84,6 +113,7 @@ impl PathStructureRawTrajectoryPointV2 {
                 && self.aggressive_sell_notional >= 0.0
                 && self.max_trade_notional.is_finite()
                 && self.max_trade_notional >= 0.0
+                && collector_identity_is_valid(&self.collector_protocol, &self.collector_build_sha,)
                 && !self.actionable,
             "invalid raw path structure trajectory point"
         );
@@ -154,6 +184,10 @@ pub struct PathStructureRawSettlementV2 {
     pub maximum_gap_ms: i64,
     pub trainable: bool,
     pub unavailable_reason: Option<String>,
+    #[serde(default = "legacy_collector_protocol")]
+    pub collector_protocol: String,
+    #[serde(default = "legacy_collector_build_sha")]
+    pub collector_build_sha: String,
     pub actionable: bool,
 }
 
@@ -182,6 +216,8 @@ impl PathStructureRawSettlementV2 {
             maximum_gap_ms: 0,
             trainable: false,
             unavailable_reason: Some(reason.into()),
+            collector_protocol: observation.collector_protocol.clone(),
+            collector_build_sha: observation.collector_build_sha.clone(),
             actionable: false,
         }
     }
@@ -200,7 +236,9 @@ pub fn derive_raw_path_structure_labels(
         ensure!(
             point.event_id == observation.event_id
                 && point.window_start_ms == observation.window_start_ms
-                && point.target_settlement_ms == observation.target_settlement_ms,
+                && point.target_settlement_ms == observation.target_settlement_ms
+                && point.collector_protocol == observation.collector_protocol
+                && point.collector_build_sha == observation.collector_build_sha,
             "raw path structure trajectory identity mismatch"
         );
     }
@@ -324,6 +362,8 @@ pub fn derive_raw_path_structure_labels(
         maximum_gap_ms,
         trainable: true,
         unavailable_reason: None,
+        collector_protocol: observation.collector_protocol.clone(),
+        collector_build_sha: observation.collector_build_sha.clone(),
         actionable: false,
     })
 }

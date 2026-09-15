@@ -8,7 +8,8 @@ use std::{
 static TEST_DIR_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 use trading_core::path_structure_raw_v2::{
-    PATH_STRUCTURE_RAW_SCHEMA_V2, PathStructureRawLabelPolicyV2, PathStructureRawObservationV2,
+    PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3, PATH_STRUCTURE_RAW_SCHEMA_V2,
+    PathStructureRawLabelPolicyV2, PathStructureRawObservationV2,
     PathStructureRawTrajectoryPointV2,
 };
 use trading_research::ten_minute_path_structure_raw_v2::{
@@ -131,6 +132,8 @@ fn observation() -> PathStructureRawObservationV2 {
         source_age_ms: 0,
         source_sequence_continuous: true,
         config_hash: "sha256:test".into(),
+        collector_protocol: PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3.into(),
+        collector_build_sha: "a".repeat(64),
         actionable: false,
     }
 }
@@ -152,6 +155,8 @@ fn point(second_ms: i64, distance: f64) -> PathStructureRawTrajectoryPointV2 {
         source_age_ms: 0,
         sequence_continuous: true,
         valid: true,
+        collector_protocol: PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3.into(),
+        collector_build_sha: "a".repeat(64),
         actionable: false,
     }
 }

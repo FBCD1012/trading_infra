@@ -722,6 +722,10 @@ fn agg_trade_websocket_idle_timeout_is_separate_from_execution_latency_gate() {
     let default_config = Config::default();
     assert_eq!(default_config.liquidity.max_signal_latency_ms, 2_000);
     assert_eq!(
+        default_config.liquidity.agg_trade_rest_fallback_stale_ms,
+        2_000
+    );
+    assert_eq!(
         default_config.liquidity.agg_trade_ws_idle_timeout_ms,
         30_000
     );
@@ -732,6 +736,10 @@ fn agg_trade_websocket_idle_timeout_is_separate_from_execution_latency_gate() {
 
     let sample_config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert_eq!(sample_config.liquidity.max_signal_latency_ms, 2_000);
+    assert_eq!(
+        sample_config.liquidity.agg_trade_rest_fallback_stale_ms,
+        2_000
+    );
     assert_eq!(sample_config.liquidity.agg_trade_ws_idle_timeout_ms, 30_000);
     assert_eq!(
         sample_config.liquidity.agg_trade_rest_fallback_stale_ms,
@@ -827,6 +835,22 @@ fn ten_minute_pricing_research_defaults_are_shadow_only_and_configurable() {
     assert_eq!(config.ten_minute_pricing.sample_minutes, vec![0, 3, 5, 8]);
     assert_eq!(
         config.ten_minute_pricing.sample_capture_max_delay_ms,
+        10_000
+    );
+    assert_eq!(
+        config.ten_minute_pricing.source_settlement_retention_hours,
+        24
+    );
+    assert_eq!(
+        config
+            .ten_minute_pricing
+            .source_settlement_maintenance_interval_secs,
+        60
+    );
+    assert_eq!(
+        config
+            .ten_minute_pricing
+            .source_settlement_cleanup_batch_size,
         10_000
     );
     assert_eq!(
@@ -1077,12 +1101,8 @@ fn microstructure_freeze_defaults_and_sample_candidate_are_configured() {
 
 #[test]
 fn sample_config_controls_alpha_strategy_layers() {
-    let live = vec!["R2S-HQ".to_string()];
-    let paper = vec![
-        "R2S-ST-FAR".to_string(),
-        "S2C-SHORT-OI-DEPTH-CVD".to_string(),
-        "MSR-REV-LONG".to_string(),
-    ];
+    let live: Vec<String> = Vec::new();
+    let paper = vec!["MSR-REV-LONG".to_string()];
     let research: Vec<String> = Vec::new();
     let sample_config = Config::load(SAMPLE_CONFIG_PATH).expect("config.yaml should load");
     assert_eq!(sample_config.alpha.evaluation_interval_ms, 500);
@@ -1093,39 +1113,23 @@ fn sample_config_controls_alpha_strategy_layers() {
     assert_eq!(sample_config.alpha.research, research);
     assert_eq!(
         sample_config.alpha.active_enabled(),
-        vec![
-            "R2S-HQ".to_string(),
-            "R2S-ST-FAR".to_string(),
-            "S2C-SHORT-OI-DEPTH-CVD".to_string(),
-            "MSR-REV-LONG".to_string()
-        ]
+        vec!["MSR-REV-LONG".to_string()]
     );
     assert_eq!(
         sample_config.alpha.active_rule_labels(),
-        vec![
-            "R2S-HQ".to_string(),
-            "R2S-ST-FAR".to_string(),
-            "S2C-SHORT-OI-DEPTH-CVD".to_string(),
-            "MSR-REV-LONG".to_string()
-        ]
+        vec!["MSR-REV-LONG".to_string()]
     );
     assert_eq!(
         sample_config.alpha.research_rule_labels(),
         Vec::<String>::new()
     );
-    assert_eq!(
-        sample_config.alpha.stage_for_label("R2S-HQ"),
-        Some(AlphaRuleStage::Live)
-    );
-    assert_eq!(
-        sample_config.alpha.stage_for_label("R2S-ST-FAR"),
-        Some(AlphaRuleStage::Paper)
-    );
+    assert_eq!(sample_config.alpha.stage_for_label("R2S-HQ"), None);
+    assert_eq!(sample_config.alpha.stage_for_label("R2S-ST-FAR"), None);
     assert_eq!(
         sample_config
             .alpha
             .stage_for_label("S2C-SHORT-OI-DEPTH-CVD"),
-        Some(AlphaRuleStage::Paper)
+        None
     );
     assert_eq!(sample_config.alpha.stage_for_label("R2L-HQ-PB-DEEP"), None);
     assert_eq!(sample_config.alpha.stage_for_label("NO-SUCH-RULE"), None);
@@ -1134,15 +1138,7 @@ fn sample_config_controls_alpha_strategy_layers() {
         .rules
         .get("R2S-HQ")
         .expect("R2S-HQ override");
-    assert_eq!(
-        sample_config
-            .alpha
-            .rules
-            .get("R2S-ST-FAR")
-            .expect("R2S-ST-FAR override")
-            .min_liquidity_score,
-        Some(60)
-    );
+    assert!(!sample_config.alpha.rules.contains_key("R2S-ST-FAR"));
     assert_eq!(
         sample_config
             .alpha
@@ -1323,12 +1319,12 @@ fn alpha_layers_take_precedence_over_legacy_enabled() {
     let mut config = Config::default();
     config.alpha.enabled = vec!["R2L-PB-DEEP".to_string()];
     config.alpha.live = vec!["R2S-HQ".to_string()];
-    config.alpha.paper = vec!["R2S-ST-FAR".to_string()];
+    config.alpha.paper = vec!["MSR-REV-LONG".to_string()];
     config.alpha.research = vec!["E3R-LONG".to_string()];
 
     assert_eq!(
         config.alpha.active_rule_labels(),
-        vec!["R2S-HQ".to_string(), "R2S-ST-FAR".to_string()]
+        vec!["R2S-HQ".to_string(), "MSR-REV-LONG".to_string()]
     );
     assert_eq!(
         config.alpha.stage_for_label("R2L-PB-DEEP"),

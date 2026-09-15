@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::binance_rest_gateway::{RestRequestClass, SharedBinanceRestGateway};
 
+pub const BINANCE_REST_GATEWAY_PROTOCOL: &str = "binance-rest-gateway-v2";
+
 const ALLOWED_FUTURES_PATHS: &[&str] = &[
     "/fapi/v1/aggTrades",
     "/fapi/v1/continuousKlines",
@@ -130,7 +132,7 @@ fn valid_caller_id(value: &str) -> bool {
 async fn health() -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "ok",
-        protocol: "binance-rest-gateway-v2",
+        protocol: BINANCE_REST_GATEWAY_PROTOCOL,
     })
 }
 

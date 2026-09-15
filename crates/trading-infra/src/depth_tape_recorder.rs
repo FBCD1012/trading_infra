@@ -197,6 +197,8 @@ impl ProductionDepthTapeSink {
         for row in behavior.iter().filter(|row| row.window_secs == 1) {
             compact.accumulator.observe_behavior_window(row.clone());
         }
+        let mut rejected = 0_u64;
+        let mut first_rejection = None;
         for row in depth {
             match compact.accumulator.push(row.clone(), None) {
                 Ok(Some(second)) => {
@@ -204,9 +206,19 @@ impl ProductionDepthTapeSink {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    warn!("compact depth row was rejected: {error:#}");
+                    rejected = rejected.saturating_add(1);
+                    if first_rejection.is_none() {
+                        first_rejection = Some(format!("{error:#}"));
+                    }
                 }
             }
+        }
+        if rejected > 0 {
+            warn!(
+                rejected,
+                reason = first_rejection.as_deref().unwrap_or("unknown"),
+                "compact depth batch contained rejected rows"
+            );
         }
         sync_compact_accumulator_stats(compact, &self.stats);
     }

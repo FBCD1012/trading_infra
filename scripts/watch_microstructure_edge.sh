@@ -7,6 +7,18 @@ source scripts/lib/process_tree.sh
 ui_logo research
 
 CONFIG_PATH="${CONFIG_PATH:-config.yaml}"
+RESEARCH_BINARY="${TRADING_RESEARCH_BIN_PATH:-$PWD/target/release/trading_research}"
+
+prepare_research_binary() {
+  if [[ -z "${TRADING_RESEARCH_BIN_PATH:-}" ]]; then
+    cargo build --release --features research-cli --bin trading_research || return $?
+  fi
+  if [[ ! -x "$RESEARCH_BINARY" ]]; then
+    echo "[edge][error] research binary is not executable: $RESEARCH_BINARY" >&2
+    return 1
+  fi
+  "$RESEARCH_BINARY" --help >/dev/null || return $?
+}
 
 config_section_value() {
   local section="$1"
@@ -483,7 +495,7 @@ write_ten_minute_candidate_report() {
   local candidate_output_json="$1"
   local finalized_at_epoch="$2"
   mkdir -p "$TEN_MINUTE_CANDIDATE_OUTPUT_DIR" || return 1
-  cargo run --quiet -- ten-minute-candidate-update \
+  "$RESEARCH_BINARY" ten-minute-candidate-update \
     --config "$CONFIG_PATH" \
     --path "$TEN_MINUTE_MARKOUT_CSV" \
     --window-id "${window_start_epoch}_${window_end_epoch}" \
@@ -523,7 +535,7 @@ write_alpha_context_edge_report() {
 
   mkdir -p "$ALPHA_OUTPUT_DIR" || return 1
   rm -f -- "$staged_output" "${staged_output}.gz"
-  if ! cargo run --quiet -- alpha-context-edge "${args[@]}"; then
+  if ! "$RESEARCH_BINARY" alpha-context-edge "${args[@]}"; then
     rm -f -- "$staged_output" "${staged_output}.gz"
     return 1
   fi
@@ -545,7 +557,7 @@ write_microstructure_edge_report() {
   local output_json="$1"
   local finalized_at_epoch="$2"
   mkdir -p "$OUTPUT_DIR" || return 1
-  cargo run --quiet -- microstructure-edge \
+  "$RESEARCH_BINARY" microstructure-edge \
     --config "$CONFIG_PATH" \
     --path "$MARKOUT_CSV" \
     --min-samples "$MIN_SAMPLES" \
@@ -566,7 +578,7 @@ write_microstructure_edge_report() {
 write_microstructure_asof_reversal_report() {
   local output_json="$1"
   mkdir -p "$ASOF_OUTPUT_DIR" || return 1
-  cargo run --quiet -- microstructure-asof-reversal \
+  "$RESEARCH_BINARY" microstructure-asof-reversal \
     --config "$CONFIG_PATH" \
     --path "$MARKOUT_CSV" \
     --horizons-sec "$ASOF_HORIZONS_SEC" \
@@ -586,7 +598,7 @@ write_frozen_validation_report() {
   local frozen_output_json="$1"
   local finalized_at_epoch="$2"
   mkdir -p "$FROZEN_OUTPUT_DIR" || return 1
-  cargo run --quiet -- microstructure-freeze-update \
+  "$RESEARCH_BINARY" microstructure-freeze-update \
     --config "$CONFIG_PATH" \
     --path "$MARKOUT_CSV" \
     --window-id "${window_start_epoch}_${window_end_epoch}" \
@@ -604,7 +616,7 @@ write_frozen_validation_report() {
 write_poly_two_leg_report() {
   local poly_output_json="$1"
   mkdir -p "$(dirname "$poly_output_json")" || return 1
-  cargo run --quiet -- poly-two-leg-report \
+  "$RESEARCH_BINARY" poly-two-leg-report \
     --config "$CONFIG_PATH" \
     --path "$POLY_TWO_LEG_MARKOUT_CSV" \
     --train-fraction 0.7 \
@@ -687,10 +699,10 @@ write_runtime_reports() {
   daily_output="${DAILY_REPORT_DIR}/${window_start_epoch}_${window_end_epoch}.json"
   risk_output="${RISK_REPORT_DIR}/${window_start_epoch}_${window_end_epoch}.txt"
   run_runtime_report "daily-report" \
-    cargo run --quiet -- daily-report --config "$CONFIG_PATH" --output "$daily_output" \
+    "$RESEARCH_BINARY" daily-report --config "$CONFIG_PATH" --output "$daily_output" \
     || daily_status=$?
   run_runtime_report "risk-report" \
-    cargo run --quiet -- risk-report --config "$CONFIG_PATH" --output "$risk_output" \
+    "$RESEARCH_BINARY" risk-report --config "$CONFIG_PATH" --output "$risk_output" \
     || risk_status=$?
   ((daily_status == 0 && risk_status == 0))
 }
@@ -698,7 +710,7 @@ write_runtime_reports() {
 update_cross_market_fusion_state() {
   local governance_output_json="$1"
   local finalized_at_epoch="$2"
-  cargo run --quiet -- cross-market-fusion-update \
+  "$RESEARCH_BINARY" cross-market-fusion-update \
     --config "$CONFIG_PATH" \
     --path "$POLY_TWO_LEG_MARKOUT_CSV" \
     --dataset auto \
@@ -957,6 +969,10 @@ if [[ "${WATCHER_LIBRARY_ONLY:-0}" == "1" ]]; then
     return 0
   fi
   exit 0
+fi
+
+if [[ "$DRY_SCHEDULE" != "1" ]]; then
+  prepare_research_binary
 fi
 
 load_or_initialize_state

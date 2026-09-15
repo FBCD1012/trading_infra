@@ -67,10 +67,6 @@ impl PathStructureLiquidityClient {
             response.schema_version == "v1" && !response.symbol.trim().is_empty(),
             "unsupported path structure liquidity protocol"
         );
-        ensure!(
-            response.snapshot.is_execution_grade,
-            "path structure liquidity source is not execution-grade"
-        );
         let generated_at_ms = response.generated_at.timestamp_millis();
         let source_age_ms = now_ms - generated_at_ms;
         ensure!(

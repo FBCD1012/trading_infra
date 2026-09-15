@@ -304,17 +304,14 @@ where
         .iter()
         .map(|r| r.m3_up_probability)
         .collect::<Vec<_>>();
-    let best_base = [
+    let (best_brier, best_log_loss) = best_baseline_metrics([
         probability_metrics(&holdout, &m2_base),
         probability_metrics(&holdout, &m3_base),
-    ]
-    .into_iter()
-    .min_by(|left, right| left.log_loss.total_cmp(&right.log_loss))
-    .expect("two base metrics");
-    if holdout_metrics.brier >= best_base.brier {
+    ]);
+    if holdout_metrics.brier >= best_brier {
         blockers.push("joint_holdout_brier_not_better_than_best_base".into());
     }
-    if holdout_metrics.log_loss >= best_base.log_loss {
+    if holdout_metrics.log_loss >= best_log_loss {
         blockers.push("joint_holdout_log_loss_not_better_than_best_base".into());
     }
     artifact.blockers = blockers.clone();
@@ -637,6 +634,38 @@ fn probability_metrics(
         probabilities,
     )
 }
+fn best_baseline_metrics(bases: [JointProbabilityMetrics; 2]) -> (f64, f64) {
+    (
+        bases[0].brier.min(bases[1].brier),
+        bases[0].log_loss.min(bases[1].log_loss),
+    )
+}
+
+#[cfg(test)]
+mod baseline_tests {
+    use super::*;
+
+    #[test]
+    fn baseline_metrics_use_independent_minima() {
+        let m2 = JointProbabilityMetrics {
+            events: 100,
+            brier: 0.20,
+            log_loss: 0.50,
+        };
+        let m3 = JointProbabilityMetrics {
+            events: 100,
+            brier: 0.15,
+            log_loss: 0.60,
+        };
+        assert_eq!(
+            best_baseline_metrics([m2.clone(), m3.clone()]),
+            (0.15, 0.50)
+        );
+        assert_eq!(best_baseline_metrics([m3.clone(), m2]), (0.15, 0.50));
+        assert_eq!(best_baseline_metrics([m3.clone(), m3]), (0.15, 0.60));
+    }
+}
+
 fn probability_metrics_labels(labels: &[bool], probabilities: &[f64]) -> JointProbabilityMetrics {
     let n = labels.len() as f64;
     JointProbabilityMetrics {

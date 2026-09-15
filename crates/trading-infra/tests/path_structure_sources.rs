@@ -36,7 +36,7 @@ fn reads_supported_liquidity_facts_and_enforces_freshness() {
 }
 
 #[test]
-fn rejects_stale_or_non_execution_grade_source() {
+fn rejects_stale_snapshot_but_accepts_fresh_trades_when_depth_is_degraded() {
     let stale = r#"{
       "schema_version":"v1",
       "generated_at":"1970-01-01T00:00:01Z","symbol":"BTCUSDT","refresh_ms":500,
@@ -50,11 +50,46 @@ fn rejects_stale_or_non_execution_grade_source() {
     let degraded = r#"{
       "schema_version":"v1",
       "generated_at":"1970-01-01T00:00:03Z","symbol":"BTCUSDT","refresh_ms":500,
-      "snapshot":{"recent_agg_trades":[],"is_execution_grade":false}
+      "snapshot":{
+        "recent_agg_trades":[{
+          "aggregate_trade_id":8,"first_trade_id":8,"last_trade_id":8,
+          "ts":"1970-01-01T00:00:02.950Z","price":100.5,"quantity":2.0,
+          "aggressive_buy":true,"exchange_event_time":"1970-01-01T00:00:02.950Z",
+          "transaction_time":"1970-01-01T00:00:02.950Z",
+          "local_received_at":"1970-01-01T00:00:02.980Z"
+        }],
+        "is_execution_grade":false
+      }
     }"#;
     let (endpoint, server) = serve_once(degraded);
     let client = PathStructureLiquidityClient::new(endpoint, Duration::from_secs(1)).unwrap();
-    assert!(client.fetch_fresh(3_100, 1_000).is_err());
+    let facts = client.fetch_fresh(3_100, 1_000).unwrap();
+    assert!(!facts.execution_grade);
+    assert_eq!(facts.recent_agg_trades.len(), 1);
+    server.join().unwrap();
+}
+
+#[test]
+fn accepts_fresh_snapshot_when_latest_trade_is_old() {
+    let body = r#"{
+      "schema_version":"v1",
+      "generated_at":"1970-01-01T00:00:05Z","symbol":"BTCUSDT","refresh_ms":500,
+      "snapshot":{
+        "recent_agg_trades":[{
+          "aggregate_trade_id":9,"first_trade_id":9,"last_trade_id":9,
+          "ts":"1970-01-01T00:00:01Z","price":100.5,"quantity":2.0,
+          "aggressive_buy":true,"exchange_event_time":"1970-01-01T00:00:01Z",
+          "transaction_time":"1970-01-01T00:00:01Z",
+          "local_received_at":"1970-01-01T00:00:01.050Z"
+        }],
+        "is_execution_grade":true
+      }
+    }"#;
+    let (endpoint, server) = serve_once(body);
+    let client = PathStructureLiquidityClient::new(endpoint, Duration::from_secs(1)).unwrap();
+    let facts = client.fetch_fresh(5_100, 1_000).unwrap();
+    assert_eq!(facts.generated_at_ms, 5_000);
+    assert_eq!(facts.recent_agg_trades.len(), 1);
     server.join().unwrap();
 }
 

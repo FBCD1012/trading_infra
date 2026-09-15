@@ -218,6 +218,9 @@ pub struct TenMinutePricingResearchConfig {
     pub markouts_path: String,
     pub pending_path: String,
     pub max_markout_lag_ms: i64,
+    pub source_settlement_retention_hours: u64,
+    pub source_settlement_maintenance_interval_secs: u64,
+    pub source_settlement_cleanup_batch_size: u64,
     #[serde(default)]
     pub allow_paper: bool,
     #[serde(default)]
@@ -234,6 +237,9 @@ impl Default for TenMinutePricingResearchConfig {
             markouts_path: "logs/ten_minute_pricing_markouts_v4.csv".into(),
             pending_path: "logs/ten_minute_pricing_pending_v4.json".into(),
             max_markout_lag_ms: 5_000,
+            source_settlement_retention_hours: 24,
+            source_settlement_maintenance_interval_secs: 60,
+            source_settlement_cleanup_batch_size: 10_000,
             allow_paper: false,
             allow_live: false,
         }

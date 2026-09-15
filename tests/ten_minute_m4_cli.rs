@@ -27,7 +27,7 @@ fn future_oos_status_is_read_only_when_artifacts_are_missing() {
         std::process::id(),
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
     ));
-    let output = Command::new(env!("CARGO_BIN_EXE_trading_system"))
+    let output = Command::new(env!("CARGO_BIN_EXE_trading_research"))
         .args([
             "ten-minute-m4",
             "oos",

@@ -1,4 +1,4 @@
-use anyhow::{Context, ensure};
+use anyhow::Context;
 use chrono::{DateTime, Utc};
 use reqwest::{Client, Proxy, StatusCode, header::RETRY_AFTER};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -744,7 +744,6 @@ pub fn parse_futures_agg_trades(
 
     let rows: Vec<FuturesAggTradeResponse> =
         serde_json::from_str(text).context("failed to parse futures agg trade")?;
-    ensure!(!rows.is_empty(), "futures agg trade response was empty");
     Ok(rows
         .into_iter()
         .map(|response| AggTradeEvent {
@@ -902,6 +901,12 @@ mod tests {
         assert_eq!(events[0].aggregate_trade_id, Some(42));
         assert_eq!(events[1].aggregate_trade_id, Some(43));
         assert_eq!(events[1].first_trade_id, Some(1005));
+    }
+
+    #[test]
+    fn futures_agg_trade_recovery_accepts_a_successful_empty_response() {
+        let events = parse_futures_agg_trades("[]", "BTCUSDT", Utc::now()).unwrap();
+        assert!(events.is_empty());
     }
 
     #[tokio::test]

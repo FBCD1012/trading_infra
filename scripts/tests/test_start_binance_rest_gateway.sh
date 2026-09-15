@@ -35,6 +35,7 @@ grep -q 'cooling_down' "$HELPER"
 grep -q 'cooldown_until_ms' "$HELPER"
 grep -q 'BINANCE_REST_GATEWAY_START_LOCK' "$HELPER"
 grep -q 'binance_rest_gateway_acquire_start_lock' "$HELPER"
+grep -q 'binance_rest_gateway_replace_incompatible_local' "$HELPER"
 grep -q 'BINANCE_REST_CALLER_ID' "$ROOT_DIR/scripts/start_clean_research.sh"
 grep -q 'BINANCE_REST_CALLER_ID' "$ROOT_DIR/scripts/start_ten_minute_path_structure_live.sh"
 
@@ -48,6 +49,36 @@ mismatch_output="$({ ROOT_DIR="$ROOT_DIR" bash -c '
   [[ "$code" == "78" ]]
 '; } 2>&1)"
 grep -q 'protocol mismatch' <<<"$mismatch_output"
+
+replacement_output="$({ ROOT_DIR="$ROOT_DIR" bash -c '
+  source "$ROOT_DIR/scripts/lib/binance_rest_gateway.sh"
+  probe_dir="$(mktemp -d)"
+  trap '\''rm -rf "$probe_dir"'\'' EXIT
+  candidate="$probe_dir/binance_rest_gateway"
+  printf '\''#!/usr/bin/env bash\nprintf "binance-rest-gateway-v2\\n"\n'\'' >"$candidate"
+  chmod +x "$candidate"
+  BINANCE_REST_GATEWAY_BINARY="$candidate"
+  BINANCE_REST_GATEWAY_BIND="127.0.0.1:18787"
+  terminated=0
+  lsof() { printf "4242\\n"; }
+  ps() { printf "%s\\n" "$candidate"; }
+  sleep() { :; }
+  kill() {
+    if [[ "$1" == "-TERM" && "$2" == "4242" ]]; then
+      terminated=1
+      printf "terminated:%s\\n" "$2"
+      return 0
+    fi
+    if [[ "$1" == "-0" && "$2" == "4242" ]]; then
+      [[ "$terminated" == "0" ]]
+      return
+    fi
+    return 1
+  }
+  binance_rest_gateway_replace_incompatible_local
+'; } 2>&1)"
+grep -q 'terminated:4242' <<<"$replacement_output"
+grep -q '已切换到当前release网关' <<<"$replacement_output"
 
 cooldown_output="$({ ROOT_DIR="$ROOT_DIR" bash -c '
   source "$ROOT_DIR/scripts/lib/binance_rest_gateway.sh"

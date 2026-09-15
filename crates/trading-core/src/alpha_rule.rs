@@ -35,8 +35,9 @@ impl AlphaRuleId {
             | Self::R2lPbDeep
             | Self::R2lStFar
             | Self::SseLongCont
-            | Self::SseShortBreak => true,
-            Self::MsrRevLong | Self::R2sHq | Self::R2sStFar | Self::S2cShortOiDepthCvd => false,
+            | Self::SseShortBreak
+            | Self::R2sStFar => true,
+            Self::MsrRevLong | Self::R2sHq | Self::S2cShortOiDepthCvd => false,
         }
     }
 

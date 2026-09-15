@@ -50,17 +50,12 @@ alpha:
   evaluation_interval_ms: 500
   registration_warmup_secs: 60
   restore_pending_on_startup: false
-  live:
-    - R2S-HQ
+  live: []
   paper:
-    - R2S-ST-FAR
-    - S2C-SHORT-OI-DEPTH-CVD
     - MSR-REV-LONG
   research: []
   rules:
     R2S-HQ:
-      min_liquidity_score: 60
-    R2S-ST-FAR:
       min_liquidity_score: 60
     S2C-SHORT-OI-DEPTH-CVD:
       min_liquidity_score: 60
@@ -222,6 +217,11 @@ ten_minute_pricing:
   markouts_path: logs/ten_minute_pricing_markouts_v4.csv
   pending_path: logs/ten_minute_pricing_pending_v4.json
   max_markout_lag_ms: 5000
+  # The dedicated SQLite database is a short-lived recovery queue; durable
+  # pricing and markout facts remain in the versioned CSV ledgers above.
+  source_settlement_retention_hours: 24
+  source_settlement_maintenance_interval_secs: 60
+  source_settlement_cleanup_batch_size: 10000
   allow_paper: false
   allow_live: false
 ten_minute_m0_probability:
@@ -415,6 +415,8 @@ liquidity:
   depth_ws_idle_timeout_ms: 30000
   book_ticker_ws_idle_timeout_ms: 30000
   agg_trade_ws_idle_timeout_ms: 30000
+  # Path sampling becomes invalid after 3s, so REST recovery must begin first.
+  agg_trade_rest_fallback_stale_ms: 2000
   liquidation_ws_idle_timeout_ms: 600000
   agg_trade_rest_fallback_timeout_ms: 3000
   book_ticker_rest_fallback_timeout_ms: 3000

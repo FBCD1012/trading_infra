@@ -217,6 +217,20 @@ impl Config {
             "settlement.maintenance_interval_secs must be positive"
         );
         ensure!(
+            self.ten_minute_pricing.source_settlement_retention_hours > 0,
+            "ten_minute_pricing.source_settlement_retention_hours must be positive"
+        );
+        ensure!(
+            self.ten_minute_pricing
+                .source_settlement_maintenance_interval_secs
+                > 0,
+            "ten_minute_pricing.source_settlement_maintenance_interval_secs must be positive"
+        );
+        ensure!(
+            (1..=100_000).contains(&self.ten_minute_pricing.source_settlement_cleanup_batch_size),
+            "ten_minute_pricing.source_settlement_cleanup_batch_size must be between 1 and 100000"
+        );
+        ensure!(
             (1..=100_000).contains(&self.settlement.cleanup_batch_size),
             "settlement.cleanup_batch_size must be between 1 and 100000"
         );

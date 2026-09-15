@@ -439,7 +439,7 @@ fn trainer_smoke_creates_research_artifacts_without_future_oos_approval() {
     let config_path = fixture.path("config.yaml");
     fs::write(&config_path, serde_yaml::to_string(&config).unwrap()).unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_trading_system"))
+    let output = Command::new(env!("CARGO_BIN_EXE_trading_research"))
         .args([
             "ten-minute-m0-train",
             "--config",
@@ -511,7 +511,7 @@ fn no_winner_preserves_existing_artifacts() {
     let config_path = fixture.path("config.yaml");
     fs::write(&config_path, serde_yaml::to_string(&config).unwrap()).unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_trading_system"))
+    let output = Command::new(env!("CARGO_BIN_EXE_trading_research"))
         .args([
             "ten-minute-m0-train",
             "--config",

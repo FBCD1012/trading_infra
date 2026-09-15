@@ -2,6 +2,7 @@ use std::{
     collections::BTreeMap,
     io::{self, Write},
     path::PathBuf,
+    sync::LazyLock,
     thread,
     time::Duration,
 };
@@ -9,11 +10,13 @@ use std::{
 use anyhow::ensure;
 use chrono::{TimeZone, Utc};
 use clap::Parser;
+use sha2::{Digest, Sha256};
 use trading_core::{
     liquidity_service::AggTradeSnapshot,
     path_structure::PathStructureClassV1,
     path_structure_raw_v2::{
-        PATH_STRUCTURE_RAW_SCHEMA_V2, PathStructureRawLabelPolicyV2, PathStructureRawObservationV2,
+        PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3, PATH_STRUCTURE_RAW_SCHEMA_V2,
+        PathStructureRawLabelPolicyV2, PathStructureRawObservationV2,
         PathStructureRawTrajectoryPointV2,
     },
 };
@@ -28,6 +31,36 @@ const WINDOW_MS: i64 = 600_000;
 const FREEZE_GRACE_MS: i64 = 1_000;
 const LATE_ARRIVAL_GRACE_MS: i64 = 10_000;
 const CONFIG_HASH: &str = "path-structure-raw-live-v2-default";
+static COLLECTOR_BUILD_SHA: LazyLock<String> = LazyLock::new(collector_build_sha);
+
+fn collector_build_sha() -> String {
+    let sources: &[(&str, &[u8])] = &[
+        (
+            "collector",
+            include_bytes!("ten_minute_path_structure_raw_oos.rs"),
+        ),
+        (
+            "recorder",
+            include_bytes!("../ten_minute_path_structure_raw_v2/mod.rs"),
+        ),
+        (
+            "protocol",
+            include_bytes!("../../../trading-core/src/path_structure_raw_v2.rs"),
+        ),
+        (
+            "source-client",
+            include_bytes!("../../../trading-infra/src/path_structure_sources.rs"),
+        ),
+    ];
+    let mut digest = Sha256::new();
+    for (name, source) in sources {
+        digest.update(name.as_bytes());
+        digest.update([0]);
+        digest.update(source);
+        digest.update([0]);
+    }
+    format!("{:x}", digest.finalize())
+}
 
 #[derive(Debug, Parser)]
 #[command(about = "Collect raw T0-to-T0+600 path facts (research only)")]
@@ -77,14 +110,15 @@ fn main() -> anyhow::Result<()> {
     let first_complete_window = ((now_ms + WINDOW_MS - 1) / WINDOW_MS) * WINDOW_MS;
     let mut last_status_second = i64::MIN;
     let mut last_error = String::new();
-    println!("[启动] Path Structure RAW V2 · 真实T0→T0+600 · RESEARCH ONLY · NO TRADE");
+    println!(
+        "[启动] Path Structure RAW V2 · 协议={} · 构建={} · 真实T0→T0+600 · RESEARCH ONLY · NO TRADE",
+        PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3,
+        &COLLECTOR_BUILD_SHA[..12],
+    );
     loop {
         let now_ms = Utc::now().timestamp_millis();
         let facts = match client.fetch_fresh(now_ms, args.maximum_source_age_ms) {
-            Ok(facts) => {
-                last_error.clear();
-                facts
-            }
+            Ok(facts) => facts,
             Err(error) => {
                 let message = format!("Liquidity不可用 · {error:#}");
                 recorder.mark_active_recovery(now_ms, recovery_error_class(&message))?;
@@ -92,7 +126,7 @@ fn main() -> anyhow::Result<()> {
                 if settled > 0 {
                     println!("\r\x1b[2K[路径结算] 恢复期限已到，缺失窗口已明确标记为不可训练");
                 }
-                if message != last_error {
+                if should_report_error(&last_error, &message) {
                     println!("\r\x1b[2K[等待] {message}");
                     last_error = message;
                 }
@@ -166,6 +200,10 @@ fn recovery_error_class(message: &str) -> &'static str {
     }
 }
 
+fn should_report_error(last_error: &str, message: &str) -> bool {
+    last_error != message
+}
+
 fn display_path_class(value: PathStructureClassV1) -> &'static str {
     match value {
         PathStructureClassV1::OneSidedUp => "单边上行",
@@ -229,6 +267,8 @@ fn freeze_t0<'a>(
             source_age_ms: window_start_ms - source_as_of_ms,
             source_sequence_continuous: true,
             config_hash: CONFIG_HASH.into(),
+            collector_protocol: PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3.into(),
+            collector_build_sha: COLLECTOR_BUILD_SHA.clone(),
             actionable: false,
         },
         now_ms,
@@ -300,6 +340,8 @@ fn record_due_seconds<'a>(
                 source_age_ms: second_ms - as_of_ms,
                 sequence_continuous: true,
                 valid: true,
+                collector_protocol: observation.collector_protocol.clone(),
+                collector_build_sha: observation.collector_build_sha.clone(),
                 actionable: false,
             })?;
         }
@@ -396,6 +438,20 @@ mod tests {
     }
 
     #[test]
+    fn collector_identity_is_protocol_versioned_and_content_addressed() {
+        assert_eq!(
+            PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3,
+            "ten_minute_path_structure_raw_collector.v3"
+        );
+        assert_eq!(COLLECTOR_BUILD_SHA.len(), 64);
+        assert!(
+            COLLECTOR_BUILD_SHA
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+        );
+    }
+
+    #[test]
     fn live_heartbeat_stays_compact() {
         assert_eq!(
             active_status("16:30".into(), "16:40".into(), "05:06".into(), 31, 30,),
@@ -405,6 +461,17 @@ mod tests {
             waiting_status("16:40".into(), "16:50".into(), "00:03".into(), 31, 31,),
             "[等待] 16:40→16:50 | 剩余00:03 | 冻结31/结算31"
         );
+    }
+
+    #[test]
+    fn repeated_identical_source_errors_are_silent() {
+        let message = "Liquidity不可用 · path structure liquidity source is not execution-grade";
+        assert!(should_report_error("", message));
+        assert!(!should_report_error(message, message));
+        assert!(should_report_error(
+            message,
+            "Liquidity不可用 · source timeout"
+        ));
     }
 
     fn trade(id: u64, ts_ms: i64) -> AggTradeSnapshot {
@@ -451,6 +518,8 @@ mod tests {
                     source_age_ms: 100,
                     source_sequence_continuous: true,
                     config_hash: CONFIG_HASH.into(),
+                    collector_protocol: PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3.into(),
+                    collector_build_sha: COLLECTOR_BUILD_SHA.clone(),
                     actionable: false,
                 },
                 600_000,
@@ -500,6 +569,8 @@ mod tests {
                     source_age_ms: 100,
                     source_sequence_continuous: true,
                     config_hash: CONFIG_HASH.into(),
+                    collector_protocol: PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3.into(),
+                    collector_build_sha: COLLECTOR_BUILD_SHA.clone(),
                     actionable: false,
                 },
                 600_000,
@@ -548,6 +619,8 @@ mod tests {
                     source_age_ms: 100,
                     source_sequence_continuous: true,
                     config_hash: CONFIG_HASH.into(),
+                    collector_protocol: PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3.into(),
+                    collector_build_sha: COLLECTOR_BUILD_SHA.clone(),
                     actionable: false,
                 },
                 600_000,

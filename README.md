@@ -10,6 +10,8 @@
 
 ## 安全边界
 
+Alpha 第二批调整：R2S-ST-FAR 已退休归档，旧配置无法重新注册；R2S-HQ 与 S2C-SHORT-OI-DEPTH-CVD 仅保留显式研究/离线能力，不在默认 Live、Paper 或 Research 集合。默认配置仅保留 MSR-REV-LONG 的 Paper 登记；无配置的 Alpha 注册器为空。历史数据、模型、底层特征不删除，详见[退休说明](docs/refactor/retired/2026-09-04-alpha-phase-two/README.md)。
+
 | 层级 | 含义 | 默认行为 |
 | --- | --- | --- |
 | Research | 采样、训练、校准、路径推演、回测和 Future OOS | 只写研究数据，不改变实时决策 |
@@ -59,7 +61,7 @@
 | `trading-infra` | Binance/Polymarket 接入、CSV/JSON/JSONL/SQLite、归档、锁、Settlement Kernel | 依赖 Runtime 或 Research |
 | `trading-runtime` | App、Liquidity、Crowd Entry、实时显示、重连、心跳、进程生命周期 | 反向依赖 Research 实现 |
 | `trading-research` | 数据集、重建、训练、校准、bootstrap、OOS、回测、治理和报告 | 导入 Runtime 实现或改变实时决策 |
-| 根包 | 两个 CLI、实时命令路由和一个版本的研究命令兼容转发 | 重新成为业务逻辑所有者 |
+| 根包 | 两个独立 CLI、实时命令路由和旧研究命令迁移提示 | 隐式跨 CLI 转发或重新成为业务逻辑所有者 |
 
 共享的纯数学、事实和冻结协议归入 Core；共享持久化、文件锁和外部接入归入 Infra。Runtime 与 Research 可以共同依赖 Core/Infra，但不能互相反向依赖。
 
@@ -84,7 +86,9 @@ target/release/trading_system
 target/release/trading_research
 ```
 
-`trading_system <旧研究命令>` 目前保留一个版本的兼容转发，但新脚本和人工命令应直接使用 `trading_research`。这样可以保证默认 Runtime 构建不携带 Research 依赖。
+`trading_system <旧研究命令>` 的兼容转发已退休：返回退出码 2 和迁移提示，不启动其他程序。研究命令请直接使用 `trading_research <命令>`；通过 Cargo 调用时使用 `cargo run --features research-cli --bin trading_research -- <命令>`。`trading_system --help` 只显示 Runtime/运维命令，即使研究二进制不存在也能独立使用。
+
+研究脚本使用 `TRADING_RESEARCH_BIN_PATH`（或各脚本的 `--binary`）指定研究程序；`TRADING_SYSTEM_BIN_PATH` 只用于 Runtime，M2 shadow 不再将它作为研究程序的回退值。模型、历史数据读取器和研究功能未删除。
 
 每个 Git worktree 都有自己的 `target/`。切换 worktree 后必须在当前 checkout 构建，不能假设另一个目录的二进制存在。
 

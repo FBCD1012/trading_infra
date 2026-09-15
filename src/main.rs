@@ -14,27 +14,6 @@ use clap::Parser;
 use cli::Cli;
 use tracing_subscriber::{EnvFilter, fmt::format::FmtSpan};
 
-fn forward_to_research(
-    arguments: &[std::ffi::OsString],
-) -> std::io::Result<std::process::ExitStatus> {
-    let current = std::env::current_exe()?;
-    let extension = current.extension().map(std::ffi::OsStr::to_owned);
-    let mut research = current;
-    research.set_file_name("trading_research");
-    if let Some(extension) = extension {
-        research.set_extension(extension);
-    }
-    let mut command = std::process::Command::new(research);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        if let Some(program_name) = arguments.first() {
-            command.arg0(program_name);
-        }
-    }
-    command.args(arguments.iter().skip(1)).status()
-}
-
 #[cfg(test)]
 use cli::{
     ArchiveGenerationCommand, Command, CrowdEntryJointPathCommand, EntryModeArg, FusionDatasetArg,
@@ -59,12 +38,21 @@ async fn main() -> anyhow::Result<()> {
         })?;
     }
     let arguments = std::env::args_os().collect::<Vec<_>>();
-    if arguments.get(1).is_some_and(|command| {
-        ownership::command_owner(command) == ownership::CommandOwner::Research
-            || matches!(command.to_str(), Some("--help" | "-h" | "help"))
-    }) {
-        let status = forward_to_research(&arguments)?;
-        std::process::exit(status.code().unwrap_or(1));
+    let command = arguments.get(
+        if arguments.get(1).and_then(|arg| arg.to_str()) == Some("help") {
+            2
+        } else {
+            1
+        },
+    );
+    if let Some(command) = command
+        .filter(|command| ownership::command_owner(command) == ownership::CommandOwner::Research)
+    {
+        eprintln!(
+            "error: research command forwarding has been retired. Use trading_research {} with the same arguments (use --help for command help).\n构建研究入口：cargo build --release --bin trading_research --features research-cli",
+            command.to_string_lossy()
+        );
+        std::process::exit(2);
     }
 
     tracing_subscriber::fmt()

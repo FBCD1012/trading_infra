@@ -2,11 +2,16 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use trading_infra::{
     binance_rest_gateway::SharedBinanceRestGateway,
-    binance_rest_gateway_service::BinanceRestGatewayService,
+    binance_rest_gateway_service::{BINANCE_REST_GATEWAY_PROTOCOL, BinanceRestGatewayService},
 };
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--protocol")) {
+        println!("{BINANCE_REST_GATEWAY_PROTOCOL}");
+        return Ok(());
+    }
+
     let bind: SocketAddr = std::env::var("BINANCE_REST_GATEWAY_BIND")
         .unwrap_or_else(|_| "127.0.0.1:18787".to_string())
         .parse()?;

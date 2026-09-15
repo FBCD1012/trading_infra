@@ -28,7 +28,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-command=(cargo run --quiet --release -- cross-market-probability-report --config "$CONFIG_PATH")
+command=(cargo run --quiet --release --features research-cli --bin trading_research -- cross-market-probability-report --config "$CONFIG_PATH")
 if [[ -n "$REPORT_PATH" ]]; then
   command+=(--path "$REPORT_PATH")
 fi

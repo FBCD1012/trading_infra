@@ -216,8 +216,18 @@ pub fn update_joint_probability_oos(
     let mut new_settlements = 0;
     let source_age_ms = now_ms.saturating_sub(joint.updated_at_ms);
     let source_stale_after_ms = joint.identity.policy.source_state_stale_after_ms;
-    let source_is_fresh = source_age_ms <= source_stale_after_ms;
+    let source_is_fresh = (0..=source_stale_after_ms).contains(&source_age_ms);
     for event in &joint.events {
+        // Wall-clock rollback or future-dated upstream data must never be
+        // interpreted as available evidence, including settlement evidence.
+        if joint.updated_at_ms > now_ms
+            || event.first_observed_at_ms > now_ms
+            || event.last_updated_at_ms > now_ms
+            || state.updated_at_ms > now_ms
+            || state.identity.created_at_ms > now_ms
+        {
+            continue;
+        }
         if event.evaluation.status != InputStatusV1::Complete
             || !event.evaluation.reasons.is_empty()
             || event.evaluation.input.target_settlement_ms <= artifact.trained_through_ms
@@ -234,10 +244,25 @@ pub fn update_joint_probability_oos(
             }
             continue;
         }
-        let observed_after_oos_start = event.first_observed_at_ms >= state.identity.created_at_ms;
-        let active_at_oos_start =
-            event.settlement.is_none() && now_ms < event.evaluation.input.target_settlement_ms;
-        if !source_is_fresh || (!observed_after_oos_start && !active_at_oos_start) {
+        // Existing predictions may settle late, but a new prediction must be
+        // recorded before its deadline and before an outcome is available.
+        if now_ms >= event.evaluation.input.target_settlement_ms || event.settlement.is_some() {
+            continue;
+        }
+        if !source_is_fresh {
+            continue;
+        }
+        let input = &event.evaluation.input;
+        if [
+            input.m2.as_ref().map(|v| v.observation_time_ms),
+            input.m3.as_ref().map(|v| v.observation_time_ms),
+            input.path_m2.as_ref().map(|v| v.observation_time_ms),
+            input.path_m3.as_ref().map(|v| v.observation_time_ms),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|observed_at| observed_at > now_ms)
+        {
             continue;
         }
         // Never let a malformed upstream record terminate the recorder.  A

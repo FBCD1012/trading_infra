@@ -704,10 +704,19 @@ pub async fn watch(
                                 &err,
                                 agg_trade_rest_failures,
                             );
-                            debug!(
-                                "{err}; agg trade REST fallback cooling down for {}s",
-                                agg_trade_rest_retry_delay.as_secs()
-                            );
+                            if agg_trade_rest_failures <= 3
+                                || agg_trade_rest_failures.is_multiple_of(5)
+                            {
+                                warn!(
+                                    "{err}; agg trade REST recovery cooling down for {}s",
+                                    agg_trade_rest_retry_delay.as_secs()
+                                );
+                            } else {
+                                debug!(
+                                    "{err}; agg trade REST recovery cooling down for {}s",
+                                    agg_trade_rest_retry_delay.as_secs()
+                                );
+                            }
                         }
                     }
                     if policy.event_driven_signals {

@@ -1,0 +1,52 @@
+{
+  "retired_rules": [
+    "R2S-ST-FAR"
+  ],
+  "default_disabled_rules": [
+    "R2S-HQ",
+    "S2C-SHORT-OI-DEPTH-CVD"
+  ],
+  "archived_execution_tests": [
+    "researched_short_supertrend_far_rule_matches_short_continuation_distance",
+    "blocks_short_supertrend_far_when_dynamic_structure_is_exhausted",
+    "blocks_short_supertrend_far_near_event_window_end",
+    "blocks_short_supertrend_far_after_price_is_too_deep_in_35k_range"
+  ],
+  "files": [
+    {
+      "original_path": "crates/trading-runtime/src/alpha/rules/r2s_st_far.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/rules/r2s_st_far.rs",
+      "sha256": "493ec289ef3b787187906a7edd9aad5ef44df97e0a613b987d9e89256c780f56"
+    },
+    {
+      "original_path": "tests/alpha.rs",
+      "archived_path": "source/tests/alpha.rs",
+      "sha256": "5244fb77e6edf09d5ffd2ce22ffc9b4413315b0ced861b4606adf0776d02bbe6"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/config/tests.rs",
+      "archived_path": "source/crates/trading-runtime/src/config/tests.rs",
+      "sha256": "be93284b72fbfd2b2729263378aa01c0441b4311bc9923e98a2bfcb4422e68bb"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/alpha/registry.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/registry.rs",
+      "sha256": "8645828b622749a55c52ff6cf427fc6acb9a1cc76b67d841802209a3e9ad364f"
+    },
+    {
+      "original_path": "crates/trading-core/src/alpha_rule.rs",
+      "archived_path": "source/crates/trading-core/src/alpha_rule.rs",
+      "sha256": "860bdc9044131d232ff1984846751b2e9d1ed42b61cbdd55ee342036f4f63332"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/alpha/matchers.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/matchers.rs",
+      "sha256": "c8aff9c4e7fde28231c7b15cbce73ba5140d0639d845615c9ded5dc7d087989b"
+    },
+    {
+      "original_path": "crates/trading-runtime/src/alpha/rule.rs",
+      "archived_path": "source/crates/trading-runtime/src/alpha/rule.rs",
+      "sha256": "98f3410535d0ea711de8b67935fa25fb28c0367fc54287df294aa1b53119a580"
+    }
+  ]
+}

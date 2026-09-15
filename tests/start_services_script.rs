@@ -119,7 +119,7 @@ fn path_shape_oos_launcher_is_separate_from_directional_models() {
     for required in [
         "ten-minute-path-risk oos init-structural",
         "start_ten_minute_path_risk.sh",
-        "target/path-shape-release/release/trading_system",
+        "target/release/trading_research",
         "ten_minute_path_shape_oos_v1",
         "RESEARCH ONLY",
         "NO TRADE",
@@ -1747,6 +1747,12 @@ fn microstructure_edge_watcher_persists_ops_report_failures_and_runs_daily_risk_
 
 #[test]
 fn microstructure_edge_watcher_executes_reports_with_explicit_outputs_and_error_capture() {
+    let script = fs::read_to_string("scripts/watch_microstructure_edge.sh").unwrap();
+    assert!(!script.contains("cargo run"));
+    assert!(
+        script.find("  prepare_research_binary\n").unwrap()
+            < script.find("\nload_or_initialize_state\n").unwrap()
+    );
     let root = std::env::temp_dir().join(format!(
         "trading-system-runtime-reports-{}-{}",
         std::process::id(),
@@ -1800,6 +1806,7 @@ fi
             .env("PATH", &path)
             .env("NO_COLOR", "1")
             .env("FAKE_ARGV_LOG", &argv_log)
+            .env("TRADING_RESEARCH_BIN_PATH", &fake_cargo)
             .env("FAKE_FAIL_STAGE", fail_stage)
             .env("DAILY_REPORT_DIR", &daily_dir)
             .env("RISK_REPORT_DIR", &risk_dir)
@@ -1826,6 +1833,21 @@ fi
         "successful rerun clears stale failure"
     );
     assert!(fs::read_dir(&risk_dir).unwrap().next().is_some());
+
+    let preflight = Command::new("bash")
+        .args(["-c", "export WATCHER_LIBRARY_ONLY=1; source scripts/watch_microstructure_edge.sh; prepare_research_binary"])
+        .env("TRADING_RESEARCH_BIN_PATH", &fake_cargo)
+        .env("FAKE_ARGV_LOG", &argv_log)
+        .env("FAKE_FAIL_STAGE", "disabled")
+        .output().unwrap();
+    assert!(preflight.status.success());
+    assert!(fs::read_to_string(&argv_log).unwrap().contains("--help"));
+    let missing = Command::new("bash")
+        .args(["-c", "export WATCHER_LIBRARY_ONLY=1; source scripts/watch_microstructure_edge.sh; prepare_research_binary"])
+        .env("TRADING_RESEARCH_BIN_PATH", root.join("missing-binary"))
+        .output().unwrap();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("research binary is not executable"));
 
     fs::remove_dir_all(root).expect("remove runtime report fixture");
 }
