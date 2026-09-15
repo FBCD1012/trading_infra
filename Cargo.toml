@@ -10,7 +10,7 @@ resolver = "2"
 
 [package]
 name = "trading_system"
-version = "0.1.0"
+version = "0.4.0"
 edition = "2024"
 default-run = "trading_system"
 
@@ -71,4 +71,6 @@ trading-runtime = { path = "crates/trading-runtime" }
 tracing = "0.1"
 
 [dev-dependencies]
+flate2 = "1.0"
+tar = "0.4"
 trading-research = { path = "crates/trading-research" }

@@ -69,6 +69,19 @@ fn research_binary_rejects_runtime_service_commands() {
 }
 
 #[test]
+fn research_binary_rejects_operations_trace_command() {
+    let output = run(env!("CARGO_BIN_EXE_trading_research"), &["trace", "status"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("runtime-only command; use trading_system"),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn research_help_only_advertises_supported_commands() {
     for args in [vec!["--help"], vec!["help"]] {
         let output = run(env!("CARGO_BIN_EXE_trading_research"), &args);

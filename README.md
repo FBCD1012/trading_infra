@@ -8,6 +8,8 @@
 
 <h1 align="center">Trading System</h1>
 
+<p align="center"><strong>v0.4.0-research · RESEARCH ONLY · NO TRADE</strong></p>
+
 面向 BTCUSDT 永续合约与公开事件合约的本机实时研究系统。项目把市场接入、实时状态、科学计算、研究训练、结算和诊断拆成独立边界，目标是持续采集可审计事实，并在不干扰行情热路径的前提下快速定位数据、计算和模型问题。
 
 > **RESEARCH ONLY · NO TRADE**
@@ -367,6 +369,7 @@ cargo test --workspace --all-targets --all-features
 
 ## 文档
 
+- [v0.4.0-research 发布说明](docs/releases/v0.4.0-research.md)
 - [Observability 运维](docs/observability.md)
 - [Settlement Kernel 运维](docs/operations/settlement-kernel.md)
 - [十分钟联合概率 OOS](docs/operations/ten-minute-joint-probability-oos.md)

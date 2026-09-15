@@ -1,18 +1,11 @@
 use anyhow::Context;
 #[cfg(test)]
 use std::fs;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
-};
-use trading_core::{
-    event_contract::SETTLEMENT_HORIZON_MINUTES, governance::GovernanceThresholds,
-    poly_two_leg_time::SamplePhase,
-};
+use std::{collections::BTreeMap, path::PathBuf};
+use trading_core::{event_contract::SETTLEMENT_HORIZON_MINUTES, governance::GovernanceThresholds};
 use trading_infra::feed_slo as slo;
 use trading_research::{
-    command_dispatch, cross_market_fusion_state, cross_market_fusion_training, daily_report,
-    ops_report, optimization, poly_two_leg_report, risk_report, ruleset,
+    command_dispatch, daily_report, ops_report, optimization, risk_report, ruleset,
     ten_minute_candidates::state as candidate_state, ten_minute_m0_dataset,
     ten_minute_m0_validation,
 };
@@ -101,7 +94,8 @@ pub(super) async fn dispatch(command: Command) -> anyhow::Result<()> {
         | Command::TenMinuteM0Probability { .. }
         | Command::SettlementTrace { .. }
         | Command::SettlementCheck { .. }
-        | Command::SettlementMaintain { .. } => {
+        | Command::SettlementMaintain { .. }
+        | Command::Trace { .. } => {
             unreachable!("runtime or operations command rejected before research parsing")
         }
     }

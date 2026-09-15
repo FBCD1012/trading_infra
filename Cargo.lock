@@ -1765,7 +1765,7 @@ dependencies = [
 
 [[package]]
 name = "trading-core"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1776,7 +1776,7 @@ dependencies = [
 
 [[package]]
 name = "trading-infra"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1800,7 +1800,7 @@ dependencies = [
 
 [[package]]
 name = "trading-research"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1819,7 +1819,7 @@ dependencies = [
 
 [[package]]
 name = "trading-runtime"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1843,12 +1843,13 @@ dependencies = [
 
 [[package]]
 name = "trading_system"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
  "chrono",
  "clap",
+ "flate2",
  "futures-util",
  "reqwest",
  "rusqlite",
@@ -1857,6 +1858,7 @@ dependencies = [
  "serde_yaml",
  "sha2",
  "signal-hook",
+ "tar",
  "tokio",
  "tokio-stream",
  "tokio-tungstenite",

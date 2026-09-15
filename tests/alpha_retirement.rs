@@ -4,6 +4,32 @@ use trading_system::{
     types::FeatureSnapshot,
 };
 
+fn retired_snapshot(root: &std::path::Path, retirement: &str, archived_path: &str) -> Vec<u8> {
+    use std::{fs, io::Read};
+
+    let readable_index = root
+        .join("docs/refactor/retired")
+        .join(retirement)
+        .join(archived_path);
+    if readable_index.is_file() {
+        return fs::read(readable_index).unwrap();
+    }
+
+    let expected = format!("docs/refactor/retired/{retirement}/{archived_path}");
+    let file =
+        fs::File::open(root.join("docs/archive/2026-09-15/historical-documents.tar.gz")).unwrap();
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    for entry in archive.entries().unwrap() {
+        let mut entry = entry.unwrap();
+        if entry.path().unwrap() == std::path::Path::new(&expected) {
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            return bytes;
+        }
+    }
+    panic!("retired snapshot missing from readable index and archive: {expected}");
+}
+
 const RETIRED: [&str; 11] = [
     "E3R-LONG",
     "E3R-LONG-PB-CONFIRM",
@@ -45,11 +71,12 @@ fn phase_two_archive_is_exact_and_runtime_module_is_removed() {
     use sha2::{Digest, Sha256};
     use std::{fs, path::Path};
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let archive = root.join("docs/refactor/retired/2026-09-04-alpha-phase-two");
+    let retirement = "2026-09-04-alpha-phase-two";
+    let archive = root.join("docs/refactor/retired").join(retirement);
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(archive.join("manifest.json")).unwrap()).unwrap();
     for entry in manifest["files"].as_array().unwrap() {
-        let bytes = fs::read(archive.join(entry["archived_path"].as_str().unwrap())).unwrap();
+        let bytes = retired_snapshot(root, retirement, entry["archived_path"].as_str().unwrap());
         assert_eq!(
             format!("{:x}", Sha256::digest(&bytes)),
             entry["sha256"].as_str().unwrap()
@@ -70,7 +97,8 @@ fn archive_keeps_exact_sources_and_no_retired_module_is_compiled() {
     use sha2::{Digest, Sha256};
     use std::{fs, path::Path};
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let archive = root.join("docs/refactor/retired/2026-08-28-alpha-e3r-r2l-sse");
+    let retirement = "2026-08-28-alpha-e3r-r2l-sse";
+    let archive = root.join("docs/refactor/retired").join(retirement);
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(archive.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(
@@ -83,7 +111,7 @@ fn archive_keeps_exact_sources_and_no_retired_module_is_compiled() {
     );
     let mut removed = 0;
     for entry in manifest["files"].as_array().unwrap() {
-        let bytes = fs::read(archive.join(entry["archived_path"].as_str().unwrap())).unwrap();
+        let bytes = retired_snapshot(root, retirement, entry["archived_path"].as_str().unwrap());
         assert_eq!(
             format!("{:x}", Sha256::digest(&bytes)),
             entry["sha256"].as_str().unwrap(),

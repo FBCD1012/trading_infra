@@ -21,6 +21,47 @@ fn production_line_count(source: &str) -> usize {
 }
 
 #[test]
+fn workspace_packages_share_one_release_version() {
+    fn package_version(manifest: &str) -> Option<&str> {
+        let mut in_package = false;
+        for line in manifest.lines().map(str::trim) {
+            if line == "[package]" {
+                in_package = true;
+                continue;
+            }
+            if in_package && line.starts_with('[') {
+                return None;
+            }
+            if in_package {
+                if let Some(value) = line.strip_prefix("version = \"") {
+                    return value.strip_suffix('"');
+                }
+            }
+        }
+        None
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifests = [
+        "Cargo.toml",
+        "crates/trading-core/Cargo.toml",
+        "crates/trading-infra/Cargo.toml",
+        "crates/trading-runtime/Cargo.toml",
+        "crates/trading-research/Cargo.toml",
+    ];
+    let root_manifest = fs::read_to_string(root.join(manifests[0])).expect("read root manifest");
+    let release_version = package_version(&root_manifest).expect("root package version");
+    for relative in manifests {
+        let manifest = fs::read_to_string(root.join(relative)).expect("read Cargo manifest");
+        assert_eq!(
+            package_version(&manifest),
+            Some(release_version),
+            "{relative} does not share workspace release version {release_version}"
+        );
+    }
+}
+
+#[test]
 fn every_executable_initializes_unified_observability() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut binaries = vec![

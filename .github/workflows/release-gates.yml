@@ -1,0 +1,49 @@
+name: release-gates
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*-research"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-workspace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install release Rust toolchain
+        uses: dtolnay/rust-toolchain@1.89.0
+        with:
+          components: rustfmt
+
+      - name: Validate research release tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          package_version="$(awk '/^\[package\]/{in_package=1; next} in_package && /^version = /{gsub(/[\" ]/, "", $3); print $3; exit}' Cargo.toml)"
+          expected_tag="v${package_version}-research"
+          test "${GITHUB_REF_NAME}" = "${expected_tag}"
+          test -f "docs/releases/${expected_tag}.md"
+          test "$(git rev-parse origin/main)" = "${GITHUB_SHA}"
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Check all targets and features
+        run: cargo check --locked --workspace --all-targets --all-features
+
+      - name: Test all targets and features
+        run: cargo test --locked --workspace --all-targets --all-features
