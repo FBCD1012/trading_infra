@@ -19,6 +19,7 @@ use anyhow::{Context, Result, anyhow};
 use chrono::{SecondsFormat, Utc};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tracing::{Event, Subscriber, field::Visit};
 use tracing_subscriber::{
     EnvFilter, Layer as SubscriberLayer, layer::Context as LayerContext, prelude::*,
@@ -568,6 +569,7 @@ struct FileCursor {
     identity: u128,
     offset: u64,
     modified: SystemTime,
+    prefix_digest: [u8; 32],
 }
 
 impl ObservabilityFollower {
@@ -594,9 +596,13 @@ impl ObservabilityFollower {
             .collect::<Vec<_>>();
         paths.sort();
         let mut events = Vec::new();
+        let mut pending_rotation_paths = HashSet::new();
         for (previous_path, cursor) in self.cursors.clone() {
             let unchanged = previous_path.metadata().is_ok_and(|metadata| {
-                file_identity(&metadata) == cursor.identity && metadata.len() >= cursor.offset
+                file_identity(&metadata) == cursor.identity
+                    && metadata.len() >= cursor.offset
+                    && file_prefix_digest(&previous_path, cursor.offset)
+                        .is_ok_and(|digest| digest == cursor.prefix_digest)
             });
             if unchanged {
                 continue;
@@ -605,7 +611,10 @@ impl ObservabilityFollower {
             if archives.is_empty() {
                 // The writer may currently be between renaming the active file
                 // and atomically publishing its gzip archive. Keep the cursor
-                // so the unread tail can be recovered on a later poll.
+                // so the unread tail can be recovered on a later poll. Do not
+                // read a replacement active file at this path until that tail
+                // is available, otherwise an inode reuse can skip its prefix.
+                pending_rotation_paths.insert(previous_path);
                 continue;
             }
             for (index, archive) in archives.into_iter().enumerate() {
@@ -624,6 +633,9 @@ impl ObservabilityFollower {
             self.cursors.remove(&previous_path);
         }
         for path in paths {
+            if pending_rotation_paths.contains(&path) {
+                continue;
+            }
             let mut file = File::open(&path)?;
             let metadata = file.metadata()?;
             let identity = file_identity(&metadata);
@@ -665,6 +677,7 @@ impl ObservabilityFollower {
                     identity,
                     offset: consumed,
                     modified: metadata.modified().unwrap_or(UNIX_EPOCH),
+                    prefix_digest: reader_prefix_digest(&mut reader, consumed)?,
                 },
             );
         }
@@ -704,6 +717,20 @@ impl ObservabilityFollower {
             Ok(query.apply(events))
         }
     }
+}
+
+const FILE_CURSOR_PREFIX_BYTES: u64 = 512;
+
+fn file_prefix_digest(path: &Path, consumed: u64) -> Result<[u8; 32]> {
+    reader_prefix_digest(&mut File::open(path)?, consumed)
+}
+
+fn reader_prefix_digest(reader: &mut (impl Read + Seek), consumed: u64) -> Result<[u8; 32]> {
+    let prefix_len = consumed.min(FILE_CURSOR_PREFIX_BYTES) as usize;
+    reader.seek(SeekFrom::Start(0))?;
+    let mut prefix = vec![0_u8; prefix_len];
+    reader.read_exact(&mut prefix)?;
+    Ok(Sha256::digest(prefix).into())
 }
 
 fn finalized_archives_since(

@@ -207,6 +207,10 @@ fn query_compares_rfc3339_bounds_as_instants() {
 
 #[test]
 fn follower_continues_when_hourly_rotation_reuses_the_active_path() {
+    use std::io::Write;
+
+    use flate2::{Compression, write::GzEncoder};
+
     let directory = std::env::temp_dir().join(format!(
         "trading-observability-follower-test-{}",
         std::process::id()
@@ -214,7 +218,7 @@ fn follower_continues_when_hourly_rotation_reuses_the_active_path() {
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).expect("test directory created");
     let active = directory.join("service.run.active.jsonl");
-    let archived = directory.join("service.run.20260915T01.jsonl");
+    let archived = directory.join("service.run.20260915T01.jsonl.gz");
     let context = ModuleContext::new(
         ProcessIdentity::with_ids("query-test", "session-query", "run-query"),
         ModuleDescriptor::new(
@@ -237,7 +241,14 @@ fn follower_continues_when_hourly_rotation_reuses_the_active_path() {
         .poll(&ObservabilityQuery::default())
         .expect("first poll");
     assert_eq!(initial.len(), 1);
-    std::fs::rename(&active, archived).expect("active log rotated");
+    let target = std::fs::File::create(&archived).expect("archive created");
+    let mut encoder = GzEncoder::new(target, Compression::fast());
+    encoder
+        .write_all(format!("{}\n", serde_json::to_string(&first).unwrap()).as_bytes())
+        .expect("archive written");
+    encoder.finish().expect("archive finalized");
+    // Truncate and rewrite the same file so its identity is preserved. The
+    // prefix digest, rather than a lucky inode change, must detect replacement.
     std::fs::write(
         &active,
         format!("{}\n", serde_json::to_string(&second).expect("second JSON")),
@@ -409,6 +420,8 @@ fn follower_keeps_cursor_until_an_in_progress_archive_is_published() {
     let second =
         serde_json::to_string(&context.event(tracing::Level::INFO, "test.second", "second"))
             .unwrap();
+    let third =
+        serde_json::to_string(&context.event(tracing::Level::INFO, "test.third", "third")).unwrap();
     std::fs::write(&active, format!("{first}\n{second}")).unwrap();
     let mut follower = ObservabilityFollower::new(directory.clone());
     assert_eq!(
@@ -417,6 +430,7 @@ fn follower_keeps_cursor_until_an_in_progress_archive_is_published() {
     );
 
     std::fs::rename(&active, &finalizing).unwrap();
+    std::fs::write(&active, format!("{third}\n")).unwrap();
     assert!(
         follower
             .poll(&ObservabilityQuery::default())
@@ -432,8 +446,13 @@ fn follower_keeps_cursor_until_an_in_progress_archive_is_published() {
     std::fs::remove_file(finalizing).unwrap();
 
     let recovered = follower.poll(&ObservabilityQuery::default()).unwrap();
-    assert_eq!(recovered.len(), 1);
-    assert_eq!(recovered[0].event_code, "test.second");
+    assert_eq!(
+        recovered
+            .iter()
+            .map(|event| event.event_code.as_str())
+            .collect::<Vec<_>>(),
+        vec!["test.second", "test.third"]
+    );
     std::fs::remove_dir_all(directory).unwrap();
 }
 
