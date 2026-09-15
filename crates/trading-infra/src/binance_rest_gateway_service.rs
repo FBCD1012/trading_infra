@@ -1,10 +1,17 @@
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use axum::{
     Json, Router,
     body::Body,
     extract::State,
-    http::{HeaderValue, StatusCode, header::CONTENT_TYPE},
+    http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -48,6 +55,8 @@ pub struct BinanceRestGatewayService {
     futures_base: String,
     spot_base: String,
     options_base: String,
+    degraded: Arc<AtomicBool>,
+    failure_epoch: Arc<AtomicU64>,
 }
 
 impl BinanceRestGatewayService {
@@ -84,6 +93,8 @@ impl BinanceRestGatewayService {
             futures_base: futures_base.into().trim_end_matches('/').to_string(),
             spot_base: spot_base.into().trim_end_matches('/').to_string(),
             options_base: options_base.into().trim_end_matches('/').to_string(),
+            degraded: Arc::new(AtomicBool::new(false)),
+            failure_epoch: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -142,8 +153,15 @@ async fn status(State(state): State<BinanceRestGatewayService>) -> impl IntoResp
 
 async fn proxy_request(
     State(state): State<BinanceRestGatewayService>,
+    headers: HeaderMap,
     Json(request): Json<LocalGatewayRequest>,
 ) -> Response {
+    let started = Instant::now();
+    let request_session_id = headers
+        .get("x-trading-session-id")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| valid_session_id(value))
+        .unwrap_or("");
     if !valid_caller_id(&request.caller_id) {
         return error_response(StatusCode::BAD_REQUEST, "invalid caller_id");
     }
@@ -163,9 +181,19 @@ async fn proxy_request(
         return error_response(StatusCode::BAD_REQUEST, "request class does not match path");
     }
     let query: Vec<_> = request.query.into_iter().collect();
+    let request_failure_epoch = state.failure_epoch.load(Ordering::Acquire);
+    tracing::debug!(
+        event_code = "market.ingest.started",
+        module = "binance-rest-gateway",
+        source = "binance",
+        feed = %request.path,
+        caller_id = %request.caller_id,
+        request_session_id,
+        "upstream REST request started"
+    );
     let result = state
         .gateway
-        .get_for_caller(
+        .get_for_caller_with_provenance(
             &state.client,
             &format!("{}{}", base, request.path),
             &query,
@@ -177,23 +205,83 @@ async fn proxy_request(
         )
         .await;
     match result {
-        Ok(body) => {
-            let mut response = Response::new(Body::from(body));
+        Ok(fetch) => {
+            let gateway_status = if fetch.from_upstream {
+                Some(state.gateway.status().await)
+            } else {
+                None
+            };
+            let upstream_is_healthy = gateway_status.as_ref().is_some_and(|status| {
+                status.cooldown_until_ms.is_none() && status.cooldown_persistence_error.is_none()
+            });
+            if upstream_is_healthy
+                && state.failure_epoch.load(Ordering::Acquire) == request_failure_epoch
+                && state.degraded.swap(false, Ordering::AcqRel)
+            {
+                tracing::info!(
+                    event_code = "module.recovered",
+                    module = "binance-rest-gateway",
+                    request_session_id,
+                    health_state = "HEALTHY",
+                    "Binance REST upstream recovered"
+                );
+            }
+            tracing::debug!(
+                event_code = "market.ingest.completed",
+                module = "binance-rest-gateway",
+                source = "binance",
+                feed = %request.path,
+                caller_id = %request.caller_id,
+                request_session_id,
+                latency_ms = started.elapsed().as_millis() as u64,
+                "upstream REST request completed"
+            );
+            let mut response = Response::new(Body::from(fetch.body));
             response
                 .headers_mut()
                 .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             response
         }
         Err(error) => {
+            state.failure_epoch.fetch_add(1, Ordering::AcqRel);
             let message = format!("{error:#}");
             let status = if message.contains("cooldown") || message.contains("weight budget") {
                 StatusCode::SERVICE_UNAVAILABLE
             } else {
                 StatusCode::BAD_GATEWAY
             };
+            if !state.degraded.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    event_code = "module.degraded",
+                    module = "binance-rest-gateway",
+                    request_session_id,
+                    health_state = "DEGRADED",
+                    error_chain = %message,
+                    "Binance REST upstream degraded"
+                );
+            }
+            tracing::warn!(
+                event_code = "market.ingest.rejected",
+                module = "binance-rest-gateway",
+                source = "binance",
+                feed = %request.path,
+                caller_id = %request.caller_id,
+                request_session_id,
+                latency_ms = started.elapsed().as_millis() as u64,
+                error_chain = %message,
+                "upstream REST request failed"
+            );
             error_response(status, &message)
         }
     }
+}
+
+fn valid_session_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
 }
 
 fn request_class_for(market: BinanceRestMarket, path: &str) -> RestRequestClass {

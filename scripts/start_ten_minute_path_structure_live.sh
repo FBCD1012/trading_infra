@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/scripts/lib/process_tree.sh"
 source "$ROOT_DIR/scripts/lib/binance_rest_gateway.sh"
 RUNTIME_ROOT="${TRADING_RUNTIME_ROOT:-/Users/dongqing/trading_system}"
+export TRADING_RUNTIME_ROOT="$RUNTIME_ROOT"
 CONFIG_PATH="${CONFIG_PATH:-$ROOT_DIR/config.yaml}"
 BIND_ADDR="${BIND_ADDR:-127.0.0.1:8787}"
 LIQUIDITY_BINARY="${PATH_STRUCTURE_LIQUIDITY_BINARY:-$RUNTIME_ROOT/target/release/trading_system}"
@@ -14,7 +15,9 @@ GATEWAY_BIND="${BINANCE_REST_GATEWAY_BIND:-127.0.0.1:18787}"
 OUTPUT_DIR="${PATH_STRUCTURE_OUTPUT_DIR:-$RUNTIME_ROOT/logs/ten_minute_path_structure_raw_future_oos_v2}"
 UPSTREAM_LOG="${PATH_STRUCTURE_UPSTREAM_LOG:-$RUNTIME_ROOT/logs/ten_minute_path_structure_raw_upstream.log}"
 STARTUP_TIMEOUT_SEC="${PATH_STRUCTURE_STARTUP_TIMEOUT_SEC:-180}"
-GATEWAY_PID=""; GATEWAY_OWNED=0; LIQUIDITY_PID=""; LIQUIDITY_OWNED=0; COLLECTOR_PID=""
+GATEWAY_PID=""; GATEWAY_OWNED=0; LIQUIDITY_PID=""; LIQUIDITY_OWNED=0; COLLECTOR_PID=""; TRACE_FOLLOW_PID=""
+export TRADING_SESSION_ID="${TRADING_SESSION_ID:-path-raw-$(date -u +%Y%m%dT%H%M%SZ)-$$-${RANDOM}}"
+export TRADING_OBSERVABILITY_TERMINAL=0
 
 usage() {
   printf '%s\n' \
@@ -48,8 +51,9 @@ done
 cleanup() {
   local status=$?
   begin_process_cleanup
-  arm_force_cleanup_on_second_signal "$COLLECTOR_PID" "${LIQUIDITY_PID:-}" "${GATEWAY_PID:-}"
+  arm_force_cleanup_on_second_signal "$COLLECTOR_PID" "${TRACE_FOLLOW_PID:-}" "${LIQUIDITY_PID:-}" "${GATEWAY_PID:-}"
   [[ -z "$COLLECTOR_PID" ]] || stop_process_tree "$COLLECTOR_PID" 5
+  [[ -z "$TRACE_FOLLOW_PID" ]] || stop_process_tree "$TRACE_FOLLOW_PID" 5
   if ((LIQUIDITY_OWNED == 1)) && [[ -n "$LIQUIDITY_PID" ]]; then stop_process_tree "$LIQUIDITY_PID" 45; fi
   binance_rest_gateway_stop_owned
   exit "$status"
@@ -87,6 +91,8 @@ else
   done
 fi
 printf '[就绪] 真实路径与墙事实源已就绪\n'
+"$LIQUIDITY_BINARY" trace follow --directory "$RUNTIME_ROOT/logs/observability" --session "$TRADING_SESSION_ID" &
+TRACE_FOLLOW_PID=$!
 PATH_STRUCTURE_BINARY="$COLLECTOR_BINARY" \
 PATH_STRUCTURE_LIQUIDITY_URL="http://${BIND_ADDR}/v1/liquidity/snapshot" \
 PATH_STRUCTURE_OUTPUT_DIR="$OUTPUT_DIR" \

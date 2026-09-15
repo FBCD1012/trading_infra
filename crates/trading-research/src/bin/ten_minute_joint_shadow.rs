@@ -1,8 +1,13 @@
 use std::{path::PathBuf, thread, time::Duration};
 
 use clap::Parser;
-use trading_infra::liquidity_wall_v2_client::LiquidityWallV2Client;
-use trading_infra::process_lock::RecoverablePidLock;
+use trading_infra::{
+    liquidity_wall_v2_client::LiquidityWallV2Client,
+    observability::{
+        HealthState, ModuleDescriptor, ModuleKind, ObservabilityLayer, init_process_observability,
+    },
+    process_lock::RecoverablePidLock,
+};
 use trading_research::ten_minute_joint_shadow::{
     JOINT_SHADOW_RUNTIME_LOCK_FILE, JointShadowPolicyV1, JointShadowProgressV1,
     render_joint_progress_line, render_joint_snapshot, update_joint_shadow_from_dirs,
@@ -30,6 +35,14 @@ struct Args {
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    let observability = init_process_observability("ten-minute-joint-shadow")?;
+    let research_module = observability.module(ModuleDescriptor::new(
+        "joint-shadow",
+        ObservabilityLayer::Analysis,
+        env!("CARGO_PKG_VERSION"),
+        ModuleKind::Analyzer,
+    ));
+    research_module.health(HealthState::Healthy, "joint shadow initialized");
     anyhow::ensure!(args.interval_sec > 0, "interval-sec must be positive");
     std::fs::create_dir_all(&args.output_dir)?;
     let _runtime_lock = RecoverablePidLock::acquire(

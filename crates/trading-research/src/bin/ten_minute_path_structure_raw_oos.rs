@@ -2,7 +2,10 @@ use std::{
     collections::BTreeMap,
     io::{self, Write},
     path::PathBuf,
-    sync::LazyLock,
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::Duration,
 };
@@ -21,7 +24,11 @@ use trading_core::{
     },
 };
 use trading_infra::{
-    path_structure_sources::PathStructureLiquidityClient, process_lock::RecoverablePidLock,
+    observability::{
+        HealthState, ModuleDescriptor, ModuleKind, ObservabilityLayer, init_process_observability,
+    },
+    path_structure_sources::PathStructureLiquidityClient,
+    process_lock::RecoverablePidLock,
 };
 use trading_research::ten_minute_path_structure_raw_v2::{
     PathStructureRawRecorderConfigV2, PathStructureRawRecorderV2,
@@ -81,6 +88,22 @@ struct Args {
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    let shutdown_requested = Arc::new(AtomicBool::new(false));
+    let _shutdown_signals = ShutdownSignals::install(Arc::clone(&shutdown_requested))?;
+    let observability = init_process_observability("ten-minute-path-structure-raw-oos")?;
+    let research_module = observability.module(ModuleDescriptor::new(
+        "path-structure-raw",
+        ObservabilityLayer::Research,
+        PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3,
+        ModuleKind::ResearchTask,
+    ));
+    let source_module = observability.module(ModuleDescriptor::new(
+        "path-structure-source",
+        ObservabilityLayer::Analysis,
+        PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3,
+        ModuleKind::Analyzer,
+    ));
+    source_module.health(HealthState::Healthy, "path liquidity source initialized");
     ensure!(args.interval_ms > 0, "interval-ms must be positive");
     ensure!(
         args.maximum_source_age_ms >= 0,
@@ -106,23 +129,34 @@ fn main() -> anyhow::Result<()> {
         args.liquidity_url,
         Duration::from_millis(args.request_timeout_ms),
     )?;
+    research_module.health(HealthState::Healthy, "raw path collector initialized");
     let mut trades = BTreeMap::<u64, AggTradeSnapshot>::new();
     let first_complete_window = ((now_ms + WINDOW_MS - 1) / WINDOW_MS) * WINDOW_MS;
     let mut last_status_second = i64::MIN;
     let mut last_error = String::new();
+    let mut source_unavailable = false;
     println!(
         "[启动] Path Structure RAW V2 · 协议={} · 构建={} · 真实T0→T0+600 · RESEARCH ONLY · NO TRADE",
         PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3,
         &COLLECTOR_BUILD_SHA[..12],
     );
     loop {
+        if shutdown_requested.load(Ordering::Relaxed) {
+            break;
+        }
         let now_ms = Utc::now().timestamp_millis();
         let facts = match client.fetch_fresh(now_ms, args.maximum_source_age_ms) {
             Ok(facts) => facts,
             Err(error) => {
                 let message = format!("Liquidity不可用 · {error:#}");
+                if !source_unavailable {
+                    research_module.health(HealthState::Degraded, &message);
+                    source_unavailable = true;
+                }
                 recorder.mark_active_recovery(now_ms, recovery_error_class(&message))?;
+                let settlement_start = recorder.state().settlements.len();
                 let settled = recorder.settle_due(now_ms - LATE_ARRIVAL_GRACE_MS)?;
+                emit_new_settlement_events(&recorder, settlement_start, None, None, None);
                 if settled > 0 {
                     println!("\r\x1b[2K[路径结算] 恢复期限已到，缺失窗口已明确标记为不可训练");
                 }
@@ -137,6 +171,12 @@ fn main() -> anyhow::Result<()> {
                 continue;
             }
         };
+        if source_unavailable {
+            research_module.health(HealthState::Recovering, "liquidity source resumed");
+            research_module.recovered("liquidity source healthy");
+            source_unavailable = false;
+            last_error.clear();
+        }
         for trade in &facts.recent_agg_trades {
             if let Some(id) = trade.aggregate_trade_id {
                 trades.insert(id, trade.clone());
@@ -151,6 +191,9 @@ fn main() -> anyhow::Result<()> {
             &facts.symbol,
             first_complete_window,
             now_ms,
+            facts.source_session_id.as_deref(),
+            facts.source_run_id.as_deref(),
+            facts.source_event_id.as_deref(),
         )?;
         record_due_seconds(
             &mut recorder,
@@ -158,7 +201,15 @@ fn main() -> anyhow::Result<()> {
             now_ms,
             args.maximum_source_age_ms,
         )?;
+        let settlement_start = recorder.state().settlements.len();
         let settled = recorder.settle_due(now_ms - LATE_ARRIVAL_GRACE_MS)?;
+        emit_new_settlement_events(
+            &recorder,
+            settlement_start,
+            facts.source_session_id.as_deref(),
+            facts.source_run_id.as_deref(),
+            facts.source_event_id.as_deref(),
+        );
         if settled > 0 {
             let settlement = recorder.state().settlements.last().expect("new settlement");
             println!(
@@ -185,6 +236,38 @@ fn main() -> anyhow::Result<()> {
         thread::sleep(Duration::from_millis(args.interval_ms));
     }
     Ok(())
+}
+
+struct ShutdownSignals {
+    #[cfg(unix)]
+    registrations: Vec<signal_hook::SigId>,
+}
+
+impl ShutdownSignals {
+    fn install(shutdown_requested: Arc<AtomicBool>) -> anyhow::Result<Self> {
+        #[cfg(unix)]
+        {
+            let registrations = [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM]
+                .into_iter()
+                .map(|signal| signal_hook::flag::register(signal, Arc::clone(&shutdown_requested)))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Self { registrations })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = shutdown_requested;
+            Ok(Self {})
+        }
+    }
+}
+
+impl Drop for ShutdownSignals {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        for registration in self.registrations.drain(..) {
+            signal_hook::low_level::unregister(registration);
+        }
+    }
 }
 
 fn recovery_error_class(message: &str) -> &'static str {
@@ -242,6 +325,9 @@ fn freeze_t0<'a>(
     symbol: &str,
     first_complete_window: i64,
     now_ms: i64,
+    source_session_id: Option<&str>,
+    source_run_id: Option<&str>,
+    source_event_id: Option<&str>,
 ) -> anyhow::Result<()> {
     let window_start_ms = (now_ms / WINDOW_MS) * WINDOW_MS;
     if window_start_ms < first_complete_window
@@ -254,7 +340,7 @@ fn freeze_t0<'a>(
         .max_by_key(|trade| trade.ts.timestamp_millis());
     let Some(strike) = strike else { return Ok(()) };
     let source_as_of_ms = strike.ts.timestamp_millis();
-    recorder.record_observation(
+    let inserted = recorder.record_observation(
         PathStructureRawObservationV2 {
             schema_version: PATH_STRUCTURE_RAW_SCHEMA_V2.into(),
             event_id: format!("path-raw-v2:{symbol}:{window_start_ms}"),
@@ -273,7 +359,58 @@ fn freeze_t0<'a>(
         },
         now_ms,
     )?;
+    if inserted {
+        tracing::info!(
+            event_code = "research.persist.completed",
+            module = "path-structure-raw",
+            event_id = %format!("path-raw-v2:{symbol}:{window_start_ms}"),
+            window_id = %window_start_ms,
+            dataset_id = "path-structure-raw-future-oos-v2",
+            protocol_version = PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3,
+            build_sha = %COLLECTOR_BUILD_SHA.as_str(),
+            phase = "freeze_t0",
+            source_time_ms = source_as_of_ms,
+            receive_time_ms = now_ms,
+            age_ms = window_start_ms - source_as_of_ms,
+            source_session_id = source_session_id.unwrap_or(""),
+            source_run_id = source_run_id.unwrap_or(""),
+            source_event_id = source_event_id.unwrap_or(""),
+            "path T0 observation persisted"
+        );
+    }
     Ok(())
+}
+
+fn emit_new_settlement_events(
+    recorder: &PathStructureRawRecorderV2,
+    settlement_start: usize,
+    source_session_id: Option<&str>,
+    source_run_id: Option<&str>,
+    source_event_id: Option<&str>,
+) {
+    for settlement in recorder
+        .state()
+        .settlements
+        .get(settlement_start..)
+        .unwrap_or_default()
+    {
+        tracing::info!(
+            event_code = "research.persist.completed",
+            module = "path-structure-raw",
+            event_id = %settlement.event_id,
+            window_id = %settlement.window_start_ms,
+            dataset_id = "path-structure-raw-future-oos-v2",
+            protocol_version = %settlement.collector_protocol,
+            build_sha = %settlement.collector_build_sha,
+            phase = "settlement",
+            trainable = settlement.trainable,
+            rejection_reason = settlement.unavailable_reason.as_deref(),
+            source_session_id = source_session_id.unwrap_or(""),
+            source_run_id = source_run_id.unwrap_or(""),
+            source_event_id = source_event_id.unwrap_or(""),
+            "path window settlement persisted"
+        );
+    }
 }
 
 fn record_due_seconds<'a>(

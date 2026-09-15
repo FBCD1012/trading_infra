@@ -21,6 +21,55 @@ fn production_line_count(source: &str) -> usize {
 }
 
 #[test]
+fn every_executable_initializes_unified_observability() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut binaries = vec![
+        root.join("src/main.rs"),
+        root.join("src/bin/trading_research.rs"),
+    ];
+    for binary_root in [
+        root.join("crates/trading-infra/src/bin"),
+        root.join("crates/trading-research/src/bin"),
+    ] {
+        for entry in fs::read_dir(binary_root).expect("read binary directory") {
+            let path = entry.expect("read binary source").path();
+            if path.extension().is_some_and(|extension| extension == "rs") {
+                binaries.push(path);
+            }
+        }
+    }
+
+    for binary in binaries {
+        let source = fs::read_to_string(&binary).expect("read binary source");
+        assert!(
+            source.contains("init_process_observability"),
+            "binary does not initialize unified observability: {}",
+            binary.display()
+        );
+    }
+}
+
+#[test]
+fn direct_console_writes_do_not_exceed_the_migration_baseline() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut sources = Vec::new();
+    rust_sources(&root.join("src"), &mut sources);
+    rust_sources(&root.join("crates"), &mut sources);
+    let direct_writes = sources
+        .iter()
+        .map(|path| fs::read_to_string(path).expect("read Rust source"))
+        .map(|source| source.matches("println!(").count() + source.matches("eprintln!(").count())
+        .sum::<usize>();
+
+    // Includes the explicit trace CLI renderer and observability's stderr
+    // emergency fallback. Future modules must use structured events instead.
+    assert!(
+        direct_writes <= 376,
+        "direct println!/eprintln! calls grew from the frozen migration baseline: {direct_writes}"
+    );
+}
+
+#[test]
 fn m2_and_m4_research_are_physically_owned_by_trading_research() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     assert!(

@@ -1,4 +1,9 @@
 use super::*;
+use std::{thread, time::Duration};
+use trading_infra::observability::{
+    ObservabilityFollower, ObservabilityQuery, doctor_observability, module_health_status,
+    query_events, read_health_snapshots,
+};
 
 pub(super) fn dispatch_archive(command: ArchiveGenerationCommand) -> anyhow::Result<()> {
     match command {
@@ -200,6 +205,160 @@ pub(super) fn settlement_maintain(
         println!("compact=completed");
     }
 
+    Ok(())
+}
+
+pub(super) fn trace(command: TraceCommand) -> anyhow::Result<()> {
+    match command {
+        TraceCommand::Status {
+            directory,
+            session,
+            json,
+        } => {
+            let status = module_health_status(&directory, session.as_deref())?;
+            let mut writers = read_health_snapshots(&directory).unwrap_or_default();
+            if let Some(session) = session.as_deref() {
+                writers.retain(|writer| writer.session_id == session);
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "modules": status,
+                        "writers": writers,
+                    }))?
+                );
+            } else {
+                println!("OBSERVABILITY STATUS");
+                for writer in writers {
+                    println!(
+                        "writer={} service={} run={} queued={} dropped_debug_trace={} dropped_critical={} disk_available_bytes={}",
+                        if !writer.writer_state.is_empty() {
+                            &writer.writer_state
+                        } else if writer.writer_healthy {
+                            "HEALTHY"
+                        } else {
+                            "UNAVAILABLE"
+                        },
+                        writer.service,
+                        writer.run_id,
+                        writer.queued_events,
+                        writer.dropped_debug_trace,
+                        writer.dropped_critical,
+                        writer
+                            .disk_available_bytes
+                            .map(|value| value.to_string())
+                            .unwrap_or_else(|| "unknown".to_owned())
+                    );
+                }
+                for module in status {
+                    println!(
+                        "{} · {} · {} · {} · {} · errors={}",
+                        module.service,
+                        module.module,
+                        module.state.as_deref().unwrap_or("UNKNOWN"),
+                        module.last_event_code,
+                        module.last_event_at,
+                        module.error_count
+                    );
+                }
+            }
+        }
+        TraceCommand::Query {
+            directory,
+            session,
+            run,
+            module,
+            window,
+            event,
+            event_code,
+            since,
+            until,
+            limit,
+            json,
+        } => {
+            let events = query_events(
+                &directory,
+                &ObservabilityQuery {
+                    session_id: session,
+                    run_id: run,
+                    module,
+                    window_id: window,
+                    event_id: event,
+                    event_code,
+                    since,
+                    until,
+                    limit,
+                },
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&events)?);
+            } else {
+                for event in events {
+                    println!(
+                        "{} · {} · {} · {} · {}",
+                        event.timestamp, event.level, event.module, event.event_code, event.message
+                    );
+                }
+            }
+        }
+        TraceCommand::Doctor { directory, json } => {
+            let report = doctor_observability(&directory)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("OBSERVABILITY DOCTOR");
+                println!("healthy={}", report.healthy);
+                println!("directory={}", report.directory.display());
+                println!("directory_writable={}", report.directory_writable);
+                println!(
+                    "health_snapshot_readable={}",
+                    report.health_snapshot_readable
+                );
+                println!(
+                    "writer_snapshots={}\nunhealthy_writers={}\ndropped_critical={}\nregistered_modules={}\nactive_files={}\nstale_active_files={}",
+                    report.writer_snapshots,
+                    report.unhealthy_writers,
+                    report.dropped_critical,
+                    report.registered_modules,
+                    report.active_files,
+                    report.stale_active_files.len()
+                );
+                println!("event_files={}", report.event_files);
+                println!("gzip_files_checked={}", report.gzip_files_checked);
+                println!(
+                    "corrupt_gzip_files={}\nincomplete_rotation_files={}",
+                    report.corrupt_gzip_files.len(),
+                    report.incomplete_rotation_files.len()
+                );
+            }
+            anyhow::ensure!(report.healthy, "observability doctor found failures");
+        }
+        TraceCommand::Follow { directory, session } => {
+            let session = session.or_else(|| std::env::var("TRADING_SESSION_ID").ok());
+            let query = ObservabilityQuery {
+                session_id: session,
+                ..ObservabilityQuery::default()
+            };
+            let mut follower = ObservabilityFollower::new(directory);
+            loop {
+                let events = follower.poll(&query)?;
+                for event in events {
+                    let is_state = event.event_code.starts_with("module.")
+                        || event.event_code.ends_with(".recovered")
+                        || event.event_code.ends_with(".degraded")
+                        || event.event_code.ends_with(".unavailable");
+                    if is_state || matches!(event.level.as_str(), "WARN" | "ERROR") {
+                        println!(
+                            "{} · {} · {} · {}",
+                            event.timestamp, event.module, event.event_code, event.message
+                        );
+                    }
+                }
+                thread::sleep(Duration::from_millis(250));
+            }
+        }
+    }
     Ok(())
 }
 

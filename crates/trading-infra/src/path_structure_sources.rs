@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
 use chrono::{DateTime, Utc};
@@ -15,6 +15,9 @@ pub struct PathStructureLiquidityFacts {
     pub refresh_ms: u64,
     pub recent_agg_trades: Vec<AggTradeSnapshot>,
     pub execution_grade: bool,
+    pub source_session_id: Option<String>,
+    pub source_run_id: Option<String>,
+    pub source_event_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -45,11 +48,61 @@ impl PathStructureLiquidityClient {
         now_ms: i64,
         maximum_age_ms: i64,
     ) -> anyhow::Result<PathStructureLiquidityFacts> {
+        let started = Instant::now();
+        tracing::debug!(
+            event_code = "analysis.evaluate.started",
+            module = "path-structure-source",
+            source = "liquidity-service",
+            feed = "v1-liquidity-snapshot",
+            "path source evaluation started"
+        );
+        let result = self.fetch_fresh_inner(now_ms, maximum_age_ms);
+        match &result {
+            Ok(facts) => tracing::debug!(
+                event_code = "analysis.evaluate.completed",
+                module = "path-structure-source",
+                source = "liquidity-service",
+                feed = "v1-liquidity-snapshot",
+                symbol = %facts.symbol,
+                source_time_ms = facts.generated_at_ms,
+                receive_time_ms = now_ms,
+                age_ms = now_ms.saturating_sub(facts.generated_at_ms),
+                latency_ms = started.elapsed().as_millis() as u64,
+                execution_grade = facts.execution_grade,
+                sequence_id = facts.recent_agg_trades.last().and_then(|trade| trade.aggregate_trade_id),
+                source_session_id = facts.source_session_id.as_deref().unwrap_or(""),
+                source_run_id = facts.source_run_id.as_deref().unwrap_or(""),
+                source_event_id = facts.source_event_id.as_deref().unwrap_or(""),
+                "path source evaluation completed"
+            ),
+            Err(error) => tracing::warn!(
+                event_code = "analysis.evaluate.rejected",
+                module = "path-structure-source",
+                source = "liquidity-service",
+                feed = "v1-liquidity-snapshot",
+                latency_ms = started.elapsed().as_millis() as u64,
+                rejection_reason = "source_unavailable_or_stale",
+                error_chain = %format!("{error:#}"),
+                "path source evaluation rejected"
+            ),
+        }
+        result
+    }
+
+    fn fetch_fresh_inner(
+        &self,
+        now_ms: i64,
+        maximum_age_ms: i64,
+    ) -> anyhow::Result<PathStructureLiquidityFacts> {
         ensure!(
             now_ms >= 0 && maximum_age_ms >= 0,
             "invalid path structure source freshness policy"
         );
-        let response = self.client.get(&self.endpoint).send().with_context(|| {
+        let mut request = self.client.get(&self.endpoint);
+        if let Ok(session_id) = std::env::var("TRADING_SESSION_ID") {
+            request = request.header("x-trading-session-id", session_id);
+        }
+        let response = request.send().with_context(|| {
             format!(
                 "failed to fetch path structure liquidity source {}",
                 self.endpoint
@@ -60,6 +113,21 @@ impl PathStructureLiquidityClient {
             "path structure liquidity source returned HTTP {}",
             response.status()
         );
+        let source_session_id = response
+            .headers()
+            .get("x-trading-source-session-id")
+            .and_then(|value| value.to_str().ok())
+            .map(ToOwned::to_owned);
+        let source_run_id = response
+            .headers()
+            .get("x-trading-source-run-id")
+            .and_then(|value| value.to_str().ok())
+            .map(ToOwned::to_owned);
+        let source_event_id = response
+            .headers()
+            .get("x-trading-source-event-id")
+            .and_then(|value| value.to_str().ok())
+            .map(ToOwned::to_owned);
         let response: PartialLiquiditySnapshotV1 = response
             .json()
             .context("failed to decode path structure liquidity source")?;
@@ -89,6 +157,9 @@ impl PathStructureLiquidityClient {
             refresh_ms: response.refresh_ms,
             recent_agg_trades: response.snapshot.recent_agg_trades,
             execution_grade: response.snapshot.is_execution_grade,
+            source_session_id,
+            source_run_id,
+            source_event_id,
         })
     }
 }

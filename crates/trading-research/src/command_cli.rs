@@ -325,6 +325,10 @@ pub enum Command {
         #[arg(long)]
         compact: bool,
     },
+    Trace {
+        #[command(subcommand)]
+        command: TraceCommand,
+    },
     DailyReport {
         #[arg(long, default_value = "config.yaml")]
         config: String,
@@ -454,6 +458,54 @@ pub enum Command {
         skip_empty_output: bool,
         #[arg(long)]
         output_json: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TraceCommand {
+    Status {
+        #[arg(long, default_value = "logs/observability")]
+        directory: PathBuf,
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    Follow {
+        #[arg(long, default_value = "logs/observability")]
+        directory: PathBuf,
+        #[arg(long)]
+        session: Option<String>,
+    },
+    Query {
+        #[arg(long, default_value = "logs/observability")]
+        directory: PathBuf,
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        module: Option<String>,
+        #[arg(long)]
+        window: Option<String>,
+        #[arg(long)]
+        event: Option<String>,
+        #[arg(long)]
+        event_code: Option<String>,
+        #[arg(long)]
+        since: Option<String>,
+        #[arg(long)]
+        until: Option<String>,
+        #[arg(long, default_value_t = 10_000)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    Doctor {
+        #[arg(long, default_value = "logs/observability")]
+        directory: PathBuf,
+        #[arg(long)]
+        json: bool,
     },
 }
 

@@ -69,7 +69,6 @@ trading-infra = { path = "crates/trading-infra" }
 trading-research = { path = "crates/trading-research", optional = true }
 trading-runtime = { path = "crates/trading-runtime" }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [dev-dependencies]
 trading-research = { path = "crates/trading-research" }

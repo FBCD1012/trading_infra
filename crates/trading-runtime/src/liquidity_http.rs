@@ -5,7 +5,7 @@ use axum::{
     Json, Router,
     body::{Body, Bytes},
     extract::State,
-    http::StatusCode,
+    http::{HeaderMap, HeaderValue, StatusCode},
     response::IntoResponse,
     routing::get,
 };
@@ -17,6 +17,7 @@ use trading_core::{
     liquidity_service::{LiquidityApiEventV1, LiquidityApiSnapshotV1},
     liquidity_wall_v2::{LiquidityApiEventV2, LiquidityApiSnapshotV2, LiquidityHealthV2},
 };
+use trading_infra::observability::current_process_identity;
 
 pub trait LiquidityServiceHandle: Clone + Send + Sync + 'static {
     fn latest_snapshot(&self) -> LiquidityApiSnapshotV1;
@@ -108,11 +109,68 @@ where
         .with_state(state)
 }
 
-async fn snapshot<H>(State(state): State<HttpState<H>>) -> Json<LiquidityApiSnapshotV1>
+async fn snapshot<H>(State(state): State<HttpState<H>>, headers: HeaderMap) -> impl IntoResponse
 where
     H: LiquidityServiceHandle,
 {
-    Json(state.handle.latest_snapshot())
+    let snapshot = state.handle.latest_snapshot();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let request_session_id = headers
+        .get("x-trading-session-id")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .unwrap_or("");
+    let source_identity = current_process_identity();
+    let source_session_id = source_identity
+        .as_ref()
+        .map(|identity| identity.session_id.as_str());
+    let source_run_id = source_identity
+        .as_ref()
+        .map(|identity| identity.run_id.as_str());
+    let source_event_id = format!(
+        "liquidity:{}:{}",
+        snapshot.generated_at.timestamp_millis(),
+        snapshot
+            .snapshot
+            .recent_agg_trades
+            .last()
+            .and_then(|trade| trade.aggregate_trade_id)
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "no-sequence".to_owned())
+    );
+    tracing::debug!(
+        event_code = "feature.compute.completed",
+        module = "liquidity-engine",
+        request_session_id,
+        source_session_id = source_session_id.unwrap_or(""),
+        source_run_id = source_run_id.unwrap_or(""),
+        source_event_id = %source_event_id,
+        source = "binance-public-feeds",
+        feed = "v1-liquidity-snapshot",
+        symbol = %snapshot.symbol,
+        source_time_ms = snapshot.generated_at.timestamp_millis(),
+        receive_time_ms = now_ms,
+        age_ms = now_ms.saturating_sub(snapshot.generated_at.timestamp_millis()),
+        execution_grade = snapshot.snapshot.is_execution_grade,
+        sequence_id = snapshot.snapshot.recent_agg_trades.last().and_then(|trade| trade.aggregate_trade_id),
+        phase = "http_delivery",
+        "liquidity snapshot delivered to path consumer"
+    );
+    let mut response_headers = HeaderMap::new();
+    if let Some(source_session_id) = source_session_id
+        && let Ok(value) = HeaderValue::from_str(source_session_id)
+    {
+        response_headers.insert("x-trading-source-session-id", value);
+    }
+    if let Some(source_run_id) = source_run_id
+        && let Ok(value) = HeaderValue::from_str(source_run_id)
+    {
+        response_headers.insert("x-trading-source-run-id", value);
+    }
+    if let Ok(value) = HeaderValue::from_str(&source_event_id) {
+        response_headers.insert("x-trading-source-event-id", value);
+    }
+    (response_headers, Json(snapshot))
 }
 
 async fn health<H>(State(state): State<HttpState<H>>) -> Json<LiquidityServiceHealthV1>

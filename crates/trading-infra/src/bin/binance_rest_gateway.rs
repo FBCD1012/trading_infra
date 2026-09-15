@@ -3,6 +3,9 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use trading_infra::{
     binance_rest_gateway::SharedBinanceRestGateway,
     binance_rest_gateway_service::{BINANCE_REST_GATEWAY_PROTOCOL, BinanceRestGatewayService},
+    observability::{
+        HealthState, ModuleDescriptor, ModuleKind, ObservabilityLayer, init_process_observability,
+    },
 };
 
 #[tokio::main]
@@ -11,6 +14,15 @@ async fn main() -> anyhow::Result<()> {
         println!("{BINANCE_REST_GATEWAY_PROTOCOL}");
         return Ok(());
     }
+
+    let shutdown_signals = ShutdownSignals::install()?;
+    let observability = init_process_observability("binance-rest-gateway")?;
+    let gateway_module = observability.module(ModuleDescriptor::new(
+        "binance-rest-gateway",
+        ObservabilityLayer::Infrastructure,
+        BINANCE_REST_GATEWAY_PROTOCOL,
+        ModuleKind::Gateway,
+    ));
 
     let bind: SocketAddr = std::env::var("BINANCE_REST_GATEWAY_BIND")
         .unwrap_or_else(|_| "127.0.0.1:18787".to_string())
@@ -58,6 +70,50 @@ async fn main() -> anyhow::Result<()> {
         options_base,
     );
     let listener = tokio::net::TcpListener::bind(bind).await?;
-    axum::serve(listener, service.router()).await?;
+    gateway_module.health(HealthState::Healthy, format!("gateway listening on {bind}"));
+    axum::serve(listener, service.router())
+        .with_graceful_shutdown(shutdown_signals.wait())
+        .await?;
     Ok(())
+}
+
+#[cfg(unix)]
+struct ShutdownSignals {
+    interrupt: tokio::signal::unix::Signal,
+    terminate: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl ShutdownSignals {
+    fn install() -> std::io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+        })
+    }
+
+    async fn wait(mut self) {
+        tokio::select! {
+            _ = self.interrupt.recv() => {}
+            _ = self.terminate.recv() => {}
+        }
+    }
+}
+
+#[cfg(not(unix))]
+struct ShutdownSignals;
+
+#[cfg(not(unix))]
+impl ShutdownSignals {
+    fn install() -> std::io::Result<Self> {
+        Ok(Self)
+    }
+
+    async fn wait(self) {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
 }

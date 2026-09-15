@@ -176,6 +176,19 @@ impl RateLimitState {
             .is_some_and(|deadline| now_ms < deadline)
     }
 
+    pub fn clear_expired_cooldown(&mut self, now_ms: i64) -> bool {
+        if self
+            .cooldown_until_ms
+            .is_some_and(|deadline| now_ms >= deadline)
+        {
+            self.cooldown_until_ms = None;
+            self.cooldown_reason = None;
+            self.cooldown_first_observed_ms = None;
+            return true;
+        }
+        false
+    }
+
     pub fn cooldown_until_ms(&self) -> Option<i64> {
         self.cooldown_until_ms
     }
@@ -382,6 +395,12 @@ pub struct SharedBinanceRestGateway {
     caller_stats: Mutex<BTreeMap<String, CallerGatewayStats>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GatewayFetch {
+    pub body: Vec<u8>,
+    pub from_upstream: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct CallerGatewayStats {
     pub upstream_requests: u64,
@@ -526,15 +545,24 @@ impl SharedBinanceRestGateway {
 
     pub async fn status(&self) -> SharedGatewayStatus {
         let now_ms = Utc::now().timestamp_millis();
-        let rate_limit = self.rate_limit.lock().await;
-        let cooldown_reason = rate_limit.cooldown_reason().map(|reason| match reason {
-            CooldownReason::Http429 => "http_429".to_string(),
-            CooldownReason::Http418 => "http_418".to_string(),
-        });
+        let mut rate_limit = self.rate_limit.lock().await;
+        if rate_limit.clear_expired_cooldown(now_ms) {
+            // Keep the state lock through durable publication so a newer
+            // 418/429 cannot be overwritten by this older cleared snapshot.
+            self.persist_cooldown(&rate_limit).await;
+        }
+        let rate_limit_snapshot = rate_limit.clone();
+        drop(rate_limit);
+        let cooldown_reason = rate_limit_snapshot
+            .cooldown_reason()
+            .map(|reason| match reason {
+                CooldownReason::Http429 => "http_429".to_string(),
+                CooldownReason::Http418 => "http_418".to_string(),
+            });
         SharedGatewayStatus {
-            cooldown_until_ms: rate_limit.cooldown_until_ms(),
+            cooldown_until_ms: rate_limit_snapshot.cooldown_until_ms(),
             cooldown_reason,
-            cooldown_first_observed_ms: rate_limit.cooldown_first_observed_ms,
+            cooldown_first_observed_ms: rate_limit_snapshot.cooldown_first_observed_ms,
             cooldown_persistence_error: self.persistence_error.lock().await.clone(),
             cached_responses: self.cache.lock().await.len(),
             active_request_keys: self
@@ -545,12 +573,12 @@ impl SharedBinanceRestGateway {
                 .filter(|lock| lock.strong_count() > 0)
                 .count(),
             queued_requests: self.scheduler.queued().await,
-            consumed_weight: rate_limit.consumed_weight(),
-            reported_weight_1m: rate_limit.reported_weight_1m(now_ms),
-            reported_weight_observed_ms: rate_limit.reported_weight_observed_ms(),
-            effective_weight_1m: rate_limit.effective_weight_1m(now_ms),
+            consumed_weight: rate_limit_snapshot.consumed_weight(),
+            reported_weight_1m: rate_limit_snapshot.reported_weight_1m(now_ms),
+            reported_weight_observed_ms: rate_limit_snapshot.reported_weight_observed_ms(),
+            effective_weight_1m: rate_limit_snapshot.effective_weight_1m(now_ms),
             weight_limit_per_minute: self.weight_limit_per_minute,
-            budget_window_started_ms: rate_limit.budget_window_started_ms(),
+            budget_window_started_ms: rate_limit_snapshot.budget_window_started_ms(),
             callers: self.caller_stats.lock().await.clone(),
         }
     }
@@ -590,6 +618,32 @@ impl SharedBinanceRestGateway {
         label: &str,
         caller_id: &str,
     ) -> anyhow::Result<Vec<u8>> {
+        self.get_for_caller_with_provenance(
+            client,
+            url,
+            query,
+            class,
+            cache_ttl,
+            request_timeout,
+            label,
+            caller_id,
+        )
+        .await
+        .map(|fetch| fetch.body)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn get_for_caller_with_provenance(
+        &self,
+        client: &Client,
+        url: &str,
+        query: &[(String, String)],
+        class: RestRequestClass,
+        cache_ttl: Duration,
+        request_timeout: Option<Duration>,
+        label: &str,
+        caller_id: &str,
+    ) -> anyhow::Result<GatewayFetch> {
         let key = RestRequestKey::new(url, query.iter().cloned());
         let key_lock = {
             let mut locks = self.key_locks.lock().await;
@@ -606,13 +660,19 @@ impl SharedBinanceRestGateway {
 
         if let Some(body) = self.cached(&key, now_ms).await {
             self.record_cache_hit(caller_id).await;
-            return Ok(body);
+            return Ok(GatewayFetch {
+                body,
+                from_upstream: false,
+            });
         }
         let _scheduler_permit = self.scheduler.acquire(key.clone(), class).await;
         let now_ms = Utc::now().timestamp_millis();
         if let Some(body) = self.cached(&key, now_ms).await {
             self.record_cache_hit(caller_id).await;
-            return Ok(body);
+            return Ok(GatewayFetch {
+                body,
+                from_upstream: false,
+            });
         }
         {
             let mut rate_limit = self.rate_limit.lock().await;
@@ -699,7 +759,10 @@ impl SharedBinanceRestGateway {
             request_url = url,
             "Binance REST request completed through shared gateway"
         );
-        Ok(body)
+        Ok(GatewayFetch {
+            body,
+            from_upstream: true,
+        })
     }
 
     async fn record_cache_hit(&self, caller_id: &str) {
@@ -743,4 +806,20 @@ impl SharedBinanceRestGateway {
 pub fn process_shared_gateway() -> Arc<SharedBinanceRestGateway> {
     static GATEWAY: OnceLock<Arc<SharedBinanceRestGateway>> = OnceLock::new();
     Arc::clone(GATEWAY.get_or_init(|| Arc::new(SharedBinanceRestGateway::default())))
+}
+
+#[cfg(test)]
+mod cooldown_tests {
+    use super::{CooldownReason, RateLimitState};
+
+    #[test]
+    fn expired_cooldown_is_cleared_for_recovery() {
+        let mut state = RateLimitState::default();
+        state.observe_cooldown(1_000, 5_000, CooldownReason::Http429);
+        assert!(state.is_blocked(5_999));
+        assert!(state.clear_expired_cooldown(6_000));
+        assert!(!state.is_blocked(6_000));
+        assert_eq!(state.cooldown_until_ms(), None);
+        assert_eq!(state.cooldown_reason(), None);
+    }
 }

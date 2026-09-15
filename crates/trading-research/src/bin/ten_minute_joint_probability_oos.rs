@@ -6,7 +6,12 @@ use std::{
 };
 
 use clap::Parser;
-use trading_infra::process_lock::RecoverablePidLock;
+use trading_infra::{
+    observability::{
+        HealthState, ModuleDescriptor, ModuleKind, ObservabilityLayer, init_process_observability,
+    },
+    process_lock::RecoverablePidLock,
+};
 use trading_research::ten_minute_joint_probability::{
     JointProbabilityTerminalRenderer, joint_probability_oos_records,
     load_joint_probability_artifact, update_joint_probability_oos,
@@ -30,6 +35,14 @@ struct Args {
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    let observability = init_process_observability("ten-minute-joint-probability-oos")?;
+    let research_module = observability.module(ModuleDescriptor::new(
+        "joint-probability-oos",
+        ObservabilityLayer::Research,
+        env!("CARGO_PKG_VERSION"),
+        ModuleKind::ResearchTask,
+    ));
+    research_module.health(HealthState::Healthy, "OOS evaluator initialized");
     anyhow::ensure!(args.interval_sec > 0, "interval-sec must be positive");
     let artifact = load_joint_probability_artifact(&args.artifact)?;
     std::fs::create_dir_all(&args.output_dir)?;

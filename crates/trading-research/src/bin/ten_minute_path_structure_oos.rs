@@ -18,7 +18,11 @@ use trading_core::{
     },
 };
 use trading_infra::{
-    path_structure_sources::PathStructureLiquidityClient, process_lock::RecoverablePidLock,
+    observability::{
+        HealthState, ModuleDescriptor, ModuleKind, ObservabilityLayer, init_process_observability,
+    },
+    path_structure_sources::PathStructureLiquidityClient,
+    process_lock::RecoverablePidLock,
     storage::atomic_json,
 };
 use trading_research::{
@@ -64,6 +68,21 @@ struct Args {
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    let observability = init_process_observability("ten-minute-path-structure-oos")?;
+    let research_module = observability.module(ModuleDescriptor::new(
+        "path-structure",
+        ObservabilityLayer::Research,
+        env!("CARGO_PKG_VERSION"),
+        ModuleKind::ResearchTask,
+    ));
+    let source_module = observability.module(ModuleDescriptor::new(
+        "path-structure-source",
+        ObservabilityLayer::Analysis,
+        env!("CARGO_PKG_VERSION"),
+        ModuleKind::Analyzer,
+    ));
+    source_module.health(HealthState::Healthy, "path liquidity source initialized");
+    research_module.health(HealthState::Healthy, "path structure collector initialized");
     ensure!(args.interval_ms > 0, "interval-ms must be positive");
     ensure!(
         args.maximum_source_age_ms >= 0,

@@ -1,6 +1,7 @@
 use flate2::read::MultiGzDecoder;
 use std::fs;
 use std::io::Read;
+use std::sync::atomic::{AtomicU64, Ordering};
 use trading_research::btc_options::{
     BtcOptionContractV1, BtcOptionLargeTradeWindowV1, BtcOptionQuoteV1, BtcOptionTradeV1,
     LargeTradeClassV1, LargeTradeReasonV1, LargeTradeSourceV1, OptionTypeV1,
@@ -9,13 +10,15 @@ use trading_research::btc_options::{
 };
 
 fn root() -> std::path::PathBuf {
+    static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
     std::env::temp_dir().join(format!(
-        "btc-options-persistence-{}-{}",
+        "btc-options-persistence-{}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
     ))
 }
 

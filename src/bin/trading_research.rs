@@ -4,7 +4,9 @@ mod dispatch;
 mod ownership;
 
 use clap::{CommandFactory, FromArgMatches};
-use tracing_subscriber::{EnvFilter, fmt::format::FmtSpan};
+use trading_infra::observability::{
+    HealthState, ModuleDescriptor, ModuleKind, ObservabilityLayer, init_process_observability,
+};
 use trading_research::command_cli::Cli;
 
 #[tokio::main]
@@ -28,13 +30,6 @@ async fn main() -> anyhow::Result<()> {
         std::process::exit(2);
     }
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .with_span_events(FmtSpan::CLOSE)
-        .init();
-
     // The shared legacy enum remains readable for compatibility tests, but
     // executable help and parsing expose only research-owned commands.
     let schema = Cli::command();
@@ -53,5 +48,13 @@ async fn main() -> anyhow::Result<()> {
         .subcommands(commands)
         .get_matches_from(arguments);
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    let observability = init_process_observability("trading-research")?;
+    let research_module = observability.module(ModuleDescriptor::new(
+        "research-cli",
+        ObservabilityLayer::Research,
+        env!("CARGO_PKG_VERSION"),
+        ModuleKind::ResearchTask,
+    ));
+    research_module.health(HealthState::Healthy, "research command router ready");
     dispatch::dispatch(cli.command).await
 }

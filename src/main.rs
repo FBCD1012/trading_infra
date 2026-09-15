@@ -11,12 +11,14 @@ mod dispatch;
 mod ownership;
 
 use clap::Parser;
-use cli::Cli;
-use tracing_subscriber::{EnvFilter, fmt::format::FmtSpan};
+use cli::{Cli, Command};
+use trading_infra::observability::{
+    HealthState, ModuleDescriptor, ModuleKind, ObservabilityLayer, init_process_observability,
+};
 
 #[cfg(test)]
 use cli::{
-    ArchiveGenerationCommand, Command, CrowdEntryJointPathCommand, EntryModeArg, FusionDatasetArg,
+    ArchiveGenerationCommand, CrowdEntryJointPathCommand, EntryModeArg, FusionDatasetArg,
     GovernanceCommand, LiquidityOutputMode, ReplayCommand, RulesetCommand, SloCommand,
     TenMinuteM0Lead5mOosCommand, TenMinuteM2Command, TenMinuteM2OosCommand,
     TenMinuteM2ShadowCommand, TenMinuteM3V3Command, TenMinuteM4Command, TenMinuteM4OosCommand,
@@ -55,15 +57,40 @@ async fn main() -> anyhow::Result<()> {
         std::process::exit(2);
     }
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .with_span_events(FmtSpan::CLOSE)
-        .init();
-
     let cli = Cli::parse_from(arguments);
-    dispatch::dispatch(cli.command).await
+    let observability = if matches!(&cli.command, Command::Trace { .. }) {
+        None
+    } else {
+        Some(init_process_observability("trading-system")?)
+    };
+    let runtime_module = observability.as_ref().map(|observability| {
+        let descriptor = if matches!(
+            &cli.command,
+            Command::Liquidity { .. } | Command::LiquidityServe { .. }
+        ) {
+            ModuleDescriptor::new(
+                "liquidity-engine",
+                ObservabilityLayer::Compute,
+                env!("CARGO_PKG_VERSION"),
+                ModuleKind::Calculator,
+            )
+        } else {
+            ModuleDescriptor::new(
+                "runtime",
+                ObservabilityLayer::Runtime,
+                env!("CARGO_PKG_VERSION"),
+                ModuleKind::Runtime,
+            )
+        };
+        let module = observability.module(descriptor);
+        module.health(HealthState::Healthy, "runtime command router ready");
+        module
+    });
+
+    let result = dispatch::dispatch(cli.command).await;
+    drop(runtime_module);
+    drop(observability);
+    result
 }
 
 #[cfg(test)]

@@ -20,9 +20,11 @@ pub(super) fn command_owner(command: &OsStr) -> CommandOwner {
         | "polymarket-probability"
         | "crowd-entry-forecast"
         | "ten-minute-m0-probability" => CommandOwner::Runtime,
-        "archive-generation" | "settlement-trace" | "settlement-check" | "settlement-maintain" => {
-            CommandOwner::Operations
-        }
+        "archive-generation"
+        | "settlement-trace"
+        | "settlement-check"
+        | "settlement-maintain"
+        | "trace" => CommandOwner::Operations,
         "crowd-entry-joint-path"
         | "cross-market-probability-report"
         | "ten-minute-pricing-report"

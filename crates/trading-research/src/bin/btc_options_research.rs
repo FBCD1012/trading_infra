@@ -14,6 +14,9 @@ use trading_infra::{
         DEFAULT_BINANCE_OPTIONS_WS, OPTIONS_STREAM_IDLE_TIMEOUT, OptionStreamEvent,
         OptionStreamTermination, build_options_raw_url, subscribe_options_stream_once,
     },
+    observability::{
+        HealthState, ModuleDescriptor, ModuleKind, ObservabilityLayer, init_process_observability,
+    },
     process_lock::RecoverablePidLock,
 };
 use trading_research::btc_options::{
@@ -70,6 +73,14 @@ struct Args {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    let observability = init_process_observability("btc-options-research")?;
+    let collector_module = observability.module(ModuleDescriptor::new(
+        "btc-options-collector",
+        ObservabilityLayer::Research,
+        env!("CARGO_PKG_VERSION"),
+        ModuleKind::ResearchTask,
+    ));
+    collector_module.health(HealthState::Healthy, "collector initialized");
     ensure!(args.interval_sec > 0, "interval-sec must be positive");
     ensure!(
         args.market_refresh_sec > 0,

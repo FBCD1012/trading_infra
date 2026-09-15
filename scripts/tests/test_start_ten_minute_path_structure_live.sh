@@ -19,6 +19,10 @@ grep -q 'process_tree.sh' "$SCRIPT"
 grep -q '"latest_execution_grade":true' "$SCRIPT"
 grep -q '"high_confidence_ready":true' "$SCRIPT"
 grep -q '"latest_orderbook_status":"Ready"' "$SCRIPT"
+grep -q 'TRADING_SESSION_ID' "$SCRIPT"
+grep -q -- '--directory "$RUNTIME_ROOT/logs/observability"' "$SCRIPT"
+grep -qE 'trace follow .*--session' "$SCRIPT"
+grep -q 'TRACE_FOLLOW_PID' "$SCRIPT"
 
 if grep -Eq 'start_path_risk|path-state|M2|M3|start_ten_minute_pricing|joint_probability|alpha|strategy' "$SCRIPT"; then
   printf 'one-click raw Path Structure launcher must not start Path Risk, M2/M3, pricing, joint probability, Alpha, or strategies\n' >&2

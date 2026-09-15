@@ -495,9 +495,11 @@ impl BinanceRestClient {
                 timeout_ms: request_timeout
                     .map(|timeout| u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)),
             };
-            return self
-                .client
-                .post(format!("{base}/v1/request"))
+            let mut request_builder = self.client.post(format!("{base}/v1/request"));
+            if let Ok(session_id) = std::env::var("TRADING_SESSION_ID") {
+                request_builder = request_builder.header("x-trading-session-id", session_id);
+            }
+            return request_builder
                 .json(&request)
                 .send()
                 .await
@@ -552,9 +554,11 @@ impl BinanceRestClient {
                 cache_ttl_ms: 1_000,
                 timeout_ms: None,
             };
-            let body = self
-                .client
-                .post(format!("{base}/v1/request"))
+            let mut request_builder = self.client.post(format!("{base}/v1/request"));
+            if let Ok(session_id) = std::env::var("TRADING_SESSION_ID") {
+                request_builder = request_builder.header("x-trading-session-id", session_id);
+            }
+            let body = request_builder
                 .json(&request)
                 .send()
                 .await

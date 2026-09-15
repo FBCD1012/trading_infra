@@ -476,8 +476,11 @@ impl BinanceOptionsRestClient {
             cache_ttl_ms: 1_000,
             timeout_ms: Some(10_000),
         };
-        self.client
-            .post(format!("{}/v1/request", self.gateway_url))
+        let mut request_builder = self.client.post(format!("{}/v1/request", self.gateway_url));
+        if let Ok(session_id) = std::env::var("TRADING_SESSION_ID") {
+            request_builder = request_builder.header("x-trading-session-id", session_id);
+        }
+        request_builder
             .json(&request)
             .send()
             .await

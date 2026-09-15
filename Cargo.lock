@@ -1793,6 +1793,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tracing",
+ "tracing-subscriber",
  "trading-core",
  "xz2",
 ]
@@ -1809,7 +1810,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "signal-hook",
  "tokio",
+ "tracing",
  "trading-core",
  "trading-infra",
 ]
@@ -1859,7 +1862,6 @@ dependencies = [
  "tokio-tungstenite",
  "tower",
  "tracing",
- "tracing-subscriber",
  "trading-core",
  "trading-infra",
  "trading-research",

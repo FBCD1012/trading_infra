@@ -11,6 +11,9 @@ use std::{
 };
 
 use anyhow::{Context, ensure};
+use trading_infra::observability::{
+    HealthState, ModuleDescriptor, ModuleKind, ObservabilityLayer, init_process_observability,
+};
 use trading_research::{
     ten_minute_joint_probability::{
         JointProbabilityTrainingConfig, JointProbabilityTrainingProgress,
@@ -41,6 +44,14 @@ fn main() -> anyhow::Result<()> {
             args.next().context("option value is missing")?,
         ));
     }
+    let observability = init_process_observability("train-joint-probability")?;
+    let training_module = observability.module(ModuleDescriptor::new(
+        "joint-probability-training",
+        ObservabilityLayer::Research,
+        env!("CARGO_PKG_VERSION"),
+        ModuleKind::ResearchTask,
+    ));
+    training_module.health(HealthState::Healthy, "training inputs parsed");
     let dataset_path = dataset.context("--dataset is required")?;
     let manifest_path = manifest.context("--manifest is required")?;
     let output_dir = output_dir.context("--output-dir is required")?;
