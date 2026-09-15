@@ -1,4 +1,12 @@
-# Trading System
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/fbcd-wordmark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/fbcd-wordmark-light.svg">
+    <img src="assets/brand/fbcd-wordmark-light.svg" width="920" alt="FBCD — Event Horizon Research Infrastructure">
+  </picture>
+</p>
+
+<h1 align="center">Trading System</h1>
 
 面向 BTCUSDT 永续合约与公开事件合约的本机实时研究系统。项目把市场接入、实时状态、科学计算、研究训练、结算和诊断拆成独立边界，目标是持续采集可审计事实，并在不干扰行情热路径的前提下快速定位数据、计算和模型问题。
 

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-labelledby="title desc">
+  <title id="title">FBCD Event Horizon</title>
+  <desc id="desc">Heavy italic FBCD wordmark for the trading research infrastructure</desc>
+  <g transform="translate(24 0) skewX(-8)" fill="#111916" fill-rule="evenodd">
+    <path d="M86 38H310V84H151V108H284V151H151V213H86Z"/>
+    <path d="M338 38H493C550 38 579 58 579 98C579 120 567 136 542 145C568 153 581 171 577 190C573 207 548 213 502 213H338ZM403 79V124H487C506 124 516 117 516 102C516 87 505 79 483 79ZM403 160V176H500C510 176 515 173 515 166C515 162 509 160 497 160Z"/>
+    <path d="M684 38H878L869 84H710C688 84 677 94 672 114L668 136C664 157 673 167 696 167H849L840 213H662C614 213 594 186 603 134L609 101C617 59 642 38 684 38Z"/>
+    <path d="M901 38H1031C1100 38 1128 72 1118 135L1114 158C1108 195 1077 213 1021 213H901ZM966 84V167H1017C1038 167 1049 157 1053 137L1056 120C1060 96 1049 84 1024 84Z"/>
+  </g>
+  <rect x="80" y="239" width="392" height="8" rx="4" fill="#16883C"/>
+  <rect x="486" y="239" width="18" height="8" rx="4" fill="#16883C" opacity="0.45"/>
+  <text x="532" y="250" fill="#53605A" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="22" font-weight="700" letter-spacing="4">EVENT HORIZON // RESEARCH SYSTEM</text>
+</svg>
