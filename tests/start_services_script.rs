@@ -1024,10 +1024,9 @@ fn path_structure_live_starts_shared_binance_rest_gateway_first() {
     assert!(script.contains("BINANCE_REST_GATEWAY_URL=\"$GATEWAY_URL\""));
     assert!(script.contains("GATEWAY_OWNED"));
     assert!(script.contains("export TRADING_SESSION_ID="));
-    assert!(script.contains(
-        "trace follow --directory \"$RUNTIME_ROOT/logs/observability\" --session \"$TRADING_SESSION_ID\""
-    ));
-    assert!(script.contains("TRACE_FOLLOW_PID"));
+    assert!(script.contains("export TRADING_OBSERVABILITY_TERMINAL=0"));
+    assert!(!script.contains("trace follow"));
+    assert!(!script.contains("TRACE_FOLLOW_PID"));
 }
 
 #[test]

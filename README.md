@@ -531,16 +531,9 @@ bash -n scripts/start_polymarket_probability.sh
 - [分层重构基线与进度](docs/refactor/2026-08-17-baseline-and-progress.md)
 - [基础设施统一报告](docs/refactor/2026-08-18-infrastructure-consolidation-report.md)
 - [Settlement Kernel 运维](docs/operations/settlement-kernel.md)
-- [M2 Future OOS 设计](docs/plans/2026-08-13-ten-minute-m2-future-oos-v2-design.md)
-- [M4 固定窗口 Future OOS 设计](docs/plans/2026-08-17-m4-fixed-window-future-oos-design.md)
-- [Path Risk V2 Live OOS 设计](docs/plans/2026-08-25-path-risk-v2-live-oos-launcher-design.md)
-- [M2/M3 概率重建计划](docs/plans/2026-08-25-ten-minute-m2-m3-probability-rebuild.md)
-- [M2/M3 + Path Risk 联合影子设计](docs/plans/2026-08-30-ten-minute-pricing-path-joint-shadow-design.md)
-- [流动性真空区域 V2 设计](docs/plans/2026-09-01-liquidity-vacuum-regions-design.md)
-- [流动性真空 V2.1 确认计划](docs/plans/2026-09-02-liquidity-vacuum-confirmation-v21.md)
-- [Crowd Entry 并发结算设计](docs/plans/2026-08-07-crowd-entry-concurrent-settlement-design.md)
-- [Crowd Entry 信号相对结算设计](docs/plans/2026-08-03-crowd-entry-signal-relative-settlement-design.md)
-- [统一 OOS 生命周期计划](docs/plans/2026-08-18-oos-lifecycle-consolidation-implementation-plan.md)
-- [README 当前系统重写设计](docs/plans/2026-08-26-readme-current-system-refresh-design.md)
+- [Observability 运维](docs/observability.md)
+- [十分钟联合概率 OOS 运维](docs/operations/ten-minute-joint-probability-oos.md)
+- [十分钟 M0 概率运维](docs/operations/ten-minute-m0-probability.md)
+- [历史设计与研究归档](docs/archive/2026-09-15/README.md)
 
-历史实验、已经退休的模块和迁移过程保留在 `docs/research/`、`docs/plans/` 与 `docs/refactor/retired/`。README 只描述当前受支持的运行与维护事实，避免把旧实验误当成现行策略语义。
+历史实验、完成的实施计划和修复报告保存在带校验值的日期归档中。`docs/refactor/retired/` 只保留仍用于解释当前系统边界的退休索引，避免把旧实验误当成现行策略语义。
