@@ -157,12 +157,31 @@ async fn run_observed_feed<Connect, Attempt>(
     Connect: FnMut(trading_infra::websocket_transport::ConnectionEstablishedHook) -> Attempt,
     Attempt: Future<Output = anyhow::Result<()>>,
 {
+    let _lifecycle = ObservedFeedLifecycle::new(observer.clone());
     let mut backoff = ReconnectBackoff::new();
     loop {
         let connected_for = Instant::now();
         let connected_hook = observer.connection_established_hook();
         let result = connect(connected_hook).await;
         observe_reconnect_result(&observer, &mut backoff, connected_for, result, feed_label).await;
+    }
+}
+
+/// A task-scoped lifecycle aspect. Dropping an aborted or normally completed
+/// stream future still produces the terminal lifecycle event exactly once.
+struct ObservedFeedLifecycle {
+    observer: FeedObserver,
+}
+
+impl ObservedFeedLifecycle {
+    fn new(observer: FeedObserver) -> Self {
+        Self { observer }
+    }
+}
+
+impl Drop for ObservedFeedLifecycle {
+    fn drop(&mut self) {
+        self.observer.stopped();
     }
 }
 
