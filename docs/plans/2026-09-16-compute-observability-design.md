@@ -101,8 +101,10 @@ The first adapter covers two live computations:
 
 2. `liquidity.wall_v2.snapshot`
    - inputs: depth sequence continuity, depth freshness, aggTrade health, engine warmup state;
-   - outcomes: completed with topology identity, or rejected with the existing domain reason;
+   - outcomes: completed with topology identity and readiness quality; rejection is emitted only if existing orchestration explicitly skips the calculation with a domain reason;
    - output: protocol and compact readiness/quality facts.
+
+`warmed_up=false` or `execution_grade=false` remains a completed calculation with degraded output quality. The observer must not reinterpret a valid unavailable snapshot as a rejected calculation.
 
 The existing `build_engine_snapshot_with_policy` and Wall V2 engine methods stay pure and unchanged. Observation is applied in `liquidity_driver`, where the live orchestration and clocks already exist. HTTP delivery remains a transport event rather than being mislabeled as scientific calculation.
 
