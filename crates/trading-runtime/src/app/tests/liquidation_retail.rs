@@ -250,9 +250,10 @@ fn stable_retail_crowding_display_is_one_line_and_directional() {
     };
 
     let text = format_retail_crowding_event_compact(&event, now);
+    let local_time = now.with_timezone(&chrono::Local).format("%H:%M");
 
     assert_eq!(text.lines().count(), 1);
-    assert!(text.contains("[拥挤] 09:49"));
+    assert!(text.contains(&format!("[拥挤] {local_time}")));
     assert!(text.contains("空78 > 多45"));
     assert!(text.contains("空入≈60225"));
     assert!(text.contains("上清≈61525"));
@@ -265,8 +266,12 @@ fn retail_crowding_shock_display_is_one_line() {
     let event = RetailCrowdingDisplayEvent::Shock { at: now };
 
     let text = format_retail_crowding_event_compact(&event, now);
+    let local_time = now.with_timezone(&chrono::Local).format("%H:%M");
 
-    assert_eq!(text, "[拥挤] 09:50 | 瞬时冲击，原状态暂停参考");
+    assert_eq!(
+        text,
+        format!("[拥挤] {local_time} | 瞬时冲击，原状态暂停参考")
+    );
 }
 
 #[test]
@@ -275,8 +280,12 @@ fn retail_crowding_invalid_display_is_one_line() {
     let event = RetailCrowdingDisplayEvent::Invalid { at: now };
 
     let text = format_retail_crowding_event_compact(&event, now);
+    let local_time = now.with_timezone(&chrono::Local).format("%H:%M");
 
-    assert_eq!(text, "[拥挤] 09:50 | 多空优势消失，暂停参考");
+    assert_eq!(
+        text,
+        format!("[拥挤] {local_time} | 多空优势消失，暂停参考")
+    );
 }
 
 #[test]
@@ -312,7 +321,10 @@ fn stable_retail_crowding_can_update_silently_for_heartbeat_only() {
         tracker.stable().expect("stable crowding"),
         now + chrono::Duration::seconds(60),
     );
-    assert!(text.contains("[拥挤] 09:50"));
+    let local_time = (now + chrono::Duration::seconds(60))
+        .with_timezone(&chrono::Local)
+        .format("%H:%M");
+    assert!(text.contains(&format!("[拥挤] {local_time}")));
     assert!(text.contains("多82 > 空50"));
 }
 
