@@ -59,8 +59,13 @@ pub fn engine_snapshot_output(snapshot: &LiquidityEngineSnapshot) -> ComputeOutp
     ComputeOutput::new("liquidity_api_snapshot.v1")
         .with_event_id(format!(
             "liquidity:{}:{}",
-            snapshot.symbol,
-            snapshot.generated_at.timestamp_millis()
+            snapshot.generated_at.timestamp_millis(),
+            snapshot
+                .recent_agg_trades
+                .last()
+                .and_then(|trade| trade.aggregate_trade_id)
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "no-sequence".to_owned())
         ))
         .with_quality("execution_grade", snapshot.is_execution_grade)
         .with_quality(

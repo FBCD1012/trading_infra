@@ -21,6 +21,38 @@ fn production_line_count(source: &str) -> usize {
 }
 
 #[test]
+fn liquidity_compute_observability_is_woven_at_driver_boundaries() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let driver = fs::read_to_string(root.join("crates/trading-runtime/src/liquidity_driver.rs"))
+        .expect("liquidity driver source");
+    let policy =
+        fs::read_to_string(root.join("crates/trading-runtime/src/liquidity_driver_policy.rs"))
+            .expect("liquidity driver policy source");
+
+    assert!(
+        driver.contains("fn compute_engine_snapshot("),
+        "engine snapshot calculation must have one observed orchestration boundary"
+    );
+    assert_eq!(
+        driver.matches("build_engine_snapshot_with_policy(").count(),
+        1,
+        "the pure engine builder may only be called inside the observed wrapper"
+    );
+    assert!(
+        driver.contains("engine_snapshot_operation(") && driver.contains("engine_snapshot_output("),
+        "engine snapshot wrapper must project typed input and output metadata"
+    );
+    assert!(
+        driver.contains("wall_snapshot_operation(") && driver.contains("wall_snapshot_output("),
+        "Wall V2 snapshot construction must use the shared compute observer"
+    );
+    assert!(
+        !policy.contains("feature.compute.completed"),
+        "the legacy ad-hoc compute event must not duplicate the typed lifecycle"
+    );
+}
+
+#[test]
 fn workspace_packages_share_one_release_version() {
     fn package_version(manifest: &str) -> Option<&str> {
         let mut in_package = false;

@@ -241,31 +241,6 @@ pub fn emit_engine_snapshot(
     previous_snapshot: &mut LiquidityEngineSnapshot,
     next_snapshot: LiquidityEngineSnapshot,
 ) {
-    let now = Utc::now();
-    let source_event_id = format!(
-        "liquidity:{}:{}",
-        next_snapshot.generated_at.timestamp_millis(),
-        next_snapshot
-            .recent_agg_trades
-            .last()
-            .and_then(|trade| trade.aggregate_trade_id)
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "no-sequence".to_owned())
-    );
-    tracing::debug!(
-        event_code = "feature.compute.completed",
-        module = "liquidity-engine",
-        symbol = %next_snapshot.symbol,
-        phase = "snapshot",
-        source = "binance-public-feeds",
-        source_time_ms = next_snapshot.generated_at.timestamp_millis(),
-        receive_time_ms = now.timestamp_millis(),
-        age_ms = now.signed_duration_since(next_snapshot.generated_at).num_milliseconds(),
-        execution_grade = next_snapshot.is_execution_grade,
-        sequence_id = next_snapshot.recent_agg_trades.last().and_then(|trade| trade.aggregate_trade_id),
-        event_id = %source_event_id,
-        "liquidity snapshot computed"
-    );
     let _ = snapshot_tx.send(next_snapshot.clone());
     for event in build_api_events(Some(previous_snapshot), &next_snapshot) {
         let _ = event_tx.send(event);

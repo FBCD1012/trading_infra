@@ -12,7 +12,7 @@ use tracing::{debug, warn};
 
 use trading_core::{
     liquidity_domain::OrderBookStatus,
-    liquidity_engine::build_api_events,
+    liquidity_engine::{LiquidityEngineSnapshot, build_api_events},
     liquidity_microstructure::{DepthBehaviorSnapshotV1, DepthDeltaTapeMetadata},
     liquidity_wall_v2::{LiquidityApiEventV2, LiquidityApiSnapshotV2},
 };
@@ -32,6 +32,10 @@ use trading_infra::{
 
 use crate::{
     liquidity_bootstrap::build_initial_snapshot_with_policy,
+    liquidity_compute_observability::{
+        LiquidityComputeObservers, engine_snapshot_operation, engine_snapshot_output,
+        wall_snapshot_operation, wall_snapshot_output,
+    },
     liquidity_depth_delta::build_depth_delta_tape_rows,
     liquidity_driver_policy::*,
     liquidity_engine_snapshot::{LiquiditySnapshotPolicy, build_engine_snapshot_with_policy},
@@ -146,6 +150,8 @@ pub async fn watch(
         feed_symbol.clone(),
         &urls.liquidation,
     );
+    let compute_observers =
+        LiquidityComputeObservers::new(feed_identity.clone(), env!("CARGO_PKG_VERSION"));
     let book_ticker_observer = FeedObserver::new(
         feed_identity,
         MarketFeed::BookTicker,
@@ -251,8 +257,15 @@ pub async fn watch(
     let wall_v2 = policy.wall_v2.clone().map(LiquidityWallV2Engine::new);
     let mut state = LiquidityEngineState::new(&policy.state, wall_v2);
 
+    let initial_compute = compute_observers
+        .engine_snapshot()
+        .begin(engine_snapshot_operation(
+            &policy.driver.futures_pair,
+            &state,
+        ));
     let initial_snapshot =
         build_initial_snapshot_with_policy(&policy.snapshot, &mut state, refresh_ms);
+    initial_compute.complete(engine_snapshot_output(&initial_snapshot));
 
     let (snapshot_tx, snapshot_rx) = watch::channel(initial_snapshot.clone());
     let (event_tx, _) = broadcast::channel(256);
@@ -279,7 +292,8 @@ pub async fn watch(
             }
         }
     });
-    let initial_wall_v2 = wall_v2_api_snapshot(
+    let initial_wall_v2 = compute_wall_v2_snapshot(
+        &compute_observers,
         &state,
         &policy.driver.futures_pair,
         &wall_v2_run_id,
@@ -364,7 +378,8 @@ pub async fn watch(
                     } else if let Some(error) = error {
                         warn!(attempts, "shared open interest refresh failed; retaining last good point: {error}");
                     }
-                    let next_snapshot = build_engine_snapshot_with_policy(
+                    let next_snapshot = compute_engine_snapshot(
+                        &compute_observers,
                         &policy.snapshot,
                         refresh_ms,
                         &mut state,
@@ -391,7 +406,8 @@ pub async fn watch(
                             warn!("{error}; retrying futures 1m seed");
                         }
                     }
-                    let next_snapshot = build_engine_snapshot_with_policy(
+                    let next_snapshot = compute_engine_snapshot(
+                        &compute_observers,
                         &policy.snapshot,
                         refresh_ms,
                         &mut state,
@@ -597,6 +613,7 @@ pub async fn watch(
                         }
                     }
                     emit_wall_v2_snapshot(
+                        &compute_observers,
                         &state,
                         &policy.driver.futures_pair,
                         &wall_v2_run_id,
@@ -608,7 +625,8 @@ pub async fn watch(
                         wall_v2_recorder.as_ref(),
                     );
                     if policy.event_driven_signals {
-                        let next_snapshot = build_engine_snapshot_with_policy(
+                        let next_snapshot = compute_engine_snapshot(
+                            &compute_observers,
                             &policy.snapshot,
                             refresh_ms,
                             &mut state,
@@ -668,7 +686,8 @@ pub async fn watch(
                         state.trade_buffer.push(sample);
                     }
                     if policy.event_driven_signals {
-                        let next_snapshot = build_engine_snapshot_with_policy(
+                        let next_snapshot = compute_engine_snapshot(
+                            &compute_observers,
                             &policy.snapshot,
                             refresh_ms,
                             &mut state,
@@ -688,7 +707,8 @@ pub async fn watch(
                         warn!("liquidation websocket returned an unparsable sample");
                     }
                     if policy.event_driven_signals {
-                        let next_snapshot = build_engine_snapshot_with_policy(
+                        let next_snapshot = compute_engine_snapshot(
+                            &compute_observers,
                             &policy.snapshot,
                             refresh_ms,
                             &mut state,
@@ -760,7 +780,8 @@ pub async fn watch(
                         }
                     }
                     if policy.event_driven_signals {
-                        let next_snapshot = build_engine_snapshot_with_policy(
+                        let next_snapshot = compute_engine_snapshot(
+                            &compute_observers,
                             &policy.snapshot,
                             refresh_ms,
                             &mut state,
@@ -776,7 +797,8 @@ pub async fn watch(
                 Some(book_ticker) = book_ticker_rx.recv() => {
                     state.latest_book_ticker = Some(book_ticker);
                     if policy.event_driven_signals {
-                        let next_snapshot = build_engine_snapshot_with_policy(
+                        let next_snapshot = compute_engine_snapshot(
+                            &compute_observers,
                             &policy.snapshot,
                             refresh_ms,
                             &mut state,
@@ -810,7 +832,8 @@ pub async fn watch(
                         }
                     }
                     if policy.event_driven_signals {
-                        let next_snapshot = build_engine_snapshot_with_policy(
+                        let next_snapshot = compute_engine_snapshot(
+                            &compute_observers,
                             &policy.snapshot,
                             refresh_ms,
                             &mut state,
@@ -955,7 +978,8 @@ pub async fn watch(
                         });
                     }
 
-                    let next_snapshot = build_engine_snapshot_with_policy(
+                    let next_snapshot = compute_engine_snapshot(
+                        &compute_observers,
                         &policy.snapshot,
                         refresh_ms,
                         &mut state,
@@ -1056,8 +1080,41 @@ fn wall_v2_api_snapshot(
     snapshot
 }
 
+fn compute_engine_snapshot(
+    observers: &LiquidityComputeObservers,
+    policy: &LiquiditySnapshotPolicy,
+    refresh_ms: u64,
+    state: &mut LiquidityEngineState,
+) -> LiquidityEngineSnapshot {
+    let operation = observers
+        .engine_snapshot()
+        .begin(engine_snapshot_operation(&policy.symbol, state));
+    let snapshot = build_engine_snapshot_with_policy(policy, refresh_ms, state);
+    operation.complete(engine_snapshot_output(&snapshot));
+    snapshot
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_wall_v2_snapshot(
+    observers: &LiquidityComputeObservers,
+    state: &LiquidityEngineState,
+    symbol: &str,
+    run_id: &str,
+    config_hash: &str,
+    now_ms: i64,
+    recorder: Option<&LiquidityWallRecorderV2>,
+) -> LiquidityApiSnapshotV2 {
+    let operation = observers
+        .wall_snapshot()
+        .begin(wall_snapshot_operation(symbol, now_ms, state));
+    let snapshot = wall_v2_api_snapshot(state, symbol, run_id, config_hash, now_ms, recorder);
+    operation.complete(wall_snapshot_output(&snapshot));
+    snapshot
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_wall_v2_snapshot(
+    observers: &LiquidityComputeObservers,
     state: &LiquidityEngineState,
     symbol: &str,
     run_id: &str,
@@ -1072,7 +1129,15 @@ fn emit_wall_v2_snapshot(
         .wall_v2
         .as_ref()
         .and_then(LiquidityWallV2Engine::topology_derivation_context);
-    let next = wall_v2_api_snapshot(state, symbol, run_id, config_hash, now_ms, recorder);
+    let next = compute_wall_v2_snapshot(
+        observers,
+        state,
+        symbol,
+        run_id,
+        config_hash,
+        now_ms,
+        recorder,
+    );
     if previous.topology_observed_at != next.topology_observed_at
         && let (Some(recorder), Some(observed_at)) = (recorder, next.topology_observed_at)
         && let Some(derivation) = topology_derivation
