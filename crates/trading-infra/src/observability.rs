@@ -26,6 +26,8 @@ use tracing_subscriber::{
     registry::LookupSpan, util::SubscriberInitExt,
 };
 
+pub mod compute;
+
 pub const OBSERVABILITY_EVENT_SCHEMA_V1: &str = "observability_event.v1";
 const MAX_DUPLICATE_ERROR_KEYS: usize = 4_096;
 static CURRENT_PROCESS_IDENTITY: OnceLock<RwLock<Option<ProcessIdentity>>> = OnceLock::new();
