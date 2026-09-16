@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, ensure};
 use tokio::{
@@ -13,6 +13,29 @@ use tokio_tungstenite::{
 
 const PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const PROXY_RESPONSE_LIMIT: usize = 8 * 1024;
+
+#[derive(Clone)]
+pub struct ConnectionEstablishedHook {
+    callback: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl ConnectionEstablishedHook {
+    pub fn new(callback: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            callback: Arc::new(callback),
+        }
+    }
+
+    pub fn notify(&self) {
+        (self.callback)();
+    }
+}
+
+pub(crate) fn notify_connection_established(hook: Option<&ConnectionEstablishedHook>) {
+    if let Some(hook) = hook {
+        hook.notify();
+    }
+}
 
 pub async fn connect_binance_websocket(
     url: &str,
@@ -122,7 +145,30 @@ fn validate_connect_response(response: &[u8]) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
     use super::*;
+
+    #[test]
+    fn connection_established_hook_runs_exactly_once_per_notification() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&calls);
+        let hook = ConnectionEstablishedHook::new(move || {
+            observed.fetch_add(1, Ordering::Relaxed);
+        });
+
+        notify_connection_established(Some(&hook));
+
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn absent_connection_established_hook_is_a_no_op() {
+        notify_connection_established(None);
+    }
 
     #[test]
     fn parses_local_http_proxy() {

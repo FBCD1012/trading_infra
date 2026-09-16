@@ -7,7 +7,9 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, warn};
 
-use crate::websocket_transport::connect_binance_websocket;
+use crate::websocket_transport::{
+    ConnectionEstablishedHook, connect_binance_websocket, notify_connection_established,
+};
 use trading_core::market_data::Candle;
 
 pub const FUTURES_MARKET_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -317,9 +319,20 @@ pub async fn subscribe_liquidation_order_stream(
     idle_timeout: Duration,
     proxy_url: Option<&str>,
 ) -> anyhow::Result<()> {
+    subscribe_liquidation_order_stream_observed(url, sender, idle_timeout, proxy_url, None).await
+}
+
+pub async fn subscribe_liquidation_order_stream_observed(
+    url: String,
+    sender: mpsc::Sender<LiquidationOrderEvent>,
+    idle_timeout: Duration,
+    proxy_url: Option<&str>,
+    connected_hook: Option<&ConnectionEstablishedHook>,
+) -> anyhow::Result<()> {
     let (mut socket, _) = connect_binance_websocket(&url, proxy_url)
         .await
         .context("failed to connect liquidation websocket")?;
+    notify_connection_established(connected_hook);
     while let Some(message) =
         next_message_with_timeout(&mut socket, "liquidation", idle_timeout).await?
     {
@@ -354,9 +367,20 @@ pub async fn subscribe_agg_trade_stream(
     idle_timeout: Duration,
     proxy_url: Option<&str>,
 ) -> anyhow::Result<()> {
+    subscribe_agg_trade_stream_observed(url, sender, idle_timeout, proxy_url, None).await
+}
+
+pub async fn subscribe_agg_trade_stream_observed(
+    url: String,
+    sender: mpsc::Sender<AggTradeEvent>,
+    idle_timeout: Duration,
+    proxy_url: Option<&str>,
+    connected_hook: Option<&ConnectionEstablishedHook>,
+) -> anyhow::Result<()> {
     let (mut socket, _) = connect_binance_websocket(&url, proxy_url)
         .await
         .context("failed to connect agg trade websocket")?;
+    notify_connection_established(connected_hook);
     while let Some(message) =
         next_message_with_timeout(&mut socket, "agg trade", idle_timeout).await?
     {
@@ -391,9 +415,20 @@ pub async fn subscribe_book_ticker_stream(
     idle_timeout: Duration,
     proxy_url: Option<&str>,
 ) -> anyhow::Result<()> {
+    subscribe_book_ticker_stream_observed(url, sender, idle_timeout, proxy_url, None).await
+}
+
+pub async fn subscribe_book_ticker_stream_observed(
+    url: String,
+    sender: mpsc::Sender<BookTickerEvent>,
+    idle_timeout: Duration,
+    proxy_url: Option<&str>,
+    connected_hook: Option<&ConnectionEstablishedHook>,
+) -> anyhow::Result<()> {
     let (mut socket, _) = connect_binance_websocket(&url, proxy_url)
         .await
         .context("failed to connect book ticker websocket")?;
+    notify_connection_established(connected_hook);
     while let Some(message) =
         next_message_with_timeout(&mut socket, "book ticker", idle_timeout).await?
     {
@@ -429,9 +464,21 @@ pub async fn subscribe_market_stream(
     idle_timeout: Duration,
     proxy_url: Option<&str>,
 ) -> anyhow::Result<()> {
+    subscribe_market_stream_observed(url, sender, is_futures, idle_timeout, proxy_url, None).await
+}
+
+pub async fn subscribe_market_stream_observed(
+    url: String,
+    sender: mpsc::Sender<MarketStreamMessage>,
+    is_futures: bool,
+    idle_timeout: Duration,
+    proxy_url: Option<&str>,
+    connected_hook: Option<&ConnectionEstablishedHook>,
+) -> anyhow::Result<()> {
     let (mut socket, _) = connect_binance_websocket(&url, proxy_url)
         .await
         .context("failed to connect websocket")?;
+    notify_connection_established(connected_hook);
     while let Some(message) = next_message_with_timeout(&mut socket, "market", idle_timeout).await?
     {
         match message {

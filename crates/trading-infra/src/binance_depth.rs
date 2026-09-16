@@ -11,7 +11,9 @@ use std::time::Duration;
 use crate::{
     binance_ws::next_message_with_timeout,
     orderbook::{DepthSnapshot, DepthUpdate, OrderBookLevel},
-    websocket_transport::connect_binance_websocket,
+    websocket_transport::{
+        ConnectionEstablishedHook, connect_binance_websocket, notify_connection_established,
+    },
 };
 
 #[derive(Debug, Deserialize)]
@@ -92,9 +94,20 @@ pub async fn subscribe_depth_stream(
     idle_timeout: Duration,
     proxy_url: Option<&str>,
 ) -> anyhow::Result<()> {
+    subscribe_depth_stream_observed(url, sender, idle_timeout, proxy_url, None).await
+}
+
+pub async fn subscribe_depth_stream_observed(
+    url: String,
+    sender: mpsc::Sender<DepthUpdate>,
+    idle_timeout: Duration,
+    proxy_url: Option<&str>,
+    connected_hook: Option<&ConnectionEstablishedHook>,
+) -> anyhow::Result<()> {
     let (mut socket, _) = connect_binance_websocket(&url, proxy_url)
         .await
         .context("failed to connect depth websocket")?;
+    notify_connection_established(connected_hook);
     while let Some(message) = next_message_with_timeout(&mut socket, "depth", idle_timeout).await? {
         match message {
             Message::Text(text) => {
