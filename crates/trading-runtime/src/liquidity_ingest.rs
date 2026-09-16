@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    future::Future,
+    time::{Duration, Instant},
+};
 
 use chrono::Utc;
 use tokio::{sync::mpsc, time};
@@ -27,21 +30,23 @@ pub async fn run_futures_stream(
     proxy_url: Option<String>,
     observer: FeedObserver,
 ) {
-    let mut backoff = ReconnectBackoff::new();
-    loop {
-        let connected_for = Instant::now();
-        let connected_hook = observer.connection_established_hook();
-        let result = subscribe_market_stream_observed(
-            url.clone(),
-            sender.clone(),
-            true,
-            FUTURES_MARKET_STREAM_IDLE_TIMEOUT,
-            proxy_url.as_deref(),
-            Some(&connected_hook),
-        )
-        .await;
-        observe_reconnect_result(&observer, &mut backoff, connected_for, result, "futures").await;
-    }
+    run_observed_feed(observer, "futures", move |connected_hook| {
+        let url = url.clone();
+        let sender = sender.clone();
+        let proxy_url = proxy_url.clone();
+        async move {
+            subscribe_market_stream_observed(
+                url,
+                sender,
+                true,
+                FUTURES_MARKET_STREAM_IDLE_TIMEOUT,
+                proxy_url.as_deref(),
+                Some(&connected_hook),
+            )
+            .await
+        }
+    })
+    .await;
 }
 
 pub async fn run_depth_stream(
@@ -51,20 +56,22 @@ pub async fn run_depth_stream(
     proxy_url: Option<String>,
     observer: FeedObserver,
 ) {
-    let mut backoff = ReconnectBackoff::new();
-    loop {
-        let connected_for = Instant::now();
-        let connected_hook = observer.connection_established_hook();
-        let result = subscribe_depth_stream_observed(
-            url.clone(),
-            sender.clone(),
-            idle_timeout,
-            proxy_url.as_deref(),
-            Some(&connected_hook),
-        )
-        .await;
-        observe_reconnect_result(&observer, &mut backoff, connected_for, result, "depth").await;
-    }
+    run_observed_feed(observer, "depth", move |connected_hook| {
+        let url = url.clone();
+        let sender = sender.clone();
+        let proxy_url = proxy_url.clone();
+        async move {
+            subscribe_depth_stream_observed(
+                url,
+                sender,
+                idle_timeout,
+                proxy_url.as_deref(),
+                Some(&connected_hook),
+            )
+            .await
+        }
+    })
+    .await;
 }
 
 pub async fn run_agg_trade_stream(
@@ -74,20 +81,22 @@ pub async fn run_agg_trade_stream(
     proxy_url: Option<String>,
     observer: FeedObserver,
 ) {
-    let mut backoff = ReconnectBackoff::new();
-    loop {
-        let connected_for = Instant::now();
-        let connected_hook = observer.connection_established_hook();
-        let result = subscribe_agg_trade_stream_observed(
-            url.clone(),
-            sender.clone(),
-            idle_timeout,
-            proxy_url.as_deref(),
-            Some(&connected_hook),
-        )
-        .await;
-        observe_reconnect_result(&observer, &mut backoff, connected_for, result, "agg trade").await;
-    }
+    run_observed_feed(observer, "agg trade", move |connected_hook| {
+        let url = url.clone();
+        let sender = sender.clone();
+        let proxy_url = proxy_url.clone();
+        async move {
+            subscribe_agg_trade_stream_observed(
+                url,
+                sender,
+                idle_timeout,
+                proxy_url.as_deref(),
+                Some(&connected_hook),
+            )
+            .await
+        }
+    })
+    .await;
 }
 
 pub async fn run_book_ticker_stream(
@@ -97,27 +106,22 @@ pub async fn run_book_ticker_stream(
     proxy_url: Option<String>,
     observer: FeedObserver,
 ) {
-    let mut backoff = ReconnectBackoff::new();
-    loop {
-        let connected_for = Instant::now();
-        let connected_hook = observer.connection_established_hook();
-        let result = subscribe_book_ticker_stream_observed(
-            url.clone(),
-            sender.clone(),
-            idle_timeout,
-            proxy_url.as_deref(),
-            Some(&connected_hook),
-        )
-        .await;
-        observe_reconnect_result(
-            &observer,
-            &mut backoff,
-            connected_for,
-            result,
-            "book ticker",
-        )
-        .await;
-    }
+    run_observed_feed(observer, "book ticker", move |connected_hook| {
+        let url = url.clone();
+        let sender = sender.clone();
+        let proxy_url = proxy_url.clone();
+        async move {
+            subscribe_book_ticker_stream_observed(
+                url,
+                sender,
+                idle_timeout,
+                proxy_url.as_deref(),
+                Some(&connected_hook),
+            )
+            .await
+        }
+    })
+    .await;
 }
 
 pub async fn run_liquidation_order_stream(
@@ -127,26 +131,38 @@ pub async fn run_liquidation_order_stream(
     proxy_url: Option<String>,
     observer: FeedObserver,
 ) {
+    run_observed_feed(observer, "liquidation", move |connected_hook| {
+        let url = url.clone();
+        let sender = sender.clone();
+        let proxy_url = proxy_url.clone();
+        async move {
+            subscribe_liquidation_order_stream_observed(
+                url,
+                sender,
+                idle_timeout,
+                proxy_url.as_deref(),
+                Some(&connected_hook),
+            )
+            .await
+        }
+    })
+    .await;
+}
+
+async fn run_observed_feed<Connect, Attempt>(
+    observer: FeedObserver,
+    feed_label: &'static str,
+    mut connect: Connect,
+) where
+    Connect: FnMut(trading_infra::websocket_transport::ConnectionEstablishedHook) -> Attempt,
+    Attempt: Future<Output = anyhow::Result<()>>,
+{
     let mut backoff = ReconnectBackoff::new();
     loop {
         let connected_for = Instant::now();
         let connected_hook = observer.connection_established_hook();
-        let result = subscribe_liquidation_order_stream_observed(
-            url.clone(),
-            sender.clone(),
-            idle_timeout,
-            proxy_url.as_deref(),
-            Some(&connected_hook),
-        )
-        .await;
-        observe_reconnect_result(
-            &observer,
-            &mut backoff,
-            connected_for,
-            result,
-            "liquidation",
-        )
-        .await;
+        let result = connect(connected_hook).await;
+        observe_reconnect_result(&observer, &mut backoff, connected_for, result, feed_label).await;
     }
 }
 
