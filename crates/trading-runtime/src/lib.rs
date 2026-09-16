@@ -15,6 +15,7 @@ pub mod liquidity_driver;
 pub mod liquidity_driver_policy;
 pub mod liquidity_engine_snapshot;
 pub mod liquidity_engine_state;
+pub mod liquidity_feed_observability;
 pub mod liquidity_http;
 pub mod liquidity_ingest;
 pub mod liquidity_levels;
