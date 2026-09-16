@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Error;
 use chrono::Utc;
 use trading_infra::observability::{
-    ModuleContext, ModuleDescriptor, ModuleKind, ObservabilityLayer, ProcessIdentity,
+    HealthState, ModuleContext, ModuleDescriptor, ModuleKind, ObservabilityLayer, ProcessIdentity,
 };
 use trading_infra::websocket_transport::ConnectionEstablishedHook;
 
@@ -335,6 +335,10 @@ impl FeedObserver {
             let mut event =
                 self.base_event(tracing::Level::INFO, "feed.stopped", "market feed stopped");
             event.fields.insert("uptime_ms".into(), uptime_ms.into());
+            event.fields.insert(
+                "health_state".into(),
+                serde_json::to_value(HealthState::Stopped).unwrap_or(serde_json::Value::Null),
+            );
             self.context.emit(event);
         }
     }
@@ -373,6 +377,12 @@ impl FeedObserver {
                 .fields
                 .insert("connected_duration_ms".into(), connected_duration_ms.into());
         }
+        if let Some(state) = outcome.transition.map(health_state_for_transition) {
+            event.fields.insert(
+                "health_state".into(),
+                serde_json::to_value(state).unwrap_or(serde_json::Value::Null),
+            );
+        }
         if let Some(error) = failure {
             event
                 .fields
@@ -402,6 +412,15 @@ impl FeedObserver {
             .fields
             .insert("endpoint_id".into(), self.endpoint_id.clone().into());
         event
+    }
+}
+
+fn health_state_for_transition(transition: FeedTransition) -> HealthState {
+    match transition {
+        FeedTransition::Healthy | FeedTransition::Recovered => HealthState::Healthy,
+        FeedTransition::Degraded => HealthState::Degraded,
+        FeedTransition::Unavailable => HealthState::Unavailable,
+        FeedTransition::Stopped => HealthState::Stopped,
     }
 }
 

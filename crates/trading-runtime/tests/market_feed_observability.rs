@@ -73,6 +73,19 @@ fn feed_fault_recovery_chain_is_persisted_with_safe_correlation_tags() {
             && event.run_id == "run-test"
             && event.symbol.as_deref() == Some("BTCUSDT")
     }));
+    for (event_code, expected_state) in [
+        ("feed.connected", "HEALTHY"),
+        ("feed.degraded", "DEGRADED"),
+        ("feed.unavailable", "UNAVAILABLE"),
+        ("feed.recovered", "HEALTHY"),
+        ("feed.stopped", "STOPPED"),
+    ] {
+        let event = feed_events
+            .iter()
+            .find(|event| event.event_code == event_code)
+            .unwrap();
+        assert_eq!(event.fields["health_state"], expected_state);
+    }
 
     let unavailable = feed_events
         .iter()
