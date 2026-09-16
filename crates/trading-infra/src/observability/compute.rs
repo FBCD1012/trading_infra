@@ -88,7 +88,7 @@ impl ComputeOutput {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ComputeOperation {
     phase: String,
     symbol: Option<String>,

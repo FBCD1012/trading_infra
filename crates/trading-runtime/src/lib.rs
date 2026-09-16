@@ -9,6 +9,7 @@ pub mod error;
 pub mod features;
 pub mod liquidity;
 pub mod liquidity_bootstrap;
+pub mod liquidity_compute_observability;
 pub mod liquidity_depth_delta;
 pub mod liquidity_display;
 pub mod liquidity_driver;
