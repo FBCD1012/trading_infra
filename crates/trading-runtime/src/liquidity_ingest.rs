@@ -6,43 +6,41 @@ use tracing::debug;
 
 use trading_core::{market_data::Candle, rolling_buffer::RollingBuffer};
 use trading_infra::{
-    binance_depth::subscribe_depth_stream,
+    binance_depth::subscribe_depth_stream_observed,
     binance_ws::{
         AggTradeEvent, BookTickerEvent, FUTURES_MARKET_STREAM_IDLE_TIMEOUT, LiquidationOrderEvent,
-        MarketStreamMessage, candle_from_kline, subscribe_agg_trade_stream,
-        subscribe_book_ticker_stream, subscribe_liquidation_order_stream, subscribe_market_stream,
+        MarketStreamMessage, candle_from_kline, subscribe_agg_trade_stream_observed,
+        subscribe_book_ticker_stream_observed, subscribe_liquidation_order_stream_observed,
+        subscribe_market_stream_observed,
     },
     orderbook::DepthUpdate,
 };
 
-use crate::liquidity_monitor::{AggTradeSample, LiquidationSample};
+use crate::{
+    liquidity_feed_observability::FeedObserver,
+    liquidity_monitor::{AggTradeSample, LiquidationSample},
+};
 
 pub async fn run_futures_stream(
     url: String,
     sender: mpsc::Sender<MarketStreamMessage>,
     proxy_url: Option<String>,
+    observer: FeedObserver,
 ) {
     let mut backoff = ReconnectBackoff::new();
     loop {
         let connected_for = Instant::now();
-        if let Err(err) = subscribe_market_stream(
+        let connected_hook = observer.connection_established_hook();
+        let result = subscribe_market_stream_observed(
             url.clone(),
             sender.clone(),
             true,
             FUTURES_MARKET_STREAM_IDLE_TIMEOUT,
             proxy_url.as_deref(),
+            Some(&connected_hook),
         )
-        .await
-        {
-            let delay = backoff.record_failure(connected_for.elapsed());
-            if backoff.should_log_warning() {
-                debug!(
-                    "liquidity futures websocket reconnecting in {}s after error: {err:#}",
-                    delay.as_secs()
-                );
-            }
-            time::sleep(delay).await;
-        }
+        .await;
+        observe_reconnect_result(&observer, &mut backoff, connected_for, result, "futures").await;
     }
 }
 
@@ -51,27 +49,21 @@ pub async fn run_depth_stream(
     sender: mpsc::Sender<DepthUpdate>,
     idle_timeout: Duration,
     proxy_url: Option<String>,
+    observer: FeedObserver,
 ) {
     let mut backoff = ReconnectBackoff::new();
     loop {
         let connected_for = Instant::now();
-        if let Err(err) = subscribe_depth_stream(
+        let connected_hook = observer.connection_established_hook();
+        let result = subscribe_depth_stream_observed(
             url.clone(),
             sender.clone(),
             idle_timeout,
             proxy_url.as_deref(),
+            Some(&connected_hook),
         )
-        .await
-        {
-            let delay = backoff.record_failure(connected_for.elapsed());
-            if backoff.should_log_warning() {
-                debug!(
-                    "liquidity depth websocket reconnecting in {}s after error: {err:#}",
-                    delay.as_secs()
-                );
-            }
-            time::sleep(delay).await;
-        }
+        .await;
+        observe_reconnect_result(&observer, &mut backoff, connected_for, result, "depth").await;
     }
 }
 
@@ -80,27 +72,21 @@ pub async fn run_agg_trade_stream(
     sender: mpsc::Sender<AggTradeEvent>,
     idle_timeout: Duration,
     proxy_url: Option<String>,
+    observer: FeedObserver,
 ) {
     let mut backoff = ReconnectBackoff::new();
     loop {
         let connected_for = Instant::now();
-        if let Err(err) = subscribe_agg_trade_stream(
+        let connected_hook = observer.connection_established_hook();
+        let result = subscribe_agg_trade_stream_observed(
             url.clone(),
             sender.clone(),
             idle_timeout,
             proxy_url.as_deref(),
+            Some(&connected_hook),
         )
-        .await
-        {
-            let delay = backoff.record_failure(connected_for.elapsed());
-            if backoff.should_log_warning() {
-                debug!(
-                    "liquidity agg trade websocket reconnecting in {}s after error: {err:#}",
-                    delay.as_secs()
-                );
-            }
-            time::sleep(delay).await;
-        }
+        .await;
+        observe_reconnect_result(&observer, &mut backoff, connected_for, result, "agg trade").await;
     }
 }
 
@@ -109,27 +95,28 @@ pub async fn run_book_ticker_stream(
     sender: mpsc::Sender<BookTickerEvent>,
     idle_timeout: Duration,
     proxy_url: Option<String>,
+    observer: FeedObserver,
 ) {
     let mut backoff = ReconnectBackoff::new();
     loop {
         let connected_for = Instant::now();
-        if let Err(err) = subscribe_book_ticker_stream(
+        let connected_hook = observer.connection_established_hook();
+        let result = subscribe_book_ticker_stream_observed(
             url.clone(),
             sender.clone(),
             idle_timeout,
             proxy_url.as_deref(),
+            Some(&connected_hook),
         )
-        .await
-        {
-            let delay = backoff.record_failure(connected_for.elapsed());
-            if backoff.should_log_warning() {
-                debug!(
-                    "liquidity book ticker websocket reconnecting in {}s after error: {err:#}",
-                    delay.as_secs()
-                );
-            }
-            time::sleep(delay).await;
-        }
+        .await;
+        observe_reconnect_result(
+            &observer,
+            &mut backoff,
+            connected_for,
+            result,
+            "book ticker",
+        )
+        .await;
     }
 }
 
@@ -138,27 +125,58 @@ pub async fn run_liquidation_order_stream(
     sender: mpsc::Sender<LiquidationOrderEvent>,
     idle_timeout: Duration,
     proxy_url: Option<String>,
+    observer: FeedObserver,
 ) {
     let mut backoff = ReconnectBackoff::new();
     loop {
         let connected_for = Instant::now();
-        if let Err(err) = subscribe_liquidation_order_stream(
+        let connected_hook = observer.connection_established_hook();
+        let result = subscribe_liquidation_order_stream_observed(
             url.clone(),
             sender.clone(),
             idle_timeout,
             proxy_url.as_deref(),
+            Some(&connected_hook),
         )
-        .await
-        {
+        .await;
+        observe_reconnect_result(
+            &observer,
+            &mut backoff,
+            connected_for,
+            result,
+            "liquidation",
+        )
+        .await;
+    }
+}
+
+async fn observe_reconnect_result(
+    observer: &FeedObserver,
+    backoff: &mut ReconnectBackoff,
+    connected_for: Instant,
+    result: anyhow::Result<()>,
+    feed_label: &str,
+) {
+    let (error, delay) = match result {
+        Ok(()) => (
+            anyhow::anyhow!("{feed_label} websocket stream ended"),
+            Duration::ZERO,
+        ),
+        Err(error) => {
             let delay = backoff.record_failure(connected_for.elapsed());
-            if backoff.should_log_warning() {
-                debug!(
-                    "liquidity liquidation websocket reconnecting in {}s after error: {err:#}",
-                    delay.as_secs()
-                );
-            }
-            time::sleep(delay).await;
+            (error, delay)
         }
+    };
+    observer.disconnected(&error);
+    observer.reconnect_scheduled(delay.as_millis() as u64, &error);
+    if backoff.should_log_warning() {
+        debug!(
+            "liquidity {feed_label} websocket reconnecting in {}s after error: {error:#}",
+            delay.as_secs()
+        );
+    }
+    if !delay.is_zero() {
+        time::sleep(delay).await;
     }
 }
 

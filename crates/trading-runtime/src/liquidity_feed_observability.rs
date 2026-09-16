@@ -5,6 +5,7 @@ use chrono::Utc;
 use trading_infra::observability::{
     ModuleContext, ModuleDescriptor, ModuleKind, ObservabilityLayer, ProcessIdentity,
 };
+use trading_infra::websocket_transport::ConnectionEstablishedHook;
 
 const FEED_OBSERVABILITY_VERSION: &str = "market-feed-observability.v1";
 const UNAVAILABLE_AFTER_FAILURES: u32 = 5;
@@ -66,6 +67,7 @@ pub enum FeedTransition {
 pub struct FeedLifecycleOutcome {
     pub transition: Option<FeedTransition>,
     pub outage_duration_ms: Option<i64>,
+    pub connected_duration_ms: Option<i64>,
     pub consecutive_failures: u32,
     pub backoff_ms: Option<u64>,
     pub summary_due: bool,
@@ -76,6 +78,7 @@ impl FeedLifecycleOutcome {
         Self {
             transition: None,
             outage_duration_ms: None,
+            connected_duration_ms: None,
             consecutive_failures,
             backoff_ms: None,
             summary_due: false,
@@ -89,6 +92,7 @@ pub struct FeedLifecycleState {
     started_at_ms: i64,
     connected_once: bool,
     outage_started_ms: Option<i64>,
+    connected_at_ms: Option<i64>,
     consecutive_failures: u32,
     last_summary_ms: Option<i64>,
 }
@@ -100,6 +104,7 @@ impl FeedLifecycleState {
             started_at_ms,
             connected_once: false,
             outage_started_ms: None,
+            connected_at_ms: None,
             consecutive_failures: 0,
             last_summary_ms: None,
         }
@@ -127,11 +132,13 @@ impl FeedLifecycleState {
         self.health = FeedHealth::Healthy;
         self.connected_once = true;
         self.outage_started_ms = None;
+        self.connected_at_ms = Some(now_ms);
         self.consecutive_failures = 0;
         self.last_summary_ms = None;
         FeedLifecycleOutcome {
             transition,
             outage_duration_ms,
+            connected_duration_ms: None,
             consecutive_failures: failures,
             backoff_ms: None,
             summary_due: false,
@@ -144,6 +151,10 @@ impl FeedLifecycleState {
         }
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
         let outage_started_ms = *self.outage_started_ms.get_or_insert(now_ms);
+        let connected_duration_ms = self
+            .connected_at_ms
+            .take()
+            .map(|connected| now_ms.saturating_sub(connected).max(0));
         self.last_summary_ms.get_or_insert(now_ms);
         let outage_duration_ms = now_ms.saturating_sub(outage_started_ms).max(0);
         let transition =
@@ -162,6 +173,7 @@ impl FeedLifecycleState {
         FeedLifecycleOutcome {
             transition,
             outage_duration_ms: Some(outage_duration_ms),
+            connected_duration_ms,
             consecutive_failures: self.consecutive_failures,
             backoff_ms: None,
             summary_due: false,
@@ -183,6 +195,7 @@ impl FeedLifecycleState {
             outage_duration_ms: self
                 .outage_started_ms
                 .map(|started| now_ms.saturating_sub(started).max(0)),
+            connected_duration_ms: None,
             consecutive_failures: self.consecutive_failures,
             backoff_ms: Some(backoff_ms),
             summary_due,
@@ -199,6 +212,10 @@ impl FeedLifecycleState {
             outage_duration_ms: self
                 .outage_started_ms
                 .map(|started| now_ms.saturating_sub(started).max(0)),
+            connected_duration_ms: self
+                .connected_at_ms
+                .take()
+                .map(|connected| now_ms.saturating_sub(connected).max(0)),
             consecutive_failures: self.consecutive_failures,
             backoff_ms: None,
             summary_due: false,
@@ -271,7 +288,12 @@ impl FeedObserver {
         }
     }
 
-    pub fn disconnected(&self, connected_duration_ms: u64, error: &Error) {
+    pub fn connection_established_hook(&self) -> ConnectionEstablishedHook {
+        let observer = self.clone();
+        ConnectionEstablishedHook::new(move || observer.connected())
+    }
+
+    pub fn disconnected(&self, error: &Error) {
         let outcome = self.with_state(|state| state.disconnected(now_ms()));
         match outcome.transition {
             Some(FeedTransition::Degraded) => self.emit(
@@ -279,14 +301,14 @@ impl FeedObserver {
                 "feed.degraded",
                 "market feed disconnected",
                 outcome,
-                Some((connected_duration_ms, error)),
+                Some(error),
             ),
             Some(FeedTransition::Unavailable) => self.emit(
                 tracing::Level::ERROR,
                 "feed.unavailable",
                 "market feed unavailable",
                 outcome,
-                Some((connected_duration_ms, error)),
+                Some(error),
             ),
             _ => {}
         }
@@ -300,7 +322,7 @@ impl FeedObserver {
                 "feed.reconnect_scheduled",
                 "market feed reconnect scheduled",
                 outcome,
-                Some((0, error)),
+                Some(error),
             );
         }
     }
@@ -331,7 +353,7 @@ impl FeedObserver {
         event_code: &str,
         message: &str,
         outcome: FeedLifecycleOutcome,
-        failure: Option<(u64, &Error)>,
+        failure: Option<&Error>,
     ) {
         let mut event = self.base_event(level, event_code, message);
         event.fields.insert(
@@ -346,10 +368,12 @@ impl FeedObserver {
         if let Some(value) = outcome.backoff_ms {
             event.fields.insert("backoff_ms".into(), value.into());
         }
-        if let Some((connected_duration_ms, error)) = failure {
+        if let Some(connected_duration_ms) = outcome.connected_duration_ms {
             event
                 .fields
                 .insert("connected_duration_ms".into(), connected_duration_ms.into());
+        }
+        if let Some(error) = failure {
             event
                 .fields
                 .insert("error_class".into(), classify_feed_error(error).into());
@@ -434,6 +458,7 @@ mod tests {
 
         let first = state.disconnected(2_000);
         assert_eq!(first.transition, Some(FeedTransition::Degraded));
+        assert_eq!(first.connected_duration_ms, Some(900));
         for timestamp_ms in [3_000, 4_000, 5_000] {
             assert_eq!(state.disconnected(timestamp_ms).transition, None);
         }

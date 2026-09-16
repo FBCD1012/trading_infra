@@ -102,6 +102,40 @@ fn every_executable_initializes_unified_observability() {
 }
 
 #[test]
+fn market_feed_observability_is_wired_to_all_liquidity_websockets() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let ingest = fs::read_to_string(root.join("crates/trading-runtime/src/liquidity_ingest.rs"))
+        .expect("read liquidity ingest source");
+    let driver = fs::read_to_string(root.join("crates/trading-runtime/src/liquidity_driver.rs"))
+        .expect("read liquidity driver source");
+
+    for observed_subscription in [
+        "subscribe_market_stream_observed",
+        "subscribe_depth_stream_observed",
+        "subscribe_agg_trade_stream_observed",
+        "subscribe_book_ticker_stream_observed",
+        "subscribe_liquidation_order_stream_observed",
+    ] {
+        assert!(
+            ingest.contains(observed_subscription),
+            "Liquidity ingest bypasses the observed transport boundary: {observed_subscription}"
+        );
+    }
+    for feed in [
+        "MarketFeed::Futures",
+        "MarketFeed::Depth",
+        "MarketFeed::AggTrade",
+        "MarketFeed::BookTicker",
+        "MarketFeed::Liquidation",
+    ] {
+        assert!(
+            driver.contains(feed),
+            "Liquidity driver does not construct a typed observer for {feed}"
+        );
+    }
+}
+
+#[test]
 fn direct_console_writes_do_not_exceed_the_migration_baseline() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut sources = Vec::new();

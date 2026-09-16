@@ -25,6 +25,7 @@ use trading_infra::{
         LiquidityWallRecorderV2,
     },
     liquidity_wall_topology_v2::WallTopologyObservation,
+    observability::{ProcessIdentity, current_process_identity},
     orderbook::OrderBook,
     storage_maintenance::{StorageMaintenance, StorageRetention},
 };
@@ -35,6 +36,7 @@ use crate::{
     liquidity_driver_policy::*,
     liquidity_engine_snapshot::{LiquiditySnapshotPolicy, build_engine_snapshot_with_policy},
     liquidity_engine_state::{LiquidityEngineState, LiquidityEngineStatePolicy},
+    liquidity_feed_observability::{FeedObserver, MarketFeed},
     liquidity_ingest::{
         agg_trade_sample_from_event, apply_futures_message, liquidation_sample_from_event,
         merge_closed_candle_seed, run_agg_trade_stream, run_book_ticker_stream, run_depth_stream,
@@ -117,6 +119,39 @@ pub async fn watch(
 
     let urls = build_liquidity_stream_urls(&policy.driver);
     let binance_proxy_url = policy.binance_proxy_url.clone();
+    let feed_identity =
+        current_process_identity().unwrap_or_else(|| ProcessIdentity::from_env("trading-system"));
+    let feed_symbol = policy.driver.futures_pair.clone();
+    let futures_observer = FeedObserver::new(
+        feed_identity.clone(),
+        MarketFeed::Futures,
+        feed_symbol.clone(),
+        &urls.futures,
+    );
+    let depth_observer = FeedObserver::new(
+        feed_identity.clone(),
+        MarketFeed::Depth,
+        feed_symbol.clone(),
+        &urls.depth,
+    );
+    let trade_observer = FeedObserver::new(
+        feed_identity.clone(),
+        MarketFeed::AggTrade,
+        feed_symbol.clone(),
+        &urls.trade,
+    );
+    let liquidation_observer = FeedObserver::new(
+        feed_identity.clone(),
+        MarketFeed::Liquidation,
+        feed_symbol.clone(),
+        &urls.liquidation,
+    );
+    let book_ticker_observer = FeedObserver::new(
+        feed_identity,
+        MarketFeed::BookTicker,
+        feed_symbol,
+        &urls.book_ticker,
+    );
 
     let (futures_seed_tx, mut futures_seed_rx) = mpsc::channel(4);
     let seed_rest = rest.clone();
@@ -176,24 +211,28 @@ pub async fn watch(
             urls.futures,
             futures_tx,
             binance_proxy_url.clone(),
+            futures_observer,
         )),
         tokio::spawn(run_depth_stream(
             urls.depth,
             depth_tx,
             depth_websocket_idle_timeout(&policy.driver),
             binance_proxy_url.clone(),
+            depth_observer,
         )),
         tokio::spawn(run_agg_trade_stream(
             urls.trade,
             trade_tx,
             agg_trade_websocket_idle_timeout(&policy.driver),
             binance_proxy_url.clone(),
+            trade_observer,
         )),
         tokio::spawn(run_liquidation_order_stream(
             urls.liquidation,
             liquidation_tx,
             liquidation_websocket_idle_timeout(&policy.driver),
             binance_proxy_url.clone(),
+            liquidation_observer,
         )),
     ];
     let (storage_maintenance, storage_maintenance_task) = StorageMaintenance::start(64);
@@ -203,6 +242,7 @@ pub async fn watch(
             book_ticker_tx,
             book_ticker_websocket_idle_timeout(&policy.driver),
             binance_proxy_url.clone(),
+            book_ticker_observer,
         )));
     }
 
