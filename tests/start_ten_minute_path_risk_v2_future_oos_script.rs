@@ -196,6 +196,10 @@ fn live_oos_launcher_stops_when_feature_tape_remains_stale() {
     .unwrap();
     write_executable(&fake_bin_dir.join("curl"), "#!/usr/bin/env bash\nexit 0\n");
     write_executable(
+        &fake_bin_dir.join("stat"),
+        "#!/usr/bin/env bash\nif [[ \"$1\" == \"-f\" ]]; then printf '  File: polluted probe output\\n'; exit 1; fi\nprintf '0\\n'\n",
+    );
+    write_executable(
         &fake_liquidity,
         "#!/usr/bin/env bash\ntrap 'exit 0' INT TERM\nwhile true; do sleep 1; done\n",
     );
@@ -305,6 +309,10 @@ fn live_oos_launcher_restarts_owned_producer_when_feature_tape_stalls() {
     write_executable(
         &fake_bin_dir.join("curl"),
         "#!/usr/bin/env bash\n[[ -f \"$FAKE_PRODUCER_READY\" ]]\n",
+    );
+    write_executable(
+        &fake_bin_dir.join("stat"),
+        "#!/usr/bin/env bash\nif [[ \"$1\" == \"-f\" ]]; then printf '  File: polluted probe output\\n'; exit 1; fi\nprintf '0\\n'\n",
     );
     write_executable(
         &fake_liquidity,

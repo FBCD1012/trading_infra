@@ -132,8 +132,15 @@ child_job_is_running() {
 
 feature_tape_age_sec() {
   local modified now
-  modified="$(stat -f '%m' "$FEATURE_TAPE" 2>/dev/null \
-    || stat -c '%Y' "$FEATURE_TAPE" 2>/dev/null)" || return 1
+  if modified="$(stat -f '%m' "$FEATURE_TAPE" 2>/dev/null)" \
+    && [[ "$modified" =~ ^[0-9]+$ ]]; then
+    :
+  elif modified="$(stat -c '%Y' "$FEATURE_TAPE" 2>/dev/null)" \
+    && [[ "$modified" =~ ^[0-9]+$ ]]; then
+    :
+  else
+    return 1
+  fi
   now="$(date +%s)"
   printf '%s\n' "$((now - modified))"
 }
