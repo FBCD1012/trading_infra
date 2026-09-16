@@ -3,8 +3,9 @@ use std::{path::PathBuf, time::Duration};
 use trading_infra::observability::{
     HealthState, ModuleContext, ModuleDescriptor, ModuleKind, OBSERVABILITY_EVENT_SCHEMA_V1,
     ObservabilityFollower, ObservabilityLayer, ObservabilityQuery, ObservabilitySettings,
-    ProcessIdentity, doctor_observability, init_observability, query_events, read_events,
-    redact_sensitive,
+    ProcessIdentity,
+    compute::{ComputeInput, ComputeObserver, ComputeOperation, ComputeOutput},
+    doctor_observability, init_observability, query_events, read_events, redact_sensitive,
 };
 
 #[test]
@@ -565,7 +566,7 @@ fn structured_error_contains_the_complete_cause_chain() {
 }
 
 #[test]
-fn guard_persists_structured_events_and_flushes_on_drop() {
+fn compute_guard_persists_structured_events_and_flushes_on_drop() {
     let directory =
         std::env::temp_dir().join(format!("trading-observability-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
@@ -583,6 +584,31 @@ fn guard_persists_structured_events_and_flushes_on_drop() {
     );
     let context = ModuleContext::new(identity.clone(), descriptor.clone());
     let guard = init_observability(settings, identity).expect("observability starts");
+    let compute = ComputeObserver::new(
+        ProcessIdentity::with_ids("writer-test", "session-test", "run-test"),
+        "liquidity-snapshot",
+        "v1",
+    );
+    compute
+        .begin(
+            ComputeOperation::new("liquidity.snapshot")
+                .with_symbol("BTCUSDT")
+                .with_window_id("window-1")
+                .with_input(ComputeInput::fresh("depth", 12)),
+        )
+        .complete(
+            ComputeOutput::new("liquidity_api_snapshot.v1")
+                .with_event_id("snapshot-1")
+                .with_quality("execution_grade", true),
+        );
+    compute
+        .begin(ComputeOperation::new("liquidity.rejected"))
+        .reject("INPUT_STALE", "token=compute-secret input rejected");
+    let compute_error = anyhow::anyhow!("source calculation exploded");
+    compute
+        .begin(ComputeOperation::new("liquidity.failed"))
+        .fail(&compute_error);
+    drop(compute.begin(ComputeOperation::new("liquidity.cancelled")));
     let observed_module = guard.module(descriptor);
     let subscriber_module = guard.module(ModuleDescriptor::new(
         "subscriber-test",
@@ -636,6 +662,50 @@ fn guard_persists_structured_events_and_flushes_on_drop() {
             && event.session_id == "session-test"
             && event.run_id == "run-test"
     }));
+    let compute_started = events
+        .iter()
+        .find(|event| event.event_code == "compute.started")
+        .expect("compute start persisted");
+    let compute_completed = events
+        .iter()
+        .find(|event| event.event_code == "compute.completed")
+        .expect("compute completion persisted");
+    assert_eq!(compute_started.module, "liquidity-snapshot");
+    assert_eq!(compute_started.symbol.as_deref(), Some("BTCUSDT"));
+    assert_eq!(compute_started.window_id.as_deref(), Some("window-1"));
+    assert_eq!(compute_started.fields["phase"], "liquidity.snapshot");
+    assert_eq!(compute_started.fields["inputs"][0]["source"], "depth");
+    assert_eq!(compute_started.fields["inputs"][0]["age_ms"], 12);
+    assert_eq!(
+        compute_started.fields["operation_id"],
+        compute_completed.fields["operation_id"]
+    );
+    assert_eq!(compute_completed.event_id.as_deref(), Some("snapshot-1"));
+    assert_eq!(
+        compute_completed.protocol_version.as_deref(),
+        Some("liquidity_api_snapshot.v1")
+    );
+    assert_eq!(compute_completed.fields["status"], "completed");
+    assert!(compute_completed.fields["latency_ms"].as_u64().is_some());
+    assert_eq!(compute_completed.fields["quality"]["execution_grade"], true);
+    assert!(events.iter().any(|event| {
+        event.event_code == "compute.rejected"
+            && event.fields["status"] == "rejected"
+            && event.fields["rejection_reason"] == "INPUT_STALE"
+    }));
+    assert!(events.iter().any(|event| {
+        event.event_code == "compute.failed"
+            && event.fields["status"] == "failed"
+            && event.fields["error_chain"] == "source calculation exploded"
+    }));
+    assert!(events.iter().any(|event| {
+        event.event_code == "compute.cancelled" && event.fields["status"] == "cancelled"
+    }));
+    assert!(events.iter().all(|event| {
+        !serde_json::to_string(event)
+            .expect("compute event JSON")
+            .contains("compute-secret")
+    }));
     assert!(events.iter().any(|event| {
         event.event_code == "test.subscriber"
             && event.module == "subscriber-test"
@@ -671,7 +741,7 @@ fn guard_persists_structured_events_and_flushes_on_drop() {
     assert!(directory.join("health.json").is_file());
     let doctor = doctor_observability(&directory).expect("doctor report");
     assert!(doctor.healthy, "{doctor:?}");
-    assert_eq!(doctor.registered_modules, 2);
+    assert_eq!(doctor.registered_modules, 3);
     assert_eq!(doctor.unhealthy_writers, 0);
 
     std::fs::remove_dir_all(directory).expect("test directory removed");
