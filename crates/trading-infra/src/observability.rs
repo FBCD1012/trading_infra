@@ -446,6 +446,14 @@ pub struct ObservabilityHealthSnapshot {
     pub dropped_critical: u64,
     pub last_error: Option<String>,
     pub disk_available_bytes: Option<u64>,
+    #[serde(default)]
+    pub rotated_archives: u64,
+    #[serde(default)]
+    pub last_rotation_at: Option<String>,
+    #[serde(default)]
+    pub last_archive_path: Option<String>,
+    #[serde(default)]
+    pub last_rotation_error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -541,6 +549,7 @@ pub struct ObservabilityDoctorReport {
     pub health_snapshot_readable: bool,
     pub writer_snapshots: usize,
     pub unhealthy_writers: usize,
+    pub rotation_error_writers: usize,
     pub dropped_critical: u64,
     pub registered_modules: usize,
     pub active_files: usize,
@@ -549,6 +558,7 @@ pub struct ObservabilityDoctorReport {
     pub gzip_files_checked: usize,
     pub corrupt_gzip_files: Vec<PathBuf>,
     pub incomplete_rotation_files: Vec<PathBuf>,
+    pub missing_rotation_archives: Vec<PathBuf>,
 }
 
 pub trait AlertSink: Send + Sync {
@@ -877,6 +887,10 @@ struct WriterHealth {
     dropped_debug_trace: AtomicU64,
     dropped_critical: AtomicU64,
     last_error: Mutex<Option<String>>,
+    rotated_archives: AtomicU64,
+    last_rotation_at: Mutex<Option<String>>,
+    last_archive_path: Mutex<Option<String>>,
+    last_rotation_error: Mutex<Option<String>>,
 }
 
 #[derive(Debug, Default)]
@@ -1305,6 +1319,25 @@ impl ObservabilityGuard {
                 .ok()
                 .and_then(|value| value.clone()),
             disk_available_bytes: available_bytes(&self.settings.directory),
+            rotated_archives: self.health.rotated_archives.load(Ordering::Relaxed),
+            last_rotation_at: self
+                .health
+                .last_rotation_at
+                .lock()
+                .ok()
+                .and_then(|value| value.clone()),
+            last_archive_path: self
+                .health
+                .last_archive_path
+                .lock()
+                .ok()
+                .and_then(|value| value.clone()),
+            last_rotation_error: self
+                .health
+                .last_rotation_error
+                .lock()
+                .ok()
+                .and_then(|value| value.clone()),
         }
     }
 }
@@ -1502,7 +1535,6 @@ fn writer_loop(
     let mut last_health_write = SystemTime::now();
     let mut disk_degraded = available_bytes(&settings.directory)
         .is_some_and(|available| available < settings.minimum_free_bytes);
-    let mut clean_shutdown = false;
     loop {
         if last_health_write.elapsed().unwrap_or_default() >= Duration::from_secs(1) {
             disk_degraded = available_bytes(&settings.directory)
@@ -1541,10 +1573,7 @@ fn writer_loop(
         }
         let message = match receiver.recv_timeout(Duration::from_millis(50)) {
             Ok(message) => message,
-            Err(RecvTimeoutError::Timeout) if stop.load(Ordering::Acquire) => {
-                clean_shutdown = true;
-                break;
-            }
+            Err(RecvTimeoutError::Timeout) if stop.load(Ordering::Acquire) => break,
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
         };
@@ -1567,9 +1596,9 @@ fn writer_loop(
                 if normalized_hour != current_hour && !normalized_hour.is_empty() {
                     writer.flush()?;
                     drop(writer);
-                    finalize_active_file(&active_path, &current_hour)?;
+                    finalize_and_record_rotation(&active_path, &current_hour, health)?;
                     enforce_retention(settings)?;
-                    current_hour = Utc::now().format("%Y%m%dT%H").to_string();
+                    current_hour = normalized_hour;
                     writer = BufWriter::new(
                         OpenOptions::new()
                             .create(true)
@@ -1597,27 +1626,58 @@ fn writer_loop(
         }
     }
     drop(writer);
-    if clean_shutdown
-        && active_path
-            .metadata()
-            .is_ok_and(|metadata| metadata.len() > 0)
+    if active_path
+        .metadata()
+        .is_ok_and(|metadata| metadata.len() > 0)
     {
-        finalize_active_file(&active_path, &current_hour)?;
+        finalize_and_record_rotation(&active_path, &current_hour, health)?;
     }
     enforce_retention(settings)?;
-    write_health_snapshot(
-        settings,
-        identity,
-        health,
-        if clean_shutdown { "STOPPED" } else { "FAILED" },
-    )?;
+    write_health_snapshot(settings, identity, health, "STOPPED")?;
     Ok(())
 }
 
-fn finalize_active_file(active_path: &Path, hour: &str) -> Result<()> {
-    if !active_path.exists() {
-        return Ok(());
+fn finalize_and_record_rotation(
+    active_path: &Path,
+    hour: &str,
+    health: &WriterHealth,
+) -> Result<()> {
+    match finalize_active_file(active_path, hour) {
+        Ok(Some(archive_path)) => {
+            health.rotated_archives.fetch_add(1, Ordering::Relaxed);
+            if let Ok(mut value) = health.last_rotation_at.lock() {
+                *value = Some(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true));
+            }
+            if let Ok(mut value) = health.last_archive_path.lock() {
+                *value = archive_path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(ToOwned::to_owned);
+            }
+            if let Ok(mut value) = health.last_rotation_error.lock() {
+                *value = None;
+            }
+            Ok(())
+        }
+        Ok(None) => Ok(()),
+        Err(error) => {
+            if let Ok(mut value) = health.last_rotation_error.lock() {
+                *value = Some(format!("{error:#}"));
+            }
+            Err(error)
+        }
     }
+}
+
+fn finalize_active_file(active_path: &Path, hour: &str) -> Result<Option<PathBuf>> {
+    if !active_path.exists() {
+        return Ok(None);
+    }
+    let directory = active_path
+        .parent()
+        .context("observability active file has no parent directory")?;
+    let _rotation_lock = RotationLock::acquire(directory, false)?
+        .context("blocking observability rotation lock was not acquired")?;
     let stem = active_path
         .file_name()
         .and_then(|value| value.to_str())
@@ -1634,10 +1694,10 @@ fn finalize_active_file(active_path: &Path, hour: &str) -> Result<()> {
     };
     let finalizing_path = final_path.with_extension("jsonl.finalizing");
     fs::rename(active_path, &finalizing_path)?;
-    publish_finalizing_file(&finalizing_path, &final_path)
+    publish_finalizing_file(&finalizing_path, &final_path).map(Some)
 }
 
-fn publish_finalizing_file(finalizing_path: &Path, final_path: &Path) -> Result<()> {
+fn publish_finalizing_file(finalizing_path: &Path, final_path: &Path) -> Result<PathBuf> {
     let gzip_path = final_path.with_extension("jsonl.gz");
     let temporary_gzip_path = final_path.with_extension("jsonl.gz.tmp");
     let mut source = File::open(&finalizing_path)?;
@@ -1648,7 +1708,7 @@ fn publish_finalizing_file(finalizing_path: &Path, final_path: &Path) -> Result<
     verify_gzip(&temporary_gzip_path)?;
     fs::rename(temporary_gzip_path, &gzip_path)?;
     fs::remove_file(finalizing_path)?;
-    Ok(())
+    Ok(gzip_path)
 }
 
 fn recover_incomplete_rotations(directory: &Path, minimum_age: Duration) -> Result<()> {
@@ -1898,6 +1958,22 @@ fn write_health_snapshot(
             .ok()
             .and_then(|value| value.clone()),
         disk_available_bytes: available_bytes(&settings.directory),
+        rotated_archives: health.rotated_archives.load(Ordering::Relaxed),
+        last_rotation_at: health
+            .last_rotation_at
+            .lock()
+            .ok()
+            .and_then(|value| value.clone()),
+        last_archive_path: health
+            .last_archive_path
+            .lock()
+            .ok()
+            .and_then(|value| value.clone()),
+        last_rotation_error: health
+            .last_rotation_error
+            .lock()
+            .ok()
+            .and_then(|value| value.clone()),
     };
     let health_name = format!(
         "health.{}.{}.json",
@@ -2103,6 +2179,23 @@ pub fn doctor_observability(directory: &Path) -> Result<ObservabilityDoctorRepor
         .iter()
         .filter(|snapshot| !snapshot.writer_healthy)
         .count();
+    let rotation_error_writers = writers
+        .iter()
+        .filter(|snapshot| snapshot.last_rotation_error.is_some())
+        .count();
+    let missing_rotation_archives = writers
+        .iter()
+        .filter_map(|snapshot| snapshot.last_archive_path.as_deref())
+        .map(PathBuf::from)
+        .map(|path| {
+            if path.is_absolute() {
+                path
+            } else {
+                directory.join(path)
+            }
+        })
+        .filter(|path| !path.exists())
+        .collect::<Vec<_>>();
     let writer_snapshots = writers.len();
     let dropped_critical = writers
         .iter()
@@ -2161,11 +2254,13 @@ pub fn doctor_observability(directory: &Path) -> Result<ObservabilityDoctorRepor
     let healthy = directory_writable
         && health_snapshot_readable
         && unhealthy_writers == 0
+        && rotation_error_writers == 0
         && dropped_critical == 0
         && !registered.is_empty()
         && stale_active_files.is_empty()
         && corrupt_gzip_files.is_empty()
-        && incomplete_rotation_files.is_empty();
+        && incomplete_rotation_files.is_empty()
+        && missing_rotation_archives.is_empty();
     Ok(ObservabilityDoctorReport {
         healthy,
         directory: directory.to_path_buf(),
@@ -2173,6 +2268,7 @@ pub fn doctor_observability(directory: &Path) -> Result<ObservabilityDoctorRepor
         health_snapshot_readable,
         writer_snapshots,
         unhealthy_writers,
+        rotation_error_writers,
         dropped_critical,
         registered_modules: registered.len(),
         active_files,
@@ -2181,6 +2277,7 @@ pub fn doctor_observability(directory: &Path) -> Result<ObservabilityDoctorRepor
         gzip_files_checked,
         corrupt_gzip_files,
         incomplete_rotation_files,
+        missing_rotation_archives,
     })
 }
 
@@ -2423,6 +2520,159 @@ fn new_id(prefix: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn observability_rotation_waits_for_the_directory_lock() {
+        let directory = std::env::temp_dir().join(new_id("observability-live-rotation-lock"));
+        fs::create_dir_all(&directory).unwrap();
+        let active = directory.join("collector.run.active.jsonl");
+        fs::write(&active, b"one\n").unwrap();
+        let held = RotationLock::acquire(&directory, false)
+            .unwrap()
+            .expect("blocking lock is acquired");
+        let rotation_path = active.clone();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = finalize_active_file(&rotation_path, "20260916T01");
+            done_tx.send(result).unwrap();
+        });
+
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "live rotation must wait while recovery owns the directory lock"
+        );
+        drop(held);
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("rotation completes after lock release")
+            .unwrap();
+        worker.join().unwrap();
+        assert!(
+            directory
+                .join("collector.run.20260916T01.jsonl.gz")
+                .is_file()
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn legacy_health_snapshot_defaults_rotation_diagnostics() {
+        let snapshot: ObservabilityHealthSnapshot = serde_json::from_str(
+            r#"{
+                "writer_healthy": true,
+                "queue_capacity": 1,
+                "queued_events": 0,
+                "dropped_debug_trace": 0,
+                "last_error": null,
+                "disk_available_bytes": 10
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(snapshot.rotated_archives, 0);
+        assert_eq!(snapshot.last_rotation_at, None);
+        assert_eq!(snapshot.last_archive_path, None);
+        assert_eq!(snapshot.last_rotation_error, None);
+    }
+
+    #[test]
+    fn observability_rotation_preserves_events_across_hour_boundary() {
+        let directory = std::env::temp_dir().join(new_id("observability-hour-boundary"));
+        fs::create_dir_all(&directory).unwrap();
+        let settings = ObservabilitySettings {
+            directory: directory.clone(),
+            terminal_enabled: false,
+            ..ObservabilitySettings::default()
+        };
+        let identity = ProcessIdentity::with_ids("collector", "session-hour", "run-hour");
+        let context = ModuleContext::new(
+            identity.clone(),
+            ModuleDescriptor::new(
+                "source",
+                ObservabilityLayer::Market,
+                "v1",
+                ModuleKind::MarketSource,
+            ),
+        );
+        let (sender, receiver) = mpsc::sync_channel(8);
+        let health = Arc::new(WriterHealth::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer_settings = settings.clone();
+        let writer_identity = identity.clone();
+        let writer_health = Arc::clone(&health);
+        let writer_stop = Arc::clone(&stop);
+        let worker = std::thread::spawn(move || {
+            writer_loop(
+                receiver,
+                &writer_settings,
+                &writer_identity,
+                &writer_health,
+                &writer_stop,
+            )
+        });
+        let now = Utc::now();
+        let mut first = context.event(tracing::Level::INFO, "test.first", "first hour");
+        first.timestamp = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let mut second = context.event(tracing::Level::INFO, "test.second", "second hour");
+        second.timestamp =
+            (now + chrono::Duration::hours(1)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        sender.send(WriterMessage::Event(first)).unwrap();
+        sender.send(WriterMessage::Event(second)).unwrap();
+        drop(sender);
+        stop.store(true, Ordering::Release);
+        worker.join().unwrap().unwrap();
+
+        let events = read_events(&directory).unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.event_code.as_str())
+                .collect::<Vec<_>>(),
+            vec!["test.first", "test.second"]
+        );
+        assert_eq!(health.rotated_archives.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            fs::read_dir(&directory)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name().to_string_lossy().ends_with(".jsonl.gz"))
+                .count(),
+            2
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn doctor_reports_a_missing_last_rotation_archive() {
+        let directory = std::env::temp_dir().join(new_id("observability-missing-archive"));
+        fs::create_dir_all(&directory).unwrap();
+        let settings = ObservabilitySettings {
+            directory: directory.clone(),
+            ..ObservabilitySettings::default()
+        };
+        let health = WriterHealth::default();
+        health.rotated_archives.store(1, Ordering::Relaxed);
+        *health.last_rotation_at.lock().unwrap() =
+            Some(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true));
+        *health.last_archive_path.lock().unwrap() = Some("missing.jsonl.gz".into());
+        write_health_snapshot(
+            &settings,
+            &ProcessIdentity::with_ids("collector", "session", "run"),
+            &health,
+            "RUNNING",
+        )
+        .unwrap();
+
+        let report = doctor_observability(&directory).unwrap();
+
+        assert_eq!(
+            report.missing_rotation_archives,
+            vec![directory.join("missing.jsonl.gz")]
+        );
+        assert!(!report.healthy);
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn retention_counts_but_never_deletes_active_files() {

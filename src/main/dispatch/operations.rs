@@ -316,9 +316,10 @@ pub(super) fn trace(command: TraceCommand) -> anyhow::Result<()> {
                     report.health_snapshot_readable
                 );
                 println!(
-                    "writer_snapshots={}\nunhealthy_writers={}\ndropped_critical={}\nregistered_modules={}\nactive_files={}\nstale_active_files={}",
+                    "writer_snapshots={}\nunhealthy_writers={}\nrotation_error_writers={}\ndropped_critical={}\nregistered_modules={}\nactive_files={}\nstale_active_files={}",
                     report.writer_snapshots,
                     report.unhealthy_writers,
+                    report.rotation_error_writers,
                     report.dropped_critical,
                     report.registered_modules,
                     report.active_files,
@@ -327,9 +328,10 @@ pub(super) fn trace(command: TraceCommand) -> anyhow::Result<()> {
                 println!("event_files={}", report.event_files);
                 println!("gzip_files_checked={}", report.gzip_files_checked);
                 println!(
-                    "corrupt_gzip_files={}\nincomplete_rotation_files={}",
+                    "corrupt_gzip_files={}\nincomplete_rotation_files={}\nmissing_rotation_archives={}",
                     report.corrupt_gzip_files.len(),
-                    report.incomplete_rotation_files.len()
+                    report.incomplete_rotation_files.len(),
+                    report.missing_rotation_archives.len()
                 );
             }
             anyhow::ensure!(report.healthy, "observability doctor found failures");
