@@ -14,20 +14,45 @@ use tokio_tungstenite::{
 const PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const PROXY_RESPONSE_LIMIT: usize = 8 * 1024;
 
+mod heartbeat;
+pub use heartbeat::{
+    HeartbeatSettings, HeartbeatWebSocket, ReceivedWebSocketMessage, WebSocketTransportError,
+    WebSocketTransportEvent,
+};
+
+type TransportEventCallback = Arc<dyn Fn(&WebSocketTransportEvent) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct ConnectionEstablishedHook {
     callback: Arc<dyn Fn() + Send + Sync>,
+    transport_callback: Option<TransportEventCallback>,
 }
 
 impl ConnectionEstablishedHook {
     pub fn new(callback: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
             callback: Arc::new(callback),
+            transport_callback: None,
         }
     }
 
     pub fn notify(&self) {
         (self.callback)();
+    }
+
+    pub fn with_transport_observer(
+        mut self,
+        callback: impl Fn(&WebSocketTransportEvent) + Send + Sync + 'static,
+    ) -> Self {
+        self.transport_callback = Some(Arc::new(callback));
+        self
+    }
+
+    /// Forward measured transport evidence without changing business freshness.
+    pub fn observe_transport(&self, event: &WebSocketTransportEvent) {
+        if let Some(callback) = &self.transport_callback {
+            callback(event);
+        }
     }
 }
 
@@ -42,6 +67,20 @@ pub async fn connect_binance_websocket(
     proxy_url: Option<&str>,
 ) -> anyhow::Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response)> {
     connect_websocket("Binance", url, proxy_url).await
+}
+
+/// The raw connect API stays compatible for clients with their own protocol
+/// owner. Binance public feeds opt into this autonomous, bounded control owner.
+pub async fn connect_binance_websocket_with_heartbeat(
+    url: &str,
+    proxy_url: Option<&str>,
+    idle_timeout: Duration,
+    hook: Option<&ConnectionEstablishedHook>,
+) -> anyhow::Result<HeartbeatWebSocket> {
+    let settings = HeartbeatSettings::from_env()?;
+    settings.validate(idle_timeout)?;
+    let (socket, _) = connect_binance_websocket(url, proxy_url).await?;
+    HeartbeatWebSocket::new(socket, idle_timeout, settings, hook.cloned())
 }
 
 pub async fn connect_websocket(

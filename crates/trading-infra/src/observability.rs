@@ -935,6 +935,12 @@ where
 
     fn on_event(&self, event: &Event<'_>, _context: LayerContext<'_, S>) {
         let level = *event.metadata().level();
+        // A per-layer EnvFilter can admit typed events through the lifecycle
+        // directive even when this layer's enabled hook rejected DEBUG. Enforce
+        // the operator switch before normalization/serialization as well.
+        if level == tracing::Level::DEBUG && !self.settings.debug_enabled {
+            return;
+        }
         let mut visitor = JsonVisitor::default();
         event.record(&mut visitor);
         let mut normalized =

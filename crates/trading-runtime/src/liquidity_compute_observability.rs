@@ -13,6 +13,10 @@ use crate::liquidity_engine_state::LiquidityEngineState;
 pub struct LiquidityComputeObservers {
     engine_snapshot: ComputeObserver,
     wall_snapshot: ComputeObserver,
+    depth_analysis: ComputeObserver,
+    wall_analysis: ComputeObserver,
+    depth_delta: ComputeObserver,
+    wall_publish: ComputeObserver,
 }
 
 impl LiquidityComputeObservers {
@@ -24,7 +28,27 @@ impl LiquidityComputeObservers {
                 "liquidity-engine-snapshot",
                 version.clone(),
             ),
-            wall_snapshot: ComputeObserver::new(identity, "liquidity-wall-v2-snapshot", version),
+            wall_snapshot: ComputeObserver::new(
+                identity.clone(),
+                "liquidity-wall-v2-snapshot",
+                version.clone(),
+            ),
+            depth_analysis: ComputeObserver::new(
+                identity.clone(),
+                "liquidity-depth-analysis",
+                version.clone(),
+            ),
+            wall_analysis: ComputeObserver::new(
+                identity.clone(),
+                "liquidity-wall-analysis",
+                version.clone(),
+            ),
+            depth_delta: ComputeObserver::new(
+                identity.clone(),
+                "liquidity-depth-delta",
+                version.clone(),
+            ),
+            wall_publish: ComputeObserver::new(identity, "liquidity-wall-publish", version),
         }
     }
 
@@ -34,6 +58,18 @@ impl LiquidityComputeObservers {
 
     pub fn wall_snapshot(&self) -> &ComputeObserver {
         &self.wall_snapshot
+    }
+    pub fn depth_analysis(&self) -> &ComputeObserver {
+        &self.depth_analysis
+    }
+    pub fn wall_analysis(&self) -> &ComputeObserver {
+        &self.wall_analysis
+    }
+    pub fn depth_delta(&self) -> &ComputeObserver {
+        &self.depth_delta
+    }
+    pub fn wall_publish(&self) -> &ComputeObserver {
+        &self.wall_publish
     }
 }
 
@@ -68,6 +104,14 @@ pub fn engine_snapshot_output(snapshot: &LiquidityEngineSnapshot) -> ComputeOutp
                 .unwrap_or_else(|| "no-sequence".to_owned())
         ))
         .with_quality("execution_grade", snapshot.is_execution_grade)
+        .with_quality("feed_timing", serde_json::json!({
+            "schema_version": "feed_timing.v2",
+            "max_event_age_ms": snapshot.latency.max_event_age_ms(),
+            "max_measured_event_to_complete_ms": snapshot.latency.max_total_latency_ms,
+            "depth": snapshot.latency.depth.as_ref().and_then(|feed| feed.timing_v2.as_ref()),
+            "agg_trade": snapshot.latency.agg_trade.as_ref().and_then(|feed| feed.timing_v2.as_ref()),
+            "book_ticker": snapshot.latency.book_ticker.as_ref().and_then(|feed| feed.timing_v2.as_ref()),
+        }))
         .with_quality(
             "latency_execution_grade",
             snapshot.latency.is_execution_grade,
@@ -88,7 +132,16 @@ pub fn wall_snapshot_operation(
     ComputeOperation::new("liquidity.wall_v2_snapshot")
         .with_symbol(symbol)
         .with_protocol_version("liquidity_api_snapshot.v2")
-        .with_input(depth_input(now, state))
+        .with_input(state.wall_v2.as_ref().map_or_else(
+            || depth_input(now, state),
+            |engine| {
+                let (age, continuous) = engine.depth_source_timing(now_ms);
+                age.and_then(|age| u64::try_from(age).ok()).map_or_else(
+                    || ComputeInput::unavailable("depth"),
+                    |age| ComputeInput::fresh("depth", age).with_complete(continuous),
+                )
+            },
+        ))
         .with_input(agg_trade_input(now, state))
         .with_input(book_ticker_input(now, state))
         .with_input(if state.wall_v2.is_some() {

@@ -277,7 +277,7 @@ fn confirm_msr_reversal_context(
     }
     if !payload
         .latency
-        .max_total_latency_ms
+        .max_event_age_ms()
         .is_some_and(|latency| (0..=500).contains(&latency))
     {
         blockers.push("MSR-REV-LONG requires fast liquidity latency <= 500ms".to_string());

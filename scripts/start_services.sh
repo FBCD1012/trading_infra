@@ -348,9 +348,23 @@ ready = health.get("high_confidence_ready") is True
 missing = health.get("missing_feeds") or []
 state = "ready" if ready else "warming"
 summary = f"price {liquidity_map.get('current_price', '-')} | {payload.get('data_confidence', '-')} confidence"
+feeds = [latency.get(key) for key in ("depth", "agg_trade", "book_ticker")]
+feeds = [feed for feed in feeds if isinstance(feed, dict)]
+has_timing = any(feed.get("timing_v2") is not None for feed in feeds)
+ages = []
+for feed in feeds:
+    timing = feed.get("timing_v2")
+    age = feed.get("total_latency_ms") if timing is None else (
+        timing.get("event_age_ms") if timing.get("schema_version") == "feed_timing.v2" else None
+    )
+    if age is not None:
+        ages.append(age)
+max_age = max(ages, default=None) if has_timing else latency.get("max_total_latency_ms")
+measured = latency.get("max_total_latency_ms") if has_timing else None
 detail = (
     f"missing {','.join(missing) if missing else 'none'}"
-    f" | latency {latency.get('max_total_latency_ms', '-')}ms"
+    f" | event_age {max_age if max_age is not None else '-'}ms"
+    f" | measured_event_to_complete {measured if measured is not None else '-'}ms"
 )
 print("\t".join((state, summary, detail)))
 PY

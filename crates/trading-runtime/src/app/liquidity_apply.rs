@@ -75,7 +75,7 @@ fn three_state_research_filter_blocker(
                 DataConfidence::High | DataConfidence::Medium
             ),
             execution_grade: payload.is_execution_grade && payload.latency.is_execution_grade,
-            latency_ms: payload.latency.max_total_latency_ms,
+            latency_ms: payload.latency.max_event_age_ms(),
             orderbook_age_ms: payload.latency.max_orderbook_age_ms,
             price_change_60s_bps: trade_flow.price_change_60s_bps,
             price_change_300s_bps: flow_window_price_change(trade_flow, 300),

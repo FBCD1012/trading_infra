@@ -15,6 +15,7 @@ use crate::{
 };
 
 pub struct LiquidityEngineState {
+    pub(crate) processing_timings: crate::liquidity_processing_timing::ProcessingTimings,
     pub futures_1m: RollingBuffer<Candle>,
     pub live_candle: Option<Candle>,
     pub orderbook: Option<OrderBook>,
@@ -51,6 +52,7 @@ impl LiquidityEngineState {
         wall_v2: Option<LiquidityWallV2Engine>,
     ) -> Self {
         Self {
+            processing_timings: Default::default(),
             futures_1m: RollingBuffer::new(policy.futures_1m_capacity),
             live_candle: None,
             orderbook: None,

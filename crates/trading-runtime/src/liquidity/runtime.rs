@@ -66,7 +66,9 @@ async fn run_text_watch(handle: LiquidityEngineHandle) -> anyhow::Result<()> {
     let mut wall_event_rx = handle.subscribe_wall_v2_events();
     let _screen_guard = TerminalScreenGuard::enter()?;
     let mut market = snapshot_rx.borrow().clone();
-    let mut walls = wall_rx.borrow().clone();
+    let mut walls = handle.latest_wall_v2_snapshot();
+    let mut health_tick = tokio::time::interval(std::time::Duration::from_millis(500));
+    health_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut latest_event: Option<LiquidityApiEventV2> = None;
 
     render_dashboard(&market, &walls, latest_event.as_ref())?;
@@ -78,8 +80,8 @@ async fn run_text_watch(handle: LiquidityEngineHandle) -> anyhow::Result<()> {
             }
             result = wall_rx.changed() => {
                 result.context("liquidity Wall V2 snapshot channel closed")?;
-                walls = wall_rx.borrow_and_update().clone();
             }
+            _ = health_tick.tick() => {}
             result = wall_event_rx.recv() => match result {
                 Ok(event) => latest_event = Some(event),
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
@@ -88,6 +90,7 @@ async fn run_text_watch(handle: LiquidityEngineHandle) -> anyhow::Result<()> {
                 }
             }
         }
+        walls = handle.latest_wall_v2_snapshot();
         render_dashboard(&market, &walls, latest_event.as_ref())?;
     }
 }
@@ -164,9 +167,9 @@ fn format_latency_banner(snapshot: &LiquidityEngineSnapshot) -> String {
         "EXEC_BLOCKED"
     };
     format!(
-        "【延迟】{} total={} orderbook_age={} signal_age={} freshest={}",
+        "【行情时效】{} event_age={} orderbook_age={} signal_age={} freshest={}",
         grade,
-        format_optional_ms(latency.max_total_latency_ms),
+        format_optional_ms(latency.max_event_age_ms()),
         format_optional_ms(latency.max_orderbook_age_ms),
         format_optional_ms(snapshot.signal_age_ms),
         latency
@@ -179,11 +182,21 @@ fn format_latency_banner(snapshot: &LiquidityEngineSnapshot) -> String {
 
 fn format_feed_latency(feed: &FeedLatencySnapshot) -> String {
     format!(
-        "{:?}:feed={} engine={} total={}",
+        "{:?}:event_age={} receive_delta={} queue={} processing={} receive_to_complete={}",
         feed.feed,
+        format_optional_ms(feed.event_age_ms()),
         format_optional_ms(feed.feed_latency_ms),
-        format_optional_ms(feed.engine_latency_ms),
-        format_optional_ms(feed.total_latency_ms),
+        format_optional_ms(
+            feed.timing_v2
+                .as_ref()
+                .and_then(|timing| timing.queue_delay_ms)
+        ),
+        feed.timing_v2
+            .as_ref()
+            .and_then(|timing| timing.processing_latency_us)
+            .map(|us| format!("{us}us"))
+            .unwrap_or_else(|| "N/A".into()),
+        format_optional_ms(feed.timing_v2.as_ref().and_then(|_| feed.engine_latency_ms)),
     )
 }
 

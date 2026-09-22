@@ -369,6 +369,7 @@ fn snapshot(at_ms: i64, price: f64) -> LiquidityApiSnapshotV1 {
         monitor: Some(monitor.clone()),
     };
     LiquidityApiSnapshotV1 {
+        agg_trade_transport: None,
         schema_version: "liquidity.v1".to_owned(),
         generated_at: now,
         symbol: "BTCUSDT".to_owned(),

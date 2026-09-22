@@ -200,6 +200,7 @@ fn snapshot(map: LiquidityMap, high_signal: Option<HighSignalSnapshot>) -> Liqui
                 feed_latency_ms: Some(75),
                 engine_latency_ms: Some(5),
                 total_latency_ms: Some(80),
+                timing_v2: None,
             }),
             book_ticker: None,
             freshest: None,

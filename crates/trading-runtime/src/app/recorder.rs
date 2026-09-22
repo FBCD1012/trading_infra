@@ -216,7 +216,7 @@ impl RuntimeRecorder {
                 "data_confidence": snapshot.snapshot.data_confidence,
                 "orderbook_status": snapshot.snapshot.orderbook_status,
                 "is_execution_grade": snapshot.snapshot.is_execution_grade,
-                "max_total_latency_ms": snapshot.snapshot.latency.max_total_latency_ms,
+                "max_total_latency_ms": snapshot.snapshot.latency.max_event_age_ms(),
                 "max_orderbook_age_ms": snapshot.snapshot.latency.max_orderbook_age_ms,
                 "depth_pressure": snapshot.snapshot.monitor.as_ref().map(|monitor| monitor.depth_pressure),
                 "trade_flow": snapshot.snapshot.monitor.as_ref().and_then(|monitor| monitor.trade_flow.clone()),
@@ -230,7 +230,7 @@ impl RuntimeRecorder {
             "liquidity",
             latency_observation(event_time_ms, receive_time_ms),
         );
-        if let Some(latency) = snapshot.snapshot.latency.max_total_latency_ms {
+        if let Some(latency) = snapshot.snapshot.latency.max_event_age_ms() {
             self.append_slo_observation(
                 "liquidity_execution",
                 FeedObservation::ok(latency.max(0) as u64),

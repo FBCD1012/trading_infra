@@ -1,5 +1,7 @@
 use std::{
+    collections::VecDeque,
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -13,20 +15,15 @@ use tracing::{debug, warn};
 use trading_core::{
     liquidity_domain::OrderBookStatus,
     liquidity_engine::{LiquidityEngineSnapshot, build_api_events},
-    liquidity_microstructure::{DepthBehaviorSnapshotV1, DepthDeltaTapeMetadata},
-    liquidity_wall_v2::{LiquidityApiEventV2, LiquidityApiSnapshotV2},
+    liquidity_microstructure::DepthDeltaTapeMetadata,
+    liquidity_wall_v2::LiquidityApiSnapshotV2,
 };
 use trading_infra::{
     binance_rest::BinanceRestClient,
     binance_ws::{AggTradeEvent, BookTickerEvent},
     depth_tape_recorder::{DepthTapeRecorder, DepthTapeRecorderConfig},
-    liquidity_wall_storage::{
-        AggTradeEvidenceRowV1, DepthContextRowV1, LiquidityWallRecorderConfigV2,
-        LiquidityWallRecorderV2,
-    },
-    liquidity_wall_topology_v2::WallTopologyObservation,
+    liquidity_wall_storage::{LiquidityWallRecorderConfigV2, LiquidityWallRecorderV2},
     observability::{ProcessIdentity, current_process_identity},
-    orderbook::OrderBook,
     storage_maintenance::{StorageMaintenance, StorageRetention},
 };
 
@@ -36,7 +33,7 @@ use crate::{
         LiquidityComputeObservers, engine_snapshot_operation, engine_snapshot_output,
         wall_snapshot_operation, wall_snapshot_output,
     },
-    liquidity_depth_delta::build_depth_delta_tape_rows,
+    liquidity_depth_resync::{DepthResync, next_depth_update},
     liquidity_driver_policy::*,
     liquidity_engine_snapshot::{LiquiditySnapshotPolicy, build_engine_snapshot_with_policy},
     liquidity_engine_state::{LiquidityEngineState, LiquidityEngineStatePolicy},
@@ -46,14 +43,12 @@ use crate::{
         merge_closed_candle_seed, run_agg_trade_stream, run_book_ticker_stream, run_depth_stream,
         run_futures_stream, run_liquidation_order_stream,
     },
-    liquidity_wall_v2::attribution::ExecutionEvidenceV1,
-    liquidity_wall_v2::engine::{
-        LiquidityWallV2Engine, LiquidityWallV2EnginePolicy, WallDepthFrameV2,
-    },
-    liquidity_wall_v2::events::project_lifecycle_events,
+    liquidity_processing_timing::ProcessingStarted,
+    liquidity_wall_publication::{WallPublicationState, WallPublicationWorker},
+    liquidity_wall_v2::engine::{LiquidityWallV2Engine, LiquidityWallV2EnginePolicy},
     liquidity_watch::{LiquidityRuntime, LiquidityTaskSet, LiquidityWatchHandle},
     open_interest::{OiRefreshOutcome, spawn_open_interest_refresh},
-    path_risk_v2_feature_tape::PathRiskV2FeatureTapeRecorder,
+    path_risk_v2_worker::PathRiskV2Worker,
 };
 
 const DEPTH_LIMIT: usize = 1000;
@@ -231,7 +226,7 @@ pub async fn watch(
             trade_tx,
             agg_trade_websocket_idle_timeout(&policy.driver),
             binance_proxy_url.clone(),
-            trade_observer,
+            trade_observer.clone(),
         )),
         tokio::spawn(run_liquidation_order_stream(
             urls.liquidation,
@@ -241,7 +236,7 @@ pub async fn watch(
             liquidation_observer,
         )),
     ];
-    let (storage_maintenance, storage_maintenance_task) = StorageMaintenance::start(64);
+    let (storage_maintenance, mut storage_maintenance_task) = StorageMaintenance::start(64);
     if policy.enable_book_ticker {
         tasks.push(tokio::spawn(run_book_ticker_stream(
             urls.book_ticker,
@@ -285,7 +280,7 @@ pub async fn watch(
             minimum_free_disk_gib: recorder.minimum_free_disk_gib,
             channel_capacity: recorder.channel_capacity,
         }) {
-            Ok(recorder) => Some(recorder),
+            Ok(recorder) => Some(Arc::new(recorder)),
             Err(error) => {
                 warn!("Liquidity Wall V2 persistence unavailable; market data remains active: {error:#}");
                 None
@@ -299,7 +294,7 @@ pub async fn watch(
         &wall_v2_run_id,
         &wall_v2_config_hash,
         Utc::now().timestamp_millis(),
-        wall_v2_recorder.as_ref(),
+        wall_v2_recorder.as_deref(),
     );
     let (wall_v2_snapshot_tx, wall_v2_snapshot_rx) = watch::channel(initial_wall_v2.clone());
     let (wall_v2_event_tx, _) = broadcast::channel(256);
@@ -313,9 +308,76 @@ pub async fn watch(
     let wall_v2_event_tx_driver = wall_v2_event_tx.clone();
     let storage_maintenance_driver = storage_maintenance.clone();
     let depth_tape_recorder = DepthTapeRecorder::start(policy.tape_recorder.clone());
+    let (behavior_tx, behavior_rx) = watch::channel(None);
+    let mut analysis_state = LiquidityEngineState::new(&policy.state, state.wall_v2.take());
+    if let Some(engine) = analysis_state.wall_v2.as_mut() {
+        engine.require_trade_progress();
+    }
+    let publisher_result = WallPublicationWorker::start(
+        WallPublicationState::new(
+            compute_observers.wall_publish().clone(),
+            initial_wall_v2,
+            wall_v2_snapshot_tx,
+            wall_v2_event_tx_driver,
+            wall_v2_recorder.clone(),
+        ),
+        64,
+    );
+    let publisher =
+        match require_started(publisher_result, &mut tasks, &mut storage_maintenance_task).await {
+            Ok(publisher) => publisher,
+            Err(error) => {
+                // No scientific worker owns these recorders yet. Finalize them
+                // explicitly rather than detaching a partially initialized sink.
+                tokio::task::spawn_blocking(move || {
+                    drop(depth_tape_recorder);
+                    if let Some(recorder) = wall_v2_recorder {
+                        match Arc::try_unwrap(recorder) {
+                            Ok(recorder) => {
+                                if let Err(error) = recorder.shutdown() {
+                                    warn!("wall recorder startup cleanup failed: {error:#}");
+                                }
+                            }
+                            Err(_) => {
+                                warn!("wall recorder startup cleanup retained an unexpected owner")
+                            }
+                        }
+                    }
+                })
+                .await?;
+                return Err(error.into());
+            }
+        };
+    let analysis_result = crate::liquidity_analysis_worker::OrderedAnalysisWorker::start(
+        crate::liquidity_depth_analysis::DepthAnalysisState {
+            delta: Default::default(),
+            seen_trade_ids: Default::default(),
+            recent_trade_ids: Default::default(),
+            state: analysis_state,
+            policy: policy.clone(),
+            run_id: wall_v2_run_id.clone(),
+            config_hash: wall_v2_config_hash.clone(),
+            depth_recorder: depth_tape_recorder,
+            wall_recorder: wall_v2_recorder,
+            maintenance: storage_maintenance_driver,
+            observers: compute_observers.clone(),
+            publisher,
+            behavior_tx,
+        },
+        4096,
+        64,
+        crate::liquidity_depth_analysis::DepthAnalysisState::reset,
+        crate::liquidity_depth_analysis::DepthAnalysisState::finish,
+        analysis_failure_observer(),
+    );
+    let analysis_worker =
+        require_started(analysis_result, &mut tasks, &mut storage_maintenance_task).await?;
+    let trade_observer_driver = trade_observer.clone();
+    let analysis_validity = analysis_worker.validity();
+    let analysis_validity_driver = analysis_validity.clone();
     let mut path_risk_v2_feature_tape =
         policy.path_risk_v2_feature_tape.clone().and_then(|config| {
-            match PathRiskV2FeatureTapeRecorder::open(config) {
+            match PathRiskV2Worker::start(config, &policy.driver.futures_pair) {
                 Ok(recorder) => Some(recorder),
                 Err(error) => {
                     warn!(
@@ -329,7 +391,11 @@ pub async fn watch(
         let mut refresh_tick = time::interval(Duration::from_millis(refresh_ms));
         refresh_tick.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
         let mut previous_snapshot = initial_snapshot;
-        let mut previous_wall_v2 = initial_wall_v2;
+        let mut previous_depth_exchange_ms = None;
+        let mut previous_book_levels: Option<(
+            std::sync::Arc<[trading_infra::orderbook::OrderBookLevel]>,
+            std::sync::Arc<[trading_infra::orderbook::OrderBookLevel]>,
+        )> = None;
         let mut agg_trade_rest_in_flight = false;
         let mut book_ticker_rest_in_flight = false;
         let mut agg_trade_rest_failures: u32 = 0;
@@ -347,8 +413,25 @@ pub async fn watch(
             time::interval(Duration::from_secs(policy.oi_refresh_interval_secs.max(1)));
         oi_refresh_tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         let mut oi_refresh_in_flight = false;
+        let mut depth_resync = DepthResync::new();
+        let mut replay_depth_updates = VecDeque::new();
+        let mut feed_queue_high_water = [0_usize; 5];
 
         loop {
+            for (high, queued) in feed_queue_high_water.iter_mut().zip([
+                futures_rx.len(),
+                depth_rx.len(),
+                trade_rx.len(),
+                book_ticker_rx.len(),
+                liquidation_rx.len(),
+            ]) {
+                *high = (*high).max(queued);
+            }
+            state.latest_depth_behavior = if analysis_validity_driver.is_current() {
+                behavior_rx.borrow().clone()
+            } else {
+                None
+            };
             tokio::select! {
                 changed = shutdown_rx.changed() => {
                     if changed.is_err() || *shutdown_rx.borrow() {
@@ -425,7 +508,29 @@ pub async fn watch(
                         Err(err) => warn!("failed to decode liquidity futures candle: {err:#}"),
                     }
                 }
-                Some(update) = depth_rx.recv() => {
+                result = depth_resync.next() => {
+                    match result.and_then(|snapshot| depth_resync.reconcile(snapshot)) {
+                        Ok(recovered) => {
+                            state.orderbook = Some(recovered.book);
+                            replay_depth_updates = recovered.updates;
+                            state.needs_orderbook_resync = false;
+                            state.orderbook_resync_failures = 0;
+                        }
+                        Err(error) => {
+                            state.orderbook_resync_failures = state.orderbook_resync_failures.saturating_add(1);
+                            if should_log_depth_resync_failure(state.orderbook_resync_failures) {
+                                let next_delay = depth_resync_delay_for_failure(state.orderbook_resync_failures);
+                                warn!("depth resync failed; next retry in {}s: {error}", next_delay.as_secs());
+                            }
+                        }
+                    }
+                }
+                Some(update) = next_depth_update(&mut depth_rx, &mut replay_depth_updates) => {
+                    if depth_resync.in_flight() {
+                        depth_resync.buffer_update(update);
+                        continue;
+                    }
+                    let processing = ProcessingStarted::new(update.final_update_id, update.local_received_at);
                     let update_received_at = update.local_received_at;
                     let tape_metadata = DepthDeltaTapeMetadata {
                         schema_version: "depth.v3".to_string(),
@@ -441,189 +546,46 @@ pub async fn watch(
                         final_update_id: update.final_update_id,
                         previous_final_update_id: update.previous_final_update_id,
                     };
-                    let mut depth_sequence_continuous = false;
                     match state.orderbook.as_mut() {
                         Some(book) => {
-                            let old_bids = book.bids();
-                            let old_asks = book.asks();
-                            let since = state
-                                .last_depth_delta_tape_at
+                            let (old_bids, old_asks) = previous_book_levels.take()
+                                .unwrap_or_else(|| (std::sync::Arc::from(book.bids()), std::sync::Arc::from(book.asks())));
+                            let since = state.last_depth_delta_tape_at
                                 .unwrap_or(update_received_at - chrono::Duration::seconds(1));
                             if !book.apply_update(update) {
                                 state.needs_orderbook_resync = true;
-                                if let Some(wall_v2) = state.wall_v2.as_mut() {
-                                    wall_v2.reset_after_reconnect(
-                                        update_received_at.timestamp_millis(),
-                                    );
-                                }
+                                analysis_worker.reset();
                             } else {
-                                depth_sequence_continuous = true;
-                                if let Some(wall_v2) = state.wall_v2.as_mut() {
-                                    let book_ticker_age_ms = state
-                                        .latest_book_ticker
-                                        .as_ref()
-                                        .map_or(i64::MAX, |event| {
-                                            update_received_at
-                                                .signed_duration_since(event.local_received_at)
-                                                .num_milliseconds()
-                                                .max(0)
-                                        });
-                                    let agg_trade_age_ms = state
-                                        .trade_buffer
-                                        .last()
-                                        .map_or(i64::MAX, |trade| {
-                                            update_received_at
-                                                .signed_duration_since(trade.local_received_at)
-                                                .num_milliseconds()
-                                                .max(0)
-                                        });
-                                    let agg_trade_idle_limit_ms = i64::try_from(
-                                        agg_trade_websocket_idle_timeout(&policy.driver).as_millis(),
-                                    )
-                                    .unwrap_or(i64::MAX);
-                                    let agg_trade_stream_healthy = agg_trade_age_ms >= 0
-                                        && agg_trade_age_ms <= agg_trade_idle_limit_ms;
-                                    let best_bid = book.best_bid().map(|level| level.price);
-                                    let best_ask = book.best_ask().map(|level| level.price);
-                                    if let (Some(best_bid), Some(best_ask)) = (best_bid, best_ask) {
-                                        wall_v2.observe_depth(WallDepthFrameV2 {
-                                            observed_at_ms: update_received_at.timestamp_millis(),
-                                            update_id: tape_metadata.final_update_id,
-                                            mid_price: (best_bid + best_ask) / 2.0,
-                                            bids: book
-                                                .bids()
-                                                .into_iter()
-                                                .map(|level| (level.price, level.quantity))
-                                                .collect(),
-                                            asks: book
-                                                .asks()
-                                                .into_iter()
-                                                .map(|level| (level.price, level.quantity))
-                                                .collect(),
-                                            depth_sequence_continuous: true,
-                                            depth_age_ms: 0,
-                                            book_ticker_age_ms,
-                                            agg_trade_age_ms,
-                                            agg_trade_stream_healthy,
-                                        });
-                                    }
-                                }
-                                let rows = build_depth_delta_tape_rows(
-                                    update_received_at.timestamp_millis(),
-                                    &tape_metadata,
-                                    &old_bids,
-                                    &old_asks,
-                                    &book.bids(),
-                                    &book.asks(),
-                                    &state.trade_buffer,
-                                    since,
-                                    update_received_at,
-                                );
-                                if !rows.is_empty() {
-                                    let depth_path = policy.depth_delta_tape_path.clone();
-                                    let behavior_rows = state
-                                        .depth_behavior_windows
-                                        .observe(update_received_at.timestamp_millis(), &rows);
-                                    if let Some(latest) = behavior_rows.iter().max_by_key(|row| {
-                                        (
-                                            row.window_start_ms.saturating_add(
-                                                i64::try_from(row.window_secs)
-                                                    .unwrap_or(i64::MAX)
-                                                    .saturating_mul(1_000),
-                                            ),
-                                            u64::MAX - row.window_secs,
-                                        )
-                                    }) {
-                                        state.latest_depth_behavior =
-                                            Some(DepthBehaviorSnapshotV1::from_window(latest));
-                                    }
-                                    let behavior_path = policy.depth_behavior_windows_path.clone();
-                                    depth_tape_recorder.try_record(rows, behavior_rows);
-                                    storage_maintenance_driver.enqueue(
-                                        depth_path,
-                                        policy.storage_retention,
-                                        std::path::PathBuf::from("logs"),
-                                        policy.research_budget_bytes.saturating_mul(3) / 4,
-                                        vec![
-                                            std::path::PathBuf::from(
-                                                &policy.depth_delta_tape_path,
-                                            ),
-                                            std::path::PathBuf::from(
-                                                &policy.depth_behavior_windows_path,
-                                            ),
-                                        ],
-                                        policy.slo_artifacts_dir.clone(),
-                                    );
-                                    storage_maintenance_driver.enqueue(
-                                        behavior_path,
-                                        policy.storage_retention,
-                                        std::path::PathBuf::from("logs"),
-                                        policy.research_budget_bytes.saturating_mul(3) / 4,
-                                        vec![
-                                            std::path::PathBuf::from(
-                                                &policy.depth_delta_tape_path,
-                                            ),
-                                            std::path::PathBuf::from(
-                                                &policy.depth_behavior_windows_path,
-                                            ),
-                                        ],
-                                        policy.slo_artifacts_dir.clone(),
-                                    );
+                                let bids: std::sync::Arc<[trading_infra::orderbook::OrderBookLevel]> = book.bids().into();
+                                let asks: std::sync::Arc<[trading_infra::orderbook::OrderBookLevel]> = book.asks().into();
+                                previous_book_levels = Some((bids.clone(), asks.clone()));
+                                let transport_connected = trade_observer_driver.transport_snapshot().connected;
+                                let gap_free = !agg_trade_recovery_cursor.has_gap();
+                                let interval_complete = trade_rx.is_empty() && transport_connected && gap_free;
+                                let now = Utc::now();
+                                let idle_ms = i64::try_from(agg_trade_websocket_idle_timeout(&policy.driver).as_millis()).unwrap_or(i64::MAX);
+                                let stream_healthy = transport_connected && gap_free
+                                    && state.trade_buffer.last().is_some_and(|trade| now.signed_duration_since(trade.local_received_at).num_milliseconds() <= idle_ms);
+                                let execution_until_ms = tape_metadata.transaction_time_ms.or(tape_metadata.exchange_event_time_ms);
+                                let input = crate::liquidity_depth_analysis::DepthAnalysisInput {
+                                    execution_since_ms: previous_depth_exchange_ms,
+                                    trade_connection_ms: trade_observer_driver.transport_snapshot().connected_at_ms,
+                                    metadata: tape_metadata, since, old_bids, old_asks, bids, asks,
+                                    book_ticker: state.latest_book_ticker.clone(),
+                                    trade_stream_healthy: stream_healthy,
+                                    consumed_trade_through_ms: if interval_complete { state.trade_buffer.last().map(|trade| trade.ts.timestamp_millis()) } else { None },
+                                    receipt_interval_complete: interval_complete,
+                                };
+                                previous_depth_exchange_ms = execution_until_ms;
+                                if !analysis_worker.offer_tagged(true, crate::liquidity_worker_diagnostics::TaskKind::Depth, move |analysis, generation| analysis.depth(input, generation)) {
+                                    state.needs_orderbook_resync = true;
                                 }
                                 state.last_depth_delta_tape_at = Some(update_received_at);
                             }
                         }
                         None => state.needs_orderbook_resync = true,
                     }
-                    if let (Some(recorder), Some(book)) =
-                        (wall_v2_recorder.as_ref(), state.orderbook.as_ref())
-                        && let (Some(best_bid), Some(best_ask)) = (book.best_bid(), book.best_ask())
-                    {
-                        let wall_snapshot = state
-                            .wall_v2
-                            .as_ref()
-                            .map(|engine| engine.snapshot(update_received_at.timestamp_millis()));
-                        let mid_price = (best_bid.price + best_ask.price) / 2.0;
-                        if let Err(error) = recorder.try_record_depth(DepthContextRowV1 {
-                            schema_version: "depth_context.v1".into(),
-                            observation_id: tape_metadata.observation_id.clone(),
-                            symbol: tape_metadata.symbol.clone(),
-                            exchange_event_time_ms: tape_metadata
-                                .exchange_event_time_ms
-                                .unwrap_or_default(),
-                            transaction_time_ms: tape_metadata.transaction_time_ms,
-                            local_received_at_ms: tape_metadata.received_time_ms,
-                            first_update_id: tape_metadata.first_update_id,
-                            final_update_id: tape_metadata.final_update_id,
-                            previous_final_update_id: tape_metadata.previous_final_update_id,
-                            best_bid: best_bid.price,
-                            best_ask: best_ask.price,
-                            mid_price,
-                            spread_bps: 10_000.0 * (best_ask.price - best_bid.price) / mid_price,
-                            bid_coverage_bps: wall_snapshot
-                                .as_ref()
-                                .map_or(0.0, |value| value.trustworthy_bid_coverage_bps),
-                            ask_coverage_bps: wall_snapshot
-                                .as_ref()
-                                .map_or(0.0, |value| value.trustworthy_ask_coverage_bps),
-                            sequence_continuous: depth_sequence_continuous,
-                            config_hash: wall_v2_config_hash.clone(),
-                        }) {
-                            warn!("Liquidity Wall V2 depth-context queue failed: {error:#}");
-                        }
-                    }
-                    emit_wall_v2_snapshot(
-                        &compute_observers,
-                        &state,
-                        &policy.driver.futures_pair,
-                        &wall_v2_run_id,
-                        &wall_v2_config_hash,
-                        update_received_at.timestamp_millis(),
-                        &wall_v2_snapshot_tx,
-                        &wall_v2_event_tx_driver,
-                        &mut previous_wall_v2,
-                        wall_v2_recorder.as_ref(),
-                    );
+                    state.processing_timings.depth = Some(processing.finish());
                     if policy.event_driven_signals {
                         let next_snapshot = compute_engine_snapshot(
                             &compute_observers,
@@ -640,51 +602,23 @@ pub async fn watch(
                     }
                 }
                 Some(trade) = trade_rx.recv() => {
+                    let processing = trade.aggregate_trade_id.map(|id| ProcessingStarted::new(id, trade.local_received_at));
                     if let Some(sample) = agg_trade_sample_from_event(&trade) {
                         if let Some(aggregate_trade_id) = sample.aggregate_trade_id {
                             agg_trade_recovery_cursor.observe_live_id(aggregate_trade_id);
                         }
-                        if let Some(recorder) = wall_v2_recorder.as_ref()
-                            && let Err(error) = recorder.try_record_trade(AggTradeEvidenceRowV1 {
-                                schema_version: "agg_trade_evidence.v1".into(),
-                                aggregate_trade_id: sample.aggregate_trade_id,
-                                first_trade_id: sample.first_trade_id,
-                                last_trade_id: sample.last_trade_id,
-                                symbol: policy.driver.futures_pair.clone(),
-                                price: sample.price,
-                                quantity: sample.quantity,
-                                trade_time_ms: sample.ts.timestamp_millis(),
-                                is_buyer_maker: !sample.aggressive_buy,
-                                exchange_event_time_ms: sample
-                                    .exchange_event_time
-                                    .map_or_else(|| sample.ts.timestamp_millis(), |value| value.timestamp_millis()),
-                                local_received_at_ms: sample.local_received_at.timestamp_millis(),
-                            })
-                        {
-                            warn!("Liquidity Wall V2 aggregate-trade queue failed: {error:#}");
+                        let analysis_sample = sample.clone();
+                        if !analysis_worker.offer_tagged(false, crate::liquidity_worker_diagnostics::TaskKind::Trade, move |analysis, generation| { analysis.trade(analysis_sample, true); analysis.tick(generation); }) {
+                            state.needs_orderbook_resync = true;
                         }
-                        if let (Some(engine), Some(aggregate_trade_id)) =
-                            (state.wall_v2.as_mut(), sample.aggregate_trade_id)
-                        {
-                            engine.observe_trade(ExecutionEvidenceV1 {
-                                aggregate_trade_id,
-                                first_trade_id: sample.first_trade_id,
-                                last_trade_id: sample.last_trade_id,
-                                price: sample.price,
-                                quantity: sample.quantity,
-                                trade_time_ms: sample.ts.timestamp_millis(),
-                                is_buyer_maker: !sample.aggressive_buy,
-                            });
-                        }
-                        if let Some(recorder) = path_risk_v2_feature_tape.as_mut() {
-                            if let Err(error) = recorder.observe_runtime_sample(&sample) {
-                                warn!("Path Risk V2 path accumulation failed; liquidity remains active: {error:#}");
-                            }
+                        if let Some(worker) = path_risk_v2_feature_tape.as_ref() {
+                            worker.try_observe_trade(&sample);
                         }
                         state.realized_volatility.observe(sample.ts, sample.price);
                         state.minute_volume_buckets.push(sample.clone());
                         state.trade_buffer.push(sample);
                     }
+                    state.processing_timings.agg_trade = processing.map(ProcessingStarted::finish);
                     if policy.event_driven_signals {
                         let next_snapshot = compute_engine_snapshot(
                             &compute_observers,
@@ -731,6 +665,10 @@ pub async fn watch(
                                 .iter()
                                 .filter_map(agg_trade_sample_from_event)
                                 .collect::<Vec<_>>();
+                            let analysis_samples = recovered.clone();
+                            if !analysis_worker.offer_tagged(false, crate::liquidity_worker_diagnostics::TaskKind::RecoveredTrades, move |analysis, _| analysis.recovered_trades(analysis_samples)) {
+                                state.needs_orderbook_resync = true;
+                            }
                             let gap_was_open = agg_trade_recovery_cursor.has_gap();
                             agg_trade_recovery_cursor.observe_recovered_ids(
                                 recovered.iter().filter_map(|sample| sample.aggregate_trade_id),
@@ -742,10 +680,8 @@ pub async fn watch(
                                 );
                             }
                             if let Some(sample) = recovered.last() {
-                                if let Some(recorder) = path_risk_v2_feature_tape.as_mut() {
-                                    if let Err(error) = recorder.observe_runtime_sample(sample) {
-                                        warn!("Path Risk V2 fallback path accumulation failed; liquidity remains active: {error:#}");
-                                    }
+                                if let Some(worker) = path_risk_v2_feature_tape.as_ref() {
+                                    worker.try_observe_trade(sample);
                                 }
                                 state.realized_volatility.observe(sample.ts, sample.price);
                                 state.minute_volume_buckets.push(sample.clone());
@@ -795,7 +731,9 @@ pub async fn watch(
                     }
                 }
                 Some(book_ticker) = book_ticker_rx.recv() => {
+                    let processing = ProcessingStarted::new(book_ticker.update_id, book_ticker.local_received_at);
                     state.latest_book_ticker = Some(book_ticker);
+                    state.processing_timings.book_ticker = Some(processing.finish());
                     if policy.event_driven_signals {
                         let next_snapshot = compute_engine_snapshot(
                             &compute_observers,
@@ -847,59 +785,32 @@ pub async fn watch(
                     }
                 }
                 _ = refresh_tick.tick() => {
-                    if let Some(recorder) = path_risk_v2_feature_tape.as_mut() {
+                    analysis_worker.offer_tagged(false, crate::liquidity_worker_diagnostics::TaskKind::Tick, |analysis, generation| analysis.tick(generation));
+                    debug!(event_code = "liquidity.analysis.queue_state", metrics = %analysis_worker.metrics(),
+                        depth_queue = depth_rx.len(), agg_trade_queue = trade_rx.len(), book_ticker_queue = book_ticker_rx.len(),
+                        sampled_feed_queue_high_water = ?feed_queue_high_water,
+                        "liquidity processing queues");
+                    if analysis_worker.failed() { state.needs_orderbook_resync = true; }
+                    if let Some(worker) = path_risk_v2_feature_tape.as_mut() {
                         let now_ms = Utc::now().timestamp_millis();
-                        if recorder.is_runtime_tick_due(now_ms) {
-                            let candles = state.futures_1m.values();
-                            let trades = state.trade_buffer.values();
-                            match recorder.record_runtime_tick(now_ms, &candles, &trades) {
-                                Ok(results) => {
-                                    for result in
-                                        results.into_iter().filter(|result| result.appended)
-                                    {
-                                        debug!(
-                                            phase = ?result.row.phase,
-                                            quality = %result.row.quality_status,
-                                            "Path Risk V2 research feature recorded"
-                                        );
-                                    }
-                                }
-                                Err(error) => warn!(
-                                    "Path Risk V2 feature recording failed; liquidity remains active: {error:#}"
-                                ),
-                            }
-                        }
-                        if let Err(error) = recorder.expire_settlements(now_ms) {
-                            warn!("Path Risk V2 settlement expiry failed; liquidity remains active: {error:#}");
-                        }
-                        if let Err(error) = recorder.checkpoint() {
-                            warn!("Path Risk V2 checkpoint failed; liquidity remains active: {error:#}");
-                        }
+                        worker.try_tick(now_ms, || (state.futures_1m.values(), state.trade_buffer.values()));
                     }
                     if state.orderbook.as_ref().is_some_and(|book| book.status() == OrderBookStatus::Stale) {
                         state.needs_orderbook_resync = true;
                     }
 
                     let resync_delay = depth_resync_delay_for_failure(state.orderbook_resync_failures);
-                    if state.needs_orderbook_resync && state.last_resync_attempt.elapsed() >= resync_delay {
+                    if state.needs_orderbook_resync && !depth_resync.in_flight() && state.last_resync_attempt.elapsed() >= resync_delay {
                         state.last_resync_attempt = Instant::now();
-                        match rest.fetch_depth_snapshot(&policy.driver.futures_pair, DEPTH_LIMIT).await {
-                            Ok(snapshot) => {
-                                state.orderbook = Some(OrderBook::from_snapshot(snapshot));
-                                state.needs_orderbook_resync = false;
-                                state.orderbook_resync_failures = 0;
-                            }
-                            Err(err) => {
-                                state.orderbook_resync_failures = state.orderbook_resync_failures.saturating_add(1);
-                                if should_log_depth_resync_failure(state.orderbook_resync_failures) {
-                                    let next_delay = depth_resync_delay_for_failure(state.orderbook_resync_failures);
-                                    warn!(
-                                        "depth resync failed; next retry in {}s: {err:#}",
-                                        next_delay.as_secs()
-                                    );
-                                }
-                            }
-                        }
+                        // Never publish the old book as execution-grade during recovery.
+                        state.orderbook = None;
+                        state.processing_timings.depth = None;
+                        replay_depth_updates.clear();
+                        state.last_depth_delta_tape_at = None;
+                        previous_book_levels = None;
+                        previous_depth_exchange_ms = None;
+                        analysis_worker.reset();
+                        depth_resync.start(rest.clone(), policy.driver.futures_pair.clone(), DEPTH_LIMIT);
                     }
 
                     if agg_trade_recovery_needed(
@@ -993,17 +904,18 @@ pub async fn watch(
                 }
             }
         }
-        match tokio::task::spawn_blocking(move || depth_tape_recorder.shutdown()).await {
-            Ok(Ok(_stats)) => {}
-            Ok(Err(error)) => warn!("depth tape recorder shutdown failed: {error:#}"),
-            Err(error) => warn!("depth tape recorder shutdown task failed: {error}"),
-        }
-        if let Some(recorder) = wall_v2_recorder {
-            match tokio::task::spawn_blocking(move || recorder.shutdown()).await {
-                Ok(Ok(_stats)) => {}
-                Ok(Err(error)) => warn!("Liquidity Wall V2 recorder shutdown failed: {error:#}"),
-                Err(error) => warn!("Liquidity Wall V2 recorder shutdown task failed: {error}"),
+        drop(depth_resync);
+        if let Some(worker) = path_risk_v2_feature_tape {
+            match tokio::task::spawn_blocking(move || worker.shutdown()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => warn!("Path Risk V2 worker shutdown failed: {error:#}"),
+                Err(error) => warn!("Path Risk V2 worker shutdown task failed: {error}"),
             }
+        }
+        match tokio::task::spawn_blocking(move || analysis_worker.shutdown()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => warn!("liquidity analysis shutdown failed: {error:#}"),
+            Err(error) => warn!("liquidity analysis shutdown task failed: {error}"),
         }
     });
 
@@ -1017,7 +929,40 @@ pub async fn watch(
             storage_maintenance,
             storage_maintenance_task,
         ),
-    ))
+    )
+    .with_trade_observer(trade_observer)
+    .with_analysis_validity(analysis_validity))
+}
+
+pub(crate) fn analysis_failure_observer() -> impl Fn() + Send + Sync + 'static {
+    // Epoch invalidation is already atomic. API readiness and the driver-side
+    // behavior read both check AnalysisValidity; historical watch notifications
+    // are as-of facts, not permission to use an obsolete generation. Never take
+    // subscriber locks on the scientific worker, including during recovery.
+    || {
+        tracing::debug!(
+            event_code = "liquidity.analysis.outputs_invalidated",
+            "derived outputs unavailable until a fresh generation publishes"
+        )
+    }
+}
+
+async fn require_started<T>(
+    result: std::io::Result<T>,
+    tasks: &mut Vec<tokio::task::JoinHandle<()>>,
+    maintenance: &mut tokio::task::JoinHandle<()>,
+) -> std::io::Result<T> {
+    if result.is_err() {
+        for task in tasks.iter() {
+            task.abort();
+        }
+        maintenance.abort();
+        for task in tasks.drain(..) {
+            let _ = task.await;
+        }
+        let _ = maintenance.await;
+    }
+    result
 }
 
 fn wall_v2_api_snapshot(
@@ -1064,6 +1009,14 @@ fn wall_v2_api_snapshot(
                 .to_api_snapshot(symbol, run_id, config_hash, false, now_ms)
         },
     );
+    enrich_wall_persistence(&mut snapshot, recorder);
+    snapshot
+}
+
+pub(crate) fn enrich_wall_persistence(
+    snapshot: &mut LiquidityApiSnapshotV2,
+    recorder: Option<&LiquidityWallRecorderV2>,
+) {
     if let Some(recorder) = recorder {
         let stats = recorder.stats();
         snapshot.persistence_paused_low_disk = stats.persistence_paused_low_disk;
@@ -1077,7 +1030,6 @@ fn wall_v2_api_snapshot(
             stats.projected_topology_bytes_per_day();
         snapshot.persistence_last_error = stats.last_error;
     }
-    snapshot
 }
 
 fn compute_engine_snapshot(
@@ -1095,7 +1047,7 @@ fn compute_engine_snapshot(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn compute_wall_v2_snapshot(
+pub(crate) fn compute_wall_v2_snapshot(
     observers: &LiquidityComputeObservers,
     state: &LiquidityEngineState,
     symbol: &str,
@@ -1112,61 +1064,42 @@ fn compute_wall_v2_snapshot(
     snapshot
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_wall_v2_snapshot(
-    observers: &LiquidityComputeObservers,
-    state: &LiquidityEngineState,
-    symbol: &str,
-    run_id: &str,
-    config_hash: &str,
-    now_ms: i64,
-    snapshot_tx: &watch::Sender<LiquidityApiSnapshotV2>,
-    event_tx: &broadcast::Sender<LiquidityApiEventV2>,
-    previous: &mut LiquidityApiSnapshotV2,
-    recorder: Option<&LiquidityWallRecorderV2>,
-) {
-    let topology_derivation = state
-        .wall_v2
-        .as_ref()
-        .and_then(LiquidityWallV2Engine::topology_derivation_context);
-    let next = compute_wall_v2_snapshot(
-        observers,
-        state,
-        symbol,
-        run_id,
-        config_hash,
-        now_ms,
-        recorder,
-    );
-    if previous.topology_observed_at != next.topology_observed_at
-        && let (Some(recorder), Some(observed_at)) = (recorder, next.topology_observed_at)
-        && let Some(derivation) = topology_derivation
-        && let Err(error) = recorder.try_record_topology(
-            WallTopologyObservation {
-                observed_at,
-                trustworthy_bid_coverage_bps: next.trustworthy_bid_coverage_bps,
-                trustworthy_ask_coverage_bps: next.trustworthy_ask_coverage_bps,
-                depth_sequence_continuous: next.depth_sequence_continuous,
-                bid_segments: next.bid_segments.clone(),
-                ask_segments: next.ask_segments.clone(),
-                vacuum_regions: next.vacuum_regions.clone(),
-            },
-            derivation,
-        )
-    {
-        warn!("Liquidity Wall V2 topology persistence queue failed: {error:#}");
-    }
-    for event in project_lifecycle_events(previous, &next, symbol) {
-        let _ = event_tx.send(event.clone());
-        if let Some(recorder) = recorder
-            && let Err(error) = recorder.try_record_lifecycle(
-                event.event.observed_at.timestamp_millis(),
-                serde_json::to_value(&event.event).unwrap_or(serde_json::Value::Null),
-            )
-        {
-            warn!("Liquidity Wall V2 lifecycle persistence queue failed: {error:#}");
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    struct Completion(std::sync::mpsc::Sender<()>);
+    impl Drop for Completion {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
         }
     }
-    let _ = snapshot_tx.send(next.clone());
-    *previous = next;
+
+    #[tokio::test]
+    async fn failed_worker_start_aborts_and_reaps_all_owned_upstream_tasks() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawn = |completion| {
+            tokio::spawn(async move {
+                let _completion = Completion(completion);
+                std::future::pending::<()>().await;
+            })
+        };
+        let mut tasks = vec![spawn(tx.clone()), spawn(tx.clone())];
+        let mut maintenance = spawn(tx);
+        tokio::task::yield_now().await;
+        let result = require_started::<()>(
+            Err(std::io::Error::other("injected publisher spawn failure")),
+            &mut tasks,
+            &mut maintenance,
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(tasks.is_empty());
+        assert!(maintenance.is_finished());
+        assert_eq!(
+            rx.try_iter().count(),
+            3,
+            "owned task resources were not reaped before error return"
+        );
+    }
 }

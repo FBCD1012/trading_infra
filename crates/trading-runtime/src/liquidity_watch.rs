@@ -92,6 +92,8 @@ impl LiquidityRuntime {
 }
 
 pub struct LiquidityWatchHandle {
+    analysis_validity: Option<crate::liquidity_analysis_worker::AnalysisValidity>,
+    trade_observer: Option<crate::liquidity_feed_observability::FeedObserver>,
     snapshot_rx: watch::Receiver<LiquidityEngineSnapshot>,
     event_rx: broadcast::Receiver<LiquidityApiEventV1>,
     event_tx: broadcast::Sender<LiquidityApiEventV1>,
@@ -103,6 +105,8 @@ pub struct LiquidityWatchHandle {
 impl Clone for LiquidityWatchHandle {
     fn clone(&self) -> Self {
         Self {
+            trade_observer: self.trade_observer.clone(),
+            analysis_validity: self.analysis_validity.clone(),
             snapshot_rx: self.snapshot_rx.clone(),
             event_rx: self.event_tx.subscribe(),
             event_tx: self.event_tx.clone(),
@@ -114,6 +118,33 @@ impl Clone for LiquidityWatchHandle {
 }
 
 impl LiquidityWatchHandle {
+    pub(crate) fn with_analysis_validity(
+        mut self,
+        validity: crate::liquidity_analysis_worker::AnalysisValidity,
+    ) -> Self {
+        self.analysis_validity = Some(validity);
+        self
+    }
+    pub fn analysis_is_current(&self) -> bool {
+        self.analysis_validity
+            .as_ref()
+            .is_none_or(|validity| validity.is_current())
+    }
+    pub fn with_trade_observer(
+        mut self,
+        observer: crate::liquidity_feed_observability::FeedObserver,
+    ) -> Self {
+        self.trade_observer = Some(observer);
+        self
+    }
+
+    pub fn agg_trade_transport(
+        &self,
+    ) -> Option<trading_core::liquidity_service::AggTradeTransportV1> {
+        self.trade_observer
+            .as_ref()
+            .map(|observer| observer.transport_snapshot())
+    }
     pub fn new(
         snapshot_rx: watch::Receiver<LiquidityEngineSnapshot>,
         event_tx: broadcast::Sender<LiquidityApiEventV1>,
@@ -122,6 +153,8 @@ impl LiquidityWatchHandle {
         runtime: LiquidityRuntime,
     ) -> Self {
         Self {
+            trade_observer: None,
+            analysis_validity: None,
             snapshot_rx,
             event_rx: event_tx.subscribe(),
             event_tx,
@@ -139,6 +172,8 @@ impl LiquidityWatchHandle {
         self.event_tx.subscribe()
     }
 
+    /// As-of facts/notifications only; current use additionally requires
+    /// `analysis_is_current` and query-time source aging by the service facade.
     pub fn wall_v2_snapshot_receiver(&self) -> watch::Receiver<LiquidityApiSnapshotV2> {
         self.wall_v2_snapshot_rx.clone()
     }
@@ -201,6 +236,8 @@ impl LiquidityWatchHandle {
         });
         let (wall_v2_event_tx, _) = broadcast::channel(1);
         Self {
+            trade_observer: None,
+            analysis_validity: None,
             snapshot_rx,
             event_rx: event_tx.subscribe(),
             event_tx,

@@ -54,6 +54,7 @@ fn feature_snapshot(minute: u32) -> FeatureSnapshot {
 fn liquidity_snapshot(map: LiquidityMap, is_execution_grade: bool) -> LiquidityApiSnapshotV1 {
     let now = Utc::now();
     LiquidityApiSnapshotV1 {
+        agg_trade_transport: None,
         schema_version: "v1".to_string(),
         generated_at: now,
         symbol: "BTCUSDT".to_string(),

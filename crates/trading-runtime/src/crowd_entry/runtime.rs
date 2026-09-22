@@ -245,7 +245,7 @@ impl CrowdEntryMarketReadiness {
                 .latency
                 .depth
                 .as_ref()
-                .and_then(|depth| depth.total_latency_ms),
+                .and_then(|depth| depth.event_age_ms()),
             snapshot_age_ms: observed_at_ms
                 .saturating_sub(snapshot.generated_at.timestamp_millis())
                 .max(0),

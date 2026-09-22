@@ -181,19 +181,19 @@ pub(super) fn liquidity_readiness_diagnostics(
         snapshot_execution_grade: snapshot.map(|snapshot| snapshot.snapshot.is_execution_grade),
         latency_execution_grade: latency.map(|latency| latency.is_execution_grade),
         missing_feeds: missing_liquidity_feeds(config, snapshot),
-        max_total_latency_ms: latency.and_then(|latency| latency.max_total_latency_ms),
+        max_total_latency_ms: latency.and_then(|latency| latency.max_event_age_ms()),
         max_orderbook_age_ms: latency.and_then(|latency| latency.max_orderbook_age_ms),
         max_signal_latency_ms: config.liquidity.max_signal_latency_ms,
         max_allowed_orderbook_age_ms: config.liquidity.max_orderbook_age_ms,
         depth_total_latency_ms: latency
             .and_then(|latency| latency.depth.as_ref())
-            .and_then(|feed| feed.total_latency_ms),
+            .and_then(|feed| feed.event_age_ms()),
         agg_trade_total_latency_ms: latency
             .and_then(|latency| latency.agg_trade.as_ref())
-            .and_then(|feed| feed.total_latency_ms),
+            .and_then(|feed| feed.event_age_ms()),
         book_ticker_total_latency_ms: latency
             .and_then(|latency| latency.book_ticker.as_ref())
-            .and_then(|feed| feed.total_latency_ms),
+            .and_then(|feed| feed.event_age_ms()),
         snapshot_generated_at: snapshot.map(|snapshot| snapshot.generated_at),
     }
 }
@@ -232,7 +232,7 @@ fn liquidity_readiness_blockers(
     for feed in missing_liquidity_feeds(config, Some(snapshot)) {
         blockers.push(format!("missing_feed:{feed}"));
     }
-    match latency.max_total_latency_ms {
+    match latency.max_event_age_ms() {
         Some(value) if value > config.liquidity.max_signal_latency_ms => blockers.push(format!(
             "max_total_latency_exceeded:{value}>{}",
             config.liquidity.max_signal_latency_ms

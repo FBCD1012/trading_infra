@@ -52,7 +52,7 @@ pub(super) fn realtime_microstructure_from_liquidity(
         data_confidence: Some(snapshot.snapshot.data_confidence),
         execution_grade: snapshot.snapshot.is_execution_grade
             && snapshot.snapshot.latency.is_execution_grade,
-        max_latency_ms: snapshot.snapshot.latency.max_total_latency_ms,
+        max_latency_ms: snapshot.snapshot.latency.max_event_age_ms(),
         orderbook_age_ms: snapshot
             .snapshot
             .latency
@@ -267,6 +267,7 @@ mod tests {
         };
 
         LiquidityApiSnapshotV1 {
+            agg_trade_transport: None,
             schema_version: "1".to_string(),
             generated_at: now,
             symbol: "BTCUSDT".to_string(),

@@ -231,7 +231,7 @@ fn format_signed_btc_compact(value: f64) -> String {
 pub(in crate::app) fn feed_latency_label(
     feed: Option<&crate::liquidity::service::contracts::FeedLatencySnapshot>,
 ) -> String {
-    optional_ms_label(feed.and_then(|feed| feed.total_latency_ms))
+    optional_ms_label(feed.and_then(|feed| feed.event_age_ms()))
 }
 
 pub(in crate::app) fn optional_ms_label(value: Option<i64>) -> String {

@@ -190,6 +190,7 @@ fn snapshot(
         monitor: Some(monitor.clone()),
     };
     LiquidityApiSnapshotV1 {
+        agg_trade_transport: None,
         schema_version: "v1".to_owned(),
         generated_at,
         symbol: "BTCUSDT".to_owned(),

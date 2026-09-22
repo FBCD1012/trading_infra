@@ -1,3 +1,4 @@
+pub mod agg_trade_compact;
 pub mod alpha_context_markout;
 pub mod archive;
 pub mod backtest_cache;
@@ -16,6 +17,7 @@ pub mod depth_tape_recorder;
 pub mod deribit_options_rest;
 pub mod deribit_options_ws;
 pub mod feed_slo;
+pub mod historical_data;
 pub mod liquidity_wall_storage;
 pub mod liquidity_wall_topology_v2;
 pub mod liquidity_wall_v2_client;

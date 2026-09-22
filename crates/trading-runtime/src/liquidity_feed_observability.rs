@@ -5,7 +5,7 @@ use chrono::Utc;
 use trading_infra::observability::{
     HealthState, ModuleContext, ModuleDescriptor, ModuleKind, ObservabilityLayer, ProcessIdentity,
 };
-use trading_infra::websocket_transport::ConnectionEstablishedHook;
+use trading_infra::websocket_transport::{ConnectionEstablishedHook, WebSocketTransportEvent};
 
 const FEED_OBSERVABILITY_VERSION: &str = "market-feed-observability.v1";
 const UNAVAILABLE_AFTER_FAILURES: u32 = 5;
@@ -236,6 +236,20 @@ pub struct FeedObserver {
 }
 
 impl FeedObserver {
+    /// Share the existing connection lifecycle with research consumers, without
+    /// creating a second observer or equating socket liveness with data freshness.
+    pub fn transport_snapshot(&self) -> trading_core::liquidity_service::AggTradeTransportV1 {
+        self.with_state(
+            |state| trading_core::liquidity_service::AggTradeTransportV1 {
+                schema_version: "agg_trade_transport.v1".into(),
+                observed_at_ms: now_ms(),
+                connected: state.health == FeedHealth::Healthy,
+                connected_at_ms: state.connected_at_ms,
+                outage_started_ms: state.outage_started_ms,
+            },
+        )
+    }
+
     pub fn new(
         identity: ProcessIdentity,
         feed: MarketFeed,
@@ -290,7 +304,86 @@ impl FeedObserver {
 
     pub fn connection_established_hook(&self) -> ConnectionEstablishedHook {
         let observer = self.clone();
-        ConnectionEstablishedHook::new(move || observer.connected())
+        ConnectionEstablishedHook::new(move || observer.connected()).with_transport_observer({
+            let observer = self.clone();
+            move |event| observer.transport_event(event)
+        })
+    }
+
+    fn transport_event(&self, measured: &WebSocketTransportEvent) {
+        let (level, code, message) = match measured {
+            WebSocketTransportEvent::PingSent { .. } => (
+                tracing::Level::DEBUG,
+                "feed.heartbeat.ping_sent",
+                "WebSocket active heartbeat sent",
+            ),
+            WebSocketTransportEvent::PongReceived { .. } => (
+                tracing::Level::DEBUG,
+                "feed.heartbeat.pong_received",
+                "WebSocket active heartbeat acknowledged",
+            ),
+            WebSocketTransportEvent::UnmatchedPong => (
+                tracing::Level::DEBUG,
+                "feed.heartbeat.unmatched_pong",
+                "WebSocket Pong did not acknowledge pending heartbeat",
+            ),
+            WebSocketTransportEvent::ServerPingAnswered => (
+                tracing::Level::DEBUG,
+                "feed.heartbeat.server_ping_answered",
+                "WebSocket server Ping answered",
+            ),
+            WebSocketTransportEvent::HeartbeatTimeout { .. } => (
+                tracing::Level::WARN,
+                "feed.heartbeat.timeout",
+                "WebSocket active heartbeat timed out",
+            ),
+            WebSocketTransportEvent::ReceiveQueueOverflow { .. } => (
+                tracing::Level::WARN,
+                "feed.transport.queue_overflow",
+                "WebSocket receive queue overflow; connection generation invalidated",
+            ),
+            WebSocketTransportEvent::WriteTimeout => (
+                tracing::Level::WARN,
+                "feed.transport.write_timeout",
+                "WebSocket control frame write timed out",
+            ),
+            WebSocketTransportEvent::IdleTimeout => (
+                tracing::Level::WARN,
+                "feed.transport.idle_timeout",
+                "WebSocket transport idle timeout",
+            ),
+        };
+        let mut event = self.base_event(level, code, message);
+        match measured {
+            WebSocketTransportEvent::PingSent { ping_id } => {
+                event.fields.insert("ping_id".into(), (*ping_id).into());
+            }
+            WebSocketTransportEvent::PongReceived { ping_id, rtt_us } => {
+                event.fields.insert("ping_id".into(), (*ping_id).into());
+                event.fields.insert("rtt_us".into(), (*rtt_us).into());
+            }
+            WebSocketTransportEvent::HeartbeatTimeout {
+                last_frame_age_ms,
+                last_business_age_ms,
+            } => {
+                event
+                    .fields
+                    .insert("last_frame_age_ms".into(), (*last_frame_age_ms).into());
+                event.fields.insert(
+                    "last_business_age_ms".into(),
+                    serde_json::to_value(last_business_age_ms).unwrap_or(serde_json::Value::Null),
+                );
+            }
+            WebSocketTransportEvent::ReceiveQueueOverflow { capacity } => {
+                event
+                    .fields
+                    .insert("queue_capacity".into(), (*capacity as u64).into());
+            }
+            _ => {}
+        }
+        // Transport activity is evidence only. It never marks the feed recovered
+        // or advances any market-data timestamp, window or model input.
+        self.context.emit(event);
     }
 
     pub fn disconnected(&self, error: &Error) {
@@ -384,9 +477,17 @@ impl FeedObserver {
             );
         }
         if let Some(error) = failure {
+            let classification = feed_error_classification(error);
             event
                 .fields
-                .insert("error_class".into(), classify_feed_error(error).into());
+                .insert("error_class".into(), classification.0.into());
+            event.fields.insert(
+                "error_classification_version".into(),
+                "feed-error.v2".into(),
+            );
+            event
+                .fields
+                .insert("error_classification_basis".into(), classification.1.into());
             event
                 .fields
                 .insert("error_chain".into(), format!("{error:#}").into());
@@ -425,19 +526,114 @@ fn health_state_for_transition(transition: FeedTransition) -> HealthState {
 }
 
 pub fn classify_feed_error(error: &Error) -> &'static str {
+    feed_error_classification(error).0
+}
+
+fn feed_error_classification(error: &Error) -> (&'static str, &'static str) {
+    use tokio_tungstenite::tungstenite::Error as WsError;
+    // Examine concrete sources before context strings: a TLS wrapper may hide a TCP reset.
+    for source in error.chain() {
+        if let Some(transport) =
+            source.downcast_ref::<trading_infra::websocket_transport::WebSocketTransportError>()
+        {
+            use trading_infra::websocket_transport::WebSocketTransportError as TransportError;
+            let class = match transport {
+                TransportError::HeartbeatTimeout => "heartbeat_timeout",
+                TransportError::ReceiveQueueOverflow { .. } => "receive_queue_overflow",
+                TransportError::WriteTimeout => "control_write_timeout",
+                TransportError::IdleTimeout => "idle_timeout",
+                TransportError::OwnerStopped => "transport_owner_stopped",
+            };
+            return (class, "typed_transport");
+        }
+        if let Some(io) = source.downcast_ref::<std::io::Error>() {
+            if let Some(class) = classify_io_kind(io.kind()) {
+                // Timeout phase and TLS EOF need message evidence beyond ErrorKind.
+                return (class, "typed_io");
+            }
+        }
+        if let Some(ws) = source.downcast_ref::<WsError>() {
+            let class = match ws {
+                WsError::Io(io) => classify_io_kind(io.kind()),
+                WsError::ConnectionClosed | WsError::AlreadyClosed => Some("peer_closed"),
+                WsError::Protocol(_) => Some("protocol"),
+                WsError::Utf8 => Some("message_parse"),
+                WsError::Capacity(_) => Some("message_capacity"),
+                _ => None,
+            };
+            if let Some(class) = class {
+                return (class, "typed_websocket");
+            }
+        }
+    }
     let rendered = format!("{error:#}").to_ascii_lowercase();
-    if rendered.contains("timed out") || rendered.contains("timeout") {
-        "timeout"
-    } else if rendered.contains("tls") || rendered.contains("close_notify") {
+    let class = if rendered.contains("idle for") || rendered.contains("idle timeout") {
+        "idle_timeout"
+    } else if rendered.contains("close_notify") {
         "tls_eof"
-    } else if rendered.contains("closed") || rendered.contains("peer close") {
-        "peer_closed"
+    } else if rendered.contains("certificate") {
+        "tls_certificate"
+    } else if rendered.contains("timed out") || rendered.contains("timeout") {
+        if rendered.contains("connecting") || rendered.contains("connect timeout") {
+            "connect_timeout"
+        } else if rendered.contains("writing")
+            || rendered.contains("reading")
+            || rendered.contains("read timed")
+            || rendered.contains("write timed")
+        {
+            "io_timeout"
+        } else {
+            "timeout"
+        }
+    } else if rendered.contains("dns")
+        || rendered.contains("lookup address")
+        || rendered.contains("name resolution")
+    {
+        "dns"
+    } else if rendered.contains("connection refused") {
+        "connection_refused"
+    } else if rendered.contains("connection reset") {
+        "connection_reset"
+    } else if rendered.contains("network is unreachable") || rendered.contains("no route to host") {
+        "network_unreachable"
     } else if rendered.contains("dispatch") || rendered.contains("channel") {
         "downstream_closed"
-    } else if rendered.contains("parse") || rendered.contains("protocol") {
+    } else if rendered.contains("stream ended") {
+        "stream_ended"
+    } else if rendered.contains("closed") || rendered.contains("peer close") {
+        "peer_closed"
+    } else if rendered.contains("parse") || rendered.contains("deserialize") {
+        "message_parse"
+    } else if rendered.contains("protocol") {
         "protocol"
+    } else if rendered.contains("tls handshake") {
+        "tls_handshake"
+    } else if rendered.contains("tls") {
+        "tls_error"
     } else {
         "unknown"
+    };
+    (
+        class,
+        if class == "unknown" {
+            "unclassified"
+        } else {
+            "message_pattern"
+        },
+    )
+}
+
+fn classify_io_kind(kind: std::io::ErrorKind) -> Option<&'static str> {
+    use std::io::ErrorKind;
+    match kind {
+        ErrorKind::ConnectionRefused => Some("connection_refused"),
+        ErrorKind::ConnectionReset => Some("connection_reset"),
+        ErrorKind::ConnectionAborted => Some("connection_aborted"),
+        ErrorKind::BrokenPipe => Some("broken_pipe"),
+        ErrorKind::UnexpectedEof => Some("unexpected_eof"),
+        ErrorKind::NotConnected => Some("not_connected"),
+        ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable => Some("network_unreachable"),
+        _ => None,
     }
 }
 
@@ -458,6 +654,130 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classifies_public_transport_failures_without_message_guessing() {
+        use trading_infra::websocket_transport::WebSocketTransportError as TransportError;
+        for (error, expected) in [
+            (TransportError::HeartbeatTimeout, "heartbeat_timeout"),
+            (
+                TransportError::ReceiveQueueOverflow { capacity: 1024 },
+                "receive_queue_overflow",
+            ),
+            (TransportError::WriteTimeout, "control_write_timeout"),
+            (TransportError::IdleTimeout, "idle_timeout"),
+            (TransportError::OwnerStopped, "transport_owner_stopped"),
+        ] {
+            assert_eq!(
+                feed_error_classification(&Error::new(error)),
+                (expected, "typed_transport")
+            );
+        }
+    }
+
+    #[test]
+    fn transport_evidence_shares_connection_disconnect_and_recovery_state() {
+        let observer = FeedObserver::new(
+            ProcessIdentity::with_ids("test", "s", "r"),
+            MarketFeed::AggTrade,
+            "BTCUSDT",
+            "wss://example.invalid/aggTrade",
+        );
+        assert!(!observer.transport_snapshot().connected);
+        let shared = observer.clone();
+        observer.with_state(|state| {
+            state.connected(1000);
+        });
+        let connected = shared.transport_snapshot();
+        assert!(connected.connected);
+        assert_eq!(connected.connected_at_ms, Some(1000));
+        observer.with_state(|state| {
+            state.disconnected(2000);
+        });
+        let disconnected = shared.transport_snapshot();
+        assert!(!disconnected.connected);
+        assert_eq!(disconnected.outage_started_ms, Some(2000));
+        observer.with_state(|state| {
+            state.connected(3000);
+        });
+        let recovered = shared.transport_snapshot();
+        assert!(recovered.connected);
+        assert_eq!(recovered.connected_at_ms, Some(3000));
+        assert_eq!(recovered.outage_started_ms, None);
+        observer.with_state(|state| {
+            state.stopped(4000);
+        });
+        assert!(!shared.transport_snapshot().connected);
+    }
+
+    #[test]
+    fn classifies_specific_feed_errors() {
+        for (message, expected) in [
+            ("market websocket idle for 30000ms", "idle_timeout"),
+            (
+                "timed out connecting market to HTTP proxy",
+                "connect_timeout",
+            ),
+            ("timed out writing proxy CONNECT request", "io_timeout"),
+            (
+                "peer closed connection without sending TLS close_notify",
+                "tls_eof",
+            ),
+            (
+                "TLS handshake failed: invalid peer certificate",
+                "tls_certificate",
+            ),
+            ("TLS handshake failed", "tls_handshake"),
+            ("TLS unspecified failure", "tls_error"),
+            ("failed to lookup address information", "dns"),
+            ("dispatch channel closed", "downstream_closed"),
+            ("depth websocket stream ended", "stream_ended"),
+            ("websocket protocol error", "protocol"),
+            ("failed to parse message", "message_parse"),
+            ("something unexpected", "unknown"),
+        ] {
+            assert_eq!(
+                classify_feed_error(&anyhow::anyhow!(message)),
+                expected,
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn classification_basis_distinguishes_types_patterns_and_unknown() {
+        assert_eq!(
+            feed_error_classification(&Error::new(std::io::Error::from(
+                std::io::ErrorKind::ConnectionReset
+            ))),
+            ("connection_reset", "typed_io")
+        );
+        let websocket = tokio_tungstenite::tungstenite::Error::ConnectionClosed;
+        assert_eq!(
+            feed_error_classification(&Error::new(websocket).context("TLS connection failed")),
+            ("peer_closed", "typed_websocket")
+        );
+        assert_eq!(
+            feed_error_classification(&anyhow::anyhow!("market websocket idle for 30000ms")),
+            ("idle_timeout", "message_pattern")
+        );
+        assert_eq!(
+            feed_error_classification(&anyhow::anyhow!("unrecognized")),
+            ("unknown", "unclassified")
+        );
+    }
+
+    #[test]
+    fn typed_network_error_overrides_misleading_context() {
+        for (kind, expected) in [
+            (std::io::ErrorKind::ConnectionRefused, "connection_refused"),
+            (std::io::ErrorKind::ConnectionReset, "connection_reset"),
+            (std::io::ErrorKind::UnexpectedEof, "unexpected_eof"),
+        ] {
+            let error = Error::new(std::io::Error::from(kind)).context("TLS websocket read failed");
+            assert_eq!(classify_feed_error(&error), expected);
+        }
+    }
 
     #[test]
     fn first_handshake_becomes_healthy() {

@@ -1,5 +1,94 @@
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
+mod task_trace;
+pub use task_trace::{DiagnosticStage, TaskTraceCapture, TaskTraceSummary, diagnostic_mutex_lock};
+
+/// Diagnostic CPU execution time, never a freshness or trading input.
+/// Only a matching thread can compare its per-thread counters. Unsupported
+/// clocks and failed reads remain unavailable rather than becoming zero.
+#[derive(Debug)]
+pub struct ThreadCpuTimer {
+    thread_id: std::thread::ThreadId,
+    started_ns: Option<u64>,
+}
+
+/// Both counters bracket the same business operation. Clock reads introduce a
+/// small measurement skew; their difference is NOT an exact lock-wait metric.
+#[derive(Debug)]
+pub struct ComputeIntervalTimer {
+    started: Instant,
+    cpu: ThreadCpuTimer,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ComputeIntervalMeasurement {
+    pub wall_us: u64,
+    pub thread_cpu_us: Option<u64>,
+}
+
+impl ComputeIntervalTimer {
+    pub fn start() -> Self {
+        Self {
+            started: Instant::now(),
+            cpu: ThreadCpuTimer::start(),
+        }
+    }
+
+    /// Monotonic task origin, including time spent establishing the CPU timer.
+    /// Only diagnostic interval correlation; never a source freshness clock.
+    pub fn started_at(&self) -> Instant {
+        self.started
+    }
+
+    pub fn finish(self) -> ComputeIntervalMeasurement {
+        let thread_cpu_us = self.cpu.elapsed_us();
+        ComputeIntervalMeasurement {
+            wall_us: self.started.elapsed().as_micros().min(u64::MAX as u128) as u64,
+            thread_cpu_us,
+        }
+    }
+}
+
+impl ThreadCpuTimer {
+    pub fn start() -> Self {
+        Self {
+            thread_id: std::thread::current().id(),
+            started_ns: thread_cpu_ns(),
+        }
+    }
+
+    pub fn elapsed_us(&self) -> Option<u64> {
+        if self.thread_id != std::thread::current().id() {
+            return None;
+        }
+        Some(thread_cpu_ns()?.checked_sub(self.started_ns?)? / 1000)
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn thread_cpu_ns() -> Option<u64> {
+    let mut value = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: libc provides the platform clock ID and timespec ABI; the
+    // writable stack object remains live for the synchronous call.
+    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut value) } != 0 {
+        return None;
+    }
+    let seconds = u64::try_from(value.tv_sec).ok()?;
+    let nanos = u64::try_from(value.tv_nsec).ok()?;
+    if nanos >= 1_000_000_000 {
+        return None;
+    }
+    seconds.checked_mul(1_000_000_000)?.checked_add(nanos)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn thread_cpu_ns() -> Option<u64> {
+    None
+}
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -10,6 +99,7 @@ use super::{
 
 const MAX_INPUTS: usize = 32;
 const MAX_METADATA_TEXT: usize = 256;
+pub const SLOW_COMPUTE_THRESHOLD_US: u64 = 100_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ComputeInput {
@@ -220,6 +310,7 @@ impl ComputeObserver {
     }
 
     pub fn begin(&self, operation: ComputeOperation) -> ComputeGuard {
+        let _diagnostic = DiagnosticStage::start("diagnostic.begin", operation.event_id.as_deref());
         let operation_id = new_id("compute");
         let context = operation.context(self.inner.context.clone());
         let mut event = context.event(
@@ -255,18 +346,62 @@ pub struct ComputeGuard {
 }
 
 impl ComputeGuard {
-    pub fn complete(mut self, output: ComputeOutput) {
+    pub fn complete(self, output: ComputeOutput) {
+        self.finish_output(output, None, None);
+    }
+
+    pub fn complete_measured(self, output: ComputeOutput, timing: ComputeIntervalMeasurement) {
+        self.finish_output(output, None, Some(timing));
+    }
+
+    pub fn reject_measured(
+        self,
+        reason: impl Into<String>,
+        message: impl Into<String>,
+        output: ComputeOutput,
+        timing: ComputeIntervalMeasurement,
+    ) {
+        self.finish_output(
+            output,
+            Some((bounded(reason), bounded(message))),
+            Some(timing),
+        );
+    }
+
+    fn finish_output(
+        mut self,
+        mut output: ComputeOutput,
+        rejection: Option<(String, String)>,
+        timing: Option<ComputeIntervalMeasurement>,
+    ) {
+        let _diagnostic =
+            DiagnosticStage::start("diagnostic.finish", self.operation.event_id.as_deref());
         let now_ms = self.observer.clock.now_ms();
-        if let Some(terminal) = self.lifecycle.complete(now_ms) {
+        let terminal = if rejection.is_some() {
+            self.lifecycle.reject(now_ms)
+        } else {
+            self.lifecycle.complete(now_ms)
+        };
+        if let Some(terminal) = terminal {
             let mut context = self.context.clone();
             if let Some(event_id) = output.event_id.as_ref() {
                 context = context.with_event_id(event_id);
             }
             context = context.with_protocol_version(&output.protocol);
             let mut event = context.event(
-                tracing::Level::DEBUG,
-                "compute.completed",
-                "calculation completed",
+                if rejection.is_some() {
+                    tracing::Level::WARN
+                } else {
+                    tracing::Level::DEBUG
+                },
+                if rejection.is_some() {
+                    "compute.rejected"
+                } else {
+                    "compute.completed"
+                },
+                rejection
+                    .as_ref()
+                    .map_or("calculation completed", |(_, message)| message.as_str()),
             );
             add_terminal_fields(
                 &mut event.fields,
@@ -274,10 +409,31 @@ impl ComputeGuard {
                 &self.operation,
                 terminal,
             );
+            if let Some((reason, _)) = rejection {
+                event
+                    .fields
+                    .insert("rejection_reason".into(), reason.into());
+            }
+            if let Some(timing) = timing {
+                output.quality.insert(
+                    "timing".into(),
+                    serde_json::to_value(timing).expect("scalar timing serializes"),
+                );
+            }
             event.fields.insert(
                 "quality".to_owned(),
                 serde_json::to_value(output.quality).unwrap_or(Value::Null),
             );
+            // A unique operation message avoids identical-error aggregation.
+            // WARN survives disabled/sampled DEBUG but still uses the bounded
+            // nonblocking writer; writer congestion remains counted, not hidden.
+            if timing.is_some_and(|t| t.wall_us >= SLOW_COMPUTE_THRESHOLD_US) {
+                let mut slow = event.clone();
+                slow.level = "WARN".into();
+                slow.event_code = "compute.slow".into();
+                slow.message = format!("slow calculation {} finished", self.operation_id);
+                context.emit(slow);
+            }
             context.emit(event);
         }
     }
@@ -457,6 +613,61 @@ impl ComputeLifecycleState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measured_interval_keeps_wall_and_cpu_separate() {
+        let timer = ComputeIntervalTimer::start();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let measured = timer.finish();
+        assert!(measured.wall_us >= 25_000);
+        if let Some(cpu) = measured.thread_cpu_us {
+            assert!(cpu < 20_000, "sleep charged to CPU: {measured:?}");
+        }
+        let json = serde_json::to_value(measured).unwrap();
+        assert!(json.get("thread_cpu_us").is_some());
+    }
+
+    #[test]
+    fn measured_interval_cpu_is_unavailable_on_another_thread() {
+        let timer = ComputeIntervalTimer::start();
+        let measured = std::thread::spawn(move || timer.finish()).join().unwrap();
+        assert_eq!(measured.thread_cpu_us, None);
+        assert!(serde_json::to_value(measured).unwrap()["thread_cpu_us"].is_null());
+    }
+
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn thread_cpu_timer_does_not_count_sleep_as_execution() {
+        let timer = ThreadCpuTimer::start();
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let cpu_us = timer
+            .elapsed_us()
+            .expect("host supports per-thread CPU clock");
+        assert!(
+            cpu_us < 40_000,
+            "sleep was incorrectly counted as CPU execution: {cpu_us}us"
+        );
+    }
+
+    #[test]
+    fn thread_cpu_timer_does_not_compare_different_threads() {
+        let timer = ThreadCpuTimer::start();
+        assert_eq!(
+            std::thread::spawn(move || timer.elapsed_us())
+                .join()
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn thread_cpu_timer_unavailable_is_not_zero_filled() {
+        let timer = ThreadCpuTimer {
+            thread_id: std::thread::current().id(),
+            started_ns: None,
+        };
+        assert_eq!(timer.elapsed_us(), None);
+    }
 
     #[test]
     fn compute_observability_complete_records_latency_once() {

@@ -10,11 +10,14 @@ const MAXIMUM_FUTURE_SKEW_MS: i64 = 1_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathStructureLiquidityFacts {
+    pub closed_kline_health: trading_core::liquidity_service::ClosedKlineHealthV1,
+    pub ten_minute_pricing: Option<trading_core::ten_minute_context::TenMinuteBaseFeaturesV1>,
     pub generated_at_ms: i64,
     pub symbol: String,
     pub refresh_ms: u64,
     pub recent_agg_trades: Vec<AggTradeSnapshot>,
     pub execution_grade: bool,
+    pub agg_trade_transport: Option<trading_core::liquidity_service::AggTradeTransportV1>,
     pub source_session_id: Option<String>,
     pub source_run_id: Option<String>,
     pub source_event_id: Option<String>,
@@ -152,11 +155,14 @@ impl PathStructureLiquidityClient {
             "path structure liquidity source contains invalid trades"
         );
         Ok(PathStructureLiquidityFacts {
+            closed_kline_health: response.snapshot.closed_kline_health,
+            ten_minute_pricing: response.snapshot.ten_minute_pricing,
             generated_at_ms,
             symbol: response.symbol,
             refresh_ms: response.refresh_ms,
             recent_agg_trades: response.snapshot.recent_agg_trades,
             execution_grade: response.snapshot.is_execution_grade,
+            agg_trade_transport: response.agg_trade_transport,
             source_session_id,
             source_run_id,
             source_event_id,
@@ -170,11 +176,17 @@ struct PartialLiquiditySnapshotV1 {
     generated_at: DateTime<Utc>,
     symbol: String,
     refresh_ms: u64,
+    #[serde(default)]
+    agg_trade_transport: Option<trading_core::liquidity_service::AggTradeTransportV1>,
     snapshot: PartialLiquidityPayloadV1,
 }
 
 #[derive(Debug, Deserialize)]
 struct PartialLiquidityPayloadV1 {
+    #[serde(default)]
+    closed_kline_health: trading_core::liquidity_service::ClosedKlineHealthV1,
+    #[serde(default)]
+    ten_minute_pricing: Option<trading_core::ten_minute_context::TenMinuteBaseFeaturesV1>,
     #[serde(default)]
     recent_agg_trades: Vec<AggTradeSnapshot>,
     is_execution_grade: bool,

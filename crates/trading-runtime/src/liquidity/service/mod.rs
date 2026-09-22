@@ -52,7 +52,9 @@ impl LiquidityEngine {
 
 impl LiquidityEngineHandle {
     pub fn latest_snapshot(&self) -> LiquidityApiSnapshotV1 {
-        self.inner.snapshot_receiver().borrow().to_api_snapshot()
+        let mut snapshot = self.inner.snapshot_receiver().borrow().to_api_snapshot();
+        snapshot.agg_trade_transport = self.inner.agg_trade_transport();
+        snapshot
     }
 
     pub fn latest_engine_snapshot(&self) -> LiquidityEngineSnapshot {
@@ -68,9 +70,25 @@ impl LiquidityEngineHandle {
     }
 
     pub fn latest_wall_v2_snapshot(&self) -> LiquidityApiSnapshotV2 {
-        self.inner.wall_v2_snapshot_receiver().borrow().clone()
+        let snapshot = self.inner.wall_v2_snapshot_receiver().borrow().clone();
+        let mut snapshot = crate::liquidity_wall_v2::freshness::age_cached_snapshot(
+            snapshot,
+            Utc::now().timestamp_millis(),
+            i64::try_from(self.config.wall_v2.source_freshness_ms).unwrap_or(i64::MAX),
+        );
+        if !self.inner.analysis_is_current()
+            || self
+                .inner
+                .agg_trade_transport()
+                .is_some_and(|transport| !transport.connected)
+        {
+            crate::liquidity_wall_v2::freshness::invalidate_snapshot(&mut snapshot);
+        }
+        snapshot
     }
 
+    /// Raw historical/as-of notifications, not a readiness API. On every read,
+    /// use `latest_wall_v2_snapshot` for current generation and freshness checks.
     pub fn subscribe_wall_v2_snapshots(&self) -> watch::Receiver<LiquidityApiSnapshotV2> {
         self.inner.wall_v2_snapshot_receiver()
     }

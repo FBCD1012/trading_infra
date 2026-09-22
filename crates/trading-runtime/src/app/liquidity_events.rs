@@ -108,6 +108,7 @@ fn realtime_update_from_liquidity_event(
         price_source: snapshot.liquidity_map.current_price_source,
         generated_at: event.generated_at,
         snapshot: LiquidityApiSnapshotV1 {
+            agg_trade_transport: None,
             schema_version: event.schema_version,
             generated_at: event.generated_at,
             symbol: event.symbol,

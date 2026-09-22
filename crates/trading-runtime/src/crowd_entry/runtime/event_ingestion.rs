@@ -85,6 +85,7 @@ impl RuntimeState {
         if let LiquidityApiEventPayloadV1::SnapshotUpdated { snapshot } = event.payload {
             self.process_snapshot(
                 LiquidityApiSnapshotV1 {
+                    agg_trade_transport: None,
                     schema_version: event.schema_version,
                     generated_at: event.generated_at,
                     symbol: event.symbol,

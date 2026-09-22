@@ -199,6 +199,7 @@ pub(super) fn feed_latency(feed: LiquidityFeedKind) -> FeedLatencySnapshot {
         feed_latency_ms: Some(0),
         engine_latency_ms: Some(0),
         total_latency_ms: Some(50),
+        timing_v2: None,
     }
 }
 
@@ -265,6 +266,7 @@ pub(super) fn high_confidence_liquidity_snapshot_with_entry_at(
         }),
     };
     LiquidityApiSnapshotV1 {
+        agg_trade_transport: None,
         schema_version: "v1".to_string(),
         generated_at: now,
         symbol: "BTCUSDT".to_string(),
@@ -686,6 +688,7 @@ pub(super) fn liquidity_snapshot(
         }),
     };
     LiquidityApiSnapshotV1 {
+        agg_trade_transport: None,
         schema_version: "v1".to_string(),
         generated_at: now,
         symbol: "BTCUSDT".to_string(),

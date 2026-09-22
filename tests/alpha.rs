@@ -852,6 +852,7 @@ fn liquidity_snapshot(
 ) -> LiquidityApiSnapshotV1 {
     let now = Utc::now();
     LiquidityApiSnapshotV1 {
+        agg_trade_transport: None,
         schema_version: "1".to_string(),
         generated_at: now,
         symbol: "BTCUSDT".to_string(),

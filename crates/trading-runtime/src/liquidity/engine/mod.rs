@@ -30,7 +30,9 @@ pub async fn snapshot_once_detailed(
     snapshot_once_detailed_impl(config, refresh_ms, DEPTH_LIMIT).await
 }
 
-fn watch_policy_from_config(config: &Config) -> crate::liquidity_driver::LiquidityWatchPolicy {
+pub(crate) fn watch_policy_from_config(
+    config: &Config,
+) -> crate::liquidity_driver::LiquidityWatchPolicy {
     crate::liquidity_driver::LiquidityWatchPolicy {
         driver: driver_policy::policy_from_config(config),
         snapshot: snapshot::policy_from_config(config),

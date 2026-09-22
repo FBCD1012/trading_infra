@@ -352,7 +352,7 @@ fn realtime_context(snapshot: &LiquidityApiSnapshotV1) -> RealtimeContext {
             crate::types::DataConfidence::High | crate::types::DataConfidence::Medium
         ),
         execution_grade: payload.is_execution_grade && payload.latency.is_execution_grade,
-        latency_ms: payload.latency.max_total_latency_ms,
+        latency_ms: payload.latency.max_event_age_ms(),
         orderbook_age_ms: payload.latency.max_orderbook_age_ms,
         price_change_60s_bps: trade_flow.and_then(|flow| flow.price_change_60s_bps),
         price_change_300s_bps: trade_flow.and_then(|flow| flow_price_change(flow, 300)),
@@ -371,7 +371,7 @@ fn realtime_context(snapshot: &LiquidityApiSnapshotV1) -> RealtimeContext {
         research_reason: decision.reason.as_str().to_string(),
         data_confidence: format!("{:?}", payload.data_confidence),
         execution_grade: payload.is_execution_grade && payload.latency.is_execution_grade,
-        max_latency_ms: payload.latency.max_total_latency_ms,
+        max_latency_ms: payload.latency.max_event_age_ms(),
         orderbook_age_ms: payload.latency.max_orderbook_age_ms,
     }
 }

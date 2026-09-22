@@ -1,6 +1,6 @@
 use anyhow::Context;
 use chrono::Utc;
-use futures_util::{SinkExt, Stream, StreamExt};
+use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -8,7 +8,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, warn};
 
 use crate::websocket_transport::{
-    ConnectionEstablishedHook, connect_binance_websocket, notify_connection_established,
+    ConnectionEstablishedHook, connect_binance_websocket_with_heartbeat,
+    notify_connection_established,
 };
 use trading_core::market_data::Candle;
 
@@ -329,27 +330,20 @@ pub async fn subscribe_liquidation_order_stream_observed(
     proxy_url: Option<&str>,
     connected_hook: Option<&ConnectionEstablishedHook>,
 ) -> anyhow::Result<()> {
-    let (mut socket, _) = connect_binance_websocket(&url, proxy_url)
-        .await
-        .context("failed to connect liquidation websocket")?;
+    let mut socket =
+        connect_binance_websocket_with_heartbeat(&url, proxy_url, idle_timeout, connected_hook)
+            .await
+            .context("failed to connect liquidation websocket")?;
     notify_connection_established(connected_hook);
-    while let Some(message) =
-        next_message_with_timeout(&mut socket, "liquidation", idle_timeout).await?
-    {
-        match message {
+    while let Some(received) = socket.next_message().await? {
+        match received.message {
             Message::Text(text) => {
                 let mut envelope = parse_liquidation_order_event(&text)?;
-                envelope.data.local_received_at = Utc::now();
-                sender
-                    .send(envelope.data)
+                envelope.data.local_received_at = received.received_at;
+                socket
+                    .dispatch(&sender, envelope.data)
                     .await
                     .context("failed to dispatch liquidation event")?;
-            }
-            Message::Ping(payload) => {
-                socket
-                    .send(Message::Pong(payload))
-                    .await
-                    .context("failed to respond liquidation pong")?;
             }
             Message::Close(frame) => {
                 warn!("liquidation websocket closed: {:?}", frame);
@@ -377,27 +371,20 @@ pub async fn subscribe_agg_trade_stream_observed(
     proxy_url: Option<&str>,
     connected_hook: Option<&ConnectionEstablishedHook>,
 ) -> anyhow::Result<()> {
-    let (mut socket, _) = connect_binance_websocket(&url, proxy_url)
-        .await
-        .context("failed to connect agg trade websocket")?;
+    let mut socket =
+        connect_binance_websocket_with_heartbeat(&url, proxy_url, idle_timeout, connected_hook)
+            .await
+            .context("failed to connect agg trade websocket")?;
     notify_connection_established(connected_hook);
-    while let Some(message) =
-        next_message_with_timeout(&mut socket, "agg trade", idle_timeout).await?
-    {
-        match message {
+    while let Some(received) = socket.next_message().await? {
+        match received.message {
             Message::Text(text) => {
                 let mut envelope = parse_agg_trade_event(&text)?;
-                envelope.data.local_received_at = Utc::now();
-                sender
-                    .send(envelope.data)
+                envelope.data.local_received_at = received.received_at;
+                socket
+                    .dispatch(&sender, envelope.data)
                     .await
                     .context("failed to dispatch agg trade event")?;
-            }
-            Message::Ping(payload) => {
-                socket
-                    .send(Message::Pong(payload))
-                    .await
-                    .context("failed to respond agg trade pong")?;
             }
             Message::Close(frame) => {
                 warn!("agg trade websocket closed: {:?}", frame);
@@ -425,27 +412,20 @@ pub async fn subscribe_book_ticker_stream_observed(
     proxy_url: Option<&str>,
     connected_hook: Option<&ConnectionEstablishedHook>,
 ) -> anyhow::Result<()> {
-    let (mut socket, _) = connect_binance_websocket(&url, proxy_url)
-        .await
-        .context("failed to connect book ticker websocket")?;
+    let mut socket =
+        connect_binance_websocket_with_heartbeat(&url, proxy_url, idle_timeout, connected_hook)
+            .await
+            .context("failed to connect book ticker websocket")?;
     notify_connection_established(connected_hook);
-    while let Some(message) =
-        next_message_with_timeout(&mut socket, "book ticker", idle_timeout).await?
-    {
-        match message {
+    while let Some(received) = socket.next_message().await? {
+        match received.message {
             Message::Text(text) => {
                 let mut envelope = parse_book_ticker_event(&text)?;
-                envelope.data.local_received_at = Utc::now();
-                sender
-                    .send(envelope.data)
+                envelope.data.local_received_at = received.received_at;
+                socket
+                    .dispatch(&sender, envelope.data)
                     .await
                     .context("failed to dispatch book ticker event")?;
-            }
-            Message::Ping(payload) => {
-                socket
-                    .send(Message::Pong(payload))
-                    .await
-                    .context("failed to respond book ticker pong")?;
             }
             Message::Close(frame) => {
                 warn!("book ticker websocket closed: {:?}", frame);
@@ -475,33 +455,27 @@ pub async fn subscribe_market_stream_observed(
     proxy_url: Option<&str>,
     connected_hook: Option<&ConnectionEstablishedHook>,
 ) -> anyhow::Result<()> {
-    let (mut socket, _) = connect_binance_websocket(&url, proxy_url)
-        .await
-        .context("failed to connect websocket")?;
+    let mut socket =
+        connect_binance_websocket_with_heartbeat(&url, proxy_url, idle_timeout, connected_hook)
+            .await
+            .context("failed to connect websocket")?;
     notify_connection_established(connected_hook);
-    while let Some(message) = next_message_with_timeout(&mut socket, "market", idle_timeout).await?
-    {
-        match message {
+    while let Some(received) = socket.next_message().await? {
+        match received.message {
             Message::Text(text) => {
                 if is_futures {
                     let envelope = parse_continuous_event(&text)?;
-                    sender
-                        .send(MarketStreamMessage::Futures(envelope.data))
+                    socket
+                        .dispatch(&sender, MarketStreamMessage::Futures(envelope.data))
                         .await
                         .context("failed to dispatch futures event")?;
                 } else {
                     let envelope = parse_spot_event(&text)?;
-                    sender
-                        .send(MarketStreamMessage::Spot(envelope.data))
+                    socket
+                        .dispatch(&sender, MarketStreamMessage::Spot(envelope.data))
                         .await
                         .context("failed to dispatch spot event")?;
                 }
-            }
-            Message::Ping(payload) => {
-                socket
-                    .send(Message::Pong(payload))
-                    .await
-                    .context("failed to respond pong")?;
             }
             Message::Close(frame) => {
                 warn!("websocket closed: {:?}", frame);

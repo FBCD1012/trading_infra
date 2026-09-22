@@ -652,7 +652,7 @@ fn format_alpha_paper_liquidity_summary(
         liquidation,
         estimated_liquidation_map,
         volume_profile,
-        optional_i64_label(payload.latency.max_total_latency_ms),
+        optional_i64_label(payload.latency.max_event_age_ms()),
         optional_i64_label(payload.latency.max_orderbook_age_ms)
     )
 }

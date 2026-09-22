@@ -181,8 +181,10 @@ impl StorageMaintenance {
         active_files: Vec<PathBuf>,
         slo_dir: PathBuf,
     ) {
-        if let Ok(mut schedule) = self.schedule.lock()
-            && !schedule.try_schedule(&path, Instant::now())
+        if let Ok(mut schedule) = crate::observability::compute::diagnostic_mutex_lock(
+            &self.schedule,
+            "maintenance.schedule",
+        ) && !schedule.try_schedule(&path, Instant::now())
         {
             return;
         }
@@ -198,19 +200,31 @@ impl StorageMaintenance {
         };
         match self.tx.try_send(StorageMaintenanceMessage::Task(task)) {
             Ok(()) => {
-                if let Ok(mut stats) = self.stats.lock() {
+                if let Ok(mut stats) = crate::observability::compute::diagnostic_mutex_lock(
+                    &self.stats,
+                    "maintenance.stats",
+                ) {
                     stats.queued_tasks = stats.queued_tasks.saturating_add(1);
                 }
             }
             Err(err) => {
-                if let Ok(mut schedule) = self.schedule.lock() {
+                if let Ok(mut schedule) = crate::observability::compute::diagnostic_mutex_lock(
+                    &self.schedule,
+                    "maintenance.schedule",
+                ) {
                     schedule.cancel(&task_path);
                 }
-                if let Ok(mut stats) = self.stats.lock() {
+                if let Ok(mut stats) = crate::observability::compute::diagnostic_mutex_lock(
+                    &self.stats,
+                    "maintenance.stats",
+                ) {
                     stats.dropped_tasks = stats.dropped_tasks.saturating_add(1);
                 }
                 if let StorageMaintenanceMessage::Task(task) = err.into_inner()
-                    && let Ok(mut dropped) = self.dropped_slo.lock()
+                    && let Ok(mut dropped) = crate::observability::compute::diagnostic_mutex_lock(
+                        &self.dropped_slo,
+                        "maintenance.dropped_slo",
+                    )
                 {
                     let count = dropped.entry(task.slo_dir).or_default();
                     *count = count.saturating_add(1);

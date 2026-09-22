@@ -77,7 +77,7 @@ impl LiquidityTapePoint {
             depth_pressure: monitor
                 .map(|monitor| format!("{:?}", monitor.depth_pressure))
                 .unwrap_or_else(|| format!("{:?}", DepthPressure::Unavailable)),
-            max_latency_ms: payload.latency.max_total_latency_ms,
+            max_latency_ms: payload.latency.max_event_age_ms(),
             orderbook_age_ms: payload.latency.max_orderbook_age_ms,
             liq_long_10m: liquidation
                 .map(|flow| flow.window_10m.long_liq_usdt)

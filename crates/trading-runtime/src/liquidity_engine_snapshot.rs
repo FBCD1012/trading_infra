@@ -71,13 +71,27 @@ pub fn build_engine_snapshot_with_policy(
         now,
     ));
     let emitted_at = Utc::now();
-    let latency = build_latency_snapshot_with_policy(
+    let mut latency = build_latency_snapshot_with_policy(
         policy,
         state.orderbook.as_ref(),
         state.trade_buffer.last(),
         state.latest_book_ticker.as_ref(),
         now,
         emitted_at,
+    );
+    state.processing_timings.apply_to(
+        &mut latency,
+        [
+            state.orderbook.as_ref().map(|book| book.last_update_id()),
+            state
+                .trade_buffer
+                .last()
+                .and_then(|sample| sample.aggregate_trade_id),
+            state
+                .latest_book_ticker
+                .as_ref()
+                .map(|event| event.update_id),
+        ],
     );
     let candle_quality =
         closed_candle_history_quality(&state.futures_1m, emitted_at.timestamp_millis());
@@ -98,6 +112,7 @@ pub fn build_engine_snapshot_with_policy(
         pinned_high_signal: None,
         market_clock: build_market_clock(&latency, now, emitted_at),
         closed_kline_health: ClosedKlineHealthV1 {
+            closed_count_10m: candle_quality.closed_count_10m,
             last_closed_age_ms: candle_quality.last_closed_age_ms,
             gap_count_10m: candle_quality.gap_count_10m,
             seed_in_flight: state.kline_seed_in_flight,
@@ -296,6 +311,54 @@ mod tests {
     use crate::liquidity_monitor::AggTradeSample;
 
     use super::{build_liquidity_ten_minute_facts, recent_agg_trade_snapshots};
+
+    #[test]
+    fn replays_20260917_agg_trade_age_gate_crossing_without_transport_delay_change() {
+        // Original evidence ID 3453581700: T=...02733, E=...02883,
+        // local receive=...02896. Only the snapshot clock advances here.
+        let at = |ms| Utc.timestamp_millis_opt(ms).single().unwrap();
+        let timing = super::FeedTiming {
+            feed: trading_core::liquidity_service::LiquidityFeedKind::AggTrade,
+            exchange_event_time: Some(at(1789617002883)),
+            transaction_time: Some(at(1789617002733)),
+            local_received_at: Some(at(1789617002896)),
+        };
+        let before =
+            super::feed_latency_snapshot(timing.clone(), at(1789617004387), at(1789617004387));
+        let after = super::feed_latency_snapshot(timing, at(1789617004888), at(1789617004888));
+        assert_eq!(before.feed_latency_ms, Some(13));
+        assert_eq!(after.feed_latency_ms, Some(13));
+        assert_eq!(before.event_age_ms(), Some(1504));
+        assert_eq!(after.event_age_ms(), Some(2005));
+        // The historical 2000ms predicate switches even though this received
+        // trade has no new transmission delay. Only fact age advances.
+        assert!(before.event_age_ms().unwrap() <= 2000);
+        assert!(after.event_age_ms().unwrap() > 2000);
+        assert_eq!(after.total_latency_ms, None);
+        assert_eq!(
+            after.engine_latency_ms, None,
+            "snapshot age is not a measured processing delay"
+        );
+    }
+
+    #[test]
+    fn sub_millisecond_clock_regression_is_not_reported_as_zero_age() {
+        let now = Utc.timestamp_millis_opt(1000).single().unwrap();
+        let future = now + Duration::microseconds(500);
+        let feed = super::feed_latency_snapshot(
+            super::FeedTiming {
+                feed: trading_core::liquidity_service::LiquidityFeedKind::AggTrade,
+                exchange_event_time: Some(future),
+                transaction_time: None,
+                local_received_at: Some(now),
+            },
+            now,
+            now,
+        );
+        assert_eq!(feed.feed_latency_ms, None);
+        assert_eq!(feed.event_age_ms(), None);
+        assert_eq!(feed.timing_v2.unwrap().received_age_ms, Some(0));
+    }
 
     fn trade(id: u64, ts: chrono::DateTime<Utc>) -> AggTradeSample {
         AggTradeSample {
@@ -552,8 +615,8 @@ pub fn build_latency_snapshot_with_policy(
     let freshest = [&depth, &agg_trade, &book_ticker]
         .into_iter()
         .flatten()
-        .filter(|latency| latency.total_latency_ms.is_some())
-        .min_by_key(|latency| latency.total_latency_ms)
+        .filter(|latency| latency.event_age_ms().is_some())
+        .min_by_key(|latency| latency.event_age_ms())
         .cloned();
     let max_total_latency_ms = [&depth, &agg_trade, &book_ticker]
         .into_iter()
@@ -567,7 +630,7 @@ pub fn build_latency_snapshot_with_policy(
     });
     let latency_ok = [&depth, &agg_trade, &book_ticker].into_iter().all(|feed| {
         feed.as_ref()
-            .and_then(|feed| feed.total_latency_ms)
+            .and_then(|feed| feed.event_age_ms())
             .is_some_and(|value| value <= policy.max_signal_latency_ms)
     });
     let orderbook_ok = max_orderbook_age_ms
@@ -591,21 +654,20 @@ pub fn feed_latency_snapshot(
     emitted_at: DateTime<Utc>,
 ) -> FeedLatencySnapshot {
     let feed_latency_ms = match (timing.local_received_at, timing.exchange_event_time) {
-        (Some(local_received_at), Some(exchange_event_time)) => Some(
-            (local_received_at - exchange_event_time)
-                .num_milliseconds()
-                .max(0),
-        ),
+        (Some(local_received_at), Some(exchange_event_time)) => {
+            let delta = (local_received_at - exchange_event_time).num_milliseconds();
+            (local_received_at >= exchange_event_time).then_some(delta)
+        }
         _ => None,
     };
-    let engine_latency_ms = timing.local_received_at.map(|local_received_at| {
-        (engine_processed_at - local_received_at)
-            .num_milliseconds()
-            .max(0)
+    let received_age_ms = timing.local_received_at.and_then(|at| {
+        let age = (emitted_at - at).num_milliseconds();
+        (emitted_at >= at).then_some(age)
     });
-    let total_latency_ms = timing
-        .exchange_event_time
-        .map(|exchange_event_time| (emitted_at - exchange_event_time).num_milliseconds().max(0));
+    let event_age_ms = timing.exchange_event_time.and_then(|at| {
+        let age = (emitted_at - at).num_milliseconds();
+        (emitted_at >= at).then_some(age)
+    });
 
     FeedLatencySnapshot {
         feed: timing.feed,
@@ -615,8 +677,17 @@ pub fn feed_latency_snapshot(
         engine_processed_at,
         emitted_at,
         feed_latency_ms,
-        engine_latency_ms,
-        total_latency_ms,
+        engine_latency_ms: None,
+        total_latency_ms: None,
+        timing_v2: Some(trading_core::liquidity_service::FeedTimingMetricsV2 {
+            schema_version: "feed_timing.v2".into(),
+            snapshot_started_at: engine_processed_at,
+            event_age_ms,
+            received_age_ms,
+            queue_delay_ms: None,
+            processing_latency_us: None,
+            processing_completed_at: None,
+        }),
     }
 }
 

@@ -8,9 +8,12 @@ pub mod crowd_entry;
 pub mod error;
 pub mod features;
 pub mod liquidity;
+mod liquidity_analysis_worker;
 pub mod liquidity_bootstrap;
 pub mod liquidity_compute_observability;
+mod liquidity_depth_analysis;
 pub mod liquidity_depth_delta;
+mod liquidity_depth_resync;
 pub mod liquidity_display;
 pub mod liquidity_driver;
 pub mod liquidity_driver_policy;
@@ -21,15 +24,19 @@ pub mod liquidity_http;
 pub mod liquidity_ingest;
 pub mod liquidity_levels;
 pub mod liquidity_monitor;
+mod liquidity_processing_timing;
 pub mod liquidity_signals;
+mod liquidity_wall_publication;
 pub mod liquidity_wall_state;
 pub mod liquidity_wall_v2;
 pub mod liquidity_watch;
+mod liquidity_worker_diagnostics;
 pub mod market_stream;
 pub mod market_structure;
 pub mod open_interest;
 pub mod open_interest_policy;
 pub mod path_risk_v2_feature_tape;
+mod path_risk_v2_worker;
 pub mod replay;
 pub mod risk_report;
 pub mod shutdown;
@@ -79,3 +86,6 @@ pub mod settlement {
 }
 
 mod display_format;
+
+#[cfg(test)]
+mod liquidity_offline_stress;

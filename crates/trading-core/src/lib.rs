@@ -34,6 +34,8 @@ pub mod poly_two_leg_time;
 pub mod probability_calibration;
 pub mod probability_math;
 pub mod probability_metrics;
+pub mod raw_joint_probability;
+pub mod raw_path_features;
 pub mod realized_volatility;
 pub mod recent_series;
 pub mod retail_crowding;
@@ -52,3 +54,4 @@ pub mod ten_minute_model;
 pub mod three_state;
 
 pub use direction::MarketDirection;
+pub mod historical_market;

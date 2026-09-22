@@ -50,10 +50,12 @@ pub struct LiquidityReadinessDiagnostics {
     pub snapshot_execution_grade: Option<bool>,
     pub latency_execution_grade: Option<bool>,
     pub missing_feeds: Vec<String>,
+    /// Historical readiness-diagnostic alias for max event age, not processing.
     pub max_total_latency_ms: Option<i64>,
     pub max_orderbook_age_ms: Option<i64>,
     pub max_signal_latency_ms: i64,
     pub max_allowed_orderbook_age_ms: i64,
+    /// Historical diagnostic age aliases; feed timing.v2 has actual measurements.
     pub depth_total_latency_ms: Option<i64>,
     pub agg_trade_total_latency_ms: Option<i64>,
     pub book_ticker_total_latency_ms: Option<i64>,

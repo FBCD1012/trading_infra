@@ -280,6 +280,7 @@ pub fn merge_closed_candle_seed_at(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClosedCandleHistoryQuality {
+    pub closed_count_10m: usize,
     pub last_closed_age_ms: Option<i64>,
     pub gap_count_10m: usize,
     pub needs_refresh: bool,
@@ -316,6 +317,7 @@ pub fn closed_candle_history_quality(
         || last_closed_age_ms.is_none_or(|age_ms| age_ms > 90_000)
         || close_times.len() < 9;
     ClosedCandleHistoryQuality {
+        closed_count_10m: close_times.len(),
         last_closed_age_ms,
         gap_count_10m,
         needs_refresh,

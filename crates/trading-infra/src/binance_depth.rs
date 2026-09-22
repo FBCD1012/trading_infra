@@ -1,6 +1,5 @@
 use anyhow::Context;
 use chrono::Utc;
-use futures_util::SinkExt;
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -9,10 +8,10 @@ use tracing::{debug, warn};
 use std::time::Duration;
 
 use crate::{
-    binance_ws::next_message_with_timeout,
     orderbook::{DepthSnapshot, DepthUpdate, OrderBookLevel},
     websocket_transport::{
-        ConnectionEstablishedHook, connect_binance_websocket, notify_connection_established,
+        ConnectionEstablishedHook, connect_binance_websocket_with_heartbeat,
+        notify_connection_established,
     },
 };
 
@@ -104,25 +103,20 @@ pub async fn subscribe_depth_stream_observed(
     proxy_url: Option<&str>,
     connected_hook: Option<&ConnectionEstablishedHook>,
 ) -> anyhow::Result<()> {
-    let (mut socket, _) = connect_binance_websocket(&url, proxy_url)
-        .await
-        .context("failed to connect depth websocket")?;
+    let mut socket =
+        connect_binance_websocket_with_heartbeat(&url, proxy_url, idle_timeout, connected_hook)
+            .await
+            .context("failed to connect depth websocket")?;
     notify_connection_established(connected_hook);
-    while let Some(message) = next_message_with_timeout(&mut socket, "depth", idle_timeout).await? {
-        match message {
+    while let Some(received) = socket.next_message().await? {
+        match received.message {
             Message::Text(text) => {
                 let mut update = parse_depth_stream_event(&text)?;
-                update.local_received_at = Utc::now();
-                sender
-                    .send(update)
+                update.local_received_at = received.received_at;
+                socket
+                    .dispatch(&sender, update)
                     .await
                     .context("failed to dispatch depth update")?;
-            }
-            Message::Ping(payload) => {
-                socket
-                    .send(Message::Pong(payload))
-                    .await
-                    .context("failed to respond depth pong")?;
             }
             Message::Close(frame) => {
                 warn!("depth websocket closed: {:?}", frame);

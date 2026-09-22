@@ -9,13 +9,14 @@ pub fn project_lifecycle_events(
     next: &LiquidityApiSnapshotV2,
     symbol: &str,
 ) -> Vec<LiquidityApiEventV2> {
+    let mut previous_by_id = std::collections::HashMap::with_capacity(previous.walls.len());
+    for wall in &previous.walls {
+        previous_by_id.entry(wall.wall_id.as_str()).or_insert(wall);
+    }
     next.walls
         .iter()
         .filter_map(|wall| {
-            let old = previous
-                .walls
-                .iter()
-                .find(|candidate| candidate.wall_id == wall.wall_id);
+            let old = previous_by_id.get(wall.wall_id.as_str()).copied();
             old.is_none_or(|value| {
                 value.state != wall.state || value.interpretation != wall.interpretation
             })

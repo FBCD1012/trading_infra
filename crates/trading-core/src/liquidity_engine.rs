@@ -46,6 +46,7 @@ impl LiquidityEngineSnapshot {
         let mut liquidity_map = self.map.clone();
         liquidity_map.monitor = None;
         LiquidityApiSnapshotV1 {
+            agg_trade_transport: None,
             schema_version: LIQUIDITY_SCHEMA_VERSION.to_string(),
             generated_at: self.generated_at,
             symbol: self.symbol.clone(),
@@ -189,7 +190,7 @@ pub fn high_confidence_liquidity_ready(
         && feed_latency_is_fresh(policy, latency.book_ticker.as_ref())
         && latency.is_execution_grade
         && latency
-            .max_total_latency_ms
+            .max_event_age_ms()
             .is_some_and(|value| value <= policy.max_signal_latency_ms)
         && latency
             .max_orderbook_age_ms
@@ -287,7 +288,7 @@ pub fn build_liquidity_service_health(
 }
 
 fn feed_latency_is_usable(feed: Option<&crate::liquidity_service::FeedLatencySnapshot>) -> bool {
-    feed.is_some_and(|feed| feed.total_latency_ms.is_some())
+    feed.is_some_and(|feed| feed.event_age_ms().is_some())
 }
 
 fn feed_age_ms(
@@ -302,7 +303,7 @@ fn feed_latency_is_fresh(
     policy: LiquidityHealthPolicy,
     feed: Option<&crate::liquidity_service::FeedLatencySnapshot>,
 ) -> bool {
-    feed.and_then(|feed| feed.total_latency_ms)
+    feed.and_then(|feed| feed.event_age_ms())
         .is_some_and(|value| value <= policy.max_signal_latency_ms)
 }
 

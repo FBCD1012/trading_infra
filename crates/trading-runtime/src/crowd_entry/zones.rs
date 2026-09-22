@@ -190,6 +190,7 @@ mod tests {
             monitor: Some(monitor.clone()),
         };
         LiquidityApiSnapshotV1 {
+            agg_trade_transport: None,
             schema_version: "v1".into(),
             generated_at: now,
             symbol: "BTCUSDT".into(),

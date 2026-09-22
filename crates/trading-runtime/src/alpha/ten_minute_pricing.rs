@@ -279,7 +279,7 @@ pub fn project_order_book_features(
             "refill_score:retired_with_liquidity_wall_v2".to_string(),
         ],
         execution_grade,
-        max_latency_ms: payload.latency.max_total_latency_ms,
+        max_latency_ms: payload.latency.max_event_age_ms(),
         orderbook_age_ms: payload.latency.max_orderbook_age_ms,
         spread_bps: orderbook.and_then(|book| book.spread_bps),
         microprice_offset_bps,
@@ -492,6 +492,7 @@ mod tests {
             monitor: Some(monitor.clone()),
         };
         LiquidityApiSnapshotV1 {
+            agg_trade_transport: None,
             schema_version: "v1".to_string(),
             generated_at: now,
             symbol: "BTCUSDT".to_string(),

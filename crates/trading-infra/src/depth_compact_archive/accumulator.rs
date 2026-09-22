@@ -39,6 +39,7 @@ struct DepthSecondState {
     max_churn_score: f64,
     max_vacuum_score: f64,
     execute_count: u64,
+    delayed_source_rows: bool,
 }
 
 impl DepthSecondAccumulator {
@@ -74,17 +75,35 @@ impl DepthSecondAccumulator {
         );
         ensure_finite_non_negative(&row)?;
 
-        let mut source_times = vec![row.ts_ms, row.received_time_ms];
-        source_times.extend(row.exchange_event_time_ms);
-        source_times.extend(row.transaction_time_ms);
-        let earliest_source_ms = source_times.iter().copied().min().unwrap_or(row.ts_ms);
+        // Delivery age is not clock corruption. Retain past exchange events
+        // in the factual receive bucket, but mark them unsuitable for strict
+        // research coverage. Future or mutually inconsistent clocks still fail.
+        let exchange_clocks = [row.exchange_event_time_ms, row.transaction_time_ms];
+        let inconsistent_clocks = row.ts_ms.abs_diff(row.received_time_ms)
+            > MAX_SOURCE_CLOCK_SKEW_MS as u64
+            || exchange_clocks.iter().flatten().any(|time| {
+                time.saturating_sub(row.ts_ms.min(row.received_time_ms)) > MAX_SOURCE_CLOCK_SKEW_MS
+            })
+            || row
+                .exchange_event_time_ms
+                .zip(row.transaction_time_ms)
+                .is_some_and(|(event, transaction)| {
+                    event.abs_diff(transaction) > MAX_SOURCE_CLOCK_SKEW_MS as u64
+                });
         let latest_source_ms = effective_bucket_timestamp_ms(
             row.ts_ms,
             row.received_time_ms,
             row.exchange_event_time_ms,
             row.transaction_time_ms,
         );
-        if latest_source_ms.saturating_sub(earliest_source_ms) > MAX_SOURCE_CLOCK_SKEW_MS {
+        let earliest_source_ms = exchange_clocks
+            .iter()
+            .flatten()
+            .copied()
+            .fold(row.ts_ms.min(row.received_time_ms), i64::min);
+        let delayed_source_rows =
+            latest_source_ms.saturating_sub(earliest_source_ms) > MAX_SOURCE_CLOCK_SKEW_MS;
+        if inconsistent_clocks {
             self.stats.dropped_rows = self.stats.dropped_rows.saturating_add(1);
             self.pending_dropped_rows = self.pending_dropped_rows.saturating_add(1);
             anyhow::bail!(
@@ -95,7 +114,7 @@ impl DepthSecondAccumulator {
 
         // Binance event/transaction time can cross a UTC-second boundary a few
         // milliseconds before the local receive clock. Bucket by the latest
-        // factual source clock, while retaining the explicit skew guard above.
+        // factual source clock, while retaining the clock integrity guard above.
         let bucket_start_ms = latest_source_ms.div_euclid(SECOND_MS) * SECOND_MS;
         let bucket_end_ms = bucket_start_ms.saturating_add(SECOND_MS);
         if row.received_time_ms > bucket_end_ms
@@ -146,6 +165,7 @@ impl DepthSecondAccumulator {
             .current
             .get_or_insert_with(|| DepthSecondState::new(bucket_start_ms));
         state.observe(&row);
+        state.delayed_source_rows |= delayed_source_rows;
         Ok(emitted)
     }
 
@@ -212,6 +232,7 @@ impl DepthSecondState {
             max_churn_score: 0.0,
             max_vacuum_score: 0.0,
             execute_count: 0,
+            delayed_source_rows: false,
         }
     }
 
@@ -280,6 +301,9 @@ impl DepthSecondState {
         }
         if dropped_rows > 0 {
             data_quality_flags.push("dropped_source_rows".into());
+        }
+        if self.delayed_source_rows {
+            data_quality_flags.push("delayed_source_rows".into());
         }
         DepthCompactSecondV1 {
             schema_version: DEPTH_COMPACT_SCHEMA_V1.into(),
@@ -429,6 +453,133 @@ fn merge_behavior(target: &mut DepthBehaviorWindowRow, source: &DepthBehaviorWin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_delivery_is_retained_but_range_quality_stays_degraded() {
+        let mut accumulator = DepthSecondAccumulator::new("BTCUSDT");
+        let mut delayed = row(1_789_638_134_026);
+        delayed.exchange_event_time_ms = Some(1_789_638_132_659);
+        delayed.transaction_time_ms = Some(1_789_638_132_658);
+        accumulator.push(delayed, None).unwrap();
+        let second = accumulator.flush().unwrap();
+        assert_eq!(second.input_row_count, 1);
+        assert_eq!(second.bid_add_qty, 1.0);
+        assert_eq!(second.bucket_start_ms, 1_789_638_134_000);
+        assert_eq!(second.last_exchange_event_time_ms, Some(1_789_638_132_659));
+        assert_eq!(second.data_quality_flags, ["delayed_source_rows"]);
+        assert_eq!(accumulator.stats().dropped_rows, 0);
+
+        let directory = std::env::temp_dir().join(format!(
+            "compact-delay-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let mut writer = DepthCompactArchiveWriter::open(&directory, "BTCUSDT", 7).unwrap();
+        writer.append(second.clone()).unwrap();
+        let range = load_compact_depth_range(
+            &directory,
+            "BTCUSDT",
+            second.bucket_start_ms,
+            second.bucket_end_ms,
+        )
+        .unwrap();
+        assert_eq!(
+            range.coverage.quality,
+            DepthCompactCoverageQualityV1::Degraded
+        );
+        assert_eq!(range.coverage.source_quality_issue_rows, 1);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn future_exchange_or_inconsistent_exchange_clocks_are_still_rejected() {
+        for (event, transaction) in [(Some(5_001), Some(5_000)), (Some(3_999), Some(2_000))] {
+            let mut accumulator = DepthSecondAccumulator::new("BTCUSDT");
+            let mut malformed = row(4_000);
+            malformed.exchange_event_time_ms = event;
+            malformed.transaction_time_ms = transaction;
+            assert!(accumulator.push(malformed, None).is_err());
+            assert_eq!(accumulator.stats().dropped_rows, 1);
+            assert!(accumulator.flush().is_none());
+        }
+        let mut accumulator = DepthSecondAccumulator::new("BTCUSDT");
+        let mut malformed = row(3_100);
+        malformed.received_time_ms = 4_000;
+        malformed.exchange_event_time_ms = Some(4_900);
+        malformed.transaction_time_ms = Some(4_900);
+        assert!(accumulator.push(malformed, None).is_err());
+    }
+
+    #[test]
+    #[ignore = "read-only replay: set TRADING_COMPACT_REPLAY_CSV to a depth.v3 capture"]
+    fn compact_replay_retains_all_valid_captured_rows() {
+        let path = std::env::var("TRADING_COMPACT_REPLAY_CSV").unwrap();
+        let mut lines = BufReader::new(std::fs::File::open(path).unwrap()).lines();
+        let header = lines.next().unwrap().unwrap();
+        assert_eq!(
+            header,
+            "schema_version,observation_id,symbol,ts_ms,exchange_event_time_ms,transaction_time_ms,received_time_ms,first_update_id,final_update_id,previous_final_update_id,side,price,old_qty,new_qty,add_qty,cancel_qty_est,execute_qty_est,cancel_rate,add_rate,churn_score,vacuum_score,behavior"
+        );
+        let mut accumulator = DepthSecondAccumulator::new("BTCUSDT");
+        let mut input = 0_u64;
+        let mut retained = 0_u64;
+        let mut delayed = 0_u64;
+        let mut flagged_seconds = 0_u64;
+        for line in lines {
+            let line = line.unwrap();
+            let fields = line.split(',').collect::<Vec<_>>();
+            assert_eq!(fields.len(), 22);
+            let optional = |index: usize| {
+                (!fields[index].is_empty()).then(|| fields[index].parse::<i64>().unwrap())
+            };
+            let mut value = row(fields[3].parse().unwrap());
+            value.schema_version = fields[0].into();
+            assert_eq!(value.schema_version, "depth.v3");
+            value.observation_id = fields[1].into();
+            value.symbol = fields[2].into();
+            value.exchange_event_time_ms = optional(4);
+            value.transaction_time_ms = optional(5);
+            value.received_time_ms = fields[6].parse().unwrap();
+            value.first_update_id = fields[7].parse().unwrap();
+            value.final_update_id = fields[8].parse().unwrap();
+            value.previous_final_update_id = optional(9).map(|v| u64::try_from(v).unwrap());
+            value.side = match fields[10] {
+                "Bid" => PriceBucketSide::Bid,
+                "Ask" => PriceBucketSide::Ask,
+                _ => panic!("invalid side"),
+            };
+            value.price = fields[11].parse().unwrap();
+            value.old_qty = fields[12].parse().unwrap();
+            value.new_qty = fields[13].parse().unwrap();
+            value.add_qty = fields[14].parse().unwrap();
+            value.cancel_qty_est = fields[15].parse().unwrap();
+            value.execute_qty_est = fields[16].parse().unwrap();
+            value.cancel_rate = fields[17].parse().unwrap();
+            value.add_rate = fields[18].parse().unwrap();
+            value.churn_score = fields[19].parse().unwrap();
+            value.vacuum_score = fields[20].parse().unwrap();
+            value.behavior = fields[21].into();
+            delayed += u64::from(
+                [value.exchange_event_time_ms, value.transaction_time_ms]
+                    .iter()
+                    .flatten()
+                    .any(|time| value.received_time_ms.saturating_sub(*time) > 1_000),
+            );
+            input += 1;
+            if let Some(second) = accumulator.push(value, None).unwrap() {
+                retained += second.input_row_count;
+                flagged_seconds += u64::from(!second.data_quality_flags.is_empty());
+            }
+        }
+        if let Some(second) = accumulator.flush() {
+            retained += second.input_row_count;
+            flagged_seconds += u64::from(!second.data_quality_flags.is_empty());
+        }
+        assert_eq!(retained, input);
+        assert_eq!(accumulator.stats().dropped_rows, 0);
+        assert_eq!(accumulator.stats().late_rows, 0);
+        writeln!(std::io::stdout(), "COMPACT_REPLAY input={input} retained={retained} delayed={delayed} flagged_seconds={flagged_seconds} missing_seconds={}", accumulator.stats().missing_seconds).unwrap();
+    }
 
     #[test]
     fn exchange_clock_crossing_local_second_is_bucketed_without_dropping_the_row() {

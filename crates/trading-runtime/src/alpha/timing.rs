@@ -265,6 +265,7 @@ mod tests {
     ) -> MarketDecision {
         let now = Utc::now();
         let liquidity_context = long_liq_10m.map(|long_liq| LiquidityApiSnapshotV1 {
+            agg_trade_transport: None,
             schema_version: "1".to_string(),
             generated_at: now,
             symbol: "BTCUSDT".to_string(),

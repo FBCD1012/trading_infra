@@ -495,7 +495,7 @@ fn run_depth_tape_worker<S>(
     S: DepthTapeSink,
 {
     let mut reported_lost_rows = 0_u64;
-    let mut reported_compact_issues = 0_u64;
+    let mut reported_compact_issues = CompactDepthSloCounters::default();
     let mut shutdown = false;
     while !shutdown {
         let Ok(command) = rx.recv() else {
@@ -577,27 +577,67 @@ fn flush_depth_tape_loss_slo(
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+struct CompactDepthSloCounters {
+    missing_seconds: u64,
+    late_source_rows: u64,
+    rejected_source_rows: u64,
+    publish_failures: u64,
+}
+
+#[derive(serde::Serialize)]
+struct CompactDepthSloObservation {
+    schema_version: &'static str,
+    #[serde(flatten)]
+    quality: CompactDepthSloCounters,
+    // Keep old SLO readers compatible, without labeling archive quality as a
+    // websocket disconnect or mixing seconds/partitions into lost row counts.
+    #[serde(flatten)]
+    legacy: crate::feed_slo::FeedObservation,
+}
+
 fn flush_compact_depth_slo(
     stats: &DepthTapeRecorderAtomicStats,
     slo_dir: &std::path::Path,
-    reported_issues: &mut u64,
+    reported_issues: &mut CompactDepthSloCounters,
 ) {
-    let total_issues = stats
-        .compact_missing_seconds
-        .load(Ordering::Relaxed)
-        .saturating_add(stats.compact_late_rows.load(Ordering::Relaxed))
-        .saturating_add(stats.compact_dropped_rows.load(Ordering::Relaxed))
-        .saturating_add(stats.compact_publish_failures.load(Ordering::Relaxed));
-    let pending = total_issues.saturating_sub(*reported_issues);
-    if pending == 0 {
+    let current = CompactDepthSloCounters {
+        missing_seconds: stats.compact_missing_seconds.load(Ordering::Relaxed),
+        late_source_rows: stats.compact_late_rows.load(Ordering::Relaxed),
+        rejected_source_rows: stats.compact_dropped_rows.load(Ordering::Relaxed),
+        publish_failures: stats.compact_publish_failures.load(Ordering::Relaxed),
+    };
+    let pending = CompactDepthSloCounters {
+        missing_seconds: current
+            .missing_seconds
+            .saturating_sub(reported_issues.missing_seconds),
+        late_source_rows: current
+            .late_source_rows
+            .saturating_sub(reported_issues.late_source_rows),
+        rejected_source_rows: current
+            .rejected_source_rows
+            .saturating_sub(reported_issues.rejected_source_rows),
+        publish_failures: current
+            .publish_failures
+            .saturating_sub(reported_issues.publish_failures),
+    };
+    if pending == CompactDepthSloCounters::default() {
         return;
     }
-    match crate::feed_slo::append_feed_observation_jsonl(
-        slo_dir,
-        "depth_compact_archive",
-        crate::feed_slo::FeedObservation::dropped(pending),
-    ) {
-        Ok(()) => *reported_issues = total_issues,
+    let observation = CompactDepthSloObservation {
+        schema_version: "depth_compact_slo.v1",
+        quality: pending,
+        legacy: crate::feed_slo::FeedObservation {
+            disconnected: false,
+            ..crate::feed_slo::FeedObservation::dropped(
+                pending
+                    .late_source_rows
+                    .saturating_add(pending.rejected_source_rows),
+            )
+        },
+    };
+    match crate::storage::jsonl::append(slo_dir.join("depth_compact_archive.jsonl"), &observation) {
+        Ok(()) => *reported_issues = current,
         Err(error) => warn!("failed to record compact depth archive SLO: {error:#}"),
     }
 }
@@ -618,6 +658,61 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ))
+    }
+
+    #[test]
+    fn compact_slo_separates_row_loss_missing_seconds_and_connection_state() {
+        use std::sync::atomic::Ordering;
+        let root = test_path("compact-slo-quality");
+        let stats = super::DepthTapeRecorderAtomicStats::default();
+        stats.compact_missing_seconds.store(3, Ordering::Relaxed);
+        stats.compact_late_rows.store(2, Ordering::Relaxed);
+        stats.compact_dropped_rows.store(4, Ordering::Relaxed);
+        stats.compact_publish_failures.store(1, Ordering::Relaxed);
+        let mut reported = Default::default();
+        super::flush_compact_depth_slo(&stats, &root, &mut reported);
+        super::flush_compact_depth_slo(&stats, &root, &mut reported);
+        let path = root.join("depth_compact_archive.jsonl");
+        let rows: Vec<serde_json::Value> = crate::storage::jsonl::read_all(&path).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["disconnected"], false);
+        assert_eq!(rows[0]["dropped_events"], 6);
+        assert_eq!(rows[0]["missing_seconds"], 3);
+        assert_eq!(rows[0]["late_source_rows"], 2);
+        assert_eq!(rows[0]["rejected_source_rows"], 4);
+        assert_eq!(rows[0]["publish_failures"], 1);
+        let compatible = crate::feed_slo::load_feed_observations_jsonl(&path).unwrap();
+        assert_eq!(compatible[0].dropped_events, 6);
+        stats.compact_missing_seconds.store(5, Ordering::Relaxed);
+        super::flush_compact_depth_slo(&stats, &root, &mut reported);
+        let rows: Vec<serde_json::Value> = crate::storage::jsonl::read_all(&path).unwrap();
+        assert_eq!(rows[1]["missing_seconds"], 2);
+        assert_eq!(rows[1]["dropped_events"], 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn compact_slo_write_failure_preserves_checkpoint_until_successful_retry() {
+        use std::sync::atomic::Ordering;
+        let root = test_path("compact-slo-retry");
+        let path = root.join("depth_compact_archive.jsonl");
+        std::fs::create_dir_all(&path).unwrap();
+        let stats = super::DepthTapeRecorderAtomicStats::default();
+        stats.compact_missing_seconds.store(3, Ordering::Relaxed);
+        let mut reported = super::CompactDepthSloCounters::default();
+        super::flush_compact_depth_slo(&stats, &root, &mut reported);
+        assert_eq!(reported, super::CompactDepthSloCounters::default());
+        std::fs::remove_dir(&path).unwrap();
+        stats.compact_missing_seconds.store(5, Ordering::Relaxed);
+        super::flush_compact_depth_slo(&stats, &root, &mut reported);
+        assert_eq!(reported.missing_seconds, 5);
+        let rows: Vec<serde_json::Value> = crate::storage::jsonl::read_all(&path).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["missing_seconds"], 5);
+        super::flush_compact_depth_slo(&stats, &root, &mut reported);
+        let rows: Vec<serde_json::Value> = crate::storage::jsonl::read_all(&path).unwrap();
+        assert_eq!(rows.len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn depth_row() -> DepthDeltaTapeRow {

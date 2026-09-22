@@ -76,6 +76,16 @@ pub fn build_empirical_side_topology(
     raw_levels: &[TopologyLevel],
     policy: &EmpiricalTopologyPolicy,
 ) -> Option<EmpiricalSideTopologyV1> {
+    build_empirical_side_topology_with_vacuum(side, mid_price, raw_levels, policy, true)
+}
+
+pub(super) fn build_empirical_side_topology_with_vacuum(
+    side: LiquiditySide,
+    mid_price: f64,
+    raw_levels: &[TopologyLevel],
+    policy: &EmpiricalTopologyPolicy,
+    include_vacuum: bool,
+) -> Option<EmpiricalSideTopologyV1> {
     if !mid_price.is_finite() || mid_price <= 0.0 || raw_levels.is_empty() {
         return None;
     }
@@ -146,12 +156,16 @@ pub fn build_empirical_side_topology(
             .push(target);
     }
 
-    let gaps = levels
-        .windows(2)
-        .map(|pair| pair[1].distance_bps - pair[0].distance_bps)
-        .filter(|gap| gap.is_finite() && *gap >= 0.0)
-        .collect::<Vec<_>>();
-    let vacuum_regions = detect_vacuum_regions(side, &levels, &gaps, policy);
+    let vacuum_regions = if include_vacuum {
+        let gaps = levels
+            .windows(2)
+            .map(|pair| pair[1].distance_bps - pair[0].distance_bps)
+            .filter(|gap| gap.is_finite() && *gap >= 0.0)
+            .collect::<Vec<_>>();
+        detect_vacuum_regions(side, &levels, &gaps, policy)
+    } else {
+        Vec::new()
+    };
 
     boundaries.entry(levels.len() - 1).or_default().coverage_end = true;
 
@@ -215,6 +229,82 @@ struct AbnormalGap {
     local_q75_bps: f64,
 }
 
+/// Maintains the exact sorted neighboring gaps, excluding the current gap.
+/// Advancing one level replaces only window edges and the excluded center;
+/// it does not repeatedly sort the overlapping local neighborhood.
+struct SlidingGapPeers<'a> {
+    gaps: &'a [f64],
+    radius: usize,
+    start: usize,
+    end: usize,
+    previous: Option<usize>,
+    sorted: Vec<f64>,
+}
+
+impl<'a> SlidingGapPeers<'a> {
+    fn new(gaps: &'a [f64], radius: usize) -> Self {
+        Self {
+            gaps,
+            radius,
+            start: 0,
+            end: 0,
+            previous: None,
+            sorted: Vec::with_capacity(radius.saturating_mul(2).saturating_add(1).min(gaps.len())),
+        }
+    }
+
+    fn insert(&mut self, value: f64) {
+        if value.is_finite() && value >= 0.0 {
+            let position = self
+                .sorted
+                .binary_search_by(|peer| peer.total_cmp(&value))
+                .unwrap_or_else(|position| position);
+            self.sorted.insert(position, value);
+        }
+    }
+
+    fn remove(&mut self, value: f64) {
+        if value.is_finite() && value >= 0.0 {
+            let position = self
+                .sorted
+                .binary_search_by(|peer| peer.total_cmp(&value))
+                .expect("sliding peer belongs to the current window");
+            self.sorted.remove(position);
+        }
+    }
+
+    fn at(&mut self, index: usize) -> &[f64] {
+        debug_assert_eq!(index, self.previous.map_or(0, |previous| previous + 1));
+        let start = index.saturating_sub(self.radius);
+        let end = index
+            .saturating_add(self.radius)
+            .saturating_add(1)
+            .min(self.gaps.len());
+        if let Some(previous) = self.previous {
+            self.insert(self.gaps[previous]);
+            for outgoing in self.start..start {
+                self.remove(self.gaps[outgoing]);
+            }
+            for incoming in self.end..end {
+                self.insert(self.gaps[incoming]);
+            }
+        } else {
+            self.sorted.extend(
+                self.gaps[start..end]
+                    .iter()
+                    .copied()
+                    .filter(|value| value.is_finite() && *value >= 0.0),
+            );
+            self.sorted.sort_unstable_by(f64::total_cmp);
+        }
+        self.remove(self.gaps[index]);
+        self.start = start;
+        self.end = end;
+        self.previous = Some(index);
+        &self.sorted
+    }
+}
+
 fn detect_vacuum_regions(
     side: LiquiditySide,
     levels: &[EmpiricalTopologyLevelV1],
@@ -226,40 +316,31 @@ fn detect_vacuum_regions(
     }
     let radius = policy.local_peer_levels.max(policy.minimum_peer_levels) / 2;
     let mut abnormal = Vec::new();
+    let mut peer_window = SlidingGapPeers::new(gaps, radius);
     for (index, gap_bps) in gaps.iter().copied().enumerate() {
-        let start = index.saturating_sub(radius);
-        let end = (index + radius + 1).min(gaps.len());
-        let peers = gaps[start..end]
-            .iter()
-            .enumerate()
-            .filter_map(|(offset, gap)| (start + offset != index).then_some(*gap))
-            .filter(|gap| gap.is_finite() && *gap >= 0.0)
-            .collect::<Vec<_>>();
+        let peers = peer_window.at(index);
         if peers.len() < policy.minimum_peer_levels {
             continue;
         }
-        let local_median_bps = linear_quantiles(&peers, &[0.50])[0];
+        let local_median_bps = sorted_linear_quantile(peers, 0.50);
         let median_threshold_bps = local_median_bps * policy.gap_median_multiplier;
         // Nearby candidate vacuums must not inflate one another's local Q95.
         // Build the tail threshold from ordinary peers only; the independent
         // median-multiple test still has to pass below.
-        let ordinary_peers = peers
-            .iter()
-            .copied()
-            .filter(|peer| *peer <= median_threshold_bps)
-            .collect::<Vec<_>>();
+        let ordinary_peers = &peers[..peers.partition_point(|peer| *peer <= median_threshold_bps)];
         if ordinary_peers.len() < policy.minimum_peer_levels {
             continue;
         }
-        let quantiles = linear_quantiles(&ordinary_peers, &[0.75, policy.gap_quantile]);
-        let local_threshold_bps = median_threshold_bps.max(quantiles[1]);
+        let local_q75_bps = sorted_linear_quantile(ordinary_peers, 0.75);
+        let local_threshold_bps =
+            median_threshold_bps.max(sorted_linear_quantile(ordinary_peers, policy.gap_quantile));
         if gap_bps > local_threshold_bps {
             abnormal.push(AbnormalGap {
                 index,
                 gap_bps,
                 local_median_bps,
                 local_threshold_bps,
-                local_q75_bps: quantiles[0],
+                local_q75_bps,
             });
         }
     }
@@ -403,6 +484,21 @@ fn gap_density(gaps: &[f64]) -> f64 {
     gaps.len() as f64 / span
 }
 
+fn sorted_linear_quantile(sorted: &[f64], quantile: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let position = quantile.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
+    let lower = position.floor() as usize;
+    let upper = position.ceil() as usize;
+    if lower == upper {
+        return sorted[lower];
+    }
+    let weight = position - lower as f64;
+    sorted[lower] * (1.0 - weight) + sorted[upper] * weight
+}
+
+#[cfg(test)]
 fn linear_quantiles(values: &[f64], quantiles: &[f64]) -> Vec<f64> {
     if values.is_empty() {
         return vec![0.0; quantiles.len()];
@@ -411,19 +507,7 @@ fn linear_quantiles(values: &[f64], quantiles: &[f64]) -> Vec<f64> {
     sorted.sort_by(f64::total_cmp);
     quantiles
         .iter()
-        .map(|quantile| {
-            if sorted.len() == 1 {
-                return sorted[0];
-            }
-            let position = quantile.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
-            let lower = position.floor() as usize;
-            let upper = position.ceil() as usize;
-            if lower == upper {
-                return sorted[lower];
-            }
-            let weight = position - lower as f64;
-            sorted[lower] * (1.0 - weight) + sorted[upper] * weight
-        })
+        .map(|quantile| sorted_linear_quantile(&sorted, *quantile))
         .collect()
 }
 
@@ -452,6 +536,103 @@ mod tests {
 
     fn level(price: f64, quantity: f64) -> TopologyLevel {
         TopologyLevel { price, quantity }
+    }
+
+    #[test]
+    fn sliding_gap_peers_match_independent_sort_at_every_boundary() {
+        let mut gaps = (0..256)
+            .map(|i| ((i * 73) % 29) as f64 / 10.0)
+            .collect::<Vec<_>>();
+        gaps.extend([0.0, -0.0, f64::NAN, f64::INFINITY, -1.0, 99.0]);
+        for radius in [0, 1, 2, 25, 128, 500] {
+            let mut window = super::SlidingGapPeers::new(&gaps, radius);
+            for index in 0..gaps.len() {
+                let start = index.saturating_sub(radius);
+                let end = index
+                    .saturating_add(radius)
+                    .saturating_add(1)
+                    .min(gaps.len());
+                let mut expected = (start..end)
+                    .filter(|i| *i != index)
+                    .map(|i| gaps[i])
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .collect::<Vec<_>>();
+                expected.sort_unstable_by(f64::total_cmp);
+                let actual = window.at(index);
+                assert_eq!(
+                    actual.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "radius={radius}, index={index}"
+                );
+                for q in [0.0, 0.5, 0.75, 0.95, 1.0] {
+                    assert_eq!(
+                        super::sorted_linear_quantile(actual, q),
+                        super::sorted_linear_quantile(&expected, q)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "opt-in release benchmark; compares original sorting with sliding peers"]
+    fn offline_stress_sliding_gap_peers_equivalent_and_timed() {
+        use std::{hint::black_box, time::Instant};
+        let mut seed = 42_u64;
+        let gaps = (0..10_000)
+            .map(|_| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                ((seed >> 32) % 257) as f64 / 100.0
+            })
+            .collect::<Vec<_>>();
+        let radius = 25;
+        let summarize = |peers: &[f64]| {
+            let median = super::sorted_linear_quantile(peers, 0.5);
+            let ordinary = &peers[..peers.partition_point(|v| *v <= median * 3.0)];
+            median
+                + super::sorted_linear_quantile(ordinary, 0.75)
+                + super::sorted_linear_quantile(ordinary, 0.95)
+        };
+        let mut original_times = Vec::new();
+        let mut sliding_times = Vec::new();
+        for run in 0..40 {
+            let mut original_sum = 0.0;
+            let mut sliding_sum = 0.0;
+            for sliding in if run % 2 == 0 {
+                [false, true]
+            } else {
+                [true, false]
+            } {
+                let started = Instant::now();
+                if sliding {
+                    let mut window = super::SlidingGapPeers::new(&gaps, radius);
+                    for index in 0..gaps.len() {
+                        sliding_sum += black_box(summarize(window.at(index)));
+                    }
+                    sliding_times.push(started.elapsed().as_nanos() as u64);
+                } else {
+                    let mut peers = Vec::with_capacity(radius * 2);
+                    for index in 0..gaps.len() {
+                        peers.clear();
+                        let start = index.saturating_sub(radius);
+                        let end = (index + radius + 1).min(gaps.len());
+                        peers.extend((start..end).filter(|i| *i != index).map(|i| gaps[i]));
+                        peers.sort_unstable_by(f64::total_cmp);
+                        original_sum += black_box(summarize(&peers));
+                    }
+                    original_times.push(started.elapsed().as_nanos() as u64);
+                }
+            }
+            assert_eq!(original_sum, sliding_sum);
+        }
+        crate::liquidity_offline_stress::report(
+            "sliding_gap_peers",
+            serde_json::json!({
+                "levels": gaps.len(), "radius": radius,
+                "original_sort": crate::liquidity_offline_stress::distribution(original_times),
+                "sliding": crate::liquidity_offline_stress::distribution(sliding_times),
+            }),
+        );
     }
 
     #[test]

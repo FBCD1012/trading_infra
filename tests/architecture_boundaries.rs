@@ -1,5 +1,73 @@
 use std::{fs, path::Path};
 
+#[test]
+fn feed_processing_measurements_and_age_gates_remain_separate() {
+    let driver = include_str!("../crates/trading-runtime/src/liquidity_driver.rs");
+    for assignment in [
+        "state.processing_timings.depth = Some(processing.finish())",
+        "state.processing_timings.agg_trade = processing.map(ProcessingStarted::finish)",
+        "state.processing_timings.book_ticker = Some(processing.finish())",
+    ] {
+        assert!(
+            driver.contains(assignment),
+            "missing driver measurement: {assignment}"
+        );
+    }
+    let snapshot = include_str!("../crates/trading-runtime/src/liquidity_engine_snapshot.rs");
+    assert!(snapshot.contains("state.processing_timings.apply_to("));
+    let core = include_str!("../crates/trading-core/src/liquidity_engine.rs");
+    assert!(core.contains(".max_event_age_ms()"));
+    assert!(core.contains("feed.event_age_ms()"));
+}
+
+#[test]
+fn liquidity_driver_never_waits_for_depth_rest_in_select_loop() {
+    let driver = include_str!("../crates/trading-runtime/src/liquidity_driver.rs");
+    let select_loop = driver
+        .split("let driver_task =")
+        .nth(1)
+        .expect("driver task");
+    assert!(
+        !select_loop.contains(".fetch_depth_snapshot("),
+        "depth resync must run off the feed-consumption loop"
+    );
+}
+
+#[test]
+fn depth_recovery_replays_through_business_pipeline_and_resets_wall_evidence() {
+    let driver = include_str!("../crates/trading-runtime/src/liquidity_driver.rs");
+    assert!(driver.contains("Some(update) = next_depth_update("));
+    let start = driver
+        .split("// Never publish the old book")
+        .nth(1)
+        .unwrap()
+        .split("if agg_trade_recovery_needed")
+        .next()
+        .unwrap();
+    assert!(start.contains("analysis_worker.reset()"));
+    let analysis = include_str!("../crates/trading-runtime/src/liquidity_depth_analysis.rs");
+    assert!(analysis.contains("engine.reset_after_reconnect("));
+    assert!(analysis.contains("self.state.trade_buffer ="));
+    assert!(start.contains("state.last_depth_delta_tape_at = None"));
+    let worker = include_str!("../crates/trading-runtime/src/path_risk_v2_worker.rs")
+        .split("#[cfg(test)]")
+        .next()
+        .unwrap();
+    assert!(worker.contains("self.sender.try_send("));
+    assert!(!worker.contains("self.sender.send("));
+}
+
+#[test]
+fn liquidity_driver_never_runs_research_persistence_in_select_loop() {
+    let driver = include_str!("../crates/trading-runtime/src/liquidity_driver.rs");
+    assert!(
+        !driver.contains("recorder.checkpoint()")
+            && !driver.contains("recorder.observe_runtime_sample(")
+            && !driver.contains("recorder.record_runtime_tick("),
+        "all research CSV/checkpoint work must have a separate ordered owner"
+    );
+}
+
 fn rust_sources(root: &Path, output: &mut Vec<std::path::PathBuf>) {
     for entry in fs::read_dir(root).expect("read source directory") {
         let path = entry.expect("read source entry").path();
@@ -3634,7 +3702,20 @@ fn liquidity_depth_delta_classification_is_owned_by_runtime() {
 
     let driver = fs::read_to_string(root.join("crates/trading-runtime/src/liquidity_driver.rs"))
         .expect("runtime liquidity driver");
-    assert!(driver.contains("liquidity_depth_delta::build_depth_delta_tape_rows"));
+    let analysis =
+        fs::read_to_string(root.join("crates/trading-runtime/src/liquidity_depth_analysis.rs"))
+            .expect("ordered runtime depth analysis owner");
+    assert!(analysis.contains("mod delta;"));
+    let attribution = fs::read_to_string(
+        root.join("crates/trading-runtime/src/liquidity_depth_analysis_delta.rs"),
+    )
+    .expect("runtime delayed attribution owner");
+    assert!(
+        attribution.contains("liquidity_depth_delta::build_depth_delta_tape_rows_exchange_time")
+    );
+    assert!(driver.contains("analysis_worker.offer_tagged(true"));
+    assert!(driver.contains("TaskKind::Depth"));
+    assert!(!driver.contains("build_depth_delta_tape_rows("));
     assert!(!driver.contains("fn executed_depth_levels"));
 }
 

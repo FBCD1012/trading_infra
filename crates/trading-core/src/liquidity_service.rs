@@ -42,16 +42,49 @@ pub enum LiquidityFeedKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FeedTimingMetricsV2 {
+    pub schema_version: String,
+    pub snapshot_started_at: DateTime<Utc>,
+    /// Snapshot minus exchange event time: a cross-clock freshness estimate.
+    pub event_age_ms: Option<i64>,
+    /// Snapshot minus local decoded-message receipt.
+    pub received_age_ms: Option<i64>,
+    /// Local receipt to driver consumption, including queue residence.
+    pub queue_delay_ms: Option<i64>,
+    /// Monotonic ingestion duration; excludes snapshot computation/export.
+    pub processing_latency_us: Option<u64>,
+    pub processing_completed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct FeedLatencySnapshot {
     pub feed: LiquidityFeedKind,
     pub exchange_event_time: Option<DateTime<Utc>>,
     pub transaction_time: Option<DateTime<Utc>>,
     pub local_received_at: Option<DateTime<Utc>>,
+    /// Legacy snapshot-assembly clock; true message completion is in timing_v2.
     pub engine_processed_at: DateTime<Utc>,
     pub emitted_at: DateTime<Utc>,
+    /// Receipt minus exchange event timestamp; not pure network delay.
     pub feed_latency_ms: Option<i64>,
+    /// V2: measured receipt-to-ingestion completion, null if unmeasured.
     pub engine_latency_ms: Option<i64>,
+    /// V2: event-to-ingestion completion estimate, not snapshot age.
     pub total_latency_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing_v2: Option<FeedTimingMetricsV2>,
+}
+
+impl FeedLatencySnapshot {
+    /// Legacy records used total_latency_ms for event age. V2 must not fall
+    /// back to measured latency when an explicit age is unavailable.
+    pub fn event_age_ms(&self) -> Option<i64> {
+        match &self.timing_v2 {
+            Some(timing) if timing.schema_version == "feed_timing.v2" => timing.event_age_ms,
+            Some(_) => None,
+            None => self.total_latency_ms,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -65,6 +98,24 @@ pub struct LiquidityLatencySnapshot {
     pub is_execution_grade: bool,
 }
 
+impl LiquidityLatencySnapshot {
+    pub fn max_event_age_ms(&self) -> Option<i64> {
+        if [&self.depth, &self.agg_trade, &self.book_ticker]
+            .into_iter()
+            .flatten()
+            .any(|feed| feed.timing_v2.is_some())
+        {
+            [&self.depth, &self.agg_trade, &self.book_ticker]
+                .into_iter()
+                .flatten()
+                .filter_map(FeedLatencySnapshot::event_age_ms)
+                .max()
+        } else {
+            self.max_total_latency_ms
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MarketClockSnapshot {
     pub latest_exchange_event_time: Option<DateTime<Utc>>,
@@ -76,6 +127,8 @@ pub struct MarketClockSnapshot {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ClosedKlineHealthV1 {
+    #[serde(default)]
+    pub closed_count_10m: usize,
     pub last_closed_age_ms: Option<i64>,
     pub gap_count_10m: usize,
     pub seed_in_flight: bool,
@@ -167,11 +220,23 @@ pub struct LiquiditySnapshotPayloadV1 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AggTradeTransportV1 {
+    pub schema_version: String,
+    pub observed_at_ms: i64,
+    pub connected: bool,
+    pub connected_at_ms: Option<i64>,
+    pub outage_started_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LiquidityApiSnapshotV1 {
     pub schema_version: String,
     pub generated_at: DateTime<Utc>,
     pub symbol: String,
     pub refresh_ms: u64,
+    /// Transport evidence, not proof that a quiet stream contains no missed trades.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agg_trade_transport: Option<AggTradeTransportV1>,
     pub snapshot: LiquiditySnapshotPayloadV1,
 }
 
