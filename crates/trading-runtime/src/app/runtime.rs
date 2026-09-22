@@ -23,7 +23,9 @@ use super::{
 use crate::{
     exchange::binance_ws::{build_continuous_stream_name, build_spot_stream_name},
     features::engine::build_feature_snapshot,
-    open_interest::{OiRefreshOutcome, format_oi_age, spawn_open_interest_refresh},
+    open_interest::{
+        OiRefreshOutcome, format_oi_age, oi_refresh_is_due, spawn_open_interest_refresh,
+    },
     open_interest_policy::{oi_refresh_retry_delays, oi_refresh_timeout},
 };
 
@@ -98,6 +100,7 @@ impl App {
             spawn_liquidity_event_stream(events_endpoint, liquidity_event_tx, self.quiet_startup);
         }
         let mut oi_refresh_in_flight = false;
+        let mut oi_retry_not_before = None;
         let mut oi_interval = interval(Duration::from_secs(self.config.oi.refresh_interval_secs));
         let mut scan_interval = interval(Duration::from_millis(
             realtime_alpha_fallback_interval_ms(&self.config),
@@ -119,6 +122,11 @@ impl App {
                 }
                 Some(outcome) = oi_refresh_rx.recv() => {
                     oi_refresh_in_flight = false;
+                    if outcome.point.is_some() {
+                        oi_retry_not_before = None;
+                    } else if let Some(deadline) = outcome.retry_not_before {
+                        oi_retry_not_before = Some(deadline);
+                    }
                     self.runtime_recorder.record_open_interest_outcome(&outcome, Utc::now());
                     self.handle_open_interest_refresh_outcome(outcome);
                 }
@@ -141,7 +149,9 @@ impl App {
                     self.alpha_event_tape.flush_completed(Utc::now());
                 }
                 _ = oi_interval.tick(), if !shared_oi_enabled => {
-                    if oi_refresh_in_flight {
+                    if !oi_refresh_is_due(Utc::now(), oi_retry_not_before) {
+                        continue;
+                    } else if oi_refresh_in_flight {
                         warn!(
                             "open interest refresh skipped because previous refresh is still running; oi_age={}",
                             format_oi_age(self.health.oi_last_update, Utc::now())

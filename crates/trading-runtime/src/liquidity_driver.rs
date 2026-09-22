@@ -47,7 +47,7 @@ use crate::{
     liquidity_wall_publication::{WallPublicationState, WallPublicationWorker},
     liquidity_wall_v2::engine::{LiquidityWallV2Engine, LiquidityWallV2EnginePolicy},
     liquidity_watch::{LiquidityRuntime, LiquidityTaskSet, LiquidityWatchHandle},
-    open_interest::{OiRefreshOutcome, spawn_open_interest_refresh},
+    open_interest::{OiRefreshOutcome, oi_refresh_is_due, spawn_open_interest_refresh},
     path_risk_v2_worker::PathRiskV2Worker,
 };
 
@@ -418,6 +418,7 @@ pub async fn watch(
             time::interval(Duration::from_secs(policy.oi_refresh_interval_secs.max(1)));
         oi_refresh_tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         let mut oi_refresh_in_flight = false;
+        let mut oi_retry_not_before = None;
         let mut depth_resync = DepthResync::new();
         let mut replay_depth_updates = VecDeque::new();
         let mut feed_queue_high_water = [0_usize; 5];
@@ -444,7 +445,7 @@ pub async fn watch(
                     }
                 }
                 _ = oi_refresh_tick.tick() => {
-                    if !oi_refresh_in_flight {
+                    if !oi_refresh_in_flight && oi_refresh_is_due(Utc::now(), oi_retry_not_before) {
                         oi_refresh_in_flight = true;
                         spawn_open_interest_refresh(
                             rest.clone(),
@@ -466,6 +467,11 @@ pub async fn watch(
                 }
                 Some(outcome) = oi_refresh_rx.recv() => {
                     oi_refresh_in_flight = false;
+                    if outcome.point.is_some() {
+                        oi_retry_not_before = None;
+                    } else if let Some(deadline) = outcome.retry_not_before {
+                        oi_retry_not_before = Some(deadline);
+                    }
                     let attempts = outcome.attempts;
                     let error = outcome.error.clone();
                     let recovered = outcome.point.is_some() && attempts > 1;

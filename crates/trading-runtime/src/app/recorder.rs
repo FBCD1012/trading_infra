@@ -691,6 +691,8 @@ mod tests {
                 attempts: 3,
                 completed_at: Utc.timestamp_millis_opt(2_000).single().unwrap(),
                 latency_ms: 3_000,
+                retry_not_before: None,
+                cooldown: false,
             },
             Utc.timestamp_millis_opt(2_000).single().unwrap(),
         );
