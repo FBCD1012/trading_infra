@@ -9,6 +9,7 @@ pub mod error;
 pub mod features;
 pub mod liquidity;
 mod liquidity_analysis_worker;
+mod liquidity_delta_compute_pool;
 pub mod liquidity_bootstrap;
 pub mod liquidity_compute_observability;
 mod liquidity_depth_analysis;
