@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::time::sleep;
 
 use crate::binance_rest_gateway::{
-    RestRequestClass, SharedBinanceRestGateway, process_shared_gateway,
+    RestRequestClass, SharedBinanceRestGateway, SharedGatewayStatus, process_shared_gateway,
 };
 use crate::binance_rest_gateway_service::{BinanceRestMarket, LocalGatewayRequest};
 use crate::binance_ws::{AggTradeEvent, BookTickerEvent};
@@ -206,6 +206,35 @@ impl BinanceRestClient {
                 .parse()
                 .context("invalid open interest")?,
         })
+    }
+
+    /// Read the machine-wide gateway state without consuming Binance REST
+    /// weight. Production callers use this to honor a shared 418/429 cooldown
+    /// before they enqueue another upstream request.
+    pub async fn gateway_status(
+        &self,
+        request_timeout: Duration,
+    ) -> anyhow::Result<SharedGatewayStatus> {
+        let base = self
+            .local_gateway_base
+            .as_deref()
+            .context("BINANCE_REST_GATEWAY_URL is required to read gateway status")?;
+        let mut request = self
+            .client
+            .get(format!("{base}/v1/status"))
+            .timeout(request_timeout);
+        if let Ok(session_id) = std::env::var("TRADING_SESSION_ID") {
+            request = request.header("x-trading-session-id", session_id);
+        }
+        request
+            .send()
+            .await
+            .context("failed to reach local gateway status")?
+            .error_for_status()
+            .context("local gateway status request failed")?
+            .json()
+            .await
+            .context("failed to parse local gateway status")
     }
 
     pub async fn fetch_depth_snapshot(
@@ -1159,6 +1188,41 @@ mod tests {
         let point = client.fetch_open_interest("BTCUSDT").await.unwrap();
         assert_eq!(point.open_interest, 12_345.0);
         upstream_task.await.unwrap();
+        gateway_task.abort();
+    }
+
+    #[tokio::test]
+    async fn configured_client_reads_typed_local_gateway_status() {
+        let gateway_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_address = gateway_listener.local_addr().unwrap();
+        let service = crate::binance_rest_gateway_service::BinanceRestGatewayService::new(
+            Arc::new(SharedBinanceRestGateway::default()),
+            Client::builder().no_proxy().build().unwrap(),
+            "http://127.0.0.1:9",
+        );
+        let gateway_task = tokio::spawn(async move {
+            axum::serve(gateway_listener, service.router())
+                .await
+                .unwrap();
+        });
+        let client = BinanceRestClient {
+            client: Client::builder().no_proxy().build().unwrap(),
+            futures_base: "http://127.0.0.1:9".to_string(),
+            spot_base: "http://127.0.0.1:9".to_string(),
+            gateway: Arc::new(SharedBinanceRestGateway::default()),
+            local_gateway_base: Some(format!("http://{gateway_address}")),
+            allow_direct_for_test: false,
+            caller_id: "test-client".to_string(),
+        };
+
+        let status = client
+            .gateway_status(Duration::from_millis(250))
+            .await
+            .unwrap();
+
+        assert_eq!(status.weight_limit_per_minute, 1_200);
+        assert_eq!(status.cooldown_until_ms, None);
+        assert_eq!(status.cooldown_reason, None);
         gateway_task.abort();
     }
 

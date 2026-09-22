@@ -401,7 +401,7 @@ pub struct GatewayFetch {
     pub from_upstream: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CallerGatewayStats {
     pub upstream_requests: u64,
     pub cache_hits: u64,
@@ -458,7 +458,7 @@ impl Default for SharedBinanceRestGateway {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SharedGatewayStatus {
     pub cooldown_until_ms: Option<i64>,
     pub cooldown_reason: Option<String>,
