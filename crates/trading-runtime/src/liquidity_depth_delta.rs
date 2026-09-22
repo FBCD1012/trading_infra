@@ -40,14 +40,14 @@ pub fn build_depth_delta_tape_rows(
 
 /// Live delayed attribution must select executions by exchange time, not by
 /// arrival time: a trade arriving after its depth frame still consumed liquidity.
-pub(crate) fn build_depth_delta_tape_rows_exchange_time(
+pub(crate) fn build_depth_delta_tape_rows_exchange_time_slice(
     ts_ms: i64,
     metadata: &DepthDeltaTapeMetadata,
     old_bids: &[OrderBookLevel],
     old_asks: &[OrderBookLevel],
     new_bids: &[OrderBookLevel],
     new_asks: &[OrderBookLevel],
-    trades: &RollingBuffer<AggTradeSample>,
+    trades: &[AggTradeSample],
     since_ms: i64,
     until_ms: i64,
 ) -> Vec<DepthDeltaTapeRow> {

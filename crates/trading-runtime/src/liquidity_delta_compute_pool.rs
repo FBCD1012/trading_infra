@@ -28,11 +28,29 @@ pub(crate) struct ComputeCompletion<O> {
     pub queue_wait_us: u64,
     pub wall_us: u64,
     pub thread_cpu_us: Option<u64>,
+    submitted_at: Instant,
+    completed_at: Instant,
 }
 
 pub(crate) struct DrainBatch<O> {
     pub committed: Vec<ComputeCompletion<O>>,
-    pub stale: usize,
+    pub stale: Vec<ComputeCompletion<O>>,
+}
+
+impl<O> ComputeCompletion<O> {
+    pub fn total_age_us(&self) -> u64 {
+        self.submitted_at
+            .elapsed()
+            .as_micros()
+            .min(u64::MAX as u128) as u64
+    }
+
+    pub fn reorder_wait_us(&self) -> u64 {
+        self.completed_at
+            .elapsed()
+            .as_micros()
+            .min(u64::MAX as u128) as u64
+    }
 }
 
 pub(crate) enum SubmitError<I> {
@@ -85,11 +103,8 @@ impl<I: Send + 'static, O: Send + 'static> OrderedComputePool<I, O> {
                 .name(format!("{name}-{index}"))
                 .spawn(move || {
                     while let Ok(job) = receiver.recv() {
-                        let queue_wait_us = job
-                            .submitted_at
-                            .elapsed()
-                            .as_micros()
-                            .min(u64::MAX as u128) as u64;
+                        let queue_wait_us =
+                            job.submitted_at.elapsed().as_micros().min(u64::MAX as u128) as u64;
                         let timer = ComputeIntervalTimer::start();
                         let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             compute(job.input)
@@ -105,6 +120,8 @@ impl<I: Send + 'static, O: Send + 'static> OrderedComputePool<I, O> {
                                 queue_wait_us,
                                 wall_us: measured.wall_us,
                                 thread_cpu_us: measured.thread_cpu_us,
+                                submitted_at: job.submitted_at,
+                                completed_at: Instant::now(),
                             })
                             .is_err()
                         {
@@ -188,14 +205,14 @@ impl<I: Send + 'static, O: Send + 'static> OrderedComputePool<I, O> {
             self.ready.insert(completion.sequence, completion);
         }
         let mut committed = Vec::new();
-        let mut stale = 0;
+        let mut stale = Vec::new();
         while let Some(completion) = self.ready.remove(&self.next_commit_sequence) {
             self.next_commit_sequence = self.next_commit_sequence.wrapping_add(1);
             self.in_flight.fetch_sub(1, Ordering::AcqRel);
             if completion.generation == current_generation {
                 committed.push(completion);
             } else {
-                stale += 1;
+                stale.push(completion);
             }
         }
         DrainBatch { committed, stale }
@@ -205,7 +222,12 @@ impl<I: Send + 'static, O: Send + 'static> OrderedComputePool<I, O> {
         self.in_flight.load(Ordering::Acquire)
     }
 
+    #[cfg(test)]
     pub fn shutdown(mut self) -> anyhow::Result<()> {
+        self.close_and_join()
+    }
+
+    pub fn close_and_join(&mut self) -> anyhow::Result<()> {
         self.senders.clear();
         for thread in self.threads.drain(..) {
             thread
@@ -308,13 +330,13 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(2);
         let batch = loop {
             let batch = pool.drain_ready(4);
-            if batch.stale == 1 || Instant::now() >= deadline {
+            if batch.stale.len() == 1 || Instant::now() >= deadline {
                 break batch;
             }
             std::thread::yield_now();
         };
 
-        assert_eq!(batch.stale, 1);
+        assert_eq!(batch.stale.len(), 1);
         assert!(batch.committed.is_empty());
         pool.shutdown().unwrap();
     }

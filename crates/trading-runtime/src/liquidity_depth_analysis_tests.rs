@@ -24,6 +24,7 @@ mod task_timing;
 
 struct Fixture {
     state: DepthAnalysisState,
+    delta_ready_rx: mpsc::Receiver<()>,
     root: PathBuf,
     snapshot_rx: watch::Receiver<LiquidityApiSnapshotV2>,
     maintenance: StorageMaintenance,
@@ -361,6 +362,7 @@ fn fixture() -> Fixture {
     let (snapshot_tx, snapshot_rx) = watch::channel(previous.clone());
     let (event_tx, _) = broadcast::channel(256);
     let (behavior_tx, _) = watch::channel(None);
+    let (delta_ready_tx, delta_ready_rx) = mpsc::channel();
     let (maintenance, maintenance_task) = StorageMaintenance::start(64);
     let depth_recorder = DepthTapeRecorder::start(DepthTapeRecorderConfig {
         depth_path: policy.depth_delta_tape_path.clone(),
@@ -397,6 +399,10 @@ fn fixture() -> Fixture {
     .unwrap();
     let state = DepthAnalysisState {
         delta: Default::default(),
+        delta_compute: start_delta_compute_pool(move || {
+            let _ = delta_ready_tx.send(());
+        })
+        .unwrap(),
         state: LiquidityEngineState::new(&policy.state, Some(engine)),
         policy,
         seen_trade_ids: Default::default(),
@@ -412,6 +418,7 @@ fn fixture() -> Fixture {
     };
     Fixture {
         state,
+        delta_ready_rx,
         root,
         snapshot_rx,
         maintenance,

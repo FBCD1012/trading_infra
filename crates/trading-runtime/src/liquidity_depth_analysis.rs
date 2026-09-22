@@ -2,6 +2,7 @@
 use crate::{
     liquidity_analysis_worker::Generation,
     liquidity_compute_observability::LiquidityComputeObservers,
+    liquidity_delta_compute_pool::OrderedComputePool,
     liquidity_driver::{LiquidityWatchPolicy, compute_wall_v2_snapshot},
     liquidity_engine_state::LiquidityEngineState,
     liquidity_monitor::AggTradeSample,
@@ -38,7 +39,11 @@ pub(crate) struct DepthAnalysisInput {
 
 #[path = "liquidity_depth_analysis_delta.rs"]
 mod delta;
-pub(crate) use delta::DeltaAttributionState;
+pub(crate) use delta::{
+    DeltaAttributionState, DeltaComputeOutput, DeltaComputeRequest, start_delta_compute_pool,
+};
+
+pub(crate) type DeltaComputePool = OrderedComputePool<DeltaComputeRequest, DeltaComputeOutput>;
 
 #[cfg(test)]
 #[path = "liquidity_depth_analysis_tests.rs"]
@@ -46,6 +51,7 @@ mod tests;
 
 pub(crate) struct DepthAnalysisState {
     pub delta: DeltaAttributionState,
+    pub delta_compute: DeltaComputePool,
     pub seen_trade_ids: std::collections::HashSet<u64>,
     pub recent_trade_ids: std::collections::VecDeque<u64>,
     pub state: LiquidityEngineState,
@@ -344,7 +350,13 @@ impl DepthAnalysisState {
         }
         self.tick(generation);
     }
-    pub fn finish(self) {
+    pub fn finish(mut self) {
+        if let Err(error) = self.delta_compute.close_and_join() {
+            tracing::warn!("delta compute pool shutdown failed: {error:#}");
+        }
+        if let Some(generation) = self.delta.last_generation.clone() {
+            self.commit_ready_delta_results(&generation);
+        }
         if let Err(error) = self.publisher.shutdown() {
             tracing::warn!("Wall publication shutdown failed: {error:#}");
         }

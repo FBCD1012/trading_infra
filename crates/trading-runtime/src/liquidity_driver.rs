@@ -309,6 +309,10 @@ pub async fn watch(
     let storage_maintenance_driver = storage_maintenance.clone();
     let depth_tape_recorder = DepthTapeRecorder::start(policy.tape_recorder.clone());
     let (behavior_tx, behavior_rx) = watch::channel(None);
+    let (delta_compute_ready_tx, mut delta_compute_ready_rx) = mpsc::channel::<()>(1);
+    let delta_compute = crate::liquidity_depth_analysis::start_delta_compute_pool(move || {
+        let _ = delta_compute_ready_tx.try_send(());
+    })?;
     let mut analysis_state = LiquidityEngineState::new(&policy.state, state.wall_v2.take());
     if let Some(engine) = analysis_state.wall_v2.as_mut() {
         engine.require_trade_progress();
@@ -351,6 +355,7 @@ pub async fn watch(
     let analysis_result = crate::liquidity_analysis_worker::OrderedAnalysisWorker::start(
         crate::liquidity_depth_analysis::DepthAnalysisState {
             delta: Default::default(),
+            delta_compute,
             seen_trade_ids: Default::default(),
             recent_trade_ids: Default::default(),
             state: analysis_state,
@@ -448,6 +453,15 @@ pub async fn watch(
                             policy.oi_refresh_retry_delays.clone(),
                             oi_refresh_tx.clone(),
                         );
+                    }
+                }
+                Some(()) = delta_compute_ready_rx.recv() => {
+                    if !analysis_worker.offer_tagged(
+                        false,
+                        crate::liquidity_worker_diagnostics::TaskKind::Tick,
+                        |analysis, generation| analysis.tick(generation),
+                    ) {
+                        state.needs_orderbook_resync = true;
                     }
                 }
                 Some(outcome) = oi_refresh_rx.recv() => {

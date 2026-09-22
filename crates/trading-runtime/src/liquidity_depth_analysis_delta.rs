@@ -1,9 +1,54 @@
 //! Delayed attribution uses exchange time and a contiguous, consumed live tape.
 //! A quiet socket or an empty receive queue is not evidence of completeness.
 use super::*;
-use crate::liquidity_depth_delta::build_depth_delta_tape_rows_exchange_time;
+use crate::{
+    liquidity_delta_compute_pool::SubmitError,
+    liquidity_depth_delta::build_depth_delta_tape_rows_exchange_time_slice,
+};
 use std::collections::VecDeque;
-use trading_infra::observability::compute::{ComputeIntervalTimer, DiagnosticStage};
+use trading_infra::observability::compute::{
+    ComputeIntervalMeasurement, ComputeIntervalTimer, DiagnosticStage,
+};
+
+pub(crate) struct DeltaComputeRequest {
+    pub input: DepthAnalysisInput,
+    pub trades: Vec<AggTradeSample>,
+}
+
+pub(crate) struct DeltaComputeOutput {
+    pub input: DepthAnalysisInput,
+    pub rows: Vec<trading_core::liquidity_microstructure::DepthDeltaTapeRow>,
+}
+
+pub(crate) fn start_delta_compute_pool(
+    notify: impl Fn() + Send + Sync + 'static,
+) -> std::io::Result<DeltaComputePool> {
+    DeltaComputePool::start(
+        "liquidity-delta-compute",
+        2,
+        64,
+        |request: DeltaComputeRequest| {
+            let input = request.input;
+            let rows = build_depth_delta_tape_rows_exchange_time_slice(
+                input.metadata.received_time_ms,
+                &input.metadata,
+                &input.old_bids,
+                &input.old_asks,
+                &input.bids,
+                &input.asks,
+                &request.trades,
+                input.execution_since_ms.expect("covered start"),
+                input
+                    .metadata
+                    .transaction_time_ms
+                    .or(input.metadata.exchange_event_time_ms)
+                    .expect("covered end"),
+            );
+            Ok(DeltaComputeOutput { input, rows })
+        },
+        notify,
+    )
+}
 
 #[derive(Default)]
 pub(crate) struct TradeCoverage {
@@ -79,6 +124,7 @@ pub(crate) struct DeltaAttributionState {
     valid_from_ms: Option<i64>,
     invalid_through_ms: Option<i64>,
     behavior_invalidated: bool,
+    pub last_generation: Option<Generation>,
 }
 
 impl DepthAnalysisState {
@@ -160,6 +206,8 @@ impl DepthAnalysisState {
     }
     pub fn tick(&mut self, generation: &Generation) {
         let _tick = DiagnosticStage::start("delta.tick", None);
+        self.delta.last_generation = Some(generation.clone());
+        self.commit_ready_delta_results(generation);
         if self.delta.behavior_invalidated {
             generation.admit(|| {
                 self.behavior_tx.send_replace(None);
@@ -202,10 +250,170 @@ impl DepthAnalysisState {
                 );
                 continue;
             }
-            self.complete_delta(input, &epoch);
+            let start_ms = input.execution_since_ms.expect("covered start");
+            let end_ms = input
+                .metadata
+                .transaction_time_ms
+                .or(input.metadata.exchange_event_time_ms)
+                .expect("covered end");
+            let trades = self
+                .state
+                .trade_buffer
+                .iter()
+                .rev()
+                .skip_while(|trade| trade.ts.timestamp_millis() > end_ms)
+                .take_while(|trade| trade.ts.timestamp_millis() > start_ms)
+                .cloned()
+                .collect::<Vec<_>>();
+            let event_id = input.metadata.observation_id.clone();
+            match self.delta_compute.try_submit(
+                epoch.epoch(),
+                event_id.clone(),
+                DeltaComputeRequest { input, trades },
+            ) {
+                Ok(sequence) => tracing::debug!(
+                    event_code = "delta.compute.submitted",
+                    sequence,
+                    generation = epoch.epoch(),
+                    event_id,
+                    in_flight = self.delta_compute.in_flight(),
+                    "depth delta row construction submitted"
+                ),
+                Err(SubmitError::Saturated { input }) => {
+                    self.delta.pending.push_front((input.input, epoch));
+                    break;
+                }
+                Err(SubmitError::Closed { input }) => {
+                    self.reject_delta(&input.input, &epoch, "DELTA_COMPUTE_POOL_CLOSED");
+                    break;
+                }
+            }
         }
     }
-    fn complete_delta(&mut self, input: DepthAnalysisInput, generation: &Generation) {
+
+    pub(super) fn commit_ready_delta_results(&mut self, generation: &Generation) {
+        let batch = self.delta_compute.drain_ready(generation.epoch());
+        if !batch.stale.is_empty() {
+            tracing::debug!(
+                event_code = "delta.compute.stale",
+                stale = batch.stale.len(),
+                generation = generation.epoch(),
+                "discarded obsolete depth delta computations"
+            );
+        }
+        for completion in batch.stale {
+            let total_age_us = completion.total_age_us();
+            if let Ok(output) = completion.output {
+                self.observers
+                    .depth_delta()
+                    .begin(
+                        ComputeOperation::new("liquidity.depth_delta")
+                            .with_symbol(&self.policy.driver.futures_pair)
+                            .with_event_id(&output.input.metadata.observation_id),
+                    )
+                    .reject_measured(
+                        "ANALYSIS_GENERATION_OBSOLETE",
+                        "computed facts did not enter persistence or publication",
+                        ComputeOutput::new("depth.v3").with_quality(
+                            "phases",
+                            serde_json::json!({
+                                "row_build": {
+                                    "wall_us": completion.wall_us,
+                                    "thread_cpu_us": completion.thread_cpu_us,
+                                },
+                                "recorder_enqueue": serde_json::Value::Null,
+                                "behavior_publish": serde_json::Value::Null,
+                            }),
+                        ),
+                        ComputeIntervalMeasurement {
+                            wall_us: total_age_us,
+                            thread_cpu_us: completion.thread_cpu_us,
+                        },
+                    );
+            }
+        }
+        for completion in batch.committed {
+            let sequence = completion.sequence;
+            let completion_generation = completion.generation;
+            let event_id = completion.event_id.clone();
+            let queue_wait_us = completion.queue_wait_us;
+            let wall_us = completion.wall_us;
+            let thread_cpu_us = completion.thread_cpu_us;
+            let total_age_us = completion.total_age_us();
+            let reorder_wait_us = completion.reorder_wait_us();
+            match completion.output {
+                Ok(output)
+                    if self.delta.invalid_through_ms.is_some_and(|boundary| {
+                        output.input.since.timestamp_millis() < boundary
+                    }) =>
+                {
+                    self.observers
+                        .depth_delta()
+                        .begin(
+                            ComputeOperation::new("liquidity.depth_delta")
+                                .with_symbol(&self.policy.driver.futures_pair)
+                                .with_event_id(&output.input.metadata.observation_id),
+                        )
+                        .reject_measured(
+                            "BEHAVIOR_INTERVAL_CROSSES_GAP",
+                            "completed attribution predates a newer rejected interval",
+                            ComputeOutput::new("depth.v3").with_quality(
+                                "phases",
+                                serde_json::json!({
+                                    "row_build": {
+                                        "wall_us": wall_us,
+                                        "thread_cpu_us": thread_cpu_us,
+                                    },
+                                    "recorder_enqueue": serde_json::Value::Null,
+                                    "behavior_publish": serde_json::Value::Null,
+                                }),
+                            ),
+                            ComputeIntervalMeasurement {
+                                wall_us: total_age_us,
+                                thread_cpu_us,
+                            },
+                        );
+                }
+                Ok(output) => self.complete_delta(
+                    output,
+                    generation,
+                    sequence,
+                    completion_generation,
+                    event_id,
+                    queue_wait_us,
+                    wall_us,
+                    thread_cpu_us,
+                    total_age_us,
+                    reorder_wait_us,
+                ),
+                Err(error) => {
+                    generation.invalidate();
+                    tracing::error!(
+                        event_code = "delta.compute.failed",
+                        sequence,
+                        event_id,
+                        error,
+                        "depth delta compute worker failed"
+                    );
+                }
+            }
+        }
+    }
+
+    fn complete_delta(
+        &mut self,
+        output: DeltaComputeOutput,
+        generation: &Generation,
+        sequence: u64,
+        completion_generation: u64,
+        event_id: String,
+        queue_wait_us: u64,
+        compute_wall_us: u64,
+        compute_cpu_us: Option<u64>,
+        total_age_us: u64,
+        reorder_wait_us: u64,
+    ) {
+        let DeltaComputeOutput { input, rows } = output;
         let _delta = DiagnosticStage::start(
             "delta.attribution_task",
             Some(&input.metadata.observation_id),
@@ -217,25 +425,22 @@ impl DepthAnalysisState {
         );
         let operation_stage = DiagnosticStage::start("delta.operation", None);
         let total_timer = ComputeIntervalTimer::start();
-        let row_timer = ComputeIntervalTimer::start();
-        let row_stage = DiagnosticStage::start("delta.row_build", None);
-        let rows = build_depth_delta_tape_rows_exchange_time(
-            input.metadata.received_time_ms,
-            &input.metadata,
-            &input.old_bids,
-            &input.old_asks,
-            &input.bids,
-            &input.asks,
-            &self.state.trade_buffer,
-            input.execution_since_ms.expect("covered start"),
-            input
-                .metadata
-                .transaction_time_ms
-                .or(input.metadata.exchange_event_time_ms)
-                .expect("covered end"),
+        let row_build = ComputeIntervalMeasurement {
+            wall_us: compute_wall_us,
+            thread_cpu_us: compute_cpu_us,
+        };
+        tracing::debug!(
+            event_code = "delta.compute.completed",
+            sequence,
+            generation = completion_generation,
+            event_id,
+            queue_wait_us,
+            compute_wall_us,
+            compute_cpu_us,
+            total_age_us,
+            reorder_wait_us,
+            "depth delta row construction completed"
         );
-        let row_build = row_timer.finish();
-        drop(row_stage);
         let behavior_timer = ComputeIntervalTimer::start();
         let behavior_stage = DiagnosticStage::start("delta.behavior_windows", None);
         let count = rows.len();
@@ -276,7 +481,13 @@ impl DepthAnalysisState {
             self.behavior_tx.send_replace(behavior);
             behavior_publish = Some(publish_timer.finish());
         });
-        let total = total_timer.finish();
+        let commit = total_timer.finish();
+        let total = ComputeIntervalMeasurement {
+            wall_us: total_age_us.saturating_add(commit.wall_us),
+            thread_cpu_us: compute_cpu_us
+                .zip(commit.thread_cpu_us)
+                .map(|(compute, commit)| compute.saturating_add(commit)),
+        };
         let output_stage = DiagnosticStage::start("delta.diagnostic_output", None);
         let output = ComputeOutput::new("depth.v3")
             .with_quality("changed_rows", count)
@@ -288,7 +499,7 @@ impl DepthAnalysisState {
             .with_quality(
                 "phases",
                 serde_json::json!({
-                    "row_build": row_build, "behavior_windows": behavior_windows,
+                    "row_build": row_build, "commit": commit, "behavior_windows": behavior_windows,
                     "recorder_enqueue": recorder_enqueue, "behavior_publish": behavior_publish,
                 }),
             );

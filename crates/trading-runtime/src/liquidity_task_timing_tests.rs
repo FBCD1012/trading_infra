@@ -58,9 +58,21 @@ async fn empty_delta_does_not_report_a_recorder_enqueue_that_never_happened() {
         || {},
     )
     .unwrap();
+    let initial_dispatch = dispatch.clone();
     worker.offer(true, move |state, generation| {
-        tracing::dispatcher::with_default(&dispatch, || state.depth(frame, generation))
+        tracing::dispatcher::with_default(&initial_dispatch, || state.depth(frame, generation))
     });
+    fixture
+        .delta_ready_rx
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap();
+    let commit_dispatch = dispatch.clone();
+    worker.offer(false, move |state, generation| {
+        tracing::dispatcher::with_default(&commit_dispatch, || state.tick(generation))
+    });
+    let (done_tx, done_rx) = mpsc::channel();
+    worker.offer(false, move |_, _| done_tx.send(()).unwrap());
+    done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     worker.shutdown().unwrap();
     fixture.maintenance.shutdown().await.unwrap();
     fixture.maintenance_task.await.unwrap();
@@ -104,21 +116,29 @@ async fn blocked_behavior_publish_is_attributed_to_its_own_phase() {
         || {},
     )
     .unwrap();
-    let (entered_tx, entered_rx) = mpsc::channel();
+    let initial_dispatch = dispatch.clone();
     worker.offer(true, move |state, generation| {
-        tracing::dispatcher::with_default(&dispatch, || {
+        tracing::dispatcher::with_default(&initial_dispatch, || state.depth(frame, generation));
+    });
+    fixture
+        .delta_ready_rx
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let commit_dispatch = dispatch.clone();
+    worker.offer(false, move |state, generation| {
+        tracing::dispatcher::with_default(&commit_dispatch, || {
             entered_tx.send(()).unwrap();
-            state.depth(frame, generation);
+            state.tick(generation);
         });
     });
     entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     std::thread::sleep(Duration::from_millis(400));
     let during = worker.metrics();
     drop(guard);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while worker.metrics()["completed"] == 0 && Instant::now() < deadline {
-        std::thread::yield_now();
-    }
+    let (done_tx, done_rx) = mpsc::channel();
+    worker.offer(false, move |_, _| done_tx.send(()).unwrap());
+    done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     let after = worker.metrics();
     worker.shutdown().unwrap();
     fixture.maintenance.shutdown().await.unwrap();
@@ -161,9 +181,11 @@ async fn blocked_behavior_publish_is_attributed_to_its_own_phase() {
                 .unwrap()
     );
     assert!(during["active_task"]["age_us"].as_u64().unwrap() >= 100_000);
+    // The compute event now measures off-thread row construction plus the
+    // ordered commit. The worker metric covers only that ordered commit task.
     assert!(
-        after["last_completed_task"]["wall_us"].as_u64().unwrap()
-            >= quality["timing"]["wall_us"].as_u64().unwrap()
+        after["max_task"]["wall_us"].as_u64().unwrap()
+            >= quality["phases"]["commit"]["wall_us"].as_u64().unwrap()
     );
     assert!(after["last_completed_task"].get("thread_cpu_us").is_some());
     assert!(after["active_task"].is_null());
@@ -211,14 +233,26 @@ async fn obsolete_generation_does_not_invent_publication_timings() {
     .unwrap();
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
+    let initial_dispatch = dispatch.clone();
     worker.offer(true, move |state, generation| {
         entered_tx.send(()).unwrap();
         release_rx.recv().unwrap();
-        tracing::dispatcher::with_default(&dispatch, || state.depth(frame, generation));
+        tracing::dispatcher::with_default(&initial_dispatch, || state.depth(frame, generation));
     });
     entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     worker.reset();
     release_tx.send(()).unwrap();
+    fixture
+        .delta_ready_rx
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap();
+    let commit_dispatch = dispatch.clone();
+    worker.offer(false, move |state, generation| {
+        tracing::dispatcher::with_default(&commit_dispatch, || state.tick(generation))
+    });
+    let (done_tx, done_rx) = mpsc::channel();
+    worker.offer(false, move |_, _| done_tx.send(()).unwrap());
+    done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     worker.shutdown().unwrap();
     fixture.maintenance.shutdown().await.unwrap();
     fixture.maintenance_task.await.unwrap();
