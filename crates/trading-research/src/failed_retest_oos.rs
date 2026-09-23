@@ -365,7 +365,9 @@ pub fn failed_retest_unavailable_checkpoint_ids(
             rejections.iter().any(|rejection| {
                 matches!(
                     rejection.reason.as_str(),
-                    "SETTLEMENT_DEADLINE_MISSED" | "SETTLEMENT_SOURCE_RANGE_ENDED"
+                    "SETTLEMENT_DEADLINE_MISSED"
+                        | "SETTLEMENT_SOURCE_RANGE_ENDED"
+                        | "SUPERVISOR_QUALITY_INTERRUPTED"
                 ) && rejection.episode_id.as_deref() == Some(checkpoint.episode_id.as_str())
                     && rejection.last_state == Some(checkpoint.state)
                     && rejection.rejection_id.starts_with(&prefix)
@@ -3090,5 +3092,26 @@ mod tests {
         assert_eq!(direction.hit_rate, Some(1.0));
         assert!(!report.calibrated);
         assert!(!report.actionable);
+    }
+
+    #[test]
+    fn supervisor_quality_interruption_restores_checkpoint_as_already_attempted() {
+        let checkpoint = first_checkpoint();
+        let rejection = FailedRetestRejectionV1 {
+            rejection_id: format!(
+                "{}:SUPERVISOR_QUALITY_INTERRUPTED",
+                checkpoint.checkpoint_id
+            ),
+            episode_id: Some(checkpoint.episode_id.clone()),
+            recorded_at_ms: checkpoint.observed_at_ms + 1,
+            last_state: Some(checkpoint.state),
+            reason: "SUPERVISOR_QUALITY_INTERRUPTED".into(),
+            actionable: false,
+        };
+
+        assert!(
+            failed_retest_unavailable_checkpoint_ids(&[checkpoint.clone()], &[rejection])
+                .contains(&checkpoint.checkpoint_id)
+        );
     }
 }
