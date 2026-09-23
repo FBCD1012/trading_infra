@@ -205,9 +205,7 @@ async fn uncommitted_age_deadline_degrades_without_losing_committed_frames() {
     tape_settings.max_uncommitted_age = Duration::from_millis(1);
     let (set, guard) = MarketTapeSet::open(tape_settings, identity()).unwrap();
     let ingress = set.ingress(MarketFeedKind::Liquidation, "BTCUSDT").unwrap();
-    let mut reader = set
-        .reader(MarketFeedKind::Liquidation, "BTCUSDT")
-        .unwrap();
+    let mut reader = set.reader(MarketFeedKind::Liquidation, "BTCUSDT").unwrap();
     let generation = ingress.start_generation().await.unwrap();
     let first = ingress
         .append(
@@ -239,7 +237,54 @@ async fn uncommitted_age_deadline_degrades_without_losing_committed_frames() {
     assert_eq!(stream.received_sequence, 2);
     assert_eq!(stream.durable_sequence, 2);
     assert!(stream.deadline_breaches >= 1);
+    assert!(stream.deadline_degraded);
+    assert!(stream.last_commit_oldest_age_us >= 1_000);
+    assert!(stream.max_commit_oldest_age_us >= stream.last_commit_oldest_age_us);
+    assert!(stream.last_commit_batch_frames >= 1);
+    assert!(stream.last_commit_latency_us >= stream.last_commit_collect_us);
+    assert!(stream.last_commit_latency_us >= stream.last_commit_write_us);
+    assert!(stream.last_commit_latency_us >= stream.last_commit_sync_us);
     assert!(stream.fatal_error.is_none());
+    guard.shutdown().await.unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn late_frame_is_not_visible_before_its_durable_commit() {
+    let root = temp_root("late-not-visible");
+    let mut tape_settings = settings(root.clone());
+    tape_settings.commit_interval = Duration::from_millis(50);
+    tape_settings.max_uncommitted_age = Duration::from_millis(5);
+    let (set, guard) = MarketTapeSet::open(tape_settings, identity()).unwrap();
+    let ingress = set.ingress(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+    let mut reader = set.reader(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+    let generation = ingress.start_generation().await.unwrap();
+
+    let pending = ingress
+        .enqueue(
+            generation,
+            Utc::now(),
+            MarketFrameSourceV1::WebSocket,
+            RawMarketPayload::Text(b"not-yet-durable".to_vec()),
+        )
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(5), reader.next_committed())
+            .await
+            .is_err(),
+        "reader exposed the frame before the delayed batch committed"
+    );
+
+    let identity = pending.committed().await.unwrap();
+    let committed = reader.next_committed().await.unwrap().unwrap();
+    assert_eq!(committed.identity.as_ref(), Some(&identity));
+    reader.ack_consumed(&identity).unwrap();
+    reader.flush_checkpoint().unwrap();
+    let health = set.health_snapshot();
+    assert!(health.streams[0].deadline_breaches >= 1);
+    assert!(health.streams[0].fatal_error.is_none());
+
     guard.shutdown().await.unwrap();
     fs::remove_dir_all(root).unwrap();
 }

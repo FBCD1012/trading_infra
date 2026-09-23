@@ -25,11 +25,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
-use tracing::{debug, error, warn};
+use tracing::{debug, error, info, warn};
 use trading_core::market_ingress::{MarketFeedKind, MarketFrameIdentityV1, MarketFrameSourceV1};
 
 use crate::liquidity_wall_storage::available_space_bytes;
-use crate::observability::ProcessIdentity;
+use crate::observability::{ProcessIdentity, compute::ThreadCpuTimer};
 use crate::websocket_transport::{
     ConnectionEstablishedHook, HeartbeatSettings, ReceiveQueuePolicy,
     connect_binance_websocket_with_heartbeat_settings, notify_connection_established,
@@ -220,6 +220,18 @@ pub struct MarketTapeStreamHealthSnapshot {
     pub oldest_uncommitted_age_ms: Option<u64>,
     pub last_commit_latency_us: u64,
     pub deadline_breaches: u64,
+    pub deadline_degraded: bool,
+    pub last_deadline_breach_age_us: Option<u64>,
+    pub last_commit_oldest_age_us: u64,
+    pub max_commit_oldest_age_us: u64,
+    pub last_commit_batch_frames: u64,
+    pub last_commit_batch_bytes: u64,
+    pub last_commit_collect_us: u64,
+    pub last_commit_rotate_us: u64,
+    pub last_commit_write_us: u64,
+    pub last_commit_sync_us: u64,
+    pub last_commit_bookkeeping_us: u64,
+    pub last_commit_thread_cpu_us: Option<u64>,
     pub sync_errors: u64,
     pub recovered_truncated_bytes: u64,
     pub external_gaps: u64,
@@ -1099,6 +1111,18 @@ struct StreamState {
     oldest_uncommitted_epoch_ms: AtomicU64,
     last_commit_latency_us: AtomicU64,
     deadline_breaches: AtomicU64,
+    deadline_degraded: AtomicBool,
+    last_deadline_breach_age_us: AtomicU64,
+    last_commit_oldest_age_us: AtomicU64,
+    max_commit_oldest_age_us: AtomicU64,
+    last_commit_batch_frames: AtomicU64,
+    last_commit_batch_bytes: AtomicU64,
+    last_commit_collect_us: AtomicU64,
+    last_commit_rotate_us: AtomicU64,
+    last_commit_write_us: AtomicU64,
+    last_commit_sync_us: AtomicU64,
+    last_commit_bookkeeping_us: AtomicU64,
+    last_commit_thread_cpu_us: AtomicU64,
     sync_errors: AtomicU64,
     recovered_truncated_bytes: AtomicU64,
     external_gaps: AtomicU64,
@@ -1189,6 +1213,18 @@ impl StreamState {
             oldest_uncommitted_epoch_ms: AtomicU64::new(0),
             last_commit_latency_us: AtomicU64::new(0),
             deadline_breaches: AtomicU64::new(0),
+            deadline_degraded: AtomicBool::new(false),
+            last_deadline_breach_age_us: AtomicU64::new(0),
+            last_commit_oldest_age_us: AtomicU64::new(0),
+            max_commit_oldest_age_us: AtomicU64::new(0),
+            last_commit_batch_frames: AtomicU64::new(0),
+            last_commit_batch_bytes: AtomicU64::new(0),
+            last_commit_collect_us: AtomicU64::new(0),
+            last_commit_rotate_us: AtomicU64::new(0),
+            last_commit_write_us: AtomicU64::new(0),
+            last_commit_sync_us: AtomicU64::new(0),
+            last_commit_bookkeeping_us: AtomicU64::new(0),
+            last_commit_thread_cpu_us: AtomicU64::new(u64::MAX),
             sync_errors: AtomicU64::new(0),
             recovered_truncated_bytes: AtomicU64::new(scan.truncated_bytes),
             external_gaps: AtomicU64::new(0),
@@ -1375,6 +1411,22 @@ impl StreamState {
             oldest_uncommitted_age_ms: (oldest > 0).then(|| now_epoch_ms().saturating_sub(oldest)),
             last_commit_latency_us: self.last_commit_latency_us.load(Ordering::Acquire),
             deadline_breaches: self.deadline_breaches.load(Ordering::Acquire),
+            deadline_degraded: self.deadline_degraded.load(Ordering::Acquire),
+            last_deadline_breach_age_us: nonzero_metric(
+                self.last_deadline_breach_age_us.load(Ordering::Acquire),
+            ),
+            last_commit_oldest_age_us: self.last_commit_oldest_age_us.load(Ordering::Acquire),
+            max_commit_oldest_age_us: self.max_commit_oldest_age_us.load(Ordering::Acquire),
+            last_commit_batch_frames: self.last_commit_batch_frames.load(Ordering::Acquire),
+            last_commit_batch_bytes: self.last_commit_batch_bytes.load(Ordering::Acquire),
+            last_commit_collect_us: self.last_commit_collect_us.load(Ordering::Acquire),
+            last_commit_rotate_us: self.last_commit_rotate_us.load(Ordering::Acquire),
+            last_commit_write_us: self.last_commit_write_us.load(Ordering::Acquire),
+            last_commit_sync_us: self.last_commit_sync_us.load(Ordering::Acquire),
+            last_commit_bookkeeping_us: self.last_commit_bookkeeping_us.load(Ordering::Acquire),
+            last_commit_thread_cpu_us: optional_metric(
+                self.last_commit_thread_cpu_us.load(Ordering::Acquire),
+            ),
             sync_errors: self.sync_errors.load(Ordering::Acquire),
             recovered_truncated_bytes: self.recovered_truncated_bytes.load(Ordering::Acquire),
             external_gaps: self.external_gaps.load(Ordering::Acquire),
@@ -1519,6 +1571,7 @@ fn writer_loop(
         }
 
         let started = Instant::now();
+        let cpu_timer = ThreadCpuTimer::start();
         let deadline = started + state.settings.commit_interval;
         let mut batch = vec![first];
         let mut batch_bytes = batch[0].queue_bytes() as usize;
@@ -1548,22 +1601,27 @@ fn writer_loop(
                 Err(mpsc::error::TryRecvError::Disconnected) => break,
             }
         }
+        let collect_us = elapsed_us(started);
 
-        let commit_result = (|| {
+        let rotate_started = Instant::now();
+        let rotation_result = (|| {
             if should_rotate(&state, &file, segment_started)? {
                 rotate_active_segment(&state, &mut file)?;
                 segment_started = Instant::now();
             }
-            commit_batch(&state, &mut file, &batch)
+            Ok(())
         })();
+        let rotate_us = elapsed_us(rotate_started);
+        let commit_result = rotation_result.and_then(|()| commit_batch(&state, &mut file, &batch));
         match commit_result {
-            Ok((durable_offset, durable_sequence)) => {
+            Ok(commit) => {
+                let bookkeeping_started = Instant::now();
                 state
                     .durable_offset
-                    .store(durable_offset, Ordering::Release);
+                    .store(commit.durable_offset, Ordering::Release);
                 state
                     .durable_sequence
-                    .fetch_max(durable_sequence, Ordering::Release);
+                    .fetch_max(commit.durable_sequence, Ordering::Release);
                 if let Some(received_at_ms) = batch
                     .iter()
                     .filter_map(|command| match command {
@@ -1578,21 +1636,90 @@ fn writer_loop(
                         .durable_received_at_ms
                         .fetch_max(received_at_ms, Ordering::Release);
                 }
-                state.last_commit_latency_us.store(
-                    started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64,
-                    Ordering::Release,
-                );
-                if started.elapsed() > Duration::from_millis(20) {
+                if commit.deadline_breached {
+                    state.deadline_breaches.fetch_add(1, Ordering::Relaxed);
+                    state
+                        .last_deadline_breach_age_us
+                        .store(commit.oldest_age_us, Ordering::Release);
+                    if !state.deadline_degraded.swap(true, Ordering::AcqRel) {
+                        warn!(
+                            event_code = "market.tape.deadline_breached",
+                            feed = state.feed.as_str(),
+                            symbol = %state.symbol,
+                            oldest_age_us = commit.oldest_age_us,
+                            objective_us = duration_us(state.settings.max_uncommitted_age),
+                            "market tape commit latency objective breached; continuing ordered durability catch-up"
+                        );
+                    }
+                } else if state.deadline_degraded.swap(false, Ordering::AcqRel) {
+                    info!(
+                        event_code = "market.tape.deadline_recovered",
+                        feed = state.feed.as_str(),
+                        symbol = %state.symbol,
+                        oldest_age_us = commit.oldest_age_us,
+                        objective_us = duration_us(state.settings.max_uncommitted_age),
+                        "market tape commit latency recovered"
+                    );
+                }
+                let batch_frames = u64::try_from(batch.len()).unwrap_or(u64::MAX);
+                let batch_bytes = u64::try_from(batch_bytes).unwrap_or(u64::MAX);
+                complete_batch(&state, batch, Ok(()));
+                state.notify.notify_waiters();
+                let bookkeeping_us = elapsed_us(bookkeeping_started);
+                let wall_us = elapsed_us(started);
+                let thread_cpu_us = cpu_timer.elapsed_us();
+                state
+                    .last_commit_latency_us
+                    .store(wall_us, Ordering::Release);
+                state
+                    .last_commit_oldest_age_us
+                    .store(commit.oldest_age_us, Ordering::Release);
+                state
+                    .max_commit_oldest_age_us
+                    .fetch_max(commit.oldest_age_us, Ordering::Relaxed);
+                state
+                    .last_commit_batch_frames
+                    .store(batch_frames, Ordering::Release);
+                state
+                    .last_commit_batch_bytes
+                    .store(batch_bytes, Ordering::Release);
+                state
+                    .last_commit_collect_us
+                    .store(collect_us, Ordering::Release);
+                state
+                    .last_commit_rotate_us
+                    .store(rotate_us, Ordering::Release);
+                state
+                    .last_commit_write_us
+                    .store(commit.write_us, Ordering::Release);
+                state
+                    .last_commit_sync_us
+                    .store(commit.sync_us, Ordering::Release);
+                state
+                    .last_commit_bookkeeping_us
+                    .store(bookkeeping_us, Ordering::Release);
+                state
+                    .last_commit_thread_cpu_us
+                    .store(thread_cpu_us.unwrap_or(u64::MAX), Ordering::Release);
+                if wall_us > 20_000 {
                     debug!(
                         event_code = "market.tape.commit_slow",
                         feed = state.feed.as_str(),
                         symbol = %state.symbol,
-                        latency_us = started.elapsed().as_micros() as u64,
+                        batch_frames,
+                        batch_bytes,
+                        collect_us,
+                        rotate_us,
+                        write_us = commit.write_us,
+                        sync_us = commit.sync_us,
+                        bookkeeping_us,
+                        wall_us,
+                        thread_cpu_us = ?thread_cpu_us,
+                        oldest_age_us = commit.oldest_age_us,
+                        deadline_breached = commit.deadline_breached,
                         "market tape commit exceeded target"
                     );
                 }
-                complete_batch(&state, batch, Ok(()));
-                state.notify.notify_waiters();
             }
             Err(error) => {
                 let message = format!("{error:#}");
@@ -1813,12 +1940,22 @@ fn enforce_budget_without_deleting_unexpired(state: &StreamState) -> anyhow::Res
     Ok(())
 }
 
+struct BatchCommitOutcome {
+    durable_offset: u64,
+    durable_sequence: u64,
+    write_us: u64,
+    sync_us: u64,
+    oldest_age_us: u64,
+    deadline_breached: bool,
+}
+
 fn commit_batch(
     state: &StreamState,
     file: &mut File,
     batch: &[WriterCommand],
-) -> anyhow::Result<(u64, u64)> {
+) -> anyhow::Result<BatchCommitOutcome> {
     let mut durable_sequence = state.durable_sequence.load(Ordering::Acquire);
+    let write_started = Instant::now();
     for command in batch {
         let WriterCommand::Append {
             metadata, payload, ..
@@ -1831,17 +1968,41 @@ fn commit_batch(
             durable_sequence = durable_sequence.max(sequence);
         }
     }
+    let write_us = elapsed_us(write_started);
+    let sync_started = Instant::now();
     file.sync_data()
         .context("failed to sync market tape batch")?;
-    if batch.iter().any(|command| {
-        command
-            .queued_at()
-            .is_some_and(|queued_at| queued_at.elapsed() > state.settings.max_uncommitted_age)
-    }) {
-        state.deadline_breaches.fetch_add(1, Ordering::Relaxed);
-    }
-    let offset = file.stream_position()?;
-    Ok((offset, durable_sequence))
+    let sync_us = elapsed_us(sync_started);
+    let oldest_age_us = batch
+        .iter()
+        .filter_map(WriterCommand::queued_at)
+        .map(elapsed_us)
+        .max()
+        .unwrap_or(0);
+    Ok(BatchCommitOutcome {
+        durable_offset: file.stream_position()?,
+        durable_sequence,
+        write_us,
+        sync_us,
+        oldest_age_us,
+        deadline_breached: oldest_age_us > duration_us(state.settings.max_uncommitted_age),
+    })
+}
+
+fn elapsed_us(started: Instant) -> u64 {
+    started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64
+}
+
+fn duration_us(duration: Duration) -> u64 {
+    duration.as_micros().min(u128::from(u64::MAX)) as u64
+}
+
+fn optional_metric(value: u64) -> Option<u64> {
+    (value != u64::MAX).then_some(value)
+}
+
+fn nonzero_metric(value: u64) -> Option<u64> {
+    (value > 0).then_some(value)
 }
 
 fn finish_writer(state: &StreamState, file: &mut File) -> anyhow::Result<()> {
