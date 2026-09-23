@@ -44,6 +44,7 @@ use trading_research::{
         progress_line, settle_observation, should_emit_progress, terminal_progress_clear_for,
         terminal_progress_frame,
     },
+    shock_oos_quality::{ShockOosQualityLedger, classify_failed_retest_checkpoint},
     shock_response::{FrozenShockCandidate, TradeEvent},
 };
 
@@ -81,6 +82,7 @@ struct FailedRetestRuntimeV1 {
     thresholds_sha256: String,
     build_sha: String,
     ledger: FailedRetestLedgerV1,
+    quality_ledger: ShockOosQualityLedger,
     registry: FailedRetestEpisodeRegistryV1,
     episodes: Vec<FailedRetestEpisodeV1>,
     checkpoints: Vec<FailedRetestCheckpointV1>,
@@ -161,6 +163,14 @@ impl FailedRetestRuntimeV1 {
         let episodes: Vec<FailedRetestEpisodeV1> = read_jsonl(&output_dir.join("episodes.jsonl"))?;
         let checkpoints: Vec<FailedRetestCheckpointV1> =
             read_jsonl(&output_dir.join("checkpoints.jsonl"))?;
+        let mut quality_ledger = ShockOosQualityLedger::open(output_dir)?;
+        for checkpoint in &checkpoints {
+            quality_ledger.append_if_absent(&classify_failed_retest_checkpoint(
+                checkpoint,
+                &build_sha,
+                checkpoint.observed_at_ms,
+            ))?;
+        }
         let settlements: Vec<FailedRetestSettlementV1> =
             read_jsonl(&output_dir.join("settlements.jsonl"))?;
         let rejections: Vec<FailedRetestRejectionV1> =
@@ -187,6 +197,7 @@ impl FailedRetestRuntimeV1 {
             thresholds_sha256,
             build_sha,
             ledger,
+            quality_ledger,
             registry: FailedRetestEpisodeRegistryV1::default(),
             episodes,
             checkpoints,
@@ -355,6 +366,12 @@ impl FailedRetestRuntimeV1 {
             };
             if let Some(checkpoint) = checkpoint {
                 self.ledger.append_checkpoint(&checkpoint)?;
+                self.quality_ledger
+                    .append_if_absent(&classify_failed_retest_checkpoint(
+                        &checkpoint,
+                        &self.build_sha,
+                        checkpoint.observed_at_ms,
+                    ))?;
                 self.checkpoints.push(checkpoint);
             }
             if state.is_terminal() {
