@@ -17,12 +17,15 @@ use trading_core::{
     liquidity_engine::{LiquidityEngineSnapshot, build_api_events},
     liquidity_microstructure::DepthDeltaTapeMetadata,
     liquidity_wall_v2::LiquidityApiSnapshotV2,
+    market_ingress::MarketFeedKind,
+    market_ingress::MarketFrameSourceV1,
 };
 use trading_infra::{
     binance_rest::BinanceRestClient,
-    binance_ws::{AggTradeEvent, BookTickerEvent},
+    binance_ws::{AggTradeEvent, BookTickerEvent, build_agg_trade_stream_name},
     depth_tape_recorder::{DepthTapeRecorder, DepthTapeRecorderConfig},
     liquidity_wall_storage::{LiquidityWallRecorderConfigV2, LiquidityWallRecorderV2},
+    market_tape::{MarketTapeSet, MarketTapeSettings, RawMarketPayload},
     observability::{ProcessIdentity, current_process_identity},
     storage_maintenance::{StorageMaintenance, StorageRetention},
 };
@@ -39,9 +42,10 @@ use crate::{
     liquidity_engine_state::{LiquidityEngineState, LiquidityEngineStatePolicy},
     liquidity_feed_observability::{FeedObserver, MarketFeed},
     liquidity_ingest::{
-        agg_trade_sample_from_event, apply_futures_message, liquidation_sample_from_event,
-        merge_closed_candle_seed, run_agg_trade_stream, run_book_ticker_stream, run_depth_stream,
-        run_futures_stream, run_liquidation_order_stream,
+        DepthIngressEvent, FuturesIngressEvent, JournaledFeedRuntime, agg_trade_sample_from_event,
+        apply_futures_message, liquidation_sample_from_event, merge_closed_candle_seed,
+        run_agg_trade_stream, run_book_ticker_stream, run_depth_stream, run_futures_stream,
+        run_liquidation_order_stream,
     },
     liquidity_processing_timing::ProcessingStarted,
     liquidity_wall_publication::{WallPublicationState, WallPublicationWorker},
@@ -55,7 +59,7 @@ const DEPTH_LIMIT: usize = 1000;
 const REST_FALLBACK_MIN_INTERVAL: Duration = Duration::from_secs(1);
 
 type AggTradeRestFallbackResult = Result<Vec<AggTradeEvent>, String>;
-type BookTickerRestFallbackResult = Result<BookTickerEvent, String>;
+type BookTickerRestFallbackResult = Result<Option<BookTickerEvent>, String>;
 
 enum FuturesSeedEvent {
     Started,
@@ -88,6 +92,13 @@ pub struct LiquidityWatchPolicy {
         Option<crate::path_risk_v2_feature_tape::PathRiskV2FeatureTapeConfig>,
     pub wall_v2: Option<LiquidityWallV2EnginePolicy>,
     pub wall_v2_recorder: Option<WallV2RecorderPolicy>,
+    pub market_tape: Option<MarketTapeRuntimePolicy>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MarketTapeRuntimePolicy {
+    pub settings: MarketTapeSettings,
+    pub fair_read_batch: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +126,7 @@ pub async fn watch(
     let (book_ticker_rest_tx, mut book_ticker_rest_rx) =
         mpsc::channel::<BookTickerRestFallbackResult>(8);
     let (oi_refresh_tx, mut oi_refresh_rx) = mpsc::channel::<OiRefreshOutcome>(1);
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
     let urls = build_liquidity_stream_urls(&policy.driver);
     let binance_proxy_url = policy.binance_proxy_url.clone();
@@ -148,17 +160,83 @@ pub async fn watch(
     let compute_observers =
         LiquidityComputeObservers::new(feed_identity.clone(), env!("CARGO_PKG_VERSION"));
     let book_ticker_observer = FeedObserver::new(
-        feed_identity,
+        feed_identity.clone(),
         MarketFeed::BookTicker,
         feed_symbol,
         &urls.book_ticker,
     );
+    let (tape_boundary_tx, mut tape_boundary_rx) = mpsc::channel(64);
+
+    let (market_tape_set, market_tape_guard) = match &policy.market_tape {
+        Some(tape) => {
+            let (set, guard) = MarketTapeSet::open(tape.settings.clone(), feed_identity.clone())?;
+            (Some(set), Some(guard))
+        }
+        None => (None, None),
+    };
+    let tape_fair_read_batch = policy
+        .market_tape
+        .as_ref()
+        .map_or(64, |tape| tape.fair_read_batch);
+    let futures_journal = build_journaled_feed(
+        market_tape_set.as_ref(),
+        MarketFeedKind::Futures,
+        &policy.driver.futures_pair,
+        tape_fair_read_batch,
+        tape_boundary_tx.clone(),
+        shutdown_rx.clone(),
+    )?;
+    let depth_journal = build_journaled_feed(
+        market_tape_set.as_ref(),
+        MarketFeedKind::Depth,
+        &policy.driver.futures_pair,
+        tape_fair_read_batch,
+        tape_boundary_tx.clone(),
+        shutdown_rx.clone(),
+    )?;
+    let agg_trade_journal = build_journaled_feed(
+        market_tape_set.as_ref(),
+        MarketFeedKind::AggTrade,
+        &policy.driver.futures_pair,
+        tape_fair_read_batch,
+        tape_boundary_tx.clone(),
+        shutdown_rx.clone(),
+    )?;
+    let liquidation_journal = build_journaled_feed(
+        market_tape_set.as_ref(),
+        MarketFeedKind::Liquidation,
+        &policy.driver.futures_pair,
+        tape_fair_read_batch,
+        tape_boundary_tx.clone(),
+        shutdown_rx.clone(),
+    )?;
+    let book_ticker_journal = build_journaled_feed(
+        market_tape_set.as_ref(),
+        MarketFeedKind::BookTicker,
+        &policy.driver.futures_pair,
+        tape_fair_read_batch,
+        tape_boundary_tx,
+        shutdown_rx.clone(),
+    )?;
+    let agg_trade_recovery_tape = agg_trade_journal
+        .as_ref()
+        .map(|journal| journal.ingress.clone());
+    let futures_recovery_tape = futures_journal
+        .as_ref()
+        .map(|journal| journal.ingress.clone());
+    let depth_recovery_tape = depth_journal
+        .as_ref()
+        .map(|journal| journal.ingress.clone());
+    let book_ticker_recovery_tape = book_ticker_journal
+        .as_ref()
+        .map(|journal| journal.ingress.clone());
 
     let (futures_seed_tx, mut futures_seed_rx) = mpsc::channel(4);
     let seed_rest = rest.clone();
     let seed_pair = policy.driver.futures_pair.clone();
     let seed_contract_type = policy.driver.futures_contract_type.clone();
     let seed_limit = policy.kline_1m_lookback;
+    let seed_recovery_tape = futures_recovery_tape.clone();
     let bootstrap_task = tokio::spawn(async move {
         let mut attempt = 0u32;
         loop {
@@ -174,6 +252,65 @@ pub async fn watch(
                 .await
             {
                 Ok(seed) if !seed.is_empty() => {
+                    let seed = if let Some(tape) = seed_recovery_tape.as_ref() {
+                        let payloads = seed
+                            .iter()
+                            .map(|candle| {
+                                serde_json::to_vec(candle)
+                                    .map(RawMarketPayload::Text)
+                                    .map(|payload| (Utc::now(), payload))
+                                    .map_err(|error| {
+                                        format!("failed to encode futures REST recovery: {error}")
+                                    })
+                            })
+                            .collect::<Result<Vec<_>, String>>();
+                        match payloads {
+                            Ok(payloads) => match tape
+                                .append_recovery_payloads(
+                                    MarketFrameSourceV1::RestRecovery,
+                                    payloads,
+                                    "closed futures kline recovery",
+                                )
+                                .await
+                            {
+                                Ok(Some(identity)) => match tape
+                                    .wait_consumed_at_least(identity.ingress_sequence)
+                                    .await
+                                {
+                                    Ok(()) => Vec::new(),
+                                    Err(error) => {
+                                        let _ = futures_seed_tx
+                                            .send(FuturesSeedEvent::Failed(format!(
+                                                "futures tape consumer failed: {error:#}"
+                                            )))
+                                            .await;
+                                        time::sleep(futures_seed_retry_delay(attempt)).await;
+                                        attempt = attempt.saturating_add(1);
+                                        continue;
+                                    }
+                                },
+                                Ok(None) => Vec::new(),
+                                Err(error) => {
+                                    let _ = futures_seed_tx
+                                        .send(FuturesSeedEvent::Failed(format!(
+                                            "futures tape recovery failed: {error:#}"
+                                        )))
+                                        .await;
+                                    time::sleep(futures_seed_retry_delay(attempt)).await;
+                                    attempt = attempt.saturating_add(1);
+                                    continue;
+                                }
+                            },
+                            Err(error) => {
+                                let _ = futures_seed_tx.send(FuturesSeedEvent::Failed(error)).await;
+                                time::sleep(futures_seed_retry_delay(attempt)).await;
+                                attempt = attempt.saturating_add(1);
+                                continue;
+                            }
+                        }
+                    } else {
+                        seed
+                    };
                     if futures_seed_tx
                         .send(FuturesSeedEvent::Succeeded {
                             seed,
@@ -206,45 +343,79 @@ pub async fn watch(
         }
     });
 
-    let mut tasks = vec![
-        bootstrap_task,
-        tokio::spawn(run_futures_stream(
-            urls.futures,
-            futures_tx,
-            binance_proxy_url.clone(),
-            futures_observer,
-        )),
-        tokio::spawn(run_depth_stream(
-            urls.depth,
-            depth_tx,
-            depth_websocket_idle_timeout(&policy.driver),
-            binance_proxy_url.clone(),
-            depth_observer,
-        )),
-        tokio::spawn(run_agg_trade_stream(
-            urls.trade,
-            trade_tx,
-            agg_trade_websocket_idle_timeout(&policy.driver),
-            binance_proxy_url.clone(),
-            trade_observer.clone(),
-        )),
-        tokio::spawn(run_liquidation_order_stream(
-            urls.liquidation,
-            liquidation_tx,
-            liquidation_websocket_idle_timeout(&policy.driver),
-            binance_proxy_url.clone(),
-            liquidation_observer,
-        )),
-    ];
+    let mut tasks = vec![bootstrap_task];
+    let mut journal_tasks = Vec::new();
+    let futures_is_journaled = futures_journal.is_some();
+    let futures_task = tokio::spawn(run_futures_stream(
+        urls.futures,
+        futures_tx,
+        binance_proxy_url.clone(),
+        futures_observer,
+        futures_journal,
+    ));
+    if futures_is_journaled {
+        journal_tasks.push(futures_task)
+    } else {
+        tasks.push(futures_task)
+    }
+    let depth_is_journaled = depth_journal.is_some();
+    let depth_task = tokio::spawn(run_depth_stream(
+        urls.depth,
+        depth_tx,
+        depth_websocket_idle_timeout(&policy.driver),
+        binance_proxy_url.clone(),
+        depth_observer,
+        depth_journal,
+    ));
+    if depth_is_journaled {
+        journal_tasks.push(depth_task)
+    } else {
+        tasks.push(depth_task)
+    }
+    let trade_is_journaled = agg_trade_journal.is_some();
+    let trade_task = tokio::spawn(run_agg_trade_stream(
+        urls.trade,
+        trade_tx,
+        agg_trade_websocket_idle_timeout(&policy.driver),
+        binance_proxy_url.clone(),
+        trade_observer.clone(),
+        agg_trade_journal,
+    ));
+    if trade_is_journaled {
+        journal_tasks.push(trade_task)
+    } else {
+        tasks.push(trade_task)
+    }
+    let liquidation_is_journaled = liquidation_journal.is_some();
+    let liquidation_task = tokio::spawn(run_liquidation_order_stream(
+        urls.liquidation,
+        liquidation_tx,
+        liquidation_websocket_idle_timeout(&policy.driver),
+        binance_proxy_url.clone(),
+        liquidation_observer,
+        liquidation_journal,
+    ));
+    if liquidation_is_journaled {
+        journal_tasks.push(liquidation_task)
+    } else {
+        tasks.push(liquidation_task)
+    }
     let (storage_maintenance, mut storage_maintenance_task) = StorageMaintenance::start(64);
     if policy.enable_book_ticker {
-        tasks.push(tokio::spawn(run_book_ticker_stream(
+        let book_ticker_is_journaled = book_ticker_journal.is_some();
+        let book_ticker_task = tokio::spawn(run_book_ticker_stream(
             urls.book_ticker,
             book_ticker_tx,
             book_ticker_websocket_idle_timeout(&policy.driver),
             binance_proxy_url.clone(),
             book_ticker_observer,
-        )));
+            book_ticker_journal,
+        ));
+        if book_ticker_is_journaled {
+            journal_tasks.push(book_ticker_task)
+        } else {
+            tasks.push(book_ticker_task)
+        }
     }
 
     // Bind the service before remote warmup. The runtime state starts degraded
@@ -298,8 +469,6 @@ pub async fn watch(
     );
     let (wall_v2_snapshot_tx, wall_v2_snapshot_rx) = watch::channel(initial_wall_v2.clone());
     let (wall_v2_event_tx, _) = broadcast::channel(256);
-    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-
     for event in build_api_events(None, &initial_snapshot) {
         let _ = event_tx.send(event);
     }
@@ -327,31 +496,37 @@ pub async fn watch(
         ),
         64,
     );
-    let publisher =
-        match require_started(publisher_result, &mut tasks, &mut storage_maintenance_task).await {
-            Ok(publisher) => publisher,
-            Err(error) => {
-                // No scientific worker owns these recorders yet. Finalize them
-                // explicitly rather than detaching a partially initialized sink.
-                tokio::task::spawn_blocking(move || {
-                    drop(depth_tape_recorder);
-                    if let Some(recorder) = wall_v2_recorder {
-                        match Arc::try_unwrap(recorder) {
-                            Ok(recorder) => {
-                                if let Err(error) = recorder.shutdown() {
-                                    warn!("wall recorder startup cleanup failed: {error:#}");
-                                }
-                            }
-                            Err(_) => {
-                                warn!("wall recorder startup cleanup retained an unexpected owner")
+    let publisher = match require_started(
+        publisher_result,
+        &mut tasks,
+        &mut journal_tasks,
+        &mut storage_maintenance_task,
+    )
+    .await
+    {
+        Ok(publisher) => publisher,
+        Err(error) => {
+            // No scientific worker owns these recorders yet. Finalize them
+            // explicitly rather than detaching a partially initialized sink.
+            tokio::task::spawn_blocking(move || {
+                drop(depth_tape_recorder);
+                if let Some(recorder) = wall_v2_recorder {
+                    match Arc::try_unwrap(recorder) {
+                        Ok(recorder) => {
+                            if let Err(error) = recorder.shutdown() {
+                                warn!("wall recorder startup cleanup failed: {error:#}");
                             }
                         }
+                        Err(_) => {
+                            warn!("wall recorder startup cleanup retained an unexpected owner")
+                        }
                     }
-                })
-                .await?;
-                return Err(error.into());
-            }
-        };
+                }
+            })
+            .await?;
+            return Err(error.into());
+        }
+    };
     let analysis_result = crate::liquidity_analysis_worker::OrderedAnalysisWorker::start(
         crate::liquidity_depth_analysis::DepthAnalysisState {
             delta: Default::default(),
@@ -375,8 +550,13 @@ pub async fn watch(
         crate::liquidity_depth_analysis::DepthAnalysisState::finish,
         analysis_failure_observer(),
     );
-    let analysis_worker =
-        require_started(analysis_result, &mut tasks, &mut storage_maintenance_task).await?;
+    let analysis_worker = require_started(
+        analysis_result,
+        &mut tasks,
+        &mut journal_tasks,
+        &mut storage_maintenance_task,
+    )
+    .await?;
     let trade_observer_driver = trade_observer.clone();
     let analysis_validity = analysis_worker.validity();
     let analysis_validity_driver = analysis_validity.clone();
@@ -420,6 +600,7 @@ pub async fn watch(
         let mut oi_refresh_in_flight = false;
         let mut oi_retry_not_before = None;
         let mut depth_resync = DepthResync::new();
+        let mut journaled_depth_snapshot_pending = false;
         let mut replay_depth_updates = VecDeque::new();
         let mut feed_queue_high_water = [0_usize; 5];
 
@@ -442,6 +623,38 @@ pub async fn watch(
                 changed = shutdown_rx.changed() => {
                     if changed.is_err() || *shutdown_rx.borrow() {
                         break;
+                    }
+                }
+                Some(boundary) = tape_boundary_rx.recv() => {
+                    debug!(
+                        event_code = "market.tape.generation_invalidated",
+                        feed = boundary.feed.as_str(),
+                        "durable market feed generation invalidated"
+                    );
+                    match boundary.feed {
+                        MarketFeedKind::Depth => {
+                            journaled_depth_snapshot_pending = false;
+                            state.orderbook = None;
+                            state.needs_orderbook_resync = true;
+                            state.processing_timings.depth = None;
+                            replay_depth_updates.clear();
+                            previous_book_levels = None;
+                            previous_depth_exchange_ms = None;
+                            analysis_worker.reset();
+                        }
+                        MarketFeedKind::AggTrade => {
+                            state.processing_timings.agg_trade = None;
+                            analysis_worker.reset();
+                        }
+                        MarketFeedKind::BookTicker => {
+                            state.latest_book_ticker = None;
+                            state.processing_timings.book_ticker = None;
+                            analysis_worker.reset();
+                        }
+                        MarketFeedKind::Futures => {
+                            state.live_candle = None;
+                        }
+                        MarketFeedKind::Liquidation => {}
                     }
                 }
                 _ = oi_refresh_tick.tick() => {
@@ -523,20 +736,32 @@ pub async fn watch(
                     );
                 }
                 Some(message) = futures_rx.recv() => {
-                    match apply_futures_message(&mut state.futures_1m, &mut state.live_candle, message) {
-                        Ok(_) => {}
-                        Err(err) => warn!("failed to decode liquidity futures candle: {err:#}"),
+                    match message {
+                        FuturesIngressEvent::Stream(message) => {
+                            match apply_futures_message(&mut state.futures_1m, &mut state.live_candle, message) {
+                                Ok(_) => {}
+                                Err(err) => warn!("failed to decode liquidity futures candle: {err:#}"),
+                            }
+                        }
+                        FuturesIngressEvent::RecoveryCandle(candle) => {
+                            merge_closed_candle_seed(&mut state.futures_1m, vec![candle]);
+                        }
                     }
                 }
                 result = depth_resync.next() => {
-                    match result.and_then(|snapshot| depth_resync.reconcile(snapshot)) {
-                        Ok(recovered) => {
+                    match result.and_then(|snapshot| match snapshot {
+                        Some(snapshot) => depth_resync.reconcile(snapshot).map(Some),
+                        None => Ok(None),
+                    }) {
+                        Ok(None) => {}
+                        Ok(Some(recovered)) => {
                             state.orderbook = Some(recovered.book);
                             replay_depth_updates = recovered.updates;
                             state.needs_orderbook_resync = false;
                             state.orderbook_resync_failures = 0;
                         }
                         Err(error) => {
+                            journaled_depth_snapshot_pending = false;
                             state.orderbook_resync_failures = state.orderbook_resync_failures.saturating_add(1);
                             if should_log_depth_resync_failure(state.orderbook_resync_failures) {
                                 let next_delay = depth_resync_delay_for_failure(state.orderbook_resync_failures);
@@ -545,8 +770,27 @@ pub async fn watch(
                         }
                     }
                 }
-                Some(update) = next_depth_update(&mut depth_rx, &mut replay_depth_updates) => {
-                    if depth_resync.in_flight() {
+                Some(depth_event) = next_depth_update(&mut depth_rx, &mut replay_depth_updates) => {
+                    let update = match depth_event {
+                        DepthIngressEvent::Delta(update) => update,
+                        DepthIngressEvent::RecoverySnapshot(snapshot) => {
+                            journaled_depth_snapshot_pending = false;
+                            match depth_resync.reconcile(snapshot) {
+                                Ok(recovered) => {
+                                    state.orderbook = Some(recovered.book);
+                                    replay_depth_updates = recovered.updates;
+                                    state.needs_orderbook_resync = false;
+                                    state.orderbook_resync_failures = 0;
+                                }
+                                Err(error) => {
+                                    state.orderbook_resync_failures = state.orderbook_resync_failures.saturating_add(1);
+                                    warn!("journaled depth resync failed: {error}");
+                                }
+                            }
+                            continue;
+                        }
+                    };
+                    if depth_resync.in_flight() || journaled_depth_snapshot_pending {
                         depth_resync.buffer_update(update);
                         continue;
                     }
@@ -775,7 +1019,9 @@ pub async fn watch(
                         Ok(book_ticker) => {
                             book_ticker_rest_failures = 0;
                             book_ticker_rest_retry_delay = REST_FALLBACK_MIN_INTERVAL;
-                            state.latest_book_ticker = Some(book_ticker);
+                            if let Some(book_ticker) = book_ticker {
+                                state.latest_book_ticker = Some(book_ticker);
+                            }
                         }
                         Err(err) => {
                             book_ticker_rest_failures = book_ticker_rest_failures.saturating_add(1);
@@ -810,6 +1056,15 @@ pub async fn watch(
                         depth_queue = depth_rx.len(), agg_trade_queue = trade_rx.len(), book_ticker_queue = book_ticker_rx.len(),
                         sampled_feed_queue_high_water = ?feed_queue_high_water,
                         "liquidity processing queues");
+                    if let Some(tape) = market_tape_set.as_ref() {
+                        let health = tape.health_snapshot();
+                        debug!(
+                            event_code = "market.tape.health",
+                            stream_count = health.streams.len(),
+                            streams = ?health.streams,
+                            "durable market tape health"
+                        );
+                    }
                     if analysis_worker.failed() { state.needs_orderbook_resync = true; }
                     if let Some(worker) = path_risk_v2_feature_tape.as_mut() {
                         let now_ms = Utc::now().timestamp_millis();
@@ -830,7 +1085,15 @@ pub async fn watch(
                         previous_book_levels = None;
                         previous_depth_exchange_ms = None;
                         analysis_worker.reset();
-                        depth_resync.start(rest.clone(), policy.driver.futures_pair.clone(), DEPTH_LIMIT);
+                        let journaled = depth_recovery_tape.is_some();
+                        if depth_resync.start(
+                            rest.clone(),
+                            policy.driver.futures_pair.clone(),
+                            DEPTH_LIMIT,
+                            depth_recovery_tape.clone(),
+                        ) {
+                            journaled_depth_snapshot_pending = journaled;
+                        }
                     }
 
                     if agg_trade_recovery_needed(
@@ -855,6 +1118,7 @@ pub async fn watch(
                         });
                         let timeout = agg_trade_rest_fallback_timeout(&policy.driver);
                         let result_tx = agg_trade_rest_tx.clone();
+                        let recovery_tape = agg_trade_recovery_tape.clone();
                         tokio::spawn(async move {
                             let recovery = async {
                                 match first_missing_id {
@@ -865,7 +1129,50 @@ pub async fn watch(
                                 }
                             };
                             let result = match time::timeout(timeout, recovery).await {
-                                Ok(Ok(trade)) => Ok(trade),
+                                Ok(Ok(trades)) => {
+                                    if let Some(tape) = recovery_tape {
+                                        let stream = build_agg_trade_stream_name(&symbol);
+                                        let payloads = trades
+                                            .iter()
+                                            .map(|trade| {
+                                                let payload = serde_json::to_vec(&serde_json::json!({
+                                                    "stream": stream,
+                                                    "data": trade,
+                                                }))
+                                                .map(RawMarketPayload::Text)
+                                                .map_err(|error| format!("failed to encode agg trade REST recovery: {error}"))?;
+                                                Ok((trade.local_received_at, payload))
+                                            })
+                                            .collect::<Result<Vec<_>, String>>();
+                                        match payloads {
+                                            Ok(payloads) => match tape
+                                                .append_recovery_payloads(
+                                                    MarketFrameSourceV1::RestRecovery,
+                                                    payloads,
+                                                    "agg trade ID recovery",
+                                                )
+                                                .await
+                                            {
+                                                Ok(Some(identity)) => match tape
+                                                    .wait_consumed_at_least(identity.ingress_sequence)
+                                                    .await
+                                                {
+                                                    Ok(()) => Ok(Vec::new()),
+                                                    Err(error) => Err(format!(
+                                                        "agg trade tape consumer failed: {error:#}"
+                                                    )),
+                                                },
+                                                Ok(None) => Ok(Vec::new()),
+                                                Err(error) => Err(format!(
+                                                    "agg trade tape recovery failed: {error:#}"
+                                                )),
+                                            },
+                                            Err(error) => Err(error),
+                                        }
+                                    } else {
+                                        Ok(trades)
+                                    }
+                                }
                                 Ok(Err(err)) => {
                                     Err(format!("agg trade REST fallback failed: {err:#}"))
                                 }
@@ -889,6 +1196,7 @@ pub async fn watch(
                         let symbol = policy.driver.futures_pair.clone();
                         let timeout = book_ticker_rest_fallback_timeout(&policy.driver);
                         let result_tx = book_ticker_rest_tx.clone();
+                        let recovery_tape = book_ticker_recovery_tape.clone();
                         tokio::spawn(async move {
                             let result = match time::timeout(
                                 timeout,
@@ -896,7 +1204,42 @@ pub async fn watch(
                             )
                             .await
                             {
-                                Ok(Ok(book_ticker)) => Ok(book_ticker),
+                                Ok(Ok(book_ticker)) => {
+                                    if let Some(tape) = recovery_tape {
+                                        let payload = serde_json::to_vec(&book_ticker)
+                                            .map(RawMarketPayload::Text)
+                                            .map_err(|error| format!(
+                                                "failed to encode book ticker REST recovery: {error}"
+                                            ));
+                                        match payload {
+                                            Ok(payload) => match tape
+                                                .append_recovery_payloads(
+                                                    MarketFrameSourceV1::RestStateRecovery,
+                                                    vec![(book_ticker.local_received_at, payload)],
+                                                    "book ticker current BBO recovery",
+                                                )
+                                                .await
+                                            {
+                                                Ok(Some(identity)) => match tape
+                                                    .wait_consumed_at_least(identity.ingress_sequence)
+                                                    .await
+                                                {
+                                                    Ok(()) => Ok(None),
+                                                    Err(error) => Err(format!(
+                                                        "book ticker tape consumer failed: {error:#}"
+                                                    )),
+                                                },
+                                                Ok(None) => Ok(None),
+                                                Err(error) => Err(format!(
+                                                    "book ticker tape recovery failed: {error:#}"
+                                                )),
+                                            },
+                                            Err(error) => Err(error),
+                                        }
+                                    } else {
+                                        Ok(Some(book_ticker))
+                                    }
+                                }
                                 Ok(Err(err)) => {
                                     Err(format!("book ticker REST fallback failed: {err:#}"))
                                 }
@@ -945,13 +1288,40 @@ pub async fn watch(
         wall_v2_snapshot_rx,
         wall_v2_event_tx,
         LiquidityRuntime::new(
-            LiquidityTaskSet::new(shutdown_tx, tasks, vec![driver_task]),
+            {
+                journal_tasks.push(driver_task);
+                LiquidityTaskSet::new(shutdown_tx, tasks, journal_tasks)
+            },
             storage_maintenance,
             storage_maintenance_task,
+            market_tape_guard,
         ),
     )
     .with_trade_observer(trade_observer)
     .with_analysis_validity(analysis_validity))
+}
+
+fn build_journaled_feed(
+    set: Option<&MarketTapeSet>,
+    feed: MarketFeedKind,
+    symbol: &str,
+    fair_read_batch: usize,
+    boundary_tx: mpsc::Sender<crate::liquidity_ingest::JournaledFeedBoundary>,
+    shutdown_rx: watch::Receiver<bool>,
+) -> anyhow::Result<Option<JournaledFeedRuntime>> {
+    let Some(set) = set else {
+        return Ok(None);
+    };
+    if !set.feed_enabled(feed) {
+        return Ok(None);
+    }
+    Ok(Some(JournaledFeedRuntime {
+        ingress: set.ingress(feed, symbol)?,
+        reader: set.reader(feed, symbol)?,
+        fair_read_batch,
+        boundary_tx,
+        shutdown_rx,
+    }))
 }
 
 pub(crate) fn analysis_failure_observer() -> impl Fn() + Send + Sync + 'static {
@@ -970,14 +1340,21 @@ pub(crate) fn analysis_failure_observer() -> impl Fn() + Send + Sync + 'static {
 async fn require_started<T>(
     result: std::io::Result<T>,
     tasks: &mut Vec<tokio::task::JoinHandle<()>>,
+    journal_tasks: &mut Vec<tokio::task::JoinHandle<()>>,
     maintenance: &mut tokio::task::JoinHandle<()>,
 ) -> std::io::Result<T> {
     if result.is_err() {
         for task in tasks.iter() {
             task.abort();
         }
+        for task in journal_tasks.iter() {
+            task.abort();
+        }
         maintenance.abort();
         for task in tasks.drain(..) {
+            let _ = task.await;
+        }
+        for task in journal_tasks.drain(..) {
             let _ = task.await;
         }
         let _ = maintenance.await;
@@ -1105,20 +1482,23 @@ mod startup_tests {
             })
         };
         let mut tasks = vec![spawn(tx.clone()), spawn(tx.clone())];
+        let mut journal_tasks = vec![spawn(tx.clone())];
         let mut maintenance = spawn(tx);
         tokio::task::yield_now().await;
         let result = require_started::<()>(
             Err(std::io::Error::other("injected publisher spawn failure")),
             &mut tasks,
+            &mut journal_tasks,
             &mut maintenance,
         )
         .await;
         assert!(result.is_err());
         assert!(tasks.is_empty());
+        assert!(journal_tasks.is_empty());
         assert!(maintenance.is_finished());
         assert_eq!(
             rx.try_iter().count(),
-            3,
+            4,
             "owned task resources were not reaped before error return"
         );
     }

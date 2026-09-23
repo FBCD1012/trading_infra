@@ -20,7 +20,7 @@
 当前 `main` 已具备以下基础设施：
 
 - 四个职责明确的 Workspace crate：`trading-core`、`trading-infra`、`trading-runtime`、`trading-research`。
-- Binance 高频行情以 WebSocket 为主；所有 Binance REST 请求统一经过本机共享网关。
+- Binance 高频行情以 WebSocket 为主；五条核心行情流先进入按流隔离、可校验和重放的 Raw Tape，业务层只消费已经同步到磁盘的帧；所有 Binance REST 请求统一经过本机共享网关。
 - Liquidity Service 聚合订单簿、主动成交、OI、清算流、微观结构和 Wall V2 事实，并通过健康接口暴露可用性。
 - Path Structure RAW V2 按独立十分钟窗口采集真实路径和结算标签。
 - Settlement Kernel 提供持久化、幂等结算、重试、ACK 和审计链路。

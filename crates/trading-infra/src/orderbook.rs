@@ -1,15 +1,16 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use trading_core::liquidity_domain::OrderBookStatus;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct OrderBookLevel {
     pub price: f64,
     pub quantity: f64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DepthSnapshot {
     pub last_update_id: u64,
     pub bids: Vec<OrderBookLevel>,

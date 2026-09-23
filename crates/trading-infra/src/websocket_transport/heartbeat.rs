@@ -20,12 +20,26 @@ use super::ConnectionEstablishedHook;
 
 static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiveQueuePolicy {
+    /// Preserve the legacy contract: invalidate the connection generation as
+    /// soon as the bounded dispatch queue cannot accept another frame.
+    FailClosed,
+    /// Apply bounded TCP backpressure. This is reserved for durable ingestion,
+    /// where the tape writer is the backlog owner and dropping is forbidden.
+    Backpressure,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct HeartbeatSettings {
     pub interval: Duration,
     pub pong_timeout: Duration,
     pub write_timeout: Duration,
     pub message_queue_capacity: usize,
+    /// Maximum number of immediately-ready business frames processed before
+    /// cooperatively yielding to the consumer and control-plane tasks.
+    pub fair_read_batch: usize,
+    pub receive_queue_policy: ReceiveQueuePolicy,
 }
 
 impl Default for HeartbeatSettings {
@@ -35,6 +49,8 @@ impl Default for HeartbeatSettings {
             pong_timeout: Duration::from_secs(10),
             write_timeout: Duration::from_secs(3),
             message_queue_capacity: 1024,
+            fair_read_batch: 64,
+            receive_queue_policy: ReceiveQueuePolicy::FailClosed,
         }
     }
 }
@@ -60,6 +76,12 @@ impl HeartbeatSettings {
                 defaults.message_queue_capacity as u64,
             )?)
             .context("WebSocket message queue capacity is out of range")?,
+            fair_read_batch: usize::try_from(env_number(
+                "TRADING_WS_FAIR_READ_BATCH",
+                defaults.fair_read_batch as u64,
+            )?)
+            .context("WebSocket fair read batch is out of range")?,
+            receive_queue_policy: defaults.receive_queue_policy,
         })
     }
 
@@ -79,6 +101,10 @@ impl HeartbeatSettings {
         ensure!(
             (1..=65_536).contains(&self.message_queue_capacity),
             "WebSocket message queue capacity must be in 1..=65536"
+        );
+        ensure!(
+            (1..=4_096).contains(&self.fair_read_batch),
+            "WebSocket fair read batch must be in 1..=4096"
         );
         ensure!(
             !idle_timeout.is_zero() && idle_timeout <= Duration::from_secs(86_400),
@@ -158,6 +184,7 @@ pub struct HeartbeatWebSocket {
     messages: mpsc::Receiver<ReceivedWebSocketMessage>,
     terminal: oneshot::Receiver<anyhow::Result<()>>,
     task: JoinHandle<()>,
+    stop: Option<oneshot::Sender<()>>,
     stopped: bool,
     drain_on_close: bool,
 }
@@ -175,17 +202,28 @@ impl HeartbeatWebSocket {
         settings.validate(idle_timeout)?;
         let (sender, messages) = mpsc::channel(settings.message_queue_capacity);
         let (completion, terminal) = oneshot::channel();
+        let (stop, stop_rx) = oneshot::channel();
         let task = tokio::spawn(async move {
-            let result = run_owner(socket, sender, idle_timeout, settings, hook).await;
+            let result = run_owner(socket, sender, idle_timeout, settings, hook, stop_rx).await;
             let _ = completion.send(result);
         });
         Ok(Self {
             messages,
             terminal,
             task,
+            stop: Some(stop),
             stopped: false,
             drain_on_close: false,
         })
+    }
+
+    /// Stop reading the network while preserving every business frame already
+    /// accepted by the socket owner. Callers then drain `next_message()` until
+    /// it returns `None` before closing their durable generation.
+    pub fn request_stop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
     }
 
     pub async fn next_message(&mut self) -> anyhow::Result<Option<ReceivedWebSocketMessage>> {
@@ -211,6 +249,20 @@ impl HeartbeatWebSocket {
                     self.drain_on_close = true;
                 }
                 Ok(message)
+            }
+        }
+    }
+
+    /// Drain an already-buffered business frame without waiting. This is used
+    /// by durable ingestion to enqueue a bounded batch before awaiting its disk
+    /// commit, while the socket owner remains responsible for control frames.
+    pub fn try_next_message(&mut self) -> anyhow::Result<Option<ReceivedWebSocketMessage>> {
+        match self.messages.try_recv() {
+            Ok(message) => Ok(Some(message)),
+            Err(mpsc::error::TryRecvError::Empty) => Ok(None),
+            Err(mpsc::error::TryRecvError::Disconnected) if self.stopped => Ok(None),
+            Err(mpsc::error::TryRecvError::Disconnected) => {
+                Err(WebSocketTransportError::OwnerStopped.into())
             }
         }
     }
@@ -244,6 +296,7 @@ impl HeartbeatWebSocket {
 
 impl Drop for HeartbeatWebSocket {
     fn drop(&mut self) {
+        self.request_stop();
         self.task.abort();
     }
 }
@@ -284,6 +337,7 @@ async fn run_owner<S>(
     idle_timeout: Duration,
     settings: HeartbeatSettings,
     hook: Option<ConnectionEstablishedHook>,
+    mut stop: oneshot::Receiver<()>,
 ) -> anyhow::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -294,12 +348,14 @@ where
     let mut pending: Option<(Vec<u8>, Instant, u64)> = None;
     let mut last_frame = Instant::now();
     let mut last_business: Option<Instant> = None;
+    let mut ready_business_frames = 0_usize;
     loop {
         let pong_deadline = pending
             .as_ref()
             .map_or(next_ping, |(_, sent, _)| *sent + settings.pong_timeout);
         tokio::select! {
             biased;
+            _ = &mut stop => return Ok(()),
             _ = sender.closed() => return Ok(()),
             _ = sleep_until(pong_deadline), if pending.is_some() => {
                 observe(&hook, WebSocketTransportEvent::HeartbeatTimeout {
@@ -344,11 +400,60 @@ where
                         last_business = Some(last_frame);
                         let value = ReceivedWebSocketMessage { message, received_at: Utc::now() };
                         match sender.try_send(value) {
-                            Ok(()) => {}
+                            Ok(()) => {
+                                ready_business_frames += 1;
+                                if ready_business_frames >= settings.fair_read_batch {
+                                    ready_business_frames = 0;
+                                    tokio::task::yield_now().await;
+                                }
+                            }
                             Err(mpsc::error::TrySendError::Closed(_)) => return Ok(()),
-                            Err(mpsc::error::TrySendError::Full(_)) => {
-                                observe(&hook, WebSocketTransportEvent::ReceiveQueueOverflow { capacity: settings.message_queue_capacity });
-                                return Err(WebSocketTransportError::ReceiveQueueOverflow { capacity: settings.message_queue_capacity }.into());
+                            Err(mpsc::error::TrySendError::Full(value)) => {
+                                if settings.receive_queue_policy == ReceiveQueuePolicy::FailClosed {
+                                    observe(&hook, WebSocketTransportEvent::ReceiveQueueOverflow { capacity: settings.message_queue_capacity });
+                                    return Err(WebSocketTransportError::ReceiveQueueOverflow { capacity: settings.message_queue_capacity }.into());
+                                }
+                                let mut queued = Some(value);
+                                loop {
+                                    let queued_pong_deadline = pending.as_ref().map_or(
+                                        next_ping,
+                                        |(_, sent, _)| *sent + settings.pong_timeout,
+                                    );
+                                    tokio::select! {
+                                        biased;
+                                        _ = &mut stop => {
+                                            // The durable consumer is draining concurrently during
+                                            // shutdown, so preserve the one frame held by the owner.
+                                            sender.send(queued.take().unwrap()).await.map_err(|_| anyhow::anyhow!("WebSocket durable receive queue closed during shutdown"))?;
+                                            return Ok(());
+                                        }
+                                        _ = sender.closed() => return Ok(()),
+                                        permit = sender.reserve() => {
+                                            permit.map_err(|_| anyhow::anyhow!("WebSocket durable receive queue closed"))?.send(queued.take().unwrap());
+                                            break;
+                                        }
+                                        _ = sleep_until(queued_pong_deadline), if pending.is_some() => {
+                                            observe(&hook, WebSocketTransportEvent::HeartbeatTimeout {
+                                                last_frame_age_ms: last_frame.elapsed().as_millis() as u64,
+                                                last_business_age_ms: last_business.map(|value| value.elapsed().as_millis() as u64),
+                                            });
+                                            return Err(WebSocketTransportError::HeartbeatTimeout.into());
+                                        }
+                                        _ = sleep_until(last_frame + idle_timeout) => {
+                                            observe(&hook, WebSocketTransportEvent::IdleTimeout);
+                                            return Err(WebSocketTransportError::IdleTimeout.into());
+                                        }
+                                        _ = sleep_until(next_ping), if pending.is_none() => {
+                                            ping_id = ping_id.wrapping_add(1);
+                                            let mut payload = connection.to_be_bytes().to_vec();
+                                            payload.extend_from_slice(&ping_id.to_be_bytes());
+                                            write_control(&mut socket, Message::Ping(payload.clone()), settings, &hook).await?;
+                                            pending = Some((payload, Instant::now(), ping_id));
+                                            next_ping = Instant::now() + settings.interval;
+                                            observe(&hook, WebSocketTransportEvent::PingSent { ping_id });
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

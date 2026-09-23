@@ -1,7 +1,7 @@
 use anyhow::Context;
 use chrono::Utc;
 use futures_util::{Stream, StreamExt};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -16,13 +16,13 @@ use trading_core::market_data::Candle;
 pub const FUTURES_MARKET_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const SPOT_MARKET_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContinuousKlineEnvelope {
     pub stream: String,
     pub data: ContinuousKlineEvent,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContinuousKlineEvent {
     #[serde(rename = "e")]
     pub event_type: String,
@@ -36,7 +36,7 @@ pub struct ContinuousKlineEvent {
     pub kline: KlinePayload,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KlinePayload {
     #[serde(rename = "t")]
     pub start_time: i64,
@@ -58,13 +58,13 @@ pub struct KlinePayload {
     pub is_closed: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpotKlineEnvelope {
     pub stream: String,
     pub data: SpotKlineEvent,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpotKlineEvent {
     #[serde(rename = "e")]
     pub event_type: String,
@@ -76,13 +76,13 @@ pub struct SpotKlineEvent {
     pub kline: KlinePayload,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AggTradeEnvelope {
     pub stream: String,
     pub data: AggTradeEvent,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AggTradeEvent {
     #[serde(rename = "a", default)]
     pub aggregate_trade_id: Option<u64>,
@@ -137,13 +137,13 @@ pub fn agg_trade_evidence_from_event(event: &AggTradeEvent) -> Option<AggTradeEv
     })
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookTickerEnvelope {
     pub stream: String,
     pub data: BookTickerEvent,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookTickerEvent {
     #[serde(rename = "E")]
     pub event_time: i64,
@@ -165,13 +165,13 @@ pub struct BookTickerEvent {
     pub local_received_at: chrono::DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiquidationOrderEnvelope {
     pub stream: String,
     pub data: LiquidationOrderEvent,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiquidationOrderEvent {
     #[serde(rename = "e")]
     pub event_type: String,
@@ -183,7 +183,7 @@ pub struct LiquidationOrderEvent {
     pub local_received_at: chrono::DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiquidationOrderPayload {
     #[serde(rename = "s")]
     pub symbol: String,

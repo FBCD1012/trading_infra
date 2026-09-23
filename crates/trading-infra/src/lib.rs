@@ -21,6 +21,7 @@ pub mod historical_data;
 pub mod liquidity_wall_storage;
 pub mod liquidity_wall_topology_v2;
 pub mod liquidity_wall_v2_client;
+pub mod market_tape;
 pub mod observability;
 pub mod orderbook;
 pub mod path_identity;

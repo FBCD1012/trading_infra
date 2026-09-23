@@ -23,6 +23,7 @@ pub mod liquidity_wall_v2;
 pub mod logistic_training;
 pub mod market_data;
 pub mod market_facts;
+pub mod market_ingress;
 pub mod microstructure_freeze_config;
 pub mod oos_kernel;
 pub mod open_interest;

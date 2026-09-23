@@ -405,6 +405,23 @@ wall_v2:
   agg_trade_evidence_path: logs/agg_trade_evidence_v1.csv
   permanent_archive_root: logs/liquidity_wall_v2
   minimum_free_disk_gib: 15
+market_tape:
+  # Durable raw market ingestion. Business logic only sees committed frames.
+  enabled: true
+  root: artifacts/market_tape_v1
+  enabled_feeds: [futures, depth, agg_trade, book_ticker, liquidation]
+  fair_read_batch: 64
+  commit_interval_ms: 5
+  batch_max_frames: 256
+  batch_max_bytes: 1048576
+  per_feed_queue_max_bytes: 67108864
+  max_frame_bytes: 8388608
+  max_uncommitted_age_ms: 1000
+  segment_max_bytes: 268435456
+  segment_max_minutes: 60
+  retention_days: 7
+  budget_bytes: 42949672960
+  minimum_free_disk_gib: 15
 liquidity:
   # Local Clash HTTP CONNECT proxy for all Binance REST and WebSocket traffic.
   binance_proxy_url: http://127.0.0.1:7897

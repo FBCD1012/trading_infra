@@ -3,13 +3,14 @@ use std::sync::Arc;
 use tokio::{
     sync::{Mutex, broadcast, watch},
     task::JoinHandle,
+    time::{Duration, Instant, timeout_at},
 };
 use trading_core::{
     liquidity_engine::LiquidityEngineSnapshot,
     liquidity_service::LiquidityApiEventV1,
     liquidity_wall_v2::{LiquidityApiEventV2, LiquidityApiSnapshotV2},
 };
-use trading_infra::storage_maintenance::StorageMaintenance;
+use trading_infra::{market_tape::MarketTapeGuard, storage_maintenance::StorageMaintenance};
 
 pub struct LiquidityTaskSet {
     shutdown_tx: watch::Sender<bool>,
@@ -31,14 +32,25 @@ impl LiquidityTaskSet {
     }
 
     pub async fn shutdown(self) -> anyhow::Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(30);
         let _ = self.shutdown_tx.send(true);
         let mut first_error = None;
         for task in &self.abort_tasks {
             task.abort();
         }
-        for task in self.drain_tasks {
-            if let Err(error) = task.await {
-                first_error.get_or_insert_with(|| anyhow::Error::from(error));
+        for mut task in self.drain_tasks {
+            match timeout_at(deadline, &mut task).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    first_error.get_or_insert_with(|| anyhow::Error::from(error));
+                }
+                Err(_) => {
+                    task.abort();
+                    let _ = task.await;
+                    first_error.get_or_insert_with(|| {
+                        anyhow::anyhow!("liquidity journal drain exceeded 30 seconds")
+                    });
+                }
             }
         }
         for task in self.abort_tasks {
@@ -61,6 +73,7 @@ pub struct LiquidityRuntime {
     tasks: LiquidityTaskSet,
     maintenance: StorageMaintenance,
     maintenance_task: JoinHandle<()>,
+    market_tape_guard: Option<MarketTapeGuard>,
 }
 
 impl LiquidityRuntime {
@@ -68,16 +81,23 @@ impl LiquidityRuntime {
         tasks: LiquidityTaskSet,
         maintenance: StorageMaintenance,
         maintenance_task: JoinHandle<()>,
+        market_tape_guard: Option<MarketTapeGuard>,
     ) -> Self {
         Self {
             tasks,
             maintenance,
             maintenance_task,
+            market_tape_guard,
         }
     }
 
-    pub async fn shutdown(self) -> anyhow::Result<()> {
+    pub async fn shutdown(mut self) -> anyhow::Result<()> {
         let mut first_error = self.tasks.shutdown().await.err();
+        if let Some(guard) = self.market_tape_guard.take()
+            && let Err(error) = guard.shutdown().await
+        {
+            first_error.get_or_insert(error);
+        }
         if let Err(error) = self.maintenance.shutdown().await {
             first_error.get_or_insert(error);
         }

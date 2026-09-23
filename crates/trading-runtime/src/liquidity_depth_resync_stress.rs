@@ -35,11 +35,11 @@ async fn offline_stress_depth_resync_pending_other_messages_progress() {
         async move {
             counter.fetch_add(1, Ordering::Relaxed);
             release_rx.await.unwrap();
-            Ok(DepthSnapshot {
+            Ok(Some(DepthSnapshot {
                 last_update_id: 1,
                 bids: vec![],
                 asks: vec![],
-            })
+            }))
         },
         Duration::from_secs(6)
     ));
@@ -74,7 +74,7 @@ async fn offline_stress_depth_resync_pending_other_messages_progress() {
     // Simulate a REST response still held after all other messages processed.
     time::sleep(Duration::from_millis(250)).await;
     release_tx.send(()).unwrap();
-    let snapshot = resync.next().await.unwrap();
+    let snapshot = resync.next().await.unwrap().unwrap();
     let recovered = resync.reconcile(snapshot).unwrap();
     assert_eq!(recovered.updates.len(), 1000);
     let mut book = recovered.book;
@@ -86,18 +86,18 @@ async fn offline_stress_depth_resync_pending_other_messages_progress() {
     for _ in 0..100 {
         assert!(resync.start_request(
             async {
-                Ok(DepthSnapshot {
+                Ok(Some(DepthSnapshot {
                     last_update_id: 1,
                     bids: vec![],
                     asks: vec![],
-                })
+                }))
             },
             Duration::from_secs(6)
         ));
         for id in 1..=2048 {
             resync.buffer_update(delta(id));
         }
-        let snapshot = resync.next().await.unwrap();
+        let snapshot = resync.next().await.unwrap().unwrap();
         assert!(
             resync
                 .reconcile(snapshot)
@@ -109,16 +109,16 @@ async fn offline_stress_depth_resync_pending_other_messages_progress() {
     }
     assert!(resync.start_request(
         async {
-            Ok(DepthSnapshot {
+            Ok(Some(DepthSnapshot {
                 last_update_id: 1,
                 bids: vec![],
                 asks: vec![],
-            })
+            }))
         },
         Duration::from_secs(6)
     ));
     resync.buffer_update(delta(1));
-    let snapshot = resync.next().await.unwrap();
+    let snapshot = resync.next().await.unwrap().unwrap();
     assert_eq!(resync.reconcile(snapshot).unwrap().updates.len(), 1);
     report(
         "resync_pending_other_flow",

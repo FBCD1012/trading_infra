@@ -36,7 +36,11 @@ fn liquidity_driver_never_waits_for_depth_rest_in_select_loop() {
 #[test]
 fn depth_recovery_replays_through_business_pipeline_and_resets_wall_evidence() {
     let driver = include_str!("../crates/trading-runtime/src/liquidity_driver.rs");
-    assert!(driver.contains("Some(update) = next_depth_update("));
+    assert!(driver.contains("Some(depth_event) = next_depth_update("));
+    assert!(driver.contains("DepthIngressEvent::RecoverySnapshot(snapshot)"));
+    let ingest = include_str!("../crates/trading-runtime/src/liquidity_ingest.rs");
+    assert!(ingest.contains("MarketFrameSourceV1::RestStateRecovery"));
+    assert!(ingest.contains("DepthIngressEvent::RecoverySnapshot("));
     let start = driver
         .split("// Never publish the old book")
         .nth(1)

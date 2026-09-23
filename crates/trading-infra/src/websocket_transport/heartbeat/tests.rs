@@ -1,12 +1,37 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    pin::Pin,
+    sync::{Arc, Mutex},
+    task::{Context, Poll},
+};
 
-use tokio::{io::DuplexStream, time::advance};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf},
+    time::advance,
+};
 use tokio_tungstenite::tungstenite::protocol::Role;
 
 use super::*;
 
 async fn pair(
     capacity: usize,
+    bytes: usize,
+) -> (
+    HeartbeatWebSocket,
+    WebSocketStream<DuplexStream>,
+    Arc<Mutex<Vec<WebSocketTransportEvent>>>,
+) {
+    pair_with_settings(
+        HeartbeatSettings {
+            message_queue_capacity: capacity,
+            ..Default::default()
+        },
+        bytes,
+    )
+    .await
+}
+
+async fn pair_with_settings(
+    settings: HeartbeatSettings,
     bytes: usize,
 ) -> (
     HeartbeatWebSocket,
@@ -20,18 +45,133 @@ async fn pair(
     let observed = events.clone();
     let hook = ConnectionEstablishedHook::new(|| {})
         .with_transport_observer(move |e| observed.lock().unwrap().push(e.clone()));
-    let socket = HeartbeatWebSocket::new(
-        client,
-        Duration::from_secs(600),
-        HeartbeatSettings {
-            message_queue_capacity: capacity,
-            ..Default::default()
-        },
-        Some(hook),
-    )
-    .unwrap();
+    let socket =
+        HeartbeatWebSocket::new(client, Duration::from_secs(600), settings, Some(hook)).unwrap();
     tokio::task::yield_now().await;
     (socket, peer, events)
+}
+
+#[tokio::test]
+async fn durable_queue_backpressures_instead_of_invalidating_generation() {
+    let (mut socket, mut peer, events) = pair_with_settings(
+        HeartbeatSettings {
+            message_queue_capacity: 2,
+            receive_queue_policy: ReceiveQueuePolicy::Backpressure,
+            ..Default::default()
+        },
+        4096,
+    )
+    .await;
+    for id in 0..3 {
+        peer.send(Message::Text(format!("durable-{id}").into()))
+            .await
+            .unwrap();
+    }
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    for id in 0..3 {
+        assert_eq!(
+            socket.next_message().await.unwrap().unwrap().message,
+            Message::Text(format!("durable-{id}").into())
+        );
+    }
+    assert!(
+        !events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, WebSocketTransportEvent::ReceiveQueueOverflow { .. }))
+    );
+}
+
+#[tokio::test]
+async fn durable_stop_drains_frames_already_accepted_by_owner() {
+    let (mut socket, mut peer, events) = pair_with_settings(
+        HeartbeatSettings {
+            message_queue_capacity: 2,
+            receive_queue_policy: ReceiveQueuePolicy::Backpressure,
+            ..Default::default()
+        },
+        4096,
+    )
+    .await;
+    for id in 0..3 {
+        peer.send(Message::Text(format!("tail-{id}").into()))
+            .await
+            .unwrap();
+    }
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    socket.request_stop();
+    let mut drained = Vec::new();
+    while let Some(message) = socket.next_message().await.unwrap() {
+        drained.push(message.message);
+    }
+    assert_eq!(
+        drained,
+        (0..3)
+            .map(|id| Message::Text(format!("tail-{id}").into()))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, WebSocketTransportEvent::ReceiveQueueOverflow { .. }))
+    );
+}
+
+struct AlwaysReadyFrames {
+    bytes: Vec<u8>,
+    offset: usize,
+}
+
+impl AsyncRead for AlwaysReadyFrames {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.offset == self.bytes.len() {
+            return Poll::Pending;
+        }
+        let count = buffer.remaining().min(self.bytes.len() - self.offset);
+        buffer.put_slice(&self.bytes[self.offset..self.offset + count]);
+        self.offset += count;
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for AlwaysReadyFrames {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Poll::Ready(Ok(bytes.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+fn ready_text_frames(count: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for id in 0..count {
+        let text = format!("frame-{id}");
+        bytes.push(0x81);
+        bytes.push(text.len() as u8);
+        bytes.extend_from_slice(text.as_bytes());
+    }
+    bytes
 }
 
 async fn tick(seconds: u64) {
@@ -144,6 +284,47 @@ async fn queue_overflow_invalidates_generation_and_unblocks_business_dispatch() 
     )));
 }
 
+async fn assert_ready_burst_is_fair_to_consumer() {
+    const FRAME_COUNT: usize = 4096;
+    let raw = AlwaysReadyFrames {
+        bytes: ready_text_frames(FRAME_COUNT),
+        offset: 0,
+    };
+    let socket = WebSocketStream::from_raw_socket(raw, Role::Client, None).await;
+    let mut socket = HeartbeatWebSocket::new(
+        socket,
+        Duration::from_secs(600),
+        HeartbeatSettings {
+            message_queue_capacity: 1024,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+
+    for expected in 0..FRAME_COUNT {
+        let received = tokio::time::timeout(Duration::from_secs(2), socket.next_message())
+            .await
+            .expect("ready burst must make progress")
+            .expect("ready burst must not invalidate the generation")
+            .expect("ready burst must contain every frame");
+        assert_eq!(
+            received.message,
+            Message::Text(format!("frame-{expected}").into())
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn ready_burst_larger_than_receive_queue_is_fair_on_single_thread_runtime() {
+    assert_ready_burst_is_fair_to_consumer().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ready_burst_larger_than_receive_queue_is_fair_on_four_thread_runtime() {
+    assert_ready_burst_is_fair_to_consumer().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn control_write_cannot_block_owner_forever() {
     let (mut socket, _peer, events) = pair(8, 1).await;
@@ -208,6 +389,14 @@ fn invalid_settings_fail_closed() {
         },
         HeartbeatSettings {
             message_queue_capacity: 65537,
+            ..Default::default()
+        },
+        HeartbeatSettings {
+            fair_read_batch: 0,
+            ..Default::default()
+        },
+        HeartbeatSettings {
+            fair_read_batch: 4097,
             ..Default::default()
         },
     ] {

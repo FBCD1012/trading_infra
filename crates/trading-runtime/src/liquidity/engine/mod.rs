@@ -83,6 +83,12 @@ pub(crate) fn watch_policy_from_config(
                 channel_capacity: 8_192,
             }
         }),
+        market_tape: config.market_tape.enabled.then(|| {
+            crate::liquidity_driver::MarketTapeRuntimePolicy {
+                settings: config.market_tape.to_settings(),
+                fair_read_batch: config.market_tape.fair_read_batch,
+            }
+        }),
     }
 }
 

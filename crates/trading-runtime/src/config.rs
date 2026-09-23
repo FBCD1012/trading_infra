@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 mod alert;
 mod crowd_entry;
+mod market_tape;
 mod polymarket;
 mod research;
 mod settlement;
@@ -13,6 +14,7 @@ mod wall_v2;
 
 pub use alert::{AlertConfig, HealthConfig};
 pub use crowd_entry::{CrowdEntryForecastConfig, CrowdEntryJointPathMode};
+pub use market_tape::MarketTapeConfig;
 pub use polymarket::{
     CrossMarketProbabilityConfig, PolymarketAssetConfig, PolymarketAutoMarketConfig,
     PolymarketConfig, PolymarketContractKind, PolymarketSignalDirection,
@@ -107,6 +109,8 @@ pub struct Config {
     pub crowd_entry_forecast: CrowdEntryForecastConfig,
     #[serde(default)]
     pub wall_v2: WallV2Config,
+    #[serde(default)]
+    pub market_tape: MarketTapeConfig,
     pub liquidity: LiquidityConfig,
     pub health: HealthConfig,
     pub alert: AlertConfig,
@@ -280,6 +284,7 @@ impl Config {
                 "liquidity Path Risk V2 feature tape configuration is invalid"
             );
         }
+        self.market_tape.validate()?;
         if let Some(proxy_url) = self.liquidity.binance_proxy_url.as_deref() {
             ensure!(
                 proxy_url.starts_with("http://") && proxy_url.len() > "http://".len(),
@@ -406,6 +411,7 @@ impl Default for Config {
             settlement: SettlementConfig::default(),
             crowd_entry_forecast: CrowdEntryForecastConfig::default(),
             wall_v2: WallV2Config::default(),
+            market_tape: MarketTapeConfig::default(),
             liquidity: LiquidityConfig {
                 binance_proxy_url: None,
                 depth_speed: "100ms".into(),

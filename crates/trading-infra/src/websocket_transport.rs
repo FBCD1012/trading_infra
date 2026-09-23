@@ -16,8 +16,8 @@ const PROXY_RESPONSE_LIMIT: usize = 8 * 1024;
 
 mod heartbeat;
 pub use heartbeat::{
-    HeartbeatSettings, HeartbeatWebSocket, ReceivedWebSocketMessage, WebSocketTransportError,
-    WebSocketTransportEvent,
+    HeartbeatSettings, HeartbeatWebSocket, ReceiveQueuePolicy, ReceivedWebSocketMessage,
+    WebSocketTransportError, WebSocketTransportEvent,
 };
 
 type TransportEventCallback = Arc<dyn Fn(&WebSocketTransportEvent) + Send + Sync>;
@@ -78,6 +78,17 @@ pub async fn connect_binance_websocket_with_heartbeat(
     hook: Option<&ConnectionEstablishedHook>,
 ) -> anyhow::Result<HeartbeatWebSocket> {
     let settings = HeartbeatSettings::from_env()?;
+    connect_binance_websocket_with_heartbeat_settings(url, proxy_url, idle_timeout, settings, hook)
+        .await
+}
+
+pub async fn connect_binance_websocket_with_heartbeat_settings(
+    url: &str,
+    proxy_url: Option<&str>,
+    idle_timeout: Duration,
+    settings: HeartbeatSettings,
+    hook: Option<&ConnectionEstablishedHook>,
+) -> anyhow::Result<HeartbeatWebSocket> {
     settings.validate(idle_timeout)?;
     let (socket, _) = connect_binance_websocket(url, proxy_url).await?;
     HeartbeatWebSocket::new(socket, idle_timeout, settings, hook.cloned())

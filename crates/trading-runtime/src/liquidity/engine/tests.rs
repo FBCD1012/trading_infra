@@ -29,11 +29,16 @@ async fn liquidity_watch_does_not_wait_for_remote_bootstrap() {
         std::env::set_var("BINANCE_FUTURES_REST", "http://127.0.0.1:9");
     }
 
-    let result = tokio::time::timeout(
-        StdDuration::from_millis(500),
-        super::watch(Config::default(), 500),
-    )
-    .await;
+    let mut config = Config::default();
+    let tape_root = std::env::temp_dir().join(format!(
+        "liquidity-watch-market-tape-test-{}-{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    config.market_tape.root = tape_root.to_string_lossy().into_owned();
+    config.market_tape.minimum_free_disk_gib = 0;
+    let result =
+        tokio::time::timeout(StdDuration::from_millis(500), super::watch(config, 500)).await;
 
     unsafe {
         if let Some(value) = previous_futures_rest {
@@ -50,6 +55,7 @@ async fn liquidity_watch_does_not_wait_for_remote_bootstrap() {
         .shutdown()
         .await
         .expect("degraded liquidity watch should shut down cleanly");
+    std::fs::remove_dir_all(tape_root).unwrap();
 }
 
 #[test]

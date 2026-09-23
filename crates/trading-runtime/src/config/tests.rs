@@ -119,6 +119,9 @@ fn sample_config_enables_v2_research_collection_without_enabling_trading() {
     assert!(config.wall_v2.enabled);
     assert!(config.dry_run);
     assert_eq!(config.wall_v2.minimum_free_disk_gib, 15);
+    assert!(config.market_tape.enabled);
+    assert_eq!(config.market_tape.fair_read_batch, 64);
+    assert_eq!(config.market_tape.enabled_feeds.len(), 5);
 }
 
 #[test]

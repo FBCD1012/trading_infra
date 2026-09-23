@@ -3,20 +3,31 @@ use std::{
     time::{Duration, Instant},
 };
 
+use anyhow::Context;
 use chrono::Utc;
-use tokio::{sync::mpsc, time};
+use tokio::{
+    sync::{mpsc, watch},
+    time,
+};
 use tracing::debug;
 
+use trading_core::market_ingress::MarketFeedKind;
 use trading_core::{market_data::Candle, rolling_buffer::RollingBuffer};
 use trading_infra::{
-    binance_depth::subscribe_depth_stream_observed,
+    binance_depth::{parse_depth_stream_event, subscribe_depth_stream_observed},
     binance_ws::{
         AggTradeEvent, BookTickerEvent, FUTURES_MARKET_STREAM_IDLE_TIMEOUT, LiquidationOrderEvent,
-        MarketStreamMessage, candle_from_kline, subscribe_agg_trade_stream_observed,
+        MarketStreamMessage, candle_from_kline, parse_agg_trade_event, parse_book_ticker_event,
+        parse_continuous_event, parse_liquidation_order_event, subscribe_agg_trade_stream_observed,
         subscribe_book_ticker_stream_observed, subscribe_liquidation_order_stream_observed,
         subscribe_market_stream_observed,
     },
-    orderbook::DepthUpdate,
+    market_tape::{
+        CommittedMarketRawFrame, MarketTapeIngress, MarketTapeReader, RawMarketPayload,
+        subscribe_journaled_binance_stream,
+    },
+    orderbook::{DepthSnapshot, DepthUpdate},
+    websocket_transport::HeartbeatSettings,
 };
 
 use crate::{
@@ -24,54 +35,138 @@ use crate::{
     liquidity_monitor::{AggTradeSample, LiquidationSample},
 };
 
+pub struct JournaledFeedRuntime {
+    pub ingress: MarketTapeIngress,
+    pub reader: MarketTapeReader,
+    pub fair_read_batch: usize,
+    pub boundary_tx: mpsc::Sender<JournaledFeedBoundary>,
+    pub shutdown_rx: watch::Receiver<bool>,
+}
+
+#[derive(Debug, Clone)]
+pub enum FuturesIngressEvent {
+    Stream(MarketStreamMessage),
+    RecoveryCandle(Candle),
+}
+
+#[derive(Debug, Clone)]
+pub enum DepthIngressEvent {
+    Delta(DepthUpdate),
+    RecoverySnapshot(DepthSnapshot),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JournaledFeedBoundary {
+    pub feed: MarketFeedKind,
+    pub generation_invalidated: bool,
+}
+
 pub async fn run_futures_stream(
     url: String,
-    sender: mpsc::Sender<MarketStreamMessage>,
+    sender: mpsc::Sender<FuturesIngressEvent>,
     proxy_url: Option<String>,
     observer: FeedObserver,
+    journal: Option<JournaledFeedRuntime>,
 ) {
-    run_observed_feed(observer, "futures", move |connected_hook| {
-        let url = url.clone();
-        let sender = sender.clone();
-        let proxy_url = proxy_url.clone();
-        async move {
-            subscribe_market_stream_observed(
-                url,
-                sender,
-                true,
-                FUTURES_MARKET_STREAM_IDLE_TIMEOUT,
-                proxy_url.as_deref(),
-                Some(&connected_hook),
-            )
+    if let Some(journal) = journal {
+        run_journaled_feed(
+            observer,
+            "futures",
+            url,
+            sender,
+            FUTURES_MARKET_STREAM_IDLE_TIMEOUT,
+            proxy_url,
+            journal,
+            parse_journaled_futures,
+            MarketFeedKind::Futures,
+        )
+        .await;
+        return;
+    }
+    let (legacy_tx, mut legacy_rx) = mpsc::channel(1_024);
+    let legacy_task = tokio::spawn(run_observed_feed(
+        observer,
+        "futures",
+        move |connected_hook| {
+            let url = url.clone();
+            let sender = legacy_tx.clone();
+            let proxy_url = proxy_url.clone();
+            async move {
+                subscribe_market_stream_observed(
+                    url,
+                    sender,
+                    true,
+                    FUTURES_MARKET_STREAM_IDLE_TIMEOUT,
+                    proxy_url.as_deref(),
+                    Some(&connected_hook),
+                )
+                .await
+            }
+        },
+    ));
+    while let Some(message) = legacy_rx.recv().await {
+        if sender
+            .send(FuturesIngressEvent::Stream(message))
             .await
+            .is_err()
+        {
+            break;
         }
-    })
-    .await;
+    }
+    legacy_task.abort();
+    let _ = legacy_task.await;
 }
 
 pub async fn run_depth_stream(
     url: String,
-    sender: mpsc::Sender<DepthUpdate>,
+    sender: mpsc::Sender<DepthIngressEvent>,
     idle_timeout: Duration,
     proxy_url: Option<String>,
     observer: FeedObserver,
+    journal: Option<JournaledFeedRuntime>,
 ) {
-    run_observed_feed(observer, "depth", move |connected_hook| {
-        let url = url.clone();
-        let sender = sender.clone();
-        let proxy_url = proxy_url.clone();
-        async move {
-            subscribe_depth_stream_observed(
-                url,
-                sender,
-                idle_timeout,
-                proxy_url.as_deref(),
-                Some(&connected_hook),
-            )
-            .await
+    if let Some(journal) = journal {
+        run_journaled_feed(
+            observer,
+            "depth",
+            url,
+            sender,
+            idle_timeout,
+            proxy_url,
+            journal,
+            parse_journaled_depth,
+            MarketFeedKind::Depth,
+        )
+        .await;
+        return;
+    }
+    let (legacy_tx, mut legacy_rx) = mpsc::channel(1_024);
+    let legacy_task = tokio::spawn(run_observed_feed(
+        observer,
+        "depth",
+        move |connected_hook| {
+            let url = url.clone();
+            let sender = legacy_tx.clone();
+            let proxy_url = proxy_url.clone();
+            async move {
+                subscribe_depth_stream_observed(
+                    url,
+                    sender,
+                    idle_timeout,
+                    proxy_url.as_deref(),
+                    Some(&connected_hook),
+                )
+                .await
+            }
+        },
+    ));
+    while let Some(update) = legacy_rx.recv().await {
+        if sender.send(DepthIngressEvent::Delta(update)).await.is_err() {
+            break;
         }
-    })
-    .await;
+    }
+    legacy_task.abort();
+    let _ = legacy_task.await;
 }
 
 pub async fn run_agg_trade_stream(
@@ -80,7 +175,23 @@ pub async fn run_agg_trade_stream(
     idle_timeout: Duration,
     proxy_url: Option<String>,
     observer: FeedObserver,
+    journal: Option<JournaledFeedRuntime>,
 ) {
+    if let Some(journal) = journal {
+        run_journaled_feed(
+            observer,
+            "agg trade",
+            url,
+            sender,
+            idle_timeout,
+            proxy_url,
+            journal,
+            parse_journaled_agg_trade,
+            MarketFeedKind::AggTrade,
+        )
+        .await;
+        return;
+    }
     run_observed_feed(observer, "agg trade", move |connected_hook| {
         let url = url.clone();
         let sender = sender.clone();
@@ -105,7 +216,23 @@ pub async fn run_book_ticker_stream(
     idle_timeout: Duration,
     proxy_url: Option<String>,
     observer: FeedObserver,
+    journal: Option<JournaledFeedRuntime>,
 ) {
+    if let Some(journal) = journal {
+        run_journaled_feed(
+            observer,
+            "book ticker",
+            url,
+            sender,
+            idle_timeout,
+            proxy_url,
+            journal,
+            parse_journaled_book_ticker,
+            MarketFeedKind::BookTicker,
+        )
+        .await;
+        return;
+    }
     run_observed_feed(observer, "book ticker", move |connected_hook| {
         let url = url.clone();
         let sender = sender.clone();
@@ -130,7 +257,23 @@ pub async fn run_liquidation_order_stream(
     idle_timeout: Duration,
     proxy_url: Option<String>,
     observer: FeedObserver,
+    journal: Option<JournaledFeedRuntime>,
 ) {
+    if let Some(journal) = journal {
+        run_journaled_feed(
+            observer,
+            "liquidation",
+            url,
+            sender,
+            idle_timeout,
+            proxy_url,
+            journal,
+            parse_journaled_liquidation,
+            MarketFeedKind::Liquidation,
+        )
+        .await;
+        return;
+    }
     run_observed_feed(observer, "liquidation", move |connected_hook| {
         let url = url.clone();
         let sender = sender.clone();
@@ -149,6 +292,176 @@ pub async fn run_liquidation_order_stream(
     .await;
 }
 
+async fn run_journaled_feed<T, Parse>(
+    observer: FeedObserver,
+    feed_label: &'static str,
+    url: String,
+    sender: mpsc::Sender<T>,
+    idle_timeout: Duration,
+    proxy_url: Option<String>,
+    mut journal: JournaledFeedRuntime,
+    parse: Parse,
+    feed: MarketFeedKind,
+) where
+    T: Send + 'static,
+    Parse: Fn(CommittedMarketRawFrame) -> anyhow::Result<T> + Copy + Send + Sync + 'static,
+{
+    let _lifecycle = ObservedFeedLifecycle::new(observer.clone());
+    let mut backoff = ReconnectBackoff::new();
+    loop {
+        let connected_for = Instant::now();
+        let connected_hook = observer.connection_established_hook();
+        let mut heartbeat = match HeartbeatSettings::from_env() {
+            Ok(settings) => settings,
+            Err(error) => {
+                if observe_reconnect_result(
+                    &observer,
+                    &mut backoff,
+                    connected_for,
+                    Err(error.context("invalid WebSocket heartbeat settings")),
+                    feed_label,
+                    Some(&mut journal.shutdown_rx),
+                )
+                .await
+                {
+                    return;
+                }
+                continue;
+            }
+        };
+        heartbeat.fair_read_batch = journal.fair_read_batch;
+        let generation_boundary_tx = journal.boundary_tx.clone();
+        let result = subscribe_journaled_binance_stream(
+            &url,
+            &journal.ingress,
+            &mut journal.reader,
+            idle_timeout,
+            proxy_url.as_deref(),
+            Some(&connected_hook),
+            heartbeat,
+            Some(&mut journal.shutdown_rx),
+            |previous, current| {
+                let boundary_tx = generation_boundary_tx.clone();
+                async move {
+                    boundary_tx
+                        .send(JournaledFeedBoundary {
+                            feed,
+                            generation_invalidated: true,
+                        })
+                        .await
+                        .map_err(|_| {
+                            anyhow::anyhow!(
+                                "market tape generation boundary receiver closed ({previous}->{current})"
+                            )
+                        })
+                }
+            },
+            |frame| {
+                let parsed = parse(frame);
+                let sender = sender.clone();
+                async move {
+                    sender
+                        .send(parsed?)
+                        .await
+                        .map_err(|_| anyhow::anyhow!("journaled market feed downstream closed"))
+                }
+            },
+        )
+        .await;
+        if *journal.shutdown_rx.borrow() {
+            return;
+        }
+        if result.is_err() {
+            let _ = journal
+                .boundary_tx
+                .send(JournaledFeedBoundary {
+                    feed,
+                    generation_invalidated: true,
+                })
+                .await;
+        }
+        if observe_reconnect_result(
+            &observer,
+            &mut backoff,
+            connected_for,
+            result,
+            feed_label,
+            Some(&mut journal.shutdown_rx),
+        )
+        .await
+        {
+            return;
+        }
+    }
+}
+
+fn journaled_text(
+    frame: CommittedMarketRawFrame,
+) -> anyhow::Result<(String, chrono::DateTime<Utc>)> {
+    let received_at = frame
+        .identity
+        .as_ref()
+        .context("journaled frame has no stable identity")?
+        .received_at;
+    let bytes = match frame.payload {
+        RawMarketPayload::Text(bytes) | RawMarketPayload::Binary(bytes) => bytes,
+        RawMarketPayload::None => anyhow::bail!("journaled data frame has no payload"),
+    };
+    Ok((
+        String::from_utf8(bytes).context("journaled market payload is not UTF-8")?,
+        received_at,
+    ))
+}
+
+fn parse_journaled_futures(frame: CommittedMarketRawFrame) -> anyhow::Result<FuturesIngressEvent> {
+    let source = frame.source;
+    let (text, _) = journaled_text(frame)?;
+    if source == Some(trading_core::market_ingress::MarketFrameSourceV1::RestRecovery) {
+        return Ok(FuturesIngressEvent::RecoveryCandle(
+            serde_json::from_str(&text).context("failed to parse recovered futures candle")?,
+        ));
+    }
+    Ok(FuturesIngressEvent::Stream(MarketStreamMessage::Futures(
+        parse_continuous_event(&text)?.data,
+    )))
+}
+
+fn parse_journaled_depth(frame: CommittedMarketRawFrame) -> anyhow::Result<DepthIngressEvent> {
+    let source = frame.source;
+    let (text, received_at) = journaled_text(frame)?;
+    if source == Some(trading_core::market_ingress::MarketFrameSourceV1::RestStateRecovery) {
+        return Ok(DepthIngressEvent::RecoverySnapshot(
+            serde_json::from_str(&text).context("failed to parse recovered depth snapshot")?,
+        ));
+    }
+    let mut update = parse_depth_stream_event(&text)?;
+    update.local_received_at = received_at;
+    Ok(DepthIngressEvent::Delta(update))
+}
+
+fn parse_journaled_agg_trade(frame: CommittedMarketRawFrame) -> anyhow::Result<AggTradeEvent> {
+    let (text, received_at) = journaled_text(frame)?;
+    let mut event = parse_agg_trade_event(&text)?.data;
+    event.local_received_at = received_at;
+    Ok(event)
+}
+
+fn parse_journaled_book_ticker(frame: CommittedMarketRawFrame) -> anyhow::Result<BookTickerEvent> {
+    let (text, received_at) = journaled_text(frame)?;
+    let mut event = parse_book_ticker_event(&text)?.data;
+    event.local_received_at = received_at;
+    Ok(event)
+}
+
+fn parse_journaled_liquidation(
+    frame: CommittedMarketRawFrame,
+) -> anyhow::Result<LiquidationOrderEvent> {
+    let (text, received_at) = journaled_text(frame)?;
+    let mut event = parse_liquidation_order_event(&text)?.data;
+    event.local_received_at = received_at;
+    Ok(event)
+}
+
 async fn run_observed_feed<Connect, Attempt>(
     observer: FeedObserver,
     feed_label: &'static str,
@@ -163,7 +476,15 @@ async fn run_observed_feed<Connect, Attempt>(
         let connected_for = Instant::now();
         let connected_hook = observer.connection_established_hook();
         let result = connect(connected_hook).await;
-        observe_reconnect_result(&observer, &mut backoff, connected_for, result, feed_label).await;
+        let _ = observe_reconnect_result(
+            &observer,
+            &mut backoff,
+            connected_for,
+            result,
+            feed_label,
+            None,
+        )
+        .await;
     }
 }
 
@@ -191,7 +512,8 @@ async fn observe_reconnect_result(
     connected_for: Instant,
     result: anyhow::Result<()>,
     feed_label: &str,
-) {
+    mut shutdown: Option<&mut watch::Receiver<bool>>,
+) -> bool {
     let (error, delay) = match result {
         Ok(()) => (
             anyhow::anyhow!("{feed_label} websocket stream ended"),
@@ -211,8 +533,20 @@ async fn observe_reconnect_result(
         );
     }
     if !delay.is_zero() {
-        time::sleep(delay).await;
+        if let Some(shutdown_rx) = shutdown.as_mut() {
+            tokio::select! {
+                _ = time::sleep(delay) => {}
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        return true;
+                    }
+                }
+            }
+        } else {
+            time::sleep(delay).await;
+        }
     }
+    false
 }
 
 #[derive(Debug, Clone)]
@@ -375,16 +709,89 @@ pub fn liquidation_sample_from_event(event: &LiquidationOrderEvent) -> Option<Li
 #[cfg(test)]
 mod tests {
     use super::{
-        ReconnectBackoff, agg_trade_sample_from_event, closed_candle_history_quality,
-        liquidation_sample_from_event, merge_closed_candle_seed, merge_closed_candle_seed_at,
+        DepthIngressEvent, FuturesIngressEvent, ReconnectBackoff, agg_trade_sample_from_event,
+        closed_candle_history_quality, liquidation_sample_from_event, merge_closed_candle_seed,
+        merge_closed_candle_seed_at, parse_journaled_depth, parse_journaled_futures,
         reconnect_delay_for_attempt,
     };
     use chrono::Utc;
     use std::time::Duration;
-    use trading_core::{market_data::Candle, rolling_buffer::RollingBuffer};
-    use trading_infra::binance_ws::{
-        AggTradeEvent, LiquidationOrderEvent, LiquidationOrderPayload,
+    use trading_core::{
+        market_data::Candle,
+        market_ingress::{MarketFeedKind, MarketFrameIdentityV1, MarketFrameSourceV1},
+        rolling_buffer::RollingBuffer,
     };
+    use trading_infra::{
+        binance_ws::{AggTradeEvent, LiquidationOrderEvent, LiquidationOrderPayload},
+        market_tape::{CommittedMarketRawFrame, MarketRawRecordKindV1, RawMarketPayload},
+        orderbook::{DepthSnapshot, OrderBookLevel},
+    };
+
+    fn recovery_frame(
+        feed: MarketFeedKind,
+        source: MarketFrameSourceV1,
+        payload: Vec<u8>,
+    ) -> CommittedMarketRawFrame {
+        let received_at = Utc::now();
+        CommittedMarketRawFrame {
+            kind: MarketRawRecordKindV1::Data,
+            feed,
+            symbol: "BTCUSDT".into(),
+            connection_generation: 7,
+            identity: Some(MarketFrameIdentityV1::new(feed, "BTCUSDT", 1, 7, received_at).unwrap()),
+            durable_at: received_at,
+            source: Some(source),
+            payload: RawMarketPayload::Text(payload),
+            payload_sha256: "test".into(),
+            reason: None,
+        }
+    }
+
+    #[test]
+    fn depth_rest_snapshot_is_decoded_as_a_recovery_event_from_committed_tape() {
+        let snapshot = DepthSnapshot {
+            last_update_id: 42,
+            bids: vec![OrderBookLevel {
+                price: 100.0,
+                quantity: 2.0,
+            }],
+            asks: vec![],
+        };
+        let event = parse_journaled_depth(recovery_frame(
+            MarketFeedKind::Depth,
+            MarketFrameSourceV1::RestStateRecovery,
+            serde_json::to_vec(&snapshot).unwrap(),
+        ))
+        .unwrap();
+        let DepthIngressEvent::RecoverySnapshot(decoded) = event else {
+            panic!("expected recovery snapshot")
+        };
+        assert_eq!(decoded, snapshot);
+    }
+
+    #[test]
+    fn futures_rest_candle_is_decoded_as_a_recovery_event_from_committed_tape() {
+        let candle = Candle {
+            open_time: 1,
+            close_time: 2,
+            open: 100.0,
+            high: 101.0,
+            low: 99.0,
+            close: 100.5,
+            volume: 4.0,
+            is_closed: true,
+        };
+        let event = parse_journaled_futures(recovery_frame(
+            MarketFeedKind::Futures,
+            MarketFrameSourceV1::RestRecovery,
+            serde_json::to_vec(&candle).unwrap(),
+        ))
+        .unwrap();
+        let FuturesIngressEvent::RecoveryCandle(decoded) = event else {
+            panic!("expected recovery candle")
+        };
+        assert_eq!(decoded, candle);
+    }
 
     #[test]
     fn aggregate_trade_normalization_preserves_execution_id_range_and_clocks() {

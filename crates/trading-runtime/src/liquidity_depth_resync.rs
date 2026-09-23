@@ -2,12 +2,16 @@
 use std::{collections::VecDeque, future::Future, time::Duration};
 
 use tokio::{sync::mpsc, task::JoinHandle, time};
+use trading_core::market_ingress::MarketFrameSourceV1;
 use trading_infra::{
     binance_rest::BinanceRestClient,
+    market_tape::{MarketTapeIngress, RawMarketPayload},
     orderbook::{DepthSnapshot, DepthUpdate, OrderBook},
 };
 
-type ResyncResult = Result<DepthSnapshot, String>;
+use crate::liquidity_ingest::DepthIngressEvent;
+
+type ResyncResult = Result<Option<DepthSnapshot>, String>;
 
 pub(crate) struct ReconciledDepth {
     pub book: OrderBook,
@@ -15,11 +19,11 @@ pub(crate) struct ReconciledDepth {
 }
 
 pub(crate) async fn next_depth_update(
-    receiver: &mut mpsc::Receiver<DepthUpdate>,
+    receiver: &mut mpsc::Receiver<DepthIngressEvent>,
     replay: &mut VecDeque<DepthUpdate>,
-) -> Option<DepthUpdate> {
+) -> Option<DepthIngressEvent> {
     match replay.pop_front() {
-        Some(update) => Some(update),
+        Some(update) => Some(DepthIngressEvent::Delta(update)),
         None => receiver.recv().await,
     }
 }
@@ -76,12 +80,38 @@ impl DepthResync {
         Ok(ReconciledDepth { book, updates })
     }
 
-    pub(crate) fn start(&mut self, rest: BinanceRestClient, symbol: String, limit: usize) -> bool {
+    pub(crate) fn start(
+        &mut self,
+        rest: BinanceRestClient,
+        symbol: String,
+        limit: usize,
+        recovery_tape: Option<MarketTapeIngress>,
+    ) -> bool {
         self.start_request(
             async move {
-                rest.fetch_depth_snapshot(&symbol, limit)
+                let snapshot = rest
+                    .fetch_depth_snapshot(&symbol, limit)
                     .await
-                    .map_err(|error| format!("{error:#}"))
+                    .map_err(|error| format!("{error:#}"))?;
+                let Some(tape) = recovery_tape else {
+                    return Ok(Some(snapshot));
+                };
+                let payload = serde_json::to_vec(&snapshot)
+                    .map(RawMarketPayload::Text)
+                    .map_err(|error| format!("failed to encode depth REST recovery: {error}"))?;
+                let identity = tape
+                    .append_recovery_payloads(
+                        MarketFrameSourceV1::RestStateRecovery,
+                        vec![(chrono::Utc::now(), payload)],
+                        "depth snapshot recovery",
+                    )
+                    .await
+                    .map_err(|error| format!("depth tape recovery failed: {error:#}"))?
+                    .ok_or_else(|| "depth tape recovery committed no frame".to_string())?;
+                tape.wait_consumed_at_least(identity.ingress_sequence)
+                    .await
+                    .map_err(|error| format!("depth tape consumer failed: {error:#}"))?;
+                Ok(None)
             },
             Duration::from_secs(6),
         )
@@ -182,15 +212,18 @@ mod tests {
     async fn replay_precedes_live_depth_without_skipping_observations() {
         let mut replay = VecDeque::from([delta(98, 100, 97), delta(101, 102, 100)]);
         let (sender, mut receiver) = mpsc::channel(1);
-        sender.send(delta(103, 103, 102)).await.unwrap();
+        sender
+            .send(DepthIngressEvent::Delta(delta(103, 103, 102)))
+            .await
+            .unwrap();
         let mut seen = Vec::new();
         for _ in 0..3 {
-            seen.push(
-                next_depth_update(&mut receiver, &mut replay)
-                    .await
-                    .unwrap()
-                    .final_update_id,
-            );
+            let DepthIngressEvent::Delta(update) =
+                next_depth_update(&mut receiver, &mut replay).await.unwrap()
+            else {
+                panic!("unexpected depth recovery snapshot")
+            };
+            seen.push(update.final_update_id);
         }
         assert_eq!(seen, vec![100, 102, 103]);
         assert!(replay.is_empty());
@@ -249,15 +282,15 @@ mod tests {
         assert!(!resync.in_flight());
         assert!(resync.start_request(
             async {
-                Ok(DepthSnapshot {
+                Ok(Some(DepthSnapshot {
                     last_update_id: 42,
                     bids: vec![],
                     asks: vec![],
-                })
+                }))
             },
             Duration::from_secs(2)
         ));
-        assert_eq!(resync.next().await.unwrap().last_update_id, 42);
+        assert_eq!(resync.next().await.unwrap().unwrap().last_update_id, 42);
     }
 
     #[tokio::test]
