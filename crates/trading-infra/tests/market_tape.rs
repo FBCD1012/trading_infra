@@ -244,6 +244,7 @@ async fn uncommitted_age_deadline_degrades_without_losing_committed_frames() {
     assert!(stream.last_commit_latency_us >= stream.last_commit_collect_us);
     assert!(stream.last_commit_latency_us >= stream.last_commit_write_us);
     assert!(stream.last_commit_latency_us >= stream.last_commit_sync_us);
+    assert_eq!(stream.sync_errors, 0);
     assert!(stream.fatal_error.is_none());
     guard.shutdown().await.unwrap();
     fs::remove_dir_all(root).unwrap();
